@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontwòl navigatè",
+    "permissionDenied": "Se sèlman pwopriyetè ak admin òganizasyon an ki ka chanje kontwòl navigatè a. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontwòl navigatè a pa t kapab chaje",
+    "intro": "Sa kliyan Kilo chak manm aplike lè yon ajan dirije yon navigatè. Orijin ki nan lis la yo gen pèmisyon pou yo li, aji, epi navige san yo pa mande manm nan.",
+    "unreadableTitle": "Paramèt aksè navigatè ki anrejistre a pa valab",
+    "unreadableBody": "Chak kliyan Kilo fè respekte aksè navigatè òganizasyon sa a kòm Fèmen jiskaske yo anrejistre yon valè ki valab. Chwazi yon paramèt anba a epi anrejistre pou repare li.",
+    "accessLabel": "Mòd aksè navigatè",
+    "bundledOnly": "Sèlman navigatè ki entegre a",
+    "allowDescription": "Manm yo chwazi ant navigatè ki entegre a ak pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+    "bundledOnlyDescription": "Manm yo ka dirije navigatè ki entegre a, men yo pa aksepte pwòp navigatè yo atravè ekstansyon navigatè Kilo a.",
+    "offDescription": "Zouti navigatè yo retire nan kliyan Kilo chak manm.",
+    "allowedOrigins": "Orijin ki otorize yo",
+    "allowedOriginsHelp": "Yon orijin pa liy, san chemen ni rekèt. Anrejistre pou aplike lis la pou chak manm.",
+    "invalidOrigin": "Se pa yon orijin http oswa https: {{origins}}",
+    "tooManyOrigins": "Yo ka otorize jiska {{max}} orijin."
   }
 }

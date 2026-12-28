@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "Instalirajte Kilo Code dodatak za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Pogledajte sve opcije instalacije"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrola preglednika",
+    "permissionDenied": "Samo vlasnici organizacije i administratori mogu mijenjati kontrolu preglednika. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrola preglednika se nije mogla učitati",
+    "intro": "Ono što svaki Kilo klijent člana primjenjuje kada agent upravlja preglednikom. Izvori navedeni ovdje imaju dozvolu za čitanje, djelovanje i navigaciju bez pitanja člana.",
+    "unreadableTitle": "Pohranjena postavka pristupa pregledniku je nevažeća",
+    "unreadableBody": "Svaki Kilo klijent primjenjuje pristup pregledniku ove organizacije kao Isključeno dok se ne sačuva valjana vrijednost. Odaberite postavku ispod i sačuvajte je da biste je popravili.",
+    "accessLabel": "Način pristupa pregledniku",
+    "bundledOnly": "Samo ugrađeni preglednik",
+    "allowDescription": "Članovi biraju između ugrađenog preglednika i vlastitog preglednika putem Kilo ekstenzije za preglednik.",
+    "bundledOnlyDescription": "Članovi mogu upravljati ugrađenim preglednikom, ali se njihovi vlastiti preglednici putem Kilo ekstenzije za preglednik odbijaju.",
+    "offDescription": "Alati za preglednik uklanjaju se iz Kilo klijenta svakog člana.",
+    "allowedOrigins": "Dozvoljeni izvori",
+    "allowedOriginsHelp": "Jedan izvor po redu, bez putanje ili upita. Sačuvajte da biste primijenili listu na svakog člana.",
+    "invalidOrigin": "Nije http ili https izvor: {{origins}}",
+    "tooManyOrigins": "Može se dozvoliti najviše {{max}} izvora."
   }
 }

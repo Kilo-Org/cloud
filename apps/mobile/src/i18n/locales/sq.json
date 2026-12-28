@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrolli i shfletuesit",
+    "permissionDenied": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë kontrollin e shfletuesit. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrolli i shfletuesit nuk u ngarkua",
+    "intro": "Çfarë zbaton klienti Kilo i çdo anëtari kur një agjent drejton një shfletues. Origjinat e renditura këtu lejohen për lexim, veprim dhe navigim pa pyetur anëtarin.",
+    "unreadableTitle": "Cilësimi i ruajtur i aksesit të shfletuesit është i pavlefshëm",
+    "unreadableBody": "Çdo klient Kilo e zbaton aksesin e shfletuesit të kësaj organizate si Joaktiv derisa të ruhet një vlerë e vlefshme. Zgjidhni një cilësim më poshtë dhe ruajeni për ta riparuar.",
+    "accessLabel": "Mënyra e aksesit të shfletuesit",
+    "bundledOnly": "Vetëm shfletuesi i integruar",
+    "allowDescription": "Anëtarët zgjedhin mes shfletuesit të integruar dhe shfletuesit të tyre përmes shtesës së shfletuesit Kilo.",
+    "bundledOnlyDescription": "Anëtarët mund të drejtojnë shfletuesin e integruar, por shfletuesit e tyre përmes shtesës së shfletuesit Kilo refuzohen.",
+    "offDescription": "Mjetet e shfletuesit hiqen nga klienti Kilo i çdo anëtari.",
+    "allowedOrigins": "Origjinat e lejuara",
+    "allowedOriginsHelp": "Një origjinë për rresht, pa shteg ose pyetës. Ruajeni për ta zbatuar listën te çdo anëtar.",
+    "invalidOrigin": "Nuk është origjinë http ose https: {{origins}}",
+    "tooManyOrigins": "Mund të lejohen maksimumi {{max}} origjina."
   }
 }

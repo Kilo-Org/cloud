@@ -5885,5 +5885,22 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "organizationBrowserControl": {
+    "title": "Nadzor brskalnika",
+    "permissionDenied": "Samo lastniki in skrbniki organizacije lahko spremenijo nadzor brskalnika. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nadzora brskalnika ni bilo mogoče naložiti",
+    "intro": "Kaj vsak članov odjemalec Kilo uveljavi, ko agent upravlja brskalnik. Tukaj navedeni izvori so odobreni za branje, delovanje in krmarjenje, ne da bi vprašali člana.",
+    "unreadableTitle": "Shranjena nastavitev dostopa do brskalnika je neveljavna",
+    "unreadableBody": "Vsak odjemalec Kilo uveljavlja dostop do brskalnika te organizacije kot Izklopljeno, dokler ni shranjena veljavna vrednost. Izberite nastavitev spodaj in jo shranite, da to popravite.",
+    "accessLabel": "Način dostopa do brskalnika",
+    "bundledOnly": "Samo priloženi brskalnik",
+    "allowDescription": "Člani izbirajo med priloženim brskalnikom in lastnim brskalnikom prek razširitve brskalnika Kilo.",
+    "bundledOnlyDescription": "Člani lahko upravljajo priloženi brskalnik, njihovi lastni brskalniki prek razširitve brskalnika Kilo pa so zavrnjeni.",
+    "offDescription": "Orodja za brskalnik so odstranjena iz odjemalca Kilo vsakega člana.",
+    "allowedOrigins": "Dovoljeni izvori",
+    "allowedOriginsHelp": "En izvor na vrstico, brez poti ali poizvedbe. Shranite, da seznam uveljavite za vse člane.",
+    "invalidOrigin": "Ni izvor http ali https: {{origins}}",
+    "tooManyOrigins": "Dovoljenih je lahko največ {{max}} izvorov."
   }
 }

@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installieren Sie das Kilo Code-Plugin für JetBrains IDEs.",
     "cliSubtitle": "Installieren Sie die Kilo CLI.",
     "allOptions": "Alle Installationsoptionen anzeigen"
+  },
+  "organizationBrowserControl": {
+    "title": "Browser-Steuerung",
+    "permissionDenied": "Nur Organisationsinhaber und Administratoren können die Browser-Steuerung ändern. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browser-Steuerung konnte nicht geladen werden",
+    "intro": "Was der Kilo-Client jedes Mitglieds anwendet, wenn ein Agent einen Browser steuert. Die hier aufgeführten Origins werden für Lesen, Handeln und Navigieren ohne Rückfrage beim Mitglied gewährt.",
+    "unreadableTitle": "Gespeicherte Einstellung für den Browserzugriff ist ungültig",
+    "unreadableBody": "Jeder Kilo-Client erzwingt den Browserzugriff dieser Organisation als Aus, bis ein gültiger Wert gespeichert wird. Wählen Sie unten eine Einstellung und speichern Sie, um dies zu reparieren.",
+    "accessLabel": "Browserzugriffsmodus",
+    "bundledOnly": "Nur mitgelieferter Browser",
+    "allowDescription": "Mitglieder wählen zwischen dem mitgelieferten Browser und ihrem eigenen Browser über die Kilo-Browsererweiterung.",
+    "bundledOnlyDescription": "Mitglieder können den mitgelieferten Browser steuern, aber ihre eigenen Browser über die Kilo-Browsererweiterung werden abgelehnt.",
+    "offDescription": "Browser-Tools werden aus dem Kilo-Client jedes Mitglieds entfernt.",
+    "allowedOrigins": "Zulässige Origins",
+    "allowedOriginsHelp": "Ein Origin pro Zeile, ohne Pfad oder Query. Speichern Sie, um die Liste auf jedes Mitglied anzuwenden.",
+    "invalidOrigin": "Kein http- oder https-Origin: {{origins}}",
+    "tooManyOrigins": "Es können höchstens {{max}} Origins zugelassen werden."
   }
 }

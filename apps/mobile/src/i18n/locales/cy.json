@@ -6073,5 +6073,22 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "organizationBrowserControl": {
+    "title": "Rheolaeth porwr",
+    "permissionDenied": "Dim ond perchnogion a gweinyddwyr y sefydliad all newid rheolaeth porwr. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Methu llwytho rheolaeth porwr",
+    "intro": "Yr hyn y mae cleient Kilo pob aelod yn ei gymhwyso pan fydd asiant yn gyrru porwr. Mae tarddiadau a restrir yma yn cael eu caniatáu ar gyfer darllen, gweithredu, a llywio heb ofyn i'r aelod.",
+    "unreadableTitle": "Mae'r gosodiad mynediad porwr sydd wedi'i storio yn annilys",
+    "unreadableBody": "Mae pob cleient Kilo yn gorfodi mynediad porwr y sefydliad hwn fel Oddi ar hyd nes y caiff gwerth dilys ei gadw. Dewiswch osodiad isod a chadwch i'w atgyweirio.",
+    "accessLabel": "Mod mynediad porwr",
+    "bundledOnly": "Porwr wedi'i gynnwys yn unig",
+    "allowDescription": "Mae aelodau'n dewis rhwng y porwr wedi'i gynnwys a'u porwr eu hunain trwy estyniad porwr Kilo.",
+    "bundledOnlyDescription": "Gall aelodau yrru'r porwr wedi'i gynnwys, ond mae eu porwyr eu hunain trwy estyniad porwr Kilo yn cael eu gwrthod.",
+    "offDescription": "Mae offer porwr yn cael eu dileu o gleient Kilo pob aelod.",
+    "allowedOrigins": "Tarddiadau a ganiateir",
+    "allowedOriginsHelp": "Un tarddiad fesul llinell, heb lwybr nac ymholiad. Cadwch i gymhwyso'r rhestr i bob aelod.",
+    "invalidOrigin": "Nid yw'n darddiad http neu https: {{origins}}",
+    "tooManyOrigins": "Gellir caniatáu ar y mwyaf {{max}} o darddiadau."
   }
 }

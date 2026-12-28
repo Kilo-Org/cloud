@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "organizationBrowserControl": {
+    "title": "Böngészővezérlés",
+    "permissionDenied": "Csak a szervezet tulajdonosai és rendszergazdái módosíthatják a böngészővezérlést. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nem sikerült betölteni a böngészővezérlést",
+    "intro": "Ezt alkalmazza minden tag Kilo-kliense, amikor egy ügynök böngészőt vezérel. Az itt felsorolt eredetek olvasásra, cselekvésre és navigálásra engedélyezettek a tag megkérdezése nélkül.",
+    "unreadableTitle": "A tárolt böngésző-hozzáférési beállítás érvénytelen",
+    "unreadableBody": "Minden Kilo-kliens e szervezet böngésző-hozzáférését Kikapcsoltként érvényesíti, amíg egy érvényes érték mentésre nem kerül. Válasszon egy beállítást alább, és mentse, hogy kijavítsa.",
+    "accessLabel": "Böngésző-hozzáférési mód",
+    "bundledOnly": "Csak beépített böngésző",
+    "allowDescription": "A tagok a beépített böngésző, illetve a Kilo böngészőbővítményen keresztül használt saját böngészőjük között választhatnak.",
+    "bundledOnlyDescription": "A tagok vezérelhetik a beépített böngészőt, a Kilo böngészőbővítményen keresztüli saját böngészőjük azonban elutasításra kerül.",
+    "offDescription": "A böngészőeszközök minden tag Kilo-klienséből el vannak távolítva.",
+    "allowedOrigins": "Engedélyezett eredetek",
+    "allowedOriginsHelp": "Soronként egy eredet, elérési út vagy lekérdezés nélkül. Mentse el, hogy a listát minden tagra alkalmazza.",
+    "invalidOrigin": "Nem http vagy https eredet: {{origins}}",
+    "tooManyOrigins": "Legfeljebb {{max}} eredet engedélyezhető."
   }
 }

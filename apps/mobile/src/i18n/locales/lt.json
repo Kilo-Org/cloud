@@ -5885,5 +5885,22 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "organizationBrowserControl": {
+    "title": "Naršyklės valdymas",
+    "permissionDenied": "Tik organizacijos savininkai ir administratoriai gali keisti naršyklės valdymą. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nepavyko įkelti naršyklės valdymo",
+    "intro": "Ką kiekvieno nario Kilo klientas taiko, kai agentas valdo naršyklę. Čia išvardytoms kilmėms suteikiama teisė skaityti, veikti ir naršyti neprašant nario.",
+    "unreadableTitle": "Išsaugotas naršyklės prieigos nustatymas netinkamas",
+    "unreadableBody": "Kiekvienas Kilo klientas taiko šios organizacijos naršyklės prieigą kaip Išjungtą, kol nebus išsaugota tinkama reikšmė. Pasirinkite toliau esantį nustatymą ir išsaugokite, kad pataisytumėte.",
+    "accessLabel": "Naršyklės prieigos režimas",
+    "bundledOnly": "Tik integruota naršyklė",
+    "allowDescription": "Nariai gali rinktis tarp integruotos naršyklės ir savo naršyklės per Kilo naršyklės plėtinį.",
+    "bundledOnlyDescription": "Nariai gali valdyti integruotą naršyklę, tačiau jų pačių naršyklės per Kilo naršyklės plėtinį atmetamos.",
+    "offDescription": "Naršyklės įrankiai pašalinami iš kiekvieno nario Kilo kliento.",
+    "allowedOrigins": "Leidžiamos kilmės",
+    "allowedOriginsHelp": "Viena kilmė eilutėje, be kelio ar užklausos. Išsaugokite, kad sąrašą pritaikytumėte kiekvienam nariui.",
+    "invalidOrigin": "Ne http arba https kilmė: {{origins}}",
+    "tooManyOrigins": "Galima leisti daugiausia {{max}} kilmių."
   }
 }

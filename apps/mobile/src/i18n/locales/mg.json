@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "organizationBrowserControl": {
+    "title": "Fifehezana ny mpitety",
+    "permissionDenied": "Ny tompon'ny fikambanana sy ny admin ihany no afaka manova ny fifehezana ny mpitety. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Tsy nahomby ny fampidirana ny fifehezana ny mpitety",
+    "intro": "Izay ampiharina amin'ny client Kilo an'ny mpikambana tsirairay rehefa mitondra mpitety ny agent. Ny origin voatanisa eto dia omena alalana hamaky, hanao hetsika, ary hivezivezy tsy mangataka amin'ny mpikambana.",
+    "unreadableTitle": "Tsy manan-kery ny fandrindrana fidirana amin'ny mpitety voatahiry",
+    "unreadableBody": "Ny client Kilo rehetra dia mampihatra ny fidirana amin'ny mpitety an'ity fikambanana ity ho Off mandra-pitehirizana sanda manan-kery. Safidio ny fandrindrana eto ambany ary tehirizo hanamboarana izany.",
+    "accessLabel": "Fomba fidirana amin'ny mpitety",
+    "bundledOnly": "Mpitety miaraka amin'ny Kilo ihany",
+    "allowDescription": "Ny mpikambana dia misafidy eo amin'ny mpitety miaraka amin'ny Kilo sy ny mpitety azy manokana amin'ny alalan'ny fanampiny mpitety Kilo.",
+    "bundledOnlyDescription": "Afaka mitondra ny mpitety miaraka amin'ny Kilo ny mpikambana, fa ny mpitety azy manokana amin'ny alalan'ny fanampiny mpitety Kilo dia lavina.",
+    "offDescription": "Esorina amin'ny client Kilo an'ny mpikambana tsirairay ny fitaovana mpitety.",
+    "allowedOrigins": "Origin avela",
+    "allowedOriginsHelp": "Origin iray isaky ny andalana, tsy misy path na query. Tehirizo mba hampiharina amin'ny mpikambana rehetra ny lisitra.",
+    "invalidOrigin": "Tsy origin http na https: {{origins}}",
+    "tooManyOrigins": "Tsy mihoatra ny {{max}} origin no avela."
   }
 }

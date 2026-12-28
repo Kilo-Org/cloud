@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "organizationBrowserControl": {
+    "title": "Xakamaynta biraawsaraha",
+    "permissionDenied": "Kaliya milkiilayaasha iyo maamulayaasha ururka ayaa beddeli kara xakamaynta biraawsaraha. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Xakamaynta biraawsaraha lama soo shubi karin",
+    "intro": "Waxa macmiilka Kilo ee xubin kastaa adeegsado marka wakiilku biraawsaraha wado. Asalka halkan ku taxan waxaa loo ogolaaday akhris, ficil, iyo dhex-mar iyagoon xubinta la weydiin.",
+    "unreadableTitle": "Dejinta gelitaanka biraawsaraha ee la kaydiyay waa mid aan sax ahayn",
+    "unreadableBody": "Macmiil kasta oo Kilo wuxuu ku fuliyaa gelitaanka biraawsaraha ee ururkan sida Off ilaa qiime sax ah la kaydiyo. Dooro dejinta hoose oo kaydi si aad u hagaajiso.",
+    "accessLabel": "Qaabka gelitaanka biraawsaraha",
+    "bundledOnly": "Biraawsaraha la socda oo keliya",
+    "allowDescription": "Xubnuhu waxay dooranayaan inta u dhaxaysa biraawsaraha la socda iyo biraawsarahooda gaarka ah iyagoo adeegsanaya dheeraadka biraawsaraha ee Kilo.",
+    "bundledOnlyDescription": "Xubnuhu waxay wadi karaan biraawsaraha la socda, laakiin biraawsarahooda gaarka ah ee loo marayo dheeraadka biraawsaraha ee Kilo waa la diidayaa.",
+    "offDescription": "Qalabka biraawsaraha waxaa laga saaray macmiilka Kilo ee xubin kasta.",
+    "allowedOrigins": "Asalka la ogolaaday",
+    "allowedOriginsHelp": "Hal asal khad kasta, oo aan lahayn waddo ama weydiin. Kaydi si liiska loogu dabaqo xubin kasta.",
+    "invalidOrigin": "Ma aha asal http ama https: {{origins}}",
+    "tooManyOrigins": "Ugu badnaan {{max}} asal ayaa la ogolaan karaa."
   }
 }

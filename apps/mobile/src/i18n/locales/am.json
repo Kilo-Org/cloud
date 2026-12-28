@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "organizationBrowserControl": {
+    "title": "የአሳሽ ቁጥጥር",
+    "permissionDenied": "የድርጅት ባለቤቶች እና አስተዳዳሪዎች ብቻ የአሳሽ ቁጥጥርን መቀየር ይችላሉ። $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "የአሳሽ ቁጥጥር መጫን አልተቻለም",
+    "intro": "ወኪል አሳሽን ሲያሽከረክር የእያንዳንዱ አባል የKilo ደንበኛ የሚተገብረው ምን እንደሆነ። እዚህ የተዘረዘሩት መነሻዎች አባሉን ሳይጠይቁ ለማንበብ፣ ተግባራትን ለማከናወን እና ለማሰስ የተፈቀዱ ናቸው።",
+    "unreadableTitle": "የተከማቸው የአሳሽ መዳረሻ ቅንብር ትክክል ያልሆነ ነው",
+    "unreadableBody": "ትክክለኛ እሴት እስኪቀመጥ ድረስ እያንዳንዱ የKilo ደንበኛ የዚህን ድርጅት የአሳሽ መዳረሻ እንደ ጠፍቷል ያስፈጽማል። ለማስተካከል ከታች ቅንብር ይምረጡ እና ያስቀምጡ።",
+    "accessLabel": "የአሳሽ መዳረሻ ሁነታ",
+    "bundledOnly": "የተካተተ አሳሽ ብቻ",
+    "allowDescription": "አባላት በተካተተው አሳሽ እና በKilo የአሳሽ ቅጥያ በኩል በራሳቸው አሳሽ መካከል ይመርጣሉ።",
+    "bundledOnlyDescription": "አባላት የተካተተውን አሳሽ ማሽከርከር ይችላሉ፣ ነገር ግን በKilo የአሳሽ ቅጥያ በኩል ያላቸው አሳሾች ውድቅ ይደረጋሉ።",
+    "offDescription": "የአሳሽ መሳሪያዎች ከእያንዳንዱ አባል የKilo ደንበኛ ተወግደዋል።",
+    "allowedOrigins": "የተፈቀዱ መነሻዎች",
+    "allowedOriginsHelp": "በአንድ መስመር አንድ መነሻ፣ ያለ መንገድ ወይም ጥያቄ። ዝርዝሩን ለእያንዳንዱ አባል ለመተግበር ያስቀምጡ።",
+    "invalidOrigin": "የhttp ወይም የhttps መነሻ አይደለም፦ {{origins}}",
+    "tooManyOrigins": "ቢበዛ {{max}} መነሻዎች ሊፈቀዱ ይችላሉ።"
   }
 }

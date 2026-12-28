@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "organizationBrowserControl": {
+    "title": "Nabigatzailearen kontrola",
+    "permissionDenied": "Erakundeko jabeek eta administratzaileek soilik aldatu dezakete nabigatzailearen kontrola. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ezin izan da nabigatzailearen kontrola kargatu",
+    "intro": "Kide bakoitzaren Kilo bezeroak agente batek nabigatzailea gidatzen duenean aplikatzen duena. Hemen zerrendatutako jatorriei irakurtzeko, jarduteko eta nabigatzeko baimena ematen zaie kideari galdetu gabe.",
+    "unreadableTitle": "Gordetako nabigatzaile-sarbidearen ezarpena baliogabea da",
+    "unreadableBody": "Kilo bezero guztiek erakunde honen nabigatzaile-sarbidea Itzalita moduan ezartzen dute balio zuzen bat gorde arte. Aukeratu beheko ezarpen bat eta gorde konpontzeko.",
+    "accessLabel": "Nabigatzaile-sarbidearen modua",
+    "bundledOnly": "Barneko nabigatzailea soilik",
+    "allowDescription": "Kideek barneko nabigatzailearen eta beren nabigatzailearen artean aukeratzen dute Kilo nabigatzaile-luzapenaren bidez.",
+    "bundledOnlyDescription": "Kideek barneko nabigatzailea gida dezakete, baina Kilo nabigatzaile-luzapenaren bidez beren nabigatzaileak ukatu egiten dira.",
+    "offDescription": "Nabigatzaile-tresnak kentzen dira kide bakoitzaren Kilo bezerotik.",
+    "allowedOrigins": "Baimendutako jatorriak",
+    "allowedOriginsHelp": "Jatorri bat lerro bakoitzeko, biderik edo kontsultarik gabe. Gorde zerrenda kide guztiei aplikatzeko.",
+    "invalidOrigin": "Ez da http edo https jatorri bat: {{origins}}",
+    "tooManyOrigins": "Gehienez {{max}} jatorri baimendu daitezke."
   }
 }

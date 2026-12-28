@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "organizationBrowserControl": {
+    "title": "Webbläsarkontroll",
+    "permissionDenied": "Endast organisationsägare och administratörer kan ändra webbläsarkontrollen. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Webbläsarkontrollen kunde inte läsas in",
+    "intro": "Detta tillämpar varje medlems Kilo-klient när en agent styr en webbläsare. Ursprung som listas här beviljas för att läsa, agera och navigera utan att fråga medlemmen.",
+    "unreadableTitle": "Sparad inställning för webbläsaråtkomst är ogiltig",
+    "unreadableBody": "Varje Kilo-klient tillämpar den här organisationens webbläsaråtkomst som Av tills ett giltigt värde har sparats. Välj en inställning nedan och spara för att åtgärda det.",
+    "accessLabel": "Läge för webbläsaråtkomst",
+    "bundledOnly": "Endast medföljande webbläsare",
+    "allowDescription": "Medlemmar väljer mellan den medföljande webbläsaren och sin egen webbläsare via Kilo-webbläsartillägget.",
+    "bundledOnlyDescription": "Medlemmar kan styra den medföljande webbläsaren, men deras egna webbläsare via Kilo-webbläsartillägget nekas.",
+    "offDescription": "Webbläsarverktyg tas bort från varje medlems Kilo-klient.",
+    "allowedOrigins": "Tillåtna ursprung",
+    "allowedOriginsHelp": "Ett ursprung per rad, utan sökväg eller frågesträng. Spara för att tillämpa listan på varje medlem.",
+    "invalidOrigin": "Inte ett http- eller https-ursprung: {{origins}}",
+    "tooManyOrigins": "Högst {{max}} ursprung kan tillåtas."
   }
 }

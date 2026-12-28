@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrol sa browser",
+    "permissionDenied": "Tanging mga owner at admin ng organisasyon ang makakapagbago ng kontrol sa browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Hindi ma-load ang kontrol sa browser",
+    "intro": "Ang inilalapat ng Kilo client ng bawat miyembro kapag may agent na nagpapatakbo ng browser. Ang mga origin na nakalista dito ay pinapayagan para sa pagbabasa, pagkilos, at pag-navigate nang hindi nagtatanong sa miyembro.",
+    "unreadableTitle": "Hindi valid ang naka-store na setting ng access sa browser",
+    "unreadableBody": "Ipinapatupad ng bawat Kilo client ang access sa browser ng organisasyong ito bilang Off hanggang may ma-save na valid na value. Pumili ng setting sa ibaba at i-save para maayos ito.",
+    "accessLabel": "Mode ng access sa browser",
+    "bundledOnly": "Bundled browser lang",
+    "allowDescription": "Pumipili ang mga miyembro sa pagitan ng bundled browser at ng sarili nilang browser sa pamamagitan ng Kilo browser extension.",
+    "bundledOnlyDescription": "Maaaring patakbuhin ng mga miyembro ang bundled browser, ngunit tinatanggihan ang sarili nilang mga browser sa pamamagitan ng Kilo browser extension.",
+    "offDescription": "Tinatanggal ang mga browser tool mula sa Kilo client ng bawat miyembro.",
+    "allowedOrigins": "Mga pinapayagang origin",
+    "allowedOriginsHelp": "Isang origin bawat linya, nang walang path o query. I-save para ilapat ang listahan sa bawat miyembro.",
+    "invalidOrigin": "Hindi http o https origin: {{origins}}",
+    "tooManyOrigins": "Hanggang {{max}} origin lang ang maaaring payagan."
   }
 }

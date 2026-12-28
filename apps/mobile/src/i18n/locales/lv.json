@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "organizationBrowserControl": {
+    "title": "Pārlūka kontrole",
+    "permissionDenied": "Tikai organizācijas īpašnieki un administratori var mainīt pārlūka kontroli. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Pārlūka kontroli nevarēja ielādēt",
+    "intro": "Ko piemēro katra dalībnieka Kilo klients, kad aģents vada pārlūku. Šeit uzskaitītās izcelsmes tiek atļautas lasīšanai, darbībām un navigācijai, nepajautājot dalībniekam.",
+    "unreadableTitle": "Saglabātais pārlūka piekļuves iestatījums nav derīgs",
+    "unreadableBody": "Katrs Kilo klients piemēro šīs organizācijas pārlūka piekļuvi kā Izslēgts, līdz tiek saglabāta derīga vērtība. Izvēlieties iestatījumu tālāk un saglabājiet, lai to salabotu.",
+    "accessLabel": "Pārlūka piekļuves režīms",
+    "bundledOnly": "Tikai iebūvētais pārlūks",
+    "allowDescription": "Dalībnieki izvēlas starp iebūvēto pārlūku un savu pārlūku, izmantojot Kilo pārlūka paplašinājumu.",
+    "bundledOnlyDescription": "Dalībnieki var vadīt iebūvēto pārlūku, bet viņu pašu pārlūki, izmantojot Kilo pārlūka paplašinājumu, tiek noraidīti.",
+    "offDescription": "Pārlūka rīki tiek noņemti no katra dalībnieka Kilo klienta.",
+    "allowedOrigins": "Atļautās izcelsmes",
+    "allowedOriginsHelp": "Viena izcelsme katrā rindā, bez ceļa vai vaicājuma. Saglabājiet, lai sarakstu piemērotu katram dalībniekam.",
+    "invalidOrigin": "Nav http vai https izcelsme: {{origins}}",
+    "tooManyOrigins": "Var atļaut ne vairāk kā {{max}} izcelsmes."
   }
 }

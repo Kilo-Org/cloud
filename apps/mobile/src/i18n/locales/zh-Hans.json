@@ -5609,5 +5609,22 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "organizationBrowserControl": {
+    "title": "浏览器控制",
+    "permissionDenied": "只有组织所有者和管理员可以更改浏览器控制。$t(organization.boundary.accessDeniedDescription)",
+    "loadError": "浏览器控制无法加载",
+    "intro": "当智能体驱动浏览器时，每位成员的 Kilo 客户端都会应用的设置。此处列出的源无需询问成员即可读取、操作和导航。",
+    "unreadableTitle": "存储的浏览器访问设置无效",
+    "unreadableBody": "在保存有效值之前，每个 Kilo 客户端都会将该组织的浏览器访问强制执行设为“关闭”。请在下方选择一项设置并保存以修复。",
+    "accessLabel": "浏览器访问模式",
+    "bundledOnly": "仅内置浏览器",
+    "allowDescription": "成员可以在内置浏览器和通过 Kilo 浏览器扩展使用的自己的浏览器之间选择。",
+    "bundledOnlyDescription": "成员可以驱动内置浏览器，但通过 Kilo 浏览器扩展使用的自己的浏览器会被拒绝。",
+    "offDescription": "浏览器工具会从每位成员的 Kilo 客户端中移除。",
+    "allowedOrigins": "允许的源",
+    "allowedOriginsHelp": "每行一个源，不包含路径或查询参数。保存以将此列表应用到每位成员。",
+    "invalidOrigin": "不是 http 或 https 源：{{origins}}",
+    "tooManyOrigins": "最多允许 {{max}} 个源。"
   }
 }

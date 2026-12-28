@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "organizationBrowserControl": {
+    "title": "Whakahaere pūtirotiro",
+    "permissionDenied": "Ka taea anake e ngā rangatira me ngā kaiwhakahaere o te whakahaere te whakarereke i te whakahaere pūtirotiro. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kāore i taea te uta i te whakahaere pūtirotiro",
+    "intro": "Ko te mea ka whakamahia e te kiritaki Kilo o ia mema ina whakahaere te kaihoko i tētahi pūtirotiro. Ka whakaaetia ngā takenga kua whakarārangitia i konei mō te pānui, te mahi, me te whakatere me te kore e pātai ki te mema.",
+    "unreadableTitle": "Kāore i te tika te tautuhinga whakauru pūtirotiro kua rokiroki",
+    "unreadableBody": "Ka whakatinana ia kiritaki Kilo i te whakauru pūtirotiro o tēnei whakahaere hei Weto kia penapenahia rā tētahi uara tika. Kōwhiria tētahi tautuhinga i raro nei, ka penapena kia whakaora ai.",
+    "accessLabel": "Momo whakauru pūtirotiro",
+    "bundledOnly": "Pūtirotiro kua whakaurua anake",
+    "allowDescription": "Ka kōwhiri ngā mema i waenga i te pūtirotiro kua whakaurua me tā rātou ake pūtirotiro mā te toronga pūtirotiro Kilo.",
+    "bundledOnlyDescription": "Ka taea e ngā mema te whakahaere i te pūtirotiro kua whakaurua, engari ka whakakorehia ā rātou ake pūtirotiro mā te toronga pūtirotiro Kilo.",
+    "offDescription": "Ka tangohia ngā taputapu pūtirotiro mai i te kiritaki Kilo o ia mema.",
+    "allowedOrigins": "Ngā takenga whakaaetia",
+    "allowedOriginsHelp": "Kotahi takenga mō ia rārangi, kāore he ara, he pātai rānei. Penapena kia whakamahia te rārangi ki ia mema.",
+    "invalidOrigin": "Ehara i te takenga http, https rānei: {{origins}}",
+    "tooManyOrigins": "Ka taea te whakaae kia {{max}} takenga noa iho."
   }
 }

@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installer Kilo Code-plugin'et til JetBrains IDE'er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installationsmuligheder"
+  },
+  "organizationBrowserControl": {
+    "title": "Browserstyring",
+    "permissionDenied": "Kun organisationsejere og administratorer kan ændre browserstyring. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browserstyringen kunne ikke indlæses",
+    "intro": "Det, som hver medlems Kilo-klient anvender, når en agent styrer en browser. Oprindelser, der er angivet her, får tilladelse til at læse, handle og navigere uden at spørge medlemmet.",
+    "unreadableTitle": "Den gemte browseradgangsindstilling er ugyldig",
+    "unreadableBody": "Hver Kilo-klient håndhæver denne organisations browseradgang som Fra, indtil en gyldig værdi er gemt. Vælg en indstilling nedenfor, og gem for at reparere den.",
+    "accessLabel": "Browseradgangstilstand",
+    "bundledOnly": "Kun den medfølgende browser",
+    "allowDescription": "Medlemmer kan vælge mellem den medfølgende browser og deres egen browser via Kilo-browserudvidelsen.",
+    "bundledOnlyDescription": "Medlemmer kan styre den medfølgende browser, men deres egne browsere via Kilo-browserudvidelsen afvises.",
+    "offDescription": "Browserværktøjer fjernes fra hver medlems Kilo-klient.",
+    "allowedOrigins": "Tilladte oprindelser",
+    "allowedOriginsHelp": "Én oprindelse pr. linje uden sti eller forespørgsel. Gem for at anvende listen på alle medlemmer.",
+    "invalidOrigin": "Ikke en http- eller https-oprindelse: {{origins}}",
+    "tooManyOrigins": "Der kan højst tillades {{max}} oprindelser."
   }
 }

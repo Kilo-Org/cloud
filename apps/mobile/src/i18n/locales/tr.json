@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "organizationBrowserControl": {
+    "title": "Tarayıcı denetimi",
+    "permissionDenied": "Tarayıcı denetimini yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Tarayıcı denetimi yüklenemedi",
+    "intro": "Bir ajan bir tarayıcıyı yönettiğinde her üyenin Kilo istemcisinin uyguladığı şey. Burada listelenen kaynaklara, üyeye sormadan okuma, işlem yapma ve gezinme izni verilir.",
+    "unreadableTitle": "Depolanan tarayıcı erişimi ayarı geçersiz",
+    "unreadableBody": "Geçerli bir değer kaydedilene kadar her Kilo istemcisi bu kuruluşun tarayıcı erişimini Kapalı olarak uygular. Onarmak için aşağıdan bir ayar seçin ve kaydedin.",
+    "accessLabel": "Tarayıcı erişim modu",
+    "bundledOnly": "Yalnızca paketlenmiş tarayıcı",
+    "allowDescription": "Üyeler paketlenmiş tarayıcı ile Kilo tarayıcı uzantısı üzerinden kendi tarayıcıları arasında seçim yapar.",
+    "bundledOnlyDescription": "Üyeler paketlenmiş tarayıcıyı yönetebilir, ancak Kilo tarayıcı uzantısı üzerinden kendi tarayıcılarını kullanmaları reddedilir.",
+    "offDescription": "Tarayıcı araçları her üyenin Kilo istemcisinden kaldırılır.",
+    "allowedOrigins": "İzin verilen kaynaklar",
+    "allowedOriginsHelp": "Her satıra bir kaynak; yol veya sorgu olmadan. Listeyi her üyeye uygulamak için kaydedin.",
+    "invalidOrigin": "http veya https kaynağı değil: {{origins}}",
+    "tooManyOrigins": "En fazla {{max}} kaynağa izin verilebilir."
   }
 }

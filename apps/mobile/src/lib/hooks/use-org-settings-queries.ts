@@ -146,6 +146,34 @@ export function useSaveOrgModelAccess(organizationId: string | null, canManageBi
   );
 }
 
+/**
+ * Saves the organization's browser automation policy. The write is an
+ * organizationAdmin procedure; after it lands, membership and the audit log's
+ * page one are refreshed so later reads show the saved policy and its audit row.
+ */
+export function useSaveOrgBrowserControl(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateBrowserControl.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
 export function useSaveOrgGatewaySettings(organizationId: string | null, canManageBilling = false) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();

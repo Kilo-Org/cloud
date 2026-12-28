@@ -5610,5 +5610,22 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "organizationBrowserControl": {
+    "title": "瀏覽器控制",
+    "permissionDenied": "只有組織擁有者與管理員可以變更瀏覽器控制。$t(organization.boundary.accessDeniedDescription)",
+    "loadError": "瀏覽器控制無法載入",
+    "intro": "每個成員的 Kilo 用戶端在代理程式驅動瀏覽器時所套用的設定。此處列出的來源會獲授權進行讀取、操作與導覽，無須詢問成員。",
+    "unreadableTitle": "儲存的瀏覽器存取設定無效",
+    "unreadableBody": "每個 Kilo 用戶端都會將此組織的瀏覽器存取強制設為「關閉」，直到儲存有效值為止。請在下方選擇設定並儲存以修復。",
+    "accessLabel": "瀏覽器存取模式",
+    "bundledOnly": "僅限內建瀏覽器",
+    "allowDescription": "成員可選擇內建瀏覽器，或透過 Kilo 瀏覽器擴充功能使用自己的瀏覽器。",
+    "bundledOnlyDescription": "成員可以操作內建瀏覽器，但透過 Kilo 瀏覽器擴充功能使用自己的瀏覽器會被拒絕。",
+    "offDescription": "瀏覽器工具會從每個成員的 Kilo 用戶端中移除。",
+    "allowedOrigins": "允許的來源",
+    "allowedOriginsHelp": "每行一個來源，不可包含路徑或查詢。儲存後會將清單套用至每位成員。",
+    "invalidOrigin": "不是 http 或 https 來源：{{origins}}",
+    "tooManyOrigins": "最多可允許 {{max}} 個來源。"
   }
 }

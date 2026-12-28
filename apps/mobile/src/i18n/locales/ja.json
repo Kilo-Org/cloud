@@ -5610,5 +5610,22 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "organizationBrowserControl": {
+    "title": "ブラウザ制御",
+    "permissionDenied": "ブラウザ制御を変更できるのは組織のオーナーと管理者のみです。$t(organization.boundary.accessDeniedDescription)",
+    "loadError": "ブラウザ制御を読み込めませんでした",
+    "intro": "エージェントがブラウザを操作する際に、すべてのメンバーの Kilo クライアントに適用される設定です。ここにリストされたオリジンは、メンバーに確認することなく読み取り、操作、ナビゲーションが許可されます。",
+    "unreadableTitle": "保存されているブラウザアクセス設定が無効です",
+    "unreadableBody": "有効な値が保存されるまで、すべての Kilo クライアントはこの組織のブラウザアクセスをオフとして適用します。以下から設定を選択して保存し、修復してください。",
+    "accessLabel": "ブラウザアクセスモード",
+    "bundledOnly": "同梱ブラウザのみ",
+    "allowDescription": "メンバーは、同梱ブラウザと Kilo ブラウザ拡張機能経由の自身のブラウザのどちらかを選択します。",
+    "bundledOnlyDescription": "メンバーは同梱ブラウザを操作できますが、Kilo ブラウザ拡張機能経由の自身のブラウザは拒否されます。",
+    "offDescription": "ブラウザツールはすべてのメンバーの Kilo クライアントから削除されます。",
+    "allowedOrigins": "許可されたオリジン",
+    "allowedOriginsHelp": "1 行に 1 つのオリジンを指定し、パスやクエリは含めません。保存すると、リストがすべてのメンバーに適用されます。",
+    "invalidOrigin": "http または https のオリジンではありません：{{origins}}",
+    "tooManyOrigins": "許可できるオリジンは最大 {{max}} 個です。"
   }
 }

@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "organizationBrowserControl": {
+    "title": "שליטה בדפדפן",
+    "permissionDenied": "רק בעלי הארגון והמנהלים יכולים לשנות את שליטת הדפדפן. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "לא ניתן לטעון את שליטת הדפדפן",
+    "intro": "מה שכל לקוח Kilo של חבר מיישם כאשר סוכן מפעיל דפדפן. המקורות הרשומים כאן מקבלים הרשאה לקרוא, לפעול ולנווט ללא שאילת החבר.",
+    "unreadableTitle": "הגדרת גישת הדפדפן השמורה אינה תקינה",
+    "unreadableBody": "כל לקוח Kilo אוכף את גישת הדפדפן של הארגון הזה ככבויה עד שיישמר ערך תקין. בחרו הגדרה למטה ושמרו כדי לתקן אותה.",
+    "accessLabel": "מצב גישת הדפדפן",
+    "bundledOnly": "דפדפן מובנה בלבד",
+    "allowDescription": "חברים בוחרים בין הדפדפן המובנה לדפדפן שלהם דרך תוסף הדפדפן של Kilo.",
+    "bundledOnlyDescription": "חברים יכולים להפעיל את הדפדפן המובנה, אבל הדפדפנים שלהם דרך תוסף הדפדפן של Kilo נדחים.",
+    "offDescription": "כלי הדפדפן מוסרים מכל לקוח Kilo של חבר.",
+    "allowedOrigins": "מקורות מותרים",
+    "allowedOriginsHelp": "מקור אחד בכל שורה, ללא נתיב או שאילתה. שמרו כדי להחיל את הרשימה על כל חבר.",
+    "invalidOrigin": "אינו מקור http או https: {{origins}}",
+    "tooManyOrigins": "ניתן לאפשר לכל היותר {{max}} מקורות."
   }
 }

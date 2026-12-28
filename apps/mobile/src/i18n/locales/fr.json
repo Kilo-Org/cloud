@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "Installez le plugin Kilo Code pour les IDE JetBrains.",
     "cliSubtitle": "Installez la CLI Kilo.",
     "allOptions": "Voir toutes les options d'installation"
+  },
+  "organizationBrowserControl": {
+    "title": "Contrôle du navigateur",
+    "permissionDenied": "Seuls les propriétaires et administrateurs de l’organisation peuvent modifier le contrôle du navigateur. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Le contrôle du navigateur n’a pas pu se charger",
+    "intro": "Ce que chaque client Kilo des membres applique lorsqu’un agent pilote un navigateur. Les origines listées ici sont autorisées pour la lecture, l’action et la navigation sans demander au membre.",
+    "unreadableTitle": "Le paramètre d’accès au navigateur enregistré n’est pas valide",
+    "unreadableBody": "Chaque client Kilo applique l’accès au navigateur de cette organisation comme Désactivé jusqu’à ce qu’une valeur valide soit enregistrée. Choisissez un paramètre ci-dessous et enregistrez pour le réparer.",
+    "accessLabel": "Mode d’accès au navigateur",
+    "bundledOnly": "Navigateur intégré uniquement",
+    "allowDescription": "Les membres choisissent entre le navigateur intégré et leur propre navigateur via l’extension de navigateur Kilo.",
+    "bundledOnlyDescription": "Les membres peuvent piloter le navigateur intégré, mais leurs propres navigateurs via l’extension de navigateur Kilo sont refusés.",
+    "offDescription": "Les outils de navigateur sont supprimés du client Kilo de chaque membre.",
+    "allowedOrigins": "Origines autorisées",
+    "allowedOriginsHelp": "Une origine par ligne, sans chemin ni requête. Enregistrez pour appliquer la liste à chaque membre.",
+    "invalidOrigin": "Origine http ou https non valide : {{origins}}",
+    "tooManyOrigins": "Au maximum {{max}} origines peuvent être autorisées."
   }
 }

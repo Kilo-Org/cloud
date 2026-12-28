@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "organizationBrowserControl": {
+    "title": "Control del navegador",
+    "permissionDenied": "Només els propietaris i administradors de l'organització poden canviar el control del navegador. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "No s'ha pogut carregar el control del navegador",
+    "intro": "El que aplica el client de Kilo de cada membre quan un agent controla un navegador. Els orígens llistats aquí es concedeixen per llegir, actuar i navegar sense preguntar al membre.",
+    "unreadableTitle": "La configuració d'accés al navegador desada no és vàlida",
+    "unreadableBody": "Cada client de Kilo aplica l'accés al navegador d'aquesta organització com a Desactivat fins que es desi un valor vàlid. Trieu una configuració a continuació i deseu-la per reparar-la.",
+    "accessLabel": "Mode d'accés al navegador",
+    "bundledOnly": "Només el navegador integrat",
+    "allowDescription": "Els membres trien entre el navegador integrat i el seu propi navegador mitjançant l'extensió del navegador de Kilo.",
+    "bundledOnlyDescription": "Els membres poden controlar el navegador integrat, però es deneguen els seus propis navegadors mitjançant l'extensió del navegador de Kilo.",
+    "offDescription": "Les eines del navegador s'eliminen del client de Kilo de cada membre.",
+    "allowedOrigins": "Orígens permesos",
+    "allowedOriginsHelp": "Un origen per línia, sense ruta ni consulta. Deseu per aplicar la llista a cada membre.",
+    "invalidOrigin": "No és un origen http o https: {{origins}}",
+    "tooManyOrigins": "Es poden permetre com a màxim {{max}} orígens."
   }
 }

@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "organizationBrowserControl": {
+    "title": "Browserbesturing",
+    "permissionDenied": "Alleen eigenaren en beheerders van de organisatie kunnen browserbesturing wijzigen. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Browserbesturing kon niet worden geladen",
+    "intro": "Wat de Kilo-client van elk lid toepast wanneer een agent een browser aanstuurt. De hier vermelde origins mogen lezen, acties uitvoeren en navigeren zonder het lid te vragen.",
+    "unreadableTitle": "Opgeslagen instelling voor browsertoegang is ongeldig",
+    "unreadableBody": "Elke Kilo-client dwingt de browsertoegang van deze organisatie af als Uit totdat een geldige waarde wordt opgeslagen. Kies hieronder een instelling en sla op om dit te herstellen.",
+    "accessLabel": "Browsertoegangsmodus",
+    "bundledOnly": "Alleen meegeleverde browser",
+    "allowDescription": "Leden kiezen tussen de meegeleverde browser en hun eigen browser via de Kilo-browserextensie.",
+    "bundledOnlyDescription": "Leden kunnen de meegeleverde browser aansturen, maar hun eigen browsers via de Kilo-browserextensie worden geweigerd.",
+    "offDescription": "Browsertools worden verwijderd uit de Kilo-client van elk lid.",
+    "allowedOrigins": "Toegestane origins",
+    "allowedOriginsHelp": "Eén origin per regel, zonder pad of query. Sla op om de lijst op elk lid toe te passen.",
+    "invalidOrigin": "Geen http- of https-origin: {{origins}}",
+    "tooManyOrigins": "Er kunnen maximaal {{max}} origins worden toegestaan."
   }
 }

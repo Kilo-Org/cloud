@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the development fixture redirects share one navigation resolver */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -379,6 +380,12 @@ export function redirectSystemPath({
     const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    // Dev-only organization Browser control states
+    // (`kiloapp:///dev/org-browser-control-fixture/<state>`).
+    const orgBrowserControlFixture = /dev\/org-browser-control-fixture\/([^/?#]+)/.exec(path);
+    if (orgBrowserControlFixture) {
+      return `/(auth)/org-browser-control-fixture?state=${orgBrowserControlFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

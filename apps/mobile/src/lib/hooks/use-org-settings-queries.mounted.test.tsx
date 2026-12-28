@@ -17,6 +17,7 @@ import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
+  useSaveOrgBrowserControl,
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
@@ -44,6 +45,7 @@ type MutationOptions = ReactQuery.MutationOptions<unknown, Error, unknown>;
 const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateBrowserControl: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
@@ -65,6 +67,12 @@ vi.mock('@/lib/trpc', () => ({
           mutationOptions: (options: MutationOptions) => ({
             ...options,
             mutationFn: rpc.updateAllowLists,
+          }),
+        },
+        updateBrowserControl: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateBrowserControl,
           }),
         },
         updateGatewaySettings: {
@@ -206,6 +214,21 @@ describe("organization settings refusal toasts — the localization hook's contr
     expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
     unmount();
   });
+
+  it('browser control toasts the generic line for an unrecognized refusal', async () => {
+    rpc.updateBrowserControl.mockRejectedValue(
+      rejection('Failed to save browser control', 'PATCH')
+    );
+    const { renderer, unmount } = await mountWith(() => useSaveOrgBrowserControl('org-1', true), {
+      organizationId: 'org-1',
+      browserControl: 'allow',
+      browserAllowedOrigins: [],
+    });
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    unmount();
+  });
 });
 
 // Every save that lands writes an organization audit row, so its success path
@@ -278,6 +301,31 @@ describe('organization settings saves refresh the audit log', () => {
       'org-1',
     ]);
     unmount();
+  });
+
+  it('browser control save invalidates membership and reconciles the audit log page one', async () => {
+    rpc.updateBrowserControl.mockResolvedValue({
+      browserControl: 'allow',
+      browserAllowedOrigins: [],
+    });
+    reconcileFirstPageMock.mockClear();
+    const mounted = await mountWith(() => useSaveOrgBrowserControl('org-1', true), {
+      organizationId: 'org-1',
+      browserControl: 'playwright_only',
+      browserAllowedOrigins: ['https://example.com'],
+    });
+    const invalidate = vi.spyOn(mounted.queryClient, 'invalidateQueries');
+    await pressFire(mounted.renderer);
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length > 0);
+
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(mounted.queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    mounted.unmount();
   });
 
   it('a save with no organization reconciles nothing', async () => {

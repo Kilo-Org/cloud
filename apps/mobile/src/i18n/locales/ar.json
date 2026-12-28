@@ -6073,5 +6073,22 @@
     "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
     "cliSubtitle": "ثبّت Kilo CLI.",
     "allOptions": "عرض جميع خيارات التثبيت"
+  },
+  "organizationBrowserControl": {
+    "title": "التحكم في المتصفح",
+    "permissionDenied": "يمكن لمالكي المؤسسة والمسؤولين فقط تغيير التحكم في المتصفح. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "تعذر تحميل التحكم في المتصفح",
+    "intro": "ما يطبقه عميل Kilo لدى كل عضو عندما يشغّل وكيلٌ متصفحًا. تُمنح الأصول المدرجة هنا حق القراءة والتنفيذ والتنقل دون سؤال العضو.",
+    "unreadableTitle": "إعداد وصول المتصفح المخزّن غير صالح",
+    "unreadableBody": "يفرض كل عميل Kilo وصول المتصفح الخاص بهذه المؤسسة كإيقاف حتى يتم حفظ قيمة صالحة. اختر إعدادًا أدناه واحفظ لإصلاحه.",
+    "accessLabel": "وضع وصول المتصفح",
+    "bundledOnly": "المتصفح المضمّن فقط",
+    "allowDescription": "يختار الأعضاء بين المتصفح المضمّن ومتصفحاتهم الخاصة عبر إضافة المتصفح Kilo.",
+    "bundledOnlyDescription": "يمكن للأعضاء تشغيل المتصفح المضمّن، لكن يتم رفض متصفحاتهم الخاصة عبر إضافة المتصفح Kilo.",
+    "offDescription": "تتم إزالة أدوات المتصفح من عميل Kilo لدى كل عضو.",
+    "allowedOrigins": "الأصول المسموح بها",
+    "allowedOriginsHelp": "أصل واحد في كل سطر، دون مسار أو استعلام. احفظ لتطبيق القائمة على كل عضو.",
+    "invalidOrigin": "ليس أصل http أو https: {{origins}}",
+    "tooManyOrigins": "يمكن السماح بما لا يزيد عن {{max}} من الأصول."
   }
 }

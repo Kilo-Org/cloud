@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "organizationBrowserControl": {
+    "title": "Kiểm soát trình duyệt",
+    "permissionDenied": "Chỉ chủ sở hữu và quản trị viên của tổ chức mới có thể thay đổi kiểm soát trình duyệt. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Không thể tải kiểm soát trình duyệt",
+    "intro": "Điều mà Kilo client của mỗi thành viên áp dụng khi một tác nhân điều khiển trình duyệt. Các origin được liệt kê ở đây được cấp quyền đọc, thao tác và điều hướng mà không hỏi thành viên.",
+    "unreadableTitle": "Cài đặt truy cập trình duyệt đã lưu không hợp lệ",
+    "unreadableBody": "Mọi Kilo client đều thực thi quyền truy cập trình duyệt của tổ chức này ở trạng thái Tắt cho đến khi lưu một giá trị hợp lệ. Chọn một cài đặt bên dưới và lưu để khắc phục.",
+    "accessLabel": "Chế độ truy cập trình duyệt",
+    "bundledOnly": "Chỉ trình duyệt đi kèm",
+    "allowDescription": "Thành viên chọn giữa trình duyệt đi kèm và trình duyệt riêng của họ thông qua tiện ích trình duyệt Kilo.",
+    "bundledOnlyDescription": "Thành viên có thể điều khiển trình duyệt đi kèm, nhưng trình duyệt riêng của họ thông qua tiện ích trình duyệt Kilo sẽ bị từ chối.",
+    "offDescription": "Các công cụ trình duyệt bị xóa khỏi Kilo client của mọi thành viên.",
+    "allowedOrigins": "Origin được phép",
+    "allowedOriginsHelp": "Mỗi dòng một origin, không có đường dẫn hoặc truy vấn. Lưu để áp dụng danh sách cho mọi thành viên.",
+    "invalidOrigin": "Không phải là origin http hoặc https: {{origins}}",
+    "tooManyOrigins": "Có thể cho phép tối đa {{max}} origin."
   }
 }

@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "organizationBrowserControl": {
+    "title": "Selaimen hallinta",
+    "permissionDenied": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa selaimen hallintaa. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Selaimen hallintaa ei voitu ladata",
+    "intro": "Se, mitä jokaisen jäsenen Kilo-asiakas soveltaa, kun agentti ohjaa selainta. Tässä luetellut alkuperät myönnetään lukemiseen, toimimiseen ja siirtymiseen ilman, että jäseneltä kysytään.",
+    "unreadableTitle": "Tallennettu selaimen käyttöoikeusasetus on virheellinen",
+    "unreadableBody": "Jokainen Kilo-asiakas pitää tämän organisaation selainkäytön Pois-tilassa, kunnes kelvollinen arvo tallennetaan. Valitse alla oleva asetus ja tallenna korjataksesi tilanteen.",
+    "accessLabel": "Selaimen käyttöoikeustila",
+    "bundledOnly": "Vain mukana tuleva selain",
+    "allowDescription": "Jäsenet valitsevat mukana tulevan selaimen ja oman selaimensa välillä Kilo-selainlaajennuksen kautta.",
+    "bundledOnlyDescription": "Jäsenet voivat ohjata mukana tulevaa selainta, mutta heidän omat selaimensa Kilo-selainlaajennuksen kautta hylätään.",
+    "offDescription": "Selaintyökalut poistetaan jokaisen jäsenen Kilo-asiakkaasta.",
+    "allowedOrigins": "Sallitut alkuperät",
+    "allowedOriginsHelp": "Yksi alkuperä per rivi, ilman polkua tai kyselyosaa. Tallenna, jotta luettelo otetaan käyttöön jokaiselle jäsenelle.",
+    "invalidOrigin": "Ei ole http- tai https-alkuperä: {{origins}}",
+    "tooManyOrigins": "Enintään {{max}} alkuperää voidaan sallia."
   }
 }

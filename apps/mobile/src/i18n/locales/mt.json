@@ -5979,5 +5979,22 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontroll tal-browser",
+    "permissionDenied": "Is-sidien tal-organizzazzjoni u l-amministraturi biss jistgħu jibdlu l-kontroll tal-browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Il-kontroll tal-browser ma setax jitgħabba",
+    "intro": "Dak li japplika l-klijent Kilo ta' kull membru meta aġent iħaddem browser. L-oriġini elenkati hawn għandhom permess għall-qari, l-azzjoni u n-navigazzjoni mingħajr ma jistaqsu lill-membru.",
+    "unreadableTitle": "L-impostazzjoni maħżuna tal-aċċess għall-browser mhix valida",
+    "unreadableBody": "Kull klijent Kilo japplika l-aċċess tal-browser ta' din l-organizzazzjoni bħala Mitfi sa ma jiġi salvat valur validu. Agħżel impostazzjoni hawn taħt u salva biex issewwiha.",
+    "accessLabel": "Modalità tal-aċċess għall-browser",
+    "bundledOnly": "Il-browser inkluż biss",
+    "allowDescription": "Il-membri jagħżlu bejn il-browser inkluż u l-browser tagħhom stess permezz tal-estensjoni tal-browser Kilo.",
+    "bundledOnlyDescription": "Il-membri jistgħu jħaddmu l-browser inkluż, iżda l-browsers tagħhom stess permezz tal-estensjoni tal-browser Kilo jiġu rrifjutati.",
+    "offDescription": "L-għodod tal-browser jitneħħew mill-klijent Kilo ta' kull membru.",
+    "allowedOrigins": "Oriġini permessi",
+    "allowedOriginsHelp": "Oriġini waħda f'kull linja, mingħajr path jew query. Salva biex tapplika l-lista għal kull membru.",
+    "invalidOrigin": "Mhix oriġini http jew https: {{origins}}",
+    "tooManyOrigins": "Jistgħu jiġu permessi mhux aktar minn {{max}} oriġini."
   }
 }

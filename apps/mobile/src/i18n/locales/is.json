@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "organizationBrowserControl": {
+    "title": "Vafrastýring",
+    "permissionDenied": "Aðeins eigendur og stjórnendur fyrirtækis geta breytt vafrastýringu. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ekki tókst að hlaða vafrastýringu",
+    "intro": "Það sem Kilo-biðlari hvers meðlims notar þegar umboðsmaður stýrir vafra. Upprunar sem taldir eru upp hér fá heimild til að lesa, framkvæma aðgerðir og sigla um án þess að spyrja meðliminn.",
+    "unreadableTitle": "Geymd stilling fyrir vafraaðgang er ógild",
+    "unreadableBody": "Hver Kilo-biðlari framfylgir vafraaðgangi þessa fyrirtækis sem Slökkt þar til gilt gildi er vistað. Veldu stillingu hér að neðan og vistaðu til að laga það.",
+    "accessLabel": "Vafraaðgangshamur",
+    "bundledOnly": "Aðeins innbyggður vafri",
+    "allowDescription": "Meðlimir velja á milli innbyggða vafrans og eigin vafra í gegnum Kilo-vafraviðbótina.",
+    "bundledOnlyDescription": "Meðlimir geta stýrt innbyggða vafranum, en hafnað er þeirra eigin vöfrum í gegnum Kilo-vafraviðbótina.",
+    "offDescription": "Vafratól eru fjarlægð úr Kilo-biðlara hvers meðlims.",
+    "allowedOrigins": "Leyfðir upprunar",
+    "allowedOriginsHelp": "Einn uppruni í hverri línu, án slóðar eða fyrirspurnar. Vistaðu til að nota listann fyrir alla meðlimi.",
+    "invalidOrigin": "Ekki http- eða https-uppruni: {{origins}}",
+    "tooManyOrigins": "Má leyfa að hámarki {{max}} uppruna."
   }
 }

@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "organizationBrowserControl": {
+    "title": "To'annoo biraawsarii",
+    "permissionDenied": "Abbootii dhaabbataa fi bulchitoonni qofti to'annoo biraawsarii jijjiiruu danda'u. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "To'annoon biraawsarii fe'uu hin dandeenye",
+    "intro": "Wanti Kilo client miseensa hunda hojiirra oolu yeroo ageentiin biraawsarii oofu. Maddawwan asitti tarreeffaman dubbisuu, gochuu fi naavigeeruuf miseensa gaafachuu malee eeyyamaniiru.",
+    "unreadableTitle": "Qindaa'inni eeyyama biraawsarii kuufame sirrii hin taane",
+    "unreadableBody": "Kilo client hunda eeyyama biraawsarii dhaabbata kanaa akka Off hojiirra oolcha hanga gatii sirrii tokko kuufamuutti. Qindaa'ina gaditti filadhuutii sirreessuuf kuufi.",
+    "accessLabel": "Haala eeyyama biraawsarii",
+    "bundledOnly": "Biraawsarii waliin dhufu qofa",
+    "allowDescription": "Miseensonni biraawsarii waliin dhufu fi biraawsarii isaanii karaa extenshinii biraawsarii Kilo gidduu filatu.",
+    "bundledOnlyDescription": "Miseensonni biraawsarii waliin dhufu oofuu danda'u, garuu biraawsaroonni isaanii karaa extenshinii biraawsarii Kilo hin eeyyamamu.",
+    "offDescription": "Meeshaaleen biraawsarii Kilo client miseensa hunda irraa haqamu.",
+    "allowedOrigins": "Maddawwan eeyyamaman",
+    "allowedOriginsHelp": "Sarara tokko irratti madda tokko, path ykn query malee. Tarreeffama miseensa hunda irratti hojiirra oolchuuf kuufi.",
+    "invalidOrigin": "Madda http ykn https hin taane: {{origins}}",
+    "tooManyOrigins": "Maddawwan {{max}} ol hin taane eeyyamamuu danda'u."
   }
 }

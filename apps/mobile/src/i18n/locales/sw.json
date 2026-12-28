@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "organizationBrowserControl": {
+    "title": "Udhibiti wa kivinjari",
+    "permissionDenied": "Wamiliki na wasimamizi wa shirika pekee ndio wanaweza kubadilisha udhibiti wa kivinjari. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Udhibiti wa kivinjari haukuweza kupakiwa",
+    "intro": "Kile ambacho mteja wa Kilo wa kila mwanachama hutumia wakati wakala anaendesha kivinjari. Vyanzo vilivyoorodheshwa hapa vinaruhusiwa kusoma, kutenda, na kuvinjari bila kumuuliza mwanachama.",
+    "unreadableTitle": "Mpangilio wa ufikiaji wa kivinjari uliohifadhiwa si sahihi",
+    "unreadableBody": "Kila mteja wa Kilo hutekeleza ufikiaji wa kivinjari wa shirika hili kama Zima hadi thamani halali ihifadhiwe. Chagua mpangilio hapa chini na uhifadhi ili kuurekebisha.",
+    "accessLabel": "Hali ya ufikiaji wa kivinjari",
+    "bundledOnly": "Kivinjari kilichojumuishwa pekee",
+    "allowDescription": "Wanachama huchagua kati ya kivinjari kilichojumuishwa na kivinjari chao wenyewe kupitia kiendelezi cha kivinjari cha Kilo.",
+    "bundledOnlyDescription": "Wanachama wanaweza kuendesha kivinjari kilichojumuishwa, lakini vivinjari vyao wenyewe kupitia kiendelezi cha kivinjari cha Kilo vinakataliwa.",
+    "offDescription": "Zana za kivinjari huondolewa kutoka kwa mteja wa Kilo wa kila mwanachama.",
+    "allowedOrigins": "Vyanzo vinavyoruhusiwa",
+    "allowedOriginsHelp": "Chanzo kimoja kwa kila mstari, bila njia au hoja. Hifadhi ili kutumia orodha kwa kila mwanachama.",
+    "invalidOrigin": "Si chanzo cha http au https: {{origins}}",
+    "tooManyOrigins": "Vyanzo visivyozidi {{max}} vinaweza kuruhusiwa."
   }
 }

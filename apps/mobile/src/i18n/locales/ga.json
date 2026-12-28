@@ -5979,5 +5979,22 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "organizationBrowserControl": {
+    "title": "Rialú brabhsálaí",
+    "permissionDenied": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta rialú brabhsálaí a athrú. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Níorbh fhéidir rialú brabhsálaí a lódáil",
+    "intro": "An rud a chuireann cliant Kilo gach comhalta i bhfeidhm nuair a thiomáineann gníomhaire brabhsálaí. Tugtar cead do na bunúis atá liostaithe anseo chun léamh, gníomhú agus nascleanúint gan fiafraí den chomhalta.",
+    "unreadableTitle": "Tá an socrú rochtana brabhsálaí stóráilte neamhbhailí",
+    "unreadableBody": "Cuireann gach cliant Kilo rochtain brabhsálaí na heagraíochta seo i bhfeidhm mar Mhúchta go dtí go sábháiltear luach bailí. Roghnaigh socrú thíos agus sábháil chun é a dheisiú.",
+    "accessLabel": "Mód rochtana brabhsálaí",
+    "bundledOnly": "Brabhsálaí pacáistithe amháin",
+    "allowDescription": "Roghnaíonn comhaltaí idir an brabhsálaí pacáistithe agus a mbrabhsálaí féin trí shíneadh brabhsálaí Kilo.",
+    "bundledOnlyDescription": "Is féidir le comhaltaí an brabhsálaí pacáistithe a thiomáint, ach diúltaítear dá mbrabhsálaithe féin trí shíneadh brabhsálaí Kilo.",
+    "offDescription": "Baintear uirlisí brabhsálaí as cliant Kilo gach comhalta.",
+    "allowedOrigins": "Bunúis cheadaithe",
+    "allowedOriginsHelp": "Bunús amháin ar gach líne, gan cosán ná ceist. Sábháil chun an liosta a chur i bhfeidhm ar gach comhalta.",
+    "invalidOrigin": "Ní bunús http ná https é: {{origins}}",
+    "tooManyOrigins": "Ní féidir níos mó ná {{max}} bunús a cheadú."
   }
 }

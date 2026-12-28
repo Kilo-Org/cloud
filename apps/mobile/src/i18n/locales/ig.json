@@ -5615,5 +5615,22 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "organizationBrowserControl": {
+    "title": "Njikwa ihe nchọgharị",
+    "permissionDenied": "Naanị ndị nwe nzukọ na ndị nchịkwa nwere ike ịgbanwe njikwa ihe nchọgharị. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Enweghị ike ibudata njikwa ihe nchọgharị",
+    "intro": "Ihe Kilo klaịent nke onye otu ọ bụla na-etinye mgbe onye ọrụ na-akwọ ihe nchọgharị. A na-enye origin ndị e depụtara ebe a ikike maka ịgụ, ime ihe, na ịgagharị na-enweghị ịjụ onye otu ahụ.",
+    "unreadableTitle": "Ntọala nnweta ihe nchọgharị echekwara ezighi ezi",
+    "unreadableBody": "Kilo klaịent ọ bụla na-amanye nnweta ihe nchọgharị nke nzukọ a ka ọ bụrụ Gbanyụọ ruo mgbe echekwara uru ziri ezi. Họrọ ntọala n'okpuru wee chekwaa iji mezie ya.",
+    "accessLabel": "Ụdị nnweta ihe nchọgharị",
+    "bundledOnly": "Naanị ihe nchọgharị agbakwunyere",
+    "allowDescription": "Ndị otu na-ahọrọ n'etiti ihe nchọgharị agbakwunyere na nke ha site na ndọtị ihe nchọgharị Kilo.",
+    "bundledOnlyDescription": "Ndị otu nwere ike ịkwọ ihe nchọgharị agbakwunyere, mana a na-ajụ ihe nchọgharị nke ha site na ndọtị ihe nchọgharị Kilo.",
+    "offDescription": "A na-ewepụ ngwa ihe nchọgharị na Kilo klaịent nke onye otu ọ bụla.",
+    "allowedOrigins": "Origin anabatara",
+    "allowedOriginsHelp": "Otu origin n'otu ahịrị, na-enweghị ụzọ ma ọ bụ ajụjụ. Chekwaa iji tinye ndepụta ahụ na onye otu ọ bụla.",
+    "invalidOrigin": "Ọ bụghị origin http ma ọ bụ https: {{origins}}",
+    "tooManyOrigins": "Enwere ike ịnabata origin karịaghị {{max}}."
   }
 }

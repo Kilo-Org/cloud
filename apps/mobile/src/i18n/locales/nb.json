@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installasjonsalternativer"
+  },
+  "organizationBrowserControl": {
+    "title": "Nettleserkontroll",
+    "permissionDenied": "Bare eiere og administratorer av organisasjonen kan endre nettleserkontrollen. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Nettleserkontrollen kunne ikke lastes",
+    "intro": "Dette er det hvert medlems Kilo-klient bruker når en agent styrer en nettleser. Opprinnelsene som er oppført her, gis tillatelse til å lese, utføre handlinger og navigere uten å spørre medlemmet.",
+    "unreadableTitle": "Lagret innstilling for nettlesertilgang er ugyldig",
+    "unreadableBody": "Hver Kilo-klient håndhever denne organisasjonens nettlesertilgang som Av inntil en gyldig verdi er lagret. Velg en innstilling nedenfor og lagre for å reparere den.",
+    "accessLabel": "Modus for nettlesertilgang",
+    "bundledOnly": "Bare innebygd nettleser",
+    "allowDescription": "Medlemmer velger mellom den innebygde nettleseren og sin egen nettleser via Kilo-nettleserutvidelsen.",
+    "bundledOnlyDescription": "Medlemmer kan styre den innebygde nettleseren, men egne nettlesere via Kilo-nettleserutvidelsen avvises.",
+    "offDescription": "Nettleserverktøy fjernes fra hvert medlems Kilo-klient.",
+    "allowedOrigins": "Tillatte opprinnelser",
+    "allowedOriginsHelp": "Én opprinnelse per linje, uten bane eller spørring. Lagre for å bruke listen for alle medlemmer.",
+    "invalidOrigin": "Ikke en http- eller https-opprinnelse: {{origins}}",
+    "tooManyOrigins": "Det kan tillates maksimalt {{max}} opprinnelser."
   }
 }

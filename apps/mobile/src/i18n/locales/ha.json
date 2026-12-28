@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "organizationBrowserControl": {
+    "title": "Sarrafa burauza",
+    "permissionDenied": "Masu mallakar ƙungiyar da masu gudanarwa ne kawai za su iya canza sarrafa burauza. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ba a iya loda sarrafa burauza ba",
+    "intro": "Abin da kowane abokin ciniki na Kilo na memba yake aiwatarwa lokacin da wakili ke tuka burauza. Asalin da aka jera a nan ana ba su izini don karantawa, yin aiki, da kewayawa ba tare da tambayar memba ba.",
+    "unreadableTitle": "Saitin damar burauza da aka ajiye ba shi da inganci",
+    "unreadableBody": "Kowane abokin ciniki na Kilo yana tilasta damar burauza na wannan ƙungiya a matsayin Kashe har sai an ajiye ingantaccen ƙima. Zaɓi saiti a ƙasa ka kuma ajiye don gyara shi.",
+    "accessLabel": "Yanayin damar burauza",
+    "bundledOnly": "Burauzar da aka haɗa kawai",
+    "allowDescription": "Memba suna zaɓe tsakanin burauzar da aka haɗa da burauzarsu ta hanyar ƙarin burauza na Kilo.",
+    "bundledOnlyDescription": "Memba za su iya tuƙa burauzar da aka haɗa, amma ba a yarda da burauzarsu ta hanyar ƙarin burauza na Kilo ba.",
+    "offDescription": "Ana cire kayan aikin burauza daga abokin ciniki na Kilo na kowane memba.",
+    "allowedOrigins": "Asalin da aka ba izini",
+    "allowedOriginsHelp": "Asali ɗaya a kowane layi, ba tare da hanya ko tambaya ba. Ajiye don aiwatar da jerin ga kowane memba.",
+    "invalidOrigin": "Ba asalin http ko https ba: {{origins}}",
+    "tooManyOrigins": "Ana iya ba da izini ga asalin {{max}} a mafi yawa."
   }
 }

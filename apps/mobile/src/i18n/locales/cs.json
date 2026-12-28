@@ -5885,5 +5885,22 @@
     "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code pro IDE JetBrains.",
     "cliSubtitle": "Nainstalujte Kilo CLI.",
     "allOptions": "Zobrazit všechny možnosti instalace"
+  },
+  "organizationBrowserControl": {
+    "title": "Ovládání prohlížeče",
+    "permissionDenied": "Pouze vlastníci a správci organizace mohou měnit ovládání prohlížeče. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ovládání prohlížeče se nepodařilo načíst",
+    "intro": "Co každý klient Kilo každého člena uplatňuje, když agent ovládá prohlížeč. Zde uvedené původy jsou povoleny pro čtení, akce a navigaci bez dotazování člena.",
+    "unreadableTitle": "Uložené nastavení přístupu k prohlížeči je neplatné",
+    "unreadableBody": "Každý klient Kilo vynucuje přístup k prohlížeči této organizace jako Vypnuto, dokud není uložena platná hodnota. Vyberte níže nastavení a uložte ho, čímž to opravíte.",
+    "accessLabel": "Režim přístupu k prohlížeči",
+    "bundledOnly": "Pouze vestavěný prohlížeč",
+    "allowDescription": "Členové volí mezi vestavěným prohlížečem a vlastním prohlížečem prostřednictvím rozšíření prohlížeče Kilo.",
+    "bundledOnlyDescription": "Členové mohou ovládat vestavěný prohlížeč, ale jejich vlastní prohlížeče prostřednictvím rozšíření prohlížeče Kilo jsou odmítnuty.",
+    "offDescription": "Nástroje prohlížeče jsou odstraněny z klientského programu Kilo každého člena.",
+    "allowedOrigins": "Povolené původy",
+    "allowedOriginsHelp": "Jeden původ na řádek, bez cesty nebo dotazu. Uložte, aby se seznam použil pro každého člena.",
+    "invalidOrigin": "Není původem http ani https: {{origins}}",
+    "tooManyOrigins": "Lze povolit nejvýše {{max}} původů."
   }
 }

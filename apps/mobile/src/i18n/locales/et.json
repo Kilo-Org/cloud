@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "organizationBrowserControl": {
+    "title": "Brauseri juhtimine",
+    "permissionDenied": "Ainult organisatsiooni omanikud ja administraatorid saavad brauseri juhtimist muuta. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauseri juhtimist ei õnnestunud laadida",
+    "intro": "Mida iga liikme Kilo klient rakendab, kui agent juhib brauserit. Siin loetletud päritoludele antakse lugemise, toimimise ja navigeerimise luba ilma liikmelt küsimata.",
+    "unreadableTitle": "Salvestatud brauseri juurdepääsu säte on vigane",
+    "unreadableBody": "Iga Kilo klient kohaldab selle organisatsiooni brauseri juurdepääsu väärtusena Väljas, kuni salvestatakse kehtiv väärtus. Valige allpool seade ja salvestage see parandamiseks.",
+    "accessLabel": "Brauseri juurdepääsurežiim",
+    "bundledOnly": "Ainult kaasapakitud brauser",
+    "allowDescription": "Liikmed valivad kaasapakitud brauseri ja oma brauseri vahel Kilo brauserilaienduse kaudu.",
+    "bundledOnlyDescription": "Liikmed saavad juhtida kaasapakitud brauserit, kuid nende endi brausereid Kilo brauserilaienduse kaudu ei lubata.",
+    "offDescription": "Brauseritööriistad eemaldatakse iga liikme Kilo kliendist.",
+    "allowedOrigins": "Lubatud päritolud",
+    "allowedOriginsHelp": "Üks päritolu rea kohta, ilma tee või päringuosata. Salvestage, et rakendada loendit igale liikmele.",
+    "invalidOrigin": "Ei ole http või https päritolu: {{origins}}",
+    "tooManyOrigins": "Lubada saab kõige rohkem {{max}} päritolu."
   }
 }

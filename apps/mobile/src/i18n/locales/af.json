@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "organizationBrowserControl": {
+    "title": "Blaaierbeheer",
+    "permissionDenied": "Slegs organisasie-eienaars en administrateurs kan blaaierbeheer verander. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Blaaierbeheer kon nie gelaai word nie",
+    "intro": "Wat elke lid se Kilo-kliënt toepas wanneer 'n agent 'n blaaier bestuur. Oorspronge wat hier gelys is, word toegestaan vir lees, optree en navigeer sonder om die lid te vra.",
+    "unreadableTitle": "Gestoorde instelling vir blaaierstoegang is ongeldig",
+    "unreadableBody": "Elke Kilo-kliënt handhaaf hierdie organisasie se blaaierstoegang as Af totdat 'n geldige waarde gestoor word. Kies 'n instelling hieronder en stoor om dit te herstel.",
+    "accessLabel": "Blaaierstoegangmodus",
+    "bundledOnly": "Slegs meegeleverde blaaier",
+    "allowDescription": "Lede kies tussen die meegeleverde blaaier en hul eie blaaier via die Kilo-blaaieruitbreiding.",
+    "bundledOnlyDescription": "Lede kan die meegeleverde blaaier bestuur, maar hul eie blaaiers via die Kilo-blaaieruitbreiding word geweier.",
+    "offDescription": "Blaaiergereedskap word uit elke lid se Kilo-kliënt verwyder.",
+    "allowedOrigins": "Toegelate oorspronge",
+    "allowedOriginsHelp": "Een oorsprong per reël, sonder 'n pad of navraag. Stoor om die lys op elke lid toe te pas.",
+    "invalidOrigin": "Nie 'n http- of https-oorsprong nie: {{origins}}",
+    "tooManyOrigins": "Hoogstens {{max}} oorspronge kan toegelaat word."
   }
 }

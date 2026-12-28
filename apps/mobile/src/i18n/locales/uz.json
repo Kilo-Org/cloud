@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "organizationBrowserControl": {
+    "title": "Brauzer boshqaruvi",
+    "permissionDenied": "Brauzer boshqaruvini faqat tashkilot egalari va administratorlar o'zgartira oladi. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauzer boshqaruvi yuklanmadi",
+    "intro": "Agent brauzerni boshqarganda har bir a'zoning Kilo mijozi qo'llaydigan qoidalar. Bu yerda keltirilgan originlar a'zodan so'ramasdan o'qish, harakat qilish va navigatsiya qilish uchun ruxsat etiladi.",
+    "unreadableTitle": "Saqlangan brauzerga kirish sozlamasi yaroqsiz",
+    "unreadableBody": "Har bir Kilo mijozi ushbu tashkilotning brauzerga kirishini to'g'ri qiymat saqlanmaguncha O'chirilgan deb qo'llaydi. Uni tuzatish uchun quyidagi sozlamani tanlang va saqlang.",
+    "accessLabel": "Brauzerga kirish rejimi",
+    "bundledOnly": "Faqat biriktirilgan brauzer",
+    "allowDescription": "A'zolar biriktirilgan brauzer va Kilo brauzer kengaytmasi orqali o'z brauzerlari o'rtasida tanlaydi.",
+    "bundledOnlyDescription": "A'zolar biriktirilgan brauzerni boshqarishi mumkin, ammo Kilo brauzer kengaytmasi orqali o'z brauzerlariga kirish rad etiladi.",
+    "offDescription": "Brauzer vositalari har bir a'zoning Kilo mijozidan olib tashlanadi.",
+    "allowedOrigins": "Ruxsat etilgan originlar",
+    "allowedOriginsHelp": "Har qatorda bitta origin, yo'l yoki so'rovsiz. Ro'yxatni har bir a'zoga qo'llash uchun saqlang.",
+    "invalidOrigin": "http yoki https origin emas: {{origins}}",
+    "tooManyOrigins": "Ko'pi bilan {{max}} ta originga ruxsat berilishi mumkin."
   }
 }

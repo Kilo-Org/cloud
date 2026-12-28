@@ -10,6 +10,7 @@ import { type Href } from 'expo-router';
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
   Cpu,
+  Globe,
   KeyRound,
   LineChart,
   Lock,
@@ -43,9 +44,9 @@ import { WEB_BASE_URL } from '@/lib/config';
  * - Email preferences is a card with no shell page, so it has no row: the
  *   dashboard is a billing surface.
  *
- * Usage, the audit log, request logs, Model Access, guardrails, custom modes,
- * groups and BYOK are the areas the app reads and writes itself, so their rows
- * open the app's own screens instead of a page. Usage is visible to every
+ * Usage, the audit log, request logs, Model Access, guardrails, Browser control,
+ * custom modes, groups and BYOK are the areas the app reads and writes itself,
+ * so their rows open the app's own screens instead of a page. Usage is visible to every
  * member, as on the web sidebar, and its row names the viewer's own usage for a
  * role the server answers self-scoped; Auto routing replaces Model Access on
  * non-enterprise organizations and is visible to every member there (read-only
@@ -55,7 +56,8 @@ import { WEB_BASE_URL } from '@/lib/config';
  * billing-role gate, which their procedures apply too; Model Access takes the
  * sidebar's billing-role gate on the enterprise plan;
  * guardrails take `owner`/`admin` and the organization's Kilo Encrypt setting,
- * which the guardrails procedure enforces; custom modes take no gate, which is
+ * which the guardrails procedure enforces; Browser control takes `owner`/`admin`,
+ * which its update procedure enforces; custom modes take no gate, which is
  * the gate their page has. BYOK additionally opens the app's own provider-keys
  * screen with the organization's scope.
  *
@@ -96,6 +98,7 @@ type OrgInAppSettingsArea =
   | 'requestLogs'
   | 'providersAndModels'
   | 'guardrails'
+  | 'browserControl'
   | 'byok';
 
 export type OrgInAppSettingsRow = Readonly<{
@@ -249,6 +252,14 @@ const IN_APP_ROW_SPECS: readonly OrgInAppSettingsRowSpec[] = [
     href: () => '/(app)/(tabs)/(3_profile)/organization/guardrails',
     visible: gate => canManageOrganization(gate.role) && gate.guardrailsEnabled === true,
   },
+  // Browser control: owners and admins configure browser automation policy,
+  // which the update procedure enforces too.
+  {
+    area: 'browserControl',
+    icon: Globe,
+    href: () => '/(app)/(tabs)/(3_profile)/organization/browser-control',
+    visible: gate => canManageOrganization(gate.role),
+  },
   // BYOK: the sidebar's billing-role gate, and the app's own provider-keys
   // screen with this organization's scope.
   {
@@ -271,6 +282,7 @@ const IN_APP_TITLE_KEYS = {
   // Guardrails opens the app's own AI Guardrails screen, so this row reads
   // that screen's title: the hub and the screen one tap away name it alike.
   guardrails: 'organizationGuardrails.title',
+  browserControl: 'organizationBrowserControl.title',
   byok: 'organization.settingsOnWeb.byok',
 } satisfies Record<OrgInAppSettingsArea, string>;
 

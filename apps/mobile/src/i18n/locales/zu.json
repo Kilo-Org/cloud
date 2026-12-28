@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "organizationBrowserControl": {
+    "title": "Ukulawulwa kwesiphequluli",
+    "permissionDenied": "Abanikazi bezinhlangano nabaphathi kuphela abangashintsha ukulawulwa kwesiphequluli. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ukulawulwa kwesiphequluli akukwazanga ukulayisha",
+    "intro": "Lokho iklayenti le-Kilo lomlungu ngamunye elikusebenzisayo lapho i-agent iqhuba isiphequluli. Ama-origin asohlwini lapha anikezwe ukufunda, ukwenza, nokuzulazula ngaphandle kokubuza ilungu.",
+    "unreadableTitle": "Isilungiselelo esigciniwe sokufinyelela kwesiphequluli asivumelekile",
+    "unreadableBody": "Iklayenti le-Kilo ngalinye liphoqelela ukufinyelela kwesiphequluli kwale nhlangano njenge-Off kuze kugcinwe inani elivumelekile. Khetha isilungiselelo esingezansi bese ugcina ukuze ulilungise.",
+    "accessLabel": "Imodi yokufinyelela kwesiphequluli",
+    "bundledOnly": "Isiphequluli esifakiwe kuphela",
+    "allowDescription": "Amalungu akhetha phakathi kwesiphequluli esifakiwe nesiphequluli sawo ngokusebenzisa isandiso sesiphequluli se-Kilo.",
+    "bundledOnlyDescription": "Amalungu angaghuba isiphequluli esifakiwe, kodwa iziphequluli zawo ngokusebenzisa isandiso sesiphequluli se-Kilo ziyenqatshwa.",
+    "offDescription": "Amathuluzi esiphequluli asuswa kuklayenti le-Kilo lomlungu ngamunye.",
+    "allowedOrigins": "Ama-origin avunyelwe",
+    "allowedOriginsHelp": "I-origin eyodwa kumugqa ngamunye, ngaphandle kwendlela noma i-query. Gcina ukuze usebenzise uhlu kumlungu ngamunye.",
+    "invalidOrigin": "Akuyona i-origin ye-http noma ye-https: {{origins}}",
+    "tooManyOrigins": "Kungavunyelwa ama-origin angafika ku-{{max}}."
   }
 }

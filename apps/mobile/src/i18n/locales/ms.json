@@ -5611,5 +5611,22 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "organizationBrowserControl": {
+    "title": "Kawalan pelayar",
+    "permissionDenied": "Hanya pemilik dan pentadbir organisasi boleh mengubah kawalan pelayar. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kawalan pelayar tidak dapat dimuatkan",
+    "intro": "Apa yang digunakan oleh klien Kilo setiap ahli apabila ejen mengendalikan pelayar. Asal yang disenaraikan di sini diberi kebenaran untuk membaca, bertindak dan menavigasi tanpa bertanya kepada ahli.",
+    "unreadableTitle": "Tetapan akses pelayar yang disimpan tidak sah",
+    "unreadableBody": "Setiap klien Kilo menguatkuasakan akses pelayar organisasi ini sebagai Mati sehingga nilai yang sah disimpan. Pilih tetapan di bawah dan simpan untuk membaikinya.",
+    "accessLabel": "Mod akses pelayar",
+    "bundledOnly": "Pelayar terbundel sahaja",
+    "allowDescription": "Ahli memilih antara pelayar terbundel dan pelayar mereka sendiri melalui sambungan pelayar Kilo.",
+    "bundledOnlyDescription": "Ahli boleh mengendalikan pelayar terbundel, tetapi pelayar mereka sendiri melalui sambungan pelayar Kilo ditolak.",
+    "offDescription": "Alat pelayar dialih keluar daripada klien Kilo setiap ahli.",
+    "allowedOrigins": "Asal yang dibenarkan",
+    "allowedOriginsHelp": "Satu asal setiap baris, tanpa laluan atau kueri. Simpan untuk mengenakan senarai ini pada setiap ahli.",
+    "invalidOrigin": "Bukan asal http atau https: {{origins}}",
+    "tooManyOrigins": "Paling banyak {{max}} asal boleh dibenarkan."
   }
 }

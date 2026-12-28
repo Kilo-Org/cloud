@@ -5697,5 +5697,22 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "organizationBrowserControl": {
+    "title": "Brauzer nəzarəti",
+    "permissionDenied": "Yalnız təşkilat sahibləri və administratorlar brauzer nəzarətini dəyişə bilər. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Brauzer nəzarəti yüklənə bilmədi",
+    "intro": "Agent brauzeri idarə etdikdə hər üzvün Kilo müştərisinin tətbiq etdikləri. Burada sadalanan mənşələr üzvə soruşmadan oxumaq, hərəkət etmək və naviqasiya etmək üçün icazəlidir.",
+    "unreadableTitle": "Saxlanılan brauzer giriş ayarı etibarsızdır",
+    "unreadableBody": "Etibarlı dəyər saxlanılana qədər hər Kilo müştərisi bu təşkilatın brauzer girişini Söndürülmüş kimi tətbiq edir. Onu düzəltmək üçün aşağıdan ayar seçin və saxlayın.",
+    "accessLabel": "Brauzer giriş rejimi",
+    "bundledOnly": "Yalnız daxili brauzer",
+    "allowDescription": "Üzvlər daxili brauzerlə Kilo brauzer genişlənməsi vasitəsilə öz brauzerləri arasında seçim edir.",
+    "bundledOnlyDescription": "Üzvlər daxili brauzeri idarə edə bilər, lakin Kilo brauzer genişlənməsi vasitəsilə öz brauzerləri rədd edilir.",
+    "offDescription": "Brauzer alətləri hər üzvün Kilo müştərisindən çıxarılır.",
+    "allowedOrigins": "İcazə verilmiş mənşələr",
+    "allowedOriginsHelp": "Hər sətirdə bir mənşə, yol və sorğu olmadan. Siyahını hər üzvə tətbiq etmək üçün saxlayın.",
+    "invalidOrigin": "http və ya https mənşəyi deyil: {{origins}}",
+    "tooManyOrigins": "Ən çox {{max}} mənşəyə icazə verilə bilər."
   }
 }

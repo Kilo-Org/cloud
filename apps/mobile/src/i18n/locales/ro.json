@@ -5791,5 +5791,22 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "organizationBrowserControl": {
+    "title": "Controlul browserului",
+    "permissionDenied": "Doar proprietarii și administratorii organizației pot schimba controlul browserului. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Controlul browserului nu s-a putut încărca",
+    "intro": "Ce aplică clientul Kilo al fiecărui membru atunci când un agent controlează un browser. Originile listate aici sunt permise pentru citire, acțiune și navigare fără a întreba membrul.",
+    "unreadableTitle": "Setarea stocată pentru accesul la browser este invalidă",
+    "unreadableBody": "Fiecare client Kilo impune accesul la browser al acestei organizații ca Dezactivat până când este salvată o valoare validă. Alege o setare de mai jos și salvează pentru a o repara.",
+    "accessLabel": "Mod de acces la browser",
+    "bundledOnly": "Doar browserul inclus",
+    "allowDescription": "Membrii aleg între browserul inclus și propriul browser prin extensia Kilo pentru browser.",
+    "bundledOnlyDescription": "Membrii pot controla browserul inclus, dar propriile browsere prin extensia Kilo pentru browser sunt refuzate.",
+    "offDescription": "Instrumentele de browser sunt eliminate din clientul Kilo al fiecărui membru.",
+    "allowedOrigins": "Origini permise",
+    "allowedOriginsHelp": "O origine pe linie, fără cale sau interogare. Salvează pentru a aplica lista fiecărui membru.",
+    "invalidOrigin": "Nu este o origine http sau https: {{origins}}",
+    "tooManyOrigins": "Pot fi permise cel mult {{max}} origini."
   }
 }

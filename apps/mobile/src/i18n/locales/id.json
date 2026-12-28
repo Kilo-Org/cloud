@@ -5613,5 +5613,22 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "organizationBrowserControl": {
+    "title": "Kontrol browser",
+    "permissionDenied": "Hanya pemilik dan admin organisasi yang dapat mengubah kontrol browser. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Kontrol browser tidak dapat dimuat",
+    "intro": "Apa yang diterapkan setiap klien Kilo milik anggota saat agen mengendalikan browser. Origin yang tercantum di sini diizinkan untuk membaca, bertindak, dan menavigasi tanpa bertanya kepada anggota.",
+    "unreadableTitle": "Setelan akses browser yang tersimpan tidak valid",
+    "unreadableBody": "Setiap klien Kilo menerapkan akses browser organisasi ini sebagai Nonaktif hingga nilai yang valid disimpan. Pilih setelan di bawah dan simpan untuk memperbaikinya.",
+    "accessLabel": "Mode akses browser",
+    "bundledOnly": "Hanya browser bawaan",
+    "allowDescription": "Anggota memilih antara browser bawaan dan browser mereka sendiri melalui ekstensi browser Kilo.",
+    "bundledOnlyDescription": "Anggota dapat mengendalikan browser bawaan, tetapi browser mereka sendiri melalui ekstensi browser Kilo ditolak.",
+    "offDescription": "Alat browser dihapus dari klien Kilo setiap anggota.",
+    "allowedOrigins": "Origin yang diizinkan",
+    "allowedOriginsHelp": "Satu origin per baris, tanpa path atau query. Simpan untuk menerapkan daftar ke setiap anggota.",
+    "invalidOrigin": "Bukan origin http atau https: {{origins}}",
+    "tooManyOrigins": "Paling banyak {{max}} origin yang dapat diizinkan."
   }
 }

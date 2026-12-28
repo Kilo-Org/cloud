@@ -5617,5 +5617,22 @@
     "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
     "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
     "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
+  },
+  "organizationBrowserControl": {
+    "title": "Ìṣàkóso aṣàwákiri",
+    "permissionDenied": "Àwọn olóhun àjọ àti àwọn alábòójútó nìkan ni wọ́n lè yí ìṣàkóso aṣàwákiri padà. $t(organization.boundary.accessDeniedDescription)",
+    "loadError": "Ìṣàkóso aṣàwákiri kò lè gbé wọlé",
+    "intro": "Ohun tí kíláìàntì Kilo ti gbogbo ọmọ ẹgbẹ́ ń lo nígbà tí aṣojú kan ń darí aṣàwákiri. Àwọn orírun tí a ṣe àkọsílẹ̀ níbí ni a fún ní àṣẹ fún kíkà, ṣíṣe ìgbésẹ̀, àti rírìn kiri láìbèèrè lọ́wọ́ ọmọ ẹgbẹ́.",
+    "unreadableTitle": "Ètò ìráyè aṣàwákiri tí a fipamọ́ kò tọ́",
+    "unreadableBody": "Gbogbo kíláìàntì Kilo ń fi ìráyè aṣàwákiri àjọ yìí ṣiṣẹ́ bí Pípa títí dé ìgbà tí a bá fipamọ́ iye tó tọ́. Yan ètò kan ní ìsàlẹ̀ kí o sì fipamọ́ láti ṣe àtúnṣe rẹ̀.",
+    "accessLabel": "Ìpò ìráyè aṣàwákiri",
+    "bundledOnly": "Aṣàwákiri tí a kó pọ̀ nìkan",
+    "allowDescription": "Àwọn ọmọ ẹgbẹ́ ń yan láàrin aṣàwákiri tí a kó pọ̀ àti aṣàwákiri tiwọn nípasẹ̀ àfikún aṣàwákiri Kilo.",
+    "bundledOnlyDescription": "Àwọn ọmọ ẹgbẹ́ lè darí aṣàwákiri tí a kó pọ̀, ṣùgbọ́n a kọ̀ àwọn aṣàwákiri tiwọn nípasẹ̀ àfikún aṣàwákiri Kilo.",
+    "offDescription": "A yọ àwọn irinṣẹ́ aṣàwákiri kúrò ní kíláìàntì Kilo ti gbogbo ọmọ ẹgbẹ́.",
+    "allowedOrigins": "Àwọn orírun tí a gbà",
+    "allowedOriginsHelp": "Orírun kan ní ìlà kan, láìsí ọ̀nà tàbí ìbéèrè. Fipamọ́ láti lo àkọsílẹ̀ náà sí gbogbo ọmọ ẹgbẹ́.",
+    "invalidOrigin": "Kì í ṣe orírun http tàbí https: {{origins}}",
+    "tooManyOrigins": "A lè gbà orírun tí ó pọ̀ jùlọ {{max}}."
   }
 }

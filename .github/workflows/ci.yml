@@ -3387,7 +3387,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    uses: ./.github/workflows/uts-production-migrations.yml
+    uses: $/.github/workflows/uts-production-migrations.yml
 
   # The full mode owns the mobile and extension suites; their own main push runs
   # stand down while the deploy gate enforces.
@@ -3397,7 +3397,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: ./.github/workflows/kilo-app-ci.yml
+    uses: $/.github/workflows/kilo-app-ci.yml
     with:
       force_full: true
 
@@ -3408,7 +3408,7 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
-    uses: ./.github/workflows/extension-ci.yml
+    uses: $/.github/workflows/extension-ci.yml
     with:
       force_full: true
 
@@ -3465,7 +3465,7 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
       - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
+        uses: $/.github/actions/pnpm-store
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0

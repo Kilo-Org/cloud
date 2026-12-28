@@ -6704,7 +6704,7 @@ test('the full mode runs both sibling suites once, read-only and without secrets
       needs: 'changes',
       if: "needs.changes.outputs.force_full == 'true'",
       permissions,
-      uses: `./.github/workflows/${file}`,
+      uses: `$/.github/workflows/${file}`,
       with: { force_full: true },
     });
     const called = workflows[file];

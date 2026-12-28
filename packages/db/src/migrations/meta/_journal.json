@@ -4208,6 +4208,13 @@
       "when": 1798430465640,
       "tag": "0600_environment_network_secret_retirement_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 601,
+      "version": "7",
+      "when": 1798431465640,
+      "tag": "0601_uts_auth_import_handoffs_cleanup_indexes",
+      "breakpoints": true
     }
   ]
 }

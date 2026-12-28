@@ -15996,6 +15996,28 @@ export const uts_auth_import_handoffs = web_uts_import_schema.table(
       table.receipt_method,
       table.receipt_at
     ),
+    index('IDX_uts_auth_import_handoffs_observation_cleanup')
+      .on(table.expires_at)
+      .where(
+        sql`${table.receipt_at} IS NOT NULL AND ${table.observation} IS NOT NULL AND ${table.settlement} IS NULL`
+      )
+      .concurrently(),
+    index('IDX_uts_auth_import_handoffs_unreceipted_expiry')
+      .on(table.expires_at)
+      .where(sql`${table.settlement} IS NULL AND ${table.receipt_at} IS NULL`)
+      .concurrently(),
+    index('IDX_uts_auth_import_handoffs_receipt_fence_lookup')
+      .on(
+        table.receipt_provider,
+        table.receipt_method,
+        table.receipt_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst(),
+        table.expires_at
+      )
+      .where(
+        sql`${table.receipt_at} IS NOT NULL AND ${table.receipt_provider} IS NOT NULL AND ${table.receipt_method} IS NOT NULL`
+      )
+      .concurrently(),
     foreignKey({
       name: 'FK_uts_auth_import_handoffs_method',
       columns: [table.receipt_provider, table.receipt_method],

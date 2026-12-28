@@ -2486,6 +2486,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   }
   assert.equal(evaluated, 460);
 });
+
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
   const job = production.jobs['promote-app'];
   const condition = (job.if ?? 'success()')

@@ -6801,7 +6801,7 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   }
   assert.deepEqual(gate.steps.map(step => step.name), ['Enforce deploy gate v1']);
   assert.equal(verdict.steps.at(-1).name, 'Enforce deploy gate v1');
-  for (const [jobName, job] of Object.entries(ciDoc.jobs)) {
+  for (const [jobName, job] of Object.entries(ciJobs)) {
     const named = (job.steps ?? []).filter(step => step.name === 'Enforce deploy gate v1').length;
     assert.equal(named, jobName === 'full-tests' || jobName === 'deploy-gate' ? 1 : 0, jobName);
   }

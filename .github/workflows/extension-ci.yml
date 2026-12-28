@@ -282,6 +282,7 @@ jobs:
               - '.github/workflows/extension-ci.yml'
               - 'packages/app-shared/**'
               - 'packages/cloud-agent-sdk/package.json'
+              - 'packages/cloud-agent-sdk/tsconfig.json'
               - 'packages/session-ingest-contracts/**'
               - 'packages/sts-contracts/package.json'
               - 'packages/sts-contracts/src/assertion-keys.ts'
@@ -295,8 +296,10 @@ jobs:
               - 'pnpm-workspace.yaml'
               - 'patches/**'
 
-      # The cloud-agent-sdk package contains Jest/TypeScript configs, benchmarks,
+      # The cloud-agent-sdk package contains Jest configs, benchmarks,
       # unit tests, fixtures and test helpers that cannot reach the Chrome bundle.
+      # Its tsconfig.json reaches the bundle (Vite reads the nearest one for the
+      # TypeScript sources it transpiles), so the path filter above names it.
       # A tree-only diff of its runtime sources avoids starting the shards for
       # those files without relying on negation patterns in the path filter.
       - name: Detect cloud-agent-sdk runtime changes

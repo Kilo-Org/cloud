@@ -2994,6 +2994,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/package.json',
+      'packages/cloud-agent-sdk/tsconfig.json',
       'packages/session-ingest-contracts/**',
       'packages/sts-contracts/package.json',
       'packages/sts-contracts/src/assertion-keys.ts',
@@ -3013,6 +3014,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/package.json',
+    'packages/cloud-agent-sdk/tsconfig.json',
     'packages/session-ingest-contracts/src/index.ts',
     'packages/sts-contracts/package.json',
     'packages/sts-contracts/src/assertion-keys.ts',
@@ -3029,7 +3031,6 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'apps/mobile/src/app/index.tsx',
     'packages/sts-contracts/src/internal-read-proxy.ts',
     'packages/cloud-agent-sdk/jest.config.mjs',
-    'packages/cloud-agent-sdk/tsconfig.json',
     'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
     'packages/cloud-agent-sdk/src/session.test.ts',
     'packages/cloud-agent-sdk/src/__fixtures__/session.ts',
@@ -3142,7 +3143,6 @@ test('the cloud-agent-sdk runtime probe skips test, fixture and config files and
 
   for (const path of [
     'packages/cloud-agent-sdk/jest.config.mjs',
-    'packages/cloud-agent-sdk/tsconfig.json',
     'packages/cloud-agent-sdk/bench/native-frames.bench.ts',
     'packages/cloud-agent-sdk/src/session.test.ts',
     'packages/cloud-agent-sdk/src/__fixtures__/fixture.ts',

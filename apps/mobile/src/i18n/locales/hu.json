@@ -448,7 +448,9 @@
         "descriptionDisabled": "Ha a szervezet BYOK-kulcsai, a tagok ChatGPT-kapcsolatai vagy a Claude-hivatkozás nem tudnak kiszolgálni egy kérést (sebességkorlát, kvóta kimerülése vagy hiba esetén), az hibaüzenettel meghiúsul. A szervezet Kilo kreditjeit soha nem használjuk fel ezekhez.",
         "scopeNote": "Az olyan modellek kérései, amelyekhez nincs BYOK-útvonal, vagy amelyeknek a kulcsai és kapcsolatai le vannak választva, illetve mind ki vannak kapcsolva, mindig Kilo krediteket használnak. Az automatikus modellek mindig a Kilo kreditekre esnek vissza.",
         "readOnly": "Ezt a beállítást csak a szervezet tulajdonosai és adminisztrátorai módosíthatják.",
-        "loadFailed": "Ezt a beállítást nem sikerült betölteni."
+        "loadFailed": "Ezt a beállítást nem sikerült betölteni.",
+        "personalDescriptionEnabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), a Kilo saját szolgáltatóin folytatódnak, és a Kilo-kreditjeidet terhelik.",
+        "personalDescriptionDisabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), ehelyett hibával elbuknak. Ezekhez soha nem használjuk a Kilo-kreditjeidet."
       }
     },
     "dataExport": {

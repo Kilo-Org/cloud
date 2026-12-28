@@ -7,7 +7,15 @@ import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
-const FIXTURE_STATES = ['loading', 'error', 'enabled', 'disabled', 'read-only'] as const;
+const FIXTURE_STATES = [
+  'loading',
+  'error',
+  'enabled',
+  'disabled',
+  'read-only',
+  'personal-enabled',
+  'personal-disabled',
+] as const;
 type FixtureState = (typeof FIXTURE_STATES)[number];
 
 function isFixtureState(value: string | undefined): value is FixtureState {
@@ -15,22 +23,30 @@ function isFixtureState(value: string | undefined): value is FixtureState {
 }
 
 function resolveEnabled(fixtureState: FixtureState): boolean | undefined {
-  if (fixtureState === 'enabled' || fixtureState === 'read-only') {
+  if (
+    fixtureState === 'enabled' ||
+    fixtureState === 'read-only' ||
+    fixtureState === 'personal-enabled'
+  ) {
     return true;
   }
-  if (fixtureState === 'disabled') {
+  if (fixtureState === 'disabled' || fixtureState === 'personal-disabled') {
     return false;
   }
   return undefined;
 }
 
+function isPersonal(fixtureState: FixtureState): boolean {
+  return fixtureState === 'personal-enabled' || fixtureState === 'personal-disabled';
+}
+
 const noop = () => undefined;
 
 /**
- * Development-only route for the design gate: the organization BYOK
- * fall-back-to-Kilo-credits card in its loading, error, enabled, disabled and
- * read-only states. The development fixture path in `src/app/+native-intent.tsx`
- * maps to it, and a release build refuses the path outright.
+ * Development-only route for the design gate: the BYOK fall-back-to-Kilo-credits
+ * card in its loading, error, enabled, disabled, read-only and personal states.
+ * The development fixture path in `src/app/+native-intent.tsx` maps to it, and
+ * a release build refuses the path outright.
  */
 export default function ByokKiloCreditsFallbackFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();
@@ -54,6 +70,7 @@ export default function ByokKiloCreditsFallbackFixtureRoute() {
         <ByokKiloCreditsFallbackCardView
           enabled={enabled}
           canEdit={fixtureState !== 'read-only'}
+          isOrganization={!isPersonal(fixtureState)}
           loadFailed={fixtureState === 'error'}
           onRetry={fixtureState === 'error' ? noop : undefined}
           onChange={noop}

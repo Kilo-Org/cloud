@@ -245,6 +245,11 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   return items;
 }
 
+// `node --test` runs one file fewer than the 4 cores of the runner at once, so
+// a whole suite adds a third of its seconds to the leg. A part or an extra
+// command holds a process slot for all of its seconds.
+const loadOf = item => (item.kind === 'suite' ? item.seconds / 3 : item.seconds);
+
 // Longest first into the least-loaded shard; equal weights keep list order
 // and equal loads keep the lowest shard index, so the assignment is a pure
 // function of the list above.
@@ -252,14 +257,14 @@ export function wiringShards(count, items = wiringItems()) {
   if (!Number.isInteger(count) || count < 1) throw new Error(`invalid shard count: ${count}`);
   const shards = Array.from({ length: count }, () => []);
   const loads = Array.from({ length: count }, () => 0);
-  const ordered = [...items].sort((a, b) => b.seconds - a.seconds || a.order - b.order);
+  const ordered = [...items].sort((a, b) => loadOf(b) - loadOf(a) || a.order - b.order);
   for (const item of ordered) {
     let target = 0;
     for (let index = 1; index < count; index++) {
       if (loads[index] < loads[target]) target = index;
     }
     shards[target].push(item);
-    loads[target] += item.seconds;
+    loads[target] += loadOf(item);
   }
   for (const shard of shards) shard.sort((a, b) => a.order - b.order);
   return shards;

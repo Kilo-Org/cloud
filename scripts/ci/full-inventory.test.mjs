@@ -227,7 +227,11 @@ test('the ci-wiring rule names the matrix legs and the step that runs the suites
     job.strategy.matrix.shard.map(shard => job.name.replace('${{ matrix.shard }}', shard))
   );
   assert.deepEqual(rule.steps, ['Test workflow wiring']);
-  for (const name of rule.steps) assert.ok(job.steps.some(step => step.name === name), name);
+  for (const name of rule.steps)
+    assert.ok(
+      job.steps.some(step => step.name === name),
+      name
+    );
 });
 
 test('validator requires every ci-wiring leg', () => {

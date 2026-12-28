@@ -104,6 +104,20 @@ test('longest items go first into the least-loaded shard', () => {
   );
 });
 
+test('a whole suite weighs less than a command of the same length', () => {
+  const items = wiringItems(
+    [
+      { file: 'a', seconds: 15 },
+      { file: 'b', seconds: 12 },
+    ],
+    [{ name: 'c', command: 'c', seconds: 10 }]
+  );
+  assert.deepEqual(
+    wiringShards(2, items).map(shard => shard.map(item => item.id)),
+    [['c'], ['a', 'b']]
+  );
+});
+
 test('shard specs reject out-of-range indexes', () => {
   assert.deepEqual(parseShardSpec('2/4'), { index: 2, count: 4 });
   for (const spec of ['0/4', '5/4', '1/0', 'x/4', '1', '']) {
@@ -288,8 +302,8 @@ test('at most two invocations run at once', async () => {
     writeFileSync(
       fixture,
       "import { appendFileSync } from 'node:fs';\n" +
-        "appendFileSync(process.argv[2], `S ${Date.now()}\\n`);\n" +
-        "setTimeout(() => appendFileSync(process.argv[2], `E ${Date.now()}\\n`), 250);\n"
+        'appendFileSync(process.argv[2], `S ${Date.now()}\\n`);\n' +
+        'setTimeout(() => appendFileSync(process.argv[2], `E ${Date.now()}\\n`), 250);\n'
     );
     const items = Array.from({ length: 4 }, (_value, index) => ({
       kind: 'command',

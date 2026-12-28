@@ -196,6 +196,8 @@ test('the split-suite guard rejects every name it cannot read', () => {
     "test('b', async t => { await t['test'](name, () => {}); });",
     "test('b', async t => { await t.test('c' + name, () => {}); });",
     "test('b', async t => { await t.test('a', () => {}); });",
+    "test('b', async t => { await t.test(checkSomething); });",
+    "test('b', async t => { await t.test(() => {}); });",
     "test('b', async t => { const sub = t.test; await sub(name); });",
     "test('b', async ({ test: sub }) => { await sub(name); });",
     "import { test as check } from 'node:test';",

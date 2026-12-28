@@ -943,7 +943,7 @@ function listTestFiles(relativeDir, pattern) {
       if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else if (pattern.test(entry.name)) {
+      else if (entry.name.match(pattern)) {
         files.push(
           full
             .slice(REPO_ROOT.length + 1)

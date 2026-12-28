@@ -5,9 +5,6 @@ import { topLevelTestNames } from '../ci-wiring-suites.mjs';
 const REGISTRARS = new Set(['test', 'it', 'describe', 'suite']);
 const MODIFIERS = new Set(['skip', 'only', 'todo', ...REGISTRARS]);
 
-const isFunction = node =>
-  node?.type === 'ArrowFunctionExpression' || node?.type === 'FunctionExpression';
-
 const propertyName = node =>
   node.computed ? (node.property.value ?? null) : (node.property.name ?? null);
 
@@ -89,8 +86,12 @@ export function splitSuiteProblems(file, source) {
         if (callee.object.type === 'Identifier' && REGISTRARS.has(callee.object.name)) {
           if (MODIFIERS.has(name)) report(node, 'register tests with a plain test() call');
         } else if (REGISTRARS.has(name)) {
-          // `pattern.test(text)` is a regular expression, not a registration.
-          if (node.arguments.length === 1 && !isFunction(node.arguments[0])) continue;
+          // Only a literal such as `/a/.test(text)` is certainly not a test context.
+          if (callee.object.type === 'Literal' && callee.object.regex) continue;
+          if (node.arguments.length < 2) {
+            report(node, 'give the subtest a title; for a regular expression use text.match()');
+            continue;
+          }
           const title = literalTitle(node);
           if (title !== null) subtests.push([node, title]);
         }

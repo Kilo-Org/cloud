@@ -89,11 +89,26 @@ const readCi = () =>
 const shardStep = ci =>
   ci.jobs['ci-wiring'].steps.find(step => step.name === 'Test workflow wiring');
 const resultStep = ci => ci.jobs.test.steps.find(step => step.name === 'Check test results');
+const filtersStep = ci => ci.jobs.changes.steps.find(step => step.id === 'filters');
 
 // The contract of the job, except its runner label, kept out of the job itself: a run that
 // skips `ci-wiring`, or one of its legs, also skips every check inside it.
 function validateWiringJob(ci) {
   assert.equal(ci.defaults, undefined);
+  // The job condition and the required check both trust this selection, so a
+  // wrong value would skip the job with a passing check.
+  assert.equal(ci.jobs.changes.outputs.wiring, '${{ steps.filters.outputs.wiring }}');
+  assert.deepEqual(filtersStep(ci), {
+    name: 'Evaluate path filters',
+    id: 'filters',
+    env: {
+      BASE_SHA: '${{ steps.base.outputs.base_sha }}',
+      MAIN_REUSED: '${{ steps.main_reuse.outputs.reused }}',
+      SKIP_HEAVY:
+        "${{ steps.main_reuse.outputs.reused == 'true' || steps.kwf_receipt.outputs.reused == 'true' }}",
+    },
+    run: 'node scripts/ci/match-path-filters.mjs >> "$GITHUB_OUTPUT"',
+  });
   const { steps, ...job } = ci.jobs['ci-wiring'];
   delete job['runs-on'];
   assert.deepEqual(job, {
@@ -133,6 +148,13 @@ test('the wiring job and the required check keep their contract', () => {
 });
 
 const defects = {
+  'selection from another filter': ci =>
+    (ci.jobs.changes.outputs.wiring = '${{ steps.filters.outputs.harness_sdk }}'),
+  'constant selection': ci => (ci.jobs.changes.outputs.wiring = 'false'),
+  'selection step that reports every tree as reused': ci =>
+    (filtersStep(ci).env.MAIN_REUSED = 'true'),
+  'selection step that overrides the filter': ci =>
+    (filtersStep(ci).run += '\necho "wiring=false" >> "$GITHUB_OUTPUT"'),
   'missing step': ci => ci.jobs['ci-wiring'].steps.pop(),
   'conditional step': ci => (shardStep(ci).if = "matrix.shard != '1'"),
   'step that ignores its failure': ci => (shardStep(ci)['continue-on-error'] = true),

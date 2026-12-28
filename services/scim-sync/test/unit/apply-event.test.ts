@@ -465,6 +465,132 @@ describe('SCIM contract NUL and C0/DEL control-character rejection (X-16be66ada2
   });
 });
 
+describe('applyEvent path identifier validation', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function pathEvent(name: DsyncEventName, id: string): Event {
+    switch (name) {
+      case 'dsync.activated':
+        return {
+          id: 'evt_path',
+          event: name,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: { id, name: 'Acme', domains: [], organizationId: 'org_1' },
+        } as unknown as Event;
+      case 'dsync.deleted':
+      case 'dsync.group.deleted':
+        return {
+          id: 'evt_path',
+          event: name,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: { id },
+        } as unknown as Event;
+      case 'dsync.group.created':
+        return {
+          id: 'evt_path',
+          event: name,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: { ...GROUP, id },
+        } as unknown as Event;
+      default:
+        return {
+          id: 'evt_path',
+          event: name,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: { ...USER, id },
+        } as unknown as Event;
+    }
+  }
+
+  const pathHandlers: {
+    name: DsyncEventName;
+    field: string;
+    path: (id: string) => string;
+  }[] = [
+    {
+      name: 'dsync.activated',
+      field: 'directoryId',
+      path: id => `/api/internal/scim/organizations/${encodeURIComponent(id)}`,
+    },
+    {
+      name: 'dsync.deleted',
+      field: 'directoryId',
+      path: id => `/api/internal/scim/organizations/${encodeURIComponent(id)}`,
+    },
+    {
+      name: 'dsync.group.created',
+      field: 'groupId',
+      path: id => `/api/internal/scim/sub-organizations/${encodeURIComponent(id)}`,
+    },
+    {
+      name: 'dsync.group.deleted',
+      field: 'groupId',
+      path: id => `/api/internal/scim/sub-organizations/${encodeURIComponent(id)}`,
+    },
+    {
+      name: 'dsync.user.created',
+      field: 'userId',
+      path: id => `/api/internal/scim/users/${encodeURIComponent(id)}`,
+    },
+    {
+      name: 'dsync.user.deleted',
+      field: 'userId',
+      path: id => `/api/internal/scim/users/${encodeURIComponent(id)}/memberships`,
+    },
+  ];
+
+  const invalidIds = ['\u0000', 'id\u0007', 'id\n', 'id\u007f', 'id\u0080', '', 'x'.repeat(256)];
+
+  it('returns a terminal outcome without calling fetch for invalid path identifiers', async () => {
+    for (const handler of pathHandlers) {
+      for (const id of invalidIds) {
+        const fetchMock = vi.fn();
+        vi.stubGlobal('fetch', fetchMock);
+
+        const outcome = await applyEvent(ctx, pathEvent(handler.name, id));
+
+        expect(outcome.class).toBe('terminal');
+        expect(outcome.status).toBeNull();
+        expect(outcome.code).toBeNull();
+        expect(outcome.reason).toMatch(new RegExp(`^invalid ${handler.field}: `));
+        if (id !== '') expect(outcome.reason).not.toContain(id);
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    }
+  });
+
+  it('dispatches valid 255-character and URL-reserved identifiers percent-encoded', async () => {
+    const validIds = ['x'.repeat(255), 'id/with ?#%&é'];
+
+    for (const handler of pathHandlers) {
+      for (const id of validIds) {
+        const paths: string[] = [];
+        vi.stubGlobal(
+          'fetch',
+          vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+            const path = pathOf(input);
+            paths.push(path);
+            if (init?.method === 'DELETE' && path.endsWith('/memberships')) {
+              return Promise.resolve(Response.json(REVOKE_OK));
+            }
+            if (init?.method === 'DELETE') {
+              return Promise.resolve(Response.json({ id: 'row_1', deleted: true }));
+            }
+            return Promise.resolve(Response.json(UPSERT_OK));
+          })
+        );
+
+        const outcome = await applyEvent(ctx, pathEvent(handler.name, id));
+
+        expect(outcome).toEqual({ class: 'applied', status: null, code: null, reason: null });
+        expect(paths).toEqual([handler.path(id)]);
+      }
+    }
+  });
+});
+
 describe('applyEvent credential failures', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

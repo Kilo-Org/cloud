@@ -24,6 +24,7 @@ import {
   DirectorySyncUpsertResultSchema,
   DirectoryUserRevokeAllSchema,
   DirectoryUserUpsertSchema,
+  WorkOSIdSchema,
   type DirectoryMembership,
   type DirectoryOrganizationUpsert,
   type DirectorySubOrganizationUpsert,
@@ -113,6 +114,9 @@ const handlers: DispatchHandlers = {
       );
     }
 
+    const invalidId = invalidPathId('directoryId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
     const body: DirectoryOrganizationUpsert = {
       workOSOrganizationId: organizationId,
       name: event.data.name,
@@ -131,21 +135,29 @@ const handlers: DispatchHandlers = {
     });
   },
 
-  deleteDirectory: (ctx, event) =>
-    callApp(ctx, {
+  deleteDirectory: (ctx, event) => {
+    const invalidId = invalidPathId('directoryId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
+    return callApp(ctx, {
       method: 'DELETE',
       path: `/api/internal/scim/organizations/${encodeURIComponent(event.data.id)}`,
       responseSchema: DirectorySyncDeleteResultSchema,
-    }),
+    });
+  },
 
   upsertGroup: (ctx, event) => upsertGroup(ctx, event.data),
 
-  deleteGroup: (ctx, event) =>
-    callApp(ctx, {
+  deleteGroup: (ctx, event) => {
+    const invalidId = invalidPathId('groupId', event.data.id);
+    if (invalidId !== null) return invalidId;
+
+    return callApp(ctx, {
       method: 'DELETE',
       path: `/api/internal/scim/sub-organizations/${encodeURIComponent(event.data.id)}`,
       responseSchema: DirectorySyncDeleteResultSchema,
-    }),
+    });
+  },
 
   // A non-active state is the identity provider withholding or deprovisioning
   // the person without removing them, so it revokes access rather than
@@ -241,6 +253,9 @@ async function dispatchWithHandler<K extends DsyncDispatchKind>(
 }
 
 async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('groupId', group.id);
+  if (invalidId !== null) return invalidId;
+
   const body: DirectorySubOrganizationUpsert = {
     directoryId: group.directoryId,
     directoryIdpId: group.idpId,
@@ -256,6 +271,9 @@ async function upsertGroup(ctx: AppCallContext, group: DirectoryGroup): Promise<
 }
 
 async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('userId', user.id);
+  if (invalidId !== null) return invalidId;
+
   // The SDK types `email` nullable and the endpoint requires it, because a
   // Kilo account cannot exist without an address. A directory user without
   // one is terminal without a call: no request body can express it, and no
@@ -286,7 +304,13 @@ async function upsertUser(ctx: AppCallContext, user: DirectoryUser): Promise<Att
  * on every branch that reaches here: deletions, non-active users, and additions
  * of inactive directory users.
  */
-function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise<AttemptOutcome> {
+async function revokeAllMemberships(
+  ctx: AppCallContext,
+  user: DirectoryUser
+): Promise<AttemptOutcome> {
+  const invalidId = invalidPathId('userId', user.id);
+  if (invalidId !== null) return invalidId;
+
   const body: DirectoryUserRevokeAll = { directoryId: user.directoryId };
   return callApp(ctx, {
     method: 'DELETE',
@@ -295,6 +319,14 @@ function revokeAllMemberships(ctx: AppCallContext, user: DirectoryUser): Promise
     requestSchema: DirectoryUserRevokeAllSchema,
     responseSchema: DirectoryMembershipRevokeAllResultSchema,
   });
+}
+
+function invalidPathId(field: string, value: string): AttemptOutcome | null {
+  const parsed = WorkOSIdSchema.safeParse(value);
+  if (parsed.success) return null;
+
+  const codes = [...new Set(parsed.error.issues.map(issue => issue.code))].sort().join(', ');
+  return terminalPayload(`invalid ${field}: ${codes}`);
 }
 
 /**

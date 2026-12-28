@@ -1053,7 +1053,9 @@ export class EnvironmentBuildCoordinator {
         await this.deps.provider
           .bind(this.allocationOf(build))
           .renewLease()
-          .catch(() => undefined);
+          .catch(error =>
+            this.logLeaseRenewalFailure(build, auth.allocationId, 'runner_events', error)
+          );
       }
     }
     return { action: 'continue' };
@@ -1177,6 +1179,21 @@ export class EnvironmentBuildCoordinator {
       environmentId: this.environmentId,
       ...(buildId === undefined ? {} : { buildId }),
       step,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
+  }
+
+  private logLeaseRenewalFailure(
+    build: BuildRow,
+    allocationId: string,
+    phase: 'runner_events' | 'preparing' | 'capturing',
+    error: unknown
+  ): void {
+    this.deps.log('Environment build lease renewal failed', {
+      environmentId: this.environmentId,
+      buildId: build.id,
+      allocationId,
+      phase,
       error: error instanceof Error ? error.name : 'unknown',
     });
   }
@@ -1498,10 +1515,13 @@ export class EnvironmentBuildCoordinator {
       this.lastLeaseRenewalAt = now;
       const check = await this.recheckV1(build);
       if (check.kind !== 'allowed') return;
+      const allocation = this.allocationOf(build);
       await this.deps.provider
-        .bind(this.allocationOf(build))
+        .bind(allocation)
         .renewLease()
-        .catch(() => undefined);
+        .catch(error =>
+          this.logLeaseRenewalFailure(build, allocation.allocationId, 'preparing', error)
+        );
     }
   }
 
@@ -1522,10 +1542,16 @@ export class EnvironmentBuildCoordinator {
       return;
     }
     if (!(await this.checkActorAccess(build, reference))) return;
-    const provider = this.deps.provider.bind(this.allocationOf(build));
+    const allocation = this.allocationOf(build);
+    const provider = this.deps.provider.bind(allocation);
     const check = await this.recheckV1(build);
     if (check.kind === 'denied') return;
-    if (check.kind === 'allowed') await provider.renewLease().catch(() => undefined);
+    if (check.kind === 'allowed')
+      await provider
+        .renewLease()
+        .catch(error =>
+          this.logLeaseRenewalFailure(build, allocation.allocationId, 'capturing', error)
+        );
     let result;
     try {
       result = await provider.capture(build.capture_id, this.lifecycleOf(build.id));

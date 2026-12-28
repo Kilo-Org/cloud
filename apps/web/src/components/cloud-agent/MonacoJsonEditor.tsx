@@ -3,8 +3,11 @@
 import { Suspense, lazy, useState, useEffect } from 'react';
 import type { EditorProps } from '@monaco-editor/react';
 import { Loader2 } from 'lucide-react';
+import { loadMonacoReact } from '@/lib/monaco';
 
-const Editor = lazy<React.ComponentType<EditorProps>>(() => import('@monaco-editor/react'));
+const Editor = lazy<React.ComponentType<EditorProps>>(() =>
+  loadMonacoReact().then(module => ({ default: module.Editor }))
+);
 
 type MonacoJsonEditorProps = {
   value: string;

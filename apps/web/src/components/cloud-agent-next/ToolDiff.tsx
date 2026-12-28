@@ -4,6 +4,7 @@ import dynamic from 'next/dynamic';
 import { memo, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { loadMonacoReact } from '@/lib/monaco';
 import { getFilename } from './toolCardUtils';
 import {
   countLines,
@@ -14,7 +15,7 @@ import {
   type ToolFileChanges,
 } from './toolDiffUtils';
 
-const DiffEditor = dynamic(() => import('@monaco-editor/react').then(module => module.DiffEditor), {
+const DiffEditor = dynamic(() => loadMonacoReact().then(module => module.DiffEditor), {
   ssr: false,
   loading: () => <div className="text-muted-foreground p-2 text-xs">Loading diff…</div>,
 });

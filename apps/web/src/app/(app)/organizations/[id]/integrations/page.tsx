@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { IntegrationsPageClient } from './IntegrationsPageClient';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
 import { PrefetchedIntegrations } from '@/components/integrations/PrefetchedIntegrations';
@@ -17,9 +18,11 @@ export default async function IntegrationsPage({ params }: { params: Promise<{ i
             Connect and manage platform integrations for {organization.name}
           </p>
 
-          <PrefetchedIntegrations organizationId={organization.id} resolvedAuth={auth}>
-            <IntegrationsPageClient organizationId={organization.id} />
-          </PrefetchedIntegrations>
+          <Suspense>
+            <PrefetchedIntegrations organizationId={organization.id} resolvedAuth={auth}>
+              <IntegrationsPageClient organizationId={organization.id} />
+            </PrefetchedIntegrations>
+          </Suspense>
         </>
       )}
     />

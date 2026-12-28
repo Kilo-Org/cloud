@@ -17,14 +17,17 @@ type PrefetchedIntegrationsProps = {
  * Seed the integration setup statuses (and the personal GitHub identity status)
  * during SSR so the hub paints its populated cards on the first render instead
  * of a loading skeleton. A failed or slow prefetch is non-fatal: the client
- * queries still fetch and retry.
+ * queries still fetch and retry. Never schedule GC timers on this per-request
+ * client: they would retain the request context after the response.
  */
 export async function PrefetchedIntegrations({
   organizationId,
   resolvedAuth,
   children,
 }: PrefetchedIntegrationsProps) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
 
   await runBoundedServerPrefetch({
     queryClient,

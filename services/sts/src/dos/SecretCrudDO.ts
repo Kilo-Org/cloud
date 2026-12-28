@@ -1266,6 +1266,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     params: {
       requestId: string;
       requesterSub: string;
+      attemptId: string;
       now: number;
     },
     capability?: string
@@ -1276,7 +1277,7 @@ export class SecretCrudDO extends DurableObject<Env> {
     return await this.#serialized(async () => {
       const row = await this.#settlementRow(params);
       if ('reason' in row) return { ok: false, reason: row.reason };
-      const result = applyReleaseExecution(row, params.now);
+      const result = applyReleaseExecution(row, params.attemptId, params.now);
       if (!result.ok) return result;
       await this.#commitAudit(
         [

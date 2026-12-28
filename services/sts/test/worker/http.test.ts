@@ -14,22 +14,32 @@ import {
   STS_TOKEN_HTTP_PATH,
   TOKEN_CLOCK_SKEW_SECONDS,
 } from '@kilocode/sts-contracts';
-import { JWKS_FETCH_TIMEOUT_MS } from '@kilocode/verify';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  computeJwkThumbprint,
+  DPOP_REPLAY_LIFETIME_SECONDS,
+  JWKS_FETCH_TIMEOUT_MS,
+  type DpopPublicJwk,
+} from '@kilocode/verify';
+import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import {
   TOKEN_KEY_SET_DEADLINE_MS,
+  TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   WEBHOOK_KEY_RELOAD_MS,
   WEBHOOK_REFRESHER_DEADLINE_MS,
 } from '../../src/constants';
 import type * as DosCommonModule from '../../src/dos/common';
 import { consumeGithubOidcJti, consumeOidcJti } from '../../src/dos/common';
+import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
   MANAGER_WEBHOOK_PATH,
   bundleResponse,
+  clearDpopReplayCache,
   clearWebhookGateCache,
+  createPartitionedDpopReplayCache,
   dbMigrationLeaseResponse,
   deployTokenResponse,
   handleRequest,
@@ -39,6 +49,8 @@ import {
 import { MANAGER_JWKS_PATH, readConfig } from '../../src/env';
 import { JWKS_SNAPSHOT_PATH } from '../../src/jwks-snapshot';
 import { IdentityVerifier } from '../../src/identity/verify';
+import { loadPolicies } from '../../src/policy/load';
+import { resetMintRateBuckets, type MintAuthority } from '../../src/tokens/mint';
 import { servedPolicies } from '../fixtures/served-policies';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
@@ -47,7 +59,9 @@ import { signWebhook, webhookBody } from './webhook';
 
 beforeEach(async () => {
   clearDenialBuffers();
+  clearDpopReplayCache();
   clearWebhookGateCache();
+  resetMintRateBuckets();
   stubOfflineNetwork();
   await resetBundleObject(getBundleStub(env, config, 'o11y'));
   await resetDenialObject(getDenialStub(env, config));
@@ -1095,6 +1109,370 @@ describe('OIDC jti single-use replay guard', () => {
       });
     } finally {
       vi.doUnmock('@kilocode/sts-contracts');
+    }
+  });
+});
+
+describe('DPoP replay cache on POST /v1/token', () => {
+  const dpopEntry = { audience: 'aud-1', scope: 'aud-1:read' };
+  const dpopScopes = { 'aud-1': { scopes: ['aud-1:read'] } } as const;
+  const dpopPolicies = loadPolicies(
+    {
+      'dpop-workload.yaml': `
+workload: dpop-workload
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+scopes: ['aud-1:read']
+`,
+      'dpop-other.yaml': `
+workload: dpop-other
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+scopes: ['aud-1:read']
+`,
+    },
+    { scopeRegistry: dpopScopes }
+  );
+  const dpopAuthority: MintAuthority = { scopes: dpopScopes, policies: dpopPolicies };
+
+  let dpopPrivateKey!: CryptoKey;
+  let dpopPublicJwk!: JWK;
+  let dpopJkt!: string;
+
+  beforeAll(async () => {
+    const keys = await generateKeyPair('ES256', { extractable: true });
+    dpopPrivateKey = keys.privateKey;
+    dpopPublicJwk = await exportJWK(keys.publicKey);
+    dpopJkt = await computeJwkThumbprint(dpopPublicJwk as unknown as DpopPublicJwk);
+  });
+
+  async function dpopProof(jti: string): Promise<string> {
+    return await new SignJWT({
+      jti,
+      htm: 'POST',
+      htu: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
+      iat: Math.floor(Date.now() / 1000),
+    })
+      .setProtectedHeader({ typ: 'dpop+jwt', alg: 'ES256', jwk: dpopPublicJwk })
+      .sign(dpopPrivateKey);
+  }
+
+  function verifiedOutcome(workload: string, attestationExp?: number) {
+    const exp = attestationExp ?? Math.floor(Date.now() / 1000) + 3600;
+    return {
+      status: 'verified' as const,
+      workload,
+      provider: 'fly' as const,
+      attestationExp: exp,
+      attestationIat: exp - 60,
+      run: null,
+    };
+  }
+
+  function stubVerifiedWorkload(workload = 'dpop-workload', attestationExp?: number) {
+    return vi
+      .spyOn(IdentityVerifier.prototype, 'verify')
+      .mockResolvedValue(verifiedOutcome(workload, attestationExp));
+  }
+
+  function stubTokenSigner(): TokenSignRequest[] {
+    const requests: TokenSignRequest[] = [];
+    vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'getByName').mockImplementation(name => {
+      return {
+        id: env.STS_TOKEN_SIGNER_DO.idFromName(name),
+        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+          requests.push(request);
+          return {
+            status: 'signed',
+            tokens: request.request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: `issued.${scope}`,
+              jti: `jti.${scope}`,
+              expiresAt: 1_800_000_000,
+            })),
+          };
+        },
+      } as unknown as DurableObjectStub<TokenSignerDO>;
+    });
+    return requests;
+  }
+
+  async function postToken(
+    body: unknown,
+    proof: string | null,
+    options?: { authority?: MintAuthority; pending?: Promise<unknown>[] }
+  ): Promise<Response> {
+    const pending = options?.pending ?? [];
+    const headers: Record<string, string> = {
+      authorization: 'Bearer verified-by-the-spy',
+      'content-type': 'application/json',
+    };
+    if (proof !== null) headers['dpop'] = proof;
+    const waitUntil = (promise: Promise<unknown>) => {
+      pending.push(promise);
+    };
+    const ctx = { waitUntil, passThroughOnException: () => undefined, props: {} };
+    const response = await handleRequest(
+      new Request(`${config.issuer}${STS_TOKEN_HTTP_PATH}`, {
+        method: 'POST',
+        headers,
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }),
+      env,
+      ctx as unknown as ExecutionContext,
+      options?.authority ?? dpopAuthority
+    );
+    if (options?.pending === undefined) await Promise.all(pending);
+    return response;
+  }
+
+  it('mints a DPoP-bound token for a valid request', async () => {
+    stubVerifiedWorkload();
+    const requests = stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-happy-000001');
+    const response = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'issued', ...dpopEntry }],
+    });
+    expect(requests[0]?.request.dpopJkt).toBe(dpopJkt);
+  });
+
+  it.each([
+    ['schema-invalid', JSON.stringify({ tokens: [] })],
+    ['non-object JSON', '[]'],
+    ['mismatched dpopJkt', JSON.stringify({ tokens: [dpopEntry], dpopJkt: 'A'.repeat(43) })],
+  ])('does not consume the proof for a %s body', async (_label, body) => {
+    stubVerifiedWorkload();
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-invalid-000001');
+    const refused = await postToken(body, proof);
+    expect(refused.status).toBe(400);
+    await expect(refused.json()).resolves.toEqual({ status: 'invalid_request' });
+
+    const accepted = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(accepted.status).toBe(200);
+  });
+
+  it('validates the mint body before verifying the DPoP proof', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubVerifiedWorkload();
+    stubTokenSigner();
+    const response = await postToken(JSON.stringify({ tokens: [] }), 'not-a-dpop-proof');
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ status: 'invalid_request' });
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('does not consume the proof when policy denies every requested token', async () => {
+    stubVerifiedWorkload();
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-denied-0000001');
+    const denied = await postToken(
+      { tokens: [{ audience: 'aud-1', scope: 'aud-1:write' }] },
+      proof
+    );
+    expect(denied.status).toBe(200);
+    await expect(denied.json()).resolves.toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', reason: 'unknown_scope' }],
+    });
+
+    const accepted = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(accepted.status).toBe(200);
+  });
+
+  it('does not consume the proof when the caller has no policy', async () => {
+    const verify = stubVerifiedWorkload('dpop-unlisted');
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-unlisted-00001');
+    const denied = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(denied.status).toBe(200);
+    await expect(denied.json()).resolves.toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', reason: 'unknown_workload' }],
+    });
+
+    verify.mockResolvedValue(verifiedOutcome('dpop-workload'));
+    const accepted = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(accepted.status).toBe(200);
+  });
+
+  it('does not consume the proof when the attestation is expiring', async () => {
+    const verify = stubVerifiedWorkload('dpop-workload', Math.floor(Date.now() / 1000) + 30);
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-expiring-00001');
+    const denied = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(denied.status).toBe(200);
+    await expect(denied.json()).resolves.toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', reason: 'attestation_expiring' }],
+    });
+
+    verify.mockResolvedValue(verifiedOutcome('dpop-workload'));
+    const accepted = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(accepted.status).toBe(200);
+  });
+
+  it('does not consume the proof for a rate-limited request', async () => {
+    stubVerifiedWorkload();
+    stubTokenSigner();
+    const authority: MintAuthority = {
+      ...dpopAuthority,
+      mintRateLimit: { limit: 1, windowMs: 60_000 },
+    };
+    const first = await postToken(
+      { tokens: [dpopEntry] },
+      await dpopProof('dpop-jti-ratelimit-0001'),
+      { authority }
+    );
+    expect(first.status).toBe(200);
+
+    const secondProof = await dpopProof('dpop-jti-ratelimit-0002');
+    const limited = await postToken({ tokens: [dpopEntry] }, secondProof, { authority });
+    expect(limited.status).toBe(503);
+    expect(limited.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+    await expect(limited.json()).resolves.toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+
+    resetMintRateBuckets();
+    const accepted = await postToken({ tokens: [dpopEntry] }, secondProof, { authority });
+    expect(accepted.status).toBe(200);
+  });
+
+  it('rejects a replayed proof with a dpop_replayed warning and identity_rejected denial', async () => {
+    const pending: Promise<unknown>[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubVerifiedWorkload();
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-replay-0000001');
+    const accepted = await postToken({ tokens: [dpopEntry] }, proof, { pending });
+    expect(accepted.status).toBe(200);
+
+    const replay = await postToken({ tokens: [dpopEntry] }, proof, { pending });
+    expect(replay.status).toBe(400);
+    await expect(replay.json()).resolves.toEqual({ status: 'invalid_request' });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'sts.token.dpop_refused',
+      reason: 'dpop_replayed',
+      workload: 'dpop-workload',
+    });
+    await Promise.all(pending);
+    expect(await pendingDenials()).toEqual([
+      {
+        key: JSON.stringify([
+          'token',
+          'http',
+          'identity_rejected',
+          'dpop-workload',
+          null,
+          null,
+          [['provider', 'fly']],
+        ]),
+        count: 1,
+      },
+    ]);
+  });
+
+  it('rejects a proof already consumed by another workload', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const verify = stubVerifiedWorkload('dpop-workload');
+    stubTokenSigner();
+    const proof = await dpopProof('dpop-jti-cross-00000001');
+    const first = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(first.status).toBe(200);
+
+    verify.mockResolvedValue(verifiedOutcome('dpop-other'));
+    const replay = await postToken({ tokens: [dpopEntry] }, proof);
+    expect(replay.status).toBe(400);
+    await expect(replay.json()).resolves.toEqual({ status: 'invalid_request' });
+  });
+
+  it.each([
+    { label: 'workload quota', capacity: [100, 1], scope: 'workload' },
+    { label: 'isolate cap', capacity: [1, 100], scope: 'isolate' },
+  ] as const)('answers 503 with Retry-After on $label refusal', async ({ capacity, scope }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    clearDpopReplayCache(...capacity);
+    stubVerifiedWorkload();
+    const requests = stubTokenSigner();
+    const accepted = await postToken(
+      { tokens: [dpopEntry] },
+      await dpopProof('dpop-jti-capacity-0001')
+    );
+    expect(accepted.status).toBe(200);
+
+    const refused = await postToken(
+      { tokens: [dpopEntry] },
+      await dpopProof('dpop-jti-capacity-0002')
+    );
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+    await expect(refused.json()).resolves.toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(requests).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'sts.token.dpop_refused',
+      reason: 'replay_cache_full',
+      scope,
+      workload: 'dpop-workload',
+    });
+  });
+});
+
+describe('createPartitionedDpopReplayCache', () => {
+  it('caps each workload while keeping replay detection global and others available', () => {
+    const cache = createPartitionedDpopReplayCache(100, 2);
+    expect(cache.consume('development:a', 'jti-1', 'jkt-1')).toBe('accepted');
+    expect(cache.consume('development:a', 'jti-2', 'jkt-1')).toBe('accepted');
+    expect(cache.consume('development:a', 'jti-3', 'jkt-1')).toBe('workload_capacity');
+    expect(cache.consume('development:a', 'jti-1', 'jkt-1')).toBe('replayed');
+    expect(cache.consume('development:b', 'jti-1', 'jkt-1')).toBe('replayed');
+    expect(cache.consume('development:b', 'jti-3', 'jkt-2')).toBe('accepted');
+  });
+
+  it('checks replays before capacity and enforces the isolate cap', () => {
+    const cache = createPartitionedDpopReplayCache(2, 10);
+    expect(cache.consume('development:a', 'jti-1', 'jkt-1')).toBe('accepted');
+    expect(cache.consume('development:b', 'jti-2', 'jkt-2')).toBe('accepted');
+    expect(cache.consume('development:a', 'jti-1', 'jkt-1')).toBe('replayed');
+    expect(cache.consume('development:a', 'jti-2', 'jkt-2')).toBe('replayed');
+    expect(cache.consume('development:a', 'jti-3', 'jkt-1')).toBe('isolate_capacity');
+  });
+
+  it('releases expired entries from the owning workload quota', () => {
+    const start = 1_700_000_000_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    try {
+      const cache = createPartitionedDpopReplayCache(10, 1);
+      expect(cache.consume('development:a', 'jti-1', 'jkt-1')).toBe('accepted');
+      now.mockReturnValue(start + 10_000);
+      expect(cache.consume('development:b', 'jti-2', 'jkt-2')).toBe('accepted');
+      expect(cache.consume('development:a', 'jti-3', 'jkt-1')).toBe('workload_capacity');
+
+      // A's entry expired; B reusing its (jkt, jti) releases A's quota even though B is full.
+      now.mockReturnValue(start + (DPOP_REPLAY_LIFETIME_SECONDS + 1) * 1000);
+      expect(cache.consume('development:b', 'jti-1', 'jkt-1')).toBe('workload_capacity');
+      expect(cache.consume('development:a', 'jti-4', 'jkt-1')).toBe('accepted');
+
+      // B's entry expires next; pruning it releases B's quota.
+      now.mockReturnValue(start + (DPOP_REPLAY_LIFETIME_SECONDS + 1) * 1000 + 10_001);
+      expect(cache.consume('development:b', 'jti-5', 'jkt-2')).toBe('accepted');
+    } finally {
+      now.mockRestore();
     }
   });
 });

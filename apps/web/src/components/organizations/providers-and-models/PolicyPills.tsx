@@ -11,22 +11,22 @@ const PILL_BASE =
   'inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium leading-none';
 
 export const BYOK_ONLY_DESCRIPTION =
-  'Use your organization’s own API key with Kilo catalog model IDs. Privacy badges summarize published policies. Your agreement with the provider governs these requests.';
+  'Needs your organization’s own API key for the provider. Your agreement with the provider decides how it handles your data.';
 
 export const RETAINS_PROMPTS_DESCRIPTION =
   'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
 
 export const ZDR_DESCRIPTION =
-  'Zero data retention: no routine storage of prompts or responses. Abuse prevention and legal exceptions may apply.';
+  'Zero data retention: the provider does not routinely store prompts or responses. Exceptions may apply for abuse prevention or legal reasons.';
 
 export function DataPrivacyLegend() {
   return (
     <p className="text-muted-foreground text-xs">
       <strong>Data privacy:</strong> <span className="max-md:hidden">✓</span>
-      <span className="md:hidden">A badge</span> means the protection applies on every route.{' '}
+      <span className="md:hidden">A badge</span> means the provider reports this protection.{' '}
       <span className="max-md:hidden">A dash</span>
       <span className="md:hidden">No badge</span> means unknown or not guaranteed. ZDR means zero
-      data retention. “Safety only” allows retention for abuse monitoring.{' '}
+      data retention. “Safety only” means data may be kept to monitor abuse.{' '}
       <span className="md:hidden">Both include no training. </span>Legal exceptions may apply. Based
       on public sources. Not verified by Anaconda.
     </p>
@@ -35,11 +35,11 @@ export function DataPrivacyLegend() {
 
 const LIST_PRIVACY_SCOPE = {
   models:
-    '✓ or a badge means every enabled provider of the model reports the protection, so it applies whichever one serves a request with Kilo credits. Group policies can grant access to other providers. BYOK-only providers do not count: your agreement with the provider governs requests with your own key. A dash or no badge means at least one counted provider does not report it, there is none to count, or the model is a router that picks a provider per request.',
+    '✓ or a badge means every enabled provider that serves the model with Kilo credits reports the protection. A dash or no badge means it is not guaranteed. This does not cover providers allowed only by a group policy, or requests with your own API key, where your agreement with the provider applies.',
   providers:
-    '✓ or a badge means the protection is reported for every enabled model of the provider, including models that enable on the next sync. A dash or no badge means it is not reported for at least one, or no model is enabled. Enabling a model, or a new model that is enabled by default, can change this.',
+    '✓ or a badge means the protection is reported for every model of the provider that is enabled or will be enabled automatically. A dash or no badge means it is not guaranteed. This can change when more models are enabled.',
   'group-providers':
-    '✓ or a badge means the protection is reported for every model the provider offers, because granting a provider grants them all. A dash or no badge means it is not reported for at least one.',
+    '✓ or a badge means the protection is reported for every model the provider offers. A dash or no badge means it is not guaranteed.',
 };
 
 /** Explains the privacy columns of the Models and Providers lists. */
@@ -54,9 +54,8 @@ export function ListPrivacyDescription({
         <strong className="text-foreground font-medium">No training:</strong> the provider does not
         use prompts or responses to train models.{' '}
         <strong className="text-foreground font-medium">ZDR (zero data retention):</strong> the
-        provider does not routinely store them, so it does not train on them either. “Safety only”
-        means they may be kept for abuse monitoring, but not for training. Legal exceptions may
-        apply.
+        provider does not routinely store them or use them for training. “Safety only” means they
+        may be kept to monitor abuse, but not for training. Legal exceptions may apply.
       </p>
       <p>{LIST_PRIVACY_SCOPE[list]} Based on public sources. Not verified by Anaconda.</p>
     </>

@@ -10,13 +10,19 @@ import { CLOUD_AGENT_FULL_PARTS, CLOUD_AGENT_FULL_ROWS } from './cloud-agent-pla
 import { evaluateFilters, loadFilters } from './match-path-filters.mjs';
 import {
   DB_SUITES,
+  EXTENSION_IDENTITIES,
+  EXTENSION_JOB_EXCLUSIONS,
   JOB_EXCLUSIONS,
+  MOBILE_IDENTITIES,
+  MOBILE_JOB_EXCLUSIONS,
   SPECIAL_SUITES,
+  duplicateOwnershipProblems,
   expandWorkspaceRows,
   formatInventoryRecord,
   fullInventory,
   inventoryFromSelection,
   missingObligations,
+  mobileExtensionCoverageProblems,
   resolveDeployGateMode,
   runFullInventory,
   workflowCoverageProblems,
@@ -84,10 +90,35 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
+  assert.deepEqual(inventory.families.mobile, MOBILE_IDENTITIES);
+  assert.deepEqual(inventory.families.extension, EXTENSION_IDENTITIES);
+  assert.deepEqual(duplicateOwnershipProblems(inventory), []);
   assert.deepEqual(
     missingObligations(inventory, { workspaceIdentities: expandWorkspaceRows(fakeRows) }),
     []
   );
+});
+
+test('full verdict rejects a mobile run that omits shard six', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.mobile = inventory.families.mobile.filter(id => id !== 'mobile-test-6/6');
+  assert.ok(inventory.families.mobile.includes('mobile-test-1/6'));
+  assert.ok(missingObligations(inventory).includes('mobile:mobile-test-6/6'));
+});
+
+test('extension units have one owner in the full inventory', () => {
+  const rows = [...fakeRows, { name: 'kilo-extension', dir: 'apps/extension' }];
+  const inventory = fullInventory({ workspaceRows: rows });
+  assert.ok(inventory.families.extension.includes('verify'));
+  assert.ok(!inventory.families.workspaces.some(id => id.startsWith('kilo-extension#')));
+  assert.deepEqual(duplicateOwnershipProblems(inventory), []);
+  assert.deepEqual(
+    missingObligations(inventory, { workspaceIdentities: expandWorkspaceRows(rows) }),
+    [],
+    'a complete inventory reports nothing missing for the real workspace rows'
+  );
+  inventory.families.workspaces.push('kilo-extension#shard-1');
+  assert.equal(duplicateOwnershipProblems(inventory).length, 1);
 });
 
 test('reused-main empty selection reports missing db, workspace, web and agent obligations', () => {
@@ -120,7 +151,7 @@ test('reused-main empty selection reports missing db, workspace, web and agent o
   const missing = missingObligations(inventory, {
     workspaceIdentities: expandWorkspaceRows(fakeRows),
   });
-  for (const family of ['db:', 'workspaces:', 'web:', 'cloud-agent:']) {
+  for (const family of ['db:', 'workspaces:', 'web:', 'cloud-agent:', 'mobile:', 'extension:']) {
     assert.ok(
       missing.some(entry => entry.startsWith(family)),
       `${family} missing from ${missing.join(',')}`
@@ -142,6 +173,29 @@ test('shadow record is one bounded line', () => {
   const record = JSON.parse(writes[0].slice('full-inventory '.length));
   assert.equal(record.mode, 'shadow');
   assert.equal(record.base, 'b'.repeat(40));
+  assert.equal(record.ownershipProblems, undefined);
+});
+
+test('a duplicate ownership regression writes the shadow record before failing', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.workspaces.push('kilo-extension#shard-1');
+  inventory.counts.workspaces += 1;
+  inventory.total += 1;
+  const writes = [];
+  assert.throws(
+    () =>
+      runFullInventory({
+        env: { CI_DEPLOY_GATE: 'shadow' },
+        stdout: { write: text => writes.push(text) },
+        inventory,
+      }),
+    /duplicate ownership/
+  );
+  assert.equal(writes.length, 1, 'the record is written before the throw');
+  assert.ok(writes[0].length < 64 * 1024, `${writes[0].length} bytes`);
+  const record = JSON.parse(writes[0].slice('full-inventory '.length));
+  assert.equal(record.ownershipProblems.length, 1);
+  assert.match(record.ownershipProblems[0], /extension unit tests/);
 });
 
 test('special suites match the workspace expansion in ci.yml', () => {
@@ -280,4 +334,67 @@ test('format record carries family counts', () => {
   assert.equal(record.counts.web, 36);
   assert.equal(record.counts['cloud-agent'], 69);
   assert.equal(record.counts.db, 4);
+  assert.equal(record.counts.mobile, 13);
+  assert.equal(record.counts.extension, 6);
+});
+
+const mobileExtensionInputs = () => {
+  const mobileDoc = load(repoFile('.github/workflows/kilo-app-ci.yml'));
+  const extensionDoc = load(repoFile('.github/workflows/extension-ci.yml'));
+  return {
+    mobileJobNames: Object.keys(mobileDoc.jobs),
+    extensionJobNames: Object.keys(extensionDoc.jobs),
+    mobileShards: mobileDoc.jobs['mobile-test'].strategy.matrix.shard,
+    mobileTestRuns: mobileDoc.jobs['mobile-test'].steps.map(step => step.run ?? '').filter(Boolean),
+    extensionShards: extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard,
+    extensionVerifyRuns: extensionDoc.jobs.verify.steps.map(step => step.run ?? '').filter(Boolean),
+  };
+};
+
+test('every mobile and extension job maps to an inventory identity or a reasoned exclusion', () => {
+  assert.deepEqual(mobileExtensionCoverageProblems(mobileExtensionInputs()), []);
+  for (const [job, reason] of Object.entries({
+    ...MOBILE_JOB_EXCLUSIONS,
+    ...EXTENSION_JOB_EXCLUSIONS,
+  })) {
+    assert.ok(reason.trim().length > 10, `${job} needs an exclusion reason`);
+  }
+});
+
+test('mobile extension coverage rejects an unmapped job', () => {
+  const inputs = mobileExtensionInputs();
+  inputs.extensionJobNames = [...inputs.extensionJobNames, 'fake-new-job'];
+  assert.ok(
+    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('fake-new-job'))
+  );
+});
+
+test('mobile extension coverage rejects a missing mobile shard', () => {
+  const inputs = mobileExtensionInputs();
+  inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== 6);
+  assert.ok(
+    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('mobile shard 6'))
+  );
+});
+
+test('mobile extension coverage rejects a shard denominator that differs from the matrix', () => {
+  const inputs = mobileExtensionInputs();
+  inputs.mobileTestRuns = inputs.mobileTestRuns.map(run =>
+    run.replace('--shard="$SHARD/6"', '--shard="$SHARD/7"')
+  );
+  assert.ok(
+    inputs.mobileTestRuns.some(run => run.includes('--shard="$SHARD/7"')),
+    'the fixture must carry the mutated denominator'
+  );
+  assert.ok(
+    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('denominator'))
+  );
+});
+
+test('mobile extension coverage rejects a verify job without the Firefox build', () => {
+  const inputs = mobileExtensionInputs();
+  inputs.extensionVerifyRuns = inputs.extensionVerifyRuns.filter(
+    run => !run.includes('build:firefox')
+  );
+  assert.ok(mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('Firefox')));
 });

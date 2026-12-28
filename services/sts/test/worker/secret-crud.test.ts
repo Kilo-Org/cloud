@@ -755,8 +755,23 @@ describe('secret-crud approval state machine', () => {
       ok: false,
       reason: 'already_executing',
     });
-    // A confirmed no-write outcome releases the claim back to awaiting write.
-    const released = applyReleaseExecution(claimed.row, now);
+    // Only the attempt that owns the claim can release it back to awaiting write.
+    const claimedRow = { ...claimed.row, claimAttemptId: 'attempt-1' };
+    expect(applyReleaseExecution(claimedRow, 'attempt-2', now)).toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    expect(applyReleaseExecution(claimedRow, '', now)).toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    expect(
+      applyReleaseExecution({ ...claimedRow, claimAttemptId: null }, 'attempt-1', now)
+    ).toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    const released = applyReleaseExecution(claimedRow, 'attempt-1', now);
     if (!released.ok) throw new Error('release refused');
     expect(released.row.status).toBe('approved_awaiting_write');
     expect(released.row.slotTokenHash).toBeNull();
@@ -5299,12 +5314,14 @@ describe('secret-crud serve flow', () => {
       requesterSub: 'requester-serve',
       slotTokenHash: 'legacy-slot-b',
       protocolVersion: 2,
+      attemptId: 'attempt-release-b',
       now,
     });
     expect(consumedForRelease).toMatchObject({ ok: true });
     const released = await stub.releaseExecution({
       requestId: releaseRequestId,
       requesterSub: 'requester-serve',
+      attemptId: 'attempt-release-b',
       now: now + 2,
     });
     expect(released).toMatchObject({ ok: true });
@@ -6123,6 +6140,76 @@ describe('secret-crud serve flow', () => {
     ).resolves.toMatchObject({ status: 'executing' });
   });
 
+  it('releaseExecution refuses stale, empty, omitted, and unowned claims without clearing the executing row', async () => {
+    const d = deps([]);
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    const params = {
+      requestId,
+      requesterSub: 'requester-delete',
+      attemptId: 'owner-attempt',
+      now,
+    };
+    await expect(
+      stub.claimDelete({ ...params, deadlineMs: now + 10_000, protocolVersion: 2 })
+    ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
+    const readState = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{
+            status: string;
+            claim_attempt_id: string | null;
+            settlement_auth_attempt_id: string | null;
+          }>(
+            `SELECT status, claim_attempt_id, settlement_auth_attempt_id
+             FROM secret_change_requests WHERE id = ?`,
+            requestId
+          )
+          .one()
+      );
+    const owned = {
+      status: 'executing',
+      claim_attempt_id: 'owner-attempt',
+      settlement_auth_attempt_id: 'owner-attempt',
+    };
+    await expect(readState()).resolves.toEqual(owned);
+    for (const attemptId of ['stale-attempt', '', undefined]) {
+      const result = await stub.releaseExecution({ ...params, attemptId: attemptId as string });
+      expect(result).toEqual({ ok: false, reason: 'request_not_awaiting_write' });
+      await expect(readState()).resolves.toEqual(owned);
+    }
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET claim_attempt_id = NULL WHERE id = ?',
+        requestId
+      );
+    });
+    const unowned = { ...owned, claim_attempt_id: null };
+    await expect(readState()).resolves.toEqual(unowned);
+    await expect(stub.releaseExecution(params)).resolves.toEqual({
+      ok: false,
+      reason: 'request_not_awaiting_write',
+    });
+    await expect(readState()).resolves.toEqual(unowned);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET claim_attempt_id = ? WHERE id = ?',
+        'owner-attempt',
+        requestId
+      );
+    });
+    await expect(stub.releaseExecution(params)).resolves.toMatchObject({
+      ok: true,
+      request: { status: 'approved_awaiting_write' },
+    });
+    await expect(readState()).resolves.toEqual({
+      status: 'approved_awaiting_write',
+      claim_attempt_id: null,
+      settlement_auth_attempt_id: null,
+    });
+  });
+
   it('settlement protocol wiring: a delete claimed through serve requires a subject', async () => {
     const d = deps([]);
     const stub = getSecretCrudStub(env, config);
@@ -6525,7 +6612,7 @@ describe('secret-crud serve flow', () => {
           case 'releaseDeleteClaim':
             return ledger.releaseDeleteClaim({ ...params, attemptId });
           case 'releaseExecution':
-            return ledger.releaseExecution(params);
+            return ledger.releaseExecution({ ...params, attemptId });
           case 'markExecuted':
             return ledger.markExecuted({ ...params, infisicalVersion: null });
           case 'markFailed':

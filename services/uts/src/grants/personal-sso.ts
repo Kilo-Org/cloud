@@ -100,7 +100,9 @@ export async function resolvePersonalGrantSso(
       : ssoAuthorityForConnection(ports.sso, connectionId),
     binding.primaryEmail == null
       ? Promise.resolve(null)
-      : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail)),
+      : ssoAuthorityForDomain(ports.sso, mailboxDomain(binding.primaryEmail), {
+          allowCachedDomainMiss: true,
+        }),
   ]);
   return { mode, sessionSso, domainSso };
 }

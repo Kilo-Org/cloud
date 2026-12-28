@@ -2,9 +2,12 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { identityStoreAccount } from '../../src/account/store';
 import { identityStoreAttestations } from '../../src/attest/store';
 import { IdentityStore } from '../../src/db/client';
 import { personalGrantRefOf } from '../../src/grants/personal-sso';
+import { lookupPatHash } from '../../src/pat/lookup';
+import { lookupPat } from '../../src/db/lookups';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
@@ -934,5 +937,77 @@ describe('personal device-code exchange domain SSO', () => {
     expect(await racing.exchangeDeviceCode(deviceExchangeInput(code, grantId))).toMatchObject({
       outcome: 'issued',
     });
+  });
+
+  it('stamps SSO provenance on personal PATs created from an SSO browser session and passes enforce lookup under uts_app', async () => {
+    const { domain, proof } = ssoDomain();
+    const accountId = await insertAccountWithEmail(`pat-sso@${domain}`);
+    const session = await browserSession(accountId, proof);
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET handle_hash = $2, handle_issued_at = now(), handle_auth_time = now(),
+           handle_amr = ARRAY['sso']::uts.auth_method[], proven_auth_time = now()
+       WHERE id = $1`,
+      [session.id, sha256(token())]
+    );
+    const patClient = await db.connect('uts_pat_a');
+    try {
+      const accountStore = identityStoreAccount(
+        new IdentityStore(app),
+        authorityFixture.ports,
+        undefined,
+        { personalDomainSsoMode: 'enforce' }
+      );
+      const rawHash = sha256(token());
+      const created = await accountStore.createPat({
+        environment,
+        accountId,
+        grantId: session.id,
+        kid: 'test-kid',
+        orgId: null,
+        name: 'SSO Personal PAT',
+        tokenHash: rawHash,
+        lastFour: 'Ab12',
+        scope: 'gateway:models.read',
+        lifetimeDays: 30,
+      });
+      expect(created.outcome).toBe('created');
+      if (created.outcome === 'created') {
+        expect(created.ssoOrg).toBe(proof.workosOrganizationId);
+      }
+
+      const patDb = new IdentityStore(patClient);
+      const lookup = await lookupPatHash(
+        rawHash.toString('hex'),
+        async hash => {
+          const row = await lookupPat(patDb, hash);
+          if (row === null) return null;
+          return {
+            patId: row.pat_id,
+            accountId: row.account_id,
+            audience: row.audience,
+            scope: row.scope,
+            scopes: row.scopes,
+            orgId: row.org_id,
+            ssoOrg: row.sso_organization_id,
+            ssoConnectionId: row.sso_connection_id,
+            primaryEmail: row.primary_email,
+            expiresAt: row.expires_at,
+          };
+        },
+        10,
+        undefined,
+        Date.now(),
+        undefined,
+        authorityFixture.sso,
+        {
+          personalDomainSsoMode: 'enforce',
+          primaryEmailLookup: async () => `pat-sso@${domain}`,
+        }
+      );
+      expect(lookup.status).toBe('found');
+    } finally {
+      await patClient.end();
+    }
   });
 });

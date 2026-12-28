@@ -131,6 +131,7 @@ function validateMobileDetect(mobile) {
     MERGE_GROUP_BASE_REF: '${{ github.event.merge_group.base_ref }}',
     PUSH_BEFORE_SHA: '${{ github.event.before }}',
     MAIN_REUSED: '${{ steps.main_reuse.outputs.reused }}',
+    FORCE_FULL: '${{ inputs.force_full }}',
   });
   assert.ok(!detect.run.includes('${{'), 'mobile change detection must read event values from env');
   for (const fragment of mobilePathFragments) {
@@ -290,6 +291,7 @@ function runDetect(
     eventBaseSha = '',
     eventFiles = '',
     mainReused = 'false',
+    forceFull = 'fixture',
     selection = '{"full":false,"packages":[],"test_only_packages":[]}',
     projection = '{"full":false,"packages":[],"test_only_packages":[]}',
     selectionError = false,
@@ -386,6 +388,7 @@ function runDetect(
         DETECT_EVENT_BASE: eventBaseSha,
         DETECT_EVENT_FILES: eventFiles,
         MAIN_REUSED: mainReused,
+        FORCE_FULL: forceFull,
         DETECT_SELECTION: selection,
         DETECT_PROJECTION: projection,
         DETECT_SELECTION_ERROR: selectionError ? 'true' : 'false',
@@ -553,6 +556,31 @@ for (const [name, files, expected] of [
     assert.deepEqual(runDetect(files), { ...expected, trpc_only: 'false', base: '' });
   });
 }
+
+test('force_full mobile detection overrides main reuse and a lint-only change', () => {
+  assert.deepEqual(
+    runDetect(['tools/oxlint/anti-slop/index.ts'], { forceFull: 'true', mainReused: 'true' }),
+    { mobile: 'true', lint_only: 'false', catalogs: 'true', trpc_only: 'false', base: '' }
+  );
+});
+
+test('force_full mobile detection overrides an unrelated change and a trpc-only selection', () => {
+  assert.deepEqual(
+    runDetect(['README.md'], {
+      forceFull: 'true',
+      selection: '{"full":false,"packages":["kilo-app"],"test_only_packages":[]}',
+      projection: '{"full":false,"packages":[],"test_only_packages":[]}',
+    }),
+    { mobile: 'true', lint_only: 'false', catalogs: 'true', trpc_only: 'false', base: '' }
+  );
+});
+
+test('a false force_full keeps the reuse stand-down', () => {
+  assert.deepEqual(
+    runDetect(['apps/mobile/src/app/index.tsx'], { forceFull: 'false', mainReused: 'true' }),
+    { mobile: 'false', lint_only: 'false', catalogs: 'false', trpc_only: 'false', base: '' }
+  );
+});
 
 test('mobile change detection stands down when a merge-queue run already verified the main tree', () => {
   assert.deepEqual(runDetect(['apps/mobile/src/app/index.tsx'], { mainReused: 'true' }), {
@@ -861,7 +889,7 @@ test('the catalog job owns exactly the paths no mobile family selects', () => {
   assert.ok(job, 'the catalog job must exist');
   assert.equal(
     job.if,
-    "needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true')",
+    "inputs.force_full || (needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true'))",
     'the catalog job runs when a catalog family changed and either no mobile family ran or the mobile run is trpc_only'
   );
   const steps = job.steps;
@@ -1057,6 +1085,7 @@ function evaluateCondition(expression, context) {
     .replace(/needs\.([a-z0-9-]+)\.outputs\.([a-z0-9_]+)/g, (_, job, key) =>
       JSON.stringify(context.needs?.[job]?.outputs?.[key] ?? '')
     )
+    .replace(/\binputs\.force_full\b/g, JSON.stringify(context.inputs?.force_full ?? false))
     .replace(/\bcancelled\(\)/g, 'false');
   return Boolean(new Function(`return (${text});`)());
 }
@@ -1201,8 +1230,21 @@ test('mobile job conditions match the design selection table', () => {
       };
     }),
   ];
+  cases.push({
+    name: 'force_full with forced outputs',
+    forceFull: true,
+    values: {
+      mobile: 'true',
+      lint_only: 'false',
+      trpc_only: 'false',
+      types: 'false',
+      catalogs: 'true',
+    },
+    expected: Object.fromEntries(jobs.map(name => [name, true])),
+  });
   for (const item of cases) {
     const context = {
+      inputs: { force_full: item.forceFull ?? false },
       needs: {
         'mobile-changes': {
           outputs: {

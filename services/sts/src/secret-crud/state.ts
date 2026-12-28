@@ -307,9 +307,15 @@ export function applyReleaseDeleteClaim(
  * Infisical answered conflict/not-found before mutating). The slot token is burned; the
  * requester re-opens a fresh slot inside the original window.
  */
-export function applyReleaseExecution(input: SecretChangeRow, now: number): Transition {
+export function applyReleaseExecution(
+  input: SecretChangeRow,
+  attemptId: string,
+  now: number
+): Transition {
   const row = expireIfStale(input, now);
-  if (row.status !== 'executing') return refused('request_not_awaiting_write');
+  if (row.status !== 'executing' || !attemptId || row.claimAttemptId !== attemptId) {
+    return refused('request_not_awaiting_write');
+  }
   return {
     ok: true,
     row: {

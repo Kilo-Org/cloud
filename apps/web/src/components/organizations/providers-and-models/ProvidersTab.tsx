@@ -91,10 +91,7 @@ export function ProvidersTab({
         </p>
         <PolicyExplanation>
           {scope === 'organization' && (
-            <p>
-              A group policy in &quot;Specific models and providers&quot; mode gives its own members
-              the providers it selects.
-            </p>
+            <p>Group policies can also give their members access to other providers.</p>
           )}
           <ListPrivacyDescription list={scope === 'group' ? 'group-providers' : 'providers'} />
           {filteredProviderRows.some(row => row.byokOnly) ? (
@@ -294,7 +291,7 @@ export function ProvidersTab({
 
           {!canEdit ? (
             <div className="text-muted-foreground text-sm">
-              Only organization owners can edit provider access.
+              Only organization owners and admins can change provider access.
             </div>
           ) : null}
         </LockableContainer>

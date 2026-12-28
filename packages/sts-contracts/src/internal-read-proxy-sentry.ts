@@ -151,20 +151,19 @@ function parseSentryQueryTerms(query: string): string[] | null {
       continue;
     }
     let token = '';
-    let seenColon = false;
     while (i < query.length) {
       const ch = query[i];
       if (ch === undefined || /\s/.test(ch) || ch === '(' || ch === ')') break;
       if (ch === '"') {
-        // Quotes may open ONLY immediately after `key:`; reject mid-value or stray quotes.
-        if (!seenColon || !token.endsWith(':')) return null;
+        // Quotes may open ONLY immediately after the first `key:`; reject mid-value quotes.
+        const firstColon = token.indexOf(':');
+        if (firstColon === -1 || firstColon !== token.length - 1) return null;
         const quoted = readQuotedSegment(query, i);
         if (quoted === null) return null;
         token += quoted.segment;
         i = quoted.nextIndex;
         break;
       }
-      if (ch === ':') seenColon = true;
       token += ch;
       i += 1;
     }

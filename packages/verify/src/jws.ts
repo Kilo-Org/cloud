@@ -101,6 +101,12 @@ export function hasJwsExtension(header: Record<string, unknown>): boolean {
   return Object.hasOwn(header, 'crit') || Object.hasOwn(header, 'b64');
 }
 
+/** Each allowlisted JWS `alg` bound to its own WebCrypto algorithm; a new entry must be mapped here. */
+const ACCESS_TOKEN_ALGORITHM_NAMES: Record<(typeof ACCESS_TOKEN_ALGORITHMS)[number], string> = {
+  EdDSA: 'Ed25519',
+  'ML-DSA-87': 'ML-DSA-87',
+};
+
 /** Bind the protected algorithm to the imported key before verifying the signed bytes. */
 export async function verifySignature(key: CryptoKey, jws: DecodedJws): Promise<boolean> {
   try {
@@ -108,7 +114,8 @@ export async function verifySignature(key: CryptoKey, jws: DecodedJws): Promise<
     if (typeof alg !== 'string' || !(ACCESS_TOKEN_ALGORITHMS as readonly string[]).includes(alg)) {
       return false;
     }
-    const algorithm = alg === 'EdDSA' ? 'Ed25519' : 'ML-DSA-87';
+    const algorithm =
+      ACCESS_TOKEN_ALGORITHM_NAMES[alg as keyof typeof ACCESS_TOKEN_ALGORITHM_NAMES];
     if (key.algorithm.name !== algorithm) return false;
     return await crypto.subtle.verify(algorithm, key, jws.signature, jws.signingInput);
   } catch {

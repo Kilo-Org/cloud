@@ -8,11 +8,11 @@ import {
   utsScopeEntry,
   type PreviewSessionIssueSchema,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, gte, isNotNull, isNull, lt, notExists, or, sql } from 'drizzle-orm';
+import { and, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import type { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
-import { accounts, browserSessions, previewSessions, revocations, tickets } from '../db/schema';
+import { accounts, browserSessions, previewSessions, tickets } from '../db/schema';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
@@ -20,6 +20,7 @@ import {
 } from '../grants/personal-sso';
 import { roleAllowsScope } from '../scopes/policy';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
+import { subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
@@ -41,23 +42,15 @@ const parentAuthority = {
   ssoConnectionId: browserSessions.ssoConnectionId,
   ssoOrganizationId: browserSessions.ssoOrganizationId,
 };
-function allowedParent(db: UtsDb) {
+function allowedParent() {
   return and(
     eq(browserSessions.status, 'active'),
     isNotNull(browserSessions.handleHash),
     eq(accounts.status, 'active'),
-    or(isNull(accounts.revokedBefore), lt(accounts.revokedBefore, browserSessions.handleIssuedAt)),
-    notExists(
-      db
-        .select({ id: revocations.id })
-        .from(revocations)
-        .where(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, browserSessions.accountId),
-            gte(revocations.revokedBefore, browserSessions.handleIssuedAt)
-          )
-        )
+    subjectRevocationFenceSql(
+      browserSessions.accountId,
+      browserSessions.handleIssuedAt,
+      accounts.revokedBefore
     )
   );
 }
@@ -140,7 +133,7 @@ export async function inspectPreviewEntry(
         eq(tickets.ticketHash, hash),
         eq(tickets.resource, resource),
         entry,
-        allowedParent(db),
+        allowedParent(),
         gt(tickets.expiresAt, sql`statement_timestamp()`),
         sql`${parentDeadline} > statement_timestamp()`
       )
@@ -195,7 +188,7 @@ export async function issuePreviewSession(
       and(
         eq(browserSessions.id, sql`${locked.webSessionId}::uuid`),
         eq(browserSessions.accountId, locked.accountId),
-        allowedParent(tx),
+        allowedParent(),
         sql`${deadline} > ${locked.requestTime}::timestamptz`
       )
     );
@@ -273,7 +266,7 @@ export async function verifyPreviewSession(
         sql`${previewSessions.binding} ->> 'host' = ${host}`,
         gt(previewSessions.expiresAt, sql`statement_timestamp()`),
         sql`${parentDeadline} > statement_timestamp()`,
-        allowedParent(db)
+        allowedParent()
       )
     );
   if (

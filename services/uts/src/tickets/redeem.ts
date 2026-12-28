@@ -3,16 +3,10 @@ import { and, eq, getTableColumns, gt, isNull, lt, lte, or, sql } from 'drizzle-
 import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
-import {
-  accounts,
-  browserSessions,
-  deviceSessions,
-  refreshGrants,
-  revocations,
-  tickets,
-} from '../db/schema';
+import { accounts, browserSessions, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
+import { browserSessionLivenessSql } from '../subjects/predicates';
 import {
   authorityAnswerVersion,
   authorityFenceSql,
@@ -48,7 +42,6 @@ const refreshGr = tableColumns(refreshGrants);
 const devices = tableColumns(deviceSessions);
 const accts = tableColumns(accounts);
 const browsers = tableColumns(browserSessions);
-const revokes = tableColumns(revocations);
 
 function refreshGrantLiveSql(grantId: string) {
   return sql`
@@ -78,18 +71,16 @@ function browserSessionLiveSql(webSessionId: string | null) {
       least(${sql.raw(browsers.col('expiresAt'))}, ${sql.raw(browsers.col('idleExpiresAt'))}) AS deadline
     FROM ${sql.raw(browsers.table)}
     INNER JOIN ${sql.raw(accts.table)} ON ${sql.raw(accts.col('id'))} = ${sql.raw(browsers.col('accountId'))}
-    WHERE ${sql.raw(browsers.col('status'))} = 'active'
-      AND ${sql.raw(browsers.col('idleExpiresAt'))} > now()
-      AND ${sql.raw(browsers.col('expiresAt'))} > now()
+    WHERE ${browserSessionLivenessSql({
+      status: sql.raw(browsers.col('status')),
+      idleExpiresAt: sql.raw(browsers.col('idleExpiresAt')),
+      expiresAt: sql.raw(browsers.col('expiresAt')),
+      accountId: sql.raw(browsers.col('accountId')),
+      issuedAt: sql.raw(browsers.col('handleIssuedAt')),
+      accountRevokedBefore: sql.raw(accts.col('revokedBefore')),
+    })}
       AND ${sql.raw(browsers.col('handleHash'))} IS NOT NULL
       AND ${sql.raw(accts.col('status'))} = 'active'
-      AND (${sql.raw(accts.col('revokedBefore'))} IS NULL OR ${sql.raw(accts.col('revokedBefore'))} < ${sql.raw(browsers.col('handleIssuedAt'))})
-      AND NOT EXISTS (
-        SELECT 1 FROM ${sql.raw(revokes.table)}
-        WHERE ${sql.raw(revokes.col('kind'))} = 'subject'
-          AND ${sql.raw(revokes.col('subjectId'))} = ${sql.raw(browsers.col('accountId'))}
-          AND ${sql.raw(revokes.col('revokedBefore'))} >= ${sql.raw(browsers.col('handleIssuedAt'))}
-      )
       AND ${sql.raw(browsers.col('id'))} = ${webSessionId}::uuid
     FOR SHARE OF "browser_sessions"
   `;

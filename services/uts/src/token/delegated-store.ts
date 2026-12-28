@@ -77,7 +77,7 @@ async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise
         and(
           eq(revocations.kind, 'subject'),
           subjectMatch,
-          sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+          sql`${revocations.revokedBefore} >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
         ),
         and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
       )

@@ -510,7 +510,7 @@ describe('verifyRuntimeHandle organization authority handling', () => {
     expect(postAuthority.text).toContain('FROM uts.subject_operations');
     expect(postAuthority.params).toContain('7');
     expect(postAuthority.text).toContain('"accounts"."revoked_before"');
-    expect(postAuthority.text).toContain('"uts"."revocations"');
+    expect(postAuthority.text).toContain('uts.revocations');
     expect(postAuthority.text).not.toContain('subject_cutoff');
   });
 

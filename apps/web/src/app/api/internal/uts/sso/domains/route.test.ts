@@ -47,12 +47,12 @@ describe('POST /api/internal/uts/sso/domains', () => {
     );
   });
 
-  it('returns sorted, deduplicated, normalized SSO domains with Cache-Control: no-store', async () => {
+  it('returns sorted, deduplicated, normalized (including IDN punycode) SSO domains with Cache-Control: no-store', async () => {
     mockDbRows([
       { domain: 'Zebra.Example' },
       { domain: 'acme.example' },
       { domain: ' ACME.EXAMPLE ' },
-      { domain: 'invalid domain with spaces' },
+      { domain: 'bücher.example' },
     ]);
 
     const response = await POST(
@@ -63,8 +63,22 @@ describe('POST /api/internal/uts/sso/domains', () => {
     const body = UtsSsoDomainsResponseSchema.parse(await response.json());
     expect(body).toEqual({
       outcome: 'ok',
-      domains: ['acme.example', 'zebra.example'],
+      domains: ['acme.example', 'xn--bcher-kva.example', 'zebra.example'],
     });
+  });
+
+  it('fails closed with 503 retry if any stored domain row is invalid', async () => {
+    mockDbRows([{ domain: 'acme.example' }, { domain: 'invalid domain with spaces' }]);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const response = await POST(
+        new Request('http://localhost:3000/api/internal/uts/sso/domains', { method: 'POST' })
+      );
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ outcome: 'retry' });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('returns 503 retry when the database query fails', async () => {

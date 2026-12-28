@@ -77,18 +77,29 @@ describe('stsSsoAuthority domain-set cache', () => {
 
     const sso = stsSsoAuthority(binding, config, context, brokerProof);
 
-    // Cold call for gmail.com: fetches /sso/domains once, skips /sso/resolve.
-    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toEqual({ outcome: 'not_found' });
+    // Cold call for gmail.com with allowCachedDomainMiss: fetches /sso/domains once, skips /sso/resolve.
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
     expect(postSpy).toHaveBeenCalledTimes(1);
 
     // Warm call for another non-SSO domain: 0 network calls.
-    expect(await sso({ kind: 'domain', domain: 'outlook.com' })).toEqual({ outcome: 'not_found' });
+    expect(
+      await sso({ kind: 'domain', domain: 'outlook.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
     expect(postSpy).toHaveBeenCalledTimes(1);
 
-    // Matching SSO domain: calls live /sso/resolve.
-    const corp = await sso({ kind: 'domain', domain: 'corp.example' });
-    expect(corp.outcome).toBe('ok');
+    // Interactive sign-in (without allowCachedDomainMiss) bypasses the negative cache and calls live /sso/resolve.
+    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toMatchObject({ outcome: 'ok' });
     expect(postSpy).toHaveBeenCalledTimes(2);
+
+    // Matching SSO domain with allowCachedDomainMiss: calls live /sso/resolve.
+    const corp = await sso(
+      { kind: 'domain', domain: 'corp.example' },
+      { allowCachedDomainMiss: true }
+    );
+    expect(corp.outcome).toBe('ok');
+    expect(postSpy).toHaveBeenCalledTimes(3);
   });
 
   it('serves stale-while-revalidate for non-SSO domains during a brief Web outage, and fails closed past stale window', async () => {
@@ -112,17 +123,23 @@ describe('stsSsoAuthority domain-set cache', () => {
       });
 
     const sso = stsSsoAuthority(binding, config, context, brokerProof);
-    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toEqual({ outcome: 'not_found' });
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
 
     // Web goes down; advance past fresh TTL (60s) but inside stale window (5m).
     domainsStatus = 503;
     vi.advanceTimersByTime(SSO_DOMAIN_SET_FRESH_MS + 1_000);
-    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toEqual({ outcome: 'not_found' });
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'not_found' });
     await Promise.allSettled(waitUntilPromises);
 
     // Advance past stale window (5m): cold fetch fails -> falls through to /sso/resolve -> retry (fail closed).
     vi.advanceTimersByTime(SSO_DOMAIN_SET_STALE_MS + 1_000);
-    expect(await sso({ kind: 'domain', domain: 'gmail.com' })).toEqual({ outcome: 'retry' });
+    expect(
+      await sso({ kind: 'domain', domain: 'gmail.com' }, { allowCachedDomainMiss: true })
+    ).toEqual({ outcome: 'retry' });
     expect(postSpy.mock.calls.some(c => c[3].path === UTS_SSO_RESOLVE_PATH)).toBe(true);
   });
 });

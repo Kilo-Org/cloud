@@ -1,4 +1,5 @@
 import {
+  SsoDomainSchema,
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_IDEMPOTENCY_KEY_HEADER,
   UTS_SERVICE_ACCOUNTS_HEADER,
@@ -176,51 +177,51 @@ type DomainSetCacheEntry = {
 };
 
 let domainSetCache: DomainSetCacheEntry | null = null;
-let domainSetInFlight: Promise<ReadonlySet<string> | null> | null = null;
 
 /** Resets the per-isolate SSO domain-set cache (used by unit tests). */
 export function resetSsoDomainSetCache(): void {
   domainSetCache = null;
-  domainSetInFlight = null;
 }
 
+/**
+ * Fetches the SSO domain set from Web and updates the plain-data isolate cache. Never stores a
+ * request-owned Promise in module scope: in Cloudflare Workers a cancelled request's Promise can
+ * remain unsettled forever and would hang later requests in the isolate.
+ */
 async function fetchSsoDomainSet(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: WebBrokerProof
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<ReadonlySet<string> | null> {
-  if (domainSetInFlight !== null) return domainSetInFlight;
-  const load = (async (): Promise<ReadonlySet<string> | null> => {
-    const answer = await readWebAnswer(
-      binding,
-      config,
-      context,
-      {
-        scope: UTS_SSO_RESOLVE_SCOPE,
-        path: UTS_SSO_DOMAINS_PATH,
-        body: {},
-      },
-      'uts.sso_authority.failed',
-      brokerProof
-    );
-    const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
-    if (!parsed.success) return null;
-    const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
-    domainSetCache = { domains, fetchedAt: Date.now() };
-    return domains;
-  })().finally(() => {
-    domainSetInFlight = null;
-  });
-  domainSetInFlight = load;
-  return load;
+  const answer = await readWebAnswer(
+    binding,
+    config,
+    context,
+    {
+      scope: UTS_SSO_RESOLVE_SCOPE,
+      path: UTS_SSO_DOMAINS_PATH,
+      body: {},
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
+      ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    },
+    'uts.sso_authority.failed',
+    brokerProof
+  );
+  const parsed = UtsSsoDomainsResponseSchema.safeParse(answer?.body);
+  if (!parsed.success) return null;
+  const domains = new Set(parsed.data.domains.map(d => d.toLowerCase()));
+  domainSetCache = { domains, fetchedAt: Date.now() };
+  return domains;
 }
 
 async function lookupCachedSsoDomainSet(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  brokerProof: WebBrokerProof
+  brokerProof: WebBrokerProof,
+  options?: { signal?: AbortSignal; timeoutMs?: number }
 ): Promise<ReadonlySet<string> | null> {
   const now = Date.now();
   if (domainSetCache !== null) {
@@ -231,7 +232,7 @@ async function lookupCachedSsoDomainSet(
       return domainSetCache.domains;
     }
   }
-  return fetchSsoDomainSet(binding, config, context, brokerProof);
+  return fetchSsoDomainSet(binding, config, context, brokerProof, options);
 }
 
 export function stsSsoAuthority(
@@ -241,10 +242,21 @@ export function stsSsoAuthority(
   brokerProof: WebBrokerProof
 ): SsoAuthority {
   return async (input, options) => {
-    if (input.kind === 'domain') {
-      const domainSet = await lookupCachedSsoDomainSet(binding, config, context, brokerProof);
-      if (domainSet !== null && !domainSet.has(input.domain.toLowerCase())) {
-        return { outcome: 'not_found' };
+    if (options?.signal?.aborted === true) return { outcome: 'retry' };
+    if (input.kind === 'domain' && options?.allowCachedDomainMiss === true) {
+      const normalized = SsoDomainSchema.safeParse(input.domain.toLowerCase());
+      if (normalized.success) {
+        const domainSet = await lookupCachedSsoDomainSet(
+          binding,
+          config,
+          context,
+          brokerProof,
+          options
+        );
+        if (options.signal?.aborted === true) return { outcome: 'retry' };
+        if (domainSet !== null && !domainSet.has(normalized.data)) {
+          return { outcome: 'not_found' };
+        }
       }
     }
     const answer = await readWebAnswer(

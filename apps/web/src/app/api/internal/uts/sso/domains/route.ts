@@ -5,6 +5,7 @@ import {
   UTS_SSO_RESOLVE_SCOPE,
   type UtsSsoDomainsResponse,
 } from '@kilocode/uts-contracts';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
@@ -33,8 +34,17 @@ export async function POST(request: Request): Promise<Response> {
 
     const domainSet = new Set<string>();
     for (const row of rows) {
-      const parsed = SsoDomainSchema.safeParse(row.domain.trim().toLowerCase());
-      if (parsed.success) domainSet.add(parsed.data);
+      const normalized = normalizeSsoDomain(row.domain);
+      const parsed = normalized === null ? null : SsoDomainSchema.safeParse(normalized);
+      if (parsed === null || !parsed.success) {
+        console.error(
+          JSON.stringify({
+            event: 'uts.sso_domains.invalid_stored_domain',
+          })
+        );
+        return Response.json(retry, { status: 503, headers });
+      }
+      domainSet.add(parsed.data);
     }
 
     if (domainSet.size > UTS_SSO_MAX_CACHED_DOMAINS) {

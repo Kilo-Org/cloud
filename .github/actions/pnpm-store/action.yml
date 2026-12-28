@@ -44,6 +44,11 @@ runs:
           fi
         fi
 
+    # For unchanged consumer code, a job uses the seed only when the seed's key
+    # equals the key of its checkout; the check protects against stale or foreign
+    # seeds, it is not a boundary against the job itself (the probe and key code
+    # run from the pull request checkout). A job can only write to its own
+    # private layer.
     - name: Probe pnpm seed
       id: pnpm_seed
       shell: bash
@@ -117,17 +122,18 @@ runs:
           if [ "${MAIN_CACHE_REFRESH:-false}" = "true" ]; then
             DECISION_SOURCE="legacy"
             DECISION_REASON="main-cache-miss"
-          elif [ -n "$SEED_PATH" ] && [ -d "$SEED_PATH" ] && [ ! -L "$SEED_PATH" ] && [ -w "$SEED_PATH" ]; then
-            USE_SEED=true
           else
-            DECISION_SOURCE="legacy"
-            DECISION_REASON="not-writable"
+            USE_SEED=true
           fi
         fi
         echo "pnpm-store: source=$DECISION_SOURCE reason=$DECISION_REASON"
         if [ "$USE_SEED" = "true" ]; then
           {
             echo "pnpm_config_store_dir=$SEED_PATH"
+            # Re-checks store files modified after the seed was built (mtime newer
+            # than checkedAt). Untouched seed content integrity comes from the
+            # publisher's lockfile store, the host's archive SHA-256 check and the
+            # read-only lower layer.
             echo "pnpm_config_verify_store_integrity=true"
             echo "pnpm_config_package_import_method=auto"
             echo "pnpm_config_side_effects_cache=false"

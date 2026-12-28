@@ -1,7 +1,11 @@
 #!/usr/bin/env node
-// Decide whether a job may use the host's verified pnpm seed. Prints four
-// GITHUB_OUTPUT lines and never fails the job. Platform facts can be injected
-// only through CLI flags for tests; the action passes none.
+// Decide whether a job may use the host's pnpm seed view. Prints four
+// GITHUB_OUTPUT lines and never fails the job. For unchanged consumer code, a
+// job uses the seed only when the seed's key equals the key of its checkout;
+// the check protects against stale or foreign seeds, it is not a boundary
+// against the job itself (the probe and key code run from the pull request
+// checkout). A job can only write to its own private layer. Platform facts can
+// be injected only through CLI flags for tests; the action passes none.
 import { accessSync, constants, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { computePnpmSeedKey } from './pnpm-seed-key.mjs';

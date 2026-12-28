@@ -524,6 +524,36 @@ test('configure uses the seed store without touching the warm store or writing .
   assert.deepEqual(readdirSync(warmStore), []);
 });
 
+test('a view gone or read-only at configure time keeps the seed decision and writes no .ready', async t => {
+  for (const lateChange of ['gone', 'read-only']) {
+    const paths = await seedFixture(t);
+    const probe = runProbe(t, paths);
+    assert.equal(probe.source, 'seed');
+    const warmStore = join(paths.root, `warm-${lateChange}`);
+    mkdirSync(warmStore);
+    if (lateChange === 'gone') {
+      rmSync(paths.store, { recursive: true, force: true });
+    } else {
+      chmodSync(paths.store, 0o555);
+    }
+    try {
+      const result = runConfigure(t, paths, {
+        SEED_SOURCE: probe.source,
+        SEED_REASON: probe.reason,
+        SEED_PATH: probe.path,
+        WARM_STORE: warmStore,
+      });
+      assert.match(result.stdout, /^pnpm-store: source=seed reason=ok$/m, lateChange);
+      assert.ok(result.envFile.includes(`pnpm_config_store_dir=${paths.store}`), lateChange);
+      assert.ok(result.envFile.includes('pnpm_config_verify_store_integrity=true'), lateChange);
+      assert.equal(existsSync(join(warmStore, '.ready')), false, lateChange);
+      assert.deepEqual(readdirSync(warmStore), [], lateChange);
+    } finally {
+      if (existsSync(paths.store)) chmodSync(paths.store, 0o755);
+    }
+  }
+});
+
 test('configure keeps the workspace store refresh on a main archive miss', async t => {
   const paths = await seedFixture(t);
   const result = runConfigure(t, paths, {

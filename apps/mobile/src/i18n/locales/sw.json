@@ -3862,7 +3862,43 @@
       "paymentPending": "Malipo yanasubiri",
       "processingBlocked": "Uchakataji umezuiliwa",
       "processingNeedsReview": "Uchakataji unahitaji ukaguzi",
-      "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass."
+      "retryHint": "Hujaribu tena kupakia hali ya Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Ratiba ya bili",
+        "cancelScheduledSuccess": "Kilo Pass itaghairiwa mwishoni mwa kipindi kilicholipwa.",
+        "condition": {
+          "blocked": "Kagua migao ijayo ya pasi kabla ya kipindi kijacho cha Salio kuanza.",
+          "failed": "Kilo inajaribu tena kiotomatiki. Unaweza pia kujaribu tena mzunguko wa salio ulioshindikana sasa.",
+          "manual": "Kilo inakagua kipindi kijacho cha Salio. Salio la sasa haliathiriwi.",
+          "overallocated": "Migao ya pasi inazidi pasi zinazopatikana kwa kipindi kijacho.",
+          "payment_review": "Malipo yanahitaji uangalizi kabla ya kipindi kijacho cha Salio kutolewa."
+        },
+        "coveredThrough": "Imefunikwa hadi",
+        "creditsPerPass": "Salio la kila mwezi kwa kila pasi",
+        "currentAssignments": "Migao ya sasa ya Kilo Pass",
+        "endedDescription": "Hakuna Salio jipya la kila mwezi lililopangwa. Salio lililoongezwa tayari linabaki na masharti yake ya sasa ya muda wa kuisha.",
+        "loadError": "Imeshindikana kupakia maelezo ya Kilo Pass.",
+        "loadErrorDescription": "Kagua muunganisho wako na ujaribu tena kuona maelezo ya usajili.",
+        "manageSubscription": "Dhibiti usajili",
+        "noCurrentAllocations": "Hakuna pasi zilizogawiwa",
+        "noCurrentPeriod": "Hakuna kipindi cha sasa cha Salio",
+        "notScheduled": "Hakuna kipindi kijacho cha Salio",
+        "paidSeatsCovered": "Viti vilivyolipwa vimefunikwa",
+        "parentOnlyDescription": "Kilo Pass ya Mashirika inaweza tu kutazamwa na kudhibitiwa kutoka kwa shirika la mzazi.",
+        "parentOnlyTitle": "Inadhibitiwa na shirika la mzazi",
+        "passCount": "pasi {{displayCount}}",
+        "paymentPendingDescription": "Kilo itaongeza Salio lako la kwanza baada ya malipo kuthibitishwa.",
+        "permissionDenied": "Ni mmiliki, msimamizi au msimamizi wa bili wa shirika pekee anayeweza kuona maelezo yake ya Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Jaribu tena mzunguko wa salio",
+        "retryRunQueued": "Mzunguko wa salio umewekwa kwenye foleni ili ujaribiwe tena.",
+        "startsOn": "Inaanza {{date}}",
+        "tier": "Daraja",
+        "title": "Kilo Pass ya Mashirika",
+        "upcomingAssignments": "Migao ijayo ya Kilo Pass",
+        "upcomingChangesNote": "Mabadiliko yanatumika kwenye upyaishaji ujao. Salio la sasa na matumizi yanabaki sawa.",
+        "passCount_one": "pasi {{displayCount}}",
+        "passCount_other": "pasi {{displayCount}}"
+      }
     }
   },
   "authErrors": {

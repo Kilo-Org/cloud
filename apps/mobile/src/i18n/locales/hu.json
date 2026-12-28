@@ -3862,7 +3862,43 @@
       "paymentPending": "A fizetés függőben",
       "processingBlocked": "A feldolgozás blokkolva",
       "processingNeedsReview": "A feldolgozás felülvizsgálatot igényel",
-      "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát."
+      "retryHint": "Újra megpróbálja betölteni a Kilo Pass állapotát.",
+      "detail": {
+        "billingSchedule": "Számlázási ütemezés",
+        "cancelScheduledSuccess": "A Kilo Pass a fizetett időszak végén lemondásra kerül.",
+        "condition": {
+          "blocked": "Tekintse át a következő bérlet-hozzárendeléseket, mielőtt a következő kreditidőszak megkezdődhet.",
+          "failed": "A Kilo automatikusan újrapróbálkozik. Most újrapróbálhatja a sikertelen kreditfuttatást is.",
+          "manual": "A Kilo felülvizsgálja a következő kreditidőszakot. Az aktuális kreditek nem érintettek.",
+          "overallocated": "A bérlet-hozzárendelések száma meghaladja a következő időszakra rendelkezésre álló bérletek számát.",
+          "payment_review": "A következő kreditidőszak kiadása előtt a fizetés intézkedést igényel."
+        },
+        "coveredThrough": "Eddig fedezve",
+        "creditsPerPass": "Havi kreditek bérletenként",
+        "currentAssignments": "Aktuális Kilo Pass-hozzárendelések",
+        "endedDescription": "Nincs ütemezett új havi kredit. A már jóváírt kreditek a meglévő lejárati feltételek szerint érvényesek.",
+        "loadError": "Nem sikerült betölteni a Kilo Pass részleteit.",
+        "loadErrorDescription": "Az előfizetés részleteinek megtekintéséhez ellenőrizze a kapcsolatot, és próbálja újra.",
+        "manageSubscription": "Előfizetés kezelése",
+        "noCurrentAllocations": "Nincs hozzárendelt bérlet",
+        "noCurrentPeriod": "Nincs aktuális kreditidőszak",
+        "notScheduled": "Nincs következő kreditidőszak",
+        "paidSeatsCovered": "Fizetett helyek fedezve",
+        "parentOnlyDescription": "A szervezetek számára készült Kilo Pass csak a szülő szervezetből tekinthető meg és kezelhető.",
+        "parentOnlyTitle": "A szülő szervezet kezeli",
+        "passCount": "{{displayCount}} bérlet",
+        "paymentPendingDescription": "A Kilo a fizetés visszaigazolása után hozzáadja az első krediteket.",
+        "permissionDenied": "A Kilo Pass részleteit csak a szervezet tulajdonosa, adminisztrátora vagy számlázási felelőse tekintheti meg. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Kreditfuttatás újrapróbálása",
+        "retryRunQueued": "A kreditfuttatás újrapróbálásra sorba állítva.",
+        "startsOn": "Kezdete {{date}}",
+        "tier": "Csomag",
+        "title": "Kilo Pass szervezetek számára",
+        "upcomingAssignments": "Közelgő Kilo Pass-hozzárendelések",
+        "upcomingChangesNote": "A módosítások a következő megújításkor lépnek életbe. Az aktuális kreditek és a használat változatlanok maradnak.",
+        "passCount_one": "{{displayCount}} bérlet",
+        "passCount_other": "{{displayCount}} bérlet"
+      }
     }
   },
   "authErrors": {

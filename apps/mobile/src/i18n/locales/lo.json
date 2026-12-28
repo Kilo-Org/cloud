@@ -3803,7 +3803,42 @@
       "processingBlocked": "ບໍ່ສາມາດປະມວນຜົນຕໍ່ໄດ້",
       "processingNeedsReview": "ຕ້ອງກວດສອບການປະມວນຜົນ",
       "retryHint": "ລອງໂຫຼດສະຖານະ Kilo Pass ອີກຄັ້ງ.",
-      "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ"
+      "paidSeat_one": "ສິດຜູ້ໃຊ້ທີ່ຊຳລະແລ້ວ {{displayCount}} ສິດ",
+      "detail": {
+        "billingSchedule": "ຕາຕະລາງການຮຽກເກັບເງິນ",
+        "cancelScheduledSuccess": "Kilo Pass ຈະຖືກຍົກເລີກເມື່ອສິ້ນສຸດໄລຍະເວລາທີ່ຈ່າຍເງິນແລ້ວ.",
+        "condition": {
+          "blocked": "ກວດສອບການມອບໝາຍ Pass ຄັ້ງຕໍ່ໄປກ່ອນທີ່ຮອບເຄຣດິດຕໍ່ໄປຈະເລີ່ມ.",
+          "failed": "Kilo ກຳລັງລອງໃໝ່ໂດຍອັດຕະໂນມັດ. ທ່ານຍັງສາມາດລອງການດຳເນີນການເຄຣດິດທີ່ລົ້ມເຫຼວດຽວນີ້ໄດ້.",
+          "manual": "Kilo ກຳລັງກວດສອບຮອບເຄຣດິດຕໍ່ໄປ. ເຄຣດິດປັດຈຸບັນບໍ່ໄດ້ຮັບຜົນກະທົບ.",
+          "overallocated": "ການມອບໝາຍ Pass ເກີນຈຳນວນ Pass ທີ່ມີສຳລັບໄລຍະຕໍ່ໄປ.",
+          "payment_review": "ການຈ່າຍເງິນຕ້ອງການການກວດສອບກ່ອນທີ່ຈະອອກເຄຣດິດຮອບຕໍ່ໄປໄດ້."
+        },
+        "coveredThrough": "ຄຸ້ມຄອງຈົນເຖິງ",
+        "creditsPerPass": "ເຄຣດິດປະຈຳເດືອນຕໍ່ Pass",
+        "currentAssignments": "ການມອບໝາຍ Kilo Pass ປັດຈຸບັນ",
+        "endedDescription": "ບໍ່ມີເຄຣດິດປະຈຳເດືອນໃໝ່ທີ່ຖືກກຳນົດໄວ້. ເຄຣດິດທີ່ເພີ່ມແລ້ວຍັງຄົງມີເງື່ອນໄຂການໝົດອາຍຸເດີມ.",
+        "loadError": "ບໍ່ສາມາດໂຫຼດລາຍລະອຽດ Kilo Pass ໄດ້.",
+        "loadErrorDescription": "ກວດສອບການເຊື່ອມຕໍ່ຂອງທ່ານ ແລະ ລອງໃໝ່ເພື່ອເບິ່ງລາຍລະອຽດການສະໝັກ.",
+        "manageSubscription": "ຈັດການການສະໝັກ",
+        "noCurrentAllocations": "ບໍ່ມີ Pass ທີ່ມອບໝາຍ",
+        "noCurrentPeriod": "ບໍ່ມີຮອບເຄຣດິດປັດຈຸບັນ",
+        "notScheduled": "ບໍ່ມີຮອບເຄຣດິດທີ່ຈະມາເຖິງ",
+        "paidSeatsCovered": "ບ່ອນນັ່ງທີ່ຈ່າຍເງິນແລ້ວທີ່ຄຸ້ມຄອງ",
+        "parentOnlyDescription": "Kilo Pass ສຳລັບອົງກອນ ສາມາດເບິ່ງ ແລະ ຈັດການໄດ້ຈາກອົງກອນແມ່ເທົ່ານັ້ນ.",
+        "parentOnlyTitle": "ຈັດການໂດຍອົງກອນແມ່",
+        "passCount": "{{displayCount}} Pass",
+        "paymentPendingDescription": "Kilo ຈະເພີ່ມເຄຣດິດທຳອິດຂອງທ່ານຫຼັງຈາກການຈ່າຍເງິນໄດ້ຮັບການຢືນຢັນ.",
+        "permissionDenied": "ມີແຕ່ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນເທົ່ານັ້ນທີ່ສາມາດເບິ່ງລາຍລະອຽດ Kilo Pass ຂອງອົງກອນໄດ້. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "ລອງການດຳເນີນການເຄຣດິດອີກຄັ້ງ",
+        "retryRunQueued": "ການດຳເນີນການເຄຣດິດຖືກຈັດເຂົ້າຄິວເພື່ອລອງໃໝ່ແລ້ວ.",
+        "startsOn": "ເລີ່ມ {{date}}",
+        "tier": "ລະດັບ",
+        "title": "Kilo Pass ສຳລັບອົງກອນ",
+        "upcomingAssignments": "ການມອບໝາຍ Kilo Pass ທີ່ຈະມາເຖິງ",
+        "upcomingChangesNote": "ການປ່ຽນແປງຈະນຳໃຊ້ໃນການຕໍ່ອາຍຸຄັ້ງຕໍ່ໄປ. ເຄຣດິດ ແລະ ການນຳໃຊ້ປັດຈຸບັນຍັງຄົງເໝືອນເດີມ.",
+        "passCount_other": "{{displayCount}} Pass"
+      }
     }
   },
   "authErrors": {

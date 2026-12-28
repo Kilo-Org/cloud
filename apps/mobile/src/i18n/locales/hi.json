@@ -3854,7 +3854,43 @@
       "paymentPending": "भुगतान लंबित",
       "processingBlocked": "प्रोसेसिंग अवरुद्ध",
       "processingNeedsReview": "प्रोसेसिंग की समीक्षा आवश्यक है",
-      "retryHint": "Kilo Pass की स्थिति फिर से लोड करने की कोशिश करता है।"
+      "retryHint": "Kilo Pass की स्थिति फिर से लोड करने की कोशिश करता है।",
+      "detail": {
+        "billingSchedule": "बिलिंग शेड्यूल",
+        "cancelScheduledSuccess": "सशुल्क अवधि के अंत में Kilo Pass रद्द हो जाएगा।",
+        "condition": {
+          "blocked": "अगली क्रेडिट अवधि शुरू होने से पहले अगले पास असाइनमेंट की समीक्षा करें।",
+          "failed": "Kilo स्वतः पुनः प्रयास कर रहा है। आप विफल क्रेडिट रन को अभी पुनः आज़मा भी सकते हैं।",
+          "manual": "Kilo अगली क्रेडिट अवधि की समीक्षा कर रहा है। मौजूदा क्रेडिट प्रभावित नहीं हैं।",
+          "overallocated": "पास असाइनमेंट अगली अवधि के लिए उपलब्ध पासों से अधिक हैं।",
+          "payment_review": "अगली क्रेडिट अवधि जारी होने से पहले भुगतान पर ध्यान देने की आवश्यकता है।"
+        },
+        "coveredThrough": "यहाँ तक कवर",
+        "creditsPerPass": "प्रति पास मासिक क्रेडिट",
+        "currentAssignments": "वर्तमान Kilo Pass असाइनमेंट",
+        "endedDescription": "कोई नए मासिक क्रेडिट शेड्यूल नहीं हैं। पहले से जोड़े गए क्रेडिट की मौजूदा समाप्ति शर्तें बनी रहेंगी।",
+        "loadError": "Kilo Pass का विवरण लोड नहीं हो सका।",
+        "loadErrorDescription": "सदस्यता विवरण देखने के लिए अपना कनेक्शन जाँचें और फिर से प्रयास करें।",
+        "manageSubscription": "सदस्यता प्रबंधित करें",
+        "noCurrentAllocations": "कोई पास असाइन नहीं किए गए",
+        "noCurrentPeriod": "कोई वर्तमान क्रेडिट अवधि नहीं",
+        "notScheduled": "कोई आगामी क्रेडिट अवधि नहीं",
+        "paidSeatsCovered": "कवर की गई सशुल्क सीटें",
+        "parentOnlyDescription": "संगठनों के लिए Kilo Pass केवल पैरेंट संगठन से देखा और प्रबंधित किया जा सकता है।",
+        "parentOnlyTitle": "पैरेंट संगठन द्वारा प्रबंधित",
+        "passCount": "{{displayCount}} पास",
+        "paymentPendingDescription": "भुगतान की पुष्टि होने के बाद Kilo आपके पहले क्रेडिट जोड़ेगा।",
+        "permissionDenied": "सिर्फ़ संगठन के मालिक, एडमिन या बिलिंग प्रबंधक ही इसका Kilo Pass विवरण देख सकते हैं। $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "क्रेडिट रन का पुनः प्रयास करें",
+        "retryRunQueued": "क्रेडिट रन पुनः प्रयास के लिए कतार में है।",
+        "startsOn": "{{date}} को शुरू होता है",
+        "tier": "टियर",
+        "title": "संगठनों के लिए Kilo Pass",
+        "upcomingAssignments": "आगामी Kilo Pass असाइनमेंट",
+        "upcomingChangesNote": "बदलाव अगले नवीनीकरण पर लागू होंगे। मौजूदा क्रेडिट और उपयोग वही रहेंगे।",
+        "passCount_one": "{{displayCount}} पास",
+        "passCount_other": "{{displayCount}} पास"
+      }
     }
   },
   "feedback": {

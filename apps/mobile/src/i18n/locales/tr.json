@@ -3854,7 +3854,43 @@
       "paymentPending": "Ödeme bekleniyor",
       "processingBlocked": "İşleme engellendi",
       "processingNeedsReview": "İşlemin incelenmesi gerekiyor",
-      "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener."
+      "retryHint": "Kilo Pass durumunu yüklemeyi tekrar dener.",
+      "detail": {
+        "billingSchedule": "Faturalandırma planı",
+        "cancelScheduledSuccess": "Kilo Pass, ücretli dönemin sonunda iptal edilecek.",
+        "condition": {
+          "blocked": "Sonraki Kredi dönemi başlamadan önce sonraki Kilo Pass atamalarını inceleyin.",
+          "failed": "Kilo otomatik olarak yeniden deniyor. Başarısız kredi çalıştırmasını şimdi de yeniden deneyebilirsiniz.",
+          "manual": "Kilo sonraki Kredi dönemini inceliyor. Mevcut Krediler etkilenmez.",
+          "overallocated": "Kilo Pass atamaları, sonraki dönem için kullanılabilir Kilo Pass sayısını aşıyor.",
+          "payment_review": "Sonraki Kredi dönemi verilmeden önce ödemenin incelenmesi gerekiyor."
+        },
+        "coveredThrough": "Şu tarihe kadar kapsanıyor",
+        "creditsPerPass": "Kilo Pass başına aylık Kredi",
+        "currentAssignments": "Mevcut Kilo Pass atamaları",
+        "endedDescription": "Yeni aylık Kredi planlanmıyor. Zaten eklenen Krediler mevcut son kullanma koşullarını korur.",
+        "loadError": "Kilo Pass ayrıntıları yüklenemedi.",
+        "loadErrorDescription": "Abonelik ayrıntılarını görmek için bağlantınızı kontrol edip yeniden deneyin.",
+        "manageSubscription": "Aboneliği yönet",
+        "noCurrentAllocations": "Atanmış Kilo Pass yok",
+        "noCurrentPeriod": "Mevcut Kredi dönemi yok",
+        "notScheduled": "Yaklaşan Kredi dönemi yok",
+        "paidSeatsCovered": "Kapsanan ücretli koltuklar",
+        "parentOnlyDescription": "Kuruluşlar için Kilo Pass yalnızca üst kuruluştan görüntülenip yönetilebilir.",
+        "parentOnlyTitle": "Üst kuruluş tarafından yönetilir",
+        "passCount": "{{displayCount}} Kilo Pass",
+        "paymentPendingDescription": "Ödeme onaylandıktan sonra Kilo ilk Kredilerinizi ekleyecek.",
+        "permissionDenied": "Kilo Pass ayrıntılarını yalnızca kuruluş sahibi, yöneticisi veya faturalandırma yöneticisi görüntüleyebilir. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Kredi çalıştırmasını yeniden dene",
+        "retryRunQueued": "Kredi çalıştırması yeniden deneme için sıraya alındı.",
+        "startsOn": "{{date}} tarihinde başlar",
+        "tier": "Katman",
+        "title": "Kuruluşlar için Kilo Pass",
+        "upcomingAssignments": "Yaklaşan Kilo Pass atamaları",
+        "upcomingChangesNote": "Değişiklikler bir sonraki yenilemede uygulanır. Mevcut Krediler ve kullanım aynı kalır.",
+        "passCount_one": "{{displayCount}} Kilo Pass",
+        "passCount_other": "{{displayCount}} Kilo Pass"
+      }
     }
   },
   "feedback": {

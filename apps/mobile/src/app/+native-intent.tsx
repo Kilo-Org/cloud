@@ -393,12 +393,13 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
-    // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
-    // each link opens one fixed screen state without a backend.
-    const kiloPassFixture =
-      /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
+    // Dev-only Kilo Pass subscription and organization detail states
+    // (`kiloapp:///dev/kilo-pass-fixture/<state>` and
+    // `kiloapp:///dev/org-kilo-pass-fixture/<state>`): each link opens one fixed
+    // screen state without a backend.
+    const match = /(?:^|\/)dev\/(org-)?kilo-pass-fixture\/([a-z-]+)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
-    if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    if (match) return `/(auth)/${match[1] ? 'org-' : ''}kilo-pass-fixture?state=${match[2]}`;
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';

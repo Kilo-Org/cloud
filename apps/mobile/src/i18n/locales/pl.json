@@ -3994,7 +3994,45 @@
       "processingNeedsReview": "Przetwarzanie wymaga sprawdzenia",
       "retryHint": "Ponawia wczytywanie statusu Kilo Pass.",
       "paidSeat_few": "{{displayCount}} opłacone miejsca",
-      "paidSeat_many": "{{displayCount}} opłaconych miejsc"
+      "paidSeat_many": "{{displayCount}} opłaconych miejsc",
+      "detail": {
+        "billingSchedule": "Harmonogram rozliczeń",
+        "cancelScheduledSuccess": "Kilo Pass zostanie anulowany na koniec opłaconego okresu.",
+        "condition": {
+          "blocked": "Sprawdź przydziały przepustek przed rozpoczęciem następnego okresu przydziału środków.",
+          "failed": "Kilo automatycznie ponawia próbę. Możesz również teraz ponowić nieudany przydział środków.",
+          "manual": "Kilo sprawdza następny okres przydziału środków. Bieżące środki pozostają bez zmian.",
+          "overallocated": "Przydziały przepustek przekraczają liczbę dostępnych przepustek na następny okres.",
+          "payment_review": "Płatność wymaga uwagi, zanim będzie można rozpocząć następny okres przydziału środków."
+        },
+        "coveredThrough": "Obowiązuje do",
+        "creditsPerPass": "Miesięczne środki na przepustkę",
+        "currentAssignments": "Bieżące przydziały Kilo Pass",
+        "endedDescription": "Nie zaplanowano nowych miesięcznych środków. Środki dodane wcześniej zachowują dotychczasowe warunki wygaśnięcia.",
+        "loadError": "Nie udało się wczytać szczegółów Kilo Pass.",
+        "loadErrorDescription": "Sprawdź połączenie i spróbuj ponownie, aby zobaczyć szczegóły subskrypcji.",
+        "manageSubscription": "Zarządzaj subskrypcją",
+        "noCurrentAllocations": "Brak przypisanych przepustek",
+        "noCurrentPeriod": "Brak bieżącego okresu przydziału środków",
+        "notScheduled": "Brak nadchodzącego okresu przydziału środków",
+        "paidSeatsCovered": "Objęte opłacone miejsca",
+        "parentOnlyDescription": "Kilo Pass dla organizacji można przeglądać i nim zarządzać tylko z poziomu organizacji nadrzędnej.",
+        "parentOnlyTitle": "Zarządzane przez organizację nadrzędną",
+        "passCount": "{{displayCount}} przepustek",
+        "paymentPendingDescription": "Kilo doda twoje pierwsze środki po potwierdzeniu płatności.",
+        "permissionDenied": "Szczegóły Kilo Pass może przeglądać tylko właściciel, administrator lub osoba zarządzająca rozliczeniami organizacji. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Ponów przydział środków",
+        "retryRunQueued": "Zaplanowano ponowienie przydziału środków.",
+        "startsOn": "Rozpoczyna się {{date}}",
+        "tier": "Poziom",
+        "title": "Kilo Pass dla organizacji",
+        "upcomingAssignments": "Nadchodzące przydziały Kilo Pass",
+        "upcomingChangesNote": "Zmiany zostaną zastosowane przy kolejnym odnowieniu. Bieżące środki i zużycie pozostają bez zmian.",
+        "passCount_one": "{{displayCount}} przepustka",
+        "passCount_few": "{{displayCount}} przepustki",
+        "passCount_many": "{{displayCount}} przepustek",
+        "passCount_other": "{{displayCount}} przepustki"
+      }
     }
   },
   "feedback": {

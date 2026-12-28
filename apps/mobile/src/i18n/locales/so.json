@@ -3862,7 +3862,43 @@
       "paymentPending": "Lacag bixinta waa la sugayaa",
       "processingBlocked": "Habayntu waa la xannibay",
       "processingNeedsReview": "Habayntu waxay u baahan tahay dib-u-eegis",
-      "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass."
+      "retryHint": "Wuxuu mar kale isku dayaa inuu soo shubo xaaladda Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Jadwalka biilasha",
+        "cancelScheduledSuccess": "Kilo Pass wuxuu joogsan doonaa dhammaadka muddada la bixiyay.",
+        "condition": {
+          "blocked": "Dib u eeg meelaynta baasaska xigta ka hor intaan muddada Lacag adeeg ee xigta bilaaban.",
+          "failed": "Kilo ayaa si otomaatig ah u dib u dayanaya. Waxaad sidoo kale hadda dib u dayan kartaa socodsiinta lacag adeeg ee guuldareysatay.",
+          "manual": "Kilo ayaa dib u eegaya muddada Lacag adeeg ee xigta. Lacagta adeeg ee hadda lama saameynayo.",
+          "overallocated": "Meelaynta baasasku waxay dhaafisaa baasaska la heli karo ee muddada xigta.",
+          "payment_review": "Lacag-bixinta waxay u baahan tahay feejignaan ka hor intaan muddada Lacag adeeg ee xigta la soo saarin."
+        },
+        "coveredThrough": "La daboolay ilaa",
+        "creditsPerPass": "Lacag adeeg bille ah baas kasta",
+        "currentAssignments": "Meelaynta Kilo Pass ee hadda",
+        "endedDescription": "Ma jiraan Lacag adeeg bille ah oo cusub oo la qorsheeyay. Lacagta adeeg ee horey loogu daray waxay sii hayaan shuruudaha dhicitaanka ee jira.",
+        "loadError": "Lama soo rari karin faahfaahinta Kilo Pass.",
+        "loadErrorDescription": "Hubi xiriirkaaga oo isku day mar kale si aad u aragto faahfaahinta rukunka.",
+        "manageSubscription": "Maaree rukunka",
+        "noCurrentAllocations": "Ma jiraan baasas la meeleeyay",
+        "noCurrentPeriod": "Muddada Lacag adeeg ee hadda ma jirto",
+        "notScheduled": "Muddada Lacag adeeg ee soo socota ma jirto",
+        "paidSeatsCovered": "Kuraasta la bixiyay ee la daboolay",
+        "parentOnlyDescription": "Kilo Pass-ka Ururrada waxaa kaliya laga arki karaa lana maareyn karaa ururka waalidka.",
+        "parentOnlyTitle": "Waxaa maareeya ururka waalidka",
+        "passCount": "{{displayCount}} baasas",
+        "paymentPendingDescription": "Kilo wuxuu ku dari doonaa Lacagtaada adeeg ee ugu horreysa ka dib marka lacag-bixinta la xaqiijiyo.",
+        "permissionDenied": "Kaliya milkiilaha ururka, maamulaha ama maareeyaha biilasha ayaa arki kara faahfaahinta Kilo Pass ee ururkiisa. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Dib u day socodsiinta lacag adeeg",
+        "retryRunQueued": "Socodsiinta lacag adeeg waxaa la safay dib u dayasho.",
+        "startsOn": "Wuxuu bilaabmaa {{date}}",
+        "tier": "Heer",
+        "title": "Kilo Pass-ka Ururrada",
+        "upcomingAssignments": "Meelaynta Kilo Pass ee soo socota",
+        "upcomingChangesNote": "Isbeddeladu waxay dhaqan galayaan cusboonaysiinta xigta. Lacagta adeeg ee hadda iyo isticmaalku waxay sii ahaanayaan isku mid.",
+        "passCount_one": "{{displayCount}} baas",
+        "passCount_other": "{{displayCount}} baasas"
+      }
     }
   },
   "authErrors": {

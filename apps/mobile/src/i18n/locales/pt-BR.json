@@ -3994,7 +3994,45 @@
       "processingBlocked": "Processamento bloqueado",
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
-      "paidSeat_many": "{{displayCount}} licenças pagas"
+      "paidSeat_many": "{{displayCount}} licenças pagas",
+      "detail": {
+        "billingSchedule": "Cronograma de cobrança",
+        "cancelScheduledSuccess": "O Kilo Pass será cancelado ao final do período pago.",
+        "condition": {
+          "blocked": "Revise as próximas atribuições de passe antes que o próximo período de Créditos possa começar.",
+          "failed": "O Kilo está tentando novamente automaticamente. Você também pode tentar novamente a execução de Créditos com falha agora.",
+          "manual": "O Kilo está revisando o próximo período de Créditos. Os Créditos atuais não serão afetados.",
+          "overallocated": "As atribuições de passe excedem os passes disponíveis para o próximo período.",
+          "payment_review": "O pagamento precisa de atenção antes que o próximo período de Créditos possa ser emitido."
+        },
+        "coveredThrough": "Coberto até",
+        "creditsPerPass": "Créditos mensais por passe",
+        "currentAssignments": "Atribuições atuais do Kilo Pass",
+        "endedDescription": "Nenhum novo Crédito mensal está agendado. Os Créditos já adicionados mantêm seus termos de expiração existentes.",
+        "loadError": "Não foi possível carregar os detalhes do Kilo Pass.",
+        "loadErrorDescription": "Verifique sua conexão e tente novamente para ver os detalhes da assinatura.",
+        "manageSubscription": "Gerenciar assinatura",
+        "noCurrentAllocations": "Nenhum passe atribuído",
+        "noCurrentPeriod": "Nenhum período de Créditos atual",
+        "notScheduled": "Nenhum próximo período de Créditos",
+        "paidSeatsCovered": "Assentos pagos cobertos",
+        "parentOnlyDescription": "O Kilo Pass para Organizações só pode ser visualizado e gerenciado a partir da organização pai.",
+        "parentOnlyTitle": "Gerenciado pela organização pai",
+        "passCount": "{{displayCount}} passes do Kilo Pass",
+        "paymentPendingDescription": "O Kilo adicionará seus primeiros Créditos após a confirmação do pagamento.",
+        "permissionDenied": "Somente um proprietário, administrador ou gerente de cobrança de uma organização pode ver os detalhes do Kilo Pass dela. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Tentar novamente a execução de Créditos",
+        "retryRunQueued": "Execução de Créditos enfileirada para nova tentativa.",
+        "startsOn": "Começa em {{date}}",
+        "tier": "Nível",
+        "title": "Kilo Pass para Organizações",
+        "upcomingAssignments": "Próximas atribuições do Kilo Pass",
+        "upcomingChangesNote": "As alterações são aplicadas na próxima renovação. Os Créditos atuais e o uso permanecem os mesmos.",
+        "passCount_one": "{{displayCount}} passe do Kilo Pass",
+        "passCount_many": "{{displayCount}} passes do Kilo Pass",
+        "passCount_other": "{{displayCount}} passes do Kilo Pass",
+        "passCount_zero": "{{displayCount}} passes do Kilo Pass"
+      }
     }
   },
   "feedback": {

@@ -3790,7 +3790,42 @@
       "processingBlocked": "处理受阻",
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
-      "paidSeat_one": "{{displayCount}} 个已付费席位"
+      "paidSeat_one": "{{displayCount}} 个已付费席位",
+      "detail": {
+        "billingSchedule": "计费安排",
+        "cancelScheduledSuccess": "Kilo Pass 将在付费周期结束时取消。",
+        "condition": {
+          "blocked": "请审核下一批通行证分配，之后下一额度周期才能开始。",
+          "failed": "Kilo 正在自动重试。你也可以立即重试失败的额度发放。",
+          "manual": "Kilo 正在审核下一额度周期。当前额度不受影响。",
+          "overallocated": "通行证分配数量超过下一周期的可用通行证数量。",
+          "payment_review": "需要处理付款问题，下一额度周期才能发放。"
+        },
+        "coveredThrough": "已覆盖至",
+        "creditsPerPass": "每个通行证的每月额度",
+        "currentAssignments": "当前 Kilo Pass 分配",
+        "endedDescription": "没有安排新的每月额度。已添加的额度保留其现有到期条款。",
+        "loadError": "无法加载 Kilo Pass 详情。",
+        "loadErrorDescription": "请检查连接并重试，以查看订阅详情。",
+        "manageSubscription": "管理订阅",
+        "noCurrentAllocations": "未分配通行证",
+        "noCurrentPeriod": "当前没有额度周期",
+        "notScheduled": "没有即将到来的额度周期",
+        "paidSeatsCovered": "已覆盖付费席位",
+        "parentOnlyDescription": "组织版 Kilo Pass 只能从父组织查看和管理。",
+        "parentOnlyTitle": "由父组织管理",
+        "passCount": "{{displayCount}} 个通行证",
+        "paymentPendingDescription": "付款确认后，Kilo 将添加你的首批额度。",
+        "permissionDenied": "只有组织所有者、管理员或账单管理员才能查看其 Kilo Pass 详情。 $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "重试额度发放",
+        "retryRunQueued": "额度发放已排队等待重试。",
+        "startsOn": "{{date}} 开始",
+        "tier": "等级",
+        "title": "组织版 Kilo Pass",
+        "upcomingAssignments": "即将生效的 Kilo Pass 分配",
+        "upcomingChangesNote": "更改将在下次续订时生效。当前额度和用量保持不变。",
+        "passCount_other": "{{displayCount}} 个通行证"
+      }
     }
   },
   "feedback": {

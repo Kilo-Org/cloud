@@ -3862,7 +3862,43 @@
       "paymentPending": "Afventer betaling",
       "processingBlocked": "Behandling blokeret",
       "processingNeedsReview": "Behandlingen skal gennemgås",
-      "retryHint": "Prøver at indlæse status for Kilo Pass igen."
+      "retryHint": "Prøver at indlæse status for Kilo Pass igen.",
+      "detail": {
+        "billingSchedule": "Faktureringsplan",
+        "cancelScheduledSuccess": "Kilo Pass annulleres ved udgangen af den betalte periode.",
+        "condition": {
+          "blocked": "Gennemgå de næste Kilo Pass-tildelinger, før den næste kreditperiode kan begynde.",
+          "failed": "Kilo forsøger automatisk igen. Du kan også prøve den mislykkede kreditkørsel igen nu.",
+          "manual": "Kilo gennemgår den næste kreditperiode. Aktuelle kreditter er ikke påvirket.",
+          "overallocated": "Kilo Pass-tildelinger overstiger de tilgængelige Kilo Pass i den næste periode.",
+          "payment_review": "Betalingen kræver opmærksomhed, før den næste kreditperiode kan udstedes."
+        },
+        "coveredThrough": "Dækket til og med",
+        "creditsPerPass": "Månedlige kreditter pr. Kilo Pass",
+        "currentAssignments": "Aktuelle Kilo Pass-tildelinger",
+        "endedDescription": "Der er ikke planlagt nye månedlige kreditter. Kreditter, der allerede er tilføjet, beholder deres eksisterende udløbsvilkår.",
+        "loadError": "Kunne ikke indlæse Kilo Pass-detaljer.",
+        "loadErrorDescription": "Kontrollér din forbindelse, og prøv igen for at se abonnementsdetaljerne.",
+        "manageSubscription": "Administrer abonnement",
+        "noCurrentAllocations": "Ingen Kilo Pass tildelt",
+        "noCurrentPeriod": "Ingen aktuel kreditperiode",
+        "notScheduled": "Ingen kommende kreditperiode",
+        "paidSeatsCovered": "Betalte pladser dækket",
+        "parentOnlyDescription": "Kilo Pass for organisationer kan kun ses og administreres fra moderorganisationen.",
+        "parentOnlyTitle": "Administreret af moderorganisationen",
+        "passCount": "{{displayCount}} Kilo Pass",
+        "paymentPendingDescription": "Kilo tilføjer dine første kreditter, når betalingen er bekræftet.",
+        "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan se organisationens Kilo Pass-detaljer. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Prøv kreditkørsel igen",
+        "retryRunQueued": "Kreditkørsel sat i kø til et nyt forsøg.",
+        "startsOn": "Starter {{date}}",
+        "tier": "Niveau",
+        "title": "Kilo Pass for organisationer",
+        "upcomingAssignments": "Kommende Kilo Pass-tildelinger",
+        "upcomingChangesNote": "Ændringer træder i kraft ved næste fornyelse. Aktuelle kreditter og forbrug forbliver det samme.",
+        "passCount_one": "{{displayCount}} Kilo Pass",
+        "passCount_other": "{{displayCount}} Kilo Pass"
+      }
     }
   },
   "authErrors": {

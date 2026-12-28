@@ -3862,7 +3862,43 @@
       "paymentPending": "Kei te tatari kia utua",
       "processingBlocked": "Kua āraitia te tukatuka",
       "processingNeedsReview": "Me arotake te tukatuka",
-      "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass."
+      "retryHint": "Ka whakamātau anō ki te uta i te tūnga Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Rārangi nama",
+        "cancelScheduledSuccess": "Ka whakakorengia a Kilo Pass i te mutunga o te wā utu.",
+        "condition": {
+          "blocked": "Arotakehia ngā whakawehenga pass e whai ake nei i mua i te tīmatanga o te wā moni tōmua e whai ake nei.",
+          "failed": "Kei te whakamātau anō a Kilo ā-aunoa. Ka taea hoki e koe te whakamātau anō i te oma moni tōmua i rahua ināianei.",
+          "manual": "Kei te arotake a Kilo i te wā moni tōmua e whai ake nei. Kāore ngā moni tōmua o nāianei e pāngia.",
+          "overallocated": "Ka nui ake ngā whakawehenga pass i ngā pass e wātea ana mō te wā e whai ake nei.",
+          "payment_review": "Me whakatika te utu i mua i te whakaputanga o te wā moni tōmua e whai ake nei."
+        },
+        "coveredThrough": "Kua kapi tae atu ki",
+        "creditsPerPass": "Ngā moni tōmua ā-marama mō ia pass",
+        "currentAssignments": "Ngā whakawehenga Kilo Pass o nāianei",
+        "endedDescription": "Kāore he moni tōmua ā-marama hou kua whakaritea. Ka mau tonu ngā moni tōmua kua tāpiritia ki ōna tikanga paunga o nāianei.",
+        "loadError": "Kāore i taea ngā taipitopito Kilo Pass te uta.",
+        "loadErrorDescription": "Tirohia tō hononga ka whakamātau anō kia kite i ngā taipitopito oha.",
+        "manageSubscription": "Whakahaere i te oha",
+        "noCurrentAllocations": "Kāore he pass i whakawehea",
+        "noCurrentPeriod": "Kāore he wā moni tōmua o nāianei",
+        "notScheduled": "Kāore he wā moni tōmua e whai ake nei",
+        "paidSeatsCovered": "Ngā tūranga utu kua kapi",
+        "parentOnlyDescription": "Ka taea anake te tiro me te whakahaere i te Kilo Pass mō ngā Rōpū mai i te rōpū matua.",
+        "parentOnlyTitle": "Kei te whakahaeretia e te rōpū matua",
+        "passCount": "{{displayCount}} pass",
+        "paymentPendingDescription": "Ka tāpiri a Kilo i ō moni tōmua tuatahi i muri i te whakamanatanga o te utu.",
+        "permissionDenied": "Mā te rangatira, te kaiwhakahaere, te kaiwhakahaere utu rānei o tētahi rōpū anake e taea te tiro i ōna taipitopito Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Whakamātau anō i te oma moni tōmua",
+        "retryRunQueued": "Kua tāria te oma moni tōmua mō te whakamātau anō.",
+        "startsOn": "Ka tīmata {{date}}",
+        "tier": "Taumata",
+        "title": "Kilo Pass mō ngā Rōpū",
+        "upcomingAssignments": "Ngā whakawehenga Kilo Pass e whai ake nei",
+        "upcomingChangesNote": "Ka whai mana ngā huringa i te whakahoutanga e whai ake nei. Ka mau tonu ngā moni tōmua o nāianei me te whakamahinga.",
+        "passCount_one": "{{displayCount}} pāhi",
+        "passCount_other": "{{displayCount}} pass"
+      }
     }
   },
   "authErrors": {

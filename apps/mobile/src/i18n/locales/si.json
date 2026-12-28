@@ -3862,7 +3862,43 @@
       "paymentPending": "ගෙවීම පොරොත්තුවේ",
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
-      "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+      "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි.",
+      "detail": {
+        "billingSchedule": "බිල්පත් කාලසටහන",
+        "cancelScheduledSuccess": "ගෙවන ලද කාලපරිච්ඡේදය අවසානයේ Kilo Pass අවලංගු වේ.",
+        "condition": {
+          "blocked": "ඊළඟ ක්‍රෙඩිට් කාලපරිච්ඡේදය ආරම්භ කිරීමට පෙර ඊළඟ පාස් පැවරුම් සමාලෝචනය කරන්න.",
+          "failed": "Kilo ස්වයංක්‍රීයව නැවත උත්සාහ කරමින් සිටී. ඔබට අසාර්ථක වූ ක්‍රෙඩිට් ධාවනය දැන් නැවත උත්සාහ කිරීමටද හැකිය.",
+          "manual": "Kilo ඊළඟ ක්‍රෙඩිට් කාලපරිච්ඡේදය සමාලෝචනය කරමින් සිටී. වත්මන් ක්‍රෙඩිට් වලට බලපෑමක් නැත.",
+          "overallocated": "ඊළඟ කාලපරිච්ඡේදය සඳහා ඇති පාස් වලට වඩා පාස් පැවරුම් වැඩියෙන් ඇත.",
+          "payment_review": "ඊළඟ ක්‍රෙඩිට් කාලපරිච්ඡේදය නිකුත් කිරීමට පෙර ගෙවීම කෙරෙහි අවධානය යොමු කළ යුතුය."
+        },
+        "coveredThrough": "දක්වා ආවරණය කර ඇත",
+        "creditsPerPass": "එක් පාස් එකකට මාසික ක්‍රෙඩිට්",
+        "currentAssignments": "වත්මන් Kilo Pass පැවරුම්",
+        "endedDescription": "නව මාසික ක්‍රෙඩිට් සැලසුම් කර නැත. දැනටමත් එකතු කර ඇති ක්‍රෙඩිට් ඒවායේ පවතින කල් ඉකුත්වීමේ නියමයන් රඳවා ගනී.",
+        "loadError": "Kilo Pass විස්තර පූරණය කළ නොහැකි විය.",
+        "loadErrorDescription": "දායකත්ව විස්තර බැලීමට ඔබේ සම්බන්ධතාවය පරීක්ෂා කර නැවත උත්සාහ කරන්න.",
+        "manageSubscription": "දායකත්වය කළමනාකරණය කරන්න",
+        "noCurrentAllocations": "පැවරී ඇති පාස් නැත",
+        "noCurrentPeriod": "වත්මන් ක්‍රෙඩිට් කාලපරිච්ඡේදයක් නැත",
+        "notScheduled": "ඉදිරි ක්‍රෙඩිට් කාලපරිච්ඡේදයක් නැත",
+        "paidSeatsCovered": "ගෙවන ලද ආසන ආවරණය කර ඇත",
+        "parentOnlyDescription": "සංවිධාන සඳහා Kilo Pass බැලිය හැක්කේ සහ කළමනාකරණය කළ හැක්කේ මව් සංවිධානයෙන් පමණි.",
+        "parentOnlyTitle": "මව් සංවිධානය මගින් කළමනාකරණය කෙරේ",
+        "passCount": "{{displayCount}} පාස්",
+        "paymentPendingDescription": "ගෙවීම තහවුරු වූ පසු Kilo ඔබේ පළමු ක්‍රෙඩිට් එකතු කරයි.",
+        "permissionDenied": "සංවිධානයක Kilo Pass විස්තර බැලිය හැක්කේ එහි හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "ක්‍රෙඩිට් ධාවනය නැවත උත්සාහ කරන්න",
+        "retryRunQueued": "ක්‍රෙඩිට් ධාවනය නැවත උත්සාහ කිරීම සඳහා පෝලිමට ඇතුළත් කර ඇත.",
+        "startsOn": "ආරම්භ වන්නේ {{date}}",
+        "tier": "ස්තරය",
+        "title": "සංවිධාන සඳහා Kilo Pass",
+        "upcomingAssignments": "ඉදිරි Kilo Pass පැවරුම්",
+        "upcomingChangesNote": "වෙනස්කම් ඊළඟ අලුත් කිරීමේදී බලාත්මක වේ. වත්මන් ක්‍රෙඩිට් සහ භාවිතය එලෙසම පවතී.",
+        "passCount_one": "{{displayCount}} පාස් එකක්",
+        "passCount_other": "{{displayCount}} පාස්"
+      }
     }
   },
   "authErrors": {

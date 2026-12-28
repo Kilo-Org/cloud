@@ -3862,7 +3862,43 @@
       "paymentPending": "Pagesa në pritje",
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
-      "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+      "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Orari i faturimit",
+        "cancelScheduledSuccess": "Kilo Pass do të anulohet në fund të periudhës së paguar.",
+        "condition": {
+          "blocked": "Rishikoni caktimet e ardhshme të kalimeve para se të fillojë periudha e radhës e krediteve.",
+          "failed": "Kilo po riprovon automatikisht. Mund ta riprovoni gjithashtu tani ekzekutimin e dështuar të krediteve.",
+          "manual": "Kilo po rishikon periudhën e radhës të krediteve. Kreditet aktuale nuk ndikohen.",
+          "overallocated": "Caktimet e kalimeve i tejkalojnë kalimet në dispozicion për periudhën e ardhshme.",
+          "payment_review": "Pagesa ka nevojë për vëmendje para se të lëshohet periudha e radhës e krediteve."
+        },
+        "coveredThrough": "I mbuluar deri më",
+        "creditsPerPass": "Kredite mujore për kalim",
+        "currentAssignments": "Caktimet aktuale të Kilo Pass",
+        "endedDescription": "Nuk janë planifikuar kredite të reja mujore. Kreditet e shtuara tashmë ruajnë kushtet e tyre ekzistuese të skadimit.",
+        "loadError": "Nuk u ngarkuan dot detajet e Kilo Pass.",
+        "loadErrorDescription": "Kontrolloni lidhjen tuaj dhe provoni përsëri për të parë detajet e abonimit.",
+        "manageSubscription": "Menaxhoni abonimin",
+        "noCurrentAllocations": "Nuk ka kalime të caktuara",
+        "noCurrentPeriod": "Nuk ka periudhë aktuale të krediteve",
+        "notScheduled": "Nuk ka periudhë të ardhshme të krediteve",
+        "paidSeatsCovered": "Vende të paguara të mbuluara",
+        "parentOnlyDescription": "Kilo Pass për Organizata mund të shihet dhe menaxhohet vetëm nga organizata prind.",
+        "parentOnlyTitle": "Menaxhohet nga organizata prind",
+        "passCount": "{{displayCount}} kalime",
+        "paymentPendingDescription": "Kilo do t'ju shtojë kreditet e para pasi të konfirmohet pagesa.",
+        "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të shikojë detajet e Kilo Pass të saj. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Riprovoni ekzekutimin e krediteve",
+        "retryRunQueued": "Ekzekutimi i krediteve u vendos në radhë për riprovim.",
+        "startsOn": "Fillon më {{date}}",
+        "tier": "Niveli",
+        "title": "Kilo Pass për Organizata",
+        "upcomingAssignments": "Caktimet e ardhshme të Kilo Pass",
+        "upcomingChangesNote": "Ndryshimet zbatohen në rinovimin e radhës. Kreditet aktuale dhe përdorimi nuk ndryshojnë.",
+        "passCount_one": "{{displayCount}} kalim",
+        "passCount_other": "{{displayCount}} kalime"
+      }
     }
   },
   "authErrors": {

@@ -3800,7 +3800,42 @@
       "processingBlocked": "การประมวลผลถูกบล็อก",
       "processingNeedsReview": "ต้องตรวจสอบการประมวลผล",
       "retryHint": "ลองโหลดสถานะ Kilo Pass อีกครั้ง",
-      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์"
+      "paidSeat_one": "สิทธิ์ใช้งานที่ชำระเงินแล้ว {{displayCount}} สิทธิ์",
+      "detail": {
+        "billingSchedule": "กำหนดการเรียกเก็บเงิน",
+        "cancelScheduledSuccess": "Kilo Pass จะถูกยกเลิกเมื่อสิ้นสุดรอบที่ชำระแล้ว",
+        "condition": {
+          "blocked": "ตรวจสอบการกำหนดพาสครั้งถัดไปก่อนที่รอบเครดิตถัดไปจะเริ่มต้นได้",
+          "failed": "Kilo กำลังลองใหม่อัตโนมัติ คุณยังสามารถลองเรียกใช้เครดิตที่ล้มเหลวอีกครั้งได้ทันที",
+          "manual": "Kilo กำลังตรวจสอบรอบเครดิตถัดไป เครดิตปัจจุบันไม่ได้รับผลกระทบ",
+          "overallocated": "การกำหนดพาสเกินจำนวนพาสที่มีสำหรับรอบถัดไป",
+          "payment_review": "ต้องตรวจสอบการชำระเงินก่อนที่จะออกเครดิตในรอบถัดไปได้"
+        },
+        "coveredThrough": "ครอบคลุมจนถึง",
+        "creditsPerPass": "เครดิตต่อเดือนต่อพาส",
+        "currentAssignments": "การกำหนด Kilo Pass ปัจจุบัน",
+        "endedDescription": "ไม่มีเครดิตต่อเดือนใหม่ที่กำหนดไว้ เครดิตที่เพิ่มแล้วจะยังคงเงื่อนไขการหมดอายุเดิม",
+        "loadError": "ไม่สามารถโหลดรายละเอียด Kilo Pass ได้",
+        "loadErrorDescription": "ตรวจสอบการเชื่อมต่อของคุณแล้วลองอีกครั้งเพื่อดูรายละเอียดการสมัครสมาชิก",
+        "manageSubscription": "จัดการการสมัครสมาชิก",
+        "noCurrentAllocations": "ไม่มีการกำหนดพาส",
+        "noCurrentPeriod": "ไม่มีรอบเครดิตปัจจุบัน",
+        "notScheduled": "ไม่มีรอบเครดิตที่จะมาถึง",
+        "paidSeatsCovered": "ที่นั่งแบบชำระเงินที่ครอบคลุม",
+        "parentOnlyDescription": "Kilo Pass สำหรับองค์กรสามารถดูและจัดการได้จากองค์กรหลักเท่านั้น",
+        "parentOnlyTitle": "จัดการโดยองค์กรหลัก",
+        "passCount": "{{displayCount}} พาส",
+        "paymentPendingDescription": "Kilo จะเพิ่มเครดิตแรกของคุณหลังจากยืนยันการชำระเงินแล้ว",
+        "permissionDenied": "เฉพาะเจ้าของ ผู้ดูแลระบบ หรือผู้ดูแลการเรียกเก็บเงินขององค์กรเท่านั้นที่ดูรายละเอียด Kilo Pass ได้ $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "ลองเรียกใช้เครดิตอีกครั้ง",
+        "retryRunQueued": "จัดคิวการเรียกใช้เครดิตสำหรับลองใหม่อีกครั้งแล้ว",
+        "startsOn": "เริ่ม {{date}}",
+        "tier": "ระดับ",
+        "title": "Kilo Pass สำหรับองค์กร",
+        "upcomingAssignments": "การกำหนด Kilo Pass ที่จะมาถึง",
+        "upcomingChangesNote": "การเปลี่ยนแปลงจะมีผลเมื่อต่ออายุครั้งถัดไป เครดิตและการใช้งานปัจจุบันยังคงเหมือนเดิม",
+        "passCount_other": "{{displayCount}} พาส"
+      }
     }
   },
   "authErrors": {

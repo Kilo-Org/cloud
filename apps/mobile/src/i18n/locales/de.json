@@ -3854,7 +3854,43 @@
       "paymentPending": "Zahlung ausstehend",
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
-      "retryHint": "Lädt den Status von Kilo Pass erneut."
+      "retryHint": "Lädt den Status von Kilo Pass erneut.",
+      "detail": {
+        "billingSchedule": "Abrechnungsplan",
+        "cancelScheduledSuccess": "Kilo Pass wird am Ende des bezahlten Zeitraums gekündigt.",
+        "condition": {
+          "blocked": "Die nächsten Pass-Zuweisungen prüfen, bevor der nächste Guthabenzeitraum beginnen kann.",
+          "failed": "Kilo versucht es automatisch erneut. Der fehlgeschlagene Guthabenlauf kann auch jetzt erneut versucht werden.",
+          "manual": "Kilo prüft den nächsten Guthabenzeitraum. Aktuelle Guthaben sind nicht betroffen.",
+          "overallocated": "Pass-Zuweisungen überschreiten die verfügbaren Pässe für den nächsten Zeitraum.",
+          "payment_review": "Die Zahlung muss geklärt werden, bevor der nächste Guthabenzeitraum ausgegeben werden kann."
+        },
+        "coveredThrough": "Abgedeckt bis",
+        "creditsPerPass": "Monatliche Guthaben pro Pass",
+        "currentAssignments": "Aktuelle Kilo-Pass-Zuweisungen",
+        "endedDescription": "Es sind keine neuen monatlichen Guthaben geplant. Bereits hinzugefügte Guthaben behalten ihre bestehenden Ablaufbedingungen.",
+        "loadError": "Kilo-Pass-Details konnten nicht geladen werden.",
+        "loadErrorDescription": "Verbindung prüfen und erneut versuchen, um die Abonnementdetails anzuzeigen.",
+        "manageSubscription": "Abonnement verwalten",
+        "noCurrentAllocations": "Keine Pässe zugewiesen",
+        "noCurrentPeriod": "Kein aktueller Guthabenzeitraum",
+        "notScheduled": "Kein kommender Guthabenzeitraum",
+        "paidSeatsCovered": "Bezahlte Sitze abgedeckt",
+        "parentOnlyDescription": "Kilo Pass für Organisationen kann nur in der übergeordneten Organisation angezeigt und verwaltet werden.",
+        "parentOnlyTitle": "Von der übergeordneten Organisation verwaltet",
+        "passCount": "{{displayCount}} Pässe",
+        "paymentPendingDescription": "Kilo fügt die ersten Guthaben hinzu, sobald die Zahlung bestätigt ist.",
+        "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können deren Kilo-Pass-Details einsehen. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Guthabenlauf erneut versuchen",
+        "retryRunQueued": "Guthabenlauf für eine Wiederholung in die Warteschlange gestellt.",
+        "startsOn": "Beginnt am {{date}}",
+        "tier": "Stufe",
+        "title": "Kilo Pass für Organisationen",
+        "upcomingAssignments": "Kommende Kilo-Pass-Zuweisungen",
+        "upcomingChangesNote": "Änderungen werden bei der nächsten Verlängerung wirksam. Aktuelle Guthaben und Nutzung bleiben unverändert.",
+        "passCount_one": "{{displayCount}} Pass",
+        "passCount_other": "{{displayCount}} Pässe"
+      }
     }
   },
   "feedback": {

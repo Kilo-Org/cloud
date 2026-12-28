@@ -3862,7 +3862,43 @@
       "paymentPending": "Inkokhelo ilindile",
       "processingBlocked": "Ukucutshungulwa kuvinjiwe",
       "processingNeedsReview": "Ukucutshungulwa kudinga ukuhlolwa",
-      "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass."
+      "retryHint": "Iphinda izame ukulayisha isimo se-Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Uhlelo lokukhokha",
+        "cancelScheduledSuccess": "I-Kilo Pass izokhansela ekupheleni kwenkathi ekhokhiwe.",
+        "condition": {
+          "blocked": "Buyekeza izabelo zamaphasi alandelayo ngaphambi kokuthi kuqale inkathi elandelayo yeKhredithi.",
+          "failed": "I-Kilo izama futhi ngokuzenzakalela. Ungaphinda uzame umsebenzi wekhredithi ohlulekile manje.",
+          "manual": "I-Kilo ibuyekeza inkathi elandelayo yeKhredithi. Amakhredithi amanje awathinteki.",
+          "overallocated": "Izabelo zamaphasi zidlula amaphasi atholakalayo enkathini elandelayo.",
+          "payment_review": "Inkokhelo idinga ukunakwa ngaphambi kokuthi inkathi elandelayo yeKhredithi ikhishwe."
+        },
+        "coveredThrough": "Kukhokhelwe kuze kube",
+        "creditsPerPass": "Amakhredithi enyanga ngephasi ngalinye",
+        "currentAssignments": "Izabelo zamanje ze-Kilo Pass",
+        "endedDescription": "Awakho amakhredithi amasha enyanga ahleliwe. Amakhredithi asevele engeziwe agcina imigomo yawo yokuphelelwa isikhathi ekhona.",
+        "loadError": "Kwehlulekile ukulayisha imininingwane ye-Kilo Pass.",
+        "loadErrorDescription": "Hlola ukuxhumana kwakho bese uzama futhi ukubona imininingwane yokubhalisa.",
+        "manageSubscription": "Phatha ukubhalisa",
+        "noCurrentAllocations": "Awakho amaphasi abeliwe",
+        "noCurrentPeriod": "Ayikho inkathi yamanje yeKhredithi",
+        "notScheduled": "Ayikho inkathi ezayo yeKhredithi",
+        "paidSeatsCovered": "Izihlalo ezikhokhiwe ezimbozekile",
+        "parentOnlyDescription": "I-Kilo Pass Yezinhlangano ingabonwa futhi iphathwe kuphela kusuka enhlanganweni engumzali.",
+        "parentOnlyTitle": "Iphathwa yinhlangano engumzali",
+        "passCount": "{{displayCount}} amaphasi",
+        "paymentPendingDescription": "I-Kilo izofaka amakhredithi akho okuqala ngemva kokuqinisekiswa kwenkokhelo.",
+        "permissionDenied": "Ngumnikazi wenhlangano, umlawuli noma umphathi wokukhokha kuphela ongabona imininingwane yayo ye-Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Phinda uzame umsebenzi wekhredithi",
+        "retryRunQueued": "Umsebenzi wekhredithi ufakwe emgqeni wokuzama futhi.",
+        "startsOn": "Kuqala {{date}}",
+        "tier": "Izinga",
+        "title": "I-Kilo Pass Yezinhlangano",
+        "upcomingAssignments": "Izabelo ezizayo ze-Kilo Pass",
+        "upcomingChangesNote": "Izinguquko zisebenza ekubuyekezweni okulandelayo. Amakhredithi amanje nokusetshenziswa kuhlala kunjalo.",
+        "passCount_one": "{{displayCount}} iphasi",
+        "passCount_other": "{{displayCount}} amaphasi"
+      }
     }
   },
   "authErrors": {

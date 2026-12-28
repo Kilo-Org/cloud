@@ -3862,7 +3862,43 @@
       "paymentPending": "Odottaa maksua",
       "processingBlocked": "Käsittely estetty",
       "processingNeedsReview": "Käsittely vaatii tarkistusta",
-      "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen."
+      "retryHint": "Yrittää ladata Kilo Passin tilan uudelleen.",
+      "detail": {
+        "billingSchedule": "Laskutusaikataulu",
+        "cancelScheduledSuccess": "Kilo Pass peruutetaan maksetun jakson lopussa.",
+        "condition": {
+          "blocked": "Tarkista seuraavat passikohdistukset, ennen kuin seuraava krediittikausi voi alkaa.",
+          "failed": "Kilo yrittää automaattisesti uudelleen. Voit myös yrittää epäonnistunutta krediittiajoa uudelleen nyt.",
+          "manual": "Kilo tarkistaa seuraavaa krediittikautta. Nykyisiin krediitteihin tämä ei vaikuta.",
+          "overallocated": "Passikohdistukset ylittävät seuraavan kauden käytettävissä olevat passit.",
+          "payment_review": "Maksu vaatii huomiota, ennen kuin seuraava krediittikausi voidaan myöntää."
+        },
+        "coveredThrough": "Voimassa asti",
+        "creditsPerPass": "Kuukausikrediitit passia kohden",
+        "currentAssignments": "Nykyiset Kilo Pass -kohdistukset",
+        "endedDescription": "Uusia kuukausikrediittejä ei ole ajastettu. Jo lisätyt krediitit säilyttävät nykyiset vanhenemisehdot.",
+        "loadError": "Kilo Pass -tietoja ei voitu ladata.",
+        "loadErrorDescription": "Tarkista verkkoyhteytesi ja yritä uudelleen nähdäksesi tilauksen tiedot.",
+        "manageSubscription": "Hallinnoi tilausta",
+        "noCurrentAllocations": "Ei passikohdistuksia",
+        "noCurrentPeriod": "Ei nykyistä krediittikautta",
+        "notScheduled": "Ei tulevaa krediittikautta",
+        "paidSeatsCovered": "Katetut maksetut paikat",
+        "parentOnlyDescription": "Kilo Pass -tilausta organisaatioille voi tarkastella ja hallinnoida vain pääorganisaatiosta.",
+        "parentOnlyTitle": "Pääorganisaation hallinnoima",
+        "passCount": "{{displayCount}} passia",
+        "paymentPendingDescription": "Kilo lisää ensimmäiset krediittisi, kun maksu on vahvistettu.",
+        "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi tarkastella organisaation Kilo Pass -tietoja. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Yritä krediittiajo uudelleen",
+        "retryRunQueued": "Krediittiajo jonossa uudelleenyritystä varten.",
+        "startsOn": "Alkaa {{date}}",
+        "tier": "Taso",
+        "title": "Kilo Pass organisaatioille",
+        "upcomingAssignments": "Tulevat Kilo Pass -kohdistukset",
+        "upcomingChangesNote": "Muutokset tulevat voimaan seuraavassa uudistuksessa. Nykyiset krediitit ja käyttö pysyvät ennallaan.",
+        "passCount_one": "{{displayCount}} passi",
+        "passCount_other": "{{displayCount}} passia"
+      }
     }
   },
   "authErrors": {

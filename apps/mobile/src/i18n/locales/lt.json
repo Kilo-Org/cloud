@@ -4002,7 +4002,45 @@
       "processingNeedsReview": "Reikia patikrinti apdorojimą",
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
-      "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+      "paidSeat_many": "{{displayCount}} apmokėtos vietos",
+      "detail": {
+        "billingSchedule": "Atsiskaitymo grafikas",
+        "cancelScheduledSuccess": "Kilo Pass bus atšauktas pasibaigus apmokėtam laikotarpiui.",
+        "condition": {
+          "blocked": "Peržiūrėkite kito laikotarpio leidimų paskyrimus, kad galėtų prasidėti kitas kreditų laikotarpis.",
+          "failed": "Kilo automatiškai bando iš naujo. Taip pat galite dabar pakartoti nepavykusį kreditų vykdymą.",
+          "manual": "Kilo peržiūri kitą kreditų laikotarpį. Dabartiniai kreditai nekeičiami.",
+          "overallocated": "Kito laikotarpio leidimų paskyrimai viršija turimus leidimus.",
+          "payment_review": "Prieš išduodant kitą kreditų laikotarpį, reikia patikrinti mokėjimą."
+        },
+        "coveredThrough": "Apmokėta iki",
+        "creditsPerPass": "Mėnesiniai kreditai vienam leidimui",
+        "currentAssignments": "Dabartiniai Kilo Pass paskyrimai",
+        "endedDescription": "Nauji mėnesiniai kreditai neplanuojami. Jau pridėti kreditai išlaiko esamas galiojimo sąlygas.",
+        "loadError": "Nepavyko įkelti Kilo Pass informacijos.",
+        "loadErrorDescription": "Patikrinkite ryšį ir bandykite dar kartą, kad pamatytumėte prenumeratos informaciją.",
+        "manageSubscription": "Valdyti prenumeratą",
+        "noCurrentAllocations": "Nepaskirta jokių leidimų",
+        "noCurrentPeriod": "Nėra dabartinio kreditų laikotarpio",
+        "notScheduled": "Nėra būsimo kreditų laikotarpio",
+        "paidSeatsCovered": "Padengtos apmokėtos vietos",
+        "parentOnlyDescription": "Kilo Pass organizacijoms galima peržiūrėti ir valdyti tik pagrindinėje organizacijoje.",
+        "parentOnlyTitle": "Valdo pagrindinė organizacija",
+        "passCount": "{{displayCount}} leidimų",
+        "paymentPendingDescription": "Kilo pridės pirmuosius kreditus, patvirtinus mokėjimą.",
+        "permissionDenied": "Organizacijos Kilo Pass informaciją gali peržiūrėti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Pakartoti kreditų vykdymą",
+        "retryRunQueued": "Kreditų vykdymas įtrauktas į pakartotinio bandymo eilę.",
+        "startsOn": "Prasideda {{date}}",
+        "tier": "Lygis",
+        "title": "Kilo Pass organizacijoms",
+        "upcomingAssignments": "Būsimi Kilo Pass paskyrimai",
+        "upcomingChangesNote": "Pakeitimai įsigalios kito atnaujinimo metu. Dabartiniai kreditai ir naudojimas nesikeičia.",
+        "passCount_one": "{{displayCount}} leidimas",
+        "passCount_few": "{{displayCount}} leidimai",
+        "passCount_many": "{{displayCount}} leidimų",
+        "passCount_other": "{{displayCount}} leidimo"
+      }
     }
   },
   "authErrors": {

@@ -34,6 +34,7 @@ export const ORGANIZATION_ROUTE_NAMES: readonly string[] = [
   'group-form',
   'groups',
   'invoices',
+  'kilo-pass',
   'members',
   'mode-form',
   'modes',

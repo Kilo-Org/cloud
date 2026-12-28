@@ -3862,7 +3862,43 @@
       "paymentPending": "ادائیگی زیر التواء",
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
-      "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+      "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔",
+      "detail": {
+        "billingSchedule": "بلنگ شیڈول",
+        "cancelScheduledSuccess": "Kilo Pass ادائیگی کی مدت کے اختتام پر منسوخ ہو جائے گا۔",
+        "condition": {
+          "blocked": "اگلا کریڈٹ دورانیہ شروع ہونے سے پہلے اگلی پاس اسائنمنٹس کا جائزہ لیں۔",
+          "failed": "Kilo خودکار طور پر دوبارہ کوشش کر رہا ہے۔ آپ ناکام کریڈٹ رن کو ابھی دوبارہ چلا بھی سکتے ہیں۔",
+          "manual": "Kilo اگلے کریڈٹ دورانیے کا جائزہ لے رہا ہے۔ موجودہ کریڈٹس پر کوئی اثر نہیں پڑے گا۔",
+          "overallocated": "پاس اسائنمنٹس اگلی مدت کے دستیاب پاسوں سے زیادہ ہیں۔",
+          "payment_review": "اگلا کریڈٹ دورانیہ جاری ہونے سے پہلے ادائیگی پر توجہ درکار ہے۔"
+        },
+        "coveredThrough": "کوریج یہاں تک",
+        "creditsPerPass": "فی پاس ماہانہ کریڈٹس",
+        "currentAssignments": "موجودہ Kilo Pass اسائنمنٹس",
+        "endedDescription": "کوئی نئے ماہانہ کریڈٹس شیڈول نہیں ہیں۔ پہلے سے شامل کیے گئے کریڈٹس کی موجودہ میعاد ختم ہونے کی شرائط برقرار رہیں گی۔",
+        "loadError": "Kilo Pass کی تفصیلات لوڈ نہیں ہو سکیں۔",
+        "loadErrorDescription": "سبسکرپشن کی تفصیلات دیکھنے کے لیے اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔",
+        "manageSubscription": "سبسکرپشن کا انتظام کریں",
+        "noCurrentAllocations": "کوئی پاس تفویض نہیں کیے گئے",
+        "noCurrentPeriod": "کوئی موجودہ کریڈٹ دورانیہ نہیں",
+        "notScheduled": "کوئی آنے والا کریڈٹ دورانیہ شیڈول نہیں",
+        "paidSeatsCovered": "ادا شدہ سیٹس کا احاطہ",
+        "parentOnlyDescription": "تنظیموں کے لیے Kilo Pass صرف پیرنٹ تنظیم سے دیکھا اور منظم کیا جا سکتا ہے۔",
+        "parentOnlyTitle": "پیرنٹ تنظیم کے زیر انتظام",
+        "passCount": "{{displayCount}} پاس",
+        "paymentPendingDescription": "ادائیگی کی تصدیق کے بعد Kilo آپ کے پہلے کریڈٹس شامل کرے گا۔",
+        "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی اس کی Kilo Pass تفصیلات دیکھ سکتا ہے۔ $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "کریڈٹ رن دوبارہ چلائیں",
+        "retryRunQueued": "کریڈٹ رن دوبارہ کوشش کے لیے قطار میں لگا دیا گیا ہے۔",
+        "startsOn": "{{date}} کو شروع ہوتا ہے",
+        "tier": "ٹیر",
+        "title": "تنظیموں کے لیے Kilo Pass",
+        "upcomingAssignments": "آنے والی Kilo Pass اسائنمنٹس",
+        "upcomingChangesNote": "تبدیلیاں اگلی تجدید پر لاگو ہوں گی۔ موجودہ کریڈٹس اور استعمال وہی رہیں گے۔",
+        "passCount_one": "{{displayCount}} پاس",
+        "passCount_other": "{{displayCount}} پاس"
+      }
     }
   },
   "authErrors": {

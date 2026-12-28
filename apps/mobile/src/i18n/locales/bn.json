@@ -3862,7 +3862,43 @@
       "paymentPending": "পেমেন্টের অপেক্ষায়",
       "processingBlocked": "প্রক্রিয়াকরণ আটকে আছে",
       "processingNeedsReview": "প্রক্রিয়াকরণ পর্যালোচনা করা প্রয়োজন",
-      "retryHint": "Kilo Pass-এর অবস্থা লোড করার জন্য আবার চেষ্টা করে।"
+      "retryHint": "Kilo Pass-এর অবস্থা লোড করার জন্য আবার চেষ্টা করে।",
+      "detail": {
+        "billingSchedule": "বিলিং সময়সূচি",
+        "cancelScheduledSuccess": "পরিশোধিত সময়কালের শেষে Kilo Pass বাতিল হবে।",
+        "condition": {
+          "blocked": "পরবর্তী ক্রেডিট সময়কাল শুরু হওয়ার আগে পরবর্তী পাস অ্যাসাইনমেন্টগুলো পর্যালোচনা করুন।",
+          "failed": "Kilo স্বয়ংক্রিয়ভাবে আবার চেষ্টা করছে। আপনি এখন ব্যর্থ ক্রেডিট রানটি পুনরায় চালাতে পারেন।",
+          "manual": "Kilo পরবর্তী ক্রেডিট সময়কাল পর্যালোচনা করছে। বর্তমান ক্রেডিট প্রভাবিত হচ্ছে না।",
+          "overallocated": "পরবর্তী সময়কালের জন্য উপলব্ধ পাসের চেয়ে পাস অ্যাসাইনমেন্ট বেশি।",
+          "payment_review": "পরবর্তী ক্রেডিট সময়কাল ইস্যু করার আগে পেমেন্টে মনোযোগ প্রয়োজন।"
+        },
+        "coveredThrough": "যতদিন পর্যন্ত কভার করা হয়েছে",
+        "creditsPerPass": "প্রতি পাসে মাসিক ক্রেডিট",
+        "currentAssignments": "বর্তমান Kilo Pass অ্যাসাইনমেন্ট",
+        "endedDescription": "নতুন কোনো মাসিক ক্রেডিট নির্ধারিত নেই। ইতিমধ্যে যোগ করা ক্রেডিটের বিদ্যমান মেয়াদ সংক্রান্ত শর্ত অপরিবর্তিত থাকবে।",
+        "loadError": "Kilo Pass-এর বিবরণ লোড করা যায়নি।",
+        "loadErrorDescription": "সাবস্ক্রিপশনের বিবরণ দেখতে আপনার সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।",
+        "manageSubscription": "সাবস্ক্রিপশন পরিচালনা করুন",
+        "noCurrentAllocations": "কোনো পাস অ্যাসাইন করা হয়নি",
+        "noCurrentPeriod": "বর্তমানে কোনো ক্রেডিট সময়কাল নেই",
+        "notScheduled": "আসন্ন কোনো ক্রেডিট সময়কাল নেই",
+        "paidSeatsCovered": "পরিশোধিত সিট কভার করা হয়েছে",
+        "parentOnlyDescription": "সংস্থার জন্য Kilo Pass শুধুমাত্র প্যারেন্ট সংস্থা থেকে দেখা এবং পরিচালনা করা যায়।",
+        "parentOnlyTitle": "প্যারেন্ট সংস্থা দ্বারা পরিচালিত",
+        "passCount": "{{displayCount}}টি পাস",
+        "paymentPendingDescription": "পেমেন্ট নিশ্চিত হওয়ার পরে Kilo আপনার প্রথম ক্রেডিট যোগ করবে।",
+        "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার এর Kilo Pass বিবরণ দেখতে পারেন। $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "ক্রেডিট রান পুনরায় চালান",
+        "retryRunQueued": "ক্রেডিট রান পুনরায় চেষ্টার জন্য সারিবদ্ধ করা হয়েছে।",
+        "startsOn": "{{date}} তারিখে শুরু হবে",
+        "tier": "টিয়ার",
+        "title": "সংস্থার জন্য Kilo Pass",
+        "upcomingAssignments": "আসন্ন Kilo Pass অ্যাসাইনমেন্ট",
+        "upcomingChangesNote": "পরিবর্তনগুলো পরবর্তী নবায়নে প্রযোজ্য হবে। বর্তমান ক্রেডিট এবং ব্যবহার অপরিবর্তিত থাকবে।",
+        "passCount_one": "{{displayCount}}টি পাস",
+        "passCount_other": "{{displayCount}}টি পাস"
+      }
     }
   },
   "authErrors": {

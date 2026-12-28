@@ -3862,7 +3862,43 @@
       "paymentPending": "Kaffaltiin eegumsarra jira",
       "processingBlocked": "Adeemsi uggurameera",
       "processingNeedsReview": "Adeemsi sakatta'uu barbaada",
-      "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala."
+      "retryHint": "Haala Kilo Pass fe'uuf deebi'ee yaala.",
+      "detail": {
+        "billingSchedule": "Sagantaa kaffaltii",
+        "cancelScheduledSuccess": "Kilo Pass dhuma yeroo kaffalameetti ni haqama.",
+        "condition": {
+          "blocked": "Yeroon kiriiditii itti aanu jalqabuu danda'uudha dura, ramaddiiwwan paasiiwwan itti aananii ilaali.",
+          "failed": "Kilo ofumaan irra deebisee yaalaa jira. Raawwii kiriiditii kufe amma atis irra deebisuu dandeessa.",
+          "manual": "Kilo yeroo kiriiditii itti aanu qorachaa jira. Kiriiditii ammaa hin miidhamu.",
+          "overallocated": "Ramaddiiwwan paasiiwwan yeroo itti aanuuf argaman caalu.",
+          "payment_review": "Kaffaltii yeroo kiriiditii itti aanu kennamuu danda'uudha dura xiyyeeffannoo barbaada."
+        },
+        "coveredThrough": "Hanga kan haguugame",
+        "creditsPerPass": "Kiriiditii ji'aa paasii tokkoof",
+        "currentAssignments": "Ramaddiiwwan Kilo Pass ammaa",
+        "endedDescription": "Kiriiditii ji'aa haaraan hin sagantaa'amne. Kiriiditii duraan dabalame haala dhumaa isaa jiruun tura.",
+        "loadError": "Odeeffannoo Kilo Pass fe'uu hin dandeenye.",
+        "loadErrorDescription": "Odeeffannoo subsikiriipsinii argachuuf quunnamtii kee ilaali irra deebitee yaali.",
+        "manageSubscription": "Subsikiriipsinii bulchuu",
+        "noCurrentAllocations": "Paasiin ramadame hin jiru",
+        "noCurrentPeriod": "Yeroon kiriiditii ammaa hin jiru",
+        "notScheduled": "Yeroon kiriiditii itti aanu hin jiru",
+        "paidSeatsCovered": "Teessoowwan kaffalaman kan haguugaman",
+        "parentOnlyDescription": "Kilo Pass dhaabbataaleef dhaabbata abbaa irraa qofa ilaalamuu fi bulchuu danda'a.",
+        "parentOnlyTitle": "Dhaabbata abbaa irraa kan bulfamu",
+        "passCount": "{{displayCount}} paasiiwwan",
+        "paymentPendingDescription": "Kilo kaffaltiin kee mirkanaa'ee booda kiriiditii jalqabaa kee ni dabalama.",
+        "permissionDenied": "Odeeffannoo Kilo Pass dhaabbataa kan ilaaluu danda'an abbaa dhaabbataa, bulchaa ykn bulchaa kaffaltii qofa. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Raawwii kiriiditii irra deebisuu",
+        "retryRunQueued": "Raawwiin kiriiditii irra deebisuuf tarreeffameera.",
+        "startsOn": "{{date}} jalqaba",
+        "tier": "Sadarkaa",
+        "title": "Kilo Pass Dhaabbataaleef",
+        "upcomingAssignments": "Ramaddiiwwan Kilo Pass itti aanan",
+        "upcomingChangesNote": "Jijjiiramni haaromsa itti aanu irratti hojii irra oola. Kiriiditii ammaa fi itti fayyadamuun akkuma jiru tura.",
+        "passCount_one": "{{displayCount}} paasii",
+        "passCount_other": "{{displayCount}} paasiiwwan"
+      }
     }
   },
   "authErrors": {

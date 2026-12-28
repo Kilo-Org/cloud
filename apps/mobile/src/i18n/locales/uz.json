@@ -3862,7 +3862,43 @@
       "paymentPending": "To'lov kutilmoqda",
       "processingBlocked": "Qayta ishlash bloklandi",
       "processingNeedsReview": "Qayta ishlash jarayonini tekshirish kerak",
-      "retryHint": "Kilo Pass holatini qayta yuklaydi."
+      "retryHint": "Kilo Pass holatini qayta yuklaydi.",
+      "detail": {
+        "billingSchedule": "To'lov jadvali",
+        "cancelScheduledSuccess": "Kilo Pass to'langan davr oxirida bekor qilinadi.",
+        "condition": {
+          "blocked": "Keyingi Kredit davri boshlanishidan oldin keyingi Pass tayinlanishlarini ko'rib chiqing.",
+          "failed": "Kilo avtomatik ravishda qayta boshlashga urinmoqda. Muvaffaqiyatsiz Kredit jarayonini hozir ham qayta boshlashingiz mumkin.",
+          "manual": "Kilo keyingi Kredit davrini ko'rib chiqmoqda. Joriy Kreditlar o'zgarishsiz qoladi.",
+          "overallocated": "Pass tayinlanishlari keyingi davr uchun mavjud Passlar sonidan oshadi.",
+          "payment_review": "Keyingi Kredit davri berilishidan oldin to'lovga e'tibor berish kerak."
+        },
+        "coveredThrough": "Qamrab olingan muddat",
+        "creditsPerPass": "Har bir Pass uchun oylik Kreditlar",
+        "currentAssignments": "Joriy Kilo Pass tayinlanishlari",
+        "endedDescription": "Yangi oylik Kreditlar rejalashtirilmagan. Allaqachon qo'shilgan Kreditlar mavjud tugash shartlarini saqlab qoladi.",
+        "loadError": "Kilo Pass tafsilotlarini yuklab bo'lmadi.",
+        "loadErrorDescription": "Obuna tafsilotlarini ko'rish uchun aloqangizni tekshiring va qayta urinib ko'ring.",
+        "manageSubscription": "Obunani boshqarish",
+        "noCurrentAllocations": "Tayinlangan Passlar yo'q",
+        "noCurrentPeriod": "Joriy Kredit davri yo'q",
+        "notScheduled": "Kelgusi Kredit davri yo'q",
+        "paidSeatsCovered": "Qoplangan to'lovli o'rindiqlar",
+        "parentOnlyDescription": "Tashkilotlar uchun Kilo Pass faqat bosh tashkilotdan ko'rilishi va boshqarilishi mumkin.",
+        "parentOnlyTitle": "Bosh tashkilot tomonidan boshqariladi",
+        "passCount": "{{displayCount}} ta Pass",
+        "paymentPendingDescription": "Kilo birinchi Kreditlaringizni to'lov tasdiqlanganidan keyin qo'shadi.",
+        "permissionDenied": "Kilo Pass tafsilotlarini faqat tashkilot egasi, administratori yoki to'lov menejeri ko'ra oladi. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Kredit jarayonini qayta boshlash",
+        "retryRunQueued": "Kredit jarayoni qayta boshlanishi uchun navbatga qo'yildi.",
+        "startsOn": "{{date}} da boshlanadi",
+        "tier": "Daraja",
+        "title": "Tashkilotlar uchun Kilo Pass",
+        "upcomingAssignments": "Kelgusi Kilo Pass tayinlanishlari",
+        "upcomingChangesNote": "O'zgarishlar keyingi yangilanishda qo'llaniladi. Joriy Kreditlar va foydalanish o'zgarmaydi.",
+        "passCount_one": "{{displayCount}} ta Pass",
+        "passCount_other": "{{displayCount}} ta Pass"
+      }
     }
   },
   "authErrors": {

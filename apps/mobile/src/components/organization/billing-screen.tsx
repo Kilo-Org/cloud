@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- The billing readout composes the plan, seats, auto top-up and Kilo Pass blocks on one screen. */
+import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -21,6 +22,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { KvRow } from '@/components/ui/kv-row';
+import { RowChevron } from '@/components/ui/row-chevron';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
@@ -41,7 +43,7 @@ import {
   useOrgSeats,
   useOrgSeatSubscription,
 } from '@/lib/hooks/use-org-billing-queries';
-import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { ORGANIZATION_HUB_PATH, orgKiloPassHrefFor } from '@/lib/organization-navigation';
 
 /** A block whose read failed, with the retry that asks it again. */
 function BillingCardError({
@@ -83,6 +85,7 @@ export function OrganizationBillingScreen({
   organizationIdOverride,
 }: OrganizationBillingScreenProps = {}) {
   const { t } = useTranslation();
+  const router = useRouter();
   const { organizationId, role, org, isResolving, isListFresh } =
     useOrgBoundary(organizationIdOverride);
   const hasBillingRole = isMoneyRole(role);
@@ -259,6 +262,33 @@ export function OrganizationBillingScreen({
     if (kiloPassRowState == null) {
       return null;
     }
+    const kiloPassHref =
+      kiloPassRowState.action === 'none' &&
+      !kiloPassRowState.loading &&
+      kiloPassSummary.data?.agreement != null
+        ? orgKiloPassHrefFor(organizationId)
+        : null;
+    let kiloPassTrailing: ReactNode = null;
+    if (kiloPassRowState.action === 'retry') {
+      kiloPassTrailing = (
+        <Button
+          variant="outline"
+          size="sm"
+          onPress={() => {
+            if (kiloPassLinkUnavailable) {
+              void membership.refetch();
+              return;
+            }
+            void kiloPassSummary.refetch();
+          }}
+          loading={kiloPassSummary.isFetching || (kiloPassLinkUnavailable && membership.isFetching)}
+        >
+          <Text>{t('common.retry')}</Text>
+        </Button>
+      );
+    } else if (kiloPassHref !== null) {
+      kiloPassTrailing = <RowChevron />;
+    }
     return (
       <Section label={t('kiloPass.title')}>
         {kiloPassRowState.loading ? (
@@ -270,27 +300,15 @@ export function OrganizationBillingScreen({
               value={kiloPassRowState.subtitle}
               valueFace="text"
               valueTone={kiloPassRowState.tone}
-              trailing={
-                kiloPassRowState.action === 'retry' ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onPress={() => {
-                      if (kiloPassLinkUnavailable) {
-                        void membership.refetch();
-                        return;
-                      }
-                      void kiloPassSummary.refetch();
-                    }}
-                    loading={
-                      kiloPassSummary.isFetching ||
-                      (kiloPassLinkUnavailable && membership.isFetching)
+              onPress={
+                kiloPassHref === null
+                  ? undefined
+                  : () => {
+                      router.push(kiloPassHref);
                     }
-                  >
-                    <Text>{t('common.retry')}</Text>
-                  </Button>
-                ) : undefined
               }
+              accessibilityRole={kiloPassHref === null ? undefined : 'button'}
+              trailing={kiloPassTrailing}
             />
           </RowGroup>
         )}

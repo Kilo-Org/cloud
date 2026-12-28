@@ -3854,7 +3854,43 @@
       "paymentPending": "Betaling in behandeling",
       "processingBlocked": "Verwerking geblokkeerd",
       "processingNeedsReview": "Verwerking moet worden beoordeeld",
-      "retryHint": "Probeert de Kilo Pass-status opnieuw te laden."
+      "retryHint": "Probeert de Kilo Pass-status opnieuw te laden.",
+      "detail": {
+        "billingSchedule": "Factureringsschema",
+        "cancelScheduledSuccess": "Kilo Pass wordt aan het einde van de betaalde periode geannuleerd.",
+        "condition": {
+          "blocked": "Controleer de volgende toewijzingen van passen voordat de volgende tegoedperiode kan beginnen.",
+          "failed": "Kilo probeert het automatisch opnieuw. Je kunt de mislukte tegoedrun ook nu opnieuw proberen.",
+          "manual": "Kilo beoordeelt de volgende tegoedperiode. Huidige tegoeden worden niet beïnvloed.",
+          "overallocated": "Het aantal pass-toewijzingen overschrijdt het aantal beschikbare passen voor de volgende periode.",
+          "payment_review": "De betaling vereist aandacht voordat de volgende tegoedperiode kan worden toegekend."
+        },
+        "coveredThrough": "Gedekt tot en met",
+        "creditsPerPass": "Maandelijkse tegoeden per pas",
+        "currentAssignments": "Huidige Kilo Pass-toewijzingen",
+        "endedDescription": "Er zijn geen nieuwe maandelijkse tegoeden gepland. Tegoeden die al zijn toegevoegd, behouden hun bestaande vervaltermijnen.",
+        "loadError": "Kan Kilo Pass-gegevens niet laden.",
+        "loadErrorDescription": "Controleer je verbinding en probeer het opnieuw om de abonnementsgegevens te bekijken.",
+        "manageSubscription": "Abonnement beheren",
+        "noCurrentAllocations": "Geen passen toegewezen",
+        "noCurrentPeriod": "Geen huidige tegoedperiode",
+        "notScheduled": "Geen aankomende tegoedperiode",
+        "paidSeatsCovered": "Betaalde seats gedekt",
+        "parentOnlyDescription": "Kilo Pass voor organisaties kan alleen worden bekeken en beheerd vanuit de bovenliggende organisatie.",
+        "parentOnlyTitle": "Beheerd door de bovenliggende organisatie",
+        "passCount": "{{displayCount}} passen",
+        "paymentPendingDescription": "Kilo voegt je eerste tegoeden toe zodra de betaling is bevestigd.",
+        "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan de Kilo Pass-gegevens ervan bekijken. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Tegoedrun opnieuw proberen",
+        "retryRunQueued": "Tegoedrun in wachtrij gezet voor opnieuw proberen.",
+        "startsOn": "Start {{date}}",
+        "tier": "Niveau",
+        "title": "Kilo Pass voor organisaties",
+        "upcomingAssignments": "Aankomende Kilo Pass-toewijzingen",
+        "upcomingChangesNote": "Wijzigingen worden toegepast bij de volgende verlenging. Huidige tegoeden en gebruik blijven hetzelfde.",
+        "passCount_one": "{{displayCount}} pas",
+        "passCount_other": "{{displayCount}} passen"
+      }
     }
   },
   "feedback": {

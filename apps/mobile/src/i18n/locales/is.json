@@ -3862,7 +3862,43 @@
       "paymentPending": "Greiðsla í bið",
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
-      "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+      "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass.",
+      "detail": {
+        "billingSchedule": "Innheimtuáætlun",
+        "cancelScheduledSuccess": "Kilo Pass verður hætt við í lok greidda tímabilsins.",
+        "condition": {
+          "blocked": "Farðu yfir úthlutanir næsta passa áður en næsta inneignartímabil getur hafist.",
+          "failed": "Kilo er að reyna aftur sjálfkrafa. Þú getur einnig reynt misteknu inneignarkeyrsluna aftur núna.",
+          "manual": "Kilo er að fara yfir næsta inneignartímabil. Núverandi inneignir verða óbreyttar.",
+          "overallocated": "Úthlutanir passa eru fleiri en tiltækir passar fyrir næsta tímabil.",
+          "payment_review": "Greiðslan þarf athygli áður en næsta inneignartímabil getur verið gefið út."
+        },
+        "coveredThrough": "Tryggt til",
+        "creditsPerPass": "Mánaðarlegar inneignir á passa",
+        "currentAssignments": "Núverandi úthlutanir Kilo Pass",
+        "endedDescription": "Engar nýjar mánaðarlegar inneignir eru á áætlun. Inneignir sem hefur þegar verið bætt við halda fyrirliggjandi skilmálum um gildistíma sínum.",
+        "loadError": "Ekki tókst að hlaða inn upplýsingum um Kilo Pass.",
+        "loadErrorDescription": "Athugaðu tenginguna og reyndu aftur til að sjá upplýsingar um áskriftina.",
+        "manageSubscription": "Stjórna áskrift",
+        "noCurrentAllocations": "Engir passar úthlutaðir",
+        "noCurrentPeriod": "Ekkert núverandi inneignartímabil",
+        "notScheduled": "Ekkert komandi inneignartímabil",
+        "paidSeatsCovered": "Greidd sæti trygg",
+        "parentOnlyDescription": "Aðeins er hægt að skoða og stjórna Kilo Pass fyrir félög frá móðurfélaginu.",
+        "parentOnlyTitle": "Stjórnað af móðurfélaginu",
+        "passCount": "{{displayCount}} passar",
+        "paymentPendingDescription": "Kilo mun bæta fyrstu inneignirnar þínar við eftir að greiðslan hefur verið staðfest.",
+        "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur skoðað upplýsingar um Kilo Pass þess. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Reyna inneignarkeyrslu aftur",
+        "retryRunQueued": "Inneignarkeyrsla sett í biðröð til endurtilraunar.",
+        "startsOn": "Byrjar {{date}}",
+        "tier": "Stig",
+        "title": "Kilo Pass fyrir félög",
+        "upcomingAssignments": "Komandi úthlutanir Kilo Pass",
+        "upcomingChangesNote": "Breytingar taka gildi við næsta endurnýjun. Núverandi inneignir og notkun haldast óbreyttar.",
+        "passCount_one": "{{displayCount}} passi",
+        "passCount_other": "{{displayCount}} passar"
+      }
     }
   },
   "authErrors": {

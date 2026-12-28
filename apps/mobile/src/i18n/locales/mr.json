@@ -3862,7 +3862,43 @@
       "paymentPending": "पेमेंट प्रलंबित",
       "processingBlocked": "प्रक्रिया अडवली आहे",
       "processingNeedsReview": "प्रक्रिया तपासणे आवश्यक आहे",
-      "retryHint": "Kilo Pass ची स्थिती लोड करण्याचा पुन्हा प्रयत्न करते."
+      "retryHint": "Kilo Pass ची स्थिती लोड करण्याचा पुन्हा प्रयत्न करते.",
+      "detail": {
+        "billingSchedule": "बिलिंग वेळापत्रक",
+        "cancelScheduledSuccess": "Kilo Pass सशुल्क कालावधीच्या शेवटी रद्द होईल.",
+        "condition": {
+          "blocked": "पुढील क्रेडिट कालावधी सुरू होण्यापूर्वी पुढील पास असाइनमेंट्सचे पुनरावलोकन करा.",
+          "failed": "Kilo आपोआप पुन्हा प्रयत्न करत आहे. तुम्ही अयशस्वी झालेला क्रेडिट रन आता पुन्हा चालवू शकता.",
+          "manual": "Kilo पुढील क्रेडिट कालावधीचे पुनरावलोकन करत आहे. सध्याचे क्रेडिट अप्रभावित आहेत.",
+          "overallocated": "पुढील कालावधीसाठी उपलब्ध पासांपेक्षा पास असाइनमेंट्स जास्त आहेत.",
+          "payment_review": "पुढील क्रेडिट कालावधी जारी होण्यापूर्वी पेमेंटकडे लक्ष देणे आवश्यक आहे."
+        },
+        "coveredThrough": "पर्यंत कव्हर",
+        "creditsPerPass": "प्रति पास मासिक क्रेडिट",
+        "currentAssignments": "सध्याचे Kilo Pass असाइनमेंट्स",
+        "endedDescription": "नवीन मासिक क्रेडिट नियोजित नाहीत. आधी जोडलेले क्रेडिट त्यांच्या विद्यमान कालबाह्यता अटी कायम ठेवतात.",
+        "loadError": "Kilo Pass तपशील लोड करता आले नाहीत.",
+        "loadErrorDescription": "सदस्यता तपशील पाहण्यासाठी तुमचे कनेक्शन तपासा आणि पुन्हा प्रयत्न करा.",
+        "manageSubscription": "सदस्यता व्यवस्थापित करा",
+        "noCurrentAllocations": "कोणतेही पास असाइन केलेले नाहीत",
+        "noCurrentPeriod": "सध्याचा क्रेडिट कालावधी नाही",
+        "notScheduled": "पुढील क्रेडिट कालावधी नियोजित नाही",
+        "paidSeatsCovered": "सशुल्क जागा कव्हर",
+        "parentOnlyDescription": "संस्थांसाठीचा Kilo Pass केवळ पालक संस्थेतूनच पाहता आणि व्यवस्थापित करता येतो.",
+        "parentOnlyTitle": "पालक संस्थेद्वारे व्यवस्थापित",
+        "passCount": "{{displayCount}} पास",
+        "paymentPendingDescription": "पेमेंट निश्चित झाल्यानंतर Kilo तुमचे पहिले क्रेडिट जोडेल.",
+        "permissionDenied": "केवळ संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच तिचे Kilo Pass तपशील पाहू शकतो. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "क्रेडिट रन पुन्हा चालवा",
+        "retryRunQueued": "क्रेडिट रन पुन्हा प्रयत्नासाठी रांगेत आहे.",
+        "startsOn": "{{date}} रोजी सुरू होते",
+        "tier": "स्तर",
+        "title": "संस्थांसाठी Kilo Pass",
+        "upcomingAssignments": "आगामी Kilo Pass असाइनमेंट्स",
+        "upcomingChangesNote": "बदल पुढील नूतनीकरणावर लागू होतील. सध्याचे क्रेडिट आणि वापर तसेच राहतील.",
+        "passCount_one": "{{displayCount}} पास",
+        "passCount_other": "{{displayCount}} पास"
+      }
     }
   },
   "authErrors": {

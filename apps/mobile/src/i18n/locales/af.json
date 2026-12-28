@@ -3862,7 +3862,43 @@
       "paymentPending": "Betaling hangend",
       "processingBlocked": "Verwerking geblokkeer",
       "processingNeedsReview": "Verwerking vereis hersiening",
-      "retryHint": "Probeer weer om die Kilo Pass-status te laai."
+      "retryHint": "Probeer weer om die Kilo Pass-status te laai.",
+      "detail": {
+        "billingSchedule": "Faktureringskedule",
+        "cancelScheduledSuccess": "Kilo Pass sal aan die einde van die betaalde tydperk gekanselleer word.",
+        "condition": {
+          "blocked": "Hersien die volgende toewysings van passe voordat die volgende Krediettydperk kan begin.",
+          "failed": "Kilo probeer outomaties weer. Jy kan ook die mislukte kredietlopie nou weer probeer.",
+          "manual": "Kilo hersien die volgende Krediettydperk. Huidige Krediete word nie geraak nie.",
+          "overallocated": "Toewysings van passe oorskry die beskikbare passe vir die volgende tydperk.",
+          "payment_review": "Betaling benodig aandag voordat die volgende Krediettydperk uitgereik kan word."
+        },
+        "coveredThrough": "Gedek tot",
+        "creditsPerPass": "Maandelikse Krediete per pas",
+        "currentAssignments": "Huidige Kilo Pass-toewysings",
+        "endedDescription": "Geen nuwe maandelikse Krediete is geskeduleer nie. Krediete wat reeds bygevoeg is, behou hul bestaande vervalvoorwaardes.",
+        "loadError": "Kon nie Kilo Pass-besonderhede laai nie.",
+        "loadErrorDescription": "Kyk jou verbinding na en probeer weer om die intekenbesonderhede te sien.",
+        "manageSubscription": "Bestuur intekening",
+        "noCurrentAllocations": "Geen passe toegewys nie",
+        "noCurrentPeriod": "Geen huidige Krediettydperk nie",
+        "notScheduled": "Geen komende Krediettydperk nie",
+        "paidSeatsCovered": "Betaalde sitplekke gedek",
+        "parentOnlyDescription": "Kilo Pass vir Organisasies kan slegs vanaf die ouerorganisasie bekyk en bestuur word.",
+        "parentOnlyTitle": "Bestuur deur die ouerorganisasie",
+        "passCount": "{{displayCount}} passe",
+        "paymentPendingDescription": "Kilo sal jou eerste Krediete byvoeg nadat betaling bevestig is.",
+        "permissionDenied": "Slegs 'n organisasie-eienaar, -administrateur of -faktureringsbestuurder kan die organisasie se Kilo Pass-besonderhede sien. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Probeer kredietlopie weer",
+        "retryRunQueued": "Kredietlopie is in die ry geplaas om weer te probeer.",
+        "startsOn": "Begin {{date}}",
+        "tier": "Vlak",
+        "title": "Kilo Pass vir Organisasies",
+        "upcomingAssignments": "Komende Kilo Pass-toewysings",
+        "upcomingChangesNote": "Veranderings geld by die volgende hernuwing. Huidige Krediete en gebruik bly dieselfde.",
+        "passCount_one": "{{displayCount}} pas",
+        "passCount_other": "{{displayCount}} passe"
+      }
     }
   },
   "authErrors": {

@@ -4142,7 +4142,47 @@
       "paidSeat_zero": "{{displayCount}} sedd daledig",
       "paidSeat_two": "{{displayCount}} sedd daledig",
       "paidSeat_few": "{{displayCount}} sedd daledig",
-      "paidSeat_many": "{{displayCount}} sedd daledig"
+      "paidSeat_many": "{{displayCount}} sedd daledig",
+      "detail": {
+        "billingSchedule": "Amserlen bilio",
+        "cancelScheduledSuccess": "Bydd Kilo Pass yn cael ei ganslo ar ddiwedd y cyfnod taledig.",
+        "condition": {
+          "blocked": "Adolygwch y dyraniadau pas nesaf cyn i'r cyfnod Credyd nesaf ddechrau.",
+          "failed": "Mae Kilo yn ceisio eto'n awtomatig. Gallwch hefyd geisio eto'r rhediad credyd a fethodd nawr.",
+          "manual": "Mae Kilo yn adolygu'r cyfnod Credyd nesaf. Nid oes effaith ar y Credydau presennol.",
+          "overallocated": "Mae dyraniadau pas yn fwy na'r pasau sydd ar gael ar gyfer y cyfnod nesaf.",
+          "payment_review": "Mae angen sylw ar y taliad cyn y gellir cyhoeddi'r cyfnod Credyd nesaf."
+        },
+        "coveredThrough": "Wedi'i gwarchod hyd at",
+        "creditsPerPass": "Credydau misol fesul pas",
+        "currentAssignments": "Dyraniadau Kilo Pass presennol",
+        "endedDescription": "Nid oes Credydau misol newydd wedi'u hamserlennu. Mae Credydau sydd eisoes wedi'u hychwanegu yn cadw eu telerau dod i ben presennol.",
+        "loadError": "Methwyd llwytho manylion Kilo Pass.",
+        "loadErrorDescription": "Gwiriwch eich cysylltiad a cheisiwch eto i weld manylion y tanysgrifiad.",
+        "manageSubscription": "Rheoli tanysgrifiad",
+        "noCurrentAllocations": "Dim pasau wedi'u dyrannu",
+        "noCurrentPeriod": "Dim cyfnod Credyd presennol",
+        "notScheduled": "Dim cyfnod Credyd ar y gweill",
+        "paidSeatsCovered": "Seddi taledig wedi'u gwarchod",
+        "parentOnlyDescription": "Dim ond o'r sefydliad rhiant y gellir gweld a rheoli Kilo Pass ar gyfer Sefydliadau.",
+        "parentOnlyTitle": "Wedi'i reoli gan y sefydliad rhiant",
+        "passCount": "{{displayCount}} pas",
+        "paymentPendingDescription": "Bydd Kilo yn ychwanegu eich Credydau cyntaf ar ôl i'r taliad gael ei gadarnhau.",
+        "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all weld manylion Kilo Pass. $t(organization.boundary.accessDeniedDescription)",
+        "retryRun": "Ceisio eto rhediad credyd",
+        "retryRunQueued": "Mae rhediad credyd wedi'i roi yn y ciw ar gyfer ceisio eto.",
+        "startsOn": "Yn dechrau {{date}}",
+        "tier": "Haen",
+        "title": "Kilo Pass ar gyfer Sefydliadau",
+        "upcomingAssignments": "Dyraniadau Kilo Pass sydd ar ddod",
+        "upcomingChangesNote": "Mae newidiadau yn berthnasol ar yr adnewyddiad nesaf. Mae'r Credydau a'r defnydd presennol yn aros yr un fath.",
+        "passCount_zero": "{{displayCount}} pas",
+        "passCount_one": "{{displayCount}} pas",
+        "passCount_two": "{{displayCount}} pas",
+        "passCount_few": "{{displayCount}} pas",
+        "passCount_many": "{{displayCount}} pas",
+        "passCount_other": "{{displayCount}} pas"
+      }
     }
   },
   "authErrors": {

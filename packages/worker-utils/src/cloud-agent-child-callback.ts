@@ -89,6 +89,62 @@ export function formatChildSessionCallbackPrompt(payload: ChildSessionCallbackPa
 }
 
 /**
+ * Removes child-authored free text from callback data while keeping the
+ * server-owned identifiers, status, gate result, and non-message failure fields.
+ */
+export function stripChildCallbackFreeText(
+  callback: ChildSessionCallbackPayload
+): ChildSessionCallbackPayload {
+  const originalFailure = callback.failure;
+  const failure =
+    originalFailure === undefined
+      ? undefined
+      : {
+          ...(originalFailure.stage !== undefined ? { stage: originalFailure.stage } : {}),
+          ...(originalFailure.code !== undefined ? { code: originalFailure.code } : {}),
+          ...(originalFailure.subtype !== undefined ? { subtype: originalFailure.subtype } : {}),
+          ...(originalFailure.attempts !== undefined ? { attempts: originalFailure.attempts } : {}),
+          ...(originalFailure.assistantReason !== undefined
+            ? { assistantReason: originalFailure.assistantReason }
+            : {}),
+          ...(originalFailure.providerOwnership !== undefined
+            ? { providerOwnership: originalFailure.providerOwnership }
+            : {}),
+        };
+  return {
+    version: callback.version,
+    cloudAgentSessionId: callback.cloudAgentSessionId,
+    ...(callback.callbackSessionId !== undefined
+      ? { callbackSessionId: callback.callbackSessionId }
+      : {}),
+    ...(callback.kiloSessionId !== undefined ? { kiloSessionId: callback.kiloSessionId } : {}),
+    ...(callback.messageId !== undefined ? { messageId: callback.messageId } : {}),
+    status: callback.status,
+    ...(callback.gateResult !== undefined ? { gateResult: callback.gateResult } : {}),
+    ...(failure !== undefined && Object.keys(failure).length > 0 ? { failure } : {}),
+    ...(callback.failureStage !== undefined ? { failureStage: callback.failureStage } : {}),
+    ...(callback.resultTruncated !== undefined
+      ? { resultTruncated: callback.resultTruncated }
+      : {}),
+  };
+}
+
+export function formatChildSessionCallbackMetadataPrompt(
+  callback: ChildSessionCallbackPayload
+): string {
+  return `${CHILD_SESSION_CALLBACK_PREFIX}${JSON.stringify(stripChildCallbackFreeText(callback))}`;
+}
+
+const QUESTION_METADATA_PREFIX =
+  'A child Cloud Agent is waiting for an answer. Open the child session to review the question details. Use answer_question to reply or reject_question to dismiss it.\n';
+
+export function formatChildQuestionCallbackMetadataPrompt(callback: ChildQuestionCallback): string {
+  return `${QUESTION_METADATA_PREFIX}${JSON.stringify({
+    cloudAgentSessionId: callback.cloudAgentSessionId,
+  })}`;
+}
+
+/**
  * Reads the machine-generated child callback message. Payloads written before
  * the version field was added are still accepted so existing chats keep their
  * custom presentation.

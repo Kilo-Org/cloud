@@ -4,8 +4,9 @@ import { parseWorkspaceSessionCallbackTarget } from '@kilocode/worker-utils/clou
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   CHILD_SESSION_CALLBACK_VERSION,
-  formatChildQuestionCallbackPrompt,
-  formatChildSessionCallbackPrompt,
+  formatChildQuestionCallbackMetadataPrompt,
+  formatChildSessionCallbackMetadataPrompt,
+  stripChildCallbackFreeText,
   type ChildSessionCallbackPayload,
 } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { requireCurrentSessionAccess } from '../session-access.js';
@@ -22,7 +23,7 @@ const RESULT_MAX_LENGTH = 12_000;
 
 export function callbackResultInfo(payload: ExecutionCallbackPayload): ChildSessionCallbackPayload {
   const result = payload.lastAssistantMessageText || payload.recentActivity;
-  return {
+  return stripChildCallbackFreeText({
     version: CHILD_SESSION_CALLBACK_VERSION,
     cloudAgentSessionId: payload.cloudAgentSessionId,
     kiloSessionId: payload.kiloSessionId,
@@ -31,21 +32,18 @@ export function callbackResultInfo(payload: ExecutionCallbackPayload): ChildSess
     gateResult: payload.gateResult,
     failure: payload.failure,
     failureStage: payload.failureStage,
-    errorMessage: payload.errorMessage?.slice(0, RESULT_MAX_LENGTH),
-    branch: payload.lastSeenBranch,
-    result: result?.slice(0, RESULT_MAX_LENGTH),
     resultTruncated:
       (result !== undefined && result.length > RESULT_MAX_LENGTH) ||
       payload.lastAssistantMessageTextTruncation !== undefined ||
       undefined,
-  };
+  });
 }
 
 export function parentSessionCallbackPrompt(
   payload: ExecutionCallbackPayload,
   destinationSessionId?: string
 ): string {
-  return formatChildSessionCallbackPrompt({
+  return formatChildSessionCallbackMetadataPrompt({
     ...callbackResultInfo(payload),
     ...(destinationSessionId ? { callbackSessionId: destinationSessionId } : {}),
   });
@@ -181,7 +179,7 @@ export async function deliverWorkspaceSessionCallback(
           type: 'prompt',
           id: source.messageId,
           prompt: interaction
-            ? formatChildQuestionCallbackPrompt(job.payload)
+            ? formatChildQuestionCallbackMetadataPrompt(job.payload)
             : parentSessionCallbackPrompt(job.payload, targetSessionId),
         },
       },

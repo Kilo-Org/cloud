@@ -211,11 +211,11 @@ test('packed installation equals the union of standalone miss closures', () => {
   const filters = installFiltersFor(['cloudflare-uts', 'cloudflare-o11y', 'cloudflare-uts']);
   assert.deepEqual(filters, [
     'cloudflare-uts...',
+    'cloudflare-o11y...',
+    'kilocode-monorepo',
     'web...',
     'cloudflare-sts...',
-    'cloudflare-o11y...',
     'cloudflare-internal-read-proxy...',
-    'kilocode-monorepo',
   ]);
 });
 

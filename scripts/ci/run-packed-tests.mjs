@@ -106,11 +106,11 @@ export function installFiltersFor(names) {
   const add = f => {
     if (!filters.includes(f)) filters.push(f);
   };
-  for (const name of names) {
-    add(`${name}...`);
-    for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra);
-  }
+  // Same order as the legacy step for one workspace: its closure, the root
+  // project, then the extra closures.
+  for (const name of names) add(`${name}...`);
   add('kilocode-monorepo');
+  for (const name of names) for (const extra of EXTRA_CLOSURES[name] ?? []) add(extra);
   return filters;
 }
 

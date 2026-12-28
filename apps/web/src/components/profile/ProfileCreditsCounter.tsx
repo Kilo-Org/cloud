@@ -25,10 +25,10 @@ export default function ProfileCreditsCounter() {
     return (
       <span
         role="alert"
-        aria-label="Credit balance unavailable"
         className="text-muted-foreground inline-block text-3xl font-bold tabular-nums"
       >
-        —
+        <span aria-hidden="true">—</span>
+        <span className="sr-only">Credit balance unavailable</span>
       </span>
     );
   }

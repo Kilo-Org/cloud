@@ -98,8 +98,8 @@ describe('ProfileCreditsCounter', () => {
     const markup = renderToStaticMarkup(React.createElement(ProfileCreditsCounter));
 
     expect(markup).toContain('role="alert"');
-    expect(markup).toContain('aria-label="Credit balance unavailable"');
-    expect(markup).toContain('—');
+    expect(markup).toContain('<span aria-hidden="true">—</span>');
+    expect(markup).toContain('<span class="sr-only">Credit balance unavailable</span>');
     expect(markup).not.toContain('invisible');
     expect(markup).not.toContain('data-testid="profile-credits-loading"');
     expect(markup).not.toContain('data-dollars');

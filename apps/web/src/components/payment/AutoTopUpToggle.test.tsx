@@ -110,7 +110,7 @@ describe('AutoTopUpToggle expired-policy notice', () => {
     });
     const html = renderToStaticMarkup(<AutoTopUpToggle showExpiryNotice={false} />);
     expect(html).not.toContain('role="status"');
-    expect(html).not.toContain('Loading credit expiration terms...');
+    expect(html).not.toContain('data-testid="credit-expiry-loading"');
     expect(html).not.toContain('Credit expiration terms are unavailable.');
     expect(html).not.toContain('Purchased credits expire one year after purchase.');
   });

@@ -831,6 +831,7 @@ test('lightweight sidecar-free jobs prefer the fast-lane runners', () => {
   const lane = fallback =>
     `\${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (${fallback}) }}`;
   for (const [id, fallback] of [
+    ['ci-wiring', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
     ['dependency-cycle-check', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
     ['drizzle-check', "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'"],
     ['webhook-execution-callbacks', "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'"],
@@ -5622,9 +5623,75 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   );
 });
 
-test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
+test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {
+  // A job in the required `test` fan-in that runs only on a plain vendor
+  // label makes the merge queue wait on the vendor's pickup queue. Jobs
+  // that cannot run in an own-pool container (no Docker, no sudo, no
+  // service containers) stay on the vendor and are named here with the
+  // reason; every other fan-in job must select an own pool for trusted
+  // events. `uts-postgres` is not plain: its non-migration-gate rows
+  // already select the warm pool. `vercel-firewall-rules` has no runs-on:
+  // it calls a reusable workflow pinned to `@main`.
+  const vendorOnly = {
+    'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
+    'mobile-diagram-host':
+      'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
+    'mobile-ssh-rust-integration': 'builds and runs Docker SSH fixture containers',
+    'sts-db-lease-postgres': 'uses GitHub service containers for Postgres 15 and 17',
+    'vercel-firewall-rules':
+      'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
+  };
+  const plainVendor = [];
+  for (const id of ciJobs.test.needs) {
+    const job = ciJobs[id];
+    assert.ok(job, `test needs ${id}`);
+    if (job.uses) {
+      assert.ok(vendorOnly[id], `${id} is a reusable-workflow job named in the allow-list`);
+      continue;
+    }
+    const runsOn = String(job['runs-on'] ?? '');
+    const stepText = (job.steps ?? [])
+      .map(step => {
+        const run = String(step.run ?? '');
+        // A step that only invokes a repository script carries its Docker
+        // need in that script, so read the script it names.
+        const script = run.match(/(?:^|\s)(?:bash|sh)\s+([\w./-]+\.sh)\b/)?.[1];
+        if (!script) return run;
+        const url = new URL(`../${script}`, import.meta.url);
+        return existsSync(url) ? `${run}\n${readFileSync(url, 'utf8')}` : run;
+      })
+      .join('\n');
+    const needsDockerServiceOrSudo =
+      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps/.test(stepText);
+    if (/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(runsOn)) {
+      assert.ok(!vendorOnly[id], `${id} selects an own pool and leaves the allow-list`);
+      continue;
+    }
+    plainVendor.push(id);
+    assert.ok(
+      typeof vendorOnly[id] === 'string' && vendorOnly[id].length > 0,
+      `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
+    );
+    assert.ok(
+      needsDockerServiceOrSudo,
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service or sudo`
+    );
+  }
+  assert.deepEqual(
+    plainVendor.sort(),
+    Object.keys(vendorOnly)
+      .filter(id => !ciJobs[id].uses)
+      .sort(),
+    'the vendor-only allow-list names exactly the plain-vendor fan-in jobs'
+  );
+});
+
+test('mobile-ssh-rust prefers the warm pool and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
-  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
+  );
   const targetCache = job.steps.find(
     step =>
       String(step.uses).startsWith('actions/cache@') &&

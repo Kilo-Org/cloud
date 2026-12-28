@@ -1344,6 +1344,8 @@ export const webhookTriggersRouter = createTRPCRouter({
             targetType: input.targetType,
             cloudAgentSessionId: input.cloudAgentSessionId,
             executionUserId: input.runAsCreator ? userId : undefined,
+            registryRowId: dbRecord.id,
+            registryCreatedAtMs: new Date(dbRecord.created_at).getTime(),
             kiloclawInstanceId: input.kiloclawInstanceId,
             githubRepo: input.githubRepo,
             mode: input.mode,
@@ -1418,7 +1420,8 @@ export const webhookTriggersRouter = createTRPCRouter({
           const deleted = await deleteWorkerTrigger(
             input.organizationId ? undefined : userId,
             input.organizationId,
-            input.triggerId
+            input.triggerId,
+            { registryRowId: dbRecord.id }
           );
           workerRemoved = deleted.success;
         } catch (error) {
@@ -1431,6 +1434,9 @@ export const webhookTriggersRouter = createTRPCRouter({
           await enqueueWebhookTriggerErasure(db, {
             userId,
             personalTriggerIds: input.organizationId ? [] : [input.triggerId],
+            ...(input.organizationId
+              ? {}
+              : { personalTriggerRowIds: { [input.triggerId]: dbRecord.id } }),
             organizationTriggers: input.organizationId
               ? [
                   {

@@ -66,6 +66,12 @@ import {
   validateTriggerTargetSettings,
   validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
+import {
+  isNewTriggerRegistryGeneration,
+  isStaleTriggerRegistryFence,
+  resolveTriggerRegistryFence,
+  triggerRegistryDeleteAllowed,
+} from '../util/trigger-registry-fence';
 
 export type { ProcessStatus, RequestUpdates } from '../db/types';
 
@@ -175,6 +181,8 @@ type ConfigureInput = {
   promptTemplate: string;
   profileId?: string | null;
   bodySchema?: WebhookBodySchema | null;
+  registryRowId?: string;
+  registryCreatedAtMs?: number;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
   skipIfRunning?: boolean;
@@ -191,6 +199,7 @@ type WebhookAuthUpdateInput = {
 
 type UpdateConfigInput = {
   clearExecutionUserId?: string;
+  clearProfileId?: string;
   mode?: string;
   model?: string;
   variant?: string | null;
@@ -404,12 +413,28 @@ export class TriggerDO extends DurableObject<Env> {
       throw new Error(firstConfigIssue.message);
     }
     const existing = this.db.select().from(triggerConfigTable).limit(1).get();
+    const existingFence = existing
+      ? {
+          rowId: existing.registry_row_id,
+          createdAtMs: existing.registry_created_at_ms,
+        }
+      : undefined;
+    const registryFence = resolveTriggerRegistryFence(configOverrides);
+    if (isStaleTriggerRegistryFence(existingFence, registryFence)) {
+      logger.warn('Ignored stale trigger configuration', {
+        triggerId,
+        namespace,
+      });
+      return { success: false };
+    }
+    const replacesRegistry = isNewTriggerRegistryGeneration(existingFence, registryFence);
     const workGrantId = TriggerConfig.shape.utsWorkGrantId.parse(configOverrides.utsWorkGrantId);
-    if (existing && existing.execution_user_id !== executionUserId) {
+    if (existing && !replacesRegistry && existing.execution_user_id !== executionUserId) {
       throw new Error('Execution user is immutable after creation');
     }
     if (
       existing &&
+      !replacesRegistry &&
       (existing.target_type === 'cloud_agent_chat' || targetType === 'cloud_agent_chat') &&
       (existing.target_type !== targetType ||
         existing.cloud_agent_session_id !== cloudAgentSessionId)
@@ -479,6 +504,8 @@ export class TriggerDO extends DurableObject<Env> {
       activation_mode: config.activationMode,
       cron_expression: config.cronExpression ?? null,
       cron_timezone: config.cronTimezone ?? 'UTC',
+      registry_row_id: registryFence?.rowId ?? null,
+      registry_created_at_ms: registryFence?.createdAtMs ?? null,
     };
 
     // On conflict, update all fields except the PK and created_at (preserve original creation time)
@@ -649,6 +676,14 @@ export class TriggerDO extends DurableObject<Env> {
     const clearExecutionUser =
       updates.clearExecutionUserId !== undefined &&
       existingConfig.executionUserId === updates.clearExecutionUserId;
+    const clearProfile =
+      updates.clearProfileId !== undefined && existingConfig.profileId === updates.clearProfileId;
+    const nextProfileId =
+      updates.profileId !== undefined
+        ? updates.profileId
+        : clearProfile
+          ? null
+          : existingConfig.profileId;
 
     const updatedConfig: TriggerConfig = {
       ...existingConfig,
@@ -661,7 +696,7 @@ export class TriggerDO extends DurableObject<Env> {
         environmentIdUpdate === undefined ? existingConfig.environmentId : environmentIdUpdate,
       promptTemplate: updates.promptTemplate ?? existingConfig.promptTemplate,
       isActive: updates.isActive ?? existingConfig.isActive,
-      profileId: updates.profileId === undefined ? existingConfig.profileId : updates.profileId,
+      profileId: nextProfileId,
       bodySchema: bodySchemaUpdate === undefined ? existingConfig.bodySchema : bodySchemaUpdate,
       autoCommit: resolveNullable(updates.autoCommit, existingConfig.autoCommit),
       condenseOnComplete: resolveNullable(
@@ -1962,7 +1997,20 @@ export class TriggerDO extends DurableObject<Env> {
       .run();
   }
 
-  async deleteTrigger(): Promise<{ success: boolean }> {
+  async deleteTrigger(expectedRegistry?: { rowId: string }): Promise<{ success: boolean }> {
+    if (expectedRegistry?.rowId && !this.schemaDropped) {
+      const existing = this.db
+        .select({ rowId: triggerConfigTable.registry_row_id })
+        .from(triggerConfigTable)
+        .limit(1)
+        .get();
+      if (!triggerRegistryDeleteAllowed(existing?.rowId, expectedRegistry.rowId)) {
+        logger.info('Ignored stale trigger delete', {
+          expectedRowId: expectedRegistry.rowId,
+        });
+        return { success: true };
+      }
+    }
     // The alarm is its own key: cancel it before the wipe. `deleteAll()` also drops the SQLite
     // tables and Drizzle's migration table, so arm the lazy re-migration instead of migrating
     // here, which would recreate an empty database and keep it with the object forever. The

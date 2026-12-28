@@ -119,6 +119,22 @@ describe('trigger configuration schemas', () => {
     );
   });
 
+  it('pairs registry fences and accepts internal conditional clears', () => {
+    expect(
+      createSchema.safeParse({
+        ...cloudAgentInput,
+        registryRowId: 'row-1',
+        registryCreatedAtMs: 1_000,
+      }).success
+    ).toBe(true);
+    expect(createSchema.safeParse({ ...cloudAgentInput, registryRowId: 'row-1' }).success).toBe(
+      false
+    );
+    expect(
+      updateSchema.safeParse({ clearProfileId: '00000000-0000-4000-8000-000000000001' }).success
+    ).toBe(true);
+  });
+
   it('validates update cron syntax but defers the interval check to cross-field validation', () => {
     expect(updateSchema.safeParse({ cronExpression: 'invalid' }).success).toBe(false);
     expect(updateSchema.safeParse({ cronTimezone: 'Not/AZone' }).success).toBe(false);

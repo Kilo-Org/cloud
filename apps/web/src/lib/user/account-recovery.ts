@@ -162,17 +162,23 @@ export async function resetAccountToMagicLink(
     // A single DELETE ... RETURNING captures every row it removes, so a
     // concurrent insert between a separate SELECT and DELETE cannot have its
     // Trigger DO erased without being enqueued for cleanup.
-    const personalWebhookTriggerIds = (
-      await tx
-        .delete(cloud_agent_webhook_triggers)
-        .where(
-          and(
-            eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
-            isNull(cloud_agent_webhook_triggers.organization_id)
-          )
+    const personalWebhookTriggers = await tx
+      .delete(cloud_agent_webhook_triggers)
+      .where(
+        and(
+          eq(cloud_agent_webhook_triggers.user_id, kiloUserId),
+          isNull(cloud_agent_webhook_triggers.organization_id)
         )
-        .returning({ triggerId: cloud_agent_webhook_triggers.trigger_id })
-    ).map(row => row.triggerId);
+      )
+      .returning({
+        id: cloud_agent_webhook_triggers.id,
+        triggerId: cloud_agent_webhook_triggers.trigger_id,
+      });
+    const personalWebhookTriggerIds = personalWebhookTriggers.map(row => row.triggerId);
+    const personalTriggerRowIds =
+      personalWebhookTriggers.length > 0
+        ? Object.fromEntries(personalWebhookTriggers.map(row => [row.triggerId, row.id]))
+        : undefined;
     const userProfiles = tx
       .select({ id: agent_environment_profiles.id })
       .from(agent_environment_profiles)
@@ -182,6 +188,7 @@ export async function resetAccountToMagicLink(
         id: cloud_agent_webhook_triggers.id,
         triggerId: cloud_agent_webhook_triggers.trigger_id,
         organizationId: cloud_agent_webhook_triggers.organization_id,
+        profileId: cloud_agent_webhook_triggers.profile_id,
       })
       .from(cloud_agent_webhook_triggers)
       .where(
@@ -245,7 +252,14 @@ export async function resetAccountToMagicLink(
     }
     const organizationTriggers = organizationProfileTriggers.flatMap(row =>
       row.organizationId
-        ? [{ triggerId: row.triggerId, organizationId: row.organizationId, rowId: row.id }]
+        ? [
+            {
+              triggerId: row.triggerId,
+              organizationId: row.organizationId,
+              rowId: row.id,
+              ...(row.profileId ? { clearedProfileId: row.profileId } : {}),
+            },
+          ]
         : []
     );
     if (
@@ -256,6 +270,7 @@ export async function resetAccountToMagicLink(
       await enqueueWebhookTriggerErasure(tx, {
         userId: kiloUserId,
         personalTriggerIds: personalWebhookTriggerIds,
+        ...(personalTriggerRowIds ? { personalTriggerRowIds } : {}),
         organizationTriggers,
         ...(organizationCreatorDetach ? { organizationCreatorDetach } : {}),
       });

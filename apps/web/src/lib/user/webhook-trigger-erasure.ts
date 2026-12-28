@@ -56,6 +56,11 @@ function workerCallOptions(
   };
 }
 
+function isStringRecord(value: unknown): value is Record<string, string> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return Object.values(value).every(item => typeof item === 'string');
+}
+
 function isWebhookTriggerErasurePayload(
   value: unknown
 ): value is WebhookTriggerErasureOutboxPayload {
@@ -65,6 +70,8 @@ function isWebhookTriggerErasurePayload(
     typeof candidate.userId === 'string' &&
     Array.isArray(candidate.personalTriggerIds) &&
     candidate.personalTriggerIds.every(item => typeof item === 'string') &&
+    (candidate.personalTriggerRowIds === undefined ||
+      isStringRecord(candidate.personalTriggerRowIds)) &&
     Array.isArray(candidate.organizationTriggers) &&
     candidate.organizationTriggers.every(item => {
       if (typeof item !== 'object' || item === null) return false;
@@ -73,6 +80,7 @@ function isWebhookTriggerErasurePayload(
         typeof entry.triggerId === 'string' &&
         typeof entry.organizationId === 'string' &&
         (entry.rowId === undefined || typeof entry.rowId === 'string') &&
+        (entry.clearedProfileId === undefined || typeof entry.clearedProfileId === 'string') &&
         (entry.deleteTrigger === undefined || typeof entry.deleteTrigger === 'boolean')
       );
     }) &&
@@ -95,6 +103,7 @@ type LiveOrganizationTrigger = {
   id: string;
   triggerId: string;
   organizationId: string;
+  profileId: string | null;
 };
 
 async function readLiveOrganizationTriggers(triggerIds: readonly string[]) {
@@ -109,6 +118,7 @@ async function readLiveOrganizationTriggers(triggerIds: readonly string[]) {
       id: cloud_agent_webhook_triggers.id,
       triggerId: cloud_agent_webhook_triggers.trigger_id,
       organizationId: cloud_agent_webhook_triggers.organization_id,
+      profileId: cloud_agent_webhook_triggers.profile_id,
     })
     .from(cloud_agent_webhook_triggers)
     .where(
@@ -125,6 +135,7 @@ async function readLiveOrganizationTriggers(triggerIds: readonly string[]) {
       id: row.id,
       triggerId: row.triggerId,
       organizationId: row.organizationId,
+      profileId: row.profileId ?? null,
     };
     byId.set(entry.id, entry);
     byOrgTrigger.set(`${entry.organizationId}:${entry.triggerId}`, entry);
@@ -164,6 +175,19 @@ async function clearOrganizationCreatorExecution(
       workerCallOptions(options.deadlineMs, options.signal)
     );
     if (batch.supported) {
+      const unreadableTriggerId = batch.unreadableTriggerIds?.values().next().value;
+      if (unreadableTriggerId !== undefined) {
+        throw new Error(
+          `Failed to read webhook trigger ${unreadableTriggerId} execution identity before creator cleanup`
+        );
+      }
+      for (const row of rows) {
+        if (!batch.executionUserIds.has(row.triggerId)) {
+          throw new Error(
+            `Failed to read webhook trigger ${row.triggerId} execution identity before creator cleanup`
+          );
+        }
+      }
       executionUserIds = batch.executionUserIds;
     } else {
       const entries = await Promise.all(
@@ -248,13 +272,12 @@ export async function purgeWebhookTriggersForErasure(
       );
     const livePersonalTriggerIds = new Set(livePersonalRows.map(row => row.triggerId));
     for (const triggerId of payload.personalTriggerIds) {
-      if (livePersonalTriggerIds.has(triggerId)) continue;
-      const purge = await deleteWorkerTrigger(
-        payload.userId,
-        undefined,
-        triggerId,
-        workerCallOptions(options.deadlineMs, options.signal)
-      );
+      const expectedRowId = payload.personalTriggerRowIds?.[triggerId];
+      if (expectedRowId === undefined && livePersonalTriggerIds.has(triggerId)) continue;
+      const purge = await deleteWorkerTrigger(payload.userId, undefined, triggerId, {
+        ...workerCallOptions(options.deadlineMs, options.signal),
+        ...(expectedRowId !== undefined ? { registryRowId: expectedRowId } : {}),
+      });
       if (!purge.success) {
         throw new Error(
           `Failed to purge webhook trigger ${triggerId} before account deletion: ${purge.error ?? 'unknown error'}`
@@ -268,18 +291,24 @@ export async function purgeWebhookTriggersForErasure(
       payload.organizationTriggers.map(trigger => trigger.triggerId)
     );
     for (const trigger of payload.organizationTriggers) {
+      const key = `${trigger.organizationId}:${trigger.triggerId}`;
       const liveEntry = trigger.deleteTrigger
-        ? byOrgTrigger.get(`${trigger.organizationId}:${trigger.triggerId}`)
+        ? byOrgTrigger.get(key)
         : trigger.rowId
           ? byId.get(trigger.rowId)
-          : undefined;
+          : trigger.clearedProfileId !== undefined
+            ? byOrgTrigger.get(key)
+            : undefined;
       if (trigger.deleteTrigger) {
-        if (liveEntry) continue;
+        if (trigger.rowId === undefined && liveEntry) continue;
         const deleted = await deleteWorkerTrigger(
           undefined,
           trigger.organizationId,
           trigger.triggerId,
-          workerCallOptions(options.deadlineMs, options.signal)
+          {
+            ...workerCallOptions(options.deadlineMs, options.signal),
+            ...(trigger.rowId !== undefined ? { registryRowId: trigger.rowId } : {}),
+          }
         );
         if (!deleted.success) {
           throw new Error(
@@ -296,11 +325,22 @@ export async function purgeWebhookTriggersForErasure(
       ) {
         continue;
       }
+      if (
+        trigger.clearedProfileId !== undefined &&
+        (!liveEntry ||
+          liveEntry.triggerId !== trigger.triggerId ||
+          liveEntry.organizationId !== trigger.organizationId ||
+          liveEntry.profileId !== null)
+      ) {
+        continue;
+      }
       const detached = await updateWorkerTrigger(
         undefined,
         trigger.organizationId,
         trigger.triggerId,
-        { profileId: null },
+        trigger.clearedProfileId !== undefined
+          ? { clearProfileId: trigger.clearedProfileId }
+          : { profileId: null },
         workerCallOptions(options.deadlineMs, options.signal)
       );
       if (!detached.success && !detached.isNotFound) {

@@ -120,6 +120,13 @@
       "when": 1798029509635,
       "tag": "0016_requests_manual_invocation",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1798115909635,
+      "tag": "0017_trigger_registry_fence",
+      "breakpoints": true
     }
   ]
 }

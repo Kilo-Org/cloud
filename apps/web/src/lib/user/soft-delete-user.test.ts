@@ -579,11 +579,14 @@ describe('User', () => {
 
     it('keeps a durable cleanup marker when the worker purge fails after erasure commits', async () => {
       const user = await insertTestUser();
-      await db.insert(cloud_agent_webhook_triggers).values({
-        trigger_id: 'failed-purge-trigger',
-        user_id: user.id,
-        github_repo: 'owner/repo',
-      });
+      const [failedTrigger] = await db
+        .insert(cloud_agent_webhook_triggers)
+        .values({
+          trigger_id: 'failed-purge-trigger',
+          user_id: user.id,
+          github_repo: 'owner/repo',
+        })
+        .returning({ id: cloud_agent_webhook_triggers.id });
       mockDeleteWorkerTrigger
         .mockClear()
         .mockResolvedValueOnce({ success: false, error: 'worker unavailable' });
@@ -613,6 +616,7 @@ describe('User', () => {
       expect(markers[0]?.payload).toEqual({
         userId: user.id,
         personalTriggerIds: ['failed-purge-trigger'],
+        personalTriggerRowIds: { 'failed-purge-trigger': failedTrigger!.id },
         organizationTriggers: [],
       });
       await db
@@ -682,7 +686,7 @@ describe('User', () => {
         undefined,
         organization.id,
         'deleted-profile-trigger',
-        { profileId: null },
+        { clearProfileId: deletedProfile.id },
         expect.objectContaining({ budgetMs: expect.any(Number) })
       );
       expect(
@@ -722,12 +726,15 @@ describe('User', () => {
         .insert(agent_environment_profiles)
         .values({ owned_by_user_id: user.id, name: 'Deleted profile' })
         .returning();
-      await db.insert(cloud_agent_webhook_triggers).values({
-        trigger_id: 'profile-clear-failure-trigger',
-        organization_id: organization.id,
-        github_repo: 'owner/repo',
-        profile_id: deletedProfile.id,
-      });
+      const [profileClearTrigger] = await db
+        .insert(cloud_agent_webhook_triggers)
+        .values({
+          trigger_id: 'profile-clear-failure-trigger',
+          organization_id: organization.id,
+          github_repo: 'owner/repo',
+          profile_id: deletedProfile.id,
+        })
+        .returning({ id: cloud_agent_webhook_triggers.id });
       mockUpdateWorkerTrigger
         .mockClear()
         .mockResolvedValueOnce({ success: false, error: 'worker unavailable', isNotFound: false });
@@ -763,7 +770,12 @@ describe('User', () => {
         userId: user.id,
         personalTriggerIds: [],
         organizationTriggers: [
-          { triggerId: 'profile-clear-failure-trigger', organizationId: organization.id },
+          {
+            triggerId: 'profile-clear-failure-trigger',
+            organizationId: organization.id,
+            rowId: profileClearTrigger!.id,
+            clearedProfileId: deletedProfile.id,
+          },
         ],
       });
       await db

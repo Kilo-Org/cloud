@@ -396,6 +396,43 @@ describe('creator execution contract', () => {
     );
   });
 
+  it('forwards the registry fence on create and rejects an incomplete fence', async () => {
+    const { env, configure } = createRouteHarness(null);
+    const response = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...input,
+          webhookAuth,
+          registryRowId: 'row-1',
+          registryCreatedAtMs: 2_000,
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(201);
+    expect(configure).toHaveBeenCalledWith(
+      'org/org-1',
+      'trigger-1',
+      expect.objectContaining({ registryRowId: 'row-1', registryCreatedAtMs: 2_000 })
+    );
+
+    const invalid = createRouteHarness(null);
+    const rejected = await apiRequest(
+      '/triggers/org/org-1/trigger-1',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...input, webhookAuth, registryRowId: 'row-1' }),
+      },
+      invalid.env
+    );
+    expect(rejected.status).toBe(400);
+    expect(invalid.configure).not.toHaveBeenCalled();
+  });
+
   it.each(['another-user', null])(
     'rejects attempts to change execution identity to %s',
     async executionUserId => {
@@ -1057,6 +1094,20 @@ describe('request routes for paused triggers', () => {
     expect(deleteTrigger).toHaveBeenCalledOnce();
   });
 
+  it('fences trigger deletion on the registry row when requested', async () => {
+    const { env, deleteTrigger } = createRouteHarness(existingConfig('cloud_agent'));
+    const registryRowId = '00000000-0000-4000-8000-000000000099';
+
+    const response = await apiRequest(
+      `/triggers/user/user-1/${TRIGGER_ID}?registryRowId=${registryRowId}`,
+      { method: 'DELETE' },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(deleteTrigger).toHaveBeenCalledWith({ rowId: registryRowId });
+  });
+
   it('always wipes Durable Object storage on delete even when the config is absent', async () => {
     const { deleteTrigger, env, getRequest, listRequests } = createRouteHarness(null);
 
@@ -1192,7 +1243,7 @@ describe('organization trigger execution identity batch route', () => {
     });
   });
 
-  it('isolates a failing trigger object and still answers for the rest', async () => {
+  it('isolates a failing trigger object and reports it so cleanup can retry', async () => {
     const logSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     const { env } = createRouteHarness(null, {
       'trigger-a': 'user-1',
@@ -1208,8 +1259,10 @@ describe('organization trigger execution identity batch route', () => {
       data: {
         executionUserIds: {
           'trigger-a': 'user-1',
-          'trigger-b': null,
           'trigger-c': null,
+        },
+        errors: {
+          'trigger-b': 'Durable Object unavailable',
         },
       },
     });

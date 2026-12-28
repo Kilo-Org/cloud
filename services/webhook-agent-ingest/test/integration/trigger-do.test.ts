@@ -59,6 +59,86 @@ describe('TriggerDO', () => {
   const testUserNamespace = `user/${testUserId}`;
   const testOrgNamespace = `org/${testOrgId}`;
 
+  it('fences stale reconfiguration and deletion to the registry row that owns the trigger', async () => {
+    const triggerId = 'registry-fence';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));
+    const baseConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+      promptTemplate: 'Run now',
+    };
+    const oldRowId = '00000000-0000-4000-8000-000000000011';
+    const newRowId = '00000000-0000-4000-8000-000000000022';
+
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Old prompt',
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'New prompt',
+        registryRowId: newRowId,
+        registryCreatedAtMs: 2_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testUserNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Stale prompt',
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: false });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+
+    await stub.deleteTrigger({ rowId: oldRowId });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+
+    await stub.deleteTrigger({ rowId: newRowId });
+    expect(await stub.getConfig()).toBeNull();
+  });
+
+  it('lets a newer registry row replace immutable fields left by a reused trigger id', async () => {
+    const triggerId = 'registry-replace';
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testOrgNamespace}/${triggerId}`));
+    const baseConfig = {
+      githubRepo: 'owner/repo',
+      mode: 'code',
+      model: 'model-1',
+    };
+    const oldRowId = '00000000-0000-4000-8000-000000000033';
+    const newRowId = '00000000-0000-4000-8000-000000000044';
+
+    expect(
+      await stub.configure(testOrgNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'Old prompt',
+        executionUserId: 'oauth/old-creator',
+        webhookAuth: { header: 'x-secret', secret: 'old-secret-0123456789' },
+        registryRowId: oldRowId,
+        registryCreatedAtMs: 1_000,
+      })
+    ).toEqual({ success: true });
+    expect(
+      await stub.configure(testOrgNamespace, triggerId, {
+        ...baseConfig,
+        promptTemplate: 'New prompt',
+        executionUserId: 'oauth/new-creator',
+        webhookAuth: { header: 'x-secret', secret: 'new-secret-0123456789' },
+        registryRowId: newRowId,
+        registryCreatedAtMs: 2_000,
+      })
+    ).toEqual({ success: true });
+    expect((await stub.getConfig())?.promptTemplate).toBe('New prompt');
+    expect((await stub.getConfig())?.executionUserId).toBe('oauth/new-creator');
+  });
+
   it('uses the replacement work grant only for deliveries captured after reconfiguration', async () => {
     const triggerId = 'replace-work-grant';
     const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`));

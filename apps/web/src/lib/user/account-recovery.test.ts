@@ -627,7 +627,7 @@ it('detaches organization triggers that run as the recovered user', async () => 
     undefined,
     organization.id,
     organizationTriggerId,
-    { profileId: null },
+    { clearProfileId: profile!.id },
     expect.objectContaining({ budgetMs: expect.any(Number) })
   );
   expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
@@ -697,11 +697,14 @@ it('keeps a durable organization creator cleanup marker when the worker is unava
 it('keeps a durable webhook trigger cleanup marker when recovery worker purge fails', async () => {
   const { user } = await insertRecoverableAccount({ withEmailMethod: true });
   const personalTriggerId = `personal-${randomUUID()}`;
-  await db.insert(cloud_agent_webhook_triggers).values({
-    trigger_id: personalTriggerId,
-    user_id: user.id,
-    github_repo: 'owner/repo',
-  });
+  const [personalTrigger] = await db
+    .insert(cloud_agent_webhook_triggers)
+    .values({
+      trigger_id: personalTriggerId,
+      user_id: user.id,
+      github_repo: 'owner/repo',
+    })
+    .returning({ id: cloud_agent_webhook_triggers.id });
   mockDeleteWorkerTrigger.mockResolvedValueOnce({
     success: false,
     error: 'worker unavailable',
@@ -734,6 +737,7 @@ it('keeps a durable webhook trigger cleanup marker when recovery worker purge fa
   expect(markers[0]?.payload).toEqual({
     userId: user.id,
     personalTriggerIds: [personalTriggerId],
+    personalTriggerRowIds: { [personalTriggerId]: personalTrigger!.id },
     organizationTriggers: [],
   });
   expect(markers[0]).toMatchObject({
@@ -856,6 +860,7 @@ it('merges trigger ids and resets the cleanup marker when recovery repeats', asy
         triggerId: profileOrganizationTriggerId,
         organizationId: organization.id,
         rowId: profileOrganizationTrigger!.id,
+        clearedProfileId: profile!.id,
       },
     ].sort((a, b) => a.triggerId.localeCompare(b.triggerId))
   );

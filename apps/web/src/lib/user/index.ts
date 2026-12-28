@@ -2825,13 +2825,18 @@ export async function anonymizeCloudUserData(
   // this transaction: a rejected or rolled-back erasure leaves worker storage
   // untouched, and a post-commit purge failure is retried from the outbox.
   const personalWebhookTriggers = await tx
-    .select({ triggerId: cloud_agent_webhook_triggers.trigger_id })
+    .select({
+      id: cloud_agent_webhook_triggers.id,
+      triggerId: cloud_agent_webhook_triggers.trigger_id,
+    })
     .from(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
   const organizationWebhookTriggers = await tx
     .select({
+      id: cloud_agent_webhook_triggers.id,
       triggerId: cloud_agent_webhook_triggers.trigger_id,
       organizationId: cloud_agent_webhook_triggers.organization_id,
+      profileId: cloud_agent_webhook_triggers.profile_id,
     })
     .from(cloud_agent_webhook_triggers)
     .where(
@@ -2849,12 +2854,24 @@ export async function anonymizeCloudUserData(
   const organizationTriggerErasures = organizationWebhookTriggers.flatMap(trigger =>
     trigger.organizationId === null
       ? []
-      : [{ triggerId: trigger.triggerId, organizationId: trigger.organizationId }]
+      : [
+          {
+            triggerId: trigger.triggerId,
+            organizationId: trigger.organizationId,
+            rowId: trigger.id,
+            ...(trigger.profileId ? { clearedProfileId: trigger.profileId } : {}),
+          },
+        ]
   );
+  const personalTriggerRowIds =
+    personalWebhookTriggers.length > 0
+      ? Object.fromEntries(personalWebhookTriggers.map(trigger => [trigger.triggerId, trigger.id]))
+      : undefined;
   if (personalWebhookTriggers.length > 0 || organizationTriggerErasures.length > 0) {
     await enqueueWebhookTriggerErasure(tx, {
       userId,
       personalTriggerIds: personalWebhookTriggers.map(trigger => trigger.triggerId),
+      ...(personalTriggerRowIds ? { personalTriggerRowIds } : {}),
       organizationTriggers: organizationTriggerErasures,
     });
   }

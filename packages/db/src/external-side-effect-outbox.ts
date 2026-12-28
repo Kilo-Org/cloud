@@ -669,6 +669,13 @@ export async function enqueueWebhookTriggerErasure(
               || coalesce(excluded.payload->'personalTriggerIds', '[]'::jsonb)
             ) AS personal(trigger_id)
           ),
+          'personalTriggerRowIds', CASE
+            WHEN ${external_side_effect_outbox.payload}->'personalTriggerRowIds' IS NOT NULL
+              OR excluded.payload->'personalTriggerRowIds' IS NOT NULL THEN
+              coalesce(${external_side_effect_outbox.payload}->'personalTriggerRowIds', '{}'::jsonb)
+              || coalesce(excluded.payload->'personalTriggerRowIds', '{}'::jsonb)
+            ELSE NULL
+          END,
           'organizationTriggers', (
             SELECT coalesce(
               jsonb_agg(chosen.trigger_row ORDER BY chosen.organization_id, chosen.trigger_id),

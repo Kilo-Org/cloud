@@ -1404,6 +1404,8 @@ describe('webhook trigger erasure outbox merging', () => {
         const userId = randomUUID();
         const firstPersonal = `personal-${randomUUID()}`;
         const secondPersonal = `personal-${randomUUID()}`;
+        const firstPersonalRowId = randomUUID();
+        const secondPersonalRowId = randomUUID();
         const firstOrganizationId = randomUUID();
         const secondOrganizationId = randomUUID();
         const sharedTriggerId = `org-${randomUUID()}`;
@@ -1420,6 +1422,7 @@ describe('webhook trigger erasure outbox merging', () => {
         await enqueueWebhookTriggerErasure(tx, {
           userId,
           personalTriggerIds: [firstPersonal],
+          personalTriggerRowIds: { [firstPersonal]: firstPersonalRowId },
           organizationTriggers: [firstOrganizationTrigger],
           organizationCreatorDetach: {
             organizationIds: [firstOrganizationId],
@@ -1443,6 +1446,7 @@ describe('webhook trigger erasure outbox merging', () => {
         await enqueueWebhookTriggerErasure(tx, {
           userId,
           personalTriggerIds: [secondPersonal],
+          personalTriggerRowIds: { [secondPersonal]: secondPersonalRowId },
           organizationTriggers: [secondOrganizationTrigger],
           organizationCreatorDetach: {
             organizationIds: [secondOrganizationId],
@@ -1470,6 +1474,10 @@ describe('webhook trigger erasure outbox merging', () => {
         expect([...mergedData.personalTriggerIds].sort()).toEqual(
           [firstPersonal, secondPersonal].sort()
         );
+        expect(mergedData.personalTriggerRowIds).toEqual({
+          [firstPersonal]: firstPersonalRowId,
+          [secondPersonal]: secondPersonalRowId,
+        });
         const organizationSortKey = (entry: { organizationId: string; triggerId: string }) =>
           `${entry.organizationId}:${entry.triggerId}`;
         expect(

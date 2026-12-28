@@ -861,7 +861,12 @@ describe('webhook trigger variant inputs', () => {
     });
     expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
     expect(mockDbDelete).toHaveBeenCalledTimes(1);
-    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(user.id, undefined, createInput.triggerId);
+    expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      createInput.triggerId,
+      { registryRowId: '00000000-0000-4000-8000-000000000002' }
+    );
   });
 
   it('invokes nothing when the webhook agent worker is not configured', async () => {

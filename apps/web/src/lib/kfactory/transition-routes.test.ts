@@ -224,4 +224,62 @@ describe('KFactory transition and assertion route contract', () => {
     expect(headTransitions().status).toBe(405);
     expect(headAssertions().status).toBe(405);
   });
+
+  it('forwards workspace owner and acting user separately when creating an assertion', async () => {
+    const ownerId = 'user:workspace-owner';
+    const actorUserId = 'member-actor';
+    jest.mocked(admitKFactoryApiRequest).mockResolvedValue({
+      ...allowedAdmission,
+      ownerId,
+      actorUserId,
+    });
+    jest.mocked(assertKFactoryConditionForOwner).mockResolvedValue({
+      status: 'applied',
+      response: {
+        id: '72d04c09-0a53-4420-bd75-0f0f5d7dbe18',
+        taskId,
+        taskVersion: 1,
+        target: { kind: 'task' },
+        conditionId: 'manual-gate',
+        implementation: 'manual:assertion',
+        asserted: true,
+        version: 1,
+        namespace: 'planning',
+        simulation: null,
+        createdBy: actorUserId,
+        createdAt: '2026-12-24T19:20:00.000Z',
+      },
+    });
+
+    const response = await postAssertions(
+      postRequest(
+        `https://app.kilo.ai/api/kfactory/tasks/${taskId}/assertions`,
+        {
+          target: { kind: 'task' },
+          conditionId: 'manual-gate',
+          asserted: true,
+          expectedVersion: 1,
+          expectedAssertionVersion: 0,
+        },
+        'key-actor'
+      ),
+      context()
+    );
+
+    expect(response.status).toBe(201);
+    expect(assertKFactoryConditionForOwner).toHaveBeenCalledTimes(1);
+    expect(assertKFactoryConditionForOwner).toHaveBeenCalledWith(
+      ownerId,
+      actorUserId,
+      taskId,
+      'key-actor',
+      {
+        target: { kind: 'task' },
+        conditionId: 'manual-gate',
+        asserted: true,
+        expectedVersion: 1,
+        expectedAssertionVersion: 0,
+      }
+    );
+  });
 });

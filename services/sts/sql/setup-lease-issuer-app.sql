@@ -919,10 +919,29 @@ DECLARE
   mig_role text;
   expected_prefix text;
   lease_oid oid;
-  rel record;
+  rel_name regclass;
   granted_inherit boolean := false;
   granted_standalone boolean := false;
   had_self_grant boolean;
+  excluded_tables constant text[] := ARRAY[
+    'web_browser_authorities',
+    'web_browser_continuations',
+    'play_integrity_decode_budget',
+    'web_session_revoked_sessions',
+    'web_session_signout_attempts',
+    'uts_guided_subject_reservations'
+  ];
+  protected_prefixes constant text[] := ARRAY[
+    'web_browser_',
+    'web_session_',
+    'play_integrity_'
+  ];
+  grant_tables oid[];
+  unclassified text;
+  table_oid oid;
+  table_schema text;
+  table_name text;
+  table_kind text;
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.create_operator_lease';
@@ -956,6 +975,39 @@ BEGIN
 
   SELECT target, migration_role INTO STRICT cfg FROM kilo_mig_lease.config WHERE id = 1;
   mig_role := cfg.migration_role::text;
+
+  -- Snapshot `public` base tables once for the fail-closed classification check and the grants
+  -- below. Relations created concurrently after this statement are not in `grant_tables`, so
+  -- they are never granted by this lease, and a protected table omitted from `excluded_tables`
+  -- fails closed before any operator login is created. Each snapshotted relation is locked and
+  -- re-validated by its current catalog name inside the grant loop so a concurrent rename into
+  -- a protected prefix cannot receive grants.
+  SELECT
+    COALESCE(
+      pg_catalog.array_agg(t.oid ORDER BY t.oid)
+        FILTER (WHERE t.relname::text <> ALL (excluded_tables)),
+      ARRAY[]::oid[]
+    ),
+    pg_catalog.string_agg(t.relname::text, ', ' ORDER BY t.relname)
+      FILTER (WHERE t.relname::text <> ALL (excluded_tables) AND t.protected_family)
+  INTO grant_tables, unclassified
+  FROM (
+    SELECT
+      c.oid,
+      c.relname,
+      EXISTS (
+        SELECT 1
+        FROM pg_catalog.unnest(protected_prefixes) AS p(prefix)
+        WHERE pg_catalog.starts_with(c.relname::text, p.prefix)
+      ) AS protected_family
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p')
+  ) t;
+  IF unclassified IS NOT NULL THEN
+    RAISE EXCEPTION 'unclassified protected table(s) in public: %', unclassified;
+  END IF;
 
   -- The login stays NOLOGIN until the last statement, so an error anywhere below leaves nothing
   -- that can connect. It is NEVER granted to `kilo_lease_issuer`.
@@ -995,36 +1047,56 @@ BEGIN
   END IF;
 
   EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA public TO %I', username);
-  FOR rel IN
-    SELECT c.oid::regclass AS name
+  FOREACH table_oid IN ARRAY grant_tables LOOP
+    SELECT n.nspname::text, c.relname::text
+    INTO table_schema, table_name
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = 'public'
-      AND c.relkind IN ('r', 'p')
-      AND c.relname <> ALL (ARRAY[
-        'web_browser_authorities',
-        'web_browser_continuations',
-        'uts_guided_subject_reservations'
-      ])
-    ORDER BY c.oid
-  LOOP
+    WHERE c.oid = table_oid
+      AND c.relkind IN ('r', 'p');
+    IF NOT FOUND THEN
+      CONTINUE;
+    END IF;
+    -- Lock the relation before re-reading its name so a concurrent RENAME cannot change it
+    -- between this classification check and the GRANT below.
+    EXECUTE pg_catalog.format('LOCK TABLE %I.%I IN ACCESS SHARE MODE',
+      table_schema, table_name);
+    SELECT n.nspname::text, c.relname::text, c.relkind::text
+    INTO table_schema, table_name, table_kind
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.oid = table_oid;
+    IF NOT FOUND OR table_kind NOT IN ('r', 'p') OR table_schema <> 'public' THEN
+      CONTINUE;
+    END IF;
+    IF table_name = ANY (excluded_tables) THEN
+      CONTINUE;
+    END IF;
+    IF EXISTS (
+      SELECT 1
+      FROM pg_catalog.unnest(protected_prefixes) AS p(prefix)
+      WHERE pg_catalog.starts_with(table_name, p.prefix)
+    ) THEN
+      RAISE EXCEPTION 'unclassified protected table in public: %', table_name;
+    END IF;
     IF access_mode = 'readonly' THEN
-      EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %s TO %I', rel.name, username);
+      EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %I.%I TO %I',
+        table_schema, table_name, username);
     ELSE
-      EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
-        rel.name, username);
+      EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %I.%I TO %I',
+        table_schema, table_name, username);
     END IF;
   END LOOP;
 
   IF access_mode = 'dml' THEN
-    FOR rel IN
-      SELECT c.oid::regclass AS name
+    FOR rel_name IN
+      SELECT c.oid::regclass
       FROM pg_catalog.pg_class c
       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relkind = 'S'
       ORDER BY c.oid
     LOOP
-      EXECUTE pg_catalog.format('GRANT USAGE, SELECT ON SEQUENCE %s TO %I', rel.name, username);
+      EXECUTE pg_catalog.format('GRANT USAGE, SELECT ON SEQUENCE %s TO %I', rel_name, username);
     END LOOP;
   END IF;
 

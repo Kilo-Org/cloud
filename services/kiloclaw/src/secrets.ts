@@ -33,11 +33,14 @@ export async function readRequestSigner(
     return await readNextAuthSecret(env, ctx);
   } catch (error) {
     const retryable = error instanceof SecretUnavailableError ? error.retryable : false;
-    console.warn(retryable ? '[auth] Signer temporarily unavailable' : '[auth] Signer unavailable', {
-      name: error instanceof Error ? error.name : 'UnknownError',
-      code: error instanceof SecretUnavailableError ? error.code : undefined,
-      retryable,
-    });
+    console.warn(
+      retryable ? '[auth] Signer temporarily unavailable' : '[auth] Signer unavailable',
+      {
+        name: error instanceof Error ? error.name : 'UnknownError',
+        code: error instanceof SecretUnavailableError ? error.code : undefined,
+        retryable,
+      }
+    );
     const headers: Record<string, string> = { 'cache-control': 'no-store' };
     if (retryable) {
       const retryAfter =

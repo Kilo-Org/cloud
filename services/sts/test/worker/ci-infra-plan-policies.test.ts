@@ -320,9 +320,7 @@ describe('shipped infra plan policies', () => {
     const source = SOURCES['ci-infra-bouncer-apply'];
     if (source === undefined) throw new Error('missing bouncer source');
     const withWrite = source.replace(
-      `      - id: 7ea222f6d5064cfa89ea366d7c1fee89
-        name: 'Access: Apps and Policies Read'
-        scope: account`,
+      `      - accessAppsAndPoliciesRead`,
       `      - id: 28f4b596e7d643029c524985477ae49a
         name: Workers Routes Write
         scope: zone`

@@ -6856,6 +6856,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
     verdict.steps.at(-1).env.FIREWALL_CONFIGURED,
     "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}"
   );
+  assert.ok(
+    ciJobs['vercel-firewall-rules'].if.includes("vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' &&"),
+    'the firewall job and the verdict read the same policy variable'
+  );
   const attemptContext = attempt => {
     const context = enforcing({ results: { 'full-tests': 'success' } });
     context.needs['full-tests'] = { result: 'success', outputs: { attempt } };
@@ -6909,6 +6913,12 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       const refused = runStale(old);
       assert.notEqual(refused.status, 0, 'a re-run behind the tip stands down');
       assert.match(refused.stderr, /stale re-run/);
+      git(['update-ref', '-d', 'refs/heads/main'], join(root, 'origin.git'));
+      const missing = runStale(old);
+      assert.notEqual(missing.status, 0, 'a re-run without a readable tip stands down');
+      assert.match(missing.stderr, /could not read the tip of main/);
+      git(['remote', 'set-url', 'origin', join(root, 'absent.git')], work);
+      assert.notEqual(runStale(old).status, 0, 'a re-run with an unreachable origin stands down');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

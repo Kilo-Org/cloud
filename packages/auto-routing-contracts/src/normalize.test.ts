@@ -307,6 +307,25 @@ describe('classifier input normalization', () => {
     });
   });
 
+  it('does not fall back to non-user Responses text for an image-only user turn', () => {
+    expect(
+      normalizeClassifierInput('responses', {
+        model: 'openai/gpt-5-mini',
+        input: [
+          { role: 'system', content: 'System text must not classify the task.' },
+          { role: 'assistant', content: 'Assistant text must not classify the task.' },
+          {
+            role: 'user',
+            content: [{ type: 'input_image', image_url: 'https://example.com/diagram.png' }],
+          },
+        ],
+      })
+    ).toMatchObject({
+      userPromptPrefix: null,
+      latestUserPromptPrefix: null,
+    });
+  });
+
   it('keeps a single-turn prefix and reads a string Responses input', () => {
     expect(
       normalizeClassifierInput('chat_completions', {
@@ -667,6 +686,22 @@ describe('detectRequiredInputModalities', () => {
     expect(detectRequiredInputModalities('garbage')).toEqual([]);
     expect(detectRequiredInputModalities(42)).toEqual([]);
     expect(detectRequiredInputModalities({})).toEqual([]);
+  });
+
+  it('ignores top-level arrays while still walking arrays inside request bodies', () => {
+    const imageRequest = {
+      model: 'gpt-4o',
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.png' } }],
+        },
+      ],
+    };
+
+    expect(detectRequiredInputModalities([imageRequest])).toEqual([]);
+    expect(detectRequiredInputModalities([imageRequest, imageRequest])).toEqual([]);
+    expect(detectRequiredInputModalities(imageRequest)).toEqual(['image']);
   });
 
   it('detects image_url in OpenAI chat completions', () => {
@@ -1071,6 +1106,121 @@ describe('estimateRoutingTokens', () => {
     expect(estimate).toBe(257);
   });
 
+  it('resolves output reservations by API kind', () => {
+    // chat completions prefers max_completion_tokens and falls back to max_tokens
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 100,
+          max_completion_tokens: 500,
+        },
+        'chat_completions'
+      )
+    ).toBe(501);
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 100,
+          max_completion_tokens: 0,
+        },
+        'chat_completions'
+      )
+    ).toBe(101);
+    // responses reads max_output_tokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          input: 'hi',
+          max_output_tokens: 64,
+          max_tokens: 100,
+          max_completion_tokens: 500,
+        },
+        'responses'
+      )
+    ).toBe(65);
+    // messages reads max_tokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 32,
+          max_completion_tokens: 500,
+        },
+        'messages'
+      )
+    ).toBe(33);
+    // generate_content reads generationConfig.maxOutputTokens only
+    expect(
+      estimateRoutingTokens(
+        {
+          systemInstruction: { parts: [{ text: 'hi' }] },
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          max_tokens: 100,
+          max_output_tokens: 200,
+          generationConfig: { maxOutputTokens: 32 },
+        },
+        'generate_content'
+      )
+    ).toBe(33);
+  });
+
+  it('ignores non-positive, non-finite, and missing output reservations', () => {
+    const cases: Array<[ClassifierApiKind, Record<string, unknown>]> = [
+      [
+        'chat_completions',
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: -5,
+          max_completion_tokens: Number.POSITIVE_INFINITY,
+        },
+      ],
+      ['responses', { input: 'hi', max_output_tokens: 0, max_tokens: 100 }],
+      [
+        'messages',
+        {
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: Number.NaN,
+          max_completion_tokens: 100,
+        },
+      ],
+      [
+        'generate_content',
+        {
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          generationConfig: { maxOutputTokens: -1 },
+        },
+      ],
+      [
+        'generate_content',
+        {
+          contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+          generationConfig: 'invalid',
+        },
+      ],
+    ];
+    for (const [apiKind, body] of cases) {
+      expect(estimateRoutingTokens(body, apiKind)).toBe(1);
+    }
+  });
+
+  it('prefers max_completion_tokens over max_tokens without an API kind', () => {
+    expect(
+      estimateRoutingTokens({
+        messages: [{ role: 'user', content: 'hi' }],
+        max_tokens: 100,
+        max_completion_tokens: 500,
+      })
+    ).toBe(501);
+    expect(
+      estimateRoutingTokens({
+        messages: [{ role: 'user', content: 'hi' }],
+        max_output_tokens: 64,
+      })
+    ).toBe(65);
+  });
+
   it('returns 0 for a completely empty body with no reservation', () => {
     expect(estimateRoutingTokens({})).toBe(0);
   });
@@ -1327,7 +1477,7 @@ describe('normalizeRoutingRequest', () => {
       expect(normalizeRoutingRequest(apiKind, body)).toEqual({
         input,
         requiredInputModalities: detectRequiredInputModalities(body),
-        promptTokensEstimate: estimateRoutingTokens(body),
+        promptTokensEstimate: estimateRoutingTokens(body, apiKind),
       });
     }
   });
@@ -1341,8 +1491,45 @@ describe('normalizeRoutingRequest', () => {
     expect(normalizeRoutingRequest(apiKind, body, overrides)).toEqual({
       input: normalizeClassifierInput(apiKind, body, overrides),
       requiredInputModalities: detectRequiredInputModalities(body),
-      promptTokensEstimate: estimateRoutingTokens(body),
+      promptTokensEstimate: estimateRoutingTokens(body, apiKind),
     });
+  });
+
+  it('resolves the fused routing token estimate by API kind', () => {
+    const chatBody = {
+      model: 'gpt-4o',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 100,
+      max_completion_tokens: 500,
+    };
+    expect(normalizeRoutingRequest('chat_completions', chatBody)?.promptTokensEstimate).toBe(501);
+    expect(estimateRoutingTokens(chatBody)).toBe(501);
+
+    const responsesBody = {
+      model: 'openai/gpt-5-mini',
+      input: 'hi',
+      max_output_tokens: 64,
+      max_tokens: 100,
+    };
+    expect(normalizeRoutingRequest('responses', responsesBody)?.promptTokensEstimate).toBe(65);
+
+    const messagesBody = {
+      model: 'anthropic/claude-sonnet-4',
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 32,
+      max_completion_tokens: 500,
+    };
+    expect(normalizeRoutingRequest('messages', messagesBody)?.promptTokensEstimate).toBe(33);
+
+    const generateContentBody = {
+      model: 'gemini',
+      contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+      generationConfig: { maxOutputTokens: 32 },
+      max_output_tokens: 200,
+    };
+    expect(
+      normalizeRoutingRequest('generate_content', generateContentBody)?.promptTokensEstimate
+    ).toBe(33);
   });
 
   it('rejects the same invalid shapes as normalizeClassifierInput', () => {

@@ -2575,7 +2575,12 @@
       "startFreshMessageUnknown": "Týmto sa zahodí uložený snapshot pracovného priestoru, ktorý sa nepodarilo načítať. Necommitnuté zmeny z tohto pracovného priestoru sa stratia.",
       "startFreshDone": "Snapshot pracovného priestoru bol odstránený.",
       "couldNotRemoveSnapshot": "Snapshot pracovného priestoru sa nepodarilo odstrániť.",
-      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}"
+      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}",
+      "viewEnvironmentBuild": "Zobraziť zostavenie prostredia",
+      "environmentBuildRecoveryHint": "Po tom, čo bude snímka prostredia pripravená, pošli správu znova.",
+      "environmentBuildTitle": "Zostavenie prostredia",
+      "environmentNotFoundTitle": "Prostredie sa nenašlo",
+      "environmentNotFoundDetail": "Toto prostredie mohlo byť odstránené alebo už neobsahuje tento repozitár."
     },
     "partRenderer": {
       "updatedFileCount_one": "Aktualizoval sa {{displayCount}} súbor.",

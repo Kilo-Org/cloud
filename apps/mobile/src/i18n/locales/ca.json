@@ -2526,7 +2526,12 @@
       "startFreshMessageUnknown": "Això descarta la instantània desada de l'espai de treball, que no s'ha pogut llegir. Es perdran els canvis no confirmats d'aquest espai de treball.",
       "startFreshDone": "S'ha eliminat la instantània de l'espai de treball.",
       "couldNotRemoveSnapshot": "No s'ha pogut eliminar la instantània de l'espai de treball.",
-      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}"
+      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}",
+      "viewEnvironmentBuild": "Veure la compilació de l'entorn",
+      "environmentBuildRecoveryHint": "Torna a enviar el missatge quan la instantània de l'entorn estigui llesta.",
+      "environmentBuildTitle": "Compilació de l'entorn",
+      "environmentNotFoundTitle": "No s'ha trobat l'entorn",
+      "environmentNotFoundDetail": "És possible que aquest entorn s'hagi eliminat o que ja no inclogui aquest repositori."
     },
     "partRenderer": {
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",

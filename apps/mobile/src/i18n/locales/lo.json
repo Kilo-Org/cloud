@@ -2436,7 +2436,12 @@
       "startFreshMessageUnknown": "ການດຳເນີນການນີ້ຈະລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກທີ່ບັນທຶກໄວ້ ເຊິ່ງບໍ່ສາມາດອ່ານໄດ້. ການປ່ຽນແປງທີ່ຍັງບໍ່ໄດ້ commit ຈາກພື້ນທີ່ເຮັດວຽກນັ້ນຈະສູນຫາຍ.",
       "startFreshDone": "ລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ.",
       "couldNotRemoveSnapshot": "ບໍ່ສາມາດລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກໄດ້.",
-      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}"
+      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}",
+      "viewEnvironmentBuild": "ເບິ່ງການສ້າງສະພາບແວດລ້ອມ",
+      "environmentBuildRecoveryHint": "ສົ່ງຂໍ້ຄວາມຂອງທ່ານອີກຄັ້ງເມື່ອສະນັບຊັອດສະພາບແວດລ້ອມພ້ອມແລ້ວ.",
+      "environmentBuildTitle": "ການສ້າງສະພາບແວດລ້ອມ",
+      "environmentNotFoundTitle": "ບໍ່ພົບສະພາບແວດລ້ອມ",
+      "environmentNotFoundDetail": "ສະພາບແວດລ້ອມນີ້ອາດຖືກລຶບອອກແລ້ວ ຫຼືບໍ່ລວມຣີໂພຊິທໍຣີນີ້ອີກແລ້ວ."
     },
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",

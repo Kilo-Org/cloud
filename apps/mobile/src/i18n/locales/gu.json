@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "આ સાચવેલો વર્કસ્પેસ સ્નેપશોટ કાઢી નાખશે, જે વાંચી શકાયો નહીં. તે વર્કસ્પેસમાંના કમિટ ન થયેલા ફેરફારો ગુમ થઈ જશે.",
       "startFreshDone": "વર્કસ્પેસ સ્નેપશોટ દૂર કર્યો.",
       "couldNotRemoveSnapshot": "વર્કસ્પેસ સ્નેપશોટ દૂર કરી શકાયો નહીં.",
-      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો"
+      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો",
+      "viewEnvironmentBuild": "એન્વાયર્નમેન્ટ બિલ્ડ જુઓ",
+      "environmentBuildRecoveryHint": "એન્વાયર્નમેન્ટ સ્નેપશોટ તૈયાર થાય પછી તમારો સંદેશ ફરી મોકલો.",
+      "environmentBuildTitle": "એન્વાયર્નમેન્ટ બિલ્ડ",
+      "environmentNotFoundTitle": "એન્વાયર્નમેન્ટ મળ્યું નથી",
+      "environmentNotFoundDetail": "આ એન્વાયર્નમેન્ટ દૂર કરવામાં આવ્યું હોઈ શકે છે, અથવા તેમાં હવે આ રિપોઝિટરી સમાવિષ્ટ નથી."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ફાઇલ અપડેટ થઈ.",

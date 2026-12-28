@@ -2624,7 +2624,12 @@
       "startFreshMessageUnknown": "Scriosann sé seo an snapshot sábháilte den spás oibre, nárbh fhéidir a léamh. Caillfear athruithe neamhthiomnaithe ón spás oibre sin.",
       "startFreshDone": "Baineadh snapshot an spáis oibre.",
       "couldNotRemoveSnapshot": "Níorbh fhéidir snapshot an spáis oibre a bhaint.",
-      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}"
+      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}",
+      "viewEnvironmentBuild": "Féach ar thógáil na timpeallachta",
+      "environmentBuildRecoveryHint": "Seol do theachtaireacht arís nuair a bheidh léas na timpeallachta réidh.",
+      "environmentBuildTitle": "Tógáil na timpeallachta",
+      "environmentNotFoundTitle": "Níor aimsíodh an timpeallacht",
+      "environmentNotFoundDetail": "B'fhéidir gur baineadh an timpeallacht seo, nó ní chuimsíonn sí an stór seo a thuilleadh."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nuashonraíodh {{displayCount}} chomhad.",

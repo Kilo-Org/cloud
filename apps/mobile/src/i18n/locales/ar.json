@@ -2007,7 +2007,12 @@
       "startFreshMessageUnknown": "سيؤدي هذا إلى تجاهل لقطة مساحة العمل المحفوظة، والتي تعذّرت قراءتها. ستُفقد التغييرات غير المُثبتة (uncommitted) من مساحة العمل تلك.",
       "startFreshDone": "تمت إزالة لقطة مساحة العمل.",
       "couldNotRemoveSnapshot": "تعذّرت إزالة لقطة مساحة العمل.",
-      "snapshotCaptured": "تم التقاط لقطة مساحة العمل {{when}}"
+      "snapshotCaptured": "تم التقاط لقطة مساحة العمل {{when}}",
+      "viewEnvironmentBuild": "عرض بناء البيئة",
+      "environmentBuildRecoveryHint": "أرسل رسالتك مرة أخرى بمجرد أن تصبح لقطة البيئة جاهزة.",
+      "environmentBuildTitle": "بناء البيئة",
+      "environmentNotFoundTitle": "لم يتم العثور على البيئة",
+      "environmentNotFoundDetail": "ربما أُزيلت هذه البيئة، أو أنها لم تعد تتضمن هذا المستودع."
     },
     "partRenderer": {
       "updatedFileCount_one": "تم تحديث ملف واحد.",

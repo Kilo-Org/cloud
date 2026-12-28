@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "ეს წაშლის სამუშაო სივრცის შენახულ სნეპშოტს, რომლის წაკითხვაც ვერ მოხერხდა. ამ სამუშაო სივრცის დაუკომიტებელი ცვლილებები დაიკარგება.",
       "startFreshDone": "სამუშაო სივრცის სნეპშოტი წაიშალა.",
       "couldNotRemoveSnapshot": "სამუშაო სივრცის სნეპშოტის წაშლა ვერ მოხერხდა.",
-      "snapshotCaptured": "სამუშაო სივრცის სნეპშოტი გადაღებულია {{when}}"
+      "snapshotCaptured": "სამუშაო სივრცის სნეპშოტი გადაღებულია {{when}}",
+      "viewEnvironmentBuild": "გარემოს აწყობის ნახვა",
+      "environmentBuildRecoveryHint": "ხელახლა გაგზავნეთ შეტყობინება, როგორც კი გარემოს სნეპშოტი მზად იქნება.",
+      "environmentBuildTitle": "გარემოს აწყობა",
+      "environmentNotFoundTitle": "გარემო ვერ მოიძებნა",
+      "environmentNotFoundDetail": "ეს გარემო შესაძლოა წაშლილი იყოს, ან აღარ შეიცავს ამ რეპოზიტორიას."
     },
     "partRenderer": {
       "updatedFileCount_one": "განახლდა {{displayCount}} ფაილი.",

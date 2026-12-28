@@ -2673,7 +2673,12 @@
       "startFreshMessageUnknown": "Bydd hyn yn dileu ciplun y gweithle a gadwyd, nad oedd modd ei ddarllen. Bydd newidiadau heb eu cyflwyno yn y gweithle hwnnw'n cael eu colli.",
       "startFreshDone": "Tynnwyd ciplun y gweithle.",
       "couldNotRemoveSnapshot": "Methu tynnu ciplun y gweithle.",
-      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}"
+      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}",
+      "viewEnvironmentBuild": "Gweld adeiladwaith yr amgylchedd",
+      "environmentBuildRecoveryHint": "Anfonwch eich neges eto unwaith y bydd ciplun yr amgylchedd yn barod.",
+      "environmentBuildTitle": "Adeiladwaith yr amgylchedd",
+      "environmentNotFoundTitle": "Heb ddod o hyd i'r amgylchedd",
+      "environmentNotFoundDetail": "Efallai bod yr amgylchedd hwn wedi'i dynnu, neu nid yw'n cynnwys y storfa hon mwyach."
     },
     "partRenderer": {
       "updatedFileCount_one": "Diweddarwyd {{displayCount}} ffeil.",

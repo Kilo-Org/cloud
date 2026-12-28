@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Tani waxay tuuraysaa snapshot-ka goobta shaqada ee la kaydiyay, kaas oo aan la akhrin karin. Isbeddellada aan la commit-gareyn ee goobtaas shaqo way lumayaan.",
       "startFreshDone": "Snapshot-ka goobta shaqada waa la saaray.",
       "couldNotRemoveSnapshot": "Snapshot-ka goobta shaqada lama saari karin.",
-      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}"
+      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}",
+      "viewEnvironmentBuild": "Eeg dhismaha deegaanka",
+      "environmentBuildRecoveryHint": "Mar kale dir farriintaada marka sawirka deegaanka diyaar noqdo.",
+      "environmentBuildTitle": "Dhismaha deegaanka",
+      "environmentNotFoundTitle": "Deegaanka lama helin",
+      "environmentNotFoundDetail": "Deegaankan waxaa laga yaabaa in la tirtiray, ama hadda kuma jiro kaydkan."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",

@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Bu, oxuna bilməyən saxlanılmış iş sahəsi snapshot-unu silir. Həmin iş sahəsindəki commit edilməmiş dəyişikliklər itiriləcək.",
       "startFreshDone": "İş sahəsi snapshot-u silindi.",
       "couldNotRemoveSnapshot": "İş sahəsi snapshot-unu silmək mümkün olmadı.",
-      "snapshotCaptured": "İş sahəsi snapshot-u çəkilib: {{when}}"
+      "snapshotCaptured": "İş sahəsi snapshot-u çəkilib: {{when}}",
+      "viewEnvironmentBuild": "Mühitin qurulmasına bax",
+      "environmentBuildRecoveryHint": "Mühit anlık görüntüsü hazır olduqda mesajını yenidən göndər.",
+      "environmentBuildTitle": "Mühitin qurulması",
+      "environmentNotFoundTitle": "Mühit tapılmadı",
+      "environmentNotFoundDetail": "Bu mühit silinmiş ola bilər və ya artıq bu repozitoriyanı əhatə etmir."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",

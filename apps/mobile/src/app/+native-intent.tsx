@@ -112,6 +112,15 @@ export function redirectSystemPath({
     const loginFixture = loginFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (loginFixture) return loginFixture;
+    // Dev-only environment build recovery states
+    // (`dev/environment-build-recovery-fixture?state=<state>`).
+    const environmentBuildRecoveryFixture =
+      /(?:^|\/)dev\/environment-build-recovery-fixture(?:\/([a-z]+))?\/?(\?.*)?$/.exec(path);
+    if (environmentBuildRecoveryFixture) {
+      const state = environmentBuildRecoveryFixture[1];
+      const query = environmentBuildRecoveryFixture[2] ?? (state ? `?state=${state}` : '');
+      return `/(auth)/environment-build-recovery-fixture${query}`;
+    }
     // Dev-only installed GitHub App management row
     // (`kiloapp:///dev/integrations-github-manage-fixture`).
     const githubManageFixture = /(?:^|\/)dev\/integrations-github-manage-fixture\/?(\?.*)?$/.exec(

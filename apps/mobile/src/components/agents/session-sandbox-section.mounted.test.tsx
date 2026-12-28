@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { TestRenderer } from '@/test/renderer';
 
 import { SessionSandboxSection } from './session-sandbox-section';
@@ -93,6 +94,81 @@ function renderSection(organizationId: string | undefined) {
   }
   return sandboxQuery.refetchInterval;
 }
+
+function renderRecoverySection(props: {
+  environmentBuildRecoveryId?: string | null;
+  onOpenEnvironmentBuild?: () => void;
+}) {
+  const element = (
+    <SessionSandboxSection
+      cloudAgentSessionId="workspace_session"
+      organizationId={undefined}
+      startFailed
+      isReadOnly={false}
+      {...props}
+    />
+  );
+  TestRenderer.act(() => {
+    if (renderer) {
+      renderer.update(element);
+    } else {
+      renderer = TestRenderer.create(element);
+    }
+  });
+  if (!renderer) {
+    throw new Error('SessionSandboxSection did not mount');
+  }
+  return renderer;
+}
+
+function renderedTexts(state: TestRenderer.ReactTestRenderer): string[] {
+  return state.root.findAllByType('Text').map(node => {
+    const children = node.props.children;
+    return Array.isArray(children) ? children.join('') : String(children);
+  });
+}
+
+function viewBuildButton(state: TestRenderer.ReactTestRenderer) {
+  const label = i18n.t('agentChat.environment.viewEnvironmentBuild');
+  return state.root
+    .findAllByType('Button')
+    .find(button => button.findAllByType('Text').some(node => node.props.children === label));
+}
+
+describe('SessionSandboxSection environment build recovery', () => {
+  it('offers the build recovery action with its hint when recovery is offered', () => {
+    const onOpenEnvironmentBuild = vi.fn<() => void>();
+    const section = renderRecoverySection({
+      environmentBuildRecoveryId: 'env-1',
+      onOpenEnvironmentBuild,
+    });
+
+    expect(renderedTexts(section)).toContain(
+      i18n.t('agentChat.environment.environmentBuildRecoveryHint')
+    );
+    const button = viewBuildButton(section);
+    expect(button).toBeDefined();
+    const onPress: unknown = button?.props.onPress;
+    if (typeof onPress !== 'function') {
+      throw new TypeError('the build recovery action is not pressable');
+    }
+    TestRenderer.act(() => {
+      (onPress as () => void)();
+    });
+    expect(onOpenEnvironmentBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides the build recovery action without an environment or opener', () => {
+    const withoutEnvironment = renderRecoverySection({
+      environmentBuildRecoveryId: null,
+      onOpenEnvironmentBuild: vi.fn<() => void>(),
+    });
+    expect(viewBuildButton(withoutEnvironment)).toBeUndefined();
+
+    const withoutOpener = renderRecoverySection({ environmentBuildRecoveryId: 'env-1' });
+    expect(viewBuildButton(withoutOpener)).toBeUndefined();
+  });
+});
 
 describe('SessionSandboxSection polling', () => {
   it('polls while the sandbox can still change', () => {

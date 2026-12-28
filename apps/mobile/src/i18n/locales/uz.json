@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Bu o‘qib bo‘lmagan saqlangan ish maydoni snapshotini o‘chirib tashlaydi. Ushbu ish maydonidagi commit qilinmagan o‘zgarishlar yo‘qoladi.",
       "startFreshDone": "Ish maydoni snapshoti o‘chirildi.",
       "couldNotRemoveSnapshot": "Ish maydoni snapshotini o‘chirib bo‘lmadi.",
-      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}"
+      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}",
+      "viewEnvironmentBuild": "Muhit qurilishini ko'rish",
+      "environmentBuildRecoveryHint": "Muhit nusxasi tayyor bo'lgach, xabaringizni qayta yuboring.",
+      "environmentBuildTitle": "Muhitni qurish",
+      "environmentNotFoundTitle": "Muhit topilmadi",
+      "environmentNotFoundDetail": "Bu muhit o'chirilgan bo'lishi yoki endi bu repozitoriyni o'z ichiga olmasligi mumkin."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",

@@ -2575,7 +2575,12 @@
       "startFreshMessageUnknown": "S tem zavržete shranjeni posnetek delovnega prostora, ki ga ni bilo mogoče prebrati. Neuveljavljene spremembe iz tega delovnega prostora bodo izgubljene.",
       "startFreshDone": "Posnetek delovnega prostora je odstranjen.",
       "couldNotRemoveSnapshot": "Posnetka delovnega prostora ni bilo mogoče odstraniti.",
-      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}"
+      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}",
+      "viewEnvironmentBuild": "Prikaži gradnjo okolja",
+      "environmentBuildRecoveryHint": "Ko bo posnetek okolja pripravljen, znova pošlji sporočilo.",
+      "environmentBuildTitle": "Gradnja okolja",
+      "environmentNotFoundTitle": "Okolja ni bilo mogoče najti",
+      "environmentNotFoundDetail": "To okolje je morda bilo odstranjeno ali pa tega repozitorija ne vključuje več."
     },
     "partRenderer": {
       "updatedFileCount_one": "Posodobljena je {{displayCount}} datoteka.",

@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Isto descarta o snapshot gardado do espazo de traballo, que non se puido ler. Perderanse os cambios sen confirmar dese espazo de traballo.",
       "startFreshDone": "Eliminouse o snapshot do espazo de traballo.",
       "couldNotRemoveSnapshot": "Non se puido eliminar o snapshot do espazo de traballo.",
-      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}",
+      "viewEnvironmentBuild": "Ver a compilación do contorno",
+      "environmentBuildRecoveryHint": "Envía a túa mensaxe de novo cando a instantánea do contorno estea lista.",
+      "environmentBuildTitle": "Compilación do contorno",
+      "environmentNotFoundTitle": "Contorno non atopado",
+      "environmentNotFoundDetail": "É posible que este contorno se eliminase ou que xa non inclúa este repositorio."
     },
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",

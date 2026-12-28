@@ -1938,7 +1938,12 @@
       "startFreshMessageUnknown": "פעולה זו מוחקת את תמונת המצב השמורה של סביבת העבודה, שלא ניתן היה לקרוא אותה. שינויים שלא נשמרו ב-commit בסביבת העבודה הזו יאבדו.",
       "startFreshDone": "תמונת המצב של סביבת העבודה הוסרה.",
       "couldNotRemoveSnapshot": "לא ניתן היה להסיר את תמונת המצב של סביבת העבודה.",
-      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}"
+      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}",
+      "viewEnvironmentBuild": "הצגת בניית הסביבה",
+      "environmentBuildRecoveryHint": "שלח את ההודעה שלך שוב לאחר שתמונת המצב של הסביבה תהיה מוכנה.",
+      "environmentBuildTitle": "בניית הסביבה",
+      "environmentNotFoundTitle": "הסביבה לא נמצאה",
+      "environmentNotFoundDetail": "ייתכן שהסביבה הזו הוסרה, או שהיא כבר לא כוללת את המאגר הזה."
     },
     "partRenderer": {
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",

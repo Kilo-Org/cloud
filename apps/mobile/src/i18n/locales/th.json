@@ -2433,7 +2433,12 @@
       "startFreshMessageUnknown": "การดำเนินการนี้จะทิ้งสแนปช็อตเวิร์กสเปซที่บันทึกไว้ซึ่งไม่สามารถอ่านได้ การเปลี่ยนแปลงที่ยังไม่ได้คอมมิตจากเวิร์กสเปซนั้นจะสูญหาย",
       "startFreshDone": "ลบสแนปช็อตเวิร์กสเปซแล้ว",
       "couldNotRemoveSnapshot": "ลบสแนปช็อตเวิร์กสเปซไม่ได้",
-      "snapshotCaptured": "บันทึกสแนปช็อตเวิร์กสเปซเมื่อ {{when}}"
+      "snapshotCaptured": "บันทึกสแนปช็อตเวิร์กสเปซเมื่อ {{when}}",
+      "viewEnvironmentBuild": "ดูการสร้างสภาพแวดล้อม",
+      "environmentBuildRecoveryHint": "ส่งข้อความของคุณอีกครั้งเมื่อสแนปช็อตสภาพแวดล้อมพร้อมแล้ว",
+      "environmentBuildTitle": "การสร้างสภาพแวดล้อม",
+      "environmentNotFoundTitle": "ไม่พบสภาพแวดล้อม",
+      "environmentNotFoundDetail": "สภาพแวดล้อมนี้อาจถูกลบออกไปแล้ว หรือไม่ได้รวมรีโพซิทอรีนี้ไว้แล้ว"
     },
     "partRenderer": {
       "updatedFileCount": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",

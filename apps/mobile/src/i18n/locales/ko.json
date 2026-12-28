@@ -1893,7 +1893,12 @@
       "startFreshMessageUnknown": "읽을 수 없는 저장된 작업 공간 스냅샷이 삭제됩니다. 해당 작업 공간의 커밋되지 않은 변경 사항은 사라집니다.",
       "startFreshDone": "작업 공간 스냅샷이 제거되었습니다.",
       "couldNotRemoveSnapshot": "작업 공간 스냅샷을 제거할 수 없습니다.",
-      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨"
+      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨",
+      "viewEnvironmentBuild": "환경 빌드 보기",
+      "environmentBuildRecoveryHint": "환경 스냅샷이 준비되면 메시지를 다시 보내세요.",
+      "environmentBuildTitle": "환경 빌드",
+      "environmentNotFoundTitle": "환경을 찾을 수 없습니다",
+      "environmentNotFoundDetail": "이 환경이 제거되었거나 더 이상 이 저장소를 포함하지 않을 수 있습니다."
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",

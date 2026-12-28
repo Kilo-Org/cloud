@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "Ka makaia e tēnei te hopuāhua wāhi mahi kua tiakina, kāore i taea te pānui. Ka ngaro ngā panonitanga kāore anō kia tukua mai i taua wāhi mahi.",
       "startFreshDone": "Kua tangohia te hopuāhua wāhi mahi.",
       "couldNotRemoveSnapshot": "Kāore i taea te tango i te hopuāhua wāhi mahi.",
-      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}"
+      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}",
+      "viewEnvironmentBuild": "Tirohia te hanga taiao",
+      "environmentBuildRecoveryHint": "Tukuna anō tō karere ina rite ana te whakaahua o te taiao.",
+      "environmentBuildTitle": "Te hanga taiao",
+      "environmentNotFoundTitle": "Kāore i kitea te taiao",
+      "environmentNotFoundDetail": "Kua tangohia pea tēnei taiao, kua kore rānei e whakauru i tēnei pūrangi."
     },
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",

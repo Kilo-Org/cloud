@@ -2526,7 +2526,12 @@
       "startFreshMessageUnknown": "Astfel se renunță la snapshotul salvat al spațiului de lucru, care nu a putut fi citit. Modificările necomise din acel spațiu de lucru se pierd.",
       "startFreshDone": "Snapshotul spațiului de lucru a fost eliminat.",
       "couldNotRemoveSnapshot": "Snapshotul spațiului de lucru nu a putut fi eliminat.",
-      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}"
+      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}",
+      "viewEnvironmentBuild": "Vezi build-ul de mediu",
+      "environmentBuildRecoveryHint": "Trimite din nou mesajul odată ce snapshot-ul mediului este gata.",
+      "environmentBuildTitle": "Build de mediu",
+      "environmentNotFoundTitle": "Mediul nu a fost găsit",
+      "environmentNotFoundDetail": "Este posibil ca acest mediu să fi fost eliminat sau să nu mai includă acest depozit."
     },
     "partRenderer": {
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",

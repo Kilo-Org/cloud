@@ -2477,7 +2477,12 @@
       "startFreshMessageUnknown": "ئەمە سناپشۆتی پاشەکەوتکراوی شوێنی کار فڕێدەدات، کە نەتوانرا بخوێندرێتەوە. گۆڕانکارییە کۆمیت نەکراوەکانی ئەو شوێنی کارە لەدەست دەچن.",
       "startFreshDone": "سناپشۆتی شوێنی کار لابرا.",
       "couldNotRemoveSnapshot": "نەتوانرا سناپشۆتی شوێنی کار لاببرێت.",
-      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}"
+      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}",
+      "viewEnvironmentBuild": "بینینی بنیاتنانی ژینگە",
+      "environmentBuildRecoveryHint": "هەر کە وێنەی ژینگە ئامادە بوو، پەیامەکەت دووبارە بنێرە.",
+      "environmentBuildTitle": "بنیاتنانی ژینگە",
+      "environmentNotFoundTitle": "ژینگە نەدۆزرایەوە",
+      "environmentNotFoundDetail": "لەوانەیە ئەم ژینگەیە لابردرابێت، یان ئیتر ئەم ڕیپۆزیتۆریە لەخۆ نەگرێت."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",

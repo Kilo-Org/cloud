@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "runtimeContinuation": {
+      "title": "به‌صورت خودکار ادامه یافت",
+      "interrupted": "پاسخ قبلی قطع شد.",
+      "restarted": "در حالی که عامل مشغول کار بود، سرور راه‌اندازی مجدد شد.",
+      "outputLimit": "پاسخ به محدودیت توکن خروجی رسید."
+    },
+    "worktreeReviewMessage": {
+      "title": "بازخورد بررسی کد",
+      "accessibilityLabel": "بازخورد بررسی کد، {{summary}}",
+      "fileCount": "{{count}} فایل",
+      "commentCount": "{{count}} نظر",
+      "detailsTitle": "بازخورد بررسی کد ({{total}})",
+      "readOnlyDescription": "جزئیات فقط خواندنی از بررسی ارسال‌شده به عامل.",
+      "overallComment": "نظر کلی",
+      "singleLine": "خط {{line}}",
+      "lineRange": "خطوط {{start}}–{{end}}",
+      "fileCount_one": "{{count}} فایل",
+      "fileCount_other": "{{count}} فایل",
+      "commentCount_one": "{{count}} نظر",
+      "commentCount_other": "{{count}} نظر"
+    },
+    "commitCard": {
+      "openAccessibility": "جزئیات کامیت {{hash}}",
+      "emptySubject": "عنوان کامیت خالی",
+      "emptyMessage": "پیام کامیت خالی",
+      "detailsTitle": "کامیت {{hash}}",
+      "messageTruncated": "پیام کوتاه شد.",
+      "copyHash": "کپی هش کامیت",
+      "notPushed": "پوش نشده",
+      "pushed": "پوش شده",
+      "pushUnknown": "وضعیت پوش نامشخص است"
     }
   },
   "bootstrap": {

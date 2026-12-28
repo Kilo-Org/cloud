@@ -3150,6 +3150,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "runtimeContinuation": {
+      "title": "Turpināts automātiski",
+      "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
+      "restarted": "Serveris restartējās, kamēr aģents strādāja.",
+      "outputLimit": "Atbilde sasniedza izvades tokenu ierobežojumu."
+    },
+    "worktreeReviewMessage": {
+      "title": "Koda pārskata atsauksmes",
+      "accessibilityLabel": "Koda pārskata atsauksmes, {{summary}}",
+      "fileCount": "{{count}} faili",
+      "commentCount": "{{count}} komentāri",
+      "detailsTitle": "Koda pārskata atsauksmes ({{total}})",
+      "readOnlyDescription": "Tikai lasāma informācija no pārskata, kas nosūtīts aģentam.",
+      "overallComment": "Kopējais komentārs",
+      "singleLine": "Rinda {{line}}",
+      "lineRange": "Rindas {{start}}–{{end}}",
+      "fileCount_zero": "{{count}} failu",
+      "fileCount_one": "{{count}} fails",
+      "fileCount_other": "{{count}} faili",
+      "commentCount_zero": "{{count}} komentāru",
+      "commentCount_one": "{{count}} komentārs",
+      "commentCount_other": "{{count}} komentāri"
+    },
+    "commitCard": {
+      "openAccessibility": "Fiksējuma {{hash}} informācija",
+      "emptySubject": "Tukšs fiksējuma temats",
+      "emptyMessage": "Tukšs fiksējuma ziņojums",
+      "detailsTitle": "Fiksējums {{hash}}",
+      "messageTruncated": "Ziņojums saīsināts.",
+      "copyHash": "Kopēt fiksējuma hash",
+      "notPushed": "Nav nosūtīts",
+      "pushed": "Nosūtīts",
+      "pushUnknown": "Nosūtīšanas statuss nav zināms"
     }
   },
   "bootstrap": {

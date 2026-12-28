@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "runtimeContinuation": {
+      "title": "स्वचालित रूपमा जारी रह्यो",
+      "interrupted": "अघिल्लो प्रतिक्रिया बाधित भयो।",
+      "restarted": "एजेन्ट काम गर्दै गर्दा सर्भर पुनः सुरु भयो।",
+      "outputLimit": "प्रतिक्रिया आउटपुट टोकन सीमामा पुग्यो।"
+    },
+    "worktreeReviewMessage": {
+      "title": "कोड समीक्षा प्रतिक्रिया",
+      "accessibilityLabel": "कोड समीक्षा प्रतिक्रिया, {{summary}}",
+      "fileCount": "{{count}} फाइलहरू",
+      "commentCount": "{{count}} टिप्पणीहरू",
+      "detailsTitle": "कोड समीक्षा प्रतिक्रिया ({{total}})",
+      "readOnlyDescription": "एजेन्टलाई पठाइएको समीक्षाका पढ्न मात्र मिल्ने विवरणहरू।",
+      "overallComment": "समग्र टिप्पणी",
+      "singleLine": "लाइन {{line}}",
+      "lineRange": "लाइनहरू {{start}}–{{end}}",
+      "fileCount_one": "{{count}} फाइल",
+      "fileCount_other": "{{count}} फाइलहरू",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पणीहरू"
+    },
+    "commitCard": {
+      "openAccessibility": "कमिट {{hash}} का विवरणहरू",
+      "emptySubject": "खाली कमिट विषय",
+      "emptyMessage": "खाली कमिट सन्देश",
+      "detailsTitle": "कमिट {{hash}}",
+      "messageTruncated": "सन्देश काटियो।",
+      "copyHash": "कमिट ह्यास प्रतिलिपि गर्नुहोस्",
+      "notPushed": "पुश गरिएको छैन",
+      "pushed": "पुश गरिएको छ",
+      "pushUnknown": "पुश स्थिति अज्ञात छ"
     }
   },
   "bootstrap": {

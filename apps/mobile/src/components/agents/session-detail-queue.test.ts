@@ -587,6 +587,9 @@ vi.mock('@/components/agents/working-indicator', () => ({
 vi.mock('@/components/agents/child-session-sheet', () => ({
   ChildSessionSheet: 'ChildSessionSheet',
 }));
+vi.mock('@/components/agents/commit-card', () => ({
+  CommitCard: 'CommitCard',
+}));
 vi.mock('@/components/agents/part-detail-sheet-host', () => ({
   PartDetailSheetHost: 'PartDetailSheetHost',
 }));
@@ -658,6 +661,7 @@ function makeManager() {
       agentStatus: { value: { type: 'connected' } },
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
+      commits: { value: [] },
       canSend: { value: true },
       canInterrupt: { value: false },
       isReadOnly: { value: false },

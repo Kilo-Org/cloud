@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "runtimeContinuation": {
+      "title": "स्वयंचलितपणे सुरू ठेवले",
+      "interrupted": "मागील प्रतिसादात व्यत्यय आला.",
+      "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "outputLimit": "प्रतिसाद आउटपुट टोकन मर्यादेपर्यंत पोहोचला."
+    },
+    "worktreeReviewMessage": {
+      "title": "कोड रिव्ह्यू अभिप्राय",
+      "accessibilityLabel": "कोड रिव्ह्यू अभिप्राय, {{summary}}",
+      "fileCount": "{{count}} फाइल्स",
+      "commentCount": "{{count}} टिप्पण्या",
+      "detailsTitle": "कोड रिव्ह्यू अभिप्राय ({{total}})",
+      "readOnlyDescription": "एजंटला पाठवलेल्या रिव्ह्यूमधील फक्त वाचता येणारे तपशील.",
+      "overallComment": "एकूण टिप्पणी",
+      "singleLine": "ओळ {{line}}",
+      "lineRange": "ओळी {{start}}–{{end}}",
+      "fileCount_one": "{{count}} फाइल",
+      "fileCount_other": "{{count}} फाइल्स",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पण्या"
+    },
+    "commitCard": {
+      "openAccessibility": "कमिट {{hash}} चे तपशील",
+      "emptySubject": "रिकामा कमिट विषय",
+      "emptyMessage": "रिकामा कमिट संदेश",
+      "detailsTitle": "कमिट {{hash}}",
+      "messageTruncated": "संदेश संक्षिप्त केला आहे.",
+      "copyHash": "कमिट हॅश कॉपी करा",
+      "notPushed": "पुश केलेले नाही",
+      "pushed": "पुश केलेले",
+      "pushUnknown": "पुशची स्थिती अज्ञात"
     }
   },
   "bootstrap": {

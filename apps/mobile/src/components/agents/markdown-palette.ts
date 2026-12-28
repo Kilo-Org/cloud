@@ -90,48 +90,50 @@ export function getPalette(variant: MarkdownVariant, colors: ThemeColors): Markd
   };
 }
 
-export function getMarkdownHeadingStyles(palette: MarkdownPalette) {
+export function getMarkdownHeadingStyles(palette: MarkdownPalette, compact = false) {
   const { textColor } = palette;
+  const weight = compact ? ('600' as const) : ('700' as const);
+  const size = (value: number) => (compact ? Math.min(value, 16) : value);
   return {
     h1: {
       color: textColor,
-      fontSize: 22,
-      fontWeight: '700' as const,
+      fontSize: size(22),
+      fontWeight: weight,
       marginTop: 8,
       marginBottom: 4,
     },
     h2: {
       color: textColor,
-      fontSize: 20,
-      fontWeight: '700' as const,
+      fontSize: size(20),
+      fontWeight: weight,
       marginTop: 8,
       marginBottom: 4,
     },
     h3: {
       color: textColor,
-      fontSize: 18,
-      fontWeight: '700' as const,
+      fontSize: size(18),
+      fontWeight: weight,
       marginTop: 6,
       marginBottom: 4,
     },
     h4: {
       color: textColor,
-      fontSize: 16,
-      fontWeight: '700' as const,
+      fontSize: size(16),
+      fontWeight: weight,
       marginTop: 6,
       marginBottom: 4,
     },
     h5: {
       color: textColor,
-      fontSize: 15,
-      fontWeight: '700' as const,
+      fontSize: size(15),
+      fontWeight: weight,
       marginTop: 4,
       marginBottom: 2,
     },
     h6: {
       color: textColor,
-      fontSize: 14,
-      fontWeight: '700' as const,
+      fontSize: size(14),
+      fontWeight: weight,
       marginTop: 4,
       marginBottom: 2,
     },

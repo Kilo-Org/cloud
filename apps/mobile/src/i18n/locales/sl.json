@@ -3211,6 +3211,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "runtimeContinuation": {
+      "title": "Samodejno nadaljevano",
+      "interrupted": "Prejšnji odgovor je bil prekinjen.",
+      "restarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
+      "outputLimit": "Odgovor je dosegel omejitev izhodnih žetonov."
+    },
+    "worktreeReviewMessage": {
+      "title": "Povratne informacije pregleda kode",
+      "accessibilityLabel": "Povratne informacije pregleda kode, {{summary}}",
+      "fileCount": "{{count}} datotek",
+      "commentCount": "{{count}} komentarjev",
+      "detailsTitle": "Povratne informacije pregleda kode ({{total}})",
+      "readOnlyDescription": "Podrobnosti samo za branje iz pregleda, poslanega agentu.",
+      "overallComment": "Splošni komentar",
+      "singleLine": "Vrstica {{line}}",
+      "lineRange": "Vrstice {{start}}–{{end}}",
+      "fileCount_one": "{{count}} datoteka",
+      "fileCount_two": "{{count}} datoteki",
+      "fileCount_few": "{{count}} datoteke",
+      "fileCount_other": "{{count}} datotek",
+      "commentCount_one": "{{count}} komentar",
+      "commentCount_two": "{{count}} komentarja",
+      "commentCount_few": "{{count}} komentarji",
+      "commentCount_other": "{{count}} komentarjev"
+    },
+    "commitCard": {
+      "openAccessibility": "Podrobnosti uveljavitve {{hash}}",
+      "emptySubject": "Prazen naslov uveljavitve",
+      "emptyMessage": "Prazno sporočilo uveljavitve",
+      "detailsTitle": "Uveljavitev {{hash}}",
+      "messageTruncated": "Sporočilo je skrajšano.",
+      "copyHash": "Kopiraj hash uveljavitve",
+      "notPushed": "Ni potisnjeno",
+      "pushed": "Potisnjeno",
+      "pushUnknown": "Stanje potiskanja ni znano"
     }
   },
   "bootstrap": {

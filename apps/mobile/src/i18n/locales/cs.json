@@ -3211,6 +3211,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatické pokračování",
+      "interrupted": "Předchozí odpověď byla přerušena.",
+      "restarted": "Server se restartoval během práce agenta.",
+      "outputLimit": "Odpověď dosáhla limitu výstupních tokenů."
+    },
+    "worktreeReviewMessage": {
+      "title": "Zpětná vazba z kontroly kódu",
+      "accessibilityLabel": "Zpětná vazba z kontroly kódu, {{summary}}",
+      "fileCount": "{{count}} souborů",
+      "commentCount": "{{count}} komentářů",
+      "detailsTitle": "Zpětná vazba z kontroly kódu ({{total}})",
+      "readOnlyDescription": "Podrobnosti pouze pro čtení z kontroly odeslané agentovi.",
+      "overallComment": "Celkový komentář",
+      "singleLine": "Řádek {{line}}",
+      "lineRange": "Řádky {{start}}–{{end}}",
+      "fileCount_one": "{{count}} soubor",
+      "fileCount_few": "{{count}} soubory",
+      "fileCount_many": "{{count}} souboru",
+      "fileCount_other": "{{count}} souborů",
+      "commentCount_one": "{{count}} komentář",
+      "commentCount_few": "{{count}} komentáře",
+      "commentCount_many": "{{count}} komentáře",
+      "commentCount_other": "{{count}} komentářů"
+    },
+    "commitCard": {
+      "openAccessibility": "Podrobnosti commitu {{hash}}",
+      "emptySubject": "Prázdný předmět commitu",
+      "emptyMessage": "Prázdná zpráva commitu",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Zpráva byla zkrácena.",
+      "copyHash": "Kopírovat hash commitu",
+      "notPushed": "Nepushnuto",
+      "pushed": "Pushnuto",
+      "pushUnknown": "Stav pushe je neznámý"
     }
   },
   "bootstrap": {

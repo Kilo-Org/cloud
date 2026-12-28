@@ -3211,6 +3211,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "runtimeContinuation": {
+      "title": "Працягнута аўтаматычна",
+      "interrupted": "Папярэдні адказ быў перапынены.",
+      "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+      "outputLimit": "Адказ дасягнуў ліміту токенаў вываду."
+    },
+    "worktreeReviewMessage": {
+      "title": "Водгук пра рэцэнзію кода",
+      "accessibilityLabel": "Водгук пра рэцэнзію кода, {{summary}}",
+      "fileCount": "{{count}} файлаў",
+      "commentCount": "{{count}} каментарыяў",
+      "detailsTitle": "Водгук пра рэцэнзію кода ({{total}})",
+      "readOnlyDescription": "Падрабязнасці рэцэнзіі, адпраўленай агенту, толькі для чытання.",
+      "overallComment": "Агульны каментарый",
+      "singleLine": "Радок {{line}}",
+      "lineRange": "Радкі {{start}}–{{end}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_few": "{{count}} файлы",
+      "fileCount_many": "{{count}} файлаў",
+      "fileCount_other": "{{count}} файла",
+      "commentCount_one": "{{count}} каментарый",
+      "commentCount_few": "{{count}} каментарыі",
+      "commentCount_many": "{{count}} каментарыяў",
+      "commentCount_other": "{{count}} каментарыя"
+    },
+    "commitCard": {
+      "openAccessibility": "Падрабязнасці каміта {{hash}}",
+      "emptySubject": "Пустая тэма каміта",
+      "emptyMessage": "Пустое паведамленне каміта",
+      "detailsTitle": "Каміт {{hash}}",
+      "messageTruncated": "Паведамленне скарочана.",
+      "copyHash": "Скапіяваць хэш каміта",
+      "notPushed": "Не адпраўлены",
+      "pushed": "Адпраўлены",
+      "pushUnknown": "Статус адпраўкі невядомы"
     }
   },
   "bootstrap": {

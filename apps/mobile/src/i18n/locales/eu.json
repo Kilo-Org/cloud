@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikoki jarraitu da",
+      "interrupted": "Aurreko erantzuna eten egin zen.",
+      "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zela.",
+      "outputLimit": "Erantzunak irteerako token-muga lortu du."
+    },
+    "worktreeReviewMessage": {
+      "title": "Kode-berrikuspenaren oharrak",
+      "accessibilityLabel": "Kode-berrikuspenaren oharrak, {{summary}}",
+      "fileCount": "{{count}} fitxategi",
+      "commentCount": "{{count}} iruzkin",
+      "detailsTitle": "Kode-berrikuspenaren oharrak ({{total}})",
+      "readOnlyDescription": "Agenterai bidalitako berrikuspenaren xehetasunak irakurtzeko soilik.",
+      "overallComment": "Iruzkin orokorra",
+      "singleLine": "Lerro {{line}}",
+      "lineRange": "Lerroak {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fitxategi",
+      "fileCount_other": "{{count}} fitxategi",
+      "commentCount_one": "{{count}} iruzkin",
+      "commentCount_other": "{{count}} iruzkin"
+    },
+    "commitCard": {
+      "openAccessibility": "{{hash}} commitaren xehetasunak",
+      "emptySubject": "Commitaren gaia hutsik",
+      "emptyMessage": "Commitaren mezua hutsik",
+      "detailsTitle": "{{hash}} commit-a",
+      "messageTruncated": "Mezua moztu da.",
+      "copyHash": "Kopiatu commitaren hash-a",
+      "notPushed": "Push egin gabe",
+      "pushed": "Push eginda",
+      "pushUnknown": "Push-egoera ezezaguna"
     }
   },
   "bootstrap": {

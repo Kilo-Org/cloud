@@ -66,6 +66,8 @@ type ChildSessionSheetProps = {
   onOpenChildSession: OpenChildSession;
   onRetry: () => void;
   onClose: () => void;
+  /** Message id to open the child transcript on, when the caller supplied one. */
+  resumeAt?: string | null;
   /** Fires on iOS after the native pageSheet dismiss animation completes. */
   onDismiss?: () => void;
   modelOptions?: SessionModelOption[];
@@ -103,6 +105,7 @@ export function ChildSessionSheet({
   onRetry,
   onClose,
   onDismiss,
+  resumeAt,
   modelOptions,
 }: Readonly<ChildSessionSheetProps>) {
   const messages = getChildMessages(sessionId);
@@ -315,6 +318,7 @@ export function ChildSessionSheet({
           olderMessagesOmittedItemCount={olderMessagesOmittedItemCount}
           onLoadOlderMessages={onLoadOlderMessages}
           renderItem={renderChildSessionMessage}
+          resumeAt={resumeAt}
           ListFooterComponent={listFooter}
           contentBottomInset={sheetBottomInset}
         />

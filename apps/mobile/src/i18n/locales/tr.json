@@ -2527,6 +2527,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Otomatik olarak devam edildi",
+      "interrupted": "Önceki yanıt kesintiye uğradı.",
+      "restarted": "Ajan çalışırken sunucu yeniden başlatıldı.",
+      "outputLimit": "Yanıt, çıktı token sınırına ulaştı."
+    },
+    "worktreeReviewMessage": {
+      "title": "Kod incelemesi geri bildirimi",
+      "accessibilityLabel": "Kod incelemesi geri bildirimi, {{summary}}",
+      "fileCount": "{{count}} dosya",
+      "commentCount": "{{count}} yorum",
+      "detailsTitle": "Kod incelemesi geri bildirimi ({{total}})",
+      "readOnlyDescription": "Ajana gönderilen incelemenin salt okunur ayrıntıları.",
+      "overallComment": "Genel yorum",
+      "singleLine": "Satır {{line}}",
+      "lineRange": "Satırlar {{start}}–{{end}}",
+      "fileCount_one": "{{count}} dosya",
+      "fileCount_other": "{{count}} dosya",
+      "commentCount_one": "{{count}} yorum",
+      "commentCount_other": "{{count}} yorum"
+    },
+    "commitCard": {
+      "openAccessibility": "Commit {{hash}} ayrıntıları",
+      "emptySubject": "Boş commit konusu",
+      "emptyMessage": "Boş commit mesajı",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Mesaj kısaltıldı.",
+      "copyHash": "Commit hash'ini kopyala",
+      "notPushed": "Push edilmedi",
+      "pushed": "Push edildi",
+      "pushUnknown": "Push durumu bilinmiyor"
     }
   },
   "bootstrap": {

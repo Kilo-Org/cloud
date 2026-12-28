@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "runtimeContinuation": {
+      "title": "በራስ-ሰር ተቀጥሏል",
+      "interrupted": "ያለፈው ምላሽ ተቋርጧል።",
+      "restarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
+      "outputLimit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።"
+    },
+    "worktreeReviewMessage": {
+      "title": "የኮድ ግምገማ አስተያየት",
+      "accessibilityLabel": "የኮድ ግምገማ አስተያየት፣ {{summary}}",
+      "fileCount": "{{count}} ፋይሎች",
+      "commentCount": "{{count}} አስተያየቶች",
+      "detailsTitle": "የኮድ ግምገማ አስተያየት ({{total}})",
+      "readOnlyDescription": "ወደ ኤጀንቱ ከተላከው ግምገማ የተገኙ ማንበብ ብቻ የሚቻሉ ዝርዝሮች።",
+      "overallComment": "አጠቃላይ አስተያየት",
+      "singleLine": "መስመር {{line}}",
+      "lineRange": "መስመሮች {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ፋይል",
+      "fileCount_other": "{{count}} ፋይሎች",
+      "commentCount_one": "{{count}} አስተያየት",
+      "commentCount_other": "{{count}} አስተያየቶች"
+    },
+    "commitCard": {
+      "openAccessibility": "የኮሚት {{hash}} ዝርዝሮች",
+      "emptySubject": "ባዶ የኮሚት ርዕስ",
+      "emptyMessage": "ባዶ የኮሚት መልእክት",
+      "detailsTitle": "ኮሚት {{hash}}",
+      "messageTruncated": "መልእክቱ ተቆርጧል።",
+      "copyHash": "የኮሚት ሃሽ ይቅዱ",
+      "notPushed": "አልተገፋም",
+      "pushed": "ተገፏል",
+      "pushUnknown": "የመግፋት ሁኔታ አይታወቅም"
     }
   },
   "bootstrap": {

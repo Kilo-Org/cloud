@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "runtimeContinuation": {
+      "title": "Продолжено автоматски",
+      "interrupted": "Претходниот одговор беше прекинат.",
+      "restarted": "Серверот се рестартира додека агентот работеше.",
+      "outputLimit": "Одговорот го достигна ограничувањето на токените за излез."
+    },
+    "worktreeReviewMessage": {
+      "title": "Повратни информации од преглед на код",
+      "accessibilityLabel": "Повратни информации од преглед на код, {{summary}}",
+      "fileCount": "{{count}} датотеки",
+      "commentCount": "{{count}} коментари",
+      "detailsTitle": "Повратни информации од преглед на код ({{total}})",
+      "readOnlyDescription": "Детали само за читање од прегледот испратен до агентот.",
+      "overallComment": "Општ коментар",
+      "singleLine": "Линија {{line}}",
+      "lineRange": "Линии {{start}}–{{end}}",
+      "fileCount_one": "{{count}} датотека",
+      "fileCount_other": "{{count}} датотеки",
+      "commentCount_one": "{{count}} коментар",
+      "commentCount_other": "{{count}} коментари"
+    },
+    "commitCard": {
+      "openAccessibility": "Детали за комитот {{hash}}",
+      "emptySubject": "Празен наслов на комитот",
+      "emptyMessage": "Празна порака на комитот",
+      "detailsTitle": "Комит {{hash}}",
+      "messageTruncated": "Пораката е скратена.",
+      "copyHash": "Копирај го хешот на комитот",
+      "notPushed": "Не е испратен",
+      "pushed": "Испратен",
+      "pushUnknown": "Статусот на испраќањето е непознат"
     }
   },
   "bootstrap": {

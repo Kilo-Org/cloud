@@ -3211,6 +3211,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuado automaticamente",
+      "interrupted": "A resposta anterior foi interrompida.",
+      "restarted": "O servidor foi reiniciado enquanto o agente estava a trabalhar.",
+      "outputLimit": "A resposta atingiu o limite de tokens de saída."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback da revisão de código",
+      "accessibilityLabel": "Feedback da revisão de código, {{summary}}",
+      "fileCount": "{{count}} ficheiros",
+      "commentCount": "{{count}} comentários",
+      "detailsTitle": "Feedback da revisão de código ({{total}})",
+      "readOnlyDescription": "Detalhes apenas de leitura da revisão enviada ao agente.",
+      "overallComment": "Comentário geral",
+      "singleLine": "Linha {{line}}",
+      "lineRange": "Linhas {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ficheiro",
+      "fileCount_many": "{{count}} ficheiros",
+      "fileCount_other": "{{count}} ficheiros",
+      "commentCount_one": "{{count}} comentário",
+      "commentCount_many": "{{count}} comentários",
+      "commentCount_other": "{{count}} comentários",
+      "fileCount_zero": "{{count}} ficheiros",
+      "commentCount_zero": "{{count}} comentários"
+    },
+    "commitCard": {
+      "openAccessibility": "Detalhes do commit {{hash}}",
+      "emptySubject": "Assunto do commit vazio",
+      "emptyMessage": "Mensagem do commit vazia",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Mensagem truncada.",
+      "copyHash": "Copiar hash do commit",
+      "notPushed": "Não enviado",
+      "pushed": "Enviado",
+      "pushUnknown": "Estado de envio desconhecido"
     }
   },
   "bootstrap": {

@@ -293,6 +293,8 @@ export type MarkdownTextProps = {
    * left edge and Arabic content sits on the right in either interface.
    */
   documentDirection?: 'ltr';
+  /** Compacts markdown headings for content nested inside a transcript card. */
+  compactHeadings?: boolean;
   selectable?: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   /**
@@ -316,6 +318,7 @@ export const MarkdownText = memo(function MarkdownText({
   value,
   variant = 'assistant',
   documentDirection,
+  compactHeadings = false,
   selectable = true,
   onLongPressLink,
   onPressLink,
@@ -431,6 +434,7 @@ export const MarkdownText = memo(function MarkdownText({
             html={segment.raw}
             palette={palette}
             documentDirection={documentDirection}
+            compactHeadings={compactHeadings}
             selectable={selectable}
             onLongPressLink={stableLongPressLink}
             onPressLink={stablePressLink}
@@ -441,6 +445,7 @@ export const MarkdownText = memo(function MarkdownText({
             raw={segment.raw}
             palette={palette}
             documentDirection={documentDirection}
+            compactHeadings={compactHeadings}
             selectable={selectable}
             onLongPressLink={stableLongPressLink}
             onPressLink={stablePressLink}
@@ -456,6 +461,7 @@ type MarkdownRunProps = {
   raw: string;
   palette: MarkdownPalette;
   documentDirection?: 'ltr';
+  compactHeadings: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -473,6 +479,7 @@ const MarkdownRun = memo(function MarkdownRun({
   raw,
   palette,
   documentDirection,
+  compactHeadings,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -497,6 +504,7 @@ const MarkdownRun = memo(function MarkdownRun({
               value={run.raw}
               palette={palette}
               documentDirection={documentDirection}
+              compactHeadings={compactHeadings}
               selectable={selectable}
               onLongPressLink={onLongPressLink}
               onPressLink={onPressLink}

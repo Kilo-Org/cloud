@@ -2496,6 +2496,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Dilanjutkan secara otomatis",
+      "interrupted": "Respons sebelumnya terputus.",
+      "restarted": "Server dimulai ulang saat agen sedang bekerja.",
+      "outputLimit": "Respons mencapai batas token keluaran."
+    },
+    "worktreeReviewMessage": {
+      "title": "Masukan code review",
+      "accessibilityLabel": "Masukan code review, {{summary}}",
+      "fileCount": "{{count}} file",
+      "commentCount": "{{count}} komentar",
+      "detailsTitle": "Masukan code review ({{total}})",
+      "readOnlyDescription": "Detail hanya baca dari tinjauan yang dikirim ke agen.",
+      "overallComment": "Komentar keseluruhan",
+      "singleLine": "Baris {{line}}",
+      "lineRange": "Baris {{start}}–{{end}}",
+      "fileCount_other": "{{count}} file",
+      "commentCount_other": "{{count}} komentar"
+    },
+    "commitCard": {
+      "openAccessibility": "Detail commit {{hash}}",
+      "emptySubject": "Subjek commit kosong",
+      "emptyMessage": "Pesan commit kosong",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Pesan terpotong.",
+      "copyHash": "Salin hash commit",
+      "notPushed": "Belum di-push",
+      "pushed": "Sudah di-push",
+      "pushUnknown": "Status push tidak diketahui"
     }
   },
   "bootstrap": {

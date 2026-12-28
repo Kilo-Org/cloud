@@ -3333,6 +3333,46 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "runtimeContinuation": {
+      "title": "Parhawyd yn awtomatig",
+      "interrupted": "Cafodd yr ymateb blaenorol ei dorri.",
+      "restarted": "Ailgychwynnwyd y gweinydd tra roedd yr asiant yn gweithio.",
+      "outputLimit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn."
+    },
+    "worktreeReviewMessage": {
+      "title": "Adborth adolygu cod",
+      "accessibilityLabel": "Adborth adolygu cod, {{summary}}",
+      "fileCount": "{{count}} ffeil",
+      "commentCount": "{{count}} sylw",
+      "detailsTitle": "Adborth adolygu cod ({{total}})",
+      "readOnlyDescription": "Manylion darllen yn unig o'r adolygiad a anfonwyd at yr asiant.",
+      "overallComment": "Sylw cyffredinol",
+      "singleLine": "Llinell {{line}}",
+      "lineRange": "Llinellau {{start}}–{{end}}",
+      "fileCount_zero": "{{count}} ffeil",
+      "fileCount_one": "{{count}} ffeil",
+      "fileCount_two": "{{count}} ffeil",
+      "fileCount_few": "{{count}} ffeil",
+      "fileCount_many": "{{count}} ffeil",
+      "fileCount_other": "{{count}} ffeil",
+      "commentCount_zero": "{{count}} sylw",
+      "commentCount_one": "{{count}} sylw",
+      "commentCount_two": "{{count}} sylw",
+      "commentCount_few": "{{count}} sylw",
+      "commentCount_many": "{{count}} sylw",
+      "commentCount_other": "{{count}} sylw"
+    },
+    "commitCard": {
+      "openAccessibility": "Manylion cyflwyniad {{hash}}",
+      "emptySubject": "Pwnc cyflwyniad yn wag",
+      "emptyMessage": "Neges cyflwyniad yn wag",
+      "detailsTitle": "Cyflwyniad {{hash}}",
+      "messageTruncated": "Neges wedi'i thocio.",
+      "copyHash": "Copïo hash y cyflwyniad",
+      "notPushed": "Heb ei wthio",
+      "pushed": "Wedi'i wthio",
+      "pushUnknown": "Statws gwthio yn anhysbys"
     }
   },
   "bootstrap": {

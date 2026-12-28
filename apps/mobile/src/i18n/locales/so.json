@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "runtimeContinuation": {
+      "title": "Si otomaatig ah ayaa loo sii waday",
+      "interrupted": "Jawaabtii hore waa la joojiyay.",
+      "restarted": "Server-ka ayaa dib u bilaabmay intii wakiilku shaqaynayay.",
+      "outputLimit": "Jawaabtu waxay gaartay xadka token-ka soo-saarka."
+    },
+    "worktreeReviewMessage": {
+      "title": "Jawaab celinta dib u eegista koodka",
+      "accessibilityLabel": "Jawaab celinta dib u eegista koodka, {{summary}}",
+      "fileCount": "{{count}} faylal",
+      "commentCount": "{{count}} faallooyin",
+      "detailsTitle": "Jawaab celinta dib u eegista koodka ({{total}})",
+      "readOnlyDescription": "Faahfaahin la akhrin karo oo keliya oo ka timid dib u eegista loo diray wakiilka.",
+      "overallComment": "Faallo guud",
+      "singleLine": "Xariiq {{line}}",
+      "lineRange": "Xariiqyada {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fayl",
+      "fileCount_other": "{{count}} faylal",
+      "commentCount_one": "{{count}} faallo",
+      "commentCount_other": "{{count}} faallooyin"
+    },
+    "commitCard": {
+      "openAccessibility": "Faahfaahinta commit-ka {{hash}}",
+      "emptySubject": "Mawduuca commit-ka oo madhan",
+      "emptyMessage": "Farriinta commit-ka oo madhan",
+      "detailsTitle": "Commit-ka {{hash}}",
+      "messageTruncated": "Farriinta waa la gaabiyay.",
+      "copyHash": "Nuqul ka samee hash-ka commit-ka",
+      "notPushed": "Lama riixin",
+      "pushed": "Waa la riixay",
+      "pushUnknown": "Xaaladda riixista lama garanayo"
     }
   },
   "bootstrap": {

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
 
 import { type ChildSessionCallback } from './child-session-callback';
@@ -11,8 +12,9 @@ import { ChildSessionCallbackCard } from './child-session-callback-card';
 
 // The node renderer never parses RN's Flow-typed sources, so primitives become
 // string elements; the card's content is read from the rendered tree.
+const i18nManager = vi.hoisted(() => ({ isRTL: false }));
 vi.mock('react-native', () => ({
-  I18nManager: { isRTL: false },
+  I18nManager: i18nManager,
   Platform: { OS: 'android' },
   Pressable: 'Pressable',
   View: 'View',
@@ -47,7 +49,7 @@ const BASE: ChildSessionCallback = {
 
 async function mountCard(
   callback: ChildSessionCallback,
-  onOpenChildSession?: (sessionId: string, title: string) => void
+  onOpenChildSession?: (sessionId: string, title: string, resumeAt?: string) => void
 ): Promise<TestRenderer.ReactTestRenderer> {
   const holder: { current?: TestRenderer.ReactTestRenderer } = {};
   await act(async () => {
@@ -77,6 +79,33 @@ function classNames(root: TestRenderer.ReactTestInstance): string[] {
 }
 
 describe('ChildSessionCallbackCard mounted', () => {
+  it('keeps the branch label on the reading-leading edge in a right-to-left interface', async () => {
+    i18nManager.isRTL = true;
+    try {
+      const callback: ChildSessionCallback = {
+        ...BASE,
+        kiloSessionId: KILO_SESSION,
+        branch: 'feature/callback-fixture',
+      };
+      const renderer = await mountCard(callback, () => undefined);
+      const branchText = renderer.root.find(
+        node =>
+          String(node.type) === 'Text' &&
+          node.children.some(child => child === 'feature/callback-fixture')
+      );
+      expect(branchText.props.style).toEqual({
+        direction: 'ltr',
+        writingDirection: 'ltr',
+        textAlign: 'right',
+      });
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      i18nManager.isRTL = false;
+    }
+  });
+
   it('renders a completed callback with metadata, result, and link affordance', async () => {
     const callback: ChildSessionCallback = {
       ...BASE,
@@ -90,7 +119,7 @@ describe('ChildSessionCallbackCard mounted', () => {
     const texts = textValues(renderer.root);
     expect(texts).toContain(i18n.t('agentChat.childSession.subagent'));
     expect(texts).toContain(i18n.t('common.completed'));
-    expect(texts).toContain(KILO_SESSION);
+    expect(texts).toContain(isolateLtrBidiText(KILO_SESSION));
     expect(texts).toContain('feature/callback-fixture');
     expect(texts).not.toContain(i18n.t('agentChat.childSessionCallback.resultTruncated'));
 
@@ -98,16 +127,18 @@ describe('ChildSessionCallbackCard mounted', () => {
     expect(result.props).toEqual({
       text: '## Summary\n\nFinished.',
       documentDirection: 'ltr',
+      compactHeadings: true,
     });
 
-    // The branch name is an LTR identifier, so its row pins LTR layout: the
-    // git-branch glyph stays on the branch name's leading (left) side.
+    // The branch name is an LTR identifier, but its row mirrors with the
+    // interface through start/end layout so the glyph follows the reading side.
     const branchRow = renderer.root.find(
       node =>
         String(node.type) === 'View' &&
         node.children.some(child => typeof child !== 'string' && String(child.type) === 'GitBranch')
     );
-    expect(branchRow.props.style).toEqual({ direction: 'ltr' });
+    expect(branchRow.props.style).toBeUndefined();
+    expect(branchRow.props.className).toContain('flex-row');
     const branchText = renderer.root.find(
       node =>
         String(node.type) === 'Text' &&
@@ -140,13 +171,33 @@ describe('ChildSessionCallbackCard mounted', () => {
     expect(opened).toEqual([[KILO_SESSION, i18n.t('agentChat.childSession.subagent')]]);
   });
 
+  it('forwards the callback message id as the resume anchor when opening a child session', async () => {
+    const opened: [string, string, string | undefined][] = [];
+    const callback: ChildSessionCallback = {
+      ...BASE,
+      kiloSessionId: KILO_SESSION,
+      messageId: 'msg-callback-completed',
+    };
+    const renderer = await mountCard(callback, (sessionId, title, resumeAt) => {
+      opened.push([sessionId, title, resumeAt]);
+    });
+
+    act(() => {
+      (renderer.root.findByType('Pressable').props.onPress as () => void)();
+    });
+
+    expect(opened).toEqual([
+      [KILO_SESSION, i18n.t('agentChat.childSession.subagent'), 'msg-callback-completed'],
+    ]);
+  });
+
   it('stays non-interactive when only the cloud-agent session id is available', async () => {
     const onOpenChildSession = vi.fn<(sessionId: string, title: string) => void>();
     const renderer = await mountCard(BASE, onOpenChildSession);
 
     expect(renderer.root.findAllByType('Pressable')).toHaveLength(0);
     expect(renderer.root.findAllByType('RowChevron')).toHaveLength(0);
-    expect(textValues(renderer.root)).toContain(CLOUD_SESSION);
+    expect(textValues(renderer.root)).toContain(isolateLtrBidiText(CLOUD_SESSION));
     expect(onOpenChildSession).not.toHaveBeenCalled();
   });
 
@@ -155,7 +206,7 @@ describe('ChildSessionCallbackCard mounted', () => {
 
     expect(renderer.root.findAllByType('Pressable')).toHaveLength(0);
     expect(renderer.root.findAllByType('RowChevron')).toHaveLength(0);
-    expect(textValues(renderer.root)).toContain(KILO_SESSION);
+    expect(textValues(renderer.root)).toContain(isolateLtrBidiText(KILO_SESSION));
   });
 
   it('prefers errorMessage over the failure object message for failed callbacks', async () => {
@@ -229,6 +280,7 @@ describe('ChildSessionCallbackCard mounted', () => {
     expect(renderer.root.findByType('TextPartRenderer').props).toEqual({
       text: 'Partial output.',
       documentDirection: 'ltr',
+      compactHeadings: true,
     });
   });
 
@@ -241,6 +293,7 @@ describe('ChildSessionCallbackCard mounted', () => {
     expect(renderer.root.findByType('TextPartRenderer').props).toEqual({
       text: '## الملخص\n\n- اكتمل التغيير',
       documentDirection: undefined,
+      compactHeadings: true,
     });
   });
 

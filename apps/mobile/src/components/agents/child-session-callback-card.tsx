@@ -14,8 +14,9 @@ import {
 import { RowChevron } from '@/components/ui/row-chevron';
 import { Text } from '@/components/ui/text';
 import { ROW_TARGET_CLASS } from '@/lib/a11y/tap-target';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type ThemeColors, useThemeColors } from '@/lib/hooks/use-theme-colors';
-import { contentTextDirection, LTR_TEXT_DIRECTION } from '@/lib/rtl-text';
+import { contentTextDirection, ltrValueTextStyle } from '@/lib/rtl-text';
 import { cn } from '@/lib/utils';
 
 import {
@@ -63,10 +64,6 @@ type ChildSessionCallbackCardProps = {
   onOpenChildSession?: OpenChildSession;
 };
 
-// A branch name is a technical identifier written left to right; its icon sits
-// on the reading-leading side in every interface and is never mirrored.
-const BRANCH_ROW_STYLE = { direction: 'ltr' } as const;
-
 /**
  * Structured transcript card for a completed, failed, or interrupted subagent
  * run. A card links to the child session sheet only when both a Kilo session id
@@ -89,7 +86,11 @@ export function ChildSessionCallbackCard({
   const openChild =
     kiloSessionId !== undefined && openChildSession !== undefined
       ? () => {
-          openChildSession(kiloSessionId as KiloSessionId, t('agentChat.childSession.subagent'));
+          openChildSession(
+            kiloSessionId as KiloSessionId,
+            t('agentChat.childSession.subagent'),
+            callback.messageId
+          );
         }
       : undefined;
   const hasBody = failureMessage !== undefined || hasResult || callback.resultTruncated === true;
@@ -119,28 +120,30 @@ export function ChildSessionCallbackCard({
         </View>
         {openChild ? <RowChevron /> : null}
       </View>
-      <View className="flex-row items-center gap-2">
-        <Text
-          variant="mono"
-          className="min-w-0 flex-1 text-xs text-muted-foreground"
-          numberOfLines={1}
-          ellipsizeMode="middle"
-        >
-          {sessionId}
-        </Text>
+      <View className="gap-1">
         {callback.branch ? (
-          <View className="min-w-0 flex-row items-center gap-1" style={BRANCH_ROW_STYLE}>
+          <View className="min-w-0 flex-row items-center gap-1">
             <GitBranch size={12} color={colors.mutedForeground} />
             <Text
               variant="caption"
-              className="min-w-0 shrink"
+              className="min-w-0 flex-1"
               numberOfLines={1}
-              style={LTR_TEXT_DIRECTION}
+              style={ltrValueTextStyle()}
             >
               {callback.branch}
             </Text>
           </View>
         ) : null}
+        <Text
+          variant="mono"
+          className="text-xs text-muted-foreground"
+          numberOfLines={1}
+          ellipsizeMode="middle"
+          style={ltrValueTextStyle()}
+          selectable={false}
+        >
+          {isolateLtrBidiText(sessionId)}
+        </Text>
       </View>
       {hasBody ? (
         <View className="gap-2 border-t-[0.5px] border-hair-soft pt-2">
@@ -150,7 +153,11 @@ export function ChildSessionCallbackCard({
             </Text>
           ) : null}
           {resultText !== undefined ? (
-            <TextPartRenderer text={resultText} documentDirection={resultDocumentDirection} />
+            <TextPartRenderer
+              text={resultText}
+              documentDirection={resultDocumentDirection}
+              compactHeadings
+            />
           ) : null}
           {callback.resultTruncated === true ? (
             <Text variant="caption">{t('agentChat.childSessionCallback.resultTruncated')}</Text>

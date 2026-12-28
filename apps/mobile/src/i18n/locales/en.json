@@ -2929,6 +2929,38 @@
     "childSessionCallback": {
       "resultTruncated": "Result truncated."
     },
+    "runtimeContinuation": {
+      "title": "Continued automatically",
+      "interrupted": "The previous response was interrupted.",
+      "restarted": "The server restarted while the agent was working.",
+      "outputLimit": "The response reached the output token limit."
+    },
+    "worktreeReviewMessage": {
+      "title": "Code review feedback",
+      "accessibilityLabel": "Code review feedback, {{summary}}",
+      "fileCount_one": "{{count}} file",
+      "fileCount": "{{count}} files",
+      "fileCount_other": "{{count}} files",
+      "commentCount_one": "{{count}} comment",
+      "commentCount": "{{count}} comments",
+      "commentCount_other": "{{count}} comments",
+      "detailsTitle": "Code review feedback ({{total}})",
+      "readOnlyDescription": "Read-only details from the review sent to the agent.",
+      "overallComment": "Overall comment",
+      "singleLine": "Line {{line}}",
+      "lineRange": "Lines {{start}}–{{end}}"
+    },
+    "commitCard": {
+      "openAccessibility": "Commit {{hash}} details",
+      "emptySubject": "Empty commit subject",
+      "emptyMessage": "Empty commit message",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Message truncated.",
+      "copyHash": "Copy commit hash",
+      "notPushed": "Not pushed",
+      "pushed": "Pushed",
+      "pushUnknown": "Push status unknown"
+    },
     "childSessionSheet": {
       "couldNotLoad": "Could not load subagent session",
       "historyTooLarge": "This sub-agent's history is too large to load.",

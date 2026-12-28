@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikusan folytatva",
+      "interrupted": "Az előző válasz megszakadt.",
+      "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
+      "outputLimit": "A válasz elérte a kimeneti tokenkorlátot."
+    },
+    "worktreeReviewMessage": {
+      "title": "Kódellenőrzési visszajelzés",
+      "accessibilityLabel": "Kódellenőrzési visszajelzés, {{summary}}",
+      "fileCount": "{{count}} fájl",
+      "commentCount": "{{count}} megjegyzés",
+      "detailsTitle": "Kódellenőrzési visszajelzés ({{total}})",
+      "readOnlyDescription": "Csak olvasható részletek az ügynöknek küldött ellenőrzésből.",
+      "overallComment": "Általános megjegyzés",
+      "singleLine": "{{line}}. sor",
+      "lineRange": "{{start}}–{{end}}. sor",
+      "fileCount_one": "{{count}} fájl",
+      "fileCount_other": "{{count}} fájl",
+      "commentCount_one": "{{count}} megjegyzés",
+      "commentCount_other": "{{count}} megjegyzés"
+    },
+    "commitCard": {
+      "openAccessibility": "{{hash}} commit részletei",
+      "emptySubject": "Üres commit tárgya",
+      "emptyMessage": "Üres commit-üzenet",
+      "detailsTitle": "{{hash}} commit",
+      "messageTruncated": "Az üzenet csonkítva.",
+      "copyHash": "Commit-hash másolása",
+      "notPushed": "Nincs feltolva",
+      "pushed": "Feltolva",
+      "pushUnknown": "A feltolás állapota ismeretlen"
     }
   },
   "bootstrap": {

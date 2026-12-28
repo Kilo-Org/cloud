@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "runtimeContinuation": {
+      "title": "Ավտոմատ կերպով շարունակվել է",
+      "interrupted": "Նախորդ պատասխանը ընդհատվել է։",
+      "restarted": "Սերվերը վերագործարկվեց, մինչ գործակալը աշխատում էր։",
+      "outputLimit": "Պատասխանը հասել է ելքային տոկենների սահմանին։"
+    },
+    "worktreeReviewMessage": {
+      "title": "Կոդի վերանայման արձագանք",
+      "accessibilityLabel": "Կոդի վերանայման արձագանք, {{summary}}",
+      "fileCount": "{{count}} ֆայլ",
+      "commentCount": "{{count}} մեկնաբանություն",
+      "detailsTitle": "Կոդի վերանայման արձագանք ({{total}})",
+      "readOnlyDescription": "Միայն կարդալու մանրամասներ գործակալին ուղարկված վերանայումից։",
+      "overallComment": "Ընդհանուր մեկնաբանություն",
+      "singleLine": "Տող {{line}}",
+      "lineRange": "Տողեր {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ֆայլ",
+      "fileCount_other": "{{count}} ֆայլ",
+      "commentCount_one": "{{count}} մեկնաբանություն",
+      "commentCount_other": "{{count}} մեկնաբանություն"
+    },
+    "commitCard": {
+      "openAccessibility": "Ամրագրման {{hash}} մանրամասները",
+      "emptySubject": "Ամրագրման դատարկ վերնագիր",
+      "emptyMessage": "Ամրագրման դատարկ հաղորդագրություն",
+      "detailsTitle": "Ամրագրում {{hash}}",
+      "messageTruncated": "Հաղորդագրությունը կրճատվել է։",
+      "copyHash": "Պատճենել ամրագրման հեշը",
+      "notPushed": "Չի ուղարկվել",
+      "pushed": "Ուղարկվել է",
+      "pushUnknown": "Ուղարկման կարգավիճակն անհայտ է"
     }
   },
   "bootstrap": {

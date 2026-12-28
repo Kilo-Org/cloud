@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinye otomatikman",
+      "interrupted": "Repons anvan an te entèwonpi.",
+      "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
+      "outputLimit": "Repons lan te rive nan limit jeton pwodiksyon an."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback revizyon kòd",
+      "accessibilityLabel": "Feedback revizyon kòd, {{summary}}",
+      "fileCount": "{{count}} fichye",
+      "commentCount": "{{count}} kòmantè",
+      "detailsTitle": "Feedback revizyon kòd ({{total}})",
+      "readOnlyDescription": "Detay lekti sèlman ki soti nan revizyon an ki te voye bay ajan an.",
+      "overallComment": "Kòmantè jeneral",
+      "singleLine": "Liy {{line}}",
+      "lineRange": "Liy {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fichye",
+      "fileCount_other": "{{count}} fichye",
+      "commentCount_one": "{{count}} kòmantè",
+      "commentCount_other": "{{count}} kòmantè"
+    },
+    "commitCard": {
+      "openAccessibility": "Detay commit {{hash}}",
+      "emptySubject": "Sijè commit vid",
+      "emptyMessage": "Mesaj commit vid",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Mesaj la koupe.",
+      "copyHash": "Kopye hash commit la",
+      "notPushed": "Pa pouse",
+      "pushed": "Pouse",
+      "pushUnknown": "Estati pouse a enkoni"
     }
   },
   "bootstrap": {

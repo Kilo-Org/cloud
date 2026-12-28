@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "runtimeContinuation": {
+      "title": "Συνεχίστηκε αυτόματα",
+      "interrupted": "Η προηγούμενη απάντηση διακόπηκε.",
+      "restarted": "Ο διακομιστής επανεκκινήθηκε ενώ ο πράκτορας εργαζόταν.",
+      "outputLimit": "Η απάντηση έφτασε στο όριο διακριτικών εξόδου."
+    },
+    "worktreeReviewMessage": {
+      "title": "Σχόλια αναθεώρησης κώδικα",
+      "accessibilityLabel": "Σχόλια αναθεώρησης κώδικα, {{summary}}",
+      "fileCount": "{{count}} αρχεία",
+      "commentCount": "{{count}} σχόλια",
+      "detailsTitle": "Σχόλια αναθεώρησης κώδικα ({{total}})",
+      "readOnlyDescription": "Λεπτομέρειες μόνο για ανάγνωση από την αναθεώρηση που στάλθηκε στον πράκτορα.",
+      "overallComment": "Γενικό σχόλιο",
+      "singleLine": "Γραμμή {{line}}",
+      "lineRange": "Γραμμές {{start}}–{{end}}",
+      "fileCount_one": "{{count}} αρχείο",
+      "fileCount_other": "{{count}} αρχεία",
+      "commentCount_one": "{{count}} σχόλιο",
+      "commentCount_other": "{{count}} σχόλια"
+    },
+    "commitCard": {
+      "openAccessibility": "Λεπτομέρειες commit {{hash}}",
+      "emptySubject": "Κενό θέμα commit",
+      "emptyMessage": "Κενό μήνυμα commit",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Το μήνυμα περικόπηκε.",
+      "copyHash": "Αντιγραφή hash commit",
+      "notPushed": "Δεν έχει γίνει push",
+      "pushed": "Έγινε push",
+      "pushUnknown": "Άγνωστη κατάσταση push"
     }
   },
   "bootstrap": {

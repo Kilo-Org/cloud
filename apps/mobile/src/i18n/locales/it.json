@@ -2528,6 +2528,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "runtimeContinuation": {
+      "title": "Continuato automaticamente",
+      "interrupted": "La risposta precedente è stata interrotta.",
+      "restarted": "Il server si è riavviato mentre l'agente stava lavorando.",
+      "outputLimit": "La risposta ha raggiunto il limite dei token in output."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback sulla revisione del codice",
+      "accessibilityLabel": "Feedback sulla revisione del codice, {{summary}}",
+      "fileCount": "{{count}} file",
+      "commentCount": "{{count}} commenti",
+      "detailsTitle": "Feedback sulla revisione del codice ({{total}})",
+      "readOnlyDescription": "Dettagli di sola lettura della revisione inviata all'agente.",
+      "overallComment": "Commento generale",
+      "singleLine": "Riga {{line}}",
+      "lineRange": "Righe {{start}}–{{end}}",
+      "fileCount_one": "{{count}} file di codice",
+      "fileCount_many": "{{count}} file",
+      "fileCount_other": "{{count}} file",
+      "commentCount_one": "{{count}} commento",
+      "commentCount_many": "{{count}} commenti",
+      "commentCount_other": "{{count}} commenti"
+    },
+    "commitCard": {
+      "openAccessibility": "Dettagli del commit {{hash}}",
+      "emptySubject": "Oggetto del commit vuoto",
+      "emptyMessage": "Messaggio del commit vuoto",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Messaggio troncato.",
+      "copyHash": "Copia l'hash del commit",
+      "notPushed": "Push non effettuato",
+      "pushed": "Push effettuato",
+      "pushUnknown": "Stato del push sconosciuto"
     }
   },
   "bootstrap": {

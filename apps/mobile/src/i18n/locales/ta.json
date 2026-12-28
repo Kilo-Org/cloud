@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "runtimeContinuation": {
+      "title": "தானாகத் தொடர்ந்தது",
+      "interrupted": "முந்தைய பதில் குறுக்கிடப்பட்டது.",
+      "restarted": "ஏஜெண்ட் வேலை செய்து கொண்டிருந்தபோது சேவையகம் மறுதொடக்கம் செய்யப்பட்டது.",
+      "outputLimit": "பதில் வெளியீட்டு டோக்கன் வரம்பை எட்டியது."
+    },
+    "worktreeReviewMessage": {
+      "title": "குறியீடு மதிப்பாய்வு பின்னூட்டம்",
+      "accessibilityLabel": "குறியீடு மதிப்பாய்வு பின்னூட்டம், {{summary}}",
+      "fileCount": "{{count}} கோப்புகள்",
+      "commentCount": "{{count}} கருத்துகள்",
+      "detailsTitle": "குறியீடு மதிப்பாய்வு பின்னூட்டம் ({{total}})",
+      "readOnlyDescription": "ஏஜெண்டுக்கு அனுப்பப்பட்ட மதிப்பாய்வின் படிக்க மட்டுமேயான விவரங்கள்.",
+      "overallComment": "ஒட்டுமொத்தக் கருத்து",
+      "singleLine": "வரி {{line}}",
+      "lineRange": "வரிகள் {{start}}–{{end}}",
+      "fileCount_one": "{{count}} கோப்பு",
+      "fileCount_other": "{{count}} கோப்புகள்",
+      "commentCount_one": "{{count}} கருத்து",
+      "commentCount_other": "{{count}} கருத்துகள்"
+    },
+    "commitCard": {
+      "openAccessibility": "கமிட் {{hash}} விவரங்கள்",
+      "emptySubject": "காலியான கமிட் தலைப்பு",
+      "emptyMessage": "காலியான கமிட் செய்தி",
+      "detailsTitle": "கமிட் {{hash}}",
+      "messageTruncated": "செய்தி சுருக்கப்பட்டது.",
+      "copyHash": "கமிட் ஹாஷை நகலெடுக்கவும்",
+      "notPushed": "புஷ் செய்யப்படவில்லை",
+      "pushed": "புஷ் செய்யப்பட்டது",
+      "pushUnknown": "புஷ் நிலை தெரியவில்லை"
     }
   },
   "bootstrap": {

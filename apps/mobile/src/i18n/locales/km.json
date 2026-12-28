@@ -3035,6 +3035,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "runtimeContinuation": {
+      "title": "បន្តដោយស្វ័យប្រវត្តិ",
+      "interrupted": "ការឆ្លើយតបមុនត្រូវបានរំខាន។",
+      "restarted": "ម៉ាស៊ីនមេបានចាប់ផ្តើមឡើងវិញ ខណៈពេលដែលភ្នាក់ងារកំពុងធ្វើការ។",
+      "outputLimit": "ការឆ្លើយតបបានឈានដល់ដែនកំណត់តូខេនទិន្នផល។"
+    },
+    "worktreeReviewMessage": {
+      "title": "មតិកែលម្អការពិនិត្យកូដ",
+      "accessibilityLabel": "មតិកែលម្អការពិនិត្យកូដ, {{summary}}",
+      "fileCount": "{{count}} ឯកសារ",
+      "commentCount": "{{count}} មតិយោបល់",
+      "detailsTitle": "មតិកែលម្អការពិនិត្យកូដ ({{total}})",
+      "readOnlyDescription": "ព័ត៌មានលម្អិតអាចអានបានតែប៉ុណ្ណោះ ពីការពិនិត្យដែលបានផ្ញើទៅភ្នាក់ងារ។",
+      "overallComment": "មតិយោបល់ទូទៅ",
+      "singleLine": "បន្ទាត់ {{line}}",
+      "lineRange": "បន្ទាត់ {{start}}–{{end}}",
+      "fileCount_other": "{{count}} ឯកសារ",
+      "commentCount_other": "{{count}} មតិយោបល់"
+    },
+    "commitCard": {
+      "openAccessibility": "ព័ត៌មានលម្អិតនៃការកត់ត្រា {{hash}}",
+      "emptySubject": "ប្រធានបទការកត់ត្រាទទេ",
+      "emptyMessage": "សារការកត់ត្រាទទេ",
+      "detailsTitle": "ការកត់ត្រា {{hash}}",
+      "messageTruncated": "សារត្រូវបានកាត់ខ្លី។",
+      "copyHash": "ចម្លង hash នៃការកត់ត្រា",
+      "notPushed": "មិនទាន់បានបញ្ជូនទេ",
+      "pushed": "បានបញ្ជូន",
+      "pushUnknown": "មិនដឹងស្ថានភាពបញ្ជូន"
     }
   },
   "bootstrap": {

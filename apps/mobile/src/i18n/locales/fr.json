@@ -2454,6 +2454,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "runtimeContinuation": {
+      "title": "Reprise automatique",
+      "interrupted": "La réponse précédente a été interrompue.",
+      "restarted": "Le serveur a redémarré pendant que l'agent travaillait.",
+      "outputLimit": "La réponse a atteint la limite de jetons de sortie."
+    },
+    "worktreeReviewMessage": {
+      "title": "Retour de revue de code",
+      "accessibilityLabel": "Retour de revue de code, {{summary}}",
+      "fileCount": "{{count}} fichiers",
+      "commentCount": "{{count}} commentaires",
+      "detailsTitle": "Retour de revue de code ({{total}})",
+      "readOnlyDescription": "Détails en lecture seule de la revue envoyée à l'agent.",
+      "overallComment": "Commentaire général",
+      "singleLine": "Ligne {{line}}",
+      "lineRange": "Lignes {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fichier",
+      "fileCount_many": "{{count}} fichiers",
+      "fileCount_other": "{{count}} fichiers",
+      "commentCount_one": "{{count}} commentaire",
+      "commentCount_many": "{{count}} commentaires",
+      "commentCount_other": "{{count}} commentaires"
+    },
+    "commitCard": {
+      "openAccessibility": "Détails du commit {{hash}}",
+      "emptySubject": "Objet du commit vide",
+      "emptyMessage": "Message de commit vide",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Message tronqué.",
+      "copyHash": "Copier le hash du commit",
+      "notPushed": "Non poussé",
+      "pushed": "Poussé",
+      "pushUnknown": "Statut de push inconnu"
     }
   },
   "bootstrap": {

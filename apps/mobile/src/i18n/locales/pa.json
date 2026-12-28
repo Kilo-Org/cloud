@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "runtimeContinuation": {
+      "title": "ਆਪਣੇ ਆਪ ਜਾਰੀ ਰੱਖਿਆ ਗਿਆ",
+      "interrupted": "ਪਿਛਲਾ ਜਵਾਬ ਵਿਚਕਾਰ ਰੁਕ ਗਿਆ ਸੀ।",
+      "restarted": "ਏਜੰਟ ਦੇ ਕੰਮ ਕਰਦੇ ਸਮੇਂ ਸਰਵਰ ਮੁੜ ਚਾਲੂ ਹੋ ਗਿਆ।",
+      "outputLimit": "ਜਵਾਬ ਆਊਟਪੁੱਟ ਟੋਕਨ ਸੀਮਾ ਤੱਕ ਪਹੁੰਚ ਗਿਆ।"
+    },
+    "worktreeReviewMessage": {
+      "title": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ",
+      "accessibilityLabel": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ, {{summary}}",
+      "fileCount": "{{count}} ਫਾਈਲਾਂ",
+      "commentCount": "{{count}} ਟਿੱਪਣੀਆਂ",
+      "detailsTitle": "ਕੋਡ ਸਮੀਖਿਆ ਫੀਡਬੈਕ ({{total}})",
+      "readOnlyDescription": "ਏਜੰਟ ਨੂੰ ਭੇਜੀ ਗਈ ਸਮੀਖਿਆ ਤੋਂ ਸਿਰਫ਼-ਪੜ੍ਹਨ ਵਾਲੇ ਵੇਰਵੇ।",
+      "overallComment": "ਸਮੁੱਚੀ ਟਿੱਪਣੀ",
+      "singleLine": "ਲਾਈਨ {{line}}",
+      "lineRange": "ਲਾਈਨਾਂ {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ਫਾਈਲ",
+      "fileCount_other": "{{count}} ਫਾਈਲਾਂ",
+      "commentCount_one": "{{count}} ਟਿੱਪਣੀ",
+      "commentCount_other": "{{count}} ਟਿੱਪਣੀਆਂ"
+    },
+    "commitCard": {
+      "openAccessibility": "ਕਮਿਟ {{hash}} ਦੇ ਵੇਰਵੇ",
+      "emptySubject": "ਖਾਲੀ ਕਮਿਟ ਵਿਸ਼ਾ",
+      "emptyMessage": "ਖਾਲੀ ਕਮਿਟ ਸੁਨੇਹਾ",
+      "detailsTitle": "ਕਮਿਟ {{hash}}",
+      "messageTruncated": "ਸੁਨੇਹਾ ਕੱਟਿਆ ਗਿਆ।",
+      "copyHash": "ਕਮਿਟ ਹੈਸ਼ ਕਾਪੀ ਕਰੋ",
+      "notPushed": "ਪੁਸ਼ ਨਹੀਂ ਕੀਤਾ ਗਿਆ",
+      "pushed": "ਪੁਸ਼ ਕੀਤਾ ਗਿਆ",
+      "pushUnknown": "ਪੁਸ਼ ਸਥਿਤੀ ਅਣਜਾਣ ਹੈ"
     }
   },
   "bootstrap": {

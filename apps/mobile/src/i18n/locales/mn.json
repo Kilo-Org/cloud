@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматаар үргэлжлүүлсэн",
+      "interrupted": "Өмнөх хариулт тасалдсан.",
+      "restarted": "Агент ажиллаж байхад сервер дахин эхэлсэн.",
+      "outputLimit": "Хариулт гаралтын токены хязгаарт хүрсэн."
+    },
+    "worktreeReviewMessage": {
+      "title": "Кодын хяналтын сэтгэгдэл",
+      "accessibilityLabel": "Кодын хяналтын сэтгэгдэл, {{summary}}",
+      "fileCount": "{{count}} файл",
+      "commentCount": "{{count}} сэтгэгдэл",
+      "detailsTitle": "Кодын хяналтын сэтгэгдэл ({{total}})",
+      "readOnlyDescription": "Агент руу илгээсэн хяналтын зөвхөн унших дэлгэрэнгүй мэдээлэл.",
+      "overallComment": "Ерөнхий сэтгэгдэл",
+      "singleLine": "Мөр {{line}}",
+      "lineRange": "Мөр {{start}}–{{end}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_other": "{{count}} файл",
+      "commentCount_one": "{{count}} сэтгэгдэл",
+      "commentCount_other": "{{count}} сэтгэгдэл"
+    },
+    "commitCard": {
+      "openAccessibility": "Коммитын {{hash}} дэлгэрэнгүй мэдээллийг нээх",
+      "emptySubject": "Коммитын гарчиг хоосон",
+      "emptyMessage": "Коммитын мессеж хоосон",
+      "detailsTitle": "Коммит {{hash}}",
+      "messageTruncated": "Мессеж тасалдсан.",
+      "copyHash": "Коммитын хэшийг хуулах",
+      "notPushed": "Push хийгээгүй",
+      "pushed": "Push хийсэн",
+      "pushUnknown": "Push төлөв тодорхойгүй"
     }
   },
   "bootstrap": {

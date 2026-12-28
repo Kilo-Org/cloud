@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "title": "An ci gaba ta atomatik",
+      "interrupted": "An katse amsar da ta gabata.",
+      "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+      "outputLimit": "Amsar ta kai iyakar tokan fitarwa."
+    },
+    "worktreeReviewMessage": {
+      "title": "Ra'ayin bitar code",
+      "accessibilityLabel": "Ra'ayin bitar code, {{summary}}",
+      "fileCount": "{{count}} fayiloli",
+      "commentCount": "{{count}} sharhi",
+      "detailsTitle": "Ra'ayin bitar code ({{total}})",
+      "readOnlyDescription": "Cikakkun bayanan karantawa kawai daga bitar da aka aika wa wakilin.",
+      "overallComment": "Sharhin gabaɗaya",
+      "singleLine": "Layi {{line}}",
+      "lineRange": "Layuka {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fayil",
+      "fileCount_other": "{{count}} fayiloli",
+      "commentCount_one": "{{count}} sharhi",
+      "commentCount_other": "{{count}} sharhi"
+    },
+    "commitCard": {
+      "openAccessibility": "Bayanan commit {{hash}}",
+      "emptySubject": "Babu taken commit",
+      "emptyMessage": "Babu saƙon commit",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "An yanke saƙon.",
+      "copyHash": "Kwafi hash ɗin commit",
+      "notPushed": "Ba a tura ba",
+      "pushed": "An tura",
+      "pushUnknown": "Ba a san matsayin turawa ba"
     }
   },
   "bootstrap": {

@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "runtimeContinuation": {
+      "title": "Awtomatikong nagpatuloy",
+      "interrupted": "Naputol ang naunang tugon.",
+      "restarted": "Nag-restart ang server habang gumagawa ang agent.",
+      "outputLimit": "Umabot ang tugon sa limitasyon ng output token."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback sa pagsusuri ng code",
+      "accessibilityLabel": "Feedback sa pagsusuri ng code, {{summary}}",
+      "fileCount": "{{count}} na mga file",
+      "commentCount": "{{count}} na mga komento",
+      "detailsTitle": "Feedback sa pagsusuri ng code ({{total}})",
+      "readOnlyDescription": "Mga detalyeng mababasa lang mula sa pagsusuri na ipinadala sa agent.",
+      "overallComment": "Pangkalahatang komento",
+      "singleLine": "Linya {{line}}",
+      "lineRange": "Mga linya {{start}}–{{end}}",
+      "fileCount_one": "{{count}} na file",
+      "fileCount_other": "{{count}} na mga file",
+      "commentCount_one": "{{count}} na komento",
+      "commentCount_other": "{{count}} na mga komento"
+    },
+    "commitCard": {
+      "openAccessibility": "Mga detalye ng commit {{hash}}",
+      "emptySubject": "Walang laman na subject ng commit",
+      "emptyMessage": "Walang laman na mensahe ng commit",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Naputol ang mensahe.",
+      "copyHash": "Kopyahin ang hash ng commit",
+      "notPushed": "Hindi pa na-push",
+      "pushed": "Na-push",
+      "pushUnknown": "Hindi alam ang status ng push"
     }
   },
   "bootstrap": {

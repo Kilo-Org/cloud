@@ -5,6 +5,7 @@ type ChildSessionSheetState = 'loading' | 'empty' | 'error' | 'content';
 export type ChildSessionSheetIdentity = {
   sessionId: KiloSessionId;
   title: string;
+  resumeAt?: string;
 };
 
 /**

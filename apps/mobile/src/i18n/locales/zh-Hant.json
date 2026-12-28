@@ -2495,6 +2495,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "runtimeContinuation": {
+      "title": "已自動繼續",
+      "interrupted": "先前的回應已中斷。",
+      "restarted": "代理程式運作期間，伺服器已重新啟動。",
+      "outputLimit": "回應已達到輸出 Token 上限。"
+    },
+    "worktreeReviewMessage": {
+      "title": "程式碼審查意見",
+      "accessibilityLabel": "程式碼審查意見，{{summary}}",
+      "fileCount": "{{count}} 個檔案",
+      "commentCount": "{{count}} 則評論",
+      "detailsTitle": "程式碼審查意見（{{total}}）",
+      "readOnlyDescription": "從傳送給代理程式的審查取得的唯讀詳細資料。",
+      "overallComment": "整體評論",
+      "singleLine": "第 {{line}} 行",
+      "lineRange": "第 {{start}}–{{end}} 行",
+      "fileCount_other": "{{count}} 個檔案",
+      "commentCount_other": "{{count}} 則評論"
+    },
+    "commitCard": {
+      "openAccessibility": "提交 {{hash}} 的詳細資料",
+      "emptySubject": "提交主旨為空",
+      "emptyMessage": "提交訊息為空",
+      "detailsTitle": "提交 {{hash}}",
+      "messageTruncated": "訊息已截斷。",
+      "copyHash": "複製提交雜湊",
+      "notPushed": "尚未推送",
+      "pushed": "已推送",
+      "pushUnknown": "推送狀態不明"
     }
   },
   "bootstrap": {

@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "runtimeContinuation": {
+      "title": "આપમેળે ચાલુ રાખવામાં આવ્યું",
+      "interrupted": "પાછલો પ્રતિભાવ વચ્ચે અટકી ગયો હતો.",
+      "restarted": "એજન્ટ કામ કરી રહ્યો હતો ત્યારે સર્વર ફરી શરૂ થયો.",
+      "outputLimit": "પ્રતિભાવ આઉટપુટ ટોકન મર્યાદા સુધી પહોંચ્યો."
+    },
+    "worktreeReviewMessage": {
+      "title": "કોડ સમીક્ષા પ્રતિસાદ",
+      "accessibilityLabel": "કોડ સમીક્ષા પ્રતિસાદ, {{summary}}",
+      "fileCount": "{{count}} ફાઇલો",
+      "commentCount": "{{count}} ટિપ્પણીઓ",
+      "detailsTitle": "કોડ સમીક્ષા પ્રતિસાદ ({{total}})",
+      "readOnlyDescription": "એજન્ટને મોકલવામાં આવેલી સમીક્ષાની માત્ર વાંચી શકાય તેવી વિગતો.",
+      "overallComment": "એકંદર ટિપ્પણી",
+      "singleLine": "લાઇન {{line}}",
+      "lineRange": "લાઇનો {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ફાઇલ",
+      "fileCount_other": "{{count}} ફાઇલો",
+      "commentCount_one": "{{count}} ટિપ્પણી",
+      "commentCount_other": "{{count}} ટિપ્પણીઓ"
+    },
+    "commitCard": {
+      "openAccessibility": "કમિટ {{hash}}ની વિગતો",
+      "emptySubject": "કમિટનો વિષય ખાલી છે",
+      "emptyMessage": "કમિટનો સંદેશ ખાલી છે",
+      "detailsTitle": "કમિટ {{hash}}",
+      "messageTruncated": "સંદેશ કાપવામાં આવ્યો છે.",
+      "copyHash": "કમિટ હેશની નકલ કરો",
+      "notPushed": "પુશ કર્યું નથી",
+      "pushed": "પુશ કર્યું છે",
+      "pushUnknown": "પુશની સ્થિતિ અજાણી છે"
     }
   },
   "bootstrap": {

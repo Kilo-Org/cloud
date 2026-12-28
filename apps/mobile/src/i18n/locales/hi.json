@@ -2527,6 +2527,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "runtimeContinuation": {
+      "title": "स्वचालित रूप से जारी रखा गया",
+      "interrupted": "पिछली प्रतिक्रिया बाधित हुई।",
+      "restarted": "एजेंट के काम करते समय सर्वर पुनः आरंभ हुआ।",
+      "outputLimit": "प्रतिक्रिया आउटपुट टोकन सीमा तक पहुँच गई।"
+    },
+    "worktreeReviewMessage": {
+      "title": "कोड समीक्षा फ़ीडबैक",
+      "accessibilityLabel": "कोड समीक्षा फ़ीडबैक, {{summary}}",
+      "fileCount": "{{count}} फ़ाइलें",
+      "commentCount": "{{count}} टिप्पणियाँ",
+      "detailsTitle": "कोड समीक्षा फ़ीडबैक ({{total}})",
+      "readOnlyDescription": "एजेंट को भेजी गई समीक्षा के केवल पढ़ने योग्य विवरण।",
+      "overallComment": "समग्र टिप्पणी",
+      "singleLine": "पंक्ति {{line}}",
+      "lineRange": "पंक्तियाँ {{start}}–{{end}}",
+      "fileCount_one": "{{count}} फ़ाइल",
+      "fileCount_other": "{{count}} फ़ाइलें",
+      "commentCount_one": "{{count}} टिप्पणी",
+      "commentCount_other": "{{count}} टिप्पणियाँ"
+    },
+    "commitCard": {
+      "openAccessibility": "कमिट {{hash}} का विवरण",
+      "emptySubject": "खाली कमिट विषय",
+      "emptyMessage": "खाली कमिट संदेश",
+      "detailsTitle": "कमिट {{hash}}",
+      "messageTruncated": "संदेश छोटा कर दिया गया।",
+      "copyHash": "कमिट हैश कॉपी करें",
+      "notPushed": "पुश नहीं किया गया",
+      "pushed": "पुश किया गया",
+      "pushUnknown": "पुश स्थिति अज्ञात"
     }
   },
   "bootstrap": {

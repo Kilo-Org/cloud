@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "runtimeContinuation": {
+      "title": "Jätkati automaatselt",
+      "interrupted": "Eelmine vastus katkestati.",
+      "restarted": "Server taaskäivitati, kui agent töötas.",
+      "outputLimit": "Vastus saavutas väljundtokenite piiri."
+    },
+    "worktreeReviewMessage": {
+      "title": "Koodi ülevaatuse tagasiside",
+      "accessibilityLabel": "Koodi ülevaatuse tagasiside, {{summary}}",
+      "fileCount": "{{count}} faili",
+      "commentCount": "{{count}} kommentaari",
+      "detailsTitle": "Koodi ülevaatuse tagasiside ({{total}})",
+      "readOnlyDescription": "Kirjutuskaitstud üksikasjad agendile saadetud ülevaatusest.",
+      "overallComment": "Üldine kommentaar",
+      "singleLine": "Rida {{line}}",
+      "lineRange": "Read {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fail",
+      "fileCount_other": "{{count}} faili",
+      "commentCount_one": "{{count}} kommentaar",
+      "commentCount_other": "{{count}} kommentaari"
+    },
+    "commitCard": {
+      "openAccessibility": "Kinnituse {{hash}} üksikasjad",
+      "emptySubject": "Tühi kinnituse teema",
+      "emptyMessage": "Tühi kinnituse sõnum",
+      "detailsTitle": "Kinnitus {{hash}}",
+      "messageTruncated": "Sõnum on kärbitud.",
+      "copyHash": "Kopeeri kinnituse räsi",
+      "notPushed": "Pole pushitud",
+      "pushed": "Pushitud",
+      "pushUnknown": "Pushimise olek on teadmata"
     }
   },
   "bootstrap": {

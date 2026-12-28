@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "runtimeContinuation": {
+      "title": "Videreført automatisk",
+      "interrupted": "Det forrige svaret ble avbrutt.",
+      "restarted": "Serveren startet på nytt mens agenten arbeidet.",
+      "outputLimit": "Svaret nådde grensen for utdatatokens."
+    },
+    "worktreeReviewMessage": {
+      "title": "Tilbakemelding fra kodegjennomgang",
+      "accessibilityLabel": "Tilbakemelding fra kodegjennomgang, {{summary}}",
+      "fileCount": "{{count}} filer",
+      "commentCount": "{{count}} kommentarer",
+      "detailsTitle": "Tilbakemelding fra kodegjennomgang ({{total}})",
+      "readOnlyDescription": "Skrivebeskyttede detaljer fra gjennomgangen som ble sendt til agenten.",
+      "overallComment": "Samlet kommentar",
+      "singleLine": "Linje {{line}}",
+      "lineRange": "Linjer {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fil",
+      "fileCount_other": "{{count}} filer",
+      "commentCount_one": "{{count}} kommentar",
+      "commentCount_other": "{{count}} kommentarer"
+    },
+    "commitCard": {
+      "openAccessibility": "Detaljer for commit {{hash}}",
+      "emptySubject": "Tomt commit-emne",
+      "emptyMessage": "Tom commit-melding",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Meldingen er avkortet.",
+      "copyHash": "Kopier commit-hash",
+      "notPushed": "Ikke pushet",
+      "pushed": "Pushet",
+      "pushUnknown": "Push-status ukjent"
     }
   },
   "bootstrap": {

@@ -2597,6 +2597,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматично продовжено",
+      "interrupted": "Попередню відповідь було перервано.",
+      "restarted": "Сервер перезапустився, поки агент працював.",
+      "outputLimit": "Відповідь досягла ліміту вихідних токенів."
+    },
+    "worktreeReviewMessage": {
+      "title": "Відгук про перегляд коду",
+      "accessibilityLabel": "Відгук про перегляд коду, {{summary}}",
+      "fileCount": "{{count}} файлів",
+      "commentCount": "{{count}} коментарів",
+      "detailsTitle": "Відгук про перегляд коду ({{total}})",
+      "readOnlyDescription": "Деталі лише для читання з відгуку, надісланого агенту.",
+      "overallComment": "Загальний коментар",
+      "singleLine": "Рядок {{line}}",
+      "lineRange": "Рядки {{start}}–{{end}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_few": "{{count}} файли",
+      "fileCount_many": "{{count}} файлів",
+      "fileCount_other": "{{count}} файлу",
+      "commentCount_one": "{{count}} коментар",
+      "commentCount_few": "{{count}} коментарі",
+      "commentCount_many": "{{count}} коментарів",
+      "commentCount_other": "{{count}} коментаря"
+    },
+    "commitCard": {
+      "openAccessibility": "Деталі коміту {{hash}}",
+      "emptySubject": "Порожня тема коміту",
+      "emptyMessage": "Порожнє повідомлення коміту",
+      "detailsTitle": "Коміт {{hash}}",
+      "messageTruncated": "Повідомлення обрізано.",
+      "copyHash": "Копіювати хеш коміту",
+      "notPushed": "Не надіслано",
+      "pushed": "Надіслано",
+      "pushUnknown": "Статус надсилання невідомий"
     }
   },
   "bootstrap": {

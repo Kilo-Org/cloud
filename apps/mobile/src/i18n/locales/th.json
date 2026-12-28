@@ -3035,6 +3035,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "runtimeContinuation": {
+      "title": "ดำเนินการต่อโดยอัตโนมัติ",
+      "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+      "restarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
+      "outputLimit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุตแล้ว"
+    },
+    "worktreeReviewMessage": {
+      "title": "ข้อเสนอแนะจากการรีวิวโค้ด",
+      "accessibilityLabel": "ข้อเสนอแนะจากการรีวิวโค้ด, {{summary}}",
+      "fileCount": "{{count}} ไฟล์",
+      "commentCount": "{{count}} ความคิดเห็น",
+      "detailsTitle": "ข้อเสนอแนะจากการรีวิวโค้ด ({{total}})",
+      "readOnlyDescription": "รายละเอียดแบบอ่านอย่างเดียวจากการรีวิวที่ส่งไปยังเอเจนต์",
+      "overallComment": "ความคิดเห็นโดยรวม",
+      "singleLine": "บรรทัด {{line}}",
+      "lineRange": "บรรทัด {{start}}–{{end}}",
+      "fileCount_other": "{{count}} ไฟล์",
+      "commentCount_other": "{{count}} ความคิดเห็น"
+    },
+    "commitCard": {
+      "openAccessibility": "รายละเอียดคอมมิต {{hash}}",
+      "emptySubject": "หัวเรื่องคอมมิตว่างเปล่า",
+      "emptyMessage": "ข้อความคอมมิตว่างเปล่า",
+      "detailsTitle": "คอมมิต {{hash}}",
+      "messageTruncated": "ข้อความถูกตัดทอน",
+      "copyHash": "คัดลอกแฮชคอมมิต",
+      "notPushed": "ยังไม่พุช",
+      "pushed": "พุชแล้ว",
+      "pushUnknown": "ไม่ทราบสถานะการพุช"
     }
   },
   "bootstrap": {

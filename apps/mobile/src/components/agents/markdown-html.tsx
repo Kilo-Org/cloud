@@ -742,6 +742,7 @@ type MarkdownHtmlProps = {
   palette: MarkdownPalette;
   /** Base direction of the document body; see `MarkdownTextProps`. */
   documentDirection?: 'ltr';
+  compactHeadings?: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -751,6 +752,7 @@ export const MarkdownHtml = memo(function MarkdownHtml({
   html,
   palette,
   documentDirection,
+  compactHeadings = false,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -791,7 +793,7 @@ export const MarkdownHtml = memo(function MarkdownHtml({
   // clipped by the paragraph on iOS.
   const tagsStyles = useMemo(
     () => ({
-      ...getMarkdownHeadingStyles(palette),
+      ...getMarkdownHeadingStyles(palette, compactHeadings),
       ...getMarkdownHtmlTagStyles(palette),
       kbd: {
         fontFamily: CODE_FONT,
@@ -802,7 +804,7 @@ export const MarkdownHtml = memo(function MarkdownHtml({
       sub: { fontSize: 11, lineHeight: 16 },
       sup: { fontSize: 11, lineHeight: 16 },
     }),
-    [palette]
+    [palette, compactHeadings]
   );
   const renderersProps = useMemo<Partial<RenderersProps>>(
     () => ({

@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматично продължение",
+      "interrupted": "Предишният отговор беше прекъснат.",
+      "restarted": "Сървърът беше рестартиран, докато агентът работеше.",
+      "outputLimit": "Отговорът достигна лимита за изходни токени."
+    },
+    "worktreeReviewMessage": {
+      "title": "Обратна връзка от прегледа на кода",
+      "accessibilityLabel": "Обратна връзка от прегледа на кода, {{summary}}",
+      "fileCount": "{{count}} файла",
+      "commentCount": "{{count}} коментара",
+      "detailsTitle": "Обратна връзка от прегледа на кода ({{total}})",
+      "readOnlyDescription": "Подробности само за четене от прегледа, изпратен на агента.",
+      "overallComment": "Общ коментар",
+      "singleLine": "Ред {{line}}",
+      "lineRange": "Редове {{start}}–{{end}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_other": "{{count}} файла",
+      "commentCount_one": "{{count}} коментар",
+      "commentCount_other": "{{count}} коментара"
+    },
+    "commitCard": {
+      "openAccessibility": "Подробности за комита {{hash}}",
+      "emptySubject": "Празна тема на комита",
+      "emptyMessage": "Празно съобщение на комита",
+      "detailsTitle": "Комит {{hash}}",
+      "messageTruncated": "Съобщението е съкратено.",
+      "copyHash": "Копирай хеша на комита",
+      "notPushed": "Не е изпратен",
+      "pushed": "Изпратен",
+      "pushUnknown": "Статусът на изпращането е неизвестен"
     }
   },
   "bootstrap": {

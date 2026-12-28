@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "runtimeContinuation": {
+      "title": "Jatkettiin automaattisesti",
+      "interrupted": "Edellinen vastaus keskeytettiin.",
+      "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "outputLimit": "Vastaus saavutti tulostustokenien rajan."
+    },
+    "worktreeReviewMessage": {
+      "title": "Koodikatselmoinnin palaute",
+      "accessibilityLabel": "Koodikatselmoinnin palaute, {{summary}}",
+      "fileCount": "{{count}} tiedostoa",
+      "commentCount": "{{count}} kommenttia",
+      "detailsTitle": "Koodikatselmoinnin palaute ({{total}})",
+      "readOnlyDescription": "Vain luku -tiedot agentille lähetetystä katselmoinnista.",
+      "overallComment": "Yleinen kommentti",
+      "singleLine": "Rivi {{line}}",
+      "lineRange": "Rivit {{start}}–{{end}}",
+      "fileCount_one": "{{count}} tiedosto",
+      "fileCount_other": "{{count}} tiedostoa",
+      "commentCount_one": "{{count}} kommentti",
+      "commentCount_other": "{{count}} kommenttia"
+    },
+    "commitCard": {
+      "openAccessibility": "Muutostallennuksen {{hash}} tiedot",
+      "emptySubject": "Tyhjä muutostallennuksen aihe",
+      "emptyMessage": "Tyhjä muutostallennuksen viesti",
+      "detailsTitle": "Muutostallennus {{hash}}",
+      "messageTruncated": "Viesti katkaistu.",
+      "copyHash": "Kopioi muutostallennuksen hash",
+      "notPushed": "Ei työnnetty",
+      "pushed": "Työnnetty",
+      "pushUnknown": "Työntämisen tila tuntematon"
     }
   },
   "bootstrap": {

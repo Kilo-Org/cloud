@@ -2667,6 +2667,46 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "runtimeContinuation": {
+      "title": "تمت المتابعة تلقائيًا",
+      "interrupted": "تمت مقاطعة الرد السابق.",
+      "restarted": "أُعيد تشغيل الخادم أثناء عمل الوكيل.",
+      "outputLimit": "بلغ الرد الحد الأقصى لرموز المخرجات."
+    },
+    "worktreeReviewMessage": {
+      "title": "ملاحظات مراجعة الكود",
+      "accessibilityLabel": "ملاحظات مراجعة الكود، {{summary}}",
+      "fileCount": "{{count}} ملف",
+      "commentCount": "{{count}} تعليق",
+      "detailsTitle": "ملاحظات مراجعة الكود ({{total}})",
+      "readOnlyDescription": "تفاصيل للقراءة فقط من المراجعة المرسلة إلى الوكيل.",
+      "overallComment": "التعليق العام",
+      "singleLine": "السطر {{line}}",
+      "lineRange": "الأسطر {{start}}–{{end}}",
+      "fileCount_zero": "{{count}} ملف",
+      "fileCount_one": "{{count}} ملف",
+      "fileCount_two": "{{count}} ملف",
+      "fileCount_few": "{{count}} ملفات",
+      "fileCount_many": "{{count}} ملفًا",
+      "fileCount_other": "{{count}} ملف",
+      "commentCount_zero": "{{count}} تعليق",
+      "commentCount_one": "{{count}} تعليق",
+      "commentCount_two": "{{count}} تعليق",
+      "commentCount_few": "{{count}} تعليقات",
+      "commentCount_many": "{{count}} تعليقًا",
+      "commentCount_other": "{{count}} تعليق"
+    },
+    "commitCard": {
+      "openAccessibility": "تفاصيل الإيداع {{hash}}",
+      "emptySubject": "موضوع الإيداع فارغ",
+      "emptyMessage": "رسالة الإيداع فارغة",
+      "detailsTitle": "الإيداع {{hash}}",
+      "messageTruncated": "تم اقتطاع الرسالة.",
+      "copyHash": "نسخ تجزئة الإيداع",
+      "notPushed": "لم يُدفع",
+      "pushed": "تم الدفع",
+      "pushUnknown": "حالة الدفع غير معروفة"
     }
   },
   "bootstrap": {

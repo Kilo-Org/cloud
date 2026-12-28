@@ -3211,6 +3211,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "runtimeContinuation": {
+      "title": "Automatiškai tęsiama",
+      "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
+      "restarted": "Serveris buvo paleistas iš naujo agentui dirbant.",
+      "outputLimit": "Atsakymas pasiekė išvesties žetonų limitą."
+    },
+    "worktreeReviewMessage": {
+      "title": "Kodo peržiūros atsiliepimai",
+      "accessibilityLabel": "Kodo peržiūros atsiliepimai, {{summary}}",
+      "fileCount": "{{count}} failų",
+      "commentCount": "{{count}} komentarų",
+      "detailsTitle": "Kodo peržiūros atsiliepimai ({{total}})",
+      "readOnlyDescription": "Tik skaitoma informacija iš agentui išsiųstos peržiūros.",
+      "overallComment": "Bendras komentaras",
+      "singleLine": "Eilutė {{line}}",
+      "lineRange": "Eilutės {{start}}–{{end}}",
+      "fileCount_one": "{{count}} failas",
+      "fileCount_few": "{{count}} failai",
+      "fileCount_many": "{{count}} failų",
+      "fileCount_other": "{{count}} failo",
+      "commentCount_one": "{{count}} komentaras",
+      "commentCount_few": "{{count}} komentarai",
+      "commentCount_many": "{{count}} komentarų",
+      "commentCount_other": "{{count}} komentaro"
+    },
+    "commitCard": {
+      "openAccessibility": "Išsami įrašo {{hash}} informacija",
+      "emptySubject": "Tuščia įrašo tema",
+      "emptyMessage": "Tuščias įrašo pranešimas",
+      "detailsTitle": "Įrašas {{hash}}",
+      "messageTruncated": "Pranešimas sutrumpintas.",
+      "copyHash": "Kopijuoti įrašo maišos reikšmę",
+      "notPushed": "Neišsiųsta",
+      "pushed": "Išsiųsta",
+      "pushUnknown": "Siuntimo būsena nežinoma"
     }
   },
   "bootstrap": {

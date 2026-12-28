@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- Marker rules need one fixture per state; the file is a single builder harness. */
+import { type SessionCommit } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -1928,5 +1929,138 @@ describe('condenseTranscriptToolRuns caching', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+function assistantMessageForTurn(id: string, parentID: string, completedAt?: number) {
+  const base = assistantMessageWithTextAt(id, 1);
+  return {
+    ...base,
+    info: {
+      ...base.info,
+      parentID,
+      time:
+        completedAt === undefined
+          ? base.info.time
+          : { created: base.info.time.created, completed: completedAt },
+    },
+  };
+}
+
+function makeCommit(
+  overrides: Partial<SessionCommit> & Pick<SessionCommit, 'commitHash'>
+): SessionCommit {
+  return {
+    repository: 'acme/repo',
+    commitMessage: 'feat: commit',
+    userMessageId: 'user-1',
+    messageId: 'asst-1',
+    committedAt: '2026-01-01T00:00:00.000Z',
+    pushStatus: 'pushed',
+    ...overrides,
+  };
+}
+
+function transcriptCommitHashes(items: ReturnType<typeof mergeSessionTranscript>): string[] {
+  return items
+    .filter(
+      (item): item is Extract<(typeof items)[number], { type: 'commit' }> => item.type === 'commit'
+    )
+    .map(item => item.commit.commitHash);
+}
+
+describe('mergeSessionTranscript commits', () => {
+  it('emits commit items only when options.commits is supplied', () => {
+    const user = userMessageWithTextAt('user-1', 1, 'prompt');
+    const assistant = assistantMessageForTurn('asst-1', 'user-1', 2);
+    const commit = makeCommit({ commitHash: 'a'.repeat(40) });
+
+    expect(transcriptCommitHashes(mergeSessionTranscript([user, assistant], []))).toEqual([]);
+    expect(
+      transcriptCommitHashes(mergeSessionTranscript([user, assistant], [], { commits: [] }))
+    ).toEqual([]);
+
+    const items = mergeSessionTranscript([user, assistant], [], { commits: [commit] });
+    expect(transcriptCommitHashes(items)).toEqual([commit.commitHash]);
+    const commitItem = items.find(item => item.type === 'commit');
+    expect(commitItem?.type).toBe('commit');
+    if (commitItem?.type !== 'commit') {
+      throw new Error('Expected a commit item.');
+    }
+    expect(getSessionTranscriptItemKey(commitItem)).toBe(`commit:${commit.commitHash}`);
+    expect(getSessionTranscriptItemMessageId(commitItem)).toBeNull();
+    expect(items.at(-1)).toBe(commitItem);
+  });
+
+  it('deduplicates commits by hash and orders them by timestamp then hash', () => {
+    const user = userMessageWithTextAt('user-1', 1, 'prompt');
+    const assistant = assistantMessageForTurn('asst-1', 'user-1', 2);
+    const hashA = 'a'.repeat(40);
+    const hashB = 'b'.repeat(40);
+    const commits = [
+      makeCommit({ commitHash: hashB, committedAt: '2026-01-02T00:00:00.000Z' }),
+      makeCommit({ commitHash: hashA, committedAt: '2026-01-01T00:00:00.000Z' }),
+      makeCommit({ commitHash: hashA, committedAt: '2026-01-03T00:00:00.000Z' }),
+    ];
+
+    const items = mergeSessionTranscript([user, assistant], [], { commits });
+    expect(transcriptCommitHashes(items)).toEqual([hashA, hashB]);
+  });
+
+  it('anchors a user-addressed commit to the last completed assistant of the turn', () => {
+    const user = userMessageWithTextAt('user-1', 1, 'prompt');
+    const first = assistantMessageForTurn('asst-1', 'user-1', 2);
+    const second = assistantMessageForTurn('asst-2', 'user-1', 3);
+    const commit = makeCommit({
+      commitHash: 'c'.repeat(40),
+      messageId: 'user-1',
+      userMessageId: 'user-1',
+    });
+
+    const items = mergeSessionTranscript([user, first, second], [], { commits: [commit] });
+    const order = items.map(item => {
+      if (item.type === 'message') {
+        return item.message.info.id;
+      }
+      return item.type === 'commit' ? `commit:${item.commit.commitHash}` : item.type;
+    });
+    expect(order).toEqual(['user-1', 'asst-1', 'asst-2', `commit:${commit.commitHash}`]);
+  });
+
+  it('does not anchor a user-addressed commit into an incomplete assistant turn', () => {
+    const user = userMessageWithTextAt('user-1', 1, 'prompt');
+    const incomplete = assistantMessageForTurn('asst-1', 'user-1');
+    const commit = makeCommit({
+      commitHash: 'd'.repeat(40),
+      messageId: 'user-1',
+      userMessageId: 'user-1',
+    });
+
+    expect(
+      transcriptCommitHashes(mergeSessionTranscript([user, incomplete], [], { commits: [commit] }))
+    ).toEqual([]);
+  });
+
+  it('keeps a commit only when its anchor names an assistant or matching user turn', () => {
+    const user = userMessageWithTextAt('user-1', 1, 'prompt');
+    const assistant = assistantMessageForTurn('asst-1', 'user-1', 2);
+    const directAssistantCommit = makeCommit({
+      commitHash: 'e'.repeat(40),
+      messageId: 'asst-1',
+      userMessageId: 'user-1',
+    });
+    const unmatchedCommit = makeCommit({
+      commitHash: 'f'.repeat(40),
+      messageId: 'other',
+      userMessageId: 'user-1',
+    });
+
+    expect(
+      transcriptCommitHashes(
+        mergeSessionTranscript([user, assistant], [], {
+          commits: [directAssistantCommit, unmatchedCommit],
+        })
+      )
+    ).toEqual([directAssistantCommit.commitHash]);
   });
 });

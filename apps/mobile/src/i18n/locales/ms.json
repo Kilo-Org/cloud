@@ -3035,6 +3035,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Diteruskan secara automatik",
+      "interrupted": "Respons sebelumnya terganggu.",
+      "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "outputLimit": "Respons mencapai had token output."
+    },
+    "worktreeReviewMessage": {
+      "title": "Maklum balas semakan kod",
+      "accessibilityLabel": "Maklum balas semakan kod, {{summary}}",
+      "fileCount": "{{count}} fail",
+      "commentCount": "{{count}} komen",
+      "detailsTitle": "Maklum balas semakan kod ({{total}})",
+      "readOnlyDescription": "Butiran bacaan sahaja daripada semakan yang dihantar kepada ejen.",
+      "overallComment": "Komen keseluruhan",
+      "singleLine": "Baris {{line}}",
+      "lineRange": "Baris {{start}}–{{end}}",
+      "fileCount_other": "{{count}} fail",
+      "commentCount_other": "{{count}} komen"
+    },
+    "commitCard": {
+      "openAccessibility": "Butiran komit {{hash}}",
+      "emptySubject": "Subjek komit kosong",
+      "emptyMessage": "Mesej komit kosong",
+      "detailsTitle": "Komit {{hash}}",
+      "messageTruncated": "Mesej dipotong.",
+      "copyHash": "Salin hash komit",
+      "notPushed": "Belum di-push",
+      "pushed": "Sudah di-push",
+      "pushUnknown": "Status push tidak diketahui"
     }
   },
   "bootstrap": {

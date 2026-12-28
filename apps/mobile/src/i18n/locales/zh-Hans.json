@@ -2494,6 +2494,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复已中断。",
+      "restarted": "代理运行期间服务器已重启。",
+      "outputLimit": "回复已达到输出 token 上限。"
+    },
+    "worktreeReviewMessage": {
+      "title": "代码审查反馈",
+      "accessibilityLabel": "代码审查反馈，{{summary}}",
+      "fileCount": "{{count}} 个文件",
+      "commentCount": "{{count}} 条评论",
+      "detailsTitle": "代码审查反馈（{{total}}）",
+      "readOnlyDescription": "发送给代理的审查的只读详情。",
+      "overallComment": "总体评论",
+      "singleLine": "第 {{line}} 行",
+      "lineRange": "第 {{start}}–{{end}} 行",
+      "fileCount_other": "{{count}} 个文件",
+      "commentCount_other": "{{count}} 条评论"
+    },
+    "commitCard": {
+      "openAccessibility": "提交 {{hash}} 详情",
+      "emptySubject": "提交主题为空",
+      "emptyMessage": "提交信息为空",
+      "detailsTitle": "提交 {{hash}}",
+      "messageTruncated": "消息已截断。",
+      "copyHash": "复制提交哈希",
+      "notPushed": "未推送",
+      "pushed": "已推送",
+      "pushUnknown": "推送状态未知"
     }
   },
   "bootstrap": {

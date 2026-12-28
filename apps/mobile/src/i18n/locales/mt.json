@@ -3272,6 +3272,44 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "runtimeContinuation": {
+      "title": "Tkompla awtomatikament",
+      "interrupted": "It-tweġiba ta' qabel ġiet interrotta.",
+      "restarted": "Is-server reġa' nbeda waqt li l-aġent kien qed jaħdem.",
+      "outputLimit": "It-tweġiba laħqet il-limitu ta' tokens tal-output."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback tar-reviżjoni tal-kodiċi",
+      "accessibilityLabel": "Feedback tar-reviżjoni tal-kodiċi, {{summary}}",
+      "fileCount": "{{count}} fajls",
+      "commentCount": "{{count}} kummenti",
+      "detailsTitle": "Feedback tar-reviżjoni tal-kodiċi ({{total}})",
+      "readOnlyDescription": "Dettalji għall-qari biss mir-reviżjoni mibgħuta lill-aġent.",
+      "overallComment": "Kumment ġenerali",
+      "singleLine": "Linja {{line}}",
+      "lineRange": "Linji {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fajl",
+      "fileCount_two": "{{count}} fajls",
+      "fileCount_few": "{{count}} fajls",
+      "fileCount_many": "{{count}} fajls",
+      "fileCount_other": "{{count}} fajls",
+      "commentCount_one": "{{count}} kumment",
+      "commentCount_two": "{{count}} kummenti",
+      "commentCount_few": "{{count}} kummenti",
+      "commentCount_many": "{{count}} kummenti",
+      "commentCount_other": "{{count}} kummenti"
+    },
+    "commitCard": {
+      "openAccessibility": "Dettalji tar-reġistrazzjoni {{hash}}",
+      "emptySubject": "Suġġett tar-reġistrazzjoni vojt",
+      "emptyMessage": "Messaġġ tar-reġistrazzjoni vojt",
+      "detailsTitle": "Reġistrazzjoni {{hash}}",
+      "messageTruncated": "Il-messaġġ ġie maqtugħ.",
+      "copyHash": "Ikkopja l-hash tar-reġistrazzjoni",
+      "notPushed": "Mhux imbuttat",
+      "pushed": "Imbuttat",
+      "pushUnknown": "L-istat tal-push mhux magħruf"
     }
   },
   "bootstrap": {

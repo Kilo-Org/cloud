@@ -359,13 +359,12 @@ export function redirectSystemPath({
     }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
-    const usageFiltersFixture =
+    const usageFilters =
       /(?:^|\/)dev\/usage-filters-fixture\/(filtered|sheet-happy|sheet-empty|sheet-loading|sheet-error)\/?$/.exec(
         path
       );
-    if (usageFiltersFixture) {
-      return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (usageFilters) return `/(auth)/usage-filters-fixture?state=${usageFilters[1]}`;
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =
@@ -386,13 +385,12 @@ export function redirectSystemPath({
     if (designGateFixture) return designGateFixture;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
-    const sessionChangesReviewFixture =
+    const review =
       /(?:^|\/)dev\/session-changes-review-fixture\/(happy|verifying|unapplied|unverified)\/?$/.exec(
         path
       );
-    if (sessionChangesReviewFixture) {
-      return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (review) return `/(auth)/session-changes-review-fixture?state=${review[1]}`;
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =
@@ -402,6 +400,12 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only transcript cards (`kiloapp:///dev/transcript-cards-fixture/<state>`).
+    const cards = /(?:^|\/)dev\/transcript-cards-fixture\/(review|commit|continuation)\/?$/.exec(
+      path
+    );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (cards) return `/(auth)/transcript-cards-fixture?state=${cards[1]}`;
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
   }

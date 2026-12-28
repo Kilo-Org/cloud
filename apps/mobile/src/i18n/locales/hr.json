@@ -3150,6 +3150,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni je odgovor prekinut.",
+      "restarted": "Poslužitelj se ponovno pokrenuo dok je agent radio.",
+      "outputLimit": "Odgovor je dosegnuo ograničenje izlaznih tokena."
+    },
+    "worktreeReviewMessage": {
+      "title": "Povratne informacije o pregledu koda",
+      "accessibilityLabel": "Povratne informacije o pregledu koda, {{summary}}",
+      "fileCount": "{{count}} datoteka",
+      "commentCount": "{{count}} komentara",
+      "detailsTitle": "Povratne informacije o pregledu koda ({{total}})",
+      "readOnlyDescription": "Pojedinosti samo za čitanje iz pregleda poslanog agentu.",
+      "overallComment": "Opći komentar",
+      "singleLine": "Redak {{line}}",
+      "lineRange": "Retci {{start}}–{{end}}",
+      "fileCount_one": "{{count}} datoteka",
+      "fileCount_few": "{{count}} datoteke",
+      "fileCount_other": "{{count}} datoteka",
+      "commentCount_one": "{{count}} komentar",
+      "commentCount_few": "{{count}} komentara",
+      "commentCount_other": "{{count}} komentara"
+    },
+    "commitCard": {
+      "openAccessibility": "Pojedinosti commita {{hash}}",
+      "emptySubject": "Prazan naslov commita",
+      "emptyMessage": "Prazna poruka commita",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Poruka je skraćena.",
+      "copyHash": "Kopiraj hash commita",
+      "notPushed": "Nije pushano",
+      "pushed": "Pushano",
+      "pushUnknown": "Status pushanja nepoznat"
     }
   },
   "bootstrap": {

@@ -3039,6 +3039,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ရလဒ်ကို ဖြတ်တောက်ထားပါသည်။"
+    },
+    "runtimeContinuation": {
+      "title": "အလိုအလျောက် ဆက်လုပ်ထားသည်",
+      "interrupted": "ယခင်ဖြေကြားချက်ကို ကြားဖြတ်ခံခဲ့ရပါသည်။",
+      "restarted": "အေးဂျင့် အလုပ်လုပ်နေစဉ် ဆာဗာ ပြန်လည်စတင်ခဲ့ပါသည်။",
+      "outputLimit": "ဖြေကြားချက်သည် ထွက်ရှိမှု တိုကင် ကန့်သတ်ချက်သို့ ရောက်ရှိသွားပါသည်။"
+    },
+    "worktreeReviewMessage": {
+      "title": "ကုဒ်ပြန်လည်သုံးသပ်မှု တုံ့ပြန်ချက်",
+      "accessibilityLabel": "ကုဒ်ပြန်လည်သုံးသပ်မှု တုံ့ပြန်ချက်၊ {{summary}}",
+      "fileCount": "ဖိုင် {{count}} ခု",
+      "commentCount": "မှတ်ချက် {{count}} ခု",
+      "detailsTitle": "ကုဒ်ပြန်လည်သုံးသပ်မှု တုံ့ပြန်ချက် ({{total}})",
+      "readOnlyDescription": "အေးဂျင့်ထံ ပို့ထားသော ပြန်လည်သုံးသပ်ချက်မှ ဖတ်ရှုရုံသာ အသေးစိတ်အချက်အလက်များ။",
+      "overallComment": "ခြုံငုံမှတ်ချက်",
+      "singleLine": "စာကြောင်း {{line}}",
+      "lineRange": "စာကြောင်း {{start}}–{{end}}",
+      "fileCount_other": "ဖိုင် {{count}} ခု",
+      "commentCount_other": "မှတ်ချက် {{count}} ခု"
+    },
+    "commitCard": {
+      "openAccessibility": "မှတ်တမ်းတင်မှု {{hash}} အသေးစိတ်",
+      "emptySubject": "မှတ်တမ်းတင်မှု ခေါင်းစဉ် အလွတ်",
+      "emptyMessage": "မှတ်တမ်းတင်မှု မက်ဆေ့ခ်ျ အလွတ်",
+      "detailsTitle": "မှတ်တမ်းတင်မှု {{hash}}",
+      "messageTruncated": "မက်ဆေ့ခ်ျကို ဖြတ်တောက်ထားပါသည်။",
+      "copyHash": "မှတ်တမ်းတင်မှု hash ကူးယူပါ",
+      "notPushed": "push မလုပ်ရသေးပါ",
+      "pushed": "push လုပ်ပြီး",
+      "pushUnknown": "push အခြေအနေ မသိရပါ"
     }
   },
   "bootstrap": {

@@ -46,6 +46,7 @@ type MarkdownEnrichedProps = {
   palette: MarkdownPalette;
   /** Base direction of the document body; see `MarkdownTextProps`. */
   documentDirection?: 'ltr';
+  compactHeadings?: boolean;
   selectable: boolean;
   onLongPressLink?: MarkdownLinkLongPressHandler;
   onPressLink?: MarkdownLinkPressHandler;
@@ -56,10 +57,10 @@ const CODE_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 const BODY_LINE_HEIGHT = 24;
 
-function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
+function enrichedStyle(palette: MarkdownPalette, compactHeadings: boolean): MarkdownStyle {
   const { textColor, mutedTextColor, codeBackground, borderColor } = palette;
   const half = palette.codeTokenScheme === 'onLight' ? 'light' : 'dark';
-  const headings = getMarkdownHeadingStyles(palette);
+  const headings = getMarkdownHeadingStyles(palette, compactHeadings);
   // The native renderer resolves each paragraph's direction from its first
   // strong character. That is the rule for markdown, which is always copy the
   // app did not write: an English reply keeps its left edge and the punctuation
@@ -170,6 +171,7 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   value: source,
   palette,
   documentDirection,
+  compactHeadings = false,
   selectable,
   onLongPressLink,
   onPressLink,
@@ -179,7 +181,10 @@ export const MarkdownEnriched = memo(function MarkdownEnriched({
   const [viewer, setViewer] = useState<{ uri: string; filename: string } | null>(null);
   // Markdown is always copy the app did not write, so every block keeps the
   // renderer's own per-paragraph direction (`enrichedStyle`).
-  const markdownStyle = useMemo(() => enrichedStyle(palette), [palette]);
+  const markdownStyle = useMemo(
+    () => enrichedStyle(palette, compactHeadings),
+    [palette, compactHeadings]
+  );
   // The renderer's own screen-reader strings (table rows, list items,
   // blockquotes, math, and the iOS rotor) so a translation is spoken in the
   // app language instead of the library's English default. `t` changes

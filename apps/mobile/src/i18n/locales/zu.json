@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "runtimeContinuation": {
+      "title": "Kuqhubekile ngokuzenzakalela",
+      "interrupted": "Impendulo edlule yaphazanyiswa.",
+      "restarted": "Iseva iphinde yaqala ngenkathi i-agent isebenza.",
+      "outputLimit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
+    },
+    "worktreeReviewMessage": {
+      "title": "Impendulo yokubuyekezwa kwekhodi",
+      "accessibilityLabel": "Impendulo yokubuyekezwa kwekhodi, {{summary}}",
+      "fileCount": "{{count}} amafayela",
+      "commentCount": "{{count}} amazwana",
+      "detailsTitle": "Impendulo yokubuyekezwa kwekhodi ({{total}})",
+      "readOnlyDescription": "Imininingwane engafundwa kuphela evela ekubuyekezweni ethunyelwe ku-agent.",
+      "overallComment": "Amazwana jikelele",
+      "singleLine": "Umugqa {{line}}",
+      "lineRange": "Imigqa {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ifayela",
+      "fileCount_other": "{{count}} amafayela",
+      "commentCount_one": "{{count}} izwana",
+      "commentCount_other": "{{count}} amazwana"
+    },
+    "commitCard": {
+      "openAccessibility": "Imininingwane yokuqopha {{hash}}",
+      "emptySubject": "Isihloko sokuqopha esingenalutho",
+      "emptyMessage": "Umlayezo wokuqopha ongenalutho",
+      "detailsTitle": "Ukuqopha {{hash}}",
+      "messageTruncated": "Umlayezo unqunyiwe.",
+      "copyHash": "Kopisha ihashi yokuqopha",
+      "notPushed": "Akukapushwa",
+      "pushed": "Kupushwe",
+      "pushUnknown": "Isimo sokupushwa asaziwa"
     }
   },
   "bootstrap": {

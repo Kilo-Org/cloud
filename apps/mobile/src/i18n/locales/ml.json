@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ഫലം വെട്ടിച്ചുരുക്കി."
+    },
+    "runtimeContinuation": {
+      "title": "സ്വയമേവ തുടർന്നു",
+      "interrupted": "മുമ്പത്തെ പ്രതികരണം തടസ്സപ്പെട്ടു.",
+      "restarted": "ഏജന്റ് പ്രവർത്തിക്കുന്നതിനിടയിൽ സെർവർ പുനരാരംഭിച്ചു.",
+      "outputLimit": "പ്രതികരണം ഔട്ട്പുട്ട് ടോക്കൺ പരിധിയിലെത്തി."
+    },
+    "worktreeReviewMessage": {
+      "title": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്",
+      "accessibilityLabel": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക്, {{summary}}",
+      "fileCount": "{{count}} ഫയലുകൾ",
+      "commentCount": "{{count}} അഭിപ്രായങ്ങൾ",
+      "detailsTitle": "കോഡ് റിവ്യൂ ഫീഡ്ബാക്ക് ({{total}})",
+      "readOnlyDescription": "ഏജന്റിന് അയച്ച റിവ്യൂവിൽ നിന്നുള്ള വായിക്കാൻ മാത്രമുള്ള വിശദാംശങ്ങൾ.",
+      "overallComment": "മൊത്തത്തിലുള്ള അഭിപ്രായം",
+      "singleLine": "വരി {{line}}",
+      "lineRange": "വരികൾ {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ഫയൽ",
+      "fileCount_other": "{{count}} ഫയലുകൾ",
+      "commentCount_one": "{{count}} അഭിപ്രായം",
+      "commentCount_other": "{{count}} അഭിപ്രായങ്ങൾ"
+    },
+    "commitCard": {
+      "openAccessibility": "കമ്മിറ്റ് {{hash}} വിശദാംശങ്ങൾ",
+      "emptySubject": "ശൂന്യമായ കമ്മിറ്റ് വിഷയം",
+      "emptyMessage": "ശൂന്യമായ കമ്മിറ്റ് സന്ദേശം",
+      "detailsTitle": "കമ്മിറ്റ് {{hash}}",
+      "messageTruncated": "സന്ദേശം വെട്ടിച്ചുരുക്കി.",
+      "copyHash": "കമ്മിറ്റ് ഹാഷ് പകർത്തുക",
+      "notPushed": "പുഷ് ചെയ്തിട്ടില്ല",
+      "pushed": "പുഷ് ചെയ്തു",
+      "pushUnknown": "പുഷ് നില അജ്ഞാതമാണ്"
     }
   },
   "bootstrap": {

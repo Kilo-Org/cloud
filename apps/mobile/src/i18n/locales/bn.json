@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "runtimeContinuation": {
+      "title": "স্বয়ংক্রিয়ভাবে চালিয়ে যাওয়া হয়েছে",
+      "interrupted": "আগের উত্তরটি বাধাগ্রস্ত হয়েছিল।",
+      "restarted": "এজেন্ট কাজ করার সময় সার্ভার পুনরায় চালু হয়েছে।",
+      "outputLimit": "উত্তরটি আউটপুট টোকেন সীমায় পৌঁছেছে।"
+    },
+    "worktreeReviewMessage": {
+      "title": "কোড রিভিউয়ের মতামত",
+      "accessibilityLabel": "কোড রিভিউয়ের মতামত, {{summary}}",
+      "fileCount": "{{count}}টি ফাইল",
+      "commentCount": "{{count}}টি মন্তব্য",
+      "detailsTitle": "কোড রিভিউয়ের মতামত ({{total}})",
+      "readOnlyDescription": "এজেন্টকে পাঠানো রিভিউয়ের বিস্তারিত শুধু পড়া যায়।",
+      "overallComment": "সামগ্রিক মন্তব্য",
+      "singleLine": "লাইন {{line}}",
+      "lineRange": "লাইন {{start}}–{{end}}",
+      "fileCount_one": "{{count}}টি ফাইল",
+      "fileCount_other": "{{count}}টি ফাইল",
+      "commentCount_one": "{{count}}টি মন্তব্য",
+      "commentCount_other": "{{count}}টি মন্তব্য"
+    },
+    "commitCard": {
+      "openAccessibility": "কমিট {{hash}}-এর বিস্তারিত",
+      "emptySubject": "কমিটের বিষয় খালি",
+      "emptyMessage": "কমিটের বার্তা খালি",
+      "detailsTitle": "কমিট {{hash}}",
+      "messageTruncated": "বার্তা সংক্ষিপ্ত করা হয়েছে।",
+      "copyHash": "কমিট হ্যাশ কপি করুন",
+      "notPushed": "পুশ করা হয়নি",
+      "pushed": "পুশ করা হয়েছে",
+      "pushUnknown": "পুশের অবস্থা অজানা"
     }
   },
   "bootstrap": {

@@ -3272,6 +3272,44 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "runtimeContinuation": {
+      "title": "Leanadh ar aghaidh go huathoibríoch",
+      "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
+      "restarted": "Atosaíodh an freastalaí agus an gníomhaire ag obair.",
+      "outputLimit": "Shroich an freagra an teorainn de chomharthaí aschuir."
+    },
+    "worktreeReviewMessage": {
+      "title": "Aiseolas athbhreithnithe cóid",
+      "accessibilityLabel": "Aiseolas athbhreithnithe cóid, {{summary}}",
+      "fileCount": "{{count}} comhad",
+      "commentCount": "{{count}} trácht",
+      "detailsTitle": "Aiseolas athbhreithnithe cóid ({{total}})",
+      "readOnlyDescription": "Sonraí inléite amháin ón athbhreithniú a seoladh chuig an ngníomhaire.",
+      "overallComment": "Trácht foriomlán",
+      "singleLine": "Líne {{line}}",
+      "lineRange": "Línte {{start}}–{{end}}",
+      "fileCount_one": "{{count}} comhad",
+      "fileCount_two": "{{count}} chomhad",
+      "fileCount_few": "{{count}} chomhad",
+      "fileCount_many": "{{count}} gcomhad",
+      "fileCount_other": "{{count}} comhad",
+      "commentCount_one": "{{count}} trácht",
+      "commentCount_two": "{{count}} thrácht",
+      "commentCount_few": "{{count}} thrácht",
+      "commentCount_many": "{{count}} dtrácht",
+      "commentCount_other": "{{count}} trácht"
+    },
+    "commitCard": {
+      "openAccessibility": "Sonraí tiomnaithe {{hash}}",
+      "emptySubject": "Ábhar tiomnaithe folamh",
+      "emptyMessage": "Teachtaireacht tiomnaithe folamh",
+      "detailsTitle": "Tiomnú {{hash}}",
+      "messageTruncated": "Teachtaireacht gearrtha.",
+      "copyHash": "Cóipeáil hais an tiomnaithe",
+      "notPushed": "Níor brúdh",
+      "pushed": "Brúite",
+      "pushUnknown": "Stádas brúite anaithnid"
     }
   },
   "bootstrap": {

@@ -2527,6 +2527,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "runtimeContinuation": {
+      "title": "Tự động tiếp tục",
+      "interrupted": "Phản hồi trước đã bị gián đoạn.",
+      "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
+      "outputLimit": "Phản hồi đã đạt giới hạn token đầu ra."
+    },
+    "worktreeReviewMessage": {
+      "title": "Phản hồi đánh giá mã",
+      "accessibilityLabel": "Phản hồi đánh giá mã, {{summary}}",
+      "fileCount": "{{count}} tệp",
+      "commentCount": "{{count}} nhận xét",
+      "detailsTitle": "Phản hồi đánh giá mã ({{total}})",
+      "readOnlyDescription": "Chi tiết chỉ đọc từ bản đánh giá đã gửi cho tác nhân.",
+      "overallComment": "Nhận xét tổng quát",
+      "singleLine": "Dòng {{line}}",
+      "lineRange": "Dòng {{start}}–{{end}}",
+      "fileCount_other": "{{count}} tệp",
+      "commentCount_other": "{{count}} nhận xét",
+      "fileCount_one": "{{count}} tệp",
+      "commentCount_one": "{{count}} nhận xét"
+    },
+    "commitCard": {
+      "openAccessibility": "Chi tiết commit {{hash}}",
+      "emptySubject": "Chủ đề commit trống",
+      "emptyMessage": "Nội dung commit trống",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Thông điệp đã bị cắt ngắn.",
+      "copyHash": "Sao chép mã băm commit",
+      "notPushed": "Chưa đẩy lên",
+      "pushed": "Đã đẩy lên",
+      "pushUnknown": "Không rõ trạng thái đẩy lên"
     }
   },
   "bootstrap": {

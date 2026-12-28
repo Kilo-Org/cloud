@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "runtimeContinuation": {
+      "title": "خودکار طور پر جاری رہا",
+      "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "restarted": "ایجنٹ کے کام کرتے وقت سرور دوبارہ شروع ہو گیا۔",
+      "outputLimit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
+    },
+    "worktreeReviewMessage": {
+      "title": "کوڈ ریویو فیڈبیک",
+      "accessibilityLabel": "کوڈ ریویو فیڈبیک، {{summary}}",
+      "fileCount": "{{count}} فائلیں",
+      "commentCount": "{{count}} تبصرے",
+      "detailsTitle": "کوڈ ریویو فیڈبیک ({{total}})",
+      "readOnlyDescription": "ایجنٹ کو بھیجے گئے ریویو کی صرف پڑھنے کے قابل تفصیلات۔",
+      "overallComment": "مجموعی تبصرہ",
+      "singleLine": "لائن {{line}}",
+      "lineRange": "لائنیں {{start}}–{{end}}",
+      "fileCount_one": "{{count}} فائل",
+      "fileCount_other": "{{count}} فائلیں",
+      "commentCount_one": "{{count}} تبصرہ",
+      "commentCount_other": "{{count}} تبصرے"
+    },
+    "commitCard": {
+      "openAccessibility": "کمٹ {{hash}} کی تفصیلات",
+      "emptySubject": "کمٹ کا عنوان خالی ہے",
+      "emptyMessage": "کمٹ کا پیغام خالی ہے",
+      "detailsTitle": "کمٹ {{hash}}",
+      "messageTruncated": "پیغام کاٹ دیا گیا ہے۔",
+      "copyHash": "کمٹ ہیش کاپی کریں",
+      "notPushed": "پش نہیں کیا گیا",
+      "pushed": "پش کیا گیا",
+      "pushUnknown": "پش کی حیثیت معلوم نہیں"
     }
   },
   "bootstrap": {

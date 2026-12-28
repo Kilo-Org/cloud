@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "runtimeContinuation": {
+      "title": "Vazhdoi automatikisht",
+      "interrupted": "Përgjigjja e mëparshme u ndërpre.",
+      "restarted": "Serveri u rinis ndërsa agjenti po punonte.",
+      "outputLimit": "Përgjigjja arriti kufirin e tokenëve të daljes."
+    },
+    "worktreeReviewMessage": {
+      "title": "Komente të rishikimit të kodit",
+      "accessibilityLabel": "Komente të rishikimit të kodit, {{summary}}",
+      "fileCount": "{{count}} skedarë",
+      "commentCount": "{{count}} komente",
+      "detailsTitle": "Komente të rishikimit të kodit ({{total}})",
+      "readOnlyDescription": "Detaje vetëm për lexim nga rishikimi i dërguar agjentit.",
+      "overallComment": "Koment i përgjithshëm",
+      "singleLine": "Rreshti {{line}}",
+      "lineRange": "Rreshtat {{start}}–{{end}}",
+      "fileCount_one": "{{count}} skedar",
+      "fileCount_other": "{{count}} skedarë",
+      "commentCount_one": "{{count}} koment",
+      "commentCount_other": "{{count}} komente"
+    },
+    "commitCard": {
+      "openAccessibility": "Detajet e regjistrimit {{hash}}",
+      "emptySubject": "Subjekti i regjistrimit është bosh",
+      "emptyMessage": "Mesazhi i regjistrimit është bosh",
+      "detailsTitle": "Regjistrimi {{hash}}",
+      "messageTruncated": "Mesazhi u shkurtua.",
+      "copyHash": "Kopjo hash-in e regjistrimit",
+      "notPushed": "Nuk është dërguar",
+      "pushed": "U dërgua",
+      "pushUnknown": "Statusi i dërgimit është i panjohur"
     }
   },
   "bootstrap": {

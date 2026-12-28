@@ -51,7 +51,7 @@ export type RenderPartFn = (props: {
   onOpenChildSession?: OpenChildSession;
 }) => ReactNode;
 
-export type OpenChildSession = (sessionId: KiloSessionId, title: string) => void;
+export type OpenChildSession = (sessionId: KiloSessionId, title: string, resumeAt?: string) => void;
 
 type ChildSessionSectionProps = {
   part: ToolPart;

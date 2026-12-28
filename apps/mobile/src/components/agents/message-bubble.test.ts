@@ -7,11 +7,16 @@ import {
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 import { readKilo2Messages } from '@kilocode/cloud-agent-sdk/kilo2-source-messages';
+import {
+  createWorktreeReviewAnchorFromPatch,
+  serializeWorktreeReview,
+} from '@kilocode/app-shared/worktree-review';
 import type * as React from 'react';
 
 import type * as PartTypes from './part-types';
 import { type MessageDeliveryStatement } from './message-failure-state';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import {
   assistantMessage,
   findElementByType,
@@ -135,6 +140,12 @@ vi.mock('./part-renderer', () => ({
 }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({
   PreparationGroup: 'PreparationGroup',
@@ -1456,6 +1467,183 @@ describe('MessageBubble child session callbacks', () => {
     } finally {
       vi.mocked(isTextPart).mockReturnValue(false);
     }
+  });
+});
+
+function worktreeReviewPrompt(): string {
+  const capture = {
+    userId: 'user-one',
+    organizationId: undefined,
+    workspaceScope: 'worktree:one',
+    sourceCloudAgentSessionId: 'workspace_fixture',
+    revision: 1,
+    capturedAt: '2026-11-12T10:00:00.000Z',
+    comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+  };
+  const patch = [
+    'diff --git a/src/app.ts b/src/app.ts',
+    '--- a/src/app.ts',
+    '+++ b/src/app.ts',
+    '@@ -1,2 +1,3 @@',
+    ' const a = 1;',
+    '-const b = 2;',
+    '+const b = 3;',
+    '',
+  ].join('\n');
+  const anchored = createWorktreeReviewAnchorFromPatch({
+    capture,
+    path: 'src/app.ts',
+    patch,
+    line: { side: 'additions', lineNumber: 2 },
+  });
+  if (!anchored.ok) {
+    throw new Error(anchored.error);
+  }
+  const serialized = serializeWorktreeReview(
+    [{ id: 'comment-one', anchor: anchored.value, text: 'Keep this guarded.' }],
+    { overall: 'Overall review feedback' }
+  );
+  if (!serialized.ok) {
+    throw new Error(serialized.error);
+  }
+  return serialized.value;
+}
+
+function worktreeReviewMessage(id: string): StoredMessage {
+  const message = userMessage(id);
+  message.parts = [
+    {
+      id: `${id}-text`,
+      sessionID: 'ses_1',
+      messageID: id,
+      type: 'text',
+      text: worktreeReviewPrompt(),
+    },
+  ] as typeof message.parts;
+  return message;
+}
+
+function continuationMessage(
+  id: string,
+  text: string,
+  options: { messageSynthetic?: boolean; partSynthetic?: boolean } = {}
+): StoredMessage {
+  const base = userMessage(id);
+  const info =
+    options.messageSynthetic === true && base.info.role === 'user'
+      ? { ...base.info, synthetic: true }
+      : base.info;
+  return {
+    info,
+    parts: [
+      {
+        id: `${id}-text`,
+        sessionID: 'ses_1',
+        messageID: id,
+        type: 'text',
+        text,
+        ...(options.partSynthetic === true ? { synthetic: true } : {}),
+      },
+    ],
+  };
+}
+
+async function withRealTextParts<T>(run: () => Promise<T>): Promise<T> {
+  const actual = await vi.importActual<typeof PartTypes>('./part-types');
+  const { isTextPart } = await import('./part-types');
+  vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+  try {
+    return await run();
+  } finally {
+    vi.mocked(isTextPart).mockReturnValue(false);
+  }
+}
+
+describe('MessageBubble transcript cards', () => {
+  it('renders a worktree review prompt as a review card instead of the user bubble', async () => {
+    await withRealTextParts(async () => {
+      const tree = await renderBubbleWithHandlers(worktreeReviewMessage('m-review-card'));
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+      const { ChatMarkdownText: MockMarkdown } = await import('./chat-markdown-text');
+
+      const card = findElementByType(tree, 'WorktreeReviewMessageCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.review).toMatchObject({
+        overall: 'Overall review feedback',
+        comments: [{ id: 'comment-one', text: 'Keep this guarded.' }],
+      });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+      expect(findElementByTypeFn(tree, MockMarkdown)).toBeNull();
+    });
+  });
+
+  it('keeps a malformed worktree review prompt inside the standard user bubble', async () => {
+    await withRealTextParts(async () => {
+      const message = userMessage('m-review-invalid');
+      message.parts = [
+        {
+          id: 'm-review-invalid-text',
+          sessionID: 'ses_1',
+          messageID: 'm-review-invalid',
+          type: 'text',
+          text: 'Please address the following worktree review feedback\n\n{not json',
+        },
+      ] as typeof message.parts;
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'WorktreeReviewMessageCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    });
+  });
+
+  it('renders a confirmed synthetic runtime continuation as a status card', async () => {
+    await withRealTextParts(async () => {
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-continuation-card', RUNTIME_CONTINUATION_PROMPTS['output-limit'], {
+          partSynthetic: true,
+        })
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'RuntimeContinuationCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.continuation).toEqual({
+        reason: 'output-limit',
+        text: RUNTIME_CONTINUATION_PROMPTS['output-limit'],
+      });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+      expect(
+        findText(tree, text => text.includes(RUNTIME_CONTINUATION_PROMPTS['output-limit']))
+      ).toBe(false);
+    });
+  });
+
+  it('keeps a typed prompt matching a continuation string in the user bubble', async () => {
+    await withRealTextParts(async () => {
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-typed-continuation', RUNTIME_CONTINUATION_PROMPTS.interrupted)
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    });
+  });
+
+  it('keeps an unconfirmed optimistic continuation-like submission in the user bubble', async () => {
+    await withRealTextParts(async () => {
+      const tree = await renderBubbleWithHandlers(
+        continuationMessage('m-unconfirmed-continuation', RUNTIME_CONTINUATION_PROMPTS.restarted, {
+          messageSynthetic: true,
+          partSynthetic: true,
+        })
+      );
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    });
   });
 });
 

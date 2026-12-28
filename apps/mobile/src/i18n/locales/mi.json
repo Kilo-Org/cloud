@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "runtimeContinuation": {
+      "title": "Kua haere tonu mā te aunoa",
+      "interrupted": "I haukotia te urupare o mua.",
+      "restarted": "I whakaara anō te tūmau i te wā e mahi ana te kaiāwhina.",
+      "outputLimit": "Kua tae te urupare ki te rohe o ngā tākina putanga."
+    },
+    "worktreeReviewMessage": {
+      "title": "Urupare arotake waehere",
+      "accessibilityLabel": "Urupare arotake waehere, {{summary}}",
+      "fileCount": "{{count}} konae",
+      "commentCount": "{{count}} kōrero",
+      "detailsTitle": "Urupare arotake waehere ({{total}})",
+      "readOnlyDescription": "Ngā taipitopito pānui anake mai i te arotake i tukuna ki te kaiāwhina.",
+      "overallComment": "Kōrero whānui",
+      "singleLine": "Rārangi {{line}}",
+      "lineRange": "Ngā rārangi {{start}}–{{end}}",
+      "fileCount_one": "{{count}} konae",
+      "fileCount_other": "{{count}} konae",
+      "commentCount_one": "{{count}} kōrero",
+      "commentCount_other": "{{count}} kōrero"
+    },
+    "commitCard": {
+      "openAccessibility": "Ngā taipitopito o te whakapūmau {{hash}}",
+      "emptySubject": "Kāore he kaupapa whakapūmau",
+      "emptyMessage": "Kāore he karere whakapūmau",
+      "detailsTitle": "Whakapūmau {{hash}}",
+      "messageTruncated": "Kua poroa te karere.",
+      "copyHash": "Tāruatia te hash whakapūmau",
+      "notPushed": "Kāore anō i panaia",
+      "pushed": "Kua panaia",
+      "pushUnknown": "Kāore e mōhiotia te tūnga pana"
     }
   },
   "bootstrap": {

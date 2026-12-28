@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматты түрде жалғастырылды",
+      "interrupted": "Алдыңғы жауап үзілді.",
+      "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+      "outputLimit": "Жауап шығыс токендерінің шегіне жетті."
+    },
+    "worktreeReviewMessage": {
+      "title": "Код шолуы бойынша кері байланыс",
+      "accessibilityLabel": "Код шолуы бойынша кері байланыс, {{summary}}",
+      "fileCount": "{{count}} файл",
+      "commentCount": "{{count}} пікір",
+      "detailsTitle": "Код шолуы бойынша кері байланыс ({{total}})",
+      "readOnlyDescription": "Агентке жіберілген шолудың тек оқуға арналған мәліметтері.",
+      "overallComment": "Жалпы пікір",
+      "singleLine": "Жол {{line}}",
+      "lineRange": "Жолдар {{start}}–{{end}}",
+      "fileCount_one": "{{count}} файл",
+      "fileCount_other": "{{count}} файл",
+      "commentCount_one": "{{count}} пікір",
+      "commentCount_other": "{{count}} пікір"
+    },
+    "commitCard": {
+      "openAccessibility": "{{hash}} коммитінің мәліметтері",
+      "emptySubject": "Коммит тақырыбы бос",
+      "emptyMessage": "Коммит хабарламасы бос",
+      "detailsTitle": "Коммит {{hash}}",
+      "messageTruncated": "Хабарлама қысқартылды.",
+      "copyHash": "Коммит хешін көшіру",
+      "notPushed": "Push жасалмаған",
+      "pushed": "Push жасалған",
+      "pushUnknown": "Push күйі белгісіз"
     }
   },
   "bootstrap": {

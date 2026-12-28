@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "runtimeContinuation": {
+      "title": "بە شێوەیەکی خۆکار بەردەوام کرا",
+      "interrupted": "وەڵامی پێشوو پچڕا.",
+      "restarted": "سێرڤەرەکە دووبارە دەستپێکرایەوە لە کاتێکدا ئاژێنەکە کار دەکرد.",
+      "outputLimit": "وەڵامەکە گەیشتە سنووری تۆکنەکانی دەرچوون."
+    },
+    "worktreeReviewMessage": {
+      "title": "فیدباکی پێداچوونەوەی کۆد",
+      "accessibilityLabel": "فیدباکی پێداچوونەوەی کۆد، {{summary}}",
+      "fileCount": "{{count}} فایل",
+      "commentCount": "{{count}} کۆمێنت",
+      "detailsTitle": "فیدباکی پێداچوونەوەی کۆد ({{total}})",
+      "readOnlyDescription": "وردەکارییەکانی تەنها بۆ خوێندنەوە لەو پێداچوونەوەیەی کە بۆ ئاژێنەکە نێردراوە.",
+      "overallComment": "کۆمێنتی گشتی",
+      "singleLine": "هێڵی {{line}}",
+      "lineRange": "هێڵەکانی {{start}}–{{end}}",
+      "fileCount_one": "{{count}} فایل",
+      "fileCount_other": "{{count}} فایل",
+      "commentCount_one": "{{count}} کۆمێنت",
+      "commentCount_other": "{{count}} کۆمێنت"
+    },
+    "commitCard": {
+      "openAccessibility": "وردەکارییەکانی کۆمیت {{hash}}",
+      "emptySubject": "بابەتی کۆمیتی بەتاڵ",
+      "emptyMessage": "پەیامی کۆمیتی بەتاڵ",
+      "detailsTitle": "کۆمیت {{hash}}",
+      "messageTruncated": "پەیامەکە کورتکرایەوە.",
+      "copyHash": "کۆپیکردنی هاشی کۆمیت",
+      "notPushed": "نەپاڵنراوە",
+      "pushed": "پاڵنراوە",
+      "pushUnknown": "دۆخی پاڵکردن نەزانراوە"
     }
   },
   "bootstrap": {

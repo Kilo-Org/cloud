@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتوماتیک ډول دوام ورکړل شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "په داسې حال کې چې اجنټ کار کاوه، سرور بیا پیل شو.",
+      "outputLimit": "ځواب د وتلو ټوکن حد ته ورسېد."
+    },
+    "worktreeReviewMessage": {
+      "title": "د کوډ بیاکتنې نظرونه",
+      "accessibilityLabel": "د کوډ بیاکتنې نظرونه، {{summary}}",
+      "fileCount": "{{count}} فایلونه",
+      "commentCount": "{{count}} نظرونه",
+      "detailsTitle": "د کوډ بیاکتنې نظرونه ({{total}})",
+      "readOnlyDescription": "د اجنټ ته لېږل شوې بیاکتنې یوازې لوستل کېدونکي جزیات.",
+      "overallComment": "ټولیز نظر",
+      "singleLine": "کرښه {{line}}",
+      "lineRange": "کرښې {{start}}–{{end}}",
+      "fileCount_one": "{{count}} فایل",
+      "fileCount_other": "{{count}} فایلونه",
+      "commentCount_one": "{{count}} نظر",
+      "commentCount_other": "{{count}} نظرونه"
+    },
+    "commitCard": {
+      "openAccessibility": "د کمیټ {{hash}} جزیات",
+      "emptySubject": "د کمیټ خالي موضوع",
+      "emptyMessage": "د کمیټ خالي پیغام",
+      "detailsTitle": "کمیټ {{hash}}",
+      "messageTruncated": "پیغام لنډ شو.",
+      "copyHash": "د کمیټ هش کاپي کړئ",
+      "notPushed": "نه پش شوی",
+      "pushed": "پش شوی",
+      "pushUnknown": "د پش حالت نامعلوم دی"
     }
   },
   "bootstrap": {

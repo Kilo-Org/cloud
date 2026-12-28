@@ -2527,6 +2527,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord werd onderbroken.",
+      "restarted": "De server is opnieuw gestart terwijl de agent bezig was.",
+      "outputLimit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback op de code review",
+      "accessibilityLabel": "Feedback op de code review, {{summary}}",
+      "fileCount": "{{count}} bestanden",
+      "commentCount": "{{count}} opmerkingen",
+      "detailsTitle": "Feedback op de code review ({{total}})",
+      "readOnlyDescription": "Alleen-lezen details van de review die naar de agent is verzonden.",
+      "overallComment": "Algemene opmerking",
+      "singleLine": "Regel {{line}}",
+      "lineRange": "Regels {{start}}–{{end}}",
+      "fileCount_one": "{{count}} bestand",
+      "fileCount_other": "{{count}} bestanden",
+      "commentCount_one": "{{count}} opmerking",
+      "commentCount_other": "{{count}} opmerkingen"
+    },
+    "commitCard": {
+      "openAccessibility": "Details van commit {{hash}}",
+      "emptySubject": "Leeg commitonderwerp",
+      "emptyMessage": "Leeg commitbericht",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Bericht afgekapt.",
+      "copyHash": "Commit-hash kopiëren",
+      "notPushed": "Niet gepusht",
+      "pushed": "Gepusht",
+      "pushUnknown": "Pushstatus onbekend"
     }
   },
   "bootstrap": {

@@ -3150,6 +3150,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "S'ha continuat automàticament",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent treballava.",
+      "outputLimit": "La resposta ha arribat al límit de tokens de sortida."
+    },
+    "worktreeReviewMessage": {
+      "title": "Comentaris de la revisió de codi",
+      "accessibilityLabel": "Comentaris de la revisió de codi, {{summary}}",
+      "fileCount": "{{count}} fitxers",
+      "commentCount": "{{count}} comentaris",
+      "detailsTitle": "Comentaris de la revisió de codi ({{total}})",
+      "readOnlyDescription": "Detalls de només lectura de la revisió enviada a l'agent.",
+      "overallComment": "Comentari general",
+      "singleLine": "Línia {{line}}",
+      "lineRange": "Línies {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fitxer",
+      "fileCount_many": "{{count}} fitxers",
+      "fileCount_other": "{{count}} fitxers",
+      "commentCount_one": "{{count}} comentari",
+      "commentCount_many": "{{count}} comentaris",
+      "commentCount_other": "{{count}} comentaris"
+    },
+    "commitCard": {
+      "openAccessibility": "Detalls del commit {{hash}}",
+      "emptySubject": "Assumpte del commit buit",
+      "emptyMessage": "Missatge del commit buit",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Missatge truncat.",
+      "copyHash": "Copia el hash del commit",
+      "notPushed": "No enviat",
+      "pushed": "Enviat",
+      "pushUnknown": "Estat de l'enviament desconegut"
     }
   },
   "bootstrap": {

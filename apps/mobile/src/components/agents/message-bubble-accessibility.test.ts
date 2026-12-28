@@ -11,6 +11,7 @@ import {
   isActionsOverlayProps,
   userMessage,
 } from './message-bubble-test-utils';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 
 const clipboard = vi.hoisted(() => ({ text: '' }));
 vi.mock('react', async importOriginal => ({
@@ -55,6 +56,12 @@ vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' })
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
@@ -262,5 +269,43 @@ describe('MessageBubble failed message treatment', () => {
     expect(findElementByType(stopped, 'AlertCircle')).toBeNull();
     // Without a wired action the row states nothing, so no marker is drawn.
     expect(findElementByType(unexplained, 'AlertCircle')).toBeNull();
+  });
+});
+
+describe('MessageBubble transcript card accessibility', () => {
+  it('keeps long-press and copy actions on a runtime continuation status card', async () => {
+    const message = userMessage('continuation-card');
+    message.parts = [
+      {
+        id: 'continuation-card-text',
+        sessionID: 'ses_1',
+        messageID: message.info.id,
+        type: 'text',
+        text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        synthetic: true,
+      },
+    ];
+    const selected: StoredMessage[] = [];
+    const { MessageBubble } = await import('./message-bubble');
+    // eslint-disable-next-line new-cap
+    const tree = MessageBubble.type({
+      message,
+      onLongPressDetails: value => {
+        selected.push(value);
+      },
+    });
+    expect(findElementByType(tree, 'RuntimeContinuationCard')).not.toBeNull();
+    const host = findElementByType(tree, 'View', isActionsOverlayProps);
+    expect(host?.props.accessibilityHint).toBe('Long press for message details');
+    const exposed = host?.props.accessibilityActions as { name: string }[];
+    expect(exposed.map(action => action.name)).toEqual(['details', 'copy']);
+    clipboard.text = 'unchanged';
+    const invoke = host?.props.onAccessibilityAction as (
+      event: Pick<AccessibilityActionEvent, 'nativeEvent'>
+    ) => void;
+    invoke({ nativeEvent: { actionName: 'copy' } });
+    await Promise.resolve();
+    expect(clipboard.text).toBe(RUNTIME_CONTINUATION_PROMPTS.interrupted);
+    expect(selected).toEqual([]);
   });
 });

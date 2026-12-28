@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuouse automaticamente",
+      "interrupted": "A resposta anterior interrompeuse.",
+      "restarted": "O servidor reiniciouse mentres o axente estaba a traballar.",
+      "outputLimit": "A resposta acadou o límite de tokens de saída."
+    },
+    "worktreeReviewMessage": {
+      "title": "Comentarios da revisión do código",
+      "accessibilityLabel": "Comentarios da revisión do código, {{summary}}",
+      "fileCount": "{{count}} ficheiros",
+      "commentCount": "{{count}} comentarios",
+      "detailsTitle": "Comentarios da revisión do código ({{total}})",
+      "readOnlyDescription": "Detalles de só lectura da revisión enviada ao axente.",
+      "overallComment": "Comentario xeral",
+      "singleLine": "Liña {{line}}",
+      "lineRange": "Liñas {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ficheiro",
+      "fileCount_other": "{{count}} ficheiros",
+      "commentCount_one": "{{count}} comentario",
+      "commentCount_other": "{{count}} comentarios"
+    },
+    "commitCard": {
+      "openAccessibility": "Detalles da confirmación {{hash}}",
+      "emptySubject": "Asunto da confirmación baleiro",
+      "emptyMessage": "Mensaxe da confirmación baleira",
+      "detailsTitle": "Confirmación {{hash}}",
+      "messageTruncated": "Mensaxe truncada.",
+      "copyHash": "Copiar hash da confirmación",
+      "notPushed": "Non enviado",
+      "pushed": "Enviado",
+      "pushUnknown": "Estado de envío descoñecido"
     }
   },
   "bootstrap": {

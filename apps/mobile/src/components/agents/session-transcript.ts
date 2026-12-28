@@ -4,13 +4,17 @@ import {
   type MessageDeliveryState,
   type Part,
   type PreparationAttempt,
+  type SessionCommit,
   type StoredMessage,
   type ToolPart,
 } from '@kilocode/cloud-agent-sdk';
 
+import { parseTimestamp } from '@/lib/utils';
+
 import { isSameLocalDay, isValidTranscriptTime } from './message-time-label';
 import { messageRendersContent, partRendersContent } from './message-visibility';
 import {
+  memoizedCommitItem,
   memoizedMessageFragment,
   memoizedMessageItem,
   memoizedPreparationItem,
@@ -60,6 +64,9 @@ export function getSessionTranscriptItemKey(item: SessionTranscriptItem): string
   }
   if (item.type === 'preparation') {
     return `preparation:${item.attempt.id}`;
+  }
+  if (item.type === 'commit') {
+    return `commit:${item.commit.commitHash}`;
   }
   return item.id;
 }
@@ -129,10 +136,10 @@ export function getSessionTranscriptItemMessageId(item: SessionTranscriptItem): 
   if (item.type === 'message') {
     return item.message.info.id;
   }
-  if (item.type === 'preparation') {
-    return null;
+  if (item.type === 'tool-run') {
+    return item.messageId;
   }
-  return item.messageId;
+  return null;
 }
 
 export type SessionTranscriptOptions = {
@@ -147,6 +154,11 @@ export type SessionTranscriptOptions = {
    * rebuilds with the default streaming behavior.
    */
   dropUnrenderableUserRows?: boolean;
+  /**
+   * Auto-commit records to anchor after their assistant message or completed
+   * user turn. Omitted keeps the transcript's existing message-only output.
+   */
+  commits?: readonly SessionCommit[];
 };
 
 /**
@@ -189,6 +201,89 @@ export function transcriptRendersMessage(
   return !unconfirmedWithoutParts && messageRendersContent(message);
 }
 
+type AssistantTurnMessage = { id: string; incomplete: boolean };
+type AssistantTurns = Map<string, Map<string, AssistantTurnMessage[]>>;
+
+function commitAnchorTime(commit: SessionCommit): number {
+  const parsed = parseTimestamp(commit.committedAt).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function resolveCommitAnchor(
+  messagesById: ReadonlyMap<string, StoredMessage>,
+  assistantTurns: AssistantTurns,
+  commit: SessionCommit
+): string | undefined {
+  const directInfo = messagesById.get(commit.messageId)?.info;
+  if (directInfo?.role === 'assistant') {
+    return directInfo.id;
+  }
+  if (commit.messageId !== commit.userMessageId) {
+    return undefined;
+  }
+  const userInfo = messagesById.get(commit.userMessageId)?.info;
+  if (userInfo?.role !== 'user') {
+    return undefined;
+  }
+  const turn = assistantTurns.get(userInfo.sessionID)?.get(userInfo.id);
+  if (turn?.some(message => message.incomplete)) {
+    return undefined;
+  }
+  return turn?.at(-1)?.id ?? userInfo.id;
+}
+
+/**
+ * Mirrors the web transcript's commit anchoring: dedupe by commit hash, order
+ * by commit time then hash, and attach each commit to the assistant message it
+ * names, or to the last completed assistant message of a user turn when the
+ * commit names the user's message for both ids.
+ */
+function commitsByMessageAnchor(
+  messages: readonly StoredMessage[],
+  commits: readonly SessionCommit[]
+): Map<string, SessionCommit[]> {
+  const byAnchor = new Map<string, SessionCommit[]>();
+  if (commits.length === 0) {
+    return byAnchor;
+  }
+  const messagesById = new Map<string, StoredMessage>();
+  const assistantTurns: AssistantTurns = new Map();
+  for (const message of messages) {
+    const info = message.info;
+    messagesById.set(info.id, message);
+    if (info.role === 'assistant') {
+      let byParent = assistantTurns.get(info.sessionID);
+      if (!byParent) {
+        byParent = new Map();
+        assistantTurns.set(info.sessionID, byParent);
+      }
+      let turn = byParent.get(info.parentID);
+      if (!turn) {
+        turn = [];
+        byParent.set(info.parentID, turn);
+      }
+      turn.push({ id: info.id, incomplete: info.time.completed === undefined });
+    }
+  }
+  const ordered = commits
+    .map(commit => ({ commit, time: commitAnchorTime(commit) }))
+    .sort((a, b) => a.time - b.time || a.commit.commitHash.localeCompare(b.commit.commitHash))
+    .map(entry => entry.commit);
+  const seen = new Set<string>();
+  for (const commit of ordered) {
+    if (!seen.has(commit.commitHash)) {
+      seen.add(commit.commitHash);
+      const anchor = resolveCommitAnchor(messagesById, assistantTurns, commit);
+      if (anchor !== undefined) {
+        const anchored = byAnchor.get(anchor) ?? [];
+        anchored.push(commit);
+        byAnchor.set(anchor, anchored);
+      }
+    }
+  }
+  return byAnchor;
+}
+
 export function mergeSessionTranscript(
   messages: readonly StoredMessage[],
   preparationAttempts: readonly PreparationAttempt[],
@@ -215,6 +310,11 @@ export function mergeSessionTranscript(
   const items: SessionTranscriptItem[] = [];
   const messageIds = new Set<string>();
   const deliveryStates = options?.deliveryStates;
+  const commits = options?.commits;
+  const commitsByAnchor =
+    commits !== undefined && commits.length > 0
+      ? commitsByMessageAnchor(messages, commits)
+      : undefined;
   let previousCreated: number | undefined = undefined;
   for (const message of messages) {
     messageIds.add(message.info.id);
@@ -241,6 +341,9 @@ export function mergeSessionTranscript(
     }
     for (const attempt of byMessageId.get(message.info.id) ?? []) {
       items.push(memoizedPreparationItem(attempt));
+    }
+    for (const commit of commitsByAnchor?.get(message.info.id) ?? []) {
+      items.push(memoizedCommitItem(commit));
     }
   }
   // An orphan attempt has no loaded row to sit under, so it trails the
@@ -418,7 +521,7 @@ function renderedPartsForItem(
   item: SessionTranscriptItem,
   trustCondensedSplitParts: boolean
 ): readonly Part[] {
-  if (item.type === 'preparation') {
+  if (item.type === 'preparation' || item.type === 'commit') {
     return [];
   }
   if (item.type === 'tool-run') {
@@ -436,7 +539,7 @@ function collectAllPartKeys(
 ): TranscriptItemKeysByPart {
   const keysByPart = new Map<string, string>();
   for (const item of items) {
-    if (item.type !== 'preparation') {
+    if (item.type !== 'preparation' && item.type !== 'commit') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, trustCondensedSplitParts)) {
@@ -474,7 +577,7 @@ function collectFromCondensedPrefix({
   const overrides = new Map<string, string | undefined>();
   for (let index = prefixCount; index < prefixSource.length; index += 1) {
     const oldItem = prefixSource[index];
-    if (oldItem !== undefined && oldItem.type !== 'preparation') {
+    if (oldItem !== undefined && oldItem.type !== 'preparation' && oldItem.type !== 'commit') {
       for (const partId of partIdsForCondensedItem(oldItem)) {
         overrides.set(partId, undefined);
       }
@@ -482,7 +585,7 @@ function collectFromCondensedPrefix({
   }
   for (let index = prefixCount; index < items.length; index += 1) {
     const item = items[index];
-    if (item !== undefined && item.type !== 'preparation') {
+    if (item !== undefined && item.type !== 'preparation' && item.type !== 'commit') {
       const key = getSessionTranscriptItemKey(item);
       const partIds: string[] = [];
       for (const part of renderedPartsForItem(item, true)) {

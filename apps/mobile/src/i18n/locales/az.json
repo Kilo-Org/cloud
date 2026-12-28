@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davam etdirildi",
+      "interrupted": "Əvvəlki cavab kəsildi.",
+      "restarted": "Agent işləyərkən server yenidən işə salındı.",
+      "outputLimit": "Cavab çıxış token limitinə çatdı."
+    },
+    "worktreeReviewMessage": {
+      "title": "Kod baxışı rəyi",
+      "accessibilityLabel": "Kod baxışı rəyi, {{summary}}",
+      "fileCount": "{{count}} fayl",
+      "commentCount": "{{count}} şərh",
+      "detailsTitle": "Kod baxışı rəyi ({{total}})",
+      "readOnlyDescription": "Agenta göndərilən baxışın yalnız oxuna bilən təfərrüatları.",
+      "overallComment": "Ümumi şərh",
+      "singleLine": "Sətir {{line}}",
+      "lineRange": "Sətirlər {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fayl",
+      "fileCount_other": "{{count}} fayl",
+      "commentCount_one": "{{count}} şərh",
+      "commentCount_other": "{{count}} şərh"
+    },
+    "commitCard": {
+      "openAccessibility": "Commit {{hash}} təfərrüatları",
+      "emptySubject": "Boş commit mövzusu",
+      "emptyMessage": "Boş commit mesajı",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Mesaj qısaldıldı.",
+      "copyHash": "Commit hash-ini kopyala",
+      "notPushed": "Push edilməyib",
+      "pushed": "Push edilib",
+      "pushUnknown": "Push statusu naməlum"
     }
   },
   "bootstrap": {

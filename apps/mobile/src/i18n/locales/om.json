@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "runtimeContinuation": {
+      "title": "Ofumaan itti fufame",
+      "interrupted": "Deebiin duraanii addaname.",
+      "restarted": "Sarvariin yeroo agentiin hojjechaa jiru irra deebi'ee eegale.",
+      "outputLimit": "Deebiin daangaa tokenii ba'umsaa gahe."
+    },
+    "worktreeReviewMessage": {
+      "title": "Yaada gamaaggama koodii",
+      "accessibilityLabel": "Yaada gamaaggama koodii, {{summary}}",
+      "fileCount": "{{count}} faayiliiwwan",
+      "commentCount": "{{count}} yaadawwan",
+      "detailsTitle": "Yaada gamaaggama koodii ({{total}})",
+      "readOnlyDescription": "Ibsa dubbisuu qofa kan gamaaggama agentitti ergame irraa.",
+      "overallComment": "Yaada waliigalaa",
+      "singleLine": "Sarara {{line}}",
+      "lineRange": "Sararoota {{start}}–{{end}}",
+      "fileCount_one": "{{count}} faayilii",
+      "fileCount_other": "{{count}} faayiliiwwan",
+      "commentCount_one": "{{count}} yaada",
+      "commentCount_other": "{{count}} yaadawwan"
+    },
+    "commitCard": {
+      "openAccessibility": "Ibsa galmeessa {{hash}}",
+      "emptySubject": "Mata-duree galmeessaa duwwaa",
+      "emptyMessage": "Ergaa galmeessaa duwwaa",
+      "detailsTitle": "Galmeessa {{hash}}",
+      "messageTruncated": "Ergaan muramame.",
+      "copyHash": "Hash galmeessaa kopii godhi",
+      "notPushed": "Hin dhiibamne",
+      "pushed": "Dhiibame",
+      "pushUnknown": "Haalli dhiibuu hin beekamu"
     }
   },
   "bootstrap": {

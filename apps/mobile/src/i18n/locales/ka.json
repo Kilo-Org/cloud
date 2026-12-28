@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "runtimeContinuation": {
+      "title": "ავტომატურად გაგრძელდა",
+      "interrupted": "წინა პასუხი შეწყდა.",
+      "restarted": "სერვერი გადატვირთდა, სანამ აგენტი მუშაობდა.",
+      "outputLimit": "პასუხმა გამომავალი ტოკენების ლიმიტს მიაღწია."
+    },
+    "worktreeReviewMessage": {
+      "title": "კოდის მიმოხილვის უკუკავშირი",
+      "accessibilityLabel": "კოდის მიმოხილვის უკუკავშირი, {{summary}}",
+      "fileCount": "{{count}} ფაილი",
+      "commentCount": "{{count}} კომენტარი",
+      "detailsTitle": "კოდის მიმოხილვის უკუკავშირი ({{total}})",
+      "readOnlyDescription": "მხოლოდ სანახავი დეტალები აგენტისთვის გაგზავნილი მიმოხილვიდან.",
+      "overallComment": "საერთო კომენტარი",
+      "singleLine": "ხაზი {{line}}",
+      "lineRange": "ხაზები {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ფაილი",
+      "fileCount_other": "{{count}} ფაილი",
+      "commentCount_one": "{{count}} კომენტარი",
+      "commentCount_other": "{{count}} კომენტარი"
+    },
+    "commitCard": {
+      "openAccessibility": "კომიტის {{hash}} დეტალები",
+      "emptySubject": "კომიტის ცარიელი სათაური",
+      "emptyMessage": "კომიტის ცარიელი შეტყობინება",
+      "detailsTitle": "კომიტი {{hash}}",
+      "messageTruncated": "შეტყობინება შეკვეცილია.",
+      "copyHash": "კომიტის ჰეშის კოპირება",
+      "notPushed": "არ არის გაგზავნილი",
+      "pushed": "გაგზავნილია",
+      "pushUnknown": "გაგზავნის სტატუსი უცნობია"
     }
   },
   "bootstrap": {

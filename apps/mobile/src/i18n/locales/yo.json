@@ -3040,6 +3040,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "title": "A tẹ̀síwájú ní àdáṣe",
+      "interrupted": "A dá ìdáhùn tó ṣáájú dúró.",
+      "restarted": "A tún sáfà náà bẹ̀rẹ̀ nígbà tí aṣojú náà ń ṣiṣẹ́.",
+      "outputLimit": "Ìdáhùn náà dé ìwọ̀n tọ́kẹ̀n ìjáde."
+    },
+    "worktreeReviewMessage": {
+      "title": "Èsì ìtúpalẹ̀ kóòdù",
+      "accessibilityLabel": "Èsì ìtúpalẹ̀ kóòdù, {{summary}}",
+      "fileCount": "{{count}} fáìlì",
+      "commentCount": "{{count}} àṣọlàyé",
+      "detailsTitle": "Èsì ìtúpalẹ̀ kóòdù ({{total}})",
+      "readOnlyDescription": "Àwọn àlàyé kíkà nìkan láti ìtúpalẹ̀ tí a fi ránṣẹ́ sí aṣojú.",
+      "overallComment": "Àṣọlàyé lápapọ̀",
+      "singleLine": "Ìlà {{line}}",
+      "lineRange": "Àwọn ìlà {{start}}–{{end}}",
+      "fileCount_other": "{{count}} fáìlì",
+      "commentCount_other": "{{count}} àṣọlàyé"
+    },
+    "commitCard": {
+      "openAccessibility": "Àwọn àlàyé commit {{hash}}",
+      "emptySubject": "Àkọlé commit òfo",
+      "emptyMessage": "Ìfiránṣẹ́ commit òfo",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "A gé ìfiránṣẹ́ náà kúrú.",
+      "copyHash": "Ṣe àdàkọ hash commit",
+      "notPushed": "A kò tì í",
+      "pushed": "A ti tì í",
+      "pushUnknown": "A kò mọ ipò títì"
     }
   },
   "bootstrap": {

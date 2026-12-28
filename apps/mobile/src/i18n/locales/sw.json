@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "title": "Imeendelea kiotomatiki",
+      "interrupted": "Jibu la awali lilikatizwa.",
+      "restarted": "Seva ilianza upya wakati wakala alikuwa akifanya kazi.",
+      "outputLimit": "Jibu limefikia kikomo cha tokeni za matokeo."
+    },
+    "worktreeReviewMessage": {
+      "title": "Maoni ya uhakiki wa msimbo",
+      "accessibilityLabel": "Maoni ya uhakiki wa msimbo, {{summary}}",
+      "fileCount": "faili {{count}}",
+      "commentCount": "maoni {{count}}",
+      "detailsTitle": "Maoni ya uhakiki wa msimbo ({{total}})",
+      "readOnlyDescription": "Maelezo ya kusoma tu kutoka kwa uhakiki uliotumwa kwa wakala.",
+      "overallComment": "Maoni ya jumla",
+      "singleLine": "Mstari {{line}}",
+      "lineRange": "Mistari {{start}}–{{end}}",
+      "fileCount_one": "faili {{count}}",
+      "fileCount_other": "faili {{count}}",
+      "commentCount_one": "maoni {{count}}",
+      "commentCount_other": "maoni {{count}}"
+    },
+    "commitCard": {
+      "openAccessibility": "Maelezo ya hifadhi {{hash}}",
+      "emptySubject": "Kichwa cha hifadhi tupu",
+      "emptyMessage": "Ujumbe wa hifadhi tupu",
+      "detailsTitle": "Hifadhi {{hash}}",
+      "messageTruncated": "Ujumbe umekatwa.",
+      "copyHash": "Nakili hash ya hifadhi",
+      "notPushed": "Haijasukumwa",
+      "pushed": "Imesukumwa",
+      "pushUnknown": "Hali ya kusukuma haijulikani"
     }
   },
   "bootstrap": {

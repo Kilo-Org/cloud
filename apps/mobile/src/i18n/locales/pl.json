@@ -2597,6 +2597,42 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "runtimeContinuation": {
+      "title": "Kontynuowano automatycznie",
+      "interrupted": "Poprzednia odpowiedź została przerwana.",
+      "restarted": "Serwer został ponownie uruchomiony podczas pracy agenta.",
+      "outputLimit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
+    },
+    "worktreeReviewMessage": {
+      "title": "Uwagi z przeglądu kodu",
+      "accessibilityLabel": "Uwagi z przeglądu kodu, {{summary}}",
+      "fileCount": "{{count}} plików",
+      "commentCount": "{{count}} komentarzy",
+      "detailsTitle": "Uwagi z przeglądu kodu ({{total}})",
+      "readOnlyDescription": "Szczegóły tylko do odczytu z przeglądu wysłanego do agenta.",
+      "overallComment": "Ogólny komentarz",
+      "singleLine": "Linia {{line}}",
+      "lineRange": "Linie {{start}}–{{end}}",
+      "fileCount_one": "{{count}} plik",
+      "fileCount_few": "{{count}} pliki",
+      "fileCount_many": "{{count}} plików",
+      "fileCount_other": "{{count}} pliku",
+      "commentCount_one": "{{count}} komentarz",
+      "commentCount_few": "{{count}} komentarze",
+      "commentCount_many": "{{count}} komentarzy",
+      "commentCount_other": "{{count}} komentarza"
+    },
+    "commitCard": {
+      "openAccessibility": "Szczegóły zatwierdzenia {{hash}}",
+      "emptySubject": "Pusty temat zatwierdzenia",
+      "emptyMessage": "Pusta wiadomość zatwierdzenia",
+      "detailsTitle": "Zatwierdzenie {{hash}}",
+      "messageTruncated": "Wiadomość skrócona.",
+      "copyHash": "Kopiuj hash zatwierdzenia",
+      "notPushed": "Nie wypchnięto",
+      "pushed": "Wypchnięto",
+      "pushUnknown": "Stan wypchnięcia nieznany"
     }
   },
   "bootstrap": {

@@ -3150,6 +3150,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuare automată",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul s-a repornit în timp ce agentul lucra.",
+      "outputLimit": "Răspunsul a atins limita de tokeni de ieșire."
+    },
+    "worktreeReviewMessage": {
+      "title": "Feedback pentru revizuirea codului",
+      "accessibilityLabel": "Feedback pentru revizuirea codului, {{summary}}",
+      "fileCount": "{{count}} fișiere",
+      "commentCount": "{{count}} comentarii",
+      "detailsTitle": "Feedback pentru revizuirea codului ({{total}})",
+      "readOnlyDescription": "Detalii doar pentru citire din revizuirea trimisă agentului.",
+      "overallComment": "Comentariu general",
+      "singleLine": "Linia {{line}}",
+      "lineRange": "Liniile {{start}}–{{end}}",
+      "fileCount_one": "{{count}} fișier",
+      "fileCount_few": "{{count}} fișiere",
+      "fileCount_other": "{{count}} fișiere",
+      "commentCount_one": "{{count}} comentariu",
+      "commentCount_few": "{{count}} comentarii",
+      "commentCount_other": "{{count}} comentarii"
+    },
+    "commitCard": {
+      "openAccessibility": "Detalii commit {{hash}}",
+      "emptySubject": "Subiect de commit gol",
+      "emptyMessage": "Mesaj de commit gol",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Mesaj trunchiat.",
+      "copyHash": "Copiază hash-ul commitului",
+      "notPushed": "Nepublicat",
+      "pushed": "Publicat",
+      "pushUnknown": "Starea publicării necunoscută"
     }
   },
   "bootstrap": {

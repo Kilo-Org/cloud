@@ -2562,6 +2562,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "runtimeContinuation": {
+      "title": "המשך אוטומטי",
+      "interrupted": "התגובה הקודמת נקטעה.",
+      "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "outputLimit": "התגובה הגיעה למגבלת טוקני הפלט."
+    },
+    "worktreeReviewMessage": {
+      "title": "משוב סקירת קוד",
+      "accessibilityLabel": "משוב סקירת קוד, {{summary}}",
+      "fileCount": "{{count}} קבצים",
+      "commentCount": "{{count}} הערות",
+      "detailsTitle": "משוב סקירת קוד ({{total}})",
+      "readOnlyDescription": "פרטים לקריאה בלבד מהסקירה שנשלחה לסוכן.",
+      "overallComment": "הערה כללית",
+      "singleLine": "שורה {{line}}",
+      "lineRange": "שורות {{start}}–{{end}}",
+      "fileCount_one": "{{count}} קובץ",
+      "fileCount_two": "{{count}} קבצים",
+      "fileCount_other": "{{count}} קבצים",
+      "commentCount_one": "{{count}} הערה",
+      "commentCount_two": "{{count}} הערות",
+      "commentCount_other": "{{count}} הערות"
+    },
+    "commitCard": {
+      "openAccessibility": "פרטי קומיט {{hash}}",
+      "emptySubject": "נושא קומיט ריק",
+      "emptyMessage": "הודעת קומיט ריקה",
+      "detailsTitle": "קומיט {{hash}}",
+      "messageTruncated": "ההודעה קוצרה.",
+      "copyHash": "העתקת ה-hash של הקומיט",
+      "notPushed": "לא נדחף",
+      "pushed": "נדחף",
+      "pushUnknown": "מצב הדחיפה לא ידוע"
     }
   },
   "bootstrap": {

@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "runtimeContinuation": {
+      "title": "Notohizana ho azy",
+      "interrupted": "Tapaka ny valiny teo aloha.",
+      "restarted": "Nanomboka indray ny mpizara raha mbola niasa ny agent.",
+      "outputLimit": "Nahatratra ny fetran'ny token fivoahana ny valiny."
+    },
+    "worktreeReviewMessage": {
+      "title": "Hevitra momba ny famerenana ny kaody",
+      "accessibilityLabel": "Hevitra momba ny famerenana ny kaody, {{summary}}",
+      "fileCount": "{{count}} rakitra",
+      "commentCount": "{{count}} fanehoan-kevitra",
+      "detailsTitle": "Hevitra momba ny famerenana ny kaody ({{total}})",
+      "readOnlyDescription": "Antsipiriany azo vakina ihany avy amin'ny famerenana nalefa tany amin'ny agent.",
+      "overallComment": "Fanehoan-kevitra ankapobeny",
+      "singleLine": "Andalana {{line}}",
+      "lineRange": "Andalana {{start}}–{{end}}",
+      "fileCount_one": "{{count}} rakitra",
+      "fileCount_other": "{{count}} rakitra",
+      "commentCount_one": "{{count}} fanehoan-kevitra",
+      "commentCount_other": "{{count}} fanehoan-kevitra"
+    },
+    "commitCard": {
+      "openAccessibility": "Antsipiriany momba ny commit {{hash}}",
+      "emptySubject": "Lohatenin'ny commit foana",
+      "emptyMessage": "Hafatry ny commit foana",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Notapahina ny hafatra.",
+      "copyHash": "Adikao ny hash amin'ny commit",
+      "notPushed": "Tsy nalefa",
+      "pushed": "Nalefa",
+      "pushUnknown": "Tsy fantatra ny toetry ny fandefasana"
     }
   },
   "bootstrap": {

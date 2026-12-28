@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "runtimeContinuation": {
+      "title": "ස්වයංක්‍රීයව දිගටම කරන ලදී",
+      "interrupted": "පෙර ප්‍රතිචාරයට බාධා විය.",
+      "restarted": "නියෝජිතයා ක්‍රියා කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+      "outputLimit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන් සීමාවට ළඟා විය."
+    },
+    "worktreeReviewMessage": {
+      "title": "කේත සමාලෝචන ප්‍රතිපෝෂණය",
+      "accessibilityLabel": "කේත සමාලෝචන ප්‍රතිපෝෂණය, {{summary}}",
+      "fileCount": "{{count}} ගොනු",
+      "commentCount": "{{count}} අදහස්",
+      "detailsTitle": "කේත සමාලෝචන ප්‍රතිපෝෂණය ({{total}})",
+      "readOnlyDescription": "නියෝජිතයාට යවන ලද සමාලෝචනයේ කියවීමට පමණක් වන විස්තර.",
+      "overallComment": "සමස්ත අදහස",
+      "singleLine": "පේළිය {{line}}",
+      "lineRange": "පේළි {{start}}–{{end}}",
+      "fileCount_one": "{{count}} ගොනුව",
+      "fileCount_other": "{{count}} ගොනු",
+      "commentCount_one": "{{count}} අදහස",
+      "commentCount_other": "{{count}} අදහස්"
+    },
+    "commitCard": {
+      "openAccessibility": "කමිට් {{hash}} විස්තර",
+      "emptySubject": "හිස් කමිට් මාතෘකාව",
+      "emptyMessage": "හිස් කමිට් පණිවිඩය",
+      "detailsTitle": "කමිට් {{hash}}",
+      "messageTruncated": "පණිවිඩය කපා හරින ලදී.",
+      "copyHash": "කමිට් හෑෂ් පිටපත් කරන්න",
+      "notPushed": "පුෂ් කර නැත",
+      "pushed": "පුෂ් කරන ලදී",
+      "pushUnknown": "පුෂ් තත්ත්වය නොදනී"
     }
   },
   "bootstrap": {

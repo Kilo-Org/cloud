@@ -3037,6 +3037,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "runtimeContinuation": {
+      "title": "A gara n'ihu na-akpaghị aka",
+      "interrupted": "A kwụsịrị nzaghachi gara aga.",
+      "restarted": "Ihe nkesa malitere ọzọ mgbe onye nnọchite anya ahụ nọ na-arụ ọrụ.",
+      "outputLimit": "Nzaghachi ahụ ruru oke token mmepụta."
+    },
+    "worktreeReviewMessage": {
+      "title": "Nzaghachi nyocha koodu",
+      "accessibilityLabel": "Nzaghachi nyocha koodu, {{summary}}",
+      "fileCount": "{{count}} faịlụ",
+      "commentCount": "{{count}} nkọwa",
+      "detailsTitle": "Nzaghachi nyocha koodu ({{total}})",
+      "readOnlyDescription": "Nkọwa naanị ịgụ sitere na nyocha ezigara onye nnọchite anya ahụ.",
+      "overallComment": "Nkọwa n'ozuzu",
+      "singleLine": "Ahịrị {{line}}",
+      "lineRange": "Ahịrị {{start}}–{{end}}",
+      "fileCount_other": "{{count}} faịlụ",
+      "commentCount_other": "{{count}} nkọwa"
+    },
+    "commitCard": {
+      "openAccessibility": "Nkọwa commit {{hash}}",
+      "emptySubject": "Isiokwu commit tọgbọrọ n'efu",
+      "emptyMessage": "Ozi commit tọgbọrọ n'efu",
+      "detailsTitle": "Commit {{hash}}",
+      "messageTruncated": "Ebelata ozi ahụ.",
+      "copyHash": "Detuo hash commit",
+      "notPushed": "Ebugabeghị",
+      "pushed": "Ebugara",
+      "pushUnknown": "Amaghị ọnọdụ push"
     }
   },
   "bootstrap": {

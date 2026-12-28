@@ -2494,6 +2494,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "runtimeContinuation": {
+      "title": "自動的に続行されました",
+      "interrupted": "前の応答は中断されました。",
+      "restarted": "エージェントの作業中にサーバーが再起動されました。",
+      "outputLimit": "応答が出力トークンの上限に達しました。"
+    },
+    "worktreeReviewMessage": {
+      "title": "コードレビューのフィードバック",
+      "accessibilityLabel": "コードレビューのフィードバック、{{summary}}",
+      "fileCount": "{{count}}件のファイル",
+      "commentCount": "{{count}}件のコメント",
+      "detailsTitle": "コードレビューのフィードバック（{{total}}）",
+      "readOnlyDescription": "エージェントに送信されたレビューの詳細（読み取り専用）。",
+      "overallComment": "全体のコメント",
+      "singleLine": "{{line}}行目",
+      "lineRange": "{{start}}行目〜{{end}}行目",
+      "fileCount_other": "{{count}}件のファイル",
+      "commentCount_other": "{{count}}件のコメント"
+    },
+    "commitCard": {
+      "openAccessibility": "コミット{{hash}}の詳細",
+      "emptySubject": "コミットの件名が空です",
+      "emptyMessage": "コミットメッセージが空です",
+      "detailsTitle": "コミット{{hash}}",
+      "messageTruncated": "メッセージは切り詰められました。",
+      "copyHash": "コミットハッシュをコピー",
+      "notPushed": "未プッシュ",
+      "pushed": "プッシュ済み",
+      "pushUnknown": "プッシュ状態が不明です"
     }
   },
   "bootstrap": {

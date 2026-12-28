@@ -3089,6 +3089,38 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrra svarið var truflað.",
+      "restarted": "Þjónninn endurræsti sig á meðan agentinn var að vinna.",
+      "outputLimit": "Svarið náði hámarki fyrir útgefin tákn."
+    },
+    "worktreeReviewMessage": {
+      "title": "Ábendingar úr kóðarýni",
+      "accessibilityLabel": "Ábendingar úr kóðarýni, {{summary}}",
+      "fileCount": "{{count}} skrár",
+      "commentCount": "{{count}} athugasemdir",
+      "detailsTitle": "Ábendingar úr kóðarýni ({{total}})",
+      "readOnlyDescription": "Skrifvarin upplýsingar úr rýninni sem send var til agentsins.",
+      "overallComment": "Heildarathugasemd",
+      "singleLine": "Lína {{line}}",
+      "lineRange": "Línur {{start}}–{{end}}",
+      "fileCount_one": "{{count}} skrá",
+      "fileCount_other": "{{count}} skrár",
+      "commentCount_one": "{{count}} athugasemd",
+      "commentCount_other": "{{count}} athugasemdir"
+    },
+    "commitCard": {
+      "openAccessibility": "Upplýsingar um skráningu {{hash}}",
+      "emptySubject": "Tóm fyrirsögn skráningar",
+      "emptyMessage": "Tóm skráningarskilaboð",
+      "detailsTitle": "Skráning {{hash}}",
+      "messageTruncated": "Skilaboðin voru stytt.",
+      "copyHash": "Afrita skráningarhash",
+      "notPushed": "Ekki ýtt",
+      "pushed": "Ýtt",
+      "pushUnknown": "Staða ýtingar óþekkt"
     }
   },
   "bootstrap": {

@@ -4,7 +4,8 @@ import { ChatMarkdownText } from './chat-markdown-text';
 export function TextPartRenderer({
   text,
   documentDirection,
-}: Readonly<{ text: string; documentDirection?: 'ltr' }>) {
+  compactHeadings = false,
+}: Readonly<{ text: string; documentDirection?: 'ltr'; compactHeadings?: boolean }>) {
   if (!hasNonWhitespaceText(text)) {
     return null;
   }
@@ -16,6 +17,7 @@ export function TextPartRenderer({
       value={text}
       variant="assistant"
       documentDirection={documentDirection}
+      compactHeadings={compactHeadings}
       selectable={false}
     />
   );

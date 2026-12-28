@@ -3038,6 +3038,36 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "runtimeContinuation": {
+      "title": "ສືບຕໍ່ອັດຕະໂນມັດ",
+      "interrupted": "ການຕອບສະໜອງກ່ອນໜ້າຖືກຂັດຈັງຫວະ.",
+      "restarted": "ເຊີບເວີໄດ້ເລີ່ມໃໝ່ຂະນະທີ່ເອເຈນກຳລັງເຮັດວຽກ.",
+      "outputLimit": "ການຕອບສະໜອງຮອດຂີດຈຳກັດໂທເຄັນຜົນລັບ."
+    },
+    "worktreeReviewMessage": {
+      "title": "ຄຳຕິຊົມການກວດສອບໂຄດ",
+      "accessibilityLabel": "ຄຳຕິຊົມການກວດສອບໂຄດ, {{summary}}",
+      "fileCount": "{{count}} ໄຟລ໌",
+      "commentCount": "{{count}} ຄຳຕິຊົມ",
+      "detailsTitle": "ຄຳຕິຊົມການກວດສອບໂຄດ ({{total}})",
+      "readOnlyDescription": "ລາຍລະອຽດແບບອ່ານໄດ້ຢ່າງດຽວຈາກການກວດສອບທີ່ສົ່ງໄປຫາເອເຈນ.",
+      "overallComment": "ຄຳຕິຊົມລວມ",
+      "singleLine": "ແຖວທີ {{line}}",
+      "lineRange": "ແຖວທີ {{start}}–{{end}}",
+      "fileCount_other": "{{count}} ໄຟລ໌",
+      "commentCount_other": "{{count}} ຄຳຕິຊົມ"
+    },
+    "commitCard": {
+      "openAccessibility": "ລາຍລະອຽດການຄອມມິດ {{hash}}",
+      "emptySubject": "ຫົວຂໍ້ຄອມມິດຫວ່າງເປົ່າ",
+      "emptyMessage": "ຂໍ້ຄວາມຄອມມິດຫວ່າງເປົ່າ",
+      "detailsTitle": "ຄອມມິດ {{hash}}",
+      "messageTruncated": "ຂໍ້ຄວາມຖືກຕັດສັ້ນ.",
+      "copyHash": "ຄັດລອກແຮຊຄອມມິດ",
+      "notPushed": "ຍັງບໍ່ໄດ້ດັນ",
+      "pushed": "ດັນແລ້ວ",
+      "pushUnknown": "ບໍ່ຮູ້ສະຖານະການດັນ"
     }
   },
   "bootstrap": {

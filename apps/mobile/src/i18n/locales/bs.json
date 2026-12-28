@@ -3150,6 +3150,40 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "outputLimit": "Odgovor je dostigao ograničenje izlaznih tokena."
+    },
+    "worktreeReviewMessage": {
+      "title": "Povratne informacije iz pregleda koda",
+      "accessibilityLabel": "Povratne informacije iz pregleda koda, {{summary}}",
+      "fileCount": "{{count}} datoteka",
+      "commentCount": "{{count}} komentara",
+      "detailsTitle": "Povratne informacije iz pregleda koda ({{total}})",
+      "readOnlyDescription": "Detalji samo za čitanje iz pregleda koji je poslan agentu.",
+      "overallComment": "Opći komentar",
+      "singleLine": "Red {{line}}",
+      "lineRange": "Redovi {{start}}–{{end}}",
+      "fileCount_one": "{{count}} datoteka",
+      "fileCount_few": "{{count}} datoteke",
+      "fileCount_other": "{{count}} datoteka",
+      "commentCount_one": "{{count}} komentar",
+      "commentCount_few": "{{count}} komentara",
+      "commentCount_other": "{{count}} komentara"
+    },
+    "commitCard": {
+      "openAccessibility": "Detalji potvrde {{hash}}",
+      "emptySubject": "Prazan naslov potvrde",
+      "emptyMessage": "Prazna poruka potvrde",
+      "detailsTitle": "Potvrda {{hash}}",
+      "messageTruncated": "Poruka je skraćena.",
+      "copyHash": "Kopiraj hash potvrde",
+      "notPushed": "Nije pushovano",
+      "pushed": "Pushovano",
+      "pushUnknown": "Status pushovanja nije poznat"
     }
   },
   "bootstrap": {

@@ -451,34 +451,53 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
   it('keeps queued intent when deliver outlives the 2 s transport deadline', async () => {
     const { stub, peer } = await setup();
     peer.prepareView = peer.view('ready');
-    // The gate holds the delivery open past the deadline however slow the
-    // runner is: `send` can only return via the transport deadline. The
-    // Durable Object runs in its own isolate in this Workers pool, so fake
-    // timers in the test cannot drive its clock; the deadline is therefore
-    // pinned by ordering (delivery still pending when `send` returns) plus a
-    // lower bound from the configured deadline value. A slow runner only
-    // increases elapsed time, so the lower bound cannot flake, while a
-    // regression that stops awaiting `deliver` returns in milliseconds and
-    // fails it. (No upper bound: that was the flaky half of the old window.)
-    const gate = Promise.withResolvers<void>();
-    peer.deliverGate = gate.promise;
-    const deadlineMs = CONTROL_PLANE_TIMERS.session.sandboxRpcDeadlineMs;
     // The named behaviour is the 2 s deadline itself, not whatever the
     // timers module currently returns.
+    const deadlineMs = CONTROL_PLANE_TIMERS.session.sandboxRpcDeadlineMs;
     expect(deadlineMs).toBe(2_000);
+    // Drive the Durable Object's own clock: fake timers installed inside
+    // `runInDurableObject` govern the object's `Date`/`setTimeout`, so both
+    // sides of the deadline are pinned to the millisecond with no wall-clock
+    // window. The gate holds the delivery open past it.
+    const gate = Promise.withResolvers<void>();
+    peer.deliverGate = gate.promise;
     try {
-      const started = Date.now();
-      await stub.send(promptPayload('m1'));
-      const elapsed = Date.now() - started;
+      await runInDurableObject(stub, async instance => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+          const sending = instance.send(promptPayload('m1'));
+          for (let index = 0; index < 50 && peer.deliverCalls.length === 0; index += 1) {
+            await vi.advanceTimersByTimeAsync(0);
+          }
+          expect(peer.deliverCalls).toHaveLength(1);
+          let settled = false;
+          void sending.then(
+            () => {
+              settled = true;
+            },
+            () => {
+              settled = true;
+            }
+          );
 
-      expect(peer.deliverReturned).toBe(false);
-      expect(elapsed).toBeGreaterThanOrEqual(deadlineMs - 100);
-      expect(await messageStatus(stub, 'm1')).toBe('queued');
-      expect(peer.deliverCalls).toHaveLength(1);
+          await vi.advanceTimersByTimeAsync(deadlineMs - 1);
+          expect(settled).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          await sending;
+          expect(settled).toBe(true);
+          expect(peer.deliverReturned).toBe(false);
+          gate.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
     } finally {
       gate.resolve();
     }
     await waitFor(() => expect(peer.deliverReturned).toBe(true));
+    expect(await messageStatus(stub, 'm1')).toBe('queued');
+    expect(peer.deliverCalls).toHaveLength(1);
   });
 
   it('keeps the stored route view and an open preparation row when prepare fails', async () => {

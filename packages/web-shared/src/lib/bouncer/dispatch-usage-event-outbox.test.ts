@@ -10,6 +10,7 @@ import {
   dispatchQueuedBouncerUsageEvents,
 } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
+import { primeBouncerAuth } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import {
   dispatchDurableOutboxRow,
   type DurableOutboxConfig,
@@ -24,12 +25,22 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   deliverUsageEventWireBody: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/bouncer/sts-auth', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/bouncer/sts-auth');
+  return {
+    __esModule: true,
+    ...actual,
+    primeBouncerAuth: jest.fn(),
+  };
+});
+
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
   captureException: jest.fn(),
 }));
 
 const mockDeliver = jest.mocked(deliverUsageEventWireBody);
+const mockPrimeBouncerAuth = jest.mocked(primeBouncerAuth);
 
 type CapturedQuery = { text: string; params: unknown[] };
 
@@ -68,6 +79,7 @@ describe('bouncer usage-event outbox delivery', () => {
   beforeEach(async () => {
     await db.delete(bouncer_usage_event_outbox).where(sql`true`);
     mockDeliver.mockReset();
+    mockPrimeBouncerAuth.mockReset();
   });
 
   afterAll(async () => {
@@ -83,6 +95,26 @@ describe('bouncer usage-event outbox delivery', () => {
 
     expect((await rowFor(requestId))?.status).toBe('delivered');
     expect(mockDeliver).toHaveBeenCalledWith(expect.objectContaining({ requestId }));
+  });
+
+  it('primes bouncer:usage.write once before delivering on a cron pass', async () => {
+    const user = await insertTestUser();
+    await insertPending(user.id, 'req-prime-before-deliver');
+    const order: string[] = [];
+    mockPrimeBouncerAuth.mockImplementation(() => {
+      order.push('prime');
+    });
+    mockDeliver.mockImplementation(async () => {
+      order.push('deliver');
+      return { delivered: true, status: 204 };
+    });
+
+    const summary = await dispatchQueuedBouncerUsageEvents({ limit: 10 });
+
+    expect(summary.delivered).toBe(1);
+    expect(mockPrimeBouncerAuth).toHaveBeenCalledTimes(1);
+    expect(mockPrimeBouncerAuth).toHaveBeenCalledWith('bouncer:usage.write');
+    expect(order).toEqual(['prime', 'deliver']);
   });
 
   it('reports no row so the caller falls back to the best-effort send', async () => {

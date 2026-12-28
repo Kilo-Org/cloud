@@ -711,6 +711,23 @@ describe('providers and models tabs', () => {
     }
   );
 
+  it('captures scroll events so scrolling the drawer body updates the visible models', () => {
+    const container = mount(createElement(ModelsTab, modelProps()));
+    expect(container.querySelector('[aria-label="Models"]')).not.toBeNull();
+    // linkedom does not deliver non-bubbling events to capturing listeners, so check the option.
+    const addEventListener = jest.spyOn(window, 'addEventListener');
+    try {
+      act(() => root?.render(createElement(ModelsTab, modelProps({ search: 'model' }))));
+      expect(addEventListener).toHaveBeenCalledWith(
+        'scroll',
+        expect.any(Function),
+        expect.objectContaining({ capture: true })
+      );
+    } finally {
+      addEventListener.mockRestore();
+    }
+  });
+
   it('collapses the policy help until it is requested', () => {
     const container = mount(createElement(ProvidersTab, providerProps()));
     const toggle = container.querySelector<HTMLButtonElement>('button[aria-controls]');

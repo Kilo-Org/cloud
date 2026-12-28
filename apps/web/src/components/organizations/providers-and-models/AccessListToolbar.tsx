@@ -10,11 +10,15 @@ export const accessListCardClassNames = {
   group: 'bg-surface-raised [--list-top:0px]',
 };
 
-/** Clears the sticky toolbar, which is 15 spacing units tall. */
+/**
+ * `--list-sticky` is the bottom of the sticky toolbar, which is 15 spacing units tall. The scroll
+ * margins of the row controls keep keyboard focus clear of the sticky header above, and of the
+ * unsaved changes bar or drawer footer below.
+ */
 export const accessListClassName =
-  'relative scroll-mt-[calc(var(--list-top)+--spacing(15))] [overflow-anchor:none]';
+  'relative [--list-sticky:calc(var(--list-top)+--spacing(15))] scroll-mt-(--list-sticky) [overflow-anchor:none] [&_tbody_:focus-visible]:scroll-mt-[calc(var(--list-sticky)+--spacing(12))] [&_tbody_:focus-visible]:scroll-mb-32';
 export const accessListHeaderClassName =
-  'bg-card sticky top-[calc(var(--list-top)+--spacing(15))] z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0';
+  'bg-card sticky top-(--list-sticky) z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0';
 
 /** Returns to the first row when the filters change while the list is scrolled. */
 export function useListTopOnFilterChange(

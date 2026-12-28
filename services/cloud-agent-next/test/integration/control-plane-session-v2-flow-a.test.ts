@@ -1,5 +1,6 @@
 import { reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import {
   readPreparationAttempt,
   readPreparationSteps,
@@ -451,14 +452,27 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     const { stub, peer } = await setup();
     peer.prepareView = peer.view('ready');
     // The gate holds the delivery open past the deadline however slow the
-    // runner is: `send` can only return via the transport deadline, and the
-    // ordering assertion below replaces an elapsed-time window.
+    // runner is: `send` can only return via the transport deadline. The
+    // Durable Object runs in its own isolate in this Workers pool, so fake
+    // timers in the test cannot drive its clock; the deadline is therefore
+    // pinned by ordering (delivery still pending when `send` returns) plus a
+    // lower bound from the configured deadline value. A slow runner only
+    // increases elapsed time, so the lower bound cannot flake, while a
+    // regression that stops awaiting `deliver` returns in milliseconds and
+    // fails it. (No upper bound: that was the flaky half of the old window.)
     const gate = Promise.withResolvers<void>();
     peer.deliverGate = gate.promise;
+    const deadlineMs = CONTROL_PLANE_TIMERS.session.sandboxRpcDeadlineMs;
+    // The named behaviour is the 2 s deadline itself, not whatever the
+    // timers module currently returns.
+    expect(deadlineMs).toBe(2_000);
     try {
+      const started = Date.now();
       await stub.send(promptPayload('m1'));
+      const elapsed = Date.now() - started;
 
       expect(peer.deliverReturned).toBe(false);
+      expect(elapsed).toBeGreaterThanOrEqual(deadlineMs - 100);
       expect(await messageStatus(stub, 'm1')).toBe('queued');
       expect(peer.deliverCalls).toHaveLength(1);
     } finally {

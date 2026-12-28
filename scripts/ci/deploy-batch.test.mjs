@@ -240,6 +240,23 @@ test('workflow run listing paginates and reports a truncated gap', async () => {
   });
   assert.equal(truncated.historyState, 'recent-gap');
   assert.equal(truncated.totalCount, 500);
+  const dupPages = [page([1, 2], 3), page([2], 3)];
+  const duplicates = await fetchWorkflowRuns({
+    repo: 'Kilo-Org/cloud',
+    workflowId: 'ci.yml',
+    token: 't',
+    perPage: 2,
+    fetchImpl: async () => dupPages.shift(),
+  });
+  assert.equal(duplicates.historyState, 'ambiguous');
+  const overshoot = await fetchWorkflowRuns({
+    repo: 'Kilo-Org/cloud',
+    workflowId: 'ci.yml',
+    token: 't',
+    perPage: 2,
+    fetchImpl: async () => page([1, 2], 1),
+  });
+  assert.equal(overshoot.historyState, 'ambiguous');
 });
 
 test('script partition selector keeps sorted modulo behaviour', () => {

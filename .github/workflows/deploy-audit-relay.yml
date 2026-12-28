@@ -161,9 +161,11 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            /scripts/ci/check-worker-routing.mjs
             /scripts/ci/deploy-bundle-args.sh
             /scripts/ci/deploy-prebuilt-worker.mjs
             /scripts/ci/extract-worker-bundle.py
+            /scripts/ci/worker-routing.json
             /scripts/deploy-bundle.mjs
             /scripts/jsonc.mjs
 

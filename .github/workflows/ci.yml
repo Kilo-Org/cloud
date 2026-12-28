@@ -578,6 +578,9 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      - name: Check Worker routing ownership
+        run: node scripts/ci/check-worker-routing.mjs
+
       # One install pass links what the remaining steps read: the root project
       # for the wiring suites and the runtime admission, and the usage-ingest
       # closure because two suites execute Wrangler's real config parser: the
@@ -620,6 +623,7 @@ jobs:
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
           scripts/wiring-imports.test.mjs
+          scripts/check-worker-routing.test.mjs
           scripts/deploy-bundle.test.mjs
           scripts/deploy-prebuilt-worker.test.mjs
           scripts/deployment-workflows.test.mjs

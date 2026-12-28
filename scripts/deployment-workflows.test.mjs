@@ -7194,9 +7194,11 @@ test('dedicated workflows load split-deploy helpers from the workflow revision',
       [
         'deploy',
         [
+          '/scripts/ci/check-worker-routing.mjs',
           '/scripts/ci/deploy-bundle-args.sh',
           '/scripts/ci/deploy-prebuilt-worker.mjs',
           '/scripts/ci/extract-worker-bundle.py',
+          '/scripts/ci/worker-routing.json',
           '/scripts/deploy-bundle.mjs',
           '/scripts/jsonc.mjs',
         ],
@@ -7217,7 +7219,13 @@ test('dedicated workflows load split-deploy helpers from the workflow revision',
       assert.equal(helpers.with['sparse-checkout-cone-mode'], false, label);
       assert.deepEqual(helpers.with['sparse-checkout'].trim().split('\n'), scripts, label);
       if (job === 'deploy') assert.equal(helpers.if, "inputs.pinned_version_id == ''");
-      for (const script of scripts.filter(script => !script.endsWith('/jsonc.mjs'))) {
+      for (const script of scripts.filter(
+        script =>
+          script.endsWith('.sh') ||
+          script.endsWith('.py') ||
+          script.endsWith('/deploy-prebuilt-worker.mjs') ||
+          script.endsWith('/deploy-bundle.mjs')
+      )) {
         const references = steps.filter(step => step.run?.includes(script));
         assert.notEqual(references.length, 0, `${label}: uses ${script}`);
         for (const step of references) {
@@ -7227,6 +7235,59 @@ test('dedicated workflows load split-deploy helpers from the workflow revision',
       }
     }
   }
+});
+
+test('dedicated Worker deploys check routing from the workflow revision and never block a pinned rollback', () => {
+  const codeowners = readFileSync(new URL('../.github/CODEOWNERS', import.meta.url), 'utf8');
+  assert.match(codeowners, /^\/scripts\/ci\/worker-routing\.json\s+@Kilo-Org\/cloud-codeowners$/m);
+  assert.match(codeowners, /^\/scripts\/ci\/check-worker-routing\.mjs\s+@Kilo-Org\/cloud-codeowners$/m);
+  for (const file of [
+    'deploy-sts',
+    'deploy-uts',
+    'deploy-uts-feed',
+    'deploy-audit-relay',
+    'deploy-internal-read-proxy',
+  ]) {
+    const { jobs } = workflow(file);
+    const steps = jobs.deploy.steps;
+    const helpers = steps.find(step => step.with?.path === '.ci-helpers');
+    const sparse = helpers.with['sparse-checkout'];
+    for (const path of [
+      '/scripts/ci/check-worker-routing.mjs',
+      '/scripts/ci/worker-routing.json',
+      '/scripts/deploy-bundle.mjs',
+      '/scripts/jsonc.mjs',
+    ]) {
+      assert.ok(sparse.includes(path), `${file}: helper revision carries ${path}`);
+    }
+    for (const name of ['Deploy to Cloudflare Workers', 'Deploy to Cloudflare Workers (retry)']) {
+      const upload = steps.find(step => step.name === name);
+      assert.ok(upload, `${file}: ${name} exists`);
+      assert.equal(
+        upload.run,
+        'node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"',
+        `${file}: ${name} runs the guard-carrying helper from the workflow revision`
+      );
+    }
+    assert.equal(
+      steps.some(step => (step.run ?? '').includes('$GITHUB_WORKSPACE/scripts/ci/check-worker-routing.mjs')),
+      false,
+      `${file}: the guard never comes from the candidate checkout`
+    );
+    const pin = steps.find(step => step.id === 'pin');
+    assert.match(pin.run, /versions deploy/);
+    assert.doesNotMatch(pin.run, /deploy-prebuilt-worker|check-worker-routing/, file);
+    assert.equal(pin.if, "inputs.pinned_version_id != ''", file);
+  }
+  const ciSteps = ci.jobs['ci-wiring'].steps;
+  assert.equal(
+    ciSteps.find(step => step.name === 'Check Worker routing ownership')?.run,
+    'node scripts/ci/check-worker-routing.mjs'
+  );
+  assert.match(
+    ciSteps.find(step => step.name === 'Test workflow wiring').run,
+    /scripts\/check-worker-routing\.test\.mjs/
+  );
 });
 
 test('dedicated deploys verify the archive before minting and extract only Worker modules', () => {

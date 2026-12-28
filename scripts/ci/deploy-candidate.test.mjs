@@ -739,8 +739,11 @@ test('forty newer queued commits fit the budget with bounded concurrent exact qu
   const api = adapter(
     rows,
     async (path, params) => {
-      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-      peak = Math.max(peak, ++active);
+    if (path.endsWith('/jobs')) {
+      assert.ok(peak >= 2 && peak <= 4);
+      return { total_count: 2, jobs: green.jobs };
+    }
+    peak = Math.max(peak, ++active);
       await Promise.resolve();
       active--;
       return {

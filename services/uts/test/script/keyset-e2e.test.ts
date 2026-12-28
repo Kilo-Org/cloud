@@ -1,11 +1,15 @@
 import {
+  feedKid,
+  oidcKid,
+  tokenKid,
+  type UtsJwks,
   UTS_JWKS_MAX_AGE_SECONDS,
   UTS_JWKS_OLDEST_AGE_HEADER,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UTS_SIGNER_KEYS_HOLD_MS,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import { cacheWindow } from '../../scripts/keyset-e2e';
+import { cacheWindow, parseJwks, parseMetadata, signerKids } from '../../scripts/keyset-e2e';
 
 const HOLD_SECONDS = Math.floor(UTS_SIGNER_KEYS_HOLD_MS / 1000);
 
@@ -83,5 +87,49 @@ describe('keyset-e2e cacheWindow', () => {
   it('rejects headers without the required ages', () => {
     expect(cacheWindow(jwksHeaders({ age: ageForWindowEnd(0) }))).toBe(false);
     expect(cacheWindow(jwksHeaders({ oldest: 0 }))).toBe(false);
+  });
+});
+
+const THUMBPRINT = 'A'.repeat(43);
+
+function publicTokenJwk(signer: number, kid = tokenKid(signer, THUMBPRINT)) {
+  return { kty: 'OKP', crv: 'Ed25519', x: THUMBPRINT, kid, alg: 'EdDSA', use: 'sig' } as const;
+}
+
+describe('keyset-e2e canonical contracts', () => {
+  it('accepts a valid key set and rejects private keys, empty sets, and duplicate kids', () => {
+    const key = publicTokenJwk(3);
+    expect(parseJwks({ keys: [key] }).keys).toEqual([key]);
+    expect(() => parseJwks({ keys: [{ ...key, d: THUMBPRINT }] })).toThrow();
+    expect(() => parseJwks({ keys: [] })).toThrow();
+    expect(() => parseJwks({ keys: [key, key] })).toThrow();
+    expect(() => parseJwks({ keys: [{ kid: key.kid }] })).toThrow();
+  });
+
+  it('requires RFC 8414 response and grant type members in metadata', () => {
+    const metadata = {
+      issuer: 'https://uts.example.com',
+      jwks_uri: 'https://uts-feed.example.com/.well-known/jwks.json',
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+    };
+    expect(parseMetadata(metadata)).toEqual(metadata);
+    expect(() => parseMetadata({ issuer: metadata.issuer, jwks_uri: metadata.jwks_uri })).toThrow();
+    expect(() => parseMetadata({ ...metadata, response_types_supported: [] })).toThrow();
+    expect(() => parseMetadata({ ...metadata, grant_types_supported: [] })).toThrow();
+  });
+
+  it('selects signer kids by canonical token and OIDC kid syntax', () => {
+    const body = {
+      keys: [
+        { kid: tokenKid(3, THUMBPRINT) },
+        { kid: oidcKid(3, THUMBPRINT) },
+        { kid: tokenKid(7, THUMBPRINT) },
+        { kid: feedKid(1, THUMBPRINT) },
+        { kid: 'uts-token-03-short' },
+      ],
+    } as unknown as UtsJwks;
+    expect(signerKids(body, 3)).toEqual([tokenKid(3, THUMBPRINT), oidcKid(3, THUMBPRINT)].sort());
+    expect(signerKids(body, 7)).toEqual([tokenKid(7, THUMBPRINT)]);
   });
 });

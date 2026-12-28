@@ -51,7 +51,12 @@ import {
 import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { workflowTokenPolicies, workflowTokenPoliciesFor } from '../../src/workflow-grants/policy';
-import { HYPERDRIVE_CONFIG_IDS, IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
+import {
+  CLOUDFLARE_ACCOUNT_ID,
+  HYPERDRIVE_CONFIG_IDS,
+  IMPORT_HYPERDRIVE_CONFIG_IDS,
+  OPERATOR_HYPERDRIVE_CONFIG_IDS,
+} from '../../src/rotation/config';
 import { TICKET_REDEEMERS } from '../../src/tickets/routes';
 
 /**
@@ -1081,8 +1086,88 @@ describe('the UTS configs themselves', () => {
       IDENTITY_STORE_PAT: configs.pat,
       IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
       IDENTITY_STORE_REPLICA: configs.reader,
-      IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+      IDENTITY_STORE_OPERATOR: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
     });
+  });
+
+  it('pin the mint account_id and reject account or production Hyperdrive drift', () => {
+    const raw = experimental_readRawConfig({ config: join(repoRoot, MINT_CONFIG) }).rawConfig;
+    expect(z.object({ account_id: z.string() }).parse(raw).account_id).toBe(CLOUDFLARE_ACCOUNT_ID);
+
+    const driftedAccount = utsConfigProblems(
+      mintWith(raw => ({ ...raw, account_id: '00000000000000000000000000000000' }))
+    );
+    expect(driftedAccount).toEqual([
+      expect.stringContaining(
+        `account_id resolves to 00000000000000000000000000000000; expected ${CLOUDFLARE_ACCOUNT_ID}`
+      ),
+    ]);
+
+    const driftedHyperdrive = utsConfigProblems(
+      mintWith(raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<{ binding: string; id: string }>).map(config =>
+          config.binding === 'IDENTITY_STORE_PAT'
+            ? { ...config, id: '00000000000000000000000000000000' }
+            : config
+        ),
+      }))
+    );
+    expect(driftedHyperdrive).toEqual([expect.stringContaining('binds Hyperdrive ')]);
+
+    const localHyperdrive = utsConfigProblems(
+      mintWith(raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<Record<string, unknown>>).map(config =>
+          config.binding === 'IDENTITY_STORE'
+            ? { ...config, localConnectionString: 'postgres://uts_app_a@127.0.0.1:55432/uts' }
+            : config
+        ),
+      }))
+    );
+    expect(localHyperdrive).toEqual([expect.stringContaining('with a local connection string')]);
+  });
+
+  it('reject development Hyperdrive binding drift while allowing local connection strings', () => {
+    const drifted = utsConfigProblems(
+      configWith(MINT_DEV_CONFIG, raw => ({
+        ...raw,
+        hyperdrive: (raw.hyperdrive as Array<{ binding: string; id: string }>).map(config =>
+          config.binding === 'IDENTITY_STORE_IMPORT'
+            ? { ...config, id: 'uts-local-identity-store' }
+            : config
+        ),
+      }))
+    );
+    expect(drifted).toEqual([expect.stringContaining(`${MINT_DEV_CONFIG}: binds Hyperdrive `)]);
+  });
+
+  it('align the Hyperdrive config IDs and account ID with the Terraform definitions', () => {
+    const hyperdriveTf = readFileSync(join(repoRoot, 'infra/cloudflare_hyperdrive.tf'), 'utf8');
+    const idOf = (key: string) => {
+      const block = new RegExp(`\\b${key}\\s*=\\s*\\{([^}]*)\\}`).exec(hyperdriveTf);
+      expect(block, `${key} missing from infra/cloudflare_hyperdrive.tf`).not.toBeNull();
+      const id = /\bid\s*=\s*"([^"]+)"/.exec(block?.[1] ?? '');
+      return id?.[1];
+    };
+    expect({
+      uts_production_mint: idOf('uts_production_mint'),
+      uts_production_pat: idOf('uts_production_pat'),
+      uts_production_replica: idOf('uts_production_replica'),
+      uts_production_import: idOf('uts_production_import'),
+      uts_production_kid_revoker: idOf('uts_production_kid_revoker'),
+    }).toEqual({
+      uts_production_mint: HYPERDRIVE_CONFIG_IDS.production.app,
+      uts_production_pat: HYPERDRIVE_CONFIG_IDS.production.pat,
+      uts_production_replica: HYPERDRIVE_CONFIG_IDS.production.reader,
+      uts_production_import: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
+      uts_production_kid_revoker: OPERATOR_HYPERDRIVE_CONFIG_IDS.production,
+    });
+
+    const variablesTf = readFileSync(join(repoRoot, 'infra/variables.tf'), 'utf8');
+    const accountVariable =
+      /variable\s+"cloudflare_account_id"\s*\{([^}]*)\}/.exec(variablesTf)?.[1] ?? '';
+    expect(/\bdefault\s*=\s*"([^"]+)"/.exec(accountVariable)?.[1]).toBe(CLOUDFLARE_ACCOUNT_ID);
   });
 
   it('fail an STS issuer of another environment', () => {

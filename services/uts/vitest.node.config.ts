@@ -33,7 +33,11 @@ export default defineConfig({
               '../../dev/local/auth/workloads.json',
             ],
             'test/db/**/*.test.ts': ['src/**'],
-            'test/repo/**/*.test.ts': ['src/**'],
+            'test/repo/**/*.test.ts': [
+              'src/**',
+              '../../infra/cloudflare_hyperdrive.tf',
+              '../../infra/variables.tf',
+            ],
             'test/runtime/**/*.test.ts': ['src/**'],
             'test/script/**/*.test.ts': ['src/**'],
           },

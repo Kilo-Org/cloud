@@ -164,16 +164,39 @@ describe('compileGlob', () => {
     }
   });
 
-  // The matcher's work per call is one position pass per token, and the import
-  // budget multiplies tokenCount by candidate path bytes. The bounds below pin
-  // that work directly: repeated `**/` groups collapse to one token however
-  // many the pattern spells out, so pattern size cannot multiply the passes.
+  // The time budgets below keep their original quantities and limits, but are
+  // measured as CPU time (`process.cpuUsage` delta, minimum of 3 repetitions
+  // of the whole measured block) instead of wall-clock time: CPU time does
+  // not grow when other processes take the cores, and the minimum removes
+  // scheduler and GC outliers, so runner load cannot fail them. tokenCount
+  // and the path-read counters stay as deterministic additions: the import
+  // budget multiplies tokenCount by candidate path bytes, which is valid
+  // only while one token costs one linear pass.
+  const cpuMs = (block: () => void): number => {
+    let best = Number.POSITIVE_INFINITY;
+    for (let rep = 0; rep < 3; rep++) {
+      const started = process.cpuUsage();
+      block();
+      const elapsed = process.cpuUsage(started);
+      best = Math.min(best, (elapsed.user + elapsed.system) / 1000);
+    }
+    return best;
+  };
+
   test('does not match a literal the path lacks, however many directories it spans', () => {
     const deepPath = `${Array.from({ length: 60 }, (_, index) => `d${index}`).join('/')}/other.md`;
+    const budgetMs = 500;
     for (const groups of [8, 12, 32, 128]) {
       const glob = compileGlob(`${'**/'.repeat(groups)}NEVER-EXIST.md`);
+      // Repeated `**/` groups collapse to one token however many the pattern
+      // spells out, so pattern size cannot multiply the passes.
       expect(glob.tokenCount).toBe(2);
       expect(glob.matches(deepPath)).toBe(false);
+      expect(
+        cpuMs(() => {
+          glob.matches(deepPath);
+        })
+      ).toBeLessThan(budgetMs);
     }
   });
 
@@ -182,6 +205,11 @@ describe('compileGlob', () => {
     const glob = compileGlob(`${'**/'.repeat(32)}${deepPath}.md`);
     expect(glob.tokenCount).toBe(2);
     expect(glob.matches(`${deepPath}.md`)).toBe(true);
+    expect(
+      cpuMs(() => {
+        glob.matches(`${deepPath}.md`);
+      })
+    ).toBeLessThan(500);
   });
 
   test('matches a long file name', () => {
@@ -190,13 +218,21 @@ describe('compileGlob', () => {
     // 34 tokens over a 4004-character path bound one match to 34 position passes.
     expect(glob.tokenCount).toBe(34);
     expect(glob.matches(path)).toBe(true);
-    // tokenCount alone cannot see work inside a token, so count the work a
-    // warm match does on the path itself: every branch reads the path through
-    // `charCodeAt` (one pass per token at most) and the segment-star branch
-    // finds segment ends with `indexOf` (once per segment per token). A star
-    // that rescans its segment from every reachable position multiplies the
-    // `indexOf` count quadratically. The counts ride on the string object,
-    // whose own methods shadow the prototype in any realm.
+    // 1000 matches of a 4004-character path by a 34-token glob, in CPU time.
+    expect(
+      cpuMs(() => {
+        for (let index = 0; index < 1000; index += 1) glob.matches(path);
+      })
+    ).toBeLessThan(5000);
+    // tokenCount is fixed at compile time, so also count the reads of the
+    // path itself: every branch reads the path through `charCodeAt` (one
+    // pass per token at most) and the segment-star branch finds segment ends
+    // with `indexOf` (once per segment per token). A star that rescans its
+    // segment from every reachable position multiplies the `indexOf` count
+    // quadratically. The counts ride on the string object, whose own methods
+    // shadow the prototype in any realm. They cover reads of the path only;
+    // work that never touches the path (such as filling the position buffer)
+    // is bounded by the CPU-time budget above, not by these counters.
     const counted = new String(path);
     let charCodeAtCalls = 0;
     let indexOfCalls = 0;

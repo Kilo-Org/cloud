@@ -151,6 +151,10 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     return result;
   }
 
+  // Without the key the reservation fails after UTS holds the account, so stop before the hold.
+  if (hashOpenAiIdentity instanceof Error)
+    return handlePreflightError(requestId, hashOpenAiIdentity);
+
   const { subject } = result;
   const nowIso = new Date().toISOString();
   const load = async (tx: DrizzleTransaction) => {

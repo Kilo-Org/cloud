@@ -300,6 +300,9 @@ export async function resetAccountToMagicLink(
             .where(sourceProviders)
             .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
             .for('update');
+          // Refuse before UTS holds the account: `apply` could not reserve the identity.
+          if (hashOpenAiIdentity instanceof Error && providers.some(p => p.provider === 'openai'))
+            throw hashOpenAiIdentity;
           await tx
             .select({ id: passkey_credentials.credential_id })
             .from(passkey_credentials)

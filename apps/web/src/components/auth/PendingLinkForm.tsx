@@ -20,6 +20,7 @@ import { SignInButton } from '@/components/auth/SigninButton';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
 import { TurnstileView } from '@/components/auth/sign-in/TurnstileView';
 import {
+  CHATGPT_LINK_NOTICE,
   SignInMethodCodeDialog,
   SignInMethodCodeStepError,
   type SignInMethodChallenge,
@@ -553,6 +554,9 @@ export function PendingLinkForm({
     </div>
   );
   const needsEmailedCode = summary.kind === 'existing_account';
+  const chatGptNotice = summary.provider === 'openai' && (
+    <p className="text-foreground mb-6 text-center text-sm">{CHATGPT_LINK_NOTICE}</p>
+  );
 
   // The confirmation screen names the target account, so it renders only for a
   // proven summary. A confirm arrival without proof falls through to the
@@ -567,6 +571,7 @@ export function PendingLinkForm({
           Add {providerName} ({identityLabel}) to {summary.accountEmail}?
           {needsEmailedCode && ` We will email a code to ${summary.accountEmail} to confirm.`}
         </p>
+        {chatGptNotice}
         {wrongAccountBanner}
         {sessionRequiredBanner}
         {reauthBanner}
@@ -625,6 +630,7 @@ export function PendingLinkForm({
             ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
             : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
       </p>
+      {chatGptNotice}
 
       {wrongAccountBanner}
       {sessionRequiredBanner}

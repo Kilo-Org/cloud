@@ -83,6 +83,10 @@ export type SignInMethodChallenge = {
   expiresAt: number;
 };
 
+/** Shown before a ChatGPT account is linked. */
+export const CHATGPT_LINK_NOTICE =
+  "Once linked, a ChatGPT account can't be used with a different Kilo account, even after you unlink it or delete this account.";
+
 export type SignInMethodCodeDialogProps = {
   open: boolean;
   change: 'link' | 'unlink';
@@ -249,10 +253,7 @@ export function SignInMethodCodeDialog({
         </DialogHeader>
 
         {change === 'link' && provider === 'openai' && (
-          <p className="text-sm">
-            Once linked, a ChatGPT account can't be used with a different Kilo account, even after
-            you unlink it or delete this account.
-          </p>
+          <p className="text-sm">{CHATGPT_LINK_NOTICE}</p>
         )}
 
         <form className="flex flex-col gap-2" onSubmit={handleSubmit}>

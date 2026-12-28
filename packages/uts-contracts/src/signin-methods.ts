@@ -383,6 +383,7 @@ export type UtsSignInCreateRequest = z.output<typeof UtsSignInCreateRequestSchem
 export const UtsSignInCreateResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
   z.object({ outcome: z.literal('email_in_use') }),
+  z.object({ outcome: z.literal('method_in_use') }),
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('email_signup_disabled') }),
   z.object({ outcome: z.literal('rate_limited') }),

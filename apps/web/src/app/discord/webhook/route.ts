@@ -136,7 +136,7 @@ export async function POST(request: NextRequest) {
  * Process a message forwarded from the Discord Gateway.
  * This handles @mentions of the bot in channels.
  */
-async function processGatewayMessage(event: ForwardedGatewayEvent) {
+async function processGatewayMessage(event: ForwardedGatewayEvent & { botUserId: string }) {
   const message = event.data;
   console.log(
     '[DiscordBot:Webhook] Processing gateway message from',
@@ -171,6 +171,7 @@ async function processGatewayMessage(event: ForwardedGatewayEvent) {
     guildId,
     userId: author.id,
     messageId,
+    botUserId: event.botUserId,
   });
 
   const responseTimeMs = Date.now() - startTime;

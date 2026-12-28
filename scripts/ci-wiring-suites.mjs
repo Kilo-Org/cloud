@@ -4,70 +4,138 @@ import { readFileSync } from 'node:fs';
 import { isMainModule } from './validate.mjs';
 
 // The `ci-wiring` job runs these suites plus the extra commands below, split
-// across parallel matrix shards. The list, the per-suite weights and the
-// shard assignment live here so every suite that pins that job reads one
-// definition, and their assertions cannot disagree about what the job must
-// run. A suite added to, removed from, or reordered in this list belongs in
-// the job in the same change. Weights are measured individual-run seconds
-// (one decimal run, rounded); a suite without a weight gets the default.
-// A suite whose own serial test time exceeds one shard's budget carries
-// `parts`: its top-level tests split into that many name-pattern parts, each
-// part an independent shard item, so every test still runs exactly once.
+// across parallel matrix shards. The ordered list is the inventory: every
+// suite the job must run, independent of the optional weights beside it. A
+// suite added to, removed from, or reordered in this list belongs in the job
+// in the same change; deleting a weight can only unbalance the shards.
+// Weights are rounded seconds of serial test time in CI, not on a local
+// machine: some suites run more tests there. A suite without a weight gets
+// the default. A suite too long for one shard has a `wiringSuiteParts` entry:
+// its top-level tests split by name into that many parts, and the last part
+// skips what the others select, so a test the name scan cannot see (looped,
+// indented, generated) still runs in exactly one part.
+export const wiringSuites = [
+  'scripts/stacked-ci.test.mjs',
+  'scripts/changed-dependencies.test.mjs',
+  'scripts/build-key-inputs.test.mjs',
+  'scripts/ttsc-plugin-key.test.mjs',
+  'scripts/affected-workspaces.test.mjs',
+  'scripts/changed-workspaces.test.mjs',
+  'scripts/changes-filter-retry.test.mjs',
+  'scripts/typecheck-ci.test.mjs',
+  'scripts/wiring-imports.test.mjs',
+  'scripts/deploy-bundle.test.mjs',
+  'scripts/deploy-prebuilt-worker.test.mjs',
+  'scripts/deployment-workflows.test.mjs',
+  'scripts/axiom-deploy-annotations.test.mjs',
+  'scripts/sync-eas-secrets.test.mjs',
+  'scripts/preserve-kiloclaw-image.test.mjs',
+  'scripts/vercel-live-commit.test.mjs',
+  'scripts/vercel-app-decision.test.mjs',
+  'scripts/workflow-fingerprint.test.mjs',
+  'scripts/main-workflow-failure.test.mjs',
+  'scripts/production-deploy-failure.test.mjs',
+  'scripts/meta-janitor-approve.test.mjs',
+  'scripts/mobile-sbom-workflow.test.mjs',
+  'scripts/sts-deployment-watch.test.mjs',
+  'scripts/wrangler-nonproduction-fence.test.mjs',
+  'scripts/sts-deploy-token.test.mjs',
+  'scripts/inherit-secret-bindings.test.mjs',
+  'scripts/r2-temp-credentials.test.mjs',
+  'scripts/sts-bundle-action.test.mjs',
+  'scripts/sts-db-lease-action.test.mjs',
+  'scripts/prod-operator-runner.test.mjs',
+  'scripts/prod-operator-http-loop.test.mjs',
+  'scripts/sts-github-app-token.test.mjs',
+  'scripts/vercel-oidc-token-action.test.mjs',
+  'scripts/firewall-rule-inventory.test.mjs',
+  'scripts/vercel-firewall-rules.test.mjs',
+  'scripts/ci/mcp-catalog-token.test.mjs',
+  'scripts/ci/resolve-base-sha.test.mjs',
+  'scripts/ci/verify-main-tree-reuse.test.mjs',
+  'scripts/ci/scan-commit-range-trufflehog.test.mjs',
+  'scripts/ci/verify-kwf-receipt.test.mjs',
+  'scripts/ci/verify-kwf-verified-pr.test.mjs',
+  'scripts/ci/match-path-filters.test.mjs',
+  'scripts/ci/cloud-agent-plan.test.mjs',
+  'scripts/ci/full-inventory.test.mjs',
+  'scripts/pnpm-store-node-cache.test.mjs',
+  'scripts/ci/check-cache-key.test.mjs',
+  'scripts/ci/check-uts-migrations-needed.test.mjs',
+  'scripts/ci/cancel-destroyed-merge-group.test.mjs',
+  'scripts/ci/run-with-flake-telemetry.test.mjs',
+  'scripts/ci/execution-record.test.mjs',
+  'scripts/ci/ci-quarantine.test.mjs',
+  'scripts/ci/oxfmt-cache.test.mjs',
+  'scripts/ci/trpc-program-probe.test.mjs',
+  'scripts/ci/pnpm-seed.test.mjs',
+  'scripts/ci/pnpm-seed-consumer.test.mjs',
+  'scripts/ci-wiring-shards.test.mjs',
+];
+
+export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;
+
 export const DEFAULT_SUITE_SECONDS = 2;
 
-const suiteEntries = [
-  { file: 'scripts/stacked-ci.test.mjs', seconds: 2 },
-  { file: 'scripts/changed-dependencies.test.mjs', seconds: 1 },
-  { file: 'scripts/build-key-inputs.test.mjs', seconds: 1 },
-  { file: 'scripts/ttsc-plugin-key.test.mjs', seconds: 1 },
-  { file: 'scripts/affected-workspaces.test.mjs', seconds: 1 },
-  { file: 'scripts/changed-workspaces.test.mjs', seconds: 3 },
-  { file: 'scripts/changes-filter-retry.test.mjs', seconds: 1 },
-  { file: 'scripts/typecheck-ci.test.mjs', seconds: 12 },
-  { file: 'scripts/wiring-imports.test.mjs', seconds: 1 },
-  { file: 'scripts/deploy-bundle.test.mjs', seconds: 9 },
-  { file: 'scripts/deploy-prebuilt-worker.test.mjs', seconds: 1 },
-  { file: 'scripts/deployment-workflows.test.mjs', seconds: 22 },
-  { file: 'scripts/axiom-deploy-annotations.test.mjs', seconds: 1 },
-  { file: 'scripts/sync-eas-secrets.test.mjs', seconds: 1 },
-  { file: 'scripts/preserve-kiloclaw-image.test.mjs', seconds: 1 },
-  { file: 'scripts/vercel-live-commit.test.mjs', seconds: 1 },
-  { file: 'scripts/vercel-app-decision.test.mjs', seconds: 9 },
-  { file: 'scripts/workflow-fingerprint.test.mjs', seconds: 1 },
-  { file: 'scripts/main-workflow-failure.test.mjs', seconds: 1 },
-  { file: 'scripts/production-deploy-failure.test.mjs', seconds: 1 },
-  { file: 'scripts/meta-janitor-approve.test.mjs', seconds: 1 },
-  { file: 'scripts/mobile-sbom-workflow.test.mjs', seconds: 1 },
-  { file: 'scripts/sts-deployment-watch.test.mjs', seconds: 1 },
-  { file: 'scripts/wrangler-nonproduction-fence.test.mjs', seconds: 1 },
-  { file: 'scripts/sts-deploy-token.test.mjs', seconds: 11 },
-  { file: 'scripts/inherit-secret-bindings.test.mjs', seconds: 1 },
-  { file: 'scripts/r2-temp-credentials.test.mjs', seconds: 1 },
-  { file: 'scripts/sts-bundle-action.test.mjs', seconds: 1 },
-  { file: 'scripts/sts-db-lease-action.test.mjs', seconds: 2 },
-  { file: 'scripts/prod-operator-runner.test.mjs', seconds: 2 },
-  { file: 'scripts/prod-operator-http-loop.test.mjs', seconds: 1 },
-  { file: 'scripts/sts-github-app-token.test.mjs', seconds: 1 },
-  { file: 'scripts/vercel-oidc-token-action.test.mjs', seconds: 1 },
-  { file: 'scripts/firewall-rule-inventory.test.mjs', seconds: 2 },
-  { file: 'scripts/vercel-firewall-rules.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/mcp-catalog-token.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/resolve-base-sha.test.mjs', seconds: 2 },
-  { file: 'scripts/ci/verify-main-tree-reuse.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/scan-commit-range-trufflehog.test.mjs', seconds: 9 },
-  { file: 'scripts/ci/verify-kwf-receipt.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/verify-kwf-verified-pr.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/match-path-filters.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/cloud-agent-plan.test.mjs', seconds: 2 },
-  { file: 'scripts/ci/full-inventory.test.mjs', seconds: 1 },
-  { file: 'scripts/pnpm-store-node-cache.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/check-cache-key.test.mjs', seconds: 10 },
-  { file: 'scripts/ci/check-uts-migrations-needed.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/cancel-destroyed-merge-group.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/run-with-flake-telemetry.test.mjs', seconds: 1 },
-  {
-    file: 'scripts/ci/execution-record.test.mjs',
-    seconds: 131,
+export const wiringSuiteSeconds = {
+  'scripts/stacked-ci.test.mjs': 6,
+  'scripts/changed-dependencies.test.mjs': 1,
+  'scripts/build-key-inputs.test.mjs': 1,
+  'scripts/ttsc-plugin-key.test.mjs': 1,
+  'scripts/affected-workspaces.test.mjs': 2,
+  'scripts/changed-workspaces.test.mjs': 5,
+  'scripts/changes-filter-retry.test.mjs': 1,
+  'scripts/typecheck-ci.test.mjs': 15,
+  'scripts/wiring-imports.test.mjs': 1,
+  'scripts/deploy-bundle.test.mjs': 12,
+  'scripts/deploy-prebuilt-worker.test.mjs': 1,
+  'scripts/deployment-workflows.test.mjs': 30,
+  'scripts/axiom-deploy-annotations.test.mjs': 1,
+  'scripts/sync-eas-secrets.test.mjs': 1,
+  'scripts/preserve-kiloclaw-image.test.mjs': 1,
+  'scripts/vercel-live-commit.test.mjs': 1,
+  'scripts/vercel-app-decision.test.mjs': 15,
+  'scripts/workflow-fingerprint.test.mjs': 1,
+  'scripts/main-workflow-failure.test.mjs': 1,
+  'scripts/production-deploy-failure.test.mjs': 1,
+  'scripts/meta-janitor-approve.test.mjs': 1,
+  'scripts/mobile-sbom-workflow.test.mjs': 1,
+  'scripts/sts-deployment-watch.test.mjs': 1,
+  'scripts/wrangler-nonproduction-fence.test.mjs': 1,
+  'scripts/sts-deploy-token.test.mjs': 14,
+  'scripts/inherit-secret-bindings.test.mjs': 3,
+  'scripts/r2-temp-credentials.test.mjs': 1,
+  'scripts/sts-bundle-action.test.mjs': 4,
+  'scripts/sts-db-lease-action.test.mjs': 3,
+  'scripts/prod-operator-runner.test.mjs': 4,
+  'scripts/prod-operator-http-loop.test.mjs': 1,
+  'scripts/sts-github-app-token.test.mjs': 1,
+  'scripts/vercel-oidc-token-action.test.mjs': 1,
+  'scripts/firewall-rule-inventory.test.mjs': 3,
+  'scripts/vercel-firewall-rules.test.mjs': 1,
+  'scripts/ci/mcp-catalog-token.test.mjs': 1,
+  'scripts/ci/resolve-base-sha.test.mjs': 6,
+  'scripts/ci/verify-main-tree-reuse.test.mjs': 2,
+  'scripts/ci/verify-kwf-receipt.test.mjs': 1,
+  'scripts/ci/verify-kwf-verified-pr.test.mjs': 1,
+  'scripts/ci/match-path-filters.test.mjs': 2,
+  'scripts/ci/cloud-agent-plan.test.mjs': 4,
+  'scripts/ci/full-inventory.test.mjs': 2,
+  'scripts/pnpm-store-node-cache.test.mjs': 1,
+  'scripts/ci/check-cache-key.test.mjs': 17,
+  'scripts/ci/check-uts-migrations-needed.test.mjs': 1,
+  'scripts/ci/cancel-destroyed-merge-group.test.mjs': 1,
+  'scripts/ci/run-with-flake-telemetry.test.mjs': 1,
+  'scripts/ci/ci-quarantine.test.mjs': 1,
+  'scripts/ci/oxfmt-cache.test.mjs': 1,
+  'scripts/ci/trpc-program-probe.test.mjs': 1,
+  'scripts/ci/pnpm-seed.test.mjs': 3,
+  'scripts/ci/pnpm-seed-consumer.test.mjs': 8,
+  'scripts/ci-wiring-shards.test.mjs': 2,
+};
+
+export const wiringSuiteParts = {
+  'scripts/ci/execution-record.test.mjs': {
     parts: 4,
     testSeconds: {
       'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 12,
@@ -85,17 +153,26 @@ const suiteEntries = [
       'real vitest fixture project records controlled failed-file recovery': 2,
     },
   },
-  { file: 'scripts/ci/ci-quarantine.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/oxfmt-cache.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/trpc-program-probe.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/pnpm-seed.test.mjs', seconds: 1 },
-  { file: 'scripts/ci/pnpm-seed-consumer.test.mjs', seconds: 3 },
-  { file: 'scripts/ci-wiring-shards.test.mjs', seconds: 1 },
-];
+  'scripts/ci/scan-commit-range-trufflehog.test.mjs': {
+    parts: 3,
+    testSeconds: {
+      'scanCommitRange achieves full parity with real trufflehog (multi-line PEM, secret deletion, commit message, anchored exclude)': 27,
+      'scheduled history scan with pinned TruffleHog': 22,
+      'scanCommitRange excludes historical main commits when feature merges the base merge commit': 5,
+      'scanCommitRange excludes historical main commits behind a merge-diamond base boundary': 5,
+      'scanCommitRange deepens repeatedly across more than 64 branch commits': 4,
+      'scanCommitRange deepens only the history needed to complete a shallow range': 3,
+      'scanCommitRange deepens a long base history when the branch reaches the root': 2,
+      'scanCommitRange deepens both endpoints for an unmerged branch': 2,
+    },
+  },
+};
 
-export const wiringSuites = suiteEntries.map(entry => entry.file);
-
-export const wiringCommand = `node --test ${wiringSuites.join(' ')}`;
+const suiteEntries = wiringSuites.map(file => ({
+  file,
+  seconds: wiringSuiteSeconds[file],
+  ...(wiringSuiteParts[file] ?? {}),
+}));
 
 // The job's non-suite commands, in the order they ran around the suite list.
 // Each one is a shard item, so exactly one shard runs it.
@@ -109,16 +186,29 @@ export const wiringExtras = [
   {
     name: 'release-workflow',
     command: 'node --test scripts/kilo-app-release-workflow.test.mjs',
-    seconds: 3,
+    seconds: 4,
     position: 'after',
   },
 ];
 
 export const WIRING_SHARD_COUNT = 4;
 
-export const wiringShardCommand = `node scripts/ci-wiring-suites.mjs --shard "$SHARD/${WIRING_SHARD_COUNT}"`;
+export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
+
+export const wiringLegSteps = ['Test workflow wiring'];
+
+export function wiringLegNames(count = WIRING_SHARD_COUNT) {
+  return Array.from({ length: count }, (_value, index) => `ci-wiring (${index + 1}/${count})`);
+}
 
 const weightOf = entry => entry.seconds ?? DEFAULT_SUITE_SECONDS;
+
+const readSuite = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+
+const DEFAULT_TEST_SECONDS = 0.1;
+
+const groupSeconds = (names, testSeconds) =>
+  names.reduce((sum, name) => sum + (testSeconds[name] ?? DEFAULT_TEST_SECONDS), 0);
 
 export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   const items = [];
@@ -134,6 +224,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   for (const entry of entries) {
     const parts = entry.parts ?? 1;
     if (parts > 1) {
+      const testSeconds = entry.testSeconds ?? {};
+      const groups = testNameGroups(readSuite(entry.file), parts, testSeconds);
       for (let part = 0; part < parts; part++) {
         push({
           kind: 'suite-part',
@@ -141,8 +233,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
           file: entry.file,
           part,
           parts,
-          testSeconds: entry.testSeconds ?? {},
-          seconds: weightOf(entry) / parts,
+          testSeconds,
+          seconds: groupSeconds(groups[part], testSeconds),
         });
       }
     } else {
@@ -188,6 +280,13 @@ export function topLevelTestNames(source) {
   );
 }
 
+// Every registration form a later edit can use, indented or not, so the
+// guard in the shard tests can fail loudly when a test lands outside the
+// literal-name scan instead of silently agreeing with it.
+export function countTestCallSites(source) {
+  return [...source.matchAll(/^\s*(?:await\s+)?(?:test|it|describe|suite)(?:\.\w+)?\(/gm)].length;
+}
+
 // Longest first into the least-loaded part, using the entry's measured
 // per-test seconds for the heavy tests and a small default for the rest;
 // names keep source order inside each part.
@@ -196,7 +295,7 @@ export function testNameGroups(source, parts, testSeconds = {}) {
   const groups = Array.from({ length: parts }, () => []);
   const loads = Array.from({ length: parts }, () => 0);
   const ordered = names
-    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? 0.1 }))
+    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? DEFAULT_TEST_SECONDS }))
     .sort((a, b) => b.seconds - a.seconds || a.index - b.index);
   for (const entry of ordered) {
     let target = 0;
@@ -211,62 +310,84 @@ export function testNameGroups(source, parts, testSeconds = {}) {
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export function testNamePattern(names) {
+export function exactNamePattern(names) {
   return `^(?:${names.map(escapeRegExp).join('|')})$`;
 }
 
-// The suites keep the original one-invocation shape; suite parts and extra
-// commands need their own processes, and those run alongside it, the way the
-// parted files ran as concurrent files inside the original invocation.
-function shardInvocations(items) {
-  const invocations = [];
-  let pendingSuites = [];
-  const flushSuites = () => {
-    if (pendingSuites.length === 0) return;
-    invocations.push({ command: process.execPath, args: ['--test', ...pendingSuites] });
-    pendingSuites = [];
-  };
-  for (const item of items) {
-    if (item.kind === 'suite') {
-      pendingSuites.push(item.file);
-      continue;
+// One runner flag per part. Every part but the last selects its tests by exact
+// name; the last skips all of those, so it runs everything else in the file.
+// The complement must be a skip pattern: the runner also matches a name
+// pattern against the root test, so a negative lookahead matches the root and
+// selects the whole file.
+export function partFlags(source, parts, testSeconds = {}) {
+  if (parts < 2) throw new Error(`a split suite needs at least 2 parts, not ${parts}`);
+  const groups = testNameGroups(source, parts, testSeconds);
+  const exact = groups.slice(0, -1);
+  for (const group of groups) {
+    if (group.length === 0) {
+      throw new Error(`empty name group for ${parts} parts over ${groups.flat().length} tests`);
     }
-    flushSuites();
+  }
+  return [
+    ...exact.map(group => `--test-name-pattern=${exactNamePattern(group)}`),
+    `--test-skip-pattern=${exactNamePattern(exact.flat())}`,
+  ];
+}
+
+// All whole suites run in one `node --test` invocation, as they did before
+// sharding; suite parts and extra commands are their own processes, longest
+// first so the second slot starts with the longest one.
+export function shardInvocations(items) {
+  const invocations = [];
+  const files = items.filter(item => item.kind === 'suite').map(item => item.file);
+  if (files.length > 0) {
+    invocations.push({ command: process.execPath, args: ['--test', ...files] });
+  }
+  const others = items.filter(item => item.kind !== 'suite');
+  for (const item of others.sort((a, b) => b.seconds - a.seconds)) {
     if (item.kind === 'command') {
       invocations.push({ command: item.command, args: [], options: { shell: true } });
     } else {
-      const source = readFileSync(new URL(`../${item.file}`, import.meta.url), 'utf8');
-      const names = testNameGroups(source, item.parts, item.testSeconds)[item.part];
-      if (names.length === 0) continue;
-      invocations.push({
-        command: process.execPath,
-        args: ['--test', `--test-name-pattern=${testNamePattern(names)}`, item.file],
-      });
+      const flag = partFlags(readSuite(item.file), item.parts, item.testSeconds)[item.part];
+      invocations.push({ command: process.execPath, args: ['--test', flag, item.file] });
     }
   }
-  flushSuites();
   return invocations;
 }
 
-async function runItems(items) {
-  const statuses = await Promise.all(
-    shardInvocations(items).map(
-      invocation =>
-        new Promise((resolve, reject) => {
-          const child = spawn(invocation.command, invocation.args, {
-            stdio: 'inherit',
-            ...invocation.options,
-          });
-          child.on('error', reject);
-          child.on('close', status => resolve(status ?? 1));
-        })
-    )
+// Two processes at most: the whole-suite invocation already runs its files
+// concurrently across the runner's cores, and the second slot overlaps a
+// suite part (largely wall-clock waits) or an extra command with it.
+export const MAX_CONCURRENT_INVOCATIONS = 2;
+
+export async function runShardItems(items) {
+  if (items.length === 0) throw new Error('empty shard: no items to run');
+  const invocations = shardInvocations(items);
+  if (invocations.length === 0) throw new Error('empty shard: no invocations to run');
+  const statuses = Array.from({ length: invocations.length }, () => 0);
+  let next = 0;
+  const worker = async () => {
+    while (next < invocations.length) {
+      const index = next++;
+      const invocation = invocations[index];
+      statuses[index] = await new Promise((resolve, reject) => {
+        const child = spawn(invocation.command, invocation.args, {
+          stdio: 'inherit',
+          ...invocation.options,
+        });
+        child.on('error', reject);
+        child.on('close', status => resolve(status ?? 1));
+      });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(MAX_CONCURRENT_INVOCATIONS, invocations.length) }, worker)
   );
   return statuses.find(status => status !== 0) ?? 0;
 }
 
 export async function runWiringShardCli(argv = process.argv.slice(2), stdout = process.stdout) {
-  let spec = '1/1';
+  let spec;
   let print = false;
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
@@ -281,13 +402,22 @@ export async function runWiringShardCli(argv = process.argv.slice(2), stdout = p
       throw new Error(`unknown argument: ${arg}`);
     }
   }
+  if (spec === undefined) {
+    if (!print) throw new Error('missing --shard value');
+    spec = '1/1';
+  }
   const { index, count } = parseShardSpec(spec);
+  if (!print && count !== WIRING_SHARD_COUNT) {
+    throw new Error(
+      `--shard denominator ${count} does not match the configured shard count ${WIRING_SHARD_COUNT}`
+    );
+  }
   const items = wiringShards(count)[index - 1];
   if (print) {
     for (const item of items) stdout.write(`${item.kind} ${item.id}\n`);
     return 0;
   }
-  return runItems(items);
+  return runShardItems(items);
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {

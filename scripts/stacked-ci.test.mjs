@@ -118,8 +118,8 @@ function validateCheck(workflow, jobName) {
   const step = checks[0];
   assert.deepEqual(
     step.env,
-    { SHARD: '${{ matrix.shard }}' },
-    `${jobName}: the shard reaches the runner through the step env`
+    { SHARD: '${{ matrix.shard }}/${{ strategy.job-total }}' },
+    `${jobName}: the shard and the leg count reach the runner through the step env`
   );
   assert.equal(step.if, undefined, `${jobName}: check step must be unconditional`);
   assert.equal(

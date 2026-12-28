@@ -621,8 +621,8 @@ jobs:
       # reason as the list above.
       - name: Test workflow wiring
         env:
-          SHARD: ${{ matrix.shard }}
-        run: node scripts/ci-wiring-suites.mjs --shard "$SHARD/4"
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/ci-wiring-suites.mjs --shard "$SHARD"
 
   # The product-source contract checks: each bundled plugin's copy of the shared
   # wire schemas must match the package it is synced from, every exact runtime

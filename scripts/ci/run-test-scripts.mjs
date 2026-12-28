@@ -55,6 +55,7 @@ const SUITES = [
   ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
   ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
   ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
+  ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
   ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
   ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
   ['chromatic-version', ['node', '--test', 'scripts/chromatic-version.test.mjs']],

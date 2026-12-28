@@ -78,6 +78,7 @@ const columnExclusionFixtures = [
   ['organization_modes', ['slug'], ['config']],
   ['code_indexing_search', ['id'], ['query', 'metadata']],
   ['agent_configs', ['agent_type'], ['config']],
+  ['ai_gateway_config', ['id'], ['config']],
   [
     'cli_sessions',
     ['session_id', 'title'],
@@ -99,7 +100,11 @@ const columnExclusionFixtures = [
   ['agent_environment_profile_commands', ['sequence'], ['command']],
   ['cloud_agent_environments', ['name'], ['gitlab_clone_url', 'commands', 'start_commands']],
   ['kiloclaw_subscription_change_log', ['action'], ['before_state', 'after_state']],
-  ['user_notification_history', ['category'], ['payload', 'i18n_params', 'fallback_body']],
+  [
+    'user_notification_history',
+    ['category'],
+    ['payload', 'i18n_params', 'fallback_title', 'fallback_body'],
+  ],
   ['container_usage_interval', ['service'], ['metadata']],
   ['operation_ledgers', ['operation_key'], ['canonical_result']],
   ['content_moderation_reports', ['surface'], ['context_json']],
@@ -172,14 +177,13 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     const reviewedNonSensitiveColumns = new Set([
       'impact_attribution_touches.utm_content',
       'contributor_champion_events.github_pr_url',
-      'ai_gateway_config.config',
       'security_advisor_kiloclaw_coverage.summary',
     ]);
     const suspectColumn = new RegExp(
       [
         'password|pepper|secret|private_key|encrypted|access_token|refresh_token|auth_token|account_token|api_key|webhook_url|client_secret|signing_key|purchase_token|share_id|public_id|bearer|stripe_payment_method_id|stripe_customer_id|session_id_hash|opaque_cookie_value|user_profile_id|safety_identifier|signup_ip|_email$|^(?:actor_name|recipients?|distinct_id)$',
         '^(?:message|user_message|final_message|final_assistant_message|recent_messages|signature)$',
-        '(?:^|_)(?:content|markdown|excerpt|template|rationale|evidence|notes?|query|commands?|fallback_body|feedback_text)$',
+        '(?:^|_)(?:content|markdown|excerpt|template|rationale|evidence|notes?|query|commands?|fallback_title|fallback_body|feedback_text)$',
         '(?:^|_)(?:claim_token|token_hash|object_key|kms_key_arn|public_key|opaque_tracking_value)$',
         '(?:^|_)(?:linkedin|github|image|avatar|blob|git|pr|repo|clone|instance|source|change_request|html|provider_base)_url$',
         '(?:^|_)(?:payload|json|raw_data|before_state|after_state|finding_snapshot|details|metadata|settings|config|facts|summary|analysis|properties|files|canonical_result|structured_result|admin_size_override|i18n_params|outcome_summary)$',
@@ -303,6 +307,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'code_indexing_search.query',
       'code_indexing_search.metadata',
       'agent_configs.config',
+      'ai_gateway_config.config',
       'model_eval_ingestions.promotion_note',
       'code_review_memory_proposals.change_request_url',
       'cli_sessions.api_conversation_history_blob_url',
@@ -335,6 +340,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'kiloclaw_subscription_change_log.after_state',
       'user_notification_history.payload',
       'user_notification_history.i18n_params',
+      'user_notification_history.fallback_title',
       'user_notification_history.fallback_body',
       'spend_alert_deliveries.payload',
       'container_usage_interval.metadata',

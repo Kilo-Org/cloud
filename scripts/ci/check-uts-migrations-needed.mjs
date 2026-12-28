@@ -11,7 +11,9 @@ const EXPECTED_REPOSITORY = 'Kilo-Org/cloud';
 const EXPECTED_JOB_NAME = 'uts-migrations / migrate';
 
 // Any path that can change the launcher, its inputs, its dependencies, or its lease mechanics.
-const MIGRATION_INPUT_PATTERNS = [
+// The `uts_migration_gate` path filter in ci-path-filters.json must cover every path these
+// patterns match; scripts/ci/match-path-filters.test.mjs enforces that agreement.
+export const MIGRATION_INPUT_PATTERNS = [
   /^services\/uts\/migrations\//,
   /^services\/uts\/drizzle\//,
   /^services\/uts\/scripts\//,

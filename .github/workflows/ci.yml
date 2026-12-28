@@ -43,6 +43,8 @@ jobs:
       mobile_diagram_host: ${{ steps.filters.outputs.mobile_diagram_host }}
       session_sync: ${{ steps.filters.outputs.session_sync }}
       uts: ${{ steps.filters.outputs.uts }}
+      uts_migration_gate: ${{ steps.filters.outputs.uts_migration_gate }}
+      uts_postgres_suites: ${{ steps.filters.outputs.uts_postgres_suites }}
       sts_db_lease: ${{ steps.filters.outputs.sts_db_lease }}
       wiring: ${{ steps.filters.outputs.wiring }}
       test_scripts: ${{ steps.filters.outputs.test_scripts }}
@@ -3279,20 +3281,25 @@ jobs:
   # namespaces), the current runner and its postgres:17.12 service container stay
   # in place. One predicate decides the runner, the service container, the
   # bootstrap and the fixture steps.
+  # The matrix rows come from the `changes` job (utsPostgresSuites in
+  # scripts/ci/match-path-filters.mjs): the five identity-store and issuance
+  # rows follow the `uts` filter, while the migration-gate row follows the
+  # narrower `uts_migration_gate` filter (the migration SQL, the launcher
+  # under services/uts/scripts, the gate script, the install inputs, and this
+  # workflow), so it runs when a migration input changed even outside
+  # services/uts, and not when only other UTS files changed. On a push to
+  # main the gate row also runs whenever `uts` matched, keeping its old
+  # behaviour as a post-merge safety net; a push whose tree a merge group
+  # already verified reuses that result and runs no row (see `main_reused`
+  # in `changes`).
   uts-postgres:
     needs: changes
-    if: needs.changes.outputs.uts == 'true'
+    if: needs.changes.outputs.uts_postgres_suites != '[]'
     name: uts-postgres (${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
-        suite:
-          - identity-store-1
-          - identity-store-2
-          - identity-store-3
-          - identity-store-4
-          - migration-gate
-          - issuance-receipts
+        suite: ${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}
     # The warm-pool condition (every row except migration-gate, on a merge
     # group, a push to main or a same-repository pull request, with the pool
     # label set) is written out in ten places in this job: `runs-on`, the

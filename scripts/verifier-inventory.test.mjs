@@ -741,6 +741,18 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["import { createBotKeyString, createPatString, hashSecret } from '@kilocode/verify';"],
   },
+  'services/uts/src/pat/http.ts': {
+    reason:
+      'UTS, the issuer: imports only the shared PAT lookup timeout constant from @kilocode/verify to bound its lookup route; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';"],
+  },
+  'services/uts/src/pat/lookup.ts': {
+    reason:
+      'UTS, the issuer: imports only the shared PAT lookup timeout constant from @kilocode/verify to bound its lookup store deadlines; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
+    signals: { 'verify-library': 1 },
+    pins: ["import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';"],
+  },
   'services/uts/src/secret-scanning/github-keys.ts': {
     reason:
       'Third party: UTS GitHub secret-scanning partner webhook verifies GitHub ECDSA P-256 webhook signatures under GitHub public keys fetched from https://api.github.com/meta/public_keys/secret_scanning; it admits no Kilo API credential',

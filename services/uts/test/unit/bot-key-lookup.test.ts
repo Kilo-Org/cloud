@@ -52,6 +52,7 @@ async function answerWith(
 afterEach(() => {
   vi.useRealTimers();
   vi.doUnmock('@kilocode/verify');
+  vi.resetModules();
   vi.restoreAllMocks();
 });
 

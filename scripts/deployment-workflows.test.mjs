@@ -1177,7 +1177,7 @@ test('deploy gate legacy differential and invalid cases execute every classifier
       assert.ok(index > job.steps.findIndex(step => step.name === 'Verify main branch'));
       assert.ok(index < job.steps.findIndex(step => step.uses === blacksmithCheckout));
       const gated = job.steps.filter(step => step.name?.includes('deploy gate') && step !== mode);
-      assert.equal(gated.length, job === gate.jobs.check ? 0 : 2);
+      assert.equal(gated.length, job === gate.jobs.check ? 0 : job === workers.jobs['admit-manual'] ? 2 : 4);
       for (const [value, expected] of modeCases) {
         const gateValue = runClassifier(mode, value, expected, directory, output);
         for (const step of gated) {
@@ -1305,6 +1305,13 @@ test('production re-verifies admission from a trusted main checkout before the m
     ['deploy-github-app-relay', 'Authenticate to Google Cloud'],
   ]) {
     const names = production.jobs[jobName].steps.map(step => step.name);
+    const pairs = gatePairs(production.jobs[jobName]);
+    assert.equal(pairs.length, 2);
+    const fresh = pairs[1];
+    assert.ok(fresh.checkoutIndex > names.indexOf('Checkout code'));
+    assert.equal(fresh.checkoutIndex + 1, fresh.requireIndex);
+    assert.equal(fresh.requireIndex + 1, names.indexOf(firstMutation));
+    assertGatePair(fresh, { sha: '${{ needs.check-changes.outputs.target_sha }}' });
     const checkout = names.indexOf('Checkout trusted deploy gate reader');
     const requireStep = names.indexOf('Require deploy gate admission');
     assert.ok(
@@ -1792,6 +1799,14 @@ test('every in-repository reusable call grants every scope requested by every jo
   }
 });
 
+function referencesSecret(value, key) {
+  if (typeof value === 'string') {
+    if (key !== 'if' && !value.includes('${{')) return false;
+    return /(?<![\w-])secrets\b(?!\s*(?:\.GITHUB_TOKEN\b|\[\s*['"]GITHUB_TOKEN['"]\s*\]))/i.test(value);
+  }
+  return value !== null && typeof value === 'object' && Object.entries(value).some(([field, item]) => referencesSecret(item, field));
+}
+
 function needsAdmission(job, doc) {
   const permissions = job.permissions ?? doc.permissions;
   if (
@@ -1802,8 +1817,7 @@ function needsAdmission(job, doc) {
     (job.uses && !job.uses.startsWith('./'))
   )
     return true;
-  const secret = /\$\{\{[^}]*\bsecrets\b(?!\s*(?:\.GITHUB_TOKEN\b|\[['"]GITHUB_TOKEN['"]\]))/i;
-  if (secret.test(JSON.stringify([doc.env, job]))) return true;
+  if (referencesSecret(doc.env) || referencesSecret(job)) return true;
   const mutation =
     /\b(?:wrangler\s+deploy|vercel\s+(?:deploy|promote)|(?:terraform|tofu)\s+apply|eas\s+submit|docker\s+push|npm\s+publish)\b/i;
   return job.steps?.some(step =>
@@ -1835,6 +1849,8 @@ test('secret consumers, external calls and non-production-looking environments r
     { uses: 'example/release/.github/workflows/deploy.yml@main' },
     { steps: [{ uses: './.github/actions/publish', with: { token } }] },
     { steps: [{ run: 'pnpm run deploy', env: { token } }] },
+    { steps: [{ run: 'pnpm run deploy', env: { auth: "${{ format('Bearer {0}', secrets.RELEASE) }}" } }] },
+    { steps: [{ run: 'publish', env: { auth: "${{ secrets['RELEASE'] }}" } }] },
     { environment: 'release' },
     { steps: [{ run: 'wrangler deploy' }] },
   ])
@@ -2337,6 +2353,7 @@ test('catalog admission waits only on pending evidence before the push-only writ
   const poll = wait.steps.at(-1);
   const context = (mode, result, upsert) => ({
     cancelled: false,
+    github: { event_name: 'push', ref: 'refs/heads/main' },
     vars: { CI_DEPLOY_GATE: mode },
     needs: {
       'catalog-merge': { result: 'success', outputs: { catalog: 'true' } },
@@ -2348,6 +2365,13 @@ test('catalog admission waits only on pending evidence before the push-only writ
     const active = mode === 'enforce' || mode === 'hold';
     assert.equal(evaluateExpression(wait.if, ctx), active);
     assert.equal(evaluateExpression(writer.if, ctx), !active);
+    ctx.needs['catalog-merge'].outputs.catalog = '';
+    assert.equal(evaluateExpression(wait.if, ctx), active);
+    assert.equal(evaluateExpression(writer.if, ctx), false);
+    if (active) {
+      ctx.needs['catalog-index-admission'] = { result: 'success', outputs: { upsert: 'true' } };
+      assert.equal(evaluateExpression(writer.if, ctx), true);
+    }
   }
   for (const upsert of ['true', 'false']) {
     assert.equal(
@@ -2365,7 +2389,10 @@ test('catalog admission waits only on pending evidence before the push-only writ
     ['r', 1, 0],
     ['pr', 1, 1],
     ['c', 1, 0],
-    ['e', 2, 0],
+    ['eeg', 0, 2],
+    ['eee', 2, 2],
+    ['eepeeg', 0, 5],
+    ['eer', 1, 2],
     ['p'.repeat(60), 1, 59],
   ]) {
     const result = spawnSync(
@@ -2444,7 +2471,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 440);
+  assert.equal(evaluated, 460);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {

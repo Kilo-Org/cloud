@@ -268,7 +268,7 @@ function decide(request, target) {
         const runsAtTarget = groups.get(sha);
         if (
           runsAtTarget?.length === 1 &&
-          ['queued', 'in_progress'].includes(runsAtTarget[0].status)
+          ACTIVE.has(runsAtTarget[0].status)
         ) {
           return held('main-run-pending');
         }

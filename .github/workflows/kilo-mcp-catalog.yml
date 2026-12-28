@@ -98,7 +98,7 @@ jobs:
           fi
           # A multi-commit push can place `before` outside the two-commit
           # checkout; fetch that commit's trees lazily.
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+          if ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
             if ! git fetch --no-tags --filter=blob:none --depth=1 origin "$base" > /dev/null 2>&1; then
               echo "::warning::Could not fetch base commit $base for catalog change detection"
             fi
@@ -589,7 +589,7 @@ jobs:
   catalog-index-admission:
     needs: catalog-merge
     if: >-
-      needs.catalog-merge.outputs.catalog == 'true' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold')
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
@@ -614,6 +614,8 @@ jobs:
         name: Decide whether the Vectorize index needs an upsert
         id: index_gate
         env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          GH_TOKEN: ${{ (vars.CI_DEPLOY_GATE == 'enforce' || vars.CI_DEPLOY_GATE == 'hold') && github.token || '' }}
           BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
@@ -623,6 +625,30 @@ jobs:
             exit 0
           }
           base="${BASE_SHA:-}"
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            # A green workflow (or even a green writer) can have skipped the
+            # upsert. Only a completed write is a baseline. Bound the history
+            # scan; a missing receipt means rebuild, never assume up to date.
+            api="repos/$GITHUB_REPOSITORY/actions"
+            runs=$(gh api "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs[] |
+                select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
+                .id')
+            base=$(
+              for id in $runs; do
+                gh api "$api/runs/$id/jobs?filter=latest&per_page=100" |
+                  jq -c '.jobs[] | select(.name == "catalog Vectorize index (main)" and .conclusion == "success") |
+                    .head_sha as $sha | .steps[] | select(.name == "Upsert Vectorize index and prune removed procedures" and .conclusion == "success") |
+                    {sha: $sha, at: .completed_at}' || exit 1
+              done | jq -sr 'max_by(.at).sha // empty'
+            )
+            if [ -z "$base" ]; then
+              base=$(git hash-object -w -t tree /dev/null)
+            elif [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              echo '::error::Invalid catalog writer SHA' >&2
+              exit 1
+            fi
+          fi
           if [ -z "$base" ]; then
             emit "No usable push base SHA; failing closed and upserting the catalog index." true
           fi
@@ -661,12 +687,20 @@ jobs:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
+          errors=0
           for attempt in {1..60}; do
             status=0
             reason=$(node scripts/ci/deploy-candidate.mjs require --sha "$GITHUB_SHA" 2>&1 >/dev/null) || status=$?
             if [ "$status" = 0 ]; then exit 0; fi
             echo "$reason" >&2
-            if [ "$status" != 1 ] || [ "$reason" != 'held: main-run-pending' ]; then exit "$status"; fi
+            if [ "$status" = 2 ]; then
+              errors=$((errors + 1))
+              if [ "$errors" -gt 2 ]; then exit 2; fi
+            elif [ "$status" = 1 ] && [ "$reason" = 'held: main-run-pending' ]; then
+              errors=0
+            else
+              exit "$status"
+            fi
             if [ "$attempt" = 60 ]; then echo '::error::Timed out waiting for CI'; exit 1; fi
             sleep 30
           done
@@ -678,8 +712,9 @@ jobs:
     name: catalog Vectorize index (main)
     needs: [catalog-merge, catalog-index-admission]
     if: >-
-      !cancelled() && needs.catalog-merge.result == 'success' && needs.catalog-merge.outputs.catalog == 'true' &&
-      ((needs.catalog-index-admission.result == 'skipped' && vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') ||
+      !cancelled() && needs.catalog-merge.result == 'success' &&
+      ((needs.catalog-index-admission.result == 'skipped' && needs.catalog-merge.outputs.catalog == 'true' &&
+      vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') ||
       (needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.upsert == 'true'))
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     concurrency:

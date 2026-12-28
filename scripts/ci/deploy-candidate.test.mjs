@@ -89,7 +89,7 @@ function admit(sha, runs, extra = {}) {
 }
 
 test('only an unambiguous active exact push can request another catalog check', () => {
-  for (const status of ['queued', 'in_progress']) {
+  for (const status of ['queued', 'in_progress', 'requested', 'waiting', 'pending']) {
     const pending = run(C, null, { status });
     assert.deepEqual(admit(C, [pending]), { kind: 'held', reason: 'main-run-pending' });
     for (const sha of [C, D])
@@ -108,7 +108,6 @@ test('only an unambiguous active exact push can request another catalog check', 
     [run(C, 'cancelled')],
     [run(C, 'cancelled', { jobs: [] })],
     [run(C, 'success', { jobs: [] })],
-    [run(C, null, { status: 'waiting' })],
   ]) {
     const result = admit(C, runs);
     assert.notEqual(result.kind, 'admitted');

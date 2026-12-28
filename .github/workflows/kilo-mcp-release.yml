@@ -15,7 +15,13 @@ name: kilo-mcp Release
 #   the only path to main, the same as the kilo-app version-bump PR.
 #
 # A rerun of a failed attempt reuses the tag that points at the deployed
-# commit, so it completes the release instead of skipping it.
+# commit, so it completes the release instead of skipping it. If admission
+# stopped publication after tagging, the next unchanged bundle will not retry.
+# Once that exact commit is admitted again, rerun the original deployment's
+# failed release jobs. Verify the existing tag still points at the deployed SHA,
+# the release includes its notes and matching SBOM, and the changelog PR has
+# the section. A later green commit alone cannot clear an intervening red:
+# resolve and rerun that failed CI attempt first. Never move or recreate the tag.
 #
 # The release tag and changelog PR use scoped Kilo Maintainer GitHub App tokens
 # minted by Kilo STS (POST /v1/ci/github-app-token) under policy

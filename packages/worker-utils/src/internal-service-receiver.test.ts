@@ -129,56 +129,24 @@ describe('internal RPC receiver', () => {
       audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
     });
 
-  it.each([undefined, 'expand'])('admits omitted tokens without STS in %j mode', async mode => {
-    expect(
-      await createReceiver().admit(undefined, {}, route, {
-        ...options,
-        mode,
-        expectedCaller: 'web',
-      })
-    ).toEqual({ status: 'admitted', mode: 'legacy_tokenless' });
-    expect(jsonLines()).toEqual([
-      { event: 'internal_rpc_legacy_tokenless', ...labels, caller: 'web' },
-    ]);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('refuses an omitted token in enforce mode without contacting STS', async () => {
-    expect(
-      await createReceiver().admit(undefined, {}, route, { ...options, mode: 'enforce' })
-    ).toEqual({ status: 'refused', reason: 'missing_token' });
+  it('refuses an omitted token without contacting STS', async () => {
+    expect(await createReceiver().admit(undefined, {}, route, options)).toEqual({
+      status: 'refused',
+      reason: 'missing_token',
+    });
     expect(jsonLines()).toEqual([
       { event: 'internal_rpc_sts_refused', ...labels, reason: 'missing_token' },
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each(['', 'sts-only'])('fails closed on auth mode %j with or without a token', async mode => {
-    const r = createReceiver();
-    for (const bearer of [undefined, await token()]) {
-      expect(await r.admit(bearer, production, route, { ...options, mode })).toEqual({
-        status: 'unavailable',
-        reason: 'auth_mode',
-      });
-    }
-    const misconfigured = {
-      event: 'internal_rpc_misconfigured',
-      receiver: labels.receiver,
-      route: route.label,
-      reason: 'auth_mode',
-    };
-    expect(jsonLines()).toEqual([misconfigured, misconfigured]);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  describe.each(['expand', 'enforce'])('%s mode', mode => {
+  describe('STS verification', () => {
     it('admits a valid token and observes only the authenticated workload', async () => {
       const bearer = await token();
       const sink = vi.fn();
       expect(
         await createReceiver().admit(bearer, production, route, {
           ...options,
-          mode,
           expectedCaller: 'web',
           sink,
         })
@@ -210,7 +178,7 @@ describe('internal RPC receiver', () => {
         'not-a-jwt',
       ];
       for (const value of malformed) {
-        expect(await r.admit(value, production, route, { ...options, mode })).toEqual({
+        expect(await r.admit(value, production, route, options)).toEqual({
           status: 'refused',
           reason: 'malformed_token',
         });
@@ -246,9 +214,10 @@ describe('internal RPC receiver', () => {
         { bearer: await token(), reason: 'caller_mismatch', expectedCaller: 'session-ingest' },
       ];
       for (const { bearer, reason, expectedCaller } of cases) {
-        expect(
-          await r.admit(bearer, production, route, { ...options, mode, expectedCaller })
-        ).toEqual({ status: 'refused', reason });
+        expect(await r.admit(bearer, production, route, { ...options, expectedCaller })).toEqual({
+          status: 'refused',
+          reason,
+        });
         expect(logs.join('\n')).not.toContain(bearer);
       }
       expect(jsonLines()).toEqual(
@@ -259,9 +228,10 @@ describe('internal RPC receiver', () => {
     it('reports an unavailable key set separately from a refusal', async () => {
       fetchMock.mockResolvedValue(new Response(null, { status: 503 }));
       const bearer = await token();
-      expect(await createReceiver().admit(bearer, production, route, { ...options, mode })).toEqual(
-        { status: 'unavailable', reason: 'jwks_unavailable' }
-      );
+      expect(await createReceiver().admit(bearer, production, route, options)).toEqual({
+        status: 'unavailable',
+        reason: 'jwks_unavailable',
+      });
       expect(jsonLines()).toEqual([
         { event: 'internal_rpc_sts_unavailable', ...labels, reason: 'jwks_unavailable' },
       ]);

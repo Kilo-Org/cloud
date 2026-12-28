@@ -1,5 +1,4 @@
 import { KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import {
   listAllActiveInstanceRows,
   markActiveInstanceBatchDestroyedForGdpr,
@@ -45,7 +44,7 @@ export const handleKiloclawDestroy: DeletionHandler = async ({ request, step, co
   const userId = request.user_id;
   if (!userId) return { kind: 'needs_attention', errorCode: 'legacy_identity_unresolved' };
 
-  if (!KILOCLAW_API_URL || !(await readInternalApiSecret())) {
+  if (!KILOCLAW_API_URL) {
     return configurationMissing();
   }
 

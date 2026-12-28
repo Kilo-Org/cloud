@@ -63,6 +63,8 @@ const SUITES = [
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  ['full-verdict', ['node', '--test', 'scripts/ci/full-verdict.test.mjs']],
+  ['deploy-batch', ['node', '--test', 'scripts/ci/deploy-batch.test.mjs']],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();
@@ -93,6 +95,26 @@ function parseShard(argv) {
   return { shard, total };
 }
 
+export function selectScriptPartition(suites, shard) {
+  if (!shard) return suites;
+  return [...suites]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .filter((_, index) => index % shard.total === shard.shard - 1);
+}
+
+export function expectedScriptCommands(shardValue, suites = SUITES) {
+  const shard = shardValue == null ? null : parseShard(['--shard', shardValue]);
+  return selectScriptPartition(suites, shard).map(([name]) => name);
+}
+
+// Each suite is its own Node or tsx process tree. A host that shows more CPUs
+// must not start more suites at once than the job's process limit allows.
+export const MAX_SCRIPT_CONCURRENCY = 16;
+
+export function scriptConcurrency(selectedCount, parallelism = availableParallelism()) {
+  return Math.max(2, Math.min(selectedCount, parallelism, MAX_SCRIPT_CONCURRENCY));
+}
+
 export async function runTestScripts({
   argv = process.argv.slice(2),
   env = process.env,
@@ -101,17 +123,13 @@ export async function runTestScripts({
   suites = SUITES,
 } = {}) {
   const shard = parseShard(argv);
-  const selected = shard
-    ? [...suites]
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .filter((_, index) => index % shard.total === shard.shard - 1)
-    : suites;
+  const selected = selectScriptPartition(suites, shard);
   if (shard && selected.length === 0 && suites.length > 0) {
     stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
     return 1;
   }
 
-  const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
+  const concurrency = scriptConcurrency(selected.length);
   let nextIndex = 0;
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);

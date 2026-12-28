@@ -43,7 +43,6 @@ export type KiloMcpUtsDeployment = {
   resource: string;
   sources: { jwks: JwksSource; revocation: RevocationFeedSource; bootstrap?: UtsBootstrapSource };
   scopeRegistry: (scope: string) => UtsScopeEntry | null;
-  orgPendingInteractionsEnabled?: boolean;
   delegation: KiloApiDelegation;
 };
 
@@ -166,9 +165,7 @@ export function createKiloMcpUts(): KiloMcpUts {
       // reaches only the two model reads, the invoke token the ordinary catalog. The value is
       // read without its signature only to pick the route scope; the verifier re-checks it.
       const presentedScope = utsTokenScope(token);
-      const grantScopes = utsGrantScopesForAudience(KILO_MCP_AUDIENCE, {
-        mcpOrgPendingInteractions: deployment.orgPendingInteractionsEnabled === true,
-      });
+      const grantScopes = utsGrantScopesForAudience(KILO_MCP_AUDIENCE);
       const catalogScope =
         presentedScope !== null && grantScopes.includes(presentedScope)
           ? (presentedScope as UtsGrantProps['catalogScope'])

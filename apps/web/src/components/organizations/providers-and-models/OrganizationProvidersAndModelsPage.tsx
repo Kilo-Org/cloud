@@ -19,7 +19,7 @@ import {
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
 import { useUserOrganizationRole } from '../OrganizationContext';
-import { OrganizationPageHeader } from '../OrganizationPageHeader';
+import { SetPageTitle } from '@/components/SetPageTitle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { headquartersOptions } from './ProviderCountry';
@@ -106,11 +106,7 @@ export function OrganizationProvidersAndModelsPage({
   return (
     <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
-        <OrganizationPageHeader
-          organizationId={organizationId}
-          title={isEnterprise ? 'Providers & Models' : 'Auto routing'}
-          showBackButton={false}
-        />
+        <SetPageTitle title={isEnterprise ? 'Providers & Models' : 'Auto routing'} />
         {isEnterprise ? (
           <EnterpriseModelAccess organizationId={organizationId} settings={organization.settings} />
         ) : (
@@ -535,7 +531,7 @@ function EnterpriseModelAccess({
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
-        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-11">
+        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-9">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
           <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>

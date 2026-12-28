@@ -13004,6 +13004,12 @@ export const kiloclaw_subscriptions = pgTable(
     index('IDX_kiloclaw_subscriptions_earlybird_origin')
       .on(table.user_id, table.access_origin)
       .where(sql`${table.access_origin} = 'earlybird'`),
+    index('IDX_kiloclaw_subscriptions_credit_renewal_due')
+      .on(table.credit_renewal_at, table.id)
+      .where(
+        sql`${table.payment_source} = 'credits' AND ${table.stripe_subscription_id} IS NULL AND ${table.transferred_to_subscription_id} IS NULL AND ${table.status} IN ('active', 'past_due') AND ${table.credit_renewal_at} IS NOT NULL`
+      )
+      .concurrently(),
     enumCheck(
       'kiloclaw_subscriptions_payment_source_check',
       table.payment_source,

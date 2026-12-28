@@ -131,6 +131,7 @@ jobs:
             if [ "$status" -eq 0 ]; then
               cat "$out" || status=2
             elif [ "$status" -ne 1 ] || [[ ! "$diagnostic" =~ ^held:\ [a-z-]+$ ]]; then
+              printf '%s\n' "$diagnostic" >&2
               status=2
             fi
             rm -f "$out" || return 2

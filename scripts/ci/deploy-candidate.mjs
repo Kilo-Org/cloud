@@ -394,7 +394,7 @@ async function hydrateRun(get, run, candidate) {
 }
 
 class WindowChanged extends Error {}
-class RequestLimit extends Error {}
+class AdmissionHold extends Error {}
 
 function checkRows(before, after, complete) {
   if (
@@ -405,15 +405,15 @@ function checkRows(before, after, complete) {
           other =>
             other.id === row.id &&
             other.run_attempt === row.run_attempt &&
-            other.status === row.status &&
-            other.conclusion === row.conclusion
+            other.conclusion === row.conclusion &&
+            (other.status === row.status || row.conclusion === null)
         )
     )
   )
     throw new WindowChanged('github-api-run-window-changed');
 }
 
-async function readWindow(get, workflow, chain, sha, baselineSha) {
+async function readWindow(get, workflow, chain, sha, baselineSha, verifyTip) {
   const url = `/actions/workflows/${workflow.id}/runs?branch=main&event=push&`;
   const positions = indexChain(chain);
   const readPrefix = async () => {
@@ -470,10 +470,22 @@ async function readWindow(get, workflow, chain, sha, baselineSha) {
         for (const [index, head] of heads.entries())
           checkRows(window.get(head), batch[index], true);
       }
-    } else {
-      const closing = await readPrefix();
-      if (closing.truncated) throw new WindowChanged('github-api-run-window-changed');
-      for (const [head, rows] of window) checkRows(rows, closing.groups.get(head) ?? [], true);
+    }
+    if (verifyTip) {
+      const tip = await get('/git/ref/heads/main');
+      if (!isSha(tip?.object?.sha)) throw new Error('invalid-main-tip');
+      if (tip.object.sha !== chain[0]) throw new WindowChanged('main-tip-changed');
+    }
+
+    // Exact reads prove completeness, but their batches are not one snapshot.
+    // The final main-push page must show every relevant run at decision time.
+    const closing = await readPrefix();
+    for (const [head, rows] of window) {
+      const current = closing.groups.get(head) ?? [];
+      if (closing.truncated && rows.some(row => !current.some(other => other.id === row.id))) {
+        throw new AdmissionHold('github-api-run-window-uncovered');
+      }
+      checkRows(rows, current, true);
     }
   }
   return runs;
@@ -500,7 +512,7 @@ export async function collectEvidence({
   let requests = 0;
   const get = async path => {
     remaining(deadline);
-    if (++requests > MAX_REQUESTS) throw new RequestLimit('github-api-request-limit');
+    if (++requests > MAX_REQUESTS) throw new AdmissionHold('github-api-request-limit');
     return fetchJson(fetchFn, `${apiBase}/repos/${CANONICAL_REPOSITORY}${path}`, token, signal);
   };
   const workflow = await get(`/actions/workflows/${CANONICAL_WORKFLOW_FILE}`);
@@ -508,12 +520,7 @@ export async function collectEvidence({
   for (let attempt = 1; ; attempt++) {
     const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);
     try {
-      const runs = await readWindow(get, workflow, chain, sha, baselineSha);
-      if (firstParentChain === undefined) {
-        const tip = await get('/git/ref/heads/main');
-        if (!isSha(tip?.object?.sha)) throw new Error('invalid-main-tip');
-        if (tip.object.sha !== chain[0]) throw new WindowChanged('main-tip-changed');
-      }
+      const runs = await readWindow(get, workflow, chain, sha, baselineSha, firstParentChain === undefined);
       remaining(deadline);
       return {
         workflow,
@@ -587,7 +594,7 @@ async function main(argv, env, cwd) {
           : decideLatestAdmitted({ mode });
     }
   } catch (caught) {
-    if (caught instanceof RequestLimit) {
+    if (caught instanceof AdmissionHold) {
       process.stderr.write(`held: ${caught.message}\n`);
       return 1;
     }

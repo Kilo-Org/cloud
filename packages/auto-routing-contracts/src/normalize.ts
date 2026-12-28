@@ -172,7 +172,7 @@ export function normalizeClassifierInput(
         (inputItems === undefined
           ? null
           : firstPromptPrefix(inputItems, 'system', RESPONSES_INPUT_PROMPT_SOURCE)),
-      userPromptPrefix: userPrompts.first ?? textPrefix(input),
+      userPromptPrefix: inputItems === undefined ? textPrefix(input) : userPrompts.first,
       latestUserPromptPrefix: userPrompts.latest,
       messageCount: messageCount(input),
       ...commonFields(common, overrides),

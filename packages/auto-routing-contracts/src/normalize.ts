@@ -263,7 +263,7 @@ export function normalizeRoutingRequest(
 
   const requiredInputModalities =
     metrics.modalities.size === 0 ? [] : [...metrics.modalities].sort();
-  const reservation = readOutputReservation(body);
+  const reservation = readOutputReservation(body, apiKind);
   const raw = metrics.textChars / 4 + reservation;
   const rounded = Math.round(raw);
   const promptTokensEstimate = rounded <= 0 && raw > 0 ? 1 : rounded;
@@ -1181,6 +1181,9 @@ export function foldInputModalities(
 // only which modalities a model must support. Malformed/unknown shapes
 // are silently ignored; the caller treats an empty result as "text only".
 export function detectRequiredInputModalities(body: unknown): MediaPartModality[] {
+  if (!isRecord(body)) {
+    return [];
+  }
   const found = new Set<MediaPartModality>();
   walkModalityOnly(body, 0, 'body', found);
 
@@ -1432,13 +1435,13 @@ function jsonStringLength(value: string): number {
 //   * add the body's output-token reservation when present,
 //   * never return 0 when there is any text at all, and
 //   * never return a fractional value (downstream schema is int).
-export function estimateRoutingTokens(body: unknown): number {
+export function estimateRoutingTokens(body: unknown, apiKind?: ClassifierApiKind): number {
   if (!isRecord(body)) return 0;
 
   // Reuse the shared body walk in text-only mode: no modality collection runs.
   const metrics = { modalities: new Set<MediaPartModality>(), textChars: 0 };
   walkBodyMetrics(body, MODALITY_DISABLED_DEPTH, 0, metrics);
-  const reservation = readOutputReservation(body);
+  const reservation = readOutputReservation(body, apiKind);
   const raw = metrics.textChars / 4 + reservation;
 
   const rounded = Math.round(raw);
@@ -1846,38 +1849,62 @@ function walkOutputKeyedInputItemMetrics(
   }
 }
 
-function readOutputReservation(body: Record<string, unknown>): number {
-  const generationConfig = isRecord(body['generationConfig'])
-    ? body['generationConfig']
-    : undefined;
+type OutputReservationField =
+  | 'max_completion_tokens'
+  | 'max_tokens'
+  | 'max_output_tokens'
+  | 'maxOutputTokens';
 
-  const maxTokens = body['max_tokens'];
-  if (typeof maxTokens === 'number' && Number.isFinite(maxTokens) && maxTokens > 0) {
-    return maxTokens;
+const DEFAULT_OUTPUT_RESERVATION_FIELDS: ReadonlyArray<OutputReservationField> = [
+  'max_completion_tokens',
+  'max_tokens',
+  'max_output_tokens',
+  'maxOutputTokens',
+];
+const CHAT_COMPLETIONS_RESERVATION_FIELDS: ReadonlyArray<OutputReservationField> = [
+  'max_completion_tokens',
+  'max_tokens',
+];
+const RESPONSES_RESERVATION_FIELDS: ReadonlyArray<OutputReservationField> = ['max_output_tokens'];
+const MESSAGES_RESERVATION_FIELDS: ReadonlyArray<OutputReservationField> = ['max_tokens'];
+const GENERATE_CONTENT_RESERVATION_FIELDS: ReadonlyArray<OutputReservationField> = [
+  'maxOutputTokens',
+];
+
+// Each endpoint reads its reservation from its canonical request field so the
+// routing estimate cannot disagree with the endpoint's own token limit
+// resolution. An unspecified kind preserves the single-field behavior of the
+// standalone estimator and prefers max_completion_tokens when both chat
+// completion limit fields are present.
+function outputReservationFields(
+  apiKind: ClassifierApiKind | undefined
+): ReadonlyArray<OutputReservationField> {
+  switch (apiKind) {
+    case 'chat_completions':
+      return CHAT_COMPLETIONS_RESERVATION_FIELDS;
+    case 'responses':
+      return RESPONSES_RESERVATION_FIELDS;
+    case 'messages':
+      return MESSAGES_RESERVATION_FIELDS;
+    case 'generate_content':
+      return GENERATE_CONTENT_RESERVATION_FIELDS;
+    case undefined:
+      return DEFAULT_OUTPUT_RESERVATION_FIELDS;
   }
-  const maxCompletionTokens = body['max_completion_tokens'];
-  if (
-    typeof maxCompletionTokens === 'number' &&
-    Number.isFinite(maxCompletionTokens) &&
-    maxCompletionTokens > 0
-  ) {
-    return maxCompletionTokens;
-  }
-  const maxOutputTokens = body['max_output_tokens'];
-  if (
-    typeof maxOutputTokens === 'number' &&
-    Number.isFinite(maxOutputTokens) &&
-    maxOutputTokens > 0
-  ) {
-    return maxOutputTokens;
-  }
-  const maxGeminiOutputTokens = generationConfig?.['maxOutputTokens'];
-  if (
-    typeof maxGeminiOutputTokens === 'number' &&
-    Number.isFinite(maxGeminiOutputTokens) &&
-    maxGeminiOutputTokens > 0
-  ) {
-    return maxGeminiOutputTokens;
+}
+
+function readOutputReservation(body: Record<string, unknown>, apiKind?: ClassifierApiKind): number {
+  for (const field of outputReservationFields(apiKind)) {
+    let value: unknown;
+    if (field === 'maxOutputTokens') {
+      const generationConfig = body['generationConfig'];
+      value = isRecord(generationConfig) ? generationConfig['maxOutputTokens'] : undefined;
+    } else {
+      value = body[field];
+    }
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return value;
+    }
   }
   return 0;
 }

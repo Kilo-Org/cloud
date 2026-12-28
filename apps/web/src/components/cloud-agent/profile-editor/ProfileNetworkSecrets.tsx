@@ -74,6 +74,12 @@ export function ProfileNetworkSecrets({
         );
         toast.error(networkSecretSaveFailureMessage(failures, changes.length));
       }
+    } catch (error) {
+      toast.error(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Failed to save network secrets. Your changes were not applied.'
+      );
     } finally {
       setSaving(false);
     }

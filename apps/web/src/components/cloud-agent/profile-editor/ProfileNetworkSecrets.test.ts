@@ -4,6 +4,10 @@ import type { Root } from 'react-dom/client';
 import type { ProfileVar } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileNetworkSecrets as ProfileNetworkSecretsComponent } from './ProfileNetworkSecrets';
 
+const mockToast = { success: jest.fn(), error: jest.fn() };
+
+jest.mock('sonner', () => ({ toast: mockToast }));
+
 type LinkedomModule = {
   parseHTML: (html: string) => {
     window: Record<string, unknown>;
@@ -279,6 +283,42 @@ it('saves deletes and upserts in one batch and retries only failed values', asyn
         },
       ],
     });
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('surfaces unexpected save rejections and re-enables saving', async () => {
+  mockToast.error.mockReset();
+  const saveNetworkSecrets = jest
+    .fn<Promise<SaveNetworkSecretsResult>, [unknown]>()
+    .mockRejectedValueOnce(new Error('Network offline'));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), []);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const flush = () =>
+    act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await mounted.render([networkVar('OLD_TOKEN')]);
+    await click('Delete');
+    await click('Save network secrets');
+    await flush();
+
+    expect(mockToast.error).toHaveBeenCalledWith('Network offline');
+    expect(saveButton()?.disabled).toBe(false);
   } finally {
     mounted.cleanup();
   }

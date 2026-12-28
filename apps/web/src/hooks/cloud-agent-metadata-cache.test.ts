@@ -894,6 +894,67 @@ it.each(['personal', 'organization'] as const)(
 );
 
 it.each(['personal', 'organization'] as const)(
+  'invalidates once with saved true when a delete succeeds and upserts fail in %s context',
+  async context => {
+    const { client, calls } = createProfileMutationClient({
+      failDeleteKeys: ['DELETE_B'],
+      failSetVars: 'Profiles are limited to 50 variables',
+    });
+    trpcClient = client;
+    const keys: unknown[] = [];
+    jest.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters = {}) => {
+      keys.push(filters.queryKey);
+      return Promise.resolve();
+    });
+    const changes = [
+      {
+        key: 'NEW_A',
+        value: 'synthetic-a',
+        allowedHosts: ['a.example.com'],
+        locations: ['header'] as ['header'],
+      },
+      { key: 'DELETE_B', delete: true as const },
+      { key: 'DELETE_A', delete: true as const },
+      {
+        key: 'NEW_C',
+        value: 'synthetic-c',
+        allowedHosts: ['c.example.com'],
+        locations: ['header'] as ['header'],
+      },
+    ];
+    let save: (() => Promise<SaveNetworkSecretsResult>) | undefined;
+    renderHook(() => {
+      const mutations =
+        context === 'personal'
+          ? useProfileMutations()
+          : useCombinedProfileMutations({ organizationId: 'org-1' });
+      save = () =>
+        mutations.saveNetworkSecrets.mutateAsync({
+          profileId: 'profile-1',
+          ...(context === 'organization' ? { organizationId: 'org-1' } : {}),
+          changes,
+        });
+    });
+    if (!save) throw new Error('Network secret mutation was not registered');
+
+    await expect(save()).resolves.toEqual({
+      failures: [
+        { key: 'NEW_A', message: 'Profiles are limited to 50 variables' },
+        { key: 'DELETE_B', message: 'Could not delete DELETE_B' },
+        { key: 'NEW_C', message: 'Profiles are limited to 50 variables' },
+      ],
+      saved: true,
+    });
+    expect(calls.map(call => call.path)).toEqual([
+      'agentProfiles.deleteVar',
+      'agentProfiles.deleteVar',
+      'agentProfiles.setVars',
+    ]);
+    expect(keys).toEqual(expectedProfileInvalidationKeys(context, 'profile-1'));
+  }
+);
+
+it.each(['personal', 'organization'] as const)(
   'returns failures in input order without invalidation when every operation fails in %s context',
   async context => {
     const { client, calls } = createProfileMutationClient({

@@ -316,6 +316,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.bitbucket.getStatus': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups.get': KILO_API_UTS_SCOPES.organizationsRead,
+  'organizations.groups.getPolicySettings': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups.list': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.groups.searchMembers': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.guardrails.get': KILO_API_UTS_SCOPES.organizationsRead,
@@ -333,6 +334,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:organizations.write
   'organizations.groups.create': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.groups.delete': KILO_API_UTS_SCOPES.organizationsWrite,
+  'organizations.groups.removeDefaultPolicy': KILO_API_UTS_SCOPES.organizationsWrite,
+  'organizations.groups.setDefaultPolicy': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.groups.updateDetails': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.guardrails.update': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.modes.create': KILO_API_UTS_SCOPES.organizationsWrite,

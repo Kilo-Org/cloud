@@ -3763,7 +3763,21 @@
       "notFound": "Kumpulan ini tidak lagi wujud.",
       "permissionDenied": "Hanya pemilik atau pentadbir organisasi boleh mengubah kumpulannya.",
       "searchMembers": "Cari ahli",
-      "selectAllVisible": "Pilih semua yang dipaparkan"
+      "selectAllVisible": "Pilih semua yang dipaparkan",
+      "defaults": {
+        "section": "Lalai",
+        "rowLabel": "Akses model",
+        "sheetTitle": "Akses model lalai",
+        "modeDefault": "Gunakan dasar lalai",
+        "modeAll": "Semua model yang diluluskan organisasi",
+        "modeNone": "Tiada akses model",
+        "modeSelected": "Model dan penyedia tertentu",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Hanya pemilik dan pentadbir organisasi boleh mengubah dasar akses model lalai.",
+        "loadError": "Tidak dapat memuatkan dasar akses model lalai.",
+        "summaryModelsLabel": "Model: {{modelCount}}",
+        "summaryProvidersLabel": "Pembekal: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Namakan semula organisasi",

@@ -3825,7 +3825,21 @@
       "notFound": "Þessi hópur er ekki lengur til.",
       "permissionDenied": "Aðeins eigandi eða stjórnandi stofnunar getur breytt hópum hennar.",
       "searchMembers": "Leita að meðlimum",
-      "selectAllVisible": "Velja alla sem sýndir eru"
+      "selectAllVisible": "Velja alla sem sýndir eru",
+      "defaults": {
+        "section": "Sjálfgefnar stillingar",
+        "rowLabel": "Aðgangur að líkönum",
+        "sheetTitle": "Sjálfgefinn aðgangur að líkönum",
+        "modeDefault": "Nota sjálfgefna stefnu",
+        "modeAll": "Öll líkön sem félagið hefur samþykkt",
+        "modeNone": "Enginn aðgangur að líkönum",
+        "modeSelected": "Tiltekin líkön og veitendur",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Aðeins eigendur og stjórnendur félags geta breytt sjálfgefinni stefnu um aðgang að líkönum.",
+        "loadError": "Ekki tókst að hlaða sjálfgefna stefnu um aðgang að líkönum.",
+        "summaryModelsLabel": "Líkön: {{modelCount}}",
+        "summaryProvidersLabel": "Þjónustuveitur: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Endurnefna félag",

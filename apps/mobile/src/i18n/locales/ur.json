@@ -3825,7 +3825,21 @@
       "notFound": "یہ گروپ اب موجود نہیں ہے۔",
       "permissionDenied": "صرف تنظیم کا مالک یا منتظم اس کے گروپس تبدیل کر سکتا ہے۔",
       "searchMembers": "اراکین تلاش کریں",
-      "selectAllVisible": "دکھائے گئے سب کو منتخب کریں"
+      "selectAllVisible": "دکھائے گئے سب کو منتخب کریں",
+      "defaults": {
+        "section": "ڈیفالٹس",
+        "rowLabel": "ماڈل تک رسائی",
+        "sheetTitle": "ڈیفالٹ ماڈل تک رسائی",
+        "modeDefault": "ڈیفالٹ پالیسی استعمال کریں",
+        "modeAll": "تنظیم سے منظور شدہ تمام ماڈلز",
+        "modeNone": "کوئی ماڈل تک رسائی نہیں",
+        "modeSelected": "مخصوص ماڈلز اور فراہم کنندگان",
+        "summarySelected": "{{models}}، {{providers}}",
+        "readOnly": "صرف تنظیم کے مالکان اور منتظمین ڈیفالٹ ماڈل تک رسائی کی پالیسی تبدیل کر سکتے ہیں۔",
+        "loadError": "ڈیفالٹ ماڈل تک رسائی کی پالیسی لوڈ نہیں ہو سکی۔",
+        "summaryModelsLabel": "ماڈلز: {{modelCount}}",
+        "summaryProvidersLabel": "پرووائیڈرز: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "تنظیم کا نام تبدیل کریں",

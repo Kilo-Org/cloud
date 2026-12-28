@@ -3829,7 +3829,21 @@
       "notFound": "Bu grup artık mevcut değil.",
       "permissionDenied": "Kuruluşun gruplarını yalnızca kuruluş sahibi veya yönetici değiştirebilir.",
       "searchMembers": "Üyelerde ara",
-      "selectAllVisible": "Görünen herkesi seç"
+      "selectAllVisible": "Görünen herkesi seç",
+      "defaults": {
+        "section": "Varsayılanlar",
+        "rowLabel": "Model erişimi",
+        "sheetTitle": "Varsayılan model erişimi",
+        "modeDefault": "Varsayılan politikayı kullan",
+        "modeAll": "Kuruluş tarafından onaylanan tüm modeller",
+        "modeNone": "Model erişimi yok",
+        "modeSelected": "Belirli modeller ve sağlayıcılar",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Varsayılan model erişimi politikasını yalnızca kuruluş sahipleri ve yöneticileri değiştirebilir.",
+        "loadError": "Varsayılan model erişimi politikası yüklenemedi.",
+        "summaryModelsLabel": "Modeller: {{modelCount}}",
+        "summaryProvidersLabel": "Sağlayıcılar: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Etkinleştiriliyor",

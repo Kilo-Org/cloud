@@ -3825,7 +3825,21 @@
       "notFound": "Ez a csoport már nem létezik.",
       "permissionDenied": "Csak a szervezet tulajdonosa vagy adminisztrátora módosíthatja a csoportokat.",
       "searchMembers": "Tagok keresése",
-      "selectAllVisible": "Az összes megjelenített kijelölése"
+      "selectAllVisible": "Az összes megjelenített kijelölése",
+      "defaults": {
+        "section": "Alapértelmezések",
+        "rowLabel": "Modellhozzáférés",
+        "sheetTitle": "Alapértelmezett modellhozzáférés",
+        "modeDefault": "Alapértelmezett házirend használata",
+        "modeAll": "Minden szervezet által jóváhagyott modell",
+        "modeNone": "Nincs modellhozzáférés",
+        "modeSelected": "Meghatározott modellek és szolgáltatók",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják az alapértelmezett modellhozzáférési házirendet.",
+        "loadError": "Nem sikerült betölteni az alapértelmezett modellhozzáférési házirendet.",
+        "summaryModelsLabel": "Modellek: {{modelCount}}",
+        "summaryProvidersLabel": "Szolgáltatók: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Szervezet átnevezése",

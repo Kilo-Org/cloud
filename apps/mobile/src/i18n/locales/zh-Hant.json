@@ -3767,7 +3767,21 @@
       "notFound": "此群組已不存在。",
       "permissionDenied": "只有組織擁有者或管理員可以變更此組織的群組。",
       "searchMembers": "搜尋成員",
-      "selectAllVisible": "選取所有顯示的成員"
+      "selectAllVisible": "選取所有顯示的成員",
+      "defaults": {
+        "section": "預設",
+        "rowLabel": "模型存取",
+        "sheetTitle": "預設模型存取",
+        "modeDefault": "使用預設原則",
+        "modeAll": "所有組織核准的模型",
+        "modeNone": "無模型存取",
+        "modeSelected": "特定模型與供應商",
+        "summarySelected": "{{models}}、{{providers}}",
+        "readOnly": "只有組織擁有者與管理員可以變更預設模型存取原則。",
+        "loadError": "無法載入預設模型存取原則。",
+        "summaryModelsLabel": "模型：{{modelCount}}",
+        "summaryProvidersLabel": "供應商：{{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "啟用中",

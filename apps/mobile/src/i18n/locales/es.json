@@ -3898,7 +3898,21 @@
       "notFound": "Este grupo ya no existe.",
       "permissionDenied": "Solo un propietario o administrador de la organización puede cambiar sus grupos.",
       "searchMembers": "Buscar miembros",
-      "selectAllVisible": "Seleccionar todos los mostrados"
+      "selectAllVisible": "Seleccionar todos los mostrados",
+      "defaults": {
+        "section": "Predeterminados",
+        "rowLabel": "Acceso a modelos",
+        "sheetTitle": "Acceso predeterminado a modelos",
+        "modeDefault": "Usar la política predeterminada",
+        "modeAll": "Todos los modelos aprobados por la organización",
+        "modeNone": "Sin acceso a modelos",
+        "modeSelected": "Modelos y proveedores específicos",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar la política predeterminada de acceso a modelos.",
+        "loadError": "No se pudo cargar la política predeterminada de acceso a modelos.",
+        "summaryModelsLabel": "Modelos: {{modelCount}}",
+        "summaryProvidersLabel": "Proveedores: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Activando",

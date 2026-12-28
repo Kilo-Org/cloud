@@ -4032,7 +4032,21 @@
       "notFound": "Níl an grúpa seo ann a thuilleadh.",
       "permissionDenied": "Ní féidir ach le húinéir nó le riarthóir eagraíochta grúpaí na heagraíochta a athrú.",
       "searchMembers": "Cuardaigh baill",
-      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil"
+      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil",
+      "defaults": {
+        "section": "Réamhshocruithe",
+        "rowLabel": "Rochtain ar mhúnlaí",
+        "sheetTitle": "Rochtain réamhshocraithe ar mhúnlaí",
+        "modeDefault": "Úsáid an beartas réamhshocraithe",
+        "modeAll": "Gach múnla formheasta ag an eagraíocht",
+        "modeNone": "Gan rochtain ar mhúnlaí",
+        "modeSelected": "Múnlaí agus soláthraithe sonracha",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta an beartas rochtana réamhshocraithe ar mhúnlaí a athrú.",
+        "loadError": "Ní féidir an beartas rochtana réamhshocraithe ar mhúnlaí a lódáil.",
+        "summaryModelsLabel": "Samhlacha: {{modelCount}}",
+        "summaryProvidersLabel": "Soláthraithe: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Athainmnigh an eagraíocht",

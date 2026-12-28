@@ -3894,7 +3894,21 @@
       "notFound": "Ova grupa više ne postoji.",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može mijenjati njene grupe.",
       "searchMembers": "Pretraži članove",
-      "selectAllVisible": "Odaberi sve prikazane članove"
+      "selectAllVisible": "Odaberi sve prikazane članove",
+      "defaults": {
+        "section": "Zadane vrijednosti",
+        "rowLabel": "Pristup modelima",
+        "sheetTitle": "Zadani pristup modelima",
+        "modeDefault": "Koristi zadanu politiku",
+        "modeAll": "Svi modeli koje je organizacija odobrila",
+        "modeNone": "Bez pristupa modelima",
+        "modeSelected": "Određeni modeli i provajderi",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Samo vlasnici i administratori organizacije mogu mijenjati zadanu politiku pristupa modelima.",
+        "loadError": "Nije moguće učitati zadanu politiku pristupa modelima.",
+        "summaryModelsLabel": "Modeli: {{modelCount}}",
+        "summaryProvidersLabel": "Pružaoci: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Preimenuj organizaciju",

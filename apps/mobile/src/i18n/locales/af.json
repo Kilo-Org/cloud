@@ -3825,7 +3825,21 @@
       "notFound": "Hierdie groep bestaan nie meer nie.",
       "permissionDenied": "Slegs 'n eienaar of administrateur van die organisasie kan sy groepe verander.",
       "searchMembers": "Soek lede",
-      "selectAllVisible": "Kies almal wat gewys word"
+      "selectAllVisible": "Kies almal wat gewys word",
+      "defaults": {
+        "section": "Verstekke",
+        "rowLabel": "Modeltoegang",
+        "sheetTitle": "Verstekmodeltoegang",
+        "modeDefault": "Gebruik verstekbeleid",
+        "modeAll": "Alle organisasie-goedgekeurde modelle",
+        "modeNone": "Geen modeltoegang nie",
+        "modeSelected": "Spesifieke modelle en verskaffers",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Slegs organisasie-eienaars en -administrateurs kan die verstekmodeltoegangsbeleid verander.",
+        "loadError": "Kan nie die verstekmodeltoegangsbeleid laai nie.",
+        "summaryModelsLabel": "Modelle: {{modelCount}}",
+        "summaryProvidersLabel": "Verskaffers: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Hernoem organisasie",

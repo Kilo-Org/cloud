@@ -3825,7 +3825,21 @@
       "notFound": "Denne gruppen finnes ikke lenger.",
       "permissionDenied": "Bare en eier eller administrator i organisasjonen kan endre gruppene.",
       "searchMembers": "Søk etter medlemmer",
-      "selectAllVisible": "Velg alle som vises"
+      "selectAllVisible": "Velg alle som vises",
+      "defaults": {
+        "section": "Standardverdier",
+        "rowLabel": "Modelltilgang",
+        "sheetTitle": "Standard modelltilgang",
+        "modeDefault": "Bruk standardpolicy",
+        "modeAll": "Alle modeller godkjent av organisasjonen",
+        "modeNone": "Ingen modelltilgang",
+        "modeSelected": "Spesifikke modeller og leverandører",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Bare eiere og administratorer i organisasjonen kan endre standardpolicyen for modelltilgang.",
+        "loadError": "Kunne ikke laste inn standardpolicyen for modelltilgang.",
+        "summaryModelsLabel": "Modeller: {{modelCount}}",
+        "summaryProvidersLabel": "Leverandører: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Gi organisasjonen nytt navn",

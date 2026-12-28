@@ -3825,7 +3825,21 @@
       "notFound": "Kikundi hiki hakipo tena.",
       "permissionDenied": "Mmiliki au msimamizi wa shirika pekee anaweza kubadilisha vikundi vyake.",
       "searchMembers": "Tafuta wanachama",
-      "selectAllVisible": "Chagua wote wanaoonyeshwa"
+      "selectAllVisible": "Chagua wote wanaoonyeshwa",
+      "defaults": {
+        "section": "Chaguo-msingi",
+        "rowLabel": "Ufikiaji wa modeli",
+        "sheetTitle": "Ufikiaji wa modeli chaguo-msingi",
+        "modeDefault": "Tumia sera chaguo-msingi",
+        "modeAll": "Modeli zote zilizoidhinishwa na shirika",
+        "modeNone": "Hakuna ufikiaji wa modeli",
+        "modeSelected": "Modeli na watoa huduma mahususi",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha sera chaguo-msingi ya ufikiaji wa modeli.",
+        "loadError": "Imeshindwa kupakia sera chaguo-msingi ya ufikiaji wa modeli.",
+        "summaryModelsLabel": "Modeli: {{modelCount}}",
+        "summaryProvidersLabel": "Watoa huduma: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Badilisha jina la shirika",

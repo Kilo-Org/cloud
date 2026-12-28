@@ -3825,7 +3825,21 @@
       "notFound": "Ky grup nuk ekziston më.",
       "permissionDenied": "Vetëm një pronar ose administrator i organizatës mund të ndryshojë grupet e saj.",
       "searchMembers": "Kërko anëtarë",
-      "selectAllVisible": "Zgjidh të gjithë të shfaqurit"
+      "selectAllVisible": "Zgjidh të gjithë të shfaqurit",
+      "defaults": {
+        "section": "Parazgjedhjet",
+        "rowLabel": "Qasja në model",
+        "sheetTitle": "Qasja e parazgjedhur në model",
+        "modeDefault": "Përdor politikën e parazgjedhur",
+        "modeAll": "Të gjitha modelet e miratuara nga organizata",
+        "modeNone": "Asnjë qasje në model",
+        "modeSelected": "Modele dhe ofrues të caktuar",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë politikën e parazgjedhur të qasjes në model.",
+        "loadError": "Nuk mund të ngarkohet politika e parazgjedhur e qasjes në model.",
+        "summaryModelsLabel": "Modelet: {{modelCount}}",
+        "summaryProvidersLabel": "Ofruesit: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Riemërto organizatën",

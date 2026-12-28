@@ -3825,7 +3825,21 @@
       "notFound": "මෙම කණ්ඩායම තවදුරටත් නොපවතී.",
       "permissionDenied": "සංවිධානයේ හිමිකරු හෝ පරිපාලකට පමණක් එහි කණ්ඩායම් වෙනස් කළ හැක.",
       "searchMembers": "සාමාජිකයන් සොයන්න",
-      "selectAllVisible": "පෙන්වන සියලු දෙනා තෝරන්න"
+      "selectAllVisible": "පෙන්වන සියලු දෙනා තෝරන්න",
+      "defaults": {
+        "section": "පෙරනිමි",
+        "rowLabel": "ආකෘති ප්‍රවේශය",
+        "sheetTitle": "පෙරනිමි ආකෘති ප්‍රවේශය",
+        "modeDefault": "පෙරනිමි ප්‍රතිපත්තිය භාවිත කරන්න",
+        "modeAll": "සංවිධානය අනුමත කළ සියලුම ආකෘති",
+        "modeNone": "ආකෘති ප්‍රවේශයක් නැත",
+        "modeSelected": "විශේෂිත ආකෘති සහ සපයන්නන්",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "පෙරනිමි ආකෘති ප්‍රවේශ ප්‍රතිපත්තිය වෙනස් කළ හැක්කේ සංවිධානයේ හිමිකරුවන්ට සහ පරිපාලකයන්ට පමණි.",
+        "loadError": "පෙරනිමි ආකෘති ප්‍රවේශ ප්‍රතිපත්තිය පූරණය කළ නොහැක.",
+        "summaryModelsLabel": "ආකෘති: {{modelCount}}",
+        "summaryProvidersLabel": "සැපයුම්කරුවන්: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "සංවිධානයේ නම වෙනස් කරන්න",

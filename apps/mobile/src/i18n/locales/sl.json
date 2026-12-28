@@ -3963,7 +3963,21 @@
       "notFound": "Ta skupina ne obstaja več.",
       "permissionDenied": "Samo lastnik ali skrbnik organizacije lahko spreminja njene skupine.",
       "searchMembers": "Išči člane",
-      "selectAllVisible": "Izberi vse prikazane"
+      "selectAllVisible": "Izberi vse prikazane",
+      "defaults": {
+        "section": "Privzeto",
+        "rowLabel": "Dostop do modelov",
+        "sheetTitle": "Privzeti dostop do modelov",
+        "modeDefault": "Uporabi privzeti pravilnik",
+        "modeAll": "Vsi modeli, odobreni v organizaciji",
+        "modeNone": "Brez dostopa do modelov",
+        "modeSelected": "Določeni modeli in ponudniki",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Samo lastniki in skrbniki organizacije lahko spremenijo privzeti pravilnik dostopa do modelov.",
+        "loadError": "Privzetega pravilnika dostopa do modelov ni bilo mogoče naložiti.",
+        "summaryModelsLabel": "Modeli: {{modelCount}}",
+        "summaryProvidersLabel": "Ponudniki: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Preimenuj organizacijo",

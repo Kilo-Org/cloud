@@ -3825,7 +3825,21 @@
       "notFound": "এই গ্রুপটি আর নেই।",
       "permissionDenied": "শুধু একটি সংস্থার মালিক বা অ্যাডমিন এর গ্রুপ পরিবর্তন করতে পারেন।",
       "searchMembers": "সদস্য খুঁজুন",
-      "selectAllVisible": "দেখানো সবাইকে নির্বাচন করুন"
+      "selectAllVisible": "দেখানো সবাইকে নির্বাচন করুন",
+      "defaults": {
+        "section": "ডিফল্টসমূহ",
+        "rowLabel": "মডেল অ্যাক্সেস",
+        "sheetTitle": "ডিফল্ট মডেল অ্যাক্সেস",
+        "modeDefault": "ডিফল্ট নীতি ব্যবহার করুন",
+        "modeAll": "সংস্থা-অনুমোদিত সব মডেল",
+        "modeNone": "কোনো মডেল অ্যাক্সেস নেই",
+        "modeSelected": "নির্দিষ্ট মডেল ও প্রোভাইডার",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "শুধুমাত্র সংস্থার মালিক ও অ্যাডমিনরা ডিফল্ট মডেল অ্যাক্সেস নীতি পরিবর্তন করতে পারেন।",
+        "loadError": "ডিফল্ট মডেল অ্যাক্সেস নীতি লোড করা যায়নি।",
+        "summaryModelsLabel": "মডেল: {{modelCount}}",
+        "summaryProvidersLabel": "প্রদানকারী: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "সংস্থার নাম পরিবর্তন করুন",

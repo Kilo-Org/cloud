@@ -3825,7 +3825,21 @@
       "notFound": "Wala na ang grupong ito.",
       "permissionDenied": "May-ari o admin lamang ng organisasyon ang makakabago ng mga grupo nito.",
       "searchMembers": "Maghanap ng mga miyembro",
-      "selectAllVisible": "Piliin ang lahat ng nakikita"
+      "selectAllVisible": "Piliin ang lahat ng nakikita",
+      "defaults": {
+        "section": "Mga default",
+        "rowLabel": "Access sa modelo",
+        "sheetTitle": "Default na access sa modelo",
+        "modeDefault": "Gamitin ang default na patakaran",
+        "modeAll": "Lahat ng mga modelong inaprubahan ng organisasyon",
+        "modeNone": "Walang access sa modelo",
+        "modeSelected": "Mga partikular na modelo at mga provider",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Ang mga may-ari at mga admin lang ng organisasyon ang puwedeng magbago ng default na patakaran sa access sa modelo.",
+        "loadError": "Hindi ma-load ang default na patakaran sa access sa modelo.",
+        "summaryModelsLabel": "Mga modelo: {{modelCount}}",
+        "summaryProvidersLabel": "Mga provider: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Palitan ang pangalan ng organisasyon",

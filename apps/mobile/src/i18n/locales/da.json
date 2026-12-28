@@ -3825,7 +3825,21 @@
       "notFound": "Denne gruppe findes ikke længere.",
       "permissionDenied": "Kun en ejer eller administrator af organisationen kan ændre dens grupper.",
       "searchMembers": "Søg medlemmer",
-      "selectAllVisible": "Vælg alle viste"
+      "selectAllVisible": "Vælg alle viste",
+      "defaults": {
+        "section": "Standarder",
+        "rowLabel": "Modeladgang",
+        "sheetTitle": "Standardmodeladgang",
+        "modeDefault": "Brug standardpolitik",
+        "modeAll": "Alle organisationsgodkendte modeller",
+        "modeNone": "Ingen modeladgang",
+        "modeSelected": "Specifikke modeller og udbydere",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Kun organisationsejere og administratorer kan ændre standardpolitikken for modeladgang.",
+        "loadError": "Kunne ikke indlæse standardpolitikken for modeladgang.",
+        "summaryModelsLabel": "Modeller: {{modelCount}}",
+        "summaryProvidersLabel": "Udbydere: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Omdøb organisation",

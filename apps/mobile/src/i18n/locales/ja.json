@@ -3767,7 +3767,21 @@
       "notFound": "このグループは存在しません。",
       "permissionDenied": "組織のオーナーまたは管理者のみがグループを変更できます。",
       "searchMembers": "メンバーを検索",
-      "selectAllVisible": "表示されている全員を選択"
+      "selectAllVisible": "表示されている全員を選択",
+      "defaults": {
+        "section": "デフォルト",
+        "rowLabel": "モデルアクセス",
+        "sheetTitle": "デフォルトのモデルアクセス",
+        "modeDefault": "デフォルトポリシーを使用",
+        "modeAll": "組織が承認したすべてのモデル",
+        "modeNone": "モデルアクセスなし",
+        "modeSelected": "特定のモデルとプロバイダー",
+        "summarySelected": "{{models}}、{{providers}}",
+        "readOnly": "デフォルトのモデルアクセスポリシーを変更できるのは、組織のオーナーと管理者のみです。",
+        "loadError": "デフォルトのモデルアクセスポリシーを読み込めませんでした。",
+        "summaryModelsLabel": "モデル: {{modelCount}}",
+        "summaryProvidersLabel": "プロバイダー: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "有効化中",

@@ -4101,7 +4101,21 @@
       "notFound": "Nid yw'r grŵp hwn yn bodoli mwyach.",
       "permissionDenied": "Dim ond perchennog neu weinyddwr y sefydliad all newid ei grwpiau.",
       "searchMembers": "Chwilio am aelodau",
-      "selectAllVisible": "Dewiswch bawb a ddangosir"
+      "selectAllVisible": "Dewiswch bawb a ddangosir",
+      "defaults": {
+        "section": "Diofynion",
+        "rowLabel": "Mynediad at fodelau",
+        "sheetTitle": "Mynediad diofyn at fodelau",
+        "modeDefault": "Defnyddio'r polisi diofyn",
+        "modeAll": "Pob model a gymeradwywyd gan y sefydliad",
+        "modeNone": "Dim mynediad at fodelau",
+        "modeSelected": "Modelau a darparwyr penodol",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Dim ond perchennog a gweinyddwr sefydliad all newid y polisi diofyn ar gyfer mynediad at fodelau.",
+        "loadError": "Ni ellir llwytho'r polisi diofyn ar gyfer mynediad at fodelau.",
+        "summaryModelsLabel": "Modelau: {{modelCount}}",
+        "summaryProvidersLabel": "Darparwyr: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Ailenwi'r sefydliad",

@@ -3825,7 +3825,21 @@
       "notFound": "Den här gruppen finns inte längre.",
       "permissionDenied": "Endast en ägare eller administratör för organisationen kan ändra dess grupper.",
       "searchMembers": "Sök medlemmar",
-      "selectAllVisible": "Välj alla som visas"
+      "selectAllVisible": "Välj alla som visas",
+      "defaults": {
+        "section": "Standardinställningar",
+        "rowLabel": "Modellåtkomst",
+        "sheetTitle": "Standard för modellåtkomst",
+        "modeDefault": "Använd standardpolicy",
+        "modeAll": "Alla modeller som godkänts av organisationen",
+        "modeNone": "Ingen modellåtkomst",
+        "modeSelected": "Specifika modeller och leverantörer",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Endast organisationsägare och administratörer kan ändra standardpolicyn för modellåtkomst.",
+        "loadError": "Det gick inte att läsa in standardpolicyn för modellåtkomst.",
+        "summaryModelsLabel": "Modeller: {{modelCount}}",
+        "summaryProvidersLabel": "Leverantörer: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Byt namn på organisation",

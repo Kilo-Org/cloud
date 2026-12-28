@@ -3829,7 +3829,21 @@
       "notFound": "Diese Gruppe existiert nicht mehr.",
       "permissionDenied": "Nur ein Inhaber oder Admin einer Organisation kann deren Gruppen ändern.",
       "searchMembers": "Mitglieder suchen",
-      "selectAllVisible": "Alle angezeigten auswählen"
+      "selectAllVisible": "Alle angezeigten auswählen",
+      "defaults": {
+        "section": "Standardwerte",
+        "rowLabel": "Modellzugriff",
+        "sheetTitle": "Standard-Modellzugriff",
+        "modeDefault": "Standardrichtlinie verwenden",
+        "modeAll": "Alle von der Organisation genehmigten Modelle",
+        "modeNone": "Kein Modellzugriff",
+        "modeSelected": "Bestimmte Modelle und Anbieter",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Nur Inhaber und Admins einer Organisation können die Standardrichtlinie für den Modellzugriff ändern.",
+        "loadError": "Die Standardrichtlinie für den Modellzugriff konnte nicht geladen werden.",
+        "summaryModelsLabel": "Modelle: {{modelCount}}",
+        "summaryProvidersLabel": "Anbieter: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Wird aktiviert",

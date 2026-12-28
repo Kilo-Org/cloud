@@ -3894,7 +3894,21 @@
       "notFound": "Šī grupa vairs neeksistē.",
       "permissionDenied": "Tikai organizācijas īpašnieks vai administrators var mainīt tās grupas.",
       "searchMembers": "Meklēt dalībniekus",
-      "selectAllVisible": "Atlasīt visus redzamos"
+      "selectAllVisible": "Atlasīt visus redzamos",
+      "defaults": {
+        "section": "Noklusējuma iestatījumi",
+        "rowLabel": "Piekļuve modeļiem",
+        "sheetTitle": "Noklusējuma piekļuve modeļiem",
+        "modeDefault": "Izmantot noklusējuma politiku",
+        "modeAll": "Visi organizācijas apstiprinātie modeļi",
+        "modeNone": "Nav piekļuves modeļiem",
+        "modeSelected": "Konkrēti modeļi un pakalpojumu sniedzēji",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Tikai organizācijas īpašnieki un administratori var mainīt noklusējuma modeļu piekļuves politiku.",
+        "loadError": "Neizdevās ielādēt noklusējuma modeļu piekļuves politiku.",
+        "summaryModelsLabel": "Modeļi: {{modelCount}}",
+        "summaryProvidersLabel": "Pakalpojumu sniedzēji: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Pārdēvēt organizāciju",

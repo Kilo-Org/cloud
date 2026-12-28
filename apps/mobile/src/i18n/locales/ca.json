@@ -3894,7 +3894,21 @@
       "notFound": "Aquest grup ja no existeix.",
       "permissionDenied": "Només un propietari o administrador de l'organització pot canviar-ne els grups.",
       "searchMembers": "Cerca membres",
-      "selectAllVisible": "Selecciona tothom qui es mostra"
+      "selectAllVisible": "Selecciona tothom qui es mostra",
+      "defaults": {
+        "section": "Valors predeterminats",
+        "rowLabel": "Accés als models",
+        "sheetTitle": "Accés predeterminat als models",
+        "modeDefault": "Utilitza la política predeterminada",
+        "modeAll": "Tots els models aprovats per l'organització",
+        "modeNone": "Sense accés als models",
+        "modeSelected": "Models i proveïdors específics",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Només els propietaris i els administradors de l'organització poden canviar la política predeterminada d'accés als models.",
+        "loadError": "No s'ha pogut carregar la política predeterminada d'accés als models.",
+        "summaryModelsLabel": "Models: {{modelCount}}",
+        "summaryProvidersLabel": "Proveïdors: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Reanomena l'organització",

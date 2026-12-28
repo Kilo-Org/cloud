@@ -3825,7 +3825,21 @@
       "notFound": "Bu qrup artıq mövcud deyil.",
       "permissionDenied": "Təşkilatın qruplarını yalnız təşkilat sahibi və ya inzibatçı dəyişə bilər.",
       "searchMembers": "Üzvləri axtar",
-      "selectAllVisible": "Göstərilən hər kəsi seç"
+      "selectAllVisible": "Göstərilən hər kəsi seç",
+      "defaults": {
+        "section": "Defoltlar",
+        "rowLabel": "Model girişi",
+        "sheetTitle": "Defolt model girişi",
+        "modeDefault": "Defolt siyasətdən istifadə et",
+        "modeAll": "Təşkilat tərəfindən təsdiqlənmiş bütün modellər",
+        "modeNone": "Model girişi yoxdur",
+        "modeSelected": "Müəyyən modellər və provayderlər",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Defolt model girişi siyasətini yalnız təşkilat sahibləri və inzibatçıları dəyişə bilər.",
+        "loadError": "Defolt model girişi siyasətini yükləmək mümkün deyil.",
+        "summaryModelsLabel": "Modellər: {{modelCount}}",
+        "summaryProvidersLabel": "Provayderlər: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Təşkilatın adını dəyiş",

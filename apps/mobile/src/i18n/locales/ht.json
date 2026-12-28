@@ -3825,7 +3825,21 @@
       "notFound": "Gwoup sa a pa egziste ankò.",
       "permissionDenied": "Se sèlman yon pwopriyetè oswa yon administratè òganizasyon ki ka chanje gwoup li yo.",
       "searchMembers": "Chèche manm",
-      "selectAllVisible": "Seleksyone tout moun ki parèt"
+      "selectAllVisible": "Seleksyone tout moun ki parèt",
+      "defaults": {
+        "section": "Valè pa defo",
+        "rowLabel": "Aksè modèl",
+        "sheetTitle": "Aksè modèl pa defo",
+        "modeDefault": "Sèvi ak politik pa defo",
+        "modeAll": "Tout modèl ki apwouve pa òganizasyon an",
+        "modeNone": "Okenn aksè modèl",
+        "modeSelected": "Modèl ak founisè espesifik",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Se sèlman pwopriyetè ak administratè òganizasyon an ki ka chanje politik aksè modèl pa defo a.",
+        "loadError": "Pa ka chaje politik aksè modèl pa defo a.",
+        "summaryModelsLabel": "Modèl: {{modelCount}}",
+        "summaryProvidersLabel": "Founisè: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Chanje non òganizasyon",

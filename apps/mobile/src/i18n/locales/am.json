@@ -3825,7 +3825,21 @@
       "notFound": "ይህ ቡድን ከእንግዲህ የለም።",
       "permissionDenied": "የድርጅቱ ባለቤት ወይም አስተዳዳሪ ብቻ ቡድኖቹን መቀየር ይችላል።",
       "searchMembers": "አባላትን ፈልግ",
-      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ"
+      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ",
+      "defaults": {
+        "section": "ነባሪዎች",
+        "rowLabel": "የሞዴል መዳረሻ",
+        "sheetTitle": "ነባሪ የሞዴል መዳረሻ",
+        "modeDefault": "ነባሪ ፖሊሲን ተጠቀም",
+        "modeAll": "በድርጅቱ የጸደቁ ሁሉም ሞዴሎች",
+        "modeNone": "የሞዴል መዳረሻ የለም",
+        "modeSelected": "የተወሰኑ ሞዴሎች እና አቅራቢዎች",
+        "summarySelected": "{{models}}፣ {{providers}}",
+        "readOnly": "የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ነባሪውን የሞዴል መዳረሻ ፖሊሲ መቀየር ይችላሉ።",
+        "loadError": "ነባሪውን የሞዴል መዳረሻ ፖሊሲ መጫን አልተቻለም።",
+        "summaryModelsLabel": "ሞዴሎች፦ {{modelCount}}",
+        "summaryProvidersLabel": "አቅራቢዎች፦ {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "የድርጅቱን ስም ይቀይሩ",

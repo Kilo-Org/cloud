@@ -3829,7 +3829,21 @@
       "notFound": "Nhóm này không còn tồn tại.",
       "permissionDenied": "Chỉ chủ sở hữu hoặc quản trị viên tổ chức mới có thể thay đổi các nhóm của tổ chức.",
       "searchMembers": "Tìm kiếm thành viên",
-      "selectAllVisible": "Chọn tất cả người hiển thị"
+      "selectAllVisible": "Chọn tất cả người hiển thị",
+      "defaults": {
+        "section": "Mặc định",
+        "rowLabel": "Quyền truy cập mô hình",
+        "sheetTitle": "Quyền truy cập mô hình mặc định",
+        "modeDefault": "Sử dụng chính sách mặc định",
+        "modeAll": "Tất cả mô hình được tổ chức phê duyệt",
+        "modeNone": "Không có quyền truy cập mô hình",
+        "modeSelected": "Mô hình và nhà cung cấp cụ thể",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi chính sách quyền truy cập mô hình mặc định.",
+        "loadError": "Không thể tải chính sách quyền truy cập mô hình mặc định.",
+        "summaryModelsLabel": "Mô hình: {{modelCount}}",
+        "summaryProvidersLabel": "Nhà cung cấp: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Đang kích hoạt",

@@ -3825,7 +3825,21 @@
       "notFound": "Tätä ryhmää ei enää ole.",
       "permissionDenied": "Vain organisaation omistaja tai ylläpitäjä voi muuttaa sen ryhmiä.",
       "searchMembers": "Hae jäseniä",
-      "selectAllVisible": "Valitse kaikki näkyvät"
+      "selectAllVisible": "Valitse kaikki näkyvät",
+      "defaults": {
+        "section": "Oletukset",
+        "rowLabel": "Mallien käyttöoikeus",
+        "sheetTitle": "Mallien oletuskäyttöoikeus",
+        "modeDefault": "Käytä oletuskäytäntöä",
+        "modeAll": "Kaikki organisaation hyväksymät mallit",
+        "modeNone": "Ei mallikäyttöoikeutta",
+        "modeSelected": "Tietyt mallit ja palveluntarjoajat",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Mallien oletuskäyttöoikeuden käytäntöä voivat muuttaa vain organisaation omistajat ja ylläpitäjät.",
+        "loadError": "Mallien oletuskäyttöoikeuskäytännön lataaminen epäonnistui.",
+        "summaryModelsLabel": "Mallit: {{modelCount}}",
+        "summaryProvidersLabel": "Palveluntarjoajat: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Nimeä organisaatio uudelleen",

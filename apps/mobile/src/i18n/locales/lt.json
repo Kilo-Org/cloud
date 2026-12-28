@@ -3963,7 +3963,21 @@
       "notFound": "Šios grupės nebėra.",
       "permissionDenied": "Tik organizacijos savininkas arba administratorius gali keisti jos grupes.",
       "searchMembers": "Ieškoti narių",
-      "selectAllVisible": "Pasirinkti visus rodomus"
+      "selectAllVisible": "Pasirinkti visus rodomus",
+      "defaults": {
+        "section": "Numatytieji",
+        "rowLabel": "Modelių prieiga",
+        "sheetTitle": "Numatytoji modelių prieiga",
+        "modeDefault": "Naudoti numatytąją politiką",
+        "modeAll": "Visi organizacijos patvirtinti modeliai",
+        "modeNone": "Nėra modelių prieigos",
+        "modeSelected": "Konkretūs modeliai ir teikėjai",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Tik organizacijos savininkai ir administratoriai gali keisti numatytąją modelių prieigos politiką.",
+        "loadError": "Nepavyko įkelti numatytosios modelių prieigos politikos.",
+        "summaryModelsLabel": "Modeliai: {{modelCount}}",
+        "summaryProvidersLabel": "Tiekėjai: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Pervadinti organizaciją",

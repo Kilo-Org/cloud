@@ -3963,7 +3963,21 @@
       "notFound": "Este grupo já não existe.",
       "permissionDenied": "Apenas um proprietário ou administrador da organização pode alterar os grupos.",
       "searchMembers": "Pesquisar membros",
-      "selectAllVisible": "Selecionar todos os visíveis"
+      "selectAllVisible": "Selecionar todos os visíveis",
+      "defaults": {
+        "section": "Predefinições",
+        "rowLabel": "Acesso aos modelos",
+        "sheetTitle": "Acesso predefinido aos modelos",
+        "modeDefault": "Usar a política predefinida",
+        "modeAll": "Todos os modelos aprovados pela organização",
+        "modeNone": "Sem acesso aos modelos",
+        "modeSelected": "Modelos e fornecedores específicos",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Só os proprietários e administradores da organização podem alterar a política predefinida de acesso aos modelos.",
+        "loadError": "Não foi possível carregar a política predefinida de acesso aos modelos.",
+        "summaryModelsLabel": "Modelos: {{modelCount}}",
+        "summaryProvidersLabel": "Fornecedores: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Renomear organização",

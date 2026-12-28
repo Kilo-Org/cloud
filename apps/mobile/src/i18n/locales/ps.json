@@ -3825,7 +3825,21 @@
       "notFound": "دا ډله نوره نشته.",
       "permissionDenied": "یوازې د سازمان مالک یا مدیر کولای شي د هغه ډلې بدلې کړي.",
       "searchMembers": "غړي وپلټئ",
-      "selectAllVisible": "ټول ښودل شوي وټاکئ"
+      "selectAllVisible": "ټول ښودل شوي وټاکئ",
+      "defaults": {
+        "section": "ډیفالټونه",
+        "rowLabel": "د ماډل لاسرسی",
+        "sheetTitle": "د ماډل ډیفالټ لاسرسی",
+        "modeDefault": "ډیفالټ پالیسي وکاروئ",
+        "modeAll": "د سازمان لخوا تصویب شوي ټول ماډلونه",
+        "modeNone": "د ماډل لاسرسی نشته",
+        "modeSelected": "ځانګړي ماډلونه او چمتوکوونکي",
+        "summarySelected": "{{models}}، {{providers}}",
+        "readOnly": "یوازې د سازمان مالکان او مدیران کولی شي د ماډل ډیفالټ لاسرسي پالیسي بدله کړي.",
+        "loadError": "د ماډل ډیفالټ لاسرسي پالیسي بار نه شوه.",
+        "summaryModelsLabel": "ماډلونه: {{modelCount}}",
+        "summaryProvidersLabel": "چمتو کونکي: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "د سازمان نوم بدل کړئ",

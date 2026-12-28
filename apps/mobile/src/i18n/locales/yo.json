@@ -3768,7 +3768,21 @@
       "notFound": "Ẹgbẹ́ yìí kò sí mọ́.",
       "permissionDenied": "Ẹni tó ni àjọ tàbí alákòóso nìkan ni ó lè yí àwọn ẹgbẹ́ rẹ̀ padà.",
       "searchMembers": "Wá àwọn ọmọ ẹgbẹ́",
-      "selectAllVisible": "Yan gbogbo ẹni tó hàn"
+      "selectAllVisible": "Yan gbogbo ẹni tó hàn",
+      "defaults": {
+        "section": "Àwọn ìpilẹ̀",
+        "rowLabel": "Ìráyè sí àwòṣe",
+        "sheetTitle": "Ìráyè sí àwòṣe ìpilẹ̀",
+        "modeDefault": "Lo ìlànà ìpilẹ̀",
+        "modeAll": "Gbogbo àwọn àwòṣe tí àjọ fọwọ́ sí",
+        "modeNone": "Kò sí ìráyè sí àwòṣe",
+        "modeSelected": "Àwọn àwòṣe àti olùpèsè pàtó",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Àwọn ẹni tó ni àjọ àti àwọn alákòóso nìkan ló lè yí ìlànà ìráyè sí àwòṣe ìpilẹ̀ padà.",
+        "loadError": "A kò lè gbé ìlànà ìráyè sí àwòṣe ìpilẹ̀ wọlé.",
+        "summaryModelsLabel": "Àwọn awoṣe: {{modelCount}}",
+        "summaryProvidersLabel": "Àwọn olùpèsè: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Yí orúkọ àjọ padà",

@@ -3825,7 +3825,21 @@
       "notFound": "Bu guruh endi mavjud emas.",
       "permissionDenied": "Faqat tashkilot egasi yoki administrator guruhlarni o‘zgartira oladi.",
       "searchMembers": "A'zolarni qidirish",
-      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash"
+      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash",
+      "defaults": {
+        "section": "Standart sozlamalar",
+        "rowLabel": "Modelga kirish",
+        "sheetTitle": "Standart modelga kirish",
+        "modeDefault": "Standart qoidadan foydalanish",
+        "modeAll": "Tashkilot tasdiqlagan barcha modellar",
+        "modeNone": "Modelga kirish yo'q",
+        "modeSelected": "Muayyan modellar va provayderlar",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Standart modelga kirish qoidasini faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+        "loadError": "Standart modelga kirish qoidasini yuklab bo'lmadi.",
+        "summaryModelsLabel": "Modellar: {{modelCount}}",
+        "summaryProvidersLabel": "Provayderlar: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Tashkilot nomini o'zgartirish",

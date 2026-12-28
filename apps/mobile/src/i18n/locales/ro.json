@@ -3894,7 +3894,21 @@
       "notFound": "Acest grup nu mai există.",
       "permissionDenied": "Numai un proprietar sau administrator al organizației poate modifica grupurile acesteia.",
       "searchMembers": "Caută membri",
-      "selectAllVisible": "Selectează toți membrii afișați"
+      "selectAllVisible": "Selectează toți membrii afișați",
+      "defaults": {
+        "section": "Valori implicite",
+        "rowLabel": "Acces la modele",
+        "sheetTitle": "Acces implicit la modele",
+        "modeDefault": "Folosește politica implicită",
+        "modeAll": "Toate modelele aprobate de organizație",
+        "modeNone": "Fără acces la modele",
+        "modeSelected": "Modele și furnizori specifici",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Doar proprietarii și administratorii organizației pot modifica politica implicită de acces la modele.",
+        "loadError": "Nu s-a putut încărca politica implicită de acces la modele.",
+        "summaryModelsLabel": "Modele: {{modelCount}}",
+        "summaryProvidersLabel": "Furnizori: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Redenumește organizația",

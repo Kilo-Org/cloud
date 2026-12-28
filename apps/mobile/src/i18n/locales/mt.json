@@ -4032,7 +4032,21 @@
       "notFound": "Dan il-grupp m'għadux jeżisti.",
       "permissionDenied": "Sid jew amministratur tal-organizzazzjoni biss jistgħu jibdlu l-gruppi tagħha.",
       "searchMembers": "Fittex membri",
-      "selectAllVisible": "Agħżel kull min jidher"
+      "selectAllVisible": "Agħżel kull min jidher",
+      "defaults": {
+        "section": "Valuri prestabbiliti",
+        "rowLabel": "Aċċess għall-mudelli",
+        "sheetTitle": "Aċċess prestabbilit għall-mudelli",
+        "modeDefault": "Uża l-politika prestabbilita",
+        "modeAll": "Il-mudelli kollha approvati mill-organizzazzjoni",
+        "modeNone": "L-ebda aċċess għall-mudelli",
+        "modeSelected": "Mudelli u fornituri speċifiċi",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Sidien u amministraturi tal-organizzazzjoni biss jistgħu jibdlu l-politika prestabbilita tal-aċċess għall-mudelli.",
+        "loadError": "Ma nistgħux nitgħabbew il-politika prestabbilita tal-aċċess għall-mudelli.",
+        "summaryModelsLabel": "Mudelli: {{modelCount}}",
+        "summaryProvidersLabel": "Fornituri: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Ibdel l-isem tal-organizzazzjoni",

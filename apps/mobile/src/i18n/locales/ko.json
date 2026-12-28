@@ -3764,7 +3764,21 @@
       "notFound": "이 그룹은 더 이상 존재하지 않습니다.",
       "permissionDenied": "조직 소유자 또는 관리자만 그룹을 변경할 수 있습니다.",
       "searchMembers": "멤버 검색",
-      "selectAllVisible": "표시된 모든 멤버 선택"
+      "selectAllVisible": "표시된 모든 멤버 선택",
+      "defaults": {
+        "section": "기본값",
+        "rowLabel": "모델 액세스",
+        "sheetTitle": "기본 모델 액세스",
+        "modeDefault": "기본 정책 사용",
+        "modeAll": "조직에서 승인한 모든 모델",
+        "modeNone": "모델 액세스 없음",
+        "modeSelected": "특정 모델 및 제공업체",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "조직 소유자 및 관리자만 기본 모델 액세스 정책을 변경할 수 있습니다.",
+        "loadError": "기본 모델 액세스 정책을 불러올 수 없습니다.",
+        "summaryModelsLabel": "모델: {{modelCount}}",
+        "summaryProvidersLabel": "제공자: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "활성화 중",

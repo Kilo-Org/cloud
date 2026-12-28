@@ -3829,7 +3829,21 @@
       "notFound": "यह ग्रुप अब मौजूद नहीं है।",
       "permissionDenied": "केवल संगठन का मालिक या एडमिन इसके ग्रुप बदल सकता है।",
       "searchMembers": "सदस्य खोजें",
-      "selectAllVisible": "दिख रहे सभी को चुनें"
+      "selectAllVisible": "दिख रहे सभी को चुनें",
+      "defaults": {
+        "section": "डिफ़ॉल्ट",
+        "rowLabel": "मॉडल एक्सेस",
+        "sheetTitle": "डिफ़ॉल्ट मॉडल एक्सेस",
+        "modeDefault": "डिफ़ॉल्ट नीति का उपयोग करें",
+        "modeAll": "संगठन-स्वीकृत सभी मॉडल",
+        "modeNone": "कोई मॉडल एक्सेस नहीं",
+        "modeSelected": "विशिष्ट मॉडल और प्रदाता",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "सिर्फ़ संगठन के मालिक और एडमिन ही डिफ़ॉल्ट मॉडल एक्सेस नीति बदल सकते हैं।",
+        "loadError": "डिफ़ॉल्ट मॉडल एक्सेस नीति लोड नहीं हो सकी।",
+        "summaryModelsLabel": "मॉडल: {{modelCount}}",
+        "summaryProvidersLabel": "प्रदाता: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "सक्रिय हो रहा है",

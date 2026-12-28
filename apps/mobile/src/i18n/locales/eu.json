@@ -3825,7 +3825,21 @@
       "notFound": "Talde hau ez da jada existitzen.",
       "permissionDenied": "Erakundearen jabeak edo administratzaileak soilik alda ditzake erakundearen taldeak.",
       "searchMembers": "Kideak bilatu",
-      "selectAllVisible": "Hautatu erakutsitako guztiak"
+      "selectAllVisible": "Hautatu erakutsitako guztiak",
+      "defaults": {
+        "section": "Lehenetsiak",
+        "rowLabel": "Ereduetarako sarbidea",
+        "sheetTitle": "Ereduetarako sarbide lehenetsia",
+        "modeDefault": "Erabili politika lehenetsia",
+        "modeAll": "Erakundeak onartutako eredu guztiak",
+        "modeNone": "Ereduetarako sarbiderik ez",
+        "modeSelected": "Eredu eta hornitzaile zehatzak",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda dezakete ereduetarako sarbide-politika lehenetsia.",
+        "loadError": "Ezin izan da ereduetarako sarbide-politika lehenetsia kargatu.",
+        "summaryModelsLabel": "Modeloak: {{modelCount}}",
+        "summaryProvidersLabel": "Hornitzaileak: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Berrizendatu erakundea",

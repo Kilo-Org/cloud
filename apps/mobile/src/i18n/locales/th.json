@@ -3763,7 +3763,21 @@
       "notFound": "ไม่มีกลุ่มนี้แล้ว",
       "permissionDenied": "เฉพาะเจ้าของหรือผู้ดูแลระบบองค์กรเท่านั้นที่เปลี่ยนกลุ่มได้",
       "searchMembers": "ค้นหาสมาชิก",
-      "selectAllVisible": "เลือกทุกคนที่แสดง"
+      "selectAllVisible": "เลือกทุกคนที่แสดง",
+      "defaults": {
+        "section": "ค่าเริ่มต้น",
+        "rowLabel": "การเข้าถึงโมเดล",
+        "sheetTitle": "การเข้าถึงโมเดลเริ่มต้น",
+        "modeDefault": "ใช้นโยบายเริ่มต้น",
+        "modeAll": "โมเดลทั้งหมดที่องค์กรอนุมัติ",
+        "modeNone": "ไม่มีการเข้าถึงโมเดล",
+        "modeSelected": "โมเดลและผู้ให้บริการที่ระบุ",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "เฉพาะเจ้าของและผู้ดูแลระบบขององค์กรเท่านั้นที่เปลี่ยนนโยบายการเข้าถึงโมเดลเริ่มต้นได้",
+        "loadError": "ไม่สามารถโหลดนโยบายการเข้าถึงโมเดลเริ่มต้นได้",
+        "summaryModelsLabel": "โมเดล: {{modelCount}}",
+        "summaryProvidersLabel": "ผู้ให้บริการ: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "เปลี่ยนชื่อองค์กร",

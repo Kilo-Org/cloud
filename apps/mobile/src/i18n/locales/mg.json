@@ -3825,7 +3825,21 @@
       "notFound": "Tsy misy intsony ity vondrona ity.",
       "permissionDenied": "Ny tompon'ny fikambanana na ny mpitantana ihany no afaka manova ny vondrona ao aminy.",
       "searchMembers": "Karohy ny mpikambana",
-      "selectAllVisible": "Safidio izay rehetra aseho"
+      "selectAllVisible": "Safidio izay rehetra aseho",
+      "defaults": {
+        "section": "Mahazatra",
+        "rowLabel": "Fahazoana miditra amin'ny modely",
+        "sheetTitle": "Fahazoana miditra amin'ny modely mahazatra",
+        "modeDefault": "Ampiasao ny fitsipika mahazatra",
+        "modeAll": "Ny modely rehetra neken'ny fikambanana",
+        "modeNone": "Tsy misy fahazoana miditra amin'ny modely",
+        "modeSelected": "Modely sy mpanome manokana",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fitsipika mahazatra momba ny fahazoana miditra amin'ny modely.",
+        "loadError": "Tsy afaka naka ny fitsipika mahazatra momba ny fahazoana miditra amin'ny modely.",
+        "summaryModelsLabel": "Modely: {{modelCount}}",
+        "summaryProvidersLabel": "Mpamatsy: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Ovao ny anaran'ny fikambanana",

@@ -3825,7 +3825,21 @@
       "notFound": "ਇਹ ਗਰੁੱਪ ਹੁਣ ਮੌਜੂਦ ਨਹੀਂ ਹੈ।",
       "permissionDenied": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦਾ ਮਾਲਕ ਜਾਂ ਐਡਮਿਨ ਹੀ ਇਸ ਦੇ ਗਰੁੱਪ ਬਦਲ ਸਕਦਾ ਹੈ।",
       "searchMembers": "ਮੈਂਬਰ ਖੋਜੋ",
-      "selectAllVisible": "ਦਿਖਾਏ ਗਏ ਸਾਰਿਆਂ ਨੂੰ ਚੁਣੋ"
+      "selectAllVisible": "ਦਿਖਾਏ ਗਏ ਸਾਰਿਆਂ ਨੂੰ ਚੁਣੋ",
+      "defaults": {
+        "section": "ਡਿਫਾਲਟ",
+        "rowLabel": "ਮਾਡਲ ਪਹੁੰਚ",
+        "sheetTitle": "ਡਿਫਾਲਟ ਮਾਡਲ ਪਹੁੰਚ",
+        "modeDefault": "ਡਿਫਾਲਟ ਨੀਤੀ ਵਰਤੋ",
+        "modeAll": "ਸੰਸਥਾ-ਮਨਜ਼ੂਰਸ਼ੁਦਾ ਸਾਰੇ ਮਾਡਲ",
+        "modeNone": "ਕੋਈ ਮਾਡਲ ਪਹੁੰਚ ਨਹੀਂ",
+        "modeSelected": "ਖਾਸ ਮਾਡਲ ਅਤੇ ਪ੍ਰਦਾਤਾ",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "ਸਿਰਫ਼ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਅਤੇ ਐਡਮਿਨ ਹੀ ਡਿਫਾਲਟ ਮਾਡਲ ਪਹੁੰਚ ਨੀਤੀ ਬਦਲ ਸਕਦੇ ਹਨ।",
+        "loadError": "ਡਿਫਾਲਟ ਮਾਡਲ ਪਹੁੰਚ ਨੀਤੀ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀ।",
+        "summaryModelsLabel": "ਮਾਡਲ: {{modelCount}}",
+        "summaryProvidersLabel": "ਪ੍ਰਦਾਤਾ: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "ਸੰਸਥਾ ਦਾ ਨਾਮ ਬਦਲੋ",

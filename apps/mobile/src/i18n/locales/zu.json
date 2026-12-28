@@ -3825,7 +3825,21 @@
       "notFound": "Leli qembu alisekho.",
       "permissionDenied": "Umnikazi wenhlangano noma umlawuli kuphela ongashintsha amaqembu ayo.",
       "searchMembers": "Sesha amalungu",
-      "selectAllVisible": "Khetha wonke umuntu obonisiwe"
+      "selectAllVisible": "Khetha wonke umuntu obonisiwe",
+      "defaults": {
+        "section": "Okuzenzakalayo",
+        "rowLabel": "Ukufinyelela kumodeli",
+        "sheetTitle": "Ukufinyelela kumodeli okuzenzakalayo",
+        "modeDefault": "Sebenzisa inqubomgomo ezenzakalayo",
+        "modeAll": "Zonke izimodeli ezigunyaziwe yinhlangano",
+        "modeNone": "Akukho kufinyelela kumodeli",
+        "modeSelected": "Izimodeli ezithile nabahlinzeki abathile",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Abanikazi benhlangano nabalawuli kuphela abangashintsha inqubomgomo ezenzakalayo yokufinyelela kumodeli.",
+        "loadError": "Ayikwazi ukulayisha inqubomgomo ezenzakalayo yokufinyelela kumodeli.",
+        "summaryModelsLabel": "Amamodeli: {{modelCount}}",
+        "summaryProvidersLabel": "Abahlinzeki: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Qamba kabusha inhlangano",

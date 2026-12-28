@@ -449,6 +449,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   getPolicySettings: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input }) => {
       const settings = await getOrganizationGroupPolicySettings(input.organizationId);
@@ -477,6 +478,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   setDefaultPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(SetDefaultPolicyInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await setDefaultOrganizationGroupPolicy({
@@ -488,6 +490,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   removeDefaultPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend({ policyType: ModelPolicyTypeSchema }).strict())
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await removeDefaultOrganizationGroupPolicy({

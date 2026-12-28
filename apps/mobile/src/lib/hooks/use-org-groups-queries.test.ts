@@ -7,18 +7,28 @@ import { useTRPC } from '@/lib/trpc';
 import {
   buildOrgGroupMemberSearchQueryOptions,
   useOrgGroupMutations,
+  useOrgGroupPolicySettings,
 } from './use-org-groups-queries';
 
 type MutationOptions = {
   onSuccess?: (result: unknown, vars: unknown) => void;
+  mutationFn?: (vars: unknown) => Promise<unknown>;
+};
+
+type QueryOptions = {
+  queryKey: unknown;
+  enabled?: boolean;
 };
 
 // `useOrgGroupMutations` registers its mutations in this order:
-// create, updateDetails, remove.
+// create, updateDetails, remove, setDefaultPolicy, removeDefaultPolicy.
 const capturedMutations: MutationOptions[] = [];
+const capturedQueries: QueryOptions[] = [];
 const invalidateQueriesMock = vi.fn(() => Promise.resolve());
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const searchMembersQueryMock = vi.hoisted(() => vi.fn());
+const setDefaultPolicyMutate = vi.hoisted(() => vi.fn());
+const removeDefaultPolicyMutate = vi.hoisted(() => vi.fn());
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -30,7 +40,10 @@ vi.mock('@tanstack/react-query', () => ({
     capturedMutations.push(opts);
     return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false, isError: false };
   },
-  useQuery: () => ({ data: undefined }),
+  useQuery: (opts: QueryOptions) => {
+    capturedQueries.push(opts);
+    return { data: undefined };
+  },
   useQueryClient: () => queryClientMock,
 }));
 
@@ -51,6 +64,12 @@ vi.mock('@/lib/trpc', () => ({
     organizations: {
       groups: {
         pathFilter: () => ({ queryKey: ['organizations', 'groups'] }),
+        getPolicySettings: {
+          queryOptions: (input: unknown, options?: { enabled?: boolean }) => ({
+            queryKey: ['organizations.groups.getPolicySettings', input],
+            enabled: options?.enabled,
+          }),
+        },
         searchMembers: {
           queryKey: (input: unknown) => ['organizations.groups.searchMembers', input],
         },
@@ -63,6 +82,8 @@ vi.mock('@/lib/trpc', () => ({
         create: { mutate: vi.fn() },
         updateDetails: { mutate: vi.fn() },
         delete: { mutate: vi.fn() },
+        setDefaultPolicy: { mutate: setDefaultPolicyMutate },
+        removeDefaultPolicy: { mutate: removeDefaultPolicyMutate },
         searchMembers: { query: (...args: unknown[]) => searchMembersQueryMock(...args) },
       },
     },
@@ -141,11 +162,34 @@ describe('buildOrgGroupMemberSearchQueryOptions offset paging', () => {
   });
 });
 
+describe('useOrgGroupPolicySettings', () => {
+  beforeEach(() => {
+    capturedQueries.length = 0;
+  });
+
+  it('reads the policy settings only for an enabled organization', () => {
+    useOrgGroupPolicySettings(ORG_ID, true);
+    expect(capturedQueries).toEqual([
+      {
+        queryKey: ['organizations.groups.getPolicySettings', { organizationId: ORG_ID }],
+        enabled: true,
+      },
+    ]);
+  });
+
+  it('stays disabled without an enabled organization', () => {
+    useOrgGroupPolicySettings(null, false);
+    expect(capturedQueries.at(-1)?.enabled).toBe(false);
+  });
+});
+
 describe('useOrgGroupMutations audit log refresh', () => {
   beforeEach(() => {
     capturedMutations.length = 0;
     invalidateQueriesMock.mockClear();
     reconcileFirstPageMock.mockClear();
+    setDefaultPolicyMutate.mockClear();
+    removeDefaultPolicyMutate.mockClear();
   });
 
   it('create refreshes the audit log page one beside the groups invalidation', () => {
@@ -179,6 +223,46 @@ describe('useOrgGroupMutations audit log refresh', () => {
     useOrgGroupMutations(ORG_ID);
     groupMutation(2).onSuccess?.({}, {});
 
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
+      queryKey: ['organizations', 'groups'],
+    });
+  });
+
+  it('setDefaultPolicy shares the same refresh and posts the policy', async () => {
+    const policy = {
+      type: 'model_access' as const,
+      data: { mode: 'all' as const },
+    };
+    useOrgGroupMutations(ORG_ID);
+    await groupMutation(3).mutationFn?.({ policy });
+    groupMutation(3).onSuccess?.({}, {});
+
+    expect(setDefaultPolicyMutate).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      policy,
+    });
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
+      'organizations.auditLogs.list',
+      ORG_ID,
+    ]);
+    expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
+      queryKey: ['organizations', 'groups'],
+    });
+  });
+
+  it('removeDefaultPolicy shares the same refresh and posts the policy type', async () => {
+    useOrgGroupMutations(ORG_ID);
+    await groupMutation(4).mutationFn?.({ policyType: 'model_access' });
+    groupMutation(4).onSuccess?.({}, {});
+
+    expect(removeDefaultPolicyMutate).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      policyType: 'model_access',
+    });
     expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
       'organizations.auditLogs.list',
       ORG_ID,

@@ -3825,7 +3825,21 @@
       "notFound": "Wannan rukunin ba ya wanzu kuma.",
       "permissionDenied": "Mai ƙungiya ko mai gudanarwa ne kawai zai iya canza rukunoninta.",
       "searchMembers": "Bincika membobi",
-      "selectAllVisible": "Zaɓi duk waɗanda aka nuna"
+      "selectAllVisible": "Zaɓi duk waɗanda aka nuna",
+      "defaults": {
+        "section": "Tsoho",
+        "rowLabel": "Damar samfuri",
+        "sheetTitle": "Damar samfuri ta tsoho",
+        "modeDefault": "Yi amfani da manufar tsoho",
+        "modeAll": "Dukan samfuran da ƙungiya ta amince da su",
+        "modeNone": "Babu damar samfuri",
+        "modeSelected": "Takamaiman samfuri da masu bayarwa",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Masu ƙungiya da masu gudanarwa ne kaɗai za su iya canza manufar damar samfuri ta tsoho.",
+        "loadError": "An kasa loda manufar damar samfuri ta tsoho.",
+        "summaryModelsLabel": "Samfura: {{modelCount}}",
+        "summaryProvidersLabel": "Masu bayarwa: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Canza sunan ƙungiya",

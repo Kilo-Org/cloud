@@ -3825,7 +3825,21 @@
       "notFound": "हा गट आता अस्तित्वात नाही.",
       "permissionDenied": "फक्त संस्थेचा मालक किंवा प्रशासक तिचे गट बदलू शकतो.",
       "searchMembers": "सदस्य शोधा",
-      "selectAllVisible": "दर्शविलेले सर्व निवडा"
+      "selectAllVisible": "दर्शविलेले सर्व निवडा",
+      "defaults": {
+        "section": "डीफॉल्ट",
+        "rowLabel": "मॉडेल प्रवेश",
+        "sheetTitle": "डीफॉल्ट मॉडेल प्रवेश",
+        "modeDefault": "डीफॉल्ट धोरण वापरा",
+        "modeAll": "संस्थेने मंजूर केलेली सर्व मॉडेल",
+        "modeNone": "मॉडेल प्रवेश नाही",
+        "modeSelected": "विशिष्ट मॉडेल आणि प्रदाते",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "फक्त संस्थेचे मालक आणि प्रशासक डीफॉल्ट मॉडेल प्रवेश धोरण बदलू शकतात.",
+        "loadError": "डीफॉल्ट मॉडेल प्रवेश धोरण लोड करता आले नाही.",
+        "summaryModelsLabel": "मॉडेल्स: {{modelCount}}",
+        "summaryProvidersLabel": "प्रदाते: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "संस्थेचे नाव बदला",

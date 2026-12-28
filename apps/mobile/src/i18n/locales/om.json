@@ -3825,7 +3825,21 @@
       "notFound": "Gareen kun amma hin jiru.",
       "permissionDenied": "Abbaa dhaabbataa ykn bulchaan dhaabbataa qofa gareewwan isaa jijjiiruu danda'a.",
       "searchMembers": "Miseensota barbaadi",
-      "selectAllVisible": "Hunda mul'atan filadhu"
+      "selectAllVisible": "Hunda mul'atan filadhu",
+      "defaults": {
+        "section": "Durtii",
+        "rowLabel": "Dhaqqabummaa modeelaa",
+        "sheetTitle": "Dhaqqabummaa modeelaa durtii",
+        "modeDefault": "Imaammata durtii fayyadami",
+        "modeAll": "Modeelota dhaabbatichi mirkaneesse hunda",
+        "modeNone": "Dhaqqabummaa modeelaa hin qabu",
+        "modeSelected": "Modeelota fi dhiyeessitoota murtaa'an",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Abbootii fi bulchitoota dhaabbataa qofa imaammata dhaqqabummaa modeelaa durtii jijjiiruu danda'u.",
+        "loadError": "Imaammata dhaqqabummaa modeelaa durtii fe'uun hin danda'amne.",
+        "summaryModelsLabel": "Moodeelota: {{modelCount}}",
+        "summaryProvidersLabel": "Dhiyeessitoota: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Maqaa dhaabbataa jijjiiri",

@@ -3825,7 +3825,21 @@
       "notFound": "આ ગ્રુપ હવે અસ્તિત્વમાં નથી.",
       "permissionDenied": "ફક્ત સંસ્થાનો માલિક અથવા એડમિન તેના ગ્રુપ બદલી શકે છે.",
       "searchMembers": "સભ્યો શોધો",
-      "selectAllVisible": "દેખાતા દરેકને પસંદ કરો"
+      "selectAllVisible": "દેખાતા દરેકને પસંદ કરો",
+      "defaults": {
+        "section": "ડિફૉલ્ટ",
+        "rowLabel": "મોડ ઍક્સેસ",
+        "sheetTitle": "ડિફૉલ્ટ મોડ ઍક્સેસ",
+        "modeDefault": "ડિફૉલ્ટ નીતિ વાપરો",
+        "modeAll": "સંસ્થા-મંજૂર બધા મોડ",
+        "modeNone": "કોઈ મોડ ઍક્સેસ નથી",
+        "modeSelected": "ચોક્કસ મોડ અને પ્રોવાઇડર",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "ફક્ત સંસ્થાના માલિકો અને એડમિન જ ડિફૉલ્ટ મોડ ઍક્સેસ નીતિ બદલી શકે છે.",
+        "loadError": "ડિફૉલ્ટ મોડ ઍક્સેસ નીતિ લોડ કરી શકાઈ નથી.",
+        "summaryModelsLabel": "મોડલ્સ: {{modelCount}}",
+        "summaryProvidersLabel": "પ્રોવાઇડર્સ: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "સંસ્થાનું નામ બદલો",

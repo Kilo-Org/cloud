@@ -264,9 +264,8 @@ export function redirectSystemPath({
       return `/(auth)/security-agent-reauthorize-fixture${reauthorizeFixtureMatch[1] ?? ''}`;
     }
     const fixtureRoute = modelPickerFixtureRoute(path);
-    if (fixtureRoute) {
-      return fixtureRoute;
-    }
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (fixtureRoute) return fixtureRoute;
     // Dev-only organization invoices screen against fixed Stripe answers
     // (`dev/organization-invoices-fixture/<listed|empty|error>`): the list is a
     // Stripe read a local stack cannot serve, so every capture state routes
@@ -379,6 +378,11 @@ export function redirectSystemPath({
     const orgAutoRoute = /dev\/org-auto-routing-fixture\/([^/?#]+)/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (orgAutoRoute) return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+    // Dev-only organization default model-access policy sheet states
+    // (`kiloapp:///dev/org-group-defaults-fixture/<state>`).
+    const defaultsFixture = /dev\/org-group-defaults-fixture\/([^/?#]+)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (defaultsFixture) return `/(auth)/org-group-defaults-fixture?state=${defaultsFixture[1]}`;
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

@@ -3825,7 +3825,21 @@
       "notFound": "این گروه دیگر وجود ندارد.",
       "permissionDenied": "فقط مالک یا مدیر سازمان می‌تواند گروه‌های آن را تغییر دهد.",
       "searchMembers": "جستجوی اعضا",
-      "selectAllVisible": "انتخاب همه افراد نمایش‌داده‌شده"
+      "selectAllVisible": "انتخاب همه افراد نمایش‌داده‌شده",
+      "defaults": {
+        "section": "پیش‌فرض‌ها",
+        "rowLabel": "دسترسی مدل",
+        "sheetTitle": "دسترسی پیش‌فرض مدل",
+        "modeDefault": "استفاده از سیاست پیش‌فرض",
+        "modeAll": "همه مدل‌های تأییدشده سازمان",
+        "modeNone": "بدون دسترسی به مدل",
+        "modeSelected": "مدل‌ها و ارائه‌دهندگان مشخص",
+        "summarySelected": "{{models}}، {{providers}}",
+        "readOnly": "فقط مالک و مدیران سازمان می‌توانند سیاست دسترسی پیش‌فرض مدل را تغییر دهند.",
+        "loadError": "بارگذاری سیاست دسترسی پیش‌فرض مدل ممکن نیست.",
+        "summaryModelsLabel": "مدل‌ها: {{modelCount}}",
+        "summaryProvidersLabel": "ارائه‌دهندگان: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "تغییر نام سازمان",

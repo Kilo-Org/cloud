@@ -3769,7 +3769,21 @@
       "notFound": "Grup ini sudah tidak ada.",
       "permissionDenied": "Hanya pemilik atau admin organisasi yang dapat mengubah grupnya.",
       "searchMembers": "Cari anggota",
-      "selectAllVisible": "Pilih semua yang ditampilkan"
+      "selectAllVisible": "Pilih semua yang ditampilkan",
+      "defaults": {
+        "section": "Default",
+        "rowLabel": "Akses model",
+        "sheetTitle": "Akses model default",
+        "modeDefault": "Gunakan kebijakan default",
+        "modeAll": "Semua model yang disetujui organisasi",
+        "modeNone": "Tidak ada akses model",
+        "modeSelected": "Model dan penyedia tertentu",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah kebijakan akses model default.",
+        "loadError": "Tidak dapat memuat kebijakan akses model default.",
+        "summaryModelsLabel": "Model: {{modelCount}}",
+        "summaryProvidersLabel": "Penyedia: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Mengaktifkan",

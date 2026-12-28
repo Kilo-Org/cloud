@@ -3898,7 +3898,21 @@
       "notFound": "הקבוצה הזו כבר לא קיימת.",
       "permissionDenied": "רק בעלים או מנהל של ארגון יכולים לשנות את הקבוצות שלו.",
       "searchMembers": "חיפוש חברים",
-      "selectAllVisible": "בחרו את כל המוצגים"
+      "selectAllVisible": "בחרו את כל המוצגים",
+      "defaults": {
+        "section": "ברירות מחדל",
+        "rowLabel": "גישה למודלים",
+        "sheetTitle": "גישת ברירת מחדל למודלים",
+        "modeDefault": "שימוש במדיניות ברירת המחדל",
+        "modeAll": "כל המודלים המאושרים על ידי הארגון",
+        "modeNone": "אין גישה למודלים",
+        "modeSelected": "מודלים וספקים ספציפיים",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "רק בעלים ומנהלים של הארגון יכולים לשנות את מדיניות גישת ברירת המחדל למודלים.",
+        "loadError": "לא ניתן לטעון את מדיניות גישת ברירת המחדל למודלים.",
+        "summaryModelsLabel": "מודלים: {{modelCount}}",
+        "summaryProvidersLabel": "ספקים: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "בתהליך הפעלה",

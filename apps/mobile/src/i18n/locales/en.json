@@ -3918,6 +3918,20 @@
       "whenToUseLabel": "When to use this mode"
     },
     "groups": {
+      "defaults": {
+        "section": "Defaults",
+        "rowLabel": "Model access",
+        "sheetTitle": "Default model access",
+        "modeDefault": "Use default policy",
+        "modeAll": "All organization-approved models",
+        "modeNone": "No model access",
+        "modeSelected": "Specific models and providers",
+        "summarySelected": "{{models}}, {{providers}}",
+        "summaryModelsLabel": "Models: {{modelCount}}",
+        "summaryProvidersLabel": "Providers: {{providerCount}}",
+        "readOnly": "Only organization owners and admins can change the default model access policy.",
+        "loadError": "Unable to load the default model access policy."
+      },
       "create": "New group",
       "deleteAction": "Delete group",
       "deleteMessage": "The group, its policies, and its member assignments are removed.",

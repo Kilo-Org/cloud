@@ -3765,7 +3765,21 @@
       "notFound": "此群组已不存在。",
       "permissionDenied": "只有组织所有者或管理员可以更改其群组。",
       "searchMembers": "搜索成员",
-      "selectAllVisible": "选择所有已显示的成员"
+      "selectAllVisible": "选择所有已显示的成员",
+      "defaults": {
+        "section": "默认设置",
+        "rowLabel": "模型访问",
+        "sheetTitle": "默认模型访问",
+        "modeDefault": "使用默认策略",
+        "modeAll": "所有组织批准的模型",
+        "modeNone": "无模型访问权限",
+        "modeSelected": "特定模型和提供商",
+        "summarySelected": "{{models}}、{{providers}}",
+        "readOnly": "只有组织所有者和管理员才能更改默认模型访问策略。",
+        "loadError": "无法加载默认模型访问策略。",
+        "summaryModelsLabel": "模型：{{modelCount}}",
+        "summaryProvidersLabel": "提供商：{{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "正在激活",

@@ -3825,7 +3825,21 @@
       "notFound": "Kua kore tēnei kāhui.",
       "permissionDenied": "Mā te rangatira, mā te kaiwhakahaere rānei o te whakahaere anake e taea te huri i ōna kāhui.",
       "searchMembers": "Rapua ngā mema",
-      "selectAllVisible": "Kōwhiria te katoa e kitea ana"
+      "selectAllVisible": "Kōwhiria te katoa e kitea ana",
+      "defaults": {
+        "section": "Ngā taunoa",
+        "rowLabel": "Urunga tauira",
+        "sheetTitle": "Urunga tauira taunoa",
+        "modeDefault": "Whakamahia te kaupapa here taunoa",
+        "modeAll": "Ngā tauira katoa kua whakaaetia e te rōpū",
+        "modeNone": "Kāore he urunga tauira",
+        "modeSelected": "Ngā tauira me ngā kaiwhakarato motuhake",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Ka taea e ngā rangatira me ngā kaiwhakahaere o te rōpū anake te whakarerekē i te kaupapa here urunga tauira taunoa.",
+        "loadError": "Kāore e taea te uta i te kaupapa here urunga tauira taunoa.",
+        "summaryModelsLabel": "Ngā tauira: {{modelCount}}",
+        "summaryProvidersLabel": "Ngā kaiwhakarato: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Whakaingoatia anō te rōpū",

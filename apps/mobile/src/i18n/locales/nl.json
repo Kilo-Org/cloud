@@ -3829,7 +3829,21 @@
       "notFound": "Deze groep bestaat niet meer.",
       "permissionDenied": "Alleen een eigenaar of beheerder van de organisatie kan de groepen wijzigen.",
       "searchMembers": "Leden zoeken",
-      "selectAllVisible": "Iedereen die wordt getoond selecteren"
+      "selectAllVisible": "Iedereen die wordt getoond selecteren",
+      "defaults": {
+        "section": "Standaardinstellingen",
+        "rowLabel": "Modeltoegang",
+        "sheetTitle": "Standaardmodeltoegang",
+        "modeDefault": "Standaardbeleid gebruiken",
+        "modeAll": "Alle door de organisatie goedgekeurde modellen",
+        "modeNone": "Geen modeltoegang",
+        "modeSelected": "Specifieke modellen en aanbieders",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Alleen organisatie-eigenaren en beheerders kunnen het standaardbeleid voor modeltoegang wijzigen.",
+        "loadError": "Kan het standaardbeleid voor modeltoegang niet laden.",
+        "summaryModelsLabel": "Modellen: {{modelCount}}",
+        "summaryProvidersLabel": "Aanbieders: {{providerCount}}"
+      }
     },
     "kiloPass": {
       "activating": "Wordt geactiveerd",

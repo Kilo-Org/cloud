@@ -3825,7 +3825,21 @@
       "notFound": "Seda gruppi enam ei ole.",
       "permissionDenied": "Ainult organisatsiooni omanik või administraator saab gruppe muuta.",
       "searchMembers": "Otsi liikmeid",
-      "selectAllVisible": "Vali kõik kuvatud liikmed"
+      "selectAllVisible": "Vali kõik kuvatud liikmed",
+      "defaults": {
+        "section": "Vaikeväärtused",
+        "rowLabel": "Mudelite juurdepääs",
+        "sheetTitle": "Mudelite vaikimisi juurdepääs",
+        "modeDefault": "Kasuta vaikepoliitikat",
+        "modeAll": "Kõik organisatsiooni kinnitatud mudelid",
+        "modeNone": "Mudelitele juurdepääs puudub",
+        "modeSelected": "Kindlad mudelid ja pakkujad",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Mudelite vaikimisi juurdepääsupoliitikat saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+        "loadError": "Mudelite vaikimisi juurdepääsupoliitikat ei õnnestunud laadida.",
+        "summaryModelsLabel": "Mudelid: {{modelCount}}",
+        "summaryProvidersLabel": "Pakkujad: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Nimeta organisatsioon ümber",

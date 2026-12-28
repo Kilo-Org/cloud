@@ -3767,7 +3767,21 @@
       "notFound": "Ìgwè a adịkwaghị.",
       "permissionDenied": "Naanị onye nwe òtù nzukọ ma ọ bụ onye nchịkwa nwere ike ịgbanwe ìgwè ya.",
       "searchMembers": "Chọọ ndị otu",
-      "selectAllVisible": "Họrọ onye ọ bụla egosiri"
+      "selectAllVisible": "Họrọ onye ọ bụla egosiri",
+      "defaults": {
+        "section": "Ntọala ndabara",
+        "rowLabel": "Ohere ụdị",
+        "sheetTitle": "Ohere ụdị ndabara",
+        "modeDefault": "Jiri amụma ndabara",
+        "modeAll": "Ụdị niile nke òtù kwadoro",
+        "modeNone": "Enweghị ohere ụdị",
+        "modeSelected": "Ụdị na ndị na-enye ọrụ kpọmkwem",
+        "summarySelected": "{{models}}, {{providers}}",
+        "readOnly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe amụma ohere ụdị ndabara.",
+        "loadError": "Enweghị ike ibudata amụma ohere ụdị ndabara.",
+        "summaryModelsLabel": "Ụdị: {{modelCount}}",
+        "summaryProvidersLabel": "Ndị na-enye: {{providerCount}}"
+      }
     },
     "hub": {
       "renameTitle": "Gbanwee aha òtù",

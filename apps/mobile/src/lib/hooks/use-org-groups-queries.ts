@@ -3,6 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tansta
 
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
+import { type DefaultModelAccessPolicy } from '@/lib/organization/default-model-access-policy';
 import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
@@ -47,6 +48,21 @@ export function useOrgGroups(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();
   return useQuery(
     trpc.organizations.groups.list.queryOptions(
+      { organizationId: organizationId ?? '' },
+      { enabled: enabled && organizationId != null }
+    )
+  );
+}
+
+/**
+ * The organization's default group-policy settings, including its default
+ * model-access policy. The screen enables it only for the enterprise billing
+ * roles that may read the Groups page.
+ */
+export function useOrgGroupPolicySettings(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.getPolicySettings.queryOptions(
       { organizationId: organizationId ?? '' },
       { enabled: enabled && organizationId != null }
     )
@@ -161,6 +177,26 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
     remove: useMutation({
       mutationFn: (input: { groupId: string }) =>
         trpcClient.organizations.groups.delete.mutate({ organizationId, groupId: input.groupId }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    setDefaultPolicy: useMutation({
+      mutationFn: (input: { policy: DefaultModelAccessPolicy }) =>
+        trpcClient.organizations.groups.setDefaultPolicy.mutate({
+          organizationId,
+          policy: input.policy,
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    removeDefaultPolicy: useMutation({
+      mutationFn: (input: { policyType: 'model_access' }) =>
+        trpcClient.organizations.groups.removeDefaultPolicy.mutate({
+          organizationId,
+          policyType: input.policyType,
+        }),
       onSuccess,
       onError,
       scope,

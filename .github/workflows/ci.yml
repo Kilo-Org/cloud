@@ -578,7 +578,7 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
-      - name: Check Worker routing ownership
+      - name: Check Worker routing hosts
         run: node scripts/ci/check-worker-routing.mjs
 
       # One install pass links what the remaining steps read: the root project
@@ -3980,7 +3980,6 @@ jobs:
                 --filter 'kilo-chat...'
                 --filter 'cloudflare-session-ingest...'
                 --filter 'cloud-agent-next...'
-                --filter 'kilo-ops...'
                 --filter 'cloudflare-ai-attribution...'
                 --filter 'auto-routing-benchmark...'
                 --filter 'auto-routing...'

@@ -162,11 +162,9 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            /scripts/ci/check-worker-routing.mjs
             /scripts/ci/deploy-bundle-args.sh
             /scripts/ci/deploy-prebuilt-worker.mjs
             /scripts/ci/extract-worker-bundle.py
-            /scripts/ci/worker-routing.json
             /scripts/deploy-bundle.mjs
             /scripts/jsonc.mjs
 
@@ -362,6 +360,20 @@ jobs:
           BUNDLE_TAG: ${{ steps.bundle.outputs.hash }}
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
         run: node "$GITHUB_WORKSPACE/.ci-helpers/scripts/ci/deploy-prebuilt-worker.mjs"
+
+      # Check even on an unchanged bundle: a rerun after a failed probe can skip the upload.
+      - name: Check STS signing keys before dependent Workers deploy
+        id: readiness
+        shell: bash
+        run: |
+          status=$(curl --silent --show-error --fail --max-time 8 --retry 3 --retry-all-errors \
+            --retry-delay 2 --output "$RUNNER_TEMP/sts-jwks.json" --write-out '%{http_code}' \
+            https://sts.kilo-sts.dev/.well-known/jwks.json)
+          [[ "$status" == 200 ]]
+          jq -se 'def nonempty_string: type == "string" and length > 0;
+            length == 1 and (.[0].keys | type == "array" and
+              any(.[]; type == "object" and (.kid | nonempty_string) and (.kty | nonempty_string)))' \
+            "$RUNNER_TEMP/sts-jwks.json" >/dev/null
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token.
       - name: Revoke the deploy token

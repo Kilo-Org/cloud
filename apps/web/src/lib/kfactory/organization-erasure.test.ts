@@ -23,12 +23,15 @@ jest.mock('@/lib/kfactory/workspace', () => ({
       : null,
   kfactoryOrganizationOwnerId: (organizationId: string) => `org:${organizationId}`,
 }));
-jest.mock('@/lib/kfactory/erasure', () => ({
-  listKFactoryOwnerBlobBatch: jest.fn(),
-  countKFactoryOwnerBlobRows: jest.fn(),
-  eraseKFactoryOwnerData: jest.fn(),
-  isKFactoryBlobMissingError: () => false,
-}));
+jest.mock('@/lib/kfactory/erasure', () => {
+  const actual = jest.requireActual('@/lib/kfactory/erasure');
+  return {
+    ...actual,
+    listKFactoryOwnerBlobBatch: jest.fn(),
+    countKFactoryOwnerBlobRows: jest.fn(),
+    eraseKFactoryOwnerData: jest.fn(),
+  };
+});
 
 import {
   claimDueKFactoryOrganizationErasures,
@@ -157,6 +160,90 @@ describe('KFactory organization erasure outbox drainer', () => {
     expect(store.delete).toHaveBeenCalledWith('content/a');
     expect(mockEraseOwner).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
     expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
+  });
+
+  it('ignores missing blobs and completes erasure idempotently', async () => {
+    const blobs = [
+      {
+        kind: 'content' as const,
+        id: 'row-1',
+        objectKey: 'content/missing',
+        createdAt: '2026-01-01',
+      },
+      {
+        kind: 'content' as const,
+        id: 'row-2',
+        objectKey: 'content/present',
+        createdAt: '2026-01-02',
+      },
+    ];
+    const store = {
+      put: jest.fn(async () => undefined),
+      get: jest.fn(async () => null),
+      delete: jest.fn(async (key: string) => {
+        if (key === 'content/missing') {
+          const error = Object.assign(new Error('not found'), { name: 'NoSuchKey' });
+          throw error;
+        }
+      }),
+    };
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs
+      .mockResolvedValueOnce({
+        rows: blobs,
+        lastCursor: { kind: 'content' as const, id: 'row-2', createdAt: '2026-01-02' },
+      })
+      .mockResolvedValue({ rows: [] });
+    mockKfactoryBlobStore.mockResolvedValue(store);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 1, retried: 0, failed: 0 });
+    expect(store.delete).toHaveBeenCalledWith('content/missing');
+    expect(store.delete).toHaveBeenCalledWith('content/present');
+    expect(mockEraseOwner).toHaveBeenCalledWith(expect.anything(), `org:${organizationId}`);
+    expect(mockDelete).toHaveBeenCalledWith(expect.anything(), organizationId);
+  });
+
+  it('retries and skips owner erasure when a blob delete fails with a non-missing error', async () => {
+    const blobs = [
+      {
+        kind: 'content' as const,
+        id: 'row-1',
+        objectKey: 'content/present',
+        createdAt: '2026-01-01',
+      },
+    ];
+    const store = {
+      put: jest.fn(async () => undefined),
+      get: jest.fn(async () => null),
+      delete: jest.fn(async () => {
+        throw new Error('storage unavailable');
+      }),
+    };
+    mockClaim.mockResolvedValueOnce([outboxRow({ organizationId })]).mockResolvedValue([]);
+    mockListBlobs.mockResolvedValue({
+      rows: blobs,
+      lastCursor: { kind: 'content' as const, id: 'row-1', createdAt: '2026-01-01' },
+    });
+    mockKfactoryBlobStore.mockResolvedValue(store);
+    mockMarkRetry.mockResolvedValue({
+      outcome: 'retried',
+      row: outboxRow({ organizationId }, { attempts: 1, status: 'pending' }),
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const summary = await dispatchQueuedKFactoryOrganizationErasures();
+
+    expect(summary).toMatchObject({ claimed: 1, delivered: 0, retried: 1 });
+    expect(mockEraseOwner).not.toHaveBeenCalled();
+    expect(mockDelete).not.toHaveBeenCalled();
+    expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: 'outbox-1',
+      claimedAt: '2026-12-27T17:00:00.000Z',
+      error: 'kfactory_organization_erasure_failed',
+    });
+    warn.mockRestore();
   });
 
   it('fails closed when a payload does not match its deterministic outbox row id', async () => {

@@ -114,6 +114,8 @@ test('sends the payload to the CI Slack webhook and surfaces delivery failures',
 });
 
 test('CI runs the production deployment notification regression tests', () => {
-  assert.ok(readWorkflow('ci').jobs['ci-wiring'].steps.some(step => step.run === wiringShardCommand));
+  assert.ok(
+    readWorkflow('ci').jobs['ci-wiring'].steps.some(step => step.run === wiringShardCommand)
+  );
   assert.ok(wiringSuites.includes('scripts/production-deploy-failure.test.mjs'));
 });

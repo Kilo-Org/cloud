@@ -206,11 +206,7 @@ export function testNameGroups(source, parts, testSeconds = {}) {
     groups[target].push(entry);
     loads[target] += entry.seconds;
   }
-  return groups.map(group =>
-    group
-      .sort((a, b) => a.index - b.index)
-      .map(entry => entry.name)
-  );
+  return groups.map(group => group.sort((a, b) => a.index - b.index).map(entry => entry.name));
 }
 
 const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

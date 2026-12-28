@@ -1596,11 +1596,15 @@ function spawnPipeStallScripts(suitesCode) {
   delete env.AXIOM_API_TOKEN;
   delete env.AXIOM_CI_FLAKES_DATASET;
   delete env.AXIOM_API_URL;
-  return spawn(process.execPath, ['--input-type=module', '--eval', pipeStallScriptsScript(suitesCode)], {
-    cwd: REPO_ROOT,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  return spawn(
+    process.execPath,
+    ['--input-type=module', '--eval', pipeStallScriptsScript(suitesCode)],
+    {
+      cwd: REPO_ROOT,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
 }
 
 test('run-test-scripts exits when records stall on an unread pipe and flushes failure report (unread stdout, passing)', async () => {

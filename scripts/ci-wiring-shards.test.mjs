@@ -62,7 +62,10 @@ test('a suite without a weight is assigned with the default weight', () => {
     [{ file: 'scripts/weighted.test.mjs', seconds: 30 }, { file: 'scripts/unweighted.test.mjs' }],
     []
   );
-  assert.equal(items.find(item => item.id === 'scripts/unweighted.test.mjs').seconds, DEFAULT_SUITE_SECONDS);
+  assert.equal(
+    items.find(item => item.id === 'scripts/unweighted.test.mjs').seconds,
+    DEFAULT_SUITE_SECONDS
+  );
   const shards = wiringShards(2, items);
   assert.deepEqual(
     shards.map(shard => shard.map(item => item.id)),
@@ -121,9 +124,12 @@ test('name groups partition the top-level tests of a parted suite exactly', () =
 });
 
 test('weighted name groups put the heavy tests in different parts', () => {
-  const source = ["test('a', () => {});", "test('b', () => {});", "test('c', () => {});", "test('d', () => {});"].join(
-    '\n'
-  );
+  const source = [
+    "test('a', () => {});",
+    "test('b', () => {});",
+    "test('c', () => {});",
+    "test('d', () => {});",
+  ].join('\n');
   assert.deepEqual(testNameGroups(source, 2, { a: 10, b: 9, c: 8, d: 1 }), [
     ['a', 'd'],
     ['b', 'c'],

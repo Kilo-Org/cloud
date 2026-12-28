@@ -63,6 +63,7 @@ import {
   verifyAdmissionAsync,
   persistAttestedKey,
   reportAttestedKeyCollision,
+  PLAY_INTEGRITY_DECODE_BUDGET_CAP,
   PLAY_INTEGRITY_CALLER_DECODE_CAP,
   PLAY_INTEGRITY_CALLER_DECODE_WINDOW_SECONDS,
   PlayIntegrityCallerRateLimitError,
@@ -98,6 +99,7 @@ import { verifyPlayIntegrity } from './native-admission-google';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { native_attested_keys } from '@kilocode/db/schema';
+import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core/dialect';
 
@@ -1685,6 +1687,35 @@ describe('play integrity decode budget', () => {
     challenge: 'ch123',
     payload: ANDROID_JWE,
   };
+
+  test('the decode cap is the webAdmission surface allocation', () => {
+    expect(PLAY_INTEGRITY_DECODE_BUDGET_CAP).toBe(PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission);
+  });
+
+  test('the budget reservation predicate bounds decodes by the webAdmission allocation', async () => {
+    mockChallengeConsumed();
+    const onConflictDoUpdate = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ decodes: 1 }]) });
+    const values = jest.fn().mockReturnValue({ onConflictDoUpdate });
+    jest.mocked(db.insert).mockReturnValue({ values } as any);
+    mockVerifyPlayIntegrity.mockResolvedValue({
+      ok: true,
+      packageName: 'com.kilocode.app',
+    });
+
+    await expect(verifyAdmissionAsync(androidAdmission)).resolves.toEqual({
+      ok: true,
+      platform: 'android',
+    });
+
+    expect(onConflictDoUpdate).toHaveBeenCalledTimes(1);
+    const options = onConflictDoUpdate.mock.calls[0][0] as { setWhere?: SQL };
+    expect(options.setWhere).toBeDefined();
+    const { sql, params } = new PgDialect().sqlToQuery(options.setWhere!);
+    expect(sql).toContain('"decodes" < $1');
+    expect(params).toEqual([PLAY_INTEGRITY_DAILY_DECODE_BUDGETS.webAdmission]);
+  });
 
   test('a spent budget refuses before Google is called, as a typed retryable error', async () => {
     mockChallengeConsumed();

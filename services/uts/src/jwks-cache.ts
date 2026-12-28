@@ -7,6 +7,9 @@
  * refresh or invalidation observed by one is immediately visible to the others.
  */
 
+import { Buffer } from 'node:buffer';
+import { isPublicJwk } from '@kilocode/sts-contracts';
+
 const JWKS_CACHE_TTL_MS = 10 * 60 * 1000;
 const JWKS_NEGATIVE_CACHE_TTL_MS = 30 * 1000;
 export const JWKS_FORCE_REFRESH_COOLDOWN_MS = 30 * 1000;
@@ -31,6 +34,45 @@ export type JwkKey = {
   /** The public key of an `AKP` (ML-DSA) key. */
   pub?: string;
 };
+
+const MIN_RSA_MODULUS_BITS = 2048;
+const BASE64URL_PARAM = /^[A-Za-z0-9_-]+$/;
+
+function decodeKeyParameter(value: unknown): Uint8Array | null {
+  if (typeof value !== 'string' || value.length === 0 || !BASE64URL_PARAM.test(value)) return null;
+  return new Uint8Array(Buffer.from(value, 'base64url'));
+}
+
+function rsaModulusBitLength(modulus: Uint8Array): number {
+  let offset = 0;
+  while (offset < modulus.length && modulus[offset] === 0) offset++;
+  if (offset === modulus.length) return 0;
+  const leadingByte = modulus[offset];
+  if (leadingByte === undefined) return 0;
+  return (modulus.length - offset - 1) * 8 + (32 - Math.clz32(leadingByte));
+}
+
+function validRsaExponent(exponent: Uint8Array): boolean {
+  let offset = 0;
+  while (offset < exponent.length && exponent[offset] === 0) offset++;
+  const significant = exponent.subarray(offset);
+  if (significant.length === 0 || significant.length > 4) return false;
+  let value = 0;
+  for (const byte of significant) value = value * 256 + byte;
+  return value >= 3 && value <= 2_147_483_647 && value % 2 === 1;
+}
+
+/**
+ * Whether a JWK is a public RSA signing key: no private or symmetric members, strict unpadded
+ * base64url modulus/exponent, a modulus of at least 2048 bits, and an odd exponent in [3, 2^31-1].
+ */
+export function isValidRsaPublicSigningKey(key: { kty?: string; n?: string; e?: string }): boolean {
+  if (key.kty !== 'RSA' || !isPublicJwk(key)) return false;
+  const modulus = decodeKeyParameter(key.n);
+  const exponent = decodeKeyParameter(key.e);
+  if (modulus === null || exponent === null) return false;
+  return rsaModulusBitLength(modulus) >= MIN_RSA_MODULUS_BITS && validRsaExponent(exponent);
+}
 
 export type JwksFetchOutcome =
   | { ok: true; keys: readonly JwkKey[] }

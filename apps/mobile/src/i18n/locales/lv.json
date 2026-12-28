@@ -449,7 +449,9 @@
         "descriptionDisabled": "Pieprasījumi, kurus nevar apkalpot organizācijas BYOK atslēgas, dalībnieku ChatGPT savienojumi vai Claude saite (ierobežots pieprasījumu ātrums, izsmelta kvota vai kļūme), tā vietā beidzas ar kļūdu. Organizācijas Kilo kredīti tiem nekad netiek izmantoti.",
         "scopeNote": "Pieprasījumi modeļiem, kuriem nav BYOK maršruta, vai kuru atslēgas un savienojumi ir atvienoti vai visi izslēgti, vienmēr izmanto Kilo kredītus. Automātiskie modeļi vienmēr pāriet uz Kilo kredītiem.",
         "readOnly": "Šo iestatījumu var mainīt tikai organizācijas īpašnieki un administratori.",
-        "loadFailed": "Šo iestatījumu neizdevās ielādēt."
+        "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
+        "personalDescriptionEnabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), turpinās ar Kilo paša nodrošinātājiem un tiks iekasēti no taviem Kilo kredītiem.",
+        "personalDescriptionDisabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), tā vietā beigsies ar kļūdu. Tiem nekad netiek izmantoti tavi Kilo kredīti."
       }
     },
     "dataExport": {

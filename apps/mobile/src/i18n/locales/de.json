@@ -448,7 +448,9 @@
         "descriptionDisabled": "Anfragen, die nicht von den BYOK-Schlüsseln der Organisation, den ChatGPT-Verbindungen der Mitglieder oder der Claude-Verknüpfung bedient werden können (Ratenlimit erreicht, Kontingent erschöpft oder fehlgeschlagen), schlagen stattdessen mit einem Fehler fehl. Das Kilo-Guthaben der Organisation wird dafür nie verwendet.",
         "scopeNote": "Anfragen für Modelle ohne BYOK-Route oder bei denen die Schlüssel und Verbindungen getrennt oder alle deaktiviert sind, nutzen immer Kilo-Guthaben. Auto-Modelle fallen immer auf Kilo-Guthaben zurück.",
         "readOnly": "Nur Inhaber und Administratoren der Organisation können diese Einstellung ändern.",
-        "loadFailed": "Diese Einstellung konnte nicht geladen werden."
+        "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
+        "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
+        "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
       }
     },
     "dataExport": {

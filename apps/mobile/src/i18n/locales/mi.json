@@ -448,7 +448,9 @@
         "descriptionDisabled": "Ko ngā tono kāore e taea e ngā kī BYOK a te rōpū, ngā hononga ChatGPT a ngā mema, te hononga Claude rānei te whakarato (kua whāiti te tere, kua pau te motunga, kua hapa rānei) ka puta he hapa. Kāore rawa e whakamahia ngā moni tōmua Kilo a te rōpū mō ērā.",
         "scopeNote": "Ko ngā tono mō ngā tauira kāore he ara BYOK, kua motuhia rānei ngā kī me ngā hononga, kua whakawetohia rānei katoatia, ka whakamahia i ngā wā katoa ngā moni tōmua Kilo. Ka hoki i ngā wā katoa ngā tauira aunoa ki ngā moni tōmua Kilo.",
         "readOnly": "Ko ngā rangatira me ngā kaiwhakahaere o te rōpū anake ka taea te whakarereke i tēnei tautuhinga.",
-        "loadFailed": "Kāore i taea te uta i tēnei tautuhinga."
+        "loadFailed": "Kāore i taea te uta i tēnei tautuhinga.",
+        "personalDescriptionEnabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka haere tonu mā ngā kaiwhakarato ake a Kilo, ā, ka utua ki ō moni tōmua Kilo.",
+        "personalDescriptionDisabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka whakahokia he hapa kē. Kāore rawa ō moni tōmua Kilo e whakamahia mō ērā."
       }
     },
     "dataExport": {

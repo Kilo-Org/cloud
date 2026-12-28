@@ -9,25 +9,64 @@ import { fileURLToPath } from 'node:url';
 import { load } from 'js-yaml';
 
 import {
+  CLOUD_AGENT_DEFAULT_PART_SECONDS,
   CLOUD_AGENT_FULL_PARTS,
+  CLOUD_AGENT_FULL_ROWS,
+  CLOUD_AGENT_PART_SECONDS,
+  CLOUD_AGENT_ROW_CAP_SECONDS,
   CLOUD_AGENT_UNIT_PARTS,
+  cloudAgentPartSeconds,
+  cloudAgentRowSeconds,
   isValidCloudAgentParts,
   isValidCloudAgentRows,
+  packCloudAgentParts,
   planCloudAgentParts,
 } from './cloud-agent-plan.mjs';
 import { evaluateFilters } from './match-path-filters.mjs';
 
 const fullRows = [
-  'unit-1+unit-2',
-  'unit-3+unit-4',
-  'unit-5+unit-6',
-  'unit-7+unit-8',
-  ...Array.from({ length: 24 }, (_, index) => `workers-${index * 2 + 1}+workers-${index * 2 + 2}`),
+  'unit-1+unit-7',
+  'unit-2+unit-3+unit-8',
+  'unit-4+unit-6',
+  'unit-5',
+  'workers-1',
+  'workers-2+workers-44',
+  'workers-3',
+  'workers-4+workers-12',
+  'workers-5+workers-9',
+  'workers-6',
+  'workers-7+workers-36',
+  'workers-8',
+  'workers-10+workers-40',
+  'workers-11',
+  'workers-13',
+  'workers-14+workers-31',
+  'workers-15',
+  'workers-16+workers-43',
+  'workers-17',
+  'workers-18+workers-29',
+  'workers-19',
+  'workers-20',
+  'workers-21',
+  'workers-22+workers-34',
+  'workers-23+workers-24',
+  'workers-25',
+  'workers-26+workers-48',
+  'workers-27',
+  'workers-28+workers-46',
+  'workers-30',
+  'workers-32',
+  'workers-33+workers-38',
+  'workers-35',
+  'workers-37',
+  'workers-39',
+  'workers-41+workers-42',
+  'workers-45',
+  'workers-47',
   'wrapper-process',
-  'wrapper-other-1+wrapper-other-2',
-  'wrapper-other-3+wrapper-other-4',
-  'wrapper-other-5+wrapper-other-6',
-  'wrapper-other-7+wrapper-other-8',
+  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
+  'wrapper-other-2+wrapper-other-4',
+  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -41,7 +80,7 @@ function expectedRows(parts) {
     parts.length === CLOUD_AGENT_UNIT_PARTS.length &&
     parts.every(part => part.startsWith('unit-'))
   ) {
-    return ['unit-1+unit-2', 'unit-3+unit-4', 'unit-5+unit-6', 'unit-7+unit-8'];
+    return ['unit-1+unit-7', 'unit-2+unit-3+unit-8', 'unit-4+unit-6', 'unit-5'];
   }
   return [...parts];
 }
@@ -406,7 +445,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 37 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 46 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -782,10 +821,10 @@ test('ci:full pull request label selects every Agent part', () => {
   });
   assert.deepEqual(mergeGroup.parts, [...CLOUD_AGENT_UNIT_PARTS]);
   assert.deepEqual(mergeGroup.rows, [
-    'unit-1+unit-2',
-    'unit-3+unit-4',
-    'unit-5+unit-6',
-    'unit-7+unit-8',
+    'unit-1+unit-7',
+    'unit-2+unit-3+unit-8',
+    'unit-4+unit-6',
+    'unit-5',
   ]);
 
   const push = selectionFor({
@@ -1019,7 +1058,7 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 37);
+  assert.equal(fullRows.length, 46);
   assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 69);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
@@ -1074,8 +1113,8 @@ test('full expansion is unchanged', () => {
 
 test('planner row validator rejects non-arrays, malformed rows, and duplicate logical parts', () => {
   assert.equal(isValidCloudAgentRows([]), true);
-  assert.equal(isValidCloudAgentRows(['workers-1+workers-2', 'unit-1']), true);
-  assert.equal(isValidCloudAgentRows(['unit-7+unit-8', 'other-pg-3', 'other']), true);
+  assert.equal(isValidCloudAgentRows(['workers-2+workers-44', 'unit-1']), true);
+  assert.equal(isValidCloudAgentRows(['unit-2+unit-3+unit-8', 'other-pg-3', 'other']), true);
   for (const input of [
     '',
     { length: 0 },
@@ -1090,15 +1129,17 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     [{}],
     [{ members: ['workers-1'] }],
     ['workers-1+workers-1'],
+    ['workers-1+workers-2'],
+    ['workers-44+workers-2'],
     ['workers-1+workers-3'],
     ['unit-1+workers-2'],
     ['workers-1+workers-2+workers-3'],
     ['workers-49'],
     ['other+unit-1'],
     ['workers-1', 'workers-1'],
-    ['workers-1+workers-2', 'workers-1'],
-    ['workers-1+workers-2', 'workers-2'],
-    ['workers-1+workers-2', 'workers-2+workers-3'],
+    ['workers-2+workers-44', 'workers-2'],
+    ['workers-2+workers-44', 'workers-44'],
+    ['workers-2+workers-44', 'workers-44+workers-48'],
   ]) {
     assert.equal(
       isValidCloudAgentRows(input),
@@ -1107,9 +1148,11 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
     );
   }
   for (const [row, valid] of [
-    ['workers-1+workers-2', true],
+    ['workers-2+workers-44', true],
+    ['unit-2+unit-3+unit-8', true],
     ['unit-targeted', true],
     ['other', true],
+    ['workers-1+workers-2', false],
     ['unit-targeted+unit-1', false],
     ['unit-1+unit-targeted', false],
     ['workers-1+workers-3', false],
@@ -1123,7 +1166,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 37 physical rows for 69 logical obligations', () => {
+test('cloud-agent-next full plan exposes 46 physical rows for 69 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1132,8 +1175,8 @@ test('cloud-agent-next full plan exposes 37 physical rows for 69 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 37);
-  assert.deepEqual(new Set(plan.rows).size, 37);
+  assert.equal(plan.rows.length, 46);
+  assert.deepEqual(new Set(plan.rows).size, 46);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
   assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 69);
 });
@@ -1141,15 +1184,15 @@ test('cloud-agent-next full plan exposes 37 physical rows for 69 logical obligat
 test('partial cloud-agent-next selections never widen a pair partner', () => {
   for (const [targetedParts, targetedRows] of [
     [['workers-2'], ['workers-2']],
-    [['workers-2', 'workers-1'], ['workers-1+workers-2']],
+    [
+      ['workers-2', 'workers-1'],
+      ['workers-1', 'workers-2'],
+    ],
     [
       ['workers-4', 'workers-1', 'workers-3'],
-      ['workers-1', 'workers-3+workers-4'],
+      ['workers-1', 'workers-3', 'workers-4'],
     ],
-    [
-      ['unit-1', 'unit-2', 'unit-5'],
-      ['unit-1+unit-2', 'unit-5'],
-    ],
+    [['unit-1', 'unit-2', 'unit-5'], ['unit-1+unit-2+unit-5']],
     [
       ['unit-targeted', 'wrapper-targeted'],
       ['unit-targeted', 'wrapper-targeted'],
@@ -1161,7 +1204,7 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
     [['wrapper-other-8', 'wrapper-other-7'], ['wrapper-other-7+wrapper-other-8']],
     [
       ['workers-47', 'workers-48', 'wrapper-process', 'other'],
-      ['workers-47+workers-48', 'wrapper-process', 'other'],
+      ['workers-47', 'workers-48', 'wrapper-process', 'other'],
     ],
   ]) {
     const result = spawnSync(process.execPath, [plannerScript], {
@@ -1181,7 +1224,7 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
   }
 });
 
-test('full planner CLI emits 37 physical rows covering 69 logical obligations', () => {
+test('full planner CLI emits 46 physical rows covering 69 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1203,11 +1246,66 @@ test('full planner CLI emits 37 physical rows covering 69 logical obligations', 
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
   assert.equal(parts.length, 69);
-  assert.equal(rows.length, 37);
+  assert.equal(rows.length, 46);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 37);
+  assert.equal(new Set(rows).size, 46);
   const logical = logicalPartsFromRows(rows);
   assert.equal(logical.length, 69);
   assert.equal(new Set(logical).size, 69);
   assert.deepEqual([...logical].sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
+});
+
+test('duration packing covers each part once within the cap and its family', () => {
+  for (const part of CLOUD_AGENT_FULL_PARTS) {
+    assert.equal(typeof CLOUD_AGENT_PART_SECONDS[part], 'number', `${part} has a measured weight`);
+    assert.ok(CLOUD_AGENT_PART_SECONDS[part] > 0, `${part} weight is positive`);
+  }
+  assert.equal(cloudAgentPartSeconds('workers-47'), CLOUD_AGENT_PART_SECONDS['workers-47']);
+  assert.equal(cloudAgentPartSeconds('unit-targeted'), CLOUD_AGENT_DEFAULT_PART_SECONDS);
+  assert.equal(cloudAgentPartSeconds('not-a-part'), CLOUD_AGENT_DEFAULT_PART_SECONDS);
+
+  const selections = [
+    [...CLOUD_AGENT_FULL_PARTS],
+    [...CLOUD_AGENT_UNIT_PARTS],
+    ['workers-47', 'workers-2', 'workers-44', 'workers-42', 'other-pg-2'],
+    ['unit-6', 'unit-1', 'wrapper-other-6', 'wrapper-other-7', 'wrapper-other-8', 'other'],
+  ];
+  for (const parts of selections) {
+    const rows = packCloudAgentParts(parts);
+    assert.deepEqual(packCloudAgentParts(parts), rows, 'packing is deterministic');
+    assert.deepEqual(
+      packCloudAgentParts([...parts].reverse()),
+      rows,
+      'packing does not depend on input order'
+    );
+    assert.deepEqual(
+      [...logicalPartsFromRows(rows)].sort(),
+      [...parts].sort(),
+      'each selected part appears exactly once'
+    );
+    assert.ok(rows.length <= parts.length, 'packing never exceeds single rows');
+    assert.equal(isValidCloudAgentRows(rows), true);
+    for (const row of rows) {
+      const members = row.split('+');
+      if (members.length > 1) {
+        assert.ok(
+          cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS,
+          `${row} stays within the cap`
+        );
+        const families = new Set(
+          members.map(part => /^(unit|workers|wrapper-other)-\d+$/.exec(part)?.[1])
+        );
+        assert.equal(families.size, 1, `${row} stays inside one family`);
+        assert.ok(!families.has(undefined), `${row} members are numeric shards`);
+      }
+    }
+  }
+
+  assert.deepEqual([...CLOUD_AGENT_FULL_ROWS], fullRows);
+  assert.equal(Math.max(...fullRows.map(row => cloudAgentRowSeconds(row))), 75);
+  assert.ok(
+    fullRows.every(row => !row.startsWith('other-pg-') || !row.includes('+')),
+    'the Postgres parts keep their own service rows'
+  );
+  assert.equal(cloudAgentRowSeconds('workers-1+workers-2'), Number.POSITIVE_INFINITY);
 });

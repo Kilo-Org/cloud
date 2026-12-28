@@ -448,7 +448,9 @@
         "descriptionDisabled": "Forespørsler som organisasjonens BYOK-nøkler, medlemmenes ChatGPT-tilkoblinger eller Claude-koblingen ikke kan betjene (ratebegrenset, kvote brukt opp eller feiler), feiler med en feil i stedet. Organisasjonens Kilo-kreditter brukes aldri for dem.",
         "scopeNote": "Forespørsler for modeller uten BYOK-rute, eller der nøklene og tilkoblingene er frakoblet eller alle er slått av, bruker alltid Kilo-kreditter. Automatiske modeller faller alltid tilbake til Kilo-kreditter.",
         "readOnly": "Bare eiere og administratorer av organisasjonen kan endre denne innstillingen.",
-        "loadFailed": "Denne innstillingen kunne ikke lastes inn."
+        "loadFailed": "Denne innstillingen kunne ikke lastes inn.",
+        "personalDescriptionEnabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes Kilo-kredittene dine.",
+        "personalDescriptionDisabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler med en feil i stedet. Kilo-kredittene dine brukes aldri på dem."
       }
     },
     "dataExport": {

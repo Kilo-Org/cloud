@@ -82,10 +82,27 @@ export type ScopedRefresh = {
   resources: readonly string[] | null;
 };
 
+/** Why a token scope selection was refused with `invalid_scope`. */
+export type InvalidScopeReason =
+  | 'scope_empty'
+  | 'scope_limit_exceeded'
+  | 'scope_duplicate'
+  | 'scope_not_granted'
+  | 'scope_role_denied';
+
+/** Every internal reason a first-party refresh can refuse with `invalid_scope`. */
+export type RefreshInvalidScopeReason =
+  | InvalidScopeReason
+  | 'silent_org_grant_missing_prereq'
+  | 'silent_org_scope_required'
+  | 'silent_org_scope_not_allowed'
+  | 'silent_org_scope_not_granted';
+
 export function selectTokenScopes(
   allowed: string[],
   { scopes, resources }: ScopedRefresh,
-  role?: UtsOrgRole | null
+  role?: UtsOrgRole | null,
+  onInvalidScope?: (reason: InvalidScopeReason) => void
 ):
   | { outcome: 'ok'; scopes: string[]; audiences: string[] }
   | { outcome: 'invalid_scope' | 'invalid_target' } {
@@ -112,17 +129,24 @@ export function selectTokenScopes(
       [...targeted].some(audience => !resources.includes(audience)))
   )
     return { outcome: 'invalid_target' };
-  if (
-    chosen.length === 0 ||
-    chosen.length > UTS_MAX_TOKENS_PER_CALL ||
-    new Set(chosen).size !== chosen.length
-  ) {
+  if (chosen.length === 0) {
+    onInvalidScope?.('scope_empty');
     return { outcome: 'invalid_scope' };
   }
-  if (
-    chosen.some(scope => !grantCoversScope(allowed, scope)) ||
-    (role !== undefined && !roleAllowsScopes(chosen, role))
-  ) {
+  if (chosen.length > UTS_MAX_TOKENS_PER_CALL) {
+    onInvalidScope?.('scope_limit_exceeded');
+    return { outcome: 'invalid_scope' };
+  }
+  if (new Set(chosen).size !== chosen.length) {
+    onInvalidScope?.('scope_duplicate');
+    return { outcome: 'invalid_scope' };
+  }
+  if (chosen.some(scope => !grantCoversScope(allowed, scope))) {
+    onInvalidScope?.('scope_not_granted');
+    return { outcome: 'invalid_scope' };
+  }
+  if (role !== undefined && !roleAllowsScopes(chosen, role)) {
+    onInvalidScope?.('scope_role_denied');
     return { outcome: 'invalid_scope' };
   }
   return { outcome: 'ok', scopes: chosen, audiences };

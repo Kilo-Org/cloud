@@ -1,4 +1,5 @@
 import {
+  AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenResponseSchema,
   UTS_OPENID_EMAIL_SCOPE,
@@ -118,6 +119,54 @@ describe('selecting OIDC scopes with a resource audience', () => {
       scopes: [UTS_OPENID_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE],
       audiences: ['uts', 'kilo-gateway'],
     });
+  });
+});
+
+describe('invalid scope reasons', () => {
+  it('reports each distinct scope gate while returning the same refusal shape', () => {
+    const reasons: string[] = [];
+    const observe = (reason: string) => reasons.push(reason);
+    const allowed = [KILO_GATEWAY_INFERENCE_SCOPE];
+
+    expect(selectTokenScopes(allowed, { scopes: [], resources: null }, undefined, observe)).toEqual(
+      { outcome: 'invalid_scope' }
+    );
+    const tooMany = Array.from({ length: 9 }, (_, index) => `kilo-gateway:scope.${index}`);
+    expect(
+      selectTokenScopes(tooMany, { scopes: tooMany, resources: null }, undefined, observe)
+    ).toEqual({ outcome: 'invalid_scope' });
+    expect(
+      selectTokenScopes(
+        allowed,
+        { scopes: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE], resources: null },
+        undefined,
+        observe
+      )
+    ).toEqual({ outcome: 'invalid_scope' });
+    expect(
+      selectTokenScopes(
+        allowed,
+        { scopes: ['kilo-gateway:models.read'], resources: null },
+        undefined,
+        observe
+      )
+    ).toEqual({ outcome: 'invalid_scope' });
+    expect(
+      selectTokenScopes(
+        [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE],
+        { scopes: [AI_ATTRIBUTION_ATTRIBUTIONS_WRITE_SCOPE], resources: null },
+        null,
+        observe
+      )
+    ).toEqual({ outcome: 'invalid_scope' });
+
+    expect(reasons).toEqual([
+      'scope_empty',
+      'scope_limit_exceeded',
+      'scope_duplicate',
+      'scope_not_granted',
+      'scope_role_denied',
+    ]);
   });
 });
 

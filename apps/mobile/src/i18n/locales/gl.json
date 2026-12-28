@@ -448,7 +448,9 @@
         "descriptionDisabled": "As solicitudes que non poidan atender as claves BYOK da organización, as conexións de ChatGPT dos membros ou a vinculación de Claude (por límite de velocidade, cota esgotada ou erro) fallan cun erro. Os créditos de Kilo da organización nunca se usan para elas.",
         "scopeNote": "As solicitudes de modelos sen ruta BYOK, ou cuxas claves e conexións están desconectadas ou todas desactivadas, usan sempre créditos de Kilo. Os modelos automáticos recorren sempre aos créditos de Kilo como alternativa.",
         "readOnly": "Só os propietarios e administradores da organización poden cambiar esta configuración.",
-        "loadFailed": "Non se puido cargar esta configuración."
+        "loadFailed": "Non se puido cargar esta configuración.",
+        "personalDescriptionEnabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo) continúan nos provedores propios de Kilo e cóbranse cos teus créditos de Kilo.",
+        "personalDescriptionDisabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo), en vez diso, fallan cun erro. Os teus créditos de Kilo nunca se usan para elas."
       }
     },
     "dataExport": {

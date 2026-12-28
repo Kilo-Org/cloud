@@ -1368,7 +1368,12 @@ test('cli usage carries the enforcing contract and help needs no run', async () 
     line.startsWith('Offline replay:')
   );
   assert.ok(replayLine, 'the usage shows the replay form');
-  for (const required of ['--run-id <id>', '--tree <sha>', '--jobs-file <path>', '--run-file <path>']) {
+  for (const required of [
+    '--run-id <id>',
+    '--tree <sha>',
+    '--jobs-file <path>',
+    '--run-file <path>',
+  ]) {
     assert.ok(replayLine.includes(required), `the replay form lists ${required}`);
   }
   const chunks = [];
@@ -2142,7 +2147,12 @@ test('a failed verdict file still persists the error summary', () => {
   const dir = writeSpawnFiles(fixture);
   const summaryFile = join(dir, 'persisted-summary.md');
   const result = spawnVerdict(dir, fixture, 'enforce', {
-    extra: ['--verdict-file', '/nonexistent-full-verdict/verdict.json', '--summary-file', summaryFile],
+    extra: [
+      '--verdict-file',
+      '/nonexistent-full-verdict/verdict.json',
+      '--summary-file',
+      summaryFile,
+    ],
   });
   assert.equal(result.record.verdict, 'inconclusive');
   assert.deepEqual(result.record.reasons, ['error:output-unwritable']);

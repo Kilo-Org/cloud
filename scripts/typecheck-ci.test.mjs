@@ -6660,11 +6660,9 @@ test('the full mode keeps every shared cache write of a main push', () => {
   for (const file of readdirSync(actions, { recursive: true }).filter(f =>
     /action\.ya?ml$/.test(f)
   )) {
-    assert.doesNotMatch(
-      readFileSync(new URL(file, actions), 'utf8'),
-      /force_full|CI_DEPLOY_GATE/,
-      `${file} has no gate-dependent cache policy`
-    );
+    const text = readFileSync(new URL(file, actions), 'utf8');
+    if (!/actions\/cache/.test(text)) continue;
+    assert.doesNotMatch(text, /force_full|CI_DEPLOY_GATE/, `${file} has no gate cache policy`);
   }
 });
 

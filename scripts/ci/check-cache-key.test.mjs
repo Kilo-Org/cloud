@@ -961,6 +961,7 @@ test('a shared scan yields the same keys as one target at a time', t => {
     'parity.mjs',
     `import { computeCheckCacheKey, createCheckCacheKeyScan } from ${JSON.stringify(SCRIPT)};
 const scan = createCheckCacheKeyScan(process.cwd());
+if (!scan) throw new Error('shared scan failed to build on the fixture repo');
 const out = {};
 for (const target of ['@t/b', 'reader', 'web', 'kilo-extension', '@t/unrelated']) {
   for (const shard of ['', 'shard-1']) {
@@ -990,6 +991,7 @@ console.log(JSON.stringify(out));
   repo.write('packages/peer/src/shared.ts', 'export const peer = 2;\n');
   repo.commit('peer change');
   const after = runParity();
+  assert.equal(after['reader#'].alone.cacheable, true, 'reader stays cacheable after the peer change');
   assert.notEqual(after['reader#'].alone.key, before['reader#'].alone.key);
   assert.deepEqual(after['reader#'].shared, after['reader#'].alone);
 });

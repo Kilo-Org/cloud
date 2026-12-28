@@ -24,8 +24,10 @@ vi.mock('@kilocode/uts-contracts', async importOriginal => {
   return {
     ...actual,
     KILO_API_AUDIENCE: 'drift-api',
+    KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE: 'drift-api:org-pending-interactions',
     KILO_MCP_AUDIENCE: 'drift-mcp',
     KILO_EXTENSION_ORG_AGENT_SCOPES: ['drift-api:agent.read', 'drift-api:agent.write'],
+    KILO_MOBILE_REDIRECT_URI: 'https://drift.example/callback',
     UTS_NATIVE_CODE_LIFETIME_SECONDS: 45,
   };
 });
@@ -458,7 +460,7 @@ describe('codes browser session query reuse', () => {
     expect(result).toEqual({ outcome: 'invalid_scope' });
   });
 
-  it('issueCode follows the canonical mobile audience contract value', async () => {
+  it('issueCode follows the canonical mobile contract values', async () => {
     const result = await issueCode(
       fakeTx(),
       {
@@ -477,8 +479,30 @@ describe('codes browser session query reuse', () => {
       null
     );
 
-    // The mobile pending read still needs a browser-selected SSO proof; the audience gate passes.
+    // The mobile pending read still needs a browser-selected SSO proof; the policy gate passes.
     expect(result).toEqual({ outcome: 'access_denied' });
+  });
+
+  it('issueCode refuses a bundled mobile org-pending scope from the canonical contract value', async () => {
+    const result = await issueCode(
+      fakeTx(),
+      {
+        ...issueInput(),
+        browserSessionId: null,
+        client: {
+          kind: 'first_party',
+          clientId: KILO_MOBILE_CLIENT_ID,
+          dpopJkt: new Uint8Array(32).fill(2),
+        },
+        redirectUri: KILO_MOBILE_REDIRECT_URI,
+        audiences: [KILO_API_AUDIENCE],
+        scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'],
+      },
+      optionalAuthority(),
+      null
+    );
+
+    expect(result).toEqual({ outcome: 'invalid_scope' });
   });
 
   it('issueCode follows the canonical MCP audience contract value', async () => {

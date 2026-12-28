@@ -90,6 +90,31 @@ describe('mobile org-pending authorization refusal', () => {
       error: 'invalid_request',
     });
   });
+
+  it('checks every policy value a caller resolves through a remapped boundary', () => {
+    const policy = {
+      clientId: 'remapped-mobile',
+      scope: 'remapped-api:org-pending-interactions',
+      audience: 'remapped-api',
+      redirectUri: 'https://remapped.example/callback',
+    };
+    const remapped = {
+      orgId: ORG_ID,
+      clientId: policy.clientId,
+      firstParty: true,
+      scopes: [policy.scope],
+      audiences: [policy.audience],
+      redirectUri: policy.redirectUri,
+      state: 'native-state',
+    };
+    expect(mobileOrgPendingAuthorizationRefusal(remapped, policy)).toBeNull();
+    expect(
+      mobileOrgPendingAuthorizationRefusal(
+        { ...remapped, scopes: [policy.scope, 'kilo-api:profile.read'] },
+        policy
+      )
+    ).toMatchObject({ error: 'invalid_scope' });
+  });
 });
 
 describe('pending-interactions grant schemas', () => {

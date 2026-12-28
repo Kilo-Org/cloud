@@ -52,36 +52,52 @@ export type MobileOrgPendingAuthorizationRefusal = {
   description: string;
 };
 
+/** The canonical contract values the mobile org-pending authorization policy checks against. */
+export type MobileOrgPendingAuthorizationPolicy = {
+  clientId: string;
+  scope: string;
+  audience: string;
+  redirectUri: string;
+};
+
+const MOBILE_ORG_PENDING_AUTHORIZATION_POLICY: MobileOrgPendingAuthorizationPolicy = {
+  clientId: KILO_MOBILE_CLIENT_ID,
+  scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  audience: KILO_API_AUDIENCE,
+  redirectUri: KILO_MOBILE_REDIRECT_URI,
+};
+
 /**
  * The mobile org-pending authorization policy: only `kilo-mobile`, first-party, one
  * `KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE` scope for the `kilo-api` audience and the
  * registered callback, with non-blank `state`. Returns null for any other request, and when
- * `state` is omitted by callers that do not receive it.
+ * `state` is omitted by callers that do not receive it. `policy` defaults to the canonical
+ * contract values; callers that resolve the contract through a remapped boundary pass the same
+ * values they resolved so the policy checks against their view of the contract.
  */
-export function mobileOrgPendingAuthorizationRefusal(request: {
-  orgId?: string | null;
-  clientId: string;
-  firstParty: boolean;
-  scopes: readonly string[];
-  audiences: readonly string[];
-  redirectUri?: string;
-  state?: string | null;
-}): MobileOrgPendingAuthorizationRefusal | null {
+export function mobileOrgPendingAuthorizationRefusal(
+  request: {
+    orgId?: string | null;
+    clientId: string;
+    firstParty: boolean;
+    scopes: readonly string[];
+    audiences: readonly string[];
+    redirectUri?: string;
+    state?: string | null;
+  },
+  policy: MobileOrgPendingAuthorizationPolicy = MOBILE_ORG_PENDING_AUTHORIZATION_POLICY
+): MobileOrgPendingAuthorizationRefusal | null {
   const { orgId, clientId, firstParty, scopes, audiences, redirectUri, state } = request;
-  if (
-    orgId === null ||
-    orgId === undefined ||
-    !scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
-  ) {
+  if (orgId === null || orgId === undefined || !scopes.includes(policy.scope)) {
     return null;
   }
   if (
-    clientId !== KILO_MOBILE_CLIENT_ID ||
+    clientId !== policy.clientId ||
     !firstParty ||
     scopes.length !== 1 ||
     audiences.length !== 1 ||
-    audiences[0] !== KILO_API_AUDIENCE ||
-    (redirectUri !== undefined && redirectUri !== KILO_MOBILE_REDIRECT_URI)
+    audiences[0] !== policy.audience ||
+    (redirectUri !== undefined && redirectUri !== policy.redirectUri)
   ) {
     return {
       error: 'invalid_scope',

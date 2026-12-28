@@ -4,6 +4,8 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
@@ -201,14 +203,22 @@ export async function issueCode(
   )
     return { outcome: 'invalid_scope' };
   if (
-    mobileOrgPendingAuthorizationRefusal({
-      orgId,
-      clientId: client.clientId,
-      firstParty,
-      scopes,
-      audiences,
-      redirectUri,
-    }) !== null
+    mobileOrgPendingAuthorizationRefusal(
+      {
+        orgId,
+        clientId: client.clientId,
+        firstParty,
+        scopes,
+        audiences,
+        redirectUri,
+      },
+      {
+        clientId: KILO_MOBILE_CLIENT_ID,
+        scope: MOBILE_SCOPE,
+        audience: KILO_API_AUDIENCE,
+        redirectUri: KILO_MOBILE_REDIRECT_URI,
+      }
+    ) !== null
   ) {
     return { outcome: 'invalid_scope' };
   }

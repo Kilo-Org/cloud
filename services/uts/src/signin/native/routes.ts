@@ -1,5 +1,8 @@
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
@@ -415,15 +418,23 @@ export function scopeRefusal(
     if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
       return refusal('invalid_target', 'the request names too many audiences');
   }
-  const mobileRefusal = mobileOrgPendingAuthorizationRefusal({
-    orgId,
-    clientId: body.client_id,
-    firstParty: true,
-    scopes,
-    audiences,
-    redirectUri: body.redirect_uri,
-    state: body.state ?? null,
-  });
+  const mobileRefusal = mobileOrgPendingAuthorizationRefusal(
+    {
+      orgId,
+      clientId: body.client_id,
+      firstParty: true,
+      scopes,
+      audiences,
+      redirectUri: body.redirect_uri,
+      state: body.state ?? null,
+    },
+    {
+      clientId: KILO_MOBILE_CLIENT_ID,
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      audience: KILO_API_AUDIENCE,
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+    }
+  );
   if (mobileRefusal !== null) return refusal(mobileRefusal.error, mobileRefusal.description);
   return { scopes, audiences };
 }

@@ -1,6 +1,9 @@
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
@@ -1079,15 +1082,23 @@ async function authorize(
       'request organization pending interactions separately for one organization'
     );
   }
-  const mobileRefusal = mobileOrgPendingAuthorizationRefusal({
-    orgId: orgHint,
-    clientId: client.clientId,
-    firstParty: client.kind !== 'third_party',
-    scopes,
-    audiences,
-    redirectUri,
-    state,
-  });
+  const mobileRefusal = mobileOrgPendingAuthorizationRefusal(
+    {
+      orgId: orgHint,
+      clientId: client.clientId,
+      firstParty: client.kind !== 'third_party',
+      scopes,
+      audiences,
+      redirectUri,
+      state,
+    },
+    {
+      clientId: KILO_MOBILE_CLIENT_ID,
+      scope: KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+      audience: KILO_API_AUDIENCE,
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+    }
+  );
   if (mobileRefusal !== null) return refuse(mobileRefusal.error, mobileRefusal.description);
 
   let recoveryRequest: string | undefined;

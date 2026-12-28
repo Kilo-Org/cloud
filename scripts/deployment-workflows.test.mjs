@@ -376,7 +376,6 @@ test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
     step =>
       ![
         'Classify deploy gate mode',
-        ...(job === production.jobs['db-gate'] ? ['Check reader destination'] : []),
         'Checkout trusted deploy gate reader',
         'Require deploy gate admission',
       ].includes(step.name)
@@ -1217,6 +1216,7 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
       steps.slice(start, end).map(step => step.name),
       [
         'Classify deploy gate mode',
+        ...(job === production.jobs['db-gate'] ? ['Check reader destination'] : []),
         'Checkout trusted deploy gate reader',
         ...(manual ? ['Select CI-green commit'] : []),
       ]
@@ -1488,7 +1488,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
           evaluateExpression(expression.slice(3, -2), context),
         ])
       );
-      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`], {
+      const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`], {
         cwd,
         encoding: 'utf8',
         env: {

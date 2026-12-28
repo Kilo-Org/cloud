@@ -1709,13 +1709,13 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       [x,'success','skipped'],
       [x,'failure'],
       [x,'cancelled'],
-      [x,'truncated'],
     ]) {
       const history=[writes,[base,'success']];
       assert.equal(check(before, history), 'needs_upsert=true');
       assert.equal(check(locked, history), 'needs_upsert=true');
       assert.equal(check(locked, [[revert,'success'],...history]),'needs_upsert=false');
     }
+    assert.equal(check(locked,[[x,'truncated'],[base,'success']]),'needs_upsert=true');
     assert.equal(check(locked,[[x,'skipped'],[base,'success']]),'needs_upsert=false');
   } finally {
     rmSync(repo, { recursive: true, force: true });

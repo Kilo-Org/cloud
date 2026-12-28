@@ -363,7 +363,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Nhập URL bắt đầu bằng http:// hoặc https://",
-      "saved": "Đã cập nhật hồ sơ"
+      "saved": "Đã cập nhật hồ sơ",
+      "photoLabel": "Ảnh đại diện",
+      "photoHint": "PNG, JPEG hoặc WebP. Cắt chính giữa thành hình vuông.",
+      "uploadPhoto": "Tải ảnh lên",
+      "removePhoto": "Xóa ảnh",
+      "photoSaved": "Đã cập nhật ảnh đại diện",
+      "photoRemoved": "Đã xóa ảnh đại diện",
+      "photoRemoveTitle": "Xóa ảnh đại diện?",
+      "photoRemoveMessage": "Ảnh đại diện của bạn sẽ bị xóa khỏi tài khoản.",
+      "photoUploadFailed": "Không thể tải ảnh lên. Hãy thử lại.",
+      "photoRemoveFailed": "Không thể xóa ảnh. Hãy thử lại.",
+      "photoPermissionDenied": "Cho phép truy cập thư viện ảnh trong Cài đặt để chọn ảnh.",
+      "photoTooSmall": "Chọn ảnh có kích thước tối thiểu 16×16 pixel.",
+      "photoTooLarge": "Ảnh này quá lớn để tải lên. Hãy chọn ảnh đơn giản hơn."
     },
     "signInMethods": {
       "title": "Phương thức đăng nhập",

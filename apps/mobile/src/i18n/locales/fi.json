@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Anna URL-osoite, joka alkaa http:// tai https://",
-      "saved": "Profiili päivitetty"
+      "saved": "Profiili päivitetty",
+      "photoLabel": "Profiilikuva",
+      "photoHint": "PNG, JPEG tai WebP. Rajataan keskeltä neliöksi.",
+      "uploadPhoto": "Lataa kuva",
+      "removePhoto": "Poista kuva",
+      "photoSaved": "Profiilikuva päivitetty",
+      "photoRemoved": "Profiilikuva poistettu",
+      "photoRemoveTitle": "Poistetaanko profiilikuva?",
+      "photoRemoveMessage": "Profiilikuvasi poistetaan tililtäsi.",
+      "photoUploadFailed": "Kuvan lataus epäonnistui. Yritä uudelleen.",
+      "photoRemoveFailed": "Kuvan poisto epäonnistui. Yritä uudelleen.",
+      "photoPermissionDenied": "Salli kuvakirjaston käyttö Asetuksissa, jotta voit valita kuvan.",
+      "photoTooSmall": "Valitse kuva, joka on vähintään 16×16 pikseliä.",
+      "photoTooLarge": "Tämä kuva on liian suuri ladattavaksi. Valitse yksinkertaisempi kuva."
     },
     "signInMethods": {
       "title": "Kirjautumistavat",

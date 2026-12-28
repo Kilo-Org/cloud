@@ -362,7 +362,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Masukkan URL yang bermula dengan http:// atau https://",
-      "saved": "Profil dikemas kini"
+      "saved": "Profil dikemas kini",
+      "photoLabel": "Foto profil",
+      "photoHint": "PNG, JPEG atau WebP. Dipotong di tengah kepada segi empat sama.",
+      "uploadPhoto": "Muat naik foto",
+      "removePhoto": "Buang foto",
+      "photoSaved": "Foto profil dikemas kini",
+      "photoRemoved": "Foto profil dibuang",
+      "photoRemoveTitle": "Buang foto profil?",
+      "photoRemoveMessage": "Foto profil anda akan dibuang daripada akaun anda.",
+      "photoUploadFailed": "Gagal memuat naik foto. Sila cuba lagi.",
+      "photoRemoveFailed": "Gagal membuang foto. Sila cuba lagi.",
+      "photoPermissionDenied": "Benarkan akses pustaka foto dalam Tetapan untuk memilih foto.",
+      "photoTooSmall": "Pilih imej yang bersaiz sekurang-kurangnya 16×16 piksel.",
+      "photoTooLarge": "Imej ini terlalu besar untuk dimuat naik. Pilih foto yang lebih ringkas."
     },
     "signInMethods": {
       "title": "Kaedah log masuk",

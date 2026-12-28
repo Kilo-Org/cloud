@@ -365,7 +365,20 @@
       "linkedinLabel": "URL do LinkedIn",
       "githubLabel": "URL do GitHub",
       "invalidUrl": "Introduz um URL que comece por http:// ou https://",
-      "saved": "Perfil atualizado"
+      "saved": "Perfil atualizado",
+      "photoLabel": "Foto de perfil",
+      "photoHint": "PNG, JPEG ou WebP. Recortada ao centro para ficar quadrada.",
+      "uploadPhoto": "Carregar foto",
+      "removePhoto": "Remover foto",
+      "photoSaved": "Foto de perfil atualizada",
+      "photoRemoved": "Foto de perfil removida",
+      "photoRemoveTitle": "Remover foto de perfil?",
+      "photoRemoveMessage": "A sua foto de perfil será removida da sua conta.",
+      "photoUploadFailed": "Não foi possível carregar a foto. Tente novamente.",
+      "photoRemoveFailed": "Não foi possível remover a foto. Tente novamente.",
+      "photoPermissionDenied": "Permita o acesso à biblioteca de fotos nas Definições para escolher uma foto.",
+      "photoTooSmall": "Escolha uma imagem com pelo menos 16×16 píxeis.",
+      "photoTooLarge": "Esta imagem é demasiado grande para carregar. Escolha uma foto mais simples."
     },
     "signInMethods": {
       "title": "Métodos de início de sessão",

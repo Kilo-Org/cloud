@@ -363,7 +363,20 @@
       "linkedinLabel": "نشانی LinkedIn",
       "githubLabel": "نشانی GitHub",
       "invalidUrl": "نشانی‌ای وارد کنید که با http:// یا https:// شروع شود",
-      "saved": "نمایه به‌روزرسانی شد"
+      "saved": "نمایه به‌روزرسانی شد",
+      "photoLabel": "عکس پروفایل",
+      "photoHint": "PNG، JPEG یا WebP. برش از مرکز به شکل مربع.",
+      "uploadPhoto": "بارگذاری عکس",
+      "removePhoto": "حذف عکس",
+      "photoSaved": "عکس پروفایل به‌روزرسانی شد",
+      "photoRemoved": "عکس پروفایل حذف شد",
+      "photoRemoveTitle": "عکس پروفایل حذف شود؟",
+      "photoRemoveMessage": "عکس پروفایل شما از حسابتان حذف می‌شود.",
+      "photoUploadFailed": "بارگذاری عکس ممکن نشد. دوباره تلاش کنید.",
+      "photoRemoveFailed": "حذف عکس ممکن نشد. دوباره تلاش کنید.",
+      "photoPermissionDenied": "برای انتخاب عکس، دسترسی به کتابخانهٔ عکس‌ها را در تنظیمات مجاز کنید.",
+      "photoTooSmall": "تصویری با حداقل ۱۶×۱۶ پیکسل انتخاب کنید.",
+      "photoTooLarge": "این تصویر برای بارگذاری بیش از حد بزرگ است. عکس ساده‌تری انتخاب کنید."
     },
     "signInMethods": {
       "title": "روش‌های ورود",

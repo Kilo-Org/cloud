@@ -364,7 +364,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Saisissez une URL commençant par http:// ou https://",
-      "saved": "Profil mis à jour"
+      "saved": "Profil mis à jour",
+      "photoLabel": "Photo de profil",
+      "photoHint": "PNG, JPEG ou WebP. Recadrée au centre en format carré.",
+      "uploadPhoto": "Téléverser une photo",
+      "removePhoto": "Supprimer la photo",
+      "photoSaved": "Photo de profil mise à jour",
+      "photoRemoved": "Photo de profil supprimée",
+      "photoRemoveTitle": "Supprimer la photo de profil ?",
+      "photoRemoveMessage": "Votre photo de profil sera supprimée de votre compte.",
+      "photoUploadFailed": "Échec du téléversement de la photo. Réessayez.",
+      "photoRemoveFailed": "Échec de la suppression de la photo. Réessayez.",
+      "photoPermissionDenied": "Autorisez l'accès à la photothèque dans les réglages pour choisir une photo.",
+      "photoTooSmall": "Choisissez une image d'au moins 16×16 pixels.",
+      "photoTooLarge": "Cette image est trop volumineuse pour être téléversée. Choisissez une photo plus simple."
     },
     "signInMethods": {
       "title": "Méthodes de connexion",

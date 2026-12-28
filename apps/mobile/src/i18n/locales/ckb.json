@@ -363,7 +363,20 @@
       "linkedinLabel": "URLی LinkedIn",
       "githubLabel": "URLی GitHub",
       "invalidUrl": "URLێک بنووسە کە بە http:// یان https:// دەست پێ بکات",
-      "saved": "پرۆفایل نوێکرایەوە"
+      "saved": "پرۆفایل نوێکرایەوە",
+      "photoLabel": "وێنەی پڕۆفایل",
+      "photoHint": "PNG، JPEG، یان WebP. لە ناوەندەوە بۆ چوارگۆشە دەبڕدرێت.",
+      "uploadPhoto": "بارکردنی وێنە",
+      "removePhoto": "لابردنی وێنە",
+      "photoSaved": "وێنەی پڕۆفایل نوێکرایەوە",
+      "photoRemoved": "وێنەی پڕۆفایل لابرا",
+      "photoRemoveTitle": "وێنەی پڕۆفایل لاببرێت؟",
+      "photoRemoveMessage": "وێنەی پڕۆفایلت لە هەژمارەکەت لابردرێت.",
+      "photoUploadFailed": "نەتوانرا وێنە بار بکرێت. تکایە دووبارە هەوڵ بدەرەوە.",
+      "photoRemoveFailed": "نەتوانرا وێنە لاببرێت. تکایە دووبارە هەوڵ بدەرەوە.",
+      "photoPermissionDenied": "بۆ هەڵبژاردنی وێنە، لە ڕێکخستنەکان ڕێگە بە دەستگەیشتن بە کتێبخانەی وێنە بدە.",
+      "photoTooSmall": "وێنەیەک هەڵبژێرە کە لانیکەم ١٦×١٦ پیکسڵ بێت.",
+      "photoTooLarge": "ئەم وێنەیە زۆر گەورەیە بۆ بارکردن. وێنەیەکی سادەتر هەڵبژێرە."
     },
     "signInMethods": {
       "title": "ڕێگاکانی چوونەژوورەوە",

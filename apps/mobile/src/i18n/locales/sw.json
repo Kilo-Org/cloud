@@ -363,7 +363,20 @@
       "linkedinLabel": "URL ya LinkedIn",
       "githubLabel": "URL ya GitHub",
       "invalidUrl": "Weka URL inayoanza na http:// au https://",
-      "saved": "Wasifu umesasishwa"
+      "saved": "Wasifu umesasishwa",
+      "photoLabel": "Picha ya wasifu",
+      "photoHint": "PNG, JPEG, au WebP. Hupunguzwa katikati kuwa mraba.",
+      "uploadPhoto": "Pakia picha",
+      "removePhoto": "Ondoa picha",
+      "photoSaved": "Picha ya wasifu imesasishwa",
+      "photoRemoved": "Picha ya wasifu imeondolewa",
+      "photoRemoveTitle": "Ondoa picha ya wasifu?",
+      "photoRemoveMessage": "Picha yako ya wasifu itaondolewa kwenye akaunti yako.",
+      "photoUploadFailed": "Imeshindikana kupakia picha. Tafadhali jaribu tena.",
+      "photoRemoveFailed": "Imeshindikana kuondoa picha. Tafadhali jaribu tena.",
+      "photoPermissionDenied": "Ruhusu ufikiaji wa maktaba ya picha katika Mipangilio ili uchague picha.",
+      "photoTooSmall": "Chagua picha yenye angalau pikseli 16×16.",
+      "photoTooLarge": "Picha hii ni kubwa mno kupakiwa. Chagua picha rahisi zaidi."
     },
     "signInMethods": {
       "title": "Njia za kuingia",

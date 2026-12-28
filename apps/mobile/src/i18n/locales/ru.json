@@ -365,7 +365,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Введите URL, начинающийся с http:// или https://",
-      "saved": "Профиль обновлён"
+      "saved": "Профиль обновлён",
+      "photoLabel": "Фото профиля",
+      "photoHint": "PNG, JPEG или WebP. Обрезается по центру до квадрата.",
+      "uploadPhoto": "Загрузить фото",
+      "removePhoto": "Удалить фото",
+      "photoSaved": "Фото профиля обновлено",
+      "photoRemoved": "Фото профиля удалено",
+      "photoRemoveTitle": "Удалить фото профиля?",
+      "photoRemoveMessage": "Фото профиля будет удалено из вашего аккаунта.",
+      "photoUploadFailed": "Не удалось загрузить фото. Повторите попытку.",
+      "photoRemoveFailed": "Не удалось удалить фото. Повторите попытку.",
+      "photoPermissionDenied": "Разрешите доступ к медиатеке в Настройках, чтобы выбрать фото.",
+      "photoTooSmall": "Выберите изображение размером не менее 16×16 пикселей.",
+      "photoTooLarge": "Это изображение слишком большое для загрузки. Выберите более простое фото."
     },
     "signInMethods": {
       "title": "Способы входа",

@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "ایسا URL درج کریں جو http:// یا https:// سے شروع ہو",
-      "saved": "پروفائل اپ ڈیٹ ہو گئی"
+      "saved": "پروفائل اپ ڈیٹ ہو گئی",
+      "photoLabel": "پروفائل تصویر",
+      "photoHint": "PNG، JPEG یا WebP۔ مربع شکل میں مرکزی کرپ کیا جاتا ہے۔",
+      "uploadPhoto": "تصویر اپ لوڈ کریں",
+      "removePhoto": "تصویر ہٹائیں",
+      "photoSaved": "پروفائل تصویر اپ ڈیٹ ہو گئی",
+      "photoRemoved": "پروفائل تصویر ہٹا دی گئی",
+      "photoRemoveTitle": "پروفائل تصویر ہٹائیں؟",
+      "photoRemoveMessage": "آپ کی پروفائل تصویر آپ کے اکاؤنٹ سے ہٹا دی جائے گی۔",
+      "photoUploadFailed": "تصویر اپ لوڈ نہیں ہو سکی۔ دوبارہ کوشش کریں۔",
+      "photoRemoveFailed": "تصویر ہٹا نہیں سکی۔ دوبارہ کوشش کریں۔",
+      "photoPermissionDenied": "تصویر منتخب کرنے کے لیے ترتیبات میں فوٹو لائبریری تک رسائی کی اجازت دیں۔",
+      "photoTooSmall": "کم از کم 16×16 پکسلز کی تصویر منتخب کریں۔",
+      "photoTooLarge": "یہ تصویر اپ لوڈ کرنے کے لیے بہت بڑی ہے۔ سادہ تصویر منتخب کریں۔"
     },
     "signInMethods": {
       "title": "سائن ان کے طریقے",

@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Voer 'n URL in wat met http:// of https:// begin",
-      "saved": "Profiel bygewerk"
+      "saved": "Profiel bygewerk",
+      "photoLabel": "Profielfoto",
+      "photoHint": "PNG, JPEG of WebP. In die middel gesny tot vierkantig.",
+      "uploadPhoto": "Laai foto op",
+      "removePhoto": "Verwyder foto",
+      "photoSaved": "Profielfoto opgedateer",
+      "photoRemoved": "Profielfoto verwyder",
+      "photoRemoveTitle": "Verwyder profielfoto?",
+      "photoRemoveMessage": "Jou profielfoto sal van jou rekening verwyder word.",
+      "photoUploadFailed": "Kon nie die foto oplaai nie. Probeer asseblief weer.",
+      "photoRemoveFailed": "Kon nie die foto verwyder nie. Probeer asseblief weer.",
+      "photoPermissionDenied": "Laat fotobiblioteektoegang in Instellings toe om 'n foto te kies.",
+      "photoTooSmall": "Kies 'n beeld wat minstens 16×16 pixels is.",
+      "photoTooLarge": "Hierdie beeld is te groot om op te laai. Kies 'n eenvoudiger foto."
     },
     "signInMethods": {
       "title": "Aanmeldmetodes",

@@ -362,7 +362,20 @@
       "linkedinLabel": "LinkedIn 链接",
       "githubLabel": "GitHub 链接",
       "invalidUrl": "请输入以 http:// 或 https:// 开头的链接",
-      "saved": "个人资料已更新"
+      "saved": "个人资料已更新",
+      "photoLabel": "头像",
+      "photoHint": "PNG、JPEG 或 WebP。居中裁剪为正方形。",
+      "uploadPhoto": "上传照片",
+      "removePhoto": "移除照片",
+      "photoSaved": "头像已更新",
+      "photoRemoved": "头像已移除",
+      "photoRemoveTitle": "移除头像？",
+      "photoRemoveMessage": "你的头像将从账户中移除。",
+      "photoUploadFailed": "上传照片失败。请重试。",
+      "photoRemoveFailed": "移除照片失败。请重试。",
+      "photoPermissionDenied": "请在设置中允许访问照片图库以选择照片。",
+      "photoTooSmall": "请选择至少 16×16 像素的图片。",
+      "photoTooLarge": "此图片过大，无法上传。请选择更简单的照片。"
     },
     "signInMethods": {
       "title": "登录方式",

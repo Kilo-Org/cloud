@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URL-i",
       "githubLabel": "GitHub URL-i",
       "invalidUrl": "http:// və ya https:// ilə başlayan URL daxil et",
-      "saved": "Profil yeniləndi"
+      "saved": "Profil yeniləndi",
+      "photoLabel": "Profil fotoşəkli",
+      "photoHint": "PNG, JPEG və ya WebP. Kvadrata uyğun mərkəzdən kəsilir.",
+      "uploadPhoto": "Fotoşəkil yüklə",
+      "removePhoto": "Fotoşəkli sil",
+      "photoSaved": "Profil fotoşəkli yeniləndi",
+      "photoRemoved": "Profil fotoşəkli silindi",
+      "photoRemoveTitle": "Profil fotoşəkli silinsin?",
+      "photoRemoveMessage": "Profil fotoşəklin hesabından silinəcək.",
+      "photoUploadFailed": "Fotoşəkil yüklənə bilmədi. Yenidən cəhd edin.",
+      "photoRemoveFailed": "Fotoşəkil silinə bilmədi. Yenidən cəhd edin.",
+      "photoPermissionDenied": "Fotoşəkil seçmək üçün Parametrlərdə foto kitabxanasına girişə icazə verin.",
+      "photoTooSmall": "Ən azı 16×16 piksel olan şəkil seçin.",
+      "photoTooLarge": "Bu şəkil yükləmək üçün çox böyükdür. Daha sadə fotoşəkil seçin."
     },
     "signInMethods": {
       "title": "Giriş üsulları",

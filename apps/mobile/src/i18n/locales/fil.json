@@ -363,7 +363,20 @@
       "linkedinLabel": "URL ng LinkedIn",
       "githubLabel": "URL ng GitHub",
       "invalidUrl": "Maglagay ng URL na nagsisimula sa http:// o https://",
-      "saved": "Na-update ang profile"
+      "saved": "Na-update ang profile",
+      "photoLabel": "Larawan sa profile",
+      "photoHint": "PNG, JPEG, o WebP. Gupitin sa gitna para maging parisukat.",
+      "uploadPhoto": "I-upload ang larawan",
+      "removePhoto": "Alisin ang larawan",
+      "photoSaved": "Na-update ang larawan sa profile",
+      "photoRemoved": "Naalis ang larawan sa profile",
+      "photoRemoveTitle": "Alisin ang larawan sa profile?",
+      "photoRemoveMessage": "Aalisin ang larawan sa profile mo mula sa iyong akawnt.",
+      "photoUploadFailed": "Nabigong i-upload ang larawan. Pakisubukang muli.",
+      "photoRemoveFailed": "Nabigong alisin ang larawan. Pakisubukang muli.",
+      "photoPermissionDenied": "Pahintulutan ang access sa library ng larawan sa Mga Setting para pumili ng larawan.",
+      "photoTooSmall": "Pumili ng larawan na hindi bababa sa 16×16 pixels.",
+      "photoTooLarge": "Masyadong malaki ang larawang ito para i-upload. Pumili ng mas simpleng larawan."
     },
     "signInMethods": {
       "title": "Mga paraan ng pag-sign in",

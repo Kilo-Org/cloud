@@ -363,7 +363,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tāurutia he URL ka tīmata ki te http:// ki te https:// rānei",
-      "saved": "Kua whakahoutia te kōtaha"
+      "saved": "Kua whakahoutia te kōtaha",
+      "photoLabel": "Whakaahua kōtaha",
+      "photoHint": "PNG, JPEG, WebP rānei. Ka tapahia ki te pokapū kia tapawhā.",
+      "uploadPhoto": "Tukuake whakaahua",
+      "removePhoto": "Tangohia te whakaahua",
+      "photoSaved": "Kua whakahoungia te whakaahua kōtaha",
+      "photoRemoved": "Kua tangohia te whakaahua kōtaha",
+      "photoRemoveTitle": "Tangohia te whakaahua kōtaha?",
+      "photoRemoveMessage": "Ka tangohia tō whakaahua kōtaha i tō pūkete.",
+      "photoUploadFailed": "I rahua te tukuake i te whakaahua. Whakamātauria anō.",
+      "photoRemoveFailed": "I rahua te tango i te whakaahua. Whakamātauria anō.",
+      "photoPermissionDenied": "Whakaaetia te uru ki te whare pukapuka whakaahua i roto i ngā tautuhinga kia taea ai te kōwhiri i tētahi whakaahua.",
+      "photoTooSmall": "Kōwhiria tētahi whakaahua e 16×16 pika te iti rawa.",
+      "photoTooLarge": "He nui rawa tēnei whakaahua hei tukuake. Kōwhiria tētahi whakaahua ngāwari ake."
     },
     "signInMethods": {
       "title": "Ngā tikanga takiuru",

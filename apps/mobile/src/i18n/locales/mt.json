@@ -366,7 +366,20 @@
       "linkedinLabel": "URL ta' LinkedIn",
       "githubLabel": "URL ta' GitHub",
       "invalidUrl": "Daħħal URL li jibda b'http:// jew https://",
-      "saved": "Il-profil ġie aġġornat"
+      "saved": "Il-profil ġie aġġornat",
+      "photoLabel": "Ritratt tal-profil",
+      "photoHint": "PNG, JPEG, jew WebP. Maqtugħ min-nofs biex isir kwadru.",
+      "uploadPhoto": "Ittella' ritratt",
+      "removePhoto": "Neħħi r-ritratt",
+      "photoSaved": "Ir-ritratt tal-profil ġie aġġornat",
+      "photoRemoved": "Ir-ritratt tal-profil tneħħa",
+      "photoRemoveTitle": "Tneħħi r-ritratt tal-profil?",
+      "photoRemoveMessage": "Ir-ritratt tal-profil tiegħek se jitneħħa mill-kont tiegħek.",
+      "photoUploadFailed": "It-tellgħa tar-ritratt falliet. Erġa' pprova.",
+      "photoRemoveFailed": "It-tneħħija tar-ritratt falliet. Erġa' pprova.",
+      "photoPermissionDenied": "Ħalli aċċess għall-librerija tar-ritratti fis-Settings biex tagħżel ritratt.",
+      "photoTooSmall": "Agħżel immaġini li hija mill-inqas 16×16 pixel.",
+      "photoTooLarge": "Din l-immaġini hija wisq kbira biex titla'. Agħżel ritratt aktar sempliċi."
     },
     "signInMethods": {
       "title": "Metodi ta' dħul",

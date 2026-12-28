@@ -366,7 +366,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Cuir isteach URL a thosaíonn le http:// nó https://",
-      "saved": "Nuashonraíodh an phróifíl"
+      "saved": "Nuashonraíodh an phróifíl",
+      "photoLabel": "Grianghraf próifíle",
+      "photoHint": "PNG, JPEG, nó WebP. Lárbhearrtha go cearnógach.",
+      "uploadPhoto": "Uaslódáil grianghraf",
+      "removePhoto": "Bain grianghraf",
+      "photoSaved": "Nuashonraíodh an grianghraf próifíle",
+      "photoRemoved": "Baineadh an grianghraf próifíle",
+      "photoRemoveTitle": "An mbainfear an grianghraf próifíle?",
+      "photoRemoveMessage": "Bainfear do ghrianghraf próifíle de do chuntas.",
+      "photoUploadFailed": "Níorbh fhéidir an grianghraf a uaslódáil. Triail arís le do thoil.",
+      "photoRemoveFailed": "Níorbh fhéidir an grianghraf a bhaint. Triail arís le do thoil.",
+      "photoPermissionDenied": "Ceadaigh rochtain ar an leabharlann grianghraf i Socruithe chun grianghraf a roghnú.",
+      "photoTooSmall": "Roghnaigh íomhá atá 16×16 picteilín ar a laghad.",
+      "photoTooLarge": "Tá an íomhá seo rómhór le huaslódáil. Roghnaigh grianghraf níos simplí."
     },
     "signInMethods": {
       "title": "Modhanna sínithe isteach",

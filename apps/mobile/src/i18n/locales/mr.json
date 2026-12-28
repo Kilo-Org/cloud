@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// किंवा https:// ने सुरू होणारी URL प्रविष्ट करा",
-      "saved": "प्रोफाइल अपडेट केले"
+      "saved": "प्रोफाइल अपडेट केले",
+      "photoLabel": "प्रोफाइल फोटो",
+      "photoHint": "PNG, JPEG किंवा WebP. मध्यभागातून चौरसात क्रॉप केले जाते.",
+      "uploadPhoto": "फोटो अपलोड करा",
+      "removePhoto": "फोटो काढून टाका",
+      "photoSaved": "प्रोफाइल फोटो अपडेट केला",
+      "photoRemoved": "प्रोफाइल फोटो काढून टाकला",
+      "photoRemoveTitle": "प्रोफाइल फोटो काढायचा?",
+      "photoRemoveMessage": "तुमचा प्रोफाइल फोटो तुमच्या खात्यातून काढून टाकला जाईल.",
+      "photoUploadFailed": "फोटो अपलोड करता आला नाही. कृपया पुन्हा प्रयत्न करा.",
+      "photoRemoveFailed": "फोटो काढून टाकता आला नाही. कृपया पुन्हा प्रयत्न करा.",
+      "photoPermissionDenied": "फोटो निवडण्यासाठी सेटिंग्जमध्ये फोटो लायब्ररीच्या प्रवेशास परवानगी द्या.",
+      "photoTooSmall": "कमीत कमी 16×16 पिक्सेलची प्रतिमा निवडा.",
+      "photoTooLarge": "ही प्रतिमा अपलोड करण्यासाठी खूप मोठी आहे. सोपा फोटो निवडा."
     },
     "signInMethods": {
       "title": "साइन-इन पद्धती",

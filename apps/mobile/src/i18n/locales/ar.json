@@ -367,7 +367,20 @@
       "linkedinLabel": "رابط LinkedIn",
       "githubLabel": "رابط GitHub",
       "invalidUrl": "أدخل رابطًا يبدأ بـ http:// أو https://",
-      "saved": "تم تحديث الملف الشخصي"
+      "saved": "تم تحديث الملف الشخصي",
+      "photoLabel": "صورة الملف الشخصي",
+      "photoHint": "PNG أو JPEG أو WebP. تُقص من المركز إلى مربع.",
+      "uploadPhoto": "رفع صورة",
+      "removePhoto": "إزالة الصورة",
+      "photoSaved": "تم تحديث صورة الملف الشخصي",
+      "photoRemoved": "تمت إزالة صورة الملف الشخصي",
+      "photoRemoveTitle": "إزالة صورة الملف الشخصي؟",
+      "photoRemoveMessage": "ستتم إزالة صورة الملف الشخصي من حسابك.",
+      "photoUploadFailed": "تعذّر رفع الصورة. حاول مرة أخرى.",
+      "photoRemoveFailed": "تعذّرت إزالة الصورة. حاول مرة أخرى.",
+      "photoPermissionDenied": "اسمح بالوصول إلى مكتبة الصور في الإعدادات لاختيار صورة.",
+      "photoTooSmall": "اختر صورة بحجم لا يقل عن 16×16 بكسل.",
+      "photoTooLarge": "هذه الصورة كبيرة جدًا للرفع. اختر صورة أبسط."
     },
     "signInMethods": {
       "title": "طرق تسجيل الدخول",

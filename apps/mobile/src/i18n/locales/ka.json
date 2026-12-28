@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-ის URL",
       "githubLabel": "GitHub-ის URL",
       "invalidUrl": "შეიყვანეთ URL, რომელიც იწყება http://-ით ან https://-ით",
-      "saved": "პროფილი განახლდა"
+      "saved": "პროფილი განახლდა",
+      "photoLabel": "პროფილის ფოტო",
+      "photoHint": "PNG, JPEG ან WebP. ცენტრირებულად იჭრება კვადრატამდე.",
+      "uploadPhoto": "ფოტოს ატვირთვა",
+      "removePhoto": "ფოტოს წაშლა",
+      "photoSaved": "პროფილის ფოტო განახლდა",
+      "photoRemoved": "პროფილის ფოტო წაიშალა",
+      "photoRemoveTitle": "პროფილის ფოტოს წაშლა?",
+      "photoRemoveMessage": "თქვენი პროფილის ფოტო თქვენი ანგარიშიდან წაიშლება.",
+      "photoUploadFailed": "ფოტოს ატვირთვა ვერ მოხერხდა. სცადეთ ხელახლა.",
+      "photoRemoveFailed": "ფოტოს წაშლა ვერ მოხერხდა. სცადეთ ხელახლა.",
+      "photoPermissionDenied": "ფოტოს არჩევისთვის პარამეტრებში ფოტოების ბიბლიოთეკაზე წვდომის ნება დართეთ.",
+      "photoTooSmall": "აირჩიეთ სურათი, რომლის ზომაა მინიმუმ 16×16 პიქსელი.",
+      "photoTooLarge": "ეს სურათი ატვირთვისთვის ძალიან დიდია. აირჩიეთ უფრო მარტივი ფოტო."
     },
     "signInMethods": {
       "title": "შესვლის მეთოდები",

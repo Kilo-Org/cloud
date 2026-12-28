@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Gib eine URL ein, die mit http:// oder https:// beginnt",
-      "saved": "Profil aktualisiert"
+      "saved": "Profil aktualisiert",
+      "photoLabel": "Profilfoto",
+      "photoHint": "PNG, JPEG oder WebP. Mittig auf ein Quadrat zugeschnitten.",
+      "uploadPhoto": "Foto hochladen",
+      "removePhoto": "Foto entfernen",
+      "photoSaved": "Profilfoto aktualisiert",
+      "photoRemoved": "Profilfoto entfernt",
+      "photoRemoveTitle": "Profilfoto entfernen?",
+      "photoRemoveMessage": "Dein Profilfoto wird von deinem Konto entfernt.",
+      "photoUploadFailed": "Foto konnte nicht hochgeladen werden. Bitte versuch es erneut.",
+      "photoRemoveFailed": "Foto konnte nicht entfernt werden. Bitte versuch es erneut.",
+      "photoPermissionDenied": "Erlaube in den Einstellungen den Zugriff auf deine Fotomediathek, um ein Foto auszuwählen.",
+      "photoTooSmall": "Wähle ein Bild mit mindestens 16×16 Pixeln.",
+      "photoTooLarge": "Dieses Bild ist zu groß, um es hochzuladen. Wähle ein einfacheres Foto."
     },
     "signInMethods": {
       "title": "Anmeldemethoden",

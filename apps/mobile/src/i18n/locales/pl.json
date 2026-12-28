@@ -365,7 +365,20 @@
       "linkedinLabel": "Adres URL LinkedIn",
       "githubLabel": "Adres URL GitHub",
       "invalidUrl": "Wpisz adres URL zaczynający się od http:// lub https://",
-      "saved": "Profil zaktualizowany"
+      "saved": "Profil zaktualizowany",
+      "photoLabel": "Zdjęcie profilowe",
+      "photoHint": "PNG, JPEG lub WebP. Przycięte centralnie do kwadratu.",
+      "uploadPhoto": "Prześlij zdjęcie",
+      "removePhoto": "Usuń zdjęcie",
+      "photoSaved": "Zaktualizowano zdjęcie profilowe",
+      "photoRemoved": "Usunięto zdjęcie profilowe",
+      "photoRemoveTitle": "Usunąć zdjęcie profilowe?",
+      "photoRemoveMessage": "Twoje zdjęcie profilowe zostanie usunięte z konta.",
+      "photoUploadFailed": "Nie udało się przesłać zdjęcia. Spróbuj ponownie.",
+      "photoRemoveFailed": "Nie udało się usunąć zdjęcia. Spróbuj ponownie.",
+      "photoPermissionDenied": "Aby wybrać zdjęcie, zezwól na dostęp do biblioteki zdjęć w Ustawieniach.",
+      "photoTooSmall": "Wybierz obraz o wymiarach co najmniej 16×16 pikseli.",
+      "photoTooLarge": "Ten obraz jest zbyt duży, aby go przesłać. Wybierz prostsze zdjęcie."
     },
     "signInMethods": {
       "title": "Metody logowania",

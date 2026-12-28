@@ -363,7 +363,20 @@
       "linkedinLabel": "URL-ja e LinkedIn",
       "githubLabel": "URL-ja e GitHub",
       "invalidUrl": "Fut një URL që fillon me http:// ose https://",
-      "saved": "Profili u përditësua"
+      "saved": "Profili u përditësua",
+      "photoLabel": "Fotoja e profilit",
+      "photoHint": "PNG, JPEG ose WebP. Pritet nga qendra në katror.",
+      "uploadPhoto": "Ngarko foton",
+      "removePhoto": "Hiq foton",
+      "photoSaved": "Fotoja e profilit u përditësua",
+      "photoRemoved": "Fotoja e profilit u hoq",
+      "photoRemoveTitle": "Të hiqet fotoja e profilit?",
+      "photoRemoveMessage": "Fotoja e profilit do të hiqet nga llogaria jote.",
+      "photoUploadFailed": "Nuk u ngarkua fotoja. Provo përsëri.",
+      "photoRemoveFailed": "Nuk u hoq fotoja. Provo përsëri.",
+      "photoPermissionDenied": "Lejo qasjen në bibliotekën e fotove te Cilësimet për të zgjedhur një foto.",
+      "photoTooSmall": "Zgjidh një imazh që është të paktën 16×16 piksel.",
+      "photoTooLarge": "Ky imazh është shumë i madh për t'u ngarkuar. Zgjidh një foto më të thjeshtë."
     },
     "signInMethods": {
       "title": "Metodat e hyrjes",

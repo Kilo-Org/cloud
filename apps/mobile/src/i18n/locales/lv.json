@@ -364,7 +364,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Ievadi URL, kas sākas ar http:// vai https://",
-      "saved": "Profils atjaunināts"
+      "saved": "Profils atjaunināts",
+      "photoLabel": "Profila foto",
+      "photoHint": "PNG, JPEG vai WebP. Centrējot apgriezts kvadrātā.",
+      "uploadPhoto": "Augšupielādēt foto",
+      "removePhoto": "Noņemt foto",
+      "photoSaved": "Profila foto atjaunināts",
+      "photoRemoved": "Profila foto noņemts",
+      "photoRemoveTitle": "Noņemt profila foto?",
+      "photoRemoveMessage": "Tavs profila foto tiks noņemts no tava konta.",
+      "photoUploadFailed": "Neizdevās augšupielādēt foto. Lūdzu, mēģini vēlreiz.",
+      "photoRemoveFailed": "Neizdevās noņemt foto. Lūdzu, mēģini vēlreiz.",
+      "photoPermissionDenied": "Lai izvēlētos foto, atļauj piekļuvi fotoattēlu bibliotēkai iestatījumos.",
+      "photoTooSmall": "Izvēlies attēlu, kura izmērs ir vismaz 16×16 pikseļi.",
+      "photoTooLarge": "Šis attēls ir pārāk liels, lai to augšupielādētu. Izvēlies vienkāršāku foto."
     },
     "signInMethods": {
       "title": "Pierakstīšanās metodes",

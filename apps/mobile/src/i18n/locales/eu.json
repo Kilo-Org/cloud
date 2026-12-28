@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URLa",
       "githubLabel": "GitHub URLa",
       "invalidUrl": "Idatzi http:// edo https:// hasiera duen URL bat",
-      "saved": "Profila eguneratu da"
+      "saved": "Profila eguneratu da",
+      "photoLabel": "Profil-argazkia",
+      "photoHint": "PNG, JPEG edo WebP. Erdialdetik moztuta karratu formara.",
+      "uploadPhoto": "Igo argazkia",
+      "removePhoto": "Kendu argazkia",
+      "photoSaved": "Profil-argazkia eguneratu da",
+      "photoRemoved": "Profil-argazkia kendu da",
+      "photoRemoveTitle": "Kendu profil-argazkia?",
+      "photoRemoveMessage": "Zure profil-argazkia zure kontutik kenduko da.",
+      "photoUploadFailed": "Ezin izan da argazkia igo. Saiatu berriro.",
+      "photoRemoveFailed": "Ezin izan da argazkia kendu. Saiatu berriro.",
+      "photoPermissionDenied": "Eman baimena argazki-liburutegirako sarbideari Ezarpenetan argazki bat aukeratzeko.",
+      "photoTooSmall": "Aukeratu gutxienez 16×16 pixel dituen irudi bat.",
+      "photoTooLarge": "Irudi hau handiegia da igotzeko. Aukeratu argazki sinpleago bat."
     },
     "signInMethods": {
       "title": "Saioa hasteko metodoak",

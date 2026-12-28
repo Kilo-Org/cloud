@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-slóð",
       "githubLabel": "GitHub-slóð",
       "invalidUrl": "Sláðu inn slóð sem byrjar á http:// eða https://",
-      "saved": "Prófíll uppfærður"
+      "saved": "Prófíll uppfærður",
+      "photoLabel": "Prófílmynd",
+      "photoHint": "PNG, JPEG eða WebP. Skorið miðjað í ferning.",
+      "uploadPhoto": "Hlaða upp mynd",
+      "removePhoto": "Fjarlægja mynd",
+      "photoSaved": "Prófílmynd uppfærð",
+      "photoRemoved": "Prófílmynd fjarlægð",
+      "photoRemoveTitle": "Fjarlægja prófílmynd?",
+      "photoRemoveMessage": "Prófílmyndinni þinni verður fjarlægð af reikningnum þínum.",
+      "photoUploadFailed": "Ekki tókst að hlaða upp mynd. Reyndu aftur.",
+      "photoRemoveFailed": "Ekki tókst að fjarlægja mynd. Reyndu aftur.",
+      "photoPermissionDenied": "Veittu aðgang að myndasafninu í Stillingum til að velja mynd.",
+      "photoTooSmall": "Veldu mynd sem er að minnsta kosti 16×16 dílar.",
+      "photoTooLarge": "Þessi mynd er of stór til að hlaða upp. Veldu einfaldari mynd."
     },
     "signInMethods": {
       "title": "Innskráningarleiðir",

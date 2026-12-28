@@ -364,7 +364,20 @@
       "linkedinLabel": "URL de LinkedIn",
       "githubLabel": "URL de GitHub",
       "invalidUrl": "Introdueix un URL que comenci per http:// o https://",
-      "saved": "S'ha actualitzat el perfil"
+      "saved": "S'ha actualitzat el perfil",
+      "photoLabel": "Foto de perfil",
+      "photoHint": "PNG, JPEG o WebP. Retallada al centre en forma de quadrat.",
+      "uploadPhoto": "Puja una foto",
+      "removePhoto": "Elimina la foto",
+      "photoSaved": "Foto de perfil actualitzada",
+      "photoRemoved": "Foto de perfil eliminada",
+      "photoRemoveTitle": "Vols eliminar la foto de perfil?",
+      "photoRemoveMessage": "La teva foto de perfil s'eliminarà del teu compte.",
+      "photoUploadFailed": "No s'ha pogut pujar la foto. Torna-ho a provar.",
+      "photoRemoveFailed": "No s'ha pogut eliminar la foto. Torna-ho a provar.",
+      "photoPermissionDenied": "Permet l'accés a la fototeca a Configuració per triar una foto.",
+      "photoTooSmall": "Tria una imatge d'almenys 16×16 píxels.",
+      "photoTooLarge": "Aquesta imatge és massa gran per pujar-la. Tria una foto més senzilla."
     },
     "signInMethods": {
       "title": "Mètodes d'inici de sessió",

@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URL'si",
       "githubLabel": "GitHub URL'si",
       "invalidUrl": "http:// veya https:// ile başlayan bir URL gir",
-      "saved": "Profil güncellendi"
+      "saved": "Profil güncellendi",
+      "photoLabel": "Profil fotoğrafı",
+      "photoHint": "PNG, JPEG veya WebP. Kare olacak şekilde ortadan kırpılır.",
+      "uploadPhoto": "Fotoğraf yükle",
+      "removePhoto": "Fotoğrafı kaldır",
+      "photoSaved": "Profil fotoğrafı güncellendi",
+      "photoRemoved": "Profil fotoğrafı kaldırıldı",
+      "photoRemoveTitle": "Profil fotoğrafı kaldırılsın mı?",
+      "photoRemoveMessage": "Profil fotoğrafın hesabından kaldırılacak.",
+      "photoUploadFailed": "Fotoğraf yüklenemedi. Lütfen tekrar dene.",
+      "photoRemoveFailed": "Fotoğraf kaldırılamadı. Lütfen tekrar dene.",
+      "photoPermissionDenied": "Fotoğraf seçmek için Ayarlar'dan fotoğraf kitaplığı erişimine izin ver.",
+      "photoTooSmall": "En az 16×16 piksel boyutunda bir görsel seç.",
+      "photoTooLarge": "Bu görsel yüklenemeyecek kadar büyük. Daha basit bir fotoğraf seç."
     },
     "signInMethods": {
       "title": "Oturum açma yöntemleri",

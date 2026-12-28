@@ -363,7 +363,20 @@
       "linkedinLabel": "የLinkedIn URL",
       "githubLabel": "የGitHub URL",
       "invalidUrl": "በhttp:// ወይም በhttps:// የሚጀምር URL ያስገቡ",
-      "saved": "መገለጫው ተዘምኗል"
+      "saved": "መገለጫው ተዘምኗል",
+      "photoLabel": "የመገለጫ ፎቶ",
+      "photoHint": "PNG፣ JPEG ወይም WebP። በመሃል ወደ ካሬ ተቆርጧል።",
+      "uploadPhoto": "ፎቶ ይስቀሉ",
+      "removePhoto": "ፎቶ ያስወግዱ",
+      "photoSaved": "የመገለጫ ፎቶ ተዘምኗል",
+      "photoRemoved": "የመገለጫ ፎቶ ተወግዷል",
+      "photoRemoveTitle": "የመገለጫ ፎቶ ያስወግዱ?",
+      "photoRemoveMessage": "የመገለጫ ፎቶዎ ከመለያዎ ይወገዳል።",
+      "photoUploadFailed": "ፎቶ መስቀል አልተሳካም። እባክዎ እንደገና ይሞክሩ።",
+      "photoRemoveFailed": "ፎቶ ማስወገድ አልተሳካም። እባክዎ እንደገና ይሞክሩ።",
+      "photoPermissionDenied": "ፎቶ ለመምረጥ በቅንብሮች ውስጥ የፎቶ ቤተ-መጻሕፍት መዳረሻ ይፍቀዱ።",
+      "photoTooSmall": "ቢያንስ 16×16 ፒክሰል የሆነ ምስል ይምረጡ።",
+      "photoTooLarge": "ይህ ምስል ለመስቀል በጣም ትልቅ ነው። ቀለል ያለ ፎቶ ይምረጡ።"
     },
     "signInMethods": {
       "title": "የመግቢያ ዘዴዎች",

@@ -365,7 +365,20 @@
       "linkedinLabel": "URL na LinkedIn",
       "githubLabel": "URL na GitHub",
       "invalidUrl": "Zadaj URL, ktorá začína http:// alebo https://",
-      "saved": "Profil bol aktualizovaný"
+      "saved": "Profil bol aktualizovaný",
+      "photoLabel": "Profilová fotka",
+      "photoHint": "PNG, JPEG alebo WebP. Orezané na stred do štvorca.",
+      "uploadPhoto": "Nahrať fotku",
+      "removePhoto": "Odstrániť fotku",
+      "photoSaved": "Profilová fotka bola aktualizovaná",
+      "photoRemoved": "Profilová fotka bola odstránená",
+      "photoRemoveTitle": "Odstrániť profilovú fotku?",
+      "photoRemoveMessage": "Tvoja profilová fotka sa odstráni z tvojho účtu.",
+      "photoUploadFailed": "Fotku sa nepodarilo nahrať. Skús to znova.",
+      "photoRemoveFailed": "Fotku sa nepodarilo odstrániť. Skús to znova.",
+      "photoPermissionDenied": "Povoľ prístup ku knižnici fotiek v Nastaveniach, aby si mohol vybrať fotku.",
+      "photoTooSmall": "Vyber obrázok s rozmermi aspoň 16×16 pixelov.",
+      "photoTooLarge": "Tento obrázok je na nahratie príliš veľký. Vyber jednoduchšiu fotku."
     },
     "signInMethods": {
       "title": "Spôsoby prihlásenia",

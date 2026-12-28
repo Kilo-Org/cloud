@@ -363,7 +363,20 @@
       "linkedinLabel": "د LinkedIn URL",
       "githubLabel": "د GitHub URL",
       "invalidUrl": "داسې URL ولیکئ چې په http:// یا https:// پیل شي",
-      "saved": "پروفایل تازه شو"
+      "saved": "پروفایل تازه شو",
+      "photoLabel": "د پروفایل عکس",
+      "photoHint": "PNG، JPEG، یا WebP. په مربع بڼه د مرکز له مخې پرې شوی.",
+      "uploadPhoto": "عکس پورته کړئ",
+      "removePhoto": "عکس لرې کړئ",
+      "photoSaved": "د پروفایل عکس تازه شو",
+      "photoRemoved": "د پروفایل عکس لرې شو",
+      "photoRemoveTitle": "د پروفایل عکس لرې کړم؟",
+      "photoRemoveMessage": "ستاسو د پروفایل عکس به له حسابه لرې شي.",
+      "photoUploadFailed": "عکس پورته نشو. مهرباني وکړئ بیا هڅه وکړئ.",
+      "photoRemoveFailed": "عکس لرې نشو. مهرباني وکړئ بیا هڅه وکړئ.",
+      "photoPermissionDenied": "په تنظیماتو کې د عکس کتابخانې لاسرسي ته اجازه ورکړئ ترڅو عکس وټاکئ.",
+      "photoTooSmall": "یو عکس وټاکئ چې لږ تر لږه 16×16 پکسل وي.",
+      "photoTooLarge": "دا عکس د پورته کولو لپاره ډېر لوی دی. یو ساده عکس وټاکئ."
     },
     "signInMethods": {
       "title": "د ننوتلو لارې",

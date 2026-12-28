@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "http:// বা https:// দিয়ে শুরু হওয়া একটি URL দিন",
-      "saved": "প্রোফাইল আপডেট হয়েছে"
+      "saved": "প্রোফাইল আপডেট হয়েছে",
+      "photoLabel": "প্রোফাইল ছবি",
+      "photoHint": "PNG, JPEG বা WebP। বর্গাকারে কেন্দ্র থেকে ক্রপ করা হবে।",
+      "uploadPhoto": "ছবি আপলোড করুন",
+      "removePhoto": "ছবি সরান",
+      "photoSaved": "প্রোফাইল ছবি আপডেট হয়েছে",
+      "photoRemoved": "প্রোফাইল ছবি সরানো হয়েছে",
+      "photoRemoveTitle": "প্রোফাইল ছবি সরাবেন?",
+      "photoRemoveMessage": "আপনার প্রোফাইল ছবি আপনার অ্যাকাউন্ট থেকে সরানো হবে।",
+      "photoUploadFailed": "ছবি আপলোড করা যায়নি। আবার চেষ্টা করুন।",
+      "photoRemoveFailed": "ছবি সরানো যায়নি। আবার চেষ্টা করুন।",
+      "photoPermissionDenied": "ছবি নির্বাচন করতে সেটিংসে ফটো লাইব্রেরির অ্যাক্সেস দিন।",
+      "photoTooSmall": "কমপক্ষে ১৬×১৬ পিক্সেলের একটি ছবি নির্বাচন করুন।",
+      "photoTooLarge": "এই ছবিটি আপলোড করার জন্য খুব বড়। একটি সহজতর ছবি নির্বাচন করুন।"
     },
     "signInMethods": {
       "title": "সাইন-ইন পদ্ধতি",

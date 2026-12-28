@@ -362,7 +362,20 @@
       "linkedinLabel": "URL ของ LinkedIn",
       "githubLabel": "URL ของ GitHub",
       "invalidUrl": "ป้อน URL ที่ขึ้นต้นด้วย http:// หรือ https://",
-      "saved": "อัปเดตโปรไฟล์แล้ว"
+      "saved": "อัปเดตโปรไฟล์แล้ว",
+      "photoLabel": "รูปโปรไฟล์",
+      "photoHint": "PNG, JPEG หรือ WebP ครอปตรงกลางเป็นสี่เหลี่ยมจัตุรัส",
+      "uploadPhoto": "อัปโหลดรูปภาพ",
+      "removePhoto": "ลบรูปภาพ",
+      "photoSaved": "อัปเดตรูปโปรไฟล์แล้ว",
+      "photoRemoved": "ลบรูปโปรไฟล์แล้ว",
+      "photoRemoveTitle": "ลบรูปโปรไฟล์หรือไม่?",
+      "photoRemoveMessage": "รูปโปรไฟล์ของคุณจะถูกลบออกจากบัญชี",
+      "photoUploadFailed": "อัปโหลดรูปภาพไม่สำเร็จ โปรดลองอีกครั้ง",
+      "photoRemoveFailed": "ลบรูปภาพไม่สำเร็จ โปรดลองอีกครั้ง",
+      "photoPermissionDenied": "อนุญาตการเข้าถึงคลังรูปภาพในการตั้งค่าเพื่อเลือกรูปภาพ",
+      "photoTooSmall": "เลือกรูปภาพที่มีขนาดอย่างน้อย 16×16 พิกเซล",
+      "photoTooLarge": "รูปภาพนี้มีขนาดใหญ่เกินไปที่จะอัปโหลด เลือกรูปภาพที่เรียบง่ายกว่านี้"
     },
     "signInMethods": {
       "title": "วิธีการลงชื่อเข้าใช้",

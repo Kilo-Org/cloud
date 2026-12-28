@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Adj meg egy http:// vagy https:// előtaggal kezdődő URL-t",
-      "saved": "Profil frissítve"
+      "saved": "Profil frissítve",
+      "photoLabel": "Profilkép",
+      "photoHint": "PNG, JPEG vagy WebP. Középre igazítva négyzetre vágva.",
+      "uploadPhoto": "Fotó feltöltése",
+      "removePhoto": "Fotó eltávolítása",
+      "photoSaved": "A profilkép frissítve",
+      "photoRemoved": "A profilkép eltávolítva",
+      "photoRemoveTitle": "Eltávolítod a profilképet?",
+      "photoRemoveMessage": "A profilképed eltávolítjuk a fiókodból.",
+      "photoUploadFailed": "Nem sikerült feltölteni a fotót. Próbáld újra.",
+      "photoRemoveFailed": "Nem sikerült eltávolítani a fotót. Próbáld újra.",
+      "photoPermissionDenied": "Engedélyezd a fotótár elérését a Beállításokban a fotó kiválasztásához.",
+      "photoTooSmall": "Válassz egy legalább 16×16 képpontos képet.",
+      "photoTooLarge": "Ez a kép túl nagy a feltöltéshez. Válassz egy egyszerűbb fotót."
     },
     "signInMethods": {
       "title": "Bejelentkezési módok",

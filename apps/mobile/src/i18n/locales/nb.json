@@ -363,7 +363,20 @@
       "linkedinLabel": "LinkedIn-URL",
       "githubLabel": "GitHub-URL",
       "invalidUrl": "Skriv inn en URL som starter med http:// eller https://",
-      "saved": "Profilen er oppdatert"
+      "saved": "Profilen er oppdatert",
+      "photoLabel": "Profilbilde",
+      "photoHint": "PNG, JPEG eller WebP. Beskjæres midtstilt til et kvadrat.",
+      "uploadPhoto": "Last opp bilde",
+      "removePhoto": "Fjern bilde",
+      "photoSaved": "Profilbildet er oppdatert",
+      "photoRemoved": "Profilbildet er fjernet",
+      "photoRemoveTitle": "Fjerne profilbildet?",
+      "photoRemoveMessage": "Profilbildet ditt blir fjernet fra kontoen din.",
+      "photoUploadFailed": "Kunne ikke laste opp bildet. Prøv igjen.",
+      "photoRemoveFailed": "Kunne ikke fjerne bildet. Prøv igjen.",
+      "photoPermissionDenied": "Tillat tilgang til bildebiblioteket i Innstillinger for å velge et bilde.",
+      "photoTooSmall": "Velg et bilde som er minst 16×16 piksler.",
+      "photoTooLarge": "Dette bildet er for stort til å lastes opp. Velg et enklere bilde."
     },
     "signInMethods": {
       "title": "Påloggingsmetoder",

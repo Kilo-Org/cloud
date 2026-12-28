@@ -363,7 +363,20 @@
       "linkedinLabel": "URL-ka LinkedIn",
       "githubLabel": "URL-ka GitHub",
       "invalidUrl": "Geli URL ku bilaabma http:// ama https://",
-      "saved": "Bogga shakhsiga waa la cusboonaysiiyay"
+      "saved": "Bogga shakhsiga waa la cusboonaysiiyay",
+      "photoLabel": "Sawirka profile-ka",
+      "photoHint": "PNG, JPEG, ama WebP. Dhex loo jaray oo labajibbaaran laga dhigay.",
+      "uploadPhoto": "Soo geli sawir",
+      "removePhoto": "Ka saar sawirka",
+      "photoSaved": "Sawirka profile-ka waa la cusboonaysiiyay",
+      "photoRemoved": "Sawirka profile-ka waa la saaray",
+      "photoRemoveTitle": "Ma ka saaraysaa sawirka profile-ka?",
+      "photoRemoveMessage": "Sawirkaaga profile-ka waa laga saarayaa akoonkaaga.",
+      "photoUploadFailed": "Sawirka lama soo geli karin. Fadlan isku day mar kale.",
+      "photoRemoveFailed": "Sawirka lama saari karin. Fadlan isku day mar kale.",
+      "photoPermissionDenied": "Oggolow gelitaanka maktabadda sawirrada ee Dejinta si aad sawir u dooratid.",
+      "photoTooSmall": "Dooro sawir ugu yaraan 16×16 pixels ah.",
+      "photoTooLarge": "Sawirkan aad buu u weyn yahay in la soo geliyo. Dooro sawir ka fudud."
     },
     "signInMethods": {
       "title": "Hababka soo gelidda",

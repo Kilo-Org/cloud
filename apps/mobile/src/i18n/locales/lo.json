@@ -362,7 +362,20 @@
       "linkedinLabel": "URL ຂອງ LinkedIn",
       "githubLabel": "URL ຂອງ GitHub",
       "invalidUrl": "ປ້ອນ URL ທີ່ຂຶ້ນຕົ້ນດ້ວຍ http:// ຫຼື https://",
-      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ"
+      "saved": "ອັບເດດໂປຣໄຟລ໌ແລ້ວ",
+      "photoLabel": "ຮູບໂປຣໄຟລ໌",
+      "photoHint": "PNG, JPEG ຫຼື WebP. ຕັດກາງເປັນຮູບສີ່ຫຼ່ຽມ.",
+      "uploadPhoto": "ອັບໂຫຼດຮູບ",
+      "removePhoto": "ລຶບຮູບ",
+      "photoSaved": "ອັບເດດຮູບໂປຣໄຟລ໌ແລ້ວ",
+      "photoRemoved": "ລຶບຮູບໂປຣໄຟລ໌ແລ້ວ",
+      "photoRemoveTitle": "ລຶບຮູບໂປຣໄຟລ໌ບໍ?",
+      "photoRemoveMessage": "ຮູບໂປຣໄຟລ໌ຂອງທ່ານຈະຖືກລຶບອອກຈາກບັນຊີຂອງທ່ານ.",
+      "photoUploadFailed": "ອັບໂຫຼດຮູບບໍ່ສຳເລັດ. ກະລຸນາລອງອີກຄັ້ງ.",
+      "photoRemoveFailed": "ລຶບຮູບບໍ່ສຳເລັດ. ກະລຸນາລອງອີກຄັ້ງ.",
+      "photoPermissionDenied": "ອະນຸຍາດເຂົ້າເຖິງຄັງຮູບພາບໃນການຕັ້ງຄ່າ ເພື່ອເລືອກຮູບ.",
+      "photoTooSmall": "ເລືອກຮູບພາບທີ່ມີຂະໜາດຢ່າງໜ້ອຍ 16×16 ພິກເຊວ.",
+      "photoTooLarge": "ຮູບພາບນີ້ໃຫຍ່ເກີນໄປທີ່ຈະອັບໂຫຼດ. ເລືອກຮູບທີ່ງ່າຍກວ່າ."
     },
     "signInMethods": {
       "title": "ວິທີເຂົ້າສູ່ລະບົບ",

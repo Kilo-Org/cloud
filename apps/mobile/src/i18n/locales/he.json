@@ -364,7 +364,20 @@
       "linkedinLabel": "כתובת URL של LinkedIn",
       "githubLabel": "כתובת URL של GitHub",
       "invalidUrl": "יש להזין כתובת URL שמתחילה ב-http:// או ב-https://",
-      "saved": "הפרופיל עודכן"
+      "saved": "הפרופיל עודכן",
+      "photoLabel": "תמונת פרופיל",
+      "photoHint": "PNG, JPEG או WebP. חיתוך ממורכז לריבוע.",
+      "uploadPhoto": "העלאת תמונה",
+      "removePhoto": "הסרת תמונה",
+      "photoSaved": "תמונת הפרופיל עודכנה",
+      "photoRemoved": "תמונת הפרופיל הוסרה",
+      "photoRemoveTitle": "להסיר את תמונת הפרופיל?",
+      "photoRemoveMessage": "תמונת הפרופיל שלך תוסר מהחשבון.",
+      "photoUploadFailed": "העלאת התמונה נכשלה. נסו שוב.",
+      "photoRemoveFailed": "הסרת התמונה נכשלה. נסו שוב.",
+      "photoPermissionDenied": "יש לאפשר גישה לספריית התמונות בהגדרות כדי לבחור תמונה.",
+      "photoTooSmall": "יש לבחור תמונה בגודל של לפחות 16×16 פיקסלים.",
+      "photoTooLarge": "התמונה גדולה מדי להעלאה. יש לבחור תמונה פשוטה יותר."
     },
     "signInMethods": {
       "title": "שיטות התחברות",

@@ -365,7 +365,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Įveskite URL, prasidedantį http:// arba https://",
-      "saved": "Profilis atnaujintas"
+      "saved": "Profilis atnaujintas",
+      "photoLabel": "Profilio nuotrauka",
+      "photoHint": "PNG, JPEG arba WebP. Apkerpama iki kvadrato, centruojant.",
+      "uploadPhoto": "Įkelti nuotrauką",
+      "removePhoto": "Pašalinti nuotrauką",
+      "photoSaved": "Profilio nuotrauka atnaujinta",
+      "photoRemoved": "Profilio nuotrauka pašalinta",
+      "photoRemoveTitle": "Pašalinti profilio nuotrauką?",
+      "photoRemoveMessage": "Jūsų profilio nuotrauka bus pašalinta iš paskyros.",
+      "photoUploadFailed": "Nepavyko įkelti nuotraukos. Bandykite dar kartą.",
+      "photoRemoveFailed": "Nepavyko pašalinti nuotraukos. Bandykite dar kartą.",
+      "photoPermissionDenied": "Kad galėtumėte pasirinkti nuotrauką, leiskite prieigą prie nuotraukų bibliotekos Nustatymuose.",
+      "photoTooSmall": "Pasirinkite ne mažesnį kaip 16×16 pikselių vaizdą.",
+      "photoTooLarge": "Šis vaizdas per didelis įkelti. Pasirinkite paprastesnę nuotrauką."
     },
     "signInMethods": {
       "title": "Prisijungimo būdai",

@@ -362,7 +362,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Tẹ URL tí ó bẹ̀rẹ̀ pẹ̀lú http:// tàbí https://",
-      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili"
+      "saved": "A ti ṣe ìmúdójúìwọ̀n profaili",
+      "photoLabel": "Fọ́tò profáìlì",
+      "photoHint": "PNG, JPEG, tàbí WebP. A gé e láàárín sí onígun mẹ́rin dọ́gba.",
+      "uploadPhoto": "Gbé fọ́tò sókè",
+      "removePhoto": "Yọ fọ́tò kúró",
+      "photoSaved": "A ti ṣe àtúnṣe fọ́tò profáìlì",
+      "photoRemoved": "A ti yọ fọ́tò profáìlì kúró",
+      "photoRemoveTitle": "Yọ fọ́tò profáìlì kúró?",
+      "photoRemoveMessage": "A ó yọ fọ́tò profáìlì rẹ kúró nínú àkọọ́lẹ̀ rẹ.",
+      "photoUploadFailed": "A kò lè gbé fọ́tò sókè. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
+      "photoRemoveFailed": "A kò lè yọ fọ́tò kúró. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
+      "photoPermissionDenied": "Gba àṣẹ́ sí àpamọ́ fọ́tò ní Ètò kí o lè yan fọ́tò.",
+      "photoTooSmall": "Yan àwòrán tí ó kéré tán 16×16 píkísẹ́lì.",
+      "photoTooLarge": "Àwòrán yìí tóbi jù láti gbé sókè. Yan fọ́tò tí kò dìjú."
     },
     "signInMethods": {
       "title": "Àwọn ọ̀nà ìwọlé",

@@ -363,7 +363,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Ampidiro URL manomboka amin'ny http:// na https://",
-      "saved": "Voavao ny mombamomba"
+      "saved": "Voavao ny mombamomba",
+      "photoLabel": "Sary mombamomba",
+      "photoHint": "PNG, JPEG, na WebP. Hetezina amin'ny afovoany ho efamira.",
+      "uploadPhoto": "Ampidiro ny sary",
+      "removePhoto": "Esory ny sary",
+      "photoSaved": "Nohavaozina ny sary mombamomba",
+      "photoRemoved": "Nesorina ny sary mombamomba",
+      "photoRemoveTitle": "Esory ve ny sary mombamomba?",
+      "photoRemoveMessage": "Hesorina amin'ny kaontinao ny sarin'ny mombamomba anao.",
+      "photoUploadFailed": "Tsy nahomby ny fampidirana ny sary. Andramo indray azafady.",
+      "photoRemoveFailed": "Tsy nahomby ny fanesorana ny sary. Andramo indray azafady.",
+      "photoPermissionDenied": "Avelao ny fidirana amin'ny tranombokin'ny sary ao amin'ny Fikirana mba hisafidianana sary.",
+      "photoTooSmall": "Safidio ny sary izay farafahakeliny 16×16 piksela.",
+      "photoTooLarge": "Lehibe loatra ity sary ity ka tsy azo ampidirina. Safidio ny sary tsotra kokoa."
     },
     "signInMethods": {
       "title": "Fomba fidirana",

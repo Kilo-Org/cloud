@@ -365,7 +365,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "Zadejte URL začínající na http:// nebo https://",
-      "saved": "Profil byl aktualizován"
+      "saved": "Profil byl aktualizován",
+      "photoLabel": "Profilová fotka",
+      "photoHint": "PNG, JPEG nebo WebP. Oříznuto na čtverec na střed.",
+      "uploadPhoto": "Nahrát fotku",
+      "removePhoto": "Odebrat fotku",
+      "photoSaved": "Profilová fotka aktualizována",
+      "photoRemoved": "Profilová fotka odebrána",
+      "photoRemoveTitle": "Odebrat profilovou fotku?",
+      "photoRemoveMessage": "Vaše profilová fotka bude odebrána z vašeho účtu.",
+      "photoUploadFailed": "Fotku se nepodařilo nahrát. Zkuste to znovu.",
+      "photoRemoveFailed": "Fotku se nepodařilo odebrat. Zkuste to znovu.",
+      "photoPermissionDenied": "Povolte přístup ke knihovně fotek v Nastavení, abyste mohli vybrat fotku.",
+      "photoTooSmall": "Vyberte obrázek, který má alespoň 16×16 pixelů.",
+      "photoTooLarge": "Tento obrázek je pro nahrání příliš velký. Vyberte jednodušší fotku."
     },
     "signInMethods": {
       "title": "Způsoby přihlášení",

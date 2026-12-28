@@ -364,7 +364,20 @@
       "linkedinLabel": "LinkedIn URL",
       "githubLabel": "GitHub URL",
       "invalidUrl": "Unesi URL koji počinje s http:// ili https://",
-      "saved": "Profil je ažuriran"
+      "saved": "Profil je ažuriran",
+      "photoLabel": "Profilna fotografija",
+      "photoHint": "PNG, JPEG ili WebP. Središnje obrezano u kvadrat.",
+      "uploadPhoto": "Učitaj fotografiju",
+      "removePhoto": "Ukloni fotografiju",
+      "photoSaved": "Profilna fotografija je ažurirana",
+      "photoRemoved": "Profilna fotografija je uklonjena",
+      "photoRemoveTitle": "Ukloniti profilnu fotografiju?",
+      "photoRemoveMessage": "Tvoja profilna fotografija bit će uklonjena s tvog računa.",
+      "photoUploadFailed": "Učitavanje fotografije nije uspjelo. Pokušaj ponovo.",
+      "photoRemoveFailed": "Uklanjanje fotografije nije uspjelo. Pokušaj ponovo.",
+      "photoPermissionDenied": "Dopusti pristup fototeci u Postavkama da odabereš fotografiju.",
+      "photoTooSmall": "Odaberi sliku od najmanje 16×16 piksela.",
+      "photoTooLarge": "Ova je slika prevelika za učitavanje. Odaberi jednostavniju fotografiju."
     },
     "signInMethods": {
       "title": "Načini prijave",

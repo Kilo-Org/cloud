@@ -363,7 +363,20 @@
       "linkedinLabel": "URL LinkedIn",
       "githubLabel": "URL GitHub",
       "invalidUrl": "URL http:// ykn https:// jedhee jalqabu galchi",
-      "saved": "Piroofaayiliin haaromfameera"
+      "saved": "Piroofaayiliin haaromfameera",
+      "photoLabel": "Suuraa piroofaayilii",
+      "photoHint": "PNG, JPEG, yookaan WebP. Giddugaleessaan iskuweeritti muratame.",
+      "uploadPhoto": "Suuraa olkaa'i",
+      "removePhoto": "Suuraa haqi",
+      "photoSaved": "Suuraan piroofaayilii haaromfameera",
+      "photoRemoved": "Suuraan piroofaayilii haqameera",
+      "photoRemoveTitle": "Suuraa piroofaayilii haquu?",
+      "photoRemoveMessage": "Suuraan piroofaayilii kee herrega kee irraa ni haqama.",
+      "photoUploadFailed": "Suuraa olkaa'uun hin danda'amne. Maaloo ammas yaali.",
+      "photoRemoveFailed": "Suuraa haquun hin danda'amne. Maaloo ammas yaali.",
+      "photoPermissionDenied": "Suuraa filachuuf, Qindaa'ina keessatti hayyama kuusaa suuraa kenni.",
+      "photoTooSmall": "Suuraa yoo xiqqaate 16×16 piikselii ta'e filadhu.",
+      "photoTooLarge": "Suuraan kun olkaa'uuf baay'ee guddaadha. Suuraa salphaa filadhu."
     },
     "signInMethods": {
       "title": "Malawwan seensaa",

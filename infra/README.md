@@ -72,7 +72,7 @@ If a write is unconfirmed or Cloudflare differs from state:
 
 1. Run `infra-apply.yml` with root `infra` and mode `apply`. When Cloudflare already has the declared value, this repairs the state without writing to Cloudflare.
 2. If that run refuses an update, Cloudflare still has the old value. Start a new **settings** run.
-3. If both runs refuse, another merged change is also pending. Revert that change, repeat step 1, then merge it again.
+3. If both runs refuse, one change reached Cloudflare and another one did not. The second can be the rest of the same run or a later merge. Compare Cloudflare with the settings file, revert only the change that Cloudflare does not have, repeat step 1, then merge that change again.
 4. If the state has the declared value but Cloudflare has another one, ask an operator to set the declared value in Cloudflare.
 
 ## Self-serve Cloudflare resources (`infra/self-serve`)

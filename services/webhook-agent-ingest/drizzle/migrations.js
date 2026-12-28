@@ -16,6 +16,7 @@ import m0013 from './0013_requests_status_created_at_id_index.sql';
 import m0014 from './0014_requests_idempotency_key.sql';
 import m0015 from './0015_requests_enqueue_pending.sql';
 import m0016 from './0016_requests_manual_invocation.sql';
+import m0017 from './0017_trigger_registry_fence.sql';
 
 export default {
   journal,
@@ -37,5 +38,6 @@ export default {
     m0014,
     m0015,
     m0016,
+    m0017,
   },
 };

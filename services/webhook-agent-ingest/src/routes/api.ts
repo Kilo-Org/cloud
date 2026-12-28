@@ -157,28 +157,48 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
 
   const triggerIds = [...new Set(parsed.data.triggerIds)];
   const entries: Array<readonly [string, string | null]> = [];
+  const errors: Record<string, string> = {};
   for (let i = 0; i < triggerIds.length; i += EXECUTION_IDENTITY_CONCURRENCY) {
     const chunk = triggerIds.slice(i, i + EXECUTION_IDENTITY_CONCURRENCY);
     const results = await Promise.all(
-      chunk.map(async triggerId => {
-        const doKey = buildTriggerDOKey(namespace, triggerId);
-        try {
-          const executionUserId = await getTriggerDOStub(c.env, doKey).getExecutionUserId();
-          return [triggerId, executionUserId ?? null] as const;
-        } catch (error) {
-          logger.error('Failed to read trigger execution identity', {
-            namespace,
-            triggerId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-          return [triggerId, null] as const;
+      chunk.map(
+        async (
+          triggerId
+        ): Promise<
+          | { triggerId: string; executionUserId: string | null }
+          | { triggerId: string; error: string }
+        > => {
+          const doKey = buildTriggerDOKey(namespace, triggerId);
+          try {
+            const executionUserId = await getTriggerDOStub(c.env, doKey).getExecutionUserId();
+            return { triggerId, executionUserId: executionUserId ?? null };
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            logger.error('Failed to read trigger execution identity', {
+              namespace,
+              triggerId,
+              error: message,
+            });
+            return { triggerId, error: message };
+          }
         }
-      })
+      )
     );
-    entries.push(...results);
+    for (const result of results) {
+      if ('error' in result) {
+        errors[result.triggerId] = result.error;
+      } else {
+        entries.push([result.triggerId, result.executionUserId]);
+      }
+    }
   }
 
-  return c.json(resSuccess({ executionUserIds: Object.fromEntries(entries) }));
+  return c.json(
+    resSuccess({
+      executionUserIds: Object.fromEntries(entries),
+      ...(Object.keys(errors).length > 0 ? { errors } : {}),
+    })
+  );
 });
 
 type RouteContext = Context<HonoContext>;
@@ -481,11 +501,17 @@ async function handleGetRequest(
 
 async function handleDeleteTrigger(c: RouteContext, namespace: string, triggerId: string) {
   const doKey = buildTriggerDOKey(namespace, triggerId);
+  const registryRowId = c.req.query('registryRowId');
+  if (registryRowId !== undefined && registryRowId.length === 0) {
+    return c.json(resError('Invalid registry row id'), 400);
+  }
 
   try {
     // Always wipe storage, even when the config is already absent: orphaned captured
     // requests or auth state must not survive an erasure.
-    const result = await getTriggerDOStub(c.env, doKey).deleteTrigger();
+    const result = registryRowId
+      ? await getTriggerDOStub(c.env, doKey).deleteTrigger({ rowId: registryRowId })
+      : await getTriggerDOStub(c.env, doKey).deleteTrigger();
 
     if (!result.success) {
       return c.json(resError('Failed to delete trigger'), 500);

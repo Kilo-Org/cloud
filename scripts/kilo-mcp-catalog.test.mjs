@@ -508,7 +508,9 @@ function validate(workflow) {
     "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}",
     `${detectJobName}: fast detection runs on KWF fast-lane runners for same-repo PRs/merge_group/main with Blacksmith fallback`
   );
-  assert.equal(detect.outputs.catalog, '${{ steps.catalog_changes.outputs.catalog }}');
+  assert.equal(detect.outputs.catalog, "${{ steps.catalog_changes.outputs.catalog == 'true' || steps.index_gate.outputs.needs_upsert == 'true' }}");
+  assert.equal(prepare.outputs.catalog, '${{ needs.catalog-detect.outputs.catalog }}');
+  assert.equal(merge.outputs.catalog, '${{ needs.catalog-prepare.outputs.catalog }}');
   assert.equal(
     pr.if,
     "github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'",
@@ -869,7 +871,7 @@ function validate(workflow) {
   );
   assert.equal(
     indexJob.if,
-    "!cancelled() && needs.catalog-merge.result == 'success' && ((needs.catalog-index-admission.result == 'skipped' && needs.catalog-merge.outputs.catalog == 'true' && vars.CI_DEPLOY_GATE != 'enforce' && vars.CI_DEPLOY_GATE != 'hold') || (needs.catalog-index-admission.result == 'success' && needs.catalog-index-admission.outputs.upsert == 'true'))",
+    "!cancelled() && needs.catalog-merge.result == 'success' && needs.catalog-merge.outputs.catalog == 'true' && ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') || (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success'))",
     `${stsIndexJobName} runs on catalog-relevant main pushes`
   );
   const upsert = findStep(
@@ -1603,7 +1605,7 @@ function detectCatalog(change, damage = () => {}) {
 
 test('the first green unrelated push repairs a held catalog once, including a newer red before admission', () => {
   const jobs = readWorkflow().jobs;
-  const before = jobs['catalog-index-admission'].steps.find(step => step.id === 'index_gate');
+  const before = jobs['catalog-detect'].steps.find(step => step.id === 'index_gate');
   const locked = jobs[stsIndexJobName].steps.find(step => step.id === 'index_gate');
   const repo = mkdtempSync(join(tmpdir(), 'catalog-recovery-'));
   const env = {
@@ -1641,7 +1643,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       const head = git('rev-parse', 'HEAD');
       if (currentRun === true) history = [[head], ...history];
       const runs = history.map(([head_sha], id) => ({
-        id,
+        id, run_number: 1000-id,
         event: 'push',
         head_branch: 'main',
         head_sha,
@@ -1657,17 +1659,21 @@ test('the first green unrelated push repairs a held catalog once, including a ne
               : result === 'cleanup-failure'
                 ? 'success'
                 : result;
-          const at = new Date(100000 - i * 1000 + attempt * 100).toISOString();
+          const at = new Date(result==='late-shadow'?200000:100000 - i * 1000 + attempt * 100).toISOString();
           return {
             head_sha,
             name: 'catalog Vectorize index (main)',
             status: result === 'running' ? 'in_progress' : 'completed',
             completed_at: result === 'running' ? null : at,
-            conclusion: result === 'cleanup-failure' ? 'failure' : result,
+            conclusion: result === 'late-shadow' ? 'success' : result === 'cleanup-failure' ? 'failure' : result,
             steps: [
               {
+                name: 'Require deploy gate admission',
+                conclusion: result==='late-shadow'?'skipped':'success',
+              },
+              {
                 name: 'Upsert Vectorize index and prune removed procedures',
-                conclusion: outcome,
+                conclusion: result==='late-shadow'?'success':outcome,
                 started_at: at,
                 completed_at: outcome === null ? null : at,
               },
@@ -1790,7 +1796,19 @@ ${writer.run}`,
           stdio: 'pipe',
         }
       );
-    // B and C have identical input blobs but only C can supersede A's receipt.
+    const stable=git('rev-parse','HEAD');
+    const unrelated=commit('unrelated','main moved');
+    git('switch','--detach','-q',stable);
+    assert.equal(check(before,[[unrelated,'skipped'],[stable],[x,'success']],'enforce',1),'needs_upsert=true');
+    assert.equal(check(locked,[[unrelated,'skipped'],[stable],[x,'success']],'enforce',1),'needs_upsert=true');
+    write(stable);
+    assert.match(readFileSync(env.GITHUB_OUTPUT,'utf8'),/written/);
+    for (const result of ['running','failure','success']) {
+      assert.equal(check(locked,[[unrelated,result],[stable],[x,'success']],'enforce',1),'needs_upsert=false');
+    }
+    git('switch','-q','main');
+    // A shadow rerun can finish after a newer A before the cutover drain.
+    // C must rebuild, not trust B even though their three inputs match.
     const b = commit(inputs[2], 'B');
     const a = commit(inputs[2], 'A');
     const c = commit(inputs[2], 'B');
@@ -1800,6 +1818,9 @@ ${writer.run}`,
     assert.equal(check(locked, window, 'enforce', 29), 'needs_upsert=false');
     git('switch', '-q', 'main');
     assert.equal(check(locked, window, 'enforce', 0), 'needs_upsert=true');
+    const mixed=[[c],...between,[a,'success'],[b,'late-shadow']];
+    assert.equal(check(before,mixed,'enforce',0),'needs_upsert=true');
+    assert.equal(check(locked,mixed,'enforce',0),'needs_upsert=true');
     write(c);
     assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /written/);
     const d = commit(inputs[2], 'A');

@@ -426,6 +426,7 @@ export async function runWithFlakeTelemetry({
   fetchImpl = globalThis.fetch,
   now = () => new Date(),
   recordStream = null,
+  recordWriteState = null,
   warn = warnExecutionRecord,
 }) {
   if (!SUPPORTED_RUNNERS.has(runner)) {
@@ -724,6 +725,7 @@ export async function runWithFlakeTelemetry({
     return { kind: 'flaked_and_recovered', exitCode: 0, events };
   } finally {
     rmSync(reportDir, { recursive: true, force: true });
+    if (recordWriteState && recordEmitter?.hasPendingWrite()) recordWriteState.pending = true;
   }
 }
 
@@ -755,7 +757,34 @@ function isMainModule() {
   }
 }
 
+function flushOutput(stream) {
+  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const onError = () => finish();
+    try {
+      if (typeof stream.once === 'function') stream.once('error', onError);
+      stream.write('', () => {
+        if (typeof stream.off === 'function') stream.off('error', onError);
+        finish();
+      });
+    } catch {
+      finish();
+    }
+  });
+}
+
 if (isMainModule()) {
-  const outcome = await main();
+  const recordWriteState = { pending: false };
+  const outcome = await main(process.argv.slice(2), { recordWriteState });
+  if (recordWriteState.pending) {
+    await flushOutput(process.stderr);
+    process.exit(outcome.exitCode);
+  }
   process.exitCode = outcome.exitCode;
 }

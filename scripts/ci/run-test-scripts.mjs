@@ -92,6 +92,7 @@ export async function runTestScripts({
   stdout = process.stdout,
   stderr = process.stderr,
   suites = SUITES,
+  recordWriteState = null,
 } = {}) {
   const shard = parseShard(argv);
   const selected = shard
@@ -192,13 +193,17 @@ export async function runTestScripts({
     })
   );
 
+  const finish = status => {
+    if (recordWriteState && recordEmitter?.hasPendingWrite()) recordWriteState.pending = true;
+    return status;
+  };
   if (failures.length > 0) {
     for (const failure of failures) {
       stderr.write(`\n--- FAILED: ${failure.name} ---\n${failure.output}\n`);
     }
-    return 1;
+    return finish(1);
   }
-  return 0;
+  return finish(0);
 }
 
 function isMainModule() {
@@ -211,6 +216,36 @@ function isMainModule() {
   }
 }
 
-if (isMainModule()) {
-  process.exitCode = await runTestScripts();
+function flushOutput(stream) {
+  if (!stream || typeof stream.write !== 'function') return Promise.resolve();
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const onError = () => finish();
+    try {
+      if (typeof stream.once === 'function') stream.once('error', onError);
+      stream.write('', () => {
+        if (typeof stream.off === 'function') stream.off('error', onError);
+        finish();
+      });
+    } catch {
+      finish();
+    }
+  });
 }
+
+export async function runTestScriptsCli(options = {}) {
+  const recordWriteState = { pending: false };
+  const status = await runTestScripts({ ...options, recordWriteState });
+  if (recordWriteState.pending) {
+    await flushOutput(process.stderr);
+    process.exit(status);
+  }
+  process.exitCode = status;
+}
+
+if (isMainModule()) await runTestScriptsCli();

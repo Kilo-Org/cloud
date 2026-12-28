@@ -979,6 +979,7 @@ export function createExecutionRecordEmitter({
   let truncated = false;
   let stopped = false;
   let warned = false;
+  let unsettled = false;
   const reportFailure = error => {
     if (warned) return;
     warned = true;
@@ -1002,6 +1003,7 @@ export function createExecutionRecordEmitter({
         else if (typeof stream?.removeListener === 'function')
           stream.removeListener('error', onError);
         onError = null;
+        unsettled = false;
       };
       const finishFailure = (error, deferDetach = false, keepListener = false) => {
         if (settled) return;
@@ -1010,10 +1012,9 @@ export function createExecutionRecordEmitter({
         if (drainHandler !== null && typeof stream.off === 'function') {
           stream.off('drain', drainHandler);
         }
-        if (!keepListener) {
-          if (deferDetach) queueMicrotask(detachError);
-          else detachError();
-        }
+        if (keepListener) unsettled = true;
+        else if (deferDetach) queueMicrotask(detachError);
+        else detachError();
         stopped = true;
         reportFailure(error);
         resolve(false);
@@ -1056,6 +1057,7 @@ export function createExecutionRecordEmitter({
       try {
         const returned = stream.write(text, error => {
           if (settled) {
+            unsettled = false;
             if (error) queueMicrotask(detachError);
             else detachError();
             return;
@@ -1196,6 +1198,9 @@ export function createExecutionRecordEmitter({
         queue.push({ run: () => runEmit(records), resolve, reject });
         if (!active) startNext();
       });
+    },
+    hasPendingWrite() {
+      return unsettled;
     },
     stats() {
       return { emittedRecords, droppedRecords, truncated, bytesUsed };

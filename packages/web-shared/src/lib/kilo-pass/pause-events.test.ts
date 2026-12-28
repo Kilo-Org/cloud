@@ -97,6 +97,96 @@ describe('openPauseEvent', () => {
     expect(rows[0]!.resumes_at).toMatch(/2026-03-01/);
     expect(rows[0]!.resumed_at).toBeNull();
   });
+
+  test('preserves paused_at when updating an existing open event', async () => {
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subId = await insertTestSubscription({ kiloUserId: user.id });
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-01-15T00:00:00.000Z',
+      resumesAt: '2026-02-15T00:00:00.000Z',
+    });
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-01-20T00:00:00.000Z',
+      resumesAt: '2026-03-15T00:00:00.000Z',
+    });
+
+    const rows = await db
+      .select()
+      .from(kilo_pass_pause_events)
+      .where(eq(kilo_pass_pause_events.kilo_pass_subscription_id, subId));
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.paused_at).toMatch(/2026-01-15/);
+    expect(rows[0]!.resumes_at).toMatch(/2026-03-15/);
+    expect(rows[0]!.resumed_at).toBeNull();
+  });
+
+  test('inserts a new open event when only a closed event exists', async () => {
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subId = await insertTestSubscription({ kiloUserId: user.id });
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-01-15T00:00:00.000Z',
+      resumesAt: '2026-02-15T00:00:00.000Z',
+    });
+    await closePauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      resumedAt: '2026-02-10T00:00:00.000Z',
+    });
+
+    await openPauseEvent(db, {
+      kiloPassSubscriptionId: subId,
+      pausedAt: '2026-03-01T00:00:00.000Z',
+      resumesAt: '2026-04-01T00:00:00.000Z',
+    });
+
+    const rows = await db
+      .select()
+      .from(kilo_pass_pause_events)
+      .where(eq(kilo_pass_pause_events.kilo_pass_subscription_id, subId));
+
+    expect(rows).toHaveLength(2);
+    const closed = rows.filter(row => row.resumed_at !== null);
+    const open = rows.filter(row => row.resumed_at === null);
+    expect(closed).toHaveLength(1);
+    expect(closed[0]!.paused_at).toMatch(/2026-01-15/);
+    expect(closed[0]!.resumes_at).toMatch(/2026-02-15/);
+    expect(closed[0]!.resumed_at).toMatch(/2026-02-10/);
+    expect(open).toHaveLength(1);
+    expect(open[0]!.paused_at).toMatch(/2026-03-01/);
+    expect(open[0]!.resumes_at).toMatch(/2026-04-01/);
+  });
+
+  test('handles concurrent calls for the same subscription', async () => {
+    const user = await insertTestUser({ total_microdollars_acquired: 0, microdollars_used: 0 });
+    const subId = await insertTestSubscription({ kiloUserId: user.id });
+
+    await Promise.all([
+      openPauseEvent(db, {
+        kiloPassSubscriptionId: subId,
+        pausedAt: '2026-01-15T00:00:00.000Z',
+        resumesAt: '2026-02-15T00:00:00.000Z',
+      }),
+      openPauseEvent(db, {
+        kiloPassSubscriptionId: subId,
+        pausedAt: '2026-01-16T00:00:00.000Z',
+        resumesAt: '2026-03-15T00:00:00.000Z',
+      }),
+    ]);
+
+    const rows = await db
+      .select()
+      .from(kilo_pass_pause_events)
+      .where(eq(kilo_pass_pause_events.kilo_pass_subscription_id, subId));
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.resumed_at).toBeNull();
+  });
 });
 
 describe('closePauseEvent', () => {

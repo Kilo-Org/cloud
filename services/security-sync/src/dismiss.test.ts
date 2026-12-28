@@ -817,3 +817,73 @@ describe('processSecurityFindingDismissal', () => {
     expect(auditRows).toHaveLength(0);
   });
 });
+
+describe('dismissal trace context propagation', () => {
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const TRACESTATE = 'kilo=security-sync';
+
+  it('attaches validated W3C trace headers to the GitHub dismissal request and correlates logs', async () => {
+    const { db } = createDb();
+    const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(githubResponse(200));
+    vi.stubGlobal('fetch', fetchSpy);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+
+    await expect(
+      processSecurityFindingDismissal({
+        db,
+        gitTokenService: { getToken: async () => 'github-token' } as unknown as DismissTokenService,
+        message: {
+          ...createMessage(),
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        },
+      })
+    ).resolves.toMatchObject({ dismissed: true, commandStatus: 'succeeded' });
+
+    const requestInit = fetchSpy.mock.calls[0]?.[1] as RequestInit;
+    expect(requestInit.headers).toMatchObject({ traceparent: TRACEPARENT, tracestate: TRACESTATE });
+    expect(JSON.stringify(info.mock.calls)).toContain(TRACE_ID);
+  });
+
+  const traceCases: Array<[string, Record<string, unknown> | undefined, string | undefined]> = [
+    ['malformed traceparent', { traceparent: '00-malformed', tracestate: TRACESTATE }, undefined],
+    [
+      'oversized tracestate',
+      { traceparent: TRACEPARENT, tracestate: 'k'.repeat(513) },
+      TRACEPARENT,
+    ],
+    ['absent context', undefined, undefined],
+  ];
+  it.each(traceCases)(
+    'drops invalid trace headers for %s without failing the dismissal',
+    async (_label, traceContext, expectedTraceparent) => {
+      const { db } = createDb();
+      const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(githubResponse(200));
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await expect(
+        processSecurityFindingDismissal({
+          db,
+          gitTokenService: {
+            getToken: async () => 'github-token',
+          } as unknown as DismissTokenService,
+          message: {
+            ...createMessage(),
+            ...(traceContext === undefined ? {} : { trace_context: traceContext }),
+          },
+        })
+      ).resolves.toMatchObject({ dismissed: true, commandStatus: 'succeeded' });
+
+      const headers = (fetchSpy.mock.calls[0]?.[1] as RequestInit | undefined)?.headers as Record<
+        string,
+        string
+      >;
+      if (expectedTraceparent === undefined) {
+        expect(headers).not.toHaveProperty('traceparent');
+      } else {
+        expect(headers).toMatchObject({ traceparent: expectedTraceparent });
+      }
+      expect(headers).not.toHaveProperty('tracestate');
+    }
+  );
+});

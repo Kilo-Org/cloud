@@ -24,6 +24,12 @@ import {
 import { and, asc, eq, isNotNull, isNull, notExists, or, sql } from 'drizzle-orm';
 import type { SecurityDismissMessage } from './index.js';
 import { hasSecurityReviewDismissPermissionSql } from './github-permissions.js';
+import {
+  parseQueueTraceContext,
+  traceHeaders,
+  traceLogFields,
+  type TraceContext,
+} from './trace.js';
 
 type FindingDismissalResult = {
   dismissed: boolean;
@@ -43,6 +49,7 @@ type GitHubDismissalResponseContext = {
   commandId: string;
   findingId: string;
   runId: string;
+  trace?: TraceContext;
 };
 
 function isRateLimitMessage(body: unknown): boolean {
@@ -126,6 +133,7 @@ async function reportGitHubDismissalResponse(
       command_id: context.commandId,
       finding_id: context.findingId,
       run_id: context.runId,
+      ...traceLogFields(context.trace),
     });
   }
   return classification;
@@ -179,7 +187,7 @@ async function getDismissalAuditActor(
 
 async function timedDismissalStage<T>(
   stage: string,
-  context: { commandId: string; findingId: string; runId: string },
+  context: { commandId: string; findingId: string; runId: string; trace?: TraceContext },
   work: () => Promise<T>
 ): Promise<T> {
   const started = Date.now();
@@ -191,6 +199,7 @@ async function timedDismissalStage<T>(
       command_id: context.commandId,
       finding_id: context.findingId,
       run_id: context.runId,
+      ...traceLogFields(context.trace),
     });
     return result;
   } catch (error) {
@@ -201,6 +210,7 @@ async function timedDismissalStage<T>(
       finding_id: context.findingId,
       run_id: context.runId,
       error_type: error instanceof Error ? error.name : 'UnknownError',
+      ...traceLogFields(context.trace),
     });
     throw error;
   }
@@ -216,10 +226,12 @@ export async function processSecurityFindingDismissal(params: {
    */
   githubEgress?: () => Promise<GitHubEgressFetch | null>;
 }): Promise<FindingDismissalResult> {
+  const trace = parseQueueTraceContext(params.message.trace_context);
   const stageContext = {
     commandId: params.message.commandId,
     findingId: params.message.findingId,
     runId: params.message.runId,
+    trace,
   };
   const rows = await timedDismissalStage('load_finding', stageContext, () =>
     params.db
@@ -495,6 +507,7 @@ export async function processSecurityFindingDismissal(params: {
             'Content-Type': 'application/json',
             'X-GitHub-Api-Version': '2022-11-28',
             'User-Agent': 'cloudflare-security-sync',
+            ...traceHeaders(trace),
           },
           body: JSON.stringify({
             state: 'dismissed',

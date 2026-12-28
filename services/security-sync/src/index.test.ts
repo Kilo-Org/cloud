@@ -1902,3 +1902,387 @@ describe('routes that do not need an internal credential read', () => {
     expect(storeGet).not.toHaveBeenCalled();
   });
 });
+
+describe('W3C trace context propagation', () => {
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const TRACESTATE = 'kilo=security-sync';
+
+  function captureEnv(queueBinding: 'SYNC_QUEUE' | 'DISMISS_QUEUE', batches: unknown[][]) {
+    return {
+      ...controlConfig,
+      HYPERDRIVE: { connectionString: 'postgres://worker' },
+      GIT_TOKEN_SERVICE: {},
+      [queueBinding]: {
+        sendBatch: async (batch: MessageSendRequest<SecuritySyncQueueMessage>[]) => {
+          batches.push(batch.map(request => request.body));
+        },
+      },
+    } as unknown as CloudflareEnv;
+  }
+
+  function syncQueueBody(overrides: Record<string, unknown> = {}) {
+    return {
+      schemaVersion: 1,
+      commandId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      messageId: 'manual-sync-message',
+      trigger: 'manual',
+      owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+      ownerKey: 'org:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      chunkIndex: 0,
+      chunkCount: 1,
+      dispatchedAt: '2026-05-18T08:30:00.000Z',
+      actor: { id: 'user-123' },
+      ...overrides,
+    };
+  }
+
+  function dismissQueueBody(overrides: Record<string, unknown> = {}) {
+    return {
+      schemaVersion: 1,
+      kind: 'dismiss',
+      commandId: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      messageId: 'dismiss-message-123',
+      dispatchedAt: '2026-05-18T08:30:00.000Z',
+      owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+      actor: { id: 'user-123' },
+      findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      installationId: 'installation-123',
+      reason: 'not_used',
+      ...overrides,
+    };
+  }
+
+  it('propagates inbound trace headers into the manual sync queue message', async () => {
+    const batches: unknown[][] = [];
+    const response = await worker.fetch(
+      new Request('https://security-sync.test/internal/manual-sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+        }),
+      }),
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(response.status).toBe(202);
+    expect(batches[0]?.[0]).toMatchObject({
+      trigger: 'manual',
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+  });
+
+  it('omits trace_context for untraced manual sync requests', async () => {
+    const batches: unknown[][] = [];
+    const response = await worker.fetch(
+      new Request('https://security-sync.test/internal/manual-sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+        }),
+      }),
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(response.status).toBe(202);
+    expect(batches[0]?.[0]).not.toHaveProperty('trace_context');
+  });
+
+  it('drops both trace headers when an inbound traceparent is malformed', async () => {
+    const batches: unknown[][] = [];
+    const response = await worker.fetch(
+      new Request('https://security-sync.test/internal/manual-sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
+          traceparent: '00-not-a-valid-traceparent',
+          tracestate: TRACESTATE,
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+        }),
+      }),
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(response.status).toBe(202);
+    expect(batches[0]?.[0]).not.toHaveProperty('trace_context');
+  });
+
+  it('drops an oversized tracestate without discarding a valid traceparent', async () => {
+    const batches: unknown[][] = [];
+    const response = await worker.fetch(
+      new Request('https://security-sync.test/internal/manual-sync', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
+          traceparent: TRACEPARENT,
+          tracestate: 'k'.repeat(513),
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+        }),
+      }),
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(response.status).toBe(202);
+    expect(batches[0]?.[0]).toMatchObject({ trace_context: { traceparent: TRACEPARENT } });
+    expect(
+      (batches[0]?.[0] as { trace_context?: Record<string, unknown> } | undefined)?.trace_context
+    ).not.toHaveProperty('tracestate');
+  });
+
+  it('propagates inbound trace headers into the dismissal queue message and omits them when untraced', async () => {
+    const batches: unknown[][] = [];
+    const traced = await worker.fetch(
+      new Request('https://security-sync.test/internal/dismiss-finding', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_DISMISS_FINDING.scope),
+          traceparent: TRACEPARENT,
+          tracestate: TRACESTATE,
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+          findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          installationId: 'installation-123',
+          reason: 'not_used',
+        }),
+      }),
+      captureEnv('DISMISS_QUEUE', batches)
+    );
+    expect(traced.status).toBe(202);
+    expect(batches[0]?.[0]).toMatchObject({
+      kind: 'dismiss',
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+
+    const untraced = await worker.fetch(
+      new Request('https://security-sync.test/internal/dismiss-finding', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...controlHeaders(STS_SECURITY_SYNC_DISMISS_FINDING.scope),
+        },
+        body: JSON.stringify({
+          schemaVersion: 1,
+          owner: { organizationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+          actor: { id: 'user-123' },
+          findingId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          installationId: 'installation-123',
+          reason: 'not_used',
+        }),
+      }),
+      captureEnv('DISMISS_QUEUE', batches)
+    );
+    expect(untraced.status).toBe(202);
+    expect(batches[1]?.[0]).not.toHaveProperty('trace_context');
+  });
+
+  it('forwards the validated trace carrier to syncOwner and budget continuation messages', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const batches: unknown[][] = [];
+    vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
+    vi.mocked(syncOwner).mockResolvedValue({
+      synced: 1,
+      errors: 0,
+      staleRepos: [],
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    } as never);
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 1,
+            body: syncQueueBody({
+              trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+            }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(syncOwner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trace: { traceparent: TRACEPARENT, tracestate: TRACESTATE, traceId: TRACE_ID },
+      })
+    );
+    expect(batches[0]?.[0]).toMatchObject({
+      chunkIndex: 1,
+      trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+    });
+    const received = info.mock.calls.find(
+      ([message]) => message === 'Security sync queue message received'
+    );
+    expect(received?.[1]).toMatchObject({ traceId: TRACE_ID });
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('parses messages with malformed trace_context and never echoes it on continuations', async () => {
+    const batches: unknown[][] = [];
+    vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
+    vi.mocked(syncOwner).mockResolvedValue({
+      synced: 1,
+      errors: 0,
+      staleRepos: [],
+      exhaustedBudget: true,
+      remainingRepoCount: 1,
+    } as never);
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 1,
+            body: syncQueueBody({
+              trace_context: { traceparent: '00-malformed', tracestate: TRACESTATE },
+            }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      captureEnv('SYNC_QUEUE', batches)
+    );
+
+    expect(syncOwner).toHaveBeenCalledWith(expect.objectContaining({ trace: undefined }));
+    expect(batches[0]?.[0]).not.toHaveProperty('trace_context');
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('processes dismissal messages with malformed trace_context and forwards only validated traces to the worker', async () => {
+    vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
+    vi.mocked(processSecurityFindingDismissal).mockResolvedValue({
+      dismissed: true,
+      findingSource: 'dependabot',
+      commandStatus: 'succeeded',
+      resultCode: 'FINDING_DISMISSED',
+    });
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 1,
+            body: dismissQueueBody({ trace_context: 'not-an-object' }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    expect(processSecurityFindingDismissal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.not.objectContaining({ trace_context: expect.anything() }),
+      })
+    );
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+
+    const validAck = vi.fn();
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 1,
+            body: dismissQueueBody({
+              trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+            }),
+            ack: validAck,
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    expect(processSecurityFindingDismissal).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        message: expect.objectContaining({
+          trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+        }),
+      })
+    );
+    expect(validAck).toHaveBeenCalledTimes(1);
+  });
+
+  it('correlates queue failure logs with the validated traceId', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
+    vi.mocked(syncOwner).mockRejectedValue(new Error('sync failed'));
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 1,
+            body: syncQueueBody({
+              trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+            }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: { connectionString: 'postgres://worker' },
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    const failureLog = error.mock.calls.find(
+      ([message]) => message === 'Security sync queue processing failed'
+    );
+    expect(failureLog?.[1]).toMatchObject({ traceId: TRACE_ID, error_type: 'Error' });
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+});

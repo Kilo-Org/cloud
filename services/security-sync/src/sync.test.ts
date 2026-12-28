@@ -2926,3 +2926,117 @@ describe('Worker auto-analysis queue sync', () => {
     });
   });
 });
+
+describe('GitHub fetch trace context propagation', () => {
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+  const TRACESTATE = 'kilo=security-sync';
+  const fetchUrl = (input: Parameters<typeof fetch>[0]): string =>
+    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+
+  it('attaches validated W3C trace headers in fetchAllDependabotAlerts and omits them when untraced', async () => {
+    const alert = createDependabotAlert();
+    const tracedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify([alert]), { status: 200 }));
+
+    await expect(
+      fetchAllDependabotAlerts('github-token', 23, tracedFetch, {
+        trace: { traceparent: TRACEPARENT, tracestate: TRACESTATE, traceId: TRACE_ID },
+      })
+    ).resolves.toMatchObject({ status: 'success' });
+    expect(tracedFetch.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+    });
+
+    const untracedFetch = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify([alert]), { status: 200 }));
+    await expect(
+      fetchAllDependabotAlerts('github-token', 23, untracedFetch)
+    ).resolves.toMatchObject({ status: 'success' });
+    const headers = (untracedFetch.mock.calls[0]?.[1] as RequestInit | undefined)
+      ?.headers as Record<string, string>;
+    expect(headers).not.toHaveProperty('traceparent');
+    expect(headers).not.toHaveProperty('tracestate');
+  });
+
+  it('forwards trace context through syncOwner to alert listing and withdrawn-alert probes', async () => {
+    const { db } = createFakeDb({ repositories: ['acme/widgets'] });
+    installFindingUpsertMocks(db);
+    const mutableDb = db as unknown as {
+      execute: (query: unknown) => Promise<{ rows: unknown[] }>;
+    };
+    const fallbackExecute = mutableDb.execute;
+    mutableDb.execute = async query => {
+      const text = sqlToText(query);
+      if (text.includes('AS dependabot_html_url') && text.includes('ORDER BY')) {
+        return {
+          rows: [
+            {
+              id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+              source: 'dependabot',
+              source_id: '42',
+              repo_full_name: 'acme/widgets',
+              title: 'Prototype pollution in lodash',
+              severity: 'high',
+              status: 'open',
+              package_name: 'lodash',
+              package_ecosystem: 'npm',
+              manifest_path: 'package.json',
+              patched_version: '4.17.21',
+              ghsa_id: 'GHSA-1234-5678-90ab',
+              cve_id: null,
+              cwe_ids: null,
+              cvss_score: '7.5',
+              dependabot_html_url: 'https://github.com/acme/widgets/security/dependabot/42',
+              first_detected_at: '2026-05-18T10:00:00.000Z',
+              fixed_at: null,
+              sla_due_at: '2026-06-17T10:00:00.000Z',
+              session_id: null,
+              owned_by_user_id: 'user-1',
+              owned_by_organization_id: null,
+            },
+          ],
+        };
+      }
+      return fallbackExecute(query);
+    };
+    const gitTokenService = createGitTokenService();
+    const fetchStub = vi.fn<typeof fetch>(async input => {
+      const url = fetchUrl(input);
+      if (url.includes('/dependabot/alerts?')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      if (url.endsWith('/dependabot/alerts/42')) {
+        return new Response(null, { status: 410 });
+      }
+      return new Response('unexpected', { status: 500 });
+    });
+    vi.stubGlobal('fetch', fetchStub);
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService,
+        owner: { userId: 'user-1' },
+        runId: 'run-trace',
+        trace: { traceparent: TRACEPARENT, tracestate: TRACESTATE, traceId: TRACE_ID },
+      })
+    ).resolves.toMatchObject({ errors: 0 });
+
+    const listCall = fetchStub.mock.calls.find(([input]) =>
+      fetchUrl(input).includes('/dependabot/alerts?')
+    );
+    expect(listCall?.[1]).toMatchObject({
+      headers: expect.objectContaining({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+    });
+    const probeCall = fetchStub.mock.calls.find(([input]) =>
+      fetchUrl(input).endsWith('/dependabot/alerts/42')
+    );
+    expect(probeCall?.[1]).toMatchObject({
+      method: 'GET',
+      headers: expect.objectContaining({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+    });
+  });
+});

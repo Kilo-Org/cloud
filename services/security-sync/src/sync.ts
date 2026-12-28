@@ -71,6 +71,7 @@ import {
 } from '@kilocode/worker-utils/security-notification-policy';
 import { resolveNotificationRecipientUserIds } from './notifications/recipients';
 import { errorClass, GitHubApiError, redactedRepoRef } from './log-redaction.js';
+import { traceHeaders, traceLogFields, type TraceContext } from './trace.js';
 import {
   hasSecurityReviewPermission,
   hasSecurityReviewPermissionSql,
@@ -1045,6 +1046,7 @@ export type FetchDependabotAlertsOptions = {
   initialPagesFetched?: number;
   initialAlertsCount?: number;
   alreadyProcessedSourceIds?: ReadonlySet<string>;
+  trace?: TraceContext;
 };
 
 /**
@@ -1102,6 +1104,7 @@ export async function fetchAllDependabotAlerts(
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
         'User-Agent': 'cloudflare-security-sync',
+        ...traceHeaders(options?.trace),
       },
     });
 
@@ -1323,7 +1326,8 @@ async function probeDependabotAlertStatus(
   token: string,
   repositoryId: number,
   alertNumber: number,
-  githubFetch: typeof fetch = fetch
+  githubFetch: typeof fetch = fetch,
+  trace?: TraceContext
 ): Promise<ProbeDependabotAlertResult> {
   try {
     const response = await githubFetch(
@@ -1336,6 +1340,7 @@ async function probeDependabotAlertStatus(
           Accept: 'application/vnd.github+json',
           'X-GitHub-Api-Version': '2022-11-28',
           'User-Agent': 'cloudflare-security-sync',
+          ...traceHeaders(trace),
         },
       }
     );
@@ -1375,6 +1380,7 @@ async function reconcileWithdrawnDependabotAlerts(
     fetchedSourceIds: ReadonlySet<string>;
     githubFetch?: typeof fetch;
     deadlineAt?: number;
+    trace?: TraceContext;
   }
 ): Promise<number> {
   const providerRepositoryId = String(params.repositoryId);
@@ -1470,7 +1476,8 @@ async function reconcileWithdrawnDependabotAlerts(
       params.token,
       params.repositoryId,
       alertNumber,
-      params.githubFetch
+      params.githubFetch,
+      params.trace
     );
     if (probe.status === 'stop') {
       console.warn('Stopping withdrawn Dependabot alert reconciliation after GitHub error', {
@@ -2440,6 +2447,8 @@ export async function syncOwner(params: {
    * first GitHub read, so a disabled or stale no-op never needs egress configuration.
    */
   githubEgress?: () => Promise<GitHubEgressFetch | null>;
+  /** Validated W3C trace context to forward to outbound GitHub reads. */
+  trace?: TraceContext;
 }): Promise<SyncResult> {
   const { db: database, gitTokenService, owner, runId, actor, repoFullName } = params;
   const trigger = params.trigger ?? 'scheduled';
@@ -2661,6 +2670,7 @@ export async function syncOwner(params: {
       repo_ref: repoRef,
       remainingBudgetMs,
       chunkIndex,
+      ...traceLogFields(params.trace),
     });
 
     try {
@@ -2679,6 +2689,7 @@ export async function syncOwner(params: {
         notificationRecipientUserIds,
         autoAnalysisEnabledAt: config.autoAnalysisEnabledAt,
         githubEgress: params.githubEgress,
+        trace: params.trace,
         deadlineAt,
         alreadyProcessedSourceIds: resumedPartialRepo
           ? new Set(resumedPartialRepo.processedSourceIds)
@@ -2757,6 +2768,7 @@ export async function syncOwner(params: {
       console.error(`Failed to sync repo ${repoRef}`, {
         repo_ref: repoRef,
         ...errorClass(error),
+        ...traceLogFields(params.trace),
       });
       if (!firstError && error instanceof Error) {
         firstError = error;
@@ -2773,6 +2785,7 @@ export async function syncOwner(params: {
         outcome,
         remainingBudgetMs,
         chunkIndex,
+        ...traceLogFields(params.trace),
       });
     }
   }
@@ -2800,6 +2813,7 @@ export async function syncOwner(params: {
         chunkIndex,
         noProgressChunks,
         stoppedForNoProgress,
+        ...traceLogFields(params.trace),
       });
     }
 
@@ -3016,6 +3030,7 @@ export async function syncOwner(params: {
     staleRepos: totalResult.staleRepos.map(redactedRepoRef),
     missingSelectedRepos: config.missingSelectedRepoCount,
     durationMs: Date.now() - startTime,
+    ...traceLogFields(params.trace),
   };
 
   if (
@@ -3061,6 +3076,8 @@ async function syncRepo(params: {
   autoAnalysisEnabledAt: string | null;
   /** Resolves this repository's installation-token GitHub route at the first read. */
   githubEgress?: () => Promise<GitHubEgressFetch | null>;
+  /** Validated W3C trace context to forward to outbound GitHub reads. */
+  trace?: TraceContext;
   /** Stops finding processing cleanly at this epoch millisecond. */
   deadlineAt?: number;
   /** Alerts already handled by an earlier partial pass of this repo. */
@@ -3163,6 +3180,7 @@ async function syncRepo(params: {
       startUrl: params.resumeNextPageUrl,
       initialPagesFetched: params.priorPagesFetched,
       alreadyProcessedSourceIds: params.alreadyProcessedSourceIds,
+      trace: params.trace,
     }
   );
 
@@ -3484,6 +3502,7 @@ async function syncRepo(params: {
       ]),
       githubFetch: githubEgress ?? undefined,
       deadlineAt: params.deadlineAt,
+      trace: params.trace,
     });
     if (withdrawnCount > 0) {
       console.info(`Closed ${withdrawnCount} withdrawn Dependabot finding(s)`, {

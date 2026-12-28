@@ -253,7 +253,7 @@ export function stsSsoAuthority(
           brokerProof,
           options
         );
-        if (options.signal?.aborted === true) return { outcome: 'retry' };
+        if (Boolean(options.signal?.aborted)) return { outcome: 'retry' };
         if (domainSet !== null && !domainSet.has(normalized.data)) {
           return { outcome: 'not_found' };
         }

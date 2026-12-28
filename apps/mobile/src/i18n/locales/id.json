@@ -1003,7 +1003,18 @@
       "description": "Jalankan tinjauan sebagian repositori dengan model, tingkat penalaran, atau keduanya yang berbeda.",
       "defaultModel": "Menggunakan model bawaan",
       "resetLabel": "Atur ulang model untuk {{repository}}",
-      "changeHint": "Membuka pemilih model"
+      "changeHint": "Membuka pemilih model",
+      "addButton": "Tambah penimpaan repositori",
+      "addTitle": "Tambahkan penimpaan repositori",
+      "emptyTitle": "Belum ada penimpaan per repositori",
+      "emptyDescription": "Setiap repositori menggunakan model bawaan. Tambahkan repositori untuk menimpa model atau upaya berpikirnya.",
+      "allRepositoriesAdded": "Tidak ada repositori tersisa untuk ditambahkan",
+      "allRepositoriesAddedDescription": "Semua repositori yang tersedia sudah memiliki penimpaan model.",
+      "outsideScopeBadge": "Di luar cakupan tinjauan otomatis",
+      "outsideScopeNote": "Repositori ini tidak ditinjau secara otomatis. Setelan tersimpannya tetap di sini dan berlaku lagi saat repositori ini kembali ke cakupan tinjauan.",
+      "unavailableBadge": "Tidak ada dalam daftar repositori",
+      "unavailableNote": "Repositori ini tidak ada dalam daftar repositori saat ini. Setelan tersimpannya tetap di sini dan berlaku lagi saat penyedia mencantumkannya kembali.",
+      "removeLabel": "Hapus penimpaan untuk {{repository}}"
     },
     "analytics": {
       "title": "Analitik",

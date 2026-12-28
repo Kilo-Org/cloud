@@ -1006,7 +1006,18 @@
       "description": "Voer de reviews van sommige repositories uit met een ander model, een andere denkinspanning of beide.",
       "defaultModel": "Gebruikt het standaardmodel",
       "resetLabel": "Model voor {{repository}} resetten",
-      "changeHint": "Opent de modelkiezer"
+      "changeHint": "Opent de modelkiezer",
+      "addButton": "Repository-overschrijving toevoegen",
+      "addTitle": "Een repository-overschrijving toevoegen",
+      "emptyTitle": "Nog geen overschrijvingen per repository",
+      "emptyDescription": "Elke repository gebruikt het standaardmodel. Voeg een repository toe om het model of de denkinspanning ervan te overschrijven.",
+      "allRepositoriesAdded": "Geen repositories meer om toe te voegen",
+      "allRepositoriesAddedDescription": "Elke beschikbare repository heeft al een modeloverschrijving.",
+      "outsideScopeBadge": "Buiten het bereik van automatische reviews",
+      "outsideScopeNote": "Deze repository wordt niet automatisch beoordeeld. De opgeslagen instellingen blijven hier staan en worden opnieuw toegepast wanneer de repository weer in het beoordelingsbereik valt.",
+      "unavailableBadge": "Niet in de repositorylijst",
+      "unavailableNote": "Deze repository staat niet in de huidige repositorylijst. De opgeslagen instellingen blijven hier staan en worden opnieuw toegepast wanneer de provider de repository weer vermeldt.",
+      "removeLabel": "Overschrijving voor {{repository}} verwijderen"
     },
     "analytics": {
       "title": "Statistieken",

@@ -978,7 +978,18 @@
       "description": "Execute as revisões de alguns repositórios com outro modelo, outro esforço de raciocínio ou ambos.",
       "defaultModel": "Usa o modelo padrão",
       "resetLabel": "Redefinir o modelo de {{repository}}",
-      "changeHint": "Abre o seletor de modelos"
+      "changeHint": "Abre o seletor de modelos",
+      "addButton": "Adicionar substituição por repositório",
+      "addTitle": "Adicionar substituição de repositório",
+      "emptyTitle": "Ainda não há substituições por repositório",
+      "emptyDescription": "Todos os repositórios usam o modelo padrão. Adicione um repositório para substituir o modelo ou o esforço de raciocínio dele.",
+      "allRepositoriesAdded": "Não há mais repositórios para adicionar",
+      "allRepositoriesAddedDescription": "Todo repositório disponível já tem uma substituição de modelo.",
+      "outsideScopeBadge": "Fora do escopo de revisão automática",
+      "outsideScopeNote": "Este repositório não é revisado automaticamente. As configurações salvas permanecem aqui e voltam a ser aplicadas quando ele retornar ao escopo de revisão.",
+      "unavailableBadge": "Não está na lista de repositórios",
+      "unavailableNote": "Este repositório não está na lista atual de repositórios. As configurações salvas permanecem aqui e voltam a ser aplicadas quando o provedor o listar novamente.",
+      "removeLabel": "Remover substituição para {{repository}}"
     },
     "analytics": {
       "title": "Estatísticas",

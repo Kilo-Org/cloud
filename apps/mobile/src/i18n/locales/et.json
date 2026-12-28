@@ -1568,7 +1568,18 @@
       "description": "Käivita mõne hoidla ülevaatused teise mudeli, mõtlemistaseme või mõlemaga.",
       "defaultModel": "Kasutab vaikemudelit",
       "resetLabel": "Lähtesta hoidla {{repository}} mudel",
-      "changeHint": "Avab mudelivalija"
+      "changeHint": "Avab mudelivalija",
+      "addButton": "Lisa hoidla ülekirjutus",
+      "addTitle": "Lisa hoidla ülekirjutus",
+      "emptyTitle": "Hoidlapõhiseid ülekirjutusi veel pole",
+      "emptyDescription": "Iga hoidla kasutab vaikemudelit. Lisa hoidla, et selle mudelit või mõtlemise pingutust üle kirjutada.",
+      "allRepositoriesAdded": "Pole enam hoidlaid, mida lisada",
+      "allRepositoriesAddedDescription": "Kõigil saadaolevatel hoidlatel on juba mudeli ülekirjutus.",
+      "outsideScopeBadge": "Väljaspool automaatse ülevaatuse ulatust",
+      "outsideScopeNote": "Seda hoidlat ei vaadata automaatselt üle. Selle salvestatud seaded jäävad siia ja rakenduvad uuesti, kui see naaseb ülevaatuse ulatusse.",
+      "unavailableBadge": "Pole hoidlate loendis",
+      "unavailableNote": "See hoidla pole praeguses hoidlate loendis. Selle salvestatud seaded jäävad siia ja rakenduvad uuesti, kui teenusepakkuja selle uuesti loendisse lisab.",
+      "removeLabel": "Eemalda {{repository}} ülekirjutus"
     },
     "analytics": {
       "title": "Analüütika",

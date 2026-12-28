@@ -1568,7 +1568,18 @@
       "description": "Gudanar da bitar wasu ma'ajiyoyi da samfuri daban, matakin tunani daban, ko duka biyun.",
       "defaultModel": "Yana amfani da samfurin asali",
       "resetLabel": "Sake saita samfuri na {{repository}}",
-      "changeHint": "Yana buɗe mai zaɓin samfuri"
+      "changeHint": "Yana buɗe mai zaɓin samfuri",
+      "addButton": "Ƙara maye gurbin ma'ajiya",
+      "addTitle": "Ƙara maye gurbin ma'ajiya",
+      "emptyTitle": "Babu maye gurbi na kowane ma'ajiya tukuna",
+      "emptyDescription": "Kowace ma'ajiya tana amfani da samfurin tsoho. Ƙara ma'ajiya don maye gurbin samfurinta ko ƙoƙarin tunaninta.",
+      "allRepositoriesAdded": "Babu sauran ma'ajiyoyin da za a ƙara",
+      "allRepositoriesAddedDescription": "Kowace ma'ajiyar da ke akwai tana da maye gurbin samfuri tuni.",
+      "outsideScopeBadge": "Bayan iyakar bita ta atomatik",
+      "outsideScopeNote": "Ba a yin bitar wannan ma'ajiya ta atomatik. Saitunanta da aka adana suna zama a nan kuma za su sake aiki idan ta dawo cikin iyakar bita.",
+      "unavailableBadge": "Ba ta cikin jerin ma'ajiyoyi",
+      "unavailableNote": "Wannan ma'ajiya ba ta cikin jerin ma'ajiyoyin na yanzu. Saitunanta da aka adana suna zama a nan kuma za su sake aiki idan mai bayarwa ya sake jera ta.",
+      "removeLabel": "Cire maye gurbin {{repository}}"
     },
     "analytics": {
       "title": "Nazari",

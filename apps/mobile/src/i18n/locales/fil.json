@@ -1568,7 +1568,18 @@
       "description": "Patakbuhin ang pagsusuri ng ilang repositoryo sa ibang modelo, antas ng pag-iisip, o pareho.",
       "defaultModel": "Gumagamit ng default na modelo",
       "resetLabel": "I-reset ang modelo para sa {{repository}}",
-      "changeHint": "Binubuksan ang pagpili ng modelo"
+      "changeHint": "Binubuksan ang pagpili ng modelo",
+      "addButton": "Magdagdag ng override sa repository",
+      "addTitle": "Magdagdag ng override para sa repository",
+      "emptyTitle": "Wala pang override para sa bawat repository",
+      "emptyDescription": "Ginagamit ng bawat repository ang default na modelo. Magdagdag ng repository para i-override ang modelo o pagsisikap sa pag-iisip nito.",
+      "allRepositoriesAdded": "Wala nang repository na maaaring idagdag",
+      "allRepositoriesAddedDescription": "May override na ng modelo ang bawat magagamit na repository.",
+      "outsideScopeBadge": "Labas sa saklaw ng awtomatikong pagsusuri",
+      "outsideScopeNote": "Hindi awtomatikong sinusuri ang repository na ito. Mananatili rito ang mga naka-save na setting nito at mag-aapply muli kapag bumalik ito sa saklaw ng pagsusuri.",
+      "unavailableBadge": "Wala sa listahan ng repository",
+      "unavailableNote": "Wala ang repository na ito sa kasalukuyang listahan ng repository. Mananatili rito ang mga naka-save na setting nito at mag-aapply muli kapag isinama ulit ito ng provider sa listahan.",
+      "removeLabel": "Alisin ang override para sa {{repository}}"
     },
     "analytics": {
       "title": "Analitika",

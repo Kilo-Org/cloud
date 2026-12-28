@@ -1568,7 +1568,18 @@
       "description": "Whakahaerehia ngā arotake o ētahi pūranga waehere mā tētahi atu tauira, mā tētahi atu kaha whakaaro, mā ngā mea e rua rānei.",
       "defaultModel": "Ka whakamahi i te tauira taunoa",
       "resetLabel": "Tautuhia anō te tauira mō {{repository}}",
-      "changeHint": "Ka whakatuwhera i te pūkōwhiri tauira"
+      "changeHint": "Ka whakatuwhera i te pūkōwhiri tauira",
+      "addButton": "Tāpiri whakakapinga mō te pūranga",
+      "addTitle": "Tāpiritia he whakakapinga mō tētahi pūranga",
+      "emptyTitle": "Kāore anō he whakakapinga mō ia pūranga",
+      "emptyDescription": "Ka whakamahia e ia pūranga te tauira taunoa. Tāpirihia he pūranga hei whakakapi i tōna tauira, i tōna kaha whakaaro rānei.",
+      "allRepositoriesAdded": "Kāore he pūranga e toe ana hei tāpiri",
+      "allRepositoriesAddedDescription": "Kua whai whakakapinga tauira kē ia pūranga e wātea ana.",
+      "outsideScopeBadge": "Kei waho i te awhe arotake aunoa",
+      "outsideScopeNote": "Kāore tēnei pūranga e arotakehia aunoatia. Ka noho tonu ana tautuhinga kua tiakina ki konei, ā, ka whakamahia anō ina hoki mai ki te awhe arotake.",
+      "unavailableBadge": "Kāore i te rārangi pūranga",
+      "unavailableNote": "Kāore tēnei pūranga i te rārangi pūranga o nāianei. Ka noho tonu ana tautuhinga kua tiakina ki konei, ā, ka whakamahia anō ina whakauru anō te kaiwhakarato i a ia ki te rārangi.",
+      "removeLabel": "Tangohia te whakakapinga mō {{repository}}"
     },
     "analytics": {
       "title": "Ngā tātaritanga",

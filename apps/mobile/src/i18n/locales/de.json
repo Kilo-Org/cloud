@@ -1006,7 +1006,18 @@
       "description": "Führe Reviews einzelner Code-Repositories mit einem anderen Modell, einem anderen Denkaufwand oder beidem aus.",
       "defaultModel": "Verwendet das Standardmodell",
       "resetLabel": "Modell für {{repository}} zurücksetzen",
-      "changeHint": "Öffnet die Modellauswahl"
+      "changeHint": "Öffnet die Modellauswahl",
+      "addButton": "Repository-Überschreibung hinzufügen",
+      "addTitle": "Repository-Überschreibung hinzufügen",
+      "emptyTitle": "Noch keine Überschreibungen pro Repository",
+      "emptyDescription": "Jedes Repository verwendet das Standardmodell. Füge ein Repository hinzu, um dessen Modell oder Denkaufwand zu überschreiben.",
+      "allRepositoriesAdded": "Keine Repositories mehr zum Hinzufügen",
+      "allRepositoriesAddedDescription": "Für jedes verfügbare Repository ist bereits eine Modell-Überschreibung vorhanden.",
+      "outsideScopeBadge": "Außerhalb des automatischen Prüfbereichs",
+      "outsideScopeNote": "Dieses Repository wird nicht automatisch geprüft. Seine gespeicherten Einstellungen bleiben hier erhalten und gelten wieder, wenn es in den Prüfbereich zurückkehrt.",
+      "unavailableBadge": "Nicht in der Repository-Liste",
+      "unavailableNote": "Dieses Repository ist nicht in der aktuellen Repository-Liste. Seine gespeicherten Einstellungen bleiben hier erhalten und gelten wieder, wenn der Anbieter es erneut auflistet.",
+      "removeLabel": "Überschreibung für {{repository}} entfernen"
     },
     "analytics": {
       "title": "Analysen",

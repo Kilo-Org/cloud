@@ -1597,7 +1597,18 @@
       "description": "Fes servir un altre model, un altre esforç de raonament o tots dos per a les revisions d'alguns repositoris.",
       "defaultModel": "Fa servir el model predeterminat",
       "resetLabel": "Restableix el model de {{repository}}",
-      "changeHint": "Obre el selector de models"
+      "changeHint": "Obre el selector de models",
+      "addButton": "Afegeix una sobreescriptura del repositori",
+      "addTitle": "Afegeix una substitució de repositori",
+      "emptyTitle": "Encara no hi ha sobreescriptures per repositori",
+      "emptyDescription": "Tots els repositoris utilitzen el model predeterminat. Afegeix un repositori per sobreescriure'n el model o l'esforç de raonament.",
+      "allRepositoriesAdded": "No queden repositoris per afegir",
+      "allRepositoriesAddedDescription": "Tots els repositoris disponibles ja tenen una sobreescriptura del model.",
+      "outsideScopeBadge": "Fora de l'abast de la revisió automàtica",
+      "outsideScopeNote": "Aquest repositori no es revisa automàticament. La seva configuració desada es manté aquí i es torna a aplicar quan torna a l'abast de la revisió.",
+      "unavailableBadge": "No és a la llista de repositoris",
+      "unavailableNote": "Aquest repositori no és a la llista actual de repositoris. La seva configuració desada es manté aquí i es torna a aplicar quan el proveïdor el torna a incloure a la llista.",
+      "removeLabel": "Elimina la sobreescriptura de {{repository}}"
     },
     "analytics": {
       "title": "Analítica",

@@ -1626,7 +1626,18 @@
       "description": "Preglede nekaterih skladišč izvajaj z drugim modelom, stopnjo razmišljanja ali obojim.",
       "defaultModel": "Uporablja privzeti model",
       "resetLabel": "Ponastavi model za {{repository}}",
-      "changeHint": "Odpre izbirnik modela"
+      "changeHint": "Odpre izbirnik modela",
+      "addButton": "Dodaj preglasitev skladišča",
+      "addTitle": "Dodaj prepis za skladišče",
+      "emptyTitle": "Za zdaj ni preglasitev po skladiščih",
+      "emptyDescription": "Vsako skladišče uporablja privzeti model. Dodaj skladišče, da preglasiš njegov model ali stopnjo razmišljanja.",
+      "allRepositoriesAdded": "Ni več skladišč za dodajanje",
+      "allRepositoriesAddedDescription": "Vsako razpoložljivo skladišče že ima preglasitev modela.",
+      "outsideScopeBadge": "Zunaj obsega samodejnega pregleda",
+      "outsideScopeNote": "To skladišče se ne pregleduje samodejno. Njegove shranjene nastavitve ostanejo tukaj in se znova uporabijo, ko se vrne v obseg pregleda.",
+      "unavailableBadge": "Ni na seznamu skladišč",
+      "unavailableNote": "To skladišče ni na trenutnem seznamu skladišč. Njegove shranjene nastavitve ostanejo tukaj in se znova uporabijo, ko ga ponudnik znova uvrsti na seznam.",
+      "removeLabel": "Odstrani preglasitev za {{repository}}"
     },
     "analytics": {
       "title": "Analitika",

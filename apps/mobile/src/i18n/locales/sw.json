@@ -1568,7 +1568,18 @@
       "description": "Endesha ukaguzi wa hazina zingine kwa modeli tofauti, juhudi tofauti za kufikiri, au zote mbili.",
       "defaultModel": "Hutumia modeli chaguo-msingi",
       "resetLabel": "Weka upya modeli ya {{repository}}",
-      "changeHint": "Hufungua kichaguzi cha modeli"
+      "changeHint": "Hufungua kichaguzi cha modeli",
+      "addButton": "Ongeza ubadilishaji wa hazina",
+      "addTitle": "Ongeza ubadilishaji maalum wa hazina",
+      "emptyTitle": "Bado hakuna ubadilishaji wa kila hazina",
+      "emptyDescription": "Kila hazina hutumia modeli chaguo-msingi. Ongeza hazina ili ubadilishe modeli yake au kiwango cha kufikiri.",
+      "allRepositoriesAdded": "Hakuna hazina zilizosalia kuongeza",
+      "allRepositoriesAddedDescription": "Kila hazina inayopatikana tayari ina ubadilishaji wa modeli.",
+      "outsideScopeBadge": "Nje ya wigo wa ukaguzi wa kiotomatiki",
+      "outsideScopeNote": "Hazina hii haikaguliwi kiotomatiki. Mipangilio yake iliyohifadhiwa hubaki hapa na itatumika tena itakaporejea kwenye wigo wa ukaguzi.",
+      "unavailableBadge": "Haipo katika orodha ya hazina",
+      "unavailableNote": "Hazina hii haipo katika orodha ya sasa ya hazina. Mipangilio yake iliyohifadhiwa hubaki hapa na itatumika tena mtoa huduma atakapoiorodhesha tena.",
+      "removeLabel": "Ondoa ubadilishaji wa {{repository}}"
     },
     "analytics": {
       "title": "Takwimu",

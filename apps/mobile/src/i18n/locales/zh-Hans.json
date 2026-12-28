@@ -1003,7 +1003,18 @@
       "description": "让部分仓库的审查使用不同的模型、思考强度或两者兼有。",
       "defaultModel": "使用默认模型",
       "resetLabel": "重置 {{repository}} 的模型",
-      "changeHint": "打开模型选择器"
+      "changeHint": "打开模型选择器",
+      "addButton": "添加仓库覆盖设置",
+      "addTitle": "添加仓库覆盖设置",
+      "emptyTitle": "尚无按仓库的覆盖设置",
+      "emptyDescription": "所有仓库均使用默认模型。添加仓库以覆盖其模型或思考强度。",
+      "allRepositoriesAdded": "没有可添加的仓库了",
+      "allRepositoriesAddedDescription": "每个可用仓库都已设置模型覆盖。",
+      "outsideScopeBadge": "不在自动审查范围内",
+      "outsideScopeNote": "此仓库不会被自动审查。其已保存的设置会保留在此处，并在其重新进入审查范围时再次生效。",
+      "unavailableBadge": "不在仓库列表中",
+      "unavailableNote": "此仓库不在当前仓库列表中。其已保存的设置会保留在此处，并在提供方再次列出它时再次生效。",
+      "removeLabel": "移除 {{repository}} 的覆盖设置"
     },
     "analytics": {
       "title": "分析",

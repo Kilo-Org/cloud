@@ -1568,7 +1568,18 @@
       "description": "Usa outro modelo, outro nivel de razoamento ou ambos nas revisións dalgúns repositorios.",
       "defaultModel": "Usa o modelo predeterminado",
       "resetLabel": "Restablecer o modelo de {{repository}}",
-      "changeHint": "Abre o selector de modelos"
+      "changeHint": "Abre o selector de modelos",
+      "addButton": "Engadir unha substitución de repositorio",
+      "addTitle": "Engadir unha substitución de repositorio",
+      "emptyTitle": "Aínda non hai substitucións por repositorio",
+      "emptyDescription": "Todos os repositorios usan o modelo predeterminado. Engade un repositorio para substituír o seu modelo ou o seu esforzo de pensamento.",
+      "allRepositoriesAdded": "Non quedan repositorios por engadir",
+      "allRepositoriesAddedDescription": "Todos os repositorios dispoñibles xa teñen unha substitución de modelo.",
+      "outsideScopeBadge": "Fóra do ámbito de revisión automática",
+      "outsideScopeNote": "Este repositorio non se revisa automaticamente. A súa configuración gardada permanece aquí e aplícase de novo cando volva ao ámbito de revisión.",
+      "unavailableBadge": "Non está na lista de repositorios",
+      "unavailableNote": "Este repositorio non está na lista actual de repositorios. A súa configuración gardada permanece aquí e aplícase de novo cando o provedor o volva listar.",
+      "removeLabel": "Eliminar a substitución de {{repository}}"
     },
     "analytics": {
       "title": "Analítica",

@@ -1626,7 +1626,18 @@
       "description": "Kontroly niektorých repozitárov spúšťajte s iným modelom, intenzitou uvažovania alebo oboma.",
       "defaultModel": "Používa predvolený model",
       "resetLabel": "Obnoviť model pre {{repository}}",
-      "changeHint": "Otvorí výber modelu"
+      "changeHint": "Otvorí výber modelu",
+      "addButton": "Pridať prepísanie pre repozitár",
+      "addTitle": "Pridať prepis pre repozitár",
+      "emptyTitle": "Zatiaľ žiadne prepísania pre jednotlivé repozitáre",
+      "emptyDescription": "Každý repozitár používa predvolený model. Pridajte repozitár, aby ste prepísali jeho model alebo úroveň premýšľania.",
+      "allRepositoriesAdded": "Žiadne ďalšie repozitáre na pridanie",
+      "allRepositoriesAddedDescription": "Každý dostupný repozitár už má prepísanie modelu.",
+      "outsideScopeBadge": "Mimo rozsahu automatickej kontroly",
+      "outsideScopeNote": "Tento repozitár sa nekontroluje automaticky. Jeho uložené nastavenia zostanú tu a znova sa použijú, keď sa vráti do rozsahu kontroly.",
+      "unavailableBadge": "Nie je v zozname repozitárov",
+      "unavailableNote": "Tento repozitár nie je v aktuálnom zozname repozitárov. Jeho uložené nastavenia zostanú tu a znova sa použijú, keď ho poskytovateľ znova uvedie v zozname.",
+      "removeLabel": "Odstrániť prepísanie pre {{repository}}"
     },
     "analytics": {
       "title": "Analytika",

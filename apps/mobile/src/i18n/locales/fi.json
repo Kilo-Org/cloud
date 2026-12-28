@@ -1568,7 +1568,18 @@
       "description": "Käytä joidenkin koodivarastojen katselmoinneissa eri mallia, päättelytasoa tai molempia.",
       "defaultModel": "Käyttää oletusmallia",
       "resetLabel": "Palauta koodivaraston {{repository}} malli",
-      "changeHint": "Avaa mallin valinnan"
+      "changeHint": "Avaa mallin valinnan",
+      "addButton": "Lisää koodivarastokohtainen ohitus",
+      "addTitle": "Lisää koodivarastokohtainen ohitus",
+      "emptyTitle": "Ei vielä koodivarastokohtaisia ohituksia",
+      "emptyDescription": "Jokainen koodivarasto käyttää oletusmallia. Lisää koodivarasto ohittaaksesi sen mallin tai ajattelupanostuksen.",
+      "allRepositoriesAdded": "Ei lisättäviä koodivarastoja",
+      "allRepositoriesAddedDescription": "Jokaisella saatavilla olevalla koodivarastolla on jo mallin ohitus.",
+      "outsideScopeBadge": "Automaattisen katselmoinnin ulkopuolella",
+      "outsideScopeNote": "Tätä koodivarastoa ei katselmoida automaattisesti. Sen tallennetut asetukset säilyvät täällä, ja ne tulevat taas voimaan, kun se palaa katselmoinnin piiriin.",
+      "unavailableBadge": "Ei koodivarastoluettelossa",
+      "unavailableNote": "Tämä koodivarasto ei ole nykyisessä koodivarastoluettelossa. Sen tallennetut asetukset säilyvät täällä, ja ne tulevat taas voimaan, kun palveluntarjoaja listaa sen uudelleen.",
+      "removeLabel": "Poista ohitus koodivarastolle {{repository}}"
     },
     "analytics": {
       "title": "Analytiikka",

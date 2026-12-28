@@ -1684,7 +1684,18 @@
       "description": "Rhedwch adolygiadau rhai ystorfeydd ar fodel gwahanol, ymdrech feddwl wahanol, neu'r ddau.",
       "defaultModel": "Yn defnyddio'r model rhagosodedig",
       "resetLabel": "Ailosod y model ar gyfer {{repository}}",
-      "changeHint": "Yn agor y dewisydd modelau"
+      "changeHint": "Yn agor y dewisydd modelau",
+      "addButton": "Ychwanegu diystyriad ystorfa",
+      "addTitle": "Ychwanegu diystyriad ystorfa",
+      "emptyTitle": "Dim diystyriadau fesul ystorfa eto",
+      "emptyDescription": "Mae pob ystorfa yn defnyddio'r model rhagosodedig. Ychwanegwch ystorfa i ddiystyru ei model neu ei ymdrech feddwl.",
+      "allRepositoriesAdded": "Nid oes unrhyw ystorfeydd ar ôl i'w hychwanegu",
+      "allRepositoriesAddedDescription": "Mae gan bob ystorfa sydd ar gael ddiystyriad model yn barod.",
+      "outsideScopeBadge": "Y tu allan i gwmpas yr adolygiad awtomatig",
+      "outsideScopeNote": "Nid yw'r ystorfa hon yn cael ei hadolygu'n awtomatig. Mae ei gosodiadau sydd wedi'u cadw yn aros yma ac yn cael eu cymhwyso eto pan fydd yn dychwelyd i gwmpas yr adolygiad.",
+      "unavailableBadge": "Nid yw yn y rhestr ystorfeydd",
+      "unavailableNote": "Nid yw'r ystorfa hon yn y rhestr ystorfeydd gyfredol. Mae ei gosodiadau sydd wedi'u cadw yn aros yma ac yn cael eu cymhwyso eto pan fydd y darparwr yn ei rhestru eto.",
+      "removeLabel": "Tynnu diystyriad ar gyfer {{repository}}"
     },
     "analytics": {
       "title": "Dadansoddeg",

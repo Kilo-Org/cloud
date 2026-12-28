@@ -307,6 +307,13 @@ export function redirectSystemPath({
     if (profilePickerRoute) {
       return profilePickerRoute;
     }
+    // Dev-only per-repository model overrides states
+    // (`dev/repository-model-overrides-fixture/<empty|happy|outside-scope|all-mode|add-picker>`).
+    const repositoryModelOverridesFixture =
+      /(?:^|\/)dev\/repository-model-overrides-fixture\/([a-z-]+)\/?$/.exec(path);
+    if (repositoryModelOverridesFixture) {
+      return `/(auth)/repository-model-overrides-fixture?state=${repositoryModelOverridesFixture[1]}`;
+    }
     // Dev-only Buy credits rows against fixed store answers
     // (`dev/credits-pack-prices-fixture/<priced|partly-priced|priced-expiring|completing|unresolved|legacy-unresolved|refused-unresolved|waiting|pending|failed>`).
     const creditsPackPrices =

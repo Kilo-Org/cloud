@@ -1568,7 +1568,18 @@
       "description": "Kouri revizyon kèk depo sou yon lòt modèl, yon lòt efò refleksyon, oswa tou de.",
       "defaultModel": "Itilize modèl pa defo a",
       "resetLabel": "Reyinisyalize modèl pou {{repository}}",
-      "changeHint": "Ouvri seleksyonè modèl la"
+      "changeHint": "Ouvri seleksyonè modèl la",
+      "addButton": "Ajoute yon ranplasman pou depo",
+      "addTitle": "Ajoute yon ranplasman pou depo a",
+      "emptyTitle": "Pa gen okenn ranplasman pou chak depo ankò",
+      "emptyDescription": "Chak depo sèvi ak modèl pa defo a. Ajoute yon depo pou ranplase modèl li oswa efò panse li.",
+      "allRepositoriesAdded": "Pa gen depo ki rete pou ajoute",
+      "allRepositoriesAddedDescription": "Chak depo ki disponib deja gen yon ranplasman modèl.",
+      "outsideScopeBadge": "Deyò nan domèn revizyon otomatik la",
+      "outsideScopeNote": "Depo sa a pa revize otomatikman. Paramèt li ki anrejistre yo rete isit la epi yo ap aplike ankò lè li retounen nan domèn revizyon an.",
+      "unavailableBadge": "Pa nan lis depo yo",
+      "unavailableNote": "Depo sa a pa nan lis depo aktyèl la. Paramèt li ki anrejistre yo rete isit la epi yo ap aplike ankò lè founisè a mete li sou lis la ankò.",
+      "removeLabel": "Retire ranplasman pou {{repository}}"
     },
     "analytics": {
       "title": "Estatistik",

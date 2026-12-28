@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- one mounted suite covers labels, picker wiring and lookup work */
 
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
-import { type ComponentProps, createElement } from 'react';
+import { type ComponentProps, createElement, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -13,15 +13,107 @@ import { type OverridableRepository, RepositoryModelOverrides } from './reposito
 const state = vi.hoisted(() => ({
   openModelPicker: vi.fn(),
   pushOnce: vi.fn(),
+  keyboardDismiss: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   View: 'View',
+  Keyboard: { dismiss: state.keyboardDismiss },
 }));
 vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
 vi.mock('@/components/ui/row-group', () => ({ RowGroup: 'RowGroup' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
+vi.mock('@/components/ui/button', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    Button: (props: {
+      accessibilityLabel?: string;
+      disabled?: boolean;
+      onPress?: () => void;
+      children?: ReactNode;
+    }) =>
+      create(
+        'Pressable',
+        {
+          accessibilityLabel: props.accessibilityLabel,
+          disabled: props.disabled,
+          onPress: props.onPress,
+        },
+        props.children
+      ),
+  };
+});
+vi.mock('@rn-primitives/portal', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    Portal: (props: { children?: ReactNode }) => create('Portal', null, props.children),
+  };
+});
+vi.mock('@/components/agents/session-page-sheet', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    SessionPageSheet: (props: { visible?: boolean; children?: ReactNode }) =>
+      props.visible === false ? null : create('SessionPageSheet', null, props.children),
+  };
+});
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('@/components/ui/search-field', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    SearchField: (props: {
+      onChangeText?: (text: string) => void;
+      accessibilityLabel?: string;
+      placeholder?: string;
+      hasText?: boolean;
+    }) => create('SearchField', props),
+  };
+});
+vi.mock('@/components/ui/choice-row', async () => {
+  const { createElement: create } = await import('react');
+  return {
+    ChoiceRow: (props: {
+      accessibleName?: string;
+      children?: ReactNode;
+      onPress?: () => void;
+      disabled?: boolean;
+    }) =>
+      create(
+        'Pressable',
+        {
+          accessibilityLabel: props.accessibleName,
+          onPress: props.onPress,
+          disabled: props.disabled,
+        },
+        props.children
+      ),
+  };
+});
+vi.mock('@shopify/flash-list', async () => {
+  const { createElement: create, forwardRef, useImperativeHandle } = await import('react');
+  return {
+    FlashList: forwardRef(function FlashListStub(
+      props: {
+        data?: unknown[];
+        renderItem?: (info: { item: unknown; index: number }) => ReactNode;
+      },
+      ref: Ref<unknown>
+    ) {
+      useImperativeHandle(ref, () => ({ scrollToOffset: () => undefined }), []);
+      const data = props.data ?? [];
+      return create(
+        'FlashList',
+        props,
+        data.map((item, index) =>
+          create('FlashListItem', { key: index }, props.renderItem?.({ item, index }))
+        )
+      );
+    }),
+  };
+});
+vi.mock('@/lib/screen-insets', () => ({
+  useDetailScreenBottomPadding: () => 16,
+}));
 vi.mock('@/lib/a11y/tap-target', () => ({
   LINE_ACTION_BOX_CLASS: 'line-action',
   LINE_ACTION_HIT_SLOP: {},
@@ -48,6 +140,7 @@ const REPOSITORIES: OverridableRepository[] = [
   { id: 1, fullName: 'acme/api' },
   { id: '2', fullName: 'acme/web' },
   { id: 3, fullName: 'acme/docs' },
+  { id: 4, fullName: 'acme/Café' },
 ];
 
 const MODELS = [
@@ -64,6 +157,9 @@ const onRemove = vi.fn<(repositoryId: number | string) => void>();
 const defaultProps: Props = {
   repositories: REPOSITORIES,
   overrides: [],
+  selectedRepositoryIds: [1, '2', 3, 4],
+  reviewAllRepositories: false,
+  repositoriesLoaded: true,
   defaultModelSlug: 'anthropic/claude-sonnet-4',
   models: MODELS,
   modelsLoading: false,
@@ -85,21 +181,36 @@ function renderComponent(props: Partial<Props> = {}) {
   return ref.current;
 }
 
-function rowPressable(renderer: TestRenderer.ReactTestRenderer, fullName: string) {
-  const nodes = renderer.root
+function rowPressableOrUndefined(renderer: TestRenderer.ReactTestRenderer, fullName: string) {
+  return renderer.root
     .findAllByType('Pressable')
-    .filter(
-      node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === fullName
-    );
-  const node = nodes[0];
-  if (nodes.length !== 1 || !node) {
-    throw new Error(`expected one row pressable for ${fullName}, found ${nodes.length}`);
+    .find(node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === fullName);
+}
+
+function rowPressable(renderer: TestRenderer.ReactTestRenderer, fullName: string) {
+  const node = rowPressableOrUndefined(renderer, fullName);
+  if (!node) {
+    throw new Error(`expected one row pressable for ${fullName}`);
   }
   return node;
 }
 
 function resetPressable(renderer: TestRenderer.ReactTestRenderer, repository: string) {
   const label = i18n.t('codeReviewer.repoModels.resetLabel', { repository });
+  return renderer.root
+    .findAllByType('Pressable')
+    .find(node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === label);
+}
+
+function removePressable(renderer: TestRenderer.ReactTestRenderer, repository: string) {
+  const label = i18n.t('codeReviewer.repoModels.removeLabel', { repository });
+  return renderer.root
+    .findAllByType('Pressable')
+    .find(node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === label);
+}
+
+function addPressable(renderer: TestRenderer.ReactTestRenderer) {
+  const label = i18n.t('codeReviewer.repoModels.addButton');
   return renderer.root
     .findAllByType('Pressable')
     .find(node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === label);
@@ -112,6 +223,27 @@ function rowModelLine(renderer: TestRenderer.ReactTestRenderer, fullName: string
   return texts[1] ?? '';
 }
 
+function textValues(renderer: TestRenderer.ReactTestRenderer): string[] {
+  return renderer.root
+    .findAllByType('Text')
+    .map(node => node.props.children)
+    .filter((child): child is string => typeof child === 'string');
+}
+
+function sheetData(renderer: TestRenderer.ReactTestRenderer): OverridableRepository[] {
+  const [list] = renderer.root.findAll(node => String(node.type) === 'FlashList');
+  return ((list?.props as { data?: OverridableRepository[] } | undefined)?.data ??
+    []) as OverridableRepository[];
+}
+
+function searchField(renderer: TestRenderer.ReactTestRenderer) {
+  const [field] = renderer.root.findAll(node => String(node.type) === 'SearchField');
+  if (!field) {
+    throw new Error('expected a search field in the add sheet');
+  }
+  return field;
+}
+
 function press(node: TestRenderer.ReactTestInstance) {
   act(() => {
     (node.props as { onPress?: () => void }).onPress?.();
@@ -121,6 +253,7 @@ function press(node: TestRenderer.ReactTestInstance) {
 beforeEach(() => {
   state.openModelPicker.mockClear();
   state.pushOnce.mockClear();
+  state.keyboardDismiss.mockClear();
   onSet.mockClear();
   onRemove.mockClear();
 });
@@ -132,11 +265,13 @@ afterEach(async () => {
 });
 
 describe('RepositoryModelOverrides', () => {
-  it('shows the default model without Reset for an unoverridden repository', () => {
+  it('shows the empty state with an enabled add button when there are no overrides', () => {
     const renderer = renderComponent();
 
-    expect(rowModelLine(renderer, 'acme/api')).toBe(i18n.t('codeReviewer.repoModels.defaultModel'));
-    expect(resetPressable(renderer, 'acme/api')).toBeUndefined();
+    expect(textValues(renderer)).toContain(i18n.t('codeReviewer.repoModels.emptyTitle'));
+    expect(textValues(renderer)).toContain(i18n.t('codeReviewer.repoModels.emptyDescription'));
+    expect(addPressable(renderer)?.props.disabled).toBe(false);
+    expect(rowPressableOrUndefined(renderer, 'acme/api')).toBeUndefined();
   });
 
   it('shows the catalogue label and thinking-effort suffix for an override', () => {
@@ -153,7 +288,7 @@ describe('RepositoryModelOverrides', () => {
 
     expect(rowModelLine(renderer, 'acme/api')).toBe('Claude Sonnet 4 · Effort high');
     expect(resetPressable(renderer, 'acme/api')).toBeDefined();
-    expect(rowModelLine(renderer, 'acme/web')).toBe(i18n.t('codeReviewer.repoModels.defaultModel'));
+    expect(rowPressableOrUndefined(renderer, 'acme/web')).toBeUndefined();
   });
 
   it('localizes Auto model labels, including provider-prefixed ids', async () => {
@@ -214,6 +349,7 @@ describe('RepositoryModelOverrides', () => {
         { id: 1, fullName: 'acme/number-one' },
         { id: '1', fullName: 'acme/string-one' },
       ],
+      selectedRepositoryIds: [1],
       overrides: [
         {
           repositoryId: 1,
@@ -225,29 +361,29 @@ describe('RepositoryModelOverrides', () => {
 
     expect(rowModelLine(renderer, 'acme/number-one')).toBe('Claude Sonnet 4');
     expect(resetPressable(renderer, 'acme/number-one')).toBeDefined();
-    expect(rowModelLine(renderer, 'acme/string-one')).toBe(
-      i18n.t('codeReviewer.repoModels.defaultModel')
-    );
-    expect(resetPressable(renderer, 'acme/string-one')).toBeUndefined();
+    expect(rowPressableOrUndefined(renderer, 'acme/string-one')).toBeUndefined();
   });
 
-  it('returns null for an empty repository list and renders once repositories arrive', () => {
-    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-    act(() => {
-      ref.current = TestRenderer.create(
-        createElement(RepositoryModelOverrides, { ...defaultProps, repositories: [] })
-      );
-    });
-    const renderer = ref.current;
-    if (!renderer) {
-      throw new Error('RepositoryModelOverrides did not mount');
-    }
-    expect(renderer.toJSON()).toBeNull();
+  it('shows the empty state and renders rows once overrides or repositories arrive', () => {
+    const renderer = renderComponent({ repositories: [], overrides: [] });
+    expect(textValues(renderer)).toContain(i18n.t('codeReviewer.repoModels.emptyTitle'));
+    expect(addPressable(renderer)?.props.disabled).toBe(true);
 
     act(() => {
-      renderer.update(createElement(RepositoryModelOverrides, defaultProps));
+      renderer.update(
+        createElement(RepositoryModelOverrides, {
+          ...defaultProps,
+          overrides: [
+            {
+              repositoryId: 1,
+              repoFullName: 'acme/api',
+              modelSlug: 'anthropic/claude-sonnet-4',
+            },
+          ],
+        })
+      );
     });
-    expect(rowModelLine(renderer, 'acme/api')).toBe(i18n.t('codeReviewer.repoModels.defaultModel'));
+    expect(rowModelLine(renderer, 'acme/api')).toBe('Claude Sonnet 4');
   });
 
   it('rebuilds its indexes when overrides or models change', () => {
@@ -298,10 +434,70 @@ describe('RepositoryModelOverrides', () => {
         })
       );
     });
-    expect(rowModelLine(renderer, 'acme/api')).toBe(i18n.t('codeReviewer.repoModels.defaultModel'));
+    expect(rowPressableOrUndefined(renderer, 'acme/api')).toBeUndefined();
     expect(rowModelLine(renderer, 'acme/web')).toBe('New Model Catalogue');
-    expect(resetPressable(renderer, 'acme/api')).toBeUndefined();
     expect(resetPressable(renderer, 'acme/web')).toBeDefined();
+  });
+
+  it('shows outside-scope and unavailable indicators only when the list is known', () => {
+    const overrides: RepositoryModelOverrideInput[] = [
+      { repositoryId: '2', repoFullName: 'acme/old-web', modelSlug: 'anthropic/claude-sonnet-4' },
+      { repositoryId: 99, repoFullName: 'acme/archived', modelSlug: 'anthropic/claude-sonnet-4' },
+    ];
+    const renderer = renderComponent({
+      selectedRepositoryIds: [1],
+      overrides,
+    });
+
+    const knownTexts = textValues(renderer);
+    expect(knownTexts).toContain(i18n.t('codeReviewer.repoModels.outsideScopeBadge'));
+    expect(knownTexts).toContain(i18n.t('codeReviewer.repoModels.outsideScopeNote'));
+    expect(knownTexts).toContain(i18n.t('codeReviewer.repoModels.unavailableBadge'));
+    expect(knownTexts).toContain(i18n.t('codeReviewer.repoModels.unavailableNote'));
+    // Provider current name replaces a stale saved name.
+    expect(rowModelLine(renderer, 'acme/web')).toBe('Claude Sonnet 4');
+
+    act(() => {
+      renderer.update(
+        createElement(RepositoryModelOverrides, {
+          ...defaultProps,
+          selectedRepositoryIds: [1],
+          repositoriesLoaded: false,
+          repositories: [],
+          overrides,
+        })
+      );
+    });
+    const unknownTexts = textValues(renderer);
+    expect(unknownTexts).not.toContain(i18n.t('codeReviewer.repoModels.unavailableBadge'));
+    expect(rowModelLine(renderer, 'acme/archived')).toBe('Claude Sonnet 4');
+  });
+
+  it('treats saved overrides outside the selection as in scope in all-repositories mode', () => {
+    const renderer = renderComponent({
+      selectedRepositoryIds: [],
+      reviewAllRepositories: true,
+      overrides: [
+        { repositoryId: 2, repoFullName: 'acme/web', modelSlug: 'anthropic/claude-sonnet-4' },
+      ],
+    });
+
+    expect(rowModelLine(renderer, 'acme/web')).toBe('Claude Sonnet 4');
+    expect(textValues(renderer)).not.toContain(i18n.t('codeReviewer.repoModels.outsideScopeBadge'));
+  });
+
+  it('keeps saved overrides visible with no provider repositories loaded', () => {
+    const renderer = renderComponent({
+      repositories: [],
+      repositoriesLoaded: false,
+      overrides: [
+        { repositoryId: 7, repoFullName: 'acme/gone', modelSlug: 'anthropic/claude-sonnet-4' },
+      ],
+    });
+
+    expect(rowModelLine(renderer, 'acme/gone')).toBe('Claude Sonnet 4');
+    expect(resetPressable(renderer, 'acme/gone')).toBeDefined();
+    expect(addPressable(renderer)?.props.disabled).toBe(true);
   });
 
   it('passes the full catalogue, current selection and callbacks to the picker and Reset', () => {
@@ -339,10 +535,93 @@ describe('RepositoryModelOverrides', () => {
       thinkingEffort: 'low',
     });
 
-    state.openModelPicker.mockClear();
-    const defaultRow = renderComponent();
-    press(rowPressable(defaultRow, 'acme/web'));
-    const [, defaultParams] = state.openModelPicker.mock.calls[0] as [
+    const reset = resetPressable(renderer, 'acme/api');
+    if (!reset) {
+      throw new Error('expected a Reset control for acme/api');
+    }
+    press(reset);
+    expect(defaultProps.onRemove).toHaveBeenCalledWith(1);
+  });
+
+  it('adds a session draft from the searchable sheet and dismisses the keyboard', async () => {
+    const renderer = renderComponent();
+    const add = addPressable(renderer);
+    if (!add) {
+      throw new Error('expected an add button');
+    }
+    press(add);
+
+    const [list] = renderer.root.findAll(node => String(node.type) === 'FlashList');
+    expect(list?.props).toMatchObject({
+      keyboardShouldPersistTaps: 'always',
+      keyboardDismissMode: 'on-drag',
+    });
+    expect(sheetData(renderer).map(repo => repo.id)).toEqual([1, '2', 3, 4]);
+
+    const field = searchField(renderer);
+    await act(async () => {
+      (field.props as { onChangeText?: (text: string) => void }).onChangeText?.('cafe');
+      await Promise.resolve();
+    });
+    expect(sheetData(renderer).map(repo => repo.fullName)).toEqual(['acme/Café']);
+
+    await act(async () => {
+      (field.props as { onChangeText?: (text: string) => void }).onChangeText?.('');
+      await Promise.resolve();
+    });
+    const docs = renderer.root
+      .findAllByType('Pressable')
+      .find(
+        node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === 'acme/docs'
+      );
+    if (!docs) {
+      throw new Error('expected acme/docs in the add sheet');
+    }
+    press(docs);
+
+    expect(state.keyboardDismiss).toHaveBeenCalledTimes(1);
+    expect(renderer.root.findAll(node => String(node.type) === 'SessionPageSheet')).toHaveLength(0);
+    expect(rowModelLine(renderer, 'acme/docs')).toBe(
+      i18n.t('codeReviewer.repoModels.defaultModel')
+    );
+    expect(resetPressable(renderer, 'acme/docs')).toBeUndefined();
+    expect(removePressable(renderer, 'acme/docs')).toBeDefined();
+  });
+
+  it('excludes repositories already listed from the add sheet', () => {
+    const renderer = renderComponent({
+      overrides: [
+        { repositoryId: 1, repoFullName: 'acme/api', modelSlug: 'anthropic/claude-sonnet-4' },
+      ],
+    });
+    const add = addPressable(renderer);
+    if (!add) {
+      throw new Error('expected an add button');
+    }
+    press(add);
+
+    expect(sheetData(renderer).map(repo => repo.id)).toEqual(['2', 3, 4]);
+  });
+
+  it('keeps a session draft visible after Reset and dismisses it on Remove', () => {
+    const renderer = renderComponent();
+    const add = addPressable(renderer);
+    if (!add) {
+      throw new Error('expected an add button');
+    }
+    press(add);
+    const docs = renderer.root
+      .findAllByType('Pressable')
+      .find(
+        node => (node.props as { accessibilityLabel?: string }).accessibilityLabel === 'acme/docs'
+      );
+    if (!docs) {
+      throw new Error('expected acme/docs in the add sheet');
+    }
+    press(docs);
+
+    press(rowPressable(renderer, 'acme/docs'));
+    const [, pickerParams] = state.openModelPicker.mock.calls[0] as [
       unknown,
       {
         value: string;
@@ -350,22 +629,54 @@ describe('RepositoryModelOverrides', () => {
         onSelect: (modelSlug: string, variant: string) => void;
       },
     ];
-    expect(defaultParams.value).toBe('anthropic/claude-sonnet-4');
-    expect(defaultParams.variant).toBe('');
-    defaultParams.onSelect('anthropic/claude-sonnet-4', '');
-    expect(defaultProps.onSet).toHaveBeenCalledWith({
-      repositoryId: '2',
-      repoFullName: 'acme/web',
+    expect(pickerParams.value).toBe('anthropic/claude-sonnet-4');
+    expect(pickerParams.variant).toBe('');
+    pickerParams.onSelect('anthropic/claude-sonnet-4', 'high');
+    expect(onSet).toHaveBeenCalledWith({
+      repositoryId: 3,
+      repoFullName: 'acme/docs',
       modelSlug: 'anthropic/claude-sonnet-4',
-      thinkingEffort: null,
+      thinkingEffort: 'high',
     });
 
-    const reset = resetPressable(renderer, 'acme/api');
+    act(() => {
+      renderer.update(
+        createElement(RepositoryModelOverrides, {
+          ...defaultProps,
+          overrides: [
+            {
+              repositoryId: 3,
+              repoFullName: 'acme/docs',
+              modelSlug: 'anthropic/claude-sonnet-4',
+              thinkingEffort: 'high',
+            },
+          ],
+        })
+      );
+    });
+    const reset = resetPressable(renderer, 'acme/docs');
     if (!reset) {
-      throw new Error('expected a Reset control for acme/api');
+      throw new Error('expected a Reset control for the draft override');
     }
     press(reset);
-    expect(defaultProps.onRemove).toHaveBeenCalledWith(1);
+    expect(onRemove).toHaveBeenCalledWith(3);
+
+    act(() => {
+      renderer.update(createElement(RepositoryModelOverrides, { ...defaultProps }));
+    });
+    expect(rowModelLine(renderer, 'acme/docs')).toBe(
+      i18n.t('codeReviewer.repoModels.defaultModel')
+    );
+    expect(resetPressable(renderer, 'acme/docs')).toBeUndefined();
+
+    const remove = removePressable(renderer, 'acme/docs');
+    if (!remove) {
+      throw new Error('expected a Remove control for the draft');
+    }
+    press(remove);
+    expect(
+      renderer.root.findAllByType('Text').some(node => node.props.children === 'acme/docs')
+    ).toBe(false);
   });
 
   it('looks up overrides and model labels linearly in the number of entries', () => {
@@ -406,7 +717,12 @@ describe('RepositoryModelOverrides', () => {
       };
     });
 
-    const renderer = renderComponent({ repositories, overrides, models });
+    const renderer = renderComponent({
+      repositories,
+      overrides,
+      selectedRepositoryIds: repositories.map(repo => repo.id),
+      models,
+    });
     expect(rowModelLine(renderer, 'acme/repo-0')).toBe('Model model-0');
 
     const linearBound = 3 * (repositories.length + overrides.length + models.length);

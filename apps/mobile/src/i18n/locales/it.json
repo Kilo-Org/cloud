@@ -975,7 +975,18 @@
       "description": "Esegui le revisioni di alcuni repository con un modello diverso, un livello di ragionamento diverso o entrambi.",
       "defaultModel": "Usa il modello predefinito",
       "resetLabel": "Reimposta il modello per {{repository}}",
-      "changeHint": "Apre il selettore del modello"
+      "changeHint": "Apre il selettore del modello",
+      "addButton": "Aggiungi override per repository",
+      "addTitle": "Aggiungi un'eccezione per il repository",
+      "emptyTitle": "Ancora nessun override per repository",
+      "emptyDescription": "Ogni repository usa il modello predefinito. Aggiungi un repository per sovrascriverne il modello o il livello di ragionamento.",
+      "allRepositoriesAdded": "Non ci sono altri repository da aggiungere",
+      "allRepositoriesAddedDescription": "Ogni repository disponibile ha già un override del modello.",
+      "outsideScopeBadge": "Fuori dall'ambito della revisione automatica",
+      "outsideScopeNote": "Questo repository non viene revisionato automaticamente. Le sue impostazioni salvate restano qui e verranno applicate di nuovo quando tornerà nell'ambito della revisione.",
+      "unavailableBadge": "Non presente nell'elenco dei repository",
+      "unavailableNote": "Questo repository non è nell'elenco attuale dei repository. Le sue impostazioni salvate restano qui e verranno applicate di nuovo quando il provider lo includerà nuovamente nell'elenco.",
+      "removeLabel": "Rimuovi override per {{repository}}"
     },
     "analytics": {
       "title": "Statistiche",

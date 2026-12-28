@@ -1655,7 +1655,18 @@
       "description": "Rith athbhreithnithe roinnt stór le samhail dhifriúil, le hiarracht smaointeoireachta dhifriúil, nó leis an dá cheann.",
       "defaultModel": "Úsáideann sé an tsamhail réamhshocraithe",
       "resetLabel": "Athshocraigh an tsamhail do {{repository}}",
-      "changeHint": "Osclaíonn sé roghnóir na samhla"
+      "changeHint": "Osclaíonn sé roghnóir na samhla",
+      "addButton": "Cuir sárú stóir leis",
+      "addTitle": "Cuir sárú stóir leis",
+      "emptyTitle": "Níl aon sárú stóir ann fós",
+      "emptyDescription": "Baineann gach stór úsáid as an tsamhail réamhshocraithe. Cuir stór leis chun a shamhail nó a hiarracht mhachnaimh a shárú.",
+      "allRepositoriesAdded": "Níl aon stór fágtha le cur leis",
+      "allRepositoriesAddedDescription": "Tá sárú samhla ag gach stór atá ar fáil cheana féin.",
+      "outsideScopeBadge": "Lasmuigh de raon an athbhreithnithe uathoibríoch",
+      "outsideScopeNote": "Ní dhéantar an stór seo a athbhreithniú go huathoibríoch. Fanann a shocruithe sábháilte anseo agus cuirtear i bhfeidhm arís iad nuair a fhilleann sé ar raon an athbhreithnithe.",
+      "unavailableBadge": "Níl sé i liosta na stór",
+      "unavailableNote": "Níl an stór seo i liosta reatha na stór. Fanann a shocruithe sábháilte anseo agus cuirtear i bhfeidhm arís iad nuair a liostálann an soláthraí é arís.",
+      "removeLabel": "Bain an sárú do {{repository}}"
     },
     "analytics": {
       "title": "Anailísíocht",

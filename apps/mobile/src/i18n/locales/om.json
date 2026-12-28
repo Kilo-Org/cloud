@@ -1568,7 +1568,18 @@
       "description": "Sakatta'a kuusaawwan koodii muraasa moodeela biraa, yaada cimaa biraa, ykn lamaan isaanii irratti raawwadhu.",
       "defaultModel": "Moodeela durtii fayyadama",
       "resetLabel": "Moodeela {{repository}} irra deebi'ii qindeessi",
-      "changeHint": "Filannoo moodeelaa bana"
+      "changeHint": "Filannoo moodeelaa bana",
+      "addButton": "Jijjiirraa kuusaa koodii dabali",
+      "addTitle": "Jijjiirama kuusaa koodii dabali",
+      "emptyTitle": "Amma yoonaatti jijjiirraawwan kuusaa koodii tokkoon tokkoon hin jiran",
+      "emptyDescription": "Kuusaan koodii hundi moodela durtii fayyadama. Moodela ykn humna yaadannoo isaa jijjiiruuf kuusaa koodii dabali.",
+      "allRepositoriesAdded": "Kuusaawwan koodii dabalamu hafan hin jiran",
+      "allRepositoriesAddedDescription": "Kuusaan koodii argamu hundi jijjiirraa moodelaa qaba.",
+      "outsideScopeBadge": "Daangaa sakatta'a ofumaa keessaa ala",
+      "outsideScopeNote": "Kuusaan koodii kun ofumaan hin sakatta'amu. Qindaa'inni isaa kuufame asuma tura, yeroo gara daangaa sakatta'a ofumaa deebi'u irra deebi'ee hojiirra oola.",
+      "unavailableBadge": "Tarree kuusaa koodii keessa hin jiru",
+      "unavailableNote": "Kuusaan koodii kun tarree kuusaa koodii ammaa keessa hin jiru. Qindaa'inni isaa kuufame asuma tura, yeroo dhiyeessaan irra deebi'ee tarreessu irra deebi'ee hojiirra oola.",
+      "removeLabel": "Jijjiirraa {{repository}} haqi"
     },
     "analytics": {
       "title": "Istaatiksii",

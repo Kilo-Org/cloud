@@ -1568,7 +1568,18 @@
       "description": "Kjør gjennomgangene for enkelte kodelagre med en annen modell, en annen resonneringsinnsats eller begge.",
       "defaultModel": "Bruker standardmodellen",
       "resetLabel": "Tilbakestill modellen for {{repository}}",
-      "changeHint": "Åpner modellvelgeren"
+      "changeHint": "Åpner modellvelgeren",
+      "addButton": "Legg til overstyring for kodelager",
+      "addTitle": "Legg til en overstyring for kodelager",
+      "emptyTitle": "Ingen overstyringer per kodelager ennå",
+      "emptyDescription": "Hvert kodelager bruker standardmodellen. Legg til et kodelager for å overstyre modellen eller tenkeinnsatsen.",
+      "allRepositoriesAdded": "Ingen flere kodelagre å legge til",
+      "allRepositoriesAddedDescription": "Alle tilgjengelige kodelagre har allerede en modelloverstyring.",
+      "outsideScopeBadge": "Utenfor automatisk gjennomgangsområde",
+      "outsideScopeNote": "Dette kodelageret gjennomgås ikke automatisk. De lagrede innstillingene blir liggende her og gjelder igjen når det kommer inn i gjennomgangsområdet.",
+      "unavailableBadge": "Ikke i kodelagerlisten",
+      "unavailableNote": "Dette kodelageret er ikke i den gjeldende kodelagerlisten. De lagrede innstillingene blir liggende her og gjelder igjen når leverandøren viser det igjen.",
+      "removeLabel": "Fjern overstyring for {{repository}}"
     },
     "analytics": {
       "title": "Statistikk",

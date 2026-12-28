@@ -1597,7 +1597,18 @@
       "description": "Pokreni preglede nekih repozitorijuma sa drugim modelom, nivoom razmišljanja ili oboje.",
       "defaultModel": "Koristi podrazumevani model",
       "resetLabel": "Vrati podrazumevani model za {{repository}}",
-      "changeHint": "Otvara birač modela"
+      "changeHint": "Otvara birač modela",
+      "addButton": "Dodaj nadjačavanje za repozitorijum",
+      "addTitle": "Dodaj nadjačavanje za repozitorijum",
+      "emptyTitle": "Još nema nadjačavanja po repozitorijumu",
+      "emptyDescription": "Svaki repozitorijum koristi podrazumevani model. Dodaj repozitorijum da nadjačaš njegov model ili nivo razmišljanja.",
+      "allRepositoriesAdded": "Nema više repozitorijuma za dodavanje",
+      "allRepositoriesAddedDescription": "Svaki dostupni repozitorijum već ima nadjačavanje modela.",
+      "outsideScopeBadge": "Izvan opsega automatskog pregleda",
+      "outsideScopeNote": "Ovaj repozitorijum se ne pregleda automatski. Njegova sačuvana podešavanja ostaju ovde i ponovo se primenjuju kada se vrati u opseg pregleda.",
+      "unavailableBadge": "Nije na spisku repozitorijuma",
+      "unavailableNote": "Ovaj repozitorijum nije na trenutnom spisku repozitorijuma. Njegova sačuvana podešavanja ostaju ovde i ponovo se primenjuju kada ga provajder ponovo uvrsti na spisak.",
+      "removeLabel": "Ukloni nadjačavanje za {{repository}}"
     },
     "analytics": {
       "title": "Analitika",

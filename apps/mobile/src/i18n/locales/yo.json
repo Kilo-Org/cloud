@@ -1545,7 +1545,18 @@
       "description": "Ṣe àwọn àtúnyẹ̀wò àwọn ibi ìpamọ́ kan pẹ̀lú àwòṣe mìíràn, ìsapá ìrònú mìíràn, tàbí méjèèjì.",
       "defaultModel": "Ń lo àwòṣe àkọ́kọ́",
       "resetLabel": "Tún àwòṣe ṣe fún {{repository}}",
-      "changeHint": "Ń ṣí olùyan àwòṣe"
+      "changeHint": "Ń ṣí olùyan àwòṣe",
+      "addButton": "Fi àtúnṣe ibi ìpamọ́ kún",
+      "addTitle": "Fi àyípadà ibi ìpamọ́ kún",
+      "emptyTitle": "Kò tíì sí àwọn àtúnṣe ibi ìpamọ́ kọ̀ọ̀kan",
+      "emptyDescription": "Gbogbo ibi ìpamọ́ ń lo àwòṣe àìpẹ̀. Fi ibi ìpamọ́ kún láti yí àwòṣe rẹ̀ tàbí ìsapá ìrònú rẹ̀ padà.",
+      "allRepositoriesAdded": "Kò sí ibi ìpamọ́ kankan tó kù láti fi kún",
+      "allRepositoriesAddedDescription": "Gbogbo ibi ìpamọ́ tó wà ti ní àtúnṣe àwòṣe tẹ́lẹ̀.",
+      "outsideScopeBadge": "Níta àyè àtúnyẹ̀wò aládàáṣiṣẹ́",
+      "outsideScopeNote": "A kì í ṣàtúnyẹ̀wò ibi ìpamọ́ yìí lọ́nà aládàáṣiṣẹ́. Àwọn ètò tí a fi pamọ́ yóò dúró níbí, a ó sì tún lo wọ́n nígbà tó bá padà sí àyè àtúnyẹ̀wò.",
+      "unavailableBadge": "Kò sí nínú àkójọ ibi ìpamọ́",
+      "unavailableNote": "Ibi ìpamọ́ yìí kò sí nínú àkójọ ibi ìpamọ́ lọ́wọ́lọ́wọ́. Àwọn ètò tí a fi pamọ́ yóò dúró níbí, a ó sì tún lo wọ́n nígbà tí olùpèsè bá tún fi í sínú àkójọ.",
+      "removeLabel": "Yọ àtúnṣe kúrò fún {{repository}}"
     },
     "analytics": {
       "title": "Ìṣirò",

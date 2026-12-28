@@ -1012,7 +1012,18 @@
       "description": "Przeprowadzaj przeglądy niektórych repozytoriów z innym modelem, poziomem rozumowania lub oboma.",
       "defaultModel": "Używa modelu domyślnego",
       "resetLabel": "Przywróć domyślny model dla {{repository}}",
-      "changeHint": "Otwiera wybór modelu"
+      "changeHint": "Otwiera wybór modelu",
+      "addButton": "Dodaj nadpisanie dla repozytorium",
+      "addTitle": "Dodaj nadpisanie dla repozytorium",
+      "emptyTitle": "Brak nadpisań dla poszczególnych repozytoriów",
+      "emptyDescription": "Każde repozytorium używa domyślnego modelu. Dodaj repozytorium, aby nadpisać jego model lub poziom namysłu.",
+      "allRepositoriesAdded": "Brak repozytoriów do dodania",
+      "allRepositoriesAddedDescription": "Każde dostępne repozytorium ma już nadpisany model.",
+      "outsideScopeBadge": "Poza zakresem automatycznego przeglądu",
+      "outsideScopeNote": "To repozytorium nie jest przeglądane automatycznie. Zapisane ustawienia pozostają tutaj i znów zaczną obowiązywać, gdy wróci do zakresu przeglądu.",
+      "unavailableBadge": "Brak na liście repozytoriów",
+      "unavailableNote": "Tego repozytorium nie ma na bieżącej liście repozytoriów. Zapisane ustawienia pozostają tutaj i znów zaczną obowiązywać, gdy dostawca znów je wyświetli.",
+      "removeLabel": "Usuń nadpisanie dla {{repository}}"
     },
     "analytics": {
       "title": "Analityka",

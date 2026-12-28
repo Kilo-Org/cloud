@@ -1543,7 +1543,18 @@
       "description": "Jalankan semakan sesetengah repositori dengan model, tahap pemikiran atau kedua-duanya yang berbeza.",
       "defaultModel": "Menggunakan model lalai",
       "resetLabel": "Set semula model untuk {{repository}}",
-      "changeHint": "Membuka pemilih model"
+      "changeHint": "Membuka pemilih model",
+      "addButton": "Tambah gantian repositori",
+      "addTitle": "Tambah override repositori",
+      "emptyTitle": "Belum ada gantian repositori lagi",
+      "emptyDescription": "Setiap repositori menggunakan model lalai. Tambah repositori untuk menggantikan model atau usaha pemikirannya.",
+      "allRepositoriesAdded": "Tiada repositori lagi untuk ditambah",
+      "allRepositoriesAddedDescription": "Setiap repositori yang tersedia sudah mempunyai gantian model.",
+      "outsideScopeBadge": "Di luar skop semakan automatik",
+      "outsideScopeNote": "Repositori ini tidak disemak secara automatik. Tetapan tersimpannya kekal di sini dan digunakan semula apabila ia kembali ke skop semakan.",
+      "unavailableBadge": "Tiada dalam senarai repositori",
+      "unavailableNote": "Repositori ini tiada dalam senarai repositori semasa. Tetapan tersimpannya kekal di sini dan digunakan semula apabila penyedia menyenaraikannya semula.",
+      "removeLabel": "Buang gantian untuk {{repository}}"
     },
     "analytics": {
       "title": "Analitik",

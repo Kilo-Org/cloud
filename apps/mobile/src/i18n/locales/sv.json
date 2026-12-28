@@ -1568,7 +1568,18 @@
       "description": "Kör vissa kodarkivs granskningar med en annan modell, en annan resonemangsnivå eller båda.",
       "defaultModel": "Använder standardmodellen",
       "resetLabel": "Återställ modellen för {{repository}}",
-      "changeHint": "Öppnar modellväljaren"
+      "changeHint": "Öppnar modellväljaren",
+      "addButton": "Lägg till åsidosättning för kodarkiv",
+      "addTitle": "Lägg till en åsidosättning för kodarkiv",
+      "emptyTitle": "Inga åsidosättningar per kodarkiv ännu",
+      "emptyDescription": "Alla kodarkiv använder standardmodellen. Lägg till ett kodarkiv för att åsidosätta dess modell eller tänkande ansträngning.",
+      "allRepositoriesAdded": "Inga kodarkiv kvar att lägga till",
+      "allRepositoriesAddedDescription": "Alla tillgängliga kodarkiv har redan en modellåsidosättning.",
+      "outsideScopeBadge": "Utanför automatiskt granskningsomfång",
+      "outsideScopeNote": "Det här kodarkivet granskas inte automatiskt. Dess sparade inställningar finns kvar här och tillämpas igen när det återvänder till granskningsomfånget.",
+      "unavailableBadge": "Finns inte i listan över kodarkiv",
+      "unavailableNote": "Det här kodarkivet finns inte i den aktuella listan över kodarkiv. Dess sparade inställningar finns kvar här och tillämpas igen när leverantören listar det igen.",
+      "removeLabel": "Ta bort åsidosättning för {{repository}}"
     },
     "analytics": {
       "title": "Statistik",

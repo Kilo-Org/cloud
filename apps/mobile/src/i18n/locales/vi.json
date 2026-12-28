@@ -1006,7 +1006,18 @@
       "description": "Chạy rà soát của một số kho lưu trữ bằng mô hình, mức độ suy luận hoặc cả hai khác nhau.",
       "defaultModel": "Dùng mô hình mặc định",
       "resetLabel": "Đặt lại mô hình cho {{repository}}",
-      "changeHint": "Mở trình chọn mô hình"
+      "changeHint": "Mở trình chọn mô hình",
+      "addButton": "Thêm ghi đè cho kho lưu trữ",
+      "addTitle": "Thêm ghi đè cho kho lưu trữ",
+      "emptyTitle": "Chưa có ghi đè riêng cho kho lưu trữ nào",
+      "emptyDescription": "Mọi kho lưu trữ đều dùng mô hình mặc định. Thêm một kho lưu trữ để ghi đè mô hình hoặc mức độ suy nghĩ của kho lưu trữ đó.",
+      "allRepositoriesAdded": "Không còn kho lưu trữ nào để thêm",
+      "allRepositoriesAddedDescription": "Mọi kho lưu trữ hiện có đều đã có ghi đè mô hình.",
+      "outsideScopeBadge": "Ngoài phạm vi rà soát tự động",
+      "outsideScopeNote": "Kho lưu trữ này không được rà soát tự động. Các cài đặt đã lưu vẫn ở đây và sẽ áp dụng lại khi kho lưu trữ trở lại phạm vi rà soát.",
+      "unavailableBadge": "Không có trong danh sách kho lưu trữ",
+      "unavailableNote": "Kho lưu trữ này không có trong danh sách kho lưu trữ hiện tại. Các cài đặt đã lưu vẫn ở đây và sẽ áp dụng lại khi nhà cung cấp liệt kê lại kho lưu trữ này.",
+      "removeLabel": "Xóa ghi đè cho {{repository}}"
     },
     "analytics": {
       "title": "Phân tích",

@@ -1655,7 +1655,18 @@
       "description": "Ħaddem ir-reviżjonijiet ta' xi repożitorji b'mudell differenti, b'sforz ta' ħsieb differenti, jew it-tnejn.",
       "defaultModel": "Juża l-mudell predefinit",
       "resetLabel": "Irrisettja l-mudell għal {{repository}}",
-      "changeHint": "Jiftaħ l-għażla tal-mudell"
+      "changeHint": "Jiftaħ l-għażla tal-mudell",
+      "addButton": "Żid override tar-repożitorju",
+      "addTitle": "Żid override għar-repożitorju",
+      "emptyTitle": "Għad m'hemm l-ebda override speċifiku għar-repożitorju",
+      "emptyDescription": "Kull repożitorju juża l-mudell predefinit. Żid repożitorju biex tibdel il-mudell tiegħu jew l-isforz tal-ħsieb.",
+      "allRepositoriesAdded": "M'hemm l-ebda repożitorju ieħor x'jiżdied",
+      "allRepositoriesAddedDescription": "Kull repożitorju disponibbli diġà għandu override tal-mudell.",
+      "outsideScopeBadge": "Barra mill-ambitu tar-reviżjoni awtomatika",
+      "outsideScopeNote": "Dan ir-repożitorju mhuwiex rivedut awtomatikament. Is-settings tiegħu salvati jibqgħu hawn u jerġgħu japplikaw meta jerġa' lura fl-ambitu tar-reviżjoni.",
+      "unavailableBadge": "Mhuwiex fil-lista tar-repożitorji",
+      "unavailableNote": "Dan ir-repożitorju mhuwiex fil-lista attwali tar-repożitorji. Is-settings tiegħu salvati jibqgħu hawn u jerġgħu japplikaw meta l-provider jerġa' jinkludih fil-lista.",
+      "removeLabel": "Neħħi l-override għal {{repository}}"
     },
     "analytics": {
       "title": "Statistika",

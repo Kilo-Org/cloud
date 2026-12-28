@@ -1568,7 +1568,18 @@
       "description": "Ekzekuto shqyrtimet e disa depove me një model tjetër, një nivel tjetër arsyetimi ose me të dyja.",
       "defaultModel": "Përdor modelin e parazgjedhur",
       "resetLabel": "Rivendos modelin për {{repository}}",
-      "changeHint": "Hap zgjedhësin e modeleve"
+      "changeHint": "Hap zgjedhësin e modeleve",
+      "addButton": "Shto mbivendosje për depon",
+      "addTitle": "Shto një mbivendosje të depos",
+      "emptyTitle": "Nuk ka ende mbivendosje për depo",
+      "emptyDescription": "Çdo depo përdor modelin e paracaktuar. Shto një depo për të mbivendosur modelin ose përpjekjen e të menduarit të saj.",
+      "allRepositoriesAdded": "Nuk ka më depo për të shtuar",
+      "allRepositoriesAddedDescription": "Çdo depo e disponueshme ka tashmë një mbivendosje modeli.",
+      "outsideScopeBadge": "Jashtë fushëveprimit të shqyrtimit automatik",
+      "outsideScopeNote": "Kjo depo nuk shqyrtohet automatikisht. Cilësimet e ruajtura mbeten këtu dhe zbatohen përsëri kur ajo kthehet në fushëveprimin e shqyrtimit.",
+      "unavailableBadge": "Nuk është në listën e depove",
+      "unavailableNote": "Kjo depo nuk është në listën aktuale të depove. Cilësimet e ruajtura mbeten këtu dhe zbatohen përsëri kur ofruesi ta listojë përsëri.",
+      "removeLabel": "Hiq mbivendosjen për {{repository}}"
     },
     "analytics": {
       "title": "Statistika",

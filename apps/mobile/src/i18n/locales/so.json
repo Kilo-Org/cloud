@@ -1568,7 +1568,18 @@
       "description": "Ku socodsii dib-u-eegista kaydadka qaarkood moodeel kale, dadaal fikradeed kale, ama labadaba.",
       "defaultModel": "Waxay isticmaashaa moodeelka caadiga ah",
       "resetLabel": "Dib u deji moodeelka {{repository}}",
-      "changeHint": "Waxay furaysaa doorashada moodeelka"
+      "changeHint": "Waxay furaysaa doorashada moodeelka",
+      "addButton": "Ku dar beddelka kaydka",
+      "addTitle": "Ku dar beddelka kaydka",
+      "emptyTitle": "Weli ma jiraan beddello kayd kasta gaar ah",
+      "emptyDescription": "Kayd kastaa wuxuu isticmaalaa moodelka caadiga ah. Ku dar kayd si aad u beddesho moodelkiisa ama dadaalka fikirkiisa.",
+      "allRepositoriesAdded": "Ma jiraan kaydad hadhay oo la kudari karo",
+      "allRepositoriesAddedDescription": "Kayd kasta oo la heli karo horey ayuu u leeyahay beddelka moodelka.",
+      "outsideScopeBadge": "Ka baxsan baaxadda dib-u-eegista otomaatiga ah",
+      "outsideScopeNote": "Kaydkan si otomaatig ah looma dib-u-eego. Dejintiisa la kaydiyay waa halkan ku hadhaysa oo mar kale ayay dhaqan geli doontaa marka uu ku soo noqdo baaxadda dib-u-eegista.",
+      "unavailableBadge": "Kuma jiro liiska kaydadka",
+      "unavailableNote": "Kaydkan kuma jiro liiska kaydadka ee hadda. Dejintiisa la kaydiyay waa halkan ku hadhaysa oo mar kale ayay dhaqan geli doontaa marka bixiyaha uu mar kale ku daro liiska.",
+      "removeLabel": "Ka saar beddelka {{repository}}"
     },
     "analytics": {
       "title": "Tirakoob",

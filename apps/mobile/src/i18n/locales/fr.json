@@ -975,7 +975,18 @@
       "description": "Utilisez un autre modèle, un autre niveau de réflexion, ou les deux, pour les revues de certains dépôts.",
       "defaultModel": "Utilise le modèle par défaut",
       "resetLabel": "Réinitialiser le modèle pour {{repository}}",
-      "changeHint": "Ouvre le sélecteur de modèle"
+      "changeHint": "Ouvre le sélecteur de modèle",
+      "addButton": "Ajouter une exception par dépôt",
+      "addTitle": "Ajouter un remplacement pour un dépôt",
+      "emptyTitle": "Aucune exception par dépôt pour le moment",
+      "emptyDescription": "Chaque dépôt utilise le modèle par défaut. Ajoutez un dépôt pour remplacer son modèle ou son effort de réflexion.",
+      "allRepositoriesAdded": "Plus aucun dépôt à ajouter",
+      "allRepositoriesAddedDescription": "Chaque dépôt disponible a déjà une exception de modèle.",
+      "outsideScopeBadge": "Hors du périmètre de revue automatique",
+      "outsideScopeNote": "Ce dépôt n'est pas revu automatiquement. Ses paramètres enregistrés restent ici et s'appliquent de nouveau lorsqu'il revient dans le périmètre de revue.",
+      "unavailableBadge": "Absent de la liste des dépôts",
+      "unavailableNote": "Ce dépôt ne figure pas dans la liste actuelle des dépôts. Ses paramètres enregistrés restent ici et s'appliquent de nouveau lorsque le fournisseur le répertorie à nouveau.",
+      "removeLabel": "Supprimer l'exception pour {{repository}}"
     },
     "analytics": {
       "title": "Statistiques",

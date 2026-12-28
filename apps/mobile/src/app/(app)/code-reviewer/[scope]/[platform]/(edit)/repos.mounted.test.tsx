@@ -5,6 +5,7 @@
 // settings page that widens installation access, and a resync that ignores the
 // snapshot. A non-empty list is exactly where the old screen offered neither.
 
+import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
 import { createElement, type ReactNode, type Ref } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -54,6 +55,7 @@ const state = vi.hoisted(() => ({
   rowRenderCount: 0,
   tickerNow: 0,
   tickerListeners: new Set<() => void>(),
+  saveMutate: vi.fn(),
 }));
 
 vi.mock('expo-router', () => ({
@@ -243,7 +245,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useSaveReviewConfig: () => ({ mutate: state.saveMutate, isPending: false }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -415,6 +417,7 @@ beforeEach(() => {
   state.rowRenderCount = 0;
   state.tickerNow = 0;
   state.tickerListeners.clear();
+  state.saveMutate.mockClear();
 });
 
 describe('repository picker resync affordance', () => {
@@ -619,6 +622,160 @@ describe('repository selection projection', () => {
     unmount();
   });
 });
+
+describe('repository model overrides visibility', () => {
+  const SAVED_OVERRIDE = {
+    repositoryId: 7000002,
+    repoFullName: 'acme/acme-repo-2',
+    modelSlug: 'anthropic/claude-sonnet-4',
+    thinkingEffort: 'high',
+  };
+
+  function overridesNode(renderer: Mounted['renderer']) {
+    return renderer.root.find(node => String(node.type) === 'RepositoryModelOverrides');
+  }
+
+  it('keeps saved overrides visible in all repositories mode', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'all',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({
+      overrides: [SAVED_OVERRIDE],
+      selectedRepositoryIds: [],
+      reviewAllRepositories: true,
+      repositoriesLoaded: true,
+    });
+    expect(
+      (node.props as { repositories: { id: number }[] }).repositories.map(repo => repo.id)
+    ).toEqual([7000001, 7000002]);
+    unmount();
+  });
+
+  it('passes saved overrides outside the selected repositories and preserves scope on edit', async () => {
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [7000001],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({
+      overrides: [SAVED_OVERRIDE],
+      selectedRepositoryIds: [7000001],
+      reviewAllRepositories: false,
+    });
+
+    act(() => {
+      (node.props as { onSet: (override: RepositoryModelOverrideInput) => void }).onSet({
+        repositoryId: 7000001,
+        repoFullName: 'acme/acme-repo-1',
+        modelSlug: 'anthropic/claude-sonnet-4',
+        thinkingEffort: null,
+      });
+    });
+    expect(state.saveMutate).toHaveBeenCalledWith({
+      repositoryModelOverrides: [
+        SAVED_OVERRIDE,
+        {
+          repositoryId: 7000001,
+          repoFullName: 'acme/acme-repo-1',
+          modelSlug: 'anthropic/claude-sonnet-4',
+          thinkingEffort: null,
+        },
+      ],
+    });
+    const patch = state.saveMutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(patch).not.toHaveProperty('repositorySelectionMode');
+    expect(patch).not.toHaveProperty('selectedRepositoryIds');
+    unmount();
+  });
+
+  it('keeps saved overrides visible when GitLab loads an empty provider list', async () => {
+    state.platform = 'gitlab';
+    state.repositories = [];
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: true });
+    expect(
+      renderer.root.findAll(candidate => String(candidate.type) === 'EmptyState')
+    ).toHaveLength(1);
+    unmount();
+  });
+
+  it('keeps saved overrides visible when the provider list fails', async () => {
+    state.platform = 'gitlab';
+    state.repositories = [];
+    state.reposError = true;
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: false });
+    unmount();
+  });
+
+  it('keeps saved overrides visible when the Bitbucket snapshot is empty', async () => {
+    state.platform = 'bitbucket';
+    state.manageAccess = undefined;
+    state.readiness = {
+      repositoryCache: { status: 'available', repositories: [] },
+    };
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: true });
+    unmount();
+  });
+
+  it('keeps saved overrides visible when the GitHub app is missing', async () => {
+    state.repositories = [];
+    state.githubAppInstalled = false;
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [],
+      repositoryModelOverrides: [SAVED_OVERRIDE],
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+    await waitFor(() => overlaysOrDefault(renderer) !== undefined);
+    const node = overridesNode(renderer);
+
+    expect(node.props).toMatchObject({ overrides: [SAVED_OVERRIDE], repositoriesLoaded: false });
+    expect(
+      renderer.root.findAll(candidate => String(candidate.type) === 'EmptyState')
+    ).toHaveLength(1);
+    unmount();
+  });
+});
+
+function overlaysOrDefault(renderer: Mounted['renderer']) {
+  return renderer.root.findAll(node => String(node.type) === 'RepositoryModelOverrides')[0];
+}
 
 describe('repository sync ticker isolation', () => {
   it('does not subscribe to the clock when there is no sync timestamp', async () => {

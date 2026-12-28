@@ -1568,7 +1568,18 @@
       "description": "Voer hersienings vir sommige bewaarplekke uit met 'n ander model, denkinspanning of albei.",
       "defaultModel": "Gebruik die verstekmodel",
       "resetLabel": "Stel model vir {{repository}} terug",
-      "changeHint": "Maak die modelkieser oop"
+      "changeHint": "Maak die modelkieser oop",
+      "addButton": "Voeg bewaarplek-oorheersing by",
+      "addTitle": "Voeg 'n bewaarplek-oorheersing by",
+      "emptyTitle": "Nog geen per-bewaarplek-oorheersings nie",
+      "emptyDescription": "Elke bewaarplek gebruik die verstekmodel. Voeg 'n bewaarplek by om sy model of denkvermoë te oorheers.",
+      "allRepositoriesAdded": "Geen bewaarplekke oor om by te voeg nie",
+      "allRepositoriesAddedDescription": "Elke beskikbare bewaarplek het reeds 'n model-oorheersing.",
+      "outsideScopeBadge": "Buite outomatiese hersieningsomvang",
+      "outsideScopeNote": "Hierdie bewaarplek word nie outomaties hersien nie. Sy gestoorde instellings bly hier en geld weer wanneer dit na die hersieningsomvang terugkeer.",
+      "unavailableBadge": "Nie in die bewaarpleklys nie",
+      "unavailableNote": "Hierdie bewaarplek is nie in die huidige bewaarpleklys nie. Sy gestoorde instellings bly hier en geld weer wanneer die verskaffer dit weer lys.",
+      "removeLabel": "Verwyder oorheersing vir {{repository}}"
     },
     "analytics": {
       "title": "Ontleding",

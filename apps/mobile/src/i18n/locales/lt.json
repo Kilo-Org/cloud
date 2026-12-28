@@ -1626,7 +1626,18 @@
       "description": "Kai kurių saugyklų peržiūras vykdyk naudodamas kitą modelį, mąstymo intensyvumą arba abu.",
       "defaultModel": "Naudoja numatytąjį modelį",
       "resetLabel": "Atkurti modelį saugyklai {{repository}}",
-      "changeHint": "Atidaro modelio pasirinkimą"
+      "changeHint": "Atidaro modelio pasirinkimą",
+      "addButton": "Pridėti saugyklos perrašymą",
+      "addTitle": "Pridėti saugyklos modelio nepaisymą",
+      "emptyTitle": "Kol kas nėra atskirų saugyklų perrašymų",
+      "emptyDescription": "Visos saugyklos naudoja numatytąjį modelį. Pridėk saugyklą, kad perrašytum jos modelį ar mąstymo pastangas.",
+      "allRepositoriesAdded": "Nebėra saugyklų, kurias galima pridėti",
+      "allRepositoriesAddedDescription": "Visos pasiekiamos saugyklos jau turi modelio perrašymą.",
+      "outsideScopeBadge": "Už automatinės peržiūros ribų",
+      "outsideScopeNote": "Ši saugykla neperžiūrima automatiškai. Jos išsaugoti nustatymai lieka čia ir vėl bus taikomi, kai ji sugrįš į peržiūros aprėptį.",
+      "unavailableBadge": "Nėra saugyklų sąraše",
+      "unavailableNote": "Šios saugyklos nėra dabartiniame saugyklų sąraše. Jos išsaugoti nustatymai lieka čia ir vėl bus taikomi, kai teikėjas ją vėl įtrauks į sąrašą.",
+      "removeLabel": "Pašalinti {{repository}} perrašymą"
     },
     "analytics": {
       "title": "Analitika",

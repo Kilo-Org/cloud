@@ -1670,7 +1670,18 @@
       "description": "Run some repositories' reviews on a different model, thinking effort, or both.",
       "defaultModel": "Uses the default model",
       "resetLabel": "Reset model for {{repository}}",
-      "changeHint": "Opens the model picker"
+      "changeHint": "Opens the model picker",
+      "addButton": "Add repository override",
+      "addTitle": "Add a repository override",
+      "emptyTitle": "No per-repository overrides yet",
+      "emptyDescription": "Every repository uses the default model. Add a repository to override its model or thinking effort.",
+      "allRepositoriesAdded": "No repositories left to add",
+      "allRepositoriesAddedDescription": "Every available repository already has a model override.",
+      "outsideScopeBadge": "Outside automatic review scope",
+      "outsideScopeNote": "This repository is not reviewed automatically. Its saved settings stay here and apply again when it returns to the review scope.",
+      "unavailableBadge": "Not in the repository list",
+      "unavailableNote": "This repository is not in the current repository list. Its saved settings stay here and apply again when the provider lists it again.",
+      "removeLabel": "Remove override for {{repository}}"
     },
     "analytics": {
       "title": "Analytics",

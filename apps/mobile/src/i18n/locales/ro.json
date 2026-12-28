@@ -1597,7 +1597,18 @@
       "description": "Rulează revizuirile unor depozite cu alt model, cu alt efort de raționament sau cu ambele.",
       "defaultModel": "Folosește modelul implicit",
       "resetLabel": "Resetează modelul pentru {{repository}}",
-      "changeHint": "Deschide selectorul de modele"
+      "changeHint": "Deschide selectorul de modele",
+      "addButton": "Adaugă o suprascriere pentru depozit",
+      "addTitle": "Adaugă o suprascriere pentru depozit",
+      "emptyTitle": "Încă nu există suprascrieri pentru depozite",
+      "emptyDescription": "Fiecare depozit folosește modelul implicit. Adaugă un depozit pentru a-i suprascrie modelul sau efortul de gândire.",
+      "allRepositoriesAdded": "Nu mai sunt depozite de adăugat",
+      "allRepositoriesAddedDescription": "Toate depozitele disponibile au deja o suprascriere a modelului.",
+      "outsideScopeBadge": "În afara domeniului de revizuire automată",
+      "outsideScopeNote": "Acest depozit nu este revizuit automat. Setările salvate rămân aici și se aplică din nou când revine în domeniul de revizuire.",
+      "unavailableBadge": "Nu este în lista de depozite",
+      "unavailableNote": "Acest depozit nu este în lista actuală de depozite. Setările salvate rămân aici și se aplică din nou când furnizorul îl listează din nou.",
+      "removeLabel": "Elimină suprascrierea pentru {{repository}}"
     },
     "analytics": {
       "title": "Statistici",

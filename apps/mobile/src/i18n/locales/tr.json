@@ -1006,7 +1006,18 @@
       "description": "Bazı depoların incelemelerini farklı bir modelle, farklı bir düşünme çabasıyla veya ikisiyle birden çalıştır.",
       "defaultModel": "Varsayılan modeli kullanır",
       "resetLabel": "{{repository}} için modeli sıfırla",
-      "changeHint": "Model seçiciyi açar"
+      "changeHint": "Model seçiciyi açar",
+      "addButton": "Depo geçersiz kılması ekle",
+      "addTitle": "Depo geçersiz kılması ekle",
+      "emptyTitle": "Henüz depo başına geçersiz kılma yok",
+      "emptyDescription": "Tüm depolar varsayılan modeli kullanır. Modelini veya düşünme çabasını geçersiz kılmak için bir depo ekle.",
+      "allRepositoriesAdded": "Eklenecek depo kalmadı",
+      "allRepositoriesAddedDescription": "Kullanılabilir tüm depoların zaten bir model geçersiz kılması var.",
+      "outsideScopeBadge": "Otomatik inceleme kapsamı dışında",
+      "outsideScopeNote": "Bu depo otomatik olarak incelenmez. Kaydedilen ayarları burada kalır ve inceleme kapsamına döndüğünde yeniden uygulanır.",
+      "unavailableBadge": "Depo listesinde değil",
+      "unavailableNote": "Bu depo geçerli depo listesinde değil. Kaydedilen ayarları burada kalır ve sağlayıcı depoyu yeniden listelediğinde yeniden uygulanır.",
+      "removeLabel": "{{repository}} için geçersiz kılmayı kaldır"
     },
     "analytics": {
       "title": "İstatistikler",

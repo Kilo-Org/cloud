@@ -1568,7 +1568,18 @@
       "description": "Exekutatu biltegi batzuen berrikuspenak beste eredu batekin, beste pentsatze-ahalegin batekin edo biekin.",
       "defaultModel": "Eredu lehenetsia erabiltzen du",
       "resetLabel": "Berrezarri {{repository}} biltegiaren eredua",
-      "changeHint": "Eredu-hautatzailea irekitzen du"
+      "changeHint": "Eredu-hautatzailea irekitzen du",
+      "addButton": "Gehitu biltegirako gainidazketa",
+      "addTitle": "Gehitu biltegi-gainidazpen bat",
+      "emptyTitle": "Oraindik ez dago biltegirako gainidazketarik",
+      "emptyDescription": "Biltegi guztiek lehenetsitako modeloa erabiltzen dute. Gehitu biltegi bat bere modeloa edo pentsamendu-esfortzua gainidazteko.",
+      "allRepositoriesAdded": "Ez dago gehitzeko biltegirik",
+      "allRepositoriesAddedDescription": "Erabilgarri dagoen biltegi bakoitzak modelo-gainidazketa bat du jada.",
+      "outsideScopeBadge": "Berrikuspen automatikoaren esparrutik kanpo",
+      "outsideScopeNote": "Biltegi hau ez da automatikoki berrikusten. Gordetako ezarpenak hemen mantentzen dira eta berrikuspen-esparrura itzultzean aplikatuko dira berriro.",
+      "unavailableBadge": "Ez dago biltegien zerrendan",
+      "unavailableNote": "Biltegi hau ez dago uneko biltegien zerrendan. Gordetako ezarpenak hemen mantentzen dira eta hornitzaileak berriro zerrendatzen duenean aplikatuko dira berriro.",
+      "removeLabel": "Kendu {{repository}} biltegiarentzako gainidazketa"
     },
     "analytics": {
       "title": "Analitika",

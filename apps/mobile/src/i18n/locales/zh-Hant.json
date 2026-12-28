@@ -1003,7 +1003,18 @@
       "description": "讓部分存放庫的審查使用不同的模型、思考強度或兩者。",
       "defaultModel": "使用預設模型",
       "resetLabel": "重設 {{repository}} 的模型",
-      "changeHint": "開啟模型選擇器"
+      "changeHint": "開啟模型選擇器",
+      "addButton": "新增存放庫覆寫",
+      "addTitle": "新增存放庫覆寫",
+      "emptyTitle": "尚無個別存放庫覆寫",
+      "emptyDescription": "每個存放庫皆使用預設模型。新增存放庫以覆寫其模型或思考強度。",
+      "allRepositoriesAdded": "已無可新增的存放庫",
+      "allRepositoriesAddedDescription": "所有可用的存放庫皆已設定模型覆寫。",
+      "outsideScopeBadge": "不在自動審查範圍內",
+      "outsideScopeNote": "此存放庫不會自動審查。其已儲存的設定會保留在此，並於重新納入審查範圍時再次套用。",
+      "unavailableBadge": "不在存放庫清單中",
+      "unavailableNote": "此存放庫不在目前的存放庫清單中。其已儲存的設定會保留在此，並於提供者再次列出時再次套用。",
+      "removeLabel": "移除 {{repository}} 的覆寫"
     },
     "analytics": {
       "title": "分析",

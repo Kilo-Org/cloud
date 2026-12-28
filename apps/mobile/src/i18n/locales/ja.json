@@ -1003,7 +1003,18 @@
       "description": "一部のリポジトリのレビューを別のモデル、思考の深さ、またはその両方で実行します。",
       "defaultModel": "デフォルトのモデルを使用します",
       "resetLabel": "{{repository}} のモデルをリセット",
-      "changeHint": "モデル選択を開きます"
+      "changeHint": "モデル選択を開きます",
+      "addButton": "リポジトリのオーバーライドを追加",
+      "addTitle": "リポジトリの上書き設定を追加",
+      "emptyTitle": "リポジトリごとのオーバーライドはまだありません",
+      "emptyDescription": "すべてのリポジトリがデフォルトモデルを使用しています。モデルまたは思考の強度をオーバーライドするには、リポジトリを追加してください。",
+      "allRepositoriesAdded": "追加できるリポジトリはありません",
+      "allRepositoriesAddedDescription": "利用可能なすべてのリポジトリにすでにモデルのオーバーライドがあります。",
+      "outsideScopeBadge": "自動レビューの対象外",
+      "outsideScopeNote": "このリポジトリは自動レビューの対象外です。保存された設定はここに残り、レビュー対象に戻ったときに再び適用されます。",
+      "unavailableBadge": "リポジトリ一覧にありません",
+      "unavailableNote": "このリポジトリは現在のリポジトリ一覧にありません。保存された設定はここに残り、プロバイダーが再び一覧に表示したときに適用されます。",
+      "removeLabel": "{{repository}}のオーバーライドを削除"
     },
     "analytics": {
       "title": "分析",

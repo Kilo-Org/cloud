@@ -1568,7 +1568,18 @@
       "description": "Baʻzi repozitoriyalarning koʻrib chiqishlarini boshqa modelda, boshqa fikrlash kuchida yoki ikkalasida ham bajaring.",
       "defaultModel": "Standart modeldan foydalanadi",
       "resetLabel": "{{repository}} uchun modelni tiklash",
-      "changeHint": "Model tanlash oynasini ochadi"
+      "changeHint": "Model tanlash oynasini ochadi",
+      "addButton": "Repozitoriya uchun almashtirishni qo'shish",
+      "addTitle": "Repozitoriya uchun ustun sozlamani qo'shish",
+      "emptyTitle": "Repozitoriya bo'yicha almashtirishlar hali yo'q",
+      "emptyDescription": "Har bir repozitoriya standart modeldan foydalanadi. Modelini yoki fikrlash kuchini almashtirish uchun repozitoriya qo'shing.",
+      "allRepositoriesAdded": "Qo'shish uchun repozitoriyalar qolmadi",
+      "allRepositoriesAddedDescription": "Har bir mavjud repozitoriya uchun model allaqachon almashtirilgan.",
+      "outsideScopeBadge": "Avtomatik ko'rib chiqish doirasidan tashqarida",
+      "outsideScopeNote": "Bu repozitoriya avtomatik ko'rib chiqilmaydi. Saqlangan sozlamalari shu yerda qoladi va u ko'rib chiqish doirasiga qaytganda yana qo'llaniladi.",
+      "unavailableBadge": "Repozitoriyalar ro'yxatida yo'q",
+      "unavailableNote": "Bu repozitoriya joriy repozitoriyalar ro'yxatida yo'q. Saqlangan sozlamalari shu yerda qoladi va provayder uni yana ro'yxatga kiritganda qayta qo'llaniladi.",
+      "removeLabel": "{{repository}} uchun almashtirishni olib tashlash"
     },
     "analytics": {
       "title": "Statistika",

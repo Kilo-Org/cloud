@@ -1003,7 +1003,18 @@
       "description": "일부 저장소의 리뷰를 다른 모델, 추론 강도 또는 둘 다로 실행합니다.",
       "defaultModel": "기본 모델을 사용합니다",
       "resetLabel": "{{repository}}의 모델 재설정",
-      "changeHint": "모델 선택기를 엽니다"
+      "changeHint": "모델 선택기를 엽니다",
+      "addButton": "저장소 재정의 추가",
+      "addTitle": "저장소 재정의 추가",
+      "emptyTitle": "아직 저장소별 재정의가 없습니다",
+      "emptyDescription": "모든 저장소는 기본 모델을 사용합니다. 모델 또는 사고 노력을 재정의하려면 저장소를 추가하세요.",
+      "allRepositoriesAdded": "추가할 수 있는 저장소가 없습니다",
+      "allRepositoriesAddedDescription": "모든 사용 가능한 저장소에 이미 모델 재정의가 설정되어 있습니다.",
+      "outsideScopeBadge": "자동 리뷰 범위 밖",
+      "outsideScopeNote": "이 저장소는 자동으로 리뷰되지 않습니다. 저장된 설정은 여기에 유지되며, 리뷰 범위로 돌아오면 다시 적용됩니다.",
+      "unavailableBadge": "저장소 목록에 없음",
+      "unavailableNote": "이 저장소는 현재 저장소 목록에 없습니다. 저장된 설정은 여기에 유지되며, 제공자가 다시 목록에 표시하면 다시 적용됩니다.",
+      "removeLabel": "{{repository}}의 재정의 제거"
     },
     "analytics": {
       "title": "분석",

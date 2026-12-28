@@ -6,10 +6,7 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { repositoryEmptyCopy } from '@/components/code-reviewer/repository-empty-copy';
-import {
-  type OverridableRepository,
-  RepositoryModelOverrides,
-} from '@/components/code-reviewer/repository-model-overrides';
+import { RepositoryModelOverrides } from '@/components/code-reviewer/repository-model-overrides';
 import {
   type RepositoryRow,
   RepositoryRowsList,
@@ -48,7 +45,6 @@ import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
 
 const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
 const EMPTY_SELECTED_IDS: readonly (number | string)[] = [];
-const EMPTY_OVERRIDABLE_REPOSITORIES: readonly OverridableRepository[] = [];
 const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
 
 export default function ReposRoute() {
@@ -131,7 +127,6 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   const refetchRepos = () => void reposQuery.refetch();
 
   const selectedIds = data?.selectedRepositoryIds ?? EMPTY_SELECTED_IDS;
-  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const configDisabled = data == null;
   // Only GitHub offers the all/selected choice, and the config read decides
   // which body is real: an explanation shown while it is pending would
@@ -179,6 +174,14 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     configFailure != null ||
     githubAppMissing ||
     (!capabilities.selectionModePicker && !reposLoading && repoRows.length === 0);
+  const savedModelOverrides = data?.repositoryModelOverrides ?? EMPTY_MODEL_OVERRIDES;
+  const hasSavedModelOverrides = data != null && savedModelOverrides.length > 0;
+  // Saved overrides stay reachable even when the provider list is empty, failed
+  // or missing its integration: the state explains the list, and the override
+  // section below it still opens the screen's body.
+  const showSavedOverridesFallback =
+    fullBodyState && hasSavedModelOverrides && configFailure == null;
+  const repoStateOwnsBody = fullBodyState && !showSavedOverridesFallback;
   let repoState: ReactNode = null;
   if (configFailure) {
     repoState = (
@@ -194,7 +197,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     repoState = (
       <QueryError
         variant={trpcErrorVariant(reposQuery.error)}
-        placement={fullBodyState ? 'center' : 'top'}
+        placement={repoStateOwnsBody ? 'center' : 'top'}
         // In all mode the state follows the explanation and the reserved count
         // row, so the surface-level top air of a 'top' placement only doubles
         // the gap above it.
@@ -220,10 +223,10 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   } else if (confirmedEmpty) {
     repoState = (
       <EmptyState
-        placement={fullBodyState ? 'center' : 'top'}
+        placement={repoStateOwnsBody ? 'center' : 'top'}
         // Only an in-body state drops the surface-level air; the install prompt
         // that replaces the whole body keeps it.
-        className={allMode && !fullBodyState ? 'pt-4' : undefined}
+        className={allMode && !repoStateOwnsBody ? 'pt-4' : undefined}
         icon={FolderGit2}
         title={emptyStateCopy.title}
         description={emptyStateCopy.description}
@@ -246,6 +249,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   // read with it: a footer that appeared first would be pushed down when the
   // block above it arrives.
   const showFooter =
+    !fullBodyState &&
     !reposLoading &&
     !reposError &&
     !bitbucketNotReady &&
@@ -289,23 +293,36 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     </View>
   );
 
-  // Per-repository model + effort (the web form's Advanced section): GitLab has
-  // no 'all' mode, so it always offers this; GitHub offers it in 'selected' mode
-  // only, which is the screen's own gate for the repository rows.
-  const repositoryModelOverrides = data?.repositoryModelOverrides ?? EMPTY_MODEL_OVERRIDES;
-  const overridableRepositories = useMemo(
-    () =>
-      rowsBody
-        ? repoRows
-            .filter(repo => selectedIdSet.has(repo.id))
-            .map(repo => ({ id: repo.id, fullName: repo.fullName }))
-        : EMPTY_OVERRIDABLE_REPOSITORIES,
-    [rowsBody, repoRows, selectedIdSet]
-  );
   const { set: handleSetRepositoryOverride, remove: handleRemoveRepositoryOverride } = useMemo(
-    () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
-    [repositoryModelOverrides, save.mutate]
+    () => repositoryModelOverrideHandlers(savedModelOverrides, save.mutate),
+    [savedModelOverrides, save.mutate]
   );
+  // Per-repository overrides read the full provider list, not the review
+  // selection: saved entries stay visible and editable in all repositories
+  // mode, outside the selection, and while the provider list is loading, failed
+  // or missing a repository.
+  const providerRepositories = useMemo(
+    () => repoRows.map(repo => ({ id: repo.id, fullName: repo.fullName })),
+    [repoRows]
+  );
+  const repositoriesLoaded =
+    !reposLoading && !reposError && !bitbucketNotReady && !githubAppMissing;
+  const modelOverridesSection =
+    data != null ? (
+      <RepositoryModelOverrides
+        repositories={providerRepositories}
+        overrides={savedModelOverrides}
+        selectedRepositoryIds={selectedIds}
+        reviewAllRepositories={capabilities.selectionModePicker && mode === 'all'}
+        repositoriesLoaded={repositoriesLoaded}
+        defaultModelSlug={data.modelSlug}
+        models={models}
+        modelsLoading={modelsLoading}
+        disabled={save.isPending}
+        onSet={handleSetRepositoryOverride}
+        onRemove={handleRemoveRepositoryOverride}
+      />
+    ) : null;
 
   const listFooter = (
     <>
@@ -321,18 +338,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           manageAccess={manageAccess}
         />
       )}
-      {overridableRepositories.length > 0 && (
-        <RepositoryModelOverrides
-          repositories={overridableRepositories}
-          overrides={repositoryModelOverrides}
-          defaultModelSlug={data?.modelSlug ?? ''}
-          models={models}
-          modelsLoading={modelsLoading}
-          disabled={save.isPending}
-          onSet={handleSetRepositoryOverride}
-          onRemove={handleRemoveRepositoryOverride}
-        />
-      )}
+      {modelOverridesSection}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />
     </>
   );
@@ -340,7 +346,7 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
   return (
     <View className="flex-1 bg-background">
       <ReviewerHeader title={t('common.repositories')} />
-      {fullBodyState ? (
+      {repoStateOwnsBody ? (
         repoState
       ) : (
         // The body is a list rather than a scroll view, framed by the same
@@ -350,12 +356,12 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
         // rows on screen.
         <RepositoryRowsList
           // All mode draws no rows: the summary counts them instead.
-          repositories={rowsBody ? repoRows : []}
+          repositories={rowsBody && !showSavedOverridesFallback ? repoRows : []}
           selectedIds={selectedIds}
           disabled={configDisabled}
           onToggle={toggleRepo}
           searchable={showSearchField}
-          header={listHeader}
+          header={showSavedOverridesFallback ? <View>{repoState}</View> : listHeader}
           headerGapClass={headerGapClass}
           footer={listFooter}
           refreshControl={

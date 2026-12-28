@@ -1568,7 +1568,18 @@
       "description": "Egyes adattárak ellenőrzéseit más modellen, más gondolkodási szinten vagy mindkettőn futtathatod.",
       "defaultModel": "Az alapértelmezett modellt használja",
       "resetLabel": "A(z) {{repository}} modelljének visszaállítása",
-      "changeHint": "Megnyitja a modellválasztót"
+      "changeHint": "Megnyitja a modellválasztót",
+      "addButton": "Kódtár-felülbírálás hozzáadása",
+      "addTitle": "Kódtár-felülbírálás hozzáadása",
+      "emptyTitle": "Még nincsenek kódtárankénti felülbírálások",
+      "emptyDescription": "Minden kódtár az alapértelmezett modellt használja. Adj hozzá egy kódtárat, hogy felülbíráld a modelljét vagy a gondolkodási erőfeszítését.",
+      "allRepositoriesAdded": "Nincs több hozzáadható kódtár",
+      "allRepositoriesAddedDescription": "Minden elérhető kódtár már rendelkezik modellfelülbírálással.",
+      "outsideScopeBadge": "Az automatikus ellenőrzés hatókörén kívül",
+      "outsideScopeNote": "Ez a kódtár nem kerül automatikusan ellenőrzésre. A mentett beállításai itt maradnak, és ismét érvényesülnek, amikor visszakerül az ellenőrzés hatókörébe.",
+      "unavailableBadge": "Nincs a kódtárlistában",
+      "unavailableNote": "Ez a kódtár nem szerepel a jelenlegi kódtárlistában. A mentett beállításai itt maradnak, és ismét érvényesülnek, amikor a szolgáltató újra listázza.",
+      "removeLabel": "{{repository}} felülbírálásának eltávolítása"
     },
     "analytics": {
       "title": "Statisztika",

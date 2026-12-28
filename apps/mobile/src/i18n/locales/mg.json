@@ -1568,7 +1568,18 @@
       "description": "Alefaso amin'ny modely hafa, ezaka fisainana hafa, na izy roa, ny fandinihana ny tahirin-kaody sasany.",
       "defaultModel": "Mampiasa ny modely mahazatra",
       "resetLabel": "Avereno ny modely ho an'ny {{repository}}",
-      "changeHint": "Manokatra ny mpifidy modely"
+      "changeHint": "Manokatra ny mpifidy modely",
+      "addButton": "Hanampy fanoloana ho an'ny tahirin-kaody",
+      "addTitle": "Hanampy fanoloana ho an'ny tahirin-kaody iray",
+      "emptyTitle": "Mbola tsy misy fanoloana isaky ny tahirin-kaody",
+      "emptyDescription": "Mampiasa ny modely voasoratra ho azy ny tahirin-kaody rehetra. Ampio tahirin-kaody hanoloana ny modely na ny ezaka fisainana azy.",
+      "allRepositoriesAdded": "Tsy misy tahirin-kaody sisa hanampiana",
+      "allRepositoriesAddedDescription": "Efa manana fanoloana modely ny tahirin-kaody azo rehetra.",
+      "outsideScopeBadge": "Ivelan'ny faritry ny fanamarinana ho azy",
+      "outsideScopeNote": "Tsy hamarinina ho azy ity tahirin-kaody ity. Mijanona eto ny fikirany voatahiry ary hiasa indray rehefa miverina ao amin'ny faritry ny fanamarinana izy.",
+      "unavailableBadge": "Tsy ao amin'ny lisitry ny tahirin-kaody",
+      "unavailableNote": "Tsy ao amin'ny lisitry ny tahirin-kaody ankehitriny ity tahirin-kaody ity. Mijanona eto ny fikirany voatahiry ary hiasa indray rehefa tanisain'ny mpamatsy indray izy.",
+      "removeLabel": "Esory ny fanoloana ho an'ny {{repository}}"
     },
     "analytics": {
       "title": "Antontan'isa",

@@ -1544,7 +1544,18 @@
       "description": "Mee nyocha nke ụfọdụ ebe nchekwa na ụdị AI ọzọ, mgbalị echiche ọzọ, ma ọ bụ ha abụọ.",
       "defaultModel": "Na-eji ụdị AI ndabara",
       "resetLabel": "Weghachi ụdị AI maka {{repository}}",
-      "changeHint": "Na-emepe ihe nhọrọ ụdị AI"
+      "changeHint": "Na-emepe ihe nhọrọ ụdị AI",
+      "addButton": "Tinye ndochi ebe nchekwa",
+      "addTitle": "Tinye ndochi maka ebe nchekwa",
+      "emptyTitle": "Enwebeghị ndochi maka ebe nchekwa ọ bụla",
+      "emptyDescription": "Ebe nchekwa ọ bụla na-eji ụdị ndabara. Tinye ebe nchekwa iji dochie ụdị ya ma ọ bụ mgbalị iche echiche ya.",
+      "allRepositoriesAdded": "Enweghịzi ebe nchekwa fọdụrụ iji tinye",
+      "allRepositoriesAddedDescription": "Ebe nchekwa ọ bụla dịnụ enweelarị ndochi ụdị.",
+      "outsideScopeBadge": "N'èzí oke nyocha akpaaka",
+      "outsideScopeNote": "A naghị enyocha ebe nchekwa a na akpaaka. Ntọala echekwara ya ga-anọ ebe a wee malite ọzọ mgbe ọ laghachiri n'oke nyocha.",
+      "unavailableBadge": "Anọghị na ndepụta ebe nchekwa",
+      "unavailableNote": "Ebe nchekwa a anọghị na ndepụta ebe nchekwa ugbu a. Ntọala echekwara ya ga-anọ ebe a wee malite ọzọ mgbe onye na-enye ya depụtara ya ọzọ.",
+      "removeLabel": "Wepụ ndochi maka {{repository}}"
     },
     "analytics": {
       "title": "Ọnụọgụgụ nyocha",

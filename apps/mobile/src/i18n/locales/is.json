@@ -1568,7 +1568,18 @@
       "description": "Keyrðu yfirferðir sumra geymslna með öðru líkani, annarri dýpt rökhugsunar eða báðum.",
       "defaultModel": "Notar sjálfgefna líkanið",
       "resetLabel": "Endurstilla líkan fyrir {{repository}}",
-      "changeHint": "Opnar líkanavalinn"
+      "changeHint": "Opnar líkanavalinn",
+      "addButton": "Bæta við sérstillingu fyrir geymslu",
+      "addTitle": "Bæta við yfirskrifun fyrir geymslu",
+      "emptyTitle": "Engar sérstillingar fyrir einstakar geymslur ennþá",
+      "emptyDescription": "Hver geymsla notar sjálfgefna líkanið. Bættu við geymslu til að hnekkja líkani hennar eða hugsunarálagi.",
+      "allRepositoriesAdded": "Engar geymslur eftir til að bæta við",
+      "allRepositoriesAddedDescription": "Hver tiltæk geymsla hefur þegar sérstillingu fyrir líkan.",
+      "outsideScopeBadge": "Utan sjálfvirkrar yfirferðar",
+      "outsideScopeNote": "Þessi geymsla er ekki yfirfarin sjálfkrafa. Vistuðu stillingar hennar verða áfram hér og gilda aftur þegar hún kemur aftur inn í umfang yfirferðar.",
+      "unavailableBadge": "Ekki á geymslulistanum",
+      "unavailableNote": "Þessi geymsla er ekki á núverandi geymslulista. Vistuðu stillingar hennar verða áfram hér og gilda aftur þegar veitandinn skráir hana aftur.",
+      "removeLabel": "Fjarlægja sérstillingu fyrir {{repository}}"
     },
     "analytics": {
       "title": "Tölfræði",

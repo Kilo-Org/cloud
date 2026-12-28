@@ -1626,7 +1626,18 @@
       "description": "Spouštějte kontroly některých repozitářů s jiným modelem, jinou intenzitou uvažování nebo obojím.",
       "defaultModel": "Používá výchozí model",
       "resetLabel": "Obnovit model pro {{repository}}",
-      "changeHint": "Otevře výběr modelu"
+      "changeHint": "Otevře výběr modelu",
+      "addButton": "Přidat přepsání pro repozitář",
+      "addTitle": "Přidat přepsání pro repozitář",
+      "emptyTitle": "Zatím žádná přepsání pro jednotlivé repozitáře",
+      "emptyDescription": "Každý repozitář používá výchozí model. Přidejte repozitář, pro který chcete přepsat model nebo úsilí myšlení.",
+      "allRepositoriesAdded": "Žádné další repozitáře k přidání",
+      "allRepositoriesAddedDescription": "Každý dostupný repozitář už má přepsání modelu.",
+      "outsideScopeBadge": "Mimo rozsah automatické kontroly",
+      "outsideScopeNote": "Tento repozitář se nekontroluje automaticky. Jeho uložené nastavení zůstane tady a znovu se použije, až se vrátí do rozsahu kontroly.",
+      "unavailableBadge": "Není v seznamu repozitářů",
+      "unavailableNote": "Tento repozitář není v aktuálním seznamu repozitářů. Jeho uložené nastavení zůstane tady a znovu se použije, až ho poskytovatel znovu uvede v seznamu.",
+      "removeLabel": "Odebrat přepsání pro {{repository}}"
     },
     "analytics": {
       "title": "Analytika",

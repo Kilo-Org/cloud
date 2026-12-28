@@ -1597,7 +1597,18 @@
       "description": "Dažu repozitoriju pārskatīšanu veic ar citu modeli, domāšanas intensitāti vai abiem.",
       "defaultModel": "Izmanto noklusējuma modeli",
       "resetLabel": "Atiestatīt modeli repozitorijam {{repository}}",
-      "changeHint": "Atver modeļa izvēlni"
+      "changeHint": "Atver modeļa izvēlni",
+      "addButton": "Pievienot repozitorija pārrakstīšanu",
+      "addTitle": "Pievienot repozitorija aizvietojumu",
+      "emptyTitle": "Vēl nav nevienas repozitorija pārrakstīšanas",
+      "emptyDescription": "Katrs repozitorijs izmanto noklusējuma modeli. Pievieno repozitoriju, lai mainītu tā modeli vai domāšanas piepūli.",
+      "allRepositoriesAdded": "Vairs nav repozitoriju, ko pievienot",
+      "allRepositoriesAddedDescription": "Visiem pieejamajiem repozitorijiem jau ir modeļa pārrakstīšana.",
+      "outsideScopeBadge": "Ārpus automātiskās pārskatīšanas tvēruma",
+      "outsideScopeNote": "Šis repozitorijs netiek pārskatīts automātiski. Tā saglabātie iestatījumi paliek šeit un atkal tiks piemēroti, kad tas atgriezīsies pārskatīšanas tvērumā.",
+      "unavailableBadge": "Nav repozitoriju sarakstā",
+      "unavailableNote": "Šis repozitorijs nav pašreizējā repozitoriju sarakstā. Tā saglabātie iestatījumi paliek šeit un atkal tiks piemēroti, kad pakalpojumu sniedzējs to atkal iekļaus sarakstā.",
+      "removeLabel": "Noņemt pārrakstīšanu repozitorijam {{repository}}"
     },
     "analytics": {
       "title": "Analītika",

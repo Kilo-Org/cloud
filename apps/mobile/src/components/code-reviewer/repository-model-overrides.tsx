@@ -1,9 +1,12 @@
 import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
-import { useMemo } from 'react';
+import { Portal } from '@rn-primitives/portal';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { openModelPicker } from '@/components/agents/model-selector';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
@@ -13,61 +16,92 @@ import {
   ROW_TARGET_CLASS,
 } from '@/lib/a11y/tap-target';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
+import {
+  addableRepositoryOptions,
+  buildRepositoryModelOverrideItems,
+  type OverridableRepository,
+  repositoryIdKey,
+  type RepositoryModelOverrideItem,
+} from '@/lib/code-reviewer-repo-models';
 import { type ModelOption, thinkingEffortLabel } from '@/lib/hooks/use-available-models';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { cn } from '@/lib/utils';
 
-/** One repository the section can override: its platform id and its display name. */
-export type OverridableRepository = Readonly<{
-  id: number | string;
-  fullName: string;
-}>;
+import { AddRepositoryOverrideSheet } from './add-repository-override-sheet';
+
+export type { OverridableRepository } from '@/lib/code-reviewer-repo-models';
 
 /**
  * Per-repository model + thinking effort (the web form's "Per-repository
- * model" block). Every selected repository gets a row; a row without an
- * override follows the reviewer's default model, and picking a model writes an
- * override while Reset removes it.
+ * model" block). The rows are the union of saved overrides and repositories
+ * added in this session, independent of the automatic review scope. Picking a
+ * model writes an override; Reset clears the saved override while keeping a
+ * session draft visible; Remove dismisses both.
  *
- * The model choice and Reset are sibling touch targets rather than one nested
- * inside the other: a pressable inside a pressable is the shape Android
+ * The model choice, Reset and Remove are sibling touch targets rather than one
+ * nested inside the other: a pressable inside a pressable is the shape Android
  * dispatches to whichever node claims the touch first, and the screen reader
  * then meets two controls for one row.
  */
 export function RepositoryModelOverrides({
   repositories,
   overrides,
+  selectedRepositoryIds,
+  reviewAllRepositories,
+  repositoriesLoaded,
   defaultModelSlug,
   models,
   modelsLoading,
   disabled,
   onSet,
   onRemove,
+  initialAddSheetOpen = false,
 }: Readonly<{
   repositories: readonly OverridableRepository[];
   overrides: readonly RepositoryModelOverrideInput[];
+  selectedRepositoryIds: readonly (number | string)[];
+  reviewAllRepositories: boolean;
+  repositoriesLoaded: boolean;
   defaultModelSlug: string;
   models: ModelOption[];
   modelsLoading: boolean;
   disabled: boolean;
   onSet: (override: RepositoryModelOverrideInput) => void;
   onRemove: (repositoryId: number | string) => void;
+  /** Opens the add picker on mount, for the dev-only design-gate fixture. */
+  initialAddSheetOpen?: boolean;
 }>) {
   const { t } = useTranslation();
   const pushOnce = useSinglePushRoute();
+  const [drafts, setDrafts] = useState<OverridableRepository[]>([]);
+  const [addSheetVisible, setAddSheetVisible] = useState(initialAddSheetOpen);
+
+  const items = useMemo(
+    () =>
+      buildRepositoryModelOverrideItems({
+        overrides,
+        drafts,
+        repositories,
+        repositoriesLoaded,
+        reviewAllRepositories,
+        selectedRepositoryIds,
+      }),
+    [
+      overrides,
+      drafts,
+      repositories,
+      repositoriesLoaded,
+      reviewAllRepositories,
+      selectedRepositoryIds,
+    ]
+  );
+  const listedIds = useMemo(() => items.map(item => item.repositoryId), [items]);
+  const addable = useMemo(
+    () => addableRepositoryOptions(repositories, listedIds),
+    [repositories, listedIds]
+  );
 
   // Both indexes keep the first entry for a duplicate key, matching Array.find.
-  const overridesById = useMemo(() => {
-    const byId = new Map<number | string, RepositoryModelOverrideInput>();
-    for (const override of overrides) {
-      const repositoryId = override.repositoryId;
-      if (!byId.has(repositoryId)) {
-        byId.set(repositoryId, override);
-      }
-    }
-    return byId;
-  }, [overrides]);
-
   const modelsById = useMemo(() => {
     const byId = new Map<string, ModelOption>();
     for (const model of models) {
@@ -79,11 +113,7 @@ export function RepositoryModelOverrides({
     return byId;
   }, [models]);
 
-  if (repositories.length === 0) {
-    return null;
-  }
-
-  const modelLine = (override: RepositoryModelOverrideInput | undefined) => {
+  const modelLine = (override: RepositoryModelOverrideInput | null) => {
     if (!override) {
       return t('codeReviewer.repoModels.defaultModel');
     }
@@ -94,19 +124,16 @@ export function RepositoryModelOverrides({
       : label;
   };
 
-  const openPicker = (
-    repo: OverridableRepository,
-    override: RepositoryModelOverrideInput | undefined
-  ) => {
+  const openPicker = (item: RepositoryModelOverrideItem) => {
     openModelPicker(pushOnce, {
       options: models,
-      value: override?.modelSlug ?? defaultModelSlug,
-      variant: override?.thinkingEffort ?? '',
+      value: item.override?.modelSlug ?? defaultModelSlug,
+      variant: item.override?.thinkingEffort ?? '',
       acceptsVariant: true,
       onSelect: (modelSlug, variant) => {
         onSet({
-          repositoryId: repo.id,
-          repoFullName: repo.fullName,
+          repositoryId: item.repositoryId,
+          repoFullName: item.repoFullName,
           modelSlug,
           thinkingEffort: variant || null,
         });
@@ -114,61 +141,160 @@ export function RepositoryModelOverrides({
     });
   };
 
+  const addDraft = (repository: OverridableRepository) => {
+    setDrafts(current =>
+      current.some(draft => draft.id === repository.id) ? current : [...current, repository]
+    );
+  };
+
+  const removeItem = (item: RepositoryModelOverrideItem) => {
+    if (drafts.some(draft => draft.id === item.repositoryId)) {
+      setDrafts(current => current.filter(draft => draft.id !== item.repositoryId));
+    }
+    if (item.override !== null) {
+      onRemove(item.repositoryId);
+    }
+  };
+
   return (
     <Section label={t('codeReviewer.repoModels.title')} className="mt-6">
       <Text variant="muted" className="text-xs">
         {t('codeReviewer.repoModels.description')}
       </Text>
-      <RowGroup>
-        {repositories.map(repo => {
-          const override = overridesById.get(repo.id);
-          return (
-            <View key={String(repo.id)} className="flex-row items-center gap-3 px-4 py-3">
-              <Pressable
-                className={cn(
-                  ROW_TARGET_CLASS,
-                  'min-w-0 flex-1 justify-center active:opacity-70',
-                  (disabled || modelsLoading) && 'opacity-60'
-                )}
-                disabled={disabled || modelsLoading}
-                accessibilityRole="button"
-                accessibilityLabel={repo.fullName}
-                accessibilityHint={t('codeReviewer.repoModels.changeHint')}
-                accessibilityState={{ disabled: disabled || modelsLoading }}
-                onPress={() => {
-                  openPicker(repo, override);
-                }}
-              >
-                <Text className="text-sm font-medium" numberOfLines={1}>
-                  {repo.fullName}
-                </Text>
-                <Text variant="muted" className="mt-0.5 text-xs" numberOfLines={1}>
-                  {modelLine(override)}
-                </Text>
-              </Pressable>
-              {override ? (
+      {items.length === 0 ? (
+        <Card className="gap-1">
+          <Text className="text-sm font-medium">{t('codeReviewer.repoModels.emptyTitle')}</Text>
+          <Text variant="muted" className="text-xs">
+            {t('codeReviewer.repoModels.emptyDescription')}
+          </Text>
+        </Card>
+      ) : (
+        <RowGroup>
+          {items.map(item => (
+            <View key={repositoryIdKey(item.repositoryId)} className="gap-2 px-4 py-3">
+              <View className="flex-row items-center gap-3">
                 <Pressable
-                  className={cn(LINE_ACTION_BOX_CLASS, 'justify-center px-2 active:opacity-70')}
+                  className={cn(
+                    ROW_TARGET_CLASS,
+                    'min-w-0 flex-1 justify-center active:opacity-70',
+                    (disabled || modelsLoading) && 'opacity-60'
+                  )}
+                  disabled={disabled || modelsLoading}
+                  accessibilityRole="button"
+                  accessibilityLabel={item.repoFullName}
+                  accessibilityHint={t('codeReviewer.repoModels.changeHint')}
+                  accessibilityState={{ disabled: disabled || modelsLoading }}
+                  onPress={() => {
+                    openPicker(item);
+                  }}
+                >
+                  <Text className="text-sm font-medium" numberOfLines={1}>
+                    {item.repoFullName}
+                  </Text>
+                  <Text variant="muted" className="mt-0.5 text-xs" numberOfLines={1}>
+                    {modelLine(item.override)}
+                  </Text>
+                </Pressable>
+                {item.override !== null ? (
+                  <Pressable
+                    className={cn(
+                      LINE_ACTION_BOX_CLASS,
+                      'min-w-10 justify-center px-2 active:opacity-70'
+                    )}
+                    hitSlop={LINE_ACTION_HIT_SLOP}
+                    disabled={disabled}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('codeReviewer.repoModels.resetLabel', {
+                      repository: item.repoFullName,
+                    })}
+                    accessibilityState={{ disabled }}
+                    onPress={() => {
+                      onRemove(item.repositoryId);
+                    }}
+                  >
+                    <Text variant="muted" className="text-xs underline">
+                      {t('securityAgent.filter.reset')}
+                    </Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  className={cn(
+                    LINE_ACTION_BOX_CLASS,
+                    'min-w-10 justify-center px-2 active:opacity-70'
+                  )}
                   hitSlop={LINE_ACTION_HIT_SLOP}
                   disabled={disabled}
                   accessibilityRole="button"
-                  accessibilityLabel={t('codeReviewer.repoModels.resetLabel', {
-                    repository: repo.fullName,
+                  accessibilityLabel={t('codeReviewer.repoModels.removeLabel', {
+                    repository: item.repoFullName,
                   })}
                   accessibilityState={{ disabled }}
                   onPress={() => {
-                    onRemove(repo.id);
+                    removeItem(item);
                   }}
                 >
                   <Text variant="muted" className="text-xs underline">
-                    {t('securityAgent.filter.reset')}
+                    {t('common.remove')}
                   </Text>
                 </Pressable>
+              </View>
+              {!item.inScope || item.availability === 'unavailable' ? (
+                <View className="gap-1">
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {!item.inScope ? (
+                      <View className="rounded-full border border-border px-2 py-0.5">
+                        <Text variant="muted" className="text-xs">
+                          {t('codeReviewer.repoModels.outsideScopeBadge')}
+                        </Text>
+                      </View>
+                    ) : null}
+                    {item.availability === 'unavailable' ? (
+                      <View className="rounded-full border border-border px-2 py-0.5">
+                        <Text variant="muted" className="text-xs">
+                          {t('codeReviewer.repoModels.unavailableBadge')}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {!item.inScope ? (
+                    <Text variant="muted" className="text-xs">
+                      {t('codeReviewer.repoModels.outsideScopeNote')}
+                    </Text>
+                  ) : null}
+                  {item.availability === 'unavailable' ? (
+                    <Text variant="muted" className="text-xs">
+                      {t('codeReviewer.repoModels.unavailableNote')}
+                    </Text>
+                  ) : null}
+                </View>
               ) : null}
             </View>
-          );
-        })}
-      </RowGroup>
+          ))}
+        </RowGroup>
+      )}
+      <Button
+        variant="outline"
+        size="action"
+        disabled={disabled || addable.length === 0}
+        accessibilityLabel={t('codeReviewer.repoModels.addButton')}
+        onPress={() => {
+          setAddSheetVisible(true);
+        }}
+      >
+        <Text className="text-sm font-medium">{t('codeReviewer.repoModels.addButton')}</Text>
+      </Button>
+      <Portal name="repository-model-overrides-add-sheet">
+        <AddRepositoryOverrideSheet
+          visible={addSheetVisible}
+          repositories={repositories}
+          excludedIds={listedIds}
+          disabled={disabled}
+          onSelect={addDraft}
+          onClose={() => {
+            setAddSheetVisible(false);
+          }}
+        />
+      </Portal>
     </Section>
   );
 }

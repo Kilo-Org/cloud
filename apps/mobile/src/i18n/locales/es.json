@@ -1009,7 +1009,18 @@
       "description": "Ejecuta las revisiones de algunos repositorios con otro modelo, otro nivel de razonamiento o ambos.",
       "defaultModel": "Usa el modelo predeterminado",
       "resetLabel": "Restablecer modelo de {{repository}}",
-      "changeHint": "Abre el selector de modelos"
+      "changeHint": "Abre el selector de modelos",
+      "addButton": "Añadir anulación de repositorio",
+      "addTitle": "Añadir una excepción de repositorio",
+      "emptyTitle": "Aún no hay anulaciones por repositorio",
+      "emptyDescription": "Todos los repositorios usan el modelo predeterminado. Añade un repositorio para anular su modelo o esfuerzo de razonamiento.",
+      "allRepositoriesAdded": "No quedan repositorios por añadir",
+      "allRepositoriesAddedDescription": "Todos los repositorios disponibles ya tienen una anulación de modelo.",
+      "outsideScopeBadge": "Fuera del alcance de revisión automática",
+      "outsideScopeNote": "Este repositorio no se revisa automáticamente. Su configuración guardada permanece aquí y se volverá a aplicar cuando regrese al alcance de revisión.",
+      "unavailableBadge": "No está en la lista de repositorios",
+      "unavailableNote": "Este repositorio no está en la lista actual de repositorios. Su configuración guardada permanece aquí y se volverá a aplicar cuando el proveedor lo vuelva a incluir en la lista.",
+      "removeLabel": "Eliminar anulación de {{repository}}"
     },
     "analytics": {
       "title": "Analíticas",

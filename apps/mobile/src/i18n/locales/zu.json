@@ -1568,7 +1568,18 @@
       "description": "Sebenzisa ukuhlolwa kweminye iminqolobane yekhodi ngemodeli ehlukile, umzamo wokucabanga ohlukile, noma kokubili.",
       "defaultModel": "Kusebenzisa imodeli ezenzakalelayo",
       "resetLabel": "Setha kabusha imodeli ye-{{repository}}",
-      "changeHint": "Kuvula isikhethi semodeli"
+      "changeHint": "Kuvula isikhethi semodeli",
+      "addButton": "Engeza ukweqa kwenqolobane yekhodi",
+      "addTitle": "Faka ukweqa kwenqolobane yekhodi",
+      "emptyTitle": "Akukho kweqa kwenqolobane ngayinye okwamanje",
+      "emptyDescription": "Yonke inqolobane yekhodi isebenzisa imodeli ezenzakalelayo. Engeza inqolobane yekhodi ukuze weqe imodeli yayo noma umzamo wokucabanga.",
+      "allRepositoriesAdded": "Azikho izinqolobane zekhodi ezisele zokwengezwa",
+      "allRepositoriesAddedDescription": "Yonke inqolobane yekhodi etholakalayo isivele inokweqa kwemodeli.",
+      "outsideScopeBadge": "Ngaphandle kobubanzi bokuhlola okuzenzakalelayo",
+      "outsideScopeNote": "Le nqolobane yekhodi ayihlolwa ngokuzenzakalelayo. Izilungiselelo zayo ezigciniwe ziyahlala lapha futhi ziyasebenza futhi lapho ibuyela kububanzi bokuhlola.",
+      "unavailableBadge": "Ayikho ohlwini lwezinqolobane zekhodi",
+      "unavailableNote": "Le nqolobane yekhodi ayikho ohlwini lwezinqolobane zekhodi zamanje. Izilungiselelo zayo ezigciniwe ziyahlala lapha futhi ziyasebenza futhi lapho umhlinzeki eyifaka ohlwini futhi.",
+      "removeLabel": "Susa ukweqa kwe-{{repository}}"
     },
     "analytics": {
       "title": "Izibalo",

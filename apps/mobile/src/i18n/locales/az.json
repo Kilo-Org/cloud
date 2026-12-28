@@ -1568,7 +1568,18 @@
       "description": "Bəzi repozitoriyaların yoxlamalarını fərqli model, düşünmə səviyyəsi və ya hər ikisi ilə apar.",
       "defaultModel": "Standart modeldən istifadə edir",
       "resetLabel": "{{repository}} üçün modeli sıfırla",
-      "changeHint": "Model seçicisini açır"
+      "changeHint": "Model seçicisini açır",
+      "addButton": "Repozitoriya üzrə fərdi ayar əlavə et",
+      "addTitle": "Repozitoriya üçün üstün ayar əlavə et",
+      "emptyTitle": "Hələ repozitoriya üzrə fərdi ayar yoxdur",
+      "emptyDescription": "Hər repozitoriya standart modeldən istifadə edir. Modelini və ya düşünmə səyini dəyişmək üçün repozitoriya əlavə et.",
+      "allRepositoriesAdded": "Əlavə ediləcək repozitoriya qalmadı",
+      "allRepositoriesAddedDescription": "Bütün əlçatan repozitoriyaların artıq model üzrə fərdi ayarı var.",
+      "outsideScopeBadge": "Avtomatik yoxlama əhatəsindən kənarda",
+      "outsideScopeNote": "Bu repozitoriya avtomatik yoxlanılmır. Saxlanılmış ayarları burada qalır və yoxlama əhatəsinə qayıtdıqda yenidən tətbiq olunur.",
+      "unavailableBadge": "Repozitoriya siyahısında deyil",
+      "unavailableNote": "Bu repozitoriya cari repozitoriya siyahısında yoxdur. Saxlanılmış ayarları burada qalır və provayder onu yenidən siyahıya saldıqda tətbiq olunur.",
+      "removeLabel": "{{repository}} üçün fərdi ayarı sil"
     },
     "analytics": {
       "title": "Analitika",

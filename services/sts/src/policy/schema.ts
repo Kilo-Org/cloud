@@ -2022,6 +2022,17 @@ const CUSTOM_DOMAIN_TTL_CAPS: Readonly<Record<string, number>> = {
   'ci-deploy-uts': 900,
   'ci-deploy-uts-feed': 1500,
 };
+/**
+ * Grants whose Cloudflare permission groups exist only at account scope (`Workers Containers
+ * Write`, `Workers R2 Storage Write`) cap their TTL to the budget the sole allowed workflow job
+ * enforces. `cloud-agent-runtime-publish.yml` bounds its `publish-sts` job to 45 minutes
+ * (`timeout-minutes: 45`), so 2700 seconds covers the whole job: the token is minted after the
+ * job starts. The derived R2 temporary S3 credentials keep their own 1-hour TTL
+ * (`scripts/ci/r2-temp-credentials.sh`).
+ */
+const ACCOUNT_SCOPED_DEPLOY_TTL_CAPS: Readonly<Record<string, number>> = {
+  'ci-deploy-cloud-runtime': 2700,
+};
 const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 /** Only a pinned read-only infrastructure plan can name this zone. No deploy uses it. */
 const CLOUDFLARE_PLAN_ONLY_ZONE = 'pinchbench.com';
@@ -2368,6 +2379,14 @@ function cloudflareDeployProblems(
   ) {
     problems.push(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${customDomainMaxTtl}`
+    );
+  }
+  const accountScopedMaxTtl = Object.hasOwn(ACCOUNT_SCOPED_DEPLOY_TTL_CAPS, policy.workload)
+    ? ACCOUNT_SCOPED_DEPLOY_TTL_CAPS[policy.workload]
+    : undefined;
+  if (accountScopedMaxTtl !== undefined && entry.ttlSeconds > accountScopedMaxTtl) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${accountScopedMaxTtl}`
     );
   }
   for (const group of entry.permissionGroups) {

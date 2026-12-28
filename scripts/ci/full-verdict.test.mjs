@@ -779,6 +779,10 @@ test('api coordinates are validated before any request', async () => {
   for (const bad of [
     { repo: 'Kilo-Org' },
     { repo: 'Kilo-Org/cloud/../runs' },
+    { repo: '../cloud' },
+    { repo: 'Kilo-Org/..' },
+    { repo: './cloud' },
+    { repo: 'Kilo-Org/.' },
     { repo: '' },
     { runId: '0' },
     { runId: '-1' },
@@ -2158,6 +2162,27 @@ test('a failed verdict file still persists the error summary', () => {
   assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
   assert.equal(result.status, 1);
   assert.equal(readFileSync(summaryFile, 'utf8'), readFileSync(join(dir, 'summary.md'), 'utf8'));
+  assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
+});
+
+test('the two summaries are written independently', () => {
+  const fixture = spawnFixture();
+  const dir = writeSpawnFiles(fixture);
+  const badFile = spawnVerdict(dir, fixture, 'enforce', {
+    extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
+  });
+  assert.equal(badFile.record.verdict, 'inconclusive');
+  assert.match(
+    readFileSync(join(dir, 'summary.md'), 'utf8'),
+    /Verdict: `inconclusive`/,
+    'a failed summary file does not prevent the step summary'
+  );
+  const summaryFile = join(dir, 'only-file.md');
+  const badStep = spawnVerdict(dir, fixture, 'enforce', {
+    extra: ['--summary-file', summaryFile],
+    env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+  });
+  assert.equal(badStep.record.verdict, 'inconclusive');
   assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
 });
 

@@ -1722,7 +1722,7 @@ const exemptions = {
   'byoc-proxy-release/release:recover':
     'Restore the signed prior journal without promoting new bytes',
   'uts-production-migrations/migrate:ci-or-status':
-    'CI migrations precede their own verdict; status only reads the ledger',
+    'From CI the caller gates it (direct before any verdict outside enforce and hold, gated after the verdict); status only reads the ledger; a manual apply carries the admission pair',
   'reconcile-env-vars/reconcile':
     'Fixed external caller ceiling; code owners review configuration and the workflow verifies manifest ancestry',
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',

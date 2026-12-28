@@ -62,7 +62,7 @@ vars:
     targets:
       - github:repo
   CI_DEPLOY_GATE:
-    description: Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync.
+    description: Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync.
     production: 'shadow'
     targets:
       - github:repo

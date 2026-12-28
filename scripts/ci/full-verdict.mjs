@@ -1067,7 +1067,10 @@ const runSchema = z.object({
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 
 function assertRepo(repo) {
-  if (!REPO_RE.test(repo ?? '')) throw coded('invalid-arguments', 'repo must be owner/name');
+  const segments = String(repo ?? '').split('/');
+  if (!REPO_RE.test(repo ?? '') || segments.some(segment => segment === '.' || segment === '..')) {
+    throw coded('invalid-arguments', 'repo must be owner/name');
+  }
 }
 
 function assertPositiveInteger(value, label) {
@@ -1383,9 +1386,19 @@ function errorVerdict(error, mode) {
 }
 
 function writeSummaries(verdict, args, env) {
-  if (args['summary-file']) writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
-  if (env.GITHUB_STEP_SUMMARY)
-    appendFileSync(env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+  let failed = false;
+  try {
+    if (args['summary-file']) writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
+  } catch {
+    failed = true;
+  }
+  try {
+    if (env.GITHUB_STEP_SUMMARY)
+      appendFileSync(env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+  } catch {
+    failed = true;
+  }
+  if (failed) throw coded('output-unwritable', 'a verdict summary cannot be written');
 }
 
 function writeOutputs(verdict, args, env) {

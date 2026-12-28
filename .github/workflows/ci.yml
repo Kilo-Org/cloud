@@ -3373,7 +3373,7 @@ jobs:
   # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
   # the ledger or to apply by hand.
   uts-migrations:
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && vars.CI_DEPLOY_GATE != 'enforce'
+    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && (vars.CI_DEPLOY_GATE == '' || vars.CI_DEPLOY_GATE == 'off' || vars.CI_DEPLOY_GATE == 'shadow')
     permissions:
       contents: read
       actions: read

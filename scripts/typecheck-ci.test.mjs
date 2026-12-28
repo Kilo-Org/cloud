@@ -6813,7 +6813,8 @@ test('production migrations and the deploy gate wait for a complete-green verdic
     assert.equal(evaluateStepCondition(gated.if, full), result === 'success', result);
     for (const gateValue of gateValues) {
       const today = gateContext({ gate: gateValue, ...verdictOf(result) });
-      assert.equal(evaluateStepCondition(direct.if, today), true, `today, ${gateValue}`);
+      const legacy = [undefined, '', 'off', 'shadow'].includes(gateValue);
+      assert.equal(evaluateStepCondition(direct.if, today), legacy, `today, ${gateValue}`);
       assert.equal(evaluateStepCondition(gated.if, today), false, `today, ${gateValue}`);
     }
   }

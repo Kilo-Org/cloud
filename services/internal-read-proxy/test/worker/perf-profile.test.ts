@@ -936,6 +936,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const stall = new Promise<void>(resolve => {
       releaseStall = resolve;
     });
+    const fifthStarted = Promise.withResolvers<void>();
+    let fifthTimeoutId!: ReturnType<typeof setTimeout>;
+    const fifthTimeout = new Promise<never>((_, reject) => {
+      fifthTimeoutId = setTimeout(
+        () => reject(new Error('fifth pprof capture did not start within 10 s')),
+        10_000
+      );
+    });
     const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
       const body = JSON.parse(init?.body as string) as { profile_type: 'cpu' | 'heap' };
       const call = (started += 1);
@@ -943,6 +951,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       peakActive = Math.max(peakActive, active);
       try {
         if (call === 1) await stall;
+        if (call === 5) fifthStarted.resolve();
         const gzipped = await gzip(
           pprofProfile(body.profile_type, SYNTHETIC_SYMBOL, 'services/example/src/index.ts')
         );
@@ -957,13 +966,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const proxy = await setup(fetchUpstream, stsVerifier());
     const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     try {
-      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(5), {
-        interval: 5,
-        timeout: 2_000,
-      });
+      await Promise.race([fifthStarted.promise, fifthTimeout]);
       expect(peakActive).toBeLessThanOrEqual(4);
     } finally {
+      clearTimeout(fifthTimeoutId);
       releaseStall();
+      await pending.catch(() => undefined);
     }
     const result = await pending;
     expect(result.status).toBe(200);
@@ -975,44 +983,54 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(parsed.profiles).toHaveLength(PERF_PROFILE_MAX_PROFILES);
   });
 
-  it('cancels sibling pprof captures and preserves the first fatal error', async () => {
-    let started = 0;
-    let siblingAborted = false;
-    const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
-      const call = (started += 1);
-      if (call === 2) {
-        return new Response(null, { status: 403 });
-      }
-      await new Promise<void>((resolve, reject) => {
+  // A sibling that is not aborted only settles through its 15 s capture timeout; the test
+  // timeout turns that missing abort into a fast failure instead of waiting it out.
+  it(
+    'cancels sibling pprof captures and preserves the first fatal error',
+    { timeout: 10_000 },
+    async () => {
+      let started = 0;
+      let siblingAborted = false;
+      const siblingSignals: Array<AbortSignal | null | undefined> = [];
+      const siblingAbortReasons: string[] = [];
+      const fetchUpstream = vi.fn<typeof fetch>(async (_input, init) => {
+        const call = (started += 1);
+        if (call === 2) {
+          return new Response(null, { status: 403 });
+        }
         const signal = init?.signal;
+        siblingSignals.push(signal);
+        const { promise, reject } = Promise.withResolvers<void>();
         const onAbort = () => {
-          clearTimeout(timer);
           siblingAborted = true;
+          siblingAbortReasons.push(signal?.reason?.name ?? 'unknown');
           reject(new DOMException('Aborted', 'AbortError'));
         };
-        const timer = setTimeout(() => {
-          signal?.removeEventListener('abort', onAbort);
-          resolve();
-        }, 100);
         if (signal?.aborted) {
           onAbort();
-          return;
+        } else {
+          signal?.addEventListener('abort', onAbort, { once: true });
         }
-        signal?.addEventListener('abort', onAbort, { once: true });
+        await promise;
+        return new Response(null, { status: 500 });
       });
-      return new Response(null, { status: 500 });
-    });
-    const proxy = await setup(fetchUpstream, stsVerifier());
-    const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
-    expect(result.status).toBe(400);
-    expect(result.body).toEqual({
-      status: 'query_error',
-      code: 'upstream_denied',
-      message: 'upstream refused the read credential',
-    });
-    expect(siblingAborted).toBe(true);
-    expect(started).toBe(4);
-  });
+      const proxy = await setup(fetchUpstream, stsVerifier());
+      const result = await proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
+      expect(result.status).toBe(400);
+      expect(result.body).toEqual({
+        status: 'query_error',
+        code: 'upstream_denied',
+        message: 'upstream refused the read credential',
+      });
+      expect(started).toBe(4);
+      expect(siblingAborted).toBe(true);
+      expect(siblingSignals).toHaveLength(3);
+      expect(siblingSignals.every(signal => signal?.aborted === true)).toBe(true);
+      // Pool aborts are AbortError; the per-capture timer would abort with TimeoutError.
+      expect(siblingAbortReasons).toHaveLength(3);
+      expect(siblingAbortReasons.every(name => name === 'AbortError')).toBe(true);
+    }
+  );
 });
 
 describe('SentryProjectIdCache', () => {

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
+import { measureNodeGrowth } from '../growth-node';
 import {
   attachWireByteLimit,
   executeReadOnlyExplain,
@@ -13,7 +14,7 @@ import { normalizeSingleStatementSql, redactSqlPreview } from '../../src/db/sql-
 const PG_SUPER_URL =
   process.env.DB_MIGRATION_LEASE_PG17_URL ?? process.env.DB_MIGRATION_LEASE_PG15_URL;
 describe('sql-sanitize', () => {
-  it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', () => {
+  it('redacts string, E-escape, non-ASCII dollar-quoted, hex/numeric, and non-simple quoted literals without lexer divergence', async () => {
     const preview = redactSqlPreview(
       `-- lookup user\nSELECT id, email FROM kilocode_users WHERE email = 'alice@example.com' AND id = $1 AND score > 42.5 /* note */ AND tag = $$secret$$`
     );
@@ -100,12 +101,26 @@ describe('sql-sanitize', () => {
     expect(redactSqlPreview(tableStmt)).not.toContain('direct_table_read');
     expect(redactSqlPreview(tableStmt).length).toBeLessThanOrEqual(512);
     // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
-    const nestedParens = `SELECT 1 FROM ${'('.repeat(2000)}nested_target${')'.repeat(2000)}`;
-    const started = performance.now();
-    const nestedPreview = redactSqlPreview(nestedParens);
+    const parenSql = (depth: number, tail: number) =>
+      `SELECT 1 FROM ${'('.repeat(depth)}nested_target${')'.repeat(depth)}${', x'.repeat(tail)}`;
+    const smallParens = parenSql(1_000, 6_500);
+    const largeParens = parenSql(16_000, 104_000);
+    // 16-way loaded linear max 19.083; quadratic P7 mutation 194.829 (unloaded mutation run).
+    const SQL_PREVIEW_NESTED_PARENS_BOUND = 48;
+    const parenGrowth = await measureNodeGrowth(
+      'sql-preview-nested-parens',
+      () => {
+        redactSqlPreview(smallParens);
+      },
+      () => {
+        redactSqlPreview(largeParens);
+      },
+      SQL_PREVIEW_NESTED_PARENS_BOUND
+    );
+    expect(parenGrowth.large).toBeLessThan(parenGrowth.bound);
+    const nestedPreview = redactSqlPreview(largeParens);
     expect(nestedPreview).not.toContain('nested_target');
     expect(nestedPreview.length).toBeLessThanOrEqual(512);
-    expect(performance.now() - started).toBeLessThan(500);
     // Quoted alias named like a clause keyword ("where") must not terminate FROM-clause scanning.
     const quotedKeywordAlias = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM base_tbl AS "where", secret_after_quoted_where_alias WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
     expect(redactSqlPreview(quotedKeywordAlias)).toContain('[tables: 2]');

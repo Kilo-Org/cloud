@@ -15,6 +15,7 @@ import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -763,14 +764,28 @@ describe('Sentry internal read proxy', () => {
     expect(unterminated).toBe('keep [secret]');
   });
 
-  it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
-    const message = `"cookie":[${'"a'.repeat(25_000)}`;
-    const started = performance.now();
-    const result = Event.parse({ eventID: EVENT_ID, message });
-    // Workerd updates its clock after yielding.
-    await scheduler.wait(0);
-    expect(performance.now() - started).toBeLessThan(50);
-    expect(result.message).toBe('"[redacted-header]":"[secret]"');
+  it('scans an unterminated quoted array in linear time', { timeout: 120_000 }, async () => {
+    type QuotedArrayInput = { pairs: number; tail: number };
+    const message = (input: QuotedArrayInput) =>
+      `"cookie":[${'"a'.repeat(input.pairs)}${'x'.repeat(input.tail)}`;
+    const small = { pairs: 250, tail: 500_000 };
+    const large = { pairs: 4_000, tail: 8_000_000 };
+    // 16-way loaded linear max 44.077; quadratic P1 under the same load 137.006; bound 64 gives 1.45x/2.14x.
+    const SENTRY_QUOTED_ARRAY_BOUND = 64;
+    const growth = await measureWorkerGrowth(
+      'sentry-quoted-array',
+      () => {
+        Event.parse({ eventID: EVENT_ID, message: message(small) });
+      },
+      () => {
+        Event.parse({ eventID: EVENT_ID, message: message(large) });
+      },
+      SENTRY_QUOTED_ARRAY_BOUND
+    );
+    expect(growth.large).toBeLessThan(growth.bound);
+    expect(Event.parse({ eventID: EVENT_ID, message: message(small) }).message).toBe(
+      '"[redacted-header]":"[secret]"'
+    );
   });
 
   it('rejects invalid cursors, IDs and unknown keys before reading the secret', async () => {

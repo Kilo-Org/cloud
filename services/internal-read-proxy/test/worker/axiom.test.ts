@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAxiomAplResultSchema,
   InternalReadProxyManageResultSchema,
@@ -7,10 +8,12 @@ import {
 } from '@kilocode/sts-contracts';
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
+import { guardApl } from '../../src/axiom/apl-guard';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import type * as UpstreamModule from '../../src/upstream';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps, withMintBinding } from './fake-auth';
 
@@ -331,17 +334,37 @@ describe('Axiom APL query route', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('rejects crafted unterminated block comments without rescanning', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
-    const started = performance.now();
-    const { result } = await postApl(
-      { ...BODY, apl: `['vercel'] /*${' /*'.repeat(4_000)}` },
-      fetchImpl
-    );
-    expect(performance.now() - started).toBeLessThan(5000);
-    expect(result.status).not.toBe('ok');
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
+  it(
+    'rejects crafted unterminated block comments without rescanning',
+    { timeout: 120_000 },
+    async () => {
+      type CommentInput = { openers: number; tail: number };
+      const craftedApl = (input: CommentInput) =>
+        `['vercel'] /*${' /*'.repeat(input.openers)}${'x'.repeat(input.tail)}`;
+      const smallInput = craftedApl({ openers: 64, tail: 562_500 });
+      const largeInput = craftedApl({ openers: 1_024, tail: 9_000_000 });
+      const measure = (input: string) => {
+        const guarded = guardApl(input, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+        if (guarded.status === 'ok') throw new Error('expected guardApl to reject');
+      };
+      // 16-way loaded linear max 20.533; quadratic P8 mutation 107.636 (unloaded mutation run).
+      const AXIOM_APL_COMMENT_BOUND = 48;
+      const growth = await measureWorkerGrowth(
+        'axiom-apl-unterminated-comment',
+        () => measure(smallInput),
+        () => measure(largeInput),
+        AXIOM_APL_COMMENT_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+      const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
+      const { result } = await postApl(
+        { ...BODY, apl: craftedApl({ openers: 4_000, tail: 0 }) },
+        fetchImpl
+      );
+      expect(result.status).not.toBe('ok');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  );
   it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
     const apl = [
       '/* audit comment body */ vercel',
@@ -793,27 +816,34 @@ describe('Axiom APL query route', () => {
 
   it('cancels a slow body at the requested deadline even when fetch does not abort it', async () => {
     const cancel = vi.fn();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const payload = new TextEncoder().encode(
       JSON.stringify({
         datasetNames: ['vercel'],
         status: { isPartial: false },
-        tables: [{ fields: [{ name: 'message', type: 'string' }], columns: [['a']] }],
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'string' }],
+            columns: [['delayed payload']],
+          },
+        ],
       })
     );
     const fetchImpl = vi.fn<typeof fetch>(async () => {
-      let finish: (() => void) | undefined;
       return new Response(
         new ReadableStream<Uint8Array>({
+          // Exercise the runtime body-read deadline independently of the fetch abort signal:
+          // the stream delivers a valid payload after the requested 1 s deadline but far before
+          // the 15 s default, so ignoring the requested timeout returns ok instead of timing out.
           start(controller) {
-            // Exercise the runtime body-read deadline independently of the fetch abort signal.
-            const timer = setTimeout(() => {
+            timer = setTimeout(() => {
               controller.enqueue(payload);
               controller.close();
             }, 1_500);
-            finish = () => clearTimeout(timer);
           },
           cancel() {
-            finish?.();
+            clearTimeout(timer);
             cancel();
           },
         })

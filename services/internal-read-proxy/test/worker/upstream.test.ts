@@ -26,6 +26,7 @@ import {
   redactSensitiveDeep,
   utf8ByteLength,
 } from '../../src/upstream';
+import { measureWorkerGrowth } from '../growth-worker';
 
 const contractPrefixes = vi.hoisted(() => ({
   irp: 'zz_irp_',
@@ -104,12 +105,21 @@ describe('readBoundedResponse', () => {
 
   it('times out a stalled body at the deadline', async () => {
     const stalled = new ReadableStream<Uint8Array>({ start() {} });
-    const started = Date.now();
-    expect(await readBoundedResponse(new Response(stalled), 1024, started + 50)).toEqual({
-      ok: false,
-      kind: 'timeout',
-    });
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // The stalled stream never settles, so only the deadline timer can resolve the read.
+    // Assert both the timeout outcome and the delay scheduled for its 50 ms deadline.
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      expect(await readBoundedResponse(new Response(stalled), 1024, Date.now() + 50)).toEqual({
+        ok: false,
+        kind: 'timeout',
+      });
+      const delays = setTimeoutSpy.mock.calls
+        .map(call => call[1])
+        .filter((delay): delay is number => typeof delay === 'number');
+      expect(delays.some(delay => delay >= 20 && delay <= 200)).toBe(true);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 
   it('maps a failing upstream stream to unavailable', async () => {
@@ -662,52 +672,51 @@ describe('redactSensitive', () => {
     expect(redactSensitive('!#$user@example.com')).toBe('[email]');
   });
 
-  it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
-    const adversarialInputs = (scale: number) => [
-      'eyJ'.repeat(25_000 * scale),
-      `eyJ${'.a'.repeat(25_000 * scale)}`,
-      `user@${'-'.repeat(25_000 * scale)}x`,
-      'a@example.com-'.repeat(5_000 * scale),
-      'a%40b '.repeat(5_000 * scale),
-    ];
-    const measureOnce = (inputs: string[]) => {
-      const started = performance.now();
-      for (const input of inputs) redactSensitive(input);
-      return performance.now() - started;
-    };
-    const small = adversarialInputs(1);
-    const large = adversarialInputs(8);
-    // Timing on a shared CI runner is noisy. Samples of both sizes alternate, so a busy moment
-    // slows both, and the minimum of many samples drops the slow ones.
-    measureOnce(small);
-    measureOnce(large);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(small));
-      scaled = Math.min(scaled, measureOnce(large));
+  it(
+    'stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads',
+    { timeout: 120_000 },
+    async () => {
+      const adversarialInputs = (scale: number) => [
+        'eyJ'.repeat(100_000 * scale),
+        `eyJ${'.a'.repeat(100_000 * scale)}`,
+        `user@${'-'.repeat(100_000 * scale)}x`,
+        'a@example.com-'.repeat(20_000 * scale),
+        'a%40b '.repeat(20_000 * scale),
+        'eyJaa.bb.cc.x.'.repeat(2_000 * scale),
+      ];
+      const measure = (inputs: string[]) => {
+        for (const input of inputs) redactSensitive(input);
+      };
+      const small = adversarialInputs(1);
+      const large = adversarialInputs(16);
+      // 16-way loaded linear max 39.372; quadratic P18 under the same load 158.282; bound 64 gives 1.63x/2.47x.
+      const UPSTREAM_JWT_HYPHEN_BOUND = 64;
+      const growth = await measureWorkerGrowth(
+        'upstream-jwt-hyphen-runs',
+        () => measure(small),
+        () => measure(large),
+        UPSTREAM_JWT_HYPHEN_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+      const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
+      expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
+      expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
+      expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
+      expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
+      expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
+      expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
+      expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
+        'password=[secret]'
+      );
+      expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
+        'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
+      );
+      expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
+        'prefix access_token=[secret]\napi_key=[secret]'
+      );
+      expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
     }
-    // Linear work grows 8x for an 8x input; quadratic backtracking grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
-    expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
-    expect(redactSensitive(`file ${longJwt}.json`)).toBe('file [secret].json');
-    expect(redactSensitive(`${longJwt}.${longJwt}.json`)).toBe('[secret].[secret].json');
-    expect(redactSensitive(`jwt_${longJwt}`)).toBe('jwt_[secret]');
-    expect(redactSensitive(`${longJwt}.jwt_${longJwt}.json`)).toBe('[secret].jwt_[secret].json');
-    expect(redactSensitive('?password=part1;part2&next=1')).toBe('?password=[secret]&next=1');
-    expect(redactSensitive('password="https://x?token=\\"secret\\"&tail"')).toBe(
-      'password=[secret]'
-    );
-    expect(redactSensitive('access_token=abc&next=1;api_key="a\\"b";code="unterminated')).toBe(
-      'access_token=[secret]&next=1;api_key=[secret];code=[secret]'
-    );
-    expect(redactSensitive('prefix access_token=abc123\napi_key=xyz')).toBe(
-      'prefix access_token=[secret]\napi_key=[secret]'
-    );
-    expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
-  });
+  );
 
   it('redacts numeric and boolean values under sensitive keys in deep redaction', () => {
     expect(redactSensitiveDeep({ session_id: 123456, token_count: 42, password: true })).toEqual({
@@ -717,24 +726,76 @@ describe('redactSensitive', () => {
     });
   });
 
-  it('stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs', () => {
-    const started = performance.now();
-    redactSensitive(`${'a-'.repeat(40_000)}: value token: x`);
-    redactSensitive(`"${'\\\\"'.repeat(20_000)}"@example.com `);
-    redactEmailAddresses(`"${'x\\"'.repeat(20_000)}"@example.com`);
-    expect(performance.now() - started).toBeLessThan(1000);
-  });
+  it(
+    'stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs',
+    { timeout: 120_000 },
+    async () => {
+      type RedactionInputs = { bareKey: string; quotedEmail: string; email: string };
+      const makeInputs = (scale: number): RedactionInputs => ({
+        bareKey: `${'a-'.repeat(2_000 * scale)}: ${'x '.repeat(500_000 * scale)} token: y`,
+        quotedEmail: `${'\\"@ '.repeat(1_500 * scale)}@example.com `,
+        email: `"${'x\\"'.repeat(10_000 * scale)}"@example.com`,
+      });
+      const measure = (inputs: RedactionInputs) => {
+        redactSensitive(inputs.bareKey);
+        redactSensitive(inputs.quotedEmail);
+        redactEmailAddresses(inputs.email);
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(16);
+      // 16-way loaded linear max 25.150; quadratic P3 mutation 114.462 (unloaded mutation run).
+      const UPSTREAM_BARE_KEY_EMAIL_BOUND = 48;
+      const growth = await measureWorkerGrowth(
+        'upstream-bare-key-quoted-email',
+        () => measure(small),
+        () => measure(large),
+        UPSTREAM_BARE_KEY_EMAIL_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+    }
+  );
 
-  it('stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs', () => {
-    const started = performance.now();
-    redactSensitive(`"${'token'.repeat(10_000)}":1`);
-    redactSensitive(`\\"${'token'.repeat(10_000)}\\":1`);
-    redactSensitive(`${'token'.repeat(10_000)} x:y`);
-    redactSensitive(`token:${' '.repeat(50_000)}Bearer x`);
-    redactSensitive(`Authorization:${' '.repeat(50_000)}Bearer x`);
-    redactSensitive('token: ['.repeat(10_000));
-    expect(performance.now() - started).toBeLessThan(500);
-  });
+  it(
+    'stays linear on repeated secret-key, whitespace, and unclosed-bracket inputs',
+    { timeout: 120_000 },
+    async () => {
+      type SecretInputs = {
+        quotedToken: string;
+        escapedQuotedToken: string;
+        bareToken: string;
+        tokenSpaces: string;
+        authorizationSpaces: string;
+        unclosedBrackets: string;
+      };
+      const makeInputs = (scale: number): SecretInputs => ({
+        quotedToken: `"${'token'.repeat(60_000 * scale)}":1`,
+        escapedQuotedToken: `\\"${'token'.repeat(60_000 * scale)}\\":1`,
+        bareToken: `${'token'.repeat(60_000 * scale)} x:y`,
+        tokenSpaces: `token:${' '.repeat(4_000 * scale)}Bearer x`,
+        authorizationSpaces: `Authorization:${' '.repeat(4_000 * scale)}Bearer x`,
+        unclosedBrackets: 'token: ['.repeat(60_000 * scale),
+      });
+      const measure = (inputs: SecretInputs) => {
+        redactSensitive(inputs.quotedToken);
+        redactSensitive(inputs.escapedQuotedToken);
+        redactSensitive(inputs.bareToken);
+        redactSensitive(inputs.tokenSpaces);
+        redactSensitive(inputs.authorizationSpaces);
+        redactSensitive(inputs.unclosedBrackets);
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(16);
+      // 16-way loaded linear max 27.610; quadratic P4 under the same load 106.103; bound 64 gives 2.32x/1.66x.
+      const UPSTREAM_SECRET_KEY_WHITESPACE_BOUND = 64;
+      const growth = await measureWorkerGrowth(
+        'upstream-secret-key-whitespace',
+        () => measure(small),
+        () => measure(large),
+        UPSTREAM_SECRET_KEY_WHITESPACE_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+    }
+  );
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {
     const result = redactSensitiveDeep(JSON.parse('{"__proto__": {"note": "from 10.0.0.1"}}'));
@@ -794,45 +855,43 @@ describe('redactSensitive', () => {
     });
   });
 
-  it('preserves colliding redacted keys in linear time without overwriting', () => {
-    expect(redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })).toEqual(
-      {
+  it(
+    'preserves colliding redacted keys in linear time without overwriting',
+    { timeout: 120_000 },
+    async () => {
+      expect(
+        redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
+      ).toEqual({
         '[email]#2': 0,
         '[email]': 1,
         '[email]#3': 2,
-      }
-    );
-    const makeColliding = (count: number) => {
-      const many: Record<string, number> = {};
-      for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
-      return many;
-    };
-    const measureOnce = (count: number) => {
-      const input = makeColliding(count);
-      const started = performance.now();
-      redactSensitiveDeep(input);
-      return performance.now() - started;
-    };
-    // Timing on a shared CI runner is noisy: three samples of each size, taken one size after
-    // the other, let one busy moment slow only the large input and fail the comparison.
-    // Samples of both sizes alternate, so a busy moment slows both, and the minimum of many
-    // samples drops the slow ones.
-    measureOnce(1000);
-    measureOnce(8000);
-    let baseline = Number.POSITIVE_INFINITY;
-    let scaled = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      baseline = Math.min(baseline, measureOnce(1000));
-      scaled = Math.min(scaled, measureOnce(8000));
+      });
+      const makeColliding = (count: number) => {
+        const many: Record<string, number> = {};
+        for (let i = 0; i < count; i += 1) many[`user${i}@example.com`] = i;
+        return many;
+      };
+      const small = makeColliding(250);
+      const large = makeColliding(4_000);
+      // 16-way loaded linear max 26.000; quadratic P19 under the same load 244.411; bound 64 gives 2.46x/3.82x.
+      const UPSTREAM_COLLIDING_KEYS_BOUND = 64;
+      const growth = await measureWorkerGrowth(
+        'upstream-colliding-keys',
+        () => {
+          redactSensitiveDeep(small);
+        },
+        () => {
+          redactSensitiveDeep(large);
+        },
+        UPSTREAM_COLLIDING_KEYS_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+      const redacted = redactSensitiveDeep(makeColliding(4000));
+      if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
+      expect(Object.keys(redacted)).toHaveLength(4000);
+      expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
     }
-    // Linear work grows 8x for an 8x input; quadratic collision resolution grows ~64x.
-    // The bound sits between the two, with a small constant for timer resolution.
-    expect(scaled).toBeLessThan(baseline * 24 + 25);
-    const redacted = redactSensitiveDeep(makeColliding(4000));
-    if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
-    expect(Object.keys(redacted)).toHaveLength(4000);
-    expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
-  });
+  );
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {
     expect(
@@ -947,14 +1006,34 @@ describe('mapUpstreamStatus', () => {
     );
   });
 
-  it('redacts URL userinfo in linear time on repeated :// inputs without @', () => {
-    const start = Date.now();
-    const repeatedScheme = 'a://'.repeat(200_000);
-    const repeatedColonSlash = 'h://x:1/'.repeat(100_000);
-    expect(redactSensitive(repeatedScheme)).toBe(repeatedScheme);
-    expect(redactSensitive(repeatedColonSlash)).toBe(repeatedColonSlash);
-    expect(Date.now() - start).toBeLessThan(1_000);
-  });
+  it(
+    'redacts URL userinfo in linear time on repeated :// inputs with a leading @',
+    { timeout: 120_000 },
+    async () => {
+      type UrlInputs = { repeatedScheme: string; repeatedColonSlash: string };
+      const makeInputs = (scale: number): UrlInputs => ({
+        repeatedScheme: `@ ${'a://'.repeat(1_000 * scale)}`,
+        repeatedColonSlash: 'h://x:1/'.repeat(37_500 * scale),
+      });
+      const measure = (inputs: UrlInputs) => {
+        redactSensitive(inputs.repeatedScheme);
+        redactSensitive(inputs.repeatedColonSlash);
+      };
+      const small = makeInputs(1);
+      const large = makeInputs(16);
+      // 16-way loaded linear max 20.522; quadratic P5 under the same load 177.954; bound 64 gives 3.12x/2.78x.
+      const UPSTREAM_URL_USERINFO_BOUND = 64;
+      const growth = await measureWorkerGrowth(
+        'upstream-url-userinfo',
+        () => measure(small),
+        () => measure(large),
+        UPSTREAM_URL_USERINFO_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+      expect(redactSensitive(large.repeatedScheme)).toBe(large.repeatedScheme);
+      expect(redactSensitive(large.repeatedColonSlash)).toBe(large.repeatedColonSlash);
+    }
+  );
 });
 
 function bundleWith(secret: string | null): BundleResult {

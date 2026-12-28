@@ -1,6 +1,7 @@
 import { INTERNAL_READ_PROXY_TOKEN_PREFIX } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
+import { measureNodeGrowth } from './growth-node';
 
 describe('sql-sanitize catalog backing-function denylist', () => {
   it('rejects catalog backing functions and views by prefix or exact name', () => {
@@ -196,11 +197,33 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     );
     expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
   });
-  it('redacts previews in linear time on long non-ASCII whitespace runs', () => {
-    const huge = `SELECT ${'\u3000'.repeat(10_000)} FROM items`;
-    const start = performance.now();
-    const preview = redactSqlPreview(huge);
-    expect(performance.now() - start).toBeLessThan(200);
-    expect(preview.length).toBeGreaterThan(0);
-  });
+  // A long non-ASCII run is one identifier token here (isIdentStart accepts code >= 0x80) and is
+  // redacted to `?` before joining, so the preview's whitespace collapse never sees multi-space
+  // runs. This guards linear lexing and formatting of that token plus a long comma-separated tail.
+  // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
+  // hang; linear samples complete well below it.
+  it(
+    'redacts previews in linear time on a long non-ASCII token and a long token tail',
+    { timeout: 60_000 },
+    async () => {
+      const makeSql = (scale: number) =>
+        `SELECT ${'\u3000'.repeat(1_500 * scale)}${'x,'.repeat(7_000 * scale)} FROM items`;
+      const small = makeSql(1);
+      const large = makeSql(16);
+      // 16-way loaded linear max 18.420; quadratic P6 mutation 135.239 (unloaded mutation run).
+      const SQL_PREVIEW_WHITESPACE_BOUND = 48;
+      const growth = await measureNodeGrowth(
+        'sql-preview-whitespace',
+        () => {
+          redactSqlPreview(small);
+        },
+        () => {
+          redactSqlPreview(large);
+        },
+        SQL_PREVIEW_WHITESPACE_BOUND
+      );
+      expect(growth.large).toBeLessThan(growth.bound);
+      expect(redactSqlPreview(large).length).toBeGreaterThan(0);
+    }
+  );
 });

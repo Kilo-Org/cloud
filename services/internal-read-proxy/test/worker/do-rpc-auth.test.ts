@@ -404,11 +404,18 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
         getBundle: vi.fn(async () => await Promise.withResolvers<never>().promise),
       },
     };
-    const started = Date.now();
-    expect(await verifyDoRpcAuth(slow, { ...input, auth: 'A'.repeat(43) })).toEqual({
-      mode: 'unavailable',
-    });
-    expect(Date.now() - started).toBeLessThan(1_500);
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      expect(await verifyDoRpcAuth(slow, { ...input, auth: 'A'.repeat(43) })).toEqual({
+        mode: 'unavailable',
+      });
+      const delays = setTimeoutSpy.mock.calls
+        .map(call => call[1])
+        .filter((delay): delay is number => typeof delay === 'number');
+      expect(delays).toContain(500);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 
   it('performs zero WebCrypto work on warm-path sign and verify within one bucket', async () => {

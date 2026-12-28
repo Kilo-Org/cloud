@@ -11,6 +11,7 @@ import type { AuthDeps } from '../../src/auth';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { htmlToText, projectPylonHtml, scrubPylonText } from '../../src/pylon/project';
+import { measureWorkerGrowth } from '../growth-worker';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -492,18 +493,58 @@ describe('Pylon HTML-to-text projection', () => {
     expect(shortGroups.startsWith('OK OK OK')).toBe(true);
   });
 
-  it('stays linear on adversarial tag and entity runs', () => {
-    const started = Date.now();
-    htmlToText('<'.repeat(200_000));
-    htmlToText('<script'.repeat(30_000));
-    htmlToText('&#'.repeat(100_000));
-    htmlToText('<style>x</style>'.repeat(30_000));
-    htmlToText(`${'\u0130'.repeat(10_000)}${'<script>x</script>'.repeat(20_000)}`);
-    htmlToText(`<a ${"'".repeat(100_000)}`);
-    htmlToText(`<a title=${'"'.repeat(100_000)}`);
-    htmlToText(`<a b=${'x'.repeat(100_000)}`);
-    scrubPylonText(`${'1-'.repeat(30_000)}${'usepylon.com '.repeat(5_000)}${'in_'.repeat(20_000)}`);
-    expect(Date.now() - started).toBeLessThan(2_000);
+  // The per-test timeout turns a quadratic regression into a seconds-scale failure instead of a
+  // hang; linear samples complete well below it.
+  it('stays linear on adversarial tag and entity runs', { timeout: 120_000 }, async () => {
+    type TagEntityInputs = { html: string[]; scrub: string };
+    const makeInputs = (scale: number): TagEntityInputs => ({
+      html: [
+        '<'.repeat(31_250 * scale),
+        '&#'.repeat(15_625 * scale),
+        '<style>x</style>'.repeat(5_000 * scale),
+        `${'\u0130'.repeat(1_500 * scale)}${'<script>x</script>'.repeat(3_125 * scale)}`,
+        `<a ${"'".repeat(15_625 * scale)}`,
+        `<a title=${'"'.repeat(15_625 * scale)}`,
+        `<a b=${'x'.repeat(6_000 * scale)}`,
+      ],
+      scrub:
+        `${'1-'.repeat(5_000 * scale)}${'usepylon.com '.repeat(750 * scale)}` +
+        `${'in_'.repeat(3_125 * scale)}`,
+    });
+    const measure = (inputs: TagEntityInputs) => {
+      for (const input of inputs.html) htmlToText(input);
+      scrubPylonText(inputs.scrub);
+    };
+    const small = makeInputs(1);
+    const large = makeInputs(16);
+    // 16-way loaded linear max 27.780; quadratic P20 mutation 65.083 (unloaded mutation run).
+    const PYLON_HTML_TAG_ENTITY_BOUND = 48;
+    const growth = await measureWorkerGrowth(
+      'pylon-html-tag-entity',
+      () => measure(small),
+      () => measure(large),
+      PYLON_HTML_TAG_ENTITY_BOUND
+    );
+    expect(growth.large).toBeLessThan(growth.bound);
+  });
+
+  it('stays linear on unclosed script openers', { timeout: 120_000 }, async () => {
+    const scriptInput = (scale: number) => '<script'.repeat(500 * scale);
+    const small = scriptInput(1);
+    const large = scriptInput(16);
+    // 16-way loaded linear max 32.000; quadratic P10 mutation 214.400 (unloaded mutation run).
+    const PYLON_UNCLOSED_SCRIPT_BOUND = 48;
+    const growth = await measureWorkerGrowth(
+      'pylon-unclosed-script',
+      () => {
+        htmlToText(small);
+      },
+      () => {
+        htmlToText(large);
+      },
+      PYLON_UNCLOSED_SCRIPT_BOUND
+    );
+    expect(growth.large).toBeLessThan(growth.bound);
   });
 });
 

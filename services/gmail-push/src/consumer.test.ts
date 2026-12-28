@@ -64,11 +64,12 @@ function createMockEnv(
 ) {
   const queueSend = vi.fn().mockResolvedValue(undefined);
   const idFromName = vi.fn().mockReturnValue('do-id');
+  const sts = createMockStsBinding();
   const env = {
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     KILOCLAW: { fetch: kiloclawFetch } as unknown as Fetcher,
     OIDC_AUDIENCE_BASE: 'https://kiloclaw-gmail.kiloapps.io',
-    STS: createMockStsBinding(),
+    STS: sts,
     GMAIL_PUSH_QUEUE: { send: queueSend } as unknown as Queue<GmailPushQueueMessage>,
     IDEMPOTENCY: {
       idFromName,
@@ -76,7 +77,7 @@ function createMockEnv(
     },
     WORKER_ENV: 'production',
   } as unknown as AppEnv;
-  return { env, queueSend, idFromName };
+  return { env, queueSend, idFromName, sts };
 }
 
 function createBatch(
@@ -532,7 +533,7 @@ describe('handleQueue', () => {
       },
       'gw-token-xyz'
     );
-    const { env, queueSend } = createMockEnv(kiloclawFetch);
+    const { env, queueSend, sts } = createMockEnv(kiloclawFetch);
     // Prime the STS token cache for this binding under real timers. The first delivery pays
     // the mint batch window and the WebCrypto broker proof; with those held in cache, the
     // stalled delivery below reaches the controller fetch on microtasks alone, so no step
@@ -544,8 +545,18 @@ describe('handleQueue', () => {
       messageId: TEST_MESSAGE_ID,
     });
     await handleQueue(createBatch([priming]), env);
+    // The priming delivery must have succeeded through issued tokens, not the
+    // retry path (which also acks): one mint per platform scope, no re-enqueue.
     expect(priming.ack).toHaveBeenCalledOnce();
-    expect(env.STS.mintTokens).toHaveBeenCalled();
+    expect(queueSend).not.toHaveBeenCalled();
+    expect(sts.mintTokens).toHaveBeenCalledTimes(2);
+    expect(
+      sts.mintTokens.mock.calls.map(([request]) => request.tokens.map(token => token.scope))
+    ).toEqual([
+      ['kiloclaw:platform.status.read'],
+      ['kiloclaw:platform.gateway-token.read'],
+    ]);
+    sts.mintTokens.mockClear();
 
     // Fake Date with the timers so the STS client's attempt-age checks use the same clock
     // as the batch and deadline timers; a wall-clock stall cannot restart its attempts.
@@ -573,6 +584,9 @@ describe('handleQueue', () => {
 
     const pending = handleQueue(createBatch([msg]), env);
     await fetchStarted.promise;
+    // The held tokens served both lookups: no mint (and so no batch-window
+    // timer or broker-proof crypto) stood between this delivery and the fetch.
+    expect(sts.mintTokens).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10_000);
     await pending;
 

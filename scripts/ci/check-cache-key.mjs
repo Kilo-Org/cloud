@@ -503,11 +503,19 @@ function repoWranglerConfigs(cwd) {
   return out.split('\0').filter(Boolean).sort();
 }
 
-function revParseHead(paths, cwd) {
+function revParseHead(paths, cwd, hashCache = null) {
   if (paths.length === 0) return new Map();
+  const hashes = new Map();
+  const missing = [];
+  for (const path of paths) {
+    const cached = hashCache?.get(path);
+    if (cached) hashes.set(path, cached);
+    else missing.push(path);
+  }
+  if (missing.length === 0) return hashes;
   let stdout;
   try {
-    stdout = execFileSync('git', ['rev-parse', ...paths.map(path => `HEAD:${path}`)], {
+    stdout = execFileSync('git', ['rev-parse', ...missing.map(path => `HEAD:${path}`)], {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -521,11 +529,11 @@ function revParseHead(paths, cwd) {
     .split('\n')
     .map(line => line.trim())
     .filter(Boolean);
-  if (lines.length !== paths.length) return null;
-  const hashes = new Map();
-  for (let index = 0; index < paths.length; index++) {
+  if (lines.length !== missing.length) return null;
+  for (let index = 0; index < missing.length; index++) {
     if (!/^[0-9a-f]{40,64}$/.test(lines[index])) return null;
-    hashes.set(paths[index], lines[index]);
+    hashCache?.set(missing[index], lines[index]);
+    hashes.set(missing[index], lines[index]);
   }
   return hashes;
 }
@@ -538,6 +546,23 @@ function keySegment(target) {
   return target.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'target';
 }
 
+// One repository scan shared by a batch of key computations (a packed bin
+// asks for up to nine keys against one unchanged tree). The scan precomputes
+// the workspace manifests and the repo-wide relative-reference list once;
+// each key then filters that list to its own unscanned dirs, which yields
+// the same key as the unshared computation (pinned by test).
+export function createCheckCacheKeyScan(cwd = process.cwd()) {
+  const workspaces = loadWorkspaces(cwd);
+  if (!workspaces) return null;
+  let references;
+  try {
+    references = relativeReferences(workspaces.allDirs);
+  } catch {
+    return null;
+  }
+  return { workspaces, references, hashes: new Map() };
+}
+
 export function computeCheckCacheKey({
   kind,
   target,
@@ -546,10 +571,11 @@ export function computeCheckCacheKey({
   shard = '',
   dirs,
   cwd = process.cwd(),
+  scan = null,
 }) {
   const uncacheable = { cacheable: false, key: '' };
   try {
-    const workspaces = loadWorkspaces(cwd);
+    const workspaces = scan?.workspaces ?? loadWorkspaces(cwd);
     if (!workspaces) return uncacheable;
     const resolved = resolveTarget(kind, target, workspaces, dirs);
     if (!resolved) return uncacheable;
@@ -595,7 +621,11 @@ export function computeCheckCacheKey({
 
       let references;
       try {
-        references = relativeReferences(unscanned);
+        references = scan
+          ? scan.references.filter(([reader]) =>
+              unscanned.some(dir => reader === dir || reader.startsWith(`${dir}/`))
+            )
+          : relativeReferences(unscanned);
       } catch {
         return uncacheable;
       }
@@ -717,7 +747,7 @@ export function computeCheckCacheKey({
     const sortedReadPaths = [...readPaths].sort();
     for (const path of sortedReadPaths) paths.add(path);
 
-    const hashes = revParseHead([...paths].sort(), cwd);
+    const hashes = revParseHead([...paths].sort(), cwd, scan?.hashes ?? null);
     if (!hashes) return uncacheable;
 
     const selectedRoots = [...resolved.roots].sort();

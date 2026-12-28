@@ -6,7 +6,11 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT_FILES_BY_KIND } from './check-cache-key.mjs';
+import {
+  ROOT_FILES_BY_KIND,
+  computeCheckCacheKey,
+  createCheckCacheKeyScan,
+} from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
 const GIT_ENV = {
@@ -948,5 +952,35 @@ test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and
     const res = run(repo.root, argsFor('@t/b', 'test'));
     assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
     assert.equal(res.key, '');
+  }
+});
+
+test('a shared scan yields the same keys as one target at a time', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const scan = createCheckCacheKeyScan(repo.root);
+  assert.ok(scan, 'scan builds on the fixture repo');
+  for (const target of ['@t/b', 'reader', 'web', 'kilo-extension', '@t/unrelated']) {
+    for (const shard of ['', 'shard-1']) {
+      const alone = computeCheckCacheKey({
+        kind: 'test',
+        target,
+        shard,
+        os: 'Linux',
+        arch: 'X64',
+        cwd: repo.root,
+      });
+      const shared = computeCheckCacheKey({
+        kind: 'test',
+        target,
+        shard,
+        os: 'Linux',
+        arch: 'X64',
+        cwd: repo.root,
+        scan,
+      });
+      assert.deepEqual(shared, alone, `${target}#${shard}`);
+    }
   }
 });

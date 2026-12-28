@@ -35,6 +35,20 @@ function resolver(behaviour) {
         '-e',
         `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'ignore'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));setTimeout(()=>{},30000)`,
       ];
+    if (b.graceful)
+      return ['node', '-e', `process.on('SIGTERM',()=>process.exit(0));setTimeout(()=>{},30000)`];
+    if (b.holdsStdout)
+      return [
+        'node',
+        '-e',
+        `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));process.exit(0)`,
+      ];
+    if (b.envProbe)
+      return [
+        'node',
+        '-e',
+        `require('fs').appendFileSync(process.env.ORDER_FILE,(process.env.GITHUB_OUTPUT??'absent')+'|'+(process.env.GITHUB_ENV??'absent')+'|'+(process.env.GITHUB_STEP_SUMMARY??'absent')+'\\n');process.exit(0)`,
+      ];
     if (b.sleep)
       return [
         'node',
@@ -76,9 +90,7 @@ function setup(members, behaviour, extra = {}) {
       stderr: err,
       summaryPath: summary,
       outputPath: output,
-      commandResolver: resolver(behaviour),
-      timeoutMs: extra.timeoutMs ?? 10000,
-      graceMs: 200,
+    commandResolver: resolver(behaviour), timeoutMs: extra.timeoutMs ?? 10000, graceMs: 200, closeGraceMs: 300,
       keys: extra.keys ?? [],
       hits: extra.hits ?? [],
     },
@@ -175,7 +187,7 @@ test('packed keys equal standalone keys including shard and uncacheable policy',
       member('cloudflare-sts', 0, 'node-1'),
     ],
   };
-  const keys = computeKeys(row, { os: 'Linux', arch: 'X64', keyFn: fakeKey });
+  const keys = computeKeys(row, { os: 'Linux', arch: 'X64', keyFn: fakeKey, scanFn: () => null });
   // Each member computed with its own target+shard (never the first member's key reused).
   assert.deepEqual(calls, [
     ['cloudflare-sts', 'rest-3'],
@@ -256,6 +268,44 @@ test('decoded records retain logical identities and complete trailers', async ()
   assert.ok(byId.has('cloudflare-sts#rest-3'), JSON.stringify([...byId.keys()]));
   assert.ok(![...byId.keys()].some(k => k.includes('packed')));
   if (byId.has('hit-ws')) assert.equal(byId.get('hit-ws').status, 'skipped');
+});
+
+test('a timed-out member that exits 0 on SIGTERM records failed, no receipt, no save', async () => {
+  const keys = [{ key: 'k-grace', cacheable: true }];
+  const s = setup([member('grace-ws', 0)], { 'grace-ws': { graceful: true } }, { keys, hits: [false], timeoutMs: 400, records: true });
+  const { exitCode, results } = await runPacked(s.args);
+  assert.equal(exitCode, 1);
+  assert.equal(results[0].status, 'timed-out');
+  assert.equal(results[0].exitCode, 0, 'the child really did exit 0 on SIGTERM');
+  const decoded = decodeExecutionRecordLines(s.out.text());
+  assert.equal(decoded.records.find(r => r.commandId === 'grace-ws')?.status, 'failed');
+  const out = readFileSync(s.output, 'utf8');
+  assert.ok(out.includes('save_1=false'), out);
+  assert.ok(!out.includes('bin_01='), out);
+  assert.ok(!existsSync(join(s.dir, '.ci-check-cache', 'k-grace.pass')));
+});
+
+test('a helper holding stdout does not stall a passed member', async () => {
+  const s = setup([member('hold-ws', 0)], { 'hold-ws': { holdsStdout: true } }, { timeoutMs: 30000 });
+  const started = Date.now();
+  const { exitCode, results } = await runPacked(s.args);
+  const elapsed = Date.now() - started;
+  assert.equal(exitCode, 0);
+  assert.equal(results[0].status, 'passed');
+  assert.ok(elapsed < 5000, `member must finish on exit, took ${elapsed}ms`);
+  const childPid = Number(readFileSync(s.order + '.childpid', 'utf8'));
+  await new Promise(r => setTimeout(r, 300));
+  assert.throws(() => process.kill(childPid, 0), /ESRCH/);
+});
+
+test('members do not receive runner command-file variables', async () => {
+  const s = setup([member('probe-ws', 0)], { 'probe-ws': { envProbe: true } });
+  s.args.env.GITHUB_OUTPUT = '/tmp/should-not-leak';
+  s.args.env.GITHUB_ENV = '/tmp/should-not-leak';
+  s.args.env.GITHUB_STEP_SUMMARY = '/tmp/should-not-leak';
+  const { exitCode } = await runPacked(s.args);
+  assert.equal(exitCode, 0);
+  assert.equal(readFileSync(s.order, 'utf8').trim(), 'absent|absent|absent');
 });
 
 test('concurrency stays fixed regardless of host CPU count', async () => {

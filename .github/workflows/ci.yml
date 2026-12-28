@@ -2265,7 +2265,9 @@ jobs:
             # Fail closed: a nonempty selection must have run, and every packed
             # bin must present its exact completion receipt.
             jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
+            ([.[] | select(.bin)] | length) as $bins |
             if length == 0 then ($result == "skipped" and $expected == {})
+            elif $bins != ($expected | length) then false
             elif $expected == {} then $result == "success"
             else $result == "success" and ($expected == ($completed | with_entries(select(.key | IN($expected | keys[])))))
             end' <<< "$WORKSPACE_MATRIX" >/dev/null

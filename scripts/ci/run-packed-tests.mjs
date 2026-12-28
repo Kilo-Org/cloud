@@ -9,7 +9,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeCheckCacheKey } from './check-cache-key.mjs';
+import { computeCheckCacheKey, createCheckCacheKeyScan } from './check-cache-key.mjs';
 import {
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
@@ -52,12 +52,13 @@ export function parsePackedRow(json) {
 
 export function computeKeys(
   row,
-  { os, arch, cwd = process.cwd(), keyFn = computeCheckCacheKey } = {}
+  { os, arch, cwd = process.cwd(), keyFn = computeCheckCacheKey, scanFn = createCheckCacheKeyScan } = {}
 ) {
-  // Sequential on purpose (<= the 2-concurrent ceiling); each key is exactly
-  // the standalone key for that member.
+  // One shared repository scan for the whole bin; each key is exactly the
+  // standalone key for that member (equivalence pinned in check-cache-key tests).
+  const scan = scanFn(cwd);
   return row.members.map(m =>
-    keyFn({ kind: 'test', target: m.name, shard: m.suite ?? '', os, arch, cwd })
+    keyFn({ kind: 'test', target: m.name, shard: m.suite ?? '', os, arch, cwd, scan })
   );
 }
 
@@ -113,11 +114,19 @@ export function installFiltersFor(names) {
   return filters;
 }
 
+export const PACKED_WORKER_CAP = 2;
+// Runner command files belong to the executor step, never to a member: a
+// test writing to them could forge step outputs. No legacy workspace test
+// command reads them (the legacy steps run the same test commands, and the
+// workflow reads its own outputs outside the test process).
+const RUNNER_FILE_ENV = ['GITHUB_OUTPUT', 'GITHUB_ENV', 'GITHUB_PATH', 'GITHUB_STATE', 'GITHUB_STEP_SUMMARY'];
 export function memberEnv(member, baseEnv, tmp) {
   const serial =
     member.name === 'event-service' ||
     (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'));
-  return { ...baseEnv, TMPDIR: tmp, VITEST_MAX_WORKERS: serial ? '1' : '2' };
+  const env = { ...baseEnv, TMPDIR: tmp, VITEST_MAX_WORKERS: serial ? '1' : String(PACKED_WORKER_CAP) };
+  for (const name of RUNNER_FILE_ENV) delete env[name];
+  return env;
 }
 
 export async function runPacked({
@@ -129,6 +138,7 @@ export async function runPacked({
   concurrency = env.PACKED_VENDOR_FALLBACK === '1' ? VENDOR_CONCURRENCY : PACKED_CONCURRENCY,
   timeoutMs = MEMBER_TIMEOUT_MS,
   graceMs = 5000,
+  closeGraceMs = 3000,
   commandResolver = m => commandFor(m),
   stdout = process.stdout,
   stderr = process.stderr,
@@ -175,7 +185,7 @@ export async function runPacked({
       const record = buildScriptCommandRecord({
         name: logicalId(member),
         exitCode:
-          result.status === 'passed' || result.status === 'cached' ? 0 : (result.exitCode ?? 1),
+          result.status === 'passed' || result.status === 'cached' ? 0 : result.exitCode || 1,
         signal: result.signal ?? null,
         elapsedMs: result.durationMs ?? 0,
         output: result.output ?? '',
@@ -241,6 +251,8 @@ export async function runPacked({
       children.add(child);
       const chunks = [];
       let timedOut = false;
+      let settled = false;
+      let closeTimer = null;
       const timer = setTimeout(() => {
         timedOut = true;
         killGroup(child, 'SIGTERM');
@@ -252,23 +264,13 @@ export async function runPacked({
       };
       child.stdout?.on('data', prefix);
       child.stderr?.on('data', prefix);
-      child.on('error', error => {
+      const finish = (code, signal, extraOutput = '') => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        clearTimeout(closeTimer);
         children.delete(child);
-        const r = {
-          id,
-          status: 'failed',
-          exitCode: 1,
-          durationMs: Date.now() - started,
-          output: Buffer.concat(chunks).toString() + String(error),
-        };
-        results.set(id, r);
-        resolve(r);
-      });
-      child.on('close', (code, signal) => {
-        clearTimeout(timer);
-        children.delete(child);
-        const output = Buffer.concat(chunks).toString();
+        const output = Buffer.concat(chunks).toString() + extraOutput;
         let r;
         if (cancelledSignal)
           r = {
@@ -301,7 +303,19 @@ export async function runPacked({
         if (keys[index]?.key) r.key = keys[index].key;
         results.set(id, r);
         resolve(r);
+      };
+      child.on('error', error => finish(1, null, String(error)));
+      // The member is done at `exit`; a helper that inherited stdout can
+      // delay `close` forever, so stop the group and only wait briefly.
+      child.on('exit', (code, signal) => {
+        killGroup(child, 'SIGTERM');
+        closeTimer = setTimeout(() => {
+          killGroup(child, 'SIGKILL');
+          finish(code, signal);
+        }, closeGraceMs);
+        closeTimer.unref?.();
       });
+      child.on('close', (code, signal) => finish(code, signal));
     });
   }
 

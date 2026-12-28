@@ -15,6 +15,7 @@ export const MAX_MEMBERS_PER_BIN = 9;
 export const PACKED_CONCURRENCY = 2;
 export const VENDOR_CONCURRENCY = 1;
 export const TARGET_LANE_SECONDS = 70;
+export const MIN_PACKED_ROWS = 10;
 export const UNKNOWN_WEIGHT_SECONDS = 45;
 export const PACKED_TIMEOUT_MINUTES = 30;
 export const MEMBER_TIMEOUT_MINUTES = 15;
@@ -88,8 +89,41 @@ export const WEIGHTS = {};
     'cloudflare-uts-feed': 16,
     'cloudflare-webhook-agent-ingest': 13,
     'cloudflare-web-health-check': 2,
-  }))
-    put(name, null, s);
+    // Rows first seen in a full run (step durations from that run).
+    '@kiloclaw/kilo-chat': 33,
+    '@kiloclaw/kiloclaw-customizer': 3,
+    '@kiloclaw/kiloclaw-morning-briefing': 1,
+    '@kilocode/ai-gateway-secure-proxy-contracts': 1,
+    '@kilocode/app-shared': 3,
+    '@kilocode/auto-routing-contracts': 4,
+    '@kilocode/cloud-agent-sdk': 7,
+    '@kilocode/container-usage': 1,
+    '@kilocode/encryption': 4,
+    '@kilocode/env-config': 3,
+    '@kilocode/event-service': 2,
+    '@kilocode/github-egress': 20,
+    '@kilocode/github-egress-client': 5,
+    '@kilocode/harness-sdk': 31,
+    '@kilocode/kilo-chat': 2,
+    '@kilocode/kilo-chat-hooks': 2,
+    '@kilocode/kiloclaw-instance-tiers': 1,
+    '@kilocode/kiloclaw-secret-catalog': 2,
+    '@kilocode/notifications': 2,
+    '@kilocode/organization-entitlement': 1,
+    '@kilocode/sandbox': 5,
+    '@kilocode/secrets-client': 23,
+    '@kilocode/service-token-client': 13,
+    '@kilocode/sts-contracts': 5,
+    '@kilocode/usage-contracts': 1,
+    '@kilocode/uts-contracts': 3,
+    '@kilocode/verify': 18,
+    '@kilocode/worker-uts-auth': 3,
+    'ai-gateway-secure-proxy': 2,
+    'kilo-mcp': 28,
+    pages: 2,
+    'pages-output': 1,
+    'pages-prod': 1,
+  })) put(name, null, s);
 }
 
 export function logicalId(member) {
@@ -250,6 +284,7 @@ export function packMatrix(
     runnerMedium = 'blacksmith-4vcpu-ubuntu-2404',
     runnerDefault = 'blacksmith-2vcpu-ubuntu-2404',
     heartbeatResponsible = false,
+    minPackedRows = MIN_PACKED_ROWS,
   } = {}
 ) {
   validateRows(rows);
@@ -257,7 +292,9 @@ export function packMatrix(
   const ctx = { runnerMedium, runnerDefault, heartbeatResponsible };
   const eligible = rows.filter(r => isPackable(r, ctx));
   const isolated = rows.filter(r => !isPackable(r, ctx));
-  if (eligible.length < 2) return { matrix: rows, expected: {} };
+  // Small selections keep their parallel legacy jobs: below this many
+  // eligible rows the saved registrations rarely repay the longer lane.
+  if (eligible.length < minPackedRows) return { matrix: rows, expected: {} };
   const total = eligible.reduce((a, m) => a + weightFor(m), 0);
   const perWorkspace = new Map();
   for (const m of eligible)
@@ -296,8 +333,8 @@ export function packMatrix(
     bins[choice.bi].members.push({ ...member, lane: choice.lane });
     bins[choice.bi].loads[choice.lane] += weightFor(member);
   }
-  if (bins.some(b => b.members.length === 0)) throw new Error('packed plan contains an empty bin');
-  const packed = bins.map((bin, i) => ({
+  const usedBins = bins.filter(b => b.members.length > 0);
+  const packed = usedBins.map((bin, i) => ({
     name: `packed-${String(i + 1).padStart(2, '0')}`,
     runner: runnerMedium,
     bin: i + 1,

@@ -7,6 +7,7 @@ import {
   logicalId,
   packMatrix,
   planFromEnv,
+  WEIGHTS,
   weightFor,
 } from './pack-selected-tests.mjs';
 
@@ -238,6 +239,41 @@ test('unknown workspace weights do not remove obligations', () => {
   assert.equal(weightFor(rows[0]), 45);
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   assert.deepEqual(ids(flat(matrix)), ids(rows));
+});
+
+test('every pair and triple of weighted workspaces plans without throwing', () => {
+  // Plain (unsuited) weighted workspaces; packing forced below the small-
+  // selection threshold so the placement path itself is exercised.
+  const plain = Object.keys(WEIGHTS)
+    .filter(id => !id.includes('#'))
+    .map(name => row(name, `x/${name}`, null, DEF));
+  const combos = [];
+  for (let i = 0; i < plain.length; i++)
+    for (let j = i + 1; j < plain.length; j++) {
+      combos.push([plain[i], plain[j]]);
+      for (let k = j + 1; k < plain.length; k++) combos.push([plain[i], plain[j], plain[k]]);
+    }
+  for (const rows of combos) {
+    const { matrix } = packMatrix(rows, {
+      enabled: true,
+      runnerMedium: MED,
+      runnerDefault: DEF,
+      minPackedRows: 2,
+    });
+    assert.deepEqual(ids(flat(matrix)), ids(rows));
+    for (const bin of matrix.filter(r => r.bin)) assert.ok(bin.members.length > 0);
+  }
+});
+
+test('selections below the packing threshold keep their parallel jobs', () => {
+  const nine = broad().slice(0, 9);
+  const below = packMatrix(nine, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.equal(JSON.stringify(below.matrix), JSON.stringify(nine));
+  assert.deepEqual(below.expected, {});
+  const ten = broad().slice(0, 10);
+  const at = packMatrix(ten, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.ok(at.matrix.some(r => r.bin), 'ten eligible rows pack');
+  assert.deepEqual(ids(flat(at.matrix)), ids(ten));
 });
 
 test('missing duplicate and malformed members fail planning', () => {

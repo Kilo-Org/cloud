@@ -108,10 +108,24 @@ export async function readFirstPageStreamStateRows(
  * instead of falling back to the legacy signer.
  */
 export function createNativeUtsSessionClient(
-  ctx: Pick<TRPCContext, 'headersList' | 'userBearerFamily'>
-): Pick<CloudAgentNextClient, 'getSession' | 'getPreparationAttempts' | 'getSessionMessagesPage'> {
+  ctx: Pick<TRPCContext, 'headersList' | 'userBearerFamily' | 'signedOrganizationId'>,
+  organizationId?: string
+): Pick<
+  CloudAgentNextClient,
+  | 'getSession'
+  | 'getPreparationAttempts'
+  | 'getSessionMessagesPage'
+  | 'getSessionToolPartDetail'
+  | 'getSandboxSelectionOptions'
+> {
   if (ctx.userBearerFamily !== 'uts') {
     throw new TRPCError({ code: 'UNAUTHORIZED', message: 'A UTS bearer is required' });
+  }
+  if (organizationId !== undefined && ctx.signedOrganizationId !== organizationId.toLowerCase()) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
   }
   const token = extractBearerToken(ctx.headersList?.get('authorization') ?? null);
   if (!token) {

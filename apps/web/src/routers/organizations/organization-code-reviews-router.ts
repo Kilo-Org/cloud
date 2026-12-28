@@ -561,6 +561,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     }),
 
   saveReviewConfig: organizationBillingMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite, utsOrganizationBound: true })
     .input(SaveReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {
@@ -800,7 +801,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
    * `getReviewConfig` returns and creates the row (disabled).
    */
   patchReviewConfig: organizationBillingMutationProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
+    .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite, utsOrganizationBound: true })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
       try {

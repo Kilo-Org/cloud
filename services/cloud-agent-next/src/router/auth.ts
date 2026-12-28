@@ -138,7 +138,12 @@ export const cloudAgentPreviewOptionsReadProcedure = customerProcedure('getPrevi
  * the handler runs.
  */
 function managedProcedure(
-  utsPath?: 'getSession' | 'getPendingInteractions' | 'getMessageResult' | 'getSessionMessagesPage'
+  utsPath?:
+    | 'getSession'
+    | 'getPendingInteractions'
+    | 'getMessageResult'
+    | 'getSessionMessagesPage'
+    | 'getSessionToolPartDetail'
 ) {
   return t.procedure.use(async ({ ctx, next, path, getRawInput }) => {
     if (effectiveHostedTenant(ctx) !== undefined) assertHostedTenantInput(ctx, await getRawInput());
@@ -191,6 +196,7 @@ export const cloudAgentMessageResultReadProcedure = managedProcedure('getMessage
 export const cloudAgentPendingInteractionsReadProcedure =
   managedProcedure('getPendingInteractions');
 export const cloudAgentSessionHistoryHydrateProcedure = managedProcedure('getSessionMessagesPage');
+export const cloudAgentToolDetailHydrateProcedure = managedProcedure('getSessionToolPartDetail');
 
 export const cloudAgentAuthorityProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {

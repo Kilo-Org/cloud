@@ -16,6 +16,7 @@ import {
   type GetSandboxSelectionOptionsInput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { createCloudAgentControlToken } from '@/lib/cloud-agent-next/request-control-token';
+import { createNativeUtsSessionClient } from './personal-session-read';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 import {
   assertCurrentBrowserAuthority,
@@ -36,6 +37,8 @@ export type SandboxOffersContext = Pick<
   TRPCContext,
   | 'user'
   | 'headersList'
+  | 'userBearerFamily'
+  | 'signedOrganizationId'
   | 'scopedUtsBrowserSession'
   | 'webSessionId'
   | 'webSessionPepper'
@@ -183,11 +186,16 @@ export async function loadSandboxCapabilities(
     return readUtsSandboxCapabilities(ctx, organizationId, repositoryType, capability);
   }
 
-  const token = await createCloudAgentControlToken(ctx.user, ctx.headersList, {
-    organizationId,
-    tokenSource: 'cloud-agent',
-  });
-  return createCloudAgentNextClient(token).getSandboxSelectionOptions({
+  const client =
+    ctx.userBearerFamily === 'uts' && organizationId !== undefined
+      ? createNativeUtsSessionClient(ctx, organizationId)
+      : createCloudAgentNextClient(
+          await createCloudAgentControlToken(ctx.user, ctx.headersList, {
+            organizationId,
+            tokenSource: 'cloud-agent',
+          })
+        );
+  return client.getSandboxSelectionOptions({
     ...(organizationId ? { kilocodeOrganizationId: organizationId } : {}),
     ...(repositoryType ? { repositoryType } : {}),
     ...(capability ? { capability } : {}),

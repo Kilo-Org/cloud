@@ -2065,7 +2065,7 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   // Manual funnels: no credential job starts before the verify-main gate.
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
-  const sync = secureProxy.jobs['sync-vercel-env'].if.replace('!cancelled()', 'true');
+  const sync = secureProxy.jobs['sync-vercel-env'].if.replace('!cancelled() &&', '');
   for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
     assert.equal(
       evaluateExpression(sync, {

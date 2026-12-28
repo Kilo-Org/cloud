@@ -2839,6 +2839,15 @@ async function waitForCloudAgentFile(file, timeoutMs = 5000) {
 
 function cloudAgentPidAlive(pid) {
   try {
+    // Orphaned grandchildren can exit but linger as zombies when the container
+    // init does not reap them, and kill(pid, 0) still succeeds for zombies.
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return false;
+  } catch {
+    // /proc is unavailable (non-Linux) or the process is already gone.
+  }
+  try {
     process.kill(pid, 0);
     return true;
   } catch {
@@ -3416,6 +3425,7 @@ const scriptSuiteInputs = [
   'apps/web/ai-gateway-rewrites.mjs',
   'apps/web/ai-gateway-rewrites.d.mts',
   'apps/extension/scripts/resolve-e2e-ports.mjs',
+  'apps/ai-gateway/scripts/dev.sh',
   'apps/web/next.config.mjs',
   'apps/web/next.config.test.mjs',
   'apps/web/src/app/api/gateway/route.ts',

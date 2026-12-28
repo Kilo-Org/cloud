@@ -215,6 +215,7 @@
     "apps/web/ai-gateway-rewrites*.mjs",
     "apps/web/ai-gateway-rewrites*.mts",
     "apps/extension/scripts/resolve-e2e-ports.mjs",
+    "apps/ai-gateway/scripts/dev.sh",
     "apps/web/next.config*.mjs",
     "apps/web/src/app/**/route.ts",
     "apps/ai-gateway/src/app/**/route.ts",

@@ -67,7 +67,7 @@ const isExchangeFamilySelect = (query: Query) =>
   isFamilySelect(query) &&
   query.text.includes('"third_party_consents"') &&
   !query.text.includes('"third_party_refresh_tokens"');
-const isRevocations = (query: Query) => query.text.includes('from "uts"."revocations"');
+const isRevocations = (query: Query) => query.text.includes('uts.revocations');
 const isSubjectOperations = (query: Query) =>
   query.text.includes('from "uts"."subject_operations"');
 const isBrowserSession = (query: Query) => query.text.includes('from "uts"."browser_sessions"');
@@ -200,7 +200,9 @@ describe('delegated exchange statements', () => {
     expect(select).toContain('uts.authority_holds');
     expect(select).toContain('uts.subject_operations');
     expect(select).not.toContain('from "uts"."revocations"');
-    expect(queries[2].text).toMatch(/(?:"uts"\.)?"revocations"\."revoked_before"\s*>=/);
+    expect(queries[2].text).toContain('uts.revocations');
+    expect(queries[2].text).toContain('uts.accounts AS subject_cutoff');
+    expect(queries[2].text).toContain('subject_cutoff.revoked_before >=');
     expect(queries[2].text).not.toContain("date_trunc('second'");
   });
 
@@ -617,7 +619,7 @@ describe('delegated exchange organization fence', () => {
   it('returns invalid_grant rather than invalid_scope when the subject is revoked', async () => {
     const { db, queries } = database(query => {
       if (isGrantSelect(query)) return grantRows({ ...liveGrant, held: false, consented: false });
-      if (isRevocations(query)) return [['revocation-1']];
+      if (isRevocations(query)) return [{ revoked: true }];
       if (isClaim(query)) return [[input.grantId]];
       return undefined;
     });

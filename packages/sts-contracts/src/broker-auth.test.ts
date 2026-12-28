@@ -12,6 +12,7 @@ import {
   verifyBrokerCallerProof,
 } from './broker-auth';
 import type { BROKER_PROOF_CONFIG_ERROR_CODES } from './broker-auth';
+import { MintRequestSchema } from './token';
 
 const KEY = 'broker-test-key-that-is-long-enough-0123456789';
 const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
@@ -118,6 +119,112 @@ describe('broker caller proof', () => {
     // The version is part of the signed message, so a v3 tag cannot be replayed as v2.
     expect(await verify(`v2.${v3.slice(3)}`, args)).toBe(false);
     expect(await verify(await mintBrokerCallerProof(KEY, ...call, NOW), args)).toBe(true);
+  });
+
+  it('bounds canonicalization of deep, cyclic, oversized and dense arguments', async () => {
+    const call = ['secretCrudChallenge', 'production', 'uts'] as const;
+    const presented = `v3.${'A'.repeat(64)}`;
+
+    let deepArray: unknown = 'leaf';
+    let deepObject: unknown = 'leaf';
+    for (let depth = 0; depth < 20; depth += 1) {
+      deepArray = [deepArray];
+      deepObject = { child: deepObject };
+    }
+
+    let expandingDag: unknown = 'leaf';
+    for (let depth = 0; depth < 12; depth += 1) {
+      expandingDag = [expandingDag, expandingDag];
+    }
+
+    const cyclicArray: unknown[] = [];
+    cyclicArray.push(cyclicArray);
+    const cyclicObject: Record<string, unknown> = {};
+    cyclicObject.self = cyclicObject;
+
+    const tooManyDefinedKeys = Object.fromEntries(
+      Array.from({ length: 1024 }, (_, index) => [`k${index}`, index])
+    );
+    const tooManyUndefinedKeys = Object.fromEntries(
+      Array.from({ length: 1024 }, (_, index) => [`k${index}`, undefined])
+    );
+    const oversizedKeys = Object.fromEntries(
+      Array.from({ length: 10 }, (_, index) => [`${index}-${'k'.repeat(2000)}`, index])
+    );
+
+    const rejected: unknown[] = [
+      deepArray,
+      deepObject,
+      expandingDag,
+      cyclicArray,
+      cyclicObject,
+      Array.from({ length: 1024 }, () => 0),
+      new Array(1_000_000),
+      tooManyDefinedKeys,
+      tooManyUndefinedKeys,
+      'a'.repeat(16 * 1024),
+      '\0'.repeat(4000),
+      oversizedKeys,
+    ];
+
+    for (const argument of rejected) {
+      await expect(mintBrokerCallerProof(KEY, ...call, NOW, [argument])).rejects.toThrow();
+      await expect(verifyBrokerCallerProof(KEY, ...call, presented, NOW, [argument])).resolves.toBe(
+        false
+      );
+    }
+  });
+
+  it('keeps canonical equivalence for valid shared, sparse, null-prototype and maxed requests', async () => {
+    const call = ['mintTokens', 'production', 'uts'] as const;
+    const shared = { b: 2, a: 1 };
+    const sharedArgs = [[shared, shared], shared];
+    const sharedProof = await mintBrokerCallerProof(KEY, ...call, NOW, sharedArgs);
+    await expect(
+      verifyBrokerCallerProof(KEY, ...call, sharedProof, NOW, [
+        [
+          { a: 1, b: 2 },
+          { a: 1, b: 2 },
+        ],
+        { a: 1, b: 2 },
+      ])
+    ).resolves.toBe(true);
+
+    const sparse: unknown[] = new Array(3);
+    sparse[0] = 1;
+    sparse[2] = 3;
+    const sparseProof = await mintBrokerCallerProof(KEY, ...call, NOW, [sparse]);
+    await expect(
+      verifyBrokerCallerProof(KEY, ...call, sparseProof, NOW, [[1, undefined, 3]])
+    ).resolves.toBe(true);
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, {
+      b: 2,
+      a: 1,
+    });
+    const nullProtoProof = await mintBrokerCallerProof(KEY, ...call, NOW, [nullProto]);
+    await expect(
+      verifyBrokerCallerProof(KEY, ...call, nullProtoProof, NOW, [{ a: 1, b: 2 }])
+    ).resolves.toBe(true);
+
+    const longKey = 'k'.repeat(9000);
+    const longKeyProof = await mintBrokerCallerProof(KEY, ...call, NOW, [{ [longKey]: 1 }]);
+    await expect(
+      verifyBrokerCallerProof(KEY, ...call, longKeyProof, NOW, [{ [longKey]: 1 }])
+    ).resolves.toBe(true);
+
+    const tokens = Array.from({ length: 8 }, (_, index) => {
+      const audience = `audience-${index}`.padEnd(254, 'a');
+      return { audience, scope: `${audience}:x` };
+    });
+    const dpopJkt = `${'j'.repeat(42)}I`;
+    const maxedRequest = { tokens, dpopJkt };
+    expect(MintRequestSchema.parse(maxedRequest)).toEqual(maxedRequest);
+    const maxedProof = await mintBrokerCallerProof(KEY, ...call, NOW, [maxedRequest]);
+    const reordered = tokens.map(token => ({ scope: token.scope, audience: token.audience }));
+    await expect(
+      verifyBrokerCallerProof(KEY, ...call, maxedProof, NOW, [{ tokens: reordered, dpopJkt }])
+    ).resolves.toBe(true);
   });
 
   it('verifies in the same and adjacent buckets, and refuses two buckets away', async () => {

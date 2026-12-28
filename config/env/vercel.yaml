@@ -312,7 +312,7 @@ vars:
       - vercel:kilocode-app
   FACTORY_BLOB_STORE_ID:
     description: Dedicated Private Vercel Blob store for KFactory on kilocode-app Production.
-    production: store_h6UeJnixiYrL6zC
+    production: store_h6UeJnixliYrL6zC
     targets:
       - vercel:kilocode-app
   GITHUB_APP_CLIENT_ID:

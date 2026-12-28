@@ -208,7 +208,12 @@ test('packed bins are nonempty bounded and deterministic', () => {
   for (const bin of a.matrix.filter(r => r.bin)) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
     assert.equal(bin.runner, MED);
-    assert.ok(bin.predictedSeconds <= 85, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    // The 70s target binds every multi-member lane within a few seconds; a
+    // lane holding one indivisible long command (88s, 85s, 80s) cannot go
+    // below that command whatever the bin count.
+    assert.ok(bin.predictedSeconds <= 90, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    if (bin.members.length > 2)
+      assert.ok(bin.predictedSeconds <= 71, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 

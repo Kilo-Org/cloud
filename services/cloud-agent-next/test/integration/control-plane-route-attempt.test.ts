@@ -15,7 +15,7 @@ type InternalSession = {
 };
 
 const binding = (attemptId: string, grantId: string | null) => ({
-  sessionKey: `session:${attemptId}`,
+  sessionKey: `session-${attemptId}:0`,
   sub: 'user_route_attempt',
   org: 'org_route_attempt',
   authorizationId: '33333333-3333-4333-8333-333333333333',

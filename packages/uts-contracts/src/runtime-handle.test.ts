@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  RuntimeHandleBindingSchema,
   RuntimeHandleClaimsSchema,
   RuntimeHandleControlFenceSchema,
   RuntimeHandleFenceSchema,
@@ -260,5 +261,43 @@ describe('runtimeHandleClaimsMatchControlFence', () => {
       userId: 'user-1',
     });
     expect(runtimeHandleClaimsMatchControlFence(parsed, expectedFence)).toBe(true);
+  });
+});
+
+describe('RuntimeHandleBindingSchema', () => {
+  const binding = {
+    grantId: '00000000-0000-4000-8000-000000000001',
+    sessionId: 'session-1',
+    authorizationId: '00000000-0000-4000-8000-000000000002',
+    allocationId: 'allocation-1',
+    kiloSessionId: 'kilo-session-1',
+    nonce: 'A'.repeat(43),
+    mode: 'contained' as const,
+    fence: validControlFence,
+    iat: 1,
+    exp: 2,
+  };
+  const astralId = '😀'.repeat(256);
+  const astralSessionKey = '😀'.repeat(254) + ':0';
+
+  it('accepts 256-code-point non-BMP identifiers and session keys', () => {
+    expect(
+      RuntimeHandleBindingSchema.safeParse({
+        ...binding,
+        sessionId: astralId,
+        authorizationId: astralId,
+        allocationId: astralId,
+        sandboxSessionKey: astralSessionKey,
+      }).success
+    ).toBe(true);
+  });
+
+  it('rejects 257-code-point non-BMP identifiers', () => {
+    const tooLong = '😀'.repeat(257);
+    for (const field of ['sessionId', 'authorizationId', 'allocationId'] as const) {
+      expect(RuntimeHandleBindingSchema.safeParse({ ...binding, [field]: tooLong }).success).toBe(
+        false
+      );
+    }
   });
 });

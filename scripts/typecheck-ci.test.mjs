@@ -5627,15 +5627,18 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
   // A job in the required `test` fan-in that runs only on a plain vendor
   // label makes the merge queue wait on the vendor's pickup queue. Jobs
   // that cannot run in an own-pool container (no Docker, no sudo, no
-  // service containers) stay on the vendor and are named here with the
-  // reason; every other fan-in job must select an own pool for trusted
-  // events. `uts-postgres` is not plain: its non-migration-gate rows
-  // already select the warm pool. `vercel-firewall-rules` has no runs-on:
-  // it calls a reusable workflow pinned to `@main`.
+  // service containers, no toolchain the vendor image alone ships) stay
+  // on the vendor and are named here with the reason; every other fan-in
+  // job must select an own pool for trusted events. `uts-postgres` is not
+  // plain: its non-migration-gate rows already select the warm pool.
+  // `vercel-firewall-rules` has no runs-on: it calls a reusable workflow
+  // pinned to `@main`.
   const vendorOnly = {
     'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
     'mobile-diagram-host':
       'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
+    'mobile-ssh-rust':
+      'needs the Rust toolchain (rustup), which the organisation runner image does not ship',
     'mobile-ssh-rust-integration': 'builds and runs Docker SSH fixture containers',
     'sts-db-lease-postgres': 'uses GitHub service containers for Postgres 15 and 17',
     'vercel-firewall-rules':
@@ -5661,8 +5664,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
         return existsSync(url) ? `${run}\n${readFileSync(url, 'utf8')}` : run;
       })
       .join('\n');
-    const needsDockerServiceOrSudo =
-      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps/.test(stepText);
+    const needsVendorCapability =
+      job.services !== undefined || /\bdocker\b|\bsudo\b|install-deps|\brustup\b/.test(stepText);
     if (/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(runsOn)) {
       assert.ok(!vendorOnly[id], `${id} selects an own pool and leaves the allow-list`);
       continue;
@@ -5673,8 +5676,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
       `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
     );
     assert.ok(
-      needsDockerServiceOrSudo,
-      `${id} is allow-listed as vendor-only but no step needs Docker, a service or sudo`
+      needsVendorCapability,
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain`
     );
   }
   assert.deepEqual(
@@ -5712,12 +5715,9 @@ test('a run step before checkout does not inherit a working directory inside the
   }
 });
 
-test('mobile-ssh-rust prefers the warm pool and caches its cargo target tree', () => {
+test('mobile-ssh-rust runs on the large runner and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
-  assert.equal(
-    job['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404') }}"
-  );
+  assert.equal(job['runs-on'], "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}");
   const targetCache = job.steps.find(
     step =>
       String(step.uses).startsWith('actions/cache@') &&

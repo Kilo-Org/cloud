@@ -1363,6 +1363,113 @@ it('migration 0609 adds a retry-safe concurrent partial index for pending revoca
   expect(revocationIndexes['IDX_internal_read_proxy_revocations_user_id']).toBeDefined();
 });
 
+const CODE_INDEXING_MANIFEST_AGG_INDEX = 'IDX_code_indexing_manifest_org_project_branch_path_hash';
+const CODE_INDEXING_MANIFEST_AGG_COLUMNS = [
+  'organization_id',
+  'project_id',
+  'git_branch',
+  'file_path',
+  'file_hash',
+  'total_lines',
+  'total_ai_lines',
+];
+
+it('migration 0610 adds a retry-safe concurrent covering index for manifest aggregation', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0610_code_indexing_manifest_manifest_agg_index.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    `DROP INDEX CONCURRENTLY IF EXISTS "${CODE_INDEXING_MANIFEST_AGG_INDEX}";`,
+    `CREATE INDEX CONCURRENTLY "${CODE_INDEXING_MANIFEST_AGG_INDEX}" ON "code_indexing_manifest" USING btree (${CODE_INDEXING_MANIFEST_AGG_COLUMNS.map(column => `"${column}"`).join(',')});`,
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const tableConfig = getTableConfig(schema.code_indexing_manifest);
+  const index = tableConfig.indexes.find(
+    candidate => candidate.config.name === CODE_INDEXING_MANIFEST_AGG_INDEX
+  );
+  expect(index).toBeDefined();
+  if (!index) throw new Error('missing manifest aggregation index');
+  expect(index.config.concurrently).toBe(true);
+  expect(index.config.unique).toBe(false);
+  expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual(
+    CODE_INDEXING_MANIFEST_AGG_COLUMNS
+  );
+
+  const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+  for (const existing of [
+    'IDX_code_indexing_manifest_organization_id',
+    'IDX_code_indexing_manifest_kilo_user_id',
+    'IDX_code_indexing_manifest_project_id',
+    'IDX_code_indexing_manifest_git_branch',
+    'IDX_code_indexing_manifest_created_at',
+  ]) {
+    expect(indexNames.has(existing)).toBe(true);
+  }
+  const uniqueConstraint = tableConfig.uniqueConstraints.find(
+    constraint => constraint.name === 'UQ_code_indexing_manifest_org_user_project_hash_branch'
+  );
+  expect(uniqueConstraint).toBeDefined();
+  expect(uniqueConstraint?.columns.map(column => column.name)).toEqual([
+    'organization_id',
+    'kilo_user_id',
+    'project_id',
+    'file_path',
+    'git_branch',
+  ]);
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0610_code_indexing_manifest_manifest_agg_index'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(610);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0609_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0610_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  const manifestIndexes = currentSnapshot.tables['public.code_indexing_manifest']?.indexes;
+  expect(manifestIndexes[CODE_INDEXING_MANIFEST_AGG_INDEX]).toMatchObject({
+    isUnique: false,
+    concurrently: true,
+    columns: CODE_INDEXING_MANIFEST_AGG_COLUMNS.map(column => ({
+      expression: column,
+      isExpression: false,
+      asc: true,
+      nulls: 'last',
+    })),
+  });
+  for (const existing of [
+    'IDX_code_indexing_manifest_organization_id',
+    'IDX_code_indexing_manifest_kilo_user_id',
+    'IDX_code_indexing_manifest_project_id',
+    'IDX_code_indexing_manifest_git_branch',
+    'IDX_code_indexing_manifest_created_at',
+  ]) {
+    expect(manifestIndexes[existing]).toBeDefined();
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

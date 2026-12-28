@@ -10,6 +10,7 @@ import {
   expectedJobs,
   fetchAttemptJobs,
   fetchJobLog,
+  fetchRunAttempt,
   formatVerdictRecord,
   formatVerdictSummary,
   FULL_SELECTION_STEP,
@@ -768,6 +769,42 @@ test('attempt jobs pagination collects every page and rejects duplicates', async
   );
 });
 
+test('api coordinates are validated before any request', async () => {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    throw new Error('must not be called');
+  };
+  const base = { repo: 'Kilo-Org/cloud', runId: '4242', runAttempt: '1', token: 't', fetchImpl };
+  for (const bad of [
+    { repo: 'Kilo-Org' },
+    { repo: 'Kilo-Org/cloud/../runs' },
+    { repo: '../cloud' },
+    { repo: 'Kilo-Org/..' },
+    { repo: './cloud' },
+    { repo: 'Kilo-Org/.' },
+    { repo: '' },
+    { runId: '0' },
+    { runId: '-1' },
+    { runId: '42x' },
+    { runId: '../1' },
+    { runAttempt: '0' },
+    { runAttempt: '1.5' },
+  ]) {
+    await assert.rejects(fetchAttemptJobs({ ...base, ...bad }), { code: 'invalid-arguments' });
+    await assert.rejects(fetchRunAttempt({ ...base, ...bad }), { code: 'invalid-arguments' });
+  }
+  for (const jobId of ['0', '-3', '1e3', '']) {
+    await assert.rejects(fetchJobLog({ repo: 'Kilo-Org/cloud', jobId, token: 't', fetchImpl }), {
+      code: 'invalid-arguments',
+    });
+  }
+  await assert.rejects(fetchJobLog({ repo: 'noslash', jobId: '7', token: 't', fetchImpl }), {
+    code: 'invalid-arguments',
+  });
+  assert.equal(calls, 0, 'no request is made for invalid coordinates');
+});
+
 test('incomplete or unknown inventory is a coverage defect', () => {
   nextJobId = 2000;
   const formatJob = () => job('format-check', 'success', [['Format check']]);
@@ -1331,6 +1368,18 @@ test('cli usage carries the enforcing contract and help needs no run', async () 
   );
   assert.doesNotMatch(FULL_VERDICT_CLI_USAGE, /exit-zero/);
   assert.match(FULL_VERDICT_CLI_USAGE, /0 only for a live enforce complete-green/);
+  const replayLine = FULL_VERDICT_CLI_USAGE.split('\n').find(line =>
+    line.startsWith('Offline replay:')
+  );
+  assert.ok(replayLine, 'the usage shows the replay form');
+  for (const required of [
+    '--run-id <id>',
+    '--tree <sha>',
+    '--jobs-file <path>',
+    '--run-file <path>',
+  ]) {
+    assert.ok(replayLine.includes(required), `the replay form lists ${required}`);
+  }
   const chunks = [];
   const result = await runFullVerdictCli({
     argv: ['--help'],
@@ -1764,6 +1813,11 @@ const CONTROL_ROWS = [
   'typecheck',
   'lint',
   'test',
+  'uts-migrations-gated',
+  'mobile-full',
+  'extension-full',
+  'full-tests',
+  'deploy-gate',
   'mobile-full / mobile-changes',
   'mobile-full / mobile-test-result',
   'extension-full / changes',
@@ -2090,6 +2144,46 @@ test('a green verdict whose output cannot be written is not green', () => {
     assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
     assert.equal(result.status, 1);
   }
+});
+
+test('a failed verdict file still persists the error summary', () => {
+  const fixture = spawnFixture();
+  const dir = writeSpawnFiles(fixture);
+  const summaryFile = join(dir, 'persisted-summary.md');
+  const result = spawnVerdict(dir, fixture, 'enforce', {
+    extra: [
+      '--verdict-file',
+      '/nonexistent-full-verdict/verdict.json',
+      '--summary-file',
+      summaryFile,
+    ],
+  });
+  assert.equal(result.record.verdict, 'inconclusive');
+  assert.deepEqual(result.record.reasons, ['error:output-unwritable']);
+  assert.equal(result.status, 1);
+  assert.equal(readFileSync(summaryFile, 'utf8'), readFileSync(join(dir, 'summary.md'), 'utf8'));
+  assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
+});
+
+test('the two summaries are written independently', () => {
+  const fixture = spawnFixture();
+  const dir = writeSpawnFiles(fixture);
+  const badFile = spawnVerdict(dir, fixture, 'enforce', {
+    extra: ['--summary-file', '/nonexistent-full-verdict/summary.md'],
+  });
+  assert.equal(badFile.record.verdict, 'inconclusive');
+  assert.match(
+    readFileSync(join(dir, 'summary.md'), 'utf8'),
+    /Verdict: `inconclusive`/,
+    'a failed summary file does not prevent the step summary'
+  );
+  const summaryFile = join(dir, 'only-file.md');
+  const badStep = spawnVerdict(dir, fixture, 'enforce', {
+    extra: ['--summary-file', summaryFile],
+    env: { GITHUB_STEP_SUMMARY: '/nonexistent-full-verdict/summary.md' },
+  });
+  assert.equal(badStep.record.verdict, 'inconclusive');
+  assert.match(readFileSync(summaryFile, 'utf8'), /Verdict: `inconclusive`/);
 });
 
 test('a failed step summary leaves no verdict file behind', () => {

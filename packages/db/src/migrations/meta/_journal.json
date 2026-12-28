@@ -4271,6 +4271,20 @@
       "when": 1798462464954,
       "tag": "0609_internal_read_proxy_revocations_pending_index",
       "breakpoints": true
+    },
+    {
+      "idx": 610,
+      "version": "7",
+      "when": 1798463464954,
+      "tag": "0610_code_indexing_manifest_manifest_agg_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 611,
+      "version": "7",
+      "when": 1798464464954,
+      "tag": "0611_stytch_fingerprints_lookup_indexes",
+      "breakpoints": true
     }
   ]
 }

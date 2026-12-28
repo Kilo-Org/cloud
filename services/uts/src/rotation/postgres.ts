@@ -1,5 +1,11 @@
 import pg from 'pg';
-import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
+import {
+  POSTGRES_AUTH_SQLSTATE_PATTERN,
+  SCRAM_VERIFIER_PATTERN,
+  createScramOnlyAuth,
+  postgresSqlState,
+  scramVerifier,
+} from '@kilocode/worker-utils';
 import { isLoopbackHost } from './config';
 
 /** The primary's direct endpoint, read from the primary Hyperdrive config's origin. */
@@ -89,14 +95,6 @@ async function closeClient(client: pg.Client, timeoutMs: number): Promise<void> 
   }
 }
 
-/** `invalid_password` and `invalid_authorization_specification` (a login that may not connect). */
-const AUTH_SQLSTATE = /^(28P01|28000)$/;
-
-function sqlState(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
-  return typeof error.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code) ? error.code : null;
-}
-
 type Session = { status: 'open'; client: pg.Client } | { status: 'auth_failed' };
 
 /**
@@ -124,14 +122,9 @@ export function directClientConfig(
   };
 }
 
-/** A server that asked for the password in clear text or as MD5 instead of SCRAM-SHA-256. */
-class NotScramError extends Error {
-  override readonly name = 'NotScramError';
-}
-
 /**
  * One direct session as `login`. The password goes only into a SCRAM-SHA-256 exchange: `pg` reads
- * it through the function below, which refuses once the server has asked for a cleartext or MD5
+ * it through the callback below, which refuses once the server has asked for a cleartext or MD5
  * password, so neither form ever leaves the Worker.
  */
 async function openSession(
@@ -140,22 +133,14 @@ async function openSession(
   password: string,
   deadlines: Required<AlterLoginPasswordOptions>
 ): Promise<Session> {
-  let notScram = false;
+  const auth = createScramOnlyAuth(password);
   const client = new pg.Client({
     ...directClientConfig(target, login, deadlines),
-    password: async () => {
-      if (notScram) throw new NotScramError('server did not ask for SCRAM-SHA-256');
-      return password;
-    },
+    password: auth.password,
   });
   // Asynchronous socket errors or backend resets must never become unhandled EventEmitter errors.
   client.on('error', () => undefined);
-  // These listeners run before the client's own, which then asks the function above.
-  const refuse = () => {
-    notScram = true;
-  };
-  client.connection.once('authenticationCleartextPassword', refuse);
-  client.connection.once('authenticationMD5Password', refuse);
+  auth.guard(client.connection);
   try {
     await withDeadline(
       'connect',
@@ -167,10 +152,12 @@ async function openSession(
   } catch (error) {
     destroyClientStream(client);
     await closeClient(client, deadlines.closeTimeoutMs);
-    if (notScram)
+    if (auth.refused())
       throw new DirectConnectionError('server did not ask for SCRAM-SHA-256', 'refused');
-    const state = sqlState(error);
-    if (state !== null && AUTH_SQLSTATE.test(state)) return { status: 'auth_failed' };
+    const state = postgresSqlState(error);
+    if (state !== null && POSTGRES_AUTH_SQLSTATE_PATTERN.test(state)) {
+      return { status: 'auth_failed' };
+    }
     throw new DirectConnectionError(
       state === null ? 'connection failed' : `SQLSTATE ${state}`,
       'unreachable'
@@ -237,7 +224,7 @@ export async function alterLoginPassword(
         );
         return { status: 'altered' };
       } catch (error) {
-        const state = sqlState(error);
+        const state = postgresSqlState(error);
         // Class 08/57 and lock/query cancellation are transient; other SQLSTATEs refuse.
         if (state === null || /^(08|57)/.test(state) || state === '55P03' || state === '57014') {
           return {

@@ -3,6 +3,7 @@ import { type FilePart, type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  BookOpen,
   Cpu,
   Eye,
   FileDiff,
@@ -40,6 +41,7 @@ vi.mock('./tool-list-model', async importOriginal => {
 });
 
 vi.mock('@/components/ui/icons', () => ({
+  BookOpen: 'BookOpen',
   Cpu: 'Cpu',
   Eye: 'Eye',
   FileDiff: 'FileDiff',
@@ -328,6 +330,65 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(makeToolPart('suggest', errorState()))).toEqual({
       title: 'Suggestion',
       subtitle: 'Suggestion dismissed',
+    });
+  });
+
+  it('maps a skill call to its input name without exposing state title or arguments', () => {
+    const part = makeToolPart('skill', {
+      status: 'completed',
+      input: { name: 'code-quality', argument: 'Private argument' },
+      output: 'Private skill output',
+      title: 'Reported state title',
+      metadata: { name: 'metadata-skill' },
+      time: { start: 0, end: 1 },
+    });
+    expect(getToolDisplay(part)).toEqual({
+      title: i18n.t(TOOL_LABEL_KEYS.skill),
+      subtitle: 'code-quality',
+      translatable: false,
+    });
+  });
+
+  it('maps a skill call from metadata when the input has no name', () => {
+    const part = makeToolPart('skill', {
+      status: 'running',
+      input: { argument: 'Private argument' },
+      metadata: { name: 'metadata-skill' },
+      time: { start: 0 },
+    });
+    expect(getToolDisplay(part)).toEqual({
+      title: i18n.t(TOOL_LABEL_KEYS.skill),
+      subtitle: 'metadata-skill',
+      translatable: false,
+    });
+  });
+
+  it('uses metadata for a blank skill input name and falls back to the localized label', () => {
+    expect(
+      getToolDisplay(
+        makeToolPart('skill', {
+          ...completed({ name: '   ' }),
+          metadata: { name: 'metadata-skill' },
+        })
+      ).subtitle
+    ).toBe('metadata-skill');
+    expect(getDisplay(makeToolPart('skill', completed()))).toEqual({
+      title: i18n.t(TOOL_LABEL_KEYS.skill),
+      subtitle: i18n.t(TOOL_LABEL_KEYS.skill),
+    });
+    expect(getToolDisplay(makeToolPart('skill', completed({ name: 42 })))).toEqual({
+      title: i18n.t(TOOL_LABEL_KEYS.skill),
+      subtitle: i18n.t(TOOL_LABEL_KEYS.skill),
+      translatable: false,
+    });
+    expect(
+      getToolDisplay(
+        makeToolPart('skill', { status: 'pending', input: { name: 'pending-skill' }, raw: '' })
+      )
+    ).toEqual({
+      title: i18n.t(TOOL_LABEL_KEYS.skill),
+      subtitle: 'pending-skill',
+      translatable: false,
     });
   });
 
@@ -824,6 +885,30 @@ describe('toolPartHasDetails', () => {
     }
   );
 
+  it('never opens details for a skill part regardless of input, output, error, or attachments', () => {
+    expect(
+      toolPartHasDetails(
+        makeToolPart('skill', completed({ name: 'code-quality' }, 'Private output'))
+      )
+    ).toBe(false);
+    expect(
+      toolPartHasDetails(makeToolPart('skill', errorState({ name: 'code-quality' }, 'boom')))
+    ).toBe(false);
+    expect(
+      toolPartHasDetails(
+        makeToolPart('skill', {
+          status: 'completed',
+          input: { name: 'code-quality' },
+          output: 'Private output',
+          title: '',
+          metadata: {},
+          time: { start: 0, end: 1 },
+          attachments: [makeAttachment('image/png')],
+        })
+      )
+    ).toBe(false);
+  });
+
   it('returns true when a completed part has an image attachment', () => {
     const part = makeToolPart('read', {
       status: 'completed',
@@ -854,6 +939,7 @@ describe('canonical tool label keys', () => {
     'websearch',
     'codesearch',
     'webfetch',
+    'skill',
   ] as const)('titles %s from the shared label key table', tool => {
     expect(getToolDisplay(makeToolPart(tool, completed())).title).toBe(
       i18n.t(TOOL_LABEL_KEYS[tool])
@@ -876,6 +962,7 @@ describe('getToolRowIcon mapping', () => {
     todoread: ListTodo,
     task: Cpu,
     suggest: Sparkles,
+    skill: BookOpen,
   };
   const expectedIcons: [CanonicalToolName, unknown][] = CANONICAL_TOOL_NAMES.map(tool => [
     tool,

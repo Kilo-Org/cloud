@@ -173,6 +173,9 @@ describe('FixedPartRow mounted', () => {
     const slotStyle = slot?.props.style as { width?: number; height?: number } | undefined;
     expect(completedIcon?.props.size).toBe(slotStyle?.width);
     expect(slotStyle?.height).toBe(slotStyle?.width);
+    // The 20dp platform spinner is scaled into the 16dp status square so its
+    // rotating stroke stays inside the row's content box.
+    expect(spinner.props.style).toEqual({ transform: [{ scale: 0.75 }] });
   });
 
   it('renders the completed icon when status is completed and an icon is provided', async () => {

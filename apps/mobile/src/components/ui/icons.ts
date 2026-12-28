@@ -14,6 +14,7 @@ export { default as ArrowUp } from 'lucide-react-native/icons/arrow-up';
 export { default as Ban } from 'lucide-react-native/icons/ban';
 export { default as Bell } from 'lucide-react-native/icons/bell';
 export { default as BellOff } from 'lucide-react-native/icons/bell-off';
+export { default as BookOpen } from 'lucide-react-native/icons/book-open';
 export { default as BookOpenCheck } from 'lucide-react-native/icons/book-open-check';
 export { default as Bot } from 'lucide-react-native/icons/bot';
 export { default as Brain } from 'lucide-react-native/icons/brain';

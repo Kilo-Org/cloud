@@ -9,7 +9,7 @@ import { setConfig } from '@/lib/tool-summary-translation/tool-summary-translati
 
 import { findHost, textWithContent } from './fixed-part-row.mounted.test-helpers';
 import type * as SessionToolRun from './session-tool-run';
-import { CondensedToolRunRow } from './tool-run-rows';
+import { CondensedToolRunRow, ToolOneLineRow } from './tool-run-rows';
 
 const { requestMock, readMock, writeMock, buildToolRunRowsSpy } = vi.hoisted(() => ({
   requestMock: vi.fn(),
@@ -49,6 +49,7 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 // module is stubbed with sentinels; the row only reads the mappings.
 vi.mock('@/components/ui/icons', () => ({
   AlertTriangle: 'AlertTriangle',
+  BookOpen: 'BookOpen',
   Cpu: 'Cpu',
   Eye: 'Eye',
   FileDiff: 'FileDiff',
@@ -164,6 +165,31 @@ async function advance(ms: number): Promise<void> {
     await vi.dynamicImportSettled();
   });
 }
+
+describe('ToolOneLineRow skill rows', () => {
+  it('omits onPress for a skill row even when the caller supplies one', () => {
+    const onPress = vi.fn<() => void>();
+    const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+    act(() => {
+      ref.current = TestRenderer.create(
+        createElement(ToolOneLineRow, {
+          part: makePart('skill-1', 'skill', { name: 'code-quality' }),
+          onPress,
+        })
+      );
+    });
+    const renderer = ref.current;
+    if (!renderer) {
+      throw new Error('renderer was not created');
+    }
+    const pressable = renderer.root.findByType('Pressable');
+    expect(pressable.props.onPress).toBeUndefined();
+    expect(pressable.props.disabled).toBe(true);
+    expect(pressable.props.accessibilityHint).toBeUndefined();
+    expect(textWithContent(renderer.root, 'code-quality')).toHaveLength(1);
+    renderer.unmount();
+  });
+});
 
 describe('CondensedToolRunRow label', () => {
   it('reads "n items; last summary" with the last tool call summary when translation is off', () => {

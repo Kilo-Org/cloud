@@ -7,6 +7,7 @@ export { ListToolCard, ListToolCardBody } from './list-tool-card';
 export { McpAppToolCard } from './mcp-app-card';
 export { PatchToolCard, PatchToolCardBody } from './patch-tool-card';
 export { ReadToolCard, ReadToolCardBody } from './read-tool-card';
+export { SkillToolCard, SkillToolCardBody } from './skill-tool-card';
 export { TaskToolCard, TaskToolCardBody } from './task-tool-card';
 export { TodoToolCard, TodoToolCardBody } from './todo-tool-card';
 export { WebSearchToolCard, WebSearchToolCardBody } from './web-search-tool-card';

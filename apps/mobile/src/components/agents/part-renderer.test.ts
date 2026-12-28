@@ -57,7 +57,7 @@ vi.mock('./tool-part-renderer', () => ({
 // The patch part summary renders `View`/`Text`; the mounted patch-card test
 // mounts the real `PatchToolCardBody` + `ToolPatchPreview` chain with only the
 // leaf `DiffLine` mocked, so these module mocks keep React Native out of node.
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({ I18nManager: { isRTL: false }, View: 'View' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/pr-review/diff/diff-line', () => ({ DiffLine: 'DiffLine' }));
 vi.mock('@/components/ui/icons', () => ({ FileDiff: 'FileDiff' }));

@@ -20,6 +20,7 @@ const canonicalKinds: Record<CanonicalToolName, ToolPresentationKind> = {
   todoread: 'todo',
   task: 'task',
   suggest: 'suggest',
+  skill: 'skill',
 };
 
 const aliasKinds: [string, ToolPresentationKind][] = [

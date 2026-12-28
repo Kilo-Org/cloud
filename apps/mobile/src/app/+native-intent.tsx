@@ -190,6 +190,20 @@ export function redirectSystemPath({
     if (partDetailFixture) {
       return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
     }
+    // Dev-only skill tool card states
+    // (`kiloapp:///dev/skill-tool-card-fixture[/<state>]`): the link opens the
+    // fixture with all four states, or one state when the link names one.
+    const skillToolCardFixture =
+      /(?:^|\/)dev\/skill-tool-card-fixture(?:\/(pending|running|completed|error))?\/?(\?.*)?$/.exec(
+        path
+      );
+    if (skillToolCardFixture) {
+      const state = skillToolCardFixture[1];
+      const query = skillToolCardFixture[2] ?? '';
+      return state
+        ? `/(auth)/skill-tool-card-fixture?state=${state}${query ? `&${query.slice(1)}` : ''}`
+        : `/(auth)/skill-tool-card-fixture${query}`;
+    }
     if (/(?:^|\/)dev\/attachment-chip-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/attachment-chip-fixture';
     }

@@ -16,7 +16,8 @@ export type ToolPresentationKind =
   | 'patch'
   | 'todo'
   | 'task'
-  | 'suggest';
+  | 'suggest'
+  | 'skill';
 
 type BuiltInToolPresentationKind = ToolPresentationKind | 'generic';
 
@@ -34,6 +35,7 @@ export const CANONICAL_TOOL_NAMES = [
   'todoread',
   'task',
   'suggest',
+  'skill',
 ] as const;
 
 export type CanonicalToolName = (typeof CANONICAL_TOOL_NAMES)[number];
@@ -55,6 +57,7 @@ const TOOL_PRESENTATION_KIND = {
   todowrite: 'todo',
   task: 'task',
   suggest: 'suggest',
+  skill: 'skill',
 } satisfies Record<string, ToolPresentationKind>;
 
 export function getToolPresentationKind(tool: string): ToolPresentationKind | undefined {

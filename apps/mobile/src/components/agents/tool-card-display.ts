@@ -1,4 +1,5 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
@@ -20,6 +21,13 @@ import {
 } from './tool-display-rows';
 
 export type { ToolDisplay } from './tool-display-rows';
+
+const skillNameSchema = z.object({ name: z.string() });
+
+function skillName(value: unknown): string {
+  const parsed = skillNameSchema.safeParse(value);
+  return parsed.success ? parsed.data.name.trim() : '';
+}
 
 /**
  * Pure row projection for a tool part. The strings and badge rules are copied
@@ -262,7 +270,15 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.semantic_search));
     }
     case 'skill': {
-      return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.skill));
+      const fallback = i18n.t(TOOL_LABEL_KEYS.skill);
+      const inputName = skillName(toolPartInput(part));
+      const metadataName = part.state.status === 'pending' ? '' : skillName(part.state.metadata);
+      const name = inputName !== '' ? inputName : metadataName;
+      return {
+        title: fallback,
+        subtitle: name !== '' ? name : fallback,
+        translatable: false,
+      };
     }
     case 'question': {
       return summaryToolDisplay(part, i18n.t(TOOL_LABEL_KEYS.question));
@@ -277,6 +293,9 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
 }
 
 export function toolPartHasDetails(part: ToolPart): boolean {
+  if (part.tool === 'skill') {
+    return false;
+  }
   if (Object.keys(toolPartInput(part)).length > 0) {
     return true;
   }

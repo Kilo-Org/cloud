@@ -17,6 +17,7 @@ import {
   ListToolCardBody,
   PatchToolCardBody,
   ReadToolCardBody,
+  SkillToolCardBody,
   TaskToolCardBody,
   TodoToolCardBody,
   WebSearchToolCardBody,
@@ -63,6 +64,9 @@ function renderToolBody(part: ToolPart, resultModel?: ResultRowsModel): React.Re
     }
     case 'suggest': {
       return <SuggestToolCardBody part={part} />;
+    }
+    case 'skill': {
+      return <SkillToolCardBody part={part} />;
     }
     case 'generic': {
       return <GenericToolCardBody part={part} />;

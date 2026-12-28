@@ -22,6 +22,7 @@ import {
   McpAppToolCard,
   PatchToolCard,
   ReadToolCard,
+  SkillToolCard,
   TaskToolCard,
   TodoToolCard,
   WebSearchToolCard,
@@ -69,6 +70,7 @@ vi.mock('./tool-cards', () => ({
   McpAppToolCard: 'McpAppToolCard',
   PatchToolCard: 'PatchToolCard',
   ReadToolCard: 'ReadToolCard',
+  SkillToolCard: 'SkillToolCard',
   TaskToolCard: 'TaskToolCard',
   TodoToolCard: 'TodoToolCard',
   WebSearchToolCard: 'WebSearchToolCard',
@@ -196,6 +198,7 @@ const cardByTool: Record<CanonicalToolName, React.ElementType> = {
   todoread: TodoToolCard,
   task: TaskToolCard,
   suggest: SuggestToolCard,
+  skill: SkillToolCard,
 };
 
 const routingTable: [CanonicalToolName, React.ElementType][] = CANONICAL_TOOL_NAMES.map(tool => [
@@ -518,6 +521,7 @@ describe('ToolPartRenderer routing', () => {
     ['todowrite', 'todo'],
     ['task', 'task'],
     ['suggest', 'suggest'],
+    ['skill', 'skill'],
     ['unknown-tool', 'generic'],
     ['constructor', 'generic'],
     ['toString', 'generic'],

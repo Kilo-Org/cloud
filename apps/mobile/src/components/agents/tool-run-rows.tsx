@@ -20,7 +20,9 @@ import { useToolDisplay } from './use-tool-display';
  * One-line rendering of a single tool part: the same `FixedPartRow` chrome the
  * tool's own card shows. The default press opens the existing part detail sheet.
  * The scope marks the row as a tool summary, so its label takes the same
- * translation path the part's card takes on the session page.
+ * translation path the part's card takes on the session page. Skill rows are
+ * informational, so they never attach a press handler even when the caller
+ * supplies one.
  */
 export function ToolOneLineRow({
   part,
@@ -35,6 +37,7 @@ export function ToolOneLineRow({
         openPartDetail(part.id);
       }
     : undefined;
+  const pressHandler = part.tool === 'skill' ? undefined : (onPress ?? defaultPress);
 
   return (
     <ToolSummaryTranslationScope itemId={part.id}>
@@ -48,7 +51,7 @@ export function ToolOneLineRow({
           name: label,
           status: toolStatusLabel(t, part.state.status),
         })}
-        onPress={onPress ?? defaultPress}
+        {...(pressHandler === undefined ? {} : { onPress: pressHandler })}
       />
     </ToolSummaryTranslationScope>
   );

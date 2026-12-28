@@ -1,6 +1,6 @@
 import { AlertTriangle, type LucideIcon, XCircle } from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
-import { Pressable, View } from 'react-native';
+import { Pressable, View, type ViewStyle } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
 
@@ -19,6 +19,13 @@ import { useIsUntrustedTranscript } from './untrusted-transcript-context';
  * so a pending spinner never sizes the row.
  */
 const STATUS_ICON_SIZE_DP = 16;
+
+/**
+ * The platform spinner draws at 20dp, larger than the 16dp status square.
+ * Scaling it into the square keeps its stroke inside the row's content box,
+ * so the animated stroke is never clipped by the row's bounds.
+ */
+const STATUS_SPINNER_STYLE: ViewStyle = { transform: [{ scale: 0.75 }] };
 
 /**
  * The localized translation-failure indicator at the row's end: a text badge,
@@ -170,7 +177,11 @@ export function FixedPartRow({
           className="items-center justify-center"
           style={{ width: STATUS_ICON_SIZE_DP, height: STATUS_ICON_SIZE_DP }}
         >
-          <ActivityIndicator size="small" color={colors.mutedForeground} />
+          <ActivityIndicator
+            size="small"
+            color={colors.mutedForeground}
+            style={STATUS_SPINNER_STYLE}
+          />
         </View>
       ) : null}
       {status === 'error' ? (

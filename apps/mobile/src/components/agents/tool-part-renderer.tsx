@@ -19,6 +19,7 @@ import {
   McpAppToolCard,
   PatchToolCard,
   ReadToolCard,
+  SkillToolCard,
   TaskToolCard,
   TodoToolCard,
   WebSearchToolCard,
@@ -113,6 +114,10 @@ export function ToolPartRenderer({
     }
     case 'suggest': {
       card = <SuggestToolCard part={part} />;
+      break;
+    }
+    case 'skill': {
+      card = <SkillToolCard part={part} />;
       break;
     }
     case 'generic': {

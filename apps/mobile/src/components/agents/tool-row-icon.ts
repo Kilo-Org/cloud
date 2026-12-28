@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Cpu,
   Eye,
   FileDiff,
@@ -59,6 +60,9 @@ export function getToolRowIcon(tool: string): LucideIcon {
     }
     case 'suggest': {
       return Sparkles;
+    }
+    case 'skill': {
+      return BookOpen;
     }
     case 'generic': {
       return Plug;

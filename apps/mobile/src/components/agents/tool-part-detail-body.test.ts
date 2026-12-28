@@ -16,6 +16,7 @@ import {
   ListToolCardBody,
   PatchToolCardBody,
   ReadToolCardBody,
+  SkillToolCardBody,
   TaskToolCardBody,
   TodoToolCardBody,
   WebSearchToolCardBody,
@@ -70,6 +71,7 @@ vi.mock('./tool-cards', () => ({
   ListToolCardBody: 'ListToolCardBody',
   PatchToolCardBody: 'PatchToolCardBody',
   ReadToolCardBody: 'ReadToolCardBody',
+  SkillToolCardBody: 'SkillToolCardBody',
   TaskToolCardBody: 'TaskToolCardBody',
   TodoToolCardBody: 'TodoToolCardBody',
   WebSearchToolCardBody: 'WebSearchToolCardBody',
@@ -188,6 +190,7 @@ const bodyByTool: Record<CanonicalToolName, ToolBody> = {
   todoread: TodoToolCardBody,
   task: TaskToolCardBody,
   suggest: SuggestToolCardBody,
+  skill: SkillToolCardBody,
 };
 
 const routingTable: [CanonicalToolName, ToolBody][] = CANONICAL_TOOL_NAMES.map(tool => [
@@ -214,6 +217,13 @@ describe('ToolPartDetailBody routing', () => {
     const bodies = findByType(root, routingTable.find(([n]) => n === tool)?.[1] as ToolBody);
     expect(bodies).toHaveLength(1);
     expect((bodies[0] as { props: { resultModel?: unknown } }).props.resultModel).toBe(resultModel);
+  });
+
+  it('routes a skill part to its dedicated body and never the generic body', () => {
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = ToolPartDetailBody({ part: makeToolPart('skill', completedState) });
+    expect(findByType(root, SkillToolCardBody)).toHaveLength(1);
+    expect(findByType(root, GenericToolCardBody)).toHaveLength(0);
   });
 
   it('routes unknown tools to the generic body', () => {

@@ -175,6 +175,19 @@ describe('account access rules', () => {
     expect(isEmailBlacklistedByDomain('user@spam.com', undefined)).toBe(false);
   });
 
+  it('matches IDN spellings against canonicalized list entries', () => {
+    expect(
+      isEmailBlacklistedByDomain('user@münchen.example.com', ['xn--mnchen-3ya.example.com'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@xn--mnchen-3ya.example.com', ['München.example.com'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain('user@mail.münchen.example.com', ['münchen.example.com'])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain('user@ｅｘａｍｐｌｅ.com', ['example.com'])).toBe(true);
+  });
+
   it('matches a list entry that sits several labels above the host', () => {
     expect(isEmailBlacklistedByDomain('user@a.b.c.spam.com', ['spam.com'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@a.b.c.spam.com', ['b.c.spam.com'])).toBe(true);
@@ -426,6 +439,20 @@ describe('emailDomainSuffixes', () => {
 
   it('takes the host after the last @', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
+  });
+
+  it('canonicalizes IDN hosts to their lowercase punycode form', () => {
+    expect(emailDomainSuffixes('user@München.example.com')).toEqual([
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@xn--mnchen-3ya.example.com')).toEqual([
+      'xn--mnchen-3ya.example.com',
+      'example.com',
+      'com',
+    ]);
+    expect(emailDomainSuffixes('user@ｅｘａｍｐｌｅ.com')).toEqual(['example.com', 'com']);
   });
 
   it('yields only dotted suffixes for an address without @', () => {

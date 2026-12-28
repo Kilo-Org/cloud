@@ -1,5 +1,6 @@
 import { emptyUnconfirmedDeviceClosures } from '@/lib/auth/device-session-realtime';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { canonicalizeEmailDomain } from '@kilocode/uts-contracts';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   BlacklistDomainsInputSchema,
@@ -105,7 +106,7 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
+        ...new Set(input.domains.map(d => canonicalizeEmailDomain(d.trim())).filter(Boolean)),
       ];
 
       let saved;

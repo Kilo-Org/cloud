@@ -7,6 +7,7 @@ import { createEmailDomainBlacklistCache } from '@kilocode/worker-utils/account-
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { canonicalizeEmailDomain } from '@kilocode/uts-contracts';
 
 /**
  * TLDs refused for new signups until an admin changes the stored list. These are
@@ -46,12 +47,7 @@ export const BlacklistDomainsInputSchema = z.object({
  */
 export function normalizeSignupTlds(values: readonly string[]): string[] {
   const normalized = values
-    .map(value =>
-      value
-        .trim()
-        .toLowerCase()
-        .replace(/^\.+|\.+$/g, '')
-    )
+    .map(value => canonicalizeEmailDomain(value.trim().replace(/^\.+|\.+$/g, '')))
     .filter(Boolean);
   return [...new Set(normalized)];
 }

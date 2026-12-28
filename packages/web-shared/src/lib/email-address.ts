@@ -1,4 +1,7 @@
-import { normalizeEmail as normalizeCanonicalEmail } from '@kilocode/uts-contracts';
+import {
+  canonicalizeEmailDomain,
+  normalizeEmail as normalizeCanonicalEmail,
+} from '@kilocode/uts-contracts';
 
 /**
  * Splits an address at its last `@` into the local part and the domain. An
@@ -18,7 +21,8 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
  */
 export function getLowerDomainFromEmail(email: string): string | null {
   const split = splitAtLastAt(email);
-  return split?.domain.toLowerCase() || null;
+  if (!split) return null;
+  return canonicalizeEmailDomain(split.domain) || null;
 }
 
 /**

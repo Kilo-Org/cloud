@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Jibu lililotangulia lilikatizwa.",
+      "outputLimit": "Jibu limefikia kikomo cha tokeni za matokeo.",
+      "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+      "title": "Imeendelea kiotomatiki"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Η προηγούμενη απόκριση διακόπηκε.",
+      "outputLimit": "Η απόκριση έφτασε στο όριο tokens εξόδου.",
+      "restarted": "Ο διακομιστής επανεκκινήθηκε ενώ ο agent εργαζόταν.",
+      "title": "Συνεχίστηκε αυτόματα"
     }
   },
   "bootstrap": {

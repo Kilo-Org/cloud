@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "runtimeContinuation": {
+      "interrupted": "I aukatingia te whakautu o mua.",
+      "outputLimit": "Kua eke te whakautu ki te tepe tohu putanga.",
+      "restarted": "I tīmata anō te tūmau i te wā e mahi ana te māngai.",
+      "title": "Ka haere tonu aunoa"
     }
   },
   "bootstrap": {

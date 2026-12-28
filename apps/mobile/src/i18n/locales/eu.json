@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Aurreko erantzuna eten egin zen.",
+      "outputLimit": "Erantzunak irteerako token-mugara iritsi da.",
+      "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zela.",
+      "title": "Automatikoki jarraituta"
     }
   },
   "bootstrap": {

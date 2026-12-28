@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Əvvəlki cavab kəsildi.",
+      "outputLimit": "Cavab çıxış token limitinə çatdı.",
+      "restarted": "Agent işləyərkən server yenidən işə salındı.",
+      "title": "Avtomatik davam etdirildi"
     }
   },
   "bootstrap": {

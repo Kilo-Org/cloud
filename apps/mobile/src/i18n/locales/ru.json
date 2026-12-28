@@ -2599,6 +2599,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Предыдущий ответ был прерван.",
+      "outputLimit": "Ответ достиг лимита токенов вывода.",
+      "restarted": "Сервер перезапустился во время работы агента.",
+      "title": "Продолжено автоматически"
     }
   },
   "bootstrap": {

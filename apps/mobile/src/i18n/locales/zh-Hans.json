@@ -2496,6 +2496,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "interrupted": "上一次回复被中断。",
+      "outputLimit": "回复已达到输出 token 上限。",
+      "restarted": "服务器在 Agent 工作期间重启了。",
+      "title": "已自动继续"
     }
   },
   "bootstrap": {

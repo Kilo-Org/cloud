@@ -2599,6 +2599,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Poprzednia odpowiedź została przerwana.",
+      "outputLimit": "Odpowiedź osiągnęła limit tokenów wyjściowych.",
+      "restarted": "Serwer uruchomił się ponownie, gdy agent pracował.",
+      "title": "Kontynuowano automatycznie"
     }
   },
   "bootstrap": {

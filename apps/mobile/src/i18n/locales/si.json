@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "runtimeContinuation": {
+      "interrupted": "පෙර ප්‍රතිචාරය බාධා විය.",
+      "outputLimit": "ප්‍රතිචාරය ප්‍රතිදාන ටෝකන සීමාවට ළඟා විය.",
+      "restarted": "නියෝජිතයා ක්‍රියා කරමින් සිටියදී සේවාදායකය නැවත ආරම්භ විය.",
+      "title": "ස්වයංක්‍රීයව ඉදිරියට ගෙන ගියා"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Jawaabtii hore waa la joojiyay.",
+      "outputLimit": "Jawaabtu waxay gaartay xadka token-ka soo-saarka.",
+      "restarted": "Server-ka ayaa dib u bilowday intii agent-ku shaqaynayay.",
+      "title": "Si otomaatik ah ayaa loo sii waday"
     }
   },
   "bootstrap": {

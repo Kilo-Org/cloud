@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Արդյունքը կրճատվել է։"
+    },
+    "runtimeContinuation": {
+      "interrupted": "Նախորդ պատասխանը ընդհատվեց։",
+      "outputLimit": "Պատասխանը հասավ ելքային տոկենների սահմանաչափին։",
+      "restarted": "Սերվերը վերագործարկվեց, երբ գործակալը աշխատում էր։",
+      "title": "Շարունակվել է ավտոմատ կերպով"
     }
   },
   "bootstrap": {

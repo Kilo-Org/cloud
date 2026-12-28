@@ -2564,6 +2564,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "runtimeContinuation": {
+      "interrupted": "התגובה הקודמת הופסקה.",
+      "outputLimit": "התגובה הגיעה למגבלת טוקני הפלט.",
+      "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "title": "נמשך אוטומטית"
     }
   },
   "bootstrap": {

@@ -3152,6 +3152,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "outputLimit": "Odgovor je dostigao ograničenje izlaznih tokena.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "title": "Automatski nastavljeno"
     }
   },
   "bootstrap": {

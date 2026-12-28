@@ -3335,6 +3335,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Cafodd yr ymateb blaenorol ei dorri ar draws.",
+      "outputLimit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn.",
+      "restarted": "Ailgychwynnwyd y gweinydd tra oedd yr asiant yn gweithio.",
+      "title": "Parhawyd yn awtomatig"
     }
   },
   "bootstrap": {

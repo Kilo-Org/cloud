@@ -2599,6 +2599,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Попередню відповідь було перервано.",
+      "outputLimit": "Відповідь досягла ліміту токенів виводу.",
+      "restarted": "Сервер перезапустився, поки агент працював.",
+      "title": "Продовжено автоматично"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "interrupted": "An katse amsar da ta gabata.",
+      "outputLimit": "Amsar ta kai iyakar token na fitarwa.",
+      "restarted": "Sabar ta sake farawa yayin da wakili ke aiki.",
+      "title": "Ci gaba ta atomatik"
     }
   },
   "bootstrap": {

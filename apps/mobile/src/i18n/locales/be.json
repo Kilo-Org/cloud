@@ -3213,6 +3213,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Папярэдні адказ быў перарваны.",
+      "outputLimit": "Адказ дасягнуў ліміту токенаў вываду.",
+      "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+      "title": "Працягнута аўтаматычна"
     }
   },
   "bootstrap": {

@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Предишният отговор беше прекъснат.",
+      "outputLimit": "Отговорът достигна лимита за изходни токени.",
+      "restarted": "Сървърът се рестартира, докато агентът работеше.",
+      "title": "Продължено автоматично"
     }
   },
   "bootstrap": {

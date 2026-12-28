@@ -3042,6 +3042,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "runtimeContinuation": {
+      "interrupted": "A dí ìdáhùn tó ṣáájú lọ́wọ́.",
+      "outputLimit": "Ìdáhùn náà dé ààlà tókìn àbájáde.",
+      "restarted": "Sérfù náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
+      "title": "A tẹ̀síwájú fúnrarẹ̀"
     }
   },
   "bootstrap": {

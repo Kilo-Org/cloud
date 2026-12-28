@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Алдыңғы жауап үзілді.",
+      "outputLimit": "Жауап шығыс токендерінің шегіне жетті.",
+      "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+      "title": "Автоматты түрде жалғастырылды"
     }
   },
   "bootstrap": {

@@ -3213,6 +3213,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Prejšnji odgovor je bil prekinjen.",
+      "outputLimit": "Odgovor je dosegel omejitev izhodnih žetonov.",
+      "restarted": "Strežnik se je znova zagnal, medtem ko je agent delal.",
+      "title": "Samodejno nadaljevano"
     }
   },
   "bootstrap": {

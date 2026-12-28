@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "runtimeContinuation": {
+      "interrupted": "પાછલો પ્રતિભાવ અટકી ગયો હતો.",
+      "outputLimit": "પ્રતિભાવ આઉટપુટ ટોકન મર્યાદા સુધી પહોંચ્યો.",
+      "restarted": "એજન્ટ કામ કરી રહ્યો હતો ત્યારે સર્વર ફરી શરૂ થયો.",
+      "title": "આપોઆપ ચાલુ રાખ્યું"
     }
   },
   "bootstrap": {

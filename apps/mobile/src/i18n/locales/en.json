@@ -2956,6 +2956,12 @@
       "assistantMessage": "Assistant message",
       "longPressHint": "Long press for message details"
     },
+    "runtimeContinuation": {
+      "interrupted": "The previous response was interrupted.",
+      "outputLimit": "The response reached the output token limit.",
+      "restarted": "The server restarted while the agent was working.",
+      "title": "Continued automatically"
+    },
     "olderMessages": {
       "arrived": "Earlier messages loaded",
       "retryHint": "Reattempts the older-messages load for this session.",

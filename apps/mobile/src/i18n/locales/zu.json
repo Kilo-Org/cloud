@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Impendulo edlule yaphazamiseka.",
+      "outputLimit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo.",
+      "restarted": "Iseva yaqalwa kabusha ngenkathi i-ejenti isebenza.",
+      "title": "Kuqhubekile ngokuzenzakalela"
     }
   },
   "bootstrap": {

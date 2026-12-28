@@ -43,6 +43,8 @@ import {
 } from './child-session-callback';
 import { ChildSessionCallbackCard } from './child-session-callback-card';
 import { type OpenChildSession } from './child-session-section';
+import { parseRuntimeContinuation } from './runtime-continuation';
+import { RuntimeContinuationCard } from './runtime-continuation-card';
 
 /** Restore keeps the platform minimum target despite the compact button size. */
 const QUEUED_CONTROL_MIN_HEIGHT = Platform.OS === 'android' ? 'min-h-12' : 'min-h-11';
@@ -155,6 +157,7 @@ function MessageBubbleImpl({
   condenseToolCalls,
 }: Readonly<MessageBubbleProps>) {
   const isUser = message.info.role === 'user';
+  const isUnconfirmed = 'synthetic' in message.info && message.info.synthetic === true;
   const parts = partsOverride ?? message.parts;
   const { copyMessage } = useMessageCopy();
   const colors = useThemeColors();
@@ -185,11 +188,22 @@ function MessageBubbleImpl({
         : '',
     [isUser, parts]
   );
+  // A confirmed kilo2 continuation is an internal runtime instruction, not a
+  // human prompt. Parse it before the callback and copy paths so the row draws
+  // a status card instead of the synthetic prompt. An unconfirmed optimistic or
+  // queued row also marks its part synthetic, so its prompt stays a user bubble.
+  const runtimeContinuation = useMemo(
+    () => (isUser && !isUnconfirmed ? parseRuntimeContinuation(parts) : null),
+    [isUser, isUnconfirmed, parts]
+  );
   // A subagent completion callback is machine-generated prompt text. Parse it
   // locally so the row draws a structured card instead of raw callback JSON.
   const childSessionCallback = useMemo(
-    () => (isUser ? parseChildSessionCallbackPrompt(userTextContent) : null),
-    [isUser, userTextContent]
+    () =>
+      isUser && runtimeContinuation === null
+        ? parseChildSessionCallbackPrompt(userTextContent)
+        : null,
+    [isUser, runtimeContinuation, userTextContent]
   );
   const callbackCopyText = useMemo(
     () => (childSessionCallback ? childSessionCallbackCopyText(childSessionCallback) : undefined),
@@ -198,13 +212,15 @@ function MessageBubbleImpl({
   // Copy message offers only the message's own text, so a reasoning-only or
   // tool-only row exposes no copy action. A callback row exposes it only when
   // its card has result or failure copy to put on the clipboard.
-  const canCopy = childSessionCallback
-    ? callbackCopyText !== undefined
-    : hasCopyableText({ parts: messageTextParts(message.parts) });
+  const canCopy =
+    runtimeContinuation === null &&
+    (childSessionCallback
+      ? callbackCopyText !== undefined
+      : hasCopyableText({ parts: messageTextParts(message.parts) }));
   const a11y = buildAgentMessageBubbleAccessibilityProps({
-    isUser,
+    isUser: isUser && runtimeContinuation === null,
     canCopy,
-    canOpenDetails: onLongPressDetails !== undefined,
+    canOpenDetails: runtimeContinuation === null && onLongPressDetails !== undefined,
   });
   // Copy-to-composer re-sends only the first human-authored text part, so a
   // synthesized attachment notice is not copied and a file-only row hides the
@@ -212,6 +228,9 @@ function MessageBubbleImpl({
   // and a callback row copies its result or failure copy rather than the
   // generated wrapper and JSON.
   const copyText = useMemo(() => {
+    if (runtimeContinuation !== null) {
+      return '';
+    }
     if (composerText !== undefined) {
       return composerText;
     }
@@ -222,7 +241,7 @@ function MessageBubbleImpl({
       return callbackCopyText ?? '';
     }
     return firstHumanText(parts);
-  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts]);
+  }, [callbackCopyText, childSessionCallback, composerText, isUser, parts, runtimeContinuation]);
 
   // Keep actions on the separate host so interactive descendants remain reachable.
   // Accessible Copy retains the existing ActionSheet path; details matches long-press.
@@ -405,6 +424,23 @@ function MessageBubbleImpl({
         </Text>
       </View>
     ) : null;
+
+  // A confirmed continuation notice is runtime status, not a human prompt: it
+  // draws as a compact card and never as the user's bubble, copy source, or
+  // long-press details row. Preparation, failure, and no-reply status remain
+  // beneath it so a continued turn keeps its recovery information.
+  if (runtimeContinuation !== null) {
+    return (
+      <View>
+        <View className="px-4 py-1">
+          <RuntimeContinuationCard continuation={runtimeContinuation} />
+        </View>
+        {preparationGroup}
+        {failureFooter}
+        {noReplyNote}
+      </View>
+    );
+  }
 
   if (isUser) {
     // Composer, queued-message synthesis, and slash commands emit exactly one

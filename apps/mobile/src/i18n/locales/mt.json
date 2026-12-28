@@ -3274,6 +3274,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Ir-risposta ta' qabel ġiet interrotta.",
+      "outputLimit": "Ir-risposta laħqet il-limitu tat-tokens tal-ħruġ.",
+      "restarted": "Is-server reġa' beda waqt li l-aġent kien qed jaħdem.",
+      "title": "Kompliet awtomatikament"
     }
   },
   "bootstrap": {

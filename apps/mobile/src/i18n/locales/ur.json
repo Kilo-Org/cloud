@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "runtimeContinuation": {
+      "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "outputLimit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔",
+      "restarted": "ایجنٹ کے کام کے دوران سرور دوبارہ شروع ہو گیا۔",
+      "title": "خود بخود جاری"
     }
   },
   "bootstrap": {

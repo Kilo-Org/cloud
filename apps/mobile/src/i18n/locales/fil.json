@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Naputol ang naunang tugon.",
+      "outputLimit": "Naabot ng tugon ang limitasyon ng output token.",
+      "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
+      "title": "Awtomatikong nagpatuloy"
     }
   },
   "bootstrap": {

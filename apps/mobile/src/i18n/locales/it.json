@@ -2530,6 +2530,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "runtimeContinuation": {
+      "interrupted": "La risposta precedente è stata interrotta.",
+      "outputLimit": "La risposta ha raggiunto il limite di token di output.",
+      "restarted": "Il server è stato riavviato mentre l'agente stava lavorando.",
+      "title": "Continuazione automatica"
     }
   },
   "bootstrap": {

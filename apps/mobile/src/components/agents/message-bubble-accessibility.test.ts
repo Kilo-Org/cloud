@@ -5,9 +5,11 @@ import type * as ReactI18next from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import {
   assistantMessage,
   findElementByType,
+  findText,
   isActionsOverlayProps,
   userMessage,
 } from './message-bubble-test-utils';
@@ -55,6 +57,9 @@ vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' })
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
@@ -223,6 +228,35 @@ describe('MessageBubble child session callback copy', () => {
     // eslint-disable-next-line new-cap
     const tree = MessageBubble.type({ message });
     expect(findElementByType(tree, 'View', isActionsOverlayProps)).toBeNull();
+  });
+});
+
+describe('MessageBubble runtime continuation accessibility', () => {
+  it('exposes no User message stop, details host, or copy action for a continuation notice', async () => {
+    const message = userMessage('continuation-a11y');
+    const prompt = RUNTIME_CONTINUATION_PROMPTS.interrupted;
+    message.parts = [
+      {
+        id: 'continuation-a11y-text',
+        sessionID: 'ses_1',
+        messageID: message.info.id,
+        type: 'text',
+        text: prompt,
+        synthetic: true,
+      },
+    ];
+    const onLongPressDetails = vi.fn<(value: StoredMessage) => void>();
+    const { MessageBubble } = await import('./message-bubble');
+    // eslint-disable-next-line new-cap
+    const tree = MessageBubble.type({ message, onLongPressDetails });
+
+    expect(findElementByType(tree, 'RuntimeContinuationCard')).not.toBeNull();
+    expect(findElementByType(tree, 'Pressable')).toBeNull();
+    expect(findElementByType(tree, 'View', isActionsOverlayProps)).toBeNull();
+    expect(
+      findElementByType(tree, 'View', props => props.accessibilityLabel === 'User message')
+    ).toBeNull();
+    expect(findText(tree, text => text.includes(prompt))).toBe(false);
   });
 });
 

@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Det forrige svar blev afbrudt.",
+      "outputLimit": "Svaret nåede grænsen for output-tokens.",
+      "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
+      "title": "Fortsat automatisk"
     }
   },
   "bootstrap": {

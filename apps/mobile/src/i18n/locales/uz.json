@@ -3091,6 +3091,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "runtimeContinuation": {
+      "interrupted": "Oldingi javob uzilib qoldi.",
+      "outputLimit": "Javob chiqish tokenlari chegarasiga yetdi.",
+      "restarted": "Agent ishlayotgan paytda server qayta ishga tushdi.",
+      "title": "Avtomatik davom ettirildi"
     }
   },
   "bootstrap": {

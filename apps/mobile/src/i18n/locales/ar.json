@@ -2669,6 +2669,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "runtimeContinuation": {
+      "interrupted": "تمت مقاطعة الرد السابق.",
+      "outputLimit": "بلغ الرد الحد الأقصى لرموز الإخراج.",
+      "restarted": "أُعيد تشغيل الخادم أثناء عمل الوكيل.",
+      "title": "تمت المتابعة تلقائيًا"
     }
   },
   "bootstrap": {

@@ -376,12 +376,17 @@ describe('IdleAuth provider chrome parity', () => {
     // darker, thicker border, so Apple now renders the app's own outline
     // Button like its two siblings.
     for (const button of [apple, google, passkey]) {
+      const classes = String(button.props.className);
       expect(button.props.variant).toBe('outline');
       expect(button.props.size).toBe('lg');
-      expect(String(button.props.className)).toContain('border-neutral-300');
-      expect(String(button.props.className)).toContain('dark:border-neutral-700');
-      expect(String(button.props.className)).not.toContain('dark:bg-secondary-fill');
-      expect(String(button.props.className)).not.toContain('border-input');
+      expect(classes).toContain('w-full');
+      expect(classes).not.toContain('border-neutral-300');
+      expect(classes).not.toContain('dark:border-neutral-700');
+      expect(classes).not.toContain('dark:bg-secondary-fill');
+      // No border override: the row keeps Button variant="outline"'s shared
+      // `border-input` control boundary, matching the email FormField instead
+      // of the quieter decorative `or` divider.
+      expect(classes).not.toMatch(/(?:^|\s)(?:dark:)?border-(?!input(?:\s|$))/);
     }
     expect(apple.props.className).toBe(google.props.className);
     expect(apple.props.className).toBe(passkey.props.className);
@@ -406,8 +411,9 @@ describe('IdleAuth provider chrome parity', () => {
     const more = findButton(renderer.root, 'More sign-in options');
 
     // The outline Button paints bg-card in light mode and dark:bg-secondary in
-    // dark mode; the provider class keeps that inherited fill so the outlined
-    // rows match light/dark hierarchy without overriding the surface.
+    // dark mode; the provider class keeps that inherited fill and border-input
+    // boundary so the outlined rows match light/dark hierarchy without
+    // overriding the surface or the shared control border.
     expect(apple.props.variant).toBe('outline');
     const providerClasses = String(apple.props.className).split(/\s+/);
     expect(providerClasses).not.toContain('dark:bg-secondary-fill');

@@ -2533,8 +2533,10 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     'web-test shards come from changes outputs'
   );
   assert.match(job.name, /web-test \(\{0\}\/36\)/);
-  assert.match(job.name, /web-test \(related \{0\}\/\{1\}'(?:,|\))/);
-  assert.match(job.name, /needs\.changes\.outputs\.web_test_shard_count/);
+  assert.match(
+    job.name,
+    /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
+  );
   const run = job.steps.find(step => step.name === 'Run web tests');
   assert.match(run.run, /--findRelatedTests/);
   assert.match(run.run, /--shard="\$SHARD\/\$SHARD_TOTAL"/);

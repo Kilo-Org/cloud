@@ -19,11 +19,10 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
 
 /**
- * The DBSC registration endpoint the sign-in callback names. The browser posts a proof signed by
- * its new session key over the callback's challenge. Only the exact UTS generation the callback
- * published gets the key bound to it, the short-lived bound cookie and the
- * session instructions. Any refusal only leaves the browser without DBSC: its session cookie is
- * never touched here.
+ * The browser posts a proof signed by its new key over the sign-in challenge offered on the
+ * same-origin session check. Only the UTS generation the callback published gets the key
+ * bound to it, the short-lived bound cookie and the session instructions. A refusal leaves
+ * the browser without DBSC but never touches the session cookie.
  */
 export async function POST(request: Request): Promise<Response> {
   const setup = existingBrowserSessionSetup();

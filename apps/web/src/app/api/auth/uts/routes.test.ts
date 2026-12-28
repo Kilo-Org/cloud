@@ -107,6 +107,7 @@ import { GET as session } from './session/route';
 import { POST as end } from './end/route';
 import { POST as revokeLegacy } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
+import { POST as mintChatToken } from '../../kilo-chat/token/route';
 import { POST as mintOrganizationToken } from '../../organizations/[id]/user-tokens/route';
 
 const APP = 'http://localhost:3000';
@@ -301,6 +302,7 @@ async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies
     authority,
     binding: issuedBinding,
     cookie: `${issuedBinding}; ${authority}`,
+    pending: issued.find(pair => pair.startsWith('__Host-kilo-web-dbsc-pending=')),
   };
 }
 
@@ -1024,13 +1026,13 @@ describe('UTS browser session routes', () => {
     expect(completed.status).toBe(303);
     expect(completed.headers.get('Location')).toBe(`${APP}/profile`);
     const cookies = completed.headers.getSetCookie();
-    expect(cookies).toHaveLength(5);
     expect(firstPair(cookies[0] ?? '')).toBe(authority);
     expect(firstPair(cookies[1] ?? '')).toBe(binding);
     expect(cookies[2]).toBe(`${pairName(transaction)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
-    expect(cookies.slice(3)).toEqual(
-      legacy.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`)
-    );
+    expect(cookies.slice(3)).toEqual([
+      ...legacy.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`),
+      expect.stringMatching(/^__Host-kilo-web-dbsc-pending=/),
+    ]);
     expect(cookies[0]).toContain('HttpOnly');
     expect(cookies[0]).toContain('SameSite=Lax');
 
@@ -1186,6 +1188,80 @@ describe('UTS browser session routes', () => {
     expect(binding).toMatch(/^kilo-web-binding-/);
     const next = await readBrowserAuthority(binding, false);
     expect(next.kind).toBe('initial');
+  });
+
+  test('only the same-origin check of the newly published session offers DBSC', async () => {
+    const user = await insertTestUser();
+    const { completed, cookie, pending } = await signIn(user.id);
+    expect(completed.headers.has('secure-session-registration')).toBe(false);
+    if (!pending) throw new Error('Missing DBSC challenge');
+    const check = (cookies: string, site = 'same-origin') =>
+      session(
+        new Request(`${APP}/api/auth/uts/session`, {
+          headers: { cookie: cookies, 'sec-fetch-site': site },
+        })
+      );
+    const eligible = `${cookie}; ${pending}`;
+    const response = await check(eligible);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('secure-session-registration')).toBe(
+      `(ES256 RS256);path="/api/auth/uts/dbsc/register";challenge="${pending.split('=')[1]}"`
+    );
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      selectBrowserSigner('   ');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const failure = JSON.stringify({ event: 'uts.session.dbsc_unavailable' });
+      for (const other of [`prefix-${pending}`, `theme=${pending}`, `${pending}; ${pending}`]) {
+        const ignored = await check(`${cookie}; ${other}`);
+        expect(ignored.status).toBe(200);
+        expect(ignored.headers.has('secure-session-registration')).toBe(false);
+      }
+      expect(warn).not.toHaveBeenCalledWith(failure);
+      const unavailable = await check(eligible);
+      expect(warn).toHaveBeenCalledWith(failure);
+      expect(unavailable.status).toBe(200);
+      expect(await unavailable.json()).toMatchObject({ status: 'signed_in' });
+      expect(unavailable.headers.has('secure-session-registration')).toBe(false);
+      expect(unavailable.headers.getSetCookie()).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+    const crossSite = await check(eligible, 'cross-site');
+    expect(crossSite.headers.has('secure-session-registration')).toBe(false);
+    expect((await check(cookie)).headers.has('secure-session-registration')).toBe(false);
+    const replacement = await signIn(user.id);
+    const swapped = await check(`${replacement.cookie}; ${pending}`);
+    expect(swapped.status).toBe(200);
+    expect(swapped.headers.has('secure-session-registration')).toBe(false);
+    const signedOut = await check(pending);
+    expect(signedOut.status).toBe(401);
+    expect(signedOut.headers.has('secure-session-registration')).toBe(false);
+  });
+
+  test('a standalone UTS cookie signs the viewer in but cannot authorize Chat or DBSC', async () => {
+    const user = await insertTestUser();
+    const { authority, pending } = await signIn(user.id);
+    const credential = authority.slice(authority.indexOf('=') + 1);
+    if (!pending) throw new Error('Missing DBSC challenge');
+    const headers = {
+      cookie: `kilo-web-session=${credential}; ${pending}`,
+      'sec-fetch-site': 'same-origin',
+    };
+    const viewer = await session(new Request(`${APP}/api/auth/uts/session`, { headers }));
+    expect(await viewer.json()).toMatchObject({ status: 'signed_in', family: 'uts' });
+    expect(viewer.headers.has('secure-session-registration')).toBe(false);
+    const before = uts.calls.length;
+    const chat = await mintChatToken(
+      new Request(`${APP}/api/kilo-chat/token`, { method: 'POST', headers })
+    );
+    expect(chat.status).toBe(401);
+    expect(await chat.json()).toEqual({ error: 'uts_session_unscoped' });
+    expect(chat.headers.getSetCookie()).toEqual([]);
+    const paths = uts.calls.slice(before).map(call => call.path);
+    expect(paths).not.toContain(UTS_BROWSER_SESSION_TOKEN_PATH);
   });
 
   test('the session route reports status without account or credential data', async () => {

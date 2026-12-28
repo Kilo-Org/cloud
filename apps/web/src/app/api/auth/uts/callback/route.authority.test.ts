@@ -352,7 +352,9 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
   const response = await callback();
   expect(response.status).toBe(kind === 'signed_in' ? 303 : 403);
   expect(response.headers.getSetCookie()).toEqual(
-    kind === 'signed_in' ? [...publication, cleanup] : [cleanup]
+    kind === 'signed_in'
+      ? [...publication, cleanup, expect.stringMatching(/^__Host-kilo-web-dbsc-pending=/)]
+      : [cleanup]
   );
   expect(recordAuthEvent).toHaveBeenCalledWith(
     { route: '/api/auth/uts/callback', ip: null },

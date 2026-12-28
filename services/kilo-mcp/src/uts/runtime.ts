@@ -35,18 +35,11 @@ import type { DelegationRefusal } from './delegation';
 
 export type McpUtsEnv = {
   WEB_BASE_URL: string;
-  KILO_MCP_ORG_PENDING_INTERACTIONS?: string;
   WORKER_ENV?: string;
   UTS_FEED?: FeedReaderBinding;
   STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: MintBinding;
 };
-
-export function usesOrgPendingInteractions(
-  env: Pick<McpUtsEnv, 'KILO_MCP_ORG_PENDING_INTERACTIONS' | 'WEB_BASE_URL'>
-): boolean {
-  return env.KILO_MCP_ORG_PENDING_INTERACTIONS === 'on';
-}
 
 /** Whether this deployment can verify a UTS credential: environment, feed and STS are bound. */
 export function utsConfigured(env: McpUtsEnv): boolean {
@@ -84,7 +77,6 @@ function deploymentFor(
     issuer: config.issuer,
     resource: config.resource,
     scopeRegistry: utsScopeEntry,
-    orgPendingInteractionsEnabled: usesOrgPendingInteractions(env),
     sources: { jwks: sources.jwks, revocation: sources.feed, bootstrap: sources.bootstrap },
     delegation: createUtsTokenExchange({
       environment: config.environment,
@@ -144,9 +136,7 @@ export function utsMetadata(request: Request, env: McpUtsEnv): Response {
     resource_name: 'Kilo MCP',
     resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
     authorization_servers: [config.issuer],
-    scopes_supported: utsGrantScopesForAudience(KILO_MCP_AUDIENCE, {
-      mcpOrgPendingInteractions: usesOrgPendingInteractions(env),
-    }),
+    scopes_supported: utsGrantScopesForAudience(KILO_MCP_AUDIENCE),
     bearer_methods_supported: ['header'],
   });
   return new Response(request.method === 'HEAD' ? null : body, {

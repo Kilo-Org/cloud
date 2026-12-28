@@ -110,9 +110,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 18);
-  assert.equal(matrix.filter(r => !r.bin).length, 4);
-  assert.equal(Object.keys(expected).length, 18);
+  assert.equal(packed.length, 16);
+  assert.equal(matrix.filter(r => !r.bin).length, 5);
+  assert.equal(Object.keys(expected).length, 16);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -158,7 +158,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 18);
+  assert.equal(on.matrix.filter(r => r.bin).length, 16);
 });
 
 test('repository-only STS and UTS selections never widen', () => {
@@ -178,6 +178,7 @@ test('isolated profiles retain their original runner and suite', () => {
   assert.deepEqual(ids(iso), [
     'auto-routing-benchmark#python',
     'cloudflare-latency-ingest',
+    'cloudflare-uts#repo-script',
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
@@ -209,12 +210,10 @@ test('packed bins are nonempty bounded and deterministic', () => {
   for (const bin of a.matrix.filter(r => r.bin)) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
     assert.equal(bin.runner, MED);
-    // The 70s target binds every multi-member lane within a few seconds; a
-    // lane holding one indivisible long command (88s, 85s, 80s) cannot go
-    // below that command whatever the bin count.
-    assert.ok(bin.predictedSeconds <= 90, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
-    if (bin.members.length > 2)
-      assert.ok(bin.predictedSeconds <= 71, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    // The 70s target binds every lane within a few seconds (greedy can
+    // overshoot by the last member placed); no lane approaches the old
+    // 101-111s range.
+    assert.ok(bin.predictedSeconds <= 75, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 

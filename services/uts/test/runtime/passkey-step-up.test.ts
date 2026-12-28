@@ -223,6 +223,14 @@ describe('passkey step-up page', () => {
     expect(stepUpReturnUrl('development', `${origin}/admin/signing-keys`)).toBe(
       `${origin}/admin/signing-keys`
     );
+    const maxLengthCandidate = `/admin?pad=${'a'.repeat(2048 - '/admin?pad='.length)}`;
+    expect(stepUpReturnUrl('development', maxLengthCandidate)).toBe(
+      `${origin}${maxLengthCandidate}`
+    );
+    expect(stepUpReturnUrl('development', `${maxLengthCandidate}a`)).toBe(`${origin}/admin`);
+    expect(stepUpReturnUrl('development', '/admin/secrets%2F%2Fevil')).toBe(
+      `${origin}/admin/secrets%2F%2Fevil`
+    );
     for (const candidate of [
       null,
       '',
@@ -232,6 +240,11 @@ describe('passkey step-up page', () => {
       '/admin/../users',
       '/admin@evil.test',
       '/admin//evil.test',
+      '/admin?next=//evil.test',
+      '/admin#//evil.test',
+      `${origin}/admin?next=//evil.test`,
+      `${origin}/admin#//evil.test`,
+      `${origin}/admin/../users`,
       String.raw`/\evil.test/admin`,
     ]) {
       expect(stepUpReturnUrl('development', candidate)).toBe(`${origin}/admin`);

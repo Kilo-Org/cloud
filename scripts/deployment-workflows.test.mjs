@@ -1728,6 +1728,8 @@ const exemptions = {
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
+  'ci/uts-migrations-gated':
+    'Runs only after the verdict of the same run and attempt; the reader requires the gate job that waits for it',
   'decide-vercel-apps/verify': 'Reads deployment metadata only',
   'deploy-ai-gateway-secure-proxy/sync-vercel-env':
     'Uses the shared manifest reconciler with ancestry checks',

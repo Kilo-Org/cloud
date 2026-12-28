@@ -120,6 +120,14 @@ export function redirectSystemPath({
     if (githubManageFixture) {
       return `/(auth)/integrations-github-manage-fixture${githubManageFixture[1] ?? ''}`;
     }
+    // Dev-only installed Linear management row
+    // (`kiloapp:///dev/integrations-linear-manage-fixture`).
+    const linearManageFixture = /(?:^|\/)dev\/integrations-linear-manage-fixture\/?(\?.*)?$/.exec(
+      path
+    );
+    if (linearManageFixture) {
+      return `/(auth)/integrations-linear-manage-fixture${linearManageFixture[1] ?? ''}`;
+    }
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {

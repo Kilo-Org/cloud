@@ -700,6 +700,98 @@ describe('IntegrationsScreen', () => {
     }
   );
 
+  it.each([
+    {
+      name: 'personal',
+      organizationId: undefined,
+      role: undefined,
+      handoff: { page: 'integration', platform: 'linear' },
+    },
+    {
+      name: 'organization',
+      organizationId: 'org-1',
+      role: 'owner',
+      handoff: { page: 'integration', platform: 'linear', organizationId: 'org-1' },
+    },
+  ])(
+    'opens Linear management from the installed $name row body while keeping Disconnect separate',
+    ({ organizationId, role, handoff }) => {
+      state.role = role;
+      state.statuses.data = [
+        { platform: 'linear', installed: true, installation: { workspaceName: 'Acme Linear' } },
+      ];
+      const root = mount(organizationId).root;
+      const row = rowTitled(root, 'Linear');
+
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [i18n.t('common.manageOnWeb'), 'Linear', 'Connected to Acme Linear'].join(
+          i18n.t('common.sentenceJoiner')
+        )
+      );
+      expect(row.findAllByType('RowChevron')).toHaveLength(1);
+
+      press(row);
+      expect(calls.handoff).toHaveBeenCalledWith(handoff);
+      expect(calls.confirm).not.toHaveBeenCalled();
+      expect(calls.disconnect).not.toHaveBeenCalled();
+
+      const disconnect = actionOf(row);
+      expect(disconnect?.props.accessibilityLabel).toBe('Linear, Disconnect');
+      expect(disconnect?.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.handoff).toHaveBeenCalledTimes(1);
+      expect(calls.confirm).toHaveBeenCalledTimes(1);
+      const request = calls.confirm.mock.calls[0]?.[0];
+      expect(request?.title).toBe('Disconnect Linear?');
+      act(() => {
+        request?.onConfirm();
+      });
+      expect(calls.disconnect).toHaveBeenCalledWith({ provider: 'linear', integrationId: null });
+    }
+  );
+
+  it.each(['member', 'billing_manager'])(
+    'keeps an installed Linear row read-only for a %s',
+    role => {
+      state.role = role;
+      state.statuses.data = [
+        { platform: 'linear', installed: true, installation: { workspaceName: 'Acme Linear' } },
+      ];
+      const root = mount('org-1').root;
+      const row = rowTitled(root, 'Linear');
+
+      expect(actionOf(row)).toBeNull();
+      expect(row.findAllByType('RowChevron')).toHaveLength(0);
+      expect(row.props.pressTarget).toBeUndefined();
+      expect(row.props.onPress).toBeTypeOf('function');
+
+      press(row);
+      expect(calls.handoff).toHaveBeenCalledWith({
+        page: 'integration',
+        platform: 'linear',
+        organizationId: 'org-1',
+      });
+      expect(calls.confirm).not.toHaveBeenCalled();
+    }
+  );
+
+  it('offers Connect on an uninstalled Linear row without a management chevron', () => {
+    state.role = 'owner';
+    state.statuses.data = [
+      { platform: 'linear', installed: false, installation: { workspaceName: 'Acme Linear' } },
+    ];
+    const root = mount('org-1').root;
+    const row = rowTitled(root, 'Linear');
+
+    expect(row.findAllByType('RowChevron')).toHaveLength(0);
+    expect(row.props.pressTarget).toBeUndefined();
+    const connect = actionOf(row);
+    expect(connect?.props.accessibilityLabel).toBe('Linear, Connect');
+    press(connect);
+    expect(calls.connect).toHaveBeenCalledWith('linear');
+  });
+
   it('waits for an installed GitHub row’s connection list before choosing its action', () => {
     state.statuses.data = [
       { platform: 'github', installed: true, installation: { accountLogin: 'acme' } },

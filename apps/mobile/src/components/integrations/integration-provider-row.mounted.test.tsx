@@ -322,6 +322,79 @@ describe('IntegrationProviderRow action cell', () => {
     }
   );
 
+  it.each<[IntegrationScope, string | undefined]>([
+    ['personal', undefined],
+    ['organization', 'owner'],
+    ['organization', 'admin'],
+  ])(
+    'opens Linear management from the installed $scope row body while keeping Disconnect separate',
+    (scope, role) => {
+      const root = renderRow({
+        row: integrationRow({
+          provider: 'linear',
+          installed: true,
+          accountLabel: 'Acme Linear',
+          disconnectIntegrationId: null,
+          canDisconnectNatively: true,
+        }),
+        scope,
+        role,
+      });
+      const row = sharedRow(root);
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.onPress).toBeTypeOf('function');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [i18n.t('common.manageOnWeb'), 'Linear', 'Connected to Acme Linear'].join(
+          i18n.t('common.sentenceJoiner')
+        )
+      );
+      expect(root.findAllByType('RowChevron')).toHaveLength(1);
+
+      const [disconnect] = root.findAll(node => Object.is(node.type, 'Button'));
+      if (!disconnect) {
+        throw new Error('the installed Linear row rendered no Disconnect control');
+      }
+      expect(disconnect.props.accessibilityLabel).toBe('Linear, Disconnect');
+      expect(disconnect.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.manageOnWeb).not.toHaveBeenCalled();
+
+      press(row);
+      expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.connect).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps a non-manager installed Linear row on the read-only provider page', () => {
+    const root = renderRow({
+      row: integrationRow({
+        provider: 'linear',
+        installed: true,
+        accountLabel: 'Acme Linear',
+        disconnectIntegrationId: null,
+        canDisconnectNatively: true,
+      }),
+      scope: 'organization',
+      role: 'member',
+    });
+    const row = sharedRow(root);
+    expect(row.props.pressTarget).toBeUndefined();
+    expect(row.props.onPress).toBeTypeOf('function');
+    expect(row.props.accessibilityLabel).toBe(
+      ['Open in browser', 'Linear', 'Connected to Acme Linear'].join(
+        i18n.t('common.sentenceJoiner')
+      )
+    );
+    expect(root.findAllByType('RowChevron')).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, 'Button'))).toHaveLength(0);
+
+    press(row);
+    expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+    expect(calls.disconnect).not.toHaveBeenCalled();
+  });
+
   it('keeps non-managed installed rows without a row-body press or chevron', () => {
     const managedOnWeb = renderRow({
       row: integrationRow({

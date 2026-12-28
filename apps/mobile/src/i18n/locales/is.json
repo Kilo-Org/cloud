@@ -5682,5 +5682,20 @@
       "disconnectAll": "Aftengja allar",
       "sessions": "SSH-lotur"
     }
+  },
+  "support": {
+    "title": "Stuðningur",
+    "helpDescription": "Þarftu aðstoð, ert með beiðni um nýjan eiginleika eða vilt spjalla? Sendu okkur tölvupóst og við svörum.",
+    "email": "Senda tölvupóst á stuðning",
+    "emailAddress": "Hafðu samband við okkur á {{email}}",
+    "installTitle": "Setja upp Kilo",
+    "desktop": "Sækja Kilo Desktop",
+    "desktopSubtitle": "Ókeypis að sækja fyrir macOS, Windows og Linux.",
+    "vscode": "VS Code viðbót",
+    "vscodeSubtitle": "Settu upp Kilo Code viðbótina úr viðbótamarkaðnum.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
+    "cliSubtitle": "Settu upp Kilo CLI.",
+    "allOptions": "Skoða alla uppsetningarmöguleika"
   }
 }

@@ -5682,5 +5682,20 @@
       "disconnectAll": "সবগুলো বিচ্ছিন্ন করুন",
       "sessions": "SSH সেশন"
     }
+  },
+  "support": {
+    "title": "সহায়তা",
+    "helpDescription": "সহায়তা দরকার, ফিচার রিকোয়েস্ট আছে, নাকি কথা বলতে চান? আমাদের ইমেল করুন, আমরা আপনার সাথে যোগাযোগ করব।",
+    "email": "ইমেল সহায়তা",
+    "emailAddress": "{{email}}-এ আমাদের সাথে যোগাযোগ করুন",
+    "installTitle": "Kilo ইনস্টল করুন",
+    "desktop": "Kilo Desktop ডাউনলোড করুন",
+    "desktopSubtitle": "macOS, Windows এবং Linux-এর জন্য বিনামূল্যে ডাউনলোড করুন।",
+    "vscode": "VS Code এক্সটেনশন",
+    "vscodeSubtitle": "মার্কেটপ্লেস থেকে Kilo Code এক্সটেনশন ইনস্টল করুন।",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "JetBrains IDE-এর জন্য Kilo Code প্লাগইন ইনস্টল করুন।",
+    "cliSubtitle": "Kilo CLI ইনস্টল করুন।",
+    "allOptions": "সব ইনস্টল অপশন দেখুন"
   }
 }

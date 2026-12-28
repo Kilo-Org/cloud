@@ -5682,5 +5682,20 @@
       "disconnectAll": "قطع اتصال همه",
       "sessions": "نشست‌های SSH"
     }
+  },
+  "support": {
+    "title": "پشتیبانی",
+    "helpDescription": "به کمک نیاز دارید، درخواست ویژگی دارید، یا می‌خواهید گفتگو کنید؟ به ما ایمیل بزنید و ما با شما تماس خواهیم گرفت.",
+    "email": "ایمیل به پشتیبانی",
+    "emailAddress": "با ما در {{email}} تماس بگیرید",
+    "installTitle": "نصب Kilo",
+    "desktop": "دانلود Kilo Desktop",
+    "desktopSubtitle": "دانلود رایگان برای macOS، Windows و Linux.",
+    "vscode": "افزونه VS Code",
+    "vscodeSubtitle": "افزونه Kilo Code را از مارکت‌پلیس نصب کنید.",
+    "jetbrains": "IDEهای JetBrains",
+    "jetbrainsSubtitle": "افزونه Kilo Code را برای IDEهای JetBrains نصب کنید.",
+    "cliSubtitle": "Kilo CLI را نصب کنید.",
+    "allOptions": "مشاهده همه گزینه‌های نصب"
   }
 }

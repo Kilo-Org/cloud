@@ -5596,5 +5596,20 @@
       "disconnectAll": "Putuskan semua",
       "sessions": "Sesi SSH"
     }
+  },
+  "support": {
+    "title": "Sokongan",
+    "helpDescription": "Perlu bantuan, mempunyai permintaan ciri, atau mahu berbual? E-mel kami dan kami akan menghubungi anda semula.",
+    "email": "E-mel sokongan",
+    "emailAddress": "Hubungi kami di {{email}}",
+    "installTitle": "Pasang Kilo",
+    "desktop": "Muat turun Kilo Desktop",
+    "desktopSubtitle": "Percuma untuk dimuat turun untuk macOS, Windows dan Linux.",
+    "vscode": "Sambungan VS Code",
+    "vscodeSubtitle": "Pasang sambungan Kilo Code daripada pasaran.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
+    "cliSubtitle": "Pasang Kilo CLI.",
+    "allOptions": "Lihat semua pilihan pemasangan"
   }
 }

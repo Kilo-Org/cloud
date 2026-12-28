@@ -5682,5 +5682,20 @@
       "disconnectAll": "Hamısının bağlantısını kəs",
       "sessions": "SSH sessiyaları"
     }
+  },
+  "support": {
+    "title": "Dəstək",
+    "helpDescription": "Kömək lazımdır, funksiya təklifiniz var və ya söhbət etmək istəyirsiniz? Bizə e-poçt göndərin, sizə cavab verəcəyik.",
+    "email": "E-poçtla dəstək",
+    "emailAddress": "Bizimlə {{email}} ünvanı vasitəsilə əlaqə saxlayın",
+    "installTitle": "Kilo quraşdırın",
+    "desktop": "Kilo Desktop-u yükləyin",
+    "desktopSubtitle": "macOS, Windows və Linux üçün yükləmə pulsuzdur.",
+    "vscode": "VS Code genişləndirməsi",
+    "vscodeSubtitle": "Kilo Code genişləndirməsini Marketplace-dən quraşdırın.",
+    "jetbrains": "JetBrains IDE-ləri",
+    "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
+    "cliSubtitle": "Kilo CLI-ni quraşdırın.",
+    "allOptions": "Bütün quraşdırma seçimlərinə bax"
   }
 }

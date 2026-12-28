@@ -5325,6 +5325,21 @@
       "privacy": "analytics|tracking"
     }
   },
+  "support": {
+    "title": "Support",
+    "helpDescription": "Need help, have a feature request, or want to chat? Email us and we'll get back to you.",
+    "email": "Email support",
+    "emailAddress": "Contact us at {{email}}",
+    "installTitle": "Install Kilo",
+    "desktop": "Download Kilo Desktop",
+    "desktopSubtitle": "Free to download for macOS, Windows, and Linux.",
+    "vscode": "VS Code extension",
+    "vscodeSubtitle": "Install the Kilo Code extension from the marketplace.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Install the Kilo Code plugin for JetBrains IDEs.",
+    "cliSubtitle": "Install the Kilo CLI.",
+    "allOptions": "View all install options"
+  },
   "ssh": {
     "title": "SSH",
     "subtitle": "Connect to your own servers.",

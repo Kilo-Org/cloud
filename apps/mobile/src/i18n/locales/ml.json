@@ -5682,5 +5682,20 @@
       "disconnectAll": "എല്ലാം ഡിസ്കണക്റ്റ് ചെയ്യുക",
       "sessions": "SSH സെഷനുകൾ"
     }
+  },
+  "support": {
+    "title": "പിന്തുണ",
+    "helpDescription": "സഹായം വേണോ, ഫീച്ചർ അഭ്യർത്ഥനയുണ്ടോ, അതോ സംസാരിക്കാൻ ആഗ്രഹിക്കുന്നുണ്ടോ? ഞങ്ങൾക്ക് ഇമെയിൽ ചെയ്യുക, ഞങ്ങൾ നിങ്ങളെ തിരിച്ച് ബന്ധപ്പെടും.",
+    "email": "ഇമെയിൽ സപ്പോർട്ട്",
+    "emailAddress": "ഞങ്ങളെ {{email}} ൽ ബന്ധപ്പെടുക",
+    "installTitle": "Kilo ഇൻസ്റ്റാൾ ചെയ്യുക",
+    "desktop": "Kilo Desktop ഡൗൺലോഡ് ചെയ്യുക",
+    "desktopSubtitle": "macOS, Windows, Linux എന്നിവയ്ക്കായി സൗജന്യമായി ഡൗൺലോഡ് ചെയ്യാം.",
+    "vscode": "VS Code എക്സ്റ്റൻഷൻ",
+    "vscodeSubtitle": "മാർക്കറ്റ്പ്ലേസിൽ നിന്ന് Kilo Code എക്സ്റ്റൻഷൻ ഇൻസ്റ്റാൾ ചെയ്യുക.",
+    "jetbrains": "JetBrains IDE-കൾ",
+    "jetbrainsSubtitle": "JetBrains IDE-കൾക്കായി Kilo Code പ്ലഗിൻ ഇൻസ്റ്റാൾ ചെയ്യുക.",
+    "cliSubtitle": "Kilo CLI ഇൻസ്റ്റാൾ ചെയ്യുക.",
+    "allOptions": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക"
   }
 }

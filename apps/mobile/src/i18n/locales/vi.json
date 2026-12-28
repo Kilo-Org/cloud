@@ -5682,5 +5682,20 @@
       "disconnectAll": "Ngắt kết nối tất cả",
       "sessions": "Phiên SSH"
     }
+  },
+  "support": {
+    "title": "Hỗ trợ",
+    "helpDescription": "Cần trợ giúp, có yêu cầu tính năng hoặc muốn trò chuyện? Hãy gửi email cho chúng tôi và chúng tôi sẽ phản hồi.",
+    "email": "Gửi email hỗ trợ",
+    "emailAddress": "Liên hệ với chúng tôi tại {{email}}",
+    "installTitle": "Cài đặt Kilo",
+    "desktop": "Tải xuống Kilo Desktop",
+    "desktopSubtitle": "Tải xuống miễn phí cho macOS, Windows và Linux.",
+    "vscode": "Tiện ích mở rộng VS Code",
+    "vscodeSubtitle": "Cài đặt tiện ích mở rộng Kilo Code từ marketplace.",
+    "jetbrains": "Các IDE JetBrains",
+    "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
+    "cliSubtitle": "Cài đặt Kilo CLI.",
+    "allOptions": "Xem tất cả tùy chọn cài đặt"
   }
 }

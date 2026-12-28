@@ -5682,5 +5682,20 @@
       "disconnectAll": "Összes lecsatlakoztatása",
       "sessions": "SSH-munkamenetek"
     }
+  },
+  "support": {
+    "title": "Támogatás",
+    "helpDescription": "Segítségre van szüksége, funkciókérése van, vagy beszélgetni szeretne? Írjon nekünk e-mailt, és válaszolunk.",
+    "email": "E-mailes támogatás",
+    "emailAddress": "Kapcsolatfelvétel: {{email}}",
+    "installTitle": "Kilo telepítése",
+    "desktop": "Kilo Desktop letöltése",
+    "desktopSubtitle": "Ingyenesen letölthető macOS, Windows és Linux rendszerre.",
+    "vscode": "VS Code-bővítmény",
+    "vscodeSubtitle": "Telepítse a Kilo Code bővítményt a piactérről.",
+    "jetbrains": "JetBrains IDE-k",
+    "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
+    "cliSubtitle": "Telepítse a Kilo CLI-t.",
+    "allOptions": "Összes telepítési lehetőség megtekintése"
   }
 }

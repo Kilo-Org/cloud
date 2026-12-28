@@ -6058,5 +6058,20 @@
       "disconnectAll": "قطع اتصال الكل",
       "sessions": "جلسات SSH"
     }
+  },
+  "support": {
+    "title": "الدعم",
+    "helpDescription": "هل تحتاج إلى مساعدة، أو لديك طلب ميزة، أو ترغب في الدردشة؟ راسلنا عبر البريد الإلكتروني وسنعاود التواصل معك.",
+    "email": "الدعم عبر البريد الإلكتروني",
+    "emailAddress": "تواصل معنا على {{email}}",
+    "installTitle": "تثبيت Kilo",
+    "desktop": "تنزيل Kilo Desktop",
+    "desktopSubtitle": "مجاني للتنزيل على macOS، وWindows، وLinux.",
+    "vscode": "إضافة VS Code",
+    "vscodeSubtitle": "ثبّت إضافة Kilo Code من المتجر.",
+    "jetbrains": "بيئات تطوير JetBrains",
+    "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
+    "cliSubtitle": "ثبّت Kilo CLI.",
+    "allOptions": "عرض جميع خيارات التثبيت"
   }
 }

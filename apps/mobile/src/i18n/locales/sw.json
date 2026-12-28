@@ -5682,5 +5682,20 @@
       "disconnectAll": "Tenganisha vyote",
       "sessions": "Vikao vya SSH"
     }
+  },
+  "support": {
+    "title": "Msaada",
+    "helpDescription": "Unahitaji msaada, una ombi la kipengele, au unataka kuzungumza? Tutumie barua pepe na tutakujibu.",
+    "email": "Tuma barua pepe kwa msaada",
+    "emailAddress": "Wasiliana nasi kupitia {{email}}",
+    "installTitle": "Sakinisha Kilo",
+    "desktop": "Pakua Kilo Desktop",
+    "desktopSubtitle": "Inapakuliwa bila malipo kwa macOS, Windows, na Linux.",
+    "vscode": "Kiendelezi cha VS Code",
+    "vscodeSubtitle": "Sakinisha kiendelezi cha Kilo Code kutoka kwenye soko.",
+    "jetbrains": "IDE za JetBrains",
+    "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
+    "cliSubtitle": "Sakinisha Kilo CLI.",
+    "allOptions": "Tazama chaguo zote za usakinishaji"
   }
 }

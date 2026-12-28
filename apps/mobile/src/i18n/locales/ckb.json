@@ -5682,5 +5682,20 @@
       "disconnectAll": "هەموو پەیوەندییەکان بپچڕێنە",
       "sessions": "دانیشتنەکانی SSH"
     }
+  },
+  "support": {
+    "title": "پشتگیری",
+    "helpDescription": "پێویستت بە یارمەتی هەیە، داواکاری تایبەتمەندی هەیە، یان دەتەوێت گفتوگۆ بکەیت؟ ئیمەیڵمان بۆ بنێرە و ئێمە وەڵامت دەدەینەوە.",
+    "email": "پشتگیری بە ئیمەیڵ",
+    "emailAddress": "پەیوەندیمان پێوە بکە لە {{email}}",
+    "installTitle": "دامەزراندنی Kilo",
+    "desktop": "داگرتنی Kilo Desktop",
+    "desktopSubtitle": "بەخۆڕاییە بۆ داگرتن لەسەر macOS، Windows، و Linux.",
+    "vscode": "پێوەکراوی VS Code",
+    "vscodeSubtitle": "پێوەکراوی Kilo Code لە بازاڕەوە دابمەزرێنە.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "پێوەکراوی Kilo Code بۆ JetBrains IDEs دابمەزرێنە.",
+    "cliSubtitle": "Kilo CLI دابمەزرێنە.",
+    "allOptions": "بینینی هەموو هەڵبژاردەکانی دامەزراندن"
   }
 }

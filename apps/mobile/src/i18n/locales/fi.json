@@ -5682,5 +5682,20 @@
       "disconnectAll": "Katkaise kaikki yhteydet",
       "sessions": "SSH-istunnot"
     }
+  },
+  "support": {
+    "title": "Tuki",
+    "helpDescription": "Tarvitsetko apua, onko sinulla ominaisuustoive tai haluatko jutella? Lähetä meille sähköpostia, niin otamme sinuun yhteyttä.",
+    "email": "Lähetä sähköpostia tuelle",
+    "emailAddress": "Ota meihin yhteyttä osoitteessa {{email}}",
+    "installTitle": "Asenna Kilo",
+    "desktop": "Lataa Kilo Desktop",
+    "desktopSubtitle": "Ilmainen ladattava macOS:lle, Windowsille ja Linuxille.",
+    "vscode": "VS Code -laajennus",
+    "vscodeSubtitle": "Asenna Kilo Code -laajennus marketplacesta.",
+    "jetbrains": "JetBrains IDE:t",
+    "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
+    "cliSubtitle": "Asenna Kilo CLI.",
+    "allOptions": "Näytä kaikki asennusvaihtoehdot"
   }
 }

@@ -5776,5 +5776,20 @@
       "disconnectAll": "Deconectează tot",
       "sessions": "Sesiuni SSH"
     }
+  },
+  "support": {
+    "title": "Suport",
+    "helpDescription": "Ai nevoie de ajutor, ai o solicitare de funcționalitate sau vrei să discuți? Trimite-ne un e-mail și îți vom răspunde.",
+    "email": "Suport prin e-mail",
+    "emailAddress": "Contactează-ne la {{email}}",
+    "installTitle": "Instalează Kilo",
+    "desktop": "Descarcă Kilo Desktop",
+    "desktopSubtitle": "Descărcare gratuită pentru macOS, Windows și Linux.",
+    "vscode": "Extensia VS Code",
+    "vscodeSubtitle": "Instalează extensia Kilo Code din marketplace.",
+    "jetbrains": "IDE-uri JetBrains",
+    "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
+    "cliSubtitle": "Instalează Kilo CLI.",
+    "allOptions": "Vezi toate opțiunile de instalare"
   }
 }

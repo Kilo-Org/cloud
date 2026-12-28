@@ -5682,5 +5682,20 @@
       "disconnectAll": "Nqamula konke",
       "sessions": "Amaseshini e-SSH"
     }
+  },
+  "support": {
+    "title": "Ukusekelwa",
+    "helpDescription": "Udinga usizo, unesicelo sesici, noma ufuna ukuxoxa? Thumela i-imeyili kithi futhi sizokuphendula.",
+    "email": "Thumela i-imeyili kosekelo",
+    "emailAddress": "Xhumana nathi ku-{{email}}",
+    "installTitle": "Faka i-Kilo",
+    "desktop": "Landa i-Kilo Desktop",
+    "desktopSubtitle": "Mahhala ukuyilanda ku-macOS, Windows, ne-Linux.",
+    "vscode": "Isandiso se-VS Code",
+    "vscodeSubtitle": "Faka isandiso se-Kilo Code kusuka kumakethe.",
+    "jetbrains": "Ama-IDE e-JetBrains",
+    "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
+    "cliSubtitle": "Faka i-Kilo CLI.",
+    "allOptions": "Buka zonke izinketho zokufaka"
   }
 }

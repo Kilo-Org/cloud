@@ -5776,5 +5776,20 @@
       "disconnectAll": "Atvienot visas",
       "sessions": "SSH sesijas"
     }
+  },
+  "support": {
+    "title": "Atbalsts",
+    "helpDescription": "Vajadzīga palīdzība, vēlaties pieprasīt funkciju vai parunāties? Rakstiet mums e-pastā, un mēs sazināsimies ar jums.",
+    "email": "Atbalsts pa e-pastu",
+    "emailAddress": "Sazinieties ar mums pa {{email}}",
+    "installTitle": "Instalēt Kilo",
+    "desktop": "Lejupielādēt Kilo Desktop",
+    "desktopSubtitle": "Bezmaksas lejupielāde macOS, Windows un Linux sistēmām.",
+    "vscode": "VS Code paplašinājums",
+    "vscodeSubtitle": "Instalējiet Kilo Code paplašinājumu no veikala.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
+    "cliSubtitle": "Instalējiet Kilo CLI.",
+    "allOptions": "Skatīt visas instalēšanas iespējas"
   }
 }

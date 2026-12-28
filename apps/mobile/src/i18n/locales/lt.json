@@ -5870,5 +5870,20 @@
       "disconnectAll": "Atsijungti nuo visų",
       "sessions": "SSH sesijos"
     }
+  },
+  "support": {
+    "title": "Pagalba",
+    "helpDescription": "Reikia pagalbos, turite funkcijos pasiūlymą ar norite pasikalbėti? Parašykite mums el. paštu ir mes jums atsakysime.",
+    "email": "El. pašto pagalba",
+    "emailAddress": "Susisiekite su mumis: {{email}}",
+    "installTitle": "Įdiegti Kilo",
+    "desktop": "Atsisiųsti Kilo Desktop",
+    "desktopSubtitle": "Nemokamai atsisiunčiama macOS, Windows ir Linux sistemoms.",
+    "vscode": "VS Code plėtinys",
+    "vscodeSubtitle": "Įdiekite Kilo Code plėtinį iš prekyvietės.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
+    "cliSubtitle": "Įdiekite Kilo CLI.",
+    "allOptions": "Peržiūrėti visas diegimo parinktis"
   }
 }

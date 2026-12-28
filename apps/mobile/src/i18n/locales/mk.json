@@ -5682,5 +5682,20 @@
       "disconnectAll": "Прекини ги сите врски",
       "sessions": "SSH-сесии"
     }
+  },
+  "support": {
+    "title": "Поддршка",
+    "helpDescription": "Потребна ви е помош, имате предлог за функција или сакате да разговарате? Пишете ни е-пошта и ќе ви одговориме.",
+    "email": "Е-пошта до поддршка",
+    "emailAddress": "Контактирајте нè на {{email}}",
+    "installTitle": "Инсталирајте Kilo",
+    "desktop": "Преземете Kilo Desktop",
+    "desktopSubtitle": "Бесплатно преземање за macOS, Windows и Linux.",
+    "vscode": "Екстензија за VS Code",
+    "vscodeSubtitle": "Инсталирајте ја екстензијата Kilo Code од пазарот.",
+    "jetbrains": "JetBrains IDE-а",
+    "jetbrainsSubtitle": "Инсталирајте го приклучокот Kilo Code за JetBrains IDE-а.",
+    "cliSubtitle": "Инсталирајте го Kilo CLI.",
+    "allOptions": "Прикажи ги сите опции за инсталација"
   }
 }

@@ -5682,5 +5682,20 @@
       "disconnectAll": "ሁሉንም አቋርጥ",
       "sessions": "የSSH ክፍለ ጊዜዎች"
     }
+  },
+  "support": {
+    "title": "ድጋፍ",
+    "helpDescription": "እርዳታ ይፈልጋሉ፣ የባህሪ ጥያቄ አለዎት ወይም ማውራት ይፈልጋሉ? በኢሜይል ያግኙን እና እንመልስልዎታለን።",
+    "email": "ድጋፍን በኢሜይል ያግኙ",
+    "emailAddress": "በ{{email}} ያግኙን",
+    "installTitle": "Kiloን ይጫኑ",
+    "desktop": "Kilo Desktopን ያውርዱ",
+    "desktopSubtitle": "ለmacOS፣ Windows እና Linux በነጻ ማውረድ ይችላሉ።",
+    "vscode": "የVS Code ቅጥያ",
+    "vscodeSubtitle": "የKilo Code ቅጥያን ከገበያ ቦታ ይጫኑ።",
+    "jetbrains": "JetBrains IDEዎች",
+    "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
+    "cliSubtitle": "Kilo CLIን ይጫኑ።",
+    "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
   }
 }

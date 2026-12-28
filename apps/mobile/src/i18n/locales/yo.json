@@ -5602,5 +5602,20 @@
       "disconnectAll": "Ge gbogbo ìsopọ̀",
       "sessions": "Àwọn ìpàdé SSH"
     }
+  },
+  "support": {
+    "title": "Ìtìlẹ́yìn",
+    "helpDescription": "Ṣé o nílò ìrànlọ́wọ́, ṣé o ní ìbéèrè fún ẹ̀yà tuntun, tàbí ṣé o fẹ́ bá wa sọ̀rọ̀? Rán ímeèlì sí wa, a ó sì padà sí ọ.",
+    "email": "Rán ímeèlì sí ìtìlẹ́yìn",
+    "emailAddress": "Bá wa sọ̀rọ̀ ní {{email}}",
+    "installTitle": "Fi Kilo sórí ẹ̀rọ",
+    "desktop": "Gbà Kilo Desktop sílẹ̀",
+    "desktopSubtitle": "Ọ̀fẹ́ láti gbà sílẹ̀ fún macOS, Windows, àti Linux.",
+    "vscode": "Àfikún VS Code",
+    "vscodeSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ láti ọjà.",
+    "jetbrains": "Àwọn IDE JetBrains",
+    "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
+    "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
+    "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
   }
 }

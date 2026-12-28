@@ -5682,5 +5682,20 @@
       "disconnectAll": "Tapaho ny fifandraisana rehetra",
       "sessions": "Session SSH"
     }
+  },
+  "support": {
+    "title": "Fanohanana",
+    "helpDescription": "Mila fanampiana ve ianao, manana fangatahana endri-javatra, sa te hiresaka? Mandefasa mailaka aminay ary hamaly anao izahay.",
+    "email": "Fanohanana amin'ny mailaka",
+    "emailAddress": "Mifandraisa aminay amin'ny {{email}}",
+    "installTitle": "Apetraho ny Kilo",
+    "desktop": "Alaivo ny Kilo Desktop",
+    "desktopSubtitle": "Azo alaina maimaim-poana ho an'ny macOS, Windows, ary Linux.",
+    "vscode": "Fanitarana VS Code",
+    "vscodeSubtitle": "Apetraho ny fanitarana Kilo Code avy ao amin'ny marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
+    "cliSubtitle": "Apetraho ny Kilo CLI.",
+    "allOptions": "Jereo ny safidy fametrahana rehetra"
   }
 }

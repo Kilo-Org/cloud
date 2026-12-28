@@ -5682,5 +5682,20 @@
       "disconnectAll": "Katse duka",
       "sessions": "Zamannin SSH"
     }
+  },
+  "support": {
+    "title": "Taimako",
+    "helpDescription": "Kuna buƙatar taimako, kuna da buƙatar sabon fasali, ko kuna son yin hira? Aiko mana da imel kuma za mu ba ku amsa.",
+    "email": "Taimako ta imel",
+    "emailAddress": "Ku tuntuɓe mu a {{email}}",
+    "installTitle": "Shigar da Kilo",
+    "desktop": "Zazzage Kilo Desktop",
+    "desktopSubtitle": "Kyauta don zazzagewa a macOS, Windows, da Linux.",
+    "vscode": "Ƙarin VS Code",
+    "vscodeSubtitle": "Shigar da ƙarin Kilo Code daga kasuwa.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
+    "cliSubtitle": "Shigar da Kilo CLI.",
+    "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
   }
 }

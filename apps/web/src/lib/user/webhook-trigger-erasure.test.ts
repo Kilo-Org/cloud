@@ -260,6 +260,34 @@ describe('dispatchQueuedWebhookTriggerErasures', () => {
     expect(updateWorker).not.toHaveBeenCalled();
   });
 
+  test('keeps a legacy organization trigger profile when the live registration has one', async () => {
+    const rowData: WebhookTriggerErasureOutboxPayload = {
+      userId: 'synthetic-user-1',
+      personalTriggerIds: [],
+      organizationTriggers: [
+        {
+          triggerId: 'organization-trigger-1',
+          organizationId: 'synthetic-organization-1',
+        },
+      ],
+    };
+    claim.mockResolvedValueOnce([makeRow(1, rowData)]);
+    mockSelectSequence([
+      {
+        id: 'registration-1',
+        triggerId: 'organization-trigger-1',
+        organizationId: 'synthetic-organization-1',
+        profileId: 'new-profile-2',
+      },
+    ]);
+
+    await expect(dispatchQueuedWebhookTriggerErasures({ limit: 1 })).resolves.toMatchObject({
+      delivered: 1,
+    });
+
+    expect(updateWorker).not.toHaveBeenCalled();
+  });
+
   test('fences worker deletion on the recorded registry row even when the id was reused', async () => {
     const rowData: WebhookTriggerErasureOutboxPayload = {
       userId: 'synthetic-user-1',

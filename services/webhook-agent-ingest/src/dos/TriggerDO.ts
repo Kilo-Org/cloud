@@ -449,7 +449,11 @@ export class TriggerDO extends DurableObject<Env> {
       orgId,
       executionUserId,
       utsWorkGrantId:
-        workGrantId === undefined ? (existing?.uts_work_grant_id ?? null) : workGrantId,
+        workGrantId === undefined
+          ? replacesRegistry
+            ? null
+            : (existing?.uts_work_grant_id ?? null)
+          : workGrantId,
       createdAt: new Date().toISOString(),
       isActive: true,
       targetType,
@@ -506,7 +510,18 @@ export class TriggerDO extends DurableObject<Env> {
       cron_timezone: config.cronTimezone ?? 'UTC',
       registry_row_id: registryFence?.rowId ?? null,
       registry_created_at_ms: registryFence?.createdAtMs ?? null,
+      ...(replacesRegistry ? { last_scheduled_at: null, next_scheduled_at: null } : {}),
     };
+
+    if (replacesRegistry) {
+      // A reused trigger id starts a new generation on the same Durable Object.
+      // Drop the previous generation's captured requests and invalidate any
+      // in-flight alarm or capture so it cannot write into the new generation.
+      this.generation += 1;
+      this.scheduleVersion += 1;
+      this.activeEnqueues.clear();
+      this.db.delete(requestsTable).run();
+    }
 
     // On conflict, update all fields except the PK and created_at (preserve original creation time)
     const { trigger_id: _pk, created_at: _ca, ...updateValues } = insertValues;
@@ -528,6 +543,11 @@ export class TriggerDO extends DurableObject<Env> {
         await this.clearScheduledAlarmState(config.triggerId, generation);
         if (this.wasDeletedSince(generation)) return;
         await this.scheduleNextAlarm(config, generation, scheduleVersion);
+      });
+    } else if (replacesRegistry) {
+      const generation = this.generation;
+      await this.ctx.blockConcurrencyWhile(async () => {
+        await this.clearScheduledAlarmState(config.triggerId, generation);
       });
     }
 

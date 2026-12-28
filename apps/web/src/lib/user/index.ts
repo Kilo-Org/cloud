@@ -2831,28 +2831,52 @@ export async function anonymizeCloudUserData(
     })
     .from(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
-  const organizationWebhookTriggers = await tx
-    .select({
-      id: cloud_agent_webhook_triggers.id,
-      triggerId: cloud_agent_webhook_triggers.trigger_id,
-      organizationId: cloud_agent_webhook_triggers.organization_id,
-      profileId: cloud_agent_webhook_triggers.profile_id,
-    })
-    .from(cloud_agent_webhook_triggers)
-    .where(
-      and(
-        isNotNull(cloud_agent_webhook_triggers.organization_id),
-        inArray(
-          cloud_agent_webhook_triggers.profile_id,
-          tx
-            .select({ id: agent_environment_profiles.id })
-            .from(agent_environment_profiles)
-            .where(eq(agent_environment_profiles.owned_by_user_id, userId))
-        )
-      )
-    );
+  const ownedProfileIds = (
+    await tx
+      .select({ id: agent_environment_profiles.id })
+      .from(agent_environment_profiles)
+      .where(eq(agent_environment_profiles.owned_by_user_id, userId))
+  ).map(row => row.id);
+  const organizationWebhookTriggers =
+    ownedProfileIds.length === 0
+      ? []
+      : await tx
+          .select({
+            id: cloud_agent_webhook_triggers.id,
+            triggerId: cloud_agent_webhook_triggers.trigger_id,
+            organizationId: cloud_agent_webhook_triggers.organization_id,
+            profileId: cloud_agent_webhook_triggers.profile_id,
+          })
+          .from(cloud_agent_webhook_triggers)
+          .where(
+            and(
+              isNotNull(cloud_agent_webhook_triggers.organization_id),
+              inArray(cloud_agent_webhook_triggers.profile_id, ownedProfileIds)
+            )
+          )
+          .for('update');
+  const clearedOrganizationProfileTriggerIds =
+    organizationWebhookTriggers.length === 0
+      ? new Set<string>()
+      : new Set(
+          (
+            await tx
+              .update(cloud_agent_webhook_triggers)
+              .set({ profile_id: null })
+              .where(
+                and(
+                  inArray(
+                    cloud_agent_webhook_triggers.id,
+                    organizationWebhookTriggers.map(trigger => trigger.id)
+                  ),
+                  inArray(cloud_agent_webhook_triggers.profile_id, ownedProfileIds)
+                )
+              )
+              .returning({ id: cloud_agent_webhook_triggers.id })
+          ).map(row => row.id)
+        );
   const organizationTriggerErasures = organizationWebhookTriggers.flatMap(trigger =>
-    trigger.organizationId === null
+    trigger.organizationId === null || !clearedOrganizationProfileTriggerIds.has(trigger.id)
       ? []
       : [
           {
@@ -2878,20 +2902,6 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(cloud_agent_webhook_triggers)
     .where(eq(cloud_agent_webhook_triggers.user_id, userId));
-  // Organization triggers can retain a creator's personal profile reference.
-  // Keep those triggers while releasing the profile FK before profile deletion.
-  await tx
-    .update(cloud_agent_webhook_triggers)
-    .set({ profile_id: null })
-    .where(
-      inArray(
-        cloud_agent_webhook_triggers.profile_id,
-        tx
-          .select({ id: agent_environment_profiles.id })
-          .from(agent_environment_profiles)
-          .where(eq(agent_environment_profiles.owned_by_user_id, userId))
-      )
-    );
   await tx
     .delete(agent_environment_profiles)
     .where(eq(agent_environment_profiles.owned_by_user_id, userId));

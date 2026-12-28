@@ -296,9 +296,7 @@ export async function purgeWebhookTriggersForErasure(
         ? byOrgTrigger.get(key)
         : trigger.rowId
           ? byId.get(trigger.rowId)
-          : trigger.clearedProfileId !== undefined
-            ? byOrgTrigger.get(key)
-            : undefined;
+          : byOrgTrigger.get(key);
       if (trigger.deleteTrigger) {
         if (trigger.rowId === undefined && liveEntry) continue;
         const deleted = await deleteWorkerTrigger(
@@ -332,6 +330,9 @@ export async function purgeWebhookTriggersForErasure(
           liveEntry.organizationId !== trigger.organizationId ||
           liveEntry.profileId !== null)
       ) {
+        continue;
+      }
+      if (trigger.clearedProfileId === undefined && liveEntry?.profileId != null) {
         continue;
       }
       const detached = await updateWorkerTrigger(

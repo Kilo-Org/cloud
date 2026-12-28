@@ -650,6 +650,88 @@ it('detaches organization triggers that run as the recovered user', async () => 
   ).toEqual([]);
 });
 
+it('records the profile cleared when an organization trigger is reassigned during recovery', async () => {
+  const { user } = await insertRecoverableAccount({ withEmailMethod: true });
+  const organization = await createTestOrganization(
+    `Recovery profile race ${randomUUID()}`,
+    user.id,
+    0
+  );
+  const [firstProfile, secondProfile] = await db
+    .insert(agent_environment_profiles)
+    .values([
+      { owned_by_user_id: user.id, name: `Recovery profile A ${randomUUID()}` },
+      { owned_by_user_id: user.id, name: `Recovery profile B ${randomUUID()}` },
+    ])
+    .returning({ id: agent_environment_profiles.id });
+  const organizationTriggerId = `org-profile-race-${randomUUID()}`;
+  const [organizationTrigger] = await db
+    .insert(cloud_agent_webhook_triggers)
+    .values({
+      trigger_id: organizationTriggerId,
+      organization_id: organization.id,
+      profile_id: firstProfile!.id,
+      github_repo: 'owner/repo',
+    })
+    .returning({ id: cloud_agent_webhook_triggers.id });
+  mockGetOrgWorkerTriggerExecutionUserIds.mockResolvedValue({
+    supported: true,
+    executionUserIds: new Map<string, string | null>([[organizationTriggerId, null]]),
+  });
+  mockUpdateWorkerTrigger.mockClear();
+
+  const { promise: lockHeld, resolve: signalLockHeld } = Promise.withResolvers<number>();
+  const { promise: releaseGate, resolve: allowRelease } = Promise.withResolvers<void>();
+  const reassignment = db.transaction(async tx => {
+    await tx
+      .update(cloud_agent_webhook_triggers)
+      .set({ profile_id: secondProfile!.id })
+      .where(eq(cloud_agent_webhook_triggers.id, organizationTrigger!.id));
+    const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+    const pid = backend.rows[0]?.pid;
+    if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+    signalLockHeld(pid);
+    await releaseGate;
+  });
+
+  let reset: ReturnType<typeof resetAccountToMagicLink> | undefined;
+  let blocked = false;
+  try {
+    const holderPid = await lockHeld;
+    reset = resetAccountToMagicLink(user.id);
+    for (let attempt = 0; attempt < 2000 && !blocked; attempt += 1) {
+      const waiting = await db.execute(sql`
+        SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND wait_event_type = 'Lock'
+          AND ${holderPid} = ANY(pg_blocking_pids(pid))
+      `);
+      blocked = waiting.rows.length > 0;
+    }
+  } finally {
+    allowRelease();
+    await reassignment;
+  }
+
+  expect(blocked).toBe(true);
+  await expect(reset).resolves.not.toBeNull();
+
+  expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    organizationTriggerId,
+    { clearProfileId: secondProfile!.id },
+    expect.objectContaining({ budgetMs: expect.any(Number) })
+  );
+  expect(mockUpdateWorkerTrigger).not.toHaveBeenCalledWith(
+    undefined,
+    organization.id,
+    organizationTriggerId,
+    { clearProfileId: firstProfile!.id },
+    expect.anything()
+  );
+});
+
 it('keeps a durable organization creator cleanup marker when the worker is unavailable', async () => {
   const { user } = await insertRecoverableAccount({ withEmailMethod: true });
   const organization = await createTestOrganization(

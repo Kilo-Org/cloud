@@ -179,35 +179,50 @@ export async function resetAccountToMagicLink(
       personalWebhookTriggers.length > 0
         ? Object.fromEntries(personalWebhookTriggers.map(row => [row.triggerId, row.id]))
         : undefined;
-    const userProfiles = tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.owned_by_user_id, kiloUserId));
-    const organizationProfileTriggers = await tx
-      .select({
-        id: cloud_agent_webhook_triggers.id,
-        triggerId: cloud_agent_webhook_triggers.trigger_id,
-        organizationId: cloud_agent_webhook_triggers.organization_id,
-        profileId: cloud_agent_webhook_triggers.profile_id,
-      })
-      .from(cloud_agent_webhook_triggers)
-      .where(
-        and(
-          isNotNull(cloud_agent_webhook_triggers.organization_id),
-          inArray(cloud_agent_webhook_triggers.profile_id, userProfiles)
-        )
-      );
-    if (organizationProfileTriggers.length > 0) {
+    const ownedProfileIds = (
       await tx
-        .update(cloud_agent_webhook_triggers)
-        .set({ profile_id: null })
-        .where(
-          inArray(
-            cloud_agent_webhook_triggers.id,
-            organizationProfileTriggers.map(row => row.id)
-          )
-        );
-    }
+        .select({ id: agent_environment_profiles.id })
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.owned_by_user_id, kiloUserId))
+    ).map(row => row.id);
+    const organizationProfileTriggers =
+      ownedProfileIds.length === 0
+        ? []
+        : await tx
+            .select({
+              id: cloud_agent_webhook_triggers.id,
+              triggerId: cloud_agent_webhook_triggers.trigger_id,
+              organizationId: cloud_agent_webhook_triggers.organization_id,
+              profileId: cloud_agent_webhook_triggers.profile_id,
+            })
+            .from(cloud_agent_webhook_triggers)
+            .where(
+              and(
+                isNotNull(cloud_agent_webhook_triggers.organization_id),
+                inArray(cloud_agent_webhook_triggers.profile_id, ownedProfileIds)
+              )
+            )
+            .for('update');
+    const clearedOrganizationProfileTriggerIds =
+      organizationProfileTriggers.length === 0
+        ? new Set<string>()
+        : new Set(
+            (
+              await tx
+                .update(cloud_agent_webhook_triggers)
+                .set({ profile_id: null })
+                .where(
+                  and(
+                    inArray(
+                      cloud_agent_webhook_triggers.id,
+                      organizationProfileTriggers.map(row => row.id)
+                    ),
+                    inArray(cloud_agent_webhook_triggers.profile_id, ownedProfileIds)
+                  )
+                )
+                .returning({ id: cloud_agent_webhook_triggers.id })
+            ).map(row => row.id)
+          );
     const directOrganizationIds = (
       await tx
         .select({ organizationId: organization_memberships.organization_id })
@@ -251,7 +266,7 @@ export async function resetAccountToMagicLink(
       }
     }
     const organizationTriggers = organizationProfileTriggers.flatMap(row =>
-      row.organizationId
+      row.organizationId && clearedOrganizationProfileTriggerIds.has(row.id)
         ? [
             {
               triggerId: row.triggerId,

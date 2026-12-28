@@ -447,7 +447,9 @@
         "descriptionDisabled": "组织 BYOK 密钥、成员的 ChatGPT 连接或 Claude 关联无法服务的请求（受到速率限制、配额用尽或失败）将改为返回错误。此类请求绝不会使用组织的 Kilo 额度。",
         "scopeNote": "对于没有 BYOK 路由的模型，或其密钥与连接已断开或全部关闭的模型，请求始终使用 Kilo 额度。自动模型始终回退到 Kilo 额度。",
         "readOnly": "只有组织所有者和管理员可以更改此设置。",
-        "loadFailed": "无法加载此设置。"
+        "loadFailed": "无法加载此设置。",
+        "personalDescriptionEnabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）将继续由 Kilo 自有提供商处理，并从你的 Kilo 额度中扣费。",
+        "personalDescriptionDisabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）则会报错失败。这些请求绝不会使用你的 Kilo 额度。"
       }
     },
     "dataExport": {
@@ -3689,7 +3691,8 @@
       "ownerAuthority": "只有组织所有者才能管理所有者。",
       "ownRoleChange": "您无法更改自己的角色。",
       "inviteExpired": "该邀请已过期。",
-      "inviteAccepted": "该邀请已被接受。"
+      "inviteAccepted": "该邀请已被接受。",
+      "childTeamsSummary": "子团队：{{teams}}"
     },
     "settingsOnWeb": {
       "title": "网页版组织设置",
@@ -3791,6 +3794,14 @@
       "processingNeedsReview": "处理情况需要审核",
       "retryHint": "重新加载 Kilo Pass 状态。",
       "paidSeat_one": "{{displayCount}} 个已付费席位"
+    },
+    "memberChildOrgs": {
+      "description": "将此父级成员分配到子团队。",
+      "emptyDescription": "此组织尚无子团队。",
+      "emptyTitle": "暂无子团队",
+      "permissionDenied": "只有组织所有者、管理员或账单管理员才能管理子团队。",
+      "roleInChildTeam": "子团队中的{{role}}",
+      "title": "子团队"
     }
   },
   "feedback": {

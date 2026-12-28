@@ -35,7 +35,7 @@ const SAA_URL =
 const WEB_REMEDIATION_URL =
   'https://app.kilo.ai/api/internal/security-remediation-callback/attempt-1?attempt=a';
 const SAA_REMEDIATION_URL =
-  'https://security-auto-analysis.kilosessions.ai/internal/security-remediation-callback/attempt-1?attempt=a';
+  'https://security-auto-analysis.kilosessions.ai/internal/security-remediation-callback/0f0e-1?attempt=a';
 
 const payload: ExecutionCallbackPayload = {
   sessionId: 'session-1',
@@ -118,11 +118,23 @@ describe('callbackAuth', () => {
   it.each([
     'https://example.com/api/internal/bot-session-callback/bot-1',
     'https://app.kilo.ai/api/internal/bot-session-callback/bot-1/extra',
-  ])('keeps the stored headers of unlisted target %s and never mints', async url => {
+    WEB_REMEDIATION_URL,
+    SAA_URL.replace('https://', 'https://user@'),
+    SAA_URL.replace('0f0e-1', '0f0e-1/extra'),
+    'not a URL',
+  ])('blocks unlisted production target %s before minting or sending', async url => {
     const STS = mintBinding();
     const headers = { Authorization: 'theirs', 'X-Bot-Callback-Proof': 'proof' };
-
-    expect(await callbackAuth({ STS, ...PRODUCTION }, { url, headers })).toEqual({
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(
+      deliverCallbackJob({ url, headers }, payload, 1, { env: { STS, ...PRODUCTION } })
+    ).resolves.toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: unlisted_callback_route',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await callbackAuth({ STS }, { url, headers })).toEqual({
       kind: 'headers',
       headers: { 'Content-Type': 'application/json', ...headers },
     });

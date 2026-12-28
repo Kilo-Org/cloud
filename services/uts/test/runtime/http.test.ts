@@ -74,17 +74,7 @@ describe('authorization-server metadata', () => {
     expect(metadata.scopes_supported).toContain(KILO_GATEWAY_INFERENCE_SCOPE);
     // A scope only the broker exchange mints cannot be asked for at `/authorize`.
     expect(metadata.scopes_supported).not.toContain(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
-    // A scope behind a rollout gate is listed only once the gate is open.
-    expect(metadata.scopes_supported).not.toContain(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
-    const gateOpen = AuthorizationServerMetadataSchema.parse(
-      await (
-        await fetchMint(request(METADATA_PATH), {
-          ...env,
-          UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
-        })
-      ).json()
-    );
-    expect(gateOpen.scopes_supported).toContain(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
+    expect(metadata.scopes_supported).toContain(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
   });
 
   it('answers 405 to other methods and 404 to other paths', async () => {

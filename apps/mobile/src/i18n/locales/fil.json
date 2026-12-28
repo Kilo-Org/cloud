@@ -448,7 +448,9 @@
         "descriptionDisabled": "Ang mga request na hindi mapagsilbihan ng mga BYOK key ng organisasyon, ng mga koneksyon sa ChatGPT ng mga miyembro, o ng link ng Claude (naabot ang rate limit, naubos ang quota, o may error) ay magkakaroon na lang ng error. Hindi kailanman gagamitin ang mga kredito ng Kilo ng organisasyon para sa mga ito.",
         "scopeNote": "Ang mga request para sa mga model na walang BYOK route, o na ang mga key at koneksyon ay naka-disconnect o naka-off lahat, ay laging gumagamit ng mga kredito ng Kilo. Ang mga auto model ay laging nag-fa-fallback sa mga kredito ng Kilo.",
         "readOnly": "Mga may-ari at admin lang ng organisasyon ang makapagbabago ng setting na ito.",
-        "loadFailed": "Hindi ma-load ang setting na ito."
+        "loadFailed": "Hindi ma-load ang setting na ito.",
+        "personalDescriptionEnabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa iyong Kilo credits.",
+        "personalDescriptionDisabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magbabigo na may error sa halip. Hindi kailanman gagamitin ang iyong Kilo credits para sa mga ito."
       }
     },
     "dataExport": {
@@ -3748,7 +3750,8 @@
       "ownerAuthority": "Ang may-ari lamang ng organisasyon ang maaaring mamahala ng mga may-ari.",
       "ownRoleChange": "Hindi mo maaaring baguhin ang iyong sariling tungkulin.",
       "inviteExpired": "Nag-expire na ang imbitasyong ito.",
-      "inviteAccepted": "Tinanggap na ang imbitasyong ito."
+      "inviteAccepted": "Tinanggap na ang imbitasyong ito.",
+      "childTeamsSummary": "Mga child team: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Mga setting ng organisasyon sa web",
@@ -3863,6 +3866,14 @@
       "processingBlocked": "Naharang ang pagproseso",
       "processingNeedsReview": "Kailangang suriin ang pagproseso",
       "retryHint": "Muling sinusubukang i-load ang status ng Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Italaga ang parent member na ito sa mga child team.",
+      "emptyDescription": "Wala pang child team ang organisasyong ito.",
+      "emptyTitle": "Walang child team",
+      "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
+      "roleInChildTeam": "{{role}} sa child team",
+      "title": "Mga child team"
     }
   },
   "authErrors": {

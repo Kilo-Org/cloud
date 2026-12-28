@@ -1,7 +1,8 @@
 import { SELF, createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
-  MlDsa87PublicJwkSchema,
+  AUDIT_BATCH_MAX_EVENTS,
   JWKS_PATH,
+  MlDsa87PublicJwkSchema,
   ServiceTokenClaimsSchema,
   type MintRequest,
 } from '@kilocode/sts-contracts';
@@ -325,6 +326,52 @@ describe('token signer', () => {
       state: 'current',
       cause: 'listed',
       replacementKid: kid,
+    });
+  });
+
+  it('drains cold rows one page at a time without skipping a malformed next page', async () => {
+    expect((await signer().mint(signRequest())).status).toBe('signed');
+    await runInDurableObject(signer(), (_instance, state) => {
+      const sql = state.storage.sql;
+      const { event, seq } = sql
+        .exec<{ event: string; seq: number }>(
+          'SELECT event, seq FROM audit_event ORDER BY seq DESC LIMIT 1'
+        )
+        .one();
+      for (let i = seq; i < AUDIT_BATCH_MAX_EVENTS; i++) {
+        sql.exec('INSERT INTO audit_event (event, created_at) VALUES (?, ?)', event, Date.now());
+      }
+      sql.exec('INSERT INTO audit_event (event, created_at) VALUES (?, ?)', '{}', Date.now());
+    });
+    await runInDurableObject(signer(), (_instance, state) => state.abort('restart')).catch(
+      () => undefined
+    );
+
+    await runInDurableObject(signer(), async (instance, state) => {
+      const watermark = () =>
+        state.storage.sql
+          .exec<{ seq: number }>('SELECT relayed_seq AS seq FROM audit_watermark WHERE id = 1')
+          .one().seq;
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await instance.alarm();
+      expect(watermark()).toBe(AUDIT_BATCH_MAX_EVENTS);
+      expect(await state.storage.getAlarm()).toBe(now + 1_000);
+      expect((await instance.mint(signRequest())).status).toBe('signed');
+
+      clock.mockReturnValue(now + 1_000);
+      await instance.alarm();
+      expect(watermark()).toBe(AUDIT_BATCH_MAX_EVENTS);
+      expect(await state.storage.getAlarm()).toBe(now + 1_000 + RELAY_RETRY_MS);
+      expect(new AuditLog(state.storage, env.AUDIT_QUEUE).unrelayedCount()).toBe(2);
+
+      state.storage.sql.exec(
+        'UPDATE audit_event SET event = (SELECT event FROM audit_event WHERE seq = 2) WHERE seq = ?',
+        AUDIT_BATCH_MAX_EVENTS + 1
+      );
+      clock.mockReturnValue(now + 1_000 + RELAY_RETRY_MS);
+      await instance.alarm();
+      expect(watermark()).toBe(AUDIT_BATCH_MAX_EVENTS + 2);
     });
   });
 

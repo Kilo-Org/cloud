@@ -82,6 +82,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
 import type {
   RuntimeHarness,
@@ -971,6 +972,10 @@ export const internal_read_proxy_revocations = pgTable(
       table.created_at
     ),
     index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+    index('IDX_internal_read_proxy_revocations_pending_attempt_created')
+      .on(table.attempt_count, table.created_at)
+      .where(isNull(table.delivered_at))
+      .concurrently(),
   ]
 );
 
@@ -3573,13 +3578,6 @@ export const MANUAL_REQUEST_LABEL_STATUS_CODES = { claimed: 1, labelled: 2, fail
 
 const requestClaim = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
 
-// PostgreSQL 15 has no uuid_extract_timestamp. The first 48 bits hold Unix milliseconds.
-// Each id must route to exactly one month, even if a writer supplies the wrong timestamp.
-function matchesUsageIdTime(id: AnyPgColumn, createdAt: AnyPgColumn) {
-  return sql`substr(${id}::text, 15, 1) = '7'
-    AND ${createdAt} = to_timestamp(('x' || replace(left(${id}::text, 13), '-', ''))::bit(48)::bigint / 1000.0)`;
-}
-
 const LABELLED_STATUS = sql.raw(String(MANUAL_REQUEST_LABEL_STATUS_CODES.labelled));
 
 function codeList(codes: Record<string, number>) {
@@ -3620,7 +3618,7 @@ export const manual_request_labels = pgTable(
     index('IDX_manual_request_labels_user_numeric_id').on(table.user_numeric_id),
     check(
       'manual_request_labels_time_check',
-      matchesUsageIdTime(table.first_usage_id, table.created_at)
+      matchesUsageIdTimeSql(table.first_usage_id, table.created_at)
     ),
     check('manual_request_labels_claim_check', sql`octet_length(${table.request_claim}) = 32`),
     check(
@@ -3655,7 +3653,7 @@ export const manual_request_label_attempts = pgTable(
     index('IDX_manual_request_label_attempts_user_numeric_id').on(table.user_numeric_id),
     check(
       'manual_request_label_attempts_time_check',
-      matchesUsageIdTime(table.usage_id, table.created_at)
+      matchesUsageIdTimeSql(table.usage_id, table.created_at)
     ),
     check(
       'manual_request_label_attempts_claim_check',
@@ -15452,6 +15450,18 @@ export const stripe_service_fee_assessments = pgTable(
     uniqueIndex('UQ_stripe_service_fee_assessments_invoice_fee_line_item_id')
       .on(table.stripe_invoice_fee_line_item_id)
       .where(isNotNull(table.stripe_invoice_fee_line_item_id)),
+    index('IDX_stripe_service_fee_assessments_rollback_candidates')
+      .on(table.created_at, table.assessment_key)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NOT NULL AND ${table.charged_fee_minor} > 0 AND (${table.charged_fee_minor} - ${table.refunded_fee_minor} - ${table.disputed_fee_minor}) > 0`
+      )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_unsettled_charged')
+      .on(table.created_at)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
+      )
+      .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(
       'stripe_service_fee_assessments_outcome_check',
@@ -15582,6 +15592,10 @@ export const service_fee_rollback_refunds = pgTable(
       .on(table.stripe_refund_id)
       .where(isNotNull(table.stripe_refund_id)),
     index('IDX_service_fee_rollback_refunds_status').on(table.status),
+    index('IDX_service_fee_rollback_refunds_pending_updated_at')
+      .on(table.updated_at)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     enumCheck(
       'service_fee_rollback_refunds_status_check',
       table.status,

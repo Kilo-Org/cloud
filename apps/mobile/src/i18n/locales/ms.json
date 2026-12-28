@@ -447,7 +447,9 @@
         "descriptionDisabled": "Permintaan yang tidak dapat dilayan oleh kunci BYOK organisasi, sambungan ChatGPT ahli atau pautan Claude (dihadkan kadar, kehabisan kuota, atau gagal) akan gagal dengan ralat sebagai gantinya. Kredit Kilo organisasi tidak pernah digunakan untuk permintaan tersebut.",
         "scopeNote": "Permintaan untuk model tanpa laluan BYOK, atau yang kunci dan sambungannya terputus atau semuanya dimatikan, sentiasa menggunakan kredit Kilo. Model auto sentiasa beralih kepada kredit Kilo.",
         "readOnly": "Hanya pemilik dan pentadbir organisasi boleh menukar tetapan ini.",
-        "loadFailed": "Tetapan ini tidak dapat dimuatkan."
+        "loadFailed": "Tetapan ini tidak dapat dimuatkan.",
+        "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan diteruskan pada penyedia Kilo sendiri dan dicaj ke kredit Kilo anda.",
+        "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan gagal dengan ralat sebaliknya. Kredit Kilo anda tidak pernah digunakan untuk permintaan tersebut."
       }
     },
     "dataExport": {
@@ -3687,7 +3689,8 @@
       "ownerAuthority": "Hanya pemilik organisasi boleh mengurus pemilik.",
       "ownRoleChange": "Anda tidak boleh menukar peranan anda sendiri.",
       "inviteExpired": "Jemputan ini telah tamat tempoh.",
-      "inviteAccepted": "Jemputan ini telah pun diterima."
+      "inviteAccepted": "Jemputan ini telah pun diterima.",
+      "childTeamsSummary": "Pasukan anak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Tetapan organisasi di web",
@@ -3801,6 +3804,14 @@
       "processingNeedsReview": "Pemprosesan memerlukan semakan",
       "retryHint": "Mencuba untuk memuatkan semula status Kilo Pass.",
       "paidSeat_one": "{{displayCount}} slot pengguna berbayar"
+    },
+    "memberChildOrgs": {
+      "description": "Tetapkan ahli induk ini kepada pasukan anak.",
+      "emptyDescription": "Organisasi ini belum mempunyai pasukan anak.",
+      "emptyTitle": "Tiada pasukan anak",
+      "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
+      "roleInChildTeam": "{{role}} dalam pasukan anak",
+      "title": "Pasukan anak"
     }
   },
   "authErrors": {

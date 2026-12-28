@@ -116,8 +116,6 @@ function installDom() {
   ]) {
     previous.set(name, globals[name]);
   }
-  // linkedom has no layout or page scrolling.
-  window.scrollBy = () => undefined;
   Object.assign(globals, {
     React,
     window,
@@ -144,6 +142,33 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
   );
   if (!result) throw new Error(`Button not found: ${text}`);
   return result;
+}
+
+/** Gives the list the layout linkedom lacks: its sticky header stays at the viewport top. */
+function scrollableList(container: HTMLElement) {
+  const list = container.querySelector('table')?.parentElement;
+  const header = list?.querySelector('thead');
+  if (!list || !header) throw new Error('List missing');
+  let scrollTop = 0;
+  const scrollIntoView = jest.fn(() => {
+    scrollTop = 0;
+  });
+  Object.defineProperties(list, {
+    getBoundingClientRect: { value: () => ({ top: -scrollTop }) },
+    scrollIntoView: { value: scrollIntoView },
+  });
+  Object.defineProperty(header, 'getBoundingClientRect', {
+    value: () => ({ top: Math.max(0, -scrollTop) }),
+  });
+  return {
+    scrollIntoView,
+    scrollTo(value: number) {
+      scrollTop = value;
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+      });
+    },
+  };
 }
 
 function click(element: HTMLElement) {
@@ -605,9 +630,7 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const container = mount(
-      createElement(ModelsTab, modelProps({ scope: 'group', filteredModelRows: rows }))
-    );
+    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
     const dataRows = () =>
@@ -616,21 +639,13 @@ describe('providers and models tabs', () => {
     expect(dataRows().length).toBeLessThan(40);
     expect(table.getAttribute('aria-rowcount')).toBe('605');
 
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: 604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    const list = scrollableList(container);
+    list.scrollTo(604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
     expect(dataRows().length).toBeLessThan(40);
     expect(dataRows().at(-1)?.textContent).toContain('Model 603');
   });
 
-  it('windows organization models against the page instead of a nested scroll area', () => {
+  it('windows models against the page instead of a nested scroll area', () => {
     const rows: ModelRow[] = Array.from({ length: 604 }, (_, index) => ({
       modelId: `vendor/model-${index}`,
       modelName: `Model ${index}`,
@@ -677,33 +692,41 @@ describe('providers and models tabs', () => {
   });
 
   it.each(['models', 'providers'] as const)(
-    'returns the page to the first row when the %s search changes mid-list',
+    'returns to the first row when the %s search changes mid-list',
     kind => {
       const element = (search: string) =>
         kind === 'models'
           ? createElement(ModelsTab, modelProps({ search }))
           : createElement(ProvidersTab, providerProps({ search }));
       const container = mount(element(''));
-      const wrapper = container.querySelector('table')?.parentElement;
-      if (!wrapper) throw new Error('Table missing');
-      let top = -1000;
-      Object.defineProperty(wrapper, 'getBoundingClientRect', { value: () => ({ top }) });
-      const scrollBy = jest.fn();
-      Object.defineProperty(window, 'scrollBy', { configurable: true, value: scrollBy });
-      const restoreDom = cleanup;
-      cleanup = () => {
-        Reflect.deleteProperty(window, 'scrollBy');
-        restoreDom?.();
-      };
+      const list = scrollableList(container);
+      list.scrollTo(1000);
       act(() => root?.render(element('')));
-      expect(scrollBy).not.toHaveBeenCalled();
+      expect(list.scrollIntoView).not.toHaveBeenCalled();
       act(() => root?.render(element('a')));
-      expect(scrollBy).toHaveBeenCalledWith({ top: -1116, behavior: 'instant' });
-      top = 300;
+      expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
+      // Already at the first row.
       act(() => root?.render(element('ab')));
-      expect(scrollBy).toHaveBeenCalledTimes(1);
+      expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('captures scroll events so scrolling the drawer body updates the visible models', () => {
+    const container = mount(createElement(ModelsTab, modelProps()));
+    expect(container.querySelector('[aria-label="Models"]')).not.toBeNull();
+    // linkedom does not deliver non-bubbling events to capturing listeners, so check the option.
+    const addEventListener = jest.spyOn(window, 'addEventListener');
+    try {
+      act(() => root?.render(createElement(ModelsTab, modelProps({ search: 'model' }))));
+      expect(addEventListener).toHaveBeenCalledWith(
+        'scroll',
+        expect.any(Function),
+        expect.objectContaining({ capture: true })
+      );
+    } finally {
+      addEventListener.mockRestore();
+    }
+  });
 
   it('collapses the policy help until it is requested', () => {
     const container = mount(createElement(ProvidersTab, providerProps()));
@@ -789,12 +812,11 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rows });
+    const props = modelProps({ filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
     const spacerHeights = () =>
@@ -803,14 +825,7 @@ describe('providers and models tabs', () => {
       );
 
     const scrollTop = 30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT;
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: scrollTop,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    list.scrollTo(scrollTop);
     // Scrolled to row 30 with 8 rows of overscan above it.
     expect(firstRenderedModelId()).toBe('vendor/model-22');
     expect(spacerHeights()).toEqual(['1056px', '2400px']);
@@ -819,13 +834,13 @@ describe('providers and models tabs', () => {
     act(() => root?.render(createElement(ModelsTab, { ...props, showDetails: true })));
     expect(firstRenderedModelId()).toBe('vendor/model-22');
     expect(spacerHeights()).toEqual(['1056px', '2400px']);
-    expect(scroller.scrollTop).toBe(scrollTop);
+    expect(list.scrollIntoView).not.toHaveBeenCalled();
 
     // Changing a filter prop still resets the scroll position to the top.
     act(() => root?.render(createElement(ModelsTab, { ...props, search: 'model' })));
     expect(firstRenderedModelId()).toBe('vendor/model-0');
     expect(spacerHeights()).toEqual(['3840px']);
-    expect(scroller.scrollTop).toBe(0);
+    expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('resets the rendered window to the top after scrolling within a small result set', () => {
@@ -836,26 +851,18 @@ describe('providers and models tabs', () => {
         providerSlugs: ['one'],
         preferredIndex: undefined,
       }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rowsFor(28) });
+    const props = modelProps({ filteredModelRows: rowsFor(28) });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
 
     // 28 rows render in one continuous window, so scrolling does not change start/end.
     const maxScrollTop =
       28 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT - modelsTabModule.MODELS_TABLE_VIEWPORT_HEIGHT;
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: maxScrollTop,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    list.scrollTo(maxScrollTop);
     expect(firstRenderedModelId()).toBe('vendor/model-8');
 
     // Expanding the result set must reset the window to the first row at scroll position 0.
@@ -873,7 +880,7 @@ describe('providers and models tabs', () => {
       cell => (cell as HTMLElement).style.height
     );
     expect(spacerHeights).toEqual(['3840px']);
-    expect(scroller.scrollTop).toBe(0);
+    expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('recomputes the window from the current scroll position after height changes', () => {
@@ -883,28 +890,17 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rows });
+    const props = modelProps({ filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
-    const scrollTo = (scrollTop: number) => {
-      Object.defineProperty(scroller, 'scrollTop', {
-        value: scrollTop,
-        writable: true,
-        configurable: true,
-      });
-      act(() => {
-        scroller.dispatchEvent(new Event('scroll'));
-      });
-    };
     // Both positions render the same window under uniform 48px rows.
-    scrollTo(500);
+    list.scrollTo(500);
     expect(firstRenderedModelId()).toBe('vendor/model-2');
-    scrollTo(505);
+    list.scrollTo(505);
     expect(firstRenderedModelId()).toBe('vendor/model-2');
 
     // A taller rendered row shifts later offsets and changes the window at 505.
@@ -926,7 +922,7 @@ describe('providers and models tabs', () => {
     expect(firstRenderedModelId()).toBe('vendor/model-2');
 
     // Scrolling back to 500 must use 500's window rather than staying on 505's.
-    scrollTo(500);
+    list.scrollTo(500);
     expect(firstRenderedModelId()).toBe('vendor/model-1');
   });
 
@@ -939,7 +935,9 @@ describe('providers and models tabs', () => {
       bottomSpacerHeight: 288,
       totalHeight: 528,
     });
-    expect(modelsTabModule.computeModelsTableWindow(100, 1000)).toEqual({ start: 12, end: 41 });
+    expect(
+      modelsTabModule.computeModelsTableLayout(Array<number>(100).fill(48), 1000)
+    ).toMatchObject({ start: 12, end: 41 });
 
     const ttl = modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS;
     const cache: Map<string, { height: number; measuredAt: number }> = new Map();

@@ -630,6 +630,11 @@ jobs:
   ci-wiring:
     needs: changes
     if: needs.changes.outputs.wiring == 'true'
+    name: ci-wiring (${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     steps:
@@ -658,14 +663,15 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts --filter cloudflare-usage-ingest --filter @kilocode/env-config --filter kilocode-monorepo
 
-      - name: Check runtime publication workflow admission
-        run: pnpm --filter cloud-agent-next test:runtime-ci
-
-      # The stacked-CI admission runs on every change to a wiring input. All
-      # wiring suites run in one invocation: the test runner starts the named
-      # files concurrently, so the step pays one start-up and one parse of the
-      # YAML they share. The job is off the critical path, and the required
-      # `test` job needs it, so a broken admission still blocks the merge.
+      # The stacked-CI admission runs on every change to a wiring input. The
+      # suites and the job's extra commands (the runtime publication admission
+      # and the release-workflow suite) split across the matrix shards by the
+      # weighted assignment in scripts/ci-wiring-suites.mjs: each shard runs
+      # its share, every suite and extra command lands in exactly one shard,
+      # and the suites in one shard still run in one `node --test`
+      # invocation, so the step pays one start-up and one parse of the YAML
+      # they share. The job is off the critical path, and the required `test`
+      # job needs it, so a broken admission still blocks the merge.
       # sbom.yml is reached by a PR that changes it or its test. The test also
       # trips the script chain's filter, but that chain names it nowhere, and
       # this list is the only place the suite runs: the `test:mobile-sbom`
@@ -678,72 +684,15 @@ jobs:
       # here alone: the catalog wiring check no longer imports it, and that
       # check's change filter names no sender path, so a sender-only change
       # reaches this job and nothing else.
-      - name: Test workflow wiring
-        run: >-
-          node --test
-          scripts/stacked-ci.test.mjs
-          scripts/changed-dependencies.test.mjs
-          scripts/build-key-inputs.test.mjs
-          scripts/ttsc-plugin-key.test.mjs
-          scripts/affected-workspaces.test.mjs
-          scripts/changed-workspaces.test.mjs
-          scripts/changes-filter-retry.test.mjs
-          scripts/typecheck-ci.test.mjs
-          scripts/wiring-imports.test.mjs
-          scripts/deploy-bundle.test.mjs
-          scripts/deploy-prebuilt-worker.test.mjs
-          scripts/deployment-workflows.test.mjs
-          scripts/axiom-deploy-annotations.test.mjs
-          scripts/sync-eas-secrets.test.mjs
-          scripts/preserve-kiloclaw-image.test.mjs
-          scripts/vercel-live-commit.test.mjs
-          scripts/vercel-app-decision.test.mjs
-          scripts/workflow-fingerprint.test.mjs
-          scripts/main-workflow-failure.test.mjs
-          scripts/production-deploy-failure.test.mjs
-          scripts/meta-janitor-approve.test.mjs
-          scripts/mobile-sbom-workflow.test.mjs
-          scripts/sts-deployment-watch.test.mjs
-          scripts/wrangler-nonproduction-fence.test.mjs
-          scripts/sts-deploy-token.test.mjs
-          scripts/inherit-secret-bindings.test.mjs
-          scripts/r2-temp-credentials.test.mjs
-          scripts/sts-bundle-action.test.mjs
-          scripts/sts-db-lease-action.test.mjs
-          scripts/prod-operator-runner.test.mjs
-          scripts/prod-operator-http-loop.test.mjs
-          scripts/sts-github-app-token.test.mjs
-          scripts/vercel-oidc-token-action.test.mjs
-          scripts/firewall-rule-inventory.test.mjs
-          scripts/vercel-firewall-rules.test.mjs
-          scripts/ci/mcp-catalog-token.test.mjs
-          scripts/ci/resolve-base-sha.test.mjs
-          scripts/ci/verify-main-tree-reuse.test.mjs
-          scripts/ci/scan-commit-range-trufflehog.test.mjs
-          scripts/ci/verify-kwf-receipt.test.mjs
-          scripts/ci/verify-kwf-verified-pr.test.mjs
-          scripts/ci/match-path-filters.test.mjs
-          scripts/ci/cloud-agent-plan.test.mjs
-          scripts/ci/full-inventory.test.mjs
-          scripts/pnpm-store-node-cache.test.mjs
-          scripts/ci/check-cache-key.test.mjs
-          scripts/ci/check-uts-migrations-needed.test.mjs
-          scripts/ci/cancel-destroyed-merge-group.test.mjs
-          scripts/ci/run-with-flake-telemetry.test.mjs
-          scripts/ci/execution-record.test.mjs
-          scripts/ci/ci-quarantine.test.mjs
-          scripts/ci/oxfmt-cache.test.mjs
-          scripts/ci/trpc-program-probe.test.mjs
-          scripts/ci/pnpm-seed.test.mjs
-          scripts/ci/pnpm-seed-consumer.test.mjs
-
       # The same split for the release workflow: a PR that changes it alone
       # trips no product filter, and its test runs in no other job, so its
       # wiring checks run here and a workflow change cannot drop a release gate
       # unnoticed. This step is the only place the suite runs, for the same
       # reason as the list above.
-      - name: Test release workflow wiring
-        run: node --test scripts/kilo-app-release-workflow.test.mjs
+      - name: Test workflow wiring
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: node scripts/ci-wiring-suites.mjs --shard "$SHARD"
 
   # The product-source contract checks: each bundled plugin's copy of the shared
   # wire schemas must match the package it is synced from, every exact runtime
@@ -1141,6 +1090,20 @@ jobs:
           if [ "$tc_status" -ne 0 ] || [ "$lint_status" -ne 0 ]; then
             exit 1
           fi
+
+      - name: tRPC typecheck verified
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.typecheck == 'true' &&
+          steps.trpc_run.outputs.typecheck == 'success'
+        run: 'true'
+
+      - name: tRPC lint verified
+        if: >-
+          always() && !cancelled() &&
+          steps.plan.outputs.lint == 'true' &&
+          steps.trpc_run.outputs.lint == 'success'
+        run: 'true'
 
       - name: Write typecheck check cache marker
         if: >-
@@ -2328,7 +2291,8 @@ jobs:
         run: pnpm run web:dependency-cycle-check
 
   # Required check. A skipped job (nothing relevant changed) passes; a failed
-  # or cancelled job fails this one. Besides the web tests it covers the web
+  # or cancelled job fails this one. ci-wiring may be skipped only when the
+  # `wiring` filter reports false. Besides the web tests it covers the web
   # production build, the workspace tests, the dependency cycle check,
   # drizzle-check, harness-sdk, the plugin contract checks and the ai-gateway
   # builds, which have no required check of their own.
@@ -2364,8 +2328,14 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
           REPO_GUARDS_RESULT: ${{ needs.repo-guards.result }}
+          WIRING_SELECTED: ${{ needs.changes.outputs.wiring }}
+          WIRING_RESULT: ${{ needs.ci-wiring.result }}
         run: |
           echo "$RESULTS"
+          if [[ "$WIRING_SELECTED" != false && "$WIRING_RESULT" != success ]]; then
+            echo "::error::The wiring suites are required for this change, but ci-wiring reported '$WIRING_RESULT'."
+            exit 1
+          fi
           [[ "$REPO_GUARDS_RESULT" == success ]] &&
             jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
 
@@ -4212,7 +4182,6 @@ jobs:
                 --filter 'kilo-chat...'
                 --filter 'cloudflare-session-ingest...'
                 --filter 'cloud-agent-next...'
-                --filter 'kilo-ops...'
                 --filter 'cloudflare-ai-attribution...'
                 --filter 'auto-routing-benchmark...'
                 --filter 'auto-routing...'

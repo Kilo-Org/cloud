@@ -447,7 +447,9 @@
         "descriptionDisabled": "Arịrịọ ndị igodo BYOK nke òtù, njikọ ChatGPT nke ndị otu, ma ọ bụ njikọ Claude enweghị ike ijere (oke ọnụego, gwụchara oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo nke òtù maka ha.",
         "scopeNote": "Arịrịọ maka model ndị na-enweghị ụzọ BYOK, ma ọ bụ ndị igodo na njikọ ha kwụpụrụ ma ọ bụ gbanyụọ ha niile, na-eji ego ojiji Kilo mgbe niile. Model Auto na-adaghachi na ego ojiji Kilo mgbe niile.",
         "readOnly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe ntọala a.",
-        "loadFailed": "Enweghị ike ibudata ntọala a."
+        "loadFailed": "Enweghị ike ibudata ntọala a.",
+        "personalDescriptionEnabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo n'onwe ha, a na-ebo ha ụgwọ na ego ojiji Kilo gị.",
+        "personalDescriptionDisabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo gị eme ihe maka ha."
       }
     },
     "dataExport": {
@@ -3691,7 +3693,8 @@
       "ownerAuthority": "Naanị onye nwe òtù nwere ike ijikwa ndị nwe.",
       "ownRoleChange": "Ị nweghị ike ịgbanwe ọrụ gị.",
       "inviteExpired": "Òkù a agwụla.",
-      "inviteAccepted": "A nakweelarị òkù a."
+      "inviteAccepted": "A nakweelarị òkù a.",
+      "childTeamsSummary": "Òtù ụmụ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ntọala òtù na weebụ",
@@ -3804,6 +3807,14 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "memberChildOrgs": {
+      "description": "Kenye onye otu nne a na òtù ụmụ.",
+      "emptyDescription": "Òtù a enwebeghị òtù ụmụ.",
+      "emptyTitle": "Enweghị òtù ụmụ",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
+      "roleInChildTeam": "{{role}} n'òtù ụmụ",
+      "title": "Òtù ụmụ"
     }
   },
   "authErrors": {

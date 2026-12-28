@@ -448,7 +448,9 @@
         "descriptionDisabled": "Beiðnir sem BYOK-lyklar félagsins, ChatGPT-tengingar meðlima eða Claude-tengill geta ekki þjónað (vegna hraðatakmarkana, uppurnins kvóta eða bilunar) mistakast í staðinn með villu. Kilo-inneign félagsins er aldrei notuð fyrir þær.",
         "scopeNote": "Beiðnir fyrir líkön án BYOK-leiðar, eða þar sem lyklar og tengingar eru aftengd eða öll slökkt, nota alltaf Kilo-inneign. Sjálfvirk líkön falla alltaf aftur á Kilo-inneign.",
         "readOnly": "Aðeins eigendur og stjórnendur félagsins geta breytt þessari stillingu.",
-        "loadFailed": "Ekki tókst að hlaða þessari stillingu."
+        "loadFailed": "Ekki tókst að hlaða þessari stillingu.",
+        "personalDescriptionEnabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) halda áfram á eigin veitum Kilo og eru gjaldfærðar á Kilo-inneignina þína.",
+        "personalDescriptionDisabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) mistakast með villu í staðinn. Kilo-inneignin þín er aldrei notuð fyrir þær."
       }
     },
     "dataExport": {
@@ -3748,7 +3750,8 @@
       "ownerAuthority": "Aðeins eigandi stofnunar getur stýrt eigendum.",
       "ownRoleChange": "Þú getur ekki breytt þínu eigin hlutverki.",
       "inviteExpired": "Þetta boð er útrunnið.",
-      "inviteAccepted": "Þetta boð hefur þegar verið samþykkt."
+      "inviteAccepted": "Þetta boð hefur þegar verið samþykkt.",
+      "childTeamsSummary": "Undirteymi: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Stillingar félags á vefnum",
@@ -3863,6 +3866,14 @@
       "processingBlocked": "Vinnsla stöðvuð",
       "processingNeedsReview": "Vinnsla þarfnast yfirferðar",
       "retryHint": "Reynir aftur að hlaða stöðu Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Úthluta þessum yfirmeðlim til undirteyma.",
+      "emptyDescription": "Þetta félag er ekki enn með nein undirteymi.",
+      "emptyTitle": "Engin undirteymi",
+      "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
+      "roleInChildTeam": "{{role}} í undirteymi",
+      "title": "Undirteymi"
     }
   },
   "authErrors": {

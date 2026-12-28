@@ -448,7 +448,9 @@
         "descriptionDisabled": "Anfragen, die nicht von den BYOK-Schlüsseln der Organisation, den ChatGPT-Verbindungen der Mitglieder oder der Claude-Verknüpfung bedient werden können (Ratenlimit erreicht, Kontingent erschöpft oder fehlgeschlagen), schlagen stattdessen mit einem Fehler fehl. Das Kilo-Guthaben der Organisation wird dafür nie verwendet.",
         "scopeNote": "Anfragen für Modelle ohne BYOK-Route oder bei denen die Schlüssel und Verbindungen getrennt oder alle deaktiviert sind, nutzen immer Kilo-Guthaben. Auto-Modelle fallen immer auf Kilo-Guthaben zurück.",
         "readOnly": "Nur Inhaber und Administratoren der Organisation können diese Einstellung ändern.",
-        "loadFailed": "Diese Einstellung konnte nicht geladen werden."
+        "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
+        "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
+        "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
       }
     },
     "dataExport": {
@@ -3752,7 +3754,8 @@
       "ownerAuthority": "Nur ein Organisationsinhaber kann Inhaber verwalten.",
       "ownRoleChange": "Du kannst deine eigene Rolle nicht ändern.",
       "inviteExpired": "Diese Einladung ist abgelaufen.",
-      "inviteAccepted": "Diese Einladung wurde bereits angenommen."
+      "inviteAccepted": "Diese Einladung wurde bereits angenommen.",
+      "childTeamsSummary": "Unterteams: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organisationseinstellungen im Web",
@@ -3855,6 +3858,14 @@
       "processingBlocked": "Verarbeitung blockiert",
       "processingNeedsReview": "Verarbeitung muss geprüft werden",
       "retryHint": "Lädt den Status von Kilo Pass erneut."
+    },
+    "memberChildOrgs": {
+      "description": "Weisen Sie dieses übergeordnete Mitglied den Unterteams zu.",
+      "emptyDescription": "Diese Organisation hat noch keine Unterteams.",
+      "emptyTitle": "Keine Unterteams",
+      "permissionDenied": "Nur Inhaber, Admins oder Abrechnungsmanager einer Organisation können Unterteams verwalten.",
+      "roleInChildTeam": "{{role}} im Unterteam",
+      "title": "Unterteams"
     }
   },
   "feedback": {

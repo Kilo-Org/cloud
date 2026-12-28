@@ -448,7 +448,9 @@
         "descriptionDisabled": "Demann ke kle BYOK òganizasyon an, koneksyon ChatGPT manm yo oswa lyen Claude pa ka sèvi (limit vitès, fini kota, oswa ap echwe) echwe ak yon erè pito. Yo pa janm sèvi ak kredi Kilo òganizasyon an pou yo.",
         "scopeNote": "Demann pou modèl ki pa gen wout BYOK, oswa ki gen kle yo ak koneksyon yo dekonekte oswa tout etenn, toujou sèvi ak kredi Kilo. Modèl Auto toujou retounen sou kredi Kilo.",
         "readOnly": "Sèlman pwopriyetè ak admin òganizasyon an ka chanje paramèt sa a.",
-        "loadFailed": "Nou pa t ka chaje paramèt sa a."
+        "loadFailed": "Nou pa t ka chaje paramèt sa a.",
+        "personalDescriptionEnabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) kontinye sou founisè pwòp Kilo yo epi yo faktire sou kredi Kilo ou yo.",
+        "personalDescriptionDisabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) echwe ak yon erè olye de sa. Kredi Kilo ou yo pa janm itilize pou demann sa yo."
       }
     },
     "dataExport": {
@@ -3748,7 +3750,8 @@
       "ownerAuthority": "Se yon pwopriyetè òganizasyon sèlman ki ka jere pwopriyetè yo.",
       "ownRoleChange": "Ou pa ka chanje pwòp wòl ou.",
       "inviteExpired": "Envitasyon sa a ekspire.",
-      "inviteAccepted": "Yo deja aksepte envitasyon sa a."
+      "inviteAccepted": "Yo deja aksepte envitasyon sa a.",
+      "childTeamsSummary": "Ekip pitit: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Paramèt òganizasyon an sou entènèt",
@@ -3863,6 +3866,14 @@
       "processingBlocked": "Tretman bloke",
       "processingNeedsReview": "Tretman an bezwen verifikasyon",
       "retryHint": "Eseye chaje estati Kilo Pass la ankò."
+    },
+    "memberChildOrgs": {
+      "description": "Asiyen manm paran sa a nan ekip pitit yo.",
+      "emptyDescription": "Òganizasyon sa a poko gen ekip pitit.",
+      "emptyTitle": "Pa gen ekip pitit",
+      "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
+      "roleInChildTeam": "{{role}} nan ekip pitit",
+      "title": "Ekip pitit"
     }
   },
   "authErrors": {

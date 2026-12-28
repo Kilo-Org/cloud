@@ -450,7 +450,9 @@
         "descriptionDisabled": "As solicitações que as chaves BYOK da organização, as conexões do ChatGPT dos membros ou o vínculo com Claude não conseguem atender (limite de taxa atingido, cota esgotada ou falha) falham com um erro. Os créditos Kilo da organização nunca são usados para elas.",
         "scopeNote": "Solicitações para modelos sem rota BYOK, ou cujas chaves e conexões estão desconectadas ou todas desativadas, sempre usam créditos Kilo. Modelos automáticos sempre usam créditos Kilo como alternativa.",
         "readOnly": "Somente proprietários e administradores da organização podem alterar esta configuração.",
-        "loadFailed": "Não foi possível carregar esta configuração."
+        "loadFailed": "Não foi possível carregar esta configuração.",
+        "personalDescriptionEnabled": "As solicitações que suas chaves BYOK, a conexão com o ChatGPT ou o vínculo com o Claude não conseguem atender (limite de taxa, cota esgotada ou falha) continuam nos próprios provedores da Kilo e são cobradas dos seus créditos Kilo.",
+        "personalDescriptionDisabled": "As solicitações que suas chaves BYOK, a conexão com o ChatGPT ou o vínculo com o Claude não conseguem atender (limite de taxa, cota esgotada ou falha) falham com um erro. Seus créditos Kilo nunca são usados para elas."
       }
     },
     "dataExport": {
@@ -3888,7 +3890,8 @@
       "ownerAuthority": "Apenas um proprietário da organização pode gerenciar proprietários.",
       "ownRoleChange": "Você não pode alterar sua própria função.",
       "inviteExpired": "Este convite expirou.",
-      "inviteAccepted": "Este convite já foi aceito."
+      "inviteAccepted": "Este convite já foi aceito.",
+      "childTeamsSummary": "Equipes filhas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Configurações da organização na web",
@@ -3995,6 +3998,14 @@
       "processingNeedsReview": "O processamento precisa de revisão",
       "retryHint": "Tenta novamente carregar o status do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licenças pagas"
+    },
+    "memberChildOrgs": {
+      "description": "Atribua este membro pai a equipes filhas.",
+      "emptyDescription": "Esta organização ainda não tem equipes filhas.",
+      "emptyTitle": "Nenhuma equipe filha",
+      "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
+      "roleInChildTeam": "{{role}} na equipe filha",
+      "title": "Equipes filhas"
     }
   },
   "feedback": {

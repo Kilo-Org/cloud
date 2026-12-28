@@ -448,7 +448,9 @@
         "descriptionDisabled": "Erakundearen BYOK gakoek, kideen ChatGPT konexioek edo Claude estekak zerbitzatu ezin dituzten eskaerek, horren ordez, errore batekin huts egiten dute. Erakundearen Kilo kredituak ez dira inoiz haientzat erabiltzen.",
         "scopeNote": "BYOK biderik ez duten modeloen eskaerek, edo gakoak eta konexioak deskonektatuta edo guztiak desaktibatuta dituzten modeloen eskaerek, beti Kilo kredituak erabiltzen dituzte. Auto modeloek beti Kilo kredituak erabiltzen dituzte ordezko gisa.",
         "readOnly": "Erakundearen jabeek eta administratzaileek soilik alda dezakete ezarpen hau.",
-        "loadFailed": "Ezin izan da ezarpen hau kargatu."
+        "loadFailed": "Ezin izan da ezarpen hau kargatu.",
+        "personalDescriptionEnabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerak (muga gaindituta, kuota agortuta edo hutsegitea) Kiloren hornitzaile propioekin jarraitzen dute eta zure Kilo kredituei kargatzen zaizkie.",
+        "personalDescriptionDisabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga gaindituta, kuota agortuta edo hutsegitea) errore batekin huts egiten dute horren ordez. Zure Kilo kredituak ez dira inoiz horietarako erabiltzen."
       }
     },
     "dataExport": {
@@ -3748,7 +3750,8 @@
       "ownerAuthority": "Erakunde baten jabeak soilik kudea ditzake beste jabeak.",
       "ownRoleChange": "Ezin duzu zure rola aldatu.",
       "inviteExpired": "Gonbidapen hau iraungi da.",
-      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da."
+      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da.",
+      "childTeamsSummary": "Azpitaldeak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Erakundearen ezarpenak webean",
@@ -3863,6 +3866,14 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "memberChildOrgs": {
+      "description": "Esleitu kide nagusi hau azpitaldeei.",
+      "emptyDescription": "Erakunde honek ez du azpitalderik oraindik.",
+      "emptyTitle": "Ez dago azpitalderik",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
+      "roleInChildTeam": "{{role}} azpitaldean",
+      "title": "Azpitaldeak"
     }
   },
   "authErrors": {

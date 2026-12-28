@@ -449,7 +449,9 @@
         "descriptionDisabled": "Las solicitudes que las claves BYOK de la organización, las conexiones de ChatGPT de los miembros o el vínculo de Claude no puedan atender (limitadas por frecuencia, sin cuota o con errores) fallan con un error en su lugar. Nunca se usan los créditos de Kilo de la organización para ellas.",
         "scopeNote": "Las solicitudes para modelos sin ruta BYOK, o cuyas claves y conexiones están desconectadas o todas desactivadas, siempre usan créditos de Kilo. Los modelos automáticos siempre recurren a los créditos de Kilo como alternativa.",
         "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar este ajuste.",
-        "loadFailed": "No se pudo cargar este ajuste."
+        "loadFailed": "No se pudo cargar este ajuste.",
+        "personalDescriptionEnabled": "Las solicitudes que tus claves BYOK, la conexión con ChatGPT o el vínculo con Claude no puedan atender (límite de velocidad alcanzado, cuota agotada o error) continúan con los proveedores propios de Kilo y se cobran a tus créditos de Kilo.",
+        "personalDescriptionDisabled": "Las solicitudes que tus claves BYOK, la conexión con ChatGPT o el vínculo con Claude no puedan atender (límite de velocidad alcanzado, cuota agotada o error) fallan con un error en su lugar. Tus créditos de Kilo nunca se usan para ellas."
       }
     },
     "dataExport": {
@@ -3820,7 +3822,8 @@
       "ownerAuthority": "Solo el propietario de una organización puede gestionar a los propietarios.",
       "ownRoleChange": "No puedes cambiar tu propio rol.",
       "inviteExpired": "Esta invitación ha caducado.",
-      "inviteAccepted": "Esta invitación ya ha sido aceptada."
+      "inviteAccepted": "Esta invitación ya ha sido aceptada.",
+      "childTeamsSummary": "Equipos hijos: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ajustes de la organización en la web",
@@ -3925,6 +3928,14 @@
       "processingNeedsReview": "El procesamiento requiere revisión",
       "retryHint": "Reintenta la carga del estado de Kilo Pass.",
       "paidSeat_many": "{{displayCount}} licencias pagadas"
+    },
+    "memberChildOrgs": {
+      "description": "Asigna este miembro principal a los equipos hijos.",
+      "emptyDescription": "Esta organización aún no tiene equipos hijos.",
+      "emptyTitle": "No hay equipos hijos",
+      "permissionDenied": "Solo un propietario, administrador o gestor de facturación de una organización puede gestionar los equipos hijos.",
+      "roleInChildTeam": "{{role}} en el equipo hijo",
+      "title": "Equipos hijos"
     }
   },
   "feedback": {

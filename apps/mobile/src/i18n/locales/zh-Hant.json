@@ -447,7 +447,9 @@
         "descriptionDisabled": "組織的 BYOK 金鑰、成員的 ChatGPT 連線或 Claude 連結無法處理的要求（受到速率限制、超出配額或失敗）則會改為失敗並傳回錯誤。這些要求絕不會使用組織的 Kilo 點數。",
         "scopeNote": "針對沒有 BYOK 路由的模型，或金鑰與連線已中斷或全部關閉的模型，其要求一律使用 Kilo 點數。自動模型一律改用 Kilo 點數。",
         "readOnly": "只有組織擁有者和管理員可以變更此設定。",
-        "loadFailed": "無法載入此設定。"
+        "loadFailed": "無法載入此設定。",
+        "personalDescriptionEnabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改由 Kilo 自家的供應商繼續處理，並計入你的 Kilo 點數。",
+        "personalDescriptionDisabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改為回傳錯誤。你的 Kilo 點數永遠不會用於這些請求。"
       }
     },
     "dataExport": {
@@ -3691,7 +3693,8 @@
       "ownerAuthority": "只有組織擁有者可以管理擁有者。",
       "ownRoleChange": "您無法變更自己的角色。",
       "inviteExpired": "此邀請已過期。",
-      "inviteAccepted": "此邀請已被接受。"
+      "inviteAccepted": "此邀請已被接受。",
+      "childTeamsSummary": "子團隊：{{teams}}"
     },
     "settingsOnWeb": {
       "title": "網頁版組織設定",
@@ -3792,6 +3795,14 @@
       "processingBlocked": "處理受阻",
       "processingNeedsReview": "處理程序待審查",
       "retryHint": "重新載入 Kilo Pass 狀態。"
+    },
+    "memberChildOrgs": {
+      "description": "將此上層成員指派至子團隊。",
+      "emptyDescription": "此組織尚無子團隊。",
+      "emptyTitle": "沒有子團隊",
+      "permissionDenied": "只有組織擁有者、管理員或帳單管理員可以管理子團隊。",
+      "roleInChildTeam": "子團隊中的{{role}}",
+      "title": "子團隊"
     }
   },
   "feedback": {

@@ -3436,6 +3436,8 @@
       "github-egress-rest:cloud-agent-next",
       "uts:runtime-handle.issue",
       "uts:runtime-handle.verify",
+      "uts:sandbox-grant.issue",
+      "uts:sandbox-token.mint",
       "uts:pats.lookup",
       "uts:preview-session.issue",
       "uts:preview-session.verify",
@@ -3784,7 +3786,9 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [],
+    "secrets": [
+      "NEXTAUTH_SECRET"
+    ],
     "scopes": [
       "web:kiloclaw.instance-ready.write",
       "web:kiloclaw.scheduled-actions.write",
@@ -4523,6 +4527,7 @@
           "webhook-agent-ingest:internal.call",
           "session-sync:internal.call",
           "session-sync:summaries.read",
+          "session-sync:transcript.read",
           "notifications:internal.call",
           "auto-routing:admin.read",
           "auto-routing:admin.write",

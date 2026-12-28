@@ -1083,6 +1083,450 @@ test('successful main CI selects the tested deployment SHA', () => {
   }
 });
 
+const DEPLOY_GATE_NONLEGACY_IF = "${{ steps.deploy_gate_mode.outputs.gate == 'on' }}";
+
+test('deploy gate replaces the success-only lookup outside legacy modes and rechecks the baseline', () => {
+  const check = gate.jobs.check.steps.find(step => step.id === 'changes');
+  assert.equal(check.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+  assert.equal(check.env.DEPLOY_GATE_PATH, '${{ steps.deploy_gate_mode.outputs.gate }}');
+  assert.match(
+    check.run,
+    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+  );
+  assert.match(check.run, /elif target_sha=\$\(run_deploy_gate latest\)/);
+  assert.match(check.run, /run_deploy_gate require --sha "\$target_sha" --baseline "\$base_sha"/);
+  assert.match(check.run, /node scripts\/ci\/deploy-candidate\.mjs "\$@"/);
+  assert.match(check.run, /gate_status" -ne 1/);
+});
+
+const gatedJobs = [
+  production.jobs['db-gate'],
+  production.jobs['deploy-github-app-relay'],
+  workers.jobs['admit-manual'],
+];
+
+test('deploy gate legacy differential and invalid cases execute every classifier before selection or checkout', () => {
+  const cases = [
+    ['', 'legacy'],
+    ['off', 'legacy'],
+    ['shadow', 'legacy'],
+    ['enforce', 'on'],
+    ['hold', 'on'],
+    ['bogus', null],
+    ['OFF', null],
+    ['Off', null],
+    ['SHADOW', null],
+    ['Shadow', null],
+    ['ENFORCE', null],
+    ['Hold', null],
+    ['off ', null],
+    ['shadow\n', null],
+  ];
+  const directory = mkdtempSync(join(tmpdir(), 'deploy-gate-mode-'));
+  const output = join(directory, 'output');
+  try {
+    for (const job of [gate.jobs.check, ...gatedJobs]) {
+      const mode = job.steps.find(step => step.id === 'deploy_gate_mode');
+      assert.equal(mode.name, 'Classify deploy gate mode');
+      assert.equal(mode.if, undefined);
+      assert.equal(mode.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+      const index = job.steps.indexOf(mode);
+      assert.ok(index > job.steps.findIndex(step => step.name === 'Verify main branch'));
+      assert.ok(index < job.steps.findIndex(step => step.uses === blacksmithCheckout));
+      const gated = job.steps.filter(step => step.name?.includes('deploy gate') && step !== mode);
+      assert.equal(gated.length, job === gate.jobs.check ? 0 : 2);
+      for (const [value, expected] of cases) {
+        writeFileSync(output, '');
+        const result = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', mode.run], {
+          cwd: directory,
+          encoding: 'utf8',
+          env: { PATH: '', GITHUB_OUTPUT: output, CI_DEPLOY_GATE: value },
+        });
+        assert.equal(result.status, expected === null ? 1 : 0, `${value}: ${result.stderr}`);
+        const actual = readFileSync(output, 'utf8');
+        assert.equal(actual, expected === null ? '' : `gate=${expected}\n`);
+        for (const step of gated) {
+          assert.equal(step.if, DEPLOY_GATE_NONLEGACY_IF);
+          const context = {
+            steps: { deploy_gate_mode: { outputs: { gate: actual.trim().split('=')[1] } } },
+          };
+          assert.equal(evaluateExpression(step.if.slice(3, -2), context), expected === 'on', value);
+        }
+      }
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('deploy gate reads only Actions and contents before any candidate checkout or execution', () => {
+  for (const job of gatedJobs) {
+    const manual = job === workers.jobs['admit-manual'];
+    assert.deepEqual(
+      job.permissions,
+      manual
+        ? { actions: 'read', contents: 'read' }
+        : { actions: 'read', contents: 'read', 'id-token': 'write' }
+    );
+    const steps = job.steps.filter(
+      step => step.if !== "${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}"
+    );
+    const start = steps.findIndex(step => step.id === 'deploy_gate_mode');
+    const end = steps.findIndex(step => step.name === 'Require deploy gate admission');
+    assert.equal(start, manual ? 2 : 0);
+    assert.deepEqual(
+      steps.slice(start, end).map(step => step.name),
+      [
+        'Classify deploy gate mode',
+        'Checkout trusted deploy gate reader',
+        ...(manual ? ['Select CI-green commit'] : []),
+      ]
+    );
+    assert.equal(steps[start + 1].uses, blacksmithCheckout);
+    assert.equal(steps[start + 1].with.ref, '${{ github.sha }}');
+    assert.deepEqual(steps[start].env, { CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}' });
+    if (!manual) {
+      assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
+      const persist = steps[end + 1].with['persist-credentials'];
+      if (job === production.jobs['db-gate']) {
+        for (const gate of ['legacy', 'on']) {
+          const context = { steps: { deploy_gate_mode: { outputs: { gate } } } };
+          assert.equal(evaluateExpression(persist.slice(3, -2), context), gate === 'legacy');
+        }
+      } else assert.equal(persist, false);
+      for (const step of job.steps)
+        assert.doesNotMatch(JSON.stringify(step), /github\.token|secrets\.GITHUB_TOKEN/i);
+    }
+  }
+});
+
+test('deploy gate selector distinguishes explicit holds from a crashed reader in both phases', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const dir = mkdtempSync(join(tmpdir(), 'selector-'));
+  const sha = 'a'.repeat(40);
+  const output = join(dir, 'output');
+  try {
+    for (const phase of ['latest', 'require']) {
+      for (const [failure, expected] of [
+        ['hold', 0],
+        ['crash', 1],
+        ['error', 1],
+        ['missing', 1],
+      ]) {
+        writeFileSync(output, '');
+        const result = spawnSync(
+          'bash',
+          [
+            '-eo',
+            'pipefail',
+            '-c',
+            `
+          git() { if [ "$1" = hash-object ]; then echo empty; fi; return 0; }
+          gh() { if [[ "$2" = */statuses* ]]; then echo success; else printf '1\\t%s\\n' "$SHA"; fi; }
+          node() {
+            if [ "$2" != "$PHASE" ]; then echo "$SHA"; return; fi
+            case "$FAILURE" in
+              hold) echo 'held: github-api-request-limit' >&2; return 1 ;;
+              crash) echo 'Error: Cannot find module' >&2; return 1 ;;
+              error) echo 'error: github-api-status-502' >&2; return 2 ;;
+              missing) return 127 ;;
+            esac
+          }
+          ${script}`,
+          ],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            env: {
+              PATH: process.env.PATH,
+              CI_DEPLOY_GATE: 'enforce',
+              DEPLOY_GATE_PATH: 'on',
+              SHA: sha,
+              GITHUB_REPOSITORY: 'example/repo',
+              GITHUB_OUTPUT: output,
+              GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+              WORKFLOW_FILE: 'deploy-production.yml',
+              PHASE: phase,
+              FAILURE: failure,
+            },
+          }
+        );
+        assert.equal(result.status, expected, `${phase}/${failure}: ${result.stderr}`);
+        if (failure === 'error') assert.match(result.stderr, /error: github-api-status-502/);
+        if (failure === 'crash') assert.match(result.stderr, /Error: Cannot find module/);
+        const values = readFileSync(output, 'utf8');
+        assert.equal(values.includes('should_deploy=false'), failure === 'hold');
+        assert.ok(!values.includes('should_deploy=true'));
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('production re-verifies admission from a trusted main checkout before the migration lease and the relay deploy', () => {
+  for (const [jobName, firstMutation] of [
+    ['db-gate', 'Issue DB migration lease from STS'],
+    ['deploy-github-app-relay', 'Authenticate to Google Cloud'],
+  ]) {
+    const names = production.jobs[jobName].steps.map(step => step.name);
+    const checkout = names.indexOf('Checkout trusted deploy gate reader');
+    const requireStep = names.indexOf('Require deploy gate admission');
+    assert.ok(
+      checkout > -1 &&
+        checkout < requireStep &&
+        requireStep < names.indexOf('Checkout code') &&
+        names.indexOf('Checkout code') < names.indexOf(firstMutation),
+      jobName
+    );
+    const checkoutStep = production.jobs[jobName].steps[checkout];
+    assert.equal(checkoutStep.with.ref, '${{ github.sha }}');
+    assert.equal(checkoutStep.with.path, '.deploy-gate-trusted');
+    assert.equal(checkoutStep.with['fetch-depth'], 0);
+    assert.equal(checkoutStep.with['persist-credentials'], false);
+    const admission = production.jobs[jobName].steps[requireStep];
+    assert.equal(admission.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
+    assert.equal(admission.with.sha, '${{ needs.check-changes.outputs.target_sha }}');
+  }
+});
+
+test('manual deploy gate selects only from trusted main without checking out the requested SHA', () => {
+  const manual = workers.jobs['admit-manual'];
+  const select = manual.steps.find(step => step.id === 'select');
+  const dir = mkdtempSync(join(tmpdir(), 'trusted-select-'));
+  const root = join(dir, '.deploy-gate-trusted');
+  const output = join(dir, 'output');
+  const sha = 'a'.repeat(40);
+  try {
+    mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+    writeFileSync(
+      join(root, 'scripts/ci/deploy-candidate.mjs'),
+      `
+      if (process.argv[2] !== 'latest' || process.env.CI_DEPLOY_GATE !== 'enforce') process.exit(2);
+      console.log('${sha}');
+    `
+    );
+    for (const requested of ['', 'b'.repeat(40), 'invalid']) {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', `gh() { exit 9; }\n${select.run}`],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            CI_DEPLOY_GATE: 'enforce',
+            DEPLOY_GATE_PATH: 'on',
+            REQUESTED_SHA: requested,
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+          },
+        }
+      );
+      assert.equal(result.status, requested === 'invalid' ? 1 : 0, result.stderr);
+      assert.equal(
+        readFileSync(output, 'utf8'),
+        requested === 'invalid' ? '' : `source_sha=${requested || sha}\n`
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('manual Worker deploys re-verify admission after selection before any OIDC job can start', () => {
+  const names = workers.jobs['admit-manual'].steps.map(step => step.name);
+  const select = names.indexOf('Select CI-green commit');
+  const requireStep = names.indexOf('Require deploy gate admission');
+  assert.ok(select > -1 && select < requireStep);
+  assert.equal(
+    workers.jobs['admit-manual'].steps[requireStep].with.sha,
+    '${{ steps.select.outputs.source_sha }}'
+  );
+  assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
+});
+
+test('nested checkout replay retries only evidence errors and restores a clean runtime source', async () => {
+  const { verifyRuntimeSourceCheckout } =
+    await import('../services/cloud-agent-next/scripts/runtime-source.ts');
+  const action = load(
+    readFileSync(
+      new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url),
+      'utf8'
+    )
+  );
+  assert.equal(action.runs.using, 'composite');
+  assert.equal(action.inputs.sha.required, true);
+  assert.equal(action.inputs.mode.required, true);
+  assert.doesNotMatch(JSON.stringify(action.runs), /\bvars\./);
+  const [step] = action.runs.steps;
+  assert.equal(step.if, undefined);
+  assert.doesNotMatch(step.run, /\$\{\{/);
+  const cwd = mkdtempSync(join(tmpdir(), 'admission-action-'));
+  const root = join(cwd, '.deploy-gate-trusted');
+  const actionPath = join(root, '.github/actions/require-deploy-gate');
+  const receipt = join(cwd, '.git/receipt');
+  const sha = 'a'.repeat(40);
+  const baseline = 'b'.repeat(40);
+  const init = directory => {
+    const git = (...args) =>
+      execFileSync('git', args, {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { ...process.env, GIT_CONFIG_SYSTEM: '/dev/null', GIT_CONFIG_GLOBAL: '/dev/null' },
+      }).trim();
+    git('init', '-q');
+    git(
+      '-c',
+      'user.name=test',
+      '-c',
+      'user.email=test@example.com',
+      'commit',
+      '-qm',
+      'reader',
+      '--allow-empty'
+    );
+    return git('rev-parse', 'HEAD');
+  };
+  try {
+    const source = init(cwd);
+    for (const job of gatedJobs) {
+      const checkout = job.steps.find(s => s.name === 'Checkout trusted deploy gate reader');
+      const admission = job.steps.find(s => s.name === 'Require deploy gate admission');
+      assert.equal(checkout.with.ref, '${{ github.sha }}');
+      assert.equal(checkout.with.path, '.deploy-gate-trusted');
+      assert.equal(checkout.with['persist-credentials'], false);
+      assert.equal(admission.uses, `./${checkout.with.path}/.github/actions/require-deploy-gate`);
+      assert.equal(admission.with.mode, '${{ vars.CI_DEPLOY_GATE }}');
+      const target =
+        job === workers.jobs['admit-manual']
+          ? '${{ steps.select.outputs.source_sha }}'
+          : '${{ needs.check-changes.outputs.target_sha }}';
+      assert.equal(admission.with.sha, target);
+    }
+    const execute = (
+      verdicts,
+      overrides = {},
+      mode = 'enforce',
+      path = action.inputs['checkout-path']?.default
+    ) => {
+      mkdirSync(actionPath, { recursive: true });
+      mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+      const head = init(root);
+      writeFileSync(
+        join(root, 'scripts/ci/deploy-candidate.mjs'),
+        `
+        import { appendFileSync, readFileSync } from 'node:fs';
+        const index = readFileSync(process.env.RECEIPT, 'utf8').trim().split('\\n').filter(Boolean).length;
+        appendFileSync(process.env.RECEIPT, JSON.stringify({
+          args: process.argv.slice(2), mode: process.env.CI_DEPLOY_GATE, token: process.env.GITHUB_TOKEN,
+        }) + '\\n');
+        process.stderr.write('reason-' + (index + 1) + '\\n');
+        process.exitCode = Number(process.env.VERDICTS[index] ?? '9');
+      `
+      );
+      assert.throws(() => verifyRuntimeSourceCheckout(source, cwd), /dirty/);
+      writeFileSync(receipt, '');
+      const inputs = {
+        sha,
+        mode,
+        baseline: verdicts === '0' ? baseline : action.inputs.baseline.default,
+        'checkout-path': path,
+      };
+      const context = { inputs, github: { token: 'fixture' } };
+      const env = Object.fromEntries(
+        Object.entries(step.env).map(([name, expression]) => [
+          name,
+          evaluateExpression(expression.slice(3, -2), context),
+        ])
+      );
+      const result = spawnSync('bash', ['-eo', 'pipefail', '-c', `sleep() { :; }\n${step.run}`], {
+        cwd,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          ...env,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_SHA: head,
+          GITHUB_WORKSPACE: cwd,
+          GITHUB_ACTION_PATH: actionPath,
+          RECEIPT: receipt,
+          VERDICTS: verdicts,
+          ...overrides,
+        },
+      });
+      const calls = readFileSync(receipt, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line));
+      return { result, calls };
+    };
+    const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
+    const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
+    assert.equal(replay.result.status, 0, replay.result.stderr);
+    assert.equal(replay.calls.length, 1);
+    verifyRuntimeSourceCheckout(source, cwd);
+    const wrongPath = execute('0', {
+      GITHUB_ACTION_PATH: `${root}/../.deploy-gate-trusted/.github/actions/require-deploy-gate`,
+    });
+    assert.equal(wrongPath.result.status, 1);
+    assert.deepEqual(wrongPath.calls, []);
+    assert.ok(existsSync(root));
+    rmSync(root, { recursive: true });
+    for (const [verdicts, expected, mode] of [
+      ['0', 0, 'enforce'],
+      ['1', 1, 'hold'],
+      ['1', 1, 'enforce'],
+      ['20', 0, 'enforce'],
+      ['222', 2, 'enforce'],
+      ['21', 1, 'enforce'],
+      ['9', 9, 'enforce'],
+    ]) {
+      const { result, calls } = execute(verdicts, {}, mode);
+      assert.equal(result.status, expected, result.stderr);
+      assert.equal(calls.length, verdicts.length);
+      assert.match(result.stderr, new RegExp(`reason-${verdicts.length}`));
+      for (const call of calls)
+        assert.deepEqual(call, {
+          mode,
+          token: 'fixture',
+          args: ['require', '--sha', sha, ...(verdicts === '0' ? ['--baseline', baseline] : [])],
+        });
+      assert.equal(existsSync(root), false);
+      verifyRuntimeSourceCheckout(source, cwd);
+    }
+    for (const wrong of [
+      { GITHUB_REF: 'refs/heads/feature' },
+      { GITHUB_REPOSITORY: 'fork/cloud' },
+      { GITHUB_SHA: sha },
+      { INPUT_SHA: 'not-a-commit' },
+    ]) {
+      const { result, calls } = execute('0', wrong);
+      assert.equal(result.status, 1);
+      assert.deepEqual(calls, []);
+      verifyRuntimeSourceCheckout(source, cwd);
+    }
+    for (const path of ['.', '../other', root, '.deploy-gate-trusted/']) {
+      const { result, calls } = execute('0', {}, 'enforce', path);
+      assert.notEqual(result.status, 0);
+      assert.deepEqual(calls, []);
+      assert.equal(existsSync(root), true);
+      rmSync(root, { recursive: true });
+    }
+    const target = join(cwd, '.git/other');
+    mkdirSync(target);
+    symlinkSync(target, root);
+    const { result, calls } = execute('0');
+    assert.notEqual(result.status, 0);
+    assert.deepEqual(calls, []);
+    assert.ok(existsSync(join(target, 'scripts/ci/deploy-candidate.mjs')));
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
   const job = production.jobs['promote-app'];
   const condition = (job.if ?? 'success()')
@@ -2180,7 +2624,11 @@ test('one direct database gate: production holds the credential only', () => {
   const productionGate = production.jobs['db-gate'];
   assert.equal(productionGate.environment, 'production');
   assert.equal(productionGate['timeout-minutes'], 45);
-  assert.deepEqual(productionGate.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.deepEqual(productionGate.permissions, {
+    actions: 'read',
+    contents: 'read',
+    'id-token': 'write',
+  });
   assert.equal(productionGate.env.DATABASE_CA, '${{ vars.DATABASE_CA }}');
   assert.equal(
     productionGate.env.POSTGRES_URL,
@@ -2188,13 +2636,20 @@ test('one direct database gate: production holds the credential only', () => {
     'POSTGRES_URL is scoped to DB steps only'
   );
   const productionSteps = productionGate.steps;
+  const productionCheckouts = productionSteps.filter(step => step.uses === blacksmithCheckout);
   assert.equal(
-    productionSteps.filter(step => step.uses === blacksmithCheckout).length,
-    1,
-    'production keeps one checkout'
+    productionCheckouts.length,
+    2,
+    'production keeps the candidate checkout and the trusted deploy gate checkout only'
   );
+  const [trustedGateCheckout, productionCheckout] = productionCheckouts;
+  assert.equal(trustedGateCheckout.name, 'Checkout trusted deploy gate reader');
+  assert.equal(trustedGateCheckout.if, DEPLOY_GATE_NONLEGACY_IF);
+  assert.equal(trustedGateCheckout.with.ref, '${{ github.sha }}');
+  assert.equal(trustedGateCheckout.with.path, '.deploy-gate-trusted');
+  assert.equal(trustedGateCheckout.with['fetch-depth'], 0);
+  assert.equal(trustedGateCheckout.with['persist-credentials'], false);
   assert.equal(productionSteps.filter(step => step.run === dbGateInstall).length, 1);
-  const productionCheckout = productionSteps.find(step => step.uses === blacksmithCheckout);
   assert.equal(productionCheckout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(productionCheckout.with.lfs, undefined, 'production db-gate checkout skips LFS');
   const productionIssue = productionSteps.findIndex(
@@ -2663,6 +3118,7 @@ test('deployment gate only deploys changes since the last complete run', () => {
           LEGACY_RUNS: legacyRuns,
           FAIL_LOOKUP: failLookup,
           WORKFLOW_FILE: 'deploy-production.yml',
+          DEPLOY_GATE_PATH: 'legacy',
         },
       }
     );
@@ -3716,6 +4172,50 @@ test('the STS Worker deploys before every Worker that reads its secret bundle', 
       true,
       `${id} runs without an ordered STS deploy`
     );
+  }
+});
+
+test('STS readiness blocks dependent Workers on a failed or empty key set', t => {
+  const steps = workflow('deploy-sts').jobs.deploy.steps;
+  const probe = steps.find(step => step.id === 'readiness');
+  const retry = steps.findIndex(step => step.name === 'Deploy to Cloudflare Workers (retry)');
+  assert.ok(retry >= 0 && steps.indexOf(probe) > retry);
+  assert.equal(probe.if, undefined);
+  assert.ok(!probe['continue-on-error']);
+  const dir = mkdtempSync(join(tmpdir(), 'sts-readiness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = `curl() {
+    [[ "\${!#}" == https://sts.kilo-sts.dev/.well-known/jwks.json ]] || return 1
+    printf '%s' "$BODY" > "$RUNNER_TEMP/sts-jwks.json"
+    printf '%s' "$STATUS"
+    return "$EXIT_CODE"
+  }
+  ${probe.run}`;
+  const run = (status, body, exitCode = 0) =>
+    spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+      env: { ...process.env, RUNNER_TEMP: dir, STATUS: status, BODY: body, EXIT_CODE: exitCode },
+    }).status;
+  const healthy = '{"keys":[{"kid":"current","kty":"AKP","alg":"ML-DSA-87","pub":"abc"}]}';
+  const ed25519 = '{"keys":[{},{"kid":"current","kty":"OKP","crv":"Ed25519","x":"abc"}]}';
+  assert.equal(run(200, healthy), 0);
+  assert.equal(run(200, ed25519), 0);
+  assert.notEqual(run(200, healthy, 28), 0);
+  assert.notEqual(run(302, healthy), 0);
+  for (const body of [
+    '',
+    'not json',
+    '{}',
+    '{"keys":[]}',
+    '{"keys":[{}]}',
+    '{"keys":[{"kid":"current"},{"kty":"AKP"}]}',
+    '{"keys":[{"kid":"current","kty":"AKP"}]}',
+    '{"keys":[{"kid":"current","kty":"AKP","alg":"ML-DSA-87","pub":""}]}',
+    '{"keys":[{"kid":"current","kty":"OKP","crv":"Ed25519"}]}',
+    '{"keys":[{"kid":"","kty":"OKP","crv":"Ed25519","x":"abc"}]}',
+    '{"keys":[{"kid":"","kty":"AKP"},{"kid":"current","kty":""}]}',
+    '{"keys":[{"kid":1,"kty":"AKP"},{"kid":"current","kty":1}]}',
+  ]) {
+    assert.notEqual(run(200, body), 0);
   }
 });
 
@@ -6276,6 +6776,7 @@ ${selectStep.run}`,
           GITHUB_STEP_SUMMARY: summaryPath,
           GH_TOKEN: 'dummy',
           REQUESTED_SHA: requestedSha,
+          DEPLOY_GATE_PATH: 'legacy',
           FAKE_RUNS: JSON.stringify({ workflow_runs: runsJson }),
         },
       }
@@ -7267,6 +7768,7 @@ test('deploy-github-app-relay deploys only on relay changes, keyless via WIF, be
   assert.equal(relayJob.needs, 'check-changes');
   assert.equal(relayJob.environment, 'production-github-app-relay');
   assert.deepEqual(relayJob.permissions, {
+    actions: 'read',
     contents: 'read',
     'id-token': 'write',
   });
@@ -7376,6 +7878,7 @@ test('check-deployment-changes sets github_app_relay_changed only for relay sour
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
+          DEPLOY_GATE_PATH: 'legacy',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },
@@ -7658,6 +8161,7 @@ test('check-deployment-changes sets github_egress_changed only for egress source
           GITHUB_STEP_SUMMARY: summaryPath,
           GITHUB_REPOSITORY: 'example/repo',
           WORKFLOW_FILE: 'deploy-production.yml',
+          DEPLOY_GATE_PATH: 'legacy',
           BASE_SHA: baseSha,
           CI_RUNS: ciRuns,
         },

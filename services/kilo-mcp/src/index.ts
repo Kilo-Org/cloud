@@ -168,7 +168,6 @@ import {
   mcpAuthorizationRoute,
   readUtsRequest,
   delegationRefusalResponse,
-  usesOrgPendingInteractions,
   utsConfigured,
   utsChallenge,
   type McpUtsEnv,
@@ -2253,15 +2252,14 @@ function isJsonMediaType(header: string | null): boolean {
 export function resolveUtsStepUpScope(
   path: string,
   input: unknown,
-  auth: ForwardedAuth,
-  orgPendingInteractionsEnabled: boolean
+  auth: ForwardedAuth
 ): string | null {
   if (auth.credential !== 'uts' || auth.catalogScope !== KILO_MCP_CATALOG_READ_SCOPE) {
     return null;
   }
-  // Check the narrow org pending-interactions scope first when enabled so a caller
-  // needing only that read procedure is never steered into broad catalog.invoke.
-  if (orgPendingInteractionsEnabled && path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
+  // Check the narrow org pending-interactions scope first so a caller needing only that read
+  // procedure is never steered into broad catalog.invoke.
+  if (path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
     const pendingRow = utsOrgPendingInteractionsCatalog[path];
     if (!pendingRow) return null;
     const decoded = decodeStringifiedInput(pendingRow.inputSchema, input);
@@ -2583,7 +2581,7 @@ export const apiHandler = {
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
       ...(expectedHostname !== undefined ? { expectedHostname } : {}),
-      requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
+      requireOrgPendingInteractionsConsent: true,
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
       // when the binding is present so a handler built without one (tests)
@@ -2777,14 +2775,12 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       // the legacy org-consent gate never apply to it, and the selected catalog
       // is already the consent's scope. Search still runs its full semantic and
       // telemetry path, and the restricted catalog drops out-of-scope matches.
-      const orgPendingEnabled = usesOrgPendingInteractions(env);
       const expectedHostname = expectedHostnameFromEnv(env);
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
         ...(expectedHostname !== undefined ? { expectedHostname } : {}),
-        resolveStepUpScope: (path, input, callerAuth) =>
-          resolveUtsStepUpScope(path, input, callerAuth, orgPendingEnabled),
+        resolveStepUpScope: resolveUtsStepUpScope,
         semanticCandidates: createSemanticCandidates(env),
         ...(env.SEARCH_RATE_LIMITER ? { searchAllowance: env.SEARCH_RATE_LIMITER } : {}),
         analytics: createMcpAnalytics({ env, ctx }),

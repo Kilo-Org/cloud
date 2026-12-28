@@ -700,12 +700,10 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           <Text variant="muted">{t('profile.providerKeys.viewOnly')}</Text>
         ) : null}
         <View className={BODY_BAND_CLASS}>{body}</View>
-        {scope.kind === 'organization' ? (
-          <ByokKiloCreditsFallbackCard
-            organizationId={scope.organizationId}
-            canEdit={canEditKiloCreditsFallback(role)}
-          />
-        ) : null}
+        <ByokKiloCreditsFallbackCard
+          {...(scope.kind === 'organization' ? { organizationId: scope.organizationId } : {})}
+          canEdit={scope.kind === 'organization' ? canEditKiloCreditsFallback(role) : true}
+        />
       </TabScreenScrollView>
       {dialog}
     </View>

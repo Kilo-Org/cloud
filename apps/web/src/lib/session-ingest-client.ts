@@ -1370,8 +1370,6 @@ export async function invalidateOrganizationSessionAccess(
       variable: 'session ingest invalidate sender',
       label: 'session ingest invalidate',
       request: STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
-      // Unreachable: the invalidate route is `admitSts`-only and has no legacy arm.
-      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );

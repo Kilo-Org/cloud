@@ -450,7 +450,9 @@
         "descriptionDisabled": "Užklausos, kurių negali aptarnauti organizacijos BYOK raktai, narių ChatGPT jungtys ar Claude nuoroda (nustatytas dažnio limitas, išnaudota kvota arba jos nepavyksta), nepavyksta ir grąžinama klaida. Joms niekada nenaudojami organizacijos Kilo kreditai.",
         "scopeNote": "Užklausos modeliams, neturintiems BYOK maršruto, arba kurių raktai ir jungtys atjungti arba visi išjungti, visada naudoja Kilo kreditus. Automatiniai modeliai visada perjungiami į Kilo kreditus.",
         "readOnly": "Šį nustatymą keisti gali tik organizacijos savininkai ir administratoriai.",
-        "loadFailed": "Nepavyko įkelti šio nustatymo."
+        "loadFailed": "Nepavyko įkelti šio nustatymo.",
+        "personalDescriptionEnabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), toliau vykdomos naudojant Kilo nuosavus teikėjus ir nurašomos iš jūsų Kilo kreditų.",
+        "personalDescriptionDisabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), vietoj to užsibaigia klaida. Jūsų Kilo kreditai joms niekada nenaudojami."
       }
     },
     "dataExport": {
@@ -3884,7 +3886,8 @@
       "ownerAuthority": "Tik organizacijos savininkas gali valdyti savininkus.",
       "ownRoleChange": "Negalite pakeisti savo paties vaidmens.",
       "inviteExpired": "Šio kvietimo galiojimas baigėsi.",
-      "inviteAccepted": "Šis kvietimas jau buvo priimtas."
+      "inviteAccepted": "Šis kvietimas jau buvo priimtas.",
+      "childTeamsSummary": "Dukterinės komandos: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Organizacijos nustatymai žiniatinklyje",
@@ -4003,6 +4006,14 @@
       "retryHint": "Bando iš naujo įkelti Kilo Pass būseną.",
       "paidSeat_few": "{{displayCount}} apmokėtos vietos",
       "paidSeat_many": "{{displayCount}} apmokėtos vietos"
+    },
+    "memberChildOrgs": {
+      "description": "Priskirkite šį patronuojančios organizacijos narį dukterinėms komandoms.",
+      "emptyDescription": "Ši organizacija dar neturi dukterinių komandų.",
+      "emptyTitle": "Nėra dukterinių komandų",
+      "permissionDenied": "Dukterines komandas gali valdyti tik organizacijos savininkas, administratorius arba atsiskaitymų administratorius.",
+      "roleInChildTeam": "{{role}} dukterinėje komandoje",
+      "title": "Dukterinės komandos"
     }
   },
   "authErrors": {

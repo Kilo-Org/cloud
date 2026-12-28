@@ -450,7 +450,9 @@
         "descriptionDisabled": "Os pedidos que as chaves BYOK da organização, as ligações ChatGPT dos membros ou a ligação Claude não conseguem satisfazer (limite de taxa, quota esgotada ou falha) falham com um erro. Os créditos Kilo da organização nunca são usados para estes pedidos.",
         "scopeNote": "Os pedidos para modelos sem rota BYOK, ou cujas chaves e ligações estão desligadas ou todas desativadas, usam sempre créditos Kilo. Os modelos automáticos recorrem sempre aos créditos Kilo como alternativa.",
         "readOnly": "Apenas os proprietários e administradores da organização podem alterar esta definição.",
-        "loadFailed": "Não foi possível carregar esta definição."
+        "loadFailed": "Não foi possível carregar esta definição.",
+        "personalDescriptionEnabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) continuam nos próprios provedores da Kilo e são cobrados aos seus créditos Kilo.",
+        "personalDescriptionDisabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) falham com um erro. Os seus créditos Kilo nunca são usados para eles."
       }
     },
     "dataExport": {
@@ -3884,7 +3886,8 @@
       "ownerAuthority": "Apenas um proprietário da organização pode gerenciar proprietários.",
       "ownRoleChange": "Você não pode alterar sua própria função.",
       "inviteExpired": "Este convite expirou.",
-      "inviteAccepted": "Este convite já foi aceito."
+      "inviteAccepted": "Este convite já foi aceito.",
+      "childTeamsSummary": "Equipas subordinadas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Definições da organização na Web",
@@ -4003,6 +4006,14 @@
       "processingNeedsReview": "O processamento requer revisão",
       "retryHint": "Volta a tentar carregar o estado do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} lugares pagos"
+    },
+    "memberChildOrgs": {
+      "description": "Atribuir este membro principal a equipas subordinadas.",
+      "emptyDescription": "Esta organização ainda não tem equipas subordinadas.",
+      "emptyTitle": "Sem equipas subordinadas",
+      "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
+      "roleInChildTeam": "{{role}} na equipa subordinada",
+      "title": "Equipas subordinadas"
     }
   },
   "authErrors": {

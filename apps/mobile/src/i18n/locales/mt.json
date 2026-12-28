@@ -451,7 +451,9 @@
         "descriptionDisabled": "Talbiet li l-keys BYOK tal-organizzazzjoni, il-konnessjonijiet ChatGPT tal-membri jew il-link Claude ma jistgħux iservu (limitat bir-rata, barra mill-kwota, jew qed ifallu) minflok ifallu bi żball. Il-krediti Kilo tal-organizzazzjoni qatt ma jintużaw għalihom.",
         "scopeNote": "Talbiet għal mudelli mingħajr rotta BYOK, jew li l-keys u l-konnessjonijiet tagħhom huma skonnettjati jew kollha mitfija, dejjem jużaw il-krediti Kilo. Il-mudelli awtomatiċi dejjem jerġgħu lura għall-krediti Kilo.",
         "readOnly": "Biss is-sidien u l-amministraturi tal-organizzazzjoni jistgħu jbiddlu dan is-setting.",
-        "loadFailed": "Dan is-setting ma setax jitgħabba."
+        "loadFailed": "Dan is-setting ma setax jitgħabba.",
+        "personalDescriptionEnabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) jkomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-Krediti Kilo tiegħek.",
+        "personalDescriptionDisabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) ifallu b'żball minflok. Il-Krediti Kilo tiegħek qatt ma jintużaw għalihom."
       }
     },
     "dataExport": {
@@ -3952,7 +3954,8 @@
       "ownerAuthority": "Biss min huwa sid tal-organizzazzjoni jista' jamministra lis-sidien.",
       "ownRoleChange": "Ma tistax tibdel ir-rwol tiegħek.",
       "inviteExpired": "Din l-istedina skadiet.",
-      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata."
+      "inviteAccepted": "Din l-istedina diġà ġiet aċċettata.",
+      "childTeamsSummary": "Timijiet sekondarji: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Issettjar tal-organizzazzjoni fuq il-web",
@@ -4073,6 +4076,14 @@
       "paidSeat_two": "{{displayCount}} postijiet imħallsa",
       "paidSeat_few": "{{displayCount}} postijiet imħallsa",
       "paidSeat_many": "{{displayCount}}-il post imħallas"
+    },
+    "memberChildOrgs": {
+      "description": "Assenja dan il-membru prinċipali lit-timijiet sekondarji.",
+      "emptyDescription": "Din l-organizzazzjoni għad m'għandhiex timijiet sekondarji.",
+      "emptyTitle": "L-ebda tim sekondarju",
+      "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
+      "roleInChildTeam": "{{role}} f'tim sekondarju",
+      "title": "Timijiet sekondarji"
     }
   },
   "authErrors": {

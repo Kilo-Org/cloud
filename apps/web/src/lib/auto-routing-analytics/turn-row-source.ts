@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 
+import { usageIdTimestampSql } from '@kilocode/db/manual-request-label-time';
 import { MANUAL_REQUEST_LABEL_STATUS_CODES } from '@kilocode/db/schema';
 import { canonicalOrganizationIdSchema } from '@kilocode/app-shared/organizations';
 import { readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
@@ -192,9 +193,7 @@ export function turnUsageSql(
     LEFT JOIN auto_model am ON am.auto_model_id = r.auto_model_id
     LEFT JOIN manual_request_label_attempts a
       ON a.usage_id = r.usage_id
-      AND a.created_at = to_timestamp(
-        ('x' || replace(left(r.usage_id::text, 13), '-', ''))::bit(48)::bigint / 1000.0
-      )
+      AND a.created_at = ${usageIdTimestampSql(sql`r.usage_id`)}
     LEFT JOIN kilocode_users u ON u.user_numeric_id = a.user_numeric_id
     LEFT JOIN manual_request_labels l
       ON l.request_claim = a.request_claim

@@ -381,7 +381,6 @@ export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIn
       { ...cloudAgentRpcRoute, label: methodLabel },
       {
         waitUntil: p => this.ctx.waitUntil(p),
-        mode: 'enforce',
         expectedCaller: parsedCaller.data.caller,
       }
     );

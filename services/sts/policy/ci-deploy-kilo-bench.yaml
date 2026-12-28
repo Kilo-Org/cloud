@@ -20,9 +20,6 @@ dynamic:
   - grant: cloudflare-deploy
     permissionSet: kilo-bench-deploy
     permissionGroups: # keys from services/sts/src/policy/cloudflare-catalog.json
-      # deploy-prod.yml deploys dashboard and ingest with one token; scriptTags + allowAllScripts
-      # below scope this group to Individual Workers Editor on those two Workers only.
-      - workersScriptsWrite
       # `pnpm exec wrangler d1 migrations apply kilo-bench-prod --remote` (dashboard/package.json).
       - d1Write
       # `r2_buckets` binding (`kilo-bench-prod`) in ingest/wrangler.jsonc.

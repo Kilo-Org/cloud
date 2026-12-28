@@ -54,7 +54,7 @@ import {
 import { getDeployTokenStub } from '../../src/dos/stubs';
 import { InfisicalClient } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import { config, env, fixtureIdentityDigest } from './test-env';
 import {
@@ -93,6 +93,7 @@ import {
   mint,
   revoke,
   routeEvidenceCursor,
+  scriptedClaims,
   sqlInObject,
   sweepRetries,
   sweepState,
@@ -354,6 +355,52 @@ describe('reaper', () => {
         expect(row.grant_fingerprint).toBe(legacyFingerprint);
         expect(state.storage.kv.get(`slot_grant_fingerprint:${row.slot}`)).toBeUndefined();
       });
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
+  it('grandfathers a scoped script token when its unused account-wide Workers Scripts Write group is dropped', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint(scriptedClaims(), '{"script":"bouncer"}')).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    const scripted = authority.policies.get('development', 'ci-deploy-scripted');
+    if (scripted === null) throw new Error('no scripted policy');
+    const grant = scripted.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const dropped: CloudflareDeployGrant = {
+      ...grant,
+      permissionGroups: grant.permissionGroups.filter(group => group.id !== SCRIPTS_GROUP),
+    };
+    const indexFor = (replacement: CloudflareDeployGrant): PolicyIndex => ({
+      ...authority.policies,
+      get: (environment, workload) =>
+        workload === 'ci-deploy-scripted' && environment === 'development'
+          ? { ...scripted, dynamic: [replacement] }
+          : authority.policies.get(environment, workload),
+    });
+    DeployTokenDO.policyIndexOverride = indexFor(dropped);
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      // The account-wide group was never on the scoped token's Cloudflare policies, so dropping
+      // the unused declaration grandfathers its stored fingerprint across rollout.
+      expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+      expect(
+        (await tokenEvents()).filter(event => event.type === 'ai.kilo.sts.deploy_token.revoked')
+      ).toEqual([]);
+      // A real narrowing alongside it still withdraws the token on the next alarm.
+      const narrowed: CloudflareDeployGrant = {
+        ...dropped,
+        permissionGroups: dropped.permissionGroups.filter(group => group.id !== CONTAINERS_GROUP),
+      };
+      DeployTokenDO.policyIndexOverride = indexFor(narrowed);
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+      const revoked = (await tokenEvents()).filter(
+        event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+      );
+      expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { CLOUDFLARE_DEPLOY_PERMISSION_GROUPS, CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
+import { deployTokenPolicies } from '../../src/dos/DeployTokenDO';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
+import { bundleFolder, cloudflareDeployGrant, policyFileProblems } from '../../src/policy/schema';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
 
 // Kilo-Org/kilo-bench's deploy-prod.yml job: one Cloudflare deploy token per run for the dashboard
@@ -81,11 +83,6 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
           grant: 'cloudflare-deploy',
           permissionSet: 'kilo-bench-deploy',
           permissionGroups: [
-            {
-              id: 'e086da7e2179491d91ee5f35b3ca210a',
-              name: 'Workers Scripts Write',
-              scope: 'account',
-            },
             { id: '09b2857d1c31407795e75e3fed8617a1', name: 'D1 Write', scope: 'account' },
             {
               id: 'bf7481a1826f439697cb59a20b22293e',
@@ -123,15 +120,64 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
     expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });
 
+  it('mints the deploy token policies on the pinned Workers only', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
+    if (grant?.scriptTags === undefined) throw new Error('missing bench deploy grant');
+    const account = '1'.repeat(32);
+    expect(
+      deployTokenPolicies(account, grant, {
+        scriptTags: Object.values(grant.scriptTags),
+        pins: CLOUDFLARE_DEPLOY_PINS,
+      })
+    ).toEqual([
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.d1Write.id },
+          { id: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersR2StorageWrite.id },
+        ],
+        resources: { [`com.cloudflare.api.account.${account}`]: '*' },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [{ id: CLOUDFLARE_DEPLOY_PINS.perWorkerScriptsGroup.id }],
+        resources: {
+          [`com.cloudflare.api.account.${account}`]: {
+            [`com.cloudflare.edge.worker.script.${grant.scriptTags['kilo-bench-dashboard']}`]: '*',
+            [`com.cloudflare.edge.worker.script.${grant.scriptTags['kilo-bench-ingest']}`]: '*',
+          },
+        },
+      },
+      {
+        effect: 'allow',
+        permission_groups: [
+          { id: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersRoutesWrite.id },
+          { id: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.zoneRead.id },
+        ],
+        resources: {
+          'com.cloudflare.api.account.zone.9f7103cbcadbe93a052c120f231e8507': '*',
+        },
+      },
+    ]);
+  });
+
   it('refuses account-wide Workers Scripts Write without scriptTags', () => {
     const policy = policyIndex.get('production', WORKLOAD);
     if (policy === null) throw new Error('missing bench deploy policy');
     const grant = policy.dynamic[0];
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('missing deploy grant');
     const { scriptTags: _tags, allowAllScripts: _all, ...unscoped } = grant;
-    expect(policyFileProblems({ ...policy, dynamic: [unscoped] }).join('\n')).toContain(
-      'Workers Scripts Write requires scriptTags'
-    );
+    const accountWideScriptsWrite = {
+      ...unscoped,
+      permissionGroups: [
+        ...unscoped.permissionGroups,
+        CLOUDFLARE_DEPLOY_PERMISSION_GROUPS.workersScriptsWrite,
+      ],
+    };
+    expect(
+      policyFileProblems({ ...policy, dynamic: [accountWideScriptsWrite] }).join('\n')
+    ).toContain('Workers Scripts Write requires scriptTags');
   });
 
   it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {

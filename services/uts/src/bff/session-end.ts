@@ -1,4 +1,9 @@
-import { KILO_WEB_CLIENT_ID, UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_FIRST_PARTY_CLIENTS,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
+} from '@kilocode/uts-contracts';
 import {
   and,
   desc,
@@ -340,7 +345,7 @@ type FamilyRevokeReason = NonNullable<typeof thirdPartyGrantFamilies.$inferSelec
 const activeOidcFamily = and(
   isNull(thirdPartyGrantFamilies.serviceAccountId),
   eq(thirdPartyGrantFamilies.status, 'active'),
-  sql`${thirdPartyGrantFamilies.scopes} && ARRAY['uts:openid', 'uts:openid.email']::text[]`
+  sql`${thirdPartyGrantFamilies.scopes} && ARRAY[${UTS_OPENID_SCOPE}, ${UTS_OPENID_EMAIL_SCOPE}]::text[]`
 );
 
 type ValidBackchannelClient = { uri: string; document: unknown };

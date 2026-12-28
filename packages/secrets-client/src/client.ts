@@ -223,6 +223,44 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     );
   }
 
+  const isSupersededForSuspension = (attempt: Attempt, generation: number): boolean =>
+    generation < identityGeneration ||
+    generation < authoritativeGeneration ||
+    (generation === authoritativeGeneration && attempt.id < authoritativeAttemptId);
+
+  function suspendReadyBundle(attempt: Attempt): void {
+    if (cache.phase !== 'ready') return;
+    cache = {
+      phase: 'denied',
+      error: new SecretUnavailableError('unavailable', {
+        code: 'upstream_unavailable',
+        cause: new PendingIdentityDenialError(),
+      }),
+      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
+      pendingAttempt: attempt,
+    };
+    for (const wake of waiters) wake();
+  }
+
+  function applyDenied(
+    attempt: Attempt,
+    generation: number,
+    error: () => SecretUnavailableError,
+    advanceIdentity: boolean,
+    retryAt?: number
+  ): void {
+    if (isOlderThanAuthoritative(attempt, generation)) {
+      releaseRunningSlot(attempt);
+      return;
+    }
+    if (advanceIdentity && generation >= identityGeneration) identityGeneration = generation + 1;
+    authoritativeAttemptId = attempt.id;
+    authoritativeGeneration = generation;
+    const denied: Cache = { phase: 'denied', error: error() };
+    if (retryAt !== undefined) denied.retryAt = retryAt;
+    cache = denied;
+  }
+
   function releaseRunningSlot(attempt: Attempt): void {
     if (
       (cache.phase === 'cold' || cache.phase === 'ready') &&
@@ -268,13 +306,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * a suspension watermark so older overlapping attempts cannot restore a bundle over it.
    */
   function suspendBundle(attempt: Attempt, generation: number): void {
-    if (
-      generation < identityGeneration ||
-      generation < authoritativeGeneration ||
-      (generation === authoritativeGeneration && attempt.id < authoritativeAttemptId)
-    ) {
-      return;
-    }
+    if (isSupersededForSuspension(attempt, generation)) return;
     if (
       generation > suspendedGeneration ||
       (generation === suspendedGeneration && attempt.id > suspendedAttemptId)
@@ -282,17 +314,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       suspendedGeneration = generation;
       suspendedAttemptId = attempt.id;
     }
-    if (cache.phase !== 'ready') return;
-    cache = {
-      phase: 'denied',
-      error: new SecretUnavailableError('unavailable', {
-        code: 'upstream_unavailable',
-        cause: new PendingIdentityDenialError(),
-      }),
-      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
-      pendingAttempt: attempt,
-    };
-    for (const wake of waiters) wake();
+    suspendReadyBundle(attempt);
   }
 
   /**
@@ -301,25 +323,9 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * when this refusal actually advanced `identityGeneration` (not stale or already superseded).
    */
   function suspendForIdentityRejection(attempt: Attempt, rejectedGeneration: number): boolean {
-    if (
-      rejectedGeneration < identityGeneration ||
-      rejectedGeneration < authoritativeGeneration ||
-      (rejectedGeneration === authoritativeGeneration && attempt.id < authoritativeAttemptId)
-    ) {
-      return false;
-    }
+    if (isSupersededForSuspension(attempt, rejectedGeneration)) return false;
     identityGeneration = rejectedGeneration + 1;
-    if (cache.phase !== 'ready') return true;
-    cache = {
-      phase: 'denied',
-      error: new SecretUnavailableError('unavailable', {
-        code: 'upstream_unavailable',
-        cause: new PendingIdentityDenialError(),
-      }),
-      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
-      pendingAttempt: attempt,
-    };
-    for (const wake of waiters) wake();
+    suspendReadyBundle(attempt);
     return true;
   }
 
@@ -408,48 +414,36 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
         );
         return;
       }
-      case 'denied':
+      case 'denied': {
         // A denial newer than every answer the cache holds wins even when an older attempt's
         // late success already landed; a denial older than the held answer is dropped. A success
         // newer than this denial still replaces it (for identity_rejected, only from a newer
         // identity generation).
-        if (isOlderThanAuthoritative(attempt, generation)) {
-          releaseRunningSlot(attempt);
-          return;
-        }
-        if (outcome.reason === 'identity_rejected' && generation >= identityGeneration) {
-          identityGeneration = generation + 1;
-        }
-        authoritativeAttemptId = attempt.id;
-        authoritativeGeneration = generation;
-        cache =
-          outcome.reason === 'identity_rejected'
-            ? {
-                phase: 'denied',
-                error: new SecretUnavailableError('denied', {
-                  cause: new PendingIdentityDenialError(),
-                }),
-                // Bounded recovery: the refusal may lift when its source drops the token, so a
-                // warm isolate must retry instead of latching offline until restart.
-                retryAt: at + PENDING_DENIAL_RETRY_MS,
-              }
-            : { phase: 'denied', error: new SecretUnavailableError('denied') };
+        const rejected = outcome.reason === 'identity_rejected';
+        applyDenied(
+          attempt,
+          generation,
+          () =>
+            rejected
+              ? new SecretUnavailableError('denied', { cause: new PendingIdentityDenialError() })
+              : new SecretUnavailableError('denied'),
+          rejected,
+          // Bounded recovery: the refusal may lift when its source drops the token, so a
+          // warm isolate must retry instead of latching offline until restart.
+          rejected ? at + PENDING_DENIAL_RETRY_MS : undefined
+        );
         return;
+      }
       case 'pending_denial':
         // The identity source never confirmed the refused token was dropped, so the refusal may
         // lift. Keep the bundle unservable for one backoff, then try again with a fresh identity.
-        if (isOlderThanAuthoritative(attempt, generation)) {
-          releaseRunningSlot(attempt);
-          return;
-        }
-        if (generation >= identityGeneration) identityGeneration = generation + 1;
-        authoritativeAttemptId = attempt.id;
-        authoritativeGeneration = generation;
-        cache = {
-          phase: 'denied',
-          error: outcome.error,
-          retryAt: at + Math.max(PENDING_DENIAL_RETRY_MS, outcome.retryAfterMs),
-        };
+        applyDenied(
+          attempt,
+          generation,
+          () => outcome.error,
+          true,
+          at + Math.max(PENDING_DENIAL_RETRY_MS, outcome.retryAfterMs)
+        );
         return;
       case 'unavailable': {
         const retryAfterSeconds = outcome.result.retryAfterSeconds;

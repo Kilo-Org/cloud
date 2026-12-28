@@ -531,7 +531,8 @@ function EnterpriseModelAccess({
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
-        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-9">
+        {/* Each row's touch target extends outward, to at least 44px, without overlapping the other row. */}
+        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:relative max-sm:*:min-h-9 max-sm:*:after:absolute max-sm:*:after:inset-x-0 max-sm:*:after:-top-2.25 max-sm:*:after:bottom-0 max-sm:*:nth-[n+3]:after:top-0 max-sm:*:nth-[n+3]:after:-bottom-2.25">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
           <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>

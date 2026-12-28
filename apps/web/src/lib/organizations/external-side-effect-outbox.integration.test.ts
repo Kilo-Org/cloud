@@ -1,21 +1,80 @@
 import { randomUUID } from 'node:crypto';
-import { describe, test, expect } from '@jest/globals';
+import { describe, test, expect, jest } from '@jest/globals';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   external_side_effect_outbox,
   organization_invitations,
+  type ExternalSideEffectOutboxRow,
   type NewExternalSideEffectOutboxRow,
 } from '@kilocode/db/schema';
 import {
+  INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS,
   cleanupInviteEmailOutbox,
+  reclaimStaleBotIdentityLinkPurges,
+  reclaimStaleInviteEmails,
+  reclaimStaleKFactoryOrganizationErasures,
+  reclaimStaleWebhookTriggerErasures,
   revokeInviteEmail,
+  type SideEffectOutboxDatabase,
 } from '@kilocode/db/external-side-effect-outbox';
 
 const LIVE_EXPIRES_AT = '2030-01-01T00:00:00.000Z';
 const CLAIMED_AT = '2025-01-02T00:00:00.000Z';
 const NEXT_ATTEMPT_AT = '2025-01-03T00:00:00.000Z';
 const DELIVERED_AT = '2025-01-04T00:00:00.000Z';
+const STALE_WINDOW_MS = INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS;
+const CLOCK_SKEW_MS = 60 * 60 * 1000;
+
+type OutboxOperation = ExternalSideEffectOutboxRow['operation'];
+type OutboxStatus = ExternalSideEffectOutboxRow['status'];
+type ReclaimStaleRows = (
+  database: SideEffectOutboxDatabase
+) => Promise<ExternalSideEffectOutboxRow[]>;
+
+type ReclaimFixtureSpec = {
+  key: string;
+  operation: OutboxOperation;
+  status: OutboxStatus;
+  claimedOffsetFromCutoffMs: number | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  deliveredAt: string | null;
+  lastError: string | null;
+};
+
+const RECLAIM_CASES: ReadonlyArray<{ operation: OutboxOperation; reclaim: ReclaimStaleRows }> = [
+  { operation: 'send_org_invite_email', reclaim: reclaimStaleInviteEmails },
+  { operation: 'purge_bot_identity_links', reclaim: reclaimStaleBotIdentityLinkPurges },
+  { operation: 'purge_webhook_triggers', reclaim: reclaimStaleWebhookTriggerErasures },
+  { operation: 'purge_kfactory_organization', reclaim: reclaimStaleKFactoryOrganizationErasures },
+];
+const OUTBOX_OPERATIONS: OutboxOperation[] = RECLAIM_CASES.map(({ operation }) => operation);
+
+function payloadForOperation(operation: OutboxOperation, invitationId: string) {
+  switch (operation) {
+    case 'send_org_invite_email':
+      return {
+        invitationId,
+        to: `invite-${invitationId}@example.com`,
+        organizationName: 'Test Org',
+        inviterName: 'Test Inviter',
+        acceptInviteUrl: `https://example.com/accept/${invitationId}`,
+      };
+    case 'purge_bot_identity_links':
+      return { userId: randomUUID() };
+    case 'purge_webhook_triggers':
+      return {
+        userId: randomUUID(),
+        personalTriggerIds: [`personal-${invitationId}`],
+        organizationTriggers: [
+          { triggerId: `organization-${invitationId}`, organizationId: randomUUID() },
+        ],
+      };
+    case 'purge_kfactory_organization':
+      return { organizationId: randomUUID() };
+  }
+}
 
 describe('cleanupInviteEmailOutbox operation scoping', () => {
   test('leaves non-invite purge rows unchanged while cleaning up invite rows', async () => {
@@ -712,4 +771,178 @@ describe('revokeInviteEmail', () => {
       if (error !== rollback) throw error;
     }
   });
+});
+
+describe.each(RECLAIM_CASES)('$operation stale reclaim', ({ operation, reclaim }) => {
+  test.each([
+    { label: 'ahead of', offsetMs: CLOCK_SKEW_MS },
+    { label: 'behind', offsetMs: -CLOCK_SKEW_MS },
+  ])(
+    'reclaims stale sending rows on the database clock when the application clock runs $label the database clock',
+    async ({ offsetMs }) => {
+      const realNow = Date.now();
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(realNow + offsetMs);
+      const rollback = new Error('rollback transaction');
+
+      try {
+        await db.transaction(async tx => {
+          await tx.execute(
+            sql`CREATE TEMP TABLE external_side_effect_outbox (LIKE public.external_side_effect_outbox INCLUDING ALL) ON COMMIT DROP`
+          );
+
+          const claimedAtSql = (offsetFromCutoffMs: number) =>
+            sql`now() - (${STALE_WINDOW_MS - offsetFromCutoffMs} * interval '1 millisecond')`;
+
+          const targetFixtures: ReclaimFixtureSpec[] = [
+            {
+              key: 'stale-at-cutoff',
+              operation,
+              status: 'sending',
+              claimedOffsetFromCutoffMs: 0,
+              attempts: 3,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'stale-at-cutoff-error',
+            },
+            {
+              key: 'stale-before-cutoff',
+              operation,
+              status: 'sending',
+              claimedOffsetFromCutoffMs: -60 * 1000,
+              attempts: 4,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'stale-before-cutoff-error',
+            },
+            {
+              key: 'fresh-after-cutoff',
+              operation,
+              status: 'sending',
+              claimedOffsetFromCutoffMs: 1,
+              attempts: 2,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'fresh-after-cutoff-error',
+            },
+            {
+              key: 'sending-null-claim',
+              operation,
+              status: 'sending',
+              claimedOffsetFromCutoffMs: null,
+              attempts: 2,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'sending-null-claim-error',
+            },
+            {
+              key: 'pending-stale-claim',
+              operation,
+              status: 'pending',
+              claimedOffsetFromCutoffMs: 0,
+              attempts: 5,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'pending-stale-claim-error',
+            },
+            {
+              key: 'delivered-stale-claim',
+              operation,
+              status: 'delivered',
+              claimedOffsetFromCutoffMs: 0,
+              attempts: 1,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: DELIVERED_AT,
+              lastError: 'delivered-stale-claim-error',
+            },
+            {
+              key: 'failed-stale-claim',
+              operation,
+              status: 'failed',
+              claimedOffsetFromCutoffMs: 0,
+              attempts: 6,
+              nextAttemptAt: NEXT_ATTEMPT_AT,
+              deliveredAt: null,
+              lastError: 'failed-stale-claim-error',
+            },
+          ];
+
+          const otherOperationFixtures: ReclaimFixtureSpec[] = OUTBOX_OPERATIONS.filter(
+            otherOperation => otherOperation !== operation
+          ).map((otherOperation, index) => ({
+            key: `other-operation-${otherOperation}`,
+            operation: otherOperation,
+            status: 'sending',
+            claimedOffsetFromCutoffMs: -60 * 1000,
+            attempts: index + 1,
+            nextAttemptAt: NEXT_ATTEMPT_AT,
+            deliveredAt: null,
+            lastError: `other-operation-${otherOperation}-error`,
+          }));
+
+          const insertedFixtures: { key: string; id: string }[] = [];
+          for (const fixture of [...targetFixtures, ...otherOperationFixtures]) {
+            const invitationId = randomUUID();
+            const [inserted] = await tx
+              .insert(external_side_effect_outbox)
+              .values({
+                operation: fixture.operation,
+                invitation_id: invitationId,
+                payload: payloadForOperation(fixture.operation, invitationId),
+                status: fixture.status,
+                attempts: fixture.attempts,
+                next_attempt_at: fixture.nextAttemptAt,
+                claimed_at:
+                  fixture.claimedOffsetFromCutoffMs === null
+                    ? null
+                    : claimedAtSql(fixture.claimedOffsetFromCutoffMs),
+                delivered_at: fixture.deliveredAt,
+                last_error: fixture.lastError,
+              })
+              .returning({ id: external_side_effect_outbox.id });
+            if (!inserted) throw new Error('expected inserted outbox fixture row');
+            insertedFixtures.push({ key: fixture.key, id: inserted.id });
+          }
+
+          const beforeRows = await tx
+            .select()
+            .from(external_side_effect_outbox)
+            .orderBy(asc(external_side_effect_outbox.id));
+          expect(beforeRows).toHaveLength(insertedFixtures.length);
+
+          const expectedReclaimedIds = insertedFixtures
+            .filter(({ key }) => key === 'stale-at-cutoff' || key === 'stale-before-cutoff')
+            .map(({ id }) => id)
+            .sort();
+
+          const reclaimed = await reclaim(tx);
+          expect(reclaimed).toHaveLength(expectedReclaimedIds.length);
+          expect(reclaimed.map(row => row.id).sort()).toEqual(expectedReclaimedIds);
+          for (const row of reclaimed) {
+            expect(row.status).toBe('pending');
+            expect(row.claimed_at).toBeNull();
+          }
+
+          const afterRows = await tx.select().from(external_side_effect_outbox);
+          expect(afterRows).toHaveLength(beforeRows.length);
+          const afterById = new Map(afterRows.map(row => [row.id, row]));
+          const expectedReclaimedIdSet = new Set(expectedReclaimedIds);
+          for (const before of beforeRows) {
+            const after = afterById.get(before.id);
+            if (!after) throw new Error('expected outbox fixture row after reclaim');
+            if (expectedReclaimedIdSet.has(before.id)) {
+              expect(after).toEqual({ ...before, status: 'pending', claimed_at: null });
+            } else {
+              expect(after).toEqual(before);
+            }
+          }
+
+          throw rollback;
+        });
+      } catch (error) {
+        if (error !== rollback) throw error;
+      } finally {
+        nowSpy.mockRestore();
+      }
+    }
+  );
 });

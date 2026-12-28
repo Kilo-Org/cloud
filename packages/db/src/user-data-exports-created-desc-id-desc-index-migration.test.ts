@@ -118,6 +118,7 @@ describe('user_data_exports created_at desc id desc index', () => {
       'IDX_user_data_exports_failed_multipart',
       'IDX_user_data_exports_email_lease_expiry',
       INDEX_NAME,
+      'IDX_user_data_exports_ready_pending_email',
     ]);
   });
 

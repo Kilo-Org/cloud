@@ -1,6 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { blockedAtBackfillCandidates } from '@/lib/backfills/blocked-at';
 import { blockedUserPepperBackfillCandidates } from '@/lib/backfills/blocked-user-pepper';
 import {
@@ -34,7 +34,7 @@ export async function countMissingUserBackfills(): Promise<MissingBackfillCounts
     job =>
       sql`(SELECT count(*)::int FROM ${kilocode_users} WHERE ${missingBackfillPredicates[job]}) AS ${sql.raw(BACKFILL_MANIFEST[job].scheduledName)}`
   );
-  const { rows } = await db.execute(sql`SELECT ${sql.join(counts, sql`, `)}`);
+  const { rows } = await readDb.execute(sql`SELECT ${sql.join(counts, sql`, `)}`);
   const row = rows[0] as Record<string, unknown> | undefined;
   const result = {} as MissingBackfillCounts;
 

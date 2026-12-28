@@ -1,7 +1,7 @@
 import { and, count, isNotNull, isNull, not, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { runUserBackfillBatch, type BackfillBatchResult } from '@/lib/backfills/batch';
 
 export const blockedAtBackfillCandidates = and(
@@ -11,7 +11,7 @@ export const blockedAtBackfillCandidates = and(
 );
 
 export async function countMissingBlockedAt(): Promise<number> {
-  const [result] = await db
+  const [result] = await readDb
     .select({ count: count() })
     .from(kilocode_users)
     .where(blockedAtBackfillCandidates);

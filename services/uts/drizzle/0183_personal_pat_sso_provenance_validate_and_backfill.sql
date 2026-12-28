@@ -20,7 +20,7 @@ WHERE pat.gate_pass_id = pass.id
   AND pat.status = 'active'
   AND pat.sso_organization_id IS NULL
   AND pat.sso_connection_id IS NULL;--> statement-breakpoint
--- Backfill active personal PATs minted from a device session whose active refresh grants carry a
+-- Backfill active personal PATs minted from a device session whose refresh grants carry a
 -- single unambiguous non-null WorkOS SSO proof.
 WITH device_sso AS (
   SELECT

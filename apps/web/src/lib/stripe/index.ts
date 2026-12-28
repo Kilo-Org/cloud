@@ -48,10 +48,12 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   ORG_AUTO_TOP_UP_METADATA_TYPE,
   ORG_AUTO_TOP_UP_SETUP_METADATA_TYPE,
+  isAutoTopUpDisputeDisabled,
   parseOrgAutoTopUpThresholdCents,
   STRIPE_CHECKOUT_TOP_UP_METADATA_TYPE,
   SYSTEM_AUTO_TOP_UP_USER_ID,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import { findOrganizationAcceptedDisputeReason } from '@/lib/organizations/organization-auto-top-up-dispute';
 import { findUserByStripeCustomerId } from '@/lib/user';
 import { findOrganizationByStripeCustomerId } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
@@ -1169,6 +1171,18 @@ async function handleOrgAutoTopUpSetup(
       : undefined
   );
 
+  const [existingConfig] = await tx
+    .select({ disabled_reason: auto_top_up_configs.disabled_reason })
+    .from(auto_top_up_configs)
+    .where(eq(auto_top_up_configs.owned_by_organization_id, organizationId))
+    .limit(1);
+  // A dispute accepted before or while the setup charge completed must survive the config upsert
+  // and keep auto-top-up disabled, even if the config row was recreated or deleted meanwhile.
+  const existingDisabledReason = existingConfig?.disabled_reason;
+  const disputeDisabledReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
+    ? existingDisabledReason
+    : await findOrganizationAcceptedDisputeReason(organizationId, tx);
+
   await tx
     .insert(auto_top_up_configs)
     .values({
@@ -1176,7 +1190,7 @@ async function handleOrgAutoTopUpSetup(
       stripe_payment_method_id: paymentMethodId,
       amount_cents: amountCents,
       threshold_cents: thresholdCents,
-      disabled_reason: null,
+      disabled_reason: disputeDisabledReason,
       created_by_user_id: kiloUserId,
     })
     .onConflictDoUpdate({
@@ -1185,7 +1199,7 @@ async function handleOrgAutoTopUpSetup(
         stripe_payment_method_id: paymentMethodId,
         amount_cents: amountCents,
         threshold_cents: thresholdCents,
-        disabled_reason: null,
+        disabled_reason: disputeDisabledReason,
         created_by_user_id: kiloUserId,
       },
       targetWhere: sql`${auto_top_up_configs.owned_by_organization_id} IS NOT NULL`,
@@ -1194,7 +1208,7 @@ async function handleOrgAutoTopUpSetup(
   await tx
     .update(organizations)
     .set({
-      auto_top_up_enabled: true,
+      auto_top_up_enabled: disputeDisabledReason == null,
     })
     .where(eq(organizations.id, organizationId));
 }

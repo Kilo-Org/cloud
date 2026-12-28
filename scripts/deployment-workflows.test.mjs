@@ -2009,6 +2009,9 @@ test('every privileged workflow job admits its source or has a current exemption
                 ].includes(key)
                   ? ['Check reader destination']
                   : []),
+                ...(key === 'uts-production-migrations/migrate'
+                  ? ['Refuse an automatic apply under a production hold']
+                  : []),
                 'Verify main branch',
                 'Authorize pinned deployment operator',
                 'Authorize manual deployment operator',

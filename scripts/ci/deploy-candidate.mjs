@@ -432,6 +432,12 @@ export async function collectEvidence({
       }
       group = confirmed;
     }
+    // A definitive failure settles this position without consulting sibling jobs.
+    const red = group.find(run => BLOCKING_CONCLUSIONS.has(run.conclusion));
+    if (red) {
+      runs.push(red);
+      break;
+    }
     const candidate = sha === null || sha === head;
     for (const run of group) await hydrateRun(get, run, candidate);
     runs.push(...group);

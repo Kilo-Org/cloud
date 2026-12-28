@@ -480,7 +480,11 @@ test('pending and cancelled reruns retain earlier reds for latest and require', 
       });
       const second = run(D, 'cancelled', { id: current.id, run_attempt: 2 });
       const first = run(D, conclusion, { id: current.id });
-      const api = adapter([current, run(C, 'success')], path => {
+      const green = run(C, 'success');
+      const api = adapter([current, green], path => {
+        if (path.endsWith(`/runs/${green.id}/attempts/1/jobs`)) {
+          return { total_count: 2, jobs: green.jobs };
+        }
         if (path.endsWith('/jobs')) return { total_count: 0, jobs: [] };
         if (path.endsWith(`/runs/${current.id}/attempts/2`)) return second;
         assert.ok(path.endsWith(`/runs/${current.id}/attempts/1`));
@@ -491,8 +495,34 @@ test('pending and cancelled reruns retain earlier reds for latest and require', 
         'held'
       );
       assert.equal(admit(C, [], { evidence: await api.collect({ sha: C }) }).kind, 'held');
+      // The exact same older green must pass when no red preceded the replacement.
+      first.conclusion = 'cancelled';
+      assert.equal(admit(C, [], { evidence: await api.collect({ sha: C }) }).kind, 'admitted');
     }
   }
+});
+
+test('a pending retry cannot erase a red even when an older green is proven', () => {
+  const prior = run(D, 'failure');
+  const green = run(C, 'success');
+  for (const status of ['queued', 'in_progress', 'completed']) {
+    const current = run(D, status === 'completed' ? 'cancelled' : null, {
+      status,
+      jobs: [],
+      id: prior.id,
+      run_attempt: 2,
+      previous: prior,
+    });
+    assert.equal(admit(C, [current, green]).kind, 'held');
+    assert.equal(admit(C, [green]).kind, 'admitted');
+  }
+});
+
+test('a same-SHA red settles the window without fetching sibling jobs', async () => {
+  const api = adapter([run(D, 'success'), run(D, 'failure')], () => assert.fail('unneeded jobs'));
+  const collected = await api.collect({ sha: D });
+  assert.equal(admit(D, [], { evidence: collected }).kind, 'held');
+  assert.equal(api.calls.length, 2);
 });
 
 test('a pending rerun cannot authorize from a prior green or mix attempt identities', async () => {

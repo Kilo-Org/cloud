@@ -1,7 +1,11 @@
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { auditEventJson } from '../audit/write';
-import { freshGateStepUp, recentSignInInterval } from '../bff/session-queries';
+import {
+  hasFreshGateStepUpSql,
+  recentSignInInterval,
+  recentSignInSql,
+} from '../bff/session-queries';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
@@ -11,14 +15,12 @@ import {
   gatePasses,
   passkeyCredentials,
   signInMethods,
-  stepUps,
 } from '../db/schema';
 import { bytes, col, dbInputError, requireInputs } from './identity-settlement';
 import { auditSessionGateRefusal, liveBrowserSession } from './passkey/store';
 import { EMAIL_CODE_MAX_ATTEMPTS, RATE_ATTESTATION_DAY_WINDOW } from './rate-limits';
 
 const now = sql<string>`now()`;
-const recent = sql<string>`now() - ${recentSignInInterval}`;
 const yesterday = sql<string>`now() - ${RATE_ATTESTATION_DAY_WINDOW}`;
 const g = gatePasses;
 
@@ -52,18 +54,14 @@ export async function tierBChecks(
   deviceSessionId: string | null
 ): Promise<TierBCheck[] | null> {
   if ((browserSessionId === null) === (deviceSessionId === null)) return null;
-  const hasStepUp = sql<boolean>`exists (select 1 from ${stepUps} where ${freshGateStepUp(
-    accountId,
-    browserSessionId,
-    deviceSessionId
-  )})`;
+  const hasStepUp = hasFreshGateStepUpSql(accountId, browserSessionId, deviceSessionId);
   const b = browserSessions;
   const d = deviceSessions;
   const [row] =
     browserSessionId === null
       ? await tx
           .select({
-            recent: sql<boolean>`${d.provenAuthTime} > ${recent} and ${d.provenAuthTime} <= ${now}`,
+            recent: recentSignInSql(d.provenAuthTime),
             step: hasStepUp,
           })
           .from(d)
@@ -76,7 +74,7 @@ export async function tierBChecks(
           )
       : await tx
           .select({
-            recent: sql<boolean>`${b.tokenHash} is not null and ${b.provenAuthTime} > ${recent} and ${b.provenAuthTime} <= ${now}`,
+            recent: sql<boolean>`${b.tokenHash} is not null and ${recentSignInSql(b.provenAuthTime)}`,
             step: hasStepUp,
           })
           .from(b)

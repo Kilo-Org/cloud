@@ -3,13 +3,13 @@ import {
   UTS_APPS_PAGE_PATH,
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_AUTHORIZE_PATH,
-  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
   type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
   isServiceAccountUserId,
 } from '@kilocode/uts-contracts';
+import { isRecentSignIn } from '../bff/session-queries';
 import { IdentityStoreError } from '../db/client';
 import {
   orgMembershipOf,
@@ -80,9 +80,6 @@ export type ConsentDeps = {
   now?: () => number;
 };
 
-/** Design 5.11: a tier B approval accepts a sign-in this recent, or a passkey step-up. */
-const TIER_B_RECENT_SIGN_IN_MS = UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000;
-
 /** The validated organization a review-only retry (`prompt=consent`) pre-selects in the picker. */
 const RETRY_ORG_PARAM = 'retry_org';
 /** The submitted Service Account selection a review-only retry pre-selects (`__create__` or id). */
@@ -125,16 +122,6 @@ function canonicalServiceAccountRequestUrl(url: URL): string {
   canonical.searchParams.delete('provider');
   canonical.searchParams.sort();
   return canonical.href;
-}
-
-/**
- * Whether allowing needs a passkey step-up first. This mirrors the store's tier B gate
- * (`auth_time > now() - interval '10 minutes' AND auth_time <= now()`): an older sign-in, or one
- * dated in the future, has no recent-sign-in check to satisfy.
- */
-function needsPasskeyStepUp(authTime: Date, nowMs: number): boolean {
-  const age = nowMs - authTime.getTime();
-  return age >= TIER_B_RECENT_SIGN_IN_MS || age < 0;
 }
 
 /** The consent part of the hand-off, for a request of a third-party client with a session. */
@@ -249,7 +236,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     ): Promise<HandoffResult> => {
       try {
         const showPicker = selected === undefined;
-        const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
+        const stale = state === 'gate' || !isRecentSignIn(session.authTime, now());
         const needsOrganizations =
           showPicker && !pending.scopes.some(scope => deps.scopes(scope)?.accountOnly === true);
         let picker: OrganizationPicker | undefined;
@@ -681,7 +668,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             return { status: 'denied' };
           }
           // Check Tier B step-up BEFORE creating a Service Account so a stale session never leaves an orphan row.
-          if (needsPasskeyStepUp(session.authTime, now())) {
+          if (!isRecentSignIn(session.authTime, now())) {
             const hasStepUp = await deps.thirdParty(store =>
               store.hasFreshGateStepUp(session.accountId, session.sessionId)
             );

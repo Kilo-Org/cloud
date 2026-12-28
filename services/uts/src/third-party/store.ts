@@ -24,7 +24,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { freshGateStepUp, subjectNotRevoked } from '../bff/session-queries';
+import { freshGateStepUp, hasFreshGateStepUpSql, subjectNotRevoked } from '../bff/session-queries';
 import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
@@ -706,11 +706,7 @@ function identityStoreThirdPartyWithRunner(
         ) AS last_organization`);
       }
       const gateFresh = input.freshGateStepUp
-        ? sql`EXISTS (
-            SELECT 1
-            FROM ${stepUps}
-            WHERE ${freshGateStepUp(input.accountId, input.browserSessionId)}
-          )`
+        ? hasFreshGateStepUpSql(input.accountId, input.browserSessionId)
         : sql`false`;
       if (input.freshGateStepUp) {
         fields.push(sql`(SELECT fresh FROM gate) AS has_fresh_gate_step_up`);

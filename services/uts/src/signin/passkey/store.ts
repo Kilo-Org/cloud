@@ -8,6 +8,7 @@ import { touchLiveSession } from '../../bff/issuer-session';
 import {
   browserSessionTouchInterval,
   recentSignInInterval,
+  recentSignInSql,
   subjectNotRevoked,
 } from '../../bff/session-queries';
 import { browserSessionProofMatches, type OrgAuthority } from '../../sso-authority/ports';
@@ -112,8 +113,8 @@ export async function liveBrowserSession(
       ssoConnectionId: b.ssoConnectionId,
       ssoOrganizationId: b.ssoOrganizationId,
       selectedSsoActivation: b.selectedSsoActivation,
-      recent: sql<boolean>`${b.authTime} > now() - ${recentSignInInterval} and ${b.authTime} <= now()`,
-      provenRecent: sql<boolean>`(${b.provenAuthTime} > now() - ${recentSignInInterval} and ${b.provenAuthTime} <= now()) is true`,
+      recent: recentSignInSql(b.authTime),
+      provenRecent: sql<boolean>`(${recentSignInSql(b.provenAuthTime)}) is true`,
       refresh: sessionRefresh,
       hasHandle: sql<boolean>`${b.handleHash} is not null`,
     })

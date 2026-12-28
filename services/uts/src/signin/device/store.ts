@@ -1,7 +1,11 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
-import { freshGateStepUp, recentSignInInterval } from '../../bff/session-queries';
+import {
+  freshGateStepUp,
+  hasFreshGateStepUpSql,
+  recentSignInInterval,
+} from '../../bff/session-queries';
 import type { UtsDb } from '../../db/client';
 import {
   accounts,
@@ -115,12 +119,11 @@ async function approvalContext(
   rpId: string
 ): Promise<{ hasPasskey: boolean; hasFreshStepUp: boolean }> {
   const p = passkeyCredentials;
-  const s = stepUps;
   const {
     rows: [context],
   } = await tx.execute<{ has_passkey: boolean; has_fresh_step_up: boolean }>(sql`
     select exists (select 1 from ${p} where ${p.accountId} = ${session.accountId} and ${p.rpId} = ${rpId}) as has_passkey,
-      exists (select 1 from ${s} where ${freshGateStepUp(session.accountId, session.id)}) as has_fresh_step_up
+      ${hasFreshGateStepUpSql(session.accountId, session.id)} as has_fresh_step_up
   `);
   return { hasPasskey: context.has_passkey, hasFreshStepUp: context.has_fresh_step_up };
 }

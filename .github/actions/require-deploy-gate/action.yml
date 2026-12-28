@@ -6,7 +6,7 @@ description: >-
   legacy selector stays authoritative. Trusted-checkout contract: the caller
   first checks out the calling workflow's own main revision (github.sha on
   refs/heads/main, fetch-depth 0) into a side path and invokes this action
-  from that path (uses: $/<path>/.github/actions/require-deploy-gate), never
+  from that path (uses: ./<path>/.github/actions/require-deploy-gate), never
   from the candidate tree, so candidate code cannot alter its own admission
   check. This action verifies that checkout's HEAD equals github.sha before
   running the reader from it. Callers must run on refs/heads/main of

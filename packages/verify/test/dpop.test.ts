@@ -101,6 +101,7 @@ async function signProof(options: {
   iat?: number;
   jti?: string;
   typ?: string;
+  nonce?: string;
 }): Promise<string> {
   const now = options.iat ?? Math.floor(Date.now() / 1000);
   return await new SignJWT({
@@ -109,6 +110,7 @@ async function signProof(options: {
     htu: options.htu ?? TARGET_URL,
     iat: now,
     ...(options.ath !== undefined && options.ath !== null ? { ath: options.ath } : {}),
+    ...(options.nonce !== undefined ? { nonce: options.nonce } : {}),
   })
     .setProtectedHeader({
       alg: options.alg ?? 'ES256',
@@ -165,6 +167,21 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
       ok: false,
       reason: 'dpop_invalid',
     });
+  });
+
+  it('returns an optional server nonce claim for the caller to validate', async () => {
+    const nonce = 'server-nonce';
+    expect(
+      await verifyDpopProof({ proof: await signProof({ nonce }), method: 'POST', url: TARGET_URL })
+    ).toMatchObject({ ok: true, jkt: dpopJkt, nonce });
+
+    const without = await verifyDpopProof({
+      proof: await signProof({}),
+      method: 'POST',
+      url: TARGET_URL,
+    });
+    expect(without).toMatchObject({ ok: true, jkt: dpopJkt });
+    if (without.ok) expect(without).not.toHaveProperty('nonce');
   });
 
   it('enforces cnf.jkt + ath in createVerifier (including live proof check on cache hits)', async () => {

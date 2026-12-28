@@ -584,6 +584,116 @@ describe('Web lifecycle authority outbox', () => {
     );
   });
 
+  it('caps a later window claim at the remaining batch capacity', async () => {
+    const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
+    const blockedSubjects = Array.from({ length: windowSize - 2 }, () => randomUUID());
+    const earlyReadySubjects = [randomUUID(), randomUUID()];
+    const windowReadySubjects = Array.from({ length: WEB_AUTHORITY_BATCH_SIZE - 2 }, () =>
+      randomUUID()
+    );
+    const surplusReadySubjects = [randomUUID(), randomUUID()];
+    fixtureIds.push(
+      ...blockedSubjects,
+      ...earlyReadySubjects,
+      ...windowReadySubjects,
+      ...surplusReadySubjects
+    );
+    const email = { actor, primary_email: 'fixture@example.invalid' };
+    const earlyReadyOperationIds = earlyReadySubjects.map(() => randomUUID());
+    const windowReadyOperationIds = windowReadySubjects.map(() => randomUUID());
+    const surplusReadyOperationIds = surplusReadySubjects.map(() => randomUUID());
+    await db
+      .insert(uts_web_authority_versions)
+      .values([
+        ...blockedSubjects.map(subject => ({ stream: 'user', subject, source_version: 2 })),
+        ...earlyReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        ...windowReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+        ...surplusReadySubjects.map(subject => ({ stream: 'user', subject, source_version: 1 })),
+      ]);
+    await db.insert(uts_web_authority_outbox).values([
+      ...blockedSubjects.flatMap(subject => [
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 1,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() + interval '1 hour'`,
+        },
+        {
+          operation_id: randomUUID(),
+          stream: 'user',
+          subject,
+          source_version: 2,
+          kind: 'email',
+          body: email,
+          due_at: sql`now() - interval '10 minutes'`,
+        },
+      ]),
+      ...earlyReadySubjects.map((subject, index) => ({
+        operation_id: earlyReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '20 minutes'`,
+      })),
+      ...windowReadySubjects.map((subject, index) => ({
+        operation_id: windowReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '5 minutes'`,
+      })),
+      ...surplusReadySubjects.map((subject, index) => ({
+        operation_id: surplusReadyOperationIds[index],
+        stream: 'user',
+        subject,
+        source_version: 1,
+        kind: 'email',
+        body: email,
+        due_at: sql`now() - interval '4 minutes'`,
+      })),
+    ]);
+    const sent: string[] = [];
+    await expect(
+      drainWebAuthority({
+        send: async row => {
+          sent.push(row.operation_id);
+          return { state: 'done' };
+        },
+      })
+    ).resolves.toMatchObject({
+      claimed: WEB_AUTHORITY_BATCH_SIZE,
+      done: WEB_AUTHORITY_BATCH_SIZE,
+    });
+    expect(sent).toHaveLength(WEB_AUTHORITY_BATCH_SIZE);
+    expect(new Set(sent).size).toBe(sent.length);
+    expect(sent).toEqual(
+      expect.arrayContaining([...earlyReadyOperationIds, ...windowReadyOperationIds])
+    );
+    for (const operationId of surplusReadyOperationIds) {
+      expect(sent).not.toContain(operationId);
+    }
+    const surplusRows = await db
+      .select({
+        operation_id: uts_web_authority_outbox.operation_id,
+        lease_id: uts_web_authority_outbox.lease_id,
+        attempts: uts_web_authority_outbox.attempts,
+      })
+      .from(uts_web_authority_outbox)
+      .where(inArray(uts_web_authority_outbox.operation_id, surplusReadyOperationIds))
+      .orderBy(asc(uts_web_authority_outbox.operation_id));
+    expect(surplusRows).toHaveLength(surplusReadyOperationIds.length);
+    for (const row of surplusRows) {
+      expect(row).toMatchObject({ lease_id: null, attempts: 0 });
+    }
+  });
+
   it('advances past a full due window occupied by one subject to claim another subject', async () => {
     const windowSize = WEB_AUTHORITY_BATCH_SIZE * 8;
     const backlogSubject = randomUUID();

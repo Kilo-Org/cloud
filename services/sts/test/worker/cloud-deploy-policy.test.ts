@@ -185,7 +185,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(policyIndex.get('production', 'ci-deploy-cloud-runtime')?.dynamic[0]).toMatchObject({
       maxActive: 1,
       maxPerHour: 30,
-      ttlSeconds: 3600,
+      ttlSeconds: 2700,
     });
   });
 
@@ -889,6 +889,22 @@ dynamic:
       }
     }
   );
+
+  it('caps the account-scoped runtime deploy token TTL to the publish job timeout', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-cloud-runtime');
+    if (policy?.dynamic[0]?.grant !== 'cloudflare-deploy') {
+      throw new Error('missing ci-deploy-cloud-runtime deploy policy');
+    }
+    const grant = policy.dynamic[0];
+    expect(grant.ttlSeconds).toBe(2700);
+    expect(policyFileProblems(policy)).toEqual([]);
+    for (const ttlSeconds of [2701, 3600]) {
+      const raised = { ...policy, dynamic: [{ ...grant, ttlSeconds }] };
+      expect(policyFileProblems(raised).join('\n')).toContain(
+        'ci-deploy-cloud-runtime ttlSeconds is above 2700'
+      );
+    }
+  });
 
   it.each([
     '',

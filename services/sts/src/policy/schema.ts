@@ -25,6 +25,7 @@ import {
   scopeAudience,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
+import { UTS_BOT_TOKEN_MINT_SCOPE, UTS_BOT_TOKEN_MINT_WORKLOADS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
@@ -1533,6 +1534,14 @@ export const PolicySnapshotEntrySchema = z.strictObject({
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
 
 /**
+ * One policy as `RefresherDO` stores it to diff the next policy change against, as STS applies it
+ * in the refresher's environment: an environment's own grants appear merged into the lists, never
+ * as a field, so a rollback's strict parser reads the entry. A policy without token grants leaves
+ * out `audiences` and `scopes`, so its entry keeps the format of the version before token grants.
+ */
+export type PolicySnapshotEntry = z.input<typeof PolicySnapshotEntrySchema>;
+
+/**
  * Dynamic grants (design 6.3): at most one `cloudflare-deploy` and one `db-migration-lease`
  * entry, up to `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries,
  * lifetimes within each grant's ceiling, and each grant only for the identity it was built for.
@@ -2022,6 +2031,17 @@ const CUSTOM_DOMAIN_TTL_CAPS: Readonly<Record<string, number>> = {
   'ci-deploy-uts': 900,
   'ci-deploy-uts-feed': 1500,
 };
+/**
+ * Grants whose Cloudflare permission groups exist only at account scope (`Workers Containers
+ * Write`, `Workers R2 Storage Write`) cap their TTL to the budget the sole allowed workflow job
+ * enforces. `cloud-agent-runtime-publish.yml` bounds its `publish-sts` job to 45 minutes
+ * (`timeout-minutes: 45`), so 2700 seconds covers the whole job: the token is minted after the
+ * job starts. The derived R2 temporary S3 credentials keep their own 1-hour TTL
+ * (`scripts/ci/r2-temp-credentials.sh`).
+ */
+const ACCOUNT_SCOPED_DEPLOY_TTL_CAPS: Readonly<Record<string, number>> = {
+  'ci-deploy-cloud-runtime': 2700,
+};
 const CLOUDFLARE_STS_ZONE = 'kilo-sts.dev';
 /** Only a pinned read-only infrastructure plan can name this zone. No deploy uses it. */
 const CLOUDFLARE_PLAN_ONLY_ZONE = 'pinchbench.com';
@@ -2370,6 +2390,14 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${customDomainMaxTtl}`
     );
   }
+  const accountScopedMaxTtl = Object.hasOwn(ACCOUNT_SCOPED_DEPLOY_TTL_CAPS, policy.workload)
+    ? ACCOUNT_SCOPED_DEPLOY_TTL_CAPS[policy.workload]
+    : undefined;
+  if (accountScopedMaxTtl !== undefined && entry.ttlSeconds > accountScopedMaxTtl) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: ${policy.workload} ttlSeconds is above ${accountScopedMaxTtl}`
+    );
+  }
   for (const group of entry.permissionGroups) {
     if (
       group.id === CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID &&
@@ -2471,6 +2499,14 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
           `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
         );
       }
+    }
+    if (
+      scope === UTS_BOT_TOKEN_MINT_SCOPE &&
+      !UTS_BOT_TOKEN_MINT_WORKLOADS.includes(policy.workload)
+    ) {
+      problems.push(
+        `scope ${scope} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`
+      );
     }
   }
   for (const audience of policy.audiences) {

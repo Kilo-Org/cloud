@@ -293,7 +293,9 @@ export function planCloudAgentParts({
   targetedFiles = [],
   affected = {},
   labels = [],
+  full = false,
 } = {}) {
+  if (full) return fullPlan();
   if (!baseValid) return fullPlan();
 
   if (eventName === 'pull_request') {
@@ -368,6 +370,7 @@ if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--val
   }
 } else if (isMainModule(import.meta.url, process.argv[1])) {
   try {
+    const full = process.argv.includes('--full');
     const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
     const changed = requireLiteralBoolean(
       'CLOUD_AGENT_NEXT_CHANGED',
@@ -385,6 +388,7 @@ if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--val
       eventName,
       own,
       changed,
+      full,
       targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
       targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
       affected: readStdinJson(),

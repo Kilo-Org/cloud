@@ -5,6 +5,10 @@ import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { parsePolicySources } from '../../src/policy/load';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
+import {
+  deriveWorkerSecretPolicyGrants,
+  renderWorkerSecretsModule,
+} from '../../scripts/compile-policies.mjs';
 import { repoRoot, shippedPolicySources } from './repo';
 import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worker-configs';
 
@@ -159,6 +163,16 @@ describe('policy secrets match the reader that serves them', () => {
 
   it('reads at least one canonical lookup, so a parse change cannot make the check vacuous', () => {
     expect(canonicalOf.size).toBeGreaterThan(0);
+  });
+
+  it('keeps the generated worker secret grants in sync with the shipped policy YAML sources', () => {
+    const grants = deriveWorkerSecretPolicyGrants(parsePolicySources(shippedPolicySources()));
+    const expected = renderWorkerSecretsModule(grants);
+    const generated = readFileSync(
+      join(repoRoot, 'packages/sts-contracts/src/worker-secrets.generated.ts'),
+      'utf8'
+    );
+    expect(generated).toBe(expected);
   });
 
   it('registers cloudflare-webhook-agent-ingest with its reader bindings and canonical lookup', () => {

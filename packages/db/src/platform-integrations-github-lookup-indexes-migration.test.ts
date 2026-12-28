@@ -94,11 +94,11 @@ describe('platform_integrations github lookup indexes', () => {
 
   it('chains the journal and snapshot and has no pending schema diff', async () => {
     const journal = readMigrationJournal();
-    const latest = journal.entries.at(-1);
-    const previous = journal.entries.at(-2);
-    expect(latest).toMatchObject({ idx: 605, tag: MIGRATION_TAG });
+    const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
+    expect(entry).toMatchObject({ idx: 605, tag: MIGRATION_TAG });
+    const previous = journal.entries.find(candidate => candidate.idx === (entry?.idx ?? 0) - 1);
     expect(previous).toMatchObject({ idx: 604 });
-    expect(latest?.when).toBeGreaterThan(previous?.when ?? 0);
+    expect(entry?.when).toBeGreaterThan(previous?.when ?? 0);
 
     const snapshot = readSnapshot(605);
     expect(snapshot.id).toBe('00000000-0000-4000-8000-000000000605');

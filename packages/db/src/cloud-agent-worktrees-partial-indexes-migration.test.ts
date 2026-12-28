@@ -191,6 +191,8 @@ describe('cloud_agent_worktrees partial indexes migration', () => {
       'IDX_cloud_agent_worktrees_folder_id',
       'IDX_cloud_agent_worktrees_parent_worktree_id',
       'IDX_cloud_agent_worktrees_git_url_branch',
+      'IDX_cloud_agent_worktrees_org_git_url_branch_live',
+      'IDX_cloud_agent_worktrees_user_git_url_branch_live',
     ]);
   });
 

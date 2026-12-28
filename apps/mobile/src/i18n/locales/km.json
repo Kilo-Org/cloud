@@ -5595,5 +5595,20 @@
       "disconnectAll": "ផ្ដាច់ការតភ្ជាប់ទាំងអស់",
       "sessions": "សេសសុន SSH"
     }
+  },
+  "support": {
+    "title": "គាំទ្រ",
+    "helpDescription": "ត្រូវការជំនួយ មានសំណើមុខងារ ឬចង់ជជែក? ផ្ញើអ៊ីមែលមកយើង ហើយយើងនឹងឆ្លើយតបទៅអ្នកវិញ។",
+    "email": "គាំទ្រតាមអ៊ីមែល",
+    "emailAddress": "ទាក់ទងយើងតាម {{email}}",
+    "installTitle": "ដំឡើង Kilo",
+    "desktop": "ទាញយក Kilo Desktop",
+    "desktopSubtitle": "ទាញយកដោយឥតគិតថ្លៃសម្រាប់ macOS, Windows និង Linux។",
+    "vscode": "ផ្នែកបន្ថែម VS Code",
+    "vscodeSubtitle": "ដំឡើងផ្នែកបន្ថែម Kilo Code ពីផ្សារទំនើប។",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
+    "cliSubtitle": "ដំឡើង Kilo CLI។",
+    "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
   }
 }

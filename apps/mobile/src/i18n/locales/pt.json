@@ -5870,5 +5870,20 @@
       "disconnectAll": "Desligar todas",
       "sessions": "Sessões SSH"
     }
+  },
+  "support": {
+    "title": "Suporte",
+    "helpDescription": "Precisa de ajuda, tem uma sugestão de recurso ou quer conversar? Envie-nos um e-mail e responderemos.",
+    "email": "Suporte por e-mail",
+    "emailAddress": "Entre em contato conosco em {{email}}",
+    "installTitle": "Instalar Kilo",
+    "desktop": "Baixar Kilo Desktop",
+    "desktopSubtitle": "Download gratuito para macOS, Windows e Linux.",
+    "vscode": "Extensão do VS Code",
+    "vscodeSubtitle": "Instale a extensão Kilo Code no marketplace.",
+    "jetbrains": "IDEs JetBrains",
+    "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
+    "cliSubtitle": "Instale o Kilo CLI.",
+    "allOptions": "Ver todas as opções de instalação"
   }
 }

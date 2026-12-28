@@ -5682,5 +5682,20 @@
       "disconnectAll": "Hunda walqunnamtii addaan kuti",
       "sessions": "Turtiiwwan SSH"
     }
+  },
+  "support": {
+    "title": "Deeggarsa",
+    "helpDescription": "Gargaarsa barbaachisa, iyyata amalaa qabda, yookiin waliin haasa'uu barbaadda? Imeelii nuuf ergi, nuti siif deebina.",
+    "email": "Imeelii deeggarsaa",
+    "emailAddress": "Nu qunnami {{email}}",
+    "installTitle": "Kilo galchi",
+    "desktop": "Kilo Desktop buufadhu",
+    "desktopSubtitle": "macOS, Windows, fi Linux irratti buufachuuf bilisa.",
+    "vscode": "VS Code ekisteenshinii",
+    "vscodeSubtitle": "Kilo Code ekisteenshinii marketplace irraa galchi.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
+    "cliSubtitle": "Kilo CLI galchi.",
+    "allOptions": "Filannoowwan galchii hunda ilaali"
   }
 }

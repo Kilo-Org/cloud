@@ -5682,5 +5682,20 @@
       "disconnectAll": "Wetekina katoa",
       "sessions": "Ngā wātū SSH"
     }
+  },
+  "support": {
+    "title": "Tautoko",
+    "helpDescription": "Kei te hiahia āwhina, he tono āhuatanga rānei, kei te hiahia kōrero rānei? Īmēra mai, ka whakahoki atu mātou ki a koe.",
+    "email": "Īmēra tautoko",
+    "emailAddress": "Whakapā mai ki {{email}}",
+    "installTitle": "Tāuta Kilo",
+    "desktop": "Tikiake Kilo Desktop",
+    "desktopSubtitle": "He kore utu te tikiake mō macOS, Windows, me Linux.",
+    "vscode": "Tāpiritanga VS Code",
+    "vscodeSubtitle": "Tāuta te tāpiritanga Kilo Code mai i te mākete.",
+    "jetbrains": "Ngā IDE JetBrains",
+    "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
+    "cliSubtitle": "Tāuta te Kilo CLI.",
+    "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
   }
 }

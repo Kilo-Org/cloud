@@ -5682,5 +5682,20 @@
       "disconnectAll": "Katkesta kõik ühendused",
       "sessions": "SSH seansid"
     }
+  },
+  "support": {
+    "title": "Tugi",
+    "helpDescription": "Vajad abi, on funktsioonisoov või tahad vestelda? Saada meile e-kiri ja me võtame sinuga ühendust.",
+    "email": "E-posti tugi",
+    "emailAddress": "Võta meiega ühendust: {{email}}",
+    "installTitle": "Paigalda Kilo",
+    "desktop": "Laadi alla Kilo Desktop",
+    "desktopSubtitle": "Tasuta allalaadimiseks macOS-ile, Windowsile ja Linuxile.",
+    "vscode": "VS Code'i laiendus",
+    "vscodeSubtitle": "Paigalda Kilo Code'i laiendus turuplatsilt.",
+    "jetbrains": "JetBrainsi IDE-d",
+    "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
+    "cliSubtitle": "Paigalda Kilo CLI.",
+    "allOptions": "Vaata kõiki paigaldusvalikuid"
   }
 }

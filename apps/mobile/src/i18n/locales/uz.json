@@ -5682,5 +5682,20 @@
       "disconnectAll": "Barchasini uzish",
       "sessions": "SSH sessiyalari"
     }
+  },
+  "support": {
+    "title": "Yordam",
+    "helpDescription": "Yordam kerakmi, funksiya so'rovingiz bormi yoki suhbatlashmoqchimisiz? Bizga email yozing, biz sizga javob beramiz.",
+    "email": "Email orqali yordam",
+    "emailAddress": "Biz bilan {{email}} orqali bog'laning",
+    "installTitle": "Kilo'ni o'rnatish",
+    "desktop": "Kilo Desktop'ni yuklab olish",
+    "desktopSubtitle": "macOS, Windows va Linux uchun yuklab olish bepul.",
+    "vscode": "VS Code kengaytmasi",
+    "vscodeSubtitle": "Kilo Code kengaytmasini marketplace'dan o'rnating.",
+    "jetbrains": "JetBrains IDE'lari",
+    "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
+    "cliSubtitle": "Kilo CLI'ni o'rnating.",
+    "allOptions": "Barcha o'rnatish variantlarini ko'rish"
   }
 }

@@ -5682,5 +5682,20 @@
       "disconnectAll": "Dekonekte tout",
       "sessions": "Sesyon SSH"
     }
+  },
+  "support": {
+    "title": "Sipò",
+    "helpDescription": "Bezwen èd, gen yon demand pou yon fonksyonalite, oswa vle pale? Voye yon imèl ba nou epi n ap reponn ou.",
+    "email": "Sipò pa imèl",
+    "emailAddress": "Kontakte nou nan {{email}}",
+    "installTitle": "Enstale Kilo",
+    "desktop": "Telechaje Kilo Desktop",
+    "desktopSubtitle": "Gratis pou telechaje pou macOS, Windows, ak Linux.",
+    "vscode": "Ekstansyon VS Code",
+    "vscodeSubtitle": "Enstale ekstansyon Kilo Code a soti nan marketplace la.",
+    "jetbrains": "IDE JetBrains yo",
+    "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
+    "cliSubtitle": "Enstale Kilo CLI a.",
+    "allOptions": "Wè tout opsyon enstalasyon yo"
   }
 }

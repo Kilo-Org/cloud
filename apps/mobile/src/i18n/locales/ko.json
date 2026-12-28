@@ -5593,5 +5593,20 @@
       "disconnectAll": "모두 연결 끊기",
       "sessions": "SSH 세션"
     }
+  },
+  "support": {
+    "title": "지원",
+    "helpDescription": "도움이 필요하거나 기능 요청이 있거나 대화하고 싶으신가요? 이메일을 보내 주시면 답변드리겠습니다.",
+    "email": "이메일 지원",
+    "emailAddress": "{{email}}로 문의하세요",
+    "installTitle": "Kilo 설치",
+    "desktop": "Kilo Desktop 다운로드",
+    "desktopSubtitle": "macOS, Windows, Linux용 무료 다운로드.",
+    "vscode": "VS Code 확장",
+    "vscodeSubtitle": "마켓플레이스에서 Kilo Code 확장을 설치하세요.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
+    "cliSubtitle": "Kilo CLI를 설치하세요.",
+    "allOptions": "모든 설치 옵션 보기"
   }
 }

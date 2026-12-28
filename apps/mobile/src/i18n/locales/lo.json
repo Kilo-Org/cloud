@@ -5599,5 +5599,20 @@
       "disconnectAll": "ຕັດການເຊື່ອມຕໍ່ທັງໝົດ",
       "sessions": "ເຊສຊັນ SSH"
     }
+  },
+  "support": {
+    "title": "ການຊ່ວຍເຫຼືອ",
+    "helpDescription": "ຕ້ອງການຄວາມຊ່ວຍເຫຼືອ, ມີຄຳຮ້ອງຂໍຄຸນສົມບັດ, ຫຼືຕ້ອງການສົນທະນາບໍ? ສົ່ງອີເມວຫາພວກເຮົາ ແລະພວກເຮົາຈະຕອບກັບທ່ານ.",
+    "email": "ອີເມວສະໜັບສະໜູນ",
+    "emailAddress": "ຕິດຕໍ່ພວກເຮົາທີ່ {{email}}",
+    "installTitle": "ຕິດຕັ້ງ Kilo",
+    "desktop": "ດາວໂຫຼດ Kilo Desktop",
+    "desktopSubtitle": "ດາວໂຫຼດໄດ້ຟຣີສຳລັບ macOS, Windows, ແລະ Linux.",
+    "vscode": "ສ່ວນຂະຫຍາຍ VS Code",
+    "vscodeSubtitle": "ຕິດຕັ້ງສ່ວນຂະຫຍາຍ Kilo Code ຈາກມາກເກັດ.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code ສຳລັບ JetBrains IDEs.",
+    "cliSubtitle": "ຕິດຕັ້ງ Kilo CLI.",
+    "allOptions": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
   }
 }

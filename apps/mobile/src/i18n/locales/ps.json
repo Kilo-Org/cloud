@@ -5682,5 +5682,20 @@
       "disconnectAll": "ټول پرې کړئ",
       "sessions": "SSH سیشنونه"
     }
+  },
+  "support": {
+    "title": "ملاتړ",
+    "helpDescription": "مرستې ته اړتیا لرئ، د ځانګړتیا غوښتنه لرئ، یا غواړئ خبرې وکړئ؟ موږ ته ایمیل راولېږئ او موږ به تاسو ته ځواب درکړو.",
+    "email": "ملاتړ ته ایمیل",
+    "emailAddress": "موږ سره په {{email}} اړیکه ونیسئ",
+    "installTitle": "Kilo نصب کړئ",
+    "desktop": "Kilo Desktop ډاونلوډ کړئ",
+    "desktopSubtitle": "د macOS، Windows، او Linux لپاره ډاونلوډ وړیا دی.",
+    "vscode": "VS Code ایکسټینشن",
+    "vscodeSubtitle": "د Kilo Code ایکسټینشن له مارکیټ پلیس څخه نصب کړئ.",
+    "jetbrains": "JetBrains IDEs",
+    "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
+    "cliSubtitle": "Kilo CLI نصب کړئ.",
+    "allOptions": "د نصب ټول اختیارونه وګورئ"
   }
 }

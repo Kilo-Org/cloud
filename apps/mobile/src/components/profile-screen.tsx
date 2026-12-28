@@ -11,6 +11,7 @@ import {
   Building2,
   GitMerge,
   GitPullRequest,
+  HelpCircle,
   KeyRound,
   LineChart,
   Lock,
@@ -167,6 +168,7 @@ const PROFILE_SETTING_SECTIONS = {
       agentBriefing: defineSetting('profile.agentBriefing', 'agentBriefing.title'),
       tutorial: defineSetting('profile.tutorial', 'tour.tutorialLabel'),
       changelog: defineSetting('profile.changelog', 'profile.changelog'),
+      support: defineSetting('profile.support', 'support.title'),
     },
   },
   integrations: {
@@ -718,6 +720,16 @@ export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetPro
                     hue="sage"
                     onPress={() => {
                       router.push('/(app)/changelog' as Href);
+                    }}
+                  />
+                </SettingsTarget>
+                <SettingsTarget item={PROFILE_SETTINGS.support}>
+                  <ConfigureRow
+                    icon={HelpCircle}
+                    title={t(PROFILE_SETTINGS.support.label)}
+                    hue="sage"
+                    onPress={() => {
+                      router.push('/(app)/(tabs)/(3_profile)/support' as Href);
                     }}
                   />
                 </SettingsTarget>

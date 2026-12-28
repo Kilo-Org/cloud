@@ -5964,5 +5964,20 @@
       "disconnectAll": "Dícheangail uile",
       "sessions": "Seisiúin SSH"
     }
+  },
+  "support": {
+    "title": "Tacaíocht",
+    "helpDescription": "An bhfuil cabhair uait, an bhfuil iarratas gné agat, nó ar mhaith leat comhrá? Seol ríomhphost chugainn agus freagróimid thú.",
+    "email": "Ríomhphost chuig tacaíocht",
+    "emailAddress": "Déan teagmháil linn ag {{email}}",
+    "installTitle": "Suiteáil Kilo",
+    "desktop": "Íoslódáil Kilo Desktop",
+    "desktopSubtitle": "Saor in aisce le híoslódáil do macOS, Windows, agus Linux.",
+    "vscode": "Eisínteacht VS Code",
+    "vscodeSubtitle": "Suiteáil eisínteacht Kilo Code ón margadh.",
+    "jetbrains": "IDEanna JetBrains",
+    "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
+    "cliSubtitle": "Suiteáil Kilo CLI.",
+    "allOptions": "Féach ar gach rogha suiteála"
   }
 }

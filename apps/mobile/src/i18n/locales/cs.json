@@ -5870,5 +5870,20 @@
       "disconnectAll": "Odpojit vše",
       "sessions": "Relace SSH"
     }
+  },
+  "support": {
+    "title": "Podpora",
+    "helpDescription": "Potřebujete pomoc, máte nápad na novou funkci nebo si chcete popovídat? Napište nám e-mailem a ozveme se vám.",
+    "email": "E-mailová podpora",
+    "emailAddress": "Kontaktujte nás na {{email}}",
+    "installTitle": "Nainstalovat Kilo",
+    "desktop": "Stáhnout Kilo Desktop",
+    "desktopSubtitle": "Ke stažení zdarma pro macOS, Windows a Linux.",
+    "vscode": "Rozšíření pro VS Code",
+    "vscodeSubtitle": "Nainstalujte rozšíření Kilo Code z marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code pro IDE JetBrains.",
+    "cliSubtitle": "Nainstalujte Kilo CLI.",
+    "allOptions": "Zobrazit všechny možnosti instalace"
   }
 }

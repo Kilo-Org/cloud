@@ -5776,5 +5776,20 @@
       "disconnectAll": "Prekini sve veze",
       "sessions": "SSH sesije"
     }
+  },
+  "support": {
+    "title": "Podrška",
+    "helpDescription": "Potrebna vam je pomoć, imate predlog za novu funkciju ili želite da popričate? Pošaljite nam imejl i javićemo vam se.",
+    "email": "Podrška putem imejla",
+    "emailAddress": "Kontaktirajte nas na {{email}}",
+    "installTitle": "Instalirajte Kilo",
+    "desktop": "Preuzmite Kilo Desktop",
+    "desktopSubtitle": "Besplatno preuzimanje za macOS, Windows i Linux.",
+    "vscode": "Ekstenzija za VS Code",
+    "vscodeSubtitle": "Instalirajte ekstenziju Kilo Code iz prodavnice.",
+    "jetbrains": "JetBrains IDE-ovi",
+    "jetbrainsSubtitle": "Instalirajte Kilo Code dodatak za JetBrains IDE-ove.",
+    "cliSubtitle": "Instalirajte Kilo CLI.",
+    "allOptions": "Pogledajte sve opcije instalacije"
   }
 }

@@ -5964,5 +5964,20 @@
       "disconnectAll": "Skonnettja kollha",
       "sessions": "Sessjonijiet SSH"
     }
+  },
+  "support": {
+    "title": "Appoġġ",
+    "helpDescription": "Għandek bżonn għajnuna, għandek talba għal karatteristika, jew tixtieq tpaċpaċ? Ibgħatilna email u se nerġgħu nikkuntattjawk.",
+    "email": "Ibgħat email lill-appoġġ",
+    "emailAddress": "Ikkuntattjana fuq {{email}}",
+    "installTitle": "Installa Kilo",
+    "desktop": "Niżżel Kilo Desktop",
+    "desktopSubtitle": "B'xejn biex tniżżel għal macOS, Windows, u Linux.",
+    "vscode": "Estensjoni VS Code",
+    "vscodeSubtitle": "Installa l-estensjoni Kilo Code mill-marketplace.",
+    "jetbrains": "IDEs ta' JetBrains",
+    "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
+    "cliSubtitle": "Installa l-Kilo CLI.",
+    "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
   }
 }

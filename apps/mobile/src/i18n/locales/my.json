@@ -5600,5 +5600,20 @@
       "disconnectAll": "အားလုံး ချိတ်ဆက်မှု ဖြတ်ပါ",
       "sessions": "SSH ဆက်ရှင်များ"
     }
+  },
+  "support": {
+    "title": "ပံ့ပိုးမှု",
+    "helpDescription": "အကူအညီလိုပါသလား၊ အင်္ဂါရပ်တစ်ခု တောင်းဆိုလိုပါသလား၊ ဒါမှမဟုတ် စကားပြောလိုပါသလား။ ကျွန်ုပ်တို့ထံ အီးမေးလ်ပို့ပါ၊ ကျွန်ုပ်တို့ ပြန်လည်ဆက်သွယ်ပေးပါမည်။",
+    "email": "ပံ့ပိုးမှုအဖွဲ့ထံ အီးမေးလ်ပို့ရန်",
+    "emailAddress": "ကျွန်ုပ်တို့ကို {{email}} မှတစ်ဆင့် ဆက်သွယ်ပါ",
+    "installTitle": "Kilo ကို ထည့်သွင်းပါ",
+    "desktop": "Kilo Desktop ကို ဒေါင်းလုဒ်လုပ်ပါ",
+    "desktopSubtitle": "macOS၊ Windows နှင့် Linux အတွက် အခမဲ့ ဒေါင်းလုဒ်လုပ်နိုင်သည်။",
+    "vscode": "VS Code တိုးချဲ့မှု",
+    "vscodeSubtitle": "Marketplace မှ Kilo Code တိုးချဲ့မှုကို ထည့်သွင်းပါ။",
+    "jetbrains": "JetBrains IDE များ",
+    "jetbrainsSubtitle": "JetBrains IDE များအတွက် Kilo Code ပလပ်ဂင်ကို ထည့်သွင်းပါ။",
+    "cliSubtitle": "Kilo CLI ကို ထည့်သွင်းပါ။",
+    "allOptions": "ထည့်သွင်းမှု ရွေးချယ်စရာအားလုံးကို ကြည့်ပါ"
   }
 }

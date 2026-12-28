@@ -5682,5 +5682,20 @@
       "disconnectAll": "Idiskonekta lahat",
       "sessions": "Mga sesyon ng SSH"
     }
+  },
+  "support": {
+    "title": "Suporta",
+    "helpDescription": "Kailangan mo ba ng tulong, may feature request, o gusto mo bang mag-chat? I-email kami at babalikan ka namin.",
+    "email": "I-email ang suporta",
+    "emailAddress": "Makipag-ugnayan sa amin sa {{email}}",
+    "installTitle": "I-install ang Kilo",
+    "desktop": "I-download ang Kilo Desktop",
+    "desktopSubtitle": "Libreng i-download para sa macOS, Windows, at Linux.",
+    "vscode": "Extension ng VS Code",
+    "vscodeSubtitle": "I-install ang extension ng Kilo Code mula sa marketplace.",
+    "jetbrains": "Mga JetBrains IDE",
+    "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
+    "cliSubtitle": "I-install ang Kilo CLI.",
+    "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
   }
 }

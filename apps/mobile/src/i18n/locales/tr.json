@@ -5682,5 +5682,20 @@
       "disconnectAll": "Tüm bağlantıları kes",
       "sessions": "SSH oturumları"
     }
+  },
+  "support": {
+    "title": "Destek",
+    "helpDescription": "Yardıma mı ihtiyacınız var, özellik isteğiniz mi var ya da sohbet etmek mi istiyorsunuz? Bize e-posta gönderin, size geri dönüş yapalım.",
+    "email": "Destek ekibine e-posta gönder",
+    "emailAddress": "Bize {{email}} adresinden ulaşın",
+    "installTitle": "Kilo'yu Yükle",
+    "desktop": "Kilo Desktop'ı İndir",
+    "desktopSubtitle": "macOS, Windows ve Linux için ücretsiz indirin.",
+    "vscode": "VS Code uzantısı",
+    "vscodeSubtitle": "Kilo Code uzantısını marketten yükleyin.",
+    "jetbrains": "JetBrains IDE'leri",
+    "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
+    "cliSubtitle": "Kilo CLI'yı yükleyin.",
+    "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
   }
 }

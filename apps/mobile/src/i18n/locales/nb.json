@@ -5682,5 +5682,20 @@
       "disconnectAll": "Koble fra alle",
       "sessions": "SSH-økter"
     }
+  },
+  "support": {
+    "title": "Støtte",
+    "helpDescription": "Trenger du hjelp, har du et funksjonsønske, eller vil du bare slå av en prat? Send oss en e-post, så kommer vi tilbake til deg.",
+    "email": "E-postsupport",
+    "emailAddress": "Kontakt oss på {{email}}",
+    "installTitle": "Installer Kilo",
+    "desktop": "Last ned Kilo Desktop",
+    "desktopSubtitle": "Gratis nedlasting for macOS, Windows og Linux.",
+    "vscode": "VS Code-utvidelse",
+    "vscodeSubtitle": "Installer Kilo Code-utvidelsen fra markedsplassen.",
+    "jetbrains": "JetBrains IDE-er",
+    "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
+    "cliSubtitle": "Installer Kilo CLI.",
+    "allOptions": "Se alle installasjonsalternativer"
   }
 }

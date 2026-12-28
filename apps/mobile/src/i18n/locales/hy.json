@@ -5682,5 +5682,20 @@
       "disconnectAll": "Անջատել բոլորը",
       "sessions": "SSH սեսիաներ"
     }
+  },
+  "support": {
+    "title": "Աջակցություն",
+    "helpDescription": "Օգնության կարիք ունե՞ք, գործառույթի առաջարկ ունե՞ք, թե՞ ցանկանում եք զրուցել։ Գրեք մեզ էլ. փոստով, և մենք կպատասխանենք ձեզ։",
+    "email": "Էլ. փոստով աջակցություն",
+    "emailAddress": "Կապվեք մեզ հետ՝ {{email}}",
+    "installTitle": "Տեղադրել Kilo",
+    "desktop": "Ներբեռնել Kilo Desktop",
+    "desktopSubtitle": "Անվճար է ներբեռնել macOS, Windows և Linux համակարգերի համար։",
+    "vscode": "VS Code ընդլայնում",
+    "vscodeSubtitle": "Տեղադրեք Kilo Code ընդլայնումը մարկետփլեյսից։",
+    "jetbrains": "JetBrains IDE-ներ",
+    "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը JetBrains IDE-ների համար։",
+    "cliSubtitle": "Տեղադրեք Kilo CLI-ն։",
+    "allOptions": "Դիտել տեղադրման բոլոր տարբերակները"
   }
 }

@@ -5682,5 +5682,20 @@
       "disconnectAll": "Бүгдийг салгах",
       "sessions": "SSH сессүүд"
     }
+  },
+  "support": {
+    "title": "Тусламж",
+    "helpDescription": "Тусламж хэрэгтэй юу, шинэ боломжийн хүсэлт гаргах эсвэл харилцахыг хүсч байна уу? Бидэн рүү имэйл илгээгээрэй, бид танд хариулах болно.",
+    "email": "Имэйлээр тусламж авах",
+    "emailAddress": "Бидэнтэй {{email}} хаягаар холбогдоорой",
+    "installTitle": "Kilo суулгах",
+    "desktop": "Kilo Desktop татах",
+    "desktopSubtitle": "macOS, Windows, Linux-д үнэгүй татаж авах боломжтой.",
+    "vscode": "VS Code өргөтгөл",
+    "vscodeSubtitle": "Kilo Code өргөтгөлийг маркетплейсээс суулгана уу.",
+    "jetbrains": "JetBrains IDE-үүд",
+    "jetbrainsSubtitle": "JetBrains IDE-д зориулсан Kilo Code плагиныг суулгана уу.",
+    "cliSubtitle": "Kilo CLI суулгана уу.",
+    "allOptions": "Бүх суулгах сонголтыг харах"
   }
 }

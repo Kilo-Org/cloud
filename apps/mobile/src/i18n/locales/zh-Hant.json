@@ -5595,5 +5595,20 @@
       "disconnectAll": "全部中斷連線",
       "sessions": "SSH 工作階段"
     }
+  },
+  "support": {
+    "title": "支援",
+    "helpDescription": "需要協助、有功能請求，或想聊聊嗎？寄電子郵件給我們，我們會回覆你。",
+    "email": "寄電子郵件給支援",
+    "emailAddress": "請透過 {{email}} 聯絡我們",
+    "installTitle": "安裝 Kilo",
+    "desktop": "下載 Kilo Desktop",
+    "desktopSubtitle": "可免費下載，適用於 macOS、Windows 和 Linux。",
+    "vscode": "VS Code 擴充功能",
+    "vscodeSubtitle": "從市集安裝 Kilo Code 擴充功能。",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
+    "cliSubtitle": "安裝 Kilo CLI。",
+    "allOptions": "查看所有安裝選項"
   }
 }

@@ -5682,5 +5682,20 @@
       "disconnectAll": "ყველას გათიშვა",
       "sessions": "SSH სესიები"
     }
+  },
+  "support": {
+    "title": "მხარდაჭერა",
+    "helpDescription": "გჭირდებათ დახმარება, გაქვთ ფუნქციის მოთხოვნა ან გსურთ საუბარი? მოგვწერეთ ელფოსტით და ჩვენ დაგიკავშირდებით.",
+    "email": "ელფოსტით მხარდაჭერა",
+    "emailAddress": "დაგვიკავშირდით მისამართზე {{email}}",
+    "installTitle": "დააინსტალირეთ Kilo",
+    "desktop": "ჩამოტვირთეთ Kilo Desktop",
+    "desktopSubtitle": "უფასო ჩამოტვირთვა macOS, Windows და Linux-ისთვის.",
+    "vscode": "VS Code-ის გაფართოება",
+    "vscodeSubtitle": "დააინსტალირეთ Kilo Code-ის გაფართოება მარკეტპლეისიდან.",
+    "jetbrains": "JetBrains IDE-ები",
+    "jetbrainsSubtitle": "დააინსტალირეთ Kilo Code-ის დანამატი JetBrains IDE-ებისთვის.",
+    "cliSubtitle": "დააინსტალირეთ Kilo CLI.",
+    "allOptions": "ნახეთ ინსტალაციის ყველა ვარიანტი"
   }
 }

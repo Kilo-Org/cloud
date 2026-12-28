@@ -5870,5 +5870,20 @@
       "disconnectAll": "Адключыць усе",
       "sessions": "Сеансы SSH"
     }
+  },
+  "support": {
+    "title": "Падтрымка",
+    "helpDescription": "Патрэбна дапамога, ёсць прапанова новай функцыі або хочаце пагаварыць? Напішыце нам на пошту, і мы адкажам.",
+    "email": "Напісаць у падтрымку",
+    "emailAddress": "Звяжыцеся з намі па адрасе {{email}}",
+    "installTitle": "Усталяваць Kilo",
+    "desktop": "Спампаваць Kilo Desktop",
+    "desktopSubtitle": "Бясплатнае спампоўванне для macOS, Windows і Linux.",
+    "vscode": "Пашырэнне VS Code",
+    "vscodeSubtitle": "Усталюйце пашырэнне Kilo Code з Marketplace.",
+    "jetbrains": "IDE JetBrains",
+    "jetbrainsSubtitle": "Усталюйце плагін Kilo Code для IDE JetBrains.",
+    "cliSubtitle": "Усталюйце Kilo CLI.",
+    "allOptions": "Паглядзець усе варыянты ўсталявання"
   }
 }

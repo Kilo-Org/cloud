@@ -5600,5 +5600,20 @@
       "disconnectAll": "Kwụpụ njikọ niile",
       "sessions": "Nnọkọ SSH"
     }
+  },
+  "support": {
+    "title": "Nkwado",
+    "helpDescription": "Ị chọrọ enyemaka, ị nwere arịrịọ atụmatụ, ma ọ bụ ị chọrọ ịkparịta ụka? Zitere anyị ozi ịntanetị, anyị ga-azaghachi gị.",
+    "email": "Nkwado ozi ịntanetị",
+    "emailAddress": "Kpọtụrụ anyị na {{email}}",
+    "installTitle": "Wụnye Kilo",
+    "desktop": "Budata Kilo Desktop",
+    "desktopSubtitle": "Nbudata n'efu maka macOS, Windows, na Linux.",
+    "vscode": "Mgbakwunye VS Code",
+    "vscodeSubtitle": "Wụnye mgbakwunye Kilo Code site n'ọma ahịa.",
+    "jetbrains": "JetBrains IDE",
+    "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
+    "cliSubtitle": "Wụnye Kilo CLI.",
+    "allOptions": "Lee nhọrọ nwụnye niile"
   }
 }

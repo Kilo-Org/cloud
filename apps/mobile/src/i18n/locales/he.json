@@ -5776,5 +5776,20 @@
       "disconnectAll": "התנתקות מהכול",
       "sessions": "סשנים של SSH"
     }
+  },
+  "support": {
+    "title": "תמיכה",
+    "helpDescription": "צריכים עזרה, יש בקשה לתכונה או רוצים לשוחח? שלחו לנו אימייל ונחזור אליכם.",
+    "email": "אימייל לתמיכה",
+    "emailAddress": "צרו איתנו קשר בכתובת {{email}}",
+    "installTitle": "התקנת Kilo",
+    "desktop": "הורדת Kilo Desktop",
+    "desktopSubtitle": "להורדה בחינם עבור macOS, Windows ו-Linux.",
+    "vscode": "תוסף VS Code",
+    "vscodeSubtitle": "התקינו את תוסף Kilo Code מ-Marketplace.",
+    "jetbrains": "סביבות פיתוח JetBrains",
+    "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
+    "cliSubtitle": "התקינו את Kilo CLI.",
+    "allOptions": "הצגת כל אפשרויות ההתקנה"
   }
 }

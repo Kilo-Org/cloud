@@ -6058,5 +6058,20 @@
       "disconnectAll": "Datgysylltu'r cyfan",
       "sessions": "Sesiynau SSH"
     }
+  },
+  "support": {
+    "title": "Cymorth",
+    "helpDescription": "Angen cymorth, oes gennych gais am nodwedd, neu eisiau sgwrsio? Anfonwch e-bost atom a byddwn yn cysylltu â chi.",
+    "email": "E-bostio cymorth",
+    "emailAddress": "Cysylltwch â ni yn {{email}}",
+    "installTitle": "Gosod Kilo",
+    "desktop": "Lawrlwytho Kilo Desktop",
+    "desktopSubtitle": "Am ddim i'w lawrlwytho ar gyfer macOS, Windows a Linux.",
+    "vscode": "Estyniad VS Code",
+    "vscodeSubtitle": "Gosodwch estyniad Kilo Code o'r farchnad.",
+    "jetbrains": "IDEs JetBrains",
+    "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
+    "cliSubtitle": "Gosodwch y CLI Kilo.",
+    "allOptions": "Gweld yr holl opsiynau gosod"
   }
 }

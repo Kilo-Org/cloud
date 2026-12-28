@@ -5682,5 +5682,20 @@
       "disconnectAll": "Shkëput të gjitha",
       "sessions": "Seancat SSH"
     }
+  },
+  "support": {
+    "title": "Mbështetje",
+    "helpDescription": "Keni nevojë për ndihmë, keni një kërkesë për veçori, ose dëshironi të bisedoni? Na dërgoni email dhe do t'ju përgjigjemi.",
+    "email": "Mbështetje me email",
+    "emailAddress": "Na kontaktoni në {{email}}",
+    "installTitle": "Instalo Kilo",
+    "desktop": "Shkarko Kilo Desktop",
+    "desktopSubtitle": "Shkarkim falas për macOS, Windows dhe Linux.",
+    "vscode": "Shtesa e VS Code",
+    "vscodeSubtitle": "Instalo shtesën Kilo Code nga marketi.",
+    "jetbrains": "IDE-të e JetBrains",
+    "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
+    "cliSubtitle": "Instalo Kilo CLI.",
+    "allOptions": "Shiko të gjitha opsionet e instalimit"
   }
 }

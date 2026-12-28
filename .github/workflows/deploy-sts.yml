@@ -372,7 +372,9 @@ jobs:
           [[ "$status" == 200 ]]
           jq -se 'def nonempty_string: type == "string" and length > 0;
             length == 1 and (.[0].keys | type == "array" and
-              any(.[]; type == "object" and (.kid | nonempty_string) and (.kty | nonempty_string)))' \
+              any(.[]; type == "object" and (.kid | nonempty_string) and (.kty | nonempty_string) and
+                ((.kty == "OKP" and .crv == "Ed25519" and (.x | nonempty_string)) or
+                 (.kty == "AKP" and .alg == "ML-DSA-87" and (.pub | nonempty_string)))))' \
             "$RUNNER_TEMP/sts-jwks.json" >/dev/null
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token.

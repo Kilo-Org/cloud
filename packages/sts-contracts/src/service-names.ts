@@ -206,8 +206,8 @@ export const BASE64URL_48_PATTERN = /^[A-Za-z0-9_-]{64}$/;
 /** A 48-byte base64url value (unpadded): P-384 coordinate. */
 export const Base64Url48Schema = z.string().regex(BASE64URL_48_PATTERN);
 
-/** JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2, 6.4.1). */
-export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'] as const;
+/** Private or symmetric key material for RFC 7518 keys and AKP keys. */
+export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth', 'priv'] as const;
 
 /** Whether a JWK carries no private or symmetric key member, own or inherited. */
 export function isPublicJwk(jwk: object): boolean {

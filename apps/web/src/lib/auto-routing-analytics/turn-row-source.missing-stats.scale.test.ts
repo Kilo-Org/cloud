@@ -1,30 +1,17 @@
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import { sql } from 'drizzle-orm';
 
 import { cli_sessions_v2 } from '@kilocode/db/schema';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readTurnRows } from './turn-row-source';
-
-const ROUTE = 'test.turnRowSource';
-const PERIOD = { start: '2026-12-07T00:00:00.000Z', end: '2026-12-08T00:00:00.000Z' };
-const IN_PERIOD = '2026-12-07T10:00:00.000Z';
-
-let orgId: string;
-let otherOrgId: string;
-let userId: string;
-
-beforeEach(async () => {
-  await cleanupDbForTest();
-  userId = (await insertTestUser()).id;
-  orgId = (await createOrganization('Turn Org', userId)).id;
-  otherOrgId = (await createOrganization('Other Org', userId)).id;
-});
-
-afterEach(async () => {
-  await cleanupDbForTest();
-});
+import {
+  IN_PERIOD,
+  orgId,
+  otherOrgId,
+  PERIOD,
+  ROUTE,
+  userId,
+} from './turn-row-source.test-helpers';
 
 describe('readTurnRows', () => {
   test('reads an organization missing from the table statistics within its timeout', async () => {

@@ -1,42 +1,16 @@
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { describe, expect, test } from '@jest/globals';
 import { sql } from 'drizzle-orm';
 
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
-import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readTurnRows } from './turn-row-source';
-
-const ROUTE = 'test.turnRowSource';
-const PERIOD = { start: '2026-12-07T00:00:00.000Z', end: '2026-12-08T00:00:00.000Z' };
-const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-// CI runs several Jest workers against one Postgres. The scale tests below assert bounded plans
-// on hundreds of thousands of rows; under that contention the production 10s budget is too tight,
-// while a query plan that scales per turn or per chain step still exceeds this budget.
-const SCALE_TEST_USAGE_TIMEOUT_MS = 30_000;
-
-async function withUsageQueryTimeout<T>(fn: () => Promise<T>): Promise<T> {
-  const original = process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
-  process.env.USAGE_QUERY_TIMEOUT_ORG_MS = String(SCALE_TEST_USAGE_TIMEOUT_MS);
-  try {
-    return await fn();
-  } finally {
-    if (original === undefined) delete process.env.USAGE_QUERY_TIMEOUT_ORG_MS;
-    else process.env.USAGE_QUERY_TIMEOUT_ORG_MS = original;
-  }
-}
-
-let orgId: string;
-let userId: string;
-
-beforeEach(async () => {
-  await cleanupDbForTest();
-  userId = (await insertTestUser()).id;
-  orgId = (await createOrganization('Turn Org', userId)).id;
-});
-
-afterEach(async () => {
-  await cleanupDbForTest();
-});
+import {
+  orgId,
+  PERIOD,
+  ROUTE,
+  SEVEN_DAYS_MS,
+  userId,
+  withUsageQueryTimeout,
+} from './turn-row-source.test-helpers';
 
 describe('readTurnRows', () => {
   test('reads a 1000-close chain beside thousands of single-hop links within its timeout', async () => {

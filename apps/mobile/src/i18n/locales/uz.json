@@ -448,7 +448,9 @@
         "descriptionDisabled": "Tashkilotning BYOK kalitlari, a'zolarning ChatGPT ulanishlari yoki Claude havolasi xizmat ko'rsata olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki xatolik berayotgan) buning o‘rniga xatolik bilan muvaffaqiyatsiz tugaydi. Ular uchun tashkilotning Kilo kreditlari hech qachon ishlatilmaydi.",
         "scopeNote": "BYOK yo‘nalishi bo‘lmagan yoki kalitlari va ulanishlari uzilgan yoki barchasi o‘chirilgan modellarga qilingan so‘rovlar har doim Kilo kreditlaridan foydalanadi. Avtomatik modellar har doim Kilo kreditlariga o‘tadi.",
         "readOnly": "Bu sozlamani faqat tashkilot egalari va administratorlari o‘zgartira oladi.",
-        "loadFailed": "Bu sozlamani yuklab bo‘lmadi."
+        "loadFailed": "Bu sozlamani yuklab bo‘lmadi.",
+        "personalDescriptionEnabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) Kilo'ning o'z provayderlarida davom etadi va Kilo kreditlaringizdan yechiladi.",
+        "personalDescriptionDisabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) buning o'rniga xato bilan yakunlanadi. Ular uchun Kilo kreditlaringiz hech qachon ishlatilmaydi."
       }
     },
     "dataExport": {

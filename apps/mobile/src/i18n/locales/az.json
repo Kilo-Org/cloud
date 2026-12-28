@@ -448,7 +448,9 @@
         "descriptionDisabled": "Təşkilatın BYOK açarları, üzvlərin ChatGPT bağlantıları və ya Claude linki tərəfindən xidmət edilə bilməyən (məhdudlaşdırılmış, kvotası bitmiş və ya xəta verən) sorğular əvəzində xəta ilə uğursuz olur. Təşkilatın Kilo kreditləri onlar üçün heç vaxt istifadə edilmir.",
         "scopeNote": "BYOK marşrutu olmayan və ya açarları və bağlantıları kəsilmiş və ya hamısı söndürülmüş modellər üçün sorğular həmişə Kilo kreditlərindən istifadə edir. Avtomatik modellər həmişə Kilo kreditlərinə keçir.",
         "readOnly": "Bu parametri yalnız təşkilat sahibləri və idarəçilər dəyişə bilər.",
-        "loadFailed": "Bu parametr yüklənə bilmədi."
+        "loadFailed": "Bu parametr yüklənə bilmədi.",
+        "personalDescriptionEnabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) Kilo-nun öz provayderlərində davam edir və Kilo kreditlərinizdən tutulur.",
+        "personalDescriptionDisabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) əvəzində xəta ilə uğursuz olur. Kilo kreditləriniz onlar üçün heç vaxt istifadə olunmur."
       }
     },
     "dataExport": {

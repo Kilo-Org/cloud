@@ -655,6 +655,78 @@ test('window refresh catches red, membership and attempt changes while jobs load
   }
 });
 
+test('a tip failure between closing batches blocks both commands at the final main-push snapshot', async () => {
+  const chain = ['e'.repeat(40), ...CHAIN];
+  for (const sha of [null, A]) {
+    const rows = chain.map(head =>
+      run(head, head === A ? 'success' : null, head === A ? {} : { status: 'queued' })
+    );
+    let candidateReads = 0;
+    const api = adapter(
+      rows,
+      (path, params) => {
+        if (path.endsWith('/jobs')) return { total_count: 2, jobs: rows.at(-1).jobs };
+        const head = params.get('head_sha');
+        if (head === A && ++candidateReads === 2) {
+          Object.assign(rows[0], { status: 'completed', conclusion: 'failure' });
+        }
+        return { total_count: 1, workflow_runs: rows.filter(row => row.head_sha === head) };
+      },
+      { total: 40_000 }
+    );
+    const collected = await api.collect({ sha, firstParentChain: chain });
+    assert.equal(candidateReads, 2);
+    const decision = sha
+      ? admit(A, [], { evidence: collected })
+      : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
+    assert.equal(decision.kind, 'held');
+  }
+});
+
+test('one closing page must cover all exact run IDs or admission holds', async () => {
+  const green = run(C, 'success');
+  const extra = run(D, null, { status: 'queued' });
+  const api = adapter(
+    [green],
+    (path, params) => {
+      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+      return { total_count: 1, workflow_runs: [params.get('head_sha') === D ? extra : green] };
+    },
+    { total: 40_000 }
+  );
+  await assert.rejects(api.collect({ sha: C }), /run-window-uncovered/);
+});
+
+test('three queued runs starting during a read admit an older green within one window', async () => {
+  for (const truncated of [true, false]) {
+    const green = run(A, 'success');
+    const rows = [D, C, B].map(head => run(head, null, { status: 'queued' }));
+    rows.push(green);
+    let jobReads = 0;
+    const api = adapter(
+      rows,
+      (path, params) => {
+        if (path.endsWith('/jobs')) {
+          jobReads++;
+          for (const row of rows.slice(0, 3)) row.status = 'in_progress';
+          return { total_count: 2, jobs: green.jobs };
+        }
+        return {
+          total_count: 1,
+          workflow_runs: rows.filter(row => row.head_sha === params.get('head_sha')),
+        };
+      },
+      truncated ? { total: 40_000 } : {}
+    );
+    const collected = await api.collect({ sha: A });
+    assert.equal(admit(A, [], { evidence: collected }).kind, 'admitted');
+    assert.equal(jobReads, 1);
+    const last = new URL(api.calls.at(-1));
+    assert.ok(last.pathname.endsWith('/runs'));
+    assert.equal(last.searchParams.has('head_sha'), false);
+  }
+});
+
 test('inconsistent prefix and exact row restart the window; persistent drift never admits', async () => {
   const green = run(D, 'success');
   for (const persistent of [false, true]) {
@@ -846,6 +918,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
             : {object: {sha: ++checks === 1 ? '${pinned}' : '${live}'}};
           if (checks === 1) process.stderr.write('moved\\n');
           if (checks === 2) process.stderr.write('refreshed\\n');
+          if (checks === 2 && url.includes('/runs?')) process.stderr.write('snapshot-after-tip\\n');
           return {status: 200, json: async () => body};
         };`
       );
@@ -855,7 +928,7 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
         encoding: 'utf8',
       });
       assert.equal(result.status, expected, result.stderr);
-      if (scenario === 'move') assert.match(result.stderr, /refreshed/);
+      if (scenario === 'move') assert.match(result.stderr, /refreshed[\s\S]*snapshot-after-tip/);
       if (scenario === 'limit') assert.match(result.stderr, /held: github-api-request-limit/);
       if (scenario === 'detached') {
         assert.match(result.stderr, /trusted-head-not-on-main/);

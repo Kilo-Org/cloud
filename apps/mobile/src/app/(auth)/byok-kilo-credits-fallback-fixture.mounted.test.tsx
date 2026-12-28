@@ -46,25 +46,38 @@ afterEach(() => {
 });
 
 describe('BYOK Kilo credits fallback fixture route', () => {
-  it.each(['loading', 'error', 'enabled', 'disabled', 'read-only'])(
-    'redirects release builds to login for state %s',
-    state => {
-      vi.stubGlobal('__DEV__', false);
-      params.state = state;
+  it.each([
+    'loading',
+    'error',
+    'enabled',
+    'disabled',
+    'read-only',
+    'personal-enabled',
+    'personal-disabled',
+  ])('redirects release builds to login for state %s', state => {
+    vi.stubGlobal('__DEV__', false);
+    params.state = state;
 
-      const renderer = mount();
+    const renderer = mount();
 
-      expect(renderer.root.findByType('Redirect').props.href).toBe('/(auth)/login');
-      expect(renderer.root.findAllByType('ByokKiloCreditsFallbackCardView')).toEqual([]);
-    }
-  );
+    expect(renderer.root.findByType('Redirect').props.href).toBe('/(auth)/login');
+    expect(renderer.root.findAllByType('ByokKiloCreditsFallbackCardView')).toEqual([]);
+  });
 
   it.each([
-    ['loading', { enabled: undefined, canEdit: true, loadFailed: false }],
-    ['error', { enabled: undefined, canEdit: true, loadFailed: true }],
-    ['enabled', { enabled: true, canEdit: true, loadFailed: false }],
-    ['disabled', { enabled: false, canEdit: true, loadFailed: false }],
-    ['read-only', { enabled: true, canEdit: false, loadFailed: false }],
+    ['loading', { enabled: undefined, canEdit: true, isOrganization: true, loadFailed: false }],
+    ['error', { enabled: undefined, canEdit: true, isOrganization: true, loadFailed: true }],
+    ['enabled', { enabled: true, canEdit: true, isOrganization: true, loadFailed: false }],
+    ['disabled', { enabled: false, canEdit: true, isOrganization: true, loadFailed: false }],
+    ['read-only', { enabled: true, canEdit: false, isOrganization: true, loadFailed: false }],
+    [
+      'personal-enabled',
+      { enabled: true, canEdit: true, isOrganization: false, loadFailed: false },
+    ],
+    [
+      'personal-disabled',
+      { enabled: false, canEdit: true, isOrganization: false, loadFailed: false },
+    ],
   ] as const)('forwards the %s state to the card view', (state, expected) => {
     params.state = state;
 
@@ -87,6 +100,7 @@ describe('BYOK Kilo credits fallback fixture route', () => {
     expect(renderer.root.findByType('ByokKiloCreditsFallbackCardView').props).toMatchObject({
       enabled: true,
       canEdit: true,
+      isOrganization: true,
       loadFailed: false,
     });
   });

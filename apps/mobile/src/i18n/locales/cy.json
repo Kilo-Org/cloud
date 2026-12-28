@@ -452,7 +452,9 @@
         "descriptionDisabled": "Bydd ceisiadau na all allweddi BYOK y sefydliad, cysylltiadau ChatGPT aelodau neu ddolen Claude eu gwasanaethu (wedi'u cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu â gwall yn lle hynny. Ni fydd credydau Kilo'r sefydliad byth yn cael eu defnyddio ar eu cyfer.",
         "scopeNote": "Bydd ceisiadau ar gyfer modelau heb lwybr BYOK, neu y mae eu hallweddi a'u cysylltiadau wedi'u datgysylltu neu wedi'u diffodd i gyd, bob amser yn defnyddio credydau Kilo. Bydd modelau Auto bob amser yn cwympo'n ôl i gredydau Kilo.",
         "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad all newid y gosodiad hwn.",
-        "loadFailed": "Methu llwytho'r gosodiad hwn."
+        "loadFailed": "Methu llwytho'r gosodiad hwn.",
+        "personalDescriptionEnabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi ar eich credydau Kilo.",
+        "personalDescriptionDisabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu gyda gwall yn lle hynny. Ni ddefnyddir eich credydau Kilo ar eu cyfer byth."
       }
     },
     "dataExport": {

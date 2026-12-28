@@ -448,7 +448,9 @@
         "descriptionDisabled": "Pyynnöt, joita organisaation BYOK-avaimet, jäsenten ChatGPT-yhteydet tai Claude-linkki eivät voi palvella (nopeusrajoitettu, kiintiö täynnä tai epäonnistuu), päättyvät sen sijaan virheeseen. Organisaation Kilo-krediittejä ei koskaan käytetä niihin.",
         "scopeNote": "Pyynnöt malleille, joilla ei ole BYOK-reittiä, tai joiden avaimet ja yhteydet on katkaistu tai kaikki poistettu käytöstä, käyttävät aina Kilo-krediittejä. Automaattiset mallit käyttävät aina Kilo-krediittejä varavaihtoehtona.",
         "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa tätä asetusta.",
-        "loadFailed": "Tätä asetusta ei voitu ladata."
+        "loadFailed": "Tätä asetusta ei voitu ladata.",
+        "personalDescriptionEnabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), jatkuvat Kilon omien palveluntarjoajien kautta ja veloitetaan Kilo-krediiteistäsi.",
+        "personalDescriptionDisabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), epäonnistuvat sen sijaan virheellä. Kilo-krediittejäsi ei koskaan käytetä niihin."
       }
     },
     "dataExport": {

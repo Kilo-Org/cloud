@@ -1217,6 +1217,13 @@ test('deploy gate reads only Actions and contents before any candidate checkout 
     assert.deepEqual(steps[start].env, { CI_DEPLOY_GATE: '${{ vars.CI_DEPLOY_GATE }}' });
     if (!manual) {
       assert.equal(steps[end + 1].with.ref, steps[end].with.sha);
+      const persist = steps[end + 1].with['persist-credentials'];
+      if (job === production.jobs['db-gate']) {
+        for (const gate of ['legacy', 'on']) {
+          const context = { steps: { deploy_gate_mode: { outputs: { gate } } } };
+          assert.equal(evaluateExpression(persist.slice(3, -2), context), gate === 'legacy');
+        }
+      } else assert.equal(persist, false);
       for (const step of job.steps)
         assert.doesNotMatch(JSON.stringify(step), /github\.token|secrets\.GITHUB_TOKEN/i);
     }
@@ -1251,7 +1258,7 @@ test('deploy gate selector distinguishes explicit holds from a crashed reader in
             case "$FAILURE" in
               hold) echo 'held: github-api-request-limit' >&2; return 1 ;;
               crash) echo 'Error: Cannot find module' >&2; return 1 ;;
-              error) return 2 ;;
+              error) echo 'error: github-api-status-502' >&2; return 2 ;;
               missing) return 127 ;;
             esac
           }
@@ -1275,6 +1282,8 @@ test('deploy gate selector distinguishes explicit holds from a crashed reader in
           }
         );
         assert.equal(result.status, expected, `${phase}/${failure}: ${result.stderr}`);
+        if (failure === 'error') assert.match(result.stderr, /error: github-api-status-502/);
+        if (failure === 'crash') assert.match(result.stderr, /Error: Cannot find module/);
         const values = readFileSync(output, 'utf8');
         assert.equal(values.includes('should_deploy=false'), failure === 'hold');
         assert.ok(!values.includes('should_deploy=true'));
@@ -1497,6 +1506,18 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(result.status, 0, result.stderr);
       verifyRuntimeSourceCheckout(source, cwd);
     }
+    const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
+    const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
+    assert.equal(replay.result.status, 0, replay.result.stderr);
+    assert.equal(replay.calls.length, 1);
+    verifyRuntimeSourceCheckout(source, cwd);
+    const wrongPath = execute('0', {
+      GITHUB_ACTION_PATH: `${root}/../.deploy-gate-trusted/.github/actions/require-deploy-gate`,
+    });
+    assert.equal(wrongPath.result.status, 1);
+    assert.deepEqual(wrongPath.calls, []);
+    assert.ok(existsSync(root));
+    rmSync(root, { recursive: true });
     for (const [verdicts, expected, mode] of [
       ['0', 0, 'enforce'],
       ['1', 1, 'hold'],

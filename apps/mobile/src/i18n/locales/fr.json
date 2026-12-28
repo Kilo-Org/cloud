@@ -449,7 +449,9 @@
         "descriptionDisabled": "Les requêtes que les clés BYOK de l'organisation, les connexions ChatGPT des membres ou la liaison Claude ne peuvent pas traiter (limitation de débit, quota dépassé ou échec) échouent alors avec une erreur. Les crédits Kilo de l'organisation ne sont jamais utilisés pour ces requêtes.",
         "scopeNote": "Les requêtes portant sur des modèles sans route BYOK, ou dont les clés et connexions sont déconnectées ou toutes désactivées, utilisent toujours les crédits Kilo. Les modèles Auto se rabattent toujours sur les crédits Kilo.",
         "readOnly": "Seuls les propriétaires et les administrateurs de l'organisation peuvent modifier ce paramètre.",
-        "loadFailed": "Ce paramètre n'a pas pu être chargé."
+        "loadFailed": "Ce paramètre n'a pas pu être chargé.",
+        "personalDescriptionEnabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) continuent sur les fournisseurs de Kilo et sont facturées sur vos crédits Kilo.",
+        "personalDescriptionDisabled": "Les requêtes que vos clés BYOK, votre connexion ChatGPT ou votre liaison Claude ne peuvent pas traiter (limite de débit atteinte, quota épuisé ou échec) échouent avec une erreur à la place. Vos crédits Kilo ne sont jamais utilisés pour ces requêtes."
       }
     },
     "dataExport": {

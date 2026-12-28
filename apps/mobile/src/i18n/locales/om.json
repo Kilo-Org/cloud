@@ -448,7 +448,9 @@
         "descriptionDisabled": "Gaaffiin furtuu BYOK dhaabbataa, walitti hidhamiinsa ChatGPT miseensotaa yookaan hidhannaa Claude tajaajiluu hin dandeenye (sadarkaan daangeffame, kuwootaa dhumte, yookaan kufe) dogoggoraan kufa. Kiriiditii Kiloo dhaabbataa isaaniif gonkumaa hin oolu.",
         "scopeNote": "Gaaffiin moodeelota karaa BYOK hin qabneef, yookaan furtuu fi walitti hidhamiinsi isaanii addaan cite yookaan guutumaan guutuutti dhaamneef, yeroo hunda kiriiditii Kiloo fayyadama. Moodeelonni ofumaa yeroo hunda gara kiriiditii Kilootti deebi'u.",
         "readOnly": "Abbootii dhaabbataa fi bulchitoota qofaatu qindaa'ina kana jijjiiruu danda'u.",
-        "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne."
+        "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne.",
+        "personalDescriptionEnabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) tajaajiloota Kilo mataa isaatiin itti fufanii kiriiditii Kilo keetti kaffalamu.",
+        "personalDescriptionDisabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) dogongoraan ni kufu. Kiriiditii Kilo kee isaaniif gonkumaa hin oolchu."
       }
     },
     "dataExport": {

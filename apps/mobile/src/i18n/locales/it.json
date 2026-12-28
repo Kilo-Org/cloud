@@ -449,7 +449,9 @@
         "descriptionDisabled": "Le richieste che le chiavi BYOK dell'organizzazione, le connessioni ChatGPT dei membri o il collegamento Claude non possono soddisfare (limite di frequenza, quota esaurita o errore) generano invece un errore. I crediti Kilo dell'organizzazione non vengono mai usati per queste richieste.",
         "scopeNote": "Le richieste per modelli senza percorso BYOK, o le cui chiavi e connessioni sono disconnesse o tutte disattivate, usano sempre i crediti Kilo. I modelli Auto usano sempre i crediti Kilo come ripiego.",
         "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare questa impostazione.",
-        "loadFailed": "Impossibile caricare questa impostazione."
+        "loadFailed": "Impossibile caricare questa impostazione.",
+        "personalDescriptionEnabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) proseguono sui provider propri di Kilo e vengono addebitate ai tuoi crediti Kilo.",
+        "personalDescriptionDisabled": "Le richieste che le tue chiavi BYOK, la connessione a ChatGPT o il collegamento a Claude non sono in grado di servire (limite di richieste, quota esaurita o errore) falliscono con un errore. I tuoi crediti Kilo non vengono mai usati per queste richieste."
       }
     },
     "dataExport": {

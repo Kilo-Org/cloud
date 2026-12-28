@@ -41,6 +41,7 @@ runs:
       run: |
         set -euo pipefail
         expected="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+        GITHUB_ACTION_PATH=${GITHUB_ACTION_PATH/\/.\//\/}
         if [[ "$CHECKOUT_PATH" != .deploy-gate-trusted || "$GITHUB_WORKSPACE" != /* ||
               "$GITHUB_ACTION_PATH" != "$expected/.github/actions/require-deploy-gate" ||
               -L "$expected" || -L "$expected/.git" || -L "$expected/.github" ||

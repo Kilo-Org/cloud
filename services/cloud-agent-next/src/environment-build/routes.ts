@@ -1,8 +1,9 @@
 import { startupFailureReportSchema } from '../sandbox-control/startup-failure.js';
 import type { Context, Hono } from 'hono';
 import { z } from 'zod';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import { requestContext } from '../request-context.js';
+import { logger } from '../logger.js';
 import type { HonoContext } from '../hono-context.js';
 import { declaredLength, readBoundedBytes } from '../sandbox-control/sandbox-transfer-http.js';
 import {
@@ -24,6 +25,8 @@ import { parseRunnerBearer, verifyRunnerCredential } from './runner-credential.j
 const MAX_BODY_BYTES = 256 * 1024;
 const idSchema = z.string().uuid();
 
+export const ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG = 'environment_build_secret_read_failed';
+
 type RunnerContext = Context<HonoContext>;
 
 function refusalResponse(c: RunnerContext, refusal: RunnerRefusal): Response {
@@ -43,10 +46,38 @@ async function authenticate(c: RunnerContext): Promise<RunnerAuth | Response> {
   if (!environmentId.success || !buildId.success) return c.json({ error: 'not found' }, 404);
   const token = parseRunnerBearer(c.req.header('authorization') ?? null);
   if (token === null) return c.json({ error: 'unauthorized' }, 401);
-  const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c)).catch(
-    () => null
-  );
-  if (!secret) return c.json({ error: 'temporarily unavailable' }, 503);
+  let secret: string;
+  try {
+    secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c));
+  } catch (error) {
+    const failure = secretReadFailure(error);
+    logger
+      .withFields({
+        logTag: ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+        stage: 'secret_read',
+        environmentId: environmentId.data,
+        buildId: buildId.data,
+        secretReason: failure?.reason ?? 'unclassified',
+        retryable: failure?.retryable ?? false,
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+      .error('Environment build runner authentication failed');
+    return c.json({ error: 'temporarily unavailable' }, 503);
+  }
+  if (!secret) {
+    logger
+      .withFields({
+        logTag: ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+        stage: 'secret_read',
+        environmentId: environmentId.data,
+        buildId: buildId.data,
+        secretReason: 'empty',
+        retryable: false,
+        errorClass: 'EmptySecret',
+      })
+      .error('Environment build runner authentication failed');
+    return c.json({ error: 'temporarily unavailable' }, 503);
+  }
   const claims = verifyRunnerCredential(token, secret);
   if (claims === null) return c.json({ error: 'unauthorized' }, 401);
   if (claims.environmentId !== environmentId.data || claims.buildId !== buildId.data) {

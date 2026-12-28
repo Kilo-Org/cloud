@@ -49,7 +49,15 @@ runs:
           echo "::error::Unsafe deploy gate checkout path" >&2
           exit 1
         fi
-        trusted_root=$(git -C "$GITHUB_ACTION_PATH" rev-parse --show-toplevel)
+        git_bin=${DEPLOY_GATE_GIT-$(type -P git)}
+        node_bin=${DEPLOY_GATE_NODE-$(type -P node)}
+        if [[ "$git_bin" != /* || "$node_bin" != /* ]]; then
+          echo '::error::Expected absolute reader tool paths' >&2
+          exit 1
+        fi
+        # The reader also starts git for its first-parent walk.
+        export PATH="${git_bin%/*}:${node_bin%/*}:/usr/bin:/bin"
+        trusted_root=$("$git_bin" -C "$GITHUB_ACTION_PATH" rev-parse --show-toplevel)
         if [[ "$trusted_root" != "$expected" ]]; then
           echo "::error::Expected a separate deploy gate checkout" >&2
           exit 1
@@ -63,7 +71,7 @@ runs:
           echo "::error::Deploy gate admission requires a 40-hex SHA" >&2
           exit 1
         fi
-        head_sha=$(git -C "$trusted_root" rev-parse HEAD)
+        head_sha=$("$git_bin" -C "$trusted_root" rev-parse HEAD)
         if [ "$head_sha" != "$GITHUB_SHA" ]; then
           echo "::error::Trusted deploy gate checkout does not match the calling workflow revision" >&2
           exit 1
@@ -74,7 +82,7 @@ runs:
         fi
         cd "$trusted_root"
         for attempt in 1 2 3; do
-          node scripts/ci/deploy-candidate.mjs "${args[@]}" > /dev/null && exit 0
+          "$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}" > /dev/null && exit 0
           status=$?
           if [[ "$status" != 2 || "$attempt" == 3 ]]; then
             exit "$status"

@@ -364,10 +364,6 @@ identity:
 secrets: []
 scopes: ['uts:accounts.read']
 `;
-  /**
-   * The real policy loader and checked scope registry, with a test policy. No shipped policy
-   * grants either scope, so a deployed mint refuses them until a grant is added.
-   */
   const authority: MintAuthority = {
     scopes: STS_SCOPE_REGISTRY,
     policies: loadPolicies(

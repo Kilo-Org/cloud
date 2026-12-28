@@ -306,6 +306,10 @@ export function loadManifest(manifestPath: string): LoadedManifest {
             return;
           }
           if (target.definition.kind === 'github-repo' || target.definition.kind === 'github-env') {
+            if (key === 'CI_DEPLOY_GATE' && !['off', 'shadow', 'enforce', 'hold'].includes(value)) {
+              issues.push(`${relPath}: CI_DEPLOY_GATE must be off, shadow, enforce or hold`);
+              return;
+            }
             const violation = validateGithubVariable(key, value);
             if (violation !== undefined) {
               issues.push(`${relPath}: ${violation} (target '${binding.target}')`);

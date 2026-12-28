@@ -42,6 +42,7 @@ import {
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
+import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -1581,6 +1582,8 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
       env: {
         ...process.env,
         REPO_GUARDS_RESULT: guards,
+        WIRING_SELECTED: 'false',
+        WIRING_RESULT: 'skipped',
         RESULTS: results,
         WORKSPACE_MATRIX: workspace.matrix ?? '[]',
         WORKSPACE_RESULT: workspace.result ?? 'skipped',
@@ -6054,9 +6057,11 @@ test('the ci-wiring job installs its closure in one pass', () => {
     'one install links the root project and the usage-ingest closure'
   );
   const installIndex = steps.indexOf(installs[0]);
-  const relay = steps.findIndex(step =>
-    /scripts\/deployment-workflows\.test\.mjs/.test(step.run ?? '')
+  assert.ok(
+    wiringSuites.includes('scripts/deployment-workflows.test.mjs'),
+    'the shard step runs the relay regression suite'
   );
+  const relay = steps.findIndex(step => step.run === wiringShardCommand);
   assert.ok(
     relay > installIndex,
     'the relay regression runs after the install that links Wrangler'
@@ -8765,7 +8770,7 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
   const outputs = ciJobs['workspace-tests'].outputs;
   assert.deepEqual(
     Object.keys(outputs).sort(),
-    Array.from({ length: 12 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
+    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
   );
 });
 

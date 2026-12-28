@@ -189,7 +189,7 @@ jest.mock('@/components/ui/tabs', () => {
     TabsTrigger,
   };
 });
-jest.mock('../OrganizationPageHeader', () => ({ OrganizationPageHeader: () => null }));
+jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./ModelsTab', () => ({
   ModelsTab: ({
     canEdit,

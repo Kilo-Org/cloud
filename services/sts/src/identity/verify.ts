@@ -550,6 +550,10 @@ function meetsGithubBindings(
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
   if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
+  if (identity.runnerEnvironments !== undefined) {
+    const runner = claim(payload, 'runner_environment');
+    if (!identity.runnerEnvironments.some(listed => listed === runner)) return false;
+  }
   // GitHub sends `ref_protected` as the string "true" or "false".
   if (identity.requireRefProtected === true && claim(payload, 'ref_protected') !== 'true') {
     return false;

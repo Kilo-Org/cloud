@@ -1556,6 +1556,21 @@ test('a dedicated identity without a step mapping is a hard inventory problem', 
   assert.deepEqual(known.inventoryProblems, []);
 });
 
+test('the real inventory expects every wiring leg to run its suites', () => {
+  const legs = expectedJobs(fullInventory()).filter(({ jobName }) =>
+    jobName.startsWith('ci-wiring')
+  );
+  assert.deepEqual(
+    legs.map(({ identity, jobName, kind, steps }) => ({ identity, jobName, kind, steps })),
+    [1, 2, 3, 4].map(shard => ({
+      identity: `ci-wiring (${shard}/4)`,
+      jobName: `ci-wiring (${shard}/4)`,
+      kind: 'steps',
+      steps: ['Test workflow wiring'],
+    }))
+  );
+});
+
 test('dedicated steps carried by the inventory rule are required', () => {
   nextJobId = 3745;
   const dedicatedRules = [

@@ -109,9 +109,9 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 12);
+  assert.equal(packed.length, 18);
   assert.equal(matrix.filter(r => !r.bin).length, 4);
-  assert.equal(Object.keys(expected).length, 12);
+  assert.equal(Object.keys(expected).length, 18);
   // Shard denominators are logical identity: /12 must survive.
   assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
   assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
@@ -157,7 +157,7 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 12);
+  assert.equal(on.matrix.filter(r => r.bin).length, 18);
 });
 
 test('repository-only STS and UTS selections never widen', () => {
@@ -208,7 +208,7 @@ test('packed bins are nonempty bounded and deterministic', () => {
   for (const bin of a.matrix.filter(r => r.bin)) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
     assert.equal(bin.runner, MED);
-    assert.ok(bin.predictedSeconds <= 200, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
+    assert.ok(bin.predictedSeconds <= 85, `bin ${bin.bin} predicted ${bin.predictedSeconds}`);
   }
 });
 

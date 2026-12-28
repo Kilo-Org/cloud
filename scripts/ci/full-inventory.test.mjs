@@ -173,6 +173,29 @@ test('shadow record is one bounded line', () => {
   const record = JSON.parse(writes[0].slice('full-inventory '.length));
   assert.equal(record.mode, 'shadow');
   assert.equal(record.base, 'b'.repeat(40));
+  assert.equal(record.ownershipProblems, undefined);
+});
+
+test('a duplicate ownership regression writes the shadow record before failing', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.workspaces.push('kilo-extension#shard-1');
+  inventory.counts.workspaces += 1;
+  inventory.total += 1;
+  const writes = [];
+  assert.throws(
+    () =>
+      runFullInventory({
+        env: { CI_DEPLOY_GATE: 'shadow' },
+        stdout: { write: text => writes.push(text) },
+        inventory,
+      }),
+    /duplicate ownership/
+  );
+  assert.equal(writes.length, 1, 'the record is written before the throw');
+  assert.ok(writes[0].length < 64 * 1024, `${writes[0].length} bytes`);
+  const record = JSON.parse(writes[0].slice('full-inventory '.length));
+  assert.equal(record.ownershipProblems.length, 1);
+  assert.match(record.ownershipProblems[0], /extension unit tests/);
 });
 
 test('special suites match the workspace expansion in ci.yml', () => {

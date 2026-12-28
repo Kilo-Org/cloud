@@ -2467,7 +2467,7 @@ test('the extension changes job carries the dependency-input install gate', () =
     'extension-ci filters the shared dependency inputs'
   );
   assert.equal(filter['continue-on-error'], true);
-  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure'");
+  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure' && !inputs.force_full");
   assert.equal(retry.with.filters, filter.with.filters);
   assert.equal(retry['continue-on-error'], undefined);
   assert.match(base.run, /module\.isDependencyInput/);
@@ -3884,7 +3884,7 @@ test('the cloud-agent-sdk runtime probe skips test, fixture and config files and
   assert.ok(step, 'the changes job runs a cloud-agent-sdk runtime probe');
   assert.equal(
     step.if,
-    "steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true'",
+    "steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true' && !inputs.force_full",
     'the probe runs only when the reuse check and the path filter have not already answered'
   );
   assert.deepEqual(step.env, { BASE_SHA: '${{ steps.base.outputs.base_sha }}' });
@@ -6418,6 +6418,122 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
+});
+
+const isInfraStep = step =>
+  step.name === 'Fast warm checkout' ||
+  (step.uses ?? '').includes('checkout@') ||
+  (step.uses ?? '').startsWith('actions/setup-node@') ||
+  (step.uses ?? '').startsWith('pnpm/action-setup@') ||
+  step.uses === './.github/actions/pnpm-store';
+
+test('force_full skips every extension detection step and keeps false-case conditions', () => {
+  const steps = workflows['extension-ci.yml'].jobs.changes.steps;
+  const detection = steps.filter(step => !isInfraStep(step));
+  assert.deepEqual(
+    detection.map(step => step.id ?? step.name),
+    [
+      'main_reuse',
+      'base',
+      'filter_resources',
+      'filter_resources_retry',
+      'resources_base',
+      'Install root dependencies',
+      'filter',
+      'cloud_agent_sdk_runtime',
+      'workspaces',
+    ],
+    'every non-infrastructure step of the changes job is enumerated as detection'
+  );
+  const notReused = c => c.reused !== 'true';
+  const original = {
+    main_reuse: c => c.event === 'push',
+    base: notReused,
+    filter_resources: notReused,
+    filter_resources_retry: c => c.outcome === 'failure',
+    resources_base: notReused,
+    'Install root dependencies': c =>
+      notReused(c) && (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
+    filter: notReused,
+    cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
+    workspaces: notReused,
+  };
+  for (const event of ['pull_request', 'merge_group', 'push']) {
+    for (const reused of ['true', 'false', '']) {
+      for (const outcome of ['failure', 'success']) {
+        for (const resources of ['true', 'false']) {
+          for (const manifests of ['true', 'false']) {
+            for (const e2e of ['true', 'false']) {
+              const combo = { event, reused, outcome, resources, retryResources: resources, manifests, e2e };
+              const context = inputs => ({
+                ...(inputs ? { inputs } : {}),
+                github: {
+                  event_name: event,
+                  ref: 'refs/heads/main',
+                  repository: 'Kilo-Org/cloud',
+                },
+                steps: {
+                  main_reuse: { outputs: { reused } },
+                  filter_resources: { outcome, outputs: { resources } },
+                  filter_resources_retry: { outputs: { resources } },
+                  resources_base: { outputs: { manifests } },
+                  filter: { outputs: { extension_e2e: e2e } },
+                },
+              });
+              for (const step of detection) {
+                const key = step.id ?? step.name;
+                const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
+                assert.equal(evaluateStepCondition(step.if, context()), original[key](combo), `absent: ${label}`);
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: false })),
+                  original[key](combo),
+                  `false: ${label}`
+                );
+                assert.equal(
+                  evaluateStepCondition(step.if, context({ force_full: true })),
+                  false,
+                  `forced: ${label}`
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('force_full leaves only infrastructure before the mobile force block', () => {
+  const steps = workflows['kilo-app-ci.yml'].jobs['mobile-changes'].steps;
+  assert.deepEqual(
+    steps.map(step => step.id ?? step.name ?? step.uses),
+    [
+      'Fast warm checkout',
+      'useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8',
+      'Setup Node',
+      'main_reuse',
+      'detect',
+    ],
+    'every mobile-changes step is enumerated'
+  );
+  for (const step of steps) {
+    if (step.id === 'detect') continue;
+    if (isInfraStep(step)) continue;
+    assert.equal(step.id, 'main_reuse');
+    assert.equal(
+      evaluateStepCondition(step.if, {
+        inputs: { force_full: true },
+        github: { event_name: 'push', ref: 'refs/heads/main', repository: 'Kilo-Org/cloud' },
+      }),
+      false,
+      'the only non-infrastructure step before detect is skipped under force_full'
+    );
+  }
+  const detect = steps.find(step => step.id === 'detect');
+  const forceAt = detect.run.indexOf('FORCE_FULL');
+  assert.ok(forceAt >= 0 && forceAt < detect.run.indexOf('MAIN_REUSED'));
+  assert.ok(forceAt < detect.run.indexOf('git '), 'the force block precedes any git work');
+  assert.ok(forceAt < detect.run.indexOf('node scripts'), 'the force block precedes any node work');
 });
 
 test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {

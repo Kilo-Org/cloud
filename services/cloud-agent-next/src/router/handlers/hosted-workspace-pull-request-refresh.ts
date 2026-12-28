@@ -2,6 +2,7 @@ import { TRPCError } from '@trpc/server';
 import {
   parseTraceContext,
   traceHeaders,
+  traceLogFields,
   type TraceContext,
 } from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import {
@@ -9,7 +10,7 @@ import {
   hostedWorkspacePullRequestRefreshResultSchema,
   hostedWorkspacePullRequestRefreshStatusSchema,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, readBoundedBody } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, readBoundedBody, redactErrorForLog } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { stsBrokerProof, readCloudAgentNextSecret } from '../../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -121,6 +122,7 @@ async function requestWorkspacePullRequestRefresh(
     logger
       .withFields({
         credentialReason: credential.reason,
+        ...traceLogFields(traceContext),
       })
       .error('hosted workspace PR refresh unavailable: no credential for the web app');
     return { status: 'unavailable', retryAt: null };
@@ -145,24 +147,32 @@ async function requestWorkspacePullRequestRefresh(
     }
     if (response.status === 401 || response.status === 403) {
       await response.body?.cancel();
-      logger.withFields({ status: response.status }).error('hosted workspace PR refresh rejected');
+      logger
+        .withFields({ status: response.status, ...traceLogFields(traceContext) })
+        .error('hosted workspace PR refresh rejected');
       return { status: 'unavailable', retryAt: null };
     }
     if (!response.ok) {
       await response.body?.cancel();
-      logger.withFields({ status: response.status }).error('hosted workspace PR refresh failed');
+      logger
+        .withFields({ status: response.status, ...traceLogFields(traceContext) })
+        .error('hosted workspace PR refresh failed');
       return { status: 'failed', retryAt: null };
     }
 
     if (response.body === null) {
-      logger.error('hosted workspace PR refresh returned an unreadable result');
+      logger
+        .withFields(traceLogFields(traceContext))
+        .error('hosted workspace PR refresh returned an unreadable result');
       return { status: 'failed', retryAt: null };
     }
     const read = await readBoundedBody(response.body, REFRESH_RESPONSE_MAX_BYTES, {
       deadlineMs: REFRESH_TIMEOUT_MS,
     });
     if (!read.ok) {
-      logger.error('hosted workspace PR refresh returned an unreadable result');
+      logger
+        .withFields(traceLogFields(traceContext))
+        .error('hosted workspace PR refresh returned an unreadable result');
       return { status: 'failed', retryAt: null };
     }
     let responseBody: unknown;
@@ -171,19 +181,27 @@ async function requestWorkspacePullRequestRefresh(
         new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes)
       );
     } catch {
-      logger.error('hosted workspace PR refresh returned an invalid result');
+      logger
+        .withFields(traceLogFields(traceContext))
+        .error('hosted workspace PR refresh returned an invalid result');
       return { status: 'failed', retryAt: null };
     }
     const parsed = hostedWorkspacePullRequestRefreshResultSchema.safeParse(responseBody);
     if (!parsed.success) {
-      logger.error('hosted workspace PR refresh returned an invalid result');
+      logger
+        .withFields(traceLogFields(traceContext))
+        .error('hosted workspace PR refresh returned an invalid result');
       return { status: 'failed', retryAt: null };
     }
     return parsed.data;
   } catch (error) {
     if (error instanceof TRPCError) throw error;
     logger
-      .withFields({ error: error instanceof Error ? error.message : String(error) })
+      .withFields({
+        errorClass: error instanceof Error ? error.name : typeof error,
+        error: redactErrorForLog(error).error,
+        ...traceLogFields(traceContext),
+      })
       .error('hosted workspace PR refresh request failed');
     return { status: 'failed', retryAt: null };
   }

@@ -64,3 +64,81 @@ export async function scramVerifier(
 export function randomPostgresPassword(): string {
   return bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
 }
+
+/** PostgreSQL SQLSTATEs for invalid password or invalid authorization specification. */
+export const POSTGRES_AUTH_SQLSTATE_PATTERN = /^(28P01|28000)$/;
+
+const POSTGRES_SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+const POSTGRES_ERRNO_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+
+export class NotScramError extends Error {
+  override readonly name = 'NotScramError';
+}
+
+export function postgresErrnoCode(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
+  return typeof error.code === 'string' && POSTGRES_ERRNO_PATTERN.test(error.code)
+    ? error.code
+    : null;
+}
+
+function isPostgresErrnoCode(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = postgresErrnoCode(error);
+  if (code === null || 'severity' in error) return false;
+  return code.startsWith('E') || 'errno' in error || 'syscall' in error;
+}
+
+/**
+ * Returns the PostgreSQL server SQLSTATE carried by an error. Node/socket errno codes such as
+ * `EPIPE` are five uppercase letters and would otherwise read as a SQLSTATE; a real server error
+ * always carries `severity`, so it keeps its code.
+ */
+export function postgresSqlState(error: unknown): string | null {
+  if (isPostgresErrnoCode(error)) return null;
+  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
+  return typeof error.code === 'string' && POSTGRES_SQLSTATE_PATTERN.test(error.code)
+    ? error.code
+    : null;
+}
+
+export interface ScramGuardableConnection {
+  once(
+    event: 'authenticationCleartextPassword' | 'authenticationMD5Password',
+    listener: () => void
+  ): unknown;
+  stream?: { destroy?: (error?: Error) => void } | undefined;
+}
+
+/**
+ * Builds a `pg` password callback and connection guard that refuse cleartext and MD5 password
+ * requests before `pg` invokes the callback, so only SCRAM-SHA-256 is accepted.
+ */
+export function createScramOnlyAuth(
+  password: string,
+  options: { destroyStreamOnRefusal?: boolean } = {}
+): {
+  password: () => Promise<string>;
+  guard: (connection: ScramGuardableConnection) => void;
+  refused: () => boolean;
+} {
+  let notScram = false;
+  return {
+    password: async () => {
+      if (notScram) throw new NotScramError('server did not ask for SCRAM-SHA-256');
+      return password;
+    },
+    refused: () => notScram,
+    guard: connection => {
+      // These listeners run before the client's own, which then asks the password callback.
+      const refuse = () => {
+        notScram = true;
+        if (options.destroyStreamOnRefusal) {
+          connection.stream?.destroy?.(new NotScramError('server did not ask for SCRAM-SHA-256'));
+        }
+      };
+      connection.once('authenticationCleartextPassword', refuse);
+      connection.once('authenticationMD5Password', refuse);
+    },
+  };
+}

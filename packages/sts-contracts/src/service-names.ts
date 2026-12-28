@@ -8,7 +8,8 @@ import { z } from 'zod';
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 /** A workload name equals the Worker name or the policy file name. */
-export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export const WORKLOAD_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const WorkloadNameSchema = z.string().regex(WORKLOAD_NAME_PATTERN);
 export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 /** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';

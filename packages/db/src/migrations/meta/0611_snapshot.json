@@ -21659,39 +21659,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "IDX_impact_referrals_referrer_product_created_id": {
-          "name": "IDX_impact_referrals_referrer_product_created_id",
-          "columns": [
-            {
-              "expression": "referrer_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "product",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -46713,6 +46680,36 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_browser_fingerprint": {
+          "name": "idx_browser_fingerprint",
+          "columns": [
+            {
+              "expression": "browser_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_network_fingerprint": {
+          "name": "idx_network_fingerprint",
+          "columns": [
+            {
+              "expression": "network_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

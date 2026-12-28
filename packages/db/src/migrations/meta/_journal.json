@@ -4283,7 +4283,21 @@
       "idx": 611,
       "version": "7",
       "when": 1798464464954,
-      "tag": "0611_impact_referrals_referrer_product_created_id_index",
+      "tag": "0611_stytch_fingerprints_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 612,
+      "version": "7",
+      "when": 1798465464954,
+      "tag": "0612_cloud_agent_code_review_attempts_created_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 613,
+      "version": "7",
+      "when": 1798466464954,
+      "tag": "0613_impact_referrals_referrer_product_created_id_index",
       "breakpoints": true
     }
   ]

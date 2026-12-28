@@ -33,6 +33,7 @@ const DIAGNOSTIC_STAGES = [
   'organization_access_lookup',
   'legacy_state_drain',
   'legacy_state_clear',
+  'internal_dispatch_push',
 ] as const;
 export type DiagnosticStage = (typeof DIAGNOSTIC_STAGES)[number];
 

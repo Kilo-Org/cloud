@@ -14,7 +14,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0611_impact_referrals_referrer_product_created_id_index';
+const MIGRATION_TAG = '0613_impact_referrals_referrer_product_created_id_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const TABLE_NAME = 'impact_referrals';
 const INDEX_NAME = 'IDX_impact_referrals_referrer_product_created_id';
@@ -158,10 +158,10 @@ describe('impact_referrals referrer product created_at id index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(611);
+    expect(entry.idx).toBe(613);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(previous.tag).toBe('0610_code_indexing_manifest_manifest_agg_index');
+    expect(previous.tag).toBe('0612_cloud_agent_code_review_attempts_created_at_index');
     for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }

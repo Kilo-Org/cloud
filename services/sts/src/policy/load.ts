@@ -18,7 +18,10 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
-import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+} from './resolve-cloudflare-catalog.mjs';
 import {
   BOUNCER_PLAN_WORKLOAD,
   CLOUDFLARE_DEPLOY_GRANT,
@@ -340,6 +343,7 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
   }
+  resolveCloudflareDerivedScriptTags(documents);
   return documents;
 }
 
@@ -552,11 +556,14 @@ export function loadPolicyDocuments(
         // Even a lazy index must validate the read-only grant before sharing the owner's tags.
         policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
         const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
-        for (const script of ['bouncer', 'bouncer-watch']) {
-          if (
-            !scriptTags[script] ||
-            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
-          ) {
+        const ownerTags = owner?.deployGrant?.scriptTags;
+        for (const [script, tag] of Object.entries(scriptTags)) {
+          if (!tag || tag !== ownerTags?.[script]) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        for (const [script, tag] of Object.entries(ownerTags ?? {})) {
+          if (!scriptTags[script] || scriptTags[script] !== tag) {
             throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
           }
         }

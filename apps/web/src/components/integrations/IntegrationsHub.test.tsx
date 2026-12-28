@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { createRequire } from 'node:module';
 import React, { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Platform } from '@/lib/integrations/platform-definitions';
 import type { PlatformIntegrationSetupStatus } from '@/lib/integrations/platform-integration-setup-status';
@@ -112,6 +112,8 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  if (!window.location) window.location = { protocol: 'about:' };
+  (document as Document & { oninput?: unknown }).oninput = null;
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
   const previous = new Map<string, unknown>();
   const names = [
@@ -171,6 +173,65 @@ function findButton(container: Element, label: string): HTMLButtonElement {
   );
   if (!button) throw new Error(`Missing button: ${label}`);
   return button as HTMLButtonElement;
+}
+
+function findButtonByText(container: Element, label: string): HTMLButtonElement {
+  const button = Array.from(container.querySelectorAll('button')).find(
+    element => element.textContent?.trim() === label
+  );
+  if (!button) throw new Error(`Missing button: ${label}`);
+  return button as HTMLButtonElement;
+}
+
+function visiblePlatformIds(container: Element): string[] {
+  return Array.from(container.querySelectorAll('[data-slot="platform-card"]')).map(
+    element => element.getAttribute('data-platform') ?? ''
+  );
+}
+
+function searchInputValue(container: Element) {
+  return container.querySelector<HTMLInputElement>('#integrations-search')?.value;
+}
+
+async function typeIntoSearch(container: Element, value: string) {
+  const input = container.querySelector<HTMLInputElement>('#integrations-search');
+  if (!input) throw new Error('Missing integrations search input');
+
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set;
+    if (!setter) throw new Error('Input value setter missing');
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await Promise.resolve();
+  });
+}
+
+async function renderHub(props: { organizationId?: string } = {}) {
+  const dom = installDom();
+  const { createRoot } = await import('react-dom/client');
+  let root: Root | undefined;
+  await act(async () => {
+    root = createRoot(dom.container);
+    root.render(<IntegrationsHub {...props} />);
+  });
+  if (!root) throw new Error('Failed to create React root');
+
+  return {
+    dom,
+    cleanup: () => {
+      act(() => {
+        root?.unmount();
+      });
+      dom.cleanup();
+    },
+  };
+}
+
+async function clickButton(container: Element, label: string) {
+  await act(async () => {
+    findButtonByText(container, label).click();
+    await Promise.resolve();
+  });
 }
 
 function integrationStatus(
@@ -374,6 +435,17 @@ describe('IntegrationsHub resting states', () => {
     expect(html).not.toContain('Manage Integration');
   });
 
+  test('renders integrations while the secondary GitHub identity status is still loading', () => {
+    mockQueryState.installation = { data: [integrationStatus('github', false)] };
+    mockQueryState.github = { isLoading: true };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('GitHub');
+    expect(html).toContain('Configure');
+    expect(html).not.toContain('data-slot="platform-card-skeleton"');
+  });
+
   test('preserves platform statuses, GitHub identity badges, and actions', () => {
     mockQueryState.installation = {
       data: [
@@ -409,6 +481,181 @@ describe('IntegrationsHub resting states', () => {
     expect(html).not.toContain('Identity connected');
     expect(html).toContain('Configure');
   });
+
+  test('shows installation and GitHub identity badges separately with their semantic variants', () => {
+    mockQueryState.installation = {
+      data: [integrationStatus('github', true), integrationStatus('slack', false)],
+    };
+    mockQueryState.github = { data: { connected: false, revoked: true } };
+
+    const html = renderToStaticMarkup(<IntegrationsHub />);
+
+    expect(html).toContain('Installed');
+    expect(html).toContain('Reconnect identity');
+    expect(html).toContain('Not Installed');
+    expect(html).toContain('border-status-success-border');
+    expect(html).toContain('border-status-warning-border');
+    expect(html).toContain('bg-secondary');
+  });
+});
+
+describe('IntegrationsHub filtering', () => {
+  test('filters installed and enabled-not-installed providers for status options', async () => {
+    mockQueryState.installation = {
+      data: [
+        integrationStatus('github', true),
+        integrationStatus('slack', false),
+        integrationStatus('linear', false),
+      ],
+    };
+
+    const { dom, cleanup } = await renderHub();
+    try {
+      expect(visiblePlatformIds(dom.container)).toEqual(
+        expect.arrayContaining(['github', 'slack', 'linear'])
+      );
+
+      await clickButton(dom.container, 'Connected');
+
+      const connectedButton = findButtonByText(dom.container, 'Connected');
+      expect(connectedButton.getAttribute('aria-pressed')).toBe('true');
+      expect(visiblePlatformIds(dom.container)).toEqual(['github']);
+
+      await clickButton(dom.container, 'Available');
+
+      const availableButton = findButtonByText(dom.container, 'Available');
+      expect(availableButton.getAttribute('aria-pressed')).toBe('true');
+      expect(visiblePlatformIds(dom.container)).toContain('slack');
+      expect(visiblePlatformIds(dom.container)).toContain('linear');
+      expect(visiblePlatformIds(dom.container)).not.toContain('github');
+
+      await clickButton(dom.container, 'All');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(
+        expect.arrayContaining(['github', 'slack', 'linear'])
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
+  test('keeps coming-soon providers in All but excludes them from Available', async () => {
+    const platforms: Platform[] = [
+      {
+        id: 'github',
+        name: 'GitHub',
+        description: 'GitHub integration',
+        status: 'installed',
+        enabled: true,
+        route: '/integrations/github',
+      },
+      {
+        id: 'slack',
+        name: 'Slack',
+        description: 'Slack integration',
+        status: 'not_installed',
+        enabled: true,
+        route: '/integrations/slack',
+      },
+      {
+        id: 'discord',
+        name: 'Discord',
+        description: 'Discord integration',
+        status: 'coming_soon',
+        enabled: false,
+      },
+    ];
+    const actualDefinitions = jest.requireActual<{ buildPlatforms: BuildPlatforms }>(
+      '@/lib/integrations/platform-definitions'
+    );
+    const buildPlatformsMock = jest.mocked(buildPlatforms);
+    buildPlatformsMock.mockReturnValue(platforms);
+
+    let cleanup: (() => void) | undefined;
+    try {
+      const rendered = await renderHub();
+      cleanup = rendered.cleanup;
+      const { dom } = rendered;
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['github', 'slack', 'discord']);
+
+      await clickButton(dom.container, 'Available');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['slack']);
+
+      await clickButton(dom.container, 'All');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['github', 'slack', 'discord']);
+    } finally {
+      cleanup?.();
+      buildPlatformsMock.mockImplementation(actualDefinitions.buildPlatforms);
+    }
+  });
+
+  test('combines trimmed case-insensitive provider search with status filters and clears empty results', async () => {
+    mockQueryState.installation = {
+      data: [
+        integrationStatus('github', true),
+        integrationStatus('slack', true),
+        integrationStatus('linear', false),
+      ],
+    };
+
+    const { dom, cleanup } = await renderHub();
+    try {
+      const searchLabel = dom.container.querySelector('label[for="integrations-search"]');
+      const statusGroup = dom.container.querySelector(
+        '[role="group"][aria-labelledby="integrations-status-label"]'
+      );
+      expect(searchLabel?.textContent).toContain('Search providers');
+      expect(statusGroup).not.toBeNull();
+
+      await typeIntoSearch(dom.container, '  SL  ');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['slack']);
+
+      await clickButton(dom.container, 'Connected');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['slack']);
+
+      await clickButton(dom.container, 'Available');
+
+      expect(visiblePlatformIds(dom.container)).toEqual([]);
+      expect(dom.container.textContent).toContain('No matching integrations');
+      expect(dom.container.querySelector('#integrations-search')).not.toBeNull();
+      expect(findButtonByText(dom.container, 'All')).toBeTruthy();
+      expect(searchInputValue(dom.container)).toBe('  SL  ');
+
+      await clickButton(dom.container, 'Clear search and filters');
+
+      expect(searchInputValue(dom.container)).toBe('');
+      expect(findButtonByText(dom.container, 'All').getAttribute('aria-pressed')).toBe('true');
+      expect(visiblePlatformIds(dom.container)).toEqual(
+        expect.arrayContaining(['github', 'slack', 'linear'])
+      );
+      expect(dom.container.textContent).not.toContain('No matching integrations');
+
+      await typeIntoSearch(dom.container, '  gItHuB  ');
+
+      expect(visiblePlatformIds(dom.container)).toEqual(['github']);
+
+      const clearSearch = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear search"]'
+      );
+      if (!clearSearch) throw new Error('Missing clear search button');
+      await act(async () => {
+        clearSearch.click();
+        await Promise.resolve();
+      });
+
+      expect(searchInputValue(dom.container)).toBe('');
+      expect(visiblePlatformIds(dom.container)).toEqual(
+        expect.arrayContaining(['github', 'slack', 'linear'])
+      );
+    } finally {
+      cleanup();
+    }
+  });
 });
 
 describe('IntegrationsHub recovery flow', () => {
@@ -420,6 +667,7 @@ describe('IntegrationsHub recovery flow', () => {
     mockQueryState.github = { data: { connected: true, revoked: false } };
 
     const dom = installDom();
+    const { createRoot } = await import('react-dom/client');
     let root: Root | undefined;
     try {
       await act(async () => {
@@ -478,6 +726,7 @@ describe('IntegrationsHub recovery flow', () => {
     mockQueryState.github = { data: { connected: true, revoked: false } };
 
     const dom = installDom();
+    const { createRoot } = await import('react-dom/client');
     let root: Root | undefined;
     try {
       await act(async () => {

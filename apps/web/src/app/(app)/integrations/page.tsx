@@ -1,5 +1,7 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { PrefetchedIntegrations } from '@/components/integrations/PrefetchedIntegrations';
+import { getServerComponentUserOrRedirect } from '@/lib/auth/server-component-auth';
 import { IntegrationsPageClient } from './IntegrationsPageClient';
 
 export const metadata: Metadata = {
@@ -7,6 +9,12 @@ export const metadata: Metadata = {
 };
 
 export default async function UserIntegrationsPage() {
-  await getUserFromAuthOrRedirect('/users/sign_in');
-  return <IntegrationsPageClient />;
+  const { auth } = await getServerComponentUserOrRedirect('/users/sign_in');
+  return (
+    <Suspense>
+      <PrefetchedIntegrations resolvedAuth={auth}>
+        <IntegrationsPageClient />
+      </PrefetchedIntegrations>
+    </Suspense>
+  );
 }

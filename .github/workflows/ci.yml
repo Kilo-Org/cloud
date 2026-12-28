@@ -2308,10 +2308,10 @@ jobs:
         run: |
           echo "$RESULTS"
           [[ "$REPO_GUARDS_RESULT" == success ]] &&
-            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null
-          # Fail closed: a nonempty selection must have run, and every packed
-          # bin must present its exact completion receipt.
-          jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
+            jq -e 'type == "array" and length > 0 and all(.[]; . == "success" or . == "skipped")' <<< "$RESULTS" >/dev/null &&
+            # Fail closed: a nonempty selection must have run, and every packed
+            # bin must present its exact completion receipt.
+            jq -e --arg result "$WORKSPACE_RESULT" --argjson expected "$WORKSPACE_EXPECTED" --argjson completed "$WORKSPACE_COMPLETED" '
             if length == 0 then ($result == "skipped" and $expected == {})
             elif $expected == {} then $result == "success"
             else $result == "success" and ($expected == ($completed | with_entries(select(.key | IN($expected | keys[])))))

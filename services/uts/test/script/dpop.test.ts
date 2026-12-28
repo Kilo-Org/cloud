@@ -1,21 +1,22 @@
+import { DPOP_ALGORITHMS, DPOP_HEADER_TYPE } from '@kilocode/verify';
 import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import { describe, expect, it } from 'vitest';
-import { dpopKey } from '../../scripts/dpop';
+import { type DpopAlg, dpopKey } from '../../scripts/dpop';
 
 const ISSUER = 'https://uts.example.test';
 
-async function verify(proof: string, alg: 'EdDSA' | 'ES256') {
+async function verify(proof: string, alg: DpopAlg) {
   const header = decodeProtectedHeader(proof);
   const jwk = header.jwk;
   expect(jwk).toBeDefined();
   expect(header.alg).toBe(alg);
-  expect(header.typ).toBe('dpop+jwt');
+  expect(header.typ).toBe(DPOP_HEADER_TYPE);
   const { payload } = await jwtVerify(proof, await importJWK(jwk!, alg));
   return { header, jwk: jwk!, payload };
 }
 
 describe('dpopKey', () => {
-  it.each(['EdDSA', 'ES256'] as const)('signs a verifiable proof with %s', async alg => {
+  it.each(DPOP_ALGORITHMS)('signs a verifiable proof with %s', async alg => {
     const key = await dpopKey({ issuer: ISSUER, alg });
     const proof = await key.proof();
     const { jwk, payload } = await verify(proof, alg);

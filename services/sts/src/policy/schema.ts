@@ -378,7 +378,6 @@ export const D53_M112_CI_BUNDLE_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
-    'Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main',
   ],
 } as const;
 
@@ -2079,7 +2078,8 @@ function matchesCustomDomainDeployIdentity(policy: Policy): boolean {
       'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
       'Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main',
     ]) &&
-    sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch'])
+    (sameList(identity.events, ['schedule', 'workflow_dispatch']) ||
+      sameList(identity.events, ['workflow_run', 'schedule', 'workflow_dispatch']))
   );
 }
 

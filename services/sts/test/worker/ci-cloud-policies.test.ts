@@ -51,10 +51,10 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'production',
     workflow: 'cloud-agent-sentry-sourcemaps.yml',
-    events: CARVE_OUT_EVENTS,
+    events: ['schedule', 'workflow_dispatch'],
     secrets: ['SENTRY_AUTH_TOKEN'],
     callers: ['deploy-production.yml', 'worker-version-deploy.yml', 'deploy-workers.yml'],
-    carveOut: true,
+    carveOut: false,
   },
   {
     workload: 'ci-kilo-mcp-release',
@@ -226,7 +226,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'production',
     workflow: 'deploy-audit-relay.yml',
-    events: CARVE_OUT_EVENTS,
+    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
     dynamic: [
@@ -797,7 +797,12 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     for (const [workload, file, event, environment] of [
       ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
       ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
-      ['ci-cloud-agent-sentry', 'cloud-agent-sentry-sourcemaps.yml', 'workflow_run', 'production'],
+      [
+        'ci-cloud-agent-sentry',
+        'cloud-agent-sentry-sourcemaps.yml',
+        'workflow_dispatch',
+        'production',
+      ],
       ['ci-uts-migrate', 'uts-production-migrations.yml', 'push', 'uts-production-migrations'],
     ] as const) {
       const base = claims(environment, file, event);

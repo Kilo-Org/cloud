@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",

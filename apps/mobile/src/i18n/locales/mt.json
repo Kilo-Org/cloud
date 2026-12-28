@@ -373,7 +373,9 @@
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
-      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu."
+      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu.",
+      "manageConnectedApps": "Immaniġġja applikazzjonijiet imqabbdin",
+      "manageConnectedAppsSubtitle": "Irrevedi applikazzjonijiet ta' partijiet terzi mqabbdin mal-kont tiegħek"
     },
     "providerKeys": {
       "title": "Ċwievet tal-fornitur",

@@ -370,7 +370,9 @@
       "linkAnother": "Unganisha mtoa huduma mwingine",
       "linkAnotherSubtitle": "Hufungua ukurasa wa akaunti zilizounganishwa kwenye kilo.ai",
       "emptyTitle": "Hakuna njia za kuingia",
-      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo."
+      "emptyDescription": "Unganisha mtoa huduma ili uweze kuingia kupitia huduma hiyo.",
+      "manageConnectedApps": "Simamia programu zilizounganishwa",
+      "manageConnectedAppsSubtitle": "Kagua programu za wahusika wengine zilizounganishwa na akaunti yako"
     },
     "providerKeys": {
       "title": "Funguo za watoa huduma",

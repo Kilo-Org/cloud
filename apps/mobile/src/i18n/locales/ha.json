@@ -370,7 +370,9 @@
       "linkAnother": "Haɗa wani mai samarwa",
       "linkAnotherSubtitle": "Yana buɗe shafin asusun da aka haɗa a kilo.ai",
       "emptyTitle": "Babu hanyoyin shiga",
-      "emptyDescription": "Haɗa mai samarwa don shiga da shi."
+      "emptyDescription": "Haɗa mai samarwa don shiga da shi.",
+      "manageConnectedApps": "Sarrafa manhajojin da aka haɗa",
+      "manageConnectedAppsSubtitle": "Duba manhajojin waje da aka haɗa da asusunka"
     },
     "providerKeys": {
       "title": "Maɓallan masu samarwa",

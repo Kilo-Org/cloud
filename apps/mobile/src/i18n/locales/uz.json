@@ -370,7 +370,9 @@
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
-      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang."
+      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang.",
+      "manageConnectedApps": "Bog'langan ilovalarni boshqarish",
+      "manageConnectedAppsSubtitle": "Hisobingizga bog'langan uchinchi tomon ilovalarini ko'rib chiqing"
     },
     "providerKeys": {
       "title": "Provayder kalitlari",

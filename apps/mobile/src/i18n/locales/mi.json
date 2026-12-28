@@ -370,7 +370,9 @@
       "linkAnother": "Honoa tētahi atu kaiwhakarato",
       "linkAnotherSubtitle": "Ka whakatuwhera i te whārangi pūkete hono i kilo.ai",
       "emptyTitle": "Kāore he tikanga takiuru",
-      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira."
+      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira.",
+      "manageConnectedApps": "Whakahaere i ngā taupānga hono",
+      "manageConnectedAppsSubtitle": "Arotakengia ngā taupānga tūwaho kua honoa ki tō pūkete"
     },
     "providerKeys": {
       "title": "Ngā kī kaiwhakarato",

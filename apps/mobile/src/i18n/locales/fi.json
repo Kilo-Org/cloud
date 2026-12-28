@@ -370,7 +370,9 @@
       "linkAnother": "Linkitä toinen palveluntarjoaja",
       "linkAnotherSubtitle": "Avaa linkitettyjen tilien sivun osoitteessa kilo.ai",
       "emptyTitle": "Ei kirjautumistapoja",
-      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä."
+      "emptyDescription": "Linkitä palveluntarjoaja, jotta voit kirjautua sillä.",
+      "manageConnectedApps": "Hallitse yhdistettyjä sovelluksia",
+      "manageConnectedAppsSubtitle": "Tarkastele tiliisi yhdistettyjä kolmannen osapuolen sovelluksia"
     },
     "providerKeys": {
       "title": "Palveluntarjoajien avaimet",

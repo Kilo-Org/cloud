@@ -370,7 +370,9 @@
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
-      "emptyDescription": "Koppel een provider om je ermee aan te melden."
+      "emptyDescription": "Koppel een provider om je ermee aan te melden.",
+      "manageConnectedApps": "Gekoppelde apps beheren",
+      "manageConnectedAppsSubtitle": "Bekijk apps van derden die aan je account zijn gekoppeld"
     },
     "providerKeys": {
       "title": "Providersleutels",

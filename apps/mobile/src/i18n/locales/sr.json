@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog provajdera",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega."
+      "emptyDescription": "Poveži provajdera da bi se prijavljivao preko njega.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane sa tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi provajdera",

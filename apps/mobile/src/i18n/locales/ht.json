@@ -370,7 +370,9 @@
       "linkAnother": "Lye yon lòt founisè",
       "linkAnotherSubtitle": "Ouvri paj kont ki konekte yo sou kilo.ai",
       "emptyTitle": "Pa gen metòd koneksyon",
-      "emptyDescription": "Lye yon founisè pou w ka konekte avè l."
+      "emptyDescription": "Lye yon founisè pou w ka konekte avè l.",
+      "manageConnectedApps": "Jere aplikasyon ki konekte yo",
+      "manageConnectedAppsSubtitle": "Revize aplikasyon twazyèm pati ki konekte ak kont ou a"
     },
     "providerKeys": {
       "title": "Kle founisè",

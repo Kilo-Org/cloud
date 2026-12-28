@@ -370,7 +370,9 @@
       "linkAnother": "ਕੋਈ ਹੋਰ ਪ੍ਰਦਾਤਾ ਲਿੰਕ ਕਰੋ",
       "linkAnotherSubtitle": "kilo.ai 'ਤੇ ਕਨੈਕਟ ਕੀਤੇ ਖਾਤਿਆਂ ਵਾਲਾ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ",
       "emptyTitle": "ਸਾਈਨ ਇਨ ਦਾ ਕੋਈ ਤਰੀਕਾ ਨਹੀਂ",
-      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।"
+      "emptyDescription": "ਕਿਸੇ ਪ੍ਰਦਾਤਾ ਨਾਲ ਸਾਈਨ ਇਨ ਕਰਨ ਲਈ ਉਸਨੂੰ ਲਿੰਕ ਕਰੋ।",
+      "manageConnectedApps": "ਕਨੈਕਟ ਕੀਤੀਆਂ ਐਪਾਂ ਦਾ ਪ੍ਰਬੰਧ ਕਰੋ",
+      "manageConnectedAppsSubtitle": "ਆਪਣੇ ਖਾਤੇ ਨਾਲ ਕਨੈਕਟ ਕੀਤੀਆਂ ਤੀਜੀ ਧਿਰ ਦੀਆਂ ਐਪਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰੋ"
     },
     "providerKeys": {
       "title": "ਪ੍ਰਦਾਤਾ ਕੁੰਜੀਆਂ",

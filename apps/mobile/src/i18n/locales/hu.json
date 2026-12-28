@@ -370,7 +370,9 @@
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
-      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele."
+      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele.",
+      "manageConnectedApps": "Összekapcsolt alkalmazások kezelése",
+      "manageConnectedAppsSubtitle": "A fiókodhoz kapcsolt harmadik féltől származó alkalmazások áttekintése"
     },
     "providerKeys": {
       "title": "Szolgáltatói kulcsok",

@@ -370,7 +370,9 @@
       "linkAnother": "બીજો પ્રદાતા લિંક કરો",
       "linkAnotherSubtitle": "kilo.ai પર જોડાયેલાં એકાઉન્ટનું પેજ ખોલે છે",
       "emptyTitle": "સાઇન ઇન કરવાની કોઈ રીત નથી",
-      "emptyDescription": "કોઈ પ્રદાતા વડે સાઇન ઇન કરવા માટે તેને લિંક કરો."
+      "emptyDescription": "કોઈ પ્રદાતા વડે સાઇન ઇન કરવા માટે તેને લિંક કરો.",
+      "manageConnectedApps": "જોડાયેલી એપ્સનું સંચાલન કરો",
+      "manageConnectedAppsSubtitle": "તમારા એકાઉન્ટ સાથે જોડાયેલી તૃતીય-પક્ષની એપ્સની સમીક્ષા કરો"
     },
     "providerKeys": {
       "title": "પ્રદાતા કી",

@@ -370,7 +370,9 @@
       "linkAnother": "Koppel nog 'n verskaffer",
       "linkAnotherSubtitle": "Maak die bladsy met gekoppelde rekeninge op kilo.ai oop",
       "emptyTitle": "Geen aanmeldmetodes nie",
-      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld."
+      "emptyDescription": "Koppel 'n verskaffer om daarmee aan te meld.",
+      "manageConnectedApps": "Bestuur gekoppelde toepassings",
+      "manageConnectedAppsSubtitle": "Hersien derdeparty-toepassings wat aan jou rekening gekoppel is"
     },
     "providerKeys": {
       "title": "Verskaffersleutels",

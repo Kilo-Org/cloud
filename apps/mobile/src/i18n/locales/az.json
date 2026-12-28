@@ -370,7 +370,9 @@
       "linkAnother": "Başqa provayder əlaqələndir",
       "linkAnotherSubtitle": "kilo.ai saytında qoşulmuş hesablar səhifəsini açır",
       "emptyTitle": "Giriş üsulu yoxdur",
-      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir."
+      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir.",
+      "manageConnectedApps": "Əlaqələndirilmiş tətbiqləri idarə et",
+      "manageConnectedAppsSubtitle": "Hesabına əlaqələndirilmiş üçüncü tərəf tətbiqlərini nəzərdən keçir"
     },
     "providerKeys": {
       "title": "Provayder açarları",

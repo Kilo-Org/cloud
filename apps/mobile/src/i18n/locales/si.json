@@ -370,7 +370,9 @@
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
-      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න."
+      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න.",
+      "manageConnectedApps": "සම්බන්ධිත යෙදුම් කළමනාකරණය කරන්න",
+      "manageConnectedAppsSubtitle": "ඔබේ ගිණුමට සම්බන්ධ තෙවන පාර්ශව යෙදුම් සමාලෝචනය කරන්න"
     },
     "providerKeys": {
       "title": "සපයන්නාගේ යතුරු",

@@ -372,7 +372,9 @@
       "linkAnother": "Associar outro fornecedor",
       "linkAnotherSubtitle": "Abre a página de contas ligadas em kilo.ai",
       "emptyTitle": "Sem métodos de início de sessão",
-      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele."
+      "emptyDescription": "Associa um fornecedor para iniciares sessão com ele.",
+      "manageConnectedApps": "Gerir aplicações ligadas",
+      "manageConnectedAppsSubtitle": "Reveja as aplicações de terceiros ligadas à sua conta"
     },
     "providerKeys": {
       "title": "Chaves de fornecedor",

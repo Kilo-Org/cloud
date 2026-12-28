@@ -372,7 +372,9 @@
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a página de contas conectadas em kilo.ai",
       "emptyTitle": "Nenhum método de login",
-      "emptyDescription": "Vincule um provedor para entrar com ele."
+      "emptyDescription": "Vincule um provedor para entrar com ele.",
+      "manageConnectedApps": "Gerenciar aplicativos conectados",
+      "manageConnectedAppsSubtitle": "Revise os aplicativos de terceiros conectados à sua conta"
     },
     "providerKeys": {
       "title": "Chaves de provedor",

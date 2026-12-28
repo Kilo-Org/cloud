@@ -370,7 +370,9 @@
       "linkAnother": "Свържи друг доставчик",
       "linkAnotherSubtitle": "Отваря страницата със свързаните акаунти в kilo.ai",
       "emptyTitle": "Няма методи за вход",
-      "emptyDescription": "Свържи доставчик, за да влизаш чрез него."
+      "emptyDescription": "Свържи доставчик, за да влизаш чрез него.",
+      "manageConnectedApps": "Управлявай свързаните приложения",
+      "manageConnectedAppsSubtitle": "Прегледай приложенията на трети страни, свързани с акаунта ти"
     },
     "providerKeys": {
       "title": "Ключове на доставчици",

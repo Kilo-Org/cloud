@@ -403,6 +403,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/legal/[document].tsx	(auth)/legal/[document]	route	ios	none	n/a	T2-auth01b kiloapp:///(auth)/legal/privacy	none	note: none (legal-document-screen.tsx:100)	n/a	none	B:T2-auth01b
 (auth)/login-fixture.tsx	(auth)/login-fixture	dev-fixture	android	none	none	none	none	none	none	none	none
 (auth)/login-fixture.tsx	(auth)/login-fixture	dev-fixture	ios	none	none	none	none	none	none	none	none
+(auth)/login-methods-fixture.tsx	(auth)/login-methods-fixture	dev-fixture	android	none	F:dev/login-methods-fixture/empty	F:dev/login-methods-fixture/happy	n/a: static fixture	n/a: static fixture	n/a: no permission read	n/a: no offline state	none
+(auth)/login-methods-fixture.tsx	(auth)/login-methods-fixture	dev-fixture	ios	none	F:dev/login-methods-fixture/empty	F:dev/login-methods-fixture/happy	n/a: static fixture	n/a: static fixture	n/a: no permission read	n/a: no offline state	none
 (auth)/login.tsx	(auth)/login	route	android	none	n/a	T2-auth01b kiloapp:///(auth)/login	none	none	n/a	none	n/a
 (auth)/login.tsx	(auth)/login	route	ios	none	n/a	T2-auth01b kiloapp:///(auth)/login	none	none	n/a	none	n/a
 (auth)/member-child-orgs-fixture.tsx	(auth)/member-child-orgs-fixture	dev-fixture	android	F:dev/member-child-orgs-fixture/loading	F:dev/member-child-orgs-fixture/empty	F:dev/member-child-orgs-fixture/happy	F:dev/member-child-orgs-fixture/error	n/a: no terminal branch	n/a: no permission read	n/a	none

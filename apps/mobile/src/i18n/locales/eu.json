@@ -370,7 +370,9 @@
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
-      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko."
+      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko.",
+      "manageConnectedApps": "Kudeatu konektatutako aplikazioak",
+      "manageConnectedAppsSubtitle": "Berrikusi zure kontura konektatutako hirugarrenen aplikazioak"
     },
     "providerKeys": {
       "title": "Hornitzaileen gakoak",

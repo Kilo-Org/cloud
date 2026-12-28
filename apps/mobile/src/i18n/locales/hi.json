@@ -370,7 +370,9 @@
       "linkAnother": "दूसरा प्रदाता लिंक करें",
       "linkAnotherSubtitle": "kilo.ai पर कनेक्ट किए गए खातों का पेज खोलता है",
       "emptyTitle": "साइन इन का कोई तरीका नहीं",
-      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।"
+      "emptyDescription": "किसी प्रदाता से साइन इन करने के लिए उसे लिंक करें।",
+      "manageConnectedApps": "कनेक्ट किए गए ऐप प्रबंधित करें",
+      "manageConnectedAppsSubtitle": "अपने खाते से कनेक्ट किए गए तृतीय-पक्ष ऐप की समीक्षा करें"
     },
     "providerKeys": {
       "title": "प्रदाता कुंजियाँ",

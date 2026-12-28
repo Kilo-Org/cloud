@@ -370,7 +370,9 @@
       "linkAnother": "Կապել այլ մատակարար",
       "linkAnotherSubtitle": "Բացում է kilo.ai կայքի կապված հաշիվների էջը",
       "emptyTitle": "Մուտքի եղանակներ չկան",
-      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։"
+      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։",
+      "manageConnectedApps": "Կառավարել կապված հավելվածները",
+      "manageConnectedAppsSubtitle": "Դիտեք ձեր հաշվին կապված երրորդ կողմի հավելվածները"
     },
     "providerKeys": {
       "title": "Մատակարարի բանալիներ",

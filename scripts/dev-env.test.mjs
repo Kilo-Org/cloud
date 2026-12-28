@@ -35,6 +35,16 @@ const ENV_KEYS = [
   'NEXT_DEV_HOSTNAME',
   'NODE_EXTRA_CA_CERTS',
 ];
+const DEV_SCRIPT_ENV_KEYS = [
+  'KILO_PORT_OFFSET',
+  'PORT',
+  'AI_GATEWAY_PORT',
+  'AI_GATEWAY_WEB_PORT',
+  'STS_LOCAL_WORKLOAD',
+  'FACTORY_IDENTITY_DEV_SECRET',
+  'FACTORY_WORKFLOW_DEV_HANDOFF_SECRET',
+  'KILO_DEV_ORIGIN',
+];
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'dev-env-test-'));
@@ -47,7 +57,7 @@ function withTempDir(fn) {
 
 function cleanEnv(extra = {}) {
   const env = { ...process.env };
-  for (const key of [...ENV_KEYS, 'REPO_ROOT']) delete env[key];
+  for (const key of [...ENV_KEYS, ...DEV_SCRIPT_ENV_KEYS, 'REPO_ROOT']) delete env[key];
   return { ...env, ...extra };
 }
 

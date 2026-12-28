@@ -4624,9 +4624,7 @@ describe('User', () => {
 
       await expect(
         withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
-      ).rejects.toThrow(
-        SoftDeletePreconditionError
-      );
+      ).rejects.toThrow(SoftDeletePreconditionError);
       expect(
         await db
           .select()
@@ -5056,9 +5054,7 @@ describe('User', () => {
 
       await expect(
         withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
-      ).rejects.toThrow(
-        'vector storage unavailable'
-      );
+      ).rejects.toThrow('vector storage unavailable');
 
       expect(await findUserById(user.id)).toBeDefined();
       expect(

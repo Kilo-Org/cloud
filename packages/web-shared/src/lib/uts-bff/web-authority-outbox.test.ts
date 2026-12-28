@@ -616,8 +616,7 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
             ]),
           {
             database: {
-              transaction: async (work: (tx: DrizzleTransaction) => Promise<unknown>) =>
-                work(tx),
+              transaction: async (work: (tx: DrizzleTransaction) => Promise<unknown>) => work(tx),
             } as unknown as typeof db,
           }
         );

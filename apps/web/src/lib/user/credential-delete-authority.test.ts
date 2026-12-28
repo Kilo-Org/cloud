@@ -343,9 +343,7 @@ describe('unheld account-wide Web credential delete hands UTS its effect', () =>
   it('account erasure from the deletion queue revokes the account in UTS', async () => {
     const user = await seedAccount('unheld');
 
-    await withAuthority(() =>
-      withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
-    );
+    await withAuthority(() => withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id)));
 
     expect(await methodsOf(user.id)).toEqual([]);
     expect(await passkeysOf(user.id)).toEqual([]);

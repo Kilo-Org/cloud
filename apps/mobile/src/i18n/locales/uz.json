@@ -1628,6 +1628,11 @@
         "majority": "Koʻpchilik",
         "majorityDescription": "Birlashtirishni faqat mutaxassislarning koʻpchiligi jiddiy muammoni xabar qilganda toʻsadi."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
+      "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
+      "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
     }
   },
   "securityAgent": {

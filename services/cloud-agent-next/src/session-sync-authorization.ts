@@ -1,5 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { KILO_SESSION_ID_PREFIX_PATTERN } from '@kilocode/session-ingest-contracts';
 import {
   cloudAgentRunnerAuthorizationSchema,
   cloudAgentSyncAuthorizationSchema,
@@ -30,7 +31,7 @@ const requestSchema = z.strictObject({
   originProof: z.string().max(256).optional(),
   sessionID: z
     .string()
-    .regex(/^ses_[A-Za-z0-9_-]+$/)
+    .regex(new RegExp(`^${KILO_SESSION_ID_PREFIX_PATTERN}[A-Za-z0-9_-]+$`))
     .max(256)
     .optional(),
 });

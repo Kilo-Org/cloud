@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { WORKTREE_ID_PREFIX } from '@kilocode/session-ingest-contracts';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runtime-contract.js';
 import { gitCommitSigningFacadeUrl } from '../../runtime-credential-proxy.js';
@@ -2339,7 +2340,7 @@ function workspaceMcpBinding(route: RouteRecord): WorkspaceMcpBinding | null {
   if (workspaceSessionId === undefined) return null;
   return {
     workspaceSessionId,
-    worktreeId: source.scopeId?.startsWith('worktree_') ? source.scopeId : null,
+    worktreeId: source.scopeId?.startsWith(WORKTREE_ID_PREFIX) ? source.scopeId : null,
     ownerId: source.userId,
     organizationId: source.orgId ?? null,
   };

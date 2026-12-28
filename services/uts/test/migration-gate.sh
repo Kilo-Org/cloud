@@ -265,17 +265,22 @@ echo 'PASS drifted per-schema function defaults stop the whole pending legacy su
 # the lock stays held past the deadline, when the deadline has passed, when a file it would apply
 # changed on main, or when main inserted a migration before one of them. A newer migration on main
 # is allowed and waits for its own run.
+utc_at() {
+  date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
 utc_in() {
-  date -u -d "@$(($(date -u +%s) + $1))" +%Y-%m-%dT%H:%M:%SZ
+  utc_at $(( $(date -u +%s) + $1 ))
 }
 prefix_ledger_unchanged() {
   query 'SELECT name, checksum FROM uts_migrations.applied ORDER BY name COLLATE "C"' >"$fixture/ledger"
   diff -u "$fixture/expected-prefix-ledger" "$fixture/ledger"
 }
-# The deadline is a few seconds out, past the launcher's start-up under the fixture's namespace,
-# and the test asserts the refusal came only near that deadline, so the launcher demonstrably
-# waited for the lock. The test owns the holder session: it proves the advisory lock is held from
-# a second session, then closes the pipe feeding the holder as soon as the refusal is checked
+# The deadline is 8 seconds out, computed once as an epoch. The launcher gives up on the lock
+# only once its clock reaches the deadline (`takeLock` in scripts/migrator.ts throws when
+# `deadline - Date.now() <= 0`), so after the output checks the test asserts the launcher ended
+# at or after that epoch: a launcher that refused at once could pass only if its start-up alone
+# took the whole 8 seconds. The test owns the holder session: it proves the advisory lock is held
+# from a second session, then closes the pipe feeding the holder as soon as the refusal is checked
 # instead of waiting out a fixed sleep.
 holder_lock() {
   query "SELECT CASE WHEN count(*) = 1 THEN min(pid)::text END FROM pg_locks
@@ -299,13 +304,10 @@ if [[ -z $holder_backend ]]; then
   exit 1
 fi
 refusal_status=0
-refusal_started=$(date +%s)
-gate "--expect=$suffix" --apply "--deadline=$(utc_in 6)" \
+refusal_deadline=$(( $(date -u +%s) + 8 ))
+gate "--expect=$suffix" --apply "--deadline=$(utc_at "$refusal_deadline")" \
   >"$fixture/stdout" 2>"$fixture/stderr" || refusal_status=$?
-if (( $(date +%s) - refusal_started < 5 )); then
-  echo 'The launcher refused before its deadline instead of waiting for the lock' >&2
-  exit 1
-fi
+refusal_ended=$(date -u +%s)
 if [[ $(holder_lock) != "$holder_backend" ]]; then
   echo 'The migration lock was not held when the launcher gave up' >&2
   exit 1
@@ -317,6 +319,10 @@ fi
 diff -u /dev/null "$fixture/stdout"
 diff -u <(printf '%s\n' 'The migration lock was not free before the deadline; nothing was applied.') \
   "$fixture/stderr"
+if (( refusal_ended < refusal_deadline )); then
+  echo 'The launcher refused before its deadline instead of waiting for the lock' >&2
+  exit 1
+fi
 printf 'PASS %s\n' 'migration lock held past the deadline'
 exec 9>&-
 holder_fifo=

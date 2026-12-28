@@ -4,7 +4,6 @@ import { ArrowRight, Check } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { cn } from '@/lib/utils';
 
@@ -56,9 +55,10 @@ export function KiloPassTierCard(props: {
   const cadenceLabel = cadence === KiloPassCadence.Monthly ? '/month' : '/year';
 
   return (
-    <Card
+    <div
       className={cn(
-        'border-border/60 relative flex h-full flex-col p-4 text-left shadow-sm',
+        'bg-surface-inset relative flex h-full flex-col rounded-xl p-4 text-left',
+        isRecommended && 'ring-border-strong ring-1',
         pending ? 'cursor-not-allowed opacity-70' : 'cursor-default'
       )}
     >
@@ -81,7 +81,7 @@ export function KiloPassTierCard(props: {
       </div>
 
       <div className="mt-3 flex items-baseline gap-1">
-        <div className="text-2xl font-semibold text-white">{priceLabel}</div>
+        <div className="text-foreground text-2xl font-semibold tabular-nums">{priceLabel}</div>
         <div className="text-muted-foreground text-xs">{cadenceLabel}</div>
       </div>
 
@@ -149,16 +149,12 @@ export function KiloPassTierCard(props: {
           variant={isRecommended ? 'default' : 'secondary'}
           onClick={handleSelect}
           disabled={pending}
-          className={cn(
-            'h-11 w-full sm:h-9',
-            isRecommended &&
-              'bg-brand-primary text-primary-foreground hover:bg-brand-primary/90 focus-visible:ring-brand-primary/50'
-          )}
+          className="h-11 w-full sm:h-9"
         >
           Buy now
           <ArrowRight />
         </Button>
       </div>
-    </Card>
+    </div>
   );
 }

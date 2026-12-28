@@ -2,7 +2,12 @@ import { shouldShowCustomerSourceSurvey } from './CustomerSourceSurvey';
 
 describe('shouldShowCustomerSourceSurvey', () => {
   it('shows for a user without a saved source on app pages', () => {
-    expect(shouldShowCustomerSourceSurvey(null, '/profile')).toBe(true);
+    expect(shouldShowCustomerSourceSurvey(null, '/dashboard')).toBe(true);
+  });
+
+  it('does not cover the profile surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/profile')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/profile/')).toBe(false);
   });
 
   it('does not show after a user answers or dismisses the survey', () => {

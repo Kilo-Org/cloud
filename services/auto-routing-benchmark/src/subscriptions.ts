@@ -201,7 +201,8 @@ type SnapshotUpdateOutcome =
 /**
  * Shared bounded compare-and-swap update for one owner's snapshot. A prefetched row is used
  * only on attempt 0; later attempts re-read. `build` returns null when there is nothing to
- * write. A successful replacement is admitted before returning.
+ * write. A changed snapshot's pairs are admitted before returning; an unchanged snapshot
+ * revision keeps its existing admission.
  */
 async function updateSubscriptionSnapshot(
   env: Env,
@@ -224,6 +225,7 @@ async function updateSubscriptionSnapshot(
       : { entries: [], previousEntries: [] };
     const snapshot = await build(current, stored);
     if (snapshot === null) return { status: 'skipped' };
+    const previousRevision = current?.revision;
     const revision = await replaceSnapshot(
       env.BENCH_DB,
       router,
@@ -233,7 +235,7 @@ async function updateSubscriptionSnapshot(
       current ? stored : undefined
     );
     if (!revision) continue;
-    if (admit)
+    if (admit && revision !== previousRevision)
       await admitSubscriptionPairs(env.BENCH_DB, config, owner, snapshotPairs(snapshot), revision);
     return { status: 'updated', snapshot };
   }

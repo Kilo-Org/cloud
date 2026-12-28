@@ -21,7 +21,8 @@ const SCHEMA_SQL = `
   CREATE TABLE benchmark_runs (
     id TEXT PRIMARY KEY, router TEXT NOT NULL, kind TEXT NOT NULL,
     status TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT,
-    error TEXT, engine_identity TEXT NOT NULL, repetitions INTEGER NOT NULL
+    error TEXT, engine_identity TEXT NOT NULL, repetitions INTEGER NOT NULL,
+    total_cost_usd REAL, measured_cases INTEGER, errored_cases INTEGER
   );
   CREATE TABLE scheduler_runs (run_id TEXT PRIMARY KEY);
   CREATE TABLE benchmark_profiles (
@@ -37,6 +38,7 @@ const SCHEMA_SQL = `
     output_prefix TEXT, event_count INTEGER, last_event_types TEXT,
     tool_calls INTEGER, tool_names TEXT, step_count INTEGER, final_finish_reason TEXT,
     rep INTEGER NOT NULL, timed_out INTEGER NOT NULL, prompt_revision INTEGER NOT NULL DEFAULT 1,
+    copied_from_run_id TEXT,
     PRIMARY KEY (run_id, model, variant, case_id, rep)
   );
   CREATE TABLE pending_decider_outputs (
@@ -224,6 +226,7 @@ const gradedCaseResult: CaseResultRow = {
   rep: 0,
   timed_out: 0,
   prompt_revision: 2,
+  copied_from_run_id: null,
 };
 
 function results(db: DatabaseSync, runId: string) {
@@ -381,6 +384,7 @@ describe('reuseDeciderCaseResults (real SQLite)', () => {
     expect(copied.find(row => row.case_id === 'shared' && row.rep === 0)).toEqual({
       ...results(sqlite, 'new-z')[0],
       run_id: 'destination',
+      copied_from_run_id: 'new-z',
     });
     expect(copied.find(row => row.case_id === 'zero')?.cost_usd).toBeNull();
     expect(copied.find(row => row.case_id === 'zero')).toMatchObject({

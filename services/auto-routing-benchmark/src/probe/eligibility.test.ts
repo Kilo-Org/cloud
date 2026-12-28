@@ -40,6 +40,7 @@ const SCHEMA_SQL = `
     output_prefix TEXT, event_count TEXT, last_event_types TEXT,
     tool_calls INTEGER, tool_names TEXT, step_count INTEGER, final_finish_reason TEXT,
     rep INTEGER NOT NULL, timed_out INTEGER NOT NULL, prompt_revision INTEGER NOT NULL DEFAULT 1,
+    copied_from_run_id TEXT,
     PRIMARY KEY (run_id, model, variant, case_id, rep)
   );
   CREATE TABLE pending_decider_outputs (

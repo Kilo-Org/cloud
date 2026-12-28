@@ -154,6 +154,12 @@ export const benchmarkRuns = sqliteTable(
     // handed, so a resumed pass over an unchanged plan stays a bounded prefix scan instead
     // of re-reading every row it has written.
     plan_fingerprint: text('plan_fingerprint'),
+    // Final case tallies persisted on the terminal transition so admin run lists
+    // read totals from the run row instead of re-aggregating immutable case results.
+    // Null on legacy rows and while a run is still running.
+    total_cost_usd: real('total_cost_usd'),
+    measured_cases: integer('measured_cases'),
+    errored_cases: integer('errored_cases'),
   },
   table => [
     // Decider queues run several runs at once; a classifier run derives one winner.
@@ -276,6 +282,9 @@ export const caseResults = sqliteTable(
     timed_out: integer('timed_out').notNull().default(0),
     // Measurement revision (src/measurement-revision.ts) of the call that produced this result.
     prompt_revision: integer('prompt_revision').notNull().default(1),
+    // Provenance of a copied result: the original run that first measured this slot.
+    // Null for a fresh measurement; copy paths preserve the source's original run id.
+    copied_from_run_id: text('copied_from_run_id'),
   },
   // The composite PK's leftmost column already serves run_id-prefix lookups
   // (count/fetch by run); no separate run_id index is needed.

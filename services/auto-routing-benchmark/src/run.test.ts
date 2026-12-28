@@ -50,6 +50,7 @@ function makeRow(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_run_id: null,
     ...overrides,
   };
 }

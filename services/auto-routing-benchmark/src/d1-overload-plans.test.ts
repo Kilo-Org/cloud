@@ -61,7 +61,6 @@ import {
   pendingRegisterUpsertStatement,
 } from './profiles';
 import { applyProbeActivations } from './probe-activation';
-import { COPIED_VALID_CASE_SLOTS_SQL } from './profile-failure-history';
 import { LIVE_BENCHMARK_CHUNK_STATUS_SQL } from './profile-entry-claims';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { dispatchScheduler, paidRunIdForRequest } from './run';
@@ -116,8 +115,8 @@ function expectCaseRunKeySeek(detail: string, alias: string): void {
   );
 }
 
-/** A D1 binding that records every statement it is asked to prepare. */
-function capturingD1(captured: string[]): D1Database {
+/** A D1 binding that records every statement it prepares and every batch it runs. */
+function capturingD1(captured: string[], batches?: D1PreparedStatement[][]): D1Database {
   const base = sqliteD1(sqlite);
   const proxy = new Proxy(base, {
     get(target, property) {
@@ -125,6 +124,11 @@ function capturingD1(captured: string[]): D1Database {
         return (sql: string) => {
           captured.push(sql);
           return target.prepare(sql);
+        };
+      if (property === 'batch' && batches)
+        return (statements: D1PreparedStatement[]) => {
+          batches.push(statements);
+          return target.batch(statements);
         };
       return Reflect.get(target, property);
     },
@@ -1100,6 +1104,64 @@ describe('benchmark profile current-engine query plans', () => {
     );
     expect(detail).not.toMatch(/\bSCAN benchmark_profiles\b/);
   });
+
+  it('emits no write batch on an idle platform registry sync and latches only newly added pairs', async () => {
+    const captured: string[] = [];
+    const batches: D1PreparedStatement[][] = [];
+    const db = capturingD1(captured, batches);
+    insertProfile({ model: 'vendor/alpha', status: 'pending', platformRequested: 1 });
+    insertRun('run-live', { status: 'running' });
+    insertCaseRun({ model: 'vendor/alpha', caseId: 'case-a', status: 'queued' });
+    insertCaseRun({ model: 'vendor/beta', caseId: 'case-b', status: 'queued' });
+
+    // Unchanged membership: only the flagged-row read, no claim/coverage write batch.
+    await syncPlatformRegistryRows(db, current, [{ model: 'vendor/alpha', variant: null }], AT);
+    expect(batches).toHaveLength(0);
+    expect(
+      sqlite
+        .prepare("SELECT platform_covered FROM benchmark_case_runs WHERE model = 'vendor/alpha'")
+        .get()
+    ).toEqual({ platform_covered: 0 });
+
+    // Adding a pair claims it and latches its live case run in one batch; the existing
+    // pair is left untouched.
+    await syncPlatformRegistryRows(
+      db,
+      current,
+      [
+        { model: 'vendor/alpha', variant: null },
+        { model: 'vendor/beta', variant: null },
+      ],
+      AT
+    );
+    expect(batches).toHaveLength(1);
+    expect(
+      sqlite
+        .prepare('SELECT model, platform_requested FROM benchmark_profiles ORDER BY model')
+        .all()
+    ).toEqual([
+      { model: 'vendor/alpha', platform_requested: 1 },
+      { model: 'vendor/beta', platform_requested: 1 },
+    ]);
+    expect(
+      sqlite.prepare('SELECT model, platform_covered FROM benchmark_case_runs ORDER BY model').all()
+    ).toEqual([
+      { model: 'vendor/alpha', platform_covered: 0 },
+      { model: 'vendor/beta', platform_covered: 1 },
+    ]);
+
+    // Removing a pair releases only that pair in one batch.
+    await syncPlatformRegistryRows(db, current, [{ model: 'vendor/beta', variant: null }], AT);
+    expect(batches).toHaveLength(2);
+    expect(
+      sqlite
+        .prepare('SELECT model, platform_requested FROM benchmark_profiles ORDER BY model')
+        .all()
+    ).toEqual([
+      { model: 'vendor/alpha', platform_requested: 0 },
+      { model: 'vendor/beta', platform_requested: 1 },
+    ]);
+  });
 });
 
 describe('config reads', () => {
@@ -1340,43 +1402,44 @@ function dispatchEnv(db: D1Database): Env {
 }
 
 /**
- * A binding whose only failing batch is the copied-slot statement, so the plain case
- * results read still succeeds and the finalization must fall back to it.
+ * A binding whose first full case-results read fails, so the finalization must fall back
+ * to the plain results read instead of aborting.
  */
 function copyHistoryFailingD1(): { db: D1Database; failures: () => number } {
   const base = sqliteD1(sqlite);
-  // Only this statement's bound form is refused, so every other batch keeps working.
-  const slotStatements = new WeakSet<D1PreparedStatement>();
   let failures = 0;
+  const originals = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+  const wrap = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const wrapped = new Proxy(statement, {
+      get(inner, property) {
+        if (property === 'bind')
+          return (...values: unknown[]) =>
+            wrap((inner.bind as (...args: unknown[]) => D1PreparedStatement)(...values), sql);
+        if (property === 'all' || property === 'raw' || property === 'first')
+          return async (...args: unknown[]) => {
+            if (
+              failures === 0 &&
+              sql.includes('from "case_results"') &&
+              sql.includes('"case_results"."run_id" = ?')
+            ) {
+              failures += 1;
+              throw new Error('D1_ERROR: copy history unavailable');
+            }
+            return (inner[property] as (...args: unknown[]) => unknown)(...args);
+          };
+        const value = Reflect.get(inner, property);
+        return typeof value === 'function' ? value.bind(inner) : value;
+      },
+    });
+    originals.set(wrapped, statement);
+    return wrapped;
+  };
   const proxy = new Proxy(base, {
     get(target, property) {
-      if (property === 'prepare')
-        return (sql: string) => {
-          const statement = target.prepare(sql);
-          if (!sql.includes('benchmark_runs AS prev_run')) return statement;
-          return new Proxy(statement, {
-            get(inner, innerProperty) {
-              if (innerProperty === 'bind')
-                return (...values: unknown[]) => {
-                  const bound = (inner.bind as (...args: unknown[]) => D1PreparedStatement)(
-                    ...values
-                  );
-                  slotStatements.add(bound);
-                  return bound;
-                };
-              const value = Reflect.get(inner, innerProperty);
-              return typeof value === 'function' ? value.bind(inner) : value;
-            },
-          });
-        };
+      if (property === 'prepare') return (sql: string) => wrap(target.prepare(sql), sql);
       if (property === 'batch')
-        return async (batch: D1PreparedStatement[]) => {
-          if (batch.some(statement => slotStatements.has(statement))) {
-            failures += 1;
-            throw new Error('D1_ERROR: copy history unavailable');
-          }
-          return target.batch(batch);
-        };
+        return (statements: D1PreparedStatement[]) =>
+          target.batch(statements.map(statement => originals.get(statement) ?? statement));
       const value = Reflect.get(target, property);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -1584,7 +1647,7 @@ describe('paid settlement races', () => {
       warn.mockRestore();
     }
 
-    // Only the copy-history batch failed, it failed exactly once, and the finalization
+    // Only the first results read failed, it failed exactly once, and the finalization
     // recorded the fallback instead of aborting.
     expect(probe.failures()).toBe(1);
     expect(logs.join('\n')).toContain('"event":"benchmark_paid_profile_attempt_error"');
@@ -2131,27 +2194,16 @@ describe('terminal-incomplete paid close', () => {
 });
 
 describe('profile settlement query plans', () => {
-  it('checks every copied slot of a run with one self-join over both case_results keys', () => {
-    const detail = plan(COPIED_VALID_CASE_SLOTS_SQL);
-    // The run's own pairs come from its rows by primary-key prefix; no virtual table is
-    // scanned anywhere, so the statement can share a single-snapshot D1 batch.
+  it('reads copied slots from the run’s own rows with one run_id seek', () => {
+    const detail = plan(
+      `SELECT model, variant, case_id, rep FROM case_results
+       WHERE run_id = 'run-1' AND copied_from_run_id IS NOT NULL AND error IS NULL
+         AND timed_out = 0 AND exit_code = 0`
+    );
     expect(detail).toContain(
       'SEARCH case_results USING INDEX sqlite_autoindex_case_results_1 (run_id=?)'
     );
-    expect(detail).toContain(
-      'SEARCH prev_run USING COVERING INDEX IX_benchmark_runs_decider_settled_engine_started ' +
-        '(router=? AND engine_identity=? AND started_at<?)'
-    );
-    expect(detail).toContain(
-      'SEARCH prev USING INDEX sqlite_autoindex_case_results_1 (run_id=? AND model=? AND variant=?)'
-    );
-    expect(detail).toContain(
-      'SEARCH curr USING INDEX sqlite_autoindex_case_results_1 ' +
-        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
-    );
-    // A scan of either side is the overload this statement replaced.
-    expect(detail).not.toMatch(/\bSCAN (?:prev|curr)\b/);
-    expect(detail).not.toMatch(/VIRTUAL TABLE/);
+    expect(detail).not.toMatch(/\bSCAN case_results\b/);
   });
 });
 

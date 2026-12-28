@@ -387,6 +387,9 @@ beforeEach(async () => {
           // no marker, so the mock states it directly.
           admission_marker: 'paid-cutover',
           plan_fingerprint: null,
+          total_cost_usd: null,
+          measured_cases: null,
+          errored_cases: null,
           status: 'running',
           completed_at: null,
           error: null,
@@ -1672,6 +1675,9 @@ describe('POST /admin/runs', () => {
       purpose: 'platform',
       admission_marker: 'paid-cutover',
       plan_fingerprint: null,
+      total_cost_usd: null,
+      measured_cases: null,
+      errored_cases: null,
     });
 
     const res = await authedPost('/admin/runs', { kind: 'classifier' });

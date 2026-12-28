@@ -9,11 +9,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
 import {
+  listAdminRunsPage,
   listRunModelIds,
   listRunModelTotals,
   listRunModelTotalsStatement,
   listRunTotals,
   listRunTotalsStatement,
+  markRunCompleted,
+  markStaleRunsFailed,
 } from './db';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { variantFromStorage } from './reasoning-effort';
@@ -28,15 +31,23 @@ function plan(sql: string): string {
     .join('\n');
 }
 
-function insertRun(id: string, { router = 'efficient', kind = 'decider' } = {}) {
+function insertRun(
+  id: string,
+  {
+    router = 'efficient',
+    kind = 'decider',
+    status = 'completed',
+    startedAt = '2026-11-01T00:00:00.000Z',
+  } = {}
+) {
   sqlite
     .prepare(
       `INSERT INTO benchmark_runs (
         id, router, kind, purpose, status, started_at,
         min_accuracy, switch_cost_factor, max_concurrency, repetitions, engine_identity
-      ) VALUES (?, ?, ?, 'platform', 'completed', '2026-11-01T00:00:00.000Z', 0.7, 3, 0, 1, 'v1:abc')`
+      ) VALUES (?, ?, ?, 'platform', ?, ?, 0.7, 3, 0, 1, 'v1:abc')`
     )
-    .run(id, router, kind);
+    .run(id, router, kind, status, startedAt);
 }
 
 function insertCase(
@@ -138,6 +149,97 @@ describe('admin run totals', () => {
     const [totals] = await listRunTotals(db, ['run-running']);
 
     expect(totals).toMatchObject({ totalCostUsd: 0.1, measuredCases: 2 });
+
+    // Running totals stay live: new cases show up without waiting for completion.
+    insertCase('run-running', { caseId: 'c3', cost: 0.02, error: 'provider 503' });
+    const [updated] = await listRunTotals(db, ['run-running']);
+    expect(updated).toMatchObject({
+      totalCostUsd: 0.12,
+      measuredCases: 3,
+      erroredCases: 1,
+    });
+  });
+
+  it('persists final totals on completion and serves them without re-aggregating cases', async () => {
+    insertRun('run-complete', { status: 'running' });
+    insertCase('run-complete', { caseId: 'c1', cost: 0.05 });
+    insertCase('run-complete', { caseId: 'c2', cost: 0.15, error: 'provider 503' });
+    insertCase('run-complete', { caseId: 'c3', cost: null, timedOut: 1 });
+
+    await markRunCompleted(db, 'run-complete');
+
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, total_cost_usd, measured_cases, errored_cases
+           FROM benchmark_runs WHERE id = 'run-complete'`
+        )
+        .get()
+    ).toEqual({
+      status: 'completed',
+      total_cost_usd: 0.2,
+      measured_cases: 3,
+      errored_cases: 2,
+    });
+
+    // Deleting the immutable case rows proves the read comes from the run row.
+    sqlite.prepare("DELETE FROM case_results WHERE run_id = 'run-complete'").run();
+    const totals = await listRunTotals(db, ['run-complete']);
+    expect(totals).toEqual([
+      { runId: 'run-complete', totalCostUsd: 0.2, measuredCases: 3, erroredCases: 2 },
+    ]);
+
+    const page = await listAdminRunsPage(db, 20, { router: 'efficient' }, 'efficient');
+    expect(page.totals).toContainEqual({
+      runId: 'run-complete',
+      totalCostUsd: 0.2,
+      measuredCases: 3,
+      erroredCases: 2,
+    });
+  });
+
+  it('persists totals when stale runs are marked failed', async () => {
+    insertRun('run-stale', { status: 'running', startedAt: '2026-10-01T00:00:00.000Z' });
+    insertCase('run-stale', { caseId: 'c1', cost: 0.04 });
+    insertCase('run-stale', { caseId: 'c2', cost: null, timedOut: 1 });
+
+    await markStaleRunsFailed(db, '2026-10-02T00:00:00.000Z');
+
+    expect(
+      sqlite
+        .prepare(
+          `SELECT status, error, total_cost_usd, measured_cases, errored_cases
+           FROM benchmark_runs WHERE id = 'run-stale'`
+        )
+        .get()
+    ).toEqual({
+      status: 'failed',
+      error: 'timed out',
+      total_cost_usd: 0.04,
+      measured_cases: 2,
+      errored_cases: 1,
+    });
+
+    sqlite.prepare("DELETE FROM case_results WHERE run_id = 'run-stale'").run();
+    expect(await listRunTotals(db, ['run-stale'])).toEqual([
+      { runId: 'run-stale', totalCostUsd: 0.04, measuredCases: 2, erroredCases: 1 },
+    ]);
+  });
+
+  it('omits runs with zero persisted cases while keeping legacy and running fallbacks', async () => {
+    insertRun('run-zero');
+    sqlite
+      .prepare('UPDATE benchmark_runs SET measured_cases = 0, errored_cases = 0 WHERE id = ?')
+      .run('run-zero');
+    // Even a stray row does not resurrect a persisted-zero run.
+    insertCase('run-zero', { cost: 1 });
+    insertRun('run-legacy');
+    insertCase('run-legacy', { cost: 0.03 });
+
+    expect(await listRunTotals(db, ['run-zero'])).toEqual([]);
+    expect(await listRunTotals(db, ['run-legacy'])).toEqual([
+      { runId: 'run-legacy', totalCostUsd: 0.03, measuredCases: 1, erroredCases: 0 },
+    ]);
   });
 
   it('lists the enqueued model ids per run and skips a not-enqueued (skipped) one', async () => {

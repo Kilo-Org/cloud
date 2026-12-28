@@ -3175,7 +3175,19 @@ export async function listLivePendingRecoveryForRun(
  */
 export const COMPLETE_SETTLED_SCHEDULER_RUN_SQL = `
   UPDATE benchmark_runs
-  SET status = 'completed', completed_at = ?
+  SET status = 'completed', completed_at = ?,
+    total_cost_usd = (
+      SELECT SUM(result.cost_usd) FROM case_results AS result
+      WHERE result.run_id = benchmark_runs.id
+    ),
+    measured_cases = (
+      SELECT COUNT(*) FROM case_results AS result
+      WHERE result.run_id = benchmark_runs.id
+    ),
+    errored_cases = (
+      SELECT COALESCE(SUM(CASE WHEN result.error IS NOT NULL OR result.timed_out = 1 THEN 1 ELSE 0 END), 0)
+      FROM case_results AS result WHERE result.run_id = benchmark_runs.id
+    )
   WHERE id = ? AND status = 'running'
     AND NOT EXISTS (
       SELECT 1 FROM scheduler_chunks AS chunk

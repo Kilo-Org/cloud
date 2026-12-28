@@ -2646,6 +2646,7 @@ async function recordDeciderOutput(
         rep: key.rep,
         timed_out: result.timedOut ? 1 : 0,
         prompt_revision: output.promptRevision,
+        copied_from_run_id: null,
       },
       settlement
     );
@@ -3439,6 +3440,7 @@ export async function processJob(
             rep,
             timed_out: 0,
             prompt_revision: state.measurementRevision,
+            copied_from_run_id: null,
           });
         } catch (error) {
           await upsertCaseResult(
@@ -5029,6 +5031,7 @@ function failedRow(
     rep,
     timed_out: 0,
     prompt_revision: promptRevision,
+    copied_from_run_id: null,
   };
 }
 
@@ -5684,12 +5687,10 @@ export async function finalizeRunIfComplete(
   // is a batched delete+insert; markRunCompleted and the per-entry profile
   // transitions guard on status='running'.
   //
-  // Only a decider run settles attempts, and its copy detection must read the same
-  // SQLite snapshot as `rows`: a recovery grader can overwrite a slot between two D1
-  // calls, and the slots query would then see a row this finalization never read. If that
-  // read fails, fall back to the plain results with no copy history: the settle sites below
-  // then record only the attempts that cannot own a copy, and the run must still publish,
-  // release and complete.
+  // Only a decider run settles attempts, and copy provenance is persisted on the run's
+  // own rows and read together with them in one statement. If that read fails, fall back
+  // to the plain results with no copy history: the settle sites below then record only the
+  // attempts that cannot own a copy, and the run must still publish, release and complete.
   let rows: CaseResultRow[];
   let copiedSlots: ReadonlySet<string> | null = null;
   if (kind === 'decider') {

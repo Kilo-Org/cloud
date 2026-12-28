@@ -98,6 +98,7 @@ function row(overrides: Partial<CaseResultRow> = {}): CaseResultRow {
     rep: 0,
     timed_out: 0,
     prompt_revision: 2,
+    copied_from_run_id: null,
     ...overrides,
   };
 }
@@ -178,7 +179,14 @@ describe('profile attempt classification', () => {
 
 describe('stored measurement signatures', () => {
   it('covers every copied case_results column', () => {
-    const identity = new Set(['run_id', 'model', 'variant', 'case_id', 'rep']);
+    const identity = new Set([
+      'run_id',
+      'model',
+      'variant',
+      'case_id',
+      'rep',
+      'copied_from_run_id',
+    ]);
     const columns = Object.keys(getTableColumns(caseResults))
       .filter(column => !identity.has(column))
       .sort();
@@ -258,8 +266,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
           cost_usd, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, error,
           fallback_reason, route_hit, retried, exit_code, output_prefix, event_count,
           last_event_types, tool_calls, tool_names, step_count, final_finish_reason, rep,
-          timed_out, prompt_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          timed_out, prompt_revision, copied_from_run_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         result.run_id,
@@ -288,7 +296,8 @@ describe('profile failure history (production migrations and real SQLite)', () =
         result.final_finish_reason,
         result.rep,
         result.timed_out,
-        result.prompt_revision
+        result.prompt_revision,
+        result.copied_from_run_id
       );
   }
 
@@ -662,7 +671,7 @@ describe('profile failure history (production migrations and real SQLite)', () =
       engineIdentity: ENGINE,
       repetitions: 1,
       nowIso: iso(T0 + 3 * HOUR),
-      rows: [row({ run_id: 'reused', latency_ms: 42 })],
+      rows: await getCaseResults(db, 'reused'),
       attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
     });
     expect(reused[0]).toMatchObject({ outcome: 'skip', reason: 'copied_only' });
@@ -836,7 +845,7 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(stored().failure_attempts).toBe(2);
   });
 
-  it('recognises a copied row from the same D1 snapshot as the results', async () => {
+  it('derives copied slots from the run’s own persisted provenance', async () => {
     insertRun('source', iso(T0), 'completed');
     insertResult('source', { latency_ms: 7, retried: false, route_hit: true });
     insertRun('copy', iso(T0 + HOUR));
@@ -854,10 +863,12 @@ describe('profile failure history (production migrations and real SQLite)', () =
       router: 'efficient',
       engineIdentity: ENGINE,
     });
-    // The batch decodes the two boolean columns exactly like the Drizzle path the rest of
-    // the run reads results with, so signatures and copy detection compare like for like.
     expect(snapshot.rows).toEqual(await getCaseResults(db, 'copy'));
-    expect(snapshot.rows[0]).toMatchObject({ retried: false, route_hit: true });
+    expect(snapshot.rows[0]).toMatchObject({
+      retried: false,
+      route_hit: true,
+      copied_from_run_id: 'source',
+    });
     expect(snapshot.copiedSlots.size).toBe(1);
 
     const settled = await settleProfileRunAttempts(db, {
@@ -878,7 +889,39 @@ describe('profile failure history (production migrations and real SQLite)', () =
     });
   });
 
-  it('reads the results and copied slots in one D1 batch and settles without another read', async () => {
+  it('keeps the original source run across chained copies', async () => {
+    insertRun('source', iso(T0), 'completed');
+    insertResult('source', { latency_ms: 7 });
+    insertRun('copy-1', iso(T0 + HOUR));
+    await reuseDeciderCaseResults(db, {
+      runId: 'copy-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      entries: [{ model: MODEL, variant: null }],
+      minimumRevisions: {},
+    });
+    sqlite.prepare("UPDATE benchmark_runs SET status = 'completed' WHERE id = 'copy-1'").run();
+    insertRun('copy-2', iso(T0 + 2 * HOUR));
+    await reuseDeciderCaseResults(db, {
+      runId: 'copy-2',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      entries: [{ model: MODEL, variant: null }],
+      minimumRevisions: {},
+    });
+
+    expect(
+      sqlite.prepare('SELECT run_id, copied_from_run_id FROM case_results ORDER BY run_id').all()
+    ).toEqual([
+      { run_id: 'copy-1', copied_from_run_id: 'source' },
+      { run_id: 'copy-2', copied_from_run_id: 'source' },
+      { run_id: 'source', copied_from_run_id: null },
+    ]);
+  });
+
+  it('reads the results and derives copied slots in one statement and settles without another read', async () => {
     insertRun('source', iso(T0), 'completed');
     insertResult('source', { latency_ms: 7, retried: true, route_hit: false });
     insertRun('copy', iso(T0 + HOUR));
@@ -898,9 +941,9 @@ describe('profile failure history (production migrations and real SQLite)', () =
       router: 'efficient',
       engineIdentity: ENGINE,
     });
-    // Both reads are one atomic batch, so a grader between them cannot be observed.
-    expect(probe.batchSizes).toEqual([2]);
-    expect(probe.statements).toHaveLength(2);
+    // One run-prefixed case_results read; copy provenance comes from the same rows.
+    expect(probe.batchSizes).toEqual([]);
+    expect(probe.statements).toHaveLength(1);
     expect(snapshot.rows).toHaveLength(1);
     expect(snapshot.copiedSlots.size).toBe(1);
 
@@ -921,7 +964,7 @@ describe('profile failure history (production migrations and real SQLite)', () =
     );
   });
 
-  it('settles a multi-model run with one history read and exact per-pair counts', async () => {
+  it('settles a multi-model run without any history read and exact per-pair counts', async () => {
     insertRun('prior', iso(T0), 'completed');
     insertResult('prior', { latency_ms: 7 }, { model: 'vendor/copied' });
     insertResult('prior', { latency_ms: 7 }, { model: 'vendor/mixed' });
@@ -944,8 +987,18 @@ describe('profile failure history (production migrations and real SQLite)', () =
       repetitions: 1,
       nowIso: iso(T0 + HOUR),
       rows: [
-        row({ run_id: 'current', model: 'vendor/copied', latency_ms: 7 }),
-        row({ run_id: 'current', model: 'vendor/mixed', latency_ms: 7 }),
+        row({
+          run_id: 'current',
+          model: 'vendor/copied',
+          latency_ms: 7,
+          copied_from_run_id: 'prior',
+        }),
+        row({
+          run_id: 'current',
+          model: 'vendor/mixed',
+          latency_ms: 7,
+          copied_from_run_id: 'prior',
+        }),
         row({ run_id: 'current', model: 'vendor/mixed', case_id: 'case-b', latency_ms: 11 }),
         row({ run_id: 'current', model: 'vendor/failed', error: 'boom', exit_code: 1 }),
       ],
@@ -956,9 +1009,9 @@ describe('profile failure history (production migrations and real SQLite)', () =
       ],
     });
 
-    // One read for the whole run: a per-model loop would prepare one query per pair.
+    // Settlement derives provenance from the supplied rows, so it reads no history.
     expect(probe.statements.slice(before).filter(sql => sql.includes('case_results'))).toHaveLength(
-      1
+      0
     );
     expect(
       settled.map(({ outcome, reason, freshValid, copiedValid }) => ({
@@ -974,7 +1027,7 @@ describe('profile failure history (production migrations and real SQLite)', () =
     ]);
   });
 
-  it('classifies a differing copied column as fresh, null versus a value included', async () => {
+  it('classifies copied rows by persisted provenance rather than matching prior values', async () => {
     insertRun('prior', iso(T0), 'completed');
     insertResult('prior', { case_id: 'case-a', latency_ms: 7 });
     insertResult('prior', { case_id: 'case-b', output_prefix: null });
@@ -991,13 +1044,13 @@ describe('profile failure history (production migrations and real SQLite)', () =
       repetitions: 1,
       nowIso: iso(T0 + HOUR),
       rows: [
-        row({ run_id: 'current', case_id: 'case-a', latency_ms: 8 }),
-        row({ run_id: 'current', case_id: 'case-b' }),
+        row({ run_id: 'current', case_id: 'case-a', latency_ms: 8, copied_from_run_id: 'prior' }),
+        row({ run_id: 'current', case_id: 'case-b', copied_from_run_id: 'prior' }),
         row({ run_id: 'current', case_id: 'case-c' }),
       ],
       attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
     });
-    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 3, copiedValid: 0 });
+    expect(settled[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 2 });
   });
 
   it('reads no history at all when no attempt produced a valid row', async () => {
@@ -1025,93 +1078,101 @@ describe('profile failure history (production migrations and real SQLite)', () =
     expect(settled[0]).toMatchObject({ outcome: 'failed', freshValid: 0, copiedValid: 0 });
   });
 
-  it('only accepts a strictly earlier settled decider run as the copy source', async () => {
-    // A still-running source proves nothing yet.
-    insertRun('source-running', iso(T0), 'running');
-    insertResult('source-running', { latency_ms: 7 }, { model: 'vendor/a' });
-    insertRun('current-running', iso(T0 + HOUR));
-    claimProfile('current-running', { model: 'vendor/a' });
-    insertResult('current-running', { latency_ms: 7 }, { model: 'vendor/a' });
-    const running = await settleProfileRunAttempts(db, {
-      runId: 'current-running',
+  it('settles copied rows without rescanning any historical run', async () => {
+    insertRun('current', iso(T0 + HOUR));
+    claimProfile('current');
+    insertResult('current', { latency_ms: 7, copied_from_run_id: 'removed-source' });
+
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'current',
       router: 'efficient',
       engineIdentity: ENGINE,
       repetitions: 1,
       nowIso: iso(T0 + HOUR),
-      rows: [row({ run_id: 'current-running', model: 'vendor/a', latency_ms: 7 })],
-      attempts: [{ entry: { model: 'vendor/a', variant: null }, failure: null }],
-    });
-    expect(running[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
-
-    // A source that started after this run cannot be its history.
-    insertRun('source-later', iso(T0 + 3 * HOUR), 'completed');
-    insertResult('source-later', { latency_ms: 7 }, { model: 'vendor/b' });
-    insertRun('current-earlier', iso(T0 + 2 * HOUR));
-    claimProfile('current-earlier', { model: 'vendor/b' });
-    insertResult('current-earlier', { latency_ms: 7 }, { model: 'vendor/b' });
-    const earlier = await settleProfileRunAttempts(db, {
-      runId: 'current-earlier',
-      router: 'efficient',
-      engineIdentity: ENGINE,
-      repetitions: 1,
-      nowIso: iso(T0 + 2 * HOUR),
-      rows: [row({ run_id: 'current-earlier', model: 'vendor/b', latency_ms: 7 })],
-      attempts: [{ entry: { model: 'vendor/b', variant: null }, failure: null }],
-    });
-    expect(earlier[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
-
-    // The same start instant with a greater run id is not strictly earlier either.
-    insertRun('current-tie', iso(T0 + 4 * HOUR));
-    claimProfile('current-tie', { model: 'vendor/c' });
-    insertResult('current-tie', { latency_ms: 7 }, { model: 'vendor/c' });
-    insertRun('source-tie', iso(T0 + 4 * HOUR), 'completed');
-    insertResult('source-tie', { latency_ms: 7 }, { model: 'vendor/c' });
-    const tie = await settleProfileRunAttempts(db, {
-      runId: 'current-tie',
-      router: 'efficient',
-      engineIdentity: ENGINE,
-      repetitions: 1,
-      nowIso: iso(T0 + 4 * HOUR),
-      rows: [row({ run_id: 'current-tie', model: 'vendor/c', latency_ms: 7 })],
-      attempts: [{ entry: { model: 'vendor/c', variant: null }, failure: null }],
-    });
-    expect(tie[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
-  });
-
-  it('copies only from settled decider runs of the same engine identity', async () => {
-    // Matching results in runs of another engine identity, classifier runs, cancelled
-    // runs, or still-running decider runs are not copy sources.
-    insertRun('prior-other-engine', iso(T0 + 1), 'completed', 'efficient', 'other-engine');
-    insertResult('prior-other-engine', { latency_ms: 7 });
-    insertRun('prior-classifier', iso(T0 + 2), 'completed', 'efficient', ENGINE, 'classifier');
-    insertResult('prior-classifier', { latency_ms: 7 });
-    insertRun('prior-cancelled', iso(T0 + 3), 'cancelled');
-    insertResult('prior-cancelled', { latency_ms: 7 });
-    insertRun('prior-running', iso(T0 + 4), 'running');
-    insertResult('prior-running', { latency_ms: 7 });
-
-    insertRun('current-excluded', iso(T0 + HOUR));
-    claimProfile('current-excluded');
-    insertResult('current-excluded', { latency_ms: 7 });
-
-    const excluded = await settleProfileRunAttempts(db, {
-      runId: 'current-excluded',
-      router: 'efficient',
-      engineIdentity: ENGINE,
-      repetitions: 1,
-      nowIso: iso(T0 + HOUR),
-      rows: [row({ run_id: 'current-excluded', latency_ms: 7 })],
+      rows: [row({ run_id: 'current', latency_ms: 7, copied_from_run_id: 'removed-source' })],
       attempts: [{ entry: { model: MODEL, variant: null }, failure: null }],
     });
-    expect(excluded[0]).toMatchObject({ outcome: 'progress', freshValid: 1, copiedValid: 0 });
+    expect(settled[0]).toMatchObject({
+      outcome: 'skip',
+      reason: 'copied_only',
+      freshValid: 0,
+      copiedValid: 1,
+    });
+  });
 
-    // A matching result in a settled decider run of the same engine is copied.
+  it('persists provenance only from settled decider runs of the same engine identity', async () => {
+    const excluded: Array<{
+      id: string;
+      model: string;
+      startedAt: number;
+      status?: string;
+      engine?: string;
+      kind?: string;
+    }> = [
+      {
+        id: 'prior-other-engine',
+        model: 'vendor/other-engine',
+        startedAt: T0 + 1,
+        engine: 'other-engine',
+      },
+      {
+        id: 'prior-classifier',
+        model: 'vendor/classifier',
+        startedAt: T0 + 2,
+        kind: 'classifier',
+      },
+      { id: 'prior-cancelled', model: 'vendor/cancelled', startedAt: T0 + 3, status: 'cancelled' },
+      { id: 'prior-running', model: 'vendor/running', startedAt: T0 + 4, status: 'running' },
+    ];
+    for (const prior of excluded) {
+      insertRun(
+        prior.id,
+        iso(prior.startedAt),
+        prior.status ?? 'completed',
+        'efficient',
+        prior.engine ?? ENGINE,
+        prior.kind ?? 'decider'
+      );
+      insertResult(prior.id, { latency_ms: 7 }, { model: prior.model });
+      insertRun(`current-${prior.id}`, iso(T0 + HOUR));
+      expect(
+        await reuseDeciderCaseResults(db, {
+          runId: `current-${prior.id}`,
+          router: 'efficient',
+          engineIdentity: ENGINE,
+          repetitions: 1,
+          entries: [{ model: prior.model, variant: null }],
+          minimumRevisions: {},
+        })
+      ).toBe(0);
+      expect(
+        sqlite
+          .prepare('SELECT COUNT(*) AS n FROM case_results WHERE run_id = ?')
+          .get(`current-${prior.id}`)
+      ).toEqual({ n: 0 });
+    }
+
+    // A settled decider run of the same engine copies and persists provenance.
     const positiveModel = 'vendor/positive';
     insertRun('prior-failed', iso(T0 + HOUR + 1), 'failed');
     insertResult('prior-failed', { latency_ms: 7 }, { model: positiveModel });
     insertRun('current-included', iso(T0 + 2 * HOUR));
     claimProfile('current-included', { model: positiveModel });
-    insertResult('current-included', { latency_ms: 7 }, { model: positiveModel });
+    expect(
+      await reuseDeciderCaseResults(db, {
+        runId: 'current-included',
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        entries: [{ model: positiveModel, variant: null }],
+        minimumRevisions: {},
+      })
+    ).toBe(1);
+    expect(
+      sqlite
+        .prepare('SELECT copied_from_run_id FROM case_results WHERE run_id = ?')
+        .get('current-included')
+    ).toEqual({ copied_from_run_id: 'prior-failed' });
 
     const included = await settleProfileRunAttempts(db, {
       runId: 'current-included',
@@ -1119,7 +1180,7 @@ describe('profile failure history (production migrations and real SQLite)', () =
       engineIdentity: ENGINE,
       repetitions: 1,
       nowIso: iso(T0 + 2 * HOUR),
-      rows: [row({ run_id: 'current-included', model: positiveModel, latency_ms: 7 })],
+      rows: await getCaseResults(db, 'current-included'),
       attempts: [{ entry: { model: positiveModel, variant: null }, failure: null }],
     });
     expect(included[0]).toMatchObject({ outcome: 'skip', reason: 'copied_only' });

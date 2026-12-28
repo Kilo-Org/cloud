@@ -450,6 +450,9 @@ beforeEach(() => {
           // The insert SQL stamps the provenance marker itself; `startRun` is not given it.
           admission_marker: 'admitted:test',
           plan_fingerprint: null,
+          total_cost_usd: null,
+          measured_cases: null,
+          errored_cases: null,
           status: 'running',
           completed_at: null,
           error: null,
@@ -539,6 +542,9 @@ const RUN_ROW_BASE = {
   // Provenance marker: `retireLegacyRuns` treats a running run without one as legacy work.
   admission_marker: 'admitted:test',
   plan_fingerprint: null,
+  total_cost_usd: null,
+  measured_cases: null,
+  errored_cases: null,
 };
 
 /**
@@ -906,6 +912,7 @@ describe('decider run completion', () => {
       tool_names: null,
       step_count: null,
       final_finish_reason: null,
+      copied_from_run_id: null,
     }));
   }
 

@@ -735,6 +735,9 @@ describe('mapRunRow', () => {
       // A completed run needs no admission marker: nothing claims it.
       admission_marker: null,
       plan_fingerprint: null,
+      total_cost_usd: null,
+      measured_cases: null,
+      errored_cases: null,
     };
     const result = mapRunRow(runRow);
     expect(result).toEqual({

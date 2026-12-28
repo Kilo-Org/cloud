@@ -7,11 +7,7 @@ import { and, eq, getTableColumns, sql, type SQL } from 'drizzle-orm';
 import type { BatchItem } from 'drizzle-orm/batch';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
 import { benchmarkProfiles, caseResults, profileAttemptHistory } from './db-schema';
-import {
-  deciderRunScopeSql,
-  isUsableGradedResult,
-  usableGradedResultSql,
-} from './case-reuse-predicates';
+import { isUsableGradedResult } from './case-reuse-predicates';
 import { liveBenchmarkChunksExistSql } from './profile-entry-claims';
 import {
   GATEWAY_MISCONFIGURED_FAILURE_CLASS,
@@ -58,13 +54,15 @@ const CASE_RESULT_IDENTITY_COLUMNS = new Set<string>([
   'variant',
   'case_id',
   'rep',
+  'copied_from_run_id',
 ]);
 
 /**
  * Every `case_results` column a prior result copy preserves: both reuse paths copy the
  * source row column for column and only replace `run_id`. Identity columns
- * (run_id/model/variant/case_id/rep) are compared separately, so two rows are the same
- * stored measurement exactly when these values are equal.
+ * (run_id/model/variant/case_id/rep) and the copy-provenance marker are compared
+ * separately, so two rows are the same stored measurement exactly when these values are
+ * equal.
  */
 export const COPIED_CASE_RESULT_COLUMNS = CASE_RESULT_COLUMNS.filter(
   column => !CASE_RESULT_IDENTITY_COLUMNS.has(column)
@@ -77,59 +75,7 @@ export function isValidNewCaseResult(
   return isUsableGradedResult(row);
 }
 
-/** `case_results` identity beyond `run_id`: one measured slot of one pair. */
-export type CopiedCaseSlotRow = Pick<CaseResultRow, 'model' | 'variant' | 'case_id' | 'rep'>;
-
-/**
- * Every copied column compared between the current run's row and the candidate source
- * row. Derived from {@link COPIED_CASE_RESULT_COLUMNS}, so a future result column cannot
- * escape copy detection here.
- */
-const COPIED_COLUMNS_MATCH_SQL = COPIED_CASE_RESULT_COLUMNS.map(
-  column => `prev.${column} IS curr.${column}`
-).join('\n      AND ');
-
-/**
- * Distinct `(model, variant, case_id, rep)` valid slots of one run that match a stored
- * measurement in a strictly earlier decider run of the same router and engine.
- *
- * Join order is load-bearing: `run_pairs` derives the run's own pairs with the
- * `run_id` prefix of the `case_results` PK, `prev_run` seeks the partial covering
- * `IX_benchmark_runs_decider_settled_engine_started`, `prev` seeks `(run_id, model, variant)`
- * on the same PK, and `curr` probes the full five-column PK. Comparing the copied columns inside
- * SQLite avoids returning historical result bodies over the wire, and deriving the pairs
- * in SQL keeps the whole answer in one statement for a single-snapshot batch.
- *
- * Binds, in order: the current `run_id` (pair source), `router`, `engine_identity`, the
- * current `run_id` (comparison anchor), the current `run_id` (current run's rows).
- */
-export const COPIED_VALID_CASE_SLOTS_SQL = `WITH run_pairs(model, variant) AS MATERIALIZED (
-    SELECT DISTINCT model, variant
-    FROM case_results
-    WHERE case_results.run_id = ? AND ${usableGradedResultSql('case_results')}
-  )
-  SELECT DISTINCT curr.model, curr.variant, curr.case_id, curr.rep
-  FROM benchmark_runs AS prev_run
-  CROSS JOIN run_pairs AS pair
-  CROSS JOIN case_results AS prev
-  CROSS JOIN case_results AS curr
-  WHERE ${deciderRunScopeSql({ runAlias: 'prev_run', routerSql: '?', engineIdentitySql: '?' })}
-    AND (prev_run.started_at, prev_run.id) < (
-      SELECT started_at, id FROM benchmark_runs WHERE id = ?
-    )
-    AND prev.run_id = prev_run.id
-    AND prev.model = pair.model
-    AND prev.variant = pair.variant
-    AND ${usableGradedResultSql('prev')}
-    AND curr.run_id = ?
-    AND curr.model = prev.model
-    AND curr.variant = prev.variant
-    AND curr.case_id = prev.case_id
-    AND curr.rep = prev.rep
-    AND ${usableGradedResultSql('curr')}
-    AND ${COPIED_COLUMNS_MATCH_SQL}`;
-
-/** Dedup key of one measured slot; matches the projection of the slots statement. */
+/** Dedup key of one measured slot. */
 export function copiedCaseSlotKey(
   model: string,
   variant: string,
@@ -139,19 +85,18 @@ export function copiedCaseSlotKey(
   return JSON.stringify([model, variant, caseId, rep]);
 }
 
-/** The slots read for one run. Built as a statement so it can share a D1 snapshot batch. */
-export function copiedValidCaseSlotsStatement(
-  db: D1Database,
-  input: { runId: string; router: AutoRouter; engineIdentity: string }
-): D1PreparedStatement {
-  return db
-    .prepare(COPIED_VALID_CASE_SLOTS_SQL)
-    .bind(input.runId, input.router, input.engineIdentity, input.runId, input.runId);
-}
-
-/** Set of {@link copiedCaseSlotKey} values from the slots statement's rows. */
-export function parseCopiedValidCaseSlots(rows: readonly CopiedCaseSlotRow[]): Set<string> {
-  return new Set(rows.map(row => copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep)));
+/**
+ * Valid slots of one run that carry copy provenance, derived from the run's own rows.
+ * A row copied from an earlier run (or from another copy) persists the original source
+ * run id, so no historical `case_results` scan is needed to recognize it.
+ */
+export function copiedCaseSlotKeys(rows: readonly CaseResultRow[]): Set<string> {
+  const keys = new Set<string>();
+  for (const row of rows) {
+    if (!row.copied_from_run_id || !isValidNewCaseResult(row)) continue;
+    keys.add(copiedCaseSlotKey(row.model, row.variant, row.case_id, row.rep));
+  }
+  return keys;
 }
 
 /**
@@ -434,8 +379,8 @@ export type SettleProfileRunAttemptsInput = {
   /** This run's case results (`getCaseResults`). */
   rows: readonly CaseResultRow[];
   /**
-   * Valid slots copied from earlier runs, read from the same D1 snapshot as `rows`
-   * (`getCaseResultsWithCopiedSlots`). When supplied, settling issues no extra read.
+   * Valid slots copied from earlier runs. When omitted, settling derives them from
+   * `rows` using their persisted `copied_from_run_id` provenance, with no extra read.
    */
   copiedSlots?: ReadonlySet<string>;
   /** Every enqueued entry of the run, with its settled failure if it has one. */
@@ -491,22 +436,9 @@ export async function settleProfileRunAttempts(
     };
   });
 
-  // `getCaseResultsWithCopiedSlots` hands over slots read in the same D1 snapshot as
-  // `rows`; only a caller that passed nothing falls back to one read here, and a run with
-  // no valid row asks for none at all.
-  const copiedSlots =
-    input.copiedSlots ??
-    (attemptRows.some(item => item.rows.some(isValidNewCaseResult))
-      ? parseCopiedValidCaseSlots(
-          (
-            await copiedValidCaseSlotsStatement(db, {
-              runId: input.runId,
-              router: input.router,
-              engineIdentity: input.engineIdentity,
-            }).all<CopiedCaseSlotRow>()
-          ).results
-        )
-      : new Set<string>());
+  // Copy provenance lives on the run's own rows; a caller that supplies the snapshot's
+  // slots avoids deriving them twice, and a caller that omits them still needs no read.
+  const copiedSlots = input.copiedSlots ?? copiedCaseSlotKeys(input.rows);
 
   const assessments = attemptRows.map(({ attempt, variant, rows }) => {
     let freshValid = 0;

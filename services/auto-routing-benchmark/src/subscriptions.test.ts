@@ -303,8 +303,8 @@ describe('saved daily benchmark subscriptions', () => {
     await servingSubscriptionSnapshot(env.BENCH_DB, config, platformOwner);
     expect(writes).toEqual([]);
     await syncSubscriptionSnapshot(env, config, platformOwner, pool);
-    expect(writes.every(write => write.changes === 0)).toBe(true);
-    expect(writes.some(write => write.sql.includes('UPDATE benchmark_subscriptions'))).toBe(false);
+    // An unchanged snapshot revision skips re-admitting its pairs: no idle write batch.
+    expect(writes).toEqual([]);
   });
 
   it.each(['~vendor/latest', 'vendor/M'])(

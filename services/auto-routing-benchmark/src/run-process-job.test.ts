@@ -4285,6 +4285,7 @@ describe('processJob — canonical registry publication', () => {
         rep: 0,
         timed_out: 0,
         prompt_revision: MEASUREMENT_REVISION,
+        copied_from_run_id: null,
       })),
     });
     vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));

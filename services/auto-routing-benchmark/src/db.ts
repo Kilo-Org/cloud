@@ -111,12 +111,7 @@ import {
   type BenchmarkLaneFailureClass,
   type ProfileFailure,
 } from './profile-failure';
-import {
-  CASE_RESULT_COLUMNS,
-  copiedValidCaseSlotsStatement,
-  parseCopiedValidCaseSlots,
-  type CopiedCaseSlotRow,
-} from './profile-failure-history';
+import { CASE_RESULT_COLUMNS, copiedCaseSlotKeys } from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
@@ -777,13 +772,17 @@ export async function getRunWithModels(
 
 /**
  * Copy SELECT list for every CASE_RESULT_COLUMNS field, replacing the destination
- * run_id expression while preserving the canonical column order.
+ * run_id expression while preserving the canonical column order. Copied slots persist
+ * their original source run so chained copies retain provenance.
  */
 function caseResultCopySelectSql(runIdExpression: string, sourceAlias?: string): string {
   const sourcePrefix = sourceAlias ? `${sourceAlias}.` : '';
-  return CASE_RESULT_COLUMNS.map(column =>
-    column === 'run_id' ? runIdExpression : `${sourcePrefix}${column}`
-  ).join(', ');
+  return CASE_RESULT_COLUMNS.map(column => {
+    if (column === 'run_id') return runIdExpression;
+    if (column === 'copied_from_run_id')
+      return `COALESCE(${sourcePrefix}copied_from_run_id, ${sourcePrefix}run_id)`;
+    return `${sourcePrefix}${column}`;
+  }).join(', ');
 }
 
 /**
@@ -808,7 +807,9 @@ function caseResultParams(row: CaseResultRow): Array<string | number | null> {
     if (typeof value === 'number' || typeof value === 'string') return value;
     throw new Error(`Unsupported case result value type: ${typeof value}`);
   };
-  return CASE_RESULT_COLUMNS.map(column => bind(row[column]));
+  return CASE_RESULT_COLUMNS.map(column =>
+    column === 'copied_from_run_id' ? null : bind(row[column])
+  );
 }
 
 /**
@@ -2227,51 +2228,17 @@ export async function getCaseResults(db: D1Database, runId: string): Promise<Cas
   return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
 }
 
-/** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
-type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
-  route_hit: number | null;
-  retried: number | null;
-};
-
 /**
- * This run's case results together with its copied valid slots, read in ONE `db.batch` so
- * both come from the same SQLite snapshot. Two separate reads could compare a snapshot row
- * against a slot a recovery grader overwrote in between, settling a copy as fresh progress.
- *
- * The slots statement projects only identity columns, so the batch's two result sets are
- * told apart by the full-row statement's `score` column.
+ * This run's case results together with its copied valid slots, read in one statement.
+ * Copy provenance is persisted on each row (`copied_from_run_id`), so copied slots are
+ * derived from the run's own rows without rescanning historical `case_results`.
  */
 export async function getCaseResultsWithCopiedSlots(
   db: D1Database,
   input: { runId: string; router: AutoRouter; engineIdentity: string }
 ): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
-  const { sql: rowsSql, params } = drizzle(db)
-    .select()
-    .from(caseResults)
-    .where(eq(caseResults.run_id, input.runId))
-    .toSQL();
-  const results = await db.batch<RawCaseResultRow | CopiedCaseSlotRow>([
-    db.prepare(rowsSql).bind(...params),
-    copiedValidCaseSlotsStatement(db, input),
-  ]);
-  const rows: CaseResultRow[] = [];
-  const slotRows: CopiedCaseSlotRow[] = [];
-  for (const result of results) {
-    for (const row of result.results) {
-      if (!('score' in row)) {
-        slotRows.push(row);
-        continue;
-      }
-      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
-      // boolean mode, and null stays null.
-      rows.push({
-        ...row,
-        route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
-        retried: row.retried === null ? null : Boolean(row.retried),
-      });
-    }
-  }
-  return { rows, copiedSlots: parseCopiedValidCaseSlots(slotRows) };
+  const rows = await getCaseResults(db, input.runId);
+  return { rows, copiedSlots: copiedCaseSlotKeys(rows) };
 }
 
 export async function getRoutingCaseResultsForEntries(
@@ -2952,9 +2919,11 @@ function mapRunTotalsRow(row: {
 }
 
 /**
- * Cost and case tallies for every run among `runIds` in one statement per
- * batch of ids. Runs without any graded case are absent from the result, and a
- * run whose cases reported no cost carries a null total.
+ * Cost and case tallies for every run among `runIds`. Terminal runs persist their
+ * final tallies, so those are read directly from `benchmark_runs`; running runs and
+ * legacy rows without persisted tallies aggregate `case_results` live. Runs without
+ * any graded case are absent from the result, and a run whose cases reported no cost
+ * carries a null total.
  */
 export async function listRunTotals(
   db: D1Database,
@@ -2962,12 +2931,45 @@ export async function listRunTotals(
 ): Promise<RunTotalsRow[]> {
   if (runIds.length === 0) return [];
   const orm = drizzle(db);
-  const totals: RunTotalsRow[] = [];
+  const totalsByRunId = new Map<string, RunTotalsRow>();
   for (let i = 0; i < runIds.length; i += RUN_ID_FILTER_BATCH_SIZE) {
-    const rows = await listRunTotalsStatement(orm, runIds.slice(i, i + RUN_ID_FILTER_BATCH_SIZE));
-    totals.push(...rows.map(mapRunTotalsRow));
+    const ids = runIds.slice(i, i + RUN_ID_FILTER_BATCH_SIZE);
+    const runRows = await orm
+      .select({
+        id: benchmarkRuns.id,
+        status: benchmarkRuns.status,
+        measuredCases: benchmarkRuns.measured_cases,
+        erroredCases: benchmarkRuns.errored_cases,
+        totalCostUsd: benchmarkRuns.total_cost_usd,
+      })
+      .from(benchmarkRuns)
+      .where(inArray(benchmarkRuns.id, [...ids]));
+    const seen = new Set<string>();
+    const liveIds: string[] = [];
+    for (const run of runRows) {
+      seen.add(run.id);
+      if (run.status !== 'running' && run.measuredCases !== null) {
+        if (run.measuredCases > 0) {
+          totalsByRunId.set(run.id, {
+            runId: run.id,
+            totalCostUsd: run.totalCostUsd === null ? null : Number(run.totalCostUsd),
+            measuredCases: Number(run.measuredCases),
+            erroredCases: Number(run.erroredCases ?? 0),
+          });
+        }
+        continue;
+      }
+      liveIds.push(run.id);
+    }
+    for (const id of ids) if (!seen.has(id)) liveIds.push(id);
+    if (liveIds.length === 0) continue;
+    const rows = await listRunTotalsStatement(orm, liveIds);
+    for (const row of rows.map(mapRunTotalsRow)) totalsByRunId.set(row.runId, row);
   }
-  return totals;
+  return [...new Set(runIds)].flatMap(runId => {
+    const row = totalsByRunId.get(runId);
+    return row ? [row] : [];
+  });
 }
 
 /**
@@ -3047,8 +3049,32 @@ export async function listAdminRunsPage(
     }>,
     Array<{ runId: string; model: string }>,
   ];
-  const totals = totalRows.map(mapRunTotalsRow);
-  const totalsByRunId = new Map(totals.map(row => [row.runId, row]));
+  const liveTotalsByRunId = new Map(
+    totalRows.map(row => {
+      const mapped = mapRunTotalsRow(row);
+      return [mapped.runId, mapped] as const;
+    })
+  );
+  const totals: RunTotalsRow[] = [];
+  const totalsByRunId = new Map<string, RunTotalsRow>();
+  for (const run of runRows) {
+    let row: RunTotalsRow | undefined;
+    if (run.status !== 'running' && run.measured_cases !== null) {
+      if (run.measured_cases > 0) {
+        row = {
+          runId: run.id,
+          totalCostUsd: run.total_cost_usd === null ? null : Number(run.total_cost_usd),
+          measuredCases: Number(run.measured_cases),
+          erroredCases: Number(run.errored_cases ?? 0),
+        };
+      }
+    } else {
+      row = liveTotalsByRunId.get(run.id);
+    }
+    if (!row) continue;
+    totals.push(row);
+    totalsByRunId.set(run.id, row);
+  }
   const models = new Map<string, string[]>();
   const enqueuedCounts = new Map<string, number>();
   for (const row of modelRows) {
@@ -3103,8 +3129,15 @@ function listRunTotalsStatementForIds(
         CASE WHEN ${caseResults.error} IS NOT NULL OR ${caseResults.timed_out} = 1 THEN 1 ELSE 0 END
       )`,
     })
-    .from(caseResults)
-    .where(sql`${caseResults.run_id} IN (${runIds})`)
+    .from(benchmarkRuns)
+    .crossJoin(caseResults)
+    .where(
+      and(
+        sql`${benchmarkRuns.id} IN (${runIds})`,
+        eq(caseResults.run_id, benchmarkRuns.id),
+        or(eq(benchmarkRuns.status, 'running'), isNull(benchmarkRuns.measured_cases))
+      )
+    )
     .groupBy(caseResults.run_id);
 }
 
@@ -3168,24 +3201,41 @@ export async function listRunModelTotals(
   }));
 }
 
+/** Persist a terminal run's final case tallies in the same UPDATE that ends it. */
+const RUN_TOTALS_SET_SQL = `
+  total_cost_usd = (
+    SELECT SUM(result.cost_usd) FROM case_results AS result
+    WHERE result.run_id = benchmark_runs.id
+  ),
+  measured_cases = (
+    SELECT COUNT(*) FROM case_results AS result
+    WHERE result.run_id = benchmark_runs.id
+  ),
+  errored_cases = (
+    SELECT COALESCE(SUM(CASE WHEN result.error IS NOT NULL OR result.timed_out = 1 THEN 1 ELSE 0 END), 0)
+    FROM case_results AS result WHERE result.run_id = benchmark_runs.id
+  )
+`;
+
 export async function markRunCompleted(db: D1Database, runId: string): Promise<void> {
-  await drizzle(db)
-    .update(benchmarkRuns)
-    .set({ status: 'completed', completed_at: new Date().toISOString() })
-    .where(and(eq(benchmarkRuns.id, runId), eq(benchmarkRuns.status, 'running')));
+  await db
+    .prepare(
+      `UPDATE benchmark_runs SET status = 'completed', completed_at = ?, ${RUN_TOTALS_SET_SQL}
+       WHERE id = ? AND status = 'running'`
+    )
+    .bind(new Date().toISOString(), runId)
+    .run();
 }
 
 export async function markStaleRunsFailed(db: D1Database, olderThanIso: string): Promise<void> {
-  await drizzle(db)
-    .update(benchmarkRuns)
-    .set({ status: 'failed', error: 'timed out' })
-    .where(
-      and(
-        eq(benchmarkRuns.status, 'running'),
-        lt(benchmarkRuns.started_at, olderThanIso),
-        sql`NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = ${benchmarkRuns.id})`
-      )
-    );
+  await db
+    .prepare(
+      `UPDATE benchmark_runs SET status = 'failed', error = 'timed out', ${RUN_TOTALS_SET_SQL}
+       WHERE status = 'running' AND started_at < ?
+         AND NOT EXISTS (SELECT 1 FROM scheduler_runs WHERE run_id = benchmark_runs.id)`
+    )
+    .bind(olderThanIso)
+    .run();
 }
 
 // The running run of a (kind, purpose), if any. Classifier admission relies on
@@ -3244,10 +3294,13 @@ export async function existsNewerCompletedRun(
 }
 
 export async function markRunFailed(db: D1Database, runId: string, error: string): Promise<void> {
-  await drizzle(db)
-    .update(benchmarkRuns)
-    .set({ status: 'failed', error: error.slice(0, 500), completed_at: new Date().toISOString() })
-    .where(and(eq(benchmarkRuns.id, runId), eq(benchmarkRuns.status, 'running')));
+  await db
+    .prepare(
+      `UPDATE benchmark_runs SET status = 'failed', error = ?, completed_at = ?, ${RUN_TOTALS_SET_SQL}
+       WHERE id = ? AND status = 'running'`
+    )
+    .bind(error.slice(0, 500), new Date().toISOString(), runId)
+    .run();
 }
 
 /**
@@ -4217,9 +4270,10 @@ export async function listCurrentFailedProfiles(
  * Only pairs that actually left the list are released, so a pair that stays in
  * the pool keeps its `requested_at`: pre-cutover pending work stays parked, and a
  * pair that is genuinely (re)added gets a fresh request time the drain admits.
- * Each desired pair also latches platform coverage on any live case run of that
+ * Newly added pairs also latch platform coverage on any live case run of that
  * pair in the same batch, so the platform pays for a case run a user already
  * started (and keeps paying for it if the pair leaves the pool before it settles).
+ * Unchanged membership emits no write batch at all.
  */
 export async function syncPlatformRegistryRows(
   db: D1Database,
@@ -4240,9 +4294,13 @@ export async function syncPlatformRegistryRows(
         eq(benchmarkProfiles.platform_requested, true)
       )
     );
+  const flaggedKeys = new Set(
+    flagged.map(row => exactPairKey(row.model, variantFromStorage(row.variant)))
+  );
   const released = flagged.filter(
     row => !desiredKeys.has(exactPairKey(row.model, variantFromStorage(row.variant)))
   );
+  const added = desired.filter(pair => !flaggedKeys.has(exactPairKey(pair.model, pair.variant)));
 
   const stmts: Array<
     | ReturnType<typeof releasePlatformRequestedStatement>
@@ -4251,14 +4309,14 @@ export async function syncPlatformRegistryRows(
   for (const row of released) {
     stmts.push(releasePlatformRequestedStatement(orm, row, current));
   }
-  for (const pair of desired) {
+  for (const pair of added) {
     stmts.push(claimPlatformRequestedStatement(orm, pair, current, nowIso));
   }
   // Coverage latches in the SAME D1 transaction as the membership writes. Under
   // just-in-time billing a case request between two batches could be charged to a user the
   // platform had already assigned to itself (or vice versa); one transaction makes the
   // join-versus-assignment race resolve to a single ordering.
-  const coverage = desired.flatMap(pair =>
+  const coverage = added.flatMap(pair =>
     platformCoverageStatements(db, {
       membership: {
         router: current.router ?? 'efficient',

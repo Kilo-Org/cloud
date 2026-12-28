@@ -26,6 +26,21 @@ import { getOfferingPricing } from '@/components/organizations/providers-and-mod
  * the Kilo BYOK-only provider rules) stay on their organization procedures,
  * so `byokOnly` names only providers that serve an organization's own keys
  * by construction.
+ *
+ * Provider-level `noTraining`/`zdr`/`safetyRetention` summarize the projected
+ * offerings exactly as web `buildProviderRows` does (a protection only when
+ * every offering has it; safety retention when any does) — never the raw
+ * provider policy, which offerings can override and which is a placeholder
+ * for the virtual router provider. Web narrows that summary to an
+ * organization's enabled models; this global summary covers every offering,
+ * and a client can recompute it from an organization-filtered subset of
+ * `models` when it needs the narrowed form.
+ *
+ * Model context length is deliberately absent: the snapshot's
+ * `context_length` is not what web's model dialog shows (it reads the
+ * gateway model catalog), and mobile already reads context length from that
+ * same gateway catalog, so carrying a second value here would let the two
+ * disagree.
  */
 export const ModelProviderDetailsOutput = z.object({
   providers: z.array(
@@ -36,6 +51,7 @@ export const ModelProviderDetailsOutput = z.object({
       byokOnly: z.boolean(),
       noTraining: z.boolean(),
       zdr: z.boolean(),
+      safetyRetention: z.boolean(),
       icon: z
         .object({
           url: z.string(),
@@ -51,7 +67,6 @@ export const ModelProviderDetailsOutput = z.object({
           modelName: z.string(),
           description: z.string(),
           author: z.string(),
-          contextLength: z.number(),
           inputModalities: z.array(z.string()),
           outputModalities: z.array(z.string()),
           promptPrice: z.string(),
@@ -84,7 +99,8 @@ export function modelProviderDetails(
 ): ModelProviderDetails {
   if (!snapshot) return { providers: [] };
 
-  const providers = snapshot.providers.map(provider => {
+  const providers: ModelProviderDetails['providers'] = [];
+  for (const provider of snapshot.providers) {
     const dataPolicy = fromCatalogProviderDataPolicy(provider.dataPolicy);
     const models: ModelProviderDetails['providers'][number]['models'] = [];
     for (const model of provider.models) {
@@ -104,7 +120,6 @@ export function modelProviderDetails(
         modelName: model.name,
         description: model.description,
         author: model.author,
-        contextLength: model.context_length,
         inputModalities: model.input_modalities,
         outputModalities: model.output_modalities,
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
@@ -113,17 +128,25 @@ export function modelProviderDetails(
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
       });
     }
-    return {
+    // As in web `buildProviderRows`, a provider with no routable offering
+    // has no detail sheet to show.
+    if (models.length === 0) continue;
+    providers.push({
       slug: normalizeInferenceProviderId(provider.slug),
       displayName: provider.displayName,
       ...(provider.headquarters !== undefined && { headquarters: provider.headquarters }),
       byokOnly: provider.byokOnly === true,
-      noTraining: dataPolicy.noTraining,
-      zdr: dataPolicy.zdr,
+      // Aggregated from the offerings, as `buildProviderRows` does: the raw
+      // provider policy can overstate both (offering overrides, and the
+      // virtual provider's placeholder policy that `getOfferingDataPolicy`
+      // suppresses per offering).
+      noTraining: models.every(model => model.noTraining),
+      zdr: models.every(model => model.zdr),
+      safetyRetention: models.some(model => model.safetyRetention),
       ...(provider.icon !== undefined && { icon: provider.icon }),
       models,
-    };
-  });
+    });
+  }
 
   // Code-unit order, not `localeCompare`, so the list a client renders does
   // not depend on the server's locale (as `providerDisplayNames` orders).

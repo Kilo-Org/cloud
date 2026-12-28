@@ -89,9 +89,12 @@ describe('modelProviderDetails', () => {
       displayName: 'Zeta AI',
       headquarters: 'US',
       byokOnly: false,
-      // Stored `training: false` / `retainsPrompts: false` are the guarantees.
-      noTraining: true,
+      // Aggregated from the offerings, not the provider policy: Zeta's only
+      // routable model trains (offering override), so the provider does not
+      // report no-training even though its own policy guarantees it.
+      noTraining: false,
       zdr: true,
+      safetyRetention: true,
     });
     // The endpoint-less model cannot be routed to, so it has no offering.
     expect(zeta?.models).toEqual([
@@ -101,7 +104,6 @@ describe('modelProviderDetails', () => {
         modelName: 'Zeta: Big Model',
         description: 'A big model.',
         author: 'zeta',
-        contextLength: 200_000,
         inputModalities: ['text', 'image'],
         outputModalities: ['text'],
         promptPrice: '$1.00/1M',
@@ -120,7 +122,12 @@ describe('modelProviderDetails', () => {
     const result = modelProviderDetails(SNAPSHOT);
 
     const alpha = result.providers.find(provider => provider.slug === 'alpha-byok');
-    expect(alpha).toMatchObject({ byokOnly: true, noTraining: false, zdr: false });
+    expect(alpha).toMatchObject({
+      byokOnly: true,
+      noTraining: false,
+      zdr: false,
+      safetyRetention: false,
+    });
     expect(alpha?.models).toEqual([
       expect.objectContaining({
         modelId: 'alpha/small',
@@ -133,6 +140,128 @@ describe('modelProviderDetails', () => {
         inferenceRegions: [],
       }),
     ]);
+  });
+
+  test('reports no protections for the virtual router provider placeholder policy', () => {
+    const result = modelProviderDetails({
+      total_providers: 1,
+      total_models: 1,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        {
+          name: 'Kilo Auto',
+          displayName: 'Kilo Auto',
+          slug: 'virtual',
+          // The placeholder policy claims both guarantees; routers pick a
+          // provider per request, so neither can be advertised.
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [
+            {
+              slug: 'kilo/auto',
+              name: 'Kilo Auto',
+              author: 'kilo',
+              description: 'Auto-routed.',
+              context_length: 200_000,
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+              group: 'kilo',
+              updated_at: null,
+              endpoint: {
+                provider_display_name: 'Kilo Auto',
+                is_free: false,
+                pricing: { prompt: '-1', completion: '-1' },
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result.providers).toEqual([
+      expect.objectContaining({ noTraining: false, zdr: false, safetyRetention: false }),
+    ]);
+    expect(result.providers[0]?.models).toEqual([
+      expect.objectContaining({ noTraining: false, zdr: false, safetyRetention: false }),
+    ]);
+  });
+
+  test('aggregates a mixed provider: one training model clears noTraining, one safety model sets safetyRetention', () => {
+    const model = (
+      slug: string,
+      dataPolicy?: { training?: boolean; safetyRetention?: boolean }
+    ) => ({
+      slug,
+      name: slug,
+      author: 'mixed',
+      description: '',
+      context_length: 1_000,
+      input_modalities: ['text'],
+      output_modalities: ['text'],
+      group: 'mixed',
+      updated_at: null,
+      endpoint: {
+        provider_display_name: 'Mixed',
+        is_free: false,
+        pricing: { prompt: '0.000001', completion: '0.000001' },
+        ...(dataPolicy !== undefined && { data_policy: dataPolicy }),
+      },
+    });
+    const result = modelProviderDetails({
+      total_providers: 1,
+      total_models: 2,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        {
+          name: 'Mixed',
+          displayName: 'Mixed',
+          slug: 'mixed',
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [
+            model('mixed/clean'),
+            model('mixed/trainer', { training: true, safetyRetention: true }),
+          ],
+        },
+      ],
+    });
+
+    expect(result.providers[0]).toMatchObject({
+      noTraining: false,
+      // Neither offering retains prompts, so ZDR still holds for all.
+      zdr: true,
+      safetyRetention: true,
+    });
+  });
+
+  test('omits a provider with no routable offering', () => {
+    const result = modelProviderDetails({
+      total_providers: 1,
+      total_models: 1,
+      generated_at: '2026-12-28T00:00:00.000Z',
+      providers: [
+        {
+          name: 'Empty',
+          displayName: 'Empty',
+          slug: 'empty',
+          dataPolicy: { training: false, retainsPrompts: false, canPublish: false },
+          models: [
+            {
+              slug: 'empty/none',
+              name: 'None',
+              author: 'empty',
+              description: '',
+              context_length: 1_000,
+              input_modalities: ['text'],
+              output_modalities: ['text'],
+              group: 'empty',
+              updated_at: null,
+              endpoint: null,
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result).toEqual({ providers: [] });
   });
 
   test('orders providers by normalized slug regardless of snapshot order', () => {

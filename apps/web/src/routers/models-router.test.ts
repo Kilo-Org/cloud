@@ -254,6 +254,7 @@ describe('modelsRouter.byProvider', () => {
           byokOnly: false,
           noTraining: true,
           zdr: true,
+          safetyRetention: true,
           models: [
             {
               modelId: 'zeta/big-model',
@@ -261,7 +262,6 @@ describe('modelsRouter.byProvider', () => {
               modelName: 'Zeta: Big Model',
               description: 'A big model.',
               author: 'zeta',
-              contextLength: 200_000,
               inputModalities: ['text'],
               outputModalities: ['text'],
               promptPrice: '$1.00/1M',

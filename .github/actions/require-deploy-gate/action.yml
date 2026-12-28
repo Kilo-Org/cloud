@@ -91,7 +91,8 @@ runs:
           args+=(--baseline "$INPUT_BASELINE")
         fi
         if [[ "$SCHEDULED_ENTRY" == true ]]; then
-          [[ "$GITHUB_EVENT_NAME" == schedule && "$GITHUB_JOB" == check-changes ]]
+          [[ "$GITHUB_EVENT_NAME" == schedule && "$GITHUB_JOB" == check-changes &&
+             "$GITHUB_WORKFLOW_REF" == Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main ]]
           args=(--entry "${args[@]}")
         fi
         cd "$trusted_root"

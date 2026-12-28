@@ -1607,7 +1607,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         ],
       },
     });
-    assert.deepEqual(decision, { kind: 'held', reason: 'newer-or-equal-main-run-is-red' });
+    assert.deepEqual(decision, { kind: 'held', reason: 'newer-or-equal-main-run-is-red',sha:newer,runId:2 });
     const context = {
       steps: {
         deploy_gate_mode: { outputs: { gate: 'on' } },
@@ -1642,7 +1642,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     ]) {
       writeFileSync(gateOutput,'');
       const opt=evaluateExpression(entryStep.with['scheduled-entry'].slice(3,-2),{github:{event_name:event}});
-      const {result}=execute(verdict,{SCHEDULED_ENTRY:String(opt),GITHUB_EVENT_NAME:event,GITHUB_JOB:'check-changes',GITHUB_OUTPUT:gateOutput});
+      const {result}=execute(verdict,{SCHEDULED_ENTRY:String(opt),GITHUB_EVENT_NAME:event,GITHUB_JOB:'check-changes',GITHUB_WORKFLOW_REF:'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main',GITHUB_OUTPUT:gateOutput});
       assert.equal(result.status,expectedStatus,result.stderr);
       const value=readFileSync(gateOutput,'utf8').trim();
       assert.equal(value,expectedOutput);
@@ -2050,6 +2050,7 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.ok(row, key + ': add an admitted SHA row');
         rows.delete(key);
         for (const [index, pair] of pairs.entries()) {
+          if(key!=='kilo-app-release/check-changes') assert.equal(pair.require.with['scheduled-entry'],undefined,key);
           assertGatePair(
             pair,
             key === 'infra-apply/apply' && index === 1

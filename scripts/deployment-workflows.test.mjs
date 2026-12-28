@@ -2364,22 +2364,30 @@ test('remaining consumers admit the deployed SHA before their first credential m
 });
 
 test('automatic UTS apply refuses a hold before issuing a lease', () => {
-  const job=workflow('uts-production-migrations').jobs.migrate;
-  const refusal=stepIndex(job,'Refuse an automatic apply under a production hold');
-  const lease=stepIndex(job,'Issue UTS migration lease from STS');
+  const job = workflow('uts-production-migrations').jobs.migrate;
+  const refusal = stepIndex(job, 'Refuse an automatic apply under a production hold');
+  const lease = stepIndex(job, 'Issue UTS migration lease from STS');
   assert.ok(refusal >= 0 && refusal < lease);
-  const step=job.steps[refusal];
-  assert.equal(step['continue-on-error'],undefined);
-  assert.equal(spawnSync('bash',['-eo','pipefail','-c',step.run]).status,1);
-  for (const [mode,event,runMigrate,expected] of [
-    ['hold','push','true',true],
-    ['hold','push','',true],
-    ['hold','workflow_dispatch','true',false],
-    ['hold','push','false',false],
-    ['shadow','push','true',false],
-    ['enforce','push','true',false],
+  const step = job.steps[refusal];
+  assert.equal(step['continue-on-error'], undefined);
+  assert.equal(spawnSync('bash', ['-eo', 'pipefail', '-c', step.run]).status, 1);
+  for (const [mode, event, runMigrate, expected] of [
+    ['hold', 'push', 'true', true],
+    ['hold', 'push', '', true],
+    ['hold', 'workflow_dispatch', 'true', false],
+    ['hold', 'push', 'false', false],
+    ['shadow', 'push', 'true', false],
+    ['enforce', 'push', 'true', false],
   ]) {
-    assert.equal(evaluateExpression(step.if.slice(3,-2),{vars:{CI_DEPLOY_GATE:mode},github:{event_name:event},needs:{build:{outputs:{run_migrate:runMigrate}}}}),expected,mode+':'+event+':'+runMigrate);
+    assert.equal(
+      evaluateExpression(step.if.slice(3, -2), {
+        vars: { CI_DEPLOY_GATE: mode },
+        github: { event_name: event },
+        needs: { build: { outputs: { run_migrate: runMigrate } } },
+      }),
+      expected,
+      mode + ':' + event + ':' + runMigrate
+    );
   }
 });
 
@@ -2394,7 +2402,8 @@ test('deployment conditions consume the exact gate classification', () => {
   ]);
   for (const [file, doc] of allWorkflows())
     for (const [name, job] of Object.entries(doc.jobs)) {
-      if (!selection.has(file+'/'+name)) assert.doesNotMatch(job.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name);
+      if (!selection.has(file + '/' + name))
+        assert.doesNotMatch(job.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name);
       for (const step of job.steps ?? []) {
         if (
           file === 'ci.yml' &&
@@ -2403,7 +2412,12 @@ test('deployment conditions consume the exact gate classification', () => {
           step.if === "${{ vars.CI_DEPLOY_GATE != '' && env.FORCE_FULL != 'true' }}"
         )
           continue;
-        if (file==='uts-production-migrations.yml' && name==='migrate' && step.name==='Refuse an automatic apply under a production hold') continue;
+        if (
+          file === 'uts-production-migrations.yml' &&
+          name === 'migrate' &&
+          step.name === 'Refuse an automatic apply under a production hold'
+        )
+          continue;
         assert.doesNotMatch(step.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name + '/' + step.name);
       }
     }

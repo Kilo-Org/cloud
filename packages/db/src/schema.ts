@@ -2221,6 +2221,14 @@ export const impact_referrals = pgTable(
     unique('UQ_impact_referrals_product_referee_user_id').on(table.product, table.referee_user_id),
     index('IDX_impact_referrals_referrer_user_id').on(table.referrer_user_id),
     index('IDX_impact_referrals_source_touch_id').on(table.source_touch_id),
+    index('IDX_impact_referrals_referrer_product_created_id')
+      .on(
+        table.referrer_user_id,
+        table.product,
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck('impact_referrals_product_check', table.product, ImpactReferralProduct),
   ]
 );

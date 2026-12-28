@@ -20,6 +20,7 @@ import {
   dbMigrationLeaseResultHttpStatus,
   dbMigrationLeaseRevokeResultHttpStatus,
   githubAppTokenResultHttpStatus,
+  MintRequestSchema,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
@@ -44,11 +45,12 @@ import {
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
+  TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
   WEBHOOK_REFRESHER_DEADLINE_MS,
 } from './constants';
-import { createDpopReplayCache, verifyDpopProof } from '@kilocode/verify';
+import { DPOP_REPLAY_LIFETIME_SECONDS, verifyDpopProof } from '@kilocode/verify';
 import {
   recordDbMigrationLeaseDenial,
   serveDbMigrationLease,
@@ -580,15 +582,75 @@ function bundleRouteResponse(result: BundleResult | RouteRefusal): Response {
   }
 }
 
+export type DpopReplayOutcome = 'accepted' | 'replayed' | 'workload_capacity' | 'isolate_capacity';
+
+export type PartitionedDpopReplayCache = {
+  consume(workloadKey: string, jti: string, jkt: string): DpopReplayOutcome;
+};
+
+function decrementWorkloadCount(counts: Map<string, number>, workloadKey: string): void {
+  const remaining = (counts.get(workloadKey) ?? 0) - 1;
+  if (remaining <= 0) counts.delete(workloadKey);
+  else counts.set(workloadKey, remaining);
+}
+
+/**
+ * Per-isolate bounded DPoP `(jkt, jti)` replay cache for `POST /v1/token` (RFC 9449 §11.1).
+ * Replay uniqueness is isolate-wide, while each workload key (`environment:workload`) has its own
+ * live-entry quota so one workload cannot saturate the shared cache for the others. Entries are
+ * pruned in insertion order, and an expired entry releases its owning workload's quota.
+ */
+export function createPartitionedDpopReplayCache(
+  maxEntries = 50_000,
+  maxEntriesPerWorkload = 10_000
+): PartitionedDpopReplayCache {
+  const seen = new Map<string, { expiresAt: number; workloadKey: string }>();
+  const workloadCounts = new Map<string, number>();
+  return {
+    consume(workloadKey, jti, jkt) {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const entryKey = `${jkt}.${jti}`;
+      const existing = seen.get(entryKey);
+      if (existing !== undefined) {
+        if (existing.expiresAt > nowSeconds) return 'replayed';
+        seen.delete(entryKey);
+        decrementWorkloadCount(workloadCounts, existing.workloadKey);
+      }
+      for (const [key, entry] of seen) {
+        if (entry.expiresAt > nowSeconds) break;
+        seen.delete(key);
+        decrementWorkloadCount(workloadCounts, entry.workloadKey);
+      }
+      if (seen.size >= maxEntries) return 'isolate_capacity';
+      if ((workloadCounts.get(workloadKey) ?? 0) >= maxEntriesPerWorkload) {
+        return 'workload_capacity';
+      }
+      seen.set(entryKey, {
+        expiresAt: nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS,
+        workloadKey,
+      });
+      workloadCounts.set(workloadKey, (workloadCounts.get(workloadKey) ?? 0) + 1);
+      return 'accepted';
+    },
+  };
+}
+
+let stsDpopReplay = createPartitionedDpopReplayCache();
+
+/**
+ * Test seam: drops the isolate's DPoP replay cache so each test starts cold. Optional capacities
+ * let a test reach the capacity refusal paths without filling the default bounds.
+ */
+export function clearDpopReplayCache(maxEntries?: number, maxEntriesPerWorkload?: number): void {
+  stsDpopReplay = createPartitionedDpopReplayCache(maxEntries, maxEntriesPerWorkload);
+}
+
 /**
  * `POST /v1/token`: a provider OIDC token in `Authorization`, a mint request as the body. A verified
  * identity the verifier refused is refused whole and audited as one token denial with the
  * verifier's own reason; its name never reaches the policy check. The body is read only after the
  * token verified.
  */
-/** Per-isolate bounded DPoP `jti` replay cache for `POST /v1/token` (RFC 9449 §11.1). */
-const stsDpopReplay = createDpopReplayCache();
-
 async function tokenRequest(
   request: Request,
   env: Env,
@@ -610,12 +672,18 @@ async function tokenRequest(
     serve: async (caller, body, waitUntil) => {
       const dpopHeader = request.headers.get('dpop');
       let mintBody = body;
+      let beforeSign: (() => MintResult | null) | undefined;
       if (dpopHeader !== null) {
+        if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+          return { status: 'invalid_request' };
+        }
+        const record = body as Record<string, unknown>;
+        const parsed = MintRequestSchema.safeParse(record);
+        if (!parsed.success) return { status: 'invalid_request' };
         const checked = await verifyDpopProof({
           proof: dpopHeader,
           method: request.method,
           url: `${config.issuer}${STS_TOKEN_HTTP_PATH}`,
-          consumeJti: stsDpopReplay,
         });
         if (!checked.ok) {
           console.warn(
@@ -634,14 +702,41 @@ async function tokenRequest(
           });
           return { status: 'invalid_request' };
         }
-        if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+        if (parsed.data.dpopJkt !== undefined && parsed.data.dpopJkt !== checked.jkt) {
           return { status: 'invalid_request' };
         }
-        const record = body as Record<string, unknown>;
-        if (record['dpopJkt'] !== undefined && record['dpopJkt'] !== checked.jkt) {
-          return { status: 'invalid_request' };
-        }
-        mintBody = { ...record, dpopJkt: checked.jkt };
+        mintBody = { ...parsed.data, dpopJkt: checked.jkt };
+        const workloadKey = `${config.environment}:${caller.workload}`;
+        beforeSign = () => {
+          const outcome = stsDpopReplay.consume(workloadKey, checked.jti, checked.jkt);
+          if (outcome === 'accepted') return null;
+          if (outcome === 'replayed') {
+            console.warn(
+              JSON.stringify({
+                event: 'sts.token.dpop_refused',
+                reason: 'dpop_replayed',
+                workload: caller.workload,
+              })
+            );
+            recordDenial(env, config, waitUntil, {
+              kind: 'token',
+              channel: 'http',
+              reason: 'identity_rejected',
+              actor: caller.workload,
+              claims: caller.claims,
+            });
+            return { status: 'invalid_request' };
+          }
+          console.warn(
+            JSON.stringify({
+              event: 'sts.token.dpop_refused',
+              reason: 'replay_cache_full',
+              scope: outcome === 'workload_capacity' ? 'workload' : 'isolate',
+              workload: caller.workload,
+            })
+          );
+          return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
+        };
       } else if (
         typeof body === 'object' &&
         body !== null &&
@@ -663,6 +758,7 @@ async function tokenRequest(
         request: mintBody,
         waitUntil,
         authority,
+        ...(beforeSign === undefined ? {} : { beforeSign }),
       });
     },
     respond: mintRouteResponse,

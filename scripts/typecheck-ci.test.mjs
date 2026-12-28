@@ -6191,7 +6191,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
   assert.match(
     matrix.run,
-    /excludes=\(--exclude services\/cloud-agent-next --exclude apps\/web --exclude apps\/mobile\)\nif \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n  excludes\+=\(--exclude apps\/extension\)/,
+    /excludes=\(--exclude services\/cloud-agent-next --exclude apps\/web --exclude apps\/mobile\)\nif \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)/,
     'only the forced branch excludes the extension row: the required test context on the merge queue needs this row, so it stays in the matrix'
   );
 
@@ -6601,7 +6601,8 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
     {
       event_name: 'merge_group',
       ref: 'refs/heads/gh-readonly-queue/main/pr-1',
-      workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/gh-readonly-queue/main/pr-1',
+      workflow_ref:
+        'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/gh-readonly-queue/main/pr-1',
     },
     {
       event_name: 'push',
@@ -6610,7 +6611,10 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
     },
   ]) {
     for (const inputs of [undefined, { force_full: false }]) {
-      for (const vars of [labels, { ...labels, KWF_WARM_RUNNER_LABEL: '', KWF_FAST_RUNNER_LABEL: '' }]) {
+      for (const vars of [
+        labels,
+        { ...labels, KWF_WARM_RUNNER_LABEL: '', KWF_FAST_RUNNER_LABEL: '' },
+      ]) {
         todayContexts.push(contextFor({ ...event, inputs, vars }));
       }
     }
@@ -6679,7 +6683,10 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
   );
   for (const context of todayContexts) {
     assert.equal(evaluateTemplate(ciDoc.env.BLACKSMITH_TEST_SELECTION, context), '1');
-    assert.equal(ghaTruthy(evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, context)), false);
+    assert.equal(
+      ghaTruthy(evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, context)),
+      false
+    );
   }
 
   const canonical = contextFor({
@@ -6690,10 +6697,26 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
   });
   assert.equal(evaluateTemplate(ciDoc.jobs.changes.outputs.force_full, canonical), true);
   for (const [label, overrides] of [
-    ['a foreign caller workflow', { workflow_ref: 'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main' }],
-    ['a pull-request-triggered caller', { event_name: 'pull_request', ref: 'refs/pull/1/merge', workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/pull/1/merge' }],
+    [
+      'a foreign caller workflow',
+      { workflow_ref: 'Kilo-Org/cloud/.github/workflows/other.yml@refs/heads/main' },
+    ],
+    [
+      'a pull-request-triggered caller',
+      {
+        event_name: 'pull_request',
+        ref: 'refs/pull/1/merge',
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/pull/1/merge',
+      },
+    ],
     ['a rerun', { run_attempt: '2' }],
-    ['a non-main ref', { ref: 'refs/heads/topic', workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/topic' }],
+    [
+      'a non-main ref',
+      {
+        ref: 'refs/heads/topic',
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/topic',
+      },
+    ],
     ['a foreign repository', { repository: 'fork/cloud' }],
   ]) {
     const context = contextFor({
@@ -6729,6 +6752,41 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
   }
   assert.equal(evaluateStepCondition(ciDoc.jobs['uts-migrations'].if, canonical), false);
   assert.equal(evaluateStepCondition(ciDoc.jobs['vercel-firewall-rules'].if, canonical), false);
+  const forcedPush = contextFor({
+    event_name: 'push',
+    ref: 'refs/heads/main',
+    workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci-full-shadow.yml@refs/heads/main',
+    inputs: { force_full: true },
+  });
+  const forcedPullRequest = contextFor({ inputs: { force_full: true } });
+  assert.equal(evaluateStepCondition(changesSteps.ttsc_probe.if, forcedPush), false);
+  assert.equal(
+    evaluateStepCondition(changesSteps.main_reuse.if, forcedPush),
+    false,
+    'main-tree reuse stands down when forced'
+  );
+  assert.equal(
+    evaluateStepCondition(changesSteps.kwf_receipt.if, forcedPullRequest),
+    false,
+    'the KWF receipt stands down when forced'
+  );
+  assert.equal(
+    evaluateStepCondition(changesSteps.kwf_verified.if, forcedPullRequest),
+    false,
+    'scoped verification stands down when forced'
+  );
+  assert.equal(
+    evaluateStepCondition(
+      changesSteps.main_reuse.if,
+      contextFor({
+        event_name: 'push',
+        ref: 'refs/heads/main',
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main',
+      })
+    ),
+    true,
+    'a direct main push still probes main-tree reuse'
+  );
   assert.equal(
     evaluateStepCondition(
       ciDoc.jobs['uts-migrations'].if,
@@ -6781,7 +6839,10 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
           `${jobName} writes no pass marker when forced`
         );
       }
-      if ((step.uses ?? '').startsWith('actions/cache/save@') && (step.with?.path ?? '').includes('.pass')) {
+      if (
+        (step.uses ?? '').startsWith('actions/cache/save@') &&
+        (step.with?.path ?? '').includes('.pass')
+      ) {
         assert.equal(
           evaluateStepCondition(step.if, forcedMiss),
           false,
@@ -6869,7 +6930,10 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
   assert.equal(
     evaluateTemplate(mount.with.commit, {
       ...shadowGithub,
-      github: { ...shadowGithub.github, workflow_ref: 'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main' },
+      github: {
+        ...shadowGithub.github,
+        workflow_ref: 'Kilo-Org/cloud/.github/workflows/kilo-app-release.yml@refs/heads/main',
+      },
     }),
     'true',
     'an ordinary scheduled main workflow still commits its sticky disk'
@@ -6880,20 +6944,27 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
     'Restore Node toolcache',
   ]) {
     const step = pnpmStore.runs.steps.find(candidate => candidate.name === name);
-    assert.equal(evaluateStepCondition(step.if, shadowGithub), false, `${name} stands down in shadow`);
+    assert.equal(
+      evaluateStepCondition(step.if, shadowGithub),
+      false,
+      `${name} stands down in shadow`
+    );
   }
   const configure = pnpmStore.runs.steps.find(step => step.name === 'Configure pnpm store');
   assert.equal(evaluateTemplate(configure.env.SHADOW_FULL, shadowGithub), true);
   assert.match(configure.run, /SHADOW_FULL:-\s*false/);
   const trpcAction = load(
-    readFileSync(new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url), 'utf8')
+    readFileSync(
+      new URL('../.github/actions/trpc-declarations/action.yml', import.meta.url),
+      'utf8'
+    )
   );
-  const probeContext = { ...shadowGithub, steps: { probe: { outputs: { types_changed: 'true' } } } };
+  const probeContext = {
+    ...shadowGithub,
+    steps: { probe: { outputs: { types_changed: 'true' } } },
+  };
   assert.equal(
-    evaluateStepCondition(
-      trpcAction.runs.steps.find(step => step.id === 'cache').if,
-      probeContext
-    ),
+    evaluateStepCondition(trpcAction.runs.steps.find(step => step.id === 'cache').if, probeContext),
     false,
     'the combined tRPC cache never saves in shadow'
   );
@@ -6906,7 +6977,10 @@ test('ci force_full is dormant, canonical-only and isolated', () => {
     'the restore-only tRPC cache serves shadow'
   );
   const harnessAction = load(
-    readFileSync(new URL('../.github/actions/harness-sdk-build/action.yml', import.meta.url), 'utf8')
+    readFileSync(
+      new URL('../.github/actions/harness-sdk-build/action.yml', import.meta.url),
+      'utf8'
+    )
   );
   const harnessContext = {
     ...shadowGithub,

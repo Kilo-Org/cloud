@@ -2,11 +2,11 @@
 // Execute one packed workspace bin. Fixed concurrency: 2 lanes on warm
 // runners, 1 on vendor fallback; never derived from the host CPU count.
 // Budget: 8 GiB per active workspace process tree, container pids stay far
-// below 2048 (each member caps Vitest workers at a fixed 4 or lower where
-// its own config demands it; Jest-using package
-// scripts keep their own tighter settings).
+// below 2048 (each member caps its test workers at a fixed 4 or lower where
+// its own config demands it: Vitest through its environment variable, Jest
+// through a --maxWorkers flag, since Jest otherwise scales with CPU count).
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,6 +154,26 @@ export function packedWorkerCap(member) {
   return limit === undefined ? PACKED_WORKER_CAP : Math.min(PACKED_WORKER_CAP, limit);
 }
 
+// Jest ignores VITEST_MAX_WORKERS and scales with the CPU count by default,
+// so a packed Jest member gets the same fixed cap as a CLI flag (its test
+// scripts are plain `jest`, so pnpm forwards the flag to Jest). Detection
+// reads the member's own manifest, so a workspace that switches runners
+// follows automatically; the lower-config-limit rule above still applies
+// through packedWorkerCap.
+export function isJestWorkspace(member, cwd) {
+  try {
+    const manifest = JSON.parse(readFileSync(join(cwd, member.dir, 'package.json'), 'utf8'));
+    const script = manifest.scripts?.test ?? '';
+    return /(^|\s)jest(\s|$)/.test(script) && !script.includes('vitest');
+  } catch {
+    return false;
+  }
+}
+
+export function withWorkerLimit(member, argv, cwd) {
+  return isJestWorkspace(member, cwd) ? [...argv, `--maxWorkers=${packedWorkerCap(member)}`] : argv;
+}
+
 export function memberEnv(member, baseEnv, tmp) {
   const env = {
     ...baseEnv,
@@ -196,13 +216,15 @@ export async function runPacked({
       }
     }
   };
+  let signalKillTimer = null;
   const handleSignal = signal => {
     if (cancelledSignal) return;
     cancelledSignal = signal;
     for (const child of children) killGroup(child, 'SIGTERM');
-    setTimeout(() => {
+    signalKillTimer = setTimeout(() => {
       for (const child of children) killGroup(child, 'SIGKILL');
-    }, graceMs).unref?.();
+    }, graceMs);
+    signalKillTimer.unref?.();
     onSignal?.(signal);
   };
   const onInt = () => handleSignal('SIGINT');
@@ -266,7 +288,7 @@ export async function runPacked({
       let tmp;
       let child;
       try {
-        argv = commandResolver(member);
+        argv = withWorkerLimit(member, commandResolver(member), cwd);
         tmp = mkdtempSync(join(tmpdir(), 'packed-test-'));
         child = spawn(argv[0], argv.slice(1), {
           cwd,
@@ -275,7 +297,13 @@ export async function runPacked({
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (error) {
-        if (tmp) rmSync(tmp, { recursive: true, force: true });
+        if (tmp) {
+          try {
+            rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+          } catch {
+            /* best effort */
+          }
+        }
         const r = {
           id,
           status: 'failed',
@@ -295,10 +323,12 @@ export async function runPacked({
       let timedOut = false;
       let settled = false;
       let closeTimer = null;
+      let killTimer = null;
       const timer = setTimeout(() => {
         timedOut = true;
         killGroup(child, 'SIGTERM');
-        setTimeout(() => killGroup(child, 'SIGKILL'), graceMs).unref?.();
+        killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
+        killTimer.unref?.();
       }, timeoutMs);
       const prefix = data => {
         chunks.push(data);
@@ -314,8 +344,8 @@ export async function runPacked({
         settled = true;
         clearTimeout(timer);
         clearTimeout(closeTimer);
+        clearTimeout(killTimer);
         children.delete(child);
-        rmSync(tmp, { recursive: true, force: true });
         const output = Buffer.concat(chunks).toString() + extraOutput;
         let r;
         if (cancelledSignal)
@@ -347,7 +377,16 @@ export async function runPacked({
             output,
           };
         if (keys[index]?.key) r.key = keys[index].key;
+        // Store the outcome before any cleanup: a helper still writing to
+        // the member's TMPDIR can make removal fail, and that must never
+        // change the member's result or lose the bin's receipt.
         results.set(id, r);
+        try {
+          killGroup(child, 'SIGKILL');
+          rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+        } catch {
+          /* best effort: the result above stands */
+        }
         resolve(r);
       };
       child.on('error', error => {
@@ -387,6 +426,7 @@ export async function runPacked({
   } finally {
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
+    clearTimeout(signalKillTimer);
     for (const child of children) killGroup(child, 'SIGKILL');
   }
 

@@ -1,20 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
+import { workspaceDirs } from '../affected-workspaces.mjs';
+import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
+import { SPECIAL_SUITES, commandFor, isPackable } from './pack-selected-tests.mjs';
 import {
   CONFIG_WORKER_LIMITS,
   PACKED_WORKER_CAP,
   computeKeys,
   installFiltersFor,
+  isJestWorkspace,
   memberEnv,
   packedWorkerCap,
   prepareMisses,
   runPacked,
+  withWorkerLimit,
 } from './run-packed-tests.mjs';
 
 const sink = () => {
@@ -52,6 +57,18 @@ function resolver(behaviour) {
         'node',
         '-e',
         `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));process.exit(0)`,
+      ];
+    if (b.slowHelper)
+      return [
+        'node',
+        '-e',
+        `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');spawn('node',['-e',"process.on('SIGTERM',()=>{});const fs=require('fs');const iv=setInterval(()=>{try{fs.writeFileSync(process.env.TMPDIR+'/w'+Date.now(),'x')}catch{}},20);setTimeout(()=>{clearInterval(iv);process.exit(0)},1500)"],{stdio:'inherit'});process.exit(0)`,
+      ];
+    if (b.readonlyTmp)
+      return [
+        'node',
+        '-e',
+        `const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,process.env.TMPDIR+'\\n');fs.writeFileSync(process.env.TMPDIR+'/stuck','x');fs.chmodSync(process.env.TMPDIR,0o555);process.exit(0)`,
       ];
     if (b.loud)
       return ['node', '-e', `require('fs').writeSync(1,'x'.repeat(1 << 20));process.exit(3)`];
@@ -370,6 +387,30 @@ test('members do not receive runner command-file variables', async () => {
   assert.equal(readFileSync(s.order, 'utf8').trim(), 'absent|absent|absent');
 });
 
+test('a slowly stopping helper writing to TMPDIR cannot lose a passed bin', async () => {
+  const s = setup([member('slow-ws', 0), member('mate-ws', 1)], { 'slow-ws': { slowHelper: true } }, { timeoutMs: 30000 });
+  const { exitCode, results } = await runPacked(s.args);
+  assert.equal(exitCode, 0);
+  assert.deepEqual(results.map(r => r.status), ['passed', 'passed']);
+  assert.ok(readFileSync(s.output, 'utf8').includes('bin_01=slow-ws,mate-ws'));
+});
+
+test('a read-only member temp directory cannot change the outcome', async () => {
+  const s = setup([member('ro-ws', 0)], { 'ro-ws': { readonlyTmp: true } });
+  try {
+    const { exitCode, results } = await runPacked(s.args);
+    assert.equal(exitCode, 0);
+    assert.equal(results[0].status, 'passed');
+    assert.ok(readFileSync(s.output, 'utf8').includes('bin_01=ro-ws'));
+  } finally {
+    const tmp = readFileSync(s.order, 'utf8').trim();
+    if (tmp) {
+      try { chmodSync(tmp, 0o755); } catch { /* already gone */ }
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
 test('member temp directories are removed after the member settles', async () => {
   const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith('packed-test-')));
   const s = setup([member('a-ws', 0), member('b-ws', 1)], { 'b-ws': { code: 1 } });
@@ -400,33 +441,72 @@ test('worker caps honor lower workspace config limits', () => {
   assert.equal(packedWorkerCap(member('kiloclaw', 0)), 4);
 });
 
-test('no packable vitest config caps workers below the packed table', () => {
+test('no packed command loads a config whose worker limit the packed cap raises', () => {
   const root = fileURLToPath(new URL('../..', import.meta.url));
   const offenders = [];
-  for (const area of ['services', 'packages']) {
-    for (const entry of readdirSync(join(root, area), { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const dir = join(root, area, entry.name);
-      let manifest;
+  const configArgs = text =>
+    [...String(text).matchAll(/--config[= ]([^\s]+)/g)].map(m => m[1].replace(/['"]/g, ''));
+  for (const dir of workspaceDirs(root)) {
+    if (WORKSPACE_EXCLUDES.includes(dir)) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));
+    } catch {
+      continue;
+    }
+    const name = manifest.name;
+    const variants = [
+      { name, dir, runner: 'blacksmith-4vcpu-ubuntu-2404' },
+      ...(SPECIAL_SUITES[name] ?? []).map(suite => ({
+        name,
+        dir,
+        suite,
+        runner: 'blacksmith-4vcpu-ubuntu-2404',
+      })),
+    ].filter(m =>
+      isPackable(m, {
+        runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+        runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+        heartbeatResponsible: false,
+      })
+    );
+    for (const variant of variants) {
+      let argv;
       try {
-        manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+        argv = commandFor(variant, ['x.test.mjs']);
       } catch {
         continue;
       }
-      for (const file of readdirSync(dir)) {
-        if (!/^vitest\.config\.(ts|mts|js|mjs)$/.test(file)) continue;
-        const text = readFileSync(join(dir, file), 'utf8');
-        const cap =
-          /Math\.min\(\s*(\d+)/.exec(text)?.[1] ?? /maxWorkers\s*:\s*(\d+)/.exec(text)?.[1];
-        if (cap !== undefined && Number(cap) < PACKED_WORKER_CAP) {
-          if (!(CONFIG_WORKER_LIMITS[manifest.name] <= Number(cap)))
-            offenders.push(`${manifest.name}: config caps at ${cap}`);
+      const scriptName = argv.includes('run') ? argv[argv.indexOf('run') + 1] : argv[3] === 'test' ? 'test' : null;
+      const scriptText = scriptName ? (manifest.scripts?.[scriptName] ?? '') : '';
+      const files = new Set([...configArgs(argv.join(' ')), ...configArgs(scriptText)]);
+      const invoked = `${argv.join(' ')} ${scriptText}`;
+      const onDisk = readdirSync(join(root, dir));
+      if (invoked.includes('vitest'))
+        for (const f of onDisk) if (/^vitest\.config\./.test(f)) files.add(f);
+      if (/(^|\s)jest(\s|$)/.test(scriptText))
+        for (const f of onDisk) if (/^jest\.config\./.test(f)) files.add(f);
+      for (const file of files) {
+        let text;
+        try {
+          text = readFileSync(join(root, dir, file), 'utf8');
+        } catch {
+          continue;
         }
-        if (
-          /fileParallelism\s*:\s*false/.test(text) &&
-          packedWorkerCap({ name: manifest.name }) !== 1
-        )
-          offenders.push(`${manifest.name}: fileParallelism false but packed cap is not 1`);
+        for (const match of text.matchAll(/maxWorkers\s*:\s*([^\n,}]+)/g)) {
+          const nums = (match[1].match(/\d+/g) ?? []).map(Number);
+          if (nums.length === 0) {
+            offenders.push(`${name} ${file}: unreadable maxWorkers '${match[1].trim()}' — a human must set the packed cap`);
+            continue;
+          }
+          const limit = Math.min(...nums);
+          if (packedWorkerCap(variant) > limit)
+            offenders.push(
+              `${name}#${variant.suite ?? ''} ${file}: config caps at ${limit}, packed cap is ${packedWorkerCap(variant)}`
+            );
+        }
+        if (/fileParallelism\s*:\s*false/.test(text) && packedWorkerCap(variant) !== 1)
+          offenders.push(`${name}#${variant.suite ?? ''} ${file}: fileParallelism false but packed cap is not 1`);
       }
     }
   }
@@ -434,6 +514,22 @@ test('no packable vitest config caps workers below the packed table', () => {
   // The one listed limit still matches its config.
   const utsConfig = readFileSync(join(root, 'services/uts/vitest.config.ts'), 'utf8');
   assert.match(utsConfig, /maxWorkers:\s*Math\.min\(2,/);
+});
+
+test('packed Jest members get the fixed cap as a flag', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  assert.equal(isJestWorkspace({ name: '@kilocode/db', dir: 'packages/db' }, root), true);
+  assert.equal(isJestWorkspace({ name: '@kilocode/cloud-agent-sdk', dir: 'packages/cloud-agent-sdk' }, root), true);
+  assert.equal(isJestWorkspace({ name: 'cloudflare-ai-attribution', dir: 'services/ai-attribution' }, root), true);
+  assert.equal(isJestWorkspace({ name: 'kiloclaw', dir: 'services/kiloclaw' }, root), false);
+  assert.deepEqual(
+    withWorkerLimit({ name: '@kilocode/db', dir: 'packages/db' }, ['pnpm', '--filter', '@kilocode/db', 'test'], root),
+    ['pnpm', '--filter', '@kilocode/db', 'test', '--maxWorkers=4']
+  );
+  assert.deepEqual(
+    withWorkerLimit({ name: 'kiloclaw', dir: 'services/kiloclaw' }, ['pnpm', '--filter', 'kiloclaw', 'test'], root),
+    ['pnpm', '--filter', 'kiloclaw', 'test']
+  );
 });
 
 test('concurrency stays fixed regardless of host CPU count', async () => {

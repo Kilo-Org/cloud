@@ -571,15 +571,14 @@ function keySegment(target) {
 // each key then filters that list to its own unscanned dirs, which yields
 // the same key as the unshared computation (pinned by test).
 export function createCheckCacheKeyScan(cwd = process.cwd()) {
-  const workspaces = loadWorkspaces(cwd);
-  if (!workspaces) return null;
-  let references;
   try {
-    references = relativeReferences(workspaces.allDirs);
+    const workspaces = loadWorkspaces(cwd);
+    if (!workspaces) return null;
+    const references = relativeReferences(workspaces.allDirs);
+    return { workspaces, references, hashes: new Map() };
   } catch {
     return null;
   }
-  return { workspaces, references, hashes: new Map() };
 }
 
 export function computeCheckCacheKey({

@@ -48,7 +48,7 @@ import {
   type EnvironmentResponse,
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -57,12 +57,18 @@ import {
   cloud_agent_webhook_triggers,
   cli_sessions_v2,
   cloud_agent_worktrees,
+  external_side_effect_outbox,
+  kilocode_users,
   organization_memberships,
   agent_environment_profiles,
   kiloclaw_instances,
   organizations,
   type User,
 } from '@kilocode/db/schema';
+import {
+  enqueueWebhookTriggerErasure,
+  webhookTriggerErasureOutboxId,
+} from '@kilocode/db/external-side-effect-outbox';
 import {
   getSandboxAllocation,
   isSandboxAllocationAvailable,
@@ -790,6 +796,47 @@ async function assertSandboxAllocationAvailable(
   });
 }
 
+type TriggerSessionPeppers = {
+  web_session_pepper: string | null;
+  api_token_pepper: string | null;
+};
+
+function triggerSessionPeppersMatch(
+  user: User,
+  current: TriggerSessionPeppers | undefined
+): boolean {
+  return (
+    current !== undefined &&
+    current.web_session_pepper === (user.web_session_pepper ?? null) &&
+    current.api_token_pepper === (user.api_token_pepper ?? null)
+  );
+}
+
+function pendingTriggerCleanupBlocks(
+  cleanupData: unknown,
+  triggerId: string,
+  organizationId?: string
+): boolean {
+  if (typeof cleanupData !== 'object' || cleanupData === null) return false;
+  const candidate = cleanupData as Record<string, unknown>;
+  if (!organizationId) {
+    return (
+      Array.isArray(candidate.personalTriggerIds) &&
+      candidate.personalTriggerIds.includes(triggerId)
+    );
+  }
+  if (!Array.isArray(candidate.organizationTriggers)) return false;
+  return candidate.organizationTriggers.some(entry => {
+    if (typeof entry !== 'object' || entry === null) return false;
+    const trigger = entry as Record<string, unknown>;
+    return (
+      trigger.triggerId === triggerId &&
+      trigger.organizationId === organizationId &&
+      trigger.deleteTrigger === true
+    );
+  });
+}
+
 export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
@@ -1206,28 +1253,75 @@ export const webhookTriggersRouter = createTRPCRouter({
       // Without a worker the insert below could only be rolled back, so nothing is written.
       if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
-      // Insert into PostgreSQL first - unique constraint is source of truth
+      // Insert into PostgreSQL first - unique constraint is source of truth.
+      // The user row lock orders this write with account recovery, and the
+      // pepper comparison rejects a request authenticated before a reset that
+      // committed while this request waited for the lock.
       let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
       try {
-        const [inserted] = await db
-          .insert(cloud_agent_webhook_triggers)
-          .values({
-            trigger_id: input.triggerId,
-            user_id: input.organizationId ? null : userId,
-            organization_id: input.organizationId ?? null,
-            target_type: input.targetType,
-            cloud_agent_session_id: input.cloudAgentSessionId ?? null,
-            activation_mode: input.activationMode,
-            kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
-            github_repo: input.githubRepo ?? null,
-            is_active: true,
-            profile_id: input.profileId ?? null,
-            cron_expression: input.cronExpression ?? null,
-            cron_timezone: input.cronTimezone ?? 'UTC',
-          })
-          .returning();
-        dbRecord = inserted;
+        dbRecord = await db.transaction(async tx => {
+          const [currentPeppers] = await tx
+            .select({
+              web_session_pepper: kilocode_users.web_session_pepper,
+              api_token_pepper: kilocode_users.api_token_pepper,
+            })
+            .from(kilocode_users)
+            .where(eq(kilocode_users.id, userId))
+            .for('share');
+          if (!triggerSessionPeppersMatch(ctx.user, currentPeppers)) {
+            throw new TRPCError({
+              code: 'UNAUTHORIZED',
+              message: 'Sign-in credentials changed during trigger creation',
+            });
+          }
+          const [pendingCleanup] = await tx
+            .select({ payload: external_side_effect_outbox.payload })
+            .from(external_side_effect_outbox)
+            .where(
+              and(
+                eq(external_side_effect_outbox.operation, 'purge_webhook_triggers'),
+                eq(
+                  external_side_effect_outbox.invitation_id,
+                  webhookTriggerErasureOutboxId(userId)
+                ),
+                inArray(external_side_effect_outbox.status, ['pending', 'sending', 'failed'])
+              )
+            )
+            .limit(1);
+          if (
+            pendingCleanup &&
+            pendingTriggerCleanupBlocks(
+              pendingCleanup.payload,
+              input.triggerId,
+              input.organizationId
+            )
+          ) {
+            throw new TRPCError({
+              code: 'CONFLICT',
+              message: `Trigger Name "${input.triggerId}" is still being removed`,
+            });
+          }
+          const [inserted] = await tx
+            .insert(cloud_agent_webhook_triggers)
+            .values({
+              trigger_id: input.triggerId,
+              user_id: input.organizationId ? null : userId,
+              organization_id: input.organizationId ?? null,
+              target_type: input.targetType,
+              cloud_agent_session_id: input.cloudAgentSessionId ?? null,
+              activation_mode: input.activationMode,
+              kiloclaw_instance_id: input.kiloclawInstanceId ?? null,
+              github_repo: input.githubRepo ?? null,
+              is_active: true,
+              profile_id: input.profileId ?? null,
+              cron_expression: input.cronExpression ?? null,
+              cron_timezone: input.cronTimezone ?? 'UTC',
+            })
+            .returning();
+          return inserted;
+        });
       } catch (error) {
+        if (error instanceof TRPCError) throw error;
         // Unique constraint violation = trigger already exists
         if (isUniqueViolation(error)) {
           throw new TRPCError({
@@ -1250,6 +1344,8 @@ export const webhookTriggersRouter = createTRPCRouter({
             targetType: input.targetType,
             cloudAgentSessionId: input.cloudAgentSessionId,
             executionUserId: input.runAsCreator ? userId : undefined,
+            registryRowId: dbRecord.id,
+            registryCreatedAtMs: new Date(dbRecord.created_at).getTime(),
             kiloclawInstanceId: input.kiloclawInstanceId,
             githubRepo: input.githubRepo,
             mode: input.mode,
@@ -1303,6 +1399,59 @@ export const webhookTriggersRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Failed to create trigger',
+        });
+      }
+
+      // A reset that committed while the worker call was in flight rotates the
+      // account peppers; discard the trigger created with the earlier session.
+      const [currentPeppersAfterWorker] = await db
+        .select({
+          web_session_pepper: kilocode_users.web_session_pepper,
+          api_token_pepper: kilocode_users.api_token_pepper,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, userId));
+      if (!triggerSessionPeppersMatch(ctx.user, currentPeppersAfterWorker)) {
+        await db
+          .delete(cloud_agent_webhook_triggers)
+          .where(eq(cloud_agent_webhook_triggers.id, dbRecord.id));
+        let workerRemoved = false;
+        try {
+          const deleted = await deleteWorkerTrigger(
+            input.organizationId ? undefined : userId,
+            input.organizationId,
+            input.triggerId,
+            { registryRowId: dbRecord.id }
+          );
+          workerRemoved = deleted.success;
+        } catch (error) {
+          console.error('Failed to remove trigger created by an earlier sign-in', {
+            triggerId: input.triggerId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (!workerRemoved) {
+          await enqueueWebhookTriggerErasure(db, {
+            userId,
+            personalTriggerIds: input.organizationId ? [] : [input.triggerId],
+            ...(input.organizationId
+              ? {}
+              : { personalTriggerRowIds: { [input.triggerId]: dbRecord.id } }),
+            organizationTriggers: input.organizationId
+              ? [
+                  {
+                    triggerId: input.triggerId,
+                    organizationId: input.organizationId,
+                    rowId: dbRecord.id,
+                    deleteTrigger: true,
+                  },
+                ]
+              : [],
+          });
+        }
+        throw new TRPCError({
+          code: 'UNAUTHORIZED',
+          message: 'Sign-in credentials changed during trigger creation',
         });
       }
 

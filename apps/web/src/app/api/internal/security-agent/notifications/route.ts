@@ -5,6 +5,7 @@ import {
   internalMetadataUrl,
   webStsDeployment,
 } from '@/lib/internal-api-auth';
+import { captureException } from '@sentry/nextjs';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
@@ -27,6 +28,7 @@ import {
   dispatchSecurityLifecyclePush,
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { securityLifecyclePayloadShape } from '@kilocode/notifications/schemas';
 import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
@@ -398,8 +400,9 @@ export async function POST(req: NextRequest) {
   }
 
   const templateName = notificationKindToTemplate[row.kind];
+  const recipientEmail = row.recipientEmail;
   const result = await sendEmail({
-    to: row.recipientEmail,
+    to: recipientEmail,
     templateName,
     templateVars: securityFindingTemplateVars({
       severity: row.severity,
@@ -413,7 +416,34 @@ export async function POST(req: NextRequest) {
       actionUrl: actionUrl(row),
       manageNotificationsUrl: manageNotificationsUrl(row),
     }),
-  }).catch(() => null);
+  }).catch(error => {
+    const sanitizedError = sanitizeErrorForTelemetry(error, [recipientEmail]);
+    console.error(
+      JSON.stringify({
+        event: 'security_notification_email_send_failed',
+        route: 'security_agent_notifications',
+        notificationId: row.notificationId,
+        findingId: row.findingId,
+        notificationKind: row.kind,
+        templateName,
+        errorName: sanitizedError.name,
+        error: sanitizedError.message,
+      })
+    );
+    captureException(sanitizedError, {
+      tags: {
+        source: 'security-agent-notifications-api',
+        operation: 'security_notification_email_send',
+        notificationKind: row.kind,
+        templateName,
+      },
+      extra: {
+        notificationId: row.notificationId,
+        findingId: row.findingId,
+      },
+    });
+    return null;
+  });
 
   if (!result) {
     return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });

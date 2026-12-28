@@ -42,6 +42,12 @@ on:
   pull_request:
   merge_group:
   workflow_call:
+    inputs:
+      force_full:
+        description: 'Run the complete mobile suite without change-based narrowing'
+        required: false
+        default: false
+        type: boolean
 
 # Cancel in-progress runs when a new commit is pushed to the same PR. A main
 # push must reach a conclusion instead: the release reuses that conclusion for
@@ -49,8 +55,8 @@ on:
 # still drops a run that is only pending when a third run enters the group, and
 # such a run never started, so it costs no work.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !inputs.force_full }}
 
 permissions:
   contents: read
@@ -169,7 +175,7 @@ jobs:
       # its target commit and falls back to workflow_call when push reused.
       - name: Verify canonical merge-queue CI reuse on main
         id: main_reuse
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && !inputs.force_full
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: kilo-app-ci.yml
@@ -212,8 +218,13 @@ jobs:
           MERGE_GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           MAIN_REUSED: ${{ steps.main_reuse.outputs.reused }}
+          FORCE_FULL: ${{ inputs.force_full }}
         run: |
           set -euo pipefail
+          if [ "${FORCE_FULL:-}" = "true" ]; then
+            printf '%s\n' mobile=true lint_only=false catalogs=true trpc_only=false base= >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "${MAIN_REUSED:-}" = "true" ]; then
             printf '%s\n' mobile=false lint_only=false catalogs=false trpc_only=false base= >> "$GITHUB_OUTPUT"
             exit 0
@@ -901,7 +912,7 @@ jobs:
   # language can select.
   i18n-catalogs:
     needs: mobile-changes
-    if: needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true')
+    if: inputs.force_full || (needs.mobile-changes.outputs.catalogs == 'true' && (needs.mobile-changes.outputs.mobile != 'true' || needs.mobile-changes.outputs.trpc_only == 'true'))
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: 10
     steps:
@@ -1108,7 +1119,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 20
     env:
-      BLACKSMITH_TEST_SELECTION: ${{ (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION }}
+      BLACKSMITH_TEST_SELECTION: ${{ inputs.force_full && '0' || ((((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-')) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'))) && '0' || vars.BLACKSMITH_TEST_SELECTION) }}
       CI_EXECUTION_RECORDS: ${{ vars.CI_EXECUTION_RECORDS }}
     steps:
       - name: Fast warm checkout

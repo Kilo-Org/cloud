@@ -2487,7 +2487,7 @@ test('the extension changes job carries the dependency-input install gate', () =
   );
   assert.equal(
     workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
     'the gate leaves the job output that the three downstream jobs read'
   );
 });
@@ -3827,7 +3827,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
 
   assert.equal(
     changes.outputs.extension_e2e,
-    "${{ steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    "${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
     'the shard output reads the filter and the cloud-agent-sdk runtime probe, because the detector answers for the web sources too, and fails closed to the full set when a merge group base is unresolved'
   );
   assert.equal(
@@ -6172,7 +6172,7 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   );
   assert.deepEqual(
     Object.keys(extensionCi.on).sort(),
-    ['merge_group', 'pull_request', 'push'],
+    ['merge_group', 'pull_request', 'push', 'workflow_call'],
     'extension CI covers pull requests, the merge queue and main pushes'
   );
   const verify = extensionCi.jobs.verify.steps.find(
@@ -6199,7 +6199,7 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     assert.ok(reuse, `${file}: ${jobName} verifies merge-queue tree reuse`);
     assert.equal(
       reuse.if,
-      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'"
+      "github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && !inputs.force_full"
     );
     assert.equal(reuse.env.GH_TOKEN, '${{ github.token }}');
     assert.equal(reuse.env.WORKFLOW_FILE, workflow);
@@ -6228,6 +6228,157 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
     '${{ steps.base.outputs.base_sha }}',
     'the extension workspace matrix reads the resolved base SHA on merge groups'
   );
+});
+
+test('force_full runs every mobile and extension job and changes nothing when false', () => {
+  const mobileDoc = workflows['kilo-app-ci.yml'];
+  const extensionDoc = workflows['extension-ci.yml'];
+  for (const [doc, description] of [
+    [mobileDoc, 'Run the complete mobile suite without change-based narrowing'],
+    [extensionDoc, 'Run complete extension verification without change-based narrowing'],
+  ]) {
+    assert.deepEqual(doc.on.workflow_call.inputs.force_full, {
+      description,
+      required: false,
+      default: false,
+      type: 'boolean',
+    });
+  }
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(workflowDirectory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const doc = loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    for (const job of Object.values(doc.jobs ?? {})) {
+      assert.equal(job.with?.force_full, undefined, 'no caller requests force_full yet');
+    }
+  }
+  const pullRequest = {
+    github: {
+      workflow: 'caller',
+      event_name: 'pull_request',
+      event: { pull_request: { number: 7 } },
+      run_id: 42,
+    },
+  };
+  for (const doc of [mobileDoc, extensionDoc]) {
+    assert.equal(renderGha(doc.concurrency.group, pullRequest), 'caller-7');
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], pullRequest), true);
+    const forced = { ...pullRequest, inputs: { force_full: true } };
+    assert.equal(renderGha(doc.concurrency.group, forced), 'caller-42');
+    assert.equal(evaluateTemplate(doc.concurrency['cancel-in-progress'], forced), false);
+  }
+  const pushMain = {
+    github: {
+      event_name: 'push',
+      ref: 'refs/heads/main',
+      repository: 'Kilo-Org/cloud',
+      event: { pull_request: { number: 7 } },
+    },
+  };
+  for (const [doc, jobName] of [
+    [mobileDoc, 'mobile-changes'],
+    [extensionDoc, 'changes'],
+  ]) {
+    const reuse = doc.jobs[jobName].steps.find(step => step.id === 'main_reuse');
+    assert.equal(evaluateStepCondition(reuse.if, pushMain), true);
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: false } }),
+      true
+    );
+    assert.equal(
+      evaluateStepCondition(reuse.if, { ...pushMain, inputs: { force_full: true } }),
+      false
+    );
+  }
+  const forcedMobile = {
+    inputs: { force_full: true },
+    needs: {
+      'mobile-changes': {
+        outputs: { mobile: 'true', lint_only: 'false', trpc_only: 'false', catalogs: 'true' },
+      },
+      'prepare-trpc': { outputs: { types_changed: 'false' } },
+    },
+  };
+  for (const [name, job] of Object.entries(mobileDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedMobile),
+      true,
+      `mobile job ${name} runs under force_full`
+    );
+  }
+  const extensionChanges = extensionDoc.jobs.changes;
+  const emptyDetection = {
+    github: { event_name: 'push' },
+    steps: {
+      filter: { outputs: { extension: 'false', extension_e2e: 'false' } },
+      workspaces: { outputs: { extension: 'false' } },
+      cloud_agent_sdk_runtime: { outputs: { runtime: 'false' } },
+      base: { outputs: { base_sha: 'a'.repeat(40) } },
+    },
+  };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, emptyDetection), false);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, emptyDetection), false);
+  const forcedDetection = { ...emptyDetection, inputs: { force_full: true } };
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension, forcedDetection), true);
+  assert.equal(evaluateTemplate(extensionChanges.outputs.extension_e2e, forcedDetection), true);
+  const forcedExtension = {
+    inputs: { force_full: true },
+    needs: { changes: { outputs: { extension: 'true', extension_e2e: 'true' } } },
+  };
+  for (const [name, job] of Object.entries(extensionDoc.jobs)) {
+    assert.equal(
+      evaluateStepCondition(job.if, forcedExtension),
+      true,
+      `extension job ${name} runs under force_full`
+    );
+  }
+  const catalogs = mobileDoc.jobs['i18n-catalogs'];
+  for (const catalogsOut of ['true', 'false']) {
+    for (const mobileOut of ['true', 'false']) {
+      for (const trpcOnly of ['true', 'false']) {
+        const context = {
+          inputs: { force_full: false },
+          needs: {
+            'mobile-changes': {
+              outputs: { catalogs: catalogsOut, mobile: mobileOut, trpc_only: trpcOnly },
+            },
+          },
+        };
+        assert.equal(
+          evaluateStepCondition(catalogs.if, context),
+          catalogsOut === 'true' && (mobileOut !== 'true' || trpcOnly === 'true'),
+          `i18n-catalogs is unchanged without force_full for ${catalogsOut}/${mobileOut}/${trpcOnly}`
+        );
+      }
+    }
+  }
+  const selectionVars = { vars: { BLACKSMITH_TEST_SELECTION: '1' } };
+  assert.equal(
+    evaluateTemplate(mobileDoc.jobs['mobile-test'].env.BLACKSMITH_TEST_SELECTION, {
+      ...selectionVars,
+      ...pullRequest,
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  const verifyStep = extensionDoc.jobs.verify.steps.find(step =>
+    step.run?.includes('kilo-extension verify')
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+      inputs: { force_full: true },
+    }),
+    '0'
+  );
+  assert.equal(
+    evaluateTemplate(verifyStep.env.BLACKSMITH_TEST_SELECTION, {
+      vars: { BLACKSMITH_TEST_SELECTION: '1' },
+    }),
+    '1'
+  );
+  assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
 });
 
 test('merge-gating jobs with no Docker, service or sudo need do not use a plain vendor runner', () => {

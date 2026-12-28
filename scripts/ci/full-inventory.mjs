@@ -35,6 +35,107 @@ export const DB_SUITES = [
 
 export const SCRIPT_SHARDS = ['1/2', '2/2'];
 
+export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
+
+export const EXTENSION_SHARDS = [1, 2, 3, 4];
+
+export const MOBILE_JOBS = [
+  'prepare-harness-sdk',
+  'prepare-trpc',
+  'mobile-typecheck',
+  'mobile-lint',
+  'i18n-leftover',
+  'i18n-catalogs',
+  'check-unused',
+  'mobile-test',
+];
+
+export const EXTENSION_JOBS = ['verify', 'e2e-chrome-shard'];
+
+export const MOBILE_IDENTITIES = [
+  'prepare-harness-sdk',
+  'prepare-trpc',
+  'mobile-typecheck',
+  'mobile-lint',
+  'i18n-leftover',
+  'i18n-catalogs',
+  'check-unused',
+  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/6`),
+];
+
+export const EXTENSION_IDENTITIES = [
+  'build-firefox',
+  'verify',
+  ...EXTENSION_SHARDS.map(shard => `e2e-chrome-${shard}/4`),
+];
+
+export const MOBILE_JOB_EXCLUSIONS = {
+  'mobile-changes': 'the selection job itself; it runs no checks of its own',
+  'mobile-test-result': 'fan-in aggregate over the mobile family and its producers',
+};
+
+export const EXTENSION_JOB_EXCLUSIONS = {
+  changes: 'the selection job itself; it runs no checks of its own',
+  'e2e-chrome': 'fan-in aggregate over the four Chrome shards',
+};
+
+export function mobileExtensionCoverageProblems({
+  mobileJobNames,
+  extensionJobNames,
+  mobileShards,
+  extensionShards,
+  extensionVerifyRuns,
+}) {
+  const problems = [];
+  const checkJobs = (label, jobNames, mappedJobs, exclusions) => {
+    const mapped = new Set([...mappedJobs, ...Object.keys(exclusions)]);
+    const jobs = new Set(jobNames);
+    for (const job of jobNames) {
+      if (!mapped.has(job)) {
+        problems.push(`${label} job ${job} maps to no inventory identity or exclusion`);
+      }
+    }
+    for (const job of mapped) {
+      if (!jobs.has(job))
+        problems.push(`inventory maps ${label} job ${job} but the workflow has no such job`);
+    }
+  };
+  checkJobs('mobile', mobileJobNames, MOBILE_JOBS, MOBILE_JOB_EXCLUSIONS);
+  checkJobs('extension', extensionJobNames, EXTENSION_JOBS, EXTENSION_JOB_EXCLUSIONS);
+  const compareShards = (label, expected, actual) => {
+    const expectedSet = new Set(expected);
+    const actualSet = new Set(actual);
+    for (const shard of actual) {
+      if (!expectedSet.has(shard))
+        problems.push(`${label} shard ${shard} is missing from the inventory`);
+    }
+    for (const shard of expected) {
+      if (!actualSet.has(shard))
+        problems.push(`${label} shard ${shard} is missing from the workflow`);
+    }
+  };
+  compareShards('mobile', MOBILE_SHARDS, mobileShards);
+  compareShards('extension', EXTENSION_SHARDS, extensionShards);
+  if (!extensionVerifyRuns.some(run => run.includes('build:firefox'))) {
+    problems.push('extension verify job runs no Firefox build for the build-firefox identity');
+  }
+  if (!extensionVerifyRuns.some(run => run.includes('kilo-extension verify'))) {
+    problems.push('extension verify job runs no complete verification for the verify identity');
+  }
+  return problems;
+}
+
+export function duplicateOwnershipProblems(inventory) {
+  const owners = new Set();
+  if ((inventory.families.extension ?? []).includes('verify')) owners.add('extension:verify');
+  if ((inventory.families.workspaces ?? []).some(id => id.startsWith('kilo-extension#'))) {
+    owners.add('workspaces:kilo-extension');
+  }
+  return owners.size > 1
+    ? [`extension unit tests have more than one execution owner: ${[...owners].sort().join(', ')}`]
+    : [];
+}
+
 export const SPECIAL_SUITES = {
   'cloudflare-sts': [
     'mint',
@@ -205,10 +306,15 @@ export function inventoryFromSelection({
   cloudAgentRows = null,
   dbSuites = [],
   scriptShards = [],
+  mobileIdentities = [],
+  extensionIdentities = [],
 }) {
   const rows = cloudAgentRows ?? packCloudAgentParts(cloudAgentParts);
+  const workspaceIdentities = expandWorkspaceRows(workspaceRows).filter(
+    id => !(extensionIdentities.includes('verify') && id.startsWith('kilo-extension#'))
+  );
   const families = {
-    workspaces: expandWorkspaceRows(workspaceRows),
+    workspaces: workspaceIdentities,
     typecheck: [...groups.typecheck_groups],
     lint: [...groups.lint_groups],
     web:
@@ -221,6 +327,8 @@ export function inventoryFromSelection({
     'cloud-agent': [...cloudAgentParts],
     filters: Object.keys(loadFilters()).filter(name => filters[name] === 'true'),
     dedicated: dedicatedChecks({ affected, filters, groups }),
+    mobile: [...mobileIdentities],
+    extension: [...extensionIdentities],
   };
   const counts = Object.fromEntries(
     Object.entries(families).map(([name, identities]) => [name, identities.length])
@@ -276,6 +384,8 @@ export function fullInventory({
     cloudAgentRows: [...CLOUD_AGENT_FULL_ROWS],
     dbSuites: filters.test_scripts_db === 'true' ? [...DB_SUITES] : [],
     scriptShards: filters.test_scripts === 'true' || affected.full ? [...SCRIPT_SHARDS] : [],
+    mobileIdentities: [...MOBILE_IDENTITIES],
+    extensionIdentities: [...EXTENSION_IDENTITIES],
   });
 }
 
@@ -299,6 +409,8 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
     SCRIPT_SHARDS.map(shard => `test-scripts-${shard}`)
   );
   requireAll('db', DB_SUITES);
+  requireAll('mobile', MOBILE_IDENTITIES);
+  requireAll('extension', EXTENSION_IDENTITIES);
   requireAll('cloud-agent', CLOUD_AGENT_FULL_PARTS);
   requireAll('filters', Object.keys(loadFilters()));
   requireAll(
@@ -358,6 +470,10 @@ export function runFullInventory({
     ...(workspaceRows ? { workspaceRows } : {}),
   });
   const missing = missingObligations(inventory);
+  const duplicates = duplicateOwnershipProblems(inventory);
+  if (duplicates.length > 0) {
+    throw new Error(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
+  }
   const durationMs = Math.round(performance.now() - started);
   const line = formatInventoryRecord(inventory, { mode, durationMs });
   stdout.write(`${line}\n`);

@@ -387,6 +387,11 @@ function validate(workflow) {
     './.github/workflows/kilo-app-ci.yml',
     'the schedule and manual paths must keep the in-workflow suite'
   );
+  assert.equal(
+    workflow.jobs.validate.with?.force_full,
+    undefined,
+    'the release caller must not request force_full'
+  );
   assert.deepEqual(
     workflow.jobs.validate.permissions,
     { contents: 'read', actions: 'read' },
@@ -418,12 +423,12 @@ function validate(workflow) {
   );
   assert.equal(
     mobileWorkflow.concurrency?.group,
-    "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}",
+    "${{ github.workflow }}-${{ github.event_name == 'pull_request' && !inputs.force_full && github.event.pull_request.number || github.run_id }}",
     'the mobile workflow must keep one concurrency group per pull request and unique run groups on main'
   );
   assert.equal(
     mobileWorkflow.concurrency?.['cancel-in-progress'],
-    "${{ github.event_name == 'pull_request' }}",
+    "${{ github.event_name == 'pull_request' && !inputs.force_full }}",
     'the mobile workflow must cancel only a superseded pull request run'
   );
 

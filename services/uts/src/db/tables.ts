@@ -12,6 +12,7 @@ import {
   UTS_BROWSER_SESSION_IDLE_SECONDS,
   UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
   UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
+  UTS_KEYLESS_ATTESTATION_TYPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   UTS_NOTICE_ATTEMPT_OUTCOMES,
   UTS_NOTICE_CHANNELS,
@@ -2644,7 +2645,10 @@ export const codeAttestations = uts.table(
       sql`
 CASE
     WHEN (attestation_type IS NULL) THEN (key_id IS NULL)
-    ELSE ((attestation_type = ANY (ARRAY['play_integrity'::uts.attestation_type, 'e2e_ed25519'::uts.attestation_type])) = (key_id IS NULL))
+    ELSE ((attestation_type = ANY (ARRAY[${sql.join(
+      UTS_KEYLESS_ATTESTATION_TYPES.map(type => sql.raw(`'${type}'::uts.attestation_type`)),
+      sql`, `
+    )}])) = (key_id IS NULL))
 END`
     ),
   ]

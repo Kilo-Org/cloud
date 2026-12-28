@@ -1,5 +1,8 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
-import { PLAY_INTEGRITY_DAILY_DECODE_BUDGETS } from '@kilocode/uts-contracts';
+import {
+  PLAY_INTEGRITY_DAILY_DECODE_BUDGETS,
+  isKeylessAttestationType,
+} from '@kilocode/uts-contracts';
 import { auditClientId } from '../audit/write';
 import { statementFailure, type UtsDb } from '../db/client';
 import {
@@ -125,8 +128,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     input.claimId
   );
   const { proof } = input;
-  const keylessProof =
-    proof !== null && (proof.type === 'play_integrity' || proof.type === 'e2e_ed25519');
+  const keylessProof = proof !== null && isKeylessAttestationType(proof.type);
   if (proof && keylessProof !== (proof.keyId === null)) throw dbInputError('22004');
   const hash = bytes(input.codeHash);
   const proofType = proof?.type ?? null;

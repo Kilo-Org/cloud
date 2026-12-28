@@ -240,6 +240,7 @@ describe('pending auth link attach rule', () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
+      UTS_ACCOUNT_IMPORT_LAZY: 'off',
     });
     try {
       const owner = await makeUser('pending-proof-owner@example.com');

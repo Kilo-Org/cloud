@@ -1512,6 +1512,7 @@ describe('sign-in audit rows', () => {
     process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'off';
     const user = await insertTestUser({ google_user_email: 'google-recorder@example.test' });
     const subject = randomUUID();
     await db.insert(user_auth_provider).values({

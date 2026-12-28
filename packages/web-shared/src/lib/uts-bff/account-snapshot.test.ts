@@ -282,6 +282,7 @@ it('composes live OpenAI registration and production origin with the durable mai
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
+    'UTS_ACCOUNT_IMPORT_LAZY',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
   Object.assign(process.env, {
@@ -291,6 +292,7 @@ it('composes live OpenAI registration and production origin with the durable mai
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
+    UTS_ACCOUNT_IMPORT_LAZY: 'off',
   });
   const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
   const pair = {

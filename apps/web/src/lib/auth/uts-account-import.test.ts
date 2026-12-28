@@ -50,6 +50,7 @@ beforeEach(() => {
     VERCEL_ENV: 'development',
     VERCEL_TARGET_ENV: 'development',
     VERCEL: undefined,
+    UTS_ACCOUNT_IMPORT_LAZY: undefined,
   });
 });
 
@@ -255,6 +256,7 @@ it('enqueues only when Web account copy is enabled', async () => {
     VERCEL: '1',
     VERCEL_ENV: 'preview',
     VERCEL_TARGET_ENV: 'preview',
+    UTS_ACCOUNT_IMPORT_LAZY: 'on',
   });
   const user = await insertTestUser();
   const observation = jest.fn(async () => ({ observedAt: new Date().toISOString() }));
@@ -279,6 +281,7 @@ it('enqueues only when Web account copy is enabled', async () => {
 });
 
 it('enqueues accepted sign-in independently and consumes a later observation after joining', async () => {
+  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser({ google_user_email: mailbox });
   const id = randomUUID();
   await db.insert(user_auth_provider).values({
@@ -373,6 +376,7 @@ it('does not stage proof for a known ordinarily blocked account', async () => {
 });
 
 it('keeps proof and accepted settlement available when their joined transaction fails', async () => {
+  process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
   const user = await insertTestUser({ google_user_email: mailbox });
   const id = randomUUID();
   await db.insert(user_auth_provider).values({
@@ -422,6 +426,7 @@ it('keeps proof and accepted settlement available when their joined transaction 
 it.each([false, true])(
   'fences an older mailbox proof and records its withdrawal (already imported: %s)',
   async imported => {
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
     const user = await insertTestUser({ google_user_email: mailbox });
     const account = { ...githubAccount };
     await db.insert(user_auth_provider).values({
@@ -505,6 +510,7 @@ it.each([false, true])(
         email: mailbox,
         avatar_url: '',
       });
+      delete process.env.UTS_ACCOUNT_IMPORT_LAZY;
       expect(await loadUtsAccountSnapshot(user.id)).toEqual({
         outcome: 'unsupported_snapshot',
         reason: 'mailbox_proof_correction_pending',
@@ -578,6 +584,7 @@ it.each([false, true])(
 it.each([1, 33])(
   'retries accepted expired withdrawals after whole cleanup (receipts: %s)',
   async count => {
+    process.env.UTS_ACCOUNT_IMPORT_LAZY = 'on';
     const user = await insertTestUser({ google_user_email: mailbox });
     const method = { provider: 'github', provider_account_id: randomUUID() } as const;
     const oldProof = {

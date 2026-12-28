@@ -477,9 +477,7 @@ describe('Kilo MCP grant scopes', () => {
     ]);
     expect(utsGrantScopesForAudience(KILO_MCP_AUDIENCE)).toEqual(
       Object.entries(UTS_SCOPE_REGISTRY)
-        .filter(
-          ([, entry]) => entry.audience === KILO_MCP_AUDIENCE && entry.issuance === 'grant'
-        )
+        .filter(([, entry]) => entry.audience === KILO_MCP_AUDIENCE && entry.issuance === 'grant')
         .map(([scope]) => scope)
     );
   });

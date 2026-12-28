@@ -199,7 +199,7 @@ function mobileUtsErrorFrom(error: unknown): MobileUtsError | undefined {
  * token-mint refusal (`access_denied` for missing membership or `interaction_required` for
  * unsatisfied organization SSO).
  */
-export function isTerminalOrgMintRefusal(error: unknown): boolean {
+function isTerminalOrgMintRefusal(error: unknown): boolean {
   const uts = mobileUtsErrorFrom(error);
   return uts?.code === 'access_denied' || uts?.code === 'interaction_required';
 }

@@ -2,7 +2,6 @@
 import { execFileSync } from 'node:child_process';
 import { z } from 'zod';
 
-export const COOLDOWN_SECONDS = 1800;
 export const OVERSIZE_ALARM_COMMITS = 64;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const MAX_GRAPH_COMMITS = 100_000;
@@ -12,8 +11,10 @@ const commitSchema = z.object({
   parents: z.array(z.string().regex(SHA_RE)).max(8),
   tree: z.string().regex(SHA_RE).optional(),
 });
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
 const timestampSchema = z
   .string()
+  .regex(ISO_TIMESTAMP_RE, 'invalid timestamp: ISO-8601 with offset required')
   .refine(value => Number.isFinite(Date.parse(value)), 'invalid timestamp');
 const batchInputSchema = z.object({
   candidateSha: z.string().regex(SHA_RE),
@@ -30,17 +31,9 @@ const batchInputSchema = z.object({
     .optional()
     .default(null),
   verifiedBaselineSha: z.string().regex(SHA_RE).nullable().optional().default(null),
-  baselineState: z.enum(['known', 'missing', 'expired']).default('known'),
+  baselineState: z.enum(['known', 'missing', 'expired']),
   observedPushRunShas: z.array(z.string().regex(SHA_RE)).nullable().optional().default(null),
-  lastReservation: z
-    .object({ completedAt: timestampSchema, workflowConclusion: z.string().min(1).optional() })
-    .nullable()
-    .optional()
-    .default(null),
-  probeStartedAt: timestampSchema,
-  scheduledAt: timestampSchema.optional(),
-  cooldownSeconds: z.number().int().positive().optional().default(COOLDOWN_SECONDS),
-  historyState: z.enum(['ok', 'unavailable', 'recent-gap', 'ambiguous']).default('ok'),
+  historyState: z.enum(['ok', 'unavailable', 'recent-gap', 'ambiguous']),
 });
 
 function graphOf(commits) {
@@ -107,27 +100,6 @@ export function firstParentRange({ commits, baselineSha, candidateSha }) {
   return { kind: 'divergent', range: [], baselineIndex: -1 };
 }
 
-export function cooldownDecision({
-  lastReservationCompletedAt,
-  probeStartedAt,
-  cooldownSeconds = COOLDOWN_SECONDS,
-}) {
-  if (lastReservationCompletedAt === null || lastReservationCompletedAt === undefined) {
-    return { elapsed: true, elapsedSeconds: null, eligibleAt: null };
-  }
-  const completedMs = Date.parse(lastReservationCompletedAt);
-  const probeMs = Date.parse(probeStartedAt);
-  if (!Number.isFinite(completedMs) || !Number.isFinite(probeMs)) {
-    return { elapsed: false, elapsedSeconds: null, eligibleAt: null, invalidTimestamp: true };
-  }
-  const elapsedSeconds = Math.floor((probeMs - completedMs) / 1000);
-  return {
-    elapsed: elapsedSeconds >= cooldownSeconds,
-    elapsedSeconds,
-    eligibleAt: new Date(completedMs + cooldownSeconds * 1000).toISOString(),
-  };
-}
-
 const idle = reason => ({ state: 'idle', reason });
 const retryable = (reason, extra = {}) => ({ state: 'retryable', reason, ...extra });
 const blocked = (reason, extra = {}) => ({ state: 'blocked', reason, ...extra });
@@ -150,6 +122,9 @@ export function decideBatch(rawInput) {
     return blocked('invalid-graph', { problems: [error.message] });
   }
   if (!candidateInGraph) return blocked('candidate-unknown');
+  if (input.baselineState === 'known' && input.verifiedBaselineSha === null) {
+    return blocked('baseline-known-without-sha');
+  }
   if (input.sampled) {
     const sameSha = input.sampled.sha === candidateSha;
     const sameTree =
@@ -157,6 +132,20 @@ export function decideBatch(rawInput) {
       input.sampled.tree === input.candidateTree &&
       (input.sampled.inventoryVersion ?? null) === (input.inventoryVersion ?? null);
     if (sameSha || sameTree) return idle('already-sampled');
+  }
+  if (
+    input.verifiedBaselineSha !== null &&
+    input.verifiedBaselineSha !== candidateSha &&
+    isAncestor(input.commits, candidateSha, input.verifiedBaselineSha)
+  ) {
+    return blocked('stale-candidate');
+  }
+  if (
+    input.sampled &&
+    input.sampled.sha !== candidateSha &&
+    isAncestor(input.commits, candidateSha, input.sampled.sha)
+  ) {
+    return blocked('stale-candidate');
   }
   if (input.historyState === 'unavailable') return retryable('history-unavailable');
   if (input.historyState === 'recent-gap' || input.historyState === 'ambiguous') {
@@ -180,18 +169,6 @@ export function decideBatch(rawInput) {
     if (range.length === 0) return idle('no-newer-candidate');
   } else {
     bootstrap = true;
-  }
-  const cooldown = cooldownDecision({
-    lastReservationCompletedAt: input.lastReservation?.completedAt ?? null,
-    probeStartedAt: input.probeStartedAt,
-    cooldownSeconds: input.cooldownSeconds,
-  });
-  if (cooldown.invalidTimestamp) return blocked('invalid-server-timestamp');
-  if (!cooldown.elapsed) {
-    return retryable('cooldown', {
-      eligibleAt: cooldown.eligibleAt,
-      elapsedSeconds: cooldown.elapsedSeconds,
-    });
   }
   const rangeSet = new Set(range ?? []);
   const observedPushCount =
@@ -273,15 +250,33 @@ const historyJobSchema = z.object({
 export function summarizeActionsHistory({
   runs,
   jobsByRunId,
-  reservationJobName = 'reserve-shadow-batch',
+  reservationJobName = 'reserve-batch',
 }) {
   const parsedRuns = z.array(runSummarySchema).parse(runs);
+  const problems = [];
   let lastReservation = null;
   for (const run of parsedRuns) {
-    const jobs = z.array(historyJobSchema).parse(jobsByRunId[String(run.id)] ?? []);
+    const rawJobs = jobsByRunId?.[String(run.id)];
+    if (rawJobs === undefined) {
+      problems.push(`jobs-missing-for-run:${run.id}`);
+      continue;
+    }
+    const jobs = z.array(historyJobSchema).parse(rawJobs);
     for (const job of jobs) {
+      if (job.run_id !== undefined && job.run_id !== run.id) {
+        problems.push(`job-run-mismatch:${job.id}`);
+        continue;
+      }
       if (job.name !== reservationJobName) continue;
-      if (job.status !== 'completed' || job.conclusion !== 'success' || !job.completed_at) continue;
+      if (job.status !== 'completed') {
+        problems.push(`reservation-not-completed:${job.id}`);
+        continue;
+      }
+      if (job.conclusion !== 'success') continue;
+      if (!job.completed_at) {
+        problems.push(`reservation-missing-completed-at:${job.id}`);
+        continue;
+      }
       if (
         lastReservation === null ||
         Date.parse(job.completed_at) > Date.parse(lastReservation.completedAt)
@@ -294,7 +289,12 @@ export function summarizeActionsHistory({
       }
     }
   }
-  return { lastReservation, runCount: parsedRuns.length };
+  return {
+    lastReservation,
+    runCount: parsedRuns.length,
+    historyState: problems.length > 0 ? 'ambiguous' : 'ok',
+    problems,
+  };
 }
 
 export async function fetchWorkflowRuns({
@@ -302,23 +302,42 @@ export async function fetchWorkflowRuns({
   workflowId,
   token,
   fetchImpl = fetch,
-  perPage = 30,
+  perPage = 100,
+  maxPages = 10,
   baseUrl = 'https://api.github.com',
 }) {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo ?? ''))
     throw new Error('repo must be owner/name');
   if (!/^[A-Za-z0-9_.-]+$/.test(workflowId ?? '')) throw new Error('workflowId is invalid');
-  const url = `${baseUrl}/repos/${repo}/actions/workflows/${workflowId}/runs?per_page=${perPage}`;
-  const response = await fetchImpl(url, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'kilo-ci-deploy-batch',
-    },
-    signal: AbortSignal.timeout(30_000),
+  const pageSchema = z.object({
+    total_count: z.number().int().nonnegative(),
+    workflow_runs: z.array(runSummarySchema),
   });
-  if (!response.ok) throw new Error(`GitHub API ${response.status} listing workflow runs`);
-  const body = await response.json();
-  return z.object({ workflow_runs: z.array(runSummarySchema) }).parse(body).workflow_runs;
+  const runs = [];
+  let totalCount = null;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const url = `${baseUrl}/repos/${repo}/actions/workflows/${workflowId}/runs?per_page=${perPage}&page=${page}`;
+    const response = await fetchImpl(url, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'kilo-ci-deploy-batch',
+      },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`GitHub API ${response.status} listing workflow runs`);
+    const parsed = pageSchema.parse(await response.json());
+    if (totalCount === null) totalCount = parsed.total_count;
+    if (parsed.total_count !== totalCount)
+      throw new Error('workflow runs total_count changed between pages');
+    runs.push(...parsed.workflow_runs);
+    if (runs.length >= totalCount) break;
+    if (parsed.workflow_runs.length === 0) break;
+  }
+  return {
+    runs,
+    totalCount,
+    historyState: runs.length >= totalCount ? 'ok' : 'recent-gap',
+  };
 }

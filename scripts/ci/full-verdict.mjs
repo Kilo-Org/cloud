@@ -1,14 +1,16 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { isMainModule } from '../validate.mjs';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
-import { fullInventory } from './full-inventory.mjs';
+import { fullInventory, missingObligations } from './full-inventory.mjs';
 
-export const FULL_VERDICT_SCHEMA = 'full-shadow-verdict-v1';
+export const FULL_VERDICT_SCHEMA = 'full-verdict-v1';
 export const MAX_SAMPLE = 20;
+export const MAX_SAMPLE_ITEM_CHARS = 200;
 export const MAX_JOB_LOG_BYTES = 16 * 1024 * 1024;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const API_BASE = 'https://api.github.com';
@@ -24,7 +26,21 @@ export const CONTROL_JOBS = new Set([
   'e2e-chrome',
 ]);
 
-const QUALIFIERS = new Set(['', 'shadow-ci', 'shadow-mobile', 'shadow-extension']);
+const KNOWN_FAMILIES = new Set([
+  'workspaces',
+  'typecheck',
+  'lint',
+  'web',
+  'scripts',
+  'db',
+  'uts',
+  'cloud-agent',
+  'filters',
+  'dedicated',
+  'mobile',
+  'extension',
+]);
+const STATE_RANK = { proven: 0, unproven: 1, missing: 2, inconclusive: 3, failed: 4 };
 const SETUP_STEP_RE =
   /^(Set up job|Set up runner|Initialize containers|Fast warm checkout|Run useblacksmith\/checkout|Setup |Mount pnpm store|Install dependencies|Restore |Compute |Plan |Create the identity-store|Download |Resolve |Post |Stop containers|Complete )/;
 
@@ -36,11 +52,15 @@ const stepSchema = z.object({
 });
 const jobSchema = z.object({
   id: z.number().int().positive(),
+  run_id: z.number().int().positive(),
+  run_attempt: z.number().int().positive(),
+  head_sha: z.string().regex(SHA_RE),
   name: z.string().min(1),
   status: z.string().min(1),
   conclusion: z.string().nullable().optional(),
   steps: z.array(stepSchema).optional().default([]),
 });
+const qualifierSchema = z.string().min(1).max(128).nullable().optional().default(null);
 const logSchema = z.discriminatedUnion('available', [
   z.object({ available: z.literal(true), text: z.string(), truncated: z.boolean().optional() }),
   z.object({ available: z.literal(false), reason: z.string().min(1) }),
@@ -48,11 +68,17 @@ const logSchema = z.discriminatedUnion('available', [
 const observationSchema = z.object({
   candidate: z.object({
     repo: z.string().min(1),
+    workflow: z.string().min(1).optional(),
     runId: z.string().min(1),
     runAttempt: z.string().min(1),
     headSha: z.string().regex(SHA_RE),
     tree: z.string().regex(SHA_RE),
   }),
+  mode: z.enum(['enforce', 'shadow', 'replay']).optional().default('enforce'),
+  ciQualifier: qualifierSchema,
+  mobileQualifier: qualifierSchema,
+  extensionQualifier: qualifierSchema,
+  missingObligations: z.array(z.string()).optional(),
   inventory: z.object({
     families: z.record(z.string(), z.array(z.string())),
     cloudAgentRows: z.array(z.string()).optional().default([]),
@@ -61,8 +87,6 @@ const observationSchema = z.object({
   jobs: z.array(jobSchema),
   logs: z.record(z.string(), logSchema).optional().default({}),
   scriptCommands: z.record(z.string(), z.array(z.string())).optional().default({}),
-  controlJobs: z.array(z.string()).optional().default([]),
-  qualifiers: z.array(z.string()).optional(),
   apiProblems: z.array(z.string()).optional().default([]),
 });
 
@@ -75,13 +99,39 @@ export function inventoryDigest(inventory) {
   return createHash('sha256').update(canonical).digest('hex');
 }
 
-function stripQualifier(name, qualifiers) {
-  const sep = name.indexOf(' / ');
-  if (sep === -1) return { name, qualifier: '' };
-  const qualifier = name.slice(0, sep);
-  if (!qualifiers.has(qualifier)) return null;
-  return { name: name.slice(sep + 3), qualifier };
+function parseJobName(rawName, ciQualifier) {
+  if (rawName === 'vercel-firewall-rules / vercel-firewall-read') {
+    return { name: 'vercel-firewall-rules', qualifier: ciQualifier ?? '' };
+  }
+  const sep = rawName.indexOf(' / ');
+  if (sep === -1) return { name: rawName, qualifier: '' };
+  return { name: rawName.slice(sep + 3), qualifier: rawName.slice(0, sep) };
 }
+const jobKey = (qualifier, name) => `${qualifier}\x00${name}`;
+
+const DEDICATED_STEPS = {
+  'format-check': ['Format check'],
+  'repo-guards': ['Run plugin and inventory guards'],
+  'browser-acl': ['Check browser table privileges'],
+  'ci-wiring': [
+    'Check runtime publication workflow admission',
+    'Test workflow wiring',
+    'Test release workflow wiring',
+  ],
+  'harness-sdk': ['Check harness-sdk'],
+  'mobile-diagram-host': ['Check the diagram host page in a browser'],
+  'mobile-ssh-rust': ['Check formatting', 'Lint', 'Test'],
+  'mobile-ssh-rust-integration': ['Run the integration suites'],
+  'sts-db-lease-postgres': ['Run STS database-lease PostgreSQL tests'],
+  'webhook-execution-callbacks': ['Test webhook callback settlement'],
+  'build-ai-gateway-secure-proxy': ['Build ai-gateway-secure-proxy'],
+  build: ['Build application'],
+  'dependency-cycle-check': ['Dependency cycle check'],
+  'build-ai-gateway': ['Check ai-gateway Vercel config', 'Build ai-gateway'],
+  'drizzle-check': ['Drizzle check'],
+};
+const TRPC_TYPECHECK_STEP = 'Write typecheck check cache marker';
+const TRPC_LINT_STEP = 'Write lint check cache marker';
 
 const DB_STEPS = {
   'container-usage': 'Run container usage Postgres tests',
@@ -136,16 +186,25 @@ function workspaceStep(identity) {
   return 'Run tests';
 }
 
-export function expectedJobs(inventory) {
+export function expectedJobs(
+  inventory,
+  { ciQualifier = null, mobileQualifier = null, extensionQualifier = null } = {}
+) {
   const families = inventory.families ?? {};
   const expectations = [];
+  const qualifierFor = family =>
+    family === 'mobile'
+      ? (mobileQualifier ?? '')
+      : family === 'extension'
+        ? (extensionQualifier ?? '')
+        : (ciQualifier ?? '');
   const add = (family, identity, jobName, evidence) =>
-    expectations.push({ family, identity, jobName, ...evidence });
+    expectations.push({ family, identity, jobName, qualifier: qualifierFor(family), ...evidence });
   for (const identity of families.dedicated ?? []) {
     if (identity === 'trpc-checks') {
       add('dedicated', identity, 'trpc-checks', {
         kind: 'steps',
-        steps: ['Typecheck and lint (trpc)'],
+        steps: [TRPC_TYPECHECK_STEP, TRPC_LINT_STEP],
       });
     } else if (identity === 'session-sync-postgres') {
       add('dedicated', identity, identity, {
@@ -155,22 +214,24 @@ export function expectedJobs(inventory) {
           'Run auto-routing manual request label tests',
         ],
       });
-    } else {
+    } else if (identity === 'vercel-firewall-rules') {
       add('dedicated', identity, identity, { kind: 'job' });
+    } else {
+      add('dedicated', identity, identity, {
+        kind: 'steps',
+        steps: DEDICATED_STEPS[identity] ?? [],
+      });
     }
   }
   for (const group of families.typecheck ?? []) {
     if (group === 'trpc')
-      add('typecheck', group, 'trpc-checks', {
-        kind: 'steps',
-        steps: ['Typecheck and lint (trpc)'],
-      });
-    else add('typecheck', group, `typecheck (${group})`, { kind: 'job' });
+      add('typecheck', group, 'trpc-checks', { kind: 'steps', steps: [TRPC_TYPECHECK_STEP] });
+    else add('typecheck', group, `typecheck (${group})`, { kind: 'steps', steps: ['Typecheck'] });
   }
   for (const group of families.lint ?? []) {
     if (group === 'trpc')
-      add('lint', group, 'trpc-checks', { kind: 'steps', steps: ['Typecheck and lint (trpc)'] });
-    else add('lint', group, `lint (${group})`, { kind: 'job' });
+      add('lint', group, 'trpc-checks', { kind: 'steps', steps: [TRPC_LINT_STEP] });
+    else add('lint', group, `lint (${group})`, { kind: 'steps', steps: ['Lint'] });
   }
   const webTotal = (families.web ?? []).length;
   for (const identity of families.web ?? []) {
@@ -209,14 +270,23 @@ export function expectedJobs(inventory) {
   const cloudAgentRows = inventory.cloudAgentRows ?? [];
   const coveredParts = new Set();
   for (const row of cloudAgentRows) {
-    for (const part of row.split('+')) {
+    const rowParts = row.split('+');
+    for (const part of rowParts) {
       coveredParts.add(part);
-      add('cloud-agent', part, `cloud-agent-next (${row})`, { kind: 'cloud-agent-part', part });
+      add('cloud-agent', part, `cloud-agent-next (${row})`, {
+        kind: 'cloud-agent-part',
+        part,
+        rowParts,
+      });
     }
   }
   for (const part of families['cloud-agent'] ?? []) {
     if (!coveredParts.has(part)) {
-      add('cloud-agent', part, `cloud-agent-next (${part})`, { kind: 'cloud-agent-part', part });
+      add('cloud-agent', part, `cloud-agent-next (${part})`, {
+        kind: 'cloud-agent-part',
+        part,
+        rowParts: [part],
+      });
     }
   }
   for (const identity of families.workspaces ?? []) {
@@ -277,13 +347,14 @@ function hasSetupFailureOnly(job) {
   return failed.length > 0 && failed.every(s => SETUP_STEP_RE.test(s.name));
 }
 
+const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const CA_LINE_RE =
-  /^.*Cloud Agent logical part ([A-Za-z0-9_-]+): (passed|failed \(exit \d+\)|cancelled \([^)]*\))\s*$/;
+  /^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z )?Cloud Agent logical part ([A-Za-z0-9_-]+): (passed|failed \(exit \d+\)|cancelled \([^)]*\))\s*$/;
 
 export function parseCloudAgentTerminalLines(text) {
   const parts = new Map();
   for (const line of String(text ?? '').split('\n')) {
-    const match = CA_LINE_RE.exec(line.replace(/\r$/, ''));
+    const match = CA_LINE_RE.exec(line.replace(ANSI_RE, '').replace(/\r$/, ''));
     if (!match) continue;
     const list = parts.get(match[1]) ?? [];
     list.push(
@@ -297,6 +368,9 @@ export function parseCloudAgentTerminalLines(text) {
 function recordProblems(records, candidate, expectation) {
   const problems = [];
   for (const record of records) {
+    if (record.repo !== candidate.repo) problems.push('record-repo-mismatch');
+    if (candidate.workflow && record.workflow !== candidate.workflow)
+      problems.push('record-workflow-mismatch');
     if (record.testedSha !== candidate.headSha) problems.push('record-sha-mismatch');
     if (record.tree !== candidate.tree) problems.push('record-tree-mismatch');
     if (String(record.runId) !== candidate.runId) problems.push('record-run-mismatch');
@@ -365,168 +439,242 @@ function evaluateRecords(expectation, job, log, candidate, scriptCommands) {
   return { state: 'proven', reason: 'execution-records' };
 }
 
+function evaluateCloudAgentPart(expectation, log) {
+  if (!log) return { state: 'inconclusive', reason: 'log-not-fetched' };
+  if (!log.available) return { state: 'inconclusive', reason: `log-unavailable:${log.reason}` };
+  const parts = parseCloudAgentTerminalLines(log.text);
+  const rowParts = expectation.rowParts ?? [expectation.part];
+  const outside = [...parts.entries()].filter(([part]) => !rowParts.includes(part));
+  const lines = parts.get(expectation.part) ?? [];
+  if (lines.includes('failed')) return { state: 'failed', reason: 'part-failed' };
+  if (outside.some(([, states]) => states.includes('failed')))
+    return { state: 'failed', reason: 'part-outside-row-failed' };
+  if (lines.includes('cancelled')) return { state: 'inconclusive', reason: 'part-cancelled' };
+  if (log.truncated) return { state: 'unproven', reason: 'log-truncated' };
+  if (outside.length > 0) return { state: 'unproven', reason: 'part-outside-row' };
+  if (lines.length === 1 && lines[0] === 'passed')
+    return { state: 'proven', reason: 'part-terminal-line' };
+  if (lines.length === 0) return { state: 'unproven', reason: 'part-terminal-line-missing' };
+  return { state: 'unproven', reason: 'part-terminal-line-duplicate' };
+}
+
+function evaluateWithJob(expectation, job, { logs, candidate, scriptCommands }) {
+  const log = logs[String(job.id)];
+  if (
+    (expectation.kind === 'records' || expectation.kind === 'script-records') &&
+    log?.available
+  ) {
+    const evaluated = evaluateRecords(expectation, job, log, candidate, scriptCommands);
+    if (evaluated.state === 'failed' || evaluated.state === 'inconclusive') return evaluated;
+  }
+  if (expectation.kind === 'cloud-agent-part' && log?.available) {
+    const evaluated = evaluateCloudAgentPart(expectation, log);
+    if (evaluated.state === 'failed') return evaluated;
+  }
+  const requiredSteps =
+    expectation.kind === 'steps' || expectation.kind === 'workspace'
+      ? expectation.steps
+      : expectation.kind === 'alternatives'
+        ? expectation.alternatives
+        : [];
+  if (requiredSteps.some(name => stepState(job, name) === 'failure'))
+    return { state: 'failed', reason: 'step-failed' };
+  if (failedExecutionStep(job)) return { state: 'failed', reason: 'step-failed' };
+  if (job.status !== 'completed') return { state: 'inconclusive', reason: 'job-not-completed' };
+  const conclusion = job.conclusion ?? 'unknown';
+  if (conclusion === 'skipped' || conclusion === 'neutral')
+    return { state: 'missing', reason: `job-${conclusion}` };
+  if (conclusion === 'failure') {
+    if (hasSetupFailureOnly(job)) return { state: 'inconclusive', reason: 'setup-failure' };
+    if (
+      expectation.kind === 'job' ||
+      expectation.kind === 'workspace' ||
+      expectation.kind === 'records' ||
+      expectation.kind === 'script-records' ||
+      expectation.kind === 'cloud-agent-part'
+    )
+      return { state: 'failed', reason: 'job-failed' };
+    return { state: 'inconclusive', reason: 'job-failed-before-execution' };
+  }
+  if (conclusion !== 'success')
+    return { state: 'inconclusive', reason: `job-conclusion-${conclusion}` };
+  switch (expectation.kind) {
+    case 'job':
+      return { state: 'proven', reason: 'job-success' };
+    case 'steps': {
+      if (expectation.steps.length === 0)
+        return { state: 'unproven', reason: 'no-step-evidence' };
+      for (const name of expectation.steps) {
+        if (stepState(job, name) !== 'success')
+          return { state: 'unproven', reason: `step-not-run:${name}` };
+      }
+      return { state: 'proven', reason: 'step-success' };
+    }
+    case 'alternatives': {
+      const successes = expectation.alternatives.filter(
+        name => stepState(job, name) === 'success'
+      ).length;
+      if (successes !== 1) return { state: 'unproven', reason: `alternative-count:${successes}` };
+      return { state: 'proven', reason: 'alternative-step-success' };
+    }
+    case 'workspace': {
+      if (stepState(job, expectation.steps[0]) !== 'success')
+        return { state: 'unproven', reason: 'command-step-not-run' };
+      return { state: 'unproven', reason: 'no-execution-record' };
+    }
+    case 'cloud-agent-part':
+      return evaluateCloudAgentPart(expectation, log);
+    case 'records':
+    case 'script-records':
+      return evaluateRecords(expectation, job, log, candidate, scriptCommands);
+    default:
+      return { state: 'unproven', reason: 'unknown-evidence-kind' };
+  }
+}
+
+function inventoryProblemsOf(obs) {
+  const problems = [];
+  const families = obs.inventory.families ?? {};
+  let identityTotal = 0;
+  for (const [family, identities] of Object.entries(families)) {
+    identityTotal += identities.length;
+    if (!KNOWN_FAMILIES.has(family)) problems.push(`unknown-family:${family}`);
+    const seen = new Set();
+    for (const identity of identities) {
+      if (seen.has(identity)) problems.push(`duplicate-identity:${family}:${identity}`);
+      seen.add(identity);
+    }
+  }
+  if (obs.inventory.total !== undefined && obs.inventory.total !== identityTotal) {
+    problems.push('inventory-total-mismatch');
+  }
+  const familyParts = new Set(families['cloud-agent'] ?? []);
+  if (familyParts.size > 0) {
+    for (const row of obs.inventory.cloudAgentRows ?? []) {
+      for (const part of row.split('+')) {
+        if (!familyParts.has(part)) problems.push(`cloud-agent-row-unknown-part:${part}`);
+      }
+    }
+  }
+  let missing = obs.missingObligations;
+  if (missing === undefined) {
+    try {
+      missing = missingObligations(obs.inventory);
+    } catch {
+      missing = ['obligations-unavailable'];
+    }
+  }
+  for (const entry of missing) problems.push(`missing-obligation:${entry}`);
+  return problems;
+}
+
+function classifyLooseJob(job, globalProblems) {
+  const conclusion = job.conclusion ?? 'unknown';
+  if (job.status === 'completed' && conclusion === 'failure') {
+    globalProblems.push({ name: job.name, state: 'failed', reason: 'job-failed' });
+  } else if (
+    job.status !== 'completed' ||
+    (conclusion !== 'success' && conclusion !== 'skipped')
+  ) {
+    globalProblems.push({
+      name: job.name,
+      state: 'inconclusive',
+      reason: `job-${job.status === 'completed' ? conclusion : 'not-completed'}`,
+    });
+  }
+}
+
 export function reconcileFullRun(rawObservation) {
   const parsed = observationSchema.safeParse(rawObservation);
   if (!parsed.success) {
     return finish({
       verdict: 'inconclusive',
+      mode: 'enforce',
       candidate: null,
       digest: null,
       results: [],
       unexpected: [],
       duplicates: [],
+      globalProblems: [],
+      provenanceProblems: [],
+      inventoryProblems: [],
       reasons: ['invalid-observation'],
     });
   }
   const obs = parsed.data;
   const { candidate, inventory } = obs;
-  const qualifiers = new Set(obs.qualifiers ?? [...QUALIFIERS]);
-  const control = new Set([...CONTROL_JOBS, ...obs.controlJobs]);
-  const expectations = expectedJobs(inventory);
-  const expectedNames = new Set(expectations.map(e => e.jobName));
-  const byName = new Map();
+  const qualifiers = {
+    ciQualifier: obs.ciQualifier,
+    mobileQualifier: obs.mobileQualifier,
+    extensionQualifier: obs.extensionQualifier,
+  };
+  const expectations = expectedJobs(inventory, qualifiers);
+  const expectedKeys = new Map();
+  for (const expectation of expectations) {
+    expectedKeys.set(jobKey(expectation.qualifier, expectation.jobName), expectation);
+  }
+  const expectedBaseNames = new Set(expectations.map(e => e.jobName));
+  const candidatesByKey = new Map();
   const unexpected = [];
   const duplicates = [];
+  const globalProblems = [];
+  const provenanceProblems = [];
   const reasons = [...obs.apiProblems];
   const seenIds = new Set();
   for (const job of obs.jobs) {
     if (seenIds.has(job.id)) duplicates.push(`job-id:${job.id}`);
     seenIds.add(job.id);
-    const stripped = stripQualifier(job.name, qualifiers);
-    if (stripped === null) {
-      unexpected.push({ name: job.name, reason: 'unknown-qualifier' });
+    if (
+      String(job.run_id) !== candidate.runId ||
+      String(job.run_attempt) !== candidate.runAttempt ||
+      job.head_sha !== candidate.headSha
+    ) {
+      provenanceProblems.push(`job-provenance:${job.name}`);
       continue;
     }
-    const name = stripped.name;
-    if (control.has(name)) continue;
+    const { name, qualifier } = parseJobName(job.name, obs.ciQualifier);
+    if (CONTROL_JOBS.has(name)) {
+      classifyLooseJob(job, globalProblems);
+      continue;
+    }
     if (name === 'uts-migrations') {
-      if (job.conclusion === 'success')
-        unexpected.push({ name: job.name, reason: 'production-migration-ran' });
+      if (job.status === 'completed') {
+        if (job.conclusion === 'success') {
+          unexpected.push({ name: job.name, reason: 'production-migration-ran' });
+        } else if (job.conclusion !== 'skipped') {
+          classifyLooseJob(job, globalProblems);
+        }
+      }
       continue;
     }
-    if (!expectedNames.has(name)) {
+    const key = jobKey(qualifier, name);
+    if (!expectedKeys.has(key)) {
       const reason = name.startsWith('test (kilo-extension ')
         ? 'extension-workspace-row-owned-by-extension-workflow'
-        : 'no-inventory-identity';
+        : expectedBaseNames.has(name)
+          ? 'qualifier-family-mismatch'
+          : 'no-inventory-identity';
       unexpected.push({ name: job.name, reason });
+      classifyLooseJob(job, globalProblems);
       continue;
     }
-    if (byName.has(name)) duplicates.push(name);
-    else byName.set(name, job);
+    const list = candidatesByKey.get(key) ?? [];
+    if (list.length > 0) duplicates.push(job.name);
+    list.push(job);
+    candidatesByKey.set(key, list);
   }
+  const context = { logs: obs.logs, candidate, scriptCommands: obs.scriptCommands };
   const results = expectations.map(expectation => {
     const label = `${expectation.family}:${expectation.identity}`;
-    const job = byName.get(expectation.jobName);
-    if (!job) return { label, ...expectation, state: 'missing', reason: 'job-absent' };
-    if (job.status !== 'completed')
-      return { label, ...expectation, state: 'inconclusive', reason: 'job-not-completed' };
-    const conclusion = job.conclusion ?? 'unknown';
-    if (conclusion === 'cancelled')
-      return { label, ...expectation, state: 'inconclusive', reason: 'job-cancelled' };
-    if (conclusion === 'skipped' || conclusion === 'neutral')
-      return { label, ...expectation, state: 'missing', reason: `job-${conclusion}` };
-    if (conclusion === 'failure') {
-      if (hasSetupFailureOnly(job))
-        return { label, ...expectation, state: 'inconclusive', reason: 'setup-failure' };
-      if (expectation.kind === 'records' || expectation.kind === 'script-records') {
-        const log = obs.logs[String(job.id)];
-        const evaluated = log?.available
-          ? evaluateRecords(expectation, job, log, candidate, obs.scriptCommands)
-          : null;
-        if (evaluated?.state === 'failed') return { label, ...expectation, ...evaluated };
-        if (evaluated?.state === 'inconclusive') return { label, ...expectation, ...evaluated };
-      }
-      if (
-        failedExecutionStep(job) ||
-        expectation.kind === 'job' ||
-        expectation.kind === 'workspace'
-      )
-        return { label, ...expectation, state: 'failed', reason: 'job-failed' };
-      return {
-        label,
-        ...expectation,
-        state: 'inconclusive',
-        reason: 'job-failed-before-execution',
-      };
+    const candidates = candidatesByKey.get(jobKey(expectation.qualifier, expectation.jobName)) ?? [];
+    if (candidates.length === 0)
+      return { label, ...expectation, state: 'missing', reason: 'job-absent' };
+    let worst = null;
+    for (const job of candidates) {
+      const evaluated = evaluateWithJob(expectation, job, context);
+      if (worst === null || STATE_RANK[evaluated.state] > STATE_RANK[worst.state]) worst = evaluated;
     }
-    if (conclusion !== 'success')
-      return {
-        label,
-        ...expectation,
-        state: 'inconclusive',
-        reason: `job-conclusion-${conclusion}`,
-      };
-    switch (expectation.kind) {
-      case 'job':
-        return { label, ...expectation, state: 'proven', reason: 'job-success' };
-      case 'steps': {
-        for (const name of expectation.steps) {
-          const state = stepState(job, name);
-          if (state === 'failure')
-            return { label, ...expectation, state: 'failed', reason: 'step-failed' };
-          if (state !== 'success')
-            return { label, ...expectation, state: 'unproven', reason: `step-not-run:${name}` };
-        }
-        return { label, ...expectation, state: 'proven', reason: 'step-success' };
-      }
-      case 'alternatives': {
-        const states = expectation.alternatives.map(name => stepState(job, name));
-        if (states.includes('failure'))
-          return { label, ...expectation, state: 'failed', reason: 'step-failed' };
-        const successes = states.filter(s => s === 'success').length;
-        if (successes !== 1)
-          return {
-            label,
-            ...expectation,
-            state: 'unproven',
-            reason: `alternative-count:${successes}`,
-          };
-        return { label, ...expectation, state: 'proven', reason: 'alternative-step-success' };
-      }
-      case 'workspace': {
-        const state = stepState(job, expectation.steps[0]);
-        if (state === 'failure')
-          return { label, ...expectation, state: 'failed', reason: 'step-failed' };
-        if (state !== 'success')
-          return { label, ...expectation, state: 'unproven', reason: 'command-step-not-run' };
-        return { label, ...expectation, state: 'unproven', reason: 'no-execution-record' };
-      }
-      case 'cloud-agent-part': {
-        const log = obs.logs[String(job.id)];
-        if (!log)
-          return { label, ...expectation, state: 'inconclusive', reason: 'log-not-fetched' };
-        if (!log.available)
-          return {
-            label,
-            ...expectation,
-            state: 'inconclusive',
-            reason: `log-unavailable:${log.reason}`,
-          };
-        const lines = parseCloudAgentTerminalLines(log.text).get(expectation.part) ?? [];
-        if (lines.includes('failed'))
-          return { label, ...expectation, state: 'failed', reason: 'part-failed' };
-        if (lines.includes('cancelled'))
-          return { label, ...expectation, state: 'inconclusive', reason: 'part-cancelled' };
-        if (lines.length === 1 && lines[0] === 'passed')
-          return { label, ...expectation, state: 'proven', reason: 'part-terminal-line' };
-        if (lines.length === 0)
-          return { label, ...expectation, state: 'unproven', reason: 'part-terminal-line-missing' };
-        return { label, ...expectation, state: 'unproven', reason: 'part-terminal-line-duplicate' };
-      }
-      case 'records':
-      case 'script-records': {
-        const evaluated = evaluateRecords(
-          expectation,
-          job,
-          obs.logs[String(job.id)],
-          candidate,
-          obs.scriptCommands
-        );
-        return { label, ...expectation, ...evaluated };
-      }
-      default:
-        return { label, ...expectation, state: 'unproven', reason: 'unknown-evidence-kind' };
-    }
+    return { label, ...expectation, ...worst };
   });
   const ownership = [];
   const extensionVerify = results.some(r => r.label === 'extension:verify');
@@ -534,18 +682,27 @@ export function reconcileFullRun(rawObservation) {
     id.startsWith('kilo-extension#')
   );
   if (extensionVerify && extensionWorkspace) ownership.push('duplicate-extension-owner');
-  const hasProvenanceFailure = results.some(
-    r =>
-      r.state === 'inconclusive' &&
-      /record-(sha|tree|run|attempt|job|project|shard)-mismatch/.test(r.reason)
-  );
-  const hasFailure = results.some(r => r.state === 'failed');
-  const hasInconclusive = results.some(r => r.state === 'inconclusive') || reasons.length > 0;
+  const inventoryProblems = inventoryProblemsOf(obs);
+  const hasProvenanceFailure =
+    provenanceProblems.length > 0 ||
+    results.some(
+      r =>
+        r.state === 'inconclusive' &&
+        /record-(repo|workflow|sha|tree|run|attempt|job|project|shard)-mismatch/.test(r.reason)
+    );
+  const hasFailure =
+    results.some(r => r.state === 'failed') ||
+    globalProblems.some(p => p.state === 'failed');
+  const hasInconclusive =
+    results.some(r => r.state === 'inconclusive') ||
+    globalProblems.some(p => p.state === 'inconclusive') ||
+    reasons.length > 0;
   const hasCoverage =
     results.some(r => r.state === 'missing' || r.state === 'unproven') ||
     unexpected.length > 0 ||
     duplicates.length > 0 ||
-    ownership.length > 0;
+    ownership.length > 0 ||
+    inventoryProblems.length > 0;
   let verdict;
   if (hasProvenanceFailure) verdict = 'inconclusive';
   else if (hasFailure) verdict = 'red';
@@ -554,19 +711,39 @@ export function reconcileFullRun(rawObservation) {
   else verdict = 'complete-green';
   return finish({
     verdict,
+    mode: obs.mode,
     candidate,
     digest: inventoryDigest(inventory),
     results,
     unexpected,
     duplicates,
+    globalProblems,
+    provenanceProblems,
+    inventoryProblems,
     reasons: [...reasons, ...ownership],
   });
 }
 
+const cutItem = value => String(value).slice(0, MAX_SAMPLE_ITEM_CHARS);
 function sample(list) {
-  return { items: list.slice(0, MAX_SAMPLE), overflow: Math.max(0, list.length - MAX_SAMPLE) };
+  return {
+    items: list.slice(0, MAX_SAMPLE).map(cutItem),
+    overflow: Math.max(0, list.length - MAX_SAMPLE),
+  };
 }
-function finish({ verdict, candidate, digest, results, unexpected, duplicates, reasons }) {
+function finish({
+  verdict,
+  mode,
+  candidate,
+  digest,
+  results,
+  unexpected,
+  duplicates,
+  globalProblems,
+  provenanceProblems,
+  inventoryProblems,
+  reasons,
+}) {
   const byState = state =>
     results
       .filter(r => r.state === state)
@@ -591,12 +768,15 @@ function finish({ verdict, candidate, digest, results, unexpected, duplicates, r
   const missing = byState('missing');
   const inconclusive = byState('inconclusive');
   const unexpectedLabels = unexpected.map(u => `${u.name} (${u.reason})`).sort();
+  const globalLabels = globalProblems.map(p => `${p.name} (${p.state}:${p.reason})`).sort();
   return {
     schema: FULL_VERDICT_SCHEMA,
-    shadowOnly: true,
+    mode,
     verdict,
     candidate,
     inventoryDigest: digest,
+    inventoryProblems: inventoryProblems.slice(0, MAX_SAMPLE).map(cutItem),
+    provenanceProblems: provenanceProblems.slice(0, MAX_SAMPLE).map(cutItem),
     totals: {
       expected: results.length,
       proven: proven.length,
@@ -606,6 +786,10 @@ function finish({ verdict, candidate, digest, results, unexpected, duplicates, r
       inconclusive: inconclusive.length,
       unexpected: unexpectedLabels.length,
       duplicate: duplicates.length,
+      globalFailed: globalProblems.filter(p => p.state === 'failed').length,
+      globalInconclusive: globalProblems.filter(p => p.state === 'inconclusive').length,
+      inventoryProblems: inventoryProblems.length,
+      provenanceProblems: provenanceProblems.length,
     },
     byFamily,
     samples: {
@@ -624,6 +808,7 @@ function finish({ verdict, candidate, digest, results, unexpected, duplicates, r
       ),
       unexpected: sample(unexpectedLabels),
       duplicate: sample([...duplicates].sort()),
+      globalProblems: sample(globalLabels),
     },
     reasons: [...new Set(reasons)].slice(0, MAX_SAMPLE),
     results,
@@ -632,22 +817,23 @@ function finish({ verdict, candidate, digest, results, unexpected, duplicates, r
 
 export function formatVerdictRecord(verdict) {
   const { results: _results, ...bounded } = verdict;
-  return `full-shadow-verdict ${JSON.stringify(bounded)}`;
+  return `full-verdict ${JSON.stringify(bounded)}`;
 }
 function escapeCell(value) {
   return String(value)
+    .replace(/\r/g, ' ')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/\|/g, '\\|')
     .replace(/`/g, '&#96;')
-    .replace(/\r?\n/g, ' ');
+    .replace(/\n/g, ' ');
 }
 export function formatVerdictSummary(verdict) {
   const lines = [
-    '## Full shadow verdict',
+    '## Full verdict',
     '',
-    `Verdict: \`${escapeCell(verdict.verdict)}\` (shadow only)`,
+    `Verdict: \`${escapeCell(verdict.verdict)}\` (mode: ${escapeCell(verdict.mode ?? 'enforce')})`,
     '',
     '| Family | Expected | Proven | Failed | Unproven | Missing | Inconclusive |',
     '|---|---|---|---|---|---|---|',
@@ -668,6 +854,10 @@ export function formatVerdictSummary(verdict) {
   list('Missing', verdict.samples.missing);
   list('Inconclusive', verdict.samples.inconclusive);
   list('Unexpected jobs', verdict.samples.unexpected);
+  if (verdict.samples.globalProblems) list('Other failed or interrupted jobs', verdict.samples.globalProblems);
+  if ((verdict.inventoryProblems ?? []).length > 0) {
+    list('Inventory problems', sample(verdict.inventoryProblems));
+  }
   return `${lines.join('\n')}\n`;
 }
 
@@ -679,6 +869,7 @@ const runSchema = z.object({
   id: z.number().int().positive(),
   run_attempt: z.number().int().positive(),
   head_sha: z.string().regex(SHA_RE),
+  name: z.string().min(1).optional(),
   status: z.string().min(1),
   conclusion: z.string().nullable().optional(),
 });
@@ -771,7 +962,12 @@ export async function fetchJobLog({
   if (first.status >= 300 && first.status < 400) {
     const location = first.headers.get('location');
     if (!location) throw new Error('job log redirect without location');
-    const second = await fetchImpl(location, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+    const target = new URL(location);
+    if (target.protocol !== 'https:') throw new Error('job log redirect must use https');
+    const second = await fetchImpl(target.href, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
     if (!second.ok) throw new Error(`job log download ${second.status}`);
     const { text, truncated } = await readBoundedBody(second, maxBytes);
     return { available: true, text, truncated };
@@ -781,13 +977,13 @@ export async function fetchJobLog({
   return { available: true, text, truncated };
 }
 
-export function recordBearingJobNames(inventory) {
+export function recordBearingJobNames(inventory, qualifiers = {}) {
   return new Set(
-    expectedJobs(inventory)
+    expectedJobs(inventory, qualifiers)
       .filter(
         e => e.kind === 'records' || e.kind === 'script-records' || e.kind === 'cloud-agent-part'
       )
-      .map(e => e.jobName)
+      .map(e => jobKey(e.qualifier, e.jobName))
   );
 }
 
@@ -800,6 +996,11 @@ export async function collectObservation({
   tree,
   inventory,
   scriptCommands,
+  mode = 'enforce',
+  ciQualifier = null,
+  mobileQualifier = null,
+  extensionQualifier = null,
+  missingObligations: givenMissingObligations,
   jobs: givenJobs,
   run: givenRun,
   logs: givenLogs,
@@ -808,12 +1009,15 @@ export async function collectObservation({
   const jobs = givenJobs ?? (await fetchAttemptJobs({ repo, runId, runAttempt, token, fetchImpl }));
   const logs = givenLogs ?? {};
   if (!givenLogs) {
-    const bearing = recordBearingJobNames(inventory);
+    const bearing = recordBearingJobNames(inventory, {
+      ciQualifier,
+      mobileQualifier,
+      extensionQualifier,
+    });
     const targets = jobs.filter(job => {
-      const stripped = stripQualifier(job.name, QUALIFIERS);
+      const { name, qualifier } = parseJobName(job.name, ciQualifier);
       return (
-        stripped &&
-        bearing.has(stripped.name) &&
+        bearing.has(jobKey(qualifier, name)) &&
         job.status === 'completed' &&
         job.conclusion !== 'skipped'
       );
@@ -834,16 +1038,66 @@ export async function collectObservation({
   return {
     candidate: {
       repo,
+      workflow: run.name,
       runId: String(runId),
       runAttempt: String(runAttempt),
       headSha: run.head_sha,
       tree,
     },
+    mode,
+    ciQualifier,
+    mobileQualifier,
+    extensionQualifier,
+    ...(givenMissingObligations !== undefined
+      ? { missingObligations: givenMissingObligations }
+      : {}),
     inventory,
     jobs,
     logs,
     scriptCommands,
   };
+}
+
+function gitRevParse(rev, cwd) {
+  return execFileSync('git', ['rev-parse', rev], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    timeout: 10_000,
+  }).trim();
+}
+
+export function assertCheckoutMatches({ headSha, tree, trustTree = false, cwd = process.cwd() }) {
+  let head = null;
+  try {
+    head = gitRevParse('HEAD', cwd);
+  } catch {
+    head = null;
+  }
+  if (head === headSha) {
+    const headTree = gitRevParse('HEAD^{tree}', cwd);
+    if (headTree !== tree) {
+      throw new Error(`checkout tree ${headTree} does not match --tree ${tree}`);
+    }
+    return;
+  }
+  let candidateTree = null;
+  try {
+    candidateTree = gitRevParse(`${headSha}^{tree}`, cwd);
+  } catch {
+    candidateTree = null;
+  }
+  if (candidateTree !== null) {
+    if (candidateTree !== tree) {
+      throw new Error(`candidate tree ${candidateTree} does not match --tree ${tree}`);
+    }
+    return;
+  }
+  if (trustTree) return;
+  throw new Error(
+    `checkout HEAD (${head ?? 'unreadable'}) is not the run head ${headSha} and its tree cannot be verified locally; pass --trust-tree=true only for offline replay`
+  );
 }
 
 function parseArgs(argv) {
@@ -903,6 +1157,14 @@ export async function runFullVerdictCli({
       }
     }
   }
+  const headSha = jobs ? run.head_sha : null;
+  if (headSha) {
+    assertCheckoutMatches({
+      headSha,
+      tree: args.tree,
+      trustTree: args['trust-tree'] === 'true',
+    });
+  }
   const observation = await collectObservation({
     repo,
     runId,
@@ -911,8 +1173,20 @@ export async function runFullVerdictCli({
     tree: args.tree,
     inventory,
     scriptCommands,
+    mode: args.mode ?? 'enforce',
+    ciQualifier: args['ci-qualifier'] ?? null,
+    mobileQualifier: args['mobile-qualifier'] ?? null,
+    extensionQualifier: args['extension-qualifier'] ?? null,
+    missingObligations: missingObligations(inventory),
     ...(jobs ? { jobs, run, logs } : {}),
   });
+  if (!jobs) {
+    assertCheckoutMatches({
+      headSha: observation.candidate.headSha,
+      tree: args.tree,
+      trustTree: args['trust-tree'] === 'true',
+    });
+  }
   const verdict = reconcileFullRun(observation);
   stdout.write(`${formatVerdictRecord(verdict)}\n`);
   if (args['summary-file']) {
@@ -933,6 +1207,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
       const { appendFileSync } = await import('node:fs');
       appendFileSync(process.env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
     }
+    process.exitCode = verdict.verdict === 'complete-green' ? 0 : 1;
   } catch (error) {
     console.error(`full-verdict: ${error.message}`);
     process.exit(1);

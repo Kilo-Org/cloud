@@ -11,7 +11,7 @@ jest.mock('pg', () => {
 });
 
 import { Pool } from 'pg';
-import { main } from '../scripts/backfill-org-bot-keys-to-service-account';
+import { main } from './backfill-org-bot-keys-to-service-account';
 
 const APP_URL = 'postgres://app.example/db';
 const UTS_URL = 'postgres://uts.example/db';

@@ -57,8 +57,15 @@ const h = vi.hoisted(() => ({
     isError: false,
     isFetching: false,
   },
+  providerDetails: {
+    data: { providers: [] } as unknown,
+    isPending: false,
+    isError: false,
+    isFetching: false,
+  },
   isMoneyRole: true,
 }));
+const providerDetailsRefetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 vi.mock('react-i18next', () => ({
   // The app's real i18n module installs this plugin at import time.
@@ -92,6 +99,7 @@ vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
   useOrgAvailableModels: () => ({ ...h.models, refetch: h.refetch }),
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
+  useProviderDetails: () => ({ ...h.providerDetails, refetch: providerDetailsRefetch }),
   useProviderDisplayNames: () => ({ ...h.providerNames, refetch: h.refetch }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -147,6 +155,11 @@ beforeEach(() => {
   h.providerNames.isPending = false;
   h.providerNames.isError = false;
   h.providerNames.isFetching = false;
+  h.providerDetails.data = { providers: [] };
+  h.providerDetails.isPending = false;
+  h.providerDetails.isError = false;
+  h.providerDetails.isFetching = false;
+  providerDetailsRefetch.mockClear();
   setCatalog({});
 });
 
@@ -205,6 +218,52 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
 
     expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(0);
     expect(root.findAllByType('Skeleton' as never).length).toBeGreaterThan(0);
+  });
+
+  it('renders the form without waiting for provider details and forwards their state', () => {
+    const details = { providers: [{ slug: 'anthropic', displayName: 'Anthropic' }] };
+    h.providerDetails = {
+      data: undefined,
+      isPending: true,
+      isError: false,
+      isFetching: true,
+    };
+    let root = mount();
+    let form = root.findByType('ModelAccessForm' as never);
+    expect(form.props).toMatchObject({
+      providerDetails: undefined,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: false,
+      providerDetailsIsFetching: true,
+    });
+
+    h.providerDetails = {
+      data: details,
+      isPending: false,
+      isError: false,
+      isFetching: false,
+    };
+    act(() => {
+      renderer?.update(createElement(OrganizationProvidersAndModelsScreen));
+    });
+    if (!renderer) {
+      throw new Error('Missing screen renderer');
+    }
+    root = renderer.root;
+    form = root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toEqual(details);
+  });
+
+  it('retries provider details with the screen-level retry', () => {
+    h.models.data = null;
+    h.models.isError = true;
+    const root = mount();
+
+    act(() => {
+      (root.findByType('QueryError' as never).props.onRetry as () => void)();
+    });
+
+    expect(providerDetailsRefetch).toHaveBeenCalledOnce();
   });
 });
 

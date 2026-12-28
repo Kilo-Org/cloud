@@ -97,6 +97,18 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/**
+ * The gateway's provider metadata: display names, data-policy guarantees,
+ * BYOK-only status, headquarters and per-offering inference regions. The
+ * Providers tab resolves a sheet from this cache without blocking first paint.
+ */
+export function useProviderDetails(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

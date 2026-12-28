@@ -31,6 +31,7 @@ import {
   prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
+import { type ProviderDetailsPayload } from '@/lib/organization/provider-details';
 import { type SettingsSaveFailure, settingsSaveStatus } from '@/lib/organization/settings-save';
 import {
   formEdits,
@@ -74,6 +75,11 @@ export function ModelAccessForm({
   modelDenyList,
   disableNewModels,
   providerNames,
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails,
   gateway,
   gatewayIsError,
   gatewayIsFetching,
@@ -103,6 +109,11 @@ export function ModelAccessForm({
   modelDenyList: readonly string[] | undefined;
   disableNewModels?: boolean;
   providerNames: Readonly<Record<string, string>>;
+  providerDetails?: ProviderDetailsPayload;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
   gateway: OrgGatewaySettings | undefined;
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
@@ -499,6 +510,13 @@ export function ModelAccessForm({
             draft={draft}
             onChange={onDraftChange}
             disabled={!canEdit || saving || providerRowsIncomplete}
+            catalog={allModels}
+            modelRows={rows}
+            providerDetails={providerDetails}
+            providerDetailsIsPending={providerDetailsIsPending}
+            providerDetailsIsError={providerDetailsIsError}
+            providerDetailsIsFetching={providerDetailsIsFetching}
+            onRetryProviderDetails={onRetryProviderDetails}
           />
         </View>
       ) : null}

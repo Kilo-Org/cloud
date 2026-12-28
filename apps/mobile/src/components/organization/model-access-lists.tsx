@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- both policy lists, their search frames and the provider details sheet opener share one list contract. */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,15 +6,18 @@ import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
+import { ProviderDetailsSheet } from '@/components/organization/provider-details-sheet';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { SearchX } from '@/components/ui/icons';
 import { PreferenceRow } from '@/components/ui/preference-row';
+import { RowFrame } from '@/components/ui/row-frame';
 import { RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import {
+  type CatalogModel,
   matchesPreparedSearch,
   type ModelAccessDraft,
   type ModelRow,
@@ -25,6 +29,7 @@ import {
   toggleModel,
   toggleProvider,
 } from '@/lib/organization/model-access';
+import { type ProviderDetailsPayload } from '@/lib/organization/provider-details';
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
@@ -107,15 +112,30 @@ export function ProviderAllowList({
   draft,
   onChange,
   disabled,
+  catalog = [],
+  modelRows = [],
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = () => undefined,
 }: Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  catalog?: readonly CatalogModel[];
+  modelRows?: readonly ModelRow[];
+  providerDetails?: ProviderDetailsPayload;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
+  const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const { frameStyle, measureFrame } = useTabScreenFrame();
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
@@ -147,22 +167,36 @@ export function ProviderAllowList({
       // An empty or blank answer is no answer: a row titled with it would read
       // as a blank row rather than as the provider.
       const name = answer === undefined || answer.trim() === '' ? undefined : answer;
+      const title = name ?? item;
       return (
         <RowGroupItem
           position={rowGroupPosition({ first: index === 0, last: index === shown.length - 1 })}
         >
-          <PreferenceRow
-            title={name ?? item}
-            value={draft.providerAllowList.includes(item)}
-            disabled={disabled}
-            onValueChange={next => {
-              onChange(toggleProvider(draft, item, next));
+          <RowFrame
+            title={title}
+            pressTarget="content"
+            contentAccessibilityLabel={t('organizationModelAccess.providerRowA11y', {
+              provider: title,
+            })}
+            onPress={() => {
+              setSelectedProvider(item);
+            }}
+            trailing={{
+              kind: 'switch',
+              value: draft.providerAllowList.includes(item),
+              disabled,
+              accessibilityLabel: t('organizationModelAccess.providerSwitchA11y', {
+                provider: title,
+              }),
+              onValueChange: next => {
+                onChange(toggleProvider(draft, item, next));
+              },
             }}
           />
         </RowGroupItem>
       );
     },
-    [draft, disabled, names, onChange, shown.length]
+    [draft, disabled, names, onChange, shown.length, t]
   );
 
   // Two causes leave the list empty: a query filtered every provider out, or
@@ -170,56 +204,81 @@ export function ProviderAllowList({
   const emptyLabel = search.trim()
     ? t('organizationModelAccess.providersEmpty')
     : t('organizationModelAccess.providersNone');
+  const selectedAnswer = selectedProvider === null ? undefined : names[selectedProvider];
+  const selectedName =
+    selectedAnswer === undefined || selectedAnswer.trim() === ''
+      ? (selectedProvider ?? undefined)
+      : selectedAnswer;
 
   return (
-    // The frame reserves the tab-bar band, or the IME band while the keyboard
-    // is up, so a filtered result's empty state stays above the keyboard. The
-    // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
-      <FlashList
-        data={shown}
-        keyExtractor={provider => provider}
-        renderItem={renderItem}
-        style={listStyle}
-        contentContainerClassName="px-4"
-        contentContainerStyle={listContentStyle}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <ListHeader
-            description={t('organizationModelAccess.providersDescription')}
-            searchPlaceholder={t('profile.providerKeys.searchProviders')}
-            search={search}
-            onSearchChange={setSearch}
-            showControls={showControls}
-            bulk={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, true));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
-            }
-          />
-        }
-        ListEmptyComponent={<NoMatch label={emptyLabel} />}
+    <>
+      {/* The frame reserves the tab-bar band, or the IME band while the keyboard
+          is up, so a filtered result's empty state stays above the keyboard. The
+          IME band replaces the tab-bar band rather than stacking on it. */}
+      <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <FlashList
+          data={shown}
+          keyExtractor={provider => provider}
+          renderItem={renderItem}
+          style={listStyle}
+          contentContainerClassName="px-4"
+          contentContainerStyle={listContentStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <ListHeader
+              description={t('organizationModelAccess.providersDescription')}
+              searchPlaceholder={t('profile.providerKeys.searchProviders')}
+              search={search}
+              onSearchChange={setSearch}
+              showControls={showControls}
+              bulk={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              }
+            />
+          }
+          ListEmptyComponent={<NoMatch label={emptyLabel} />}
+        />
+      </View>
+      <ProviderDetailsSheet
+        visible={selectedProvider !== null}
+        providerSlug={selectedProvider ?? ''}
+        providerName={selectedName}
+        details={providerDetails}
+        catalog={catalog}
+        modelRows={modelRows}
+        draft={draft}
+        onChange={onChange}
+        disabled={disabled}
+        isPending={providerDetailsIsPending}
+        isError={providerDetailsIsError}
+        isFetching={providerDetailsIsFetching}
+        onRetry={onRetryProviderDetails}
+        onClose={() => {
+          setSelectedProvider(null);
+        }}
       />
-    </View>
+    </>
   );
 }
 

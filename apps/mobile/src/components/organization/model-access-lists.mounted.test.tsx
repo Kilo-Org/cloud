@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers both policy lists, their search frames and the provider details sheet opener. */
 import { createElement, Fragment } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -85,6 +86,10 @@ vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/filter-chip', () => ({ FilterChip: 'FilterChip' }));
 vi.mock('@/components/ui/icons', () => ({ SearchX: 'SearchX' }));
 vi.mock('@/components/ui/preference-row', () => ({ PreferenceRow: 'PreferenceRow' }));
+vi.mock('@/components/ui/row-frame', () => ({ RowFrame: 'RowFrame' }));
+vi.mock('@/components/organization/provider-details-sheet', () => ({
+  ProviderDetailsSheet: 'ProviderDetailsSheet',
+}));
 vi.mock('@/components/ui/row-group', () => ({
   RowGroupItem: 'RowGroupItem',
   rowGroupPosition: () => 'only',
@@ -182,10 +187,20 @@ function emptyLabel(root: ReactTestRenderer['root']): unknown {
   return state?.props.title;
 }
 
-/** Each rendered row's title and subtitle, in order. */
+/** Each rendered model row's title and subtitle, in order. */
 function rows(root: ReactTestRenderer['root']) {
   return root
     .findAll(node => Object.is(node.type, 'PreferenceRow'))
+    .map(node => ({
+      title: node.props.title as unknown,
+      subtitle: node.props.subtitle as unknown,
+    }));
+}
+
+/** Each rendered provider row's title and subtitle, in order. */
+function providerRows(root: ReactTestRenderer['root']) {
+  return root
+    .findAll(node => Object.is(node.type, 'RowFrame'))
     .map(node => ({
       title: node.props.title as unknown,
       subtitle: node.props.subtitle as unknown,
@@ -225,7 +240,7 @@ describe('ProviderAllowList empty state', () => {
     typeQuery(root, '   ');
 
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toHaveLength(2);
+    expect(providerRows(root)).toHaveLength(2);
   });
 
   it('says the search matched nothing while keeping the search field and both bulk actions', async () => {
@@ -253,14 +268,14 @@ describe('ProviderAllowList empty state', () => {
 
     typeQuery(root, '');
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toHaveLength(2);
+    expect(providerRows(root)).toHaveLength(2);
   });
 
   it('renders the provider rows, not an empty state, when providers are available', async () => {
     const root = await mount(['anthropic']);
 
     expect(emptyLabel(root)).toBeUndefined();
-    expect(rows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
   });
 });
 
@@ -268,7 +283,7 @@ describe('ProviderAllowList rows', () => {
   it('titles a named row with its display name and draws no second line', async () => {
     const root = await mount(['anthropic', 'openrouter'], { openrouter: 'OpenRouter Gateway' });
 
-    expect(rows(root)).toEqual([
+    expect(providerRows(root)).toEqual([
       { title: 'anthropic', subtitle: undefined },
       { title: 'OpenRouter Gateway', subtitle: undefined },
     ]);
@@ -279,7 +294,7 @@ describe('ProviderAllowList rows', () => {
 
     // A blank title reads as a broken row, so an empty name is treated like a
     // missing one.
-    expect(rows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'anthropic', subtitle: undefined }]);
   });
 
   it('finds a row by its display name', async () => {
@@ -287,7 +302,7 @@ describe('ProviderAllowList rows', () => {
 
     typeQuery(root, 'aggreg');
 
-    expect(rows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
   });
 
   it('still finds a row by its slug', async () => {
@@ -295,7 +310,45 @@ describe('ProviderAllowList rows', () => {
 
     typeQuery(root, 'router');
 
-    expect(rows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+    expect(providerRows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+  });
+
+  it('opens provider details from the row content while the switch toggles the provider', async () => {
+    await mount(['anthropic']);
+    const currentRoot = () => {
+      if (!renderer) {
+        throw new Error('renderer is not mounted');
+      }
+      return renderer.root;
+    };
+    const row = currentRoot().findByType('RowFrame' as never);
+    const sheet = () => currentRoot().findByType('ProviderDetailsSheet' as never);
+
+    expect(row.props.pressTarget).toBe('content');
+    expect(sheet().props.visible).toBe(false);
+
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(sheet().props).toMatchObject({
+      visible: true,
+      providerSlug: 'anthropic',
+      providerName: 'anthropic',
+    });
+
+    const trailing = row.props.trailing as {
+      value: boolean;
+      onValueChange: (next: boolean) => void;
+    };
+    expect(trailing.value).toBe(false);
+    act(() => {
+      trailing.onValueChange(true);
+    });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith({
+      ...DRAFT,
+      providerAllowList: ['anthropic'],
+    });
+    expect(sheet().props.visible).toBe(true);
   });
 });
 

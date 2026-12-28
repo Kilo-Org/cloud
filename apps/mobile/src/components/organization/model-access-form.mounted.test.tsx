@@ -143,6 +143,11 @@ function element(
     disableNewModels?: boolean;
     catalog?: readonly CatalogModel[];
     models?: readonly AvailableModel[];
+    providerDetails?: Parameters<typeof ModelAccessForm>[0]['providerDetails'];
+    providerDetailsIsPending?: boolean;
+    providerDetailsIsError?: boolean;
+    providerDetailsIsFetching?: boolean;
+    onRetryProviderDetails?: () => void;
   } = {}
 ) {
   return createElement(ModelAccessForm, {
@@ -160,6 +165,11 @@ function element(
     modelDenyList: overrides.modelDenyList ?? [],
     disableNewModels: overrides.disableNewModels,
     providerNames: {},
+    providerDetails: overrides.providerDetails,
+    providerDetailsIsPending: overrides.providerDetailsIsPending,
+    providerDetailsIsError: overrides.providerDetailsIsError,
+    providerDetailsIsFetching: overrides.providerDetailsIsFetching,
+    onRetryProviderDetails: overrides.onRetryProviderDetails,
     gateway: undefined,
     gatewayIsError: false,
     gatewayIsFetching: false,
@@ -1492,6 +1502,29 @@ describe('ModelAccessForm durable draft', () => {
         modelAllowList: ['anthropic/claude', 'openai/gpt'],
       });
       expect(draftStore.clear).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('provider details query state', () => {
+  it('forwards the provider details state and retry to the providers list', () => {
+    const onRetryProviderDetails = vi.fn<() => void>();
+    const details = { providers: [] };
+    const root = render(['anthropic'], {
+      providerDetails: details,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: true,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
+    });
+    selectTab(root, 'providers');
+
+    expect(list(root, 'ProviderAllowList').props).toMatchObject({
+      providerDetails: details,
+      providerDetailsIsPending: true,
+      providerDetailsIsError: true,
+      providerDetailsIsFetching: true,
+      onRetryProviderDetails,
     });
   });
 });

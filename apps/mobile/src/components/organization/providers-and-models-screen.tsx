@@ -18,6 +18,7 @@ import {
   useOrgAvailableModels,
   useOrgGatewaySettings,
   useOrgModelCatalog,
+  useProviderDetails,
   useProviderDisplayNames,
 } from '@/lib/hooks/use-org-settings-queries';
 import {
@@ -73,6 +74,7 @@ export function OrganizationProvidersAndModelsScreen() {
   const catalog = useOrgModelCatalog(enterprise);
   const gateway = useOrgGatewaySettings(organizationId, enterprise);
   const providerNameRows = useProviderDisplayNames(enterprise);
+  const providerDetails = useProviderDetails(enterprise);
   // The Providers tab titles each row with the gateway's display name, so the
   // rows look their name up by the slug they store.
   const providerNames = useMemo(
@@ -152,6 +154,7 @@ export function OrganizationProvidersAndModelsScreen() {
     void catalog.refetch();
     void gateway.refetch();
     void providerNameRows.refetch();
+    void providerDetails.refetch();
   };
 
   if (models.isError && models.data == null) {
@@ -197,6 +200,11 @@ export function OrganizationProvidersAndModelsScreen() {
         gatewayIsError={gateway.isError}
         gatewayIsFetching={gateway.isFetching}
         onRetryGateway={() => void gateway.refetch()}
+        providerDetails={providerDetails.data}
+        providerDetailsIsPending={providerDetails.isPending}
+        providerDetailsIsError={providerDetails.isError}
+        providerDetailsIsFetching={providerDetails.isFetching}
+        onRetryProviderDetails={() => void providerDetails.refetch()}
       />
     </View>
   );

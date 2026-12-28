@@ -245,7 +245,7 @@ export function ByokKiloCreditsFallbackCard({
     },
   });
 
-  const enabled = setFallback.isPending ? setFallback.variables.enabled : query.data?.enabled;
+  const enabled = query.data?.enabled;
 
   return (
     <ByokKiloCreditsFallbackCardView

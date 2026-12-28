@@ -1,5 +1,6 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
+  GITHUB_APP_PERMISSION_NAMES,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
@@ -1543,6 +1544,104 @@ dynamic:
       })
     );
     expect(remaining).toEqual({ sealed: 0, legacy: 0 });
+  });
+
+  it('rejects non-canonical legacy revocation sidecar metadata and keeps canonical entries', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint()).result);
+    const legacy = await moveSealedToLegacyKv('github-token-revoke:canonical');
+    const tooManyPermissions = Object.fromEntries(
+      GITHUB_APP_PERMISSION_NAMES.slice(0, 33).map(name => [name, 'read'])
+    );
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.kv.put('github-token-revoke:invalid-repository', {
+        ...legacy,
+        repositories: ['not a repository'],
+      });
+      state.storage.kv.put('github-token-revoke:unknown-permission', {
+        ...legacy,
+        permissions: { contents: 'read', unknown_permission: 'read' },
+      });
+      state.storage.kv.put('github-token-revoke:metadata-write', {
+        ...legacy,
+        permissions: { contents: 'read', metadata: 'write' },
+      });
+      state.storage.kv.put('github-token-revoke:empty-permissions', {
+        ...legacy,
+        permissions: {},
+      });
+      state.storage.kv.put('github-token-revoke:too-many-permissions', {
+        ...legacy,
+        permissions: tooManyPermissions,
+      });
+      state.storage.kv.put('github-token-revoke:metadata-read', {
+        ...legacy,
+        permissions: { contents: 'read', metadata: 'read' },
+      });
+    });
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].map(([key]) => key).sort()
+    );
+    expect(remaining).toEqual([
+      'github-token-revoke:canonical',
+      'github-token-revoke:metadata-read',
+    ]);
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+  });
+
+  it('keeps an org-only legacy revocation sidecar with empty repositories valid', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    issued((await mint()).result);
+    const legacy = await moveSealedToLegacyKv('github-token-revoke:org-only');
+    const orgPolicy = loadPolicies({
+      'ci-app-token.yaml': `
+workload: ci-app-token
+environments: [development]
+identity:
+  kind: github-oidc
+  repository: acme/maintainer
+  repositoryId: '900'
+  repositoryOwnerId: '902'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [${WORKFLOW}]
+  events: [push]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/kilocode]
+    permissions:
+      members: read
+    maxPerHour: 4
+`,
+    });
+    GithubAppTokenDO.policyIndexOverride = orgPolicy;
+    const orgDigest = await fixtureSweepIdentityDigest(
+      orgPolicy,
+      config.environment,
+      'ci-app-token'
+    );
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      state.storage.kv.put('github-token-revoke:org-only', {
+        ...legacy,
+        policyIdentityDigest: orgDigest,
+        repositories: [],
+        permissions: { members: 'read' },
+      });
+    });
+    await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    expect(installed.calls.filter(call => call.method === 'DELETE')).toEqual([]);
+    expect(
+      await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) =>
+        state.storage.kv.get('github-token-revoke:org-only')
+      )
+    ).toBeDefined();
   });
 
   it('revokes a legacy KV sealed sidecar without policyIdentityDigest on the first sweep', async () => {

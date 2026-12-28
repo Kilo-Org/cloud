@@ -85,7 +85,7 @@ export function prepareGithubAppTokenGrants(
 function preparedGithubAppTokenGrantCovers(
   prepared: PreparedGithubAppTokenGrant,
   repositories: readonly string[],
-  permissions: Readonly<Record<string, GithubAppPermissionLevel>>,
+  permissions: Readonly<Record<string, GithubAppPermissionLevel | undefined>>,
   allowImplicitMetadataRead: boolean
 ): boolean {
   for (const name of repositories) {
@@ -123,7 +123,7 @@ function preparedGithubAppTokenGrantCovers(
 export function isGithubAppTokenGrantCovered(
   grants: readonly PreparedGithubAppTokenGrant[] | undefined,
   repositories: readonly string[],
-  permissions: Readonly<Record<string, GithubAppPermissionLevel>>,
+  permissions: Readonly<Record<string, GithubAppPermissionLevel | undefined>>,
   allowImplicitMetadataRead = true
 ): boolean {
   if (grants === undefined || grants.length === 0) return false;

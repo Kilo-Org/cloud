@@ -3183,8 +3183,12 @@ jobs:
       run:
         working-directory: apps/mobile/modules/kilo-ssh/rust
     steps:
+      # The job default above names a directory inside the repository, which
+      # does not exist until this step creates it, so this step runs at the
+      # workspace root instead of inheriting the default.
       - name: Fast warm checkout
         if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}

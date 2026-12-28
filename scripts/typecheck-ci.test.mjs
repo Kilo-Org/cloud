@@ -5686,6 +5686,32 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
   );
 });
 
+test('a run step before checkout does not inherit a working directory inside the repository', () => {
+  // A job-level `defaults.run.working-directory` inside the repository does
+  // not exist in the empty workspace a job starts with, so a `run` step
+  // that executes before a checkout populates the workspace (the warm
+  // checkout step itself included) fails to start at all. A checkout
+  // action step is not a `run` step and never had this failure, which is
+  // why the class appears only when a job gains the warm `run` checkout.
+  for (const [id, job] of Object.entries(ciJobs)) {
+    if (!/KWF_(PR_)?(FAST|WARM)_RUNNER_LABEL/.test(String(job['runs-on'] ?? ''))) continue;
+    const jobDefault = job.defaults?.run?.['working-directory'];
+    if (jobDefault === undefined || jobDefault === '${{ github.workspace }}') continue;
+    const steps = job.steps ?? [];
+    const populates = step =>
+      step.name === 'Fast warm checkout' || /checkout@/.test(String(step.uses ?? ''));
+    steps.forEach((step, index) => {
+      if (!step.run || steps.slice(0, index).some(populates)) return;
+      assert.equal(
+        step['working-directory'],
+        '${{ github.workspace }}',
+        `${id} step ${index} (${step.name ?? 'unnamed'}) runs before checkout and must not ` +
+          `inherit the job default working directory ${jobDefault}`
+      );
+    });
+  }
+});
+
 test('mobile-ssh-rust prefers the warm pool and caches its cargo target tree', () => {
   const job = ciJobs['mobile-ssh-rust'];
   assert.equal(

@@ -75,30 +75,44 @@ export async function readBoundedBytes(
   }
   if (!stream) return new Uint8Array();
 
-  const DEADLINE = Symbol('deadline');
-  const ABORTED = Symbol('aborted');
-  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-  let abortHandler: (() => void) | undefined;
-  const deadline = new Promise<typeof DEADLINE>(resolve => {
-    deadlineTimer = setTimeout(() => resolve(DEADLINE), deadlineMs);
-  });
-  const aborted = new Promise<typeof ABORTED>(resolve => {
-    abortHandler = () => resolve(ABORTED);
-    signal?.addEventListener('abort', abortHandler, { once: true });
-  });
-
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
-  let length = 0;
-  try {
-    reader = stream.getReader();
+  let interrupted: 'timeout' | 'aborted' | null = null;
+  let rejectInterruption!: (error: BoundedBodyReadError) => void;
+  // One interruption promise races the whole read loop, never individual chunks, so listener
+  // reactions cannot accumulate per chunk while a slow sender streams.
+  const interruption = new Promise<never>((_, reject) => {
+    rejectInterruption = reject;
+  });
+  interruption.catch(() => undefined);
+
+  const cancelStream = (reason: 'timeout' | 'aborted') => {
+    if (interrupted !== null) return;
+    interrupted = reason;
+    if (reader !== undefined) void reader.cancel().catch(() => undefined);
+    else void stream.cancel().catch(() => undefined);
+    rejectInterruption(new BoundedBodyReadError(reason));
+  };
+  const abortHandler = () => cancelStream('aborted');
+  signal?.addEventListener('abort', abortHandler, { once: true });
+  const deadlineTimer = setTimeout(() => cancelStream('timeout'), deadlineMs);
+
+  const readStream = async (
+    activeReader: ReadableStreamDefaultReader<Uint8Array>
+  ): Promise<Uint8Array | undefined> => {
+    let bytes = new Uint8Array(Math.min(INITIAL_BODY_BYTES, maxBytes));
+    let length = 0;
     while (true) {
-      const readPromise = reader.read();
-      void readPromise.catch(() => undefined);
-      const raced = await Promise.race([readPromise, deadline, aborted]);
-      if (raced === DEADLINE) throw new BoundedBodyReadError('timeout');
-      if (raced === ABORTED) throw new BoundedBodyReadError('aborted');
-      const { value, done } = raced;
+      if (interrupted !== null) throw new BoundedBodyReadError(interrupted);
+      if (signal?.aborted) {
+        cancelStream('aborted');
+        throw new BoundedBodyReadError('aborted');
+      }
+      const { value, done } = await activeReader.read();
+      if (interrupted !== null) throw new BoundedBodyReadError(interrupted);
+      if (signal?.aborted) {
+        cancelStream('aborted');
+        throw new BoundedBodyReadError('aborted');
+      }
       if (done) break;
       const required = length + (value?.byteLength ?? 0);
       if (required > maxBytes) return undefined;
@@ -112,17 +126,25 @@ export async function readBoundedBytes(
         length = required;
       }
     }
+    return length === bytes.byteLength ? bytes : bytes.slice(0, length);
+  };
+
+  try {
+    reader = stream.getReader();
+    return await Promise.race([readStream(reader), interruption]);
   } catch (error) {
     if (error instanceof BoundedBodyReadError) throw error;
-    if (signal?.aborted) throw new BoundedBodyReadError('aborted', error);
+    if (interrupted === 'timeout') throw new BoundedBodyReadError('timeout', error);
+    if (interrupted === 'aborted' || signal?.aborted) {
+      throw new BoundedBodyReadError('aborted', error);
+    }
     throw new BoundedBodyReadError('read_failed', error);
   } finally {
-    if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-    if (abortHandler !== undefined) signal?.removeEventListener('abort', abortHandler);
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', abortHandler);
     if (reader !== undefined) void reader.cancel().catch(() => undefined);
     else void stream.cancel().catch(() => undefined);
   }
-  return length === bytes.byteLength ? bytes : bytes.slice(0, length);
 }
 
 export function declaredLength(header: string | null | undefined): number | undefined | 'invalid' {

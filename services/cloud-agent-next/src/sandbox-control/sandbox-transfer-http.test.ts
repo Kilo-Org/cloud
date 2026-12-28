@@ -463,6 +463,78 @@ describe('bounded body read fault handling', () => {
     expect(result).toEqual(new Uint8Array());
   });
 
+  it('fails at the deadline even when cancel does not settle a pending read', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const cancel = vi.fn(() => new Promise<void>(() => undefined));
+    let notifyRead: () => void = () => {};
+    const readSeen = new Promise<void>(resolve => {
+      notifyRead = resolve;
+    });
+    const body = {
+      getReader: () => ({
+        read: () => {
+          notifyRead();
+          return new Promise<never>(() => undefined);
+        },
+        cancel,
+      }),
+      cancel,
+    } as unknown as ReadableStream<Uint8Array>;
+    const outcome: { settled: boolean; error?: unknown } = { settled: false };
+    void readBoundedBytes({ body } as unknown as Request, 100, 25).then(
+      () => {
+        outcome.settled = true;
+      },
+      (error: unknown) => {
+        outcome.settled = true;
+        outcome.error = error;
+      }
+    );
+    await readSeen;
+    await vi.advanceTimersByTimeAsync(25);
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(BoundedBodyReadError);
+    expect((outcome.error as BoundedBodyReadError).reason).toBe('timeout');
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('rejects a mid-stream abort promptly when cancel does not settle the pending read', async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn(() => new Promise<void>(() => undefined));
+    let notifyRead: () => void = () => {};
+    const readSeen = new Promise<void>(resolve => {
+      notifyRead = resolve;
+    });
+    const body = {
+      getReader: () => ({
+        read: () => {
+          notifyRead();
+          return new Promise<never>(() => undefined);
+        },
+        cancel,
+      }),
+      cancel,
+    } as unknown as ReadableStream<Uint8Array>;
+    const outcome: { settled: boolean; error?: unknown } = { settled: false };
+    void readBoundedBytes({ body, signal: controller.signal } as unknown as Request, 100).then(
+      () => {
+        outcome.settled = true;
+      },
+      (error: unknown) => {
+        outcome.settled = true;
+        outcome.error = error;
+      }
+    );
+    await readSeen;
+    controller.abort();
+    await flushMicrotasks();
+    expect(outcome.settled).toBe(true);
+    expect(outcome.error).toBeInstanceOf(BoundedBodyReadError);
+    expect((outcome.error as BoundedBodyReadError).reason).toBe('aborted');
+    expect(cancel).toHaveBeenCalled();
+  });
+
   it('fails a stalled stream at the read deadline and cancels the reader', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const cancel = vi.fn();
@@ -589,6 +661,26 @@ describe('bounded body read fault handling', () => {
     const error = await readBoundedBytes(request, 100).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(BoundedBodyReadError);
     expect((error as BoundedBodyReadError).reason).toBe('aborted');
+  });
+
+  it('rejects an available chunk delivered in the same turn as an abort', async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(streamController) {
+          streamController.enqueue(new Uint8Array(16));
+          controller.abort();
+        },
+        cancel,
+      },
+      { highWaterMark: 0 }
+    );
+    const request = streamRequest(stream, { signal: controller.signal });
+    const error = await readBoundedBytes(request, 8).catch((failure: unknown) => failure);
+    expect(error).toBeInstanceOf(BoundedBodyReadError);
+    expect((error as BoundedBodyReadError).reason).toBe('aborted');
+    expect(cancel).toHaveBeenCalled();
   });
 });
 
@@ -1051,18 +1143,21 @@ describe('control log and startup failure body faults', () => {
     expect(getByName).not.toHaveBeenCalled();
   });
 
-  it('preserves a 204 startup report across multi-byte UTF-8 chunk boundaries', async () => {
+  it('accepts a 204 startup report streamed across one-byte chunk boundaries', async () => {
     const app = new Hono<HonoContext>();
     registerStartupFailureRoute(app);
     const { env, dispatch } = startupEnv();
     const token = startupToken();
-    const encoded = new TextEncoder().encode(
-      JSON.stringify({
-        allocationId,
-        code: 'artifact_invalid',
-        lockHolderCommand: 'é',
-      })
-    );
+    const report = {
+      allocationId,
+      code: 'artifact_invalid',
+      lock: 'held',
+      lockHolderPid: 4242,
+      lockHolderCommand: 'sh',
+      stage: 'lock',
+      causeCode: 'ENOENT',
+    } as const;
+    const encoded = new TextEncoder().encode(JSON.stringify(report));
     let offset = 0;
     const stream = new ReadableStream<Uint8Array>(
       {
@@ -1076,9 +1171,7 @@ describe('control log and startup failure body faults', () => {
     );
     const response = await app.fetch(startupRequest(stream, token), env);
     expect(response.status).toBe(204);
-    expect(dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({ allocationId, lockHolderCommand: 'unknown' })
-    );
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining(report));
   });
 
   it('preserves a 413 startup report without DO lookup', async () => {

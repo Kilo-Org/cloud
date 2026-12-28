@@ -112,6 +112,8 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
   if (!window.location) window.location = { protocol: 'about:' };
   (document as Document & { oninput?: unknown }).oninput = null;
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
@@ -157,8 +159,6 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
     IS_REACT_ACT_ENVIRONMENT: true,
   });
 
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
   return {
     container: container as HTMLElement,
     cleanup: () => {
@@ -208,21 +208,40 @@ async function typeIntoSearch(container: Element, value: string) {
 
 async function renderHub(props: { organizationId?: string } = {}) {
   const dom = installDom();
-  const { createRoot } = await import('react-dom/client');
   let root: Root | undefined;
-  await act(async () => {
-    root = createRoot(dom.container);
-    root.render(<IntegrationsHub {...props} />);
-  });
-  if (!root) throw new Error('Failed to create React root');
+  try {
+    const { createRoot } = await import('react-dom/client');
+    await act(async () => {
+      root = createRoot(dom.container);
+      root.render(<IntegrationsHub {...props} />);
+    });
+    if (!root) throw new Error('Failed to create React root');
+  } catch (error) {
+    try {
+      if (root) {
+        act(() => {
+          root?.unmount();
+        });
+      }
+    } catch {
+      // Preserve the setup error; globals are still restored below.
+    }
+    dom.cleanup();
+    throw error;
+  }
+  const mountedRoot: Root = root;
 
   return {
     dom,
+    root: mountedRoot,
     cleanup: () => {
-      act(() => {
-        root?.unmount();
-      });
-      dom.cleanup();
+      try {
+        act(() => {
+          mountedRoot.unmount();
+        });
+      } finally {
+        dom.cleanup();
+      }
     },
   };
 }
@@ -607,8 +626,18 @@ describe('IntegrationsHub filtering', () => {
       const statusGroup = dom.container.querySelector(
         '[role="group"][aria-labelledby="integrations-status-label"]'
       );
+      const searchInput = dom.container.querySelector<HTMLInputElement>('#integrations-search');
+      if (!searchInput) throw new Error('Missing integrations search input');
+      const searchFocus = jest.fn<() => void>();
+      Object.defineProperty(searchInput, 'focus', {
+        configurable: true,
+        writable: true,
+        value: searchFocus,
+      });
       expect(searchLabel?.textContent).toContain('Search providers');
       expect(statusGroup).not.toBeNull();
+      expect(statusGroup?.className).toContain('sm:min-h-9');
+      expect(statusGroup?.className).not.toContain('sm:h-9');
 
       await typeIntoSearch(dom.container, '  SL  ');
 
@@ -628,6 +657,7 @@ describe('IntegrationsHub filtering', () => {
 
       await clickButton(dom.container, 'Clear search and filters');
 
+      expect(searchFocus).toHaveBeenCalledTimes(1);
       expect(searchInputValue(dom.container)).toBe('');
       expect(findButtonByText(dom.container, 'All').getAttribute('aria-pressed')).toBe('true');
       expect(visiblePlatformIds(dom.container)).toEqual(
@@ -648,6 +678,7 @@ describe('IntegrationsHub filtering', () => {
         await Promise.resolve();
       });
 
+      expect(searchFocus).toHaveBeenCalledTimes(2);
       expect(searchInputValue(dom.container)).toBe('');
       expect(visiblePlatformIds(dom.container)).toEqual(
         expect.arrayContaining(['github', 'slack', 'linear'])
@@ -666,15 +697,8 @@ describe('IntegrationsHub recovery flow', () => {
     };
     mockQueryState.github = { data: { connected: true, revoked: false } };
 
-    const dom = installDom();
-    const { createRoot } = await import('react-dom/client');
-    let root: Root | undefined;
+    const { dom, root, cleanup } = await renderHub();
     try {
-      await act(async () => {
-        root = createRoot(dom.container);
-        root.render(<IntegrationsHub />);
-      });
-
       await act(async () => {
         findButton(dom.container, 'Retry').click();
         await Promise.resolve();
@@ -689,7 +713,7 @@ describe('IntegrationsHub recovery flow', () => {
         isFetching: true,
       };
       await act(async () => {
-        root?.render(<IntegrationsHub key="pending" />);
+        root.render(<IntegrationsHub key="pending" />);
       });
       expect(findButton(dom.container, 'Retrying…').disabled).toBe(true);
 
@@ -702,7 +726,7 @@ describe('IntegrationsHub recovery flow', () => {
         error: { data: { code: 'INTERNAL_SERVER_ERROR' } },
       };
       await act(async () => {
-        root?.render(<IntegrationsHub key="both-failed" />);
+        root.render(<IntegrationsHub key="both-failed" />);
       });
       await act(async () => {
         findButton(dom.container, 'Retry').click();
@@ -712,12 +736,7 @@ describe('IntegrationsHub recovery flow', () => {
       expect(mockInstallationRefetch).toHaveBeenCalledTimes(2);
       expect(mockGithubRefetch).toHaveBeenCalledTimes(1);
     } finally {
-      if (root) {
-        act(() => {
-          root?.unmount();
-        });
-      }
-      dom.cleanup();
+      cleanup();
     }
   });
 
@@ -725,15 +744,8 @@ describe('IntegrationsHub recovery flow', () => {
     mockQueryState.installation = { data: [integrationStatus('github', true)] };
     mockQueryState.github = { data: { connected: true, revoked: false } };
 
-    const dom = installDom();
-    const { createRoot } = await import('react-dom/client');
-    let root: Root | undefined;
+    const { dom, cleanup } = await renderHub();
     try {
-      await act(async () => {
-        root = createRoot(dom.container);
-        root.render(<IntegrationsHub />);
-      });
-
       await act(async () => {
         findButton(dom.container, 'Manage Integration').click();
       });
@@ -741,12 +753,7 @@ describe('IntegrationsHub recovery flow', () => {
       expect(mockPush).toHaveBeenCalledTimes(1);
       expect(mockPush).toHaveBeenCalledWith('/integrations/github');
     } finally {
-      if (root) {
-        act(() => {
-          root?.unmount();
-        });
-      }
-      dom.cleanup();
+      cleanup();
     }
   });
 });

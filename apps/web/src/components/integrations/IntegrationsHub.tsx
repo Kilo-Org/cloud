@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, Plug, RefreshCw, Search, X } from 'lucide-react';
@@ -181,6 +181,7 @@ function IntegrationsErrorState({
 export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
   const router = useRouter();
   const trpc = useTRPC();
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const input = organizationId ? { organizationId } : undefined;
@@ -279,9 +280,15 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
 
   const filteredPlatforms = filterPlatforms(platforms, searchQuery, statusFilter);
 
+  const clearSearch = () => {
+    setSearchQuery('');
+    searchInputRef.current?.focus();
+  };
+
   const clearFilters = () => {
     setSearchQuery('');
     setStatusFilter('all');
+    searchInputRef.current?.focus();
   };
 
   const githubIdentityStatus: GitHubIdentityStatus | undefined = organizationId
@@ -308,6 +315,7 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
               aria-hidden="true"
             />
             <Input
+              ref={searchInputRef}
               id="integrations-search"
               type="search"
               value={searchQuery}
@@ -320,7 +328,7 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
               <button
                 type="button"
                 aria-label="Clear search"
-                onClick={() => setSearchQuery('')}
+                onClick={clearSearch}
                 className="text-muted-foreground hover:bg-surface-hover hover:text-foreground focus-visible:ring-ring/50 absolute top-1/2 right-0.5 inline-flex size-control-touch -translate-y-1/2 items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:ring-[3px] focus-visible:outline-none sm:size-control-default sm:before:absolute sm:before:-inset-1 sm:before:content-['']"
               >
                 <X className="size-4" aria-hidden="true" />
@@ -335,7 +343,7 @@ export function IntegrationsHub({ organizationId }: IntegrationsHubProps) {
           <div
             role="group"
             aria-labelledby="integrations-status-label"
-            className="bg-surface-overlay grid min-h-control-touch w-full grid-cols-3 gap-0.5 rounded-lg border border-border p-0.5 sm:h-9 sm:p-1 md:inline-flex md:w-auto"
+            className="bg-surface-overlay grid min-h-control-touch w-full grid-cols-3 gap-0.5 rounded-lg border border-border p-0.5 sm:min-h-9 sm:p-1 md:inline-flex md:w-auto"
           >
             {STATUS_FILTER_OPTIONS.map(option => {
               const selected = statusFilter === option.value;

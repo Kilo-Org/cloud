@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "request_path": "infra/requests/cloudflare.json",
+  "areas": {
+    "d1": {
+      "enabled": false,
+      "attributes": {
+        "read_replication.mode": {
+          "kind": "enum",
+          "values": ["disabled", "auto"]
+        }
+      },
+      "resources": {}
+    },
+    "queue": {
+      "enabled": false,
+      "attributes": {
+        "settings.message_retention_period": {
+          "kind": "integer",
+          "min": 60,
+          "max": 1209600,
+          "transition": "increase"
+        },
+        "settings.delivery_delay": {
+          "kind": "integer",
+          "min": 0,
+          "max": 86400,
+          "transition": "any"
+        }
+      },
+      "resources": {}
+    },
+    "r2_cors": {
+      "enabled": false,
+      "attributes": {
+        "cors.rules": {
+          "kind": "rule_list",
+          "list_field": "rules",
+          "change": "add_or_extend",
+          "forbid": []
+        }
+      },
+      "resources": {}
+    },
+    "r2_lifecycle": {
+      "enabled": false,
+      "attributes": {
+        "lifecycle.rules": {
+          "kind": "rule_list",
+          "list_field": "rules",
+          "change": "add_or_extend",
+          "forbid": ["delete_objects", "shorten_expiry", "widen_prefix"]
+        }
+      },
+      "resources": {}
+    },
+    "r2_event_notifications": {
+      "enabled": false,
+      "attributes": {
+        "event_notifications": {
+          "kind": "event_notifications",
+          "approved_queues": []
+        }
+      },
+      "resources": {}
+    }
+  }
+}

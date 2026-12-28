@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "newModelsPolicy": "Whakaaetia ngā tauira hou mā te taunoa",
+    "newModelsPolicyEnabled": "Ka taea e ngā mema te whakamahi i ngā tauira hou ina tukuna mai e tētahi kaiwhakarato kua whakaaetia.",
+    "newModelsPolicyDisabled": "Ka noho whakawetohia ngā tauira hou kia whakaaetia rā anō e tētahi kaiwhakahaere i te ripa Ngā tauira. Ka whakarārangihia ia tauira hou ki te rangitaki arotake.",
+    "newModelsAutoTierConflict": "Whakakapihia tētahi huarahi Arataki Aunoa o te whakahaere, tētahi huarahi whakamuri rānei e whakamahi ana i tētahi tauira hou i mua i te whakaweto i ngā tauira hou mā te taunoa."
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

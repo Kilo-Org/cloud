@@ -1,5 +1,6 @@
 const USAGE_SCOPE_FIXTURE = /dev\/usage-scope-fixture\/([^/?#]+)/;
 const ORG_AUTO_ROUTING_FIXTURE = /dev\/org-auto-routing-fixture\/([^/?#]+)/;
+const ORG_NEW_MODELS_POLICY_FIXTURE = /(?:^|\/)dev\/org-new-models-policy-fixture\/([^/?#]+)\/?$/;
 const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
 
@@ -16,6 +17,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const orgAutoRoute = ORG_AUTO_ROUTING_FIXTURE.exec(path);
   if (orgAutoRoute) {
     return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+  }
+  const orgNewModelsPolicy = ORG_NEW_MODELS_POLICY_FIXTURE.exec(path);
+  if (orgNewModelsPolicy) {
+    return `/(auth)/org-new-models-policy-fixture?state=${orgNewModelsPolicy[1]}`;
   }
   const byokFallback = BYOK_KILO_CREDITS_FALLBACK_FIXTURE.exec(path);
   if (byokFallback) {

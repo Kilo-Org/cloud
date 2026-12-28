@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "newModelsPolicy": "Kunna sabbin samfura ta tsohuwa",
+    "newModelsPolicyEnabled": "Mambobi za su iya amfani da sabbin samfura da zaran mai bayarwa da ke a kunne ya ba da su.",
+    "newModelsPolicyDisabled": "Sabbin samfura suna kasancewa a kashe har sai wani mai gudanarwa ya kunna su a shafin Samfura. Ana jera kowane sabon samfur a cikin rajistan bincike.",
+    "newModelsAutoTierConflict": "Maye gurbin duk wata hanyar Organization Auto ko madadin da ke amfani da sabon samfur kafin kashe sabbin samfura ta tsohuwa."
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

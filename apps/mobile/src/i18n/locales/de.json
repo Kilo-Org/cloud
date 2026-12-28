@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "newModelsPolicy": "Neue Modelle standardmäßig aktivieren",
+    "newModelsPolicyEnabled": "Mitglieder können neue Modelle nutzen, sobald ein aktivierter Anbieter sie anbietet.",
+    "newModelsPolicyDisabled": "Neue Modelle bleiben deaktiviert, bis ein Admin sie im Tab „Modelle“ aktiviert. Jedes neue Modell wird im Audit-Protokoll aufgeführt.",
+    "newModelsAutoTierConflict": "Ersetze alle Auto-Routen oder Fallbacks der Organisation, die ein neues Modell verwenden, bevor du neue Modelle standardmäßig deaktivierst."
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

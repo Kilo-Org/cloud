@@ -5499,7 +5499,11 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "newModelsPolicy": "Ativar novos modelos por padrão",
+    "newModelsPolicyEnabled": "Os membros podem usar novos modelos assim que um provedor ativado os oferecer.",
+    "newModelsPolicyDisabled": "Novos modelos permanecem desativados até que um administrador os ative na aba Modelos. Cada novo modelo é listado no registro de auditoria.",
+    "newModelsAutoTierConflict": "Substitua qualquer rota ou fallback do Automático da organização que use um novo modelo antes de desativar novos modelos por padrão."
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

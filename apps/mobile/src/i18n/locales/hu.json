@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "newModelsPolicy": "Új modellek engedélyezése alapértelmezés szerint",
+    "newModelsPolicyEnabled": "A tagok azonnal használhatják az új modelleket, amint egy engedélyezett szolgáltató kínálja őket.",
+    "newModelsPolicyDisabled": "Az új modellek letiltva maradnak, amíg egy adminisztrátor be nem kapcsolja őket a Modellek lapon. Minden új modell szerepel az auditnaplóban.",
+    "newModelsAutoTierConflict": "Mielőtt alapértelmezés szerint letiltja az új modelleket, cserélje le az új modellt használó Szervezeti automatikus útvonalat vagy tartalékot."
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

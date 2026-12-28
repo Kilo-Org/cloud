@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "newModelsPolicy": "Slå nye modeller til som standard",
+    "newModelsPolicyEnabled": "Medlemmer kan bruge nye modeller, så snart en aktiveret udbyder tilbyder dem.",
+    "newModelsPolicyDisabled": "Nye modeller forbliver slået fra, indtil en administrator slår dem til på fanen Modeller. Hver ny model opføres i audit-loggen.",
+    "newModelsAutoTierConflict": "Erstat organisationens Auto-ruter eller fallbacks, der bruger en ny model, før du slår nye modeller fra som standard."
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

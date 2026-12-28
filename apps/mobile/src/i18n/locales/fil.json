@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "newModelsPolicy": "I-enable ang mga bagong modelo bilang default",
+    "newModelsPolicyEnabled": "Magagamit ng mga miyembro ang mga bagong modelo sa sandaling nag-aalok ang isang naka-enable na provider ng mga ito.",
+    "newModelsPolicyDisabled": "Mananatiling naka-disable ang mga bagong modelo hanggang sa i-enable ng isang admin ang mga ito sa tab na Mga modelo. Nakalista ang bawat bagong modelo sa audit log.",
+    "newModelsAutoTierConflict": "Palitan ang anumang route o fallback ng Organization Auto na gumagamit ng bagong modelo bago i-disable ang mga bagong modelo bilang default."
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

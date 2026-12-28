@@ -1,7 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { toast } from 'sonner-native';
 
+import {
+  isLatestMutationGeneration,
+  nextMutationGeneration,
+} from '@/lib/hooks/mutation-generations';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -111,6 +115,11 @@ export function useOrgGatewaySettings(organizationId: string | null, enabled: bo
 /** The gateway settings payload both the query and the screen's props name. */
 export type OrgGatewaySettings = RouterOutputs['organizations']['settings']['getGatewaySettings'];
 
+type NewModelsPolicyMutationContext = {
+  generation: number;
+  previous: OrgGatewaySettings | undefined;
+};
+
 /**
  * Saves provider access and explicit model changes in one policy update.
  */
@@ -162,6 +171,74 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
       },
       onError: error => {
         toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
+/**
+ * Saves the organization's new-models default policy. The gateway settings read
+ * owns the displayed value: the mutation writes it optimistically, restores the
+ * prior payload only while this attempt still owns the cache key, and settles by
+ * refetching the server's settings along with the lists the policy rewrites.
+ */
+export function useSaveOrgNewModelsPolicy(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const gatewaySettingsKey = trpc.organizations.settings.getGatewaySettings.queryKey({
+    organizationId: organizationId ?? '',
+  });
+  return useMutation(
+    trpc.organizations.settings.updateNewModelsPolicy.mutationOptions({
+      networkMode: 'always',
+      onMutate: async (variables): Promise<NewModelsPolicyMutationContext | undefined> => {
+        if (organizationId == null) {
+          return undefined;
+        }
+        await queryClient.cancelQueries({ queryKey: gatewaySettingsKey });
+        const generation = nextMutationGeneration(hashKey(gatewaySettingsKey));
+        const previous = queryClient.getQueryData<OrgGatewaySettings>(gatewaySettingsKey);
+        if (previous !== undefined) {
+          queryClient.setQueryData<OrgGatewaySettings>(gatewaySettingsKey, {
+            ...previous,
+            disable_new_models: variables.disable_new_models,
+          });
+        }
+        return { generation, previous };
+      },
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.list.queryKey(),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.settings.listAvailableModels.queryKey({
+                organizationId,
+                audience: 'member',
+              }),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
+        }
+      },
+      onError: (error, _variables, context) => {
+        if (
+          organizationId != null &&
+          context?.previous !== undefined &&
+          isLatestMutationGeneration(hashKey(gatewaySettingsKey), context.generation)
+        ) {
+          queryClient.setQueryData<OrgGatewaySettings>(gatewaySettingsKey, context.previous);
+        }
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+      onSettled: async () => {
+        if (organizationId != null) {
+          await queryClient.invalidateQueries({ queryKey: gatewaySettingsKey });
+        }
       },
     })
   );

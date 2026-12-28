@@ -351,6 +351,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.settings.updateAllowLists': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateGatewaySettings': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateMinimumBalanceAlert': KILO_API_UTS_SCOPES.organizationsWrite,
+  'organizations.settings.updateNewModelsPolicy': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.update': KILO_API_UTS_SCOPES.organizationsWrite,
   // kilo-api:profile.read
   'user.getBalance': KILO_API_UTS_SCOPES.profileRead,

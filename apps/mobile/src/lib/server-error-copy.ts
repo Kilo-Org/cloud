@@ -63,6 +63,10 @@ const ORGANIZATION_INVITE_NOT_RESENDABLE_MESSAGE = 'This invitation can no longe
 /** `organizations.members.*Invite`: the row the action read is gone. */
 const ORGANIZATION_INVITE_MISSING_MESSAGE = 'Invitation not found';
 
+/** `organizations.settings.updateNewModelsPolicy`: Organization Auto still routes a new model. */
+export const ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE =
+  'Replace any Organization Auto tier used as a route or fallback before disabling new models by default.';
+
 /**
  * `cloudAgentNext.prepareSession` clone rejections that mean the copy was
  * interrupted rather than the form being wrong: the source transcript changed
@@ -134,6 +138,9 @@ function copyKeyFor(
     }
     case ORGANIZATION_INVITE_MISSING_MESSAGE: {
       return 'queryError.notFoundDescription';
+    }
+    case ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE: {
+      return 'organizationModelAccess.newModelsAutoTierConflict';
     }
     case CLONE_SOURCE_CHANGED_MESSAGE:
     case CLONE_STAGING_FAILED_MESSAGE: {

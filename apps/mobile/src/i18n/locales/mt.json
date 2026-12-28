@@ -5593,7 +5593,11 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "newModelsPolicy": "Ippermetti mudelli ġodda b'mod prestabbilit",
+    "newModelsPolicyEnabled": "Il-membri jistgħu jużaw mudelli ġodda hekk kif fornitur attiv joffrihom.",
+    "newModelsPolicyDisabled": "Mudelli ġodda jibqgħu mitfija sakemm amministratur jattivahom fit-tab Mudelli. Kull mudell ġdid jiġi elenkat fil-log tal-awditjar.",
+    "newModelsAutoTierConflict": "Ibdel kwalunkwe rotta jew fallback ta' Organization Auto li tuża mudell ġdid qabel ma titfi l-mudelli l-ġodda b'mod prestabbilit."
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

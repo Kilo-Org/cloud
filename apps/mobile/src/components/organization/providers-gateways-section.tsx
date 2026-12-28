@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import {
   type OrgGatewaySettings,
   useSaveOrgGatewaySettings,
+  useSaveOrgNewModelsPolicy,
 } from '@/lib/hooks/use-org-settings-queries';
 
 const REGION_CHOICES = ['global', ...AUDIT_REGION_TAGS] as const;
@@ -35,33 +36,38 @@ const REGION_KEYS = {
 } satisfies Record<RegionChoice, string>;
 
 /**
- * The gateway's own settings. Each control saves on its own, like the web tab:
- * there is no draft here, and every write answers with the new settings.
+ * The gateway's own settings and the organization's new-models policy. The view
+ * owns every state (loading, error, unavailable and happy) so the design-gate
+ * fixture can render each one without a backend.
  */
-export function GatewaySettingsSection({
-  organizationId,
-  canManageBilling = false,
+export function GatewaySettingsSectionView({
   settings,
   isError,
   isFetching,
   canEdit,
   onRetry,
+  onToggleNewModels,
+  onToggleOpenRouter,
+  onSelectRegion,
+  gatewaySavePending = false,
+  newModelsSavePending = false,
 }: Readonly<{
-  organizationId: string;
-  /** Whether the reader may change the plan; it picks the refusal's sentence. */
-  canManageBilling?: boolean;
   settings: OrgGatewaySettings | undefined;
   isError: boolean;
   isFetching: boolean;
   canEdit: boolean;
   onRetry: () => void;
+  onToggleNewModels: (enabled: boolean) => void;
+  onToggleOpenRouter: (enabled: boolean) => void;
+  onSelectRegion: (choice: RegionChoice) => void;
+  gatewaySavePending?: boolean;
+  newModelsSavePending?: boolean;
 }>) {
   const { t } = useTranslation();
   // The Models and Providers tabs hand their rows to a list frame that carries
   // the window's side insets; this tab has no such frame, so its own body takes
   // them and the three tabs keep one column on a landscape display cutout.
   const sideInsetStyle = useSideInsetStyle();
-  const save = useSaveOrgGatewaySettings(organizationId, canManageBilling);
   const [regionPickerOpen, setRegionPickerOpen] = useState(false);
   const region: RegionChoice = settings?.data_region ?? 'global';
 
@@ -105,7 +111,11 @@ export function GatewaySettingsSection({
     );
   }
 
-  const disabled = !canEdit || save.isPending;
+  const gatewayDisabled = !canEdit || gatewaySavePending;
+  const newModelsDisabled = !canEdit || newModelsSavePending;
+  const newModelsEnabled = !settings.disable_new_models;
+  const newModelsEnabledCopy = t('organizationModelAccess.newModelsPolicyEnabled');
+  const newModelsDisabledCopy = t('organizationModelAccess.newModelsPolicyDisabled');
 
   return (
     <View className="flex-1" style={sideInsetStyle}>
@@ -120,18 +130,29 @@ export function GatewaySettingsSection({
         >
           <RowGroup>
             <PreferenceRow
+              title={t('organizationModelAccess.newModelsPolicy')}
+              subtitle={newModelsEnabled ? newModelsEnabledCopy : newModelsDisabledCopy}
+              inactiveSubtitle={newModelsEnabled ? newModelsDisabledCopy : newModelsEnabledCopy}
+              subtitleNumberOfLines="all"
+              value={newModelsEnabled}
+              disabled={newModelsDisabled}
+              onValueChange={enabled => {
+                onToggleNewModels(enabled);
+              }}
+            />
+            <PreferenceRow
               title={t('organizationModelAccess.openrouter')}
               subtitle={t('organizationModelAccess.openrouterNote')}
               value={!settings.disable_openrouter}
-              disabled={disabled}
+              disabled={gatewayDisabled}
               onValueChange={enabled => {
-                save.mutate({ organizationId, disable_openrouter: !enabled });
+                onToggleOpenRouter(enabled);
               }}
             />
             <SettingsValueRow
               label={t('organizationModelAccess.inferenceRegion')}
               value={t(REGION_KEYS[region])}
-              disabled={disabled}
+              disabled={gatewayDisabled}
               onPress={() => {
                 setRegionPickerOpen(true);
               }}
@@ -154,10 +175,7 @@ export function GatewaySettingsSection({
             const choice = REGION_CHOICES[index];
             setRegionPickerOpen(false);
             if (choice !== undefined) {
-              save.mutate({
-                organizationId,
-                data_region: choice === 'global' ? null : choice,
-              });
+              onSelectRegion(choice);
             }
           }}
           onClose={() => {
@@ -166,5 +184,55 @@ export function GatewaySettingsSection({
         />
       </ScrollView>
     </View>
+  );
+}
+
+/**
+ * The gateway's own settings. Each control saves on its own, like the web tab:
+ * there is no draft here, and every write answers with the new settings.
+ */
+export function GatewaySettingsSection({
+  organizationId,
+  canManageBilling = false,
+  settings,
+  isError,
+  isFetching,
+  canEdit,
+  onRetry,
+}: Readonly<{
+  organizationId: string;
+  /** Whether the reader may change the plan; it picks the refusal's sentence. */
+  canManageBilling?: boolean;
+  settings: OrgGatewaySettings | undefined;
+  isError: boolean;
+  isFetching: boolean;
+  canEdit: boolean;
+  onRetry: () => void;
+}>) {
+  const save = useSaveOrgGatewaySettings(organizationId, canManageBilling);
+  const saveNewModels = useSaveOrgNewModelsPolicy(organizationId, canManageBilling);
+
+  return (
+    <GatewaySettingsSectionView
+      settings={settings}
+      isError={isError}
+      isFetching={isFetching}
+      canEdit={canEdit}
+      onRetry={onRetry}
+      gatewaySavePending={save.isPending}
+      newModelsSavePending={saveNewModels.isPending}
+      onToggleNewModels={enabled => {
+        saveNewModels.mutate({ organizationId, disable_new_models: !enabled });
+      }}
+      onToggleOpenRouter={enabled => {
+        save.mutate({ organizationId, disable_openrouter: !enabled });
+      }}
+      onSelectRegion={choice => {
+        save.mutate({
+          organizationId,
+          data_region: choice === 'global' ? null : choice,
+        });
+      }}
+    />
   );
 }

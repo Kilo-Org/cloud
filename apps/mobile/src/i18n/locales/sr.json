@@ -5405,7 +5405,11 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "newModelsPolicy": "Podrazumevano uključi nove modele",
+    "newModelsPolicyEnabled": "Članovi mogu da koriste nove modele čim ih ponudi uključeni pružalac.",
+    "newModelsPolicyDisabled": "Novi modeli ostaju isključeni dok ih administrator ne uključi na kartici Modeli. Svaki novi model se beleži u evidenciji revizije.",
+    "newModelsAutoTierConflict": "Zamenite svaku rutu Automatsko organizacije ili rezervnu rutu koja koristi novi model pre nego što isključite podrazumevano uključivanje novih modela."
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

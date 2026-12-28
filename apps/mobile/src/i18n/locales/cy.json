@@ -5687,7 +5687,11 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "newModelsPolicy": "Galluogi modelau newydd yn ddiofyn",
+    "newModelsPolicyEnabled": "Gall aelodau ddefnyddio modelau newydd cyn gynted ag y bydd darparwr wedi'i alluogi yn eu cynnig.",
+    "newModelsPolicyDisabled": "Bydd modelau newydd yn aros yn anabl nes i weinyddwr eu galluogi ar y tab Modelau. Bydd pob model newydd yn cael ei restru yn y log archwilio.",
+    "newModelsAutoTierConflict": "Disodlwch unrhyw lwybr neu ffordd wrth gefn Auto'r Sefydliad sy'n defnyddio model newydd cyn analluogi modelau newydd yn ddiofyn."
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

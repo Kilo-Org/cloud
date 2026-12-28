@@ -10,6 +10,7 @@ import {
   isTrialExpiredRefusal,
   knownServerErrorCopyKey,
   knownServerErrorMessage,
+  ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE,
   ORGANIZATION_MEMBER_EXISTS_MESSAGE,
   ORGANIZATION_PENDING_INVITATION_MESSAGE,
   ORGANIZATION_TRIAL_EXPIRED_MESSAGE,
@@ -45,6 +46,17 @@ describe('knownServerErrorMessage', () => {
     expect(knownServerErrorMessage(makeError('FORBIDDEN', 'You cannot change your own role'))).toBe(
       i18n.t('organization.members.ownRoleChange')
     );
+  });
+
+  it('explains the Organization Auto refusal before disabling new models by default', () => {
+    const refused = makeError('BAD_REQUEST', ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE);
+    expect(knownServerErrorCopyKey(refused)).toBe(
+      'organizationModelAccess.newModelsAutoTierConflict'
+    );
+    expect(knownServerErrorMessage(refused)).toBe(
+      i18n.t('organizationModelAccess.newModelsAutoTierConflict')
+    );
+    expect(knownServerErrorMessage(refused)).not.toBe(i18n.t('common.somethingWentWrong'));
   });
 
   it('explains the owner-authority refusal and the invitation refusals', () => {

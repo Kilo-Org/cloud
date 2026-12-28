@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one suite drives the organization settings hooks' optimistic cache writes, generation guard, refusal copy and audit refresh. */
 // The organization settings mutations' refusal copy. A raw server sentence
 // never reaches a toast: a known rejection becomes its localized explanation,
 // everything else the generic line.
@@ -8,18 +9,20 @@
 // surface the hooks read at render time, following
 // use-session-mutations.mounted.test.tsx.
 
-import { createElement } from 'react';
+import { createElement, Fragment } from 'react';
 import type * as ReactQuery from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
+import { ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE } from '@/lib/server-error-copy';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
+  useSaveOrgNewModelsPolicy,
 } from './use-org-settings-queries';
 
 const toastError = vi.hoisted(() => vi.fn());
@@ -45,6 +48,7 @@ const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateNewModelsPolicy: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -71,6 +75,12 @@ vi.mock('@/lib/trpc', () => ({
           mutationOptions: (options: MutationOptions) => ({
             ...options,
             mutationFn: rpc.updateGatewaySettings,
+          }),
+        },
+        updateNewModelsPolicy: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateNewModelsPolicy,
           }),
         },
         listAvailableModels: {
@@ -140,8 +150,45 @@ async function mountWith<I>(useMutation: ProbeProps<I>['useMutation'], input: I)
   return mounted;
 }
 
-async function pressFire(renderer: ReactTestRenderer) {
-  const [fire] = renderer.root.findAll(node => String(node.type) === 'Pressable');
+type NewModelsInput = { organizationId: string; disable_new_models: boolean };
+
+type GatewaySettingsPayload = {
+  available: boolean;
+  disable_openrouter: boolean;
+  data_region: 'us' | 'eu' | 'au' | 'jp' | null;
+  disable_new_models: boolean;
+};
+
+const gatewayKey = [
+  ['organizations', 'settings', 'getGatewaySettings'],
+  { organizationId: 'org-1' },
+];
+
+function gatewaySettings(disableNewModels = false): GatewaySettingsPayload {
+  return {
+    available: true,
+    disable_openrouter: false,
+    data_region: null,
+    disable_new_models: disableNewModels,
+  };
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {
+    throw new Error('deferred promise executor did not run synchronously');
+  };
+  let reject: (reason: unknown) => void = () => {
+    throw new Error('deferred promise executor did not run synchronously');
+  };
+  const promise = new Promise<T>((_resolve, _reject) => {
+    resolve = _resolve;
+    reject = _reject;
+  });
+  return { promise, resolve, reject };
+}
+
+async function pressFire(renderer: ReactTestRenderer, index = 0) {
+  const fire = renderer.root.findAll(node => String(node.type) === 'Pressable')[index];
   if (fire === undefined) {
     throw new Error('the mutation probe rendered no fire control');
   }
@@ -204,6 +251,23 @@ describe("organization settings refusal toasts — the localization hook's contr
     await pressFire(renderer);
 
     expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    unmount();
+  });
+
+  it('new models policy toasts the localized Organization Auto refusal', async () => {
+    rpc.updateNewModelsPolicy.mockReset();
+    rpc.updateNewModelsPolicy.mockRejectedValue(
+      rejection(ORGANIZATION_AUTO_TIER_NEW_MODELS_REFUSAL_MESSAGE, 'BAD_REQUEST')
+    );
+    const { renderer, unmount } = await mountWith(() => useSaveOrgNewModelsPolicy('org-1', true), {
+      organizationId: 'org-1',
+      disable_new_models: true,
+    });
+    await pressFire(renderer);
+
+    expect(toastError).toHaveBeenCalledWith(
+      i18n.t('organizationModelAccess.newModelsAutoTierConflict')
+    );
     unmount();
   });
 });
@@ -277,6 +341,117 @@ describe('organization settings saves refresh the audit log', () => {
       'organizations.auditLogs.list',
       'org-1',
     ]);
+    unmount();
+  });
+
+  it('new models policy save writes optimistically, refreshes dependent reads and reconciles the audit log', async () => {
+    reconcileFirstPageMock.mockClear();
+    rpc.updateNewModelsPolicy.mockReset();
+    const pending = deferred<unknown>();
+    rpc.updateNewModelsPolicy.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient, unmount } = await mountWith(
+      () => useSaveOrgNewModelsPolicy('org-1', true),
+      { organizationId: 'org-1', disable_new_models: true }
+    );
+    queryClient.setQueryData(gatewayKey, gatewaySettings(false));
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries');
+    await pressFire(renderer);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)?.disable_new_models === true
+    );
+
+    pending.resolve({ settings: { disable_new_models: true } });
+    await waitFor(
+      () => reconcileFirstPageMock.mock.calls.length > 0 && invalidate.mock.calls.length >= 4
+    );
+
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: [['organizations', 'withMembers']] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: [['organizations', 'list']] });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: [
+        ['organizations', 'settings', 'listAvailableModels'],
+        { organizationId: 'org-1', audience: 'member' },
+      ],
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: gatewayKey });
+    unmount();
+  });
+
+  it('new models policy restores the previous gateway settings when the latest save fails', async () => {
+    rpc.updateNewModelsPolicy.mockReset();
+    const pending = deferred<unknown>();
+    rpc.updateNewModelsPolicy.mockReturnValueOnce(pending.promise);
+    const { renderer, queryClient, unmount } = await mountWith(
+      () => useSaveOrgNewModelsPolicy('org-1', true),
+      { organizationId: 'org-1', disable_new_models: true }
+    );
+    queryClient.setQueryData(gatewayKey, gatewaySettings(false));
+    await pressFire(renderer);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)?.disable_new_models === true
+    );
+
+    pending.reject(rejection('Failed to save new models policy', 'INTERNAL_SERVER_ERROR'));
+    await waitFor(() => toastError.mock.calls.length > 0);
+
+    expect(toastError).toHaveBeenCalledWith(i18n.t('common.somethingWentWrong'));
+    expect(queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)).toMatchObject({
+      disable_new_models: false,
+    });
+    unmount();
+  });
+
+  it('new models policy keeps a newer optimistic value when an older save fails', async () => {
+    toastError.mockClear();
+    rpc.updateNewModelsPolicy.mockReset();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const third = deferred<unknown>();
+    rpc.updateNewModelsPolicy
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockReturnValueOnce(third.promise);
+    const probe = (disableNewModels: boolean) =>
+      createElement<ProbeProps<NewModelsInput>>(Probe, {
+        useMutation: () => useSaveOrgNewModelsPolicy('org-1', true),
+        input: { organizationId: 'org-1', disable_new_models: disableNewModels },
+      });
+    const { renderer, queryClient, unmount } = await renderWithProviders(
+      createElement(Fragment, null, probe(true), probe(false), probe(true)),
+      { queryClient: createTestQueryClient() }
+    );
+    queryClient.setQueryData(gatewayKey, gatewaySettings(false));
+
+    await pressFire(renderer, 0);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)?.disable_new_models === true
+    );
+    await pressFire(renderer, 1);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)?.disable_new_models === false
+    );
+    await pressFire(renderer, 2);
+    await waitFor(
+      () =>
+        queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)?.disable_new_models === true
+    );
+
+    first.reject(rejection('Failed to save new models policy', 'INTERNAL_SERVER_ERROR'));
+    await waitFor(() => toastError.mock.calls.length > 0);
+
+    // The oldest snapshot was `false`; only the generation guard keeps it from
+    // overwriting the newest optimistic `true`.
+    expect(queryClient.getQueryData<GatewaySettingsPayload>(gatewayKey)).toMatchObject({
+      disable_new_models: true,
+    });
     unmount();
   });
 

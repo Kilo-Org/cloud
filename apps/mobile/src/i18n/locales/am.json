@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "newModelsPolicy": "አዲስ ሞዴሎችን በነባሪ አንቃ",
+    "newModelsPolicyEnabled": "የተፈቀደ አቅራቢ አዲስ ሞዴሎችን ሲያቀርብ አባላት ወዲያውኑ መጠቀም ይችላሉ።",
+    "newModelsPolicyDisabled": "አዲስ ሞዴሎች አስተዳዳሪ በሞዴሎች ትር ላይ እስኪያበራቸው ድረስ ተሰናክለው ይቆያሉ። እያንዳንዱ አዲስ ሞዴል በኦዲት ምዝገባ ውስጥ ይዘረዘራል።",
+    "newModelsAutoTierConflict": "አዲስ ሞዴሎችን በነባሪ ከማሰናከል በፊት አዲስ ሞዴል የሚጠቀም ማንኛውንም የድርጅት ራስ-ሰር መስመር ወይም የመመለሻ አማራጭ ይተኩ።"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

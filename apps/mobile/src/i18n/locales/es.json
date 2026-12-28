@@ -5405,7 +5405,11 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "newModelsPolicy": "Activar los modelos nuevos de forma predeterminada",
+    "newModelsPolicyEnabled": "Los miembros pueden usar los modelos nuevos en cuanto un proveedor activado los ofrezca.",
+    "newModelsPolicyDisabled": "Los modelos nuevos permanecen desactivados hasta que un administrador los active en la pestaña Modelos. Cada modelo nuevo aparece en el registro de auditoría.",
+    "newModelsAutoTierConflict": "Sustituye cualquier ruta o respaldo de Organization Auto que use un modelo nuevo antes de desactivar los modelos nuevos de forma predeterminada."
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

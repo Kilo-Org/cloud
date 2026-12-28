@@ -5405,7 +5405,11 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "newModelsPolicy": "Attiva i nuovi modelli per impostazione predefinita",
+    "newModelsPolicyEnabled": "I membri possono usare i nuovi modelli non appena un fornitore attivo li offre.",
+    "newModelsPolicyDisabled": "I nuovi modelli restano disattivati finché un amministratore non li attiva nella scheda Modelli. Ogni nuovo modello viene registrato nel registro di controllo.",
+    "newModelsAutoTierConflict": "Sostituisci qualsiasi route o fallback di Organization Auto che usi un nuovo modello prima di disattivare i nuovi modelli per impostazione predefinita."
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

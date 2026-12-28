@@ -5324,6 +5324,10 @@
     "inferenceRegion": "Inference region",
     "inferenceRegionDescription": "Pins requests routed through the Vercel AI Gateway to this region. Requests for a model that is not available in the region fail with an error.",
     "disableOpenrouterNote": "Disabling OpenRouter also blocks BYOK keys that route requests through it.",
+    "newModelsPolicy": "Enable new models by default",
+    "newModelsPolicyEnabled": "Members can use new models as soon as an enabled provider offers them.",
+    "newModelsPolicyDisabled": "New models stay disabled until an admin enables them on the Models tab. Each new model is listed in the audit log.",
+    "newModelsAutoTierConflict": "Replace any Organization Auto route or fallback that uses a new model before disabling new models by default.",
     "region": {
       "global": "Global",
       "us": "United States",

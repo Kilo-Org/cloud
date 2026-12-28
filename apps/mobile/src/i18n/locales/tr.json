@@ -5311,7 +5311,11 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "newModelsPolicy": "Yeni modelleri varsayılan olarak etkinleştir",
+    "newModelsPolicyEnabled": "Üyeler, etkin bir sağlayıcı sunduğunda yeni modelleri hemen kullanabilir.",
+    "newModelsPolicyDisabled": "Yeni modeller, bir yönetici bunları Modeller sekmesinde etkinleştirene kadar devre dışı kalır. Her yeni model denetim günlüğünde listelenir.",
+    "newModelsAutoTierConflict": "Yeni modelleri varsayılan olarak devre dışı bırakmadan önce, yeni bir model kullanan herhangi bir Kuruluş Otomatik rotasını veya yedeğini değiştirin."
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

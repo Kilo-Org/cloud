@@ -5593,7 +5593,11 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "newModelsPolicy": "Cumasaigh samhlacha nua de réir réamhshocraithe",
+    "newModelsPolicyEnabled": "Is féidir le comhaltaí samhlacha nua a úsáid chomh luath agus a chuireann soláthraí cumasaithe ar fáil iad.",
+    "newModelsPolicyDisabled": "Fanann samhlacha nua múchta go dtí go gcuireann riarthóir ar siúl iad ar an gcluaisín Samhlacha. Liostaítear gach samhail nua sa log iniúchóireachta.",
+    "newModelsAutoTierConflict": "Athchuir aon ródú nó cúltaca Uathoibríoch Eagraíochta a úsáideann samhail nua sula ndíchumasóidh tú samhlacha nua de réir réamhshocraithe."
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

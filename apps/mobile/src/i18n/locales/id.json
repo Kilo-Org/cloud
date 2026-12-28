@@ -5227,7 +5227,11 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "newModelsPolicy": "Aktifkan model baru secara bawaan",
+    "newModelsPolicyEnabled": "Anggota dapat menggunakan model baru segera setelah penyedia yang diaktifkan menyediakannya.",
+    "newModelsPolicyDisabled": "Model baru tetap dinonaktifkan hingga admin mengaktifkannya di tab Model. Setiap model baru dicantumkan dalam log audit.",
+    "newModelsAutoTierConflict": "Ganti rute atau fallback Otomatis Organisasi yang menggunakan model baru sebelum menonaktifkan model baru secara bawaan."
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

@@ -5499,7 +5499,11 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "newModelsPolicy": "Įjungti naujus modelius pagal numatytuosius nustatymus",
+    "newModelsPolicyEnabled": "Nariai gali naudoti naujus modelius iškart, kai juos pasiūlo įjungtas teikėjas.",
+    "newModelsPolicyDisabled": "Nauji modeliai lieka išjungti, kol administratorius juos įjungia skirtuke „Modeliai“. Kiekvienas naujas modelis įrašomas audito žurnale.",
+    "newModelsAutoTierConflict": "Prieš išjungdami naujus modelius pagal numatytuosius nustatymus, pakeiskite bet kurį organizacijos automatinį maršrutą arba atsarginį variantą, kuris naudoja naują modelį."
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

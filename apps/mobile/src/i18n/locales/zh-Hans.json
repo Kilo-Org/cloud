@@ -5223,7 +5223,11 @@
     "autoRoutingModeDescription": "选择每美元最佳准确度、最佳准确度或最便宜，或继承每个成员的模式。",
     "customRoutersTitle": "自定义路由器",
     "customRoutersDescription": "在你选择的模型池中路由请求，并显示条目状态和基准测试进度。",
-    "openAutoRouting": "打开自动路由"
+    "openAutoRouting": "打开自动路由",
+    "newModelsPolicy": "默认启用新模型",
+    "newModelsPolicyEnabled": "一旦已启用的提供商提供新模型，成员即可使用。",
+    "newModelsPolicyDisabled": "在管理员于“模型”标签页启用之前，新模型将保持禁用状态。每个新模型都会列在审计日志中。",
+    "newModelsAutoTierConflict": "在默认禁用新模型之前，请先替换任何使用新模型的组织自动路由或回退项。"
   },
   "settingsSearch": {
     "placeholder": "搜索偏好设置",

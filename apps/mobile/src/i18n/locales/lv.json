@@ -5405,7 +5405,11 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "newModelsPolicy": "Iespējot jaunos modeļus pēc noklusējuma",
+    "newModelsPolicyEnabled": "Dalībnieki var izmantot jaunos modeļus, tiklīdz iespējots nodrošinātājs tos piedāvā.",
+    "newModelsPolicyDisabled": "Jaunie modeļi paliek atspējoti, līdz administrators tos iespējo cilnē Modeļi. Katrs jaunais modelis tiek ierakstīts audita žurnālā.",
+    "newModelsAutoTierConflict": "Aizstājiet jebkuru Organizācijas automātisko maršrutu vai rezerves maršrutu, kas izmanto jaunu modeli, pirms atspējot jaunos modeļus pēc noklusējuma."
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

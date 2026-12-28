@@ -5499,7 +5499,11 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "newModelsPolicy": "Povolit nové modely ve výchozím nastavení",
+    "newModelsPolicyEnabled": "Členové mohou nové modely používat, jakmile je nabídne povolený poskytovatel.",
+    "newModelsPolicyDisabled": "Nové modely zůstanou zakázané, dokud je správce nezapne na kartě Modely. Každý nový model se zaznamená do auditního protokolu.",
+    "newModelsAutoTierConflict": "Než nové modely ve výchozím nastavení zakážete, nahraďte všechny trasy automatického směrování organizace nebo záložní trasy, které používají nový model."
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

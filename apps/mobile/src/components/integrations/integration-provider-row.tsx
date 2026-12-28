@@ -52,6 +52,8 @@ type IntegrationProviderRowProps = Readonly<{
   onDisconnect: () => void;
   /** Opens the provider's organization page on the web: its controls, or its details. */
   onOpenOnWeb: () => void;
+  /** Opens the provider's native details screen, for a provider whose details live in the app. */
+  onOpenDetails?: () => void;
   /** Runs the read that names a connected row's connection again. */
   onRetryConnection: () => void;
   retryingConnection: boolean;
@@ -72,6 +74,7 @@ export function IntegrationProviderRow({
   onConnect,
   onDisconnect,
   onOpenOnWeb,
+  onOpenDetails,
   onRetryConnection,
   retryingConnection,
 }: IntegrationProviderRowProps) {
@@ -109,8 +112,12 @@ export function IntegrationProviderRow({
   // secondary button, because it is not the row's primary offer. An installed
   // row's body never starts a destructive action — that must not follow from a
   // stray tap — and a pending row has no action to offer yet.
+  const opensNativeDetails =
+    row.provider === 'bitbucket' && row.installed && onOpenDetails !== undefined;
   let action: RowTrailingSpec | undefined = undefined;
-  if (row.actionPending) {
+  if (opensNativeDetails) {
+    action = undefined;
+  } else if (row.actionPending) {
     // The connections read that decides between Disconnect and the web page has
     // not landed, so the row holds the settled cell's space instead of guessing.
     // Where a cell will land, the placeholder holds the compact button's own
@@ -218,12 +225,22 @@ export function IntegrationProviderRow({
   // roles that can change them. That press leaves the app for the browser, as
   // Connect already does, so the hub reads as a list of destinations rather than
   // a list of labels. Its name repeats the subtitle, because the row's own name
-  // replaces its visible text. Bitbucket's page is the app's own connect sheet,
-  // so its name claims no browser trip.
-  const opensProviderPage = action === undefined;
+  // replaces its visible text. Bitbucket's destination is the app's own sheet
+  // or details screen, so its name claims no browser trip.
+  const opensProviderPage = action === undefined && !opensNativeDetails;
   const blockedRowName = (
     row.provider === 'bitbucket' ? [label, subtitle] : [t('common.openInBrowser'), label, subtitle]
   ).join(t('common.sentenceJoiner'));
+  const detailsRowName = [label, subtitle].join(t('common.sentenceJoiner'));
+  let onPress: (() => void) | undefined = undefined;
+  let accessibilityLabel: string | undefined = undefined;
+  if (opensNativeDetails) {
+    onPress = onOpenDetails;
+    accessibilityLabel = detailsRowName;
+  } else if (opensProviderPage) {
+    onPress = onOpenOnWeb;
+    accessibilityLabel = blockedRowName;
+  }
   return (
     <ConfigureRow
       icon={PROVIDER_ICONS[row.provider]}
@@ -238,8 +255,8 @@ export function IntegrationProviderRow({
       trailingIsTarget={
         action?.kind === 'action' || (action?.kind === 'node' && action.target === true)
       }
-      onPress={opensProviderPage ? onOpenOnWeb : undefined}
-      accessibilityLabel={opensProviderPage ? blockedRowName : undefined}
+      onPress={onPress}
+      accessibilityLabel={accessibilityLabel}
     />
   );
 }

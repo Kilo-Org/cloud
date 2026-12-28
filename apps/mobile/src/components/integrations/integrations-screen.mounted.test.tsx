@@ -387,10 +387,11 @@ describe('IntegrationsScreen', () => {
       organizationId: 'org-1',
     });
     expect(calls.openExternal).not.toHaveBeenCalled();
-    // Bitbucket's connection is changed in the app, so an owner's installed row
-    // disconnects instead of opening the web page.
-    const bitbucket = actionOf(rowTitled(root, 'Bitbucket'));
-    expect(bitbucket?.props.accessibilityLabel).toBe('Bitbucket, Disconnect');
+    // Bitbucket's details live in the app, so an installed row opens them
+    // instead of offering the web page.
+    const bitbucket = rowTitled(root, 'Bitbucket');
+    expect(actionOf(bitbucket)).toBeNull();
+    expect(bitbucket.props.onPress).toBeTypeOf('function');
   });
 
   it('opens the Bitbucket connect sheet for an organization without a workspace', () => {
@@ -421,7 +422,7 @@ describe('IntegrationsScreen', () => {
     expect(calls.push).toHaveBeenCalledTimes(1);
   });
 
-  it('disconnects the Bitbucket integration the status read names', () => {
+  it('opens the Bitbucket integration details for a managed workspace', () => {
     state.role = 'owner';
     state.statuses.data = [
       { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
@@ -429,35 +430,32 @@ describe('IntegrationsScreen', () => {
     state.bitbucket = { data: { integrationId: 'bitbucket-1' }, isPending: false };
     const renderer = mount('org-1');
 
-    press(actionOf(rowTitled(renderer.root, 'Bitbucket')));
-    const request = calls.confirm.mock.calls[0]?.[0];
-    act(() => {
-      request?.onConfirm();
-    });
+    press(rowTitled(renderer.root, 'Bitbucket'));
 
-    expect(calls.disconnect).toHaveBeenCalledWith({
-      provider: 'bitbucket',
-      integrationId: 'bitbucket-1',
+    expect(calls.push).toHaveBeenCalledWith({
+      pathname: '/(app)/bitbucket-integration',
+      params: { scope: 'org-1' },
     });
+    expect(calls.confirm).not.toHaveBeenCalled();
   });
 
-  it('offers the Bitbucket connection read again when it named no connection', () => {
+  it('opens the Bitbucket integration details even when the hub could not name its connection', () => {
     state.role = 'owner';
     state.statuses.data = [
       { platform: 'bitbucket', installed: true, installation: { accountLogin: 'workspace' } },
     ];
-    // The integration read failed, so the row knows a workspace is installed but
-    // not the connection its Disconnect would remove. Before the row offered the
-    // read again, that state rendered no action at all.
     state.bitbucket = { data: undefined, isPending: false };
     const renderer = mount('org-1');
 
-    const retry = actionOf(rowTitled(renderer.root, 'Bitbucket'));
-    expect(retry?.props.accessibilityLabel).toBe('Bitbucket, Retry');
-    press(retry);
+    const row = rowTitled(renderer.root, 'Bitbucket');
+    expect(actionOf(row)).toBeNull();
+    press(row);
 
-    expect(calls.bitbucketRefetch).toHaveBeenCalledOnce();
-    expect(calls.confirm).not.toHaveBeenCalled();
+    expect(calls.push).toHaveBeenCalledWith({
+      pathname: '/(app)/bitbucket-integration',
+      params: { scope: 'org-1' },
+    });
+    expect(calls.bitbucketRefetch).not.toHaveBeenCalled();
   });
 
   it('disconnects an organization connection after the destructive confirmation', () => {
@@ -499,7 +497,7 @@ describe('IntegrationsScreen', () => {
     for (const title of ['GitHub', 'Slack', 'GitLab', 'Bitbucket']) {
       const row = rowTitled(root, title);
       expect(actionOf(row)).toBeNull();
-      // Bitbucket's press opens the app's own connect sheet, so its name claims
+      // Bitbucket's press opens the app's own details screen, so its name claims
       // no browser trip; the other rows open the provider's web page.
       const expectedName =
         title === 'Bitbucket'
@@ -518,11 +516,11 @@ describe('IntegrationsScreen', () => {
       expect.objectContaining({ page: 'integration', platform: 'gitlab', organizationId: 'org-1' })
     );
 
-    // A blocked Bitbucket row's press opens the app's own connect sheet, which
-    // states the connection's state and the roles that may change it.
+    // A blocked Bitbucket row's press opens the app's own read-only details
+    // screen, which states the connection's state and the roles that may change it.
     press(rowTitled(root, 'Bitbucket'));
     expect(calls.push).toHaveBeenCalledWith({
-      pathname: '/(app)/bitbucket-connect',
+      pathname: '/(app)/bitbucket-integration',
       params: { scope: 'org-1' },
     });
   });
@@ -536,10 +534,12 @@ describe('IntegrationsScreen', () => {
     state.bitbucket = { data: { integrationId: 'bitbucket-1' }, isPending: false };
     const root = mount('org-1').root;
 
-    expect(findOne(root, 'RowMock').every(row => actionOf(row) != null)).toBe(true);
-    // A row that offers its control does not also open the page on press: one
-    // row, one action.
-    expect(findOne(root, 'RowMock').every(row => row.props.onPress == null)).toBe(true);
+    const slack = rowTitled(root, 'Slack');
+    const bitbucket = rowTitled(root, 'Bitbucket');
+    expect(actionOf(slack)).not.toBeNull();
+    expect(slack.props.onPress).toBeFalsy();
+    expect(actionOf(bitbucket)).toBeNull();
+    expect(bitbucket.props.onPress).toBeTypeOf('function');
     expect(sharedNotes(root)).toEqual([]);
   });
 
@@ -567,10 +567,11 @@ describe('IntegrationsScreen', () => {
     ];
     const root = mount('org-1').root;
 
-    // Bitbucket's row calls the same organization procedures every other
-    // provider follows, and their role sets all include the admin, so the row
-    // keeps its action and the hub names no role.
-    expect(actionOf(rowTitled(root, 'Bitbucket'))).not.toBeNull();
+    // Bitbucket's details live in the app and open for both roles, so the row
+    // keeps its details press and the hub names no role.
+    const bitbucket = rowTitled(root, 'Bitbucket');
+    expect(actionOf(bitbucket)).toBeNull();
+    expect(bitbucket.props.onPress).toBeTypeOf('function');
     expect(sharedNotes(root)).toEqual([]);
   });
 

@@ -35,6 +35,7 @@ const calls = vi.hoisted(() => ({
   connect: vi.fn<() => void>(),
   disconnect: vi.fn<() => void>(),
   manageOnWeb: vi.fn<() => void>(),
+  openDetails: vi.fn<() => void>(),
   retryConnection: vi.fn<() => void>(),
 }));
 
@@ -55,10 +56,23 @@ vi.mock('@/components/ui/text', () => ({
 // The shared row is a host element here; its trailing cell is the only control
 // the row renders, so the suite reads the cell rather than the row.
 vi.mock('@/components/ui/configure-row', () => ({
-  ConfigureRow: (props: { title?: string; trailing?: ReactNode; trailingIsTarget?: boolean }) =>
+  ConfigureRow: (props: {
+    title?: string;
+    subtitle?: string;
+    trailing?: ReactNode;
+    trailingIsTarget?: boolean;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }) =>
     createElement(
       'RowMock',
-      { title: props.title, trailingIsTarget: props.trailingIsTarget },
+      {
+        title: props.title,
+        subtitle: props.subtitle,
+        trailingIsTarget: props.trailingIsTarget,
+        onPress: props.onPress,
+        accessibilityLabel: props.accessibilityLabel,
+      },
       props.trailing ?? null
     ),
 }));
@@ -102,6 +116,7 @@ function renderRow(props: {
   role?: string;
   connecting?: boolean;
   retryingConnection?: boolean;
+  openDetails?: boolean;
 }): TestRenderer.ReactTestInstance {
   act(() => {
     renderer = TestRenderer.create(
@@ -115,6 +130,7 @@ function renderRow(props: {
         onConnect: calls.connect,
         onDisconnect: calls.disconnect,
         onOpenOnWeb: calls.manageOnWeb,
+        onOpenDetails: props.openDetails ? calls.openDetails : undefined,
         onRetryConnection: calls.retryConnection,
       })
     );
@@ -404,4 +420,31 @@ describe('IntegrationProviderRow action cell', () => {
     const [retry] = root.findAll(node => String(node.type) === 'Button');
     expect(retry?.props.loading).toBe(true);
   });
+
+  it.each(['owner', 'member'])(
+    'opens Bitbucket details from an installed row for %s with no management cell',
+    role => {
+      const root = renderRow({
+        row: integrationRow({
+          provider: 'bitbucket',
+          installed: true,
+          accountLabel: 'acme-workspace',
+          disconnectIntegrationId: 'bitbucket-1',
+          canDisconnectNatively: true,
+        }),
+        scope: 'organization',
+        role,
+        openDetails: true,
+      });
+
+      expect(root.findAll(node => String(node.type) === 'Button')).toHaveLength(0);
+      const [row] = root.findAll(node => String(node.type) === 'RowMock');
+      expect(row?.props.accessibilityLabel).toBe('Bitbucket. Connected to acme-workspace');
+      act(() => {
+        (row?.props.onPress as (() => void) | undefined)?.();
+      });
+      expect(calls.openDetails).toHaveBeenCalledOnce();
+      expect(calls.disconnect).not.toHaveBeenCalled();
+    }
+  );
 });

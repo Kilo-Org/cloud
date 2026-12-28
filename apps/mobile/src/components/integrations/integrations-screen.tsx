@@ -27,7 +27,7 @@ import {
   useIntegrationStatuses,
 } from '@/lib/hooks/use-integrations';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
-import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
+import { bitbucketConnectHref, bitbucketIntegrationHref } from '@/lib/bitbucket-connect-navigation';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -216,6 +216,16 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
     void connect(provider);
   };
 
+  const openBitbucketDetails = (row: IntegrationRow) => {
+    if (row.provider !== 'bitbucket' || !row.installed || organizationId === undefined) {
+      return undefined;
+    }
+    const detailScope = organizationId;
+    return () => {
+      pushOnce(bitbucketIntegrationHref(detailScope));
+    };
+  };
+
   const requestDisconnect = (row: IntegrationRow) => {
     const provider = t(providerLabelKey(row.provider));
     confirm({
@@ -268,6 +278,7 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
                     onOpenOnWeb={() => {
                       manageRowOnWeb(row.provider);
                     }}
+                    onOpenDetails={openBitbucketDetails(row)}
                     onRetryConnection={() => void bitbucket.refetch()}
                     retryingConnection={bitbucket.isFetching}
                   />

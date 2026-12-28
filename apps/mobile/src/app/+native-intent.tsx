@@ -394,6 +394,16 @@ export function redirectSystemPath({
     if (sessionChangesReviewFixture) {
       return `/(auth)/session-changes-review-fixture?state=${sessionChangesReviewFixture[1]}`;
     }
+    // Dev-only Bitbucket integration details states
+    // (`kiloapp:///dev/bitbucket-integration-fixture/<state>`): each link opens
+    // one fixed screen state without a backend.
+    const bitbucketIntegrationFixture =
+      /(?:^|\/)dev\/bitbucket-integration-fixture\/(loading|empty|error|happy|readonly|reconnect|oauth)\/?$/.exec(
+        path
+      );
+    if (bitbucketIntegrationFixture) {
+      return `/(auth)/bitbucket-integration-fixture?state=${bitbucketIntegrationFixture[1]}`;
+    }
     // Dev-only Kilo Pass subscription states (`kiloapp:///dev/kilo-pass-fixture/<state>`):
     // each link opens one fixed screen state without a backend.
     const kiloPassFixture =

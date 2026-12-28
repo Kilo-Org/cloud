@@ -19,11 +19,33 @@ const OPERATOR_SCRIPTS = [
   'browser-acl/browser-acl-matrix.sql',
 ] as const;
 
+const SHARED_SECURITY_PREAMBLE = 'setup-security-preamble.sql';
+
 const ALL_SQL = [
+  SHARED_SECURITY_PREAMBLE,
   ...OPERATOR_SCRIPTS,
   'browser-acl/browser-acl-upgrade.sql',
   'browser-acl/browser-materialized-view-allowlist.sql',
   'browser-acl/browser-protected-relations.sql',
+] as const;
+
+const LOGGING_SETTINGS = [
+  'log_statement',
+  'log_min_duration_statement',
+  'log_min_duration_sample',
+  'log_parameter_max_length_on_error',
+  'pg_stat_statements.track',
+  'debug_print_parse',
+  'debug_print_rewritten',
+  'debug_print_plan',
+  'auto_explain.log_min_duration',
+  'pgaudit.log',
+] as const;
+
+const SECURITY_PREAMBLE_CALLERS = [
+  ['setup-lease-issuer-app.sql', 'KILO_LEASE_ISSUER_PASSWORD'],
+  ['setup-lease-issuer-uts.sql', 'KILO_LEASE_ISSUER_PASSWORD'],
+  ['setup-internal-read-proxy.sql', 'KILO_INTERNAL_READ_PROXY_PASSWORD'],
 ] as const;
 
 function linesOf(name: string): string[] {
@@ -391,10 +413,103 @@ describe('operator SQL search_path pins', () => {
     'setup-lease-issuer-app.sql',
     'setup-lease-issuer-uts.sql',
     'browser-acl/browser-acl-matrix.sql',
+    SHARED_SECURITY_PREAMBLE,
   ] as const)('%s calls format only as pg_catalog.format', name => {
     const offenders = linesOf(name).filter(
       line => !line.trim().startsWith('--') && /(?<!pg_catalog\.)\bformat\(/.test(line)
     );
     expect(offenders).toEqual([]);
   });
+});
+
+describe('operator SQL shared security preamble', () => {
+  it('fails closed on setup_secret_env and disables and verifies all logging settings', () => {
+    const sql = readFileSync(join(serviceRoot, 'sql', SHARED_SECURITY_PREAMBLE), 'utf8');
+    const lines = sql.split('\n');
+    expect(lines.some(line => line.trim() === 'BEGIN;')).toBe(false);
+    expect(searchPathPins(maskedSql(sql))).toEqual([]);
+    expect(sql).toContain('\\if :{?setup_secret_env}');
+    expect(sql).toContain("RAISE EXCEPTION 'setup_secret_env is required'");
+
+    const disableStart = sql.indexOf('-- Disable logging only when unsafe');
+    const verifyStart = sql.indexOf('-- Fail closed: verify the session state');
+    const setenvAt = sql.indexOf('\\setenv KILO_SETUP_SECRET_ENV :setup_secret_env');
+    const createAt = sql.indexOf(
+      'CREATE TEMP TABLE kilo_setup_secret (password text NOT NULL) ON COMMIT DROP;'
+    );
+    const copyAt = sql.indexOf('\\copy kilo_setup_secret (password) FROM PROGRAM');
+    expect(disableStart).toBeGreaterThanOrEqual(0);
+    expect(verifyStart).toBeGreaterThan(disableStart);
+    expect(setenvAt).toBeGreaterThan(verifyStart);
+    expect(createAt).toBeGreaterThan(setenvAt);
+    expect(copyAt).toBeGreaterThan(createAt);
+
+    const disable = sql.slice(disableStart, verifyStart);
+    const verify = sql.slice(verifyStart, setenvAt);
+    for (const setting of LOGGING_SETTINGS) {
+      expect(disable).toContain(setting);
+      expect(verify).toContain(setting);
+    }
+    expect((disable.match(/EXCEPTION WHEN insufficient_privilege/g) ?? []).length).toBe(10);
+    expect((verify.match(/RAISE EXCEPTION/g) ?? []).length).toBe(10);
+
+    const copyLines = lines.filter(line => line.trimStart().startsWith('\\copy'));
+    expect(copyLines).toHaveLength(1);
+    const copyLine = copyLines[0] ?? '';
+    expect(copyLine).not.toMatch(/:[A-Za-z_]/);
+    expect(copyLine).toContain('KILO_LEASE_ISSUER_PASSWORD');
+    expect(copyLine).toContain('KILO_INTERNAL_READ_PROXY_PASSWORD');
+    expect(copyLine).toContain('case "$S" in');
+    expect(copyLine).toContain('case "$P" in');
+    expect(copyLine).not.toContain('eval');
+  });
+
+  it.each(SECURITY_PREAMBLE_CALLERS)(
+    '%s includes the shared security preamble after pinning search_path',
+    (name, envVar) => {
+      const lines = linesOf(name);
+      const beginIndex = lines.findIndex(line => line.trim() === 'BEGIN;');
+      expect(beginIndex).toBeGreaterThanOrEqual(0);
+      const pinIndex = lines.findIndex(
+        (line, index) => index > beginIndex && line.trim() !== '' && !line.trim().startsWith('--')
+      );
+      expect(lines[pinIndex]?.trim().startsWith('SET LOCAL search_path = ')).toBe(true);
+      const timeoutLine = lines.findIndex(
+        (line, index) => index > pinIndex && line.trim() === "SET LOCAL lock_timeout = '5s';"
+      );
+      const statementTimeoutLine = lines.findIndex(
+        (line, index) =>
+          index > timeoutLine && line.trim() === "SET LOCAL statement_timeout = '30s';"
+      );
+      expect(timeoutLine).toBeGreaterThan(pinIndex);
+      expect(statementTimeoutLine).toBeGreaterThan(timeoutLine);
+
+      const includeIndex = lines.findIndex(
+        line => line.trim() === '\\ir setup-security-preamble.sql'
+      );
+      expect(includeIndex).toBeGreaterThan(statementTimeoutLine);
+      expect(lines[includeIndex - 1]?.trim()).toBe(`\\set setup_secret_env ${envVar}`);
+
+      const beforeBegin = lines.slice(0, beginIndex).join('\n');
+      expect(beforeBegin).toMatch(
+        new RegExp(`\\\\getenv \\w+ ${envVar}\\n\\\\(?:else\\n\\\\getenv|endif)`)
+      );
+      expect(beforeBegin).toContain(`Set ${envVar} in the environment`);
+      expect(beforeBegin).toContain(`RAISE EXCEPTION '${envVar} is not set'`);
+
+      const sql = lines.join('\n');
+      const activeLines = lines
+        .map(line => line.trim())
+        .filter(line => line !== '' && !line.startsWith('--'));
+      expect(activeLines.some(line => /CREATE TEMP TABLE \w*secret/.test(line))).toBe(false);
+      expect(activeLines.some(line => line.startsWith('\\copy'))).toBe(false);
+      expect(activeLines.some(line => line.includes('cannot be disabled'))).toBe(false);
+      expect(activeLines.some(line => line.includes('logging is enabled'))).toBe(false);
+      const reads = [...sql.matchAll(/SELECT password INTO STRICT pw FROM (\w+);/g)].map(
+        match => match[1]
+      );
+      expect(reads.length).toBeGreaterThan(0);
+      expect(new Set(reads)).toEqual(new Set(['kilo_setup_secret']));
+    }
+  );
 });

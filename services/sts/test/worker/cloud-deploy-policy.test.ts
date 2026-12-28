@@ -318,7 +318,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         tag: '944c7e786101476f93d024c78517d17b',
         permissionSet: 'cloud-uts-feed-deploy',
         queues: false,
-        ttlSeconds: 900,
+        ttlSeconds: 1500,
       },
       {
         workload: 'ci-deploy-audit-relay',
@@ -850,26 +850,42 @@ dynamic:
   it('refuses the Custom Domain route permission when a cloud deploy borrows a sibling workflow', () => {
     const policy = policyIndex.get('production', 'ci-deploy-uts');
     if (policy?.identity.kind !== 'github-oidc') throw new Error('missing UTS deploy policy');
+    const grant = policy.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('missing UTS deploy grant');
     const identity = { ...policy.identity, jobWorkflowRefs: [DEPLOY_UTS_FEED] };
-    expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
-      'Workers Routes Write requires zone patterns'
-    );
+    for (const intendedRoutes of [[], ['uts.kiloapps.io/*']]) {
+      expect(
+        policyFileProblems({
+          ...policy,
+          identity,
+          dynamic: [{ ...grant, intendedRoutes }],
+        }).join('\n')
+      ).toContain('Workers Routes Write requires zone patterns');
+    }
   });
 
-  it.each(['ci-deploy-uts', 'ci-deploy-uts-feed'])(
-    'caps the Custom Domain route permission TTL at 900s for %s',
-    workload => {
+  it.each<[string, number]>([
+    ['ci-deploy-uts', 900],
+    ['ci-deploy-uts-feed', 1500],
+  ])(
+    'caps the Custom Domain route permission TTL to the workflow budget for %s',
+    (workload, maxTtlSeconds) => {
       const policy = policyIndex.get('production', workload);
       if (policy?.dynamic[0]?.grant !== 'cloudflare-deploy') {
         throw new Error(`missing ${workload} deploy policy`);
       }
       const grant = policy.dynamic[0];
-      expect(grant.ttlSeconds).toBe(900);
-      for (const ttlSeconds of [901, 3600]) {
-        const raised = { ...policy, dynamic: [{ ...grant, ttlSeconds }] };
-        expect(policyFileProblems(raised).join('\n')).toContain(
-          `${workload} ttlSeconds is above 900`
-        );
+      expect(grant.ttlSeconds).toBe(maxTtlSeconds);
+      const routeLists = [[], [`${grant.intendedScripts[0]}.kiloapps.io/*`]];
+      for (const intendedRoutes of routeLists) {
+        const atCap = { ...policy, dynamic: [{ ...grant, intendedRoutes }] };
+        expect(policyFileProblems(atCap)).toEqual([]);
+        for (const ttlSeconds of [maxTtlSeconds + 1, 3600]) {
+          const raised = { ...policy, dynamic: [{ ...grant, intendedRoutes, ttlSeconds }] };
+          expect(policyFileProblems(raised).join('\n')).toContain(
+            `${workload} ttlSeconds is above ${maxTtlSeconds}`
+          );
+        }
       }
     }
   );

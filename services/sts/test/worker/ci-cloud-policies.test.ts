@@ -213,7 +213,7 @@ const EXPECTED: Expected[] = [
         intendedScripts: ['uts-feed'],
         scriptTags: { 'uts-feed': '944c7e786101476f93d024c78517d17b' },
         intendedRoutes: [],
-        ttlSeconds: 900,
+        ttlSeconds: 1500,
         maxActive: 1,
         maxPerHour: 12,
         maxPerRun: 2,

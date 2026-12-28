@@ -6930,6 +6930,62 @@ printf '%s' 'fixture: true' > "$2/policy.yaml"
   }
 });
 
+test('the UTS deploy policies keep token lifetimes within each workflow budget', () => {
+  const compiledPolicies = JSON.parse(
+    readFileSync(
+      new URL('../services/sts/src/policy/compiled.generated.json', import.meta.url),
+      'utf8'
+    )
+  );
+  for (const [file, policyFile, pinStepName] of [
+    ['deploy-uts', 'ci-deploy-uts.yaml', 'Deploy the pinned uts version'],
+    ['deploy-uts-feed', 'ci-deploy-uts-feed.yaml', 'Deploy the pinned uts-feed version'],
+  ]) {
+    const [grant] = compiledPolicies[policyFile].dynamic;
+    const deploy = workflow(file).jobs.deploy;
+    const budgetMinutes = grant.ttlSeconds / 60;
+    assert.ok(
+      Number.isInteger(deploy['timeout-minutes']) && budgetMinutes <= deploy['timeout-minutes'],
+      `${file}: token lifetime stays within the ${deploy['timeout-minutes']}-minute deploy job`
+    );
+    const steps = deploy.steps;
+    const mintIndex = steps.findIndex(step => step.id === 'sts');
+    assert.ok(mintIndex >= 0, `${file} mints a deploy token`);
+    const tokenSteps = steps
+      .slice(mintIndex + 1)
+      .filter(step => step.env?.CLOUDFLARE_API_TOKEN === '${{ steps.sts.outputs.token }}');
+    const named = name => {
+      const step = tokenSteps.find(candidate => candidate.name === name);
+      assert.ok(step, `${file}: ${name}`);
+      return step;
+    };
+    const pin = named(pinStepName);
+    const uploadPath = [
+      named('Compare the built bundle with the live version'),
+      named('Inherit Secrets Store bindings'),
+      named('Deploy to Cloudflare Workers'),
+      named('Deploy to Cloudflare Workers (retry)'),
+    ];
+    const bounded = [pin, ...uploadPath].every(
+      step => Number.isInteger(step['timeout-minutes']) && step['timeout-minutes'] > 0
+    );
+    if (bounded) {
+      const uploadMinutes = uploadPath.reduce((sum, step) => sum + step['timeout-minutes'], 0);
+      // Leave two minutes for token creation and verification before the steps start.
+      assert.ok(
+        pin['timeout-minutes'] + 2 <= budgetMinutes && uploadMinutes + 2 <= budgetMinutes,
+        `${file}: post-mint steps fit within the ${grant.ttlSeconds}s token lifetime`
+      );
+    } else {
+      // Without per-step bounds, the deploy job timeout must end every step before the token expires.
+      assert.ok(
+        budgetMinutes >= deploy['timeout-minutes'],
+        `${file}: token lifetime covers the ${deploy['timeout-minutes']}-minute deploy job`
+      );
+    }
+  }
+});
+
 test('the dedicated workflows gate the upload on the built bundle unless a pin is selected', () => {
   for (const file of [
     'deploy-sts',

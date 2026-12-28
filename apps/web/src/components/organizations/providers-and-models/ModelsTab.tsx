@@ -1,6 +1,5 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
@@ -31,6 +30,7 @@ import { PendingModelNotice } from '@/components/organizations/providers-and-mod
 import { ORGANIZATION_DATA_REGION_NAMES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
 import { InferenceRegionFlags } from './InferenceRegionFlags';
+import { AccessListToolbar, useListTopOnFilterChange } from './AccessListToolbar';
 import { ProviderFilters } from './ProviderFilters';
 import type { PolicyFilters } from './policyFilters';
 
@@ -512,6 +512,8 @@ export function ModelsTab({
     if (scrollContainerRef.current) scrollContainerRef.current.scrollTop = 0;
   }, [filterKey, scrollsWithPage]);
 
+  useListTopOnFilterChange(scrollContainerRef, filterKey, scrollsWithPage);
+
   useLayoutEffect(() => {
     if (isLoading || !scrollsWithPage) return;
     const element = scrollContainerRef.current;
@@ -621,14 +623,12 @@ export function ModelsTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
-              <Input
-                value={search}
-                onChange={e => onSearchChange(e.target.value)}
-                placeholder="Search models…"
-                aria-label="Search models"
-                className="min-w-40 flex-1"
-              />
+            <AccessListToolbar
+              search={search}
+              onSearchChange={onSearchChange}
+              label="Search models"
+              sticky={scrollsWithPage}
+            >
               <label className="flex shrink-0 items-center gap-2 text-sm">
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
@@ -653,7 +653,7 @@ export function ModelsTab({
                   Disable all shown ({modelsToDisable.length})
                 </Button>
               </div>
-            </div>
+            </AccessListToolbar>
             <div className="border-b px-4 pb-3">
               {filters && onFiltersChange && (
                 <div className="pt-3">
@@ -690,8 +690,8 @@ export function ModelsTab({
                 <TableHeader
                   className={cn(
                     'bg-card sticky z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0',
-                    // Clears the sticky app top bar.
-                    scrollsWithPage ? 'top-14' : 'top-0'
+                    // Clears the sticky app top bar and toolbar.
+                    scrollsWithPage ? 'top-29' : 'top-0'
                   )}
                 >
                   <TableRow>

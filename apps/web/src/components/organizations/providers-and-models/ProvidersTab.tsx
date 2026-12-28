@@ -1,6 +1,5 @@
-import { useId } from 'react';
+import { useId, useRef } from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import {
@@ -13,6 +12,7 @@ import {
 } from '@/components/ui/table';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { ProviderCountry } from './ProviderCountry';
+import { AccessListToolbar, useListTopOnFilterChange } from './AccessListToolbar';
 import { ProviderFilters } from './ProviderFilters';
 import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
@@ -77,6 +77,12 @@ export function ProvidersTab({
   const id = useId();
   // The organization page scrolls as a whole; the group policy drawer keeps its own scroll area.
   const scrollsWithPage = scope === 'organization';
+  const listRef = useRef<HTMLDivElement>(null);
+  useListTopOnFilterChange(
+    listRef,
+    JSON.stringify([search, enabledOnly, filters, providerHeadquartersFilter]),
+    scrollsWithPage
+  );
   const providersToEnable = filteredProviderRows
     .filter(row => !enabledProviderSlugs.has(row.providerSlug))
     .map(row => row.providerSlug);
@@ -120,14 +126,12 @@ export function ProvidersTab({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 px-4 pt-3">
-              <Input
-                value={search}
-                onChange={e => onSearchChange(e.target.value)}
-                placeholder="Search providers…"
-                aria-label="Search providers"
-                className="min-w-40 flex-1"
-              />
+            <AccessListToolbar
+              search={search}
+              onSearchChange={onSearchChange}
+              label="Search providers"
+              sticky={scrollsWithPage}
+            >
               <label className="flex shrink-0 items-center gap-2 text-sm">
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
                 Show enabled only
@@ -152,7 +156,7 @@ export function ProvidersTab({
                   Disable all shown ({providersToDisable.length})
                 </Button>
               </div>
-            </div>
+            </AccessListToolbar>
             <div className="border-b px-4 py-3">
               <ProviderFilters
                 filters={filters}
@@ -166,6 +170,7 @@ export function ProvidersTab({
               />
             </div>
             <div
+              ref={listRef}
               className={cn(
                 '@container relative',
                 !scrollsWithPage && 'max-h-[560px] overflow-y-auto'
@@ -175,8 +180,8 @@ export function ProvidersTab({
                 <TableHeader
                   className={cn(
                     'bg-card sticky z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0',
-                    // Clears the sticky app top bar.
-                    scrollsWithPage ? 'top-14' : 'top-0'
+                    // Clears the sticky app top bar and toolbar.
+                    scrollsWithPage ? 'top-29' : 'top-0'
                   )}
                 >
                   <TableRow>

@@ -116,6 +116,8 @@ function installDom() {
   ]) {
     previous.set(name, globals[name]);
   }
+  // linkedom has no layout or page scrolling.
+  window.scrollBy = () => undefined;
   Object.assign(globals, {
     React,
     window,
@@ -673,6 +675,35 @@ describe('providers and models tabs', () => {
     scrollPageTo(-604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
     expect(renderedIds().at(-1)).toBe('vendor/model-603');
   });
+
+  it.each(['models', 'providers'] as const)(
+    'returns the page to the first row when the %s search changes mid-list',
+    kind => {
+      const element = (search: string) =>
+        kind === 'models'
+          ? createElement(ModelsTab, modelProps({ search }))
+          : createElement(ProvidersTab, providerProps({ search }));
+      const container = mount(element(''));
+      const wrapper = container.querySelector('table')?.parentElement;
+      if (!wrapper) throw new Error('Table missing');
+      let top = -1000;
+      Object.defineProperty(wrapper, 'getBoundingClientRect', { value: () => ({ top }) });
+      const scrollBy = jest.fn();
+      Object.defineProperty(window, 'scrollBy', { configurable: true, value: scrollBy });
+      const restoreDom = cleanup;
+      cleanup = () => {
+        Reflect.deleteProperty(window, 'scrollBy');
+        restoreDom?.();
+      };
+      act(() => root?.render(element('')));
+      expect(scrollBy).not.toHaveBeenCalled();
+      act(() => root?.render(element('a')));
+      expect(scrollBy).toHaveBeenCalledWith({ top: -1116, behavior: 'instant' });
+      top = 300;
+      act(() => root?.render(element('ab')));
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('collapses the policy help until it is requested', () => {
     const container = mount(createElement(ProvidersTab, providerProps()));

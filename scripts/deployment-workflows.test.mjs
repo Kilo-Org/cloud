@@ -1619,6 +1619,13 @@ function stepIndex(job, name) {
 }
 
 const exemptions = {
+  'kilo-mcp-release/prepare': 'Builds a bundle with wrangler deploy --dry-run only',
+  'byoc-proxy-release/release:recover':
+    'Restore the signed prior journal without promoting new bytes',
+  'uts-production-migrations/migrate:ci-or-status':
+    'CI migrations precede their own verdict; status only reads the ledger',
+  'reconcile-env-vars/reconcile:administrative':
+    'GitHub and EAS settings including the gate switch; non-apply modes do not write',
   'check-vercel-firewall-rules/verify': 'Read-only firewall comparison',
   'ci/vercel-firewall-rules': 'Read-only firewall comparison',
   'ci/uts-migrations': 'Automatic migrations are part of CI itself, before the verdict',
@@ -1710,7 +1717,7 @@ test('every privileged workflow job admits its source or has a current exemption
       const key = file.replace(/\.ya?ml$/, '') + '/' + name;
       const permissions = job.permissions ?? doc.permissions;
       const pairs = gatePairs(job);
-      const called = workflows.get(job.uses?.replace(/^\.\/.github\/workflows\//, ''));
+      const called = workflows.get(job.uses?.replace(/^\.\/\.github\/workflows\//, ''));
       if (
         pairs.length ||
         Object.values(called?.jobs ?? {}).some(child => gatePairs(child).length)
@@ -1719,6 +1726,16 @@ test('every privileged workflow job admits its source or has a current exemption
         assert.ok(['read', 'write'].includes(job.permissions?.contents), key);
       }
       if (pairs.length) {
+        const exception = {
+          'byoc-proxy-release/release': 'recover',
+          'uts-production-migrations/migrate': 'ci-or-status',
+          'reconcile-env-vars/reconcile': 'administrative',
+        }[key];
+        if (exception) {
+          const entry = key + ':' + exception;
+          assert.ok(exemptions[entry]?.trim(), entry);
+          unused.delete(entry);
+        }
         assert.ok(assertClassifier(job, key) < pairs[0].checkoutIndex, key);
         if (key !== 'deploy-workers/admit-manual') {
           const before = job.steps.slice(0, pairs[0].checkoutIndex);
@@ -1735,12 +1752,14 @@ test('every privileged workflow job admits its source or has a current exemption
               key + ': ' + step.name
             );
           }
-          for (const pair of pairs)
+          for (const pair of pairs) {
+            assert.equal(pair.checkoutIndex + 1, pair.requireIndex, key);
             assert.equal(
               pair.require.with['checkout-path'] ?? '.deploy-gate-trusted',
               pair.checkout.with.path,
               key
             );
+          }
         }
         continue;
       }
@@ -2076,6 +2095,14 @@ test('app release re-admits before the marker, submissions and tag; infra plan p
   const infra = workflow('infra-apply');
   assert.equal(gatePairs(infra.jobs.drift).length, 0);
   assert.equal(classifySteps(infra.jobs.drift).length, 0);
+  for (const job of [infra.jobs.apply, workflow('infra-self-serve-apply').jobs.create]) {
+    const [initial, fresh] = gatePairs(job);
+    assertGatePair(fresh, {
+      sha: initial.require.with.sha,
+      extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
+    });
+    assert.ok(fresh.checkoutIndex > initial.requireIndex);
+  }
   const applyExpr = gatePairs(infra.jobs.apply)[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
   const ctx = gate => ({
     steps: { deploy_gate_mode: { outputs: { gate } } },

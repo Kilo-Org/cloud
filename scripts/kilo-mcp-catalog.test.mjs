@@ -982,7 +982,7 @@ function validate(workflow) {
   // The history walk needs commit and tree objects, not unrelated historical
   // blobs; the collection fetches the catalog blobs in one batch.
   const checkout = indexJob.steps.find(
-    step => step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+    step => !step.with?.path && step.uses === 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
   );
   assert.equal(checkout?.env?.BLACKSMITH_VM_ID, '', 'index checkout stays mirror-free');
   assert.equal(
@@ -1015,7 +1015,7 @@ function validate(workflow) {
     '${{ steps.prune_ids.outputs.file }}',
     'the upsert prunes from the collected id list'
   );
-  assert.deepEqual(indexJob.permissions, { contents: 'read', 'id-token': 'write' });
+  assert.deepEqual(indexJob.permissions, { actions: 'read', contents: 'read', 'id-token': 'write' });
   assert.equal(
     indexJob.environment,
     'production',

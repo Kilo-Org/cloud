@@ -1053,3 +1053,48 @@ describe('generateReviewPrompt (existing inline comment attribution)', () => {
     expect(block.split('\n').filter(line => line.startsWith('| src/'))).toHaveLength(1);
   });
 });
+
+describe('generateReviewPrompt thread resolution section', () => {
+  const candidate = {
+    threadId: 'THREAD_1',
+    rootCommentId: '9001',
+    path: 'src/a.ts',
+    line: 10,
+    issueExcerpt: 'Prior finding',
+    rootUpdatedAt: '2026-01-01T00:00:00Z',
+    reviewedHeadSha: 'a'.repeat(40),
+  };
+
+  it('omits the section when the nonce is missing or empty', async () => {
+    for (const threadResolutionNonce of [undefined, null, '']) {
+      const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+        threadResolutionCandidates: [candidate],
+        threadResolutionNonce,
+      });
+      expect(prompt).not.toContain('# RESOLVING FIXED REVIEW THREADS');
+      expect(prompt).not.toContain('RESOLUTION CANDIDATES');
+      expect(prompt).not.toContain('kilo-review-thread-resolution');
+    }
+  });
+
+  it('omits the section when there are no candidates', async () => {
+    const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+      threadResolutionCandidates: [],
+      threadResolutionNonce: 'run-scoped-nonce',
+    });
+    expect(prompt).not.toContain('# RESOLVING FIXED REVIEW THREADS');
+  });
+
+  it('embeds the run-scoped nonce and single-marker fence guidance', async () => {
+    const { prompt } = await generateReviewPrompt(baseConfig, 'owner/repo', 42, {
+      threadResolutionCandidates: [candidate],
+      threadResolutionNonce: 'run-scoped-nonce',
+    });
+    expect(prompt).toContain('# RESOLVING FIXED REVIEW THREADS');
+    expect(prompt).toContain('| 9001 | src/a.ts | 10 | Prior finding |');
+    expect(prompt).toContain('<!-- kilo-review-thread-resolution:v1 nonce=run-scoped-nonce\n');
+    expect(prompt).toContain('include at most one marker in the final response');
+    expect(prompt).toContain('on its own line outside any Markdown code fence');
+    expect(prompt).toContain('Keep the `nonce=` header value exactly as given');
+  });
+});

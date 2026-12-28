@@ -122,6 +122,7 @@ import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
 import { buildThreadResolutionBinding } from '../thread-resolution/binding';
+import { deriveThreadResolutionManifestNonce } from '@/lib/provider-review/thread-resolution-contract';
 
 const BitbucketRepositorySlugSchema = z.string().regex(/^[A-Za-z0-9_.-]+$/);
 const BitbucketHeadShaSchema = z.string().regex(/^[0-9a-f]{40}$/);
@@ -846,7 +847,7 @@ export async function prepareReviewPayload(
       }
     }
 
-    const threadResolution =
+    let threadResolution =
       providerIntegration && threadResolutionPreviousHeadSha && threadResolutionConfig
         ? await buildThreadResolutionBinding({
             review,
@@ -860,6 +861,24 @@ export async function prepareReviewPayload(
                 : undefined,
           })
         : null;
+
+    // Bind the resolution marker to this review run. If the key cannot be
+    // read, fail closed: drop the binding so the review still runs without
+    // unauthenticated thread resolution.
+    let threadResolutionNonce: string | null = null;
+    if (threadResolution) {
+      const callbackTokenSecret = await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null);
+      if (callbackTokenSecret) {
+        threadResolutionNonce = deriveThreadResolutionManifestNonce(reviewId, callbackTokenSecret);
+      } else {
+        threadResolution = null;
+        logExceptInTest(THREAD_RESOLUTION_EVENTS.bindingSkipped, {
+          reviewId,
+          platform,
+          reason: 'callback_secret_unavailable',
+        });
+      }
+    }
 
     await Promise.all([
       updatePreviousReviewSummary(reviewId, {
@@ -903,6 +922,7 @@ export async function prepareReviewPayload(
         expectedHeadSha: review.head_sha,
         omitSubAgentGuidance: councilActive,
         threadResolutionCandidates: threadResolution?.candidates ?? null,
+        threadResolutionNonce: threadResolution ? threadResolutionNonce : null,
       }
     );
 

@@ -27,6 +27,7 @@ import { ensureGitLabReviewInstance } from '@/lib/code-reviews/platform/gitlab-a
 import type { Owner } from '@/lib/code-reviews/core';
 import { manualThreadResolutionRefusal } from './manual-eligibility';
 import {
+  deriveThreadResolutionManifestNonce,
   parseThreadResolutionManifest,
   type ThreadResolutionEvidence,
 } from '@/lib/provider-review/thread-resolution-contract';
@@ -86,6 +87,12 @@ export type ResolveConfirmedThreadsParams = {
   owner: Owner;
   /** Total provider-work budget. Defaults to 10 seconds; tests may shorten it. */
   budgetMs?: number;
+  /**
+   * Server-side key used to derive the run-scoped manifest nonce embedded in
+   * the review prompt. Required when a marker is present so an injected or
+   * echoed marker cannot trigger provider writes.
+   */
+  callbackTokenSecret?: string | null;
 };
 
 function logBase(review: CloudAgentCodeReview, attemptId: string) {
@@ -615,7 +622,14 @@ async function runConfirmedReviewThreads(
   params: ResolveConfirmedThreadsParams,
   signal: AbortSignal
 ): Promise<void> {
-  const { review, attemptId, threadResolution, lastAssistantMessageText, owner } = params;
+  const {
+    review,
+    attemptId,
+    threadResolution,
+    lastAssistantMessageText,
+    owner,
+    callbackTokenSecret,
+  } = params;
 
   try {
     if (signal.aborted) return;
@@ -673,10 +687,16 @@ async function runConfirmedReviewThreads(
     }
 
     if (signal.aborted) return;
-    const manifestResult = parseThreadResolutionManifest(lastAssistantMessageText);
+    const expectedNonce = callbackTokenSecret
+      ? deriveThreadResolutionManifestNonce(review.id, callbackTokenSecret)
+      : null;
+    const manifestResult = parseThreadResolutionManifest(lastAssistantMessageText, {
+      expectedNonce,
+    });
     if (manifestResult.status === 'invalid') {
       logExceptInTest(THREAD_RESOLUTION_EVENTS.manifestInvalid, {
         ...logBase(review, attemptId),
+        ...(callbackTokenSecret ? {} : { reason: 'nonce_unavailable' }),
       });
       return;
     }

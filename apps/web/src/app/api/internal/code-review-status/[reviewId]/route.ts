@@ -2922,12 +2922,19 @@ export async function POST(
       if (status === 'completed') {
         const terminalOwnerResolution = await getTerminalOwnerResolution();
         if (terminalOwnerResolution) {
+          const threadResolution = attempt.thread_resolution ?? null;
+          const callbackTokenSecret =
+            councilCallbackTokenSecret ||
+            (threadResolution !== null
+              ? await readServerSecret('CALLBACK_TOKEN_SECRET').catch(() => null)
+              : null);
           await resolveConfirmedReviewThreads({
             review,
             attemptId: attempt.id,
-            threadResolution: attempt.thread_resolution ?? null,
+            threadResolution,
             lastAssistantMessageText: rawPayload.lastAssistantMessageText,
             owner: terminalOwnerResolution.owner,
+            callbackTokenSecret,
           });
         }
       }

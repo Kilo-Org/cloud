@@ -4236,6 +4236,13 @@
       "when": 1798441629000,
       "tag": "0604_user_data_exports_ready_pending_email_index",
       "breakpoints": true
+    },
+    {
+      "idx": 605,
+      "version": "7",
+      "when": 1798442629000,
+      "tag": "0605_platform_integrations_github_lookup_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -437,6 +437,32 @@ test('the deploy guard allows unchanged routing and names Worker, field and next
   });
 });
 
+test('the deploy guard rejects a same-zone route pattern change', () => {
+  const approved = {
+    name: 'sts',
+    workers_dev: false,
+    preview_urls: false,
+    routes: [{ pattern: 'sts.example.test/*', zone_name: 'example.test' }],
+  };
+  withFixture(SINGLE_WORKER, root => {
+    writeFixture(root, 'services/sts/wrangler.jsonc', approved);
+    const policyPath = join(root, 'approved-worker-routing.json');
+    writeFileSync(
+      policyPath,
+      formatSnapshot(snapshotFor(root, ['services/sts/wrangler.jsonc']))
+    );
+    const hijack = {
+      ...approved,
+      routes: [{ pattern: 'hijack.example.test/*', zone_name: 'example.test' }],
+    };
+    writeFixture(root, 'services/sts/wrangler.jsonc', hijack);
+    assertRoutingFailure(() => checkDeploymentRouting(guardArgs(root, policyPath)), {
+      worker: 'services/sts',
+      field: 'routes',
+    });
+  });
+});
+
 test('the deploy guard uses the approved workflow policy and fails closed on unreadable inventory', () => {
   withFixture(
     {

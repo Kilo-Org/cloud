@@ -262,6 +262,30 @@ test('an unauthorized configuration reaches Wrangler zero times and names Worker
   }
 });
 
+test('a same-zone route pattern change reaches Wrangler zero times', () => {
+  const approved = {
+    name: 'sts',
+    workers_dev: false,
+    preview_urls: false,
+    routes: [{ pattern: 'sts.example.test/*', zone_name: 'example.test' }],
+  };
+  const hijack = {
+    ...approved,
+    routes: [{ pattern: 'hijack.example.test/*', zone_name: 'example.test' }],
+  };
+  const fixture = deployFixture(hijack, { approvedConfig: approved });
+  try {
+    const result = runDeploy(fixture);
+    assert.equal(result.code, 1);
+    assert.equal(existsSync(fixture.log), false);
+    assert.match(result.stderr, /Worker services\/sts/);
+    assert.match(result.stderr, /routes/);
+    assert.match(result.stderr, /Next step:/);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
 test('a changed nonproduction environment configuration is blocked with zero invocations', () => {
   const config = structuredClone(STS_CONFIG);
   config.env.dev.routes = [{ pattern: 'dev.example.test/*', zone_name: 'example.test' }];

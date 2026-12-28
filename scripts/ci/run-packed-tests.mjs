@@ -5,7 +5,7 @@
 // below 2048 (each member caps Vitest workers at 2, Jest-using package
 // scripts keep their own tighter settings).
 import { spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -246,11 +246,13 @@ export async function runPacked({
         results.set(id, r);
         return resolve(r);
       }
-      const argv = commandResolver(member);
-      const tmp = mkdtempSync(join(tmpdir(), 'packed-test-'));
       const started = Date.now();
+      let argv;
+      let tmp;
       let child;
       try {
+        argv = commandResolver(member);
+        tmp = mkdtempSync(join(tmpdir(), 'packed-test-'));
         child = spawn(argv[0], argv.slice(1), {
           cwd,
           env: memberEnv(member, env, tmp),
@@ -258,6 +260,7 @@ export async function runPacked({
           stdio: ['ignore', 'pipe', 'pipe'],
         });
       } catch (error) {
+        if (tmp) rmSync(tmp, { recursive: true, force: true });
         const r = {
           id,
           status: 'failed',
@@ -269,7 +272,11 @@ export async function runPacked({
         return resolve(r);
       }
       children.add(child);
+      // Retain only a bounded tail for failure fingerprints; the full stream
+      // still goes to the job log as it arrives.
+      const MAX_CAPTURED_BYTES = 256 * 1024;
       const chunks = [];
+      let capturedBytes = 0;
       let timedOut = false;
       let settled = false;
       let closeTimer = null;
@@ -280,6 +287,9 @@ export async function runPacked({
       }, timeoutMs);
       const prefix = data => {
         chunks.push(data);
+        capturedBytes += data.length;
+        while (capturedBytes > MAX_CAPTURED_BYTES && chunks.length > 1)
+          capturedBytes -= chunks.shift().length;
         stdout.write(data);
       };
       child.stdout?.on('data', prefix);
@@ -290,6 +300,7 @@ export async function runPacked({
         clearTimeout(timer);
         clearTimeout(closeTimer);
         children.delete(child);
+        rmSync(tmp, { recursive: true, force: true });
         const output = Buffer.concat(chunks).toString() + extraOutput;
         let r;
         if (cancelledSignal)
@@ -324,7 +335,12 @@ export async function runPacked({
         results.set(id, r);
         resolve(r);
       };
-      child.on('error', error => finish(1, null, String(error)));
+      child.on('error', error => {
+        // An error can fire while the child still lives (a failed kill);
+        // stop the group before the lane advances past it.
+        killGroup(child, 'SIGKILL');
+        finish(1, null, String(error));
+      });
       // The member is done at `exit`; a helper that inherited stdout can
       // delay `close` forever, so stop the group and only wait briefly.
       child.on('exit', (code, signal) => {
@@ -342,17 +358,22 @@ export async function runPacked({
   const indexed = row.members.map((m, i) => ({ m, i }));
   const lanes =
     concurrency === 1 ? [indexed] : [0, 1].map(lane => indexed.filter(({ m }) => m.lane === lane));
-  await Promise.all(
-    lanes.map(async lane => {
-      for (const { m, i } of lane) {
-        const r = await runMember(m, i);
-        await emitRecord(m, r);
-        // Lane continues after ordinary failures/timeouts; only cancellation stops dispatch (handled in runMember).
-      }
-    })
-  );
-  process.off('SIGINT', onInt);
-  process.off('SIGTERM', onTerm);
+  try {
+    await Promise.all(
+      lanes.map(async lane => {
+        for (const { m, i } of lane) {
+          const r = await runMember(m, i);
+          await emitRecord(m, r);
+          r.output = '';
+          // Lane continues after ordinary failures/timeouts; only cancellation stops dispatch (handled in runMember).
+        }
+      })
+    );
+  } finally {
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
+    for (const child of children) killGroup(child, 'SIGKILL');
+  }
 
   const ordered = row.members.map(m => results.get(logicalId(m)));
   const anyFailure = ordered.some(r => !['passed', 'cached'].includes(r.status));
@@ -388,8 +409,21 @@ export async function runPacked({
   ordered.forEach((r, i) =>
     outputs.push(`save_${i + 1}=${r.status === 'passed' && keys[i]?.cacheable ? 'true' : 'false'}`)
   );
-  if (!anyFailure && !cancelledSignal)
-    outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${ordered.map(r => r.id).join(',')}`);
+  if (!anyFailure && !cancelledSignal) {
+    const receipt = ordered.map(r => r.id).join(',');
+    outputs.push(`bin_${String(row.bin).padStart(2, '0')}=${receipt}`);
+    // Matrix job outputs keep only the last leg, so the receipt also goes to
+    // a file the workflow uploads as an artifact for the aggregate to read.
+    try {
+      mkdirSync(join(cwd, '.ci-packed-receipts'), { recursive: true });
+      writeFileSync(
+        join(cwd, '.ci-packed-receipts', `bin_${String(row.bin).padStart(2, '0')}.txt`),
+        receipt
+      );
+    } catch {
+      /* the aggregate fails closed without the artifact */
+    }
+  }
   if (outputPath) {
     try {
       appendFileSync(outputPath, outputs.join('\n') + '\n');

@@ -1636,6 +1636,24 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
     0,
     'bins in the matrix without expected receipts fail'
   );
+  // Receipts also arrive as downloaded artifact files in CI.
+  const receiptsDir = fileURLToPath(new URL('../packed-receipts', import.meta.url));
+  mkdirSync(receiptsDir, { recursive: true });
+  try {
+    writeFileSync(join(receiptsDir, 'bin_01.txt'), 'a,b');
+    assert.equal(
+      aggregate('success', '["success"]', {
+        matrix: '[{"name":"packed-01","bin":1}]',
+        result: 'success',
+        expected: '{"bin_01":"a,b"}',
+        completed: '{}',
+      }),
+      0,
+      'a downloaded receipt file completes the bin'
+    );
+  } finally {
+    rmSync(receiptsDir, { recursive: true, force: true });
+  }
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -9511,11 +9529,16 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       /head\.repo\.full_name == github\.repository/,
       'fork PRs cannot save pass markers'
     );
-  const outputs = ciJobs['workspace-tests'].outputs;
-  assert.deepEqual(
-    Object.keys(outputs).sort(),
-    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
-  );
+  // Receipts travel as artifacts, never matrix outputs (only the last leg's
+  // outputs survive), and the aggregate downloads them before checking.
+  assert.equal(ciJobs['workspace-tests'].outputs, undefined);
+  const upload = steps.find(step => step.name === 'Upload packed receipt');
+  assert.ok(upload, 'packed legs upload their receipt artifact');
+  assert.match(String(upload.if), /hashFiles\('\.ci-packed-receipts\/\*\.txt'\)/);
+  const download = ciJobs.test.steps.find(step => step.name === 'Download packed receipts');
+  assert.ok(download, 'the aggregate downloads packed receipts');
+  assert.equal(download.with.pattern, 'packed-receipt-*');
+  assert.equal(download.with['merge-multiple'], true);
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

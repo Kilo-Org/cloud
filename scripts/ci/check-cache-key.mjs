@@ -147,10 +147,29 @@ function loadWorkspaces(root) {
   if (!snapshot || typeof snapshot !== 'object') return null;
   const dirs = new Set(workspaceDirs(root));
   if (dirs.size === 0) return null;
+  // Only tracked manifests may enter the dependency map: an untracked
+  // package.json matching a workspace glob (for example a duplicate name)
+  // must not widen or disable key computation. This filter lives in the key
+  // loader only; workspace selection keeps its filesystem semantics.
+  let trackedManifests;
+  try {
+    trackedManifests = new Set(
+      execFileSync('git', ['-C', root, 'ls-files', '-z', '--', '*/package.json', 'package.json'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        maxBuffer: 64 * 1024 * 1024,
+      })
+        .split('\0')
+        .filter(Boolean)
+    );
+  } catch {
+    return null;
+  }
 
   const byDir = new Map();
   const byName = new Map();
   for (const dir of [...dirs].sort()) {
+    if (!trackedManifests.has(`${dir}/package.json`)) continue;
     let manifest;
     try {
       manifest = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8'));

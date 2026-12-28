@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 import { computeKeys, installFiltersFor, prepareMisses, runPacked } from './run-packed-tests.mjs';
@@ -43,6 +43,8 @@ function resolver(behaviour) {
         '-e',
         `const{spawn}=require('child_process');const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,'${m.name}\\n');const c=spawn('node',['-e','setTimeout(()=>{},30000)'],{stdio:'inherit'});fs.writeFileSync(process.env.ORDER_FILE+'.childpid',String(c.pid));process.exit(0)`,
       ];
+    if (b.loud)
+      return ['node', '-e', `process.stdout.write('x'.repeat(1 << 20));process.exit(3)`];
     if (b.envProbe)
       return [
         'node',
@@ -62,8 +64,13 @@ function resolver(behaviour) {
     ];
   };
 }
+const fixtureDirs = [];
+after(() => {
+  for (const dir of fixtureDirs) rmSync(dir, { recursive: true, force: true });
+});
 function setup(members, behaviour, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'packed-run-'));
+  fixtureDirs.push(dir);
   const order = join(dir, 'order.txt');
   writeFileSync(order, '');
   const out = sink(),
@@ -174,8 +181,9 @@ test('all hits need no dependency installation', async () => {
 
 test('packed keys equal standalone keys including shard and uncacheable policy', () => {
   const calls = [];
-  const fakeKey = ({ target, shard }) => {
-    calls.push([target, shard]);
+  const fakeKey = args => {
+    calls.push(args);
+    const { target, shard } = args;
     return {
       key: `${target}|${shard}`,
       cacheable: !(target === 'cloudflare-sts' && shard.startsWith('node-')),
@@ -190,12 +198,15 @@ test('packed keys equal standalone keys including shard and uncacheable policy',
       member('cloudflare-sts', 0, 'node-1'),
     ],
   };
-  const keys = computeKeys(row, { os: 'Linux', arch: 'X64', keyFn: fakeKey, scanFn: () => null });
-  // Each member computed with its own target+shard (never the first member's key reused).
+  const keys = computeKeys(row, { os: 'Linux', arch: 'X64', cwd: '/repo', keyFn: fakeKey, scanFn: cwd => ({ fakeScanFor: cwd }) });
+  // The full argument object is forwarded per member: kind, os, arch, cwd
+  // and the shared scan, each with its own target+shard (never the first
+  // member's key reused). The uncacheable policy itself is pinned against
+  // the real key function in check-cache-key.test.mjs.
   assert.deepEqual(calls, [
-    ['cloudflare-sts', 'rest-3'],
-    ['@kilocode/db', ''],
-    ['cloudflare-sts', 'node-1'],
+    { kind: 'test', target: 'cloudflare-sts', shard: 'rest-3', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
+    { kind: 'test', target: '@kilocode/db', shard: '', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
+    { kind: 'test', target: 'cloudflare-sts', shard: 'node-1', os: 'Linux', arch: 'X64', cwd: '/repo', scan: { fakeScanFor: '/repo' } },
   ]);
   assert.deepEqual(
     keys.map(k => k.key),
@@ -317,6 +328,31 @@ test('members do not receive runner command-file variables', async () => {
   const { exitCode } = await runPacked(s.args);
   assert.equal(exitCode, 0);
   assert.equal(readFileSync(s.order, 'utf8').trim(), 'absent|absent|absent');
+});
+
+test('member temp directories are removed after the member settles', async () => {
+  const before = new Set(readdirSync(tmpdir()).filter(name => name.startsWith('packed-test-')));
+  const s = setup([member('a-ws', 0), member('b-ws', 1)], { 'b-ws': { code: 1 } });
+  await runPacked(s.args);
+  const leaked = readdirSync(tmpdir()).filter(name => name.startsWith('packed-test-') && !before.has(name));
+  assert.deepEqual(leaked, []);
+});
+
+test('a loud member streams through and still records its failure', async () => {
+  const s = setup([member('loud-ws', 0)], { 'loud-ws': { loud: true } }, { records: true });
+  const { results } = await runPacked(s.args);
+  assert.equal(results[0].status, 'failed');
+  // Output was cleared after the record was emitted; decode proves the flow.
+  const decoded = decodeExecutionRecordLines(s.out.text());
+  assert.equal(decoded.records.find(r => r.commandId === 'loud-ws')?.status, 'failed');
+  assert.ok(s.out.text().length > 1 << 20, 'the job log still receives the full stream');
+});
+
+test('a complete bin writes its receipt file for the artifact upload', async () => {
+  const s = setup([member('a-ws', 0), member('b-ws', 1)], {});
+  const { exitCode } = await runPacked(s.args);
+  assert.equal(exitCode, 0);
+  assert.equal(readFileSync(join(s.dir, '.ci-packed-receipts', 'bin_01.txt'), 'utf8'), 'a-ws,b-ws');
 });
 
 test('concurrency stays fixed regardless of host CPU count', async () => {

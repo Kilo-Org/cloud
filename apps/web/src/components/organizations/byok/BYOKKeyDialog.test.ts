@@ -53,7 +53,6 @@ jest.mock('@/lib/trpc/utils', () => {
         }),
       },
       listPrivateProviderCatalogModelIds: query('private-models', () => []),
-      privateProvidersEnabled: query('private-enabled', () => false),
       previewRouting: { pathFilter: () => ({ queryKey: ['preview'] }) },
       create: mutation(input => mockCreate(input)),
       update: mutation(),

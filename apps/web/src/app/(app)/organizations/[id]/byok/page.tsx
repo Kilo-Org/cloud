@@ -41,8 +41,7 @@ async function OrganizationBYOKPageContent({
               scope: 'shared_services' as const,
             })
           ),
-          queryClient.query(trpc.byok.list.queryOptions(scopedInput)),
-          queryClient.query(trpc.byok.privateProvidersEnabled.queryOptions(scopedInput))
+          queryClient.query(trpc.byok.list.queryOptions(scopedInput))
         );
       }
       const results = await Promise.allSettled(queries);

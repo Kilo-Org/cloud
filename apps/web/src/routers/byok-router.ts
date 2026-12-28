@@ -145,7 +145,6 @@ import {
   listCatalogModelsOfProvider,
   offersCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
-import { isByokPrivateProvidersEnabled } from '@/lib/byok/private-provider-feature';
 import { BYOK_PROVIDERS, getByokProviderDisplayName } from '@/lib/byok/provider-names';
 import { sortByokKeysInRouteOrder } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
@@ -376,15 +375,6 @@ async function toBYOKApiKeyResponse(
       key.management_source === 'user' &&
       canChangeCatalogMode(organizationRole),
   };
-}
-
-async function rejectUnavailablePrivateProviders(organizationId: string) {
-  if (!(await isByokPrivateProvidersEnabled(organizationId))) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'BYOK private providers are not available yet.',
-    });
-  }
 }
 
 /**
@@ -1057,19 +1047,6 @@ export const byokRouter = createTRPCRouter({
         includeEnkrypt: false,
       });
       return connectionModels(input.connection, catalog.data);
-    }),
-
-  /** Whether BYOK private providers can be added. */
-  privateProvidersEnabled: baseProcedure
-    .input(ListBYOKKeysInputSchema)
-    .output(z.boolean())
-    .query(async ({ input, ctx }) => {
-      // A tenant-bound credential may not fall through to the personal namespace.
-      assertSignedOrganizationScope(ctx, input.organizationId);
-      if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId);
-      }
-      return isByokPrivateProvidersEnabled(input.organizationId);
     }),
 
   list: baseProcedure
@@ -1811,7 +1788,6 @@ export const byokRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const { organizationId } = input;
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
-      await rejectUnavailablePrivateProviders(organizationId);
 
       return loadModelsDevProvidersForPrivateProvider();
     }),
@@ -1827,7 +1803,6 @@ export const byokRouter = createTRPCRouter({
     .query(async ({ input, ctx }) => {
       const { organizationId, modelsDevProviderId } = input;
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
-      await rejectUnavailablePrivateProviders(organizationId);
 
       const [catalog, pricingCatalog] = await Promise.all([
         loadModelsDevCatalogForPrivateProvider(),
@@ -1857,7 +1832,6 @@ export const byokRouter = createTRPCRouter({
         organizationId,
         ORGANIZATION_BILLING_ROLES
       );
-      await rejectUnavailablePrivateProviders(organizationId);
       rejectCredentialsTypeMismatch(credentials, definition);
       rejectModelCatalogModeChanges(organizationRole, null, definition);
       await rejectDisallowedPrivateProviderUrls(definition);
@@ -1910,7 +1884,6 @@ export const byokRouter = createTRPCRouter({
         organizationId,
         ORGANIZATION_BILLING_ROLES
       );
-      await rejectUnavailablePrivateProviders(organizationId);
       const existingKey = await findOrganizationPrivateProviderKey(organizationId, id);
       rejectManagedKeyMutation(existingKey.management_source);
       rejectModelCatalogModeChanges(
@@ -1984,7 +1957,6 @@ export const byokRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, connection, id } = input;
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
-      await rejectUnavailablePrivateProviders(organizationId);
       const modelsUrl = getByokPrivateProviderModelsUrl(connection);
       if (!modelsUrl) {
         throw new TRPCError({

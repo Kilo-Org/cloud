@@ -132,7 +132,6 @@ export function ByokKeyDialog({
     enabled: getByokModelDetailsQueryGate({
       hasProviderModeListedKey,
       hasCatalogModeListedKey,
-      hasOrganization: Boolean(organizationId),
       canChooseCatalogMode,
       isDialogOpen: true,
       editingKeyId,
@@ -151,7 +150,6 @@ export function ByokKeyDialog({
     getByokModelDetailsQueryGate({
       hasProviderModeListedKey,
       hasCatalogModeListedKey,
-      hasOrganization: Boolean(organizationId),
       canChooseCatalogMode,
       isDialogOpen: true,
       editingKeyId,

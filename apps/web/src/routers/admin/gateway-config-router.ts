@@ -87,7 +87,7 @@ export const adminGatewayConfigRouter = createTRPCRouter({
   previewOrganizationFeatures: adminProcedure
     .input(OrganizationFeaturesCompatibleInputSchema)
     .query(async ({ input }) => {
-      const organizationIds = [...new Set(Object.values(input).flatMap(ids => ids ?? []))];
+      const organizationIds = input.org_permission_policy ?? [];
       if (organizationIds.length === 0) return [];
 
       const rows = await db
@@ -112,11 +112,10 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     })
     .input(OrganizationFeaturesCompatibleInputSchema)
     .mutation(async ({ input }) => {
-      const orgPermissionPolicy =
-        input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
+      // Older clients may submit only retired features. Leave the current policy untouched.
+      if (input.org_permission_policy === undefined) return readOrganizationFeatures(db);
       const organization_features: OrganizationFeatures = {
-        byok_private_providers: input.byok_private_providers,
-        org_permission_policy: orgPermissionPolicy,
+        org_permission_policy: input.org_permission_policy,
       };
       await mergeIntoConfig({ organization_features });
       return organization_features;

@@ -63,7 +63,6 @@ const storedOrganizationIds = z.array(z.string().transform(id => id.toLowerCase(
  * `gateway_settings` are stripped from saved configurations.
  */
 export const OrganizationFeaturesSchema = z.object({
-  byok_private_providers: storedOrganizationIds,
   org_permission_policy: storedOrganizationIds,
 });
 
@@ -73,11 +72,6 @@ export type OrganizationFeature = keyof OrganizationFeatures;
 export const ORGANIZATION_FEATURES = OrganizationFeaturesSchema.keyof().options;
 
 export const ORGANIZATION_FEATURE_DESCRIPTIONS = {
-  byok_private_providers: {
-    label: 'BYOK private providers',
-    description:
-      'Lets the organization add its own OpenAI- or Anthropic-compatible providers as private BYOK providers.',
-  },
   org_permission_policy: {
     label: 'Organization permission policy',
     description:
@@ -112,7 +106,6 @@ const organizationIdsInput = organizationIdsListInput(ORGANIZATION_FEATURE_ORGAN
 
 /** Schema for the admin organization-features mutation input. */
 export const OrganizationFeaturesInputSchema = z.object({
-  byok_private_providers: organizationIdsInput,
   org_permission_policy: organizationIdsInput,
 }) satisfies z.ZodType<OrganizationFeatures, unknown>;
 

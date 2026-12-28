@@ -1,7 +1,6 @@
 export type ByokModelDetailsQueryGateInput = {
   hasProviderModeListedKey: boolean;
   hasCatalogModeListedKey: boolean;
-  hasOrganization: boolean;
   canChooseCatalogMode: boolean;
   isDialogOpen: boolean;
   editingKeyId: string | null;
@@ -42,7 +41,6 @@ export function getByokModelDetailsQueryGate(input: ByokModelDetailsQueryGateInp
   return {
     catalogModelsEnabled,
     providerModelsEnabled,
-    privateProvidersEnabled: input.hasOrganization,
     catalogModeOffered,
     dialogCatalogMode,
     catalogModeUnknown,

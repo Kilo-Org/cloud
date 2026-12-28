@@ -183,10 +183,6 @@ function SeededQueries({
         available: false,
       },
     ]);
-    queryClient.setQueryData(
-      trpc.byok.privateProvidersEnabled.queryKey(organizationId ? scope : {}),
-      false
-    );
     queryClient.setQueryData(trpc.byok.getKiloCreditsFallback.queryKey(scope), {
       enabled: fallbackEnabled,
     });

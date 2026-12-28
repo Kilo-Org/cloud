@@ -1,14 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { KILO_MOBILE_CLIENT_ID } from './clients';
+import { KILO_MOBILE_CLIENT_ID, KILO_MOBILE_REDIRECT_URI } from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
   McpOrgPendingInteractionsGrantSchema,
   MobileOrgPendingInteractionsGrantSchema,
   orgPendingInteractionsGrant,
+  orgPendingInteractionsScopeIssue,
 } from './org-pending-interactions';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
 import { SelectedOrganizationMcpCurrentRequestSchema } from './selected-organization-mcp';
 import { SelectedOrganizationMobileCurrentRequestSchema } from './selected-organization';
@@ -39,6 +42,92 @@ const mcpClaims = (overrides: Partial<CallerClaims> = {}): CallerClaims => ({
   act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
   req: UTS_TOKEN_EXCHANGE_ACTOR,
   ...overrides,
+});
+
+describe('pending-interactions scope policy', () => {
+  const thirdParty = { kind: 'third_party' as const, clientId: CLIENT_ID };
+  const mobileClient = { kind: 'first_party' as const, clientId: KILO_MOBILE_CLIENT_ID };
+
+  it('requires the MCP scope alone for a third-party client bound to an organization', () => {
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        client: thirdParty,
+        orgId: ORG_ID,
+      })
+    ).toBeNull();
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'],
+        client: thirdParty,
+        orgId: ORG_ID,
+      })
+    ).toMatchObject({ error: 'invalid_scope' });
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        client: { kind: 'first_party', clientId: KILO_MOBILE_CLIENT_ID },
+        orgId: ORG_ID,
+      })
+    ).toMatchObject({ error: 'invalid_scope' });
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        client: thirdParty,
+        orgId: null,
+      })
+    ).toMatchObject({ error: 'invalid_scope' });
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
+        client: thirdParty,
+        orgId: ORG_ID,
+        audiences: [KILO_API_AUDIENCE],
+      })
+    ).toMatchObject({ error: 'invalid_scope' });
+  });
+
+  it('requires the mobile scope alone, mobile client, audience, redirect and state when org-bound', () => {
+    const scope = KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE;
+    const valid = {
+      scopes: [scope],
+      client: mobileClient,
+      orgId: ORG_ID,
+      audiences: [KILO_API_AUDIENCE],
+      redirectUri: KILO_MOBILE_REDIRECT_URI,
+      state: 'opaque',
+    };
+    expect(orgPendingInteractionsScopeIssue(valid)).toBeNull();
+    expect(
+      orgPendingInteractionsScopeIssue({ ...valid, scopes: [scope, 'kilo-api:profile.read'] })
+    ).toEqual({
+      error: 'invalid_scope',
+      description: 'this scope requires one selected organization and no other scope',
+    });
+    expect(orgPendingInteractionsScopeIssue({ ...valid, client: thirdParty })).toMatchObject({
+      error: 'invalid_scope',
+    });
+    expect(
+      orgPendingInteractionsScopeIssue({ ...valid, audiences: [KILO_API_AUDIENCE, 'kilo-mcp'] })
+    ).toMatchObject({ error: 'invalid_scope' });
+    expect(
+      orgPendingInteractionsScopeIssue({ ...valid, redirectUri: 'https://client.example.com/cb' })
+    ).toMatchObject({ error: 'invalid_scope' });
+    expect(orgPendingInteractionsScopeIssue({ ...valid, state: ' ' })).toEqual({
+      error: 'invalid_request',
+      description: 'state is required for selected organization authorization',
+    });
+  });
+
+  it('admits the personal mobile scope beside other scopes without an organization', () => {
+    expect(
+      orgPendingInteractionsScopeIssue({
+        scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'],
+        client: mobileClient,
+        orgId: null,
+      })
+    ).toBeNull();
+  });
 });
 
 describe('pending-interactions grant schemas', () => {

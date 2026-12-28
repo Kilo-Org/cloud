@@ -1,9 +1,16 @@
 import { z } from 'zod';
-import { KILO_MOBILE_CLIENT_ID, isClientIdMetadataDocumentUrl } from './clients';
+import {
+  KILO_MOBILE_CLIENT_ID,
+  KILO_MOBILE_REDIRECT_URI,
+  isClientIdMetadataDocumentUrl,
+} from './clients';
 import { UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
 import {
+  KILO_API_AUDIENCE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  KILO_MCP_AUDIENCE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from './scopes';
 import { SubjectSchema } from './subjects';
 import type { UtsAccessTokenClaims } from './token';
@@ -11,6 +18,105 @@ import type { UtsAccessTokenClaims } from './token';
 export type OrgPendingInteractionsScope =
   | typeof KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE
   | typeof KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+
+/** The client of a pending-interactions authorization request, as the scope policy names it. */
+export type OrgPendingInteractionsScopeClient = {
+  kind: 'first_party' | 'third_party' | 'confidential_web';
+  clientId: string;
+};
+
+/**
+ * The pending-interactions rules a request is checked against. Optional fields are checked only
+ * when the endpoint knows them: `orgId` omitted means the request defers its organization (device
+ * authorization), while `null` means the request names none and fails the MCP binding rule.
+ */
+export type OrgPendingInteractionsScopeRequest = {
+  scopes: readonly string[];
+  client: OrgPendingInteractionsScopeClient;
+  orgId?: string | null;
+  audiences?: readonly string[];
+  redirectUri?: string;
+  state?: string | null;
+  mobileAudience?: string;
+  mcpAudience?: string;
+  mcpScopeSetDescription?: string;
+};
+
+export type OrgPendingInteractionsScopeIssue = {
+  error: 'invalid_scope' | 'invalid_request';
+  description: string;
+};
+
+/**
+ * The single policy for the mobile and MCP organization pending-interactions scopes: their
+ * exact scope set, client, audience, redirect URI, organization binding and state rules, or null
+ * when the request satisfies every rule the caller supplied.
+ */
+export function orgPendingInteractionsScopeIssue(
+  request: OrgPendingInteractionsScopeRequest
+): OrgPendingInteractionsScopeIssue | null {
+  const {
+    scopes,
+    client,
+    orgId,
+    audiences,
+    redirectUri,
+    state,
+    mobileAudience = KILO_API_AUDIENCE,
+    mcpAudience = KILO_MCP_AUDIENCE,
+    mcpScopeSetDescription = 'request organization pending interactions separately for one organization',
+  } = request;
+
+  if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
+    if (
+      client.kind !== 'third_party' ||
+      scopes.length !== 1 ||
+      orgId === null ||
+      (audiences !== undefined && (audiences.length !== 1 || audiences[0] !== mcpAudience))
+    ) {
+      return { error: 'invalid_scope', description: mcpScopeSetDescription };
+    }
+  }
+
+  if (
+    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
+    orgId !== null &&
+    orgId !== undefined
+  ) {
+    if (scopes.length !== 1) {
+      return {
+        error: 'invalid_scope',
+        description: 'this scope requires one selected organization and no other scope',
+      };
+    }
+    if (client.kind !== 'first_party' || client.clientId !== KILO_MOBILE_CLIENT_ID) {
+      return {
+        error: 'invalid_scope',
+        description: 'this scope is only available to the mobile client',
+      };
+    }
+    if (audiences !== undefined && (audiences.length !== 1 || audiences[0] !== mobileAudience)) {
+      return {
+        error: 'invalid_scope',
+        description: 'this scope requires the Kilo API audience',
+      };
+    }
+    if (redirectUri !== undefined && redirectUri !== KILO_MOBILE_REDIRECT_URI) {
+      return {
+        error: 'invalid_scope',
+        description: 'this scope requires the mobile redirect URI',
+      };
+    }
+    if (state !== undefined && !state?.trim()) {
+      return {
+        error: 'invalid_request',
+        description: 'state is required for selected organization authorization',
+      };
+    }
+  }
+
+  return null;
+}
 
 const canonicalId = z.uuid().refine(id => id === id.toLowerCase());
 

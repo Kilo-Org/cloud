@@ -1,4 +1,5 @@
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
@@ -15,6 +16,7 @@ import {
   UtsNativeEmailStartRequestSchema,
   UtsNativeTokenRequestSchema,
   audienceOfScope,
+  orgPendingInteractionsScopeIssue,
   type UtsNativeSignInError,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
@@ -362,6 +364,7 @@ export function scopeRefusal(
     scope: readonly string[];
     org?: string | undefined;
     resource?: readonly string[] | undefined;
+    redirect_uri?: string | undefined;
   },
   deps: NativeSignInDeps
 ): { scopes: string[]; audiences: string[] } | Response {
@@ -412,6 +415,14 @@ export function scopeRefusal(
     if (audiences.length > UTS_MAX_TOKENS_PER_CALL)
       return refusal('invalid_target', 'the request names too many audiences');
   }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client,
+    orgId,
+    audiences,
+    ...(body.redirect_uri === undefined ? {} : { redirectUri: body.redirect_uri }),
+  });
+  if (pendingIssue !== null) return refusal(pendingIssue.error, pendingIssue.description);
   return { scopes, audiences };
 }
 
@@ -442,6 +453,12 @@ function issueAuthorization(
   if (dpopJkt === null) return refusal('invalid_request', 'dpop_jkt is not a key thumbprint');
   const scopes = scopeRefusal(body, deps);
   if (scopes instanceof Response) return scopes;
+  if (
+    body.org !== undefined &&
+    scopes.scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE)
+  ) {
+    return refusal('invalid_scope', 'organization pending interactions require a browser sign-in');
+  }
   return {
     call: {
       clientId: client.clientId,

@@ -1,11 +1,11 @@
 import {
   type DeviceAuthorizationResponse,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type UtsAuthorizationDetails,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   isOidcScope,
+  orgPendingInteractionsScopeIssue,
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -179,9 +179,12 @@ export async function handleDeviceAuthorization(
         : 'a requested scope cannot be bound to an organization'
     );
   }
-  if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {
-    return oauthError('invalid_scope', 400, 'request organization pending interactions separately');
-  }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client: { kind: identity.kind, clientId: client.clientId },
+    mcpScopeSetDescription: 'request organization pending interactions separately',
+  });
+  if (pendingIssue !== null) return oauthError(pendingIssue.error, 400, pendingIssue.description);
   // RFC 8707: validate and canonicalize any `resource` indicators against the requested scopes.
   const resources = form.params.all('resource');
   let canonicalResources: string[] | null = null;

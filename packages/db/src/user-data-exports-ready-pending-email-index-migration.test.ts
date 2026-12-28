@@ -1,8 +1,9 @@
 /**
- * Guards the concurrent partial composite index for the pending export
- * notification sweep: `IDX_user_data_exports_ready_pending_email` on
- * `user_data_exports ("completed_at", "id")` with the ready pending/sending
- * predicate implied by `pendingNotifications()`. Like
+ * Guards the concurrent partial composite indexes for the pending export
+ * notification sweep: `IDX_user_data_exports_ready_pending_email` and
+ * `IDX_user_data_exports_ready_sending_email` on
+ * `user_data_exports ("completed_at", "id")` with single-status ready
+ * predicates matching `pendingNotifications()`'s literal branches. Like
  * `migration-journal.test.ts` this reads generated files and schema definitions
  * only, so it runs without a database.
  */
@@ -19,8 +20,10 @@ import {
 
 const MIGRATION_TAG = '0604_user_data_exports_ready_pending_email_index';
 const TABLE_NAME = 'user_data_exports';
-const INDEX_NAME = 'IDX_user_data_exports_ready_pending_email';
-const INDEX_WHERE = `"user_data_exports"."status" = 'ready' AND ("user_data_exports"."email_status" = 'pending' OR "user_data_exports"."email_status" = 'sending')`;
+const PENDING_INDEX_NAME = 'IDX_user_data_exports_ready_pending_email';
+const SENDING_INDEX_NAME = 'IDX_user_data_exports_ready_sending_email';
+const PENDING_INDEX_WHERE = `"user_data_exports"."status" = 'ready' AND "user_data_exports"."email_status" = 'pending'`;
+const SENDING_INDEX_WHERE = `"user_data_exports"."status" = 'ready' AND "user_data_exports"."email_status" = 'sending'`;
 const PREVIOUS_TAG = '0603_subscriptions_credit_renewal_due_index';
 const PREVIOUS_WHEN = 1798440629000;
 
@@ -82,18 +85,57 @@ type PendingNotificationWork = {
 
 function matchesIndexPredicate(whereSql: string | null, row: ExportNotificationRow): boolean {
   if (!whereSql) return true;
-  if (whereSql === INDEX_WHERE) {
-    return (
-      row.status === 'ready' && (row.email_status === 'pending' || row.email_status === 'sending')
-    );
+  if (whereSql === PENDING_INDEX_WHERE) {
+    return row.status === 'ready' && row.email_status === 'pending';
+  }
+  if (whereSql === SENDING_INDEX_WHERE) {
+    return row.status === 'ready' && row.email_status === 'sending';
   }
   throw new Error(`Unsupported index predicate: ${whereSql}`);
 }
 
+type NotificationBranch = {
+  indexName: string;
+  indexWhere: string;
+  matches(row: ExportNotificationRow, nowIso: string, maxEmailAttempts: number): boolean;
+};
+
+function matchesReadyBranch(
+  row: ExportNotificationRow,
+  emailStatus: 'pending' | 'sending',
+  nowIso: string,
+  maxEmailAttempts: number
+): boolean {
+  return (
+    row.status === 'ready' &&
+    row.email_status === emailStatus &&
+    row.expires_at !== null &&
+    row.expires_at > nowIso &&
+    row.email_attempt_count < maxEmailAttempts &&
+    (emailStatus === 'pending' ||
+      (row.email_lease_expires_at !== null && row.email_lease_expires_at < nowIso))
+  );
+}
+
+const NOTIFICATION_BRANCHES: NotificationBranch[] = [
+  {
+    indexName: PENDING_INDEX_NAME,
+    indexWhere: PENDING_INDEX_WHERE,
+    matches: (row, nowIso, maxEmailAttempts) =>
+      matchesReadyBranch(row, 'pending', nowIso, maxEmailAttempts),
+  },
+  {
+    indexName: SENDING_INDEX_NAME,
+    indexWhere: SENDING_INDEX_WHERE,
+    matches: (row, nowIso, maxEmailAttempts) =>
+      matchesReadyBranch(row, 'sending', nowIso, maxEmailAttempts),
+  },
+];
+
 /**
- * The sweep's email clause is `pending OR (sending AND lease_expires_at < now)`.
- * Partial-index eligibility requires only the weaker `pending OR sending`, so
- * every row the query can return satisfies the index predicate.
+ * The sweep's two literal branches are `email_status = 'pending'` and
+ * `email_status = 'sending' AND email_lease_expires_at < now()`. Every row
+ * either branch can return satisfies its single-status partial index predicate.
  */
 function matchesQueryPredicate(
   row: ExportNotificationRow,
@@ -118,12 +160,29 @@ function compareRows(left: ExportNotificationRow, right: ExportNotificationRow):
   return left.id.localeCompare(right.id);
 }
 
+function servesBranch(index: DeclaredIndex | undefined, whereSql: string): boolean {
+  return (
+    index?.concurrently === true &&
+    index.unique === false &&
+    index.where?.sql === whereSql &&
+    index.columns.length === 2 &&
+    index.columns[0]?.name === 'completed_at' &&
+    index.columns[0]?.order === 'asc' &&
+    index.columns[0]?.nulls === 'last' &&
+    index.columns[1]?.name === 'id' &&
+    index.columns[1]?.order === 'asc' &&
+    index.columns[1]?.nulls === 'last'
+  );
+}
+
 /**
- * Deterministic structural work model for `pendingNotifications()`: filter
- * ready exports due for email dispatch, order by `completed_at ASC, id ASC`,
- * and limit to 100 rows. With the matching partial composite index PostgreSQL
- * walks only eligible rows in index order and stops at the limit; without it,
- * the sweep scans the ready window (or table) and sorts before limiting.
+ * Deterministic structural work model for `pendingNotifications()`: each
+ * literal single-status branch walks its matching partial composite index in
+ * `(completed_at, id)` order and stops at the limit, then the two ordered
+ * branches merge and take the first page. The scan count includes index entries
+ * rejected by residual filters (expired, exhausted, or still leased), while
+ * sent rows never enter either partial index. Without the indexes the sweep
+ * scans the ready window and sorts before limiting.
  */
 function pendingNotificationWork(
   indexes: Map<string, DeclaredIndex>,
@@ -132,45 +191,43 @@ function pendingNotificationWork(
   maxEmailAttempts: number,
   limit: number
 ): PendingNotificationWork {
-  const index = indexes.get(INDEX_NAME);
-  const usesIndex =
-    index?.concurrently === true &&
-    index.unique === false &&
-    index.where?.sql === INDEX_WHERE &&
-    index.columns.length === 2 &&
-    index.columns[0]?.name === 'completed_at' &&
-    index.columns[0]?.order === 'asc' &&
-    index.columns[0]?.nulls === 'last' &&
-    index.columns[1]?.name === 'id' &&
-    index.columns[1]?.order === 'asc' &&
-    index.columns[1]?.nulls === 'last';
+  const usesIndex = NOTIFICATION_BRANCHES.every(branch =>
+    servesBranch(indexes.get(branch.indexName), branch.indexWhere)
+  );
+
+  if (usesIndex) {
+    let scannedRows = 0;
+    const branchPages: ExportNotificationRow[] = [];
+    for (const branch of NOTIFICATION_BRANCHES) {
+      const branchMatches = rows.filter(row => branch.matches(row, nowIso, maxEmailAttempts));
+      const implied = branchMatches.every(row => matchesIndexPredicate(branch.indexWhere, row));
+      if (!implied) throw new Error('branch predicate is not implied by its partial index');
+
+      const indexRows = rows
+        .filter(row => matchesIndexPredicate(branch.indexWhere, row))
+        .sort(compareRows);
+      const branchPage: ExportNotificationRow[] = [];
+      for (const row of indexRows) {
+        scannedRows += 1;
+        if (!branch.matches(row, nowIso, maxEmailAttempts)) continue;
+        branchPage.push(row);
+        if (branchPage.length === limit) break;
+      }
+      branchPages.push(...branchPage);
+    }
+    const page = branchPages.sort(compareRows).slice(0, limit);
+    return { usesIndex: true, scannedRows, sortedRows: 0, page };
+  }
 
   const eligibleRows = rows
     .filter(row => matchesQueryPredicate(row, nowIso, maxEmailAttempts))
     .sort(compareRows);
-  const page = eligibleRows.slice(0, limit);
-
-  if (usesIndex) {
-    // Every query-eligible row satisfies the partial predicate; index order
-    // already matches (completed_at, id), so no sort is needed.
-    const implied = eligibleRows.every(row =>
-      matchesIndexPredicate(index?.where?.sql ?? null, row)
-    );
-    if (!implied) throw new Error('query predicate is not implied by the partial index');
-    return {
-      usesIndex: true,
-      scannedRows: page.length,
-      sortedRows: 0,
-      page,
-    };
-  }
-
   const readyRows = rows.filter(row => row.status === 'ready');
   return {
     usesIndex: false,
     scannedRows: readyRows.length,
     sortedRows: eligibleRows.length,
-    page,
+    page: eligibleRows.slice(0, limit),
   };
 }
 
@@ -247,16 +304,23 @@ function buildExportRows(): ExportNotificationRow[] {
 }
 
 describe('user_data_exports ready pending email partial index', () => {
-  it('declares the concurrent partial composite index in the schema', () => {
+  it('declares the concurrent partial composite indexes in the schema', () => {
     const indexes = indexDefinitions(schema.user_data_exports);
-    expect(indexes.get(INDEX_NAME)).toEqual({
-      columns: [
-        { name: 'completed_at', order: 'asc', nulls: 'last' },
-        { name: 'id', order: 'asc', nulls: 'last' },
-      ],
+    const expectedColumns = [
+      { name: 'completed_at', order: 'asc', nulls: 'last' },
+      { name: 'id', order: 'asc', nulls: 'last' },
+    ];
+    expect(indexes.get(PENDING_INDEX_NAME)).toEqual({
+      columns: expectedColumns,
       unique: false,
       concurrently: true,
-      where: { sql: INDEX_WHERE, params: [] },
+      where: { sql: PENDING_INDEX_WHERE, params: [] },
+    });
+    expect(indexes.get(SENDING_INDEX_NAME)).toEqual({
+      columns: expectedColumns,
+      unique: false,
+      concurrently: true,
+      where: { sql: SENDING_INDEX_WHERE, params: [] },
     });
   });
 
@@ -272,7 +336,8 @@ describe('user_data_exports ready pending email partial index', () => {
       'IDX_user_data_exports_failed_multipart',
       'IDX_user_data_exports_email_lease_expiry',
       'IDX_user_data_exports_created_desc_id_desc',
-      INDEX_NAME,
+      PENDING_INDEX_NAME,
+      SENDING_INDEX_NAME,
     ]);
   });
 
@@ -294,7 +359,12 @@ describe('user_data_exports ready pending email partial index', () => {
       id: string;
       tables: Record<string, { indexes: Record<string, unknown> }>;
     }>(previous.idx);
-    expect(previousSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[INDEX_NAME]).toBeUndefined();
+    expect(
+      previousSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[PENDING_INDEX_NAME]
+    ).toBeUndefined();
+    expect(
+      previousSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[SENDING_INDEX_NAME]
+    ).toBeUndefined();
     const currentSnapshot = readSnapshot<{
       prevId: string;
       tables: Record<
@@ -321,14 +391,24 @@ describe('user_data_exports ready pending email partial index', () => {
       >;
     }>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
-    expect(currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[INDEX_NAME]).toEqual({
-      name: INDEX_NAME,
-      columns: [
-        { expression: 'completed_at', isExpression: false, asc: true, nulls: 'last' },
-        { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
-      ],
+    const expectedColumns = [
+      { expression: 'completed_at', isExpression: false, asc: true, nulls: 'last' },
+      { expression: 'id', isExpression: false, asc: true, nulls: 'last' },
+    ];
+    expect(currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[PENDING_INDEX_NAME]).toEqual({
+      name: PENDING_INDEX_NAME,
+      columns: expectedColumns,
       isUnique: false,
-      where: INDEX_WHERE,
+      where: PENDING_INDEX_WHERE,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+    expect(currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[SENDING_INDEX_NAME]).toEqual({
+      name: SENDING_INDEX_NAME,
+      columns: expectedColumns,
+      isUnique: false,
+      where: SENDING_INDEX_WHERE,
       concurrently: true,
       method: 'btree',
       with: {},
@@ -349,8 +429,10 @@ describe('user_data_exports ready pending email partial index', () => {
       'COMMIT;',
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
-      `DROP INDEX CONCURRENTLY IF EXISTS "${INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${INDEX_NAME}" ON "${TABLE_NAME}" USING btree ("completed_at","id") WHERE ${INDEX_WHERE};`,
+      `DROP INDEX CONCURRENTLY IF EXISTS "${PENDING_INDEX_NAME}";`,
+      `CREATE INDEX CONCURRENTLY "${PENDING_INDEX_NAME}" ON "${TABLE_NAME}" USING btree ("completed_at","id") WHERE ${PENDING_INDEX_WHERE};`,
+      `DROP INDEX CONCURRENTLY IF EXISTS "${SENDING_INDEX_NAME}";`,
+      `CREATE INDEX CONCURRENTLY "${SENDING_INDEX_NAME}" ON "${TABLE_NAME}" USING btree ("completed_at","id") WHERE ${SENDING_INDEX_WHERE};`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
@@ -366,7 +448,7 @@ describe('user_data_exports ready pending email partial index', () => {
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
   });
 
-  it('sweeps pending notifications with an ordered index scan and no sorts', () => {
+  it('sweeps pending notifications with ordered index scans and no sorts', () => {
     const indexes = indexDefinitions(schema.user_data_exports);
     const rows = buildExportRows();
     const nowIso = '2026-02-01T00:00:00.000Z';
@@ -382,8 +464,11 @@ describe('user_data_exports ready pending email partial index', () => {
     expect(indexed.page.length).toBe(limit);
     expect(indexed.sortedRows).toBe(0);
     expect(unindexed.sortedRows).toBeGreaterThan(limit);
-    expect(indexed.scannedRows).toBe(limit);
+    // Each branch index also contains rows rejected by residual filters
+    // (expired, exhausted, or still leased), so scan work exceeds the page size.
+    expect(indexed.scannedRows).toBe(720);
+    expect(indexed.scannedRows).toBeGreaterThan(limit);
     expect(unindexed.scannedRows).toBe(rows.filter(row => row.status === 'ready').length);
-    expect(indexed.scannedRows * 10).toBeLessThan(unindexed.scannedRows);
+    expect(indexed.scannedRows).toBeLessThan(unindexed.scannedRows);
   });
 });

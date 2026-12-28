@@ -1155,15 +1155,17 @@ export const user_data_exports = pgTable(
     index('IDX_user_data_exports_created_desc_id_desc')
       .on(table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
       .concurrently(),
-    // Matches pendingNotifications(): ready exports still awaiting email dispatch,
-    // ordered by (completed_at, id). The explicit OR predicate lets PostgreSQL's
-    // predicate implication prover match the query's pending/sending OR clause.
+    // Match pendingNotifications()'s literal single-status branches, ordered by
+    // (completed_at, id). One partial index per branch lets PostgreSQL prove each
+    // branch predicate without relying on OR-clause implication.
     index('IDX_user_data_exports_ready_pending_email')
       .on(table.completed_at, table.id)
       .concurrently()
-      .where(
-        sql`${table.status} = 'ready' AND (${table.email_status} = 'pending' OR ${table.email_status} = 'sending')`
-      ),
+      .where(sql`${table.status} = 'ready' AND ${table.email_status} = 'pending'`),
+    index('IDX_user_data_exports_ready_sending_email')
+      .on(table.completed_at, table.id)
+      .concurrently()
+      .where(sql`${table.status} = 'ready' AND ${table.email_status} = 'sending'`),
     check(
       'user_data_exports_status_check',
       sql`${table.status} IN (${sql.raw(USER_DATA_EXPORT_STATUS_SQL)})`

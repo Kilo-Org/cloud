@@ -49856,7 +49856,29 @@
             }
           ],
           "isUnique": false,
-          "where": "\"user_data_exports\".\"status\" = 'ready' AND (\"user_data_exports\".\"email_status\" = 'pending' OR \"user_data_exports\".\"email_status\" = 'sending')",
+          "where": "\"user_data_exports\".\"status\" = 'ready' AND \"user_data_exports\".\"email_status\" = 'pending'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_user_data_exports_ready_sending_email": {
+          "name": "IDX_user_data_exports_ready_sending_email",
+          "columns": [
+            {
+              "expression": "completed_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"user_data_exports\".\"status\" = 'ready' AND \"user_data_exports\".\"email_status\" = 'sending'",
           "concurrently": true,
           "method": "btree",
           "with": {}

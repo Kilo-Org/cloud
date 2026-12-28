@@ -4271,6 +4271,13 @@
       "when": 1798462464954,
       "tag": "0609_internal_read_proxy_revocations_pending_index",
       "breakpoints": true
+    },
+    {
+      "idx": 610,
+      "version": "7",
+      "when": 1798463464954,
+      "tag": "0610_magic_link_tokens_email_purpose_expires_at_index",
+      "breakpoints": true
     }
   ]
 }

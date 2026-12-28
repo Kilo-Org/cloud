@@ -370,8 +370,10 @@ jobs:
             --retry-delay 2 --output "$RUNNER_TEMP/sts-jwks.json" --write-out '%{http_code}' \
             https://sts.kilo-sts.dev/.well-known/jwks.json)
           [[ "$status" == 200 ]]
-          jq -se 'length == 1 and (.[0].keys | type == "array" and length > 0 and
-            all(.[]; .kid | type == "string" and length > 0))' "$RUNNER_TEMP/sts-jwks.json" >/dev/null
+          jq -se 'def nonempty_string: type == "string" and length > 0;
+            length == 1 and (.[0].keys | type == "array" and
+              any(.[]; type == "object" and (.kid | nonempty_string) and (.kty | nonempty_string)))' \
+            "$RUNNER_TEMP/sts-jwks.json" >/dev/null
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token.
       - name: Revoke the deploy token

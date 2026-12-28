@@ -3738,11 +3738,21 @@ test('STS readiness blocks dependent Workers on a failed or empty key set', t =>
     spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
       env: { ...process.env, RUNNER_TEMP: dir, STATUS: status, BODY: body, EXIT_CODE: exitCode },
     }).status;
-  const healthy = '{"keys":[{"kid":"current"}]}';
+  const healthy = '{"keys":[{"kid":"current","kty":"AKP"}]}';
   assert.equal(run(200, healthy), 0);
+  assert.equal(run(200, '{"keys":[{},{"kid":"current","kty":"OKP"}]}'), 0);
   assert.notEqual(run(200, healthy, 28), 0);
   assert.notEqual(run(302, healthy), 0);
-  for (const body of ['', 'not json', '{}', '{"keys":[]}', '{"keys":[{}]}']) {
+  for (const body of [
+    '',
+    'not json',
+    '{}',
+    '{"keys":[]}',
+    '{"keys":[{}]}',
+    '{"keys":[{"kid":"current"},{"kty":"AKP"}]}',
+    '{"keys":[{"kid":"","kty":"AKP"},{"kid":"current","kty":""}]}',
+    '{"keys":[{"kid":1,"kty":"AKP"},{"kid":"current","kty":1}]}',
+  ]) {
     assert.notEqual(run(200, body), 0);
   }
 });

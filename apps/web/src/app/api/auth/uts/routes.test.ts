@@ -1212,7 +1212,16 @@ describe('UTS browser session routes', () => {
     const priorRead = globalThis.__kilocodeServerSecretRead;
     try {
       selectBrowserSigner('   ');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const failure = JSON.stringify({ event: 'uts.session.dbsc_unavailable' });
+      for (const other of [`prefix-${pending}`, `theme=${pending}`, `${pending}; ${pending}`]) {
+        const ignored = await check(`${cookie}; ${other}`);
+        expect(ignored.status).toBe(200);
+        expect(ignored.headers.has('secure-session-registration')).toBe(false);
+      }
+      expect(warn).not.toHaveBeenCalledWith(failure);
       const unavailable = await check(eligible);
+      expect(warn).toHaveBeenCalledWith(failure);
       expect(unavailable.status).toBe(200);
       expect(await unavailable.json()).toMatchObject({ status: 'signed_in' });
       expect(unavailable.headers.has('secure-session-registration')).toBe(false);

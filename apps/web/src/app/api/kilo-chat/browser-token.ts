@@ -1,7 +1,10 @@
 import 'server-only';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { resourceTokenRefusal } from '@/lib/auth/browser-resource-token-response';
+import {
+  resourceTokenRefusal,
+  withResourceTokenRetryAfter,
+} from '@/lib/auth/browser-resource-token-response';
 import {
   issueKiloChatEventServiceToken,
   issueKiloChatToken,
@@ -28,7 +31,7 @@ export async function browserTokenResponse(request: Request, service: 'chat' | '
   if (auth.authFailedResponse) {
     const { status } = auth.authFailedResponse;
     logRefusal(status === 401 ? 'unauthenticated' : 'auth_refused', status);
-    return auth.authFailedResponse;
+    return withResourceTokenRetryAfter(auth.authFailedResponse);
   }
   if (!auth.user) {
     logRefusal('unauthenticated', 401);

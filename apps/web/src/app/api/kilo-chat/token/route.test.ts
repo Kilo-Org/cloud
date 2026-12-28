@@ -64,6 +64,16 @@ it.each(['uts_session_stale', 'uts_session_unscoped'])(
   }
 );
 
+it('adds the default retry delay to a 503 from auth without changing its body', async () => {
+  const failure = Response.json({ error: 'unavailable' }, { status: 503 });
+  mockAuth.mockResolvedValue({ user: null, authFailedResponse: failure });
+  const result = await POST(request);
+  expect(result.status).toBe(503);
+  expect(result.headers.get('retry-after')).toBe('5');
+  expect(await result.json()).toEqual({ error: 'unavailable' });
+  expect(mockIssue).not.toHaveBeenCalled();
+});
+
 it('keeps a retryable auth failure and never logs its body', async () => {
   const log = jest.spyOn(console, 'warn').mockImplementation(() => {});
   const failure = new Response('private failure', { status: 503, headers: { 'Retry-After': '8' } });

@@ -10,7 +10,10 @@ import {
   dbscOriginSupported,
   pendingDbscRegistration,
 } from '@kilocode/web-shared/lib/uts-bff/dbsc';
-import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  cookieValues,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
@@ -63,8 +66,9 @@ export async function GET(request?: Request): Promise<Response> {
       if (
         state.family !== 'uts' ||
         authorityRead?.kind !== 'current' ||
-        !cookieHeader?.includes(`${DBSC_PENDING_COOKIE}=`) ||
-        request?.headers.get('sec-fetch-site') !== 'same-origin'
+        request?.headers.get('sec-fetch-site') !== 'same-origin' ||
+        cookieHeader === null ||
+        cookieValues(cookieHeader, DBSC_PENDING_COOKIE).length !== 1
       ) {
         return response;
       }

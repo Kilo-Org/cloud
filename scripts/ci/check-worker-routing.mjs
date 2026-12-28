@@ -706,7 +706,18 @@ export function checkRoutingOwnership({
 }
 
 export function formatSnapshot(snapshot) {
-  return `${JSON.stringify(snapshot, null, 2)}\n`;
+  const scalar = String.raw`(?:"(?:[^"\\\n]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)`;
+  const text = JSON.stringify(snapshot, null, 2).replace(
+    new RegExp(`\\[\\n((?:\\s+${scalar},?\\n)+)\\s*\\]`, 'g'),
+    (_, body) => {
+      const items = body
+        .trim()
+        .split('\n')
+        .map(line => line.trim().replace(/,$/, ''));
+      return `[${items.join(', ')}]`;
+    }
+  );
+  return `${text}\n`;
 }
 
 function writeSnapshot(snapshot, snapshotPath) {

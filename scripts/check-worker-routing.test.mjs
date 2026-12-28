@@ -92,11 +92,11 @@ test('the committed snapshot is generated from tracked wrangler configs and publ
     assert.ok(configs.includes(expected), expected);
   }
   const generated = generateRoutingSnapshot({ repoRoot });
-  const committed = JSON.parse(
-    readFileSync(join(repoRoot, 'scripts/ci/worker-routing.json'), 'utf8')
-  );
+  const committedText = readFileSync(join(repoRoot, 'scripts/ci/worker-routing.json'), 'utf8');
+  const committed = JSON.parse(committedText);
   assert.equal(committed.version, SNAPSHOT_VERSION);
   assert.deepEqual(committed, generated);
+  assert.equal(committedText, formatSnapshot(generated));
   assert.deepEqual(checkRoutingOwnership({ repoRoot }).errors, []);
   for (const [configPath, environments] of Object.entries(generated.workers)) {
     const source = readFileSync(join(repoRoot, configPath), 'utf8');

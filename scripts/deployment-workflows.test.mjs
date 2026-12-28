@@ -1529,6 +1529,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     }
     const db = production.jobs['db-gate'];
     const dbPairs = gatePairs(db);
+    const envFile = join(cwd, '.git/db-env');
     const tools = {};
     for (const [index, pair] of dbPairs.entries()) {
       const guard = db.steps[pair.checkoutIndex - 1];
@@ -1539,7 +1540,7 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', guard.run], {
           cwd,
           encoding: 'utf8',
-          env: { ...process.env, GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: receipt },
+          env: { ...process.env, GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: receipt, GITHUB_ENV: envFile },
         });
       mkdirSync(root);
       assert.equal(check().status, 1);
@@ -1551,6 +1552,10 @@ test('nested checkout replay retries only evidence errors and restores a clean r
       assert.equal(check().status, 0);
       if (index === 0) {
         assert.equal(guard.id, 'reader_tools');
+        assert.deepEqual(readFileSync(envFile, 'utf8').trim().split('\n'), [
+          'pnpm_config_ignore_pnpmfile=true',
+          'pnpm_config_verify_deps_before_run=false',
+        ]);
         for (const row of readFileSync(receipt, 'utf8').trim().split('\n')) {
           const [name, path] = row.split('=');
           assert.ok(path.startsWith('/'));

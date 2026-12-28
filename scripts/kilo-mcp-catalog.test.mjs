@@ -1646,7 +1646,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
       const receipts = history.map(([head_sha, ...attempts], i) => ({
         total_count: attempts.length + (attempts.includes('truncated') ? 1 : 0),
         jobs: attempts.map((result, attempt) => {
-          const outcome = result === 'cleanup-failure' ? 'success' : result;
+          const outcome = result === 'truncated' ? 'skipped' : result === 'cleanup-failure' ? 'success' : result;
           const at = new Date(100000 - i * 1000 + attempt * 100).toISOString();
           return {
             head_sha,

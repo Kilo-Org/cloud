@@ -98,6 +98,10 @@ jobs:
           fi
           echo "git=$(type -P git)" >> "$GITHUB_OUTPUT"
           echo "node=$(type -P node)" >> "$GITHUB_OUTPUT"
+          # Keep later commands on the filtered tree: an implicit reinstall
+          # would enable workspace hooks after the lease is issued.
+          echo 'pnpm_config_ignore_pnpmfile=true' >> "$GITHUB_ENV"
+          echo 'pnpm_config_verify_deps_before_run=false' >> "$GITHUB_ENV"
 
       - name: Checkout trusted deploy gate reader
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}

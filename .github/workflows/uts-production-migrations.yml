@@ -38,6 +38,7 @@ jobs:
       actions: read
     outputs:
       run_migrate: ${{ steps.detect.outputs.run_migrate }}
+      migration_base_sha: ${{ steps.detect.outputs.base_sha }}
     steps:
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
@@ -108,7 +109,7 @@ jobs:
       - name: No UTS migration inputs changed
         if: needs.build.outputs.run_migrate == 'false'
         run: |
-          echo "No UTS migration inputs changed and the previous main commit already migrated; skipping."
+          echo "No UTS migration inputs changed since the verified migrated base; skipping."
 
       - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         if: needs.build.outputs.run_migrate != 'false'

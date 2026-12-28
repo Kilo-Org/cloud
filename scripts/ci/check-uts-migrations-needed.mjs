@@ -9,6 +9,10 @@ const EXPECTED_EVENT = 'push';
 const EXPECTED_REF = 'refs/heads/main';
 const EXPECTED_REPOSITORY = 'Kilo-Org/cloud';
 const EXPECTED_JOB_NAME = 'uts-migrations / migrate';
+const EXPECTED_WORKFLOW_PATH = '.github/workflows/ci.yml';
+const WORKFLOW_FILE = 'ci.yml';
+
+export const MAX_BASE_SEARCH_ANCESTORS = 200;
 
 // Any path that can change the launcher, its inputs, its dependencies, or its lease mechanics.
 // The `uts_migration_gate` path filter in ci-path-filters.json must cover every path these
@@ -47,8 +51,8 @@ function runGh(args) {
   });
 }
 
-function result(runMigrate, reason) {
-  return { runMigrate, reason };
+function result(runMigrate, reason, { baseSha = '', headSha = '' } = {}) {
+  return { runMigrate, reason, baseSha, headSha };
 }
 
 function isValidCommitSha(value) {
@@ -76,7 +80,33 @@ function parseTsvRows(output, expectedFields) {
   return rows;
 }
 
-function priorMainMigrateSucceeded({ gh, repository, beforeSha }) {
+function resolveWorkflowId(gh, repository) {
+  let output;
+  try {
+    output = gh([
+      'api',
+      '--method',
+      'GET',
+      `repos/${repository}/actions/workflows/${WORKFLOW_FILE}`,
+      '--jq',
+      '[.id, .path, .state] | @tsv',
+    ]);
+  } catch {
+    return '';
+  }
+  let rows;
+  try {
+    rows = parseTsvRows(output, 3);
+  } catch {
+    return '';
+  }
+  if (rows.length !== 1) return '';
+  const [id, path, state] = rows[0];
+  if (!/^\d+$/.test(id) || path !== EXPECTED_WORKFLOW_PATH || state !== 'active') return '';
+  return id;
+}
+
+function migrateJobSucceeded({ gh, repository, workflowId, sha }) {
   let runsOutput;
   try {
     runsOutput = gh([
@@ -84,47 +114,57 @@ function priorMainMigrateSucceeded({ gh, repository, beforeSha }) {
       '--method',
       'GET',
       '--paginate',
-      `repos/${repository}/actions/workflows/ci.yml/runs`,
+      `repos/${repository}/actions/workflows/${workflowId}/runs`,
       '-f',
       'branch=main',
       '-f',
       'event=push',
       '-f',
-      `head_sha=${beforeSha}`,
+      `head_sha=${sha}`,
       '-F',
       'per_page=100',
       '--jq',
-      '.workflow_runs[] | [.id, .run_attempt, .head_sha, .head_branch, .event, .status, .conclusion] | @tsv',
+      '.workflow_runs[] | [.id, .run_attempt, .head_sha, .head_branch, .event, .status, .conclusion, .workflow_id, .path, .repository.full_name, .head_repository.full_name] | @tsv',
     ]);
   } catch {
-    return result(true, 'Could not query prior main CI runs with gh api');
+    return false;
   }
 
   let runs;
   try {
-    runs = parseTsvRows(runsOutput, 7);
+    runs = parseTsvRows(runsOutput, 11);
   } catch {
-    return result(true, 'Malformed prior main CI runs response');
+    return false;
   }
 
   const candidates = [];
-  for (const [id, attempt, headSha, headBranch, event, status, conclusion] of runs) {
-    if (!/^\d+$/.test(id) || !/^\d+$/.test(attempt)) {
-      return result(true, 'Malformed prior main CI run identifiers');
-    }
+  for (const [
+    id,
+    attempt,
+    headSha,
+    headBranch,
+    event,
+    status,
+    conclusion,
+    runWorkflowId,
+    path,
+    runRepository,
+    headRepository,
+  ] of runs) {
+    if (!/^\d+$/.test(id) || !/^\d+$/.test(attempt)) continue;
     if (
-      headSha === beforeSha &&
+      headSha === sha &&
       headBranch === 'main' &&
       event === 'push' &&
       status === 'completed' &&
-      conclusion === 'success'
+      conclusion !== '' &&
+      runWorkflowId === workflowId &&
+      path === EXPECTED_WORKFLOW_PATH &&
+      runRepository === EXPECTED_REPOSITORY &&
+      headRepository === EXPECTED_REPOSITORY
     ) {
       candidates.push({ id, attempt });
     }
-  }
-
-  if (candidates.length === 0) {
-    return result(true, 'No successful main-push CI run found for BEFORE_SHA');
   }
 
   for (const { id, attempt } of candidates) {
@@ -140,35 +180,83 @@ function priorMainMigrateSucceeded({ gh, repository, beforeSha }) {
         '.jobs[] | [.name, .conclusion, .status, .head_sha] | @tsv',
       ]);
     } catch {
-      return result(true, `Could not query jobs for CI run ${id} attempt ${attempt}`);
+      continue;
     }
 
     let jobs;
     try {
       jobs = parseTsvRows(jobsOutput, 4);
     } catch {
-      return result(true, `Malformed jobs response for CI run ${id} attempt ${attempt}`);
+      continue;
     }
 
-    for (const [name, conclusion, status, headSha] of jobs) {
-      if (
-        name === EXPECTED_JOB_NAME &&
-        conclusion === 'success' &&
-        status === 'completed' &&
-        headSha === beforeSha
-      ) {
-        return result(false, `No UTS migration inputs changed and ${beforeSha} already migrated`);
-      }
+    const migrateJobs = jobs.filter(([name]) => name === EXPECTED_JOB_NAME);
+    if (migrateJobs.length !== 1) continue;
+    const [, conclusion, status, headSha] = migrateJobs[0];
+    if (conclusion === 'success' && status === 'completed' && headSha === sha) {
+      return true;
     }
   }
 
-  return result(true, 'No successful UTS migrate job found for BEFORE_SHA');
+  return false;
+}
+
+function firstParentAncestors(git, headSha, cwd) {
+  const output = git(
+    ['rev-list', '--first-parent', `--max-count=${MAX_BASE_SEARCH_ANCESTORS + 1}`, headSha],
+    cwd
+  );
+  const shas = output.split('\n').filter(line => line !== '');
+  if (shas.length === 0 || shas[0] !== headSha || !shas.every(isValidCommitSha)) {
+    throw new Error('Malformed first-parent history');
+  }
+  return shas.slice(1);
+}
+
+function isShallowRepository(git, cwd) {
+  try {
+    return git(['rev-parse', '--is-shallow-repository'], cwd).trim() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function findMigratedBase({ git, gh, repository, headSha, cwd }) {
+  const workflowId = resolveWorkflowId(gh, repository);
+  if (workflowId === '') return '';
+
+  const checked = new Set();
+  let deepened = false;
+  for (;;) {
+    let ancestors;
+    try {
+      ancestors = firstParentAncestors(git, headSha, cwd);
+    } catch {
+      return '';
+    }
+    for (const sha of ancestors) {
+      if (checked.has(sha)) continue;
+      checked.add(sha);
+      if (migrateJobSucceeded({ gh, repository, workflowId, sha })) return sha;
+    }
+    if (ancestors.length >= MAX_BASE_SEARCH_ANCESTORS || deepened) return '';
+    if (!isShallowRepository(git, cwd)) return '';
+    deepened = true;
+    try {
+      git(['fetch', `--depth=${MAX_BASE_SEARCH_ANCESTORS + 1}`, 'origin', headSha], cwd);
+    } catch {
+      return '';
+    }
+  }
 }
 
 /**
  * Decide whether the production migration job must run.
  *
- * Fails closed: any error, ambiguity, or unexpected input returns runMigrate=true.
+ * The examined range starts at the newest strict first-parent ancestor whose
+ * canonical main-push CI run completed the migrate job successfully, so pushes
+ * whose own run never examined them stay inside the range. Fails closed: any
+ * error, ambiguity, or unexpected input returns runMigrate=true.
  */
 export function checkUtsMigrationsNeeded(
   {
@@ -181,54 +269,64 @@ export function checkUtsMigrationsNeeded(
   } = {},
   { git = runGit, gh = runGh } = {}
 ) {
+  const done = (runMigrate, reason, baseSha = '') =>
+    result(runMigrate, reason, { baseSha, headSha });
   try {
     if (eventName !== EXPECTED_EVENT) {
-      return result(true, `Event ${eventName || '(empty)'} is not a push`);
+      return done(true, `Event ${eventName || '(empty)'} is not a push`);
     }
     if (ref !== EXPECTED_REF) {
-      return result(true, `Ref ${ref || '(empty)'} is not ${EXPECTED_REF}`);
+      return done(true, `Ref ${ref || '(empty)'} is not ${EXPECTED_REF}`);
     }
     if (repository !== EXPECTED_REPOSITORY) {
-      return result(true, `Repository ${repository || '(empty)'} is not ${EXPECTED_REPOSITORY}`);
+      return done(true, `Repository ${repository || '(empty)'} is not ${EXPECTED_REPOSITORY}`);
     }
     if (!isValidCommitSha(beforeSha)) {
-      return result(true, 'BEFORE_SHA is not a valid non-zero commit SHA');
+      return done(true, 'BEFORE_SHA is not a valid non-zero commit SHA');
     }
     if (!isValidCommitSha(headSha)) {
-      return result(true, 'HEAD_SHA is not a valid non-zero commit SHA');
-    }
-
-    if (!isResolvableCommit(git, beforeSha, cwd)) {
-      try {
-        git(['fetch', '--depth=1', 'origin', beforeSha], cwd);
-      } catch {
-        return result(true, 'BEFORE_SHA is not resolvable and fetch failed');
-      }
-      if (!isResolvableCommit(git, beforeSha, cwd)) {
-        return result(true, 'BEFORE_SHA is still not resolvable after fetch');
-      }
+      return done(true, 'HEAD_SHA is not a valid non-zero commit SHA');
     }
     if (!isResolvableCommit(git, headSha, cwd)) {
-      return result(true, 'HEAD_SHA is not resolvable in the checkout');
+      return done(true, 'HEAD_SHA is not resolvable in the checkout');
+    }
+
+    const baseSha = findMigratedBase({ git, gh, repository, headSha, cwd });
+    if (baseSha === '') {
+      return done(
+        true,
+        `No verified migrated first-parent ancestor within ${MAX_BASE_SEARCH_ANCESTORS} first-parent ancestors of HEAD_SHA; verification required`
+      );
+    }
+    if (!isResolvableCommit(git, baseSha, cwd)) {
+      return done(true, 'Verified migrated base is not resolvable in the checkout', baseSha);
     }
 
     let diffOutput;
     try {
-      diffOutput = git(['diff', '-z', '--no-renames', '--name-only', beforeSha, headSha], cwd);
+      diffOutput = git(['diff', '-z', '--no-renames', '--name-only', baseSha, headSha], cwd);
     } catch {
-      return result(true, 'Could not diff BEFORE_SHA and HEAD_SHA');
+      return done(true, 'Could not diff the verified migrated base and HEAD_SHA', baseSha);
     }
 
     const changedPaths = diffOutput.split('\0').filter(path => path !== '');
     for (const path of changedPaths) {
       if (MIGRATION_INPUT_PATTERNS.some(pattern => pattern.test(path))) {
-        return result(true, `UTS migration input changed: ${path}`);
+        return done(
+          true,
+          `UTS migration input changed in ${baseSha}..${headSha}: ${path}`,
+          baseSha
+        );
       }
     }
 
-    return priorMainMigrateSucceeded({ gh, repository, beforeSha });
+    return done(
+      false,
+      `No UTS migration inputs changed in ${baseSha}..${headSha} and ${baseSha} already migrated`,
+      baseSha
+    );
   } catch {
-    return result(true, 'Unexpected detector error');
+    return done(true, 'Unexpected detector error');
   }
 }
 
@@ -248,6 +346,6 @@ function isMainModule() {
 if (isMainModule()) {
   const outcome = checkUtsMigrationsNeeded();
   process.stdout.write(
-    `run_migrate=${outcome.runMigrate}\nreason=${sanitizeOutputValue(outcome.reason)}\n`
+    `run_migrate=${outcome.runMigrate}\nreason=${sanitizeOutputValue(outcome.reason)}\nbase_sha=${sanitizeOutputValue(outcome.baseSha)}\nhead_sha=${sanitizeOutputValue(outcome.headSha)}\n`
   );
 }

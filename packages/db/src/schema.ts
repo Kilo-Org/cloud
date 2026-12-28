@@ -11468,6 +11468,26 @@ export const cloud_agent_environments = pgTable(
 export type CloudAgentEnvironment = typeof cloud_agent_environments.$inferSelect;
 
 // Single table for both env vars and secrets - matches the profile var table.
+/**
+ * Extracts the SSM parameter path from an EC2 network-secret row's JSON value.
+ * Non-AWS envelopes and malformed JSON yield NULL without raising cast errors.
+ */
+export function awsNetworkSecretVarParameterSql(valueColumn: AnyPgColumn): SQL<string> {
+  return sql`substring(${valueColumn} FROM '"parameter"[[:space:]]*:[[:space:]]*"(/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36})"')`;
+}
+
+/**
+ * Extracts the normalized SSM parameter paths from a setup run snapshot's
+ * `previous_configuration.vars`. Legacy entries that omit `delivery` still match
+ * because only `isSecret` is checked on each entry's string value.
+ */
+export function awsNetworkSecretRunParametersSql(dataColumn: AnyPgColumn): SQL<string[]> {
+  // `chr(1)` cannot appear literally in jsonb text (jsonb escapes control characters),
+  // so it safely isolates each exact SSM parameter path from surrounding JSON or
+  // envelope content without parsing escaped quotes.
+  return sql`array_remove(string_to_array(regexp_replace(regexp_replace(regexp_replace(jsonb_path_query_array(${dataColumn}->'previous_configuration'->'vars', '$[*] ? (@.isSecret == true).value'::jsonpath)::text, '(/kilo/[0-9a-f-]{36}/secrets/[0-9a-f-]{36})', chr(1) || '\\1' || chr(1), 'g'), '(' || chr(1) || '[^' || chr(1) || ']*' || chr(1) || ')[^' || chr(1) || ']*', '\\1', 'g'), '^[^' || chr(1) || ']*', ''), chr(1)), '')`;
+}
+
 export const cloud_agent_environment_vars = pgTable(
   'cloud_agent_environment_vars',
   {
@@ -11495,6 +11515,12 @@ export const cloud_agent_environment_vars = pgTable(
   table => [
     index('IDX_cloud_agent_environment_vars_environment_id').on(table.environment_id),
     unique('UQ_cloud_agent_environment_vars_environment_key').on(table.environment_id, table.key),
+    index('IDX_cloud_agent_environment_vars_aws_parameter')
+      .using('btree', awsNetworkSecretVarParameterSql(table.value))
+      .where(
+        sql`${table.is_secret} = true AND ${table.delivery} = 'network' AND ${awsNetworkSecretVarParameterSql(table.value)} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -11609,6 +11635,12 @@ export const cloud_agent_environment_setup_runs = pgTable(
       .on(table.completed_at)
       .where(
         sql`${table.status} = 'published' AND ${table.data}->>'previous_configuration' IS NOT NULL`
+      )
+      .concurrently(),
+    index('IDX_env_setup_runs_previous_config_aws_parameters')
+      .using('gin', awsNetworkSecretRunParametersSql(table.data))
+      .where(
+        sql`${table.data}->>'previous_configuration' IS NOT NULL AND jsonb_typeof(${table.data}->'previous_configuration'->'vars') = 'array'`
       )
       .concurrently(),
     check(

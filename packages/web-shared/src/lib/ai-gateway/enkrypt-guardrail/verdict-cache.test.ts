@@ -3,6 +3,7 @@ import {
   ENKRYPT_MAX_SCAN_CHARACTERS,
   guardrailBlockMessage,
   requestTooLargeMessage,
+  unscannableAttachmentMessage,
   type EnkryptDetectDependencies,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect';
 import {
@@ -529,6 +530,128 @@ describe('scanRequestWithVerdictCache', () => {
     expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments)));
     expect(result.report).toMatchObject({ omitted_attachments: 2, total_segments: 3 });
     expect(result.cacheEntries).toEqual(allowed(keysFor(segments)));
+  });
+
+  it('rejects an unreadable attachment ahead of billed scans without caching it', async () => {
+    const unreadable: RequestSegment = {
+      header: 'user file',
+      body: null,
+      unscannable: true,
+    };
+    const scannable = segment('user', 'hello');
+    const store = memoryStore();
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest([unreadable, scannable]), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(store.mget.mock.calls).toEqual([[keysFor([scannable])]]);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({
+      action: 'block',
+      message: unscannableAttachmentMessage(),
+    });
+    expect(result.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'unscannable_attachment',
+      chunks: 2,
+      attempts: 0,
+      calls_skipped: 1,
+      omitted_attachments: 1,
+    });
+    expect(result.cacheEntries).toEqual([]);
+  });
+
+  it('ignores a cached allow for an unreadable attachment', async () => {
+    const unreadable: RequestSegment = {
+      header: 'user file',
+      body: null,
+      unscannable: true,
+    };
+    const scannable = segment('user', 'hello');
+    const [scannableKey] = keysFor([scannable]);
+    const [unreadableKey] = keysFor([unreadable]);
+    if (!scannableKey || !unreadableKey) throw new Error('expected cache keys');
+    const store = memoryStore([scannableKey, unreadableKey]);
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest([unreadable, scannable]), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(store.mget).toHaveBeenCalledWith([scannableKey]);
+    expect(store.set).not.toHaveBeenCalled();
+    expect(result.verdict).toEqual({
+      action: 'block',
+      message: unscannableAttachmentMessage(),
+    });
+    expect(result.report).toMatchObject({
+      verdict_cache: 'hit',
+      decision: 'error_fail_closed',
+      error: 'unscannable_attachment',
+      attempts: 0,
+      chunks: 1,
+    });
+  });
+
+  it('keeps an unreadable attachment distinct from an equal scannable unit', async () => {
+    const unreadable: RequestSegment = {
+      header: 'user file',
+      body: null,
+      unscannable: true,
+    };
+    const scannable: RequestSegment = { header: 'user file', body: null };
+    const dependencies = deps(null);
+
+    const result = await scanConversation(
+      makeRequest([unreadable, scannable], { config: logOnlyConfig }),
+      dependencies
+    );
+
+    expect(sorted(scannedTexts(dependencies))).toEqual(['[user file omitted]']);
+    expect(result.verdict).toEqual({ action: 'allow' });
+    expect(result.report).toMatchObject({
+      chunks: 2,
+      attempts: 1,
+      decision: 'error_logged',
+      error: 'unscannable_attachment',
+      omitted_attachments: 2,
+    });
+  });
+
+  it('keeps an unreadable attachment behind a cached block and ahead of client aborts', async () => {
+    const unreadable: RequestSegment = {
+      header: 'user file',
+      body: null,
+      unscannable: true,
+    };
+    const scannable = segment('user', 'hello');
+    const [scannableKey] = keysFor([scannable]);
+    if (!scannableKey) throw new Error('expected cache key');
+    const store = memoryStore([scannableKey]);
+    await store.set(
+      scannableKey,
+      { action: 'block', detectors: ['injection_attack'] },
+      { ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS }
+    );
+    const cachedDeps = deps(store);
+
+    const cached = await scanConversation(makeRequest([unreadable, scannable]), cachedDeps);
+    expect(cachedDeps.fetch).not.toHaveBeenCalled();
+    expect(cached.verdict.action).toBe('block');
+    expect(cached.report).toMatchObject({ decision: 'blocked', error: null, attempts: 0 });
+
+    const invalidDeps = deps(null);
+    const invalid = await scanConversation(
+      makeRequest([unreadable, scannable], { config: { status: 'invalid' } }),
+      invalidDeps
+    );
+    expect(invalidDeps.fetch).not.toHaveBeenCalled();
+    expect(invalid.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(invalid.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'invalid_config',
+      attempts: 0,
+    });
   });
 
   it('rescans only the edited segment after an earlier message is edited', async () => {

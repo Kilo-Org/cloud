@@ -47,6 +47,11 @@ export function requestTooLargeMessage(maxScanCharacters: number): string {
   return `Your organization's Enkrypt AI guardrail splits long requests into scans of at most ${maxScanCharacters.toLocaleString('en-US')} characters, but this request has a name or label, such as a tool or file name, too long to split, so it was not sent. Shorten that name, then retry. Retrying the unchanged request will not help.`;
 }
 
+/** A blocking scan rejects a document or file attachment whose text it cannot extract. */
+export function unscannableAttachmentMessage(): string {
+  return "Your organization's Enkrypt AI guardrail can only scan text attachments, but this request includes a document or file attachment that cannot be read as text, so it was not sent. Remove or replace the attachment, then retry.";
+}
+
 const detectResponseSchema = z.object({
   summary: z.record(z.string(), z.unknown()),
   result_message: z.string().nullish(),
@@ -98,6 +103,8 @@ export type EnkryptScanContext = {
 export type EnkryptGuardrailScan = EnkryptScanContext & {
   text: string;
   coverage: EnkryptScanCoverage;
+  /** The unit is an attachment whose text could not be extracted; a blocking scan fails closed. */
+  unscannable?: true;
 };
 
 /** The fields that identify a scan's request in logs. */
@@ -171,7 +178,8 @@ type ScanError =
   | 'invalid_config'
   | 'missing_api_key'
   | 'invalid_api_key'
-  | 'request_too_large';
+  | 'request_too_large'
+  | 'unscannable_attachment';
 
 /**
  * `detected`: Enkrypt answered. Some detectors may still have failed inside Enkrypt; `error` then
@@ -199,6 +207,7 @@ function isEnkryptFailure(error: ScanError): boolean {
     error !== 'missing_api_key' &&
     error !== 'invalid_api_key' &&
     error !== 'request_too_large' &&
+    error !== 'unscannable_attachment' &&
     error !== 'http_401' &&
     error !== 'http_403'
   );
@@ -451,7 +460,7 @@ export async function scanRequest(
   };
   const kind = scope.report.scan;
 
-  if (text.length === 0) {
+  if (text.length === 0 && !scan.unscannable) {
     const report = scanReport(scope, { decision: 'allowed', latencyMs: 0 });
     if (coverage.cachedSegments > 0) logDecision(scope, report);
     return { verdict: { action: 'allow' }, usageRecords: [], report };
@@ -463,6 +472,17 @@ export async function scanRequest(
 
   if (deps.signal.aborted) {
     return failedVerdict([], noTextSent(scope), { error: 'client_aborted', latencyMs: 0 });
+  }
+
+  if (scan.unscannable) {
+    return failedVerdict([], noTextSent(scope), {
+      error: 'unscannable_attachment',
+      latencyMs: 0,
+      closedVerdict: {
+        action: 'block',
+        message: unscannableAttachmentMessage(),
+      },
+    });
   }
 
   if (text.length > deps.maxScanCharacters) {

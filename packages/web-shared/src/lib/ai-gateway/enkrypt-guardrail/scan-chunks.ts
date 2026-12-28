@@ -26,6 +26,7 @@ export type ScanUnit = {
   text: string;
   segment: number;
   bodyRange?: { start: number; end: number };
+  unscannable?: true;
 };
 
 /** Whether cutting `text` at `index` would separate the two halves of a surrogate pair. */
@@ -66,7 +67,11 @@ function segmentUnits(
     header.length > MAX_SPLIT_HEADER_CHARACTERS ||
     renderedSegmentLength(segment) <= maxScanCharacters
   ) {
-    units.push({ text: renderSegment(segment), segment: segmentIndex });
+    units.push({
+      text: renderSegment(segment),
+      segment: segmentIndex,
+      ...(segment.unscannable ? { unscannable: true as const } : {}),
+    });
     return;
   }
   const longestHeader = renderedSegmentHeaderLength(header, BOTH_OMITTED);

@@ -6,6 +6,7 @@ import {
   guardrailBlockMessage,
   requestTooLargeMessage,
   scanRequest,
+  unscannableAttachmentMessage,
   type EnkryptDetectDependencies,
   type EnkryptGuardrailScan,
   type EnkryptGuardrailScanResult,
@@ -562,6 +563,74 @@ describe('scanRequest', () => {
     });
     expect(result.report).toMatchObject({ decision: 'error_fail_closed', attempts: 0 });
     expect(dependencies.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each<
+    [
+      string,
+      EnkryptGuardrailScan['config'],
+      EnkryptGuardrailScanResult['verdict'],
+      'error_fail_closed' | 'error_logged',
+    ]
+  >([
+    [
+      'blocking',
+      config,
+      { action: 'block', message: unscannableAttachmentMessage() },
+      'error_fail_closed',
+    ],
+    ['log-only', { ...config, blockingDetectors: [] }, { action: 'allow' }, 'error_logged'],
+  ])(
+    'rejects an unreadable attachment in a %s scan without calling Enkrypt',
+    async (_name, scanConfig, verdict, decision) => {
+      const dependencies = deps(async () => detectResponse({ summary: {} }));
+
+      const result = await scanRequest(
+        makeScan({ config: scanConfig, unscannable: true, text: '[user file omitted]' }),
+        dependencies
+      );
+
+      expect(result).toEqual({ report: expect.any(Object), verdict, usageRecords: [] });
+      expect(result.report).toMatchObject({
+        decision,
+        error: 'unscannable_attachment',
+        attempts: 0,
+        scanned_characters: 0,
+      });
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps invalid config and client aborts ahead of an unreadable attachment', async () => {
+    const invalidDeps = deps(async () => detectResponse({ summary: {} }));
+    const invalid = await scanRequest(
+      makeScan({ config: { status: 'invalid' }, unscannable: true, text: '[user file omitted]' }),
+      invalidDeps
+    );
+    expect(invalid.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(invalid.report).toMatchObject({
+      decision: 'error_fail_closed',
+      error: 'invalid_config',
+      attempts: 0,
+    });
+    expect(invalidDeps.fetch).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    controller.abort();
+    const abortDeps = deps(async () => detectResponse({ summary: {} }), {
+      signal: controller.signal,
+    });
+    const aborted = await scanRequest(
+      makeScan({ unscannable: true, text: '[user file omitted]' }),
+      abortDeps
+    );
+    expect(aborted.verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+    expect(aborted.report).toMatchObject({
+      decision: 'client_aborted',
+      error: 'client_aborted',
+      attempts: 0,
+    });
+    expect(abortDeps.fetch).not.toHaveBeenCalled();
   });
 
   it('allows a request when only a revise-type detector set to log fires', async () => {

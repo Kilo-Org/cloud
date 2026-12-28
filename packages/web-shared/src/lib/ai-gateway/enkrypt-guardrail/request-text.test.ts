@@ -785,6 +785,285 @@ describe('attachment omission markers', () => {
   });
 });
 
+describe('document and file attachment scanning', () => {
+  const helloWorldBase64 = 'aGVsbG8gd29ybGQ=';
+
+  it('decodes Anthropic base64 text documents and marks unreadable documents unscannable', () => {
+    const parts = extractRequestParts(
+      request('messages', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'document',
+                title: 'Notes',
+                context: 'Context',
+                source: { type: 'base64', media_type: 'text/plain', data: helloWorldBase64 },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'application/pdf',
+                  data: helloWorldBase64,
+                },
+              },
+              {
+                type: 'document',
+                source: {
+                  type: 'base64',
+                  media_type: 'text/plain; charset=utf-16le',
+                  data: helloWorldBase64,
+                },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: 'aGVs bG8=' },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: 'aGVsbG8' },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: 'AA==' },
+              },
+              {
+                type: 'document',
+                source: { type: 'base64', media_type: 'text/plain', data: '//4=' },
+              },
+              { type: 'document', source: { type: 'url', url: 'https://example.com/doc.txt' } },
+              { type: 'document', source: { type: 'file', file_id: 'file_1' } },
+              { type: 'container_upload', file_id: 'file_1' },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation.map(renderSegment)).toEqual([
+      seg('user document', 'Notes', 'Context', 'hello world'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user document'),
+      omit('user file'),
+    ]);
+    expect(parts.conversation.map(segment => segment.unscannable === true)).toEqual([
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+  });
+
+  it('decodes text data-url and raw base64 files in chat and responses and marks others unscannable', () => {
+    const chat = extractRequestParts(
+      request('chat_completions', {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'file',
+                file: {
+                  filename: 'notes.txt',
+                  file_data: `data:text/plain;base64,${helloWorldBase64}`,
+                },
+              },
+              {
+                type: 'file',
+                file: { filename: 'percent.txt', file_data: 'data:text/plain,hello%20world' },
+              },
+              { type: 'file', file: { filename: 'raw.md', file_data: 'c2FmZSBjb250ZW50' } },
+              { type: 'file', file: { filename: 'report.pdf', file_data: helloWorldBase64 } },
+              {
+                type: 'file',
+                file: {
+                  filename: 'notes.txt',
+                  file_data: 'data:application/pdf;base64,aGVsbG8=',
+                },
+              },
+              {
+                type: 'file',
+                file: {
+                  filename: 'latin.txt',
+                  file_data: 'data:text/plain;charset=iso-8859-1,hello',
+                },
+              },
+              { type: 'file', file: { filename: 'nul.txt', file_data: 'AA==' } },
+              { type: 'file', file: { file_id: 'file_1' } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(chat.conversation.map(renderSegment)).toEqual([
+      seg('user file "notes.txt"', 'hello world'),
+      seg('user file "percent.txt"', 'hello world'),
+      seg('user file "raw.md"', 'safe content'),
+      omit('user file "report.pdf"'),
+      omit('user file "notes.txt"'),
+      omit('user file "latin.txt"'),
+      omit('user file "nul.txt"'),
+      omit('user file'),
+    ]);
+    expect(chat.conversation.map(segment => segment.unscannable === true)).toEqual([
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+    ]);
+
+    const responses = extractRequestParts(
+      request('responses', {
+        input: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'input_file',
+                filename: 'doc.txt',
+                file_data: `data:text/plain;charset=utf-8;base64,${helloWorldBase64}`,
+              },
+              { type: 'input_file', filename: 'raw.txt', file_data: 'c2FmZSBjb250ZW50' },
+              { type: 'input_file', file_url: 'https://example.com/file.txt' },
+              { type: 'input_file', file_id: 'file_1' },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(responses.conversation.map(renderSegment)).toEqual([
+      seg('user file "doc.txt"', 'hello world'),
+      seg('user file "raw.txt"', 'safe content'),
+      omit('user file'),
+      omit('user file'),
+    ]);
+    expect(responses.conversation.map(segment => segment.unscannable === true)).toEqual([
+      false,
+      false,
+      true,
+      true,
+    ]);
+  });
+
+  it('decodes Gemini inline text parts and leaves image and referenced file behavior unchanged', () => {
+    const parts = extractRequestParts(
+      request('generate_content', {
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType: 'text/plain', data: helloWorldBase64 } },
+              {
+                inlineData: {
+                  mimeType: 'application/json; charset=utf-8',
+                  data: 'c2FmZSBjb250ZW50',
+                },
+              },
+              { inlineData: { mimeType: 'application/pdf', data: helloWorldBase64 } },
+              { inlineData: { mimeType: 'text/plain', data: '//4=' } },
+              { inlineData: { mimeType: 'image/png', data: 'c2VjcmV0' } },
+              { fileData: { mimeType: 'text/plain', fileUri: 'https://example.com/a.txt' } },
+              { fileData: { mimeType: 'image/jpeg', fileUri: 'https://example.com/a.jpg' } },
+            ],
+          },
+        ],
+      })
+    );
+
+    expect(parts.conversation.map(renderSegment)).toEqual([
+      seg('user file', 'hello world'),
+      seg('user file', 'safe content'),
+      omit('user file'),
+      omit('user file'),
+      omit('user image'),
+      omit('user file'),
+      omit('user image'),
+    ]);
+    expect(parts.conversation.map(segment => segment.unscannable === true)).toEqual([
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  it('does not mark image or audio omissions as unscannable', () => {
+    const segments = [
+      ...extractRequestParts(
+        request('chat_completions', {
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+                { type: 'input_audio', input_audio: { data: 'secret', format: 'wav' } },
+              ],
+            },
+          ],
+        })
+      ).conversation,
+      ...extractRequestParts(
+        request('messages', {
+          messages: [
+            {
+              role: 'user',
+              content: [{ type: 'image', source: { type: 'base64', data: 'AAAA' } }],
+            },
+          ],
+        })
+      ).conversation,
+      ...extractRequestParts(
+        request('responses', {
+          input: [
+            {
+              role: 'user',
+              content: [{ type: 'input_image', image_url: 'data:image/png;base64,AAAA' }],
+            },
+          ],
+        })
+      ).conversation,
+      ...extractRequestParts(
+        request('generate_content', {
+          contents: [
+            {
+              role: 'user',
+              parts: [{ inlineData: { mimeType: 'image/png', data: 'AAAA' } }],
+            },
+          ],
+        })
+      ).conversation,
+    ];
+
+    expect(segments).toHaveLength(5);
+    expect(
+      segments.every(segment => segment.body === null && segment.unscannable === undefined)
+    ).toBe(true);
+  });
+});
+
 describe('reasoning', () => {
   it('scans chat raw reasoning text but not summaries or encrypted reasoning', () => {
     const { conversation } = render(

@@ -24,7 +24,7 @@ type Text = string | null | undefined;
  * scanned, such as an image, so the scan still shows that it was there. `clientName` is a tool name
  * the client chose, which the model reads even when the tool has no other text.
  */
-type Piece = { header: string; texts: Text[] | null; clientName?: string };
+type Piece = { header: string; texts: Text[] | null; clientName?: string; unscannable?: true };
 
 /** Takes an array, not rest parameters: a tool result can have more lines than a call takes. */
 function piece(header: string, texts: Text[]): Piece {
@@ -36,10 +36,19 @@ function omitted(header: string): Piece {
 }
 
 /**
- * One scanned unit of a request. `body` is null for omitted content, such as an attachment, which
- * is represented only by its header.
+ * An attachment whose content is model-visible but cannot be extracted as text locally. A blocking
+ * guardrail fails closed on it instead of scanning only its omission marker.
  */
-export type RequestSegment = { header: string; body: string | null };
+function unscannable(header: string): Piece {
+  return { header, texts: null, unscannable: true };
+}
+
+/**
+ * One scanned unit of a request. `body` is null for omitted content, such as an attachment, which
+ * is represented only by its header. `unscannable` marks a document or file attachment whose text
+ * could not be extracted, so a blocking scan fails closed.
+ */
+export type RequestSegment = { header: string; body: string | null; unscannable?: true };
 
 /**
  * One tool definition, or the request's response or output format, which constrains the model's
@@ -129,8 +138,261 @@ function responseFormatPieces(texts: Text[]): ToolPieces {
   return { kind: 'response_format', name: null, pieces: [piece('response format', texts)] };
 }
 
-function namedFile(header: string, filename: Text): Piece {
-  return omitted(filename ? `${header} "${filename}"` : header);
+function namedHeader(header: string, filename: Text): string {
+  return filename ? `${header} "${filename}"` : header;
+}
+
+const TEXT_CHARSETS = new Set(['utf-8', 'utf8', 'us-ascii', 'ascii']);
+
+/** Structured media types whose content is text the model reads as text. */
+const TEXT_MEDIA_TYPES = new Set([
+  'application/json',
+  'application/x-json',
+  'application/ld+json',
+  'application/ndjson',
+  'application/x-ndjson',
+  'application/jsonl',
+  'application/xml',
+  'application/xhtml+xml',
+  'application/javascript',
+  'application/x-javascript',
+  'application/ecmascript',
+  'application/typescript',
+  'application/x-typescript',
+  'application/x-yaml',
+  'application/yaml',
+  'application/toml',
+  'application/x-toml',
+  'application/csv',
+  'application/x-csv',
+  'application/sql',
+  'application/graphql',
+  'application/rtf',
+  'application/markdown',
+  'application/x-markdown',
+  'application/x-www-form-urlencoded',
+]);
+
+/** Extensions of files whose content is text, for raw base64 file data without a media type. */
+const TEXT_FILE_EXTENSIONS = new Set([
+  'txt',
+  'text',
+  'log',
+  'md',
+  'markdown',
+  'rst',
+  'csv',
+  'tsv',
+  'json',
+  'jsonl',
+  'ndjson',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'cfg',
+  'conf',
+  'env',
+  'xml',
+  'html',
+  'htm',
+  'xhtml',
+  'css',
+  'scss',
+  'sass',
+  'less',
+  'js',
+  'mjs',
+  'cjs',
+  'jsx',
+  'ts',
+  'mts',
+  'cts',
+  'tsx',
+  'py',
+  'pyi',
+  'rb',
+  'php',
+  'go',
+  'rs',
+  'java',
+  'kt',
+  'kts',
+  'scala',
+  'swift',
+  'c',
+  'h',
+  'cc',
+  'cpp',
+  'cxx',
+  'hpp',
+  'hh',
+  'cs',
+  'm',
+  'mm',
+  'sh',
+  'bash',
+  'zsh',
+  'fish',
+  'bat',
+  'cmd',
+  'ps1',
+  'sql',
+  'graphql',
+  'gql',
+  'vue',
+  'svelte',
+  'astro',
+  'lua',
+  'pl',
+  'pm',
+  'r',
+  'dart',
+  'ex',
+  'exs',
+  'erl',
+  'hrl',
+  'clj',
+  'cljs',
+  'cljc',
+  'edn',
+  'hs',
+  'lhs',
+  'elm',
+  'ml',
+  'mli',
+  'fs',
+  'fsx',
+  'groovy',
+  'gradle',
+  'properties',
+  'tex',
+  'bib',
+  'adoc',
+  'asciidoc',
+  'org',
+  'diff',
+  'patch',
+  'svg',
+]);
+
+type MediaType = { type: string; charset: string | null };
+
+function parseMediaType(value: string): MediaType | null {
+  const [rawType, ...parameters] = value.split(';');
+  const type = rawType?.trim().toLowerCase() ?? '';
+  if (type === '') return null;
+  let charset: string | null = null;
+  for (const parameter of parameters) {
+    const equals = parameter.indexOf('=');
+    if (equals === -1) continue;
+    const name = parameter.slice(0, equals).trim().toLowerCase();
+    if (name !== 'charset') continue;
+    charset = parameter
+      .slice(equals + 1)
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .trim()
+      .toLowerCase();
+  }
+  return { type, charset };
+}
+
+function isTextMediaType({ type, charset }: MediaType): boolean {
+  if (charset !== null && !TEXT_CHARSETS.has(charset)) return false;
+  return type.startsWith('text/') || TEXT_MEDIA_TYPES.has(type);
+}
+
+function decodeUtf8(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/** Strictly decodes canonical base64 whose bytes are valid UTF-8 text without NUL bytes. */
+function decodeBase64Text(data: string): string | null {
+  if (data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return null;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data) return null;
+  return decodeUtf8(bytes);
+}
+
+function decodePercentText(encoded: string): string | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(encoded);
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0')) return null;
+  // Reject lone surrogate code units, which are not valid UTF-8.
+  if (decodeUtf8(new TextEncoder().encode(decoded)) !== decoded) return null;
+  return decoded;
+}
+
+function decodeTextBase64(data: unknown, mediaType: unknown): string | null {
+  if (typeof data !== 'string' || typeof mediaType !== 'string') return null;
+  const parsed = parseMediaType(mediaType);
+  if (!parsed || !isTextMediaType(parsed)) return null;
+  return decodeBase64Text(data);
+}
+
+function decodeDataUrl(url: string): string | null {
+  const match = /^data:([^,]*),([\s\S]*)$/i.exec(url);
+  if (!match) return null;
+  const meta = match[1] ?? '';
+  const data = match[2] ?? '';
+  const tokens = meta.split(';');
+  let mediaType = 'text/plain';
+  let start = 0;
+  if (tokens[0]?.includes('/')) {
+    mediaType = tokens[0];
+    start = 1;
+  }
+  let base64 = false;
+  const parameters: string[] = [];
+  for (const token of tokens.slice(start)) {
+    const trimmed = token.trim();
+    if (trimmed === '') continue;
+    if (trimmed.toLowerCase() === 'base64') {
+      base64 = true;
+      continue;
+    }
+    parameters.push(trimmed);
+  }
+  const parsed = parseMediaType([mediaType, ...parameters].join(';'));
+  if (!parsed || !isTextMediaType(parsed)) return null;
+  return base64 ? decodeBase64Text(data) : decodePercentText(data);
+}
+
+function fileExtension(filename: string): string | null {
+  const base = filename.split(/[\\/]/).pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return base.slice(dot + 1).toLowerCase();
+}
+
+function decodeFileData(data: string, filename: string | undefined): string | null {
+  if (/^data:/i.test(data)) return decodeDataUrl(data);
+  const extension = filename === undefined ? null : fileExtension(filename);
+  if (extension === null || !TEXT_FILE_EXTENSIONS.has(extension)) return null;
+  return decodeBase64Text(data);
+}
+
+function filePartPieces(
+  header: string,
+  file: { filename?: unknown; file_data?: unknown }
+): Piece[] {
+  const filename = typeof file.filename === 'string' ? file.filename : undefined;
+  const name = namedHeader(header, filename);
+  if (typeof file.file_data === 'string') {
+    const decoded = decodeFileData(file.file_data, filename);
+    if (decoded !== null) return [piece(name, [decoded])];
+  }
+  return [unscannable(name)];
 }
 
 type ChatContentPart =
@@ -148,7 +410,7 @@ function chatPartPieces(role: string, part: ChatContentPart): Piece[] {
     case 'input_audio':
       return [omitted(`${role} audio`)];
     case 'file':
-      return [namedFile(`${role} file`, part.file.filename)];
+      return filePartPieces(`${role} file`, part.file);
     default:
       return unrecognized(role, part);
   }
@@ -333,8 +595,13 @@ function anthropicDocumentPieces(
               part.type === 'image' ? [omitted(`${header} image`)] : []
             )),
       ];
+    case 'base64': {
+      const decoded = decodeTextBase64(source.data, source.media_type);
+      if (decoded !== null) return [piece(header, [...texts, decoded])];
+      return [piece(header, texts), unscannable(header)];
+    }
     default:
-      return [piece(header, texts), omitted(header)];
+      return [piece(header, texts), unscannable(header)];
   }
 }
 
@@ -463,7 +730,7 @@ function anthropicBlockPieces(role: string, block: AnthropicBlock): Piece[] {
     case 'image':
       return [omitted(`${role} image`)];
     case 'container_upload':
-      return [omitted(`${role} file`)];
+      return [unscannable(`${role} file`)];
     case 'redacted_thinking':
     case 'fallback':
       return [];
@@ -641,7 +908,7 @@ function responsesPartPieces(header: string, part: ResponsesMessagePart): Piece[
     case 'input_image':
       return [omitted(`${header} image`)];
     case 'input_file':
-      return [namedFile(`${header} file`, part.filename)];
+      return filePartPieces(`${header} file`, part);
     default:
       return unrecognized(header, part);
   }
@@ -805,7 +1072,9 @@ function responsesParts(body: GatewayResponsesRequest): ScanPieces {
 
 /** The media kind an inline or referenced Gemini file is, for the header of its omitted piece. */
 function geminiFileKind(mimeType: unknown): string {
-  return typeof mimeType === 'string' && mimeType.startsWith('image/') ? 'image' : 'file';
+  return typeof mimeType === 'string' && mimeType.trim().toLowerCase().startsWith('image/')
+    ? 'image'
+    : 'file';
 }
 
 function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
@@ -825,8 +1094,18 @@ function geminiPartPieces(role: string, part: GeminiPart): Piece[] {
       ),
     ];
   }
-  if (part.inlineData) return [omitted(`${role} ${geminiFileKind(part.inlineData.mimeType)}`)];
-  if (part.fileData) return [omitted(`${role} ${geminiFileKind(part.fileData.mimeType)}`)];
+  if (part.inlineData) {
+    const kind = geminiFileKind(part.inlineData.mimeType);
+    const header = `${role} ${kind}`;
+    if (kind === 'image') return [omitted(header)];
+    const decoded = decodeTextBase64(part.inlineData.data, part.inlineData.mimeType);
+    return [decoded !== null ? piece(header, [decoded]) : unscannable(header)];
+  }
+  if (part.fileData) {
+    const kind = geminiFileKind(part.fileData.mimeType);
+    const header = `${role} ${kind}`;
+    return [kind === 'image' ? omitted(header) : unscannable(header)];
+  }
   const { executableCode, codeExecutionResult } = part;
   if (typeof executableCode === 'object' && executableCode !== null && 'code' in executableCode) {
     return [piece(`${role} code`, [jsonText(executableCode.code)])];
@@ -972,8 +1251,8 @@ export function renderedSegmentLength({ header, body }: RequestSegment): number 
  * result, including parallel ones, is a segment of its own, with its verdict cached on its own.
  */
 function itemSegments(pieces: Item): RequestSegment[] {
-  const groups: { header: string; texts: string[] | null }[] = [];
-  for (const { header, texts, clientName } of pieces) {
+  const groups: { header: string; texts: string[] | null; unscannable?: true }[] = [];
+  for (const { header, texts, clientName, unscannable } of pieces) {
     const trimmed =
       texts &&
       texts.flatMap(text => {
@@ -991,10 +1270,18 @@ function itemSegments(pieces: Item): RequestSegment[] {
     if (previous?.texts && trimmed && previous.header === header) {
       for (const text of trimmed) previous.texts.push(text);
     } else {
-      groups.push({ header, texts: trimmed });
+      groups.push({
+        header,
+        texts: trimmed,
+        ...(unscannable ? { unscannable: true as const } : {}),
+      });
     }
   }
-  return groups.map(({ header, texts }) => ({ header, body: texts && joinSegments(texts) }));
+  return groups.map(({ header, texts, unscannable }) => ({
+    header,
+    body: texts && joinSegments(texts),
+    ...(unscannable ? { unscannable: true as const } : {}),
+  }));
 }
 
 /**

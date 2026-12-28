@@ -231,9 +231,11 @@ function keyedUnits(
 ): KeyedUnit[] {
   return scanUnits(segments, maxScanCharacters).map(unit => ({
     ...unit,
-    key: cache
-      ? unitVerdictCacheKey(request.organizationId, part, cache.configDigest, unit.text)
-      : null,
+    // An unscannable attachment is always rejected or allowed by policy, never cached.
+    key:
+      cache && !unit.unscannable
+        ? unitVerdictCacheKey(request.organizationId, part, cache.configDigest, unit.text)
+        : null,
   }));
 }
 
@@ -347,7 +349,7 @@ function uncachedUnits(units: LookedUpUnit[]): CallUnit[] {
   const calls = new Map<string, CallUnit>();
   units.forEach((unit, index) => {
     if (unit.verdict) return;
-    const id = unit.key ?? unit.text;
+    const id = unit.unscannable ? `unscannable:${unit.text}` : (unit.key ?? unit.text);
     const call = calls.get(id);
     if (call) call.last = index;
     else calls.set(id, { ...unit, last: index });
@@ -365,6 +367,20 @@ function newestFirst(scans: EnkryptGuardrailScan[], calls: CallUnit[]): EnkryptG
     .map((scan, index) => ({ scan, last: required(calls[index]).last }))
     .sort((a, b) => b.last - a.last)
     .map(each => each.scan);
+}
+
+/**
+ * In a blocking scan, an unscannable attachment rejects the request without calling Enkrypt, so
+ * run it before any scannable unit and save the calls that would otherwise be billed first.
+ */
+function unscannableFirst(
+  scans: EnkryptGuardrailScan[],
+  blocking: boolean
+): EnkryptGuardrailScan[] {
+  if (!blocking) return scans;
+  const unscannable = scans.filter(scan => scan.unscannable);
+  if (unscannable.length === 0) return scans;
+  return [...unscannable, ...scans.filter(scan => !scan.unscannable)];
 }
 
 /**
@@ -586,6 +602,7 @@ function callScans(
   return calls.map((call, index) => ({
     ...request,
     text: call.text,
+    ...(call.unscannable ? { unscannable: true as const } : {}),
     coverage: { ...coverage, chunk: { index, count: calls.length } },
   }));
 }
@@ -1015,7 +1032,10 @@ export async function scanRequestWithVerdictCache(
   ];
   if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
-  const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);
+  const scanOrder = unscannableFirst(
+    [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []),
+    scanKind(request.config) === 'blocking'
+  );
   const unitOfScan = new Map(plans.flatMap(plan => [...plan.unitOfScan]));
   const results = new Map<EnkryptGuardrailScan, EnkryptGuardrailScanResult | null>();
   const entries = new Map<EnkryptGuardrailScan, EnkryptVerdictCacheEntry>();

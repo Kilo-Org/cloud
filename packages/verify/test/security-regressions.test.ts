@@ -1,7 +1,30 @@
+import { generateKeyPair } from 'jose';
 import { describe, expect, it } from 'vitest';
 import { WaiterGate, handOff, newCallScope } from '../src/flight';
+import { decodeJws, verifySignature } from '../src/jws';
 import { JWKS_MAX_BODY_BYTES, JWKS_MAX_KEYS, httpJwksSource, importKeySet } from '../src/jwks';
 import { createPatResolver, type PatRecord, type SharedPatCache } from '../src/pat';
+import { signCompact } from './helpers';
+
+describe('JWS header algorithm binding', () => {
+  it('rejects a valid EdDSA signature when the header names another algorithm', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const compact = await signCompact(privateKey, { alg: 'EdDSA' }, { sub: 'user' });
+    const decoded = decodeJws(compact);
+    expect(decoded).not.toBeNull();
+    if (decoded === null) return;
+    expect(await verifySignature(publicKey, decoded)).toBe(true);
+    expect(
+      await verifySignature(publicKey, {
+        ...decoded,
+        header: { ...decoded.header, alg: 'ML-DSA-87' },
+      })
+    ).toBe(false);
+    expect(
+      await verifySignature(publicKey, { ...decoded, header: { ...decoded.header, alg: 'RS256' } })
+    ).toBe(false);
+  });
+});
 
 describe('JWKS bounds', () => {
   it('refuses a key set over the entry bound before importing any key', async () => {

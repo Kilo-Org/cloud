@@ -14,6 +14,7 @@ import {
   type SerializedList,
 } from '../revocation/entries';
 import type { FeedEntriesRead } from '../revocation/store';
+import type { UtsSigningAlg } from '../keys/ed25519';
 import { signFeedHead } from './head';
 
 /**
@@ -69,8 +70,8 @@ export const FEED_SIZE_REPORT_INTERVAL_MS = 60 * 1000;
  */
 export type SizeReport = { entries: number; listBytes: number; shardsChanged: number };
 
-/** The key a head is signed with: the feed object's current key. */
-export type HeadSigner = { kid: string; signingKey: CryptoKey };
+/** The key a head is signed with: the feed object's current key and its persisted algorithm. */
+export type HeadSigner = { kid: string; signingKey: CryptoKey; alg: UtsSigningAlg };
 
 export type SignedHead = {
   compact: string;
@@ -346,12 +347,17 @@ export class FeedLedger {
     ) {
       return { status: 'signed', head: held };
     }
-    const compact = await signFeedHead(signer.signingKey, signer.kid, {
-      iat: issuedAt,
-      list_hash: list.hash,
-      rev,
-      shards: shardHashes,
-    });
+    const compact = await signFeedHead(
+      signer.signingKey,
+      signer.kid,
+      {
+        iat: issuedAt,
+        list_hash: list.hash,
+        rev,
+        shards: shardHashes,
+      },
+      signer.alg
+    );
     const signed: SignedHead = { compact, listHash: list.hash, issuedAt, rev, shards: shardHashes };
     const latest = this.#head;
     if (latest === null || latest.issuedAt <= issuedAt) this.#head = signed;

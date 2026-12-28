@@ -18,6 +18,7 @@ import {
   ACCESS_TOKEN_TYPE,
   DPOP_ALGORITHMS,
   isAccessTokenType,
+  MlDsa87PrivateJwkSchema,
   MlDsa87PublicJwkSchema,
 } from './service-names';
 
@@ -27,8 +28,10 @@ export {
   ACCESS_TOKEN_TYPE,
   DPOP_ALGORITHMS,
   isAccessTokenType,
+  MlDsa87PrivateJwkSchema,
   MlDsa87PublicJwkSchema,
 };
+export type { MlDsa87PrivateJwk } from './service-names';
 
 /**
  * STS stops waiting for the token signer after this long and answers `unavailable`. A mint signs at

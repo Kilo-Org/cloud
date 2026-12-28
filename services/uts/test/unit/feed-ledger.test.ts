@@ -58,7 +58,7 @@ beforeAll(async () => {
     0,
     await calculateJwkThumbprint({ kty: 'OKP', crv: 'Ed25519', x: String(jwk.x) })
   );
-  signer = { kid, signingKey: pair.privateKey };
+  signer = { kid, signingKey: pair.privateKey, alg: 'EdDSA' };
   publicKey = pair.publicKey;
 });
 

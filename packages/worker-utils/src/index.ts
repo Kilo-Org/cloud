@@ -24,6 +24,9 @@ export type { SuccessResponse, ErrorResponse, ApiResponse } from './res.js';
 
 export { zodJsonValidator } from './zod-json-validator.js';
 
+export { generateMlDsa87Key } from './ml-dsa-87.js';
+export type { GeneratedMlDsa87Key } from './ml-dsa-87.js';
+
 export { formatError } from './format-error.js';
 
 export { extractBearerToken } from './extract-bearer-token.js';

@@ -260,6 +260,9 @@ export type TriggerConfigCreateInput = {
   promptTemplate: string;
   profileId?: string | null;
   bodySchema?: WebhookBodySchema | null;
+  /** Internal: registry row and creation time used to order writes for a reused trigger id. */
+  registryRowId?: string;
+  registryCreatedAtMs?: number;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
   skipIfRunning?: boolean;
@@ -274,6 +277,16 @@ export type TriggerConfigCreateInput = {
 
 /** Request payload accepted by the worker update-trigger endpoint. */
 export type TriggerConfigUpdateInput = {
+  /**
+   * Internal-only: clear creator execution when it still names this user.
+   * Trigger owners cannot change the execution identity through normal edits.
+   */
+  clearExecutionUserId?: string;
+  /**
+   * Internal-only: clear the profile when it still names this profile.
+   * Trigger owners clear profiles through `profileId` instead.
+   */
+  clearProfileId?: string;
   mode?: string;
   model?: string;
   variant?: string | null;
@@ -469,6 +482,8 @@ export function createTriggerConfigInputSchema(createCron: CronFactory) {
         .max(TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH, TRIGGER_PROMPT_TEMPLATE_MAX_LENGTH_MESSAGE),
       profileId: z.string().uuid().nullable().optional(),
       bodySchema: webhookBodySchema.nullable().optional(),
+      registryRowId: z.string().min(1).optional(),
+      registryCreatedAtMs: z.number().int().nonnegative().optional(),
       autoCommit: z.boolean().optional(),
       condenseOnComplete: z.boolean().optional(),
       skipIfRunning: z.boolean().optional(),
@@ -536,6 +551,12 @@ export function createTriggerConfigInputSchema(createCron: CronFactory) {
           message: 'kiloclawInstanceId is required for kiloclaw_chat triggers',
         });
       }
+      if ((data.registryRowId === undefined) !== (data.registryCreatedAtMs === undefined)) {
+        issues.push({
+          path: ['registryRowId'],
+          message: 'registryRowId and registryCreatedAtMs must be provided together',
+        });
+      }
 
       for (const issue of issues) {
         ctx.addIssue({
@@ -553,6 +574,8 @@ export function createTriggerConfigUpdateInputSchema(createCron: CronFactory) {
   return z
     .object({
       executionUserId: z.never().optional(),
+      clearExecutionUserId: z.string().min(1).optional(),
+      clearProfileId: z.string().uuid().optional(),
       cloudAgentSessionId: z
         .never({
           error: 'The target chat cannot be changed. Create a new trigger to use a different chat.',
@@ -602,6 +625,7 @@ export function createTriggerConfigUpdateInputSchema(createCron: CronFactory) {
 }
 
 export type TriggerUpdateCrossFieldInput = {
+  clearExecutionUserId?: string | undefined;
   sandboxAllocation?: SandboxAllocation | null | undefined;
   environmentId?: string | null | undefined;
   bodySchema?: WebhookBodySchema | null | undefined;
@@ -707,6 +731,7 @@ export function validateTriggerUpdateCrossFields(
 
   if (
     existingConfig.executionUserId &&
+    existingConfig.executionUserId !== updates.clearExecutionUserId &&
     existingConfig.activationMode !== 'scheduled' &&
     !hasWebhookAuthAfterUpdate(existingConfig, updates.webhookAuth)
   ) {

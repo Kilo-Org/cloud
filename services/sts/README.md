@@ -1051,12 +1051,11 @@ reusable workflow: the reader job lives in a file of its own, and
 callers run on `workflow_run`, `schedule` and `workflow_dispatch`, which the policy accepts under
 the D53/M112 carve-out (manager ruling M112, extending D53):
 `D53_M112_CI_BUNDLE_CARVE_OUT` in `src/policy/schema.ts` lists exactly
-`promote-vercel-deployment.yml` and `cloud-agent-sentry-sourcemaps.yml`, and admits a policy only
-when it is a `Kilo-Org/cloud` policy on `refs/heads/main`, binds a GitHub environment, names exactly
-one of those files, accepts no event beyond those three, holds at least one secret, and grants no
-token, dynamic grant or environment grant. These jobs already received the same values as GitHub
-secrets on the same triggers; the environments `production` and `release` admit deployments from
-`main` only (read back 2026-11-27).
+`promote-vercel-deployment.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy on
+`refs/heads/main`, binds a GitHub environment, names that file, accepts no event beyond those
+three, holds at least one secret, and grants no token, dynamic grant or environment grant. These
+jobs already received the same values as GitHub secrets on the same triggers; the environments
+`production` and `release` admit deployments from `main` only (read back 2026-11-27).
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 

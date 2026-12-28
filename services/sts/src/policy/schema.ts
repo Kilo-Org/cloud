@@ -378,7 +378,6 @@ export const D53_M112_CI_BUNDLE_CARVE_OUT = {
   ...KILO_ORG_CLOUD_REPOSITORY,
   jobWorkflowRefs: [
     'Kilo-Org/cloud/.github/workflows/promote-vercel-deployment.yml@refs/heads/main',
-    'Kilo-Org/cloud/.github/workflows/cloud-agent-sentry-sourcemaps.yml@refs/heads/main',
   ],
 } as const;
 

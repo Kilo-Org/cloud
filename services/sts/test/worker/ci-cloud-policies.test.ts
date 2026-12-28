@@ -54,7 +54,7 @@ const EXPECTED: Expected[] = [
     events: ['schedule', 'workflow_dispatch'],
     secrets: ['SENTRY_AUTH_TOKEN'],
     callers: ['deploy-production.yml', 'worker-version-deploy.yml', 'deploy-workers.yml'],
-    carveOut: true,
+    carveOut: false,
   },
   {
     workload: 'ci-kilo-mcp-release',

@@ -106,10 +106,16 @@ export {
   ExtractionResultSchema,
   SUBMIT_EXTRACTION_TOOL,
   buildExtractionPrompt,
+  canAutoDismissExtraction,
   createFallbackExtraction,
+  enforceExtractionGuardrails,
   parseExtractionResult,
 } from './security-finding-extraction';
-export type { ExtractionFindingInput, ExtractionResult } from './security-finding-extraction';
+export type {
+  ExtractionFindingInput,
+  ExtractionGuardrailFinding,
+  ExtractionResult,
+} from './security-finding-extraction';
 export {
   SUBMIT_TRIAGE_TOOL,
   TRIAGE_SERVICE_USER_AGENT,

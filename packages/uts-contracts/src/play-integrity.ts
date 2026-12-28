@@ -74,3 +74,149 @@ export const ServiceAccountKeySchema = z
     privateKeyPem: key.private_key,
     ...(key.token_uri ? { tokenUri: key.token_uri } : {}),
   }));
+
+/** Each way a Play Integrity verdict can be refused, shared by every verifier. */
+export const PLAY_INTEGRITY_REFUSAL_REASONS = [
+  'request_hash_mismatch',
+  'package_mismatch',
+  'stale',
+  'app_not_recognized',
+  'certificate_mismatch',
+  'device_integrity',
+] as const;
+export type PlayRefusal = (typeof PLAY_INTEGRITY_REFUSAL_REASONS)[number];
+
+/** Canonical verification failures before an admission layer maps them to its own codes. */
+export const PLAY_INTEGRITY_VERIFICATION_ERRORS = [
+  'INVALID_TOKEN',
+  'STALE',
+  'DEVICE_NOT_RECOGNIZED',
+  'APP_NOT_RECOGNIZED',
+  'NONCE_MISMATCH',
+  'PACKAGE_MISMATCH',
+  'CERT_DIGEST_MISMATCH',
+] as const;
+export type PlayIntegrityVerificationError = (typeof PLAY_INTEGRITY_VERIFICATION_ERRORS)[number];
+
+/** How old a verdict may be, and how far ahead of this clock. */
+export const PLAY_INTEGRITY_VERDICT_MAX_AGE_MS = 5 * 60 * 1000;
+export const PLAY_INTEGRITY_VERDICT_MAX_SKEW_MS = 60 * 1000;
+
+/** The loose envelope Google's `decodeIntegrityToken` answer arrives in. */
+export const PlayIntegrityDecodeResponseSchema = z.looseObject({
+  tokenPayloadExternal: z.unknown(),
+});
+
+/** The raw payload as Google's JSON carries it (`timestampMillis` a decimal string). */
+export const PlayIntegrityRawTokenPayloadSchema = z.looseObject({
+  requestDetails: z.looseObject({
+    requestPackageName: z.string(),
+    requestHash: z.string().optional(),
+    nonce: z.string().optional(),
+    timestampMillis: z.string().regex(/^[0-9]{1,16}$/),
+  }),
+  appIntegrity: z.looseObject({
+    appRecognitionVerdict: z.string(),
+    packageName: z.string().optional(),
+    certificateSha256Digest: z.array(z.string()).optional(),
+  }),
+  deviceIntegrity: z
+    .looseObject({
+      deviceRecognitionVerdict: z.array(z.string()).optional(),
+    })
+    .optional(),
+  accountDetails: z
+    .looseObject({
+      appLicensingVerdict: z.string().optional(),
+    })
+    .optional(),
+});
+export type PlayIntegrityRawTokenPayload = z.output<typeof PlayIntegrityRawTokenPayloadSchema>;
+
+/** The decoded payload with `timestampMillis` parsed for freshness checks. */
+export const PlayIntegrityTokenPayloadSchema = PlayIntegrityRawTokenPayloadSchema.transform(
+  raw => ({
+    ...raw,
+    requestDetails: {
+      ...raw.requestDetails,
+      timestampMillis: Number(raw.requestDetails.timestampMillis),
+    },
+  })
+);
+export type PlayVerdict = z.output<typeof PlayIntegrityTokenPayloadSchema>;
+
+/** True when the verdict timestamp is within the allowed age and clock skew. */
+export function isPlayIntegrityVerdictFresh(timestampMillis: number, nowMs: number): boolean {
+  const age = nowMs - timestampMillis;
+  return (
+    Number.isFinite(age) &&
+    age <= PLAY_INTEGRITY_VERDICT_MAX_AGE_MS &&
+    age >= -PLAY_INTEGRITY_VERDICT_MAX_SKEW_MS
+  );
+}
+
+const PLAY_INTEGRITY_HEX = /^[0-9a-fA-F]{64}$/;
+const PLAY_INTEGRITY_BASE64 = /^[A-Za-z0-9_+/-]{43}=?$/;
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = '';
+  for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+  return hex;
+}
+
+/**
+ * A SHA-256 digest as configured or as Google sends it: 64 hex digits (with or without colons, as
+ * the Play Console shows them) or base64/base64url (with or without padding). Null for anything
+ * that is not 32 bytes. Uses only runtime-portable globals.
+ */
+export function parsePlayIntegrityCertificateDigest(value: string): Uint8Array | null {
+  const trimmed = value.trim();
+  const hex = trimmed.replaceAll(':', '');
+  if (PLAY_INTEGRITY_HEX.test(hex)) {
+    const bytes = new Uint8Array(32);
+    for (let index = 0; index < 32; index += 1) {
+      bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
+    }
+    return bytes;
+  }
+  if (!PLAY_INTEGRITY_BASE64.test(trimmed)) return null;
+  const normalized = trimmed.replaceAll('-', '+').replaceAll('_', '/').replace(/=+$/, '');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    if (binary.length !== 32) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) {
+      bytes[index] = binary.charCodeAt(index);
+    }
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalDigestHex(value: string | Uint8Array): string | null {
+  if (typeof value === 'string') {
+    const parsed = parsePlayIntegrityCertificateDigest(value);
+    return parsed === null ? null : bytesToHex(parsed);
+  }
+  return value.length === 32 ? bytesToHex(value) : null;
+}
+
+/** Whether any present certificate digest canonically equals any accepted 32-byte digest. */
+export function certificateDigestsMatch(
+  present: readonly (string | Uint8Array)[],
+  accepted: readonly (string | Uint8Array)[]
+): boolean {
+  const acceptedHex = new Set<string>();
+  for (const value of accepted) {
+    const hex = canonicalDigestHex(value);
+    if (hex !== null) acceptedHex.add(hex);
+  }
+  if (acceptedHex.size === 0) return false;
+  for (const value of present) {
+    const hex = canonicalDigestHex(value);
+    if (hex !== null && acceptedHex.has(hex)) return true;
+  }
+  return false;
+}

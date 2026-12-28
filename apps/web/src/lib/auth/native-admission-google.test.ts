@@ -25,12 +25,15 @@ import {
 
 const GCP_ACCOUNT_TYPE = 'service_account';
 const testHexId = (byte: number) => Buffer.alloc(20, byte).toString('hex');
+const VALID_CERT_DIGEST = 'ab'.repeat(32);
+const OTHER_CERT_DIGEST = 'cd'.repeat(32);
+const freshTimestamp = () => String(Date.now());
 
 // Values are read lazily (via getters) so tests can vary the configuration.
 const mockConfig = {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME: 'com.kilocode.kiloapp',
   GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: '',
-  GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS: 'test-cert-digest',
+  GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS: VALID_CERT_DIGEST,
 };
 
 const mockGetEnvVariable = jestGlobal.fn((name: string) =>
@@ -329,10 +332,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             nonce: expectedNonce,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: {
@@ -375,10 +379,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: expectedHash,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -389,6 +394,86 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
 
     expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+  });
+
+  test.each([
+    ['over five minutes old', Date.now() - 6 * 60_000],
+    ['more than a minute in the future', Date.now() + 2 * 60_000],
+  ])('refuses a verdict %s as an invalid token', async (_name, timestampMillis) => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ access_token: 'test-access-token' }),
+    });
+    const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        tokenPayloadExternal: {
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: String(timestampMillis),
+          },
+          appIntegrity: {
+            appRecognitionVerdict: 'PLAY_RECOGNIZED',
+            certificateSha256Digest: [VALID_CERT_DIGEST],
+            packageName: 'com.kilocode.kiloapp',
+          },
+          deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+        },
+      }),
+    });
+
+    const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'INVALID_TOKEN',
+      diagnostics: {
+        appRecognition: 'play_recognized',
+        certificatePresent: true,
+        deviceIntegrity: 'meets_device_integrity',
+      },
+    });
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('matches certificate digests canonically across encodings', async () => {
+    const configured = mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
+    try {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = VALID_CERT_DIGEST.toUpperCase()
+        .match(/../g)!
+        .join(':');
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'test-access-token' }),
+      });
+      const requestHash = createHash('sha256').update('challenge-value').digest('base64');
+      const base64urlDigest = Buffer.from(VALID_CERT_DIGEST, 'hex').toString('base64url');
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          tokenPayloadExternal: {
+            requestDetails: {
+              requestPackageName: 'com.kilocode.kiloapp',
+              requestHash,
+              timestampMillis: freshTimestamp(),
+            },
+            appIntegrity: {
+              appRecognitionVerdict: 'PLAY_RECOGNIZED',
+              certificateSha256Digest: [base64urlDigest],
+              packageName: 'com.kilocode.kiloapp',
+            },
+            deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
+          },
+        }),
+      });
+
+      const result = await verifyPlayIntegrity('test-integrity-token', 'challenge-value');
+      expect(result).toEqual({ ok: true, packageName: 'com.kilocode.kiloapp' });
+    } finally {
+      mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = configured;
+    }
   });
 
   test('counts a standard request whose requestHash binds another challenge', async () => {
@@ -404,10 +489,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
           requestDetails: {
             requestPackageName: 'com.kilocode.kiloapp',
             requestHash: otherHash,
+            timestampMillis: freshTimestamp(),
           },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -445,10 +531,13 @@ describe('verifyPlayIntegrity decode endpoint', () => {
       ok: true,
       json: async () => ({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp' },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -482,7 +571,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
         },
       })
@@ -589,10 +682,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['some-other-signer-digest'],
+            certificateSha256Digest: [OTHER_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -612,7 +709,7 @@ describe('verifyPlayIntegrity decode endpoint', () => {
       },
     });
     // The digest Google returned never leaves the verifier.
-    expect(JSON.stringify(result)).not.toContain('some-other-signer-digest');
+    expect(JSON.stringify(result)).not.toContain(OTHER_CERT_DIGEST);
   });
 
   test('reports an unevaluated app with no certificate that also failed device integrity', async () => {
@@ -623,7 +720,11 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: { appRecognitionVerdict: 'UNEVALUATED' },
           deviceIntegrity: { deviceRecognitionVerdict: [] },
         },
@@ -649,10 +750,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'UNRECOGNIZED_VERSION',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_VIRTUAL_INTEGRITY'] },
@@ -679,10 +784,14 @@ describe('verifyPlayIntegrity decode endpoint', () => {
     mockFetch.mockResolvedValueOnce(
       Response.json({
         tokenPayloadExternal: {
-          requestDetails: { requestPackageName: 'com.kilocode.kiloapp', requestHash },
+          requestDetails: {
+            requestPackageName: 'com.kilocode.kiloapp',
+            requestHash,
+            timestampMillis: freshTimestamp(),
+          },
           appIntegrity: {
             appRecognitionVerdict: 'PLAY_RECOGNIZED',
-            certificateSha256Digest: ['test-cert-digest'],
+            certificateSha256Digest: [VALID_CERT_DIGEST],
             packageName: 'com.kilocode.kiloapp',
           },
           deviceIntegrity: { deviceRecognitionVerdict: ['SOME_FUTURE_LABEL'] },
@@ -717,10 +826,11 @@ function verdictWithAppVerdict(appRecognitionVerdict: string) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict,
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },
@@ -741,10 +851,11 @@ function verdictWithDeviceVerdicts(deviceRecognitionVerdict: string[]) {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: createHash('sha256').update('challenge-value', 'utf8').digest('base64'),
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict },
@@ -787,10 +898,11 @@ describe('verifyPlayIntegrity access token cache', () => {
         requestDetails: {
           requestPackageName: 'com.kilocode.kiloapp',
           requestHash: hash,
+          timestampMillis: freshTimestamp(),
         },
         appIntegrity: {
           appRecognitionVerdict: 'PLAY_RECOGNIZED',
-          certificateSha256Digest: ['test-cert-digest'],
+          certificateSha256Digest: [VALID_CERT_DIGEST],
           packageName: 'com.kilocode.kiloapp',
         },
         deviceIntegrity: { deviceRecognitionVerdict: ['MEETS_DEVICE_INTEGRITY'] },

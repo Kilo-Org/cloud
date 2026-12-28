@@ -3125,13 +3125,13 @@ test('the cloud-agent-sdk runtime probe skips test, fixture and config files and
     git('commit', '-q', '--allow-empty', '-m', message);
     return git('rev-parse', 'HEAD');
   };
-  const runProbe = baseSha => {
+  const runProbe = (baseSha, extraEnv = {}) => {
     const output = join(work, 'output');
     writeFileSync(output, '');
     const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], {
       cwd: work,
       encoding: 'utf8',
-      env: { ...process.env, BASE_SHA: baseSha, GITHUB_OUTPUT: output },
+      env: { ...process.env, ...extraEnv, BASE_SHA: baseSha, GITHUB_OUTPUT: output },
     });
     assert.equal(result.status, 0, result.stderr);
     return readFileSync(output, 'utf8').trim();
@@ -3205,7 +3205,36 @@ test('the cloud-agent-sdk runtime probe skips test, fixture and config files and
     env: { ...process.env, BASE_SHA: base, GITHUB_OUTPUT: output },
   });
   assert.equal(failed.status, 0, failed.stderr);
-  assert.equal(readFileSync(output, 'utf8').trim(), 'runtime=true', 'a failing diff fails closed');
+  assert.equal(
+    readFileSync(output, 'utf8').trim(),
+    'runtime=true',
+    'a non-git directory fails closed'
+  );
+
+  // The outsideRepo case exits at the cat-file guard, so it cannot cover the
+  // failing-diff fallback. Stub git in a valid repo: cat-file delegates to
+  // real git (and succeeds for HEAD), while diff exits 1. A successful diff
+  // against HEAD would report runtime=false, so runtime=true can only come
+  // from the failing-diff fallback.
+  const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' });
+  assert.equal(realGit.status, 0, realGit.stderr);
+  const stubBin = join(work, 'stub-bin');
+  mkdirSync(stubBin);
+  writeFileSync(
+    join(stubBin, 'git'),
+    [
+      '#!/bin/sh',
+      'if [ "$1" = "diff" ]; then exit 1; fi',
+      `exec "${realGit.stdout.trim()}" "$@"`,
+      '',
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  assert.equal(
+    runProbe(git('rev-parse', 'HEAD'), { PATH: `${stubBin}:${process.env.PATH}` }),
+    'runtime=true',
+    'a failing diff fails closed'
+  );
 });
 
 test('the extension explicit filter uses the resolved merge group base', () => {

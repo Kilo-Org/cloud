@@ -684,6 +684,92 @@ describe('published OpenAPI procedures', () => {
   });
 });
 
+describe('mobile organization usage-details and Kilo Pass procedures', () => {
+  const signedOrganizationId = '11111111-1111-4111-8111-111111111111';
+
+  test.each([
+    ['organizations.usageDetails.getFeatureAdoption', KILO_API_UTS_SCOPES.organizationsRead],
+    ['organizations.usageDetails.getAIAdoptionTimeseries', KILO_API_UTS_SCOPES.organizationsRead],
+  ] as const)('%s takes organizations.read bound to the signed organization', (path, scope) => {
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('query', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      organizationId: signedOrganizationId,
+    });
+    // A personal grant carries no signed organization and reaches the procedure's own
+    // membership check without an organization claim in the policy.
+    expect(kiloApiUtsProcedurePolicy(calls('query', path))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+    });
+  });
+
+  test('organizations.kiloPass.detail takes organizations.billing.read like summary', () => {
+    const scope = KILO_API_UTS_SCOPES.organizationsBillingRead;
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['organizations.kiloPass.detail']).toBe(scope);
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['organizations.kiloPass.summary']).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'organizations.kiloPass.detail'))).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+    });
+    // detail is not target-bound (matching summary), so a signed organization adds no
+    // policy claim; the billing-role middleware still compares any signed target.
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('query', 'organizations.kiloPass.detail'),
+        null,
+        signedOrganizationId
+      )
+    ).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+    });
+  });
+
+  test.each([
+    'organizations.kiloPass.cancel',
+    'organizations.kiloPass.resume',
+    'organizations.kiloPass.retryRun',
+  ] as const)('%s takes organizations.billing.write bound to the signed organization', path => {
+    const scope = KILO_API_UTS_SCOPES.organizationsBillingWrite;
+    expect(utsScopeEntry(scope)?.allowedClients).toContain('kilo-mobile');
+    expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBe(scope);
+    expect(kiloApiUtsProcedurePolicy(calls('mutation', path), null, signedOrganizationId)).toEqual({
+      scope,
+      allowedClients: utsScopeEntry(scope)?.allowedClients,
+      requiresSession: true,
+      organizationId: signedOrganizationId,
+    });
+  });
+
+  test('a Kilo Pass read batched with a write needs more than one scope', () => {
+    expect(
+      kiloApiUtsProcedurePolicy(
+        calls('mutation', 'organizations.kiloPass.detail', 'organizations.kiloPass.cancel')
+      )
+    ).toBe(KILO_API_UTS_MIXED_SCOPES);
+  });
+
+  test('usage-details procedures without a scope stay unlisted for UTS', () => {
+    for (const path of [
+      'organizations.usageDetails.getRecommendations',
+      'organizations.usageDetails.dismissRecommendation',
+      'organizations.usageDetails.restoreRecommendation',
+      'organizations.kiloPass.createCheckout',
+    ]) {
+      expect(KILO_API_UTS_PROCEDURE_SCOPES[path]).toBeUndefined();
+    }
+    expect(
+      kiloApiUtsProcedurePolicy(calls('query', 'organizations.usageDetails.getRecommendations'))
+    ).toBeUndefined();
+  });
+});
+
 describe('policy table against the router', () => {
   const leaves = new Map(collectCatalogLeaves(rootRouter).map(leaf => [leaf.path, leaf]));
   test.each(Object.entries(FIRST_PARTY_UTS_PROCEDURES))(

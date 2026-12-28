@@ -2622,7 +2622,11 @@
         "header": "Otsikko",
         "question": "Kysymys",
         "options": "Vaihtoehdot"
-      }
+      },
+      "loadingFullOutput": "Näytetään esikatselu. Ladataan koko tulostetta…",
+      "outputLoadFailed": "Koko tulostetta ei voitu ladata. Näytetään esikatselu.",
+      "outputTooLarge": "Koko tuloste on liian suuri näytettäväksi tässä. Näytetään esikatselu.",
+      "outputUnavailable": "Koko tuloste ei ole enää saatavilla. Näytetään esikatselu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."

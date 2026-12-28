@@ -2622,7 +2622,11 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "loadingFullOutput": "ቅድመ እይታ በማሳየት ላይ። ሙሉ ውጤቱን በመጫን ላይ…",
+      "outputLoadFailed": "ሙሉ ውጤቱን መጫን አልተቻለም። ቅድመ እይታ በማሳየት ላይ።",
+      "outputTooLarge": "ሙሉ ውጤቱ እዚህ ለማሳየት በጣም ትልቅ ነው። ቅድመ እይታ በማሳየት ላይ።",
+      "outputUnavailable": "ሙሉ ውጤቱ ከእንግዲህ አይገኝም። ቅድመ እይታ በማሳየት ላይ።"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"

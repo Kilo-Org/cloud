@@ -2622,7 +2622,11 @@
         "header": "Kanun",
         "question": "Tambaya",
         "options": "Zaɓuɓɓuka"
-      }
+      },
+      "loadingFullOutput": "Ana nuna samfoti. Ana loda cikakkiyar fitarwa…",
+      "outputLoadFailed": "An kasa loda cikakkiyar fitarwa. Ana nuna samfoti.",
+      "outputTooLarge": "Cikakkiyar fitarwa ta yi girma don nunawa a nan. Ana nuna samfoti.",
+      "outputUnavailable": "Cikakkiyar fitarwa ba ta sake samuwa ba. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."

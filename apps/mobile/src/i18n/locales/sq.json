@@ -2622,7 +2622,11 @@
         "header": "Titulli",
         "question": "Pyetja",
         "options": "Opsionet"
-      }
+      },
+      "loadingFullOutput": "Po shfaqet një pamje paraprake. Duke ngarkuar daljen e plotë…",
+      "outputLoadFailed": "Nuk u ngarkua dalja e plotë. Po shfaqet një pamje paraprake.",
+      "outputTooLarge": "Dalja e plotë është shumë e madhe për t'u shfaqur këtu. Po shfaqet një pamje paraprake.",
+      "outputUnavailable": "Dalja e plotë nuk është më e disponueshme. Po shfaqet një pamje paraprake."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nuk u shfaq përmbajtja."

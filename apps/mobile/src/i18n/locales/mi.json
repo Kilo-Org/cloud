@@ -2622,7 +2622,11 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "loadingFullOutput": "E whakaatu ana i tētahi arokite. Kei te uta i te putanga katoa…",
+      "outputLoadFailed": "Kāore i taea te uta i te putanga katoa. E whakaatu ana i tētahi arokite.",
+      "outputTooLarge": "He rahi rawa te putanga katoa hei whakaatu i konei. E whakaatu ana i tētahi arokite.",
+      "outputUnavailable": "Kāore te putanga katoa e wātea ana ināianei. E whakaatu ana i tētahi arokite."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"

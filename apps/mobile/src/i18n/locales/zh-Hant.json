@@ -2035,7 +2035,11 @@
         "header": "標題",
         "question": "問題",
         "options": "選項"
-      }
+      },
+      "loadingFullOutput": "目前顯示預覽。正在載入完整輸出…",
+      "outputLoadFailed": "無法載入完整輸出。目前顯示預覽。",
+      "outputTooLarge": "完整輸出過大，無法在此顯示。目前顯示預覽。",
+      "outputUnavailable": "完整輸出已無法取得。目前顯示預覽。"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"

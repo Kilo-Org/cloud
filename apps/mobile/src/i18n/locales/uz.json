@@ -2622,7 +2622,11 @@
         "header": "Sarlavha",
         "question": "Savol",
         "options": "Variantlar"
-      }
+      },
+      "loadingFullOutput": "Oldindan ko'rish ko'rsatilmoqda. To'liq chiqish yuklanmoqda…",
+      "outputLoadFailed": "To'liq chiqishni yuklab bo'lmadi. Oldindan ko'rish ko'rsatilmoqda.",
+      "outputTooLarge": "To'liq chiqishni bu yerda ko'rsatish uchun juda katta. Oldindan ko'rish ko'rsatilmoqda.",
+      "outputUnavailable": "To'liq chiqish endi mavjud emas. Oldindan ko'rish ko'rsatilmoqda."
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."

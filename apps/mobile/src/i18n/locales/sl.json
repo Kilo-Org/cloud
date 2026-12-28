@@ -2728,7 +2728,11 @@
         "header": "Naslov",
         "question": "Vprašanje",
         "options": "Možnosti"
-      }
+      },
+      "loadingFullOutput": "Prikazan je predogled. Nalaganje celotnega izhoda…",
+      "outputLoadFailed": "Celotnega izhoda ni bilo mogoče naložiti. Prikazan je predogled.",
+      "outputTooLarge": "Celoten izhod je prevelik za prikaz tukaj. Prikazan je predogled.",
+      "outputUnavailable": "Celoten izhod ni več na voljo. Prikazan je predogled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."

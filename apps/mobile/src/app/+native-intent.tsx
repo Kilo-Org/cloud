@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- dev redirects accumulate one branch per product fixture */
 import { getShareExtensionKey } from 'expo-share-intent';
 
 import { agentChatPickerFixtureRoute } from '@/lib/agent-chat-picker-fixture';
@@ -180,6 +181,18 @@ export function redirectSystemPath({
     const partDetailFixture = /(?:^|\/)dev\/part-detail-transition-fixture\/?(\?.*)?$/.exec(path);
     if (partDetailFixture) {
       return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
+    }
+    // Dev-only previewed tool detail states (`kiloapp:///dev/tool-part-detail-fixture?state=loading`,
+    // plus path-form states): the fixture renders each fixed state without a backend.
+    const toolPartDetailFixture =
+      /(?:^|\/)dev\/tool-part-detail-fixture(?:\/([^/?#]+))?\/?(\?.*)?$/.exec(path);
+    if (toolPartDetailFixture) {
+      const state = toolPartDetailFixture[1];
+      const query = toolPartDetailFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/tool-part-detail-fixture?state=${state}`;
+      }
+      return `/(auth)/tool-part-detail-fixture${query ?? ''}`;
     }
     if (/(?:^|\/)dev\/attachment-chip-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/attachment-chip-fixture';

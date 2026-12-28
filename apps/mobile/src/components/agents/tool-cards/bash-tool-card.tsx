@@ -39,7 +39,7 @@ export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
           </SelectableText>
         </View>
       ) : null}
-      {output ? <MonoScrollBlock content={output} textClassName="text-muted-foreground" /> : null}
+      {output ? <MonoScrollBlock content={output} textClassName="text-foreground" /> : null}
       <ToolErrorText error={error} />
     </View>
   );

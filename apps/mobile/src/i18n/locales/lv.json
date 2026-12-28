@@ -2675,7 +2675,11 @@
         "header": "Virsraksts",
         "question": "Jautājums",
         "options": "Iespējas"
-      }
+      },
+      "loadingFullOutput": "Tiek rādīts priekšskatījums. Notiek pilnās izvades ielāde…",
+      "outputLoadFailed": "Neizdevās ielādēt pilno izvadi. Tiek rādīts priekšskatījums.",
+      "outputTooLarge": "Pilnā izvade ir pārāk liela, lai to šeit parādītu. Tiek rādīts priekšskatījums.",
+      "outputUnavailable": "Pilnā izvade vairs nav pieejama. Tiek rādīts priekšskatījums."
     },
     "messageErrorBoundary": {
       "failedToRender": "Neizdevās attēlot saturu."

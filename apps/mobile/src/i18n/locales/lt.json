@@ -2728,7 +2728,11 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "loadingFullOutput": "Rodoma peržiūra. Įkeliama visa išvestis…",
+      "outputLoadFailed": "Nepavyko įkelti visos išvesties. Rodoma peržiūra.",
+      "outputTooLarge": "Visa išvestis per didelė, kad būtų rodoma čia. Rodoma peržiūra.",
+      "outputUnavailable": "Visa išvestis nebepasiekiama. Rodoma peržiūra."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"

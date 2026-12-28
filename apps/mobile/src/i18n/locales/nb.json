@@ -2622,7 +2622,11 @@
         "header": "Overskrift",
         "question": "Spørsmål",
         "options": "Alternativer"
-      }
+      },
+      "loadingFullOutput": "Viser en forhåndsvisning. Laster inn hele utdataen…",
+      "outputLoadFailed": "Kunne ikke laste inn hele utdataen. Viser en forhåndsvisning.",
+      "outputTooLarge": "Hele utdataen er for stor til å vises her. Viser en forhåndsvisning.",
+      "outputUnavailable": "Hele utdataen er ikke lenger tilgjengelig. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise innholdet."

@@ -2675,7 +2675,11 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Mogućnosti"
-      }
+      },
+      "loadingFullOutput": "Prikazuje se pretpregled. Učitava se cijeli izlaz…",
+      "outputLoadFailed": "Nije moguće učitati cijeli izlaz. Prikazuje se pretpregled.",
+      "outputTooLarge": "Cijeli je izlaz prevelik da bi se ovdje prikazao. Prikazuje se pretpregled.",
+      "outputUnavailable": "Cijeli izlaz više nije dostupan. Prikazuje se pretpregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspio."

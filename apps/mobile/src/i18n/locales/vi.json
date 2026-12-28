@@ -2060,7 +2060,11 @@
         "header": "Tiêu đề",
         "question": "Câu hỏi",
         "options": "Tùy chọn"
-      }
+      },
+      "loadingFullOutput": "Đang hiển thị bản xem trước. Đang tải toàn bộ đầu ra…",
+      "outputLoadFailed": "Không thể tải toàn bộ đầu ra. Đang hiển thị bản xem trước.",
+      "outputTooLarge": "Toàn bộ đầu ra quá lớn để hiển thị ở đây. Đang hiển thị bản xem trước.",
+      "outputUnavailable": "Toàn bộ đầu ra không còn khả dụng. Đang hiển thị bản xem trước."
     },
     "messageErrorBoundary": {
       "failedToRender": "Không thể hiển thị nội dung."

@@ -2034,7 +2034,11 @@
         "header": "머리글",
         "question": "질문",
         "options": "선택지"
-      }
+      },
+      "loadingFullOutput": "미리 보기를 표시하는 중입니다. 전체 출력을 불러오는 중…",
+      "outputLoadFailed": "전체 출력을 불러오지 못했습니다. 미리 보기를 표시하는 중입니다.",
+      "outputTooLarge": "전체 출력이 너무 커서 여기에 표시할 수 없습니다. 미리 보기를 표시하는 중입니다.",
+      "outputUnavailable": "전체 출력을 더 이상 사용할 수 없습니다. 미리 보기를 표시하는 중입니다."
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."

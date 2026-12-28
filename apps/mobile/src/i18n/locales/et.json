@@ -2622,7 +2622,11 @@
         "header": "Pealkiri",
         "question": "Küsimus",
         "options": "Valikud"
-      }
+      },
+      "loadingFullOutput": "Kuvatakse eelvaade. Laaditakse kogu väljundit…",
+      "outputLoadFailed": "Kogu väljundit ei õnnestunud laadida. Kuvatakse eelvaade.",
+      "outputTooLarge": "Kogu väljund on liiga suur, et seda siin näidata. Kuvatakse eelvaade.",
+      "outputUnavailable": "Kogu väljund pole enam saadaval. Kuvatakse eelvaade."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisu kuvamine ebaõnnestus."

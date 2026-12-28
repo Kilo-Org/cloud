@@ -1,4 +1,7 @@
-import { type Part } from '@kilocode/cloud-agent-sdk';
+/* eslint-disable max-lines -- previewed tool detail loading shares the sheet's modal state machine and body dispatch */
+import { type Part, type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -6,10 +9,14 @@ import { useTranslation } from 'react-i18next';
 
 import { CenteredState } from '@/components/centered-state';
 import { SheetHeader } from '@/components/sheet-header';
+import { ActivityIndicator } from '@/components/ui/activity-indicator';
+import { Button } from '@/components/ui/button';
+import { AlertCircle, AlertTriangle } from '@/components/ui/icons';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { getLanguageSnapshot } from '@/i18n';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useTranslatedToolSummary } from '@/lib/tool-summary-translation/use-translated-tool-summary';
@@ -25,10 +32,171 @@ import {
 import { isPartStreaming, isReasoningPart, isToolPart } from './part-types';
 import { useToolCardImageUri } from './tool-card-image-cache';
 import { ToolPartDetailBody } from './tool-part-detail-body';
+import {
+  deriveToolDetailView,
+  isTerminalToolDetailError,
+  removeToolDetailQueries,
+  shouldRetryToolDetail,
+  toolDetailQueryKey,
+  type ToolDetailState,
+} from './tool-part-detail-state';
+import { useToolDetailScope } from './tool-detail-scope-context';
 import { buildResultRowsModel, type ResultRowsKind } from './tool-list-model';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 import { usePartDetailAutoScroll } from './use-part-detail-auto-scroll';
 import { VanishedPartState } from './vanished-part-state';
+
+/** The reserved-height status row above a previewed tool part's body. */
+export function ToolDetailNotice({
+  state,
+  onRetry,
+}: Readonly<{ state: ToolDetailState; onRetry: () => void }>) {
+  const { t } = useTranslation();
+  const colors = useThemeColors();
+  if (state.status === 'idle' || state.status === 'complete') {
+    return null;
+  }
+  let message = t('agentChat.partDetail.outputUnavailable');
+  if (state.status === 'loading') {
+    message = t('agentChat.partDetail.loadingFullOutput');
+  } else if (state.status === 'error') {
+    message = t('agentChat.partDetail.outputLoadFailed');
+  } else if (state.reason === 'too_large') {
+    message = t('agentChat.partDetail.outputTooLarge');
+  }
+  let tileClass = 'border-info-tile-border bg-info-tile-bg';
+  let icon: ReactNode = <ActivityIndicator size="small" color={colors.info} />;
+  if (state.status === 'error') {
+    tileClass = 'border-danger-tile-border bg-danger-tile-bg';
+    icon = <AlertCircle size={16} color={colors.destructive} />;
+  } else if (state.status === 'unavailable') {
+    tileClass = 'border-warn-tile-border bg-warn-tile-bg';
+    icon =
+      state.reason === 'too_large' ? (
+        <AlertTriangle size={16} color={colors.warn} />
+      ) : (
+        <AlertCircle size={16} color={colors.warn} />
+      );
+  }
+  return (
+    <View
+      accessibilityLiveRegion="polite"
+      className={cn(
+        'min-h-11 flex-row items-center justify-between gap-2 rounded-lg border px-3 py-2',
+        tileClass
+      )}
+    >
+      <View className="min-w-0 flex-1 flex-row items-center gap-2">
+        <View className="shrink-0">{icon}</View>
+        <Text variant="caption" className="shrink text-foreground">
+          {message}
+        </Text>
+      </View>
+      {state.status === 'error' ? (
+        <Button variant="outline" size="sm" className="shrink-0" onPress={onRetry}>
+          <Text>{t('common.retry')}</Text>
+        </Button>
+      ) : null}
+    </View>
+  );
+}
+
+type PreviewToolPartDetailProps = {
+  visible: boolean;
+  preview: ToolPart;
+  revision: number;
+  imageFailed: boolean;
+  onImageError: (uri: string) => void;
+};
+
+/**
+ * Loads the complete stored call for a bounded previewed tool part while the
+ * sheet is open, keeping the preview visible until the matching detail arrives.
+ */
+function PreviewToolPartDetail({
+  visible,
+  preview,
+  revision,
+  imageFailed,
+  onImageError,
+}: Readonly<PreviewToolPartDetailProps>) {
+  const scope = useToolDetailScope();
+  const queryClient = useQueryClient();
+  const scoped = scope !== null;
+  const query = useQuery({
+    queryKey: scope
+      ? toolDetailQueryKey(scope, preview, revision)
+      : ['cloud-agent-tool-detail', 'unscoped'],
+    queryFn: async () => {
+      if (!scope) {
+        throw new Error('Tool detail scope is missing');
+      }
+      const { trpcClient } = await import('@/lib/trpc');
+      const input = {
+        sessionId: scope.cloudAgentSessionId,
+        kiloSessionId: preview.sessionID,
+        messageId: preview.messageID,
+        partId: preview.id,
+        callId: preview.callID,
+      };
+      try {
+        return scope.organizationId
+          ? await trpcClient.organizations.cloudAgentNext.getSessionToolPartDetail.query({
+              ...input,
+              organizationId: scope.organizationId,
+            })
+          : await trpcClient.cloudAgentNext.getSessionToolPartDetail.query(input);
+      } catch (error) {
+        // A denied or missing session retires every inactive detail fetched for it.
+        if (isTerminalToolDetailError(error)) {
+          removeToolDetailQueries(queryClient, preview.sessionID, 'inactive');
+        }
+        throw error;
+      }
+    },
+    enabled: visible && scoped,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
+    retry: shouldRetryToolDetail,
+  });
+  const { status, data, error } = query;
+  const view = useMemo(
+    () =>
+      deriveToolDetailView({
+        preview,
+        revision,
+        requested: visible,
+        scoped,
+        query: { status, data, error },
+      }),
+    [preview, revision, visible, scoped, status, data, error]
+  );
+  const { refetch } = query;
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
+  const effective = view.part;
+  const resultKind: ResultRowsKind | null =
+    effective.tool === 'glob' || effective.tool === 'grep' || effective.tool === 'list'
+      ? effective.tool
+      : null;
+  const resultOutput = effective.state.status === 'completed' ? effective.state.output : undefined;
+  const resultModel = useMemo(
+    () => (resultKind && resultOutput ? buildResultRowsModel(resultOutput, resultKind) : undefined),
+    [resultKind, resultOutput]
+  );
+  return (
+    <View className="gap-2">
+      <ToolDetailNotice state={view.state} onRetry={retry} />
+      <ToolPartDetailBody
+        part={effective}
+        resultModel={resultModel}
+        imageFailed={imageFailed}
+        onImageError={onImageError}
+      />
+    </View>
+  );
+}
 
 type PartDetailSheetProps = {
   visible: boolean;
@@ -141,13 +309,26 @@ export function PartDetailSheet({
   const attachmentUri = useToolCardImageUri(part?.id ?? '', !untrusted);
   const imageFailed =
     failedImage !== null && failedImage.partId === part?.id && failedImage.uri === attachmentUri;
+  const previewMarker = part !== null && isToolPart(part) ? readToolDetailMarker(part) : undefined;
   const centered =
     part !== null &&
+    previewMarker === undefined &&
     shouldCenterPartDetail(part, attachmentUri !== undefined, { imageFailed, resultModel });
-  const content =
-    part === null ? null : (
-      <MonoScrollSheetProvider value={sheetContext}>
-        {isToolPart(part) ? (
+  let toolBody: ReactNode = null;
+  if (part !== null) {
+    if (isToolPart(part)) {
+      toolBody =
+        previewMarker !== undefined ? (
+          <PreviewToolPartDetail
+            visible={visible}
+            preview={part}
+            revision={previewMarker.revision}
+            imageFailed={imageFailed}
+            onImageError={uri => {
+              setFailedImage({ partId: part.id, uri });
+            }}
+          />
+        ) : (
           <ToolPartDetailBody
             part={part}
             resultModel={resultModel}
@@ -156,10 +337,14 @@ export function PartDetailSheet({
               setFailedImage({ partId: part.id, uri });
             }}
           />
-        ) : (
-          renderPartContent(part)
-        )}
-      </MonoScrollSheetProvider>
+        );
+    } else {
+      toolBody = renderPartContent(part);
+    }
+  }
+  const content =
+    part === null ? null : (
+      <MonoScrollSheetProvider value={sheetContext}>{toolBody}</MonoScrollSheetProvider>
     );
 
   const renderBody = (): ReactNode => {

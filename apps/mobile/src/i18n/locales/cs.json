@@ -2728,7 +2728,11 @@
         "header": "Nadpis",
         "question": "Otázka",
         "options": "Možnosti"
-      }
+      },
+      "loadingFullOutput": "Zobrazuje se náhled. Načítá se celý výstup…",
+      "outputLoadFailed": "Celý výstup se nepodařilo načíst. Zobrazuje se náhled.",
+      "outputTooLarge": "Celý výstup je příliš velký, než aby se zde zobrazil. Zobrazuje se náhled.",
+      "outputUnavailable": "Celý výstup již není dostupný. Zobrazuje se náhled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah se nepodařilo zobrazit."

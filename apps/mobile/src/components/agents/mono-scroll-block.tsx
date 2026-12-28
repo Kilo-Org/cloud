@@ -19,6 +19,8 @@ import {
   resolveMonoScrollPinnedHeight,
 } from './mono-scroll-block-model';
 
+const MONO_SCROLL_DIRECTION_STYLE = { direction: 'ltr' } as const;
+
 type MonoScrollBlockProps = {
   content: string;
   /**
@@ -127,18 +129,20 @@ export function MonoScrollBlock({
     const wrapContentClasses = 'font-mono text-xs leading-[1rem]';
     return (
       <View className={containerClassName}>
-        {inTranscript ? (
-          <Text selectable={textSelectable} className={cn(wrapContentClasses, textClassName)}>
-            {displayText}
-          </Text>
-        ) : (
-          <SelectableText
-            className={cn(wrapContentClasses, textClassName)}
-            style={codeFieldTextStyle()}
-          >
-            {displayText}
-          </SelectableText>
-        )}
+        <View style={MONO_SCROLL_DIRECTION_STYLE}>
+          {inTranscript ? (
+            <Text selectable={textSelectable} className={cn(wrapContentClasses, textClassName)}>
+              {displayText}
+            </Text>
+          ) : (
+            <SelectableText
+              className={cn(wrapContentClasses, textClassName)}
+              style={codeFieldTextStyle()}
+            >
+              {displayText}
+            </SelectableText>
+          )}
+        </View>
         {isTruncated ? (
           <Text
             accessibilityLabel={t('common.contentTruncated')}
@@ -154,30 +158,33 @@ export function MonoScrollBlock({
 
   return (
     <View className={containerClassName}>
-      <ScrollView
-        {...MONO_SCROLL_VIEW_PROPS}
-        // Explicit height from measured content — see component doc.
-        // eslint-disable-next-line react-native/no-inline-styles -- measured height cannot be a Tailwind class
-        style={contentHeight === undefined ? undefined : { height: contentHeight }}
-      >
-        {inTranscript ? (
-          <Text
-            selectable={textSelectable}
-            onLayout={handleContentLayout}
-            className={cn(contentClasses, textClassName)}
-          >
-            {displayText}
-          </Text>
-        ) : (
-          <SelectableText
-            onLayout={handleContentLayout}
-            className={cn(contentClasses, textClassName)}
-            style={codeFieldTextStyle()}
-          >
-            {displayText}
-          </SelectableText>
-        )}
-      </ScrollView>
+      <View style={MONO_SCROLL_DIRECTION_STYLE}>
+        <ScrollView
+          {...MONO_SCROLL_VIEW_PROPS}
+          contentContainerStyle={MONO_SCROLL_DIRECTION_STYLE}
+          // Explicit height from measured content — see component doc.
+          // eslint-disable-next-line react-native/no-inline-styles -- measured height cannot be a Tailwind class
+          style={contentHeight === undefined ? undefined : { height: contentHeight }}
+        >
+          {inTranscript ? (
+            <Text
+              selectable={textSelectable}
+              onLayout={handleContentLayout}
+              className={cn(contentClasses, textClassName)}
+            >
+              {displayText}
+            </Text>
+          ) : (
+            <SelectableText
+              onLayout={handleContentLayout}
+              className={cn(contentClasses, textClassName)}
+              style={codeFieldTextStyle()}
+            >
+              {displayText}
+            </SelectableText>
+          )}
+        </ScrollView>
+      </View>
       {isTruncated ? (
         <Text
           accessibilityLabel={t('common.contentTruncated')}

@@ -2834,7 +2834,11 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "loadingFullOutput": "Yn dangos rhagolwg. Yn llwytho'r allbwn llawn…",
+      "outputLoadFailed": "Methu llwytho'r allbwn llawn. Yn dangos rhagolwg.",
+      "outputTooLarge": "Mae'r allbwn llawn yn rhy fawr i'w ddangos yma. Yn dangos rhagolwg.",
+      "outputUnavailable": "Nid yw'r allbwn llawn ar gael mwyach. Yn dangos rhagolwg."
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."

@@ -2675,7 +2675,11 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se ceo izlaz…",
+      "outputLoadFailed": "Učitavanje celog izlaza nije uspelo. Prikazuje se pregled.",
+      "outputTooLarge": "Ceo izlaz je prevelik da bi se ovde prikazao. Prikazuje se pregled.",
+      "outputUnavailable": "Ceo izlaz više nije dostupan. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Prikaz sadržaja nije uspeo."

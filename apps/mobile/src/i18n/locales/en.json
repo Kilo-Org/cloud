@@ -2716,6 +2716,10 @@
     "partDetail": {
       "detailsUnavailable": "Details unavailable",
       "detailsUnavailableDescription": "This item is no longer in the session.",
+      "loadingFullOutput": "Showing a preview. Loading the full output…",
+      "outputLoadFailed": "Couldn’t load the full output. Showing a preview.",
+      "outputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "outputUnavailable": "The full output is no longer available. Showing a preview.",
       "textDisplay": "Text display",
       "thinking": "Thinking",
       "thought": "Thought",

@@ -2622,7 +2622,11 @@
         "header": "Mataduree",
         "question": "Gaaffii",
         "options": "Filannoo"
-      }
+      },
+      "loadingFullOutput": "Ilaalcha duraa agarsiisaa jira. Bu'aa guutuu fe'aa jira…",
+      "outputLoadFailed": "Bu'aa guutuu fe'uu hin danda'amne. Ilaalcha duraa agarsiisaa jira.",
+      "outputTooLarge": "Bu'aan guutuun asitti agarsiisuuf baay'ee guddaa dha. Ilaalcha duraa agarsiisaa jira.",
+      "outputUnavailable": "Bu'aan guutuun amma hin argamu. Ilaalcha duraa agarsiisaa jira."
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."

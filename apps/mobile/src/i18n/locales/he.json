@@ -2087,7 +2087,11 @@
         "header": "כותרת",
         "question": "שאלה",
         "options": "אפשרויות"
-      }
+      },
+      "loadingFullOutput": "מציג תצוגה מקדימה. טוען את הפלט המלא…",
+      "outputLoadFailed": "לא ניתן היה לטעון את הפלט המלא. מציג תצוגה מקדימה.",
+      "outputTooLarge": "הפלט המלא גדול מדי מכדי להציג כאן. מציג תצוגה מקדימה.",
+      "outputUnavailable": "הפלט המלא כבר אינו זמין. מציג תצוגה מקדימה."
     },
     "messageErrorBoundary": {
       "failedToRender": "לא ניתן היה להציג את התוכן."

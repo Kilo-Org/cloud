@@ -2622,7 +2622,11 @@
         "header": "Fyrirsögn",
         "question": "Spurning",
         "options": "Valkostir"
-      }
+      },
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "outputLoadFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun.",
+      "outputTooLarge": "Úttakið í heild er of stórt til að sýna hér. Sýnir forskoðun.",
+      "outputUnavailable": "Úttakið í heild er ekki lengur tiltækt. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."

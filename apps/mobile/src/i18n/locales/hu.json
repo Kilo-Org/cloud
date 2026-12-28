@@ -2622,7 +2622,11 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "loadingFullOutput": "Előnézetet mutatunk. A teljes kimenet betöltése…",
+      "outputLoadFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézetet mutatunk.",
+      "outputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenítsük. Előnézetet mutatunk.",
+      "outputUnavailable": "A teljes kimenet már nem érhető el. Előnézetet mutatunk."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."

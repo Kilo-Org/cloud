@@ -2060,7 +2060,11 @@
         "header": "Başlık",
         "question": "Soru",
         "options": "Seçenekler"
-      }
+      },
+      "loadingFullOutput": "Önizleme gösteriliyor. Tam çıktı yükleniyor…",
+      "outputLoadFailed": "Tam çıktı yüklenemedi. Önizleme gösteriliyor.",
+      "outputTooLarge": "Tam çıktı burada gösterilemeyecek kadar büyük. Önizleme gösteriliyor.",
+      "outputUnavailable": "Tam çıktı artık kullanılamıyor. Önizleme gösteriliyor."
     },
     "messageErrorBoundary": {
       "failedToRender": "İçerik görüntülenemedi."

@@ -2622,7 +2622,11 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "loadingFullOutput": "Viser en forhåndsvisning. Indlæser det fulde output…",
+      "outputLoadFailed": "Kunne ikke indlæse det fulde output. Viser en forhåndsvisning.",
+      "outputTooLarge": "Det fulde output er for stort til at vise her. Viser en forhåndsvisning.",
+      "outputUnavailable": "Det fulde output er ikke længere tilgængeligt. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."

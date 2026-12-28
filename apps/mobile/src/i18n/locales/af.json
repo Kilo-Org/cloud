@@ -2622,7 +2622,11 @@
         "header": "Opskrif",
         "question": "Vraag",
         "options": "Keuses"
-      }
+      },
+      "loadingFullOutput": "Voorskou word gewys. Besig om die volledige uitset te laai…",
+      "outputLoadFailed": "Kon nie die volledige uitset laai nie. Voorskou word gewys.",
+      "outputTooLarge": "Die volledige uitset is te groot om hier te wys. Voorskou word gewys.",
+      "outputUnavailable": "Die volledige uitset is nie meer beskikbaar nie. Voorskou word gewys."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."

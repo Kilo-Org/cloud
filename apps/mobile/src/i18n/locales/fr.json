@@ -1979,7 +1979,11 @@
         "header": "En-tête",
         "question": "Question",
         "options": "Options"
-      }
+      },
+      "loadingFullOutput": "Aperçu affiché. Chargement de la sortie complète…",
+      "outputLoadFailed": "Impossible de charger la sortie complète. Aperçu affiché.",
+      "outputTooLarge": "La sortie complète est trop volumineuse pour être affichée ici. Aperçu affiché.",
+      "outputUnavailable": "La sortie complète n’est plus disponible. Aperçu affiché."
     },
     "messageErrorBoundary": {
       "failedToRender": "Impossible d'afficher le contenu"

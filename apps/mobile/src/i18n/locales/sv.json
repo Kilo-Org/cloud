@@ -2622,7 +2622,11 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "loadingFullOutput": "Visar en förhandsvisning. Läser in hela utdatan…",
+      "outputLoadFailed": "Det gick inte att läsa in hela utdatan. Visar en förhandsvisning.",
+      "outputTooLarge": "Hela utdatan är för stor för att visas här. Visar en förhandsvisning.",
+      "outputUnavailable": "Hela utdatan är inte längre tillgänglig. Visar en förhandsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."

@@ -2622,7 +2622,11 @@
         "header": "Encabezamento",
         "question": "Pregunta",
         "options": "Opcións"
-      }
+      },
+      "loadingFullOutput": "Amosando unha vista previa. Cargando a saída completa…",
+      "outputLoadFailed": "Non se puido cargar a saída completa. Amosando unha vista previa.",
+      "outputTooLarge": "A saída completa é demasiado grande para amosala aquí. Amosando unha vista previa.",
+      "outputUnavailable": "A saída completa xa non está dispoñible. Amosando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."

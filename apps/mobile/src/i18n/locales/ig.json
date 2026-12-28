@@ -2577,7 +2577,11 @@
         "header": "Isi okwu",
         "question": "Ajụjụ",
         "options": "Nhọrọ"
-      }
+      },
+      "loadingFullOutput": "Na-egosi nhụta mbido. Na-ebudata nsonaazụ zuru ezu…",
+      "outputLoadFailed": "Enweghị ike ibudata nsonaazụ zuru ezu. Na-egosi nhụta mbido.",
+      "outputTooLarge": "Nsonaazụ zuru ezu buru ibu nke ukwuu ka e gosi ya ebe a. Na-egosi nhụta mbido.",
+      "outputUnavailable": "Nsonaazụ zuru ezu adịkwaghị. Na-egosi nhụta mbido."
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."

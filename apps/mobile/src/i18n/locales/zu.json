@@ -2622,7 +2622,11 @@
         "header": "Isihloko",
         "question": "Umbuzo",
         "options": "Izinketho"
-      }
+      },
+      "loadingFullOutput": "Kuboniswa isiboniso sangaphambili. Kulayishwa umphumela ogcwele…",
+      "outputLoadFailed": "Asikwazanga ukulayisha umphumela ogcwele. Kuboniswa isiboniso sangaphambili.",
+      "outputTooLarge": "Umphumela ogcwele mkhulu kakhulu ukuba uboniswe lapha. Kuboniswa isiboniso sangaphambili.",
+      "outputUnavailable": "Umphumela ogcwele awusatholakali. Kuboniswa isiboniso sangaphambili."
     },
     "messageErrorBoundary": {
       "failedToRender": "Asikwazanga ukubonisa okuqukethwe."

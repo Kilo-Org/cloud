@@ -123,6 +123,17 @@ These steps are done. Do them again, in this order, only after a switch-off. The
 
 To switch creation off, remove the `production-infra-apply` clause from the `github-actions` condition (step 4); keep the environment and existing resources.
 
+## Cloudflare setting change requests (not switched on yet)
+
+This gate is prepared but **not switched on**. Every area in `infra/change-policy.json` has `"enabled": false` and no approved resources, so every real request is refused with a message that the area is not switched on. No request file exists, no apply workflow uses one, and merging a request changes nothing in Cloudflare.
+
+- One request per root lives in `infra/requests/cloudflare.json`. OpenTofu never loads it: it is not `*.auto.tfvars.json`, `terraform.tfvars` or HCL. An absent or empty file is the normal state.
+- A request names one preclassified alias, one attribute, and typed `from` and `to` values. It never names an account, provider ID, root, command or environment.
+- A request pull request edits only `infra/requests/cloudflare.json`. The credential-free `infra-plan.yml` step reads the exact regular Git blobs (`100644`) of the base and head trees, rejects symlinks, mixed controller edits, duplicate keys, control characters, oversized or deep input, a second pending request, and any value outside the trusted base revision's policy. It runs the validator from the trusted base commit and works for forks.
+- The policy format holds D1 `read_replication.mode`, Queue `settings.message_retention_period` (increase only) and `settings.delivery_delay`, plus R2 CORS, lifecycle and event notification definitions. Only D1 and Queue have request validation in this change; R2 still needs its provider resources, imports of existing rules and rule-comparison checks. Live eligibility stays empty until a target and area are independently approved.
+- The saved-plan guard has a separate change-policy mode: `node infra/scripts/check-plan-no-destroy.mjs <plan.json> --change-policy <request.json> [--policy <policy.json>]`. It accepts only one in-place `update` of the resolved object that changes exactly the requested leaf from the requested preimage to the requested value, and refuses drift, extra changes, imports, moves, replacements, malformed or empty plans and unknown or sensitive values. It is mutually exclusive with `--import-only` and `--create-only`.
+- The pull request check cannot prove that the workflow file or base policies were not changed by the pull request, that the merge queue ran the check, or that live state still matches the request. A later executor must re-run admission on the merged commit with the trusted main controller, require final-content review and approval, take a fresh plan, inspect drift and authoritative state, and refuse any changed preimage or policy before writing.
+
 ## Kilo-Org/cloud Infrastructure-to-OpenTofu Provider Map
 
 Cross-matched against `config/env/targets.yaml`, `config/env/*.yaml`, `ENVIRONMENT.md`, and `services/*/wrangler.jsonc`:

@@ -172,7 +172,13 @@ export async function runLocalFailureFlow(
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.storage.upload-failure', '14c-storage-upload-failure');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.storage.upload-failure',
+    '14c-storage-upload-failure',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -685,7 +691,13 @@ export async function runLocalFailureFlow(
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.storage.wrong-store-id', '15-storage-failure-recovery');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.storage.wrong-store-id',
+    '15-storage-failure-recovery',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -768,7 +780,13 @@ export async function runLocalFailureFlow(
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.storage.missing-config', '16-missing-config-fail-closed');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.storage.missing-config',
+    '16-missing-config-fail-closed',
+    undefined,
+    true
+  );
 
   const zId = seeded.organizations.z.id;
   const zScope = scopeForOrgId(zId);
@@ -1047,7 +1065,13 @@ export async function runLocalFailureFlow(
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.cleanup.org-deletion', '17-org-deletion-cleanup-retry');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.cleanup.org-deletion',
+    '17-org-deletion-cleanup-retry',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -1274,5 +1298,11 @@ export async function runLocalFailureFlow(
       };
     }
   );
-  await recordCaseCheckpoint(ctx, 'local.cleanup.account-deletion', '18-account-deletion-cleanup');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.cleanup.account-deletion',
+    '18-account-deletion-cleanup',
+    undefined,
+    true
+  );
 }

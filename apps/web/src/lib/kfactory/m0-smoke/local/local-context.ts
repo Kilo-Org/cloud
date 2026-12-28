@@ -47,6 +47,7 @@ export type LocalFlowContext = {
   sentinelTask?: { taskId: string; configId: string; configRevisionId: string; prompt: string };
   revocation?: LocalRevocationState;
   checkpoint?: (name: string, detail?: string) => Promise<void> | void;
+  clearScreen?: () => void;
   agent?: {
     personal?: { taskId: string; configId: string; configRevisionId: string };
     x?: { taskId: string; configId: string; configRevisionId: string };

@@ -1,8 +1,8 @@
+import { prdDrivenWorkflow } from '../../workflows.fixture';
 import type { ConfigurationRevision, TaskRead, TaskTransitionsRead } from '../api-types';
 import { assertSmoke, assertSmokeEqual } from '../runner';
 import { personalScope, type LocalFlowContext } from './local-context';
 import {
-  createSentinelConfiguration,
   createSentinelWorkspace,
   expectAuthFailure,
   expectEmptyDeniedLocal,
@@ -90,7 +90,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.infra.migrations', '00-environment-migrations');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.infra.migrations',
+    '00-environment-migrations',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -157,7 +163,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.infra.privileges', '00b-restricted-runtime-role');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.infra.privileges',
+    '00b-restricted-runtime-role',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -274,7 +286,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.infra.sentinels', '12-workspace-isolation');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.infra.sentinels',
+    '12-workspace-isolation',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -341,16 +359,21 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     },
     async () => {
       const client = smokeClientFor(ctx, ctx.tokens.a.token, personalScope, 'local-checklist');
-      const config = await createSentinelConfiguration(
-        client,
-        `SENTINEL-CHECKLIST-${env.state.runTag}`
+      const config = await client.request<{ id: string; currentRevisionId: string }>(
+        '/api/kfactory/configurations',
+        {
+          method: 'POST',
+          idempotencyKey: localKey('checklist-config'),
+          body: { workflow: prdDrivenWorkflow },
+          expectedStatus: 201,
+        }
       );
       const created = await client.request<TaskRead>('/api/kfactory/tasks', {
         method: 'POST',
         idempotencyKey: localKey('checklist-task'),
         body: {
-          configurationId: config.id,
-          configurationRevisionId: config.currentRevisionId,
+          configurationId: config.body.id,
+          configurationRevisionId: config.body.currentRevisionId,
           prompt: 'Checklist does not satisfy a dependency condition',
           units: [
             {
@@ -406,7 +429,7 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
         }
       );
       assertSmoke(preview.body.changed, 'checklist preview reported no change');
-      const applied = await client.request<TaskRead>(`/api/kfactory/tasks/${created.body.id}`, {
+      await client.request(`/api/kfactory/tasks/${created.body.id}`, {
         method: 'PATCH',
         idempotencyKey: localKey('checklist-apply'),
         body: {
@@ -431,9 +454,16 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
         },
         expectedStatus: 200,
       });
+      const applied = await client.request<TaskRead>(`/api/kfactory/tasks/${created.body.id}`);
+      const unitsDump = applied.body.units.map(unit => ({
+        id: unit.id,
+        checklist: unit.checklist,
+      }));
       assertSmoke(
-        applied.body.units.every(unit => unit.checklist.every(item => item.done)),
-        'checklist items were not completed'
+        applied.body.units.every(
+          unit => Array.isArray(unit.checklist) && unit.checklist.every(item => item.done)
+        ),
+        `checklist items were not completed: ${JSON.stringify(unitsDump)}`
       );
       const after = await getTransitionsForLocal(client, created.body.id);
       const afterConsumer = after.units.find(item => item.target.unitId === 'consumer');
@@ -514,7 +544,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.auth.ungranted-identities', '13-authorization-denials');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.auth.ungranted-identities',
+    '13-authorization-denials',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -663,7 +699,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.auth.membership-removal', '13b-membership-removal');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.auth.membership-removal',
+    '13b-membership-removal',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -963,7 +1005,13 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.auth.revocation-sessions', '14-grant-revocation');
+  await recordCaseCheckpoint(
+    ctx,
+    'local.auth.revocation-sessions',
+    '14-grant-revocation',
+    undefined,
+    true
+  );
 
   await runner.runIndependentCase(
     {
@@ -1092,7 +1140,7 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
     }
   );
 
-  await recordCaseCheckpoint(ctx, 'local.auth.grant-restore', '14b-grant-restore');
+  await recordCaseCheckpoint(ctx, 'local.auth.grant-restore', '14b-grant-restore', undefined, true);
 
   await runner.runIndependentCase(
     {

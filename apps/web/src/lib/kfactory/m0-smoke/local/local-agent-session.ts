@@ -257,6 +257,7 @@ export async function runKiloAgentSession(
   let rawOutput = '';
   let exitCode = 1;
   let timedOut = false;
+  ctx.clearScreen?.();
   process.stdout.write(`\n---- agent session ${options.name} [${scopeInfo.label}] ----\n`);
   const kiloTail = await new Promise<{ code: number; timedOut: boolean }>(resolve => {
     const child = spawn(

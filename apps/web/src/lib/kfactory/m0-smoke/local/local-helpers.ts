@@ -175,13 +175,19 @@ export async function recordCaseCheckpoint(
   ctx: LocalFlowContext,
   caseId: string,
   checkpointName: string,
-  detail?: string
+  detail?: string,
+  clearBefore = false
 ): Promise<void> {
   const result = ctx.runner.cases.find(item => item.id === caseId);
+  if (clearBefore) ctx.clearScreen?.();
   if (result) {
     process.stdout.write(
       `[case] ${result.id} ${result.outcome.toUpperCase()}: ${result.actual ?? result.title}\n`
     );
+    if (clearBefore) {
+      process.stdout.write(`title: ${result.title}\n`);
+      process.stdout.write(`expected: ${result.expected}\n`);
+    }
   }
   if (detail) process.stdout.write(`${detail}\n`);
   await ctx.checkpoint?.(checkpointName, detail);

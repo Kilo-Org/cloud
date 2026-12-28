@@ -33,6 +33,7 @@ type CliOptions = {
   skipApi: boolean;
   skipLocal: boolean;
   skipAgents: boolean;
+  skipFailure: boolean;
   keepEnvironment: boolean;
   evidenceDir: string | null;
   image: string | null;
@@ -44,6 +45,7 @@ function parseArgs(argv: string[]): CliOptions {
     skipApi: false,
     skipLocal: false,
     skipAgents: false,
+    skipFailure: false,
     keepEnvironment: false,
     evidenceDir: null,
     image: null,
@@ -55,6 +57,7 @@ function parseArgs(argv: string[]): CliOptions {
     else if (arg === '--skip-api') options.skipApi = true;
     else if (arg === '--skip-local') options.skipLocal = true;
     else if (arg === '--skip-agents') options.skipAgents = true;
+    else if (arg === '--skip-failure') options.skipFailure = true;
     else if (arg === '--keep-environment') options.keepEnvironment = true;
     else if (arg === '--evidence-dir') options.evidenceDir = argv[++index] ?? null;
     else if (arg === '--image') options.image = argv[++index] ?? null;
@@ -200,6 +203,10 @@ async function main(): Promise<void> {
   const agentTempBefore = new Set(existsSync(agentTempDir) ? readdirSync(agentTempDir) : []);
   const screenshotTitle = process.env.KFACTORY_M0_SCREENSHOT_TITLE?.trim();
   const screenshots: Array<{ name: string; file: string; width: number; height: number }> = [];
+  const clearScreen = (): void => {
+    if (!screenshotTitle) return;
+    process.stdout.write('\u001b[2J\u001b[H');
+  };
   const checkpoint = async (name: string): Promise<void> => {
     if (!screenshotTitle) return;
     const outputPath = path.join(env.state.evidenceDir, 'screenshots', `${name}.png`);
@@ -323,6 +330,7 @@ async function main(): Promise<void> {
       superadminCookie,
       proxy,
       checkpoint,
+      clearScreen,
     };
     if (!options.skipLocal) {
       const localStartedAt = Date.now();
@@ -372,6 +380,7 @@ async function main(): Promise<void> {
         sentinels: localContext.sentinels,
         revocation: localContext.revocation,
         checkpoint,
+        clearScreen,
       };
       const scopeFilter = (process.env.KFACTORY_M0_AGENT_SCOPES ?? 'personal,x')
         .split(',')
@@ -423,16 +432,18 @@ async function main(): Promise<void> {
       sentinels: localContext.sentinels,
       revocation: localContext.revocation,
       checkpoint,
+      clearScreen,
     };
     const failureStartedAt = Date.now();
-    try {
-      await runLocalFailureFlow(failureContext, agentState);
-    } catch (error) {
-      log(`failure phase stopped: ${error instanceof Error ? error.message : String(error)}`);
-      log(`web state after failure failure: ${await env.webState().catch(() => 'unknown')}`);
-      const webTail = await env.webLogs(100).catch(() => '');
-      log(`web logs tail:\n${webTail}`);
-    }
+    if (!options.skipFailure)
+      try {
+        await runLocalFailureFlow(failureContext, agentState);
+      } catch (error) {
+        log(`failure phase stopped: ${error instanceof Error ? error.message : String(error)}`);
+        log(`web state after failure failure: ${await env.webState().catch(() => 'unknown')}`);
+        const webTail = await env.webLogs(100).catch(() => '');
+        log(`web logs tail:\n${webTail}`);
+      }
     state = mergeIntoState(state, 'local', failureRunner).state;
     saveSmokeState(reportDir, state);
     for (const item of failureRunner.cases.filter(entry => entry.outcome !== 'passed')) {
@@ -504,8 +515,15 @@ async function main(): Promise<void> {
       );
       state = mergeIntoState(state, 'local', cleanupRunner).state;
       saveSmokeState(reportDir, state);
+      clearScreen();
       process.stdout.write(
         `[case] local.cleanup.verification PASSED: synthetic containers, volume and run directory removed; sanitized evidence preserved\n`
+      );
+      process.stdout.write(
+        `title: Verify only this run synthetic local resources were removed and sanitized evidence retained\n`
+      );
+      process.stdout.write(
+        `expected: all three local run containers and the PostgreSQL volume are absent, the disposable run directory is removed, and only sanitized evidence remains\n`
       );
       await checkpoint('18b-cleanup-verification');
     }
@@ -526,6 +544,7 @@ async function main(): Promise<void> {
       if (item.outcome === 'failed') entry.failed += 1;
       areaCounts.set(item.area, entry);
     }
+    clearScreen();
     log(
       `final validation summary: total=${counts.total} passed=${counts.passed} failed=${counts.failed} blocked=${counts.blocked} skipped=${counts.skipped}`
     );

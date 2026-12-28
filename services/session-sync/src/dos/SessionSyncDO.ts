@@ -210,6 +210,8 @@ export class SessionSyncDO extends DurableObject<Env> {
   private summaryIntent = 0;
   /** Serializes summary index writes so a background activity summary cannot overtake a forced one. */
   private summaryChain: Promise<unknown> = Promise.resolve();
+  /** Serializes alarm reads and writes so a stale sweep cannot overwrite a newer earlier deadline. */
+  private alarmChain: Promise<void> = Promise.resolve();
   /** `undefined` until the stored alarm is read, then its deadline or `null` when none is armed. */
   private alarmScheduledAt: number | null | undefined = undefined;
 
@@ -832,12 +834,14 @@ export class SessionSyncDO extends DurableObject<Env> {
     const missing = this.missingSession();
     if (missing) return missing;
     let inserted = false;
+    let refreshedUnreferenced = false;
     const begun = await this.leased(
       principal,
       sessionID,
       'beginBlob',
       () => {
         inserted = false;
+        refreshedUnreferenced = false;
         const value = blob.begin(
           this.db,
           principal,
@@ -848,6 +852,10 @@ export class SessionSyncDO extends DurableObject<Env> {
           this.blobCount
         );
         inserted = value.status === 'upload';
+        if (value.status === 'ready') {
+          refreshedUnreferenced = value.refreshed;
+          return { status: 'ready' as const };
+        }
         return value;
       },
       error => {
@@ -867,8 +875,8 @@ export class SessionSyncDO extends DurableObject<Env> {
       begun.error.details = { ...begun.error.details, retryAt: this.purgeRetryAt };
     }
     if (begun.ok) {
-      if (begun.value.status === 'upload') {
-        this.ctx.waitUntil(this.scheduleSweep());
+      if (begun.value.status === 'upload' || refreshedUnreferenced) {
+        this.scheduleSweepInBackground();
       }
     } else if (begun.error.code === 'upload_in_progress') {
       await this.scheduleSweep();
@@ -980,9 +988,9 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (committed.ok) {
       const { ack, meta, status } = committed.value;
       if (ack.created && meta && meta.deleted_at === null) {
-        this.ctx.waitUntil(this.throttleActivitySummary(meta, status));
+        await this.throttleActivitySummary(meta, status);
       }
-      this.ctx.waitUntil(this.scheduleSweep());
+      this.scheduleSweepInBackground();
       return { ...ok(ack), r2Ms };
     }
     if (
@@ -1339,15 +1347,19 @@ export class SessionSyncDO extends DurableObject<Env> {
    * tombstone commit and the first sweep would leave its creator-index row and tenant admission
    * behind. An earlier alarm is never delayed.
    */
-  private async armDeletionRecovery(): Promise<void> {
-    const now = Date.now();
-    const due = now + PURGE_RETRY_MS;
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || current <= now || current > due) {
-      await this.setAlarm(due);
-    } else {
-      this.alarmScheduledAt = current;
-    }
+  private armDeletionRecovery(): Promise<void> {
+    return this.alarmSerial(async () => {
+      const now = Date.now();
+      const due = now + PURGE_RETRY_MS;
+      const current = await this.ctx.storage.getAlarm();
+      if (current === null || current <= now || current > due) {
+        this.alarmScheduledAt = undefined;
+        await this.ctx.storage.setAlarm(due);
+        this.alarmScheduledAt = due;
+      } else {
+        this.alarmScheduledAt = current;
+      }
+    });
   }
 
   /** Records the tombstone and announces it once; a repeated call reports the same state. */
@@ -1767,39 +1779,62 @@ export class SessionSyncDO extends DurableObject<Env> {
     return (meta.last_write_at || meta.updated_at) + RETENTION_MS;
   }
 
-  private async scheduleSweep(): Promise<void> {
-    const now = Date.now();
-    const meta = session.load(this.db);
-    const leaseDue =
-      this.pendingRegistration ||
-      (meta &&
-        (this.leaseReconcilePending ||
-          (meta.deleted_at !== null && meta.tenant_lease >= 0) ||
-          meta.tenant_lease - meta.blob_bytes - meta.inline_bytes >= 2 * LIMITS.tenantLeaseBytes))
-        ? now + PURGE_RETRY_MS
-        : null;
-    const nextBlobSweep = blob.nextSweep(this.db);
-    const blobDue =
-      nextBlobSweep === null
-        ? this.purgeRetryAt || null
-        : Math.max(nextBlobSweep, this.purgeRetryAt);
-    const relayDue =
-      meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
-        ? Math.max(now + 1, this.relayPurgeRetryAt)
-        : null;
-    const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
-    const summaryDue =
-      this.summaryDueAt === undefined ? null : Math.max(now + 1, this.summaryDueAt);
-    const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
-      value => value !== null
+  private scheduleSweep(): Promise<void> {
+    return this.alarmSerial(async () => {
+      const now = Date.now();
+      const meta = session.load(this.db);
+      const leaseDue =
+        this.pendingRegistration ||
+        (meta &&
+          (this.leaseReconcilePending ||
+            (meta.deleted_at !== null && meta.tenant_lease >= 0) ||
+            meta.tenant_lease - meta.blob_bytes - meta.inline_bytes >= 2 * LIMITS.tenantLeaseBytes))
+          ? now + PURGE_RETRY_MS
+          : null;
+      const nextBlobSweep = blob.nextSweep(this.db);
+      const blobDue =
+        nextBlobSweep === null
+          ? this.purgeRetryAt || null
+          : Math.max(nextBlobSweep, this.purgeRetryAt);
+      const relayDue =
+        meta && meta.deleted_at !== null && this.relayUsed && !this.relayPurged
+          ? Math.max(now + 1, this.relayPurgeRetryAt)
+          : null;
+      const retentionDue = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
+      const summaryDue =
+        this.summaryDueAt === undefined ? null : Math.max(now + 1, this.summaryDueAt);
+      const deadlines = [blobDue, leaseDue, retentionDue, relayDue, summaryDue].filter(
+        value => value !== null
+      );
+      if (deadlines.length === 0) return;
+      const due = Math.min(...deadlines);
+      const scheduled = Math.max(now + 1, due);
+      const current = await this.currentAlarm();
+      if (current === null || current <= now || current > scheduled) {
+        await this.ctx.storage.setAlarm(scheduled);
+        this.alarmScheduledAt = scheduled;
+      }
+    });
+  }
+
+  private scheduleSweepInBackground(): void {
+    this.ctx.waitUntil(
+      this.scheduleSweep().catch(error => {
+        console.error('session-sync sweep scheduling failed', {
+          error: error instanceof Error ? error.name : typeof error,
+        });
+      })
     );
-    if (deadlines.length === 0) return;
-    const due = Math.min(...deadlines);
-    const scheduled = Math.max(now + 1, due);
-    const current = await this.currentAlarm();
-    if (current === null || current <= now || current > scheduled) {
-      await this.setAlarm(scheduled);
-    }
+  }
+
+  /** Serializes alarm reads and writes; the stored chain never stays rejected. */
+  private alarmSerial<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.alarmChain.then(task);
+    this.alarmChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   private async currentAlarm(): Promise<number | null> {
@@ -1809,16 +1844,20 @@ export class SessionSyncDO extends DurableObject<Env> {
     return this.alarmScheduledAt;
   }
 
-  private async setAlarm(at: number): Promise<void> {
-    this.alarmScheduledAt = undefined;
-    await this.ctx.storage.setAlarm(at);
-    this.alarmScheduledAt = at;
+  private setAlarm(at: number): Promise<void> {
+    return this.alarmSerial(async () => {
+      this.alarmScheduledAt = undefined;
+      await this.ctx.storage.setAlarm(at);
+      this.alarmScheduledAt = at;
+    });
   }
 
-  private async clearAlarm(): Promise<void> {
-    this.alarmScheduledAt = undefined;
-    await this.ctx.storage.deleteAlarm();
-    this.alarmScheduledAt = null;
+  private clearAlarm(): Promise<void> {
+    return this.alarmSerial(async () => {
+      this.alarmScheduledAt = undefined;
+      await this.ctx.storage.deleteAlarm();
+      this.alarmScheduledAt = null;
+    });
   }
 
   private logPurgeFailure(error: unknown): void {

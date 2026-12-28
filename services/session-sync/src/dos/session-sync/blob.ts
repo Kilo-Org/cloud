@@ -99,7 +99,7 @@ export function begin(
   now: number,
   producer?: HostedProducer,
   blobCount?: BlobCountCache
-): Begin {
+): { status: 'ready'; refreshed: boolean } | Upload {
   const meta = writable(db, principal, sessionID, producer, 'beginBlob');
   const rows = db.select().from(blobs).where(eq(blobs.hash, ref.hash)).all();
   const live = rows.find(row => row.state === 'ready' || row.state === 'unreferenced');
@@ -109,12 +109,12 @@ export function begin(
         bytes: live.bytes,
       });
     }
-    if (live.state === 'ready') return { status: 'ready' };
+    if (live.state === 'ready') return { status: 'ready', refreshed: false };
     db.update(blobs)
       .set({ deadline: now + LIMITS.unreferencedMs })
       .where(and(eq(blobs.hash, ref.hash), eq(blobs.attempt, live.attempt)))
       .run();
-    return { status: 'ready' };
+    return { status: 'ready', refreshed: true };
   }
   const pending = rows.find(row => row.state === 'pending');
   if (pending) {

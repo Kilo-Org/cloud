@@ -17,7 +17,12 @@ import { UTS_ENDPOINTS, UTS_SIGN_IN_RESOLVE_PATH } from '@kilocode/uts-contracts
 import { renderLocalWorker } from '../../../dev/local/auth/worker';
 import { localIdentityFiles } from '../../../dev/local/auth/state';
 import { getWranglerRegistryPath } from '../../../dev/local/wrangler-registry';
-import { localDatabaseUrl } from './e2e-store';
+import {
+  HYPERDRIVE_BINDINGS,
+  type HyperdriveRole,
+  hyperdriveEnv,
+  localDatabaseUrl,
+} from './e2e-store';
 
 // Run only in an isolated checkout with network egress blocked outside loopback. Provision the
 // Web database with `pnpm test:db` and the identity store with `bash dev/local/auth/identity-db.sh`.
@@ -394,9 +399,9 @@ try {
       },
     })
   );
-  const database = (role: 'app' | 'import' | 'pat' | 'reader') => {
+  const database = (role: HyperdriveRole) => {
     const url = new URL(utsDatabase);
-    url.username = role === 'import' ? 'uts_import' : `uts_${role}_a`;
+    url.username = HYPERDRIVE_BINDINGS[role].login;
     url.password = `uts-local-${role}`;
     return url.href;
   };
@@ -421,10 +426,12 @@ try {
     ],
     {
       WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: database('app'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: database('import'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: database('pat'),
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: database('reader'),
+      ...hyperdriveEnv({
+        app: database('app'),
+        pat: database('pat'),
+        reader: database('reader'),
+        import: database('import'),
+      }),
     }
   );
   await ready('UTS', `${uts}/.well-known/oauth-authorization-server`);

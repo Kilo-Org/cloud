@@ -67,7 +67,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import { DEV_FEED_STOP_PATH, DEV_MAIL_PATH } from '../src/dev-paths';
 import { dpopKey } from './dpop';
-import { localDatabaseUrl } from './e2e-store';
+import { hyperdriveEnv, localDatabaseUrl } from './e2e-store';
 
 const adminUrl = localDatabaseUrl('UTS_E2E_ADMIN_URL').toString();
 const appUrl = localDatabaseUrl('UTS_E2E_APP_URL').toString();
@@ -801,10 +801,8 @@ async function main() {
       {
         env: {
           ...process.env,
-          // The PAT and replica bindings need a URL too; this run reads neither.
-          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: appUrl,
-          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: appUrl,
-          CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: appUrl,
+          // Every binding needs a URL; this run reads only the app login.
+          ...hyperdriveEnv({ app: appUrl, pat: appUrl, reader: appUrl, import: appUrl }),
         },
         stdio: ['ignore', 'ignore', 'pipe'],
       }

@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { z } from 'zod';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
-import { openE2eStore } from './e2e-store';
+import { hyperdriveEnv, openE2eStore } from './e2e-store';
 import { readArchive } from './relay-archive';
 
 const PORT = z.coerce
@@ -122,13 +122,9 @@ function startWrangler(appUrl: string): ChildProcess {
       '--persist-to',
       STATE,
     ],
-    env: {
-      // This run reads only the app binding; Wrangler still checks that each local URL has a
-      // password, so the PAT and replica bindings take the same app login.
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: appUrl,
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: appUrl,
-      CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: appUrl,
-    },
+    // This run reads only the app binding; Wrangler still checks that each local URL has a
+    // password, so every binding takes the same app login.
+    env: hyperdriveEnv({ app: appUrl, pat: appUrl, reader: appUrl, import: appUrl }),
     workDir: WORK,
     logFile: join(WORK, 'wrangler.log'),
     lines,

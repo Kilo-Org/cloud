@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { localDatabaseUrl } from '../../scripts/e2e-store';
+import { experimental_readRawConfig } from 'wrangler';
+import { z } from 'zod';
+import { HYPERDRIVE_BINDINGS, hyperdriveEnv, localDatabaseUrl } from '../../scripts/e2e-store';
 import {
   DEFAULT_UTS_PG_PORT,
   LOCAL_ADMIN_DATABASE,
@@ -85,6 +87,45 @@ describe('scripts/signin-e2e.ts database URL', () => {
     const source = readFileSync(join(process.cwd(), 'scripts', 'signin-e2e.ts'), 'utf8');
     expect(source).toContain("localDatabaseUrl('UTS_E2E_ADMIN_URL')");
     expect(source).not.toContain('z.url().parse(process.env.UTS_E2E_ADMIN_URL)');
+  });
+});
+
+describe('local Hyperdrive bindings', () => {
+  const devConfig = () =>
+    z
+      .object({
+        hyperdrive: z.array(z.object({ binding: z.string(), localConnectionString: z.string() })),
+      })
+      .parse(
+        experimental_readRawConfig({ config: join(process.cwd(), 'wrangler.dev.jsonc') }).rawConfig
+      );
+
+  it('matches every Hyperdrive binding and login in wrangler.dev.jsonc', () => {
+    const expected = Object.fromEntries(
+      devConfig().hyperdrive.map(({ binding, localConnectionString }) => [
+        binding,
+        new URL(localConnectionString).username,
+      ])
+    );
+    const actual = Object.fromEntries(
+      Object.values(HYPERDRIVE_BINDINGS).map(({ binding, login }) => [binding, login])
+    );
+    expect(actual).toEqual(expected);
+  });
+
+  it('emits an env var for every local Hyperdrive binding, including import', () => {
+    const urls = { app: 'app', pat: 'pat', reader: 'reader', import: 'import' };
+    const env = hyperdriveEnv(urls);
+    const expected = Object.fromEntries(
+      devConfig().hyperdrive.map(({ binding }) => {
+        const role = Object.entries(HYPERDRIVE_BINDINGS).find(
+          ([, entry]) => entry.binding === binding
+        )?.[0] as keyof typeof urls;
+        return [`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`, urls[role]];
+      })
+    );
+    expect(env).toEqual(expected);
+    expect(env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT).toBe('import');
   });
 });
 

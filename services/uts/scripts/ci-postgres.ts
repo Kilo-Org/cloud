@@ -20,6 +20,12 @@ import {
   type PrivatePostgresSession,
 } from '../../../scripts/ci/private-postgres.mjs';
 import {
+  HYPERDRIVE_BINDINGS,
+  type HyperdriveLogin,
+  type HyperdriveUrls,
+  hyperdriveEnv,
+} from './e2e-store.ts';
+import {
   DEFAULT_UTS_PG_PORT,
   LOCAL_ADMIN_DATABASE,
   LOCAL_ADMIN_HOST,
@@ -40,8 +46,10 @@ export const SUITES = [
 ] as const;
 export type Suite = (typeof SUITES)[number];
 
-const ISSUANCE_LOGINS = ['uts_app_a', 'uts_pat_a', 'uts_reader_a', 'uts_import'] as const;
-type IssuanceLogin = (typeof ISSUANCE_LOGINS)[number];
+const ISSUANCE_LOGINS: readonly HyperdriveLogin[] = Object.values(HYPERDRIVE_BINDINGS).map(
+  ({ login }) => login
+);
+type IssuanceLogin = HyperdriveLogin;
 
 export type RunSecrets = {
   adminPassword: string;
@@ -65,12 +73,9 @@ function randomPassword(): string {
 export function createRunSecrets(): RunSecrets {
   return {
     adminPassword: randomPassword(),
-    fixturePasswords: {
-      uts_app_a: randomPassword(),
-      uts_pat_a: randomPassword(),
-      uts_reader_a: randomPassword(),
-      uts_import: randomPassword(),
-    },
+    fixturePasswords: Object.fromEntries(
+      Object.values(HYPERDRIVE_BINDINGS).map(({ login }) => [login, randomPassword()])
+    ) as Record<IssuanceLogin, string>,
   };
 }
 
@@ -423,30 +428,17 @@ export function issuanceEnv(
   secrets: RunSecrets,
   baseEnv: NodeJS.ProcessEnv = process.env
 ): NodeJS.ProcessEnv {
+  const hyperdriveUrls = Object.fromEntries(
+    Object.entries(HYPERDRIVE_BINDINGS).map(([role, { login }]) => [
+      role,
+      postgresUrl(login, secrets.fixturePasswords[login], active.port),
+    ])
+  ) as HyperdriveUrls;
   return suiteEnv(active, secrets, {
     UTS_E2E_ADMIN_URL: postgresUrl(LOCAL_ADMIN_USER, secrets.adminPassword, active.port),
     UTS_E2E_BASE_URL: baseEnv.UTS_E2E_BASE_URL ?? 'http://127.0.0.1:9291/',
     UTS_E2E_INSPECTOR_PORT: baseEnv.UTS_E2E_INSPECTOR_PORT ?? '9292',
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: postgresUrl(
-      'uts_app_a',
-      secrets.fixturePasswords.uts_app_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: postgresUrl(
-      'uts_pat_a',
-      secrets.fixturePasswords.uts_pat_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: postgresUrl(
-      'uts_reader_a',
-      secrets.fixturePasswords.uts_reader_a,
-      active.port
-    ),
-    CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_IMPORT: postgresUrl(
-      'uts_import',
-      secrets.fixturePasswords.uts_import,
-      active.port
-    ),
+    ...hyperdriveEnv(hyperdriveUrls),
   });
 }
 

@@ -19,7 +19,7 @@ import { DEV_ACCOUNT_ID, DEV_ISSUANCE_OUTBOX_PATH } from '../src/dev-paths';
 import { developmentScopes } from '../src/scopes/development-fixtures';
 import { isLoopbackHost } from './connection';
 import { dpopKey } from './dpop';
-import { localDatabaseUrl } from './e2e-store';
+import { HYPERDRIVE_BINDINGS, hyperdriveEnvName, localDatabaseUrl } from './e2e-store';
 import { buildCleanupFailure, finalizeIssuanceRun, portLeftListening } from './issuance-cleanup';
 import { processGroupAlive, stopProcessGroup } from './process-group';
 import { registerStopSignals } from './register-stop-signals';
@@ -35,10 +35,8 @@ const inspector = z.coerce
   .parse(process.env.UTS_E2E_INSPECTOR_PORT);
 const adminEndpoint = localDatabaseUrl('UTS_E2E_ADMIN_URL');
 const adminUrl = adminEndpoint.toString();
-for (const suffix of ['', '_PAT', '_REPLICA', '_IMPORT']) {
-  const url = localDatabaseUrl(
-    `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE${suffix}`
-  );
+for (const { binding } of Object.values(HYPERDRIVE_BINDINGS)) {
+  const url = localDatabaseUrl(hyperdriveEnvName(binding));
   assert.ok(url.host === adminEndpoint.host && url.pathname === adminEndpoint.pathname);
 }
 assert.ok(isLoopbackHost(base) && base.protocol === 'http:' && base.port !== '');

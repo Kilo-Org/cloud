@@ -45,6 +45,7 @@ import {
   MANAGER_JWKS_PATH,
   managerLoginClaims,
 } from '../src/manager/config';
+import { hyperdriveEnv } from './e2e-store';
 
 const PORT = z.coerce
   .number()
@@ -207,9 +208,12 @@ async function main(): Promise<void> {
         ...process.env,
         WRANGLER_SEND_METRICS: 'false',
         XDG_CONFIG_HOME: join(WORK, 'xdg'),
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE: unusedStore,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_PAT: unusedStore,
-        CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_IDENTITY_STORE_REPLICA: unusedStore,
+        ...hyperdriveEnv({
+          app: unusedStore,
+          pat: unusedStore,
+          reader: unusedStore,
+          import: unusedStore,
+        }),
       },
     }
   );

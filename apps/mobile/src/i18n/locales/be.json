@@ -2575,7 +2575,22 @@
       "startFreshMessageUnknown": "Гэта выдаліць захаваны здымак працоўнай прасторы, які не ўдалося прачытаць. Незафіксаваныя змены з той працоўнай прасторы будуць страчаны.",
       "startFreshDone": "Здымак працоўнай прасторы выдалены.",
       "couldNotRemoveSnapshot": "Не ўдалося выдаліць здымак працоўнай прасторы.",
-      "snapshotCaptured": "Здымак працоўнай прасторы створаны {{when}}"
+      "snapshotCaptured": "Здымак працоўнай прасторы створаны {{when}}",
+      "sandboxSleepingSoon": "Пясочніца хутка засне",
+      "sandboxDetailSleepingSoon": "Пясочніца хутка засне, калі бяздзейнасць працягнецца.",
+      "sandboxRuntime": "Асяроддзе выканання",
+      "sandboxType": "Тып пясочніцы",
+      "sandboxInstanceType": "Тып экзэмпляра",
+      "sandboxCapacity": "Ёмістасць",
+      "sandboxWorkspaceSnapshot": "Здымак працоўнай прасторы",
+      "sandboxCaptured": "Зроблены",
+      "sandboxTiming": "Час",
+      "sandboxSleepsInLabel": "Засынае праз",
+      "sandboxSleepsIn": "Каля {{displayCount}} хв, калі няма актыўнасці",
+      "sandboxSleepsIn_one": "Каля {{displayCount}} хв, калі няма актыўнасці",
+      "sandboxSleepsIn_few": "Каля {{displayCount}} хв, калі няма актыўнасці",
+      "sandboxSleepsIn_many": "Каля {{displayCount}} хв, калі няма актыўнасці",
+      "sandboxSleepsIn_other": "Каля {{displayCount}} хв, калі няма актыўнасці"
     },
     "partRenderer": {
       "updatedFileCount_one": "Абноўлены {{displayCount}} файл.",

@@ -2436,7 +2436,19 @@
       "startFreshMessageUnknown": "Nke a ga-ehichapụ snapshot oghere ọrụ e chekwara, nke a na-enweghị ike ịgụ. Mgbanwe a na-emeghị commit n'oghere ọrụ ahụ ga-efu.",
       "startFreshDone": "Ewepụla snapshot oghere ọrụ.",
       "couldNotRemoveSnapshot": "Enweghị ike iwepụ snapshot oghere ọrụ.",
-      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}"
+      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}",
+      "sandboxSleepingSoon": "Sandbox na-aga ịrahụ ụra n'oge na-adịghị anya",
+      "sandboxDetailSleepingSoon": "Sandbox ga-arahụ ụra n'oge na-adịghị anya ma ọ bụrụ na enweghị ọrụ na-aga n'ihu.",
+      "sandboxRuntime": "Oge ọrụ",
+      "sandboxType": "Ụdị sandbox",
+      "sandboxInstanceType": "Ụdị instance",
+      "sandboxCapacity": "Ikike",
+      "sandboxWorkspaceSnapshot": "Snapshot nke oghere ọrụ",
+      "sandboxCaptured": "Ejidere",
+      "sandboxTiming": "Oge",
+      "sandboxSleepsInLabel": "Na-arahụ ụra n'ime",
+      "sandboxSleepsIn": "Ihe dịka {{displayCount}} nkeji ma ọ bụrụ na enweghị ọrụ",
+      "sandboxSleepsIn_other": "Ihe dịka {{displayCount}} nkeji ma ọ bụrụ na enweghị ọrụ"
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",

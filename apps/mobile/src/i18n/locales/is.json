@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Þetta fleygir vistaðri skyndimynd vinnusvæðisins, sem ekki var hægt að lesa. Breytingar á því vinnusvæði sem hafa ekki verið vistaðar með commit glatast.",
       "startFreshDone": "Skyndimynd vinnusvæðis fjarlægð.",
       "couldNotRemoveSnapshot": "Ekki tókst að fjarlægja skyndimynd vinnusvæðisins.",
-      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}"
+      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}",
+      "sandboxSleepingSoon": "Sandkassinn fer bráðum í dvala",
+      "sandboxDetailSleepingSoon": "Sandkassinn fer fljótlega í dvala ef engin virkni er.",
+      "sandboxRuntime": "Keyrsluumhverfi",
+      "sandboxType": "Tegund sandkassa",
+      "sandboxInstanceType": "Tegund tilviks",
+      "sandboxCapacity": "Afkastageta",
+      "sandboxWorkspaceSnapshot": "Skyndimynd vinnusvæðis",
+      "sandboxCaptured": "Tekið",
+      "sandboxTiming": "Tímasetning",
+      "sandboxSleepsInLabel": "Fer í dvala eftir",
+      "sandboxSleepsIn": "Um {{displayCount}} mín. ef engin virkni er",
+      "sandboxSleepsIn_one": "Um {{displayCount}} mín. ef engin virkni er",
+      "sandboxSleepsIn_other": "Um {{displayCount}} mín. ef engin virkni er"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",

@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "این کار اسنپ‌شات ذخیره‌شده فضای کاری را که قابل خواندن نبود دور می‌اندازد. تغییرات کامیت‌نشده آن فضای کاری از بین می‌رود.",
       "startFreshDone": "اسنپ‌شات فضای کاری حذف شد.",
       "couldNotRemoveSnapshot": "حذف اسنپ‌شات فضای کاری ممکن نشد.",
-      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد"
+      "snapshotCaptured": "اسنپ‌شات فضای کاری {{when}} گرفته شد",
+      "sandboxSleepingSoon": "سندباکس به‌زودی به خواب می‌رود",
+      "sandboxDetailSleepingSoon": "اگر بی‌فعالیتی ادامه یابد، سندباکس به‌زودی به خواب می‌رود.",
+      "sandboxRuntime": "محیط اجرا",
+      "sandboxType": "نوع سندباکس",
+      "sandboxInstanceType": "نوع نمونه",
+      "sandboxCapacity": "ظرفیت",
+      "sandboxWorkspaceSnapshot": "اسنپ‌شات فضای کاری",
+      "sandboxCaptured": "ثبت‌شده",
+      "sandboxTiming": "زمان‌بندی",
+      "sandboxSleepsInLabel": "خواب پس از",
+      "sandboxSleepsIn": "حدود {{displayCount}} دقیقه در صورت بی‌فعالیتی",
+      "sandboxSleepsIn_one": "حدود {{displayCount}} دقیقه در صورت بی‌فعالیتی",
+      "sandboxSleepsIn_other": "حدود {{displayCount}} دقیقه در صورت بی‌فعالیتی"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل به‌روزرسانی شد.",

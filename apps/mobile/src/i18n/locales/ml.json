@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "ഇത് വായിക്കാനാകാത്ത, സംരക്ഷിച്ച വർക്ക്‌സ്പേസ് സ്നാപ്ഷോട്ട് ഉപേക്ഷിക്കും. ആ വർക്ക്‌സ്പേസിലെ കമ്മിറ്റ് ചെയ്യാത്ത മാറ്റങ്ങൾ നഷ്ടപ്പെടും.",
       "startFreshDone": "വർക്ക്‌സ്പേസ് സ്നാപ്ഷോട്ട് നീക്കം ചെയ്തു.",
       "couldNotRemoveSnapshot": "വർക്ക്‌സ്പേസ് സ്നാപ്ഷോട്ട് നീക്കം ചെയ്യാനായില്ല.",
-      "snapshotCaptured": "വർക്ക്‌സ്പേസ് സ്നാപ്ഷോട്ട് എടുത്തത്: {{when}}"
+      "snapshotCaptured": "വർക്ക്‌സ്പേസ് സ്നാപ്ഷോട്ട് എടുത്തത്: {{when}}",
+      "sandboxSleepingSoon": "സാൻഡ്ബോക്സ് ഉടൻ സ്ലീപ്പ് ആകും",
+      "sandboxDetailSleepingSoon": "നിഷ്ക്രിയത തുടർന്നാൽ സാൻഡ്ബോക്സ് ഉടൻ സ്ലീപ്പ് ആകും.",
+      "sandboxRuntime": "റൺടൈം",
+      "sandboxType": "സാൻഡ്ബോക്സ് തരം",
+      "sandboxInstanceType": "ഇൻസ്റ്റൻസ് തരം",
+      "sandboxCapacity": "ശേഷി",
+      "sandboxWorkspaceSnapshot": "വർക്ക്സ്പേസ് സ്നാപ്ഷോട്ട്",
+      "sandboxCaptured": "ക്യാപ്ചർ ചെയ്തു",
+      "sandboxTiming": "സമയം",
+      "sandboxSleepsInLabel": "സ്ലീപ്പ് ആകാൻ",
+      "sandboxSleepsIn": "നിഷ്ക്രിയമാണെങ്കിൽ ഏകദേശം {{displayCount}} മിനിറ്റ്",
+      "sandboxSleepsIn_one": "നിഷ്ക്രിയമാണെങ്കിൽ ഏകദേശം {{displayCount}} മിനിറ്റ്",
+      "sandboxSleepsIn_other": "നിഷ്ക്രിയമാണെങ്കിൽ ഏകദേശം {{displayCount}} മിനിറ്റ്"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ഫയൽ അപ്ഡേറ്റ് ചെയ്തു.",

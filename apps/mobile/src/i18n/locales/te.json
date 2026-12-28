@@ -2479,7 +2479,20 @@
       "startFreshMessageUnknown": "ఇది సేవ్ చేసిన వర్క్‌స్పేస్ స్నాప్‌షాట్‌ను తొలగిస్తుంది, దాన్ని చదవడం సాధ్యం కాలేదు. ఆ వర్క్‌స్పేస్‌లోని కమిట్ చేయని మార్పులు పోతాయి.",
       "startFreshDone": "వర్క్‌స్పేస్ స్నాప్‌షాట్ తీసివేయబడింది.",
       "couldNotRemoveSnapshot": "వర్క్‌స్పేస్ స్నాప్‌షాట్‌ను తీసివేయలేకపోయాం.",
-      "snapshotCaptured": "వర్క్‌స్పేస్ స్నాప్‌షాట్ {{when}} క్యాప్చర్ చేయబడింది"
+      "snapshotCaptured": "వర్క్‌స్పేస్ స్నాప్‌షాట్ {{when}} క్యాప్చర్ చేయబడింది",
+      "sandboxSleepingSoon": "సాండ్‌బాక్స్ త్వరలో నిద్రపోతుంది",
+      "sandboxDetailSleepingSoon": "నిష్క్రియత కొనసాగితే సాండ్‌బాక్స్ త్వరలో నిద్రపోతుంది.",
+      "sandboxRuntime": "రన్‌టైమ్",
+      "sandboxType": "సాండ్‌బాక్స్ రకం",
+      "sandboxInstanceType": "ఇన్‌స్టాన్స్ రకం",
+      "sandboxCapacity": "సామర్థ్యం",
+      "sandboxWorkspaceSnapshot": "వర్క్‌స్పేస్ స్నాప్‌షాట్",
+      "sandboxCaptured": "క్యాప్చర్ చేయబడింది",
+      "sandboxTiming": "సమయం",
+      "sandboxSleepsInLabel": "నిద్రపోయే సమయం",
+      "sandboxSleepsIn": "నిష్క్రియంగా ఉంటే సుమారు {{displayCount}} నిమిషాలు",
+      "sandboxSleepsIn_one": "నిష్క్రియంగా ఉంటే సుమారు {{displayCount}} నిమిషాలు",
+      "sandboxSleepsIn_other": "నిష్క్రియంగా ఉంటే సుమారు {{displayCount}} నిమిషాలు"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ఫైల్‌ను నవీకరించారు",

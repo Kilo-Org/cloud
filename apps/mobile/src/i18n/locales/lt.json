@@ -2575,7 +2575,22 @@
       "startFreshMessageUnknown": "Bus atmesta išsaugota darbo srities momentinė kopija, kurios nepavyko nuskaityti. Nekomituoti tos darbo srities pakeitimai bus prarasti.",
       "startFreshDone": "Darbo srities momentinė kopija pašalinta.",
       "couldNotRemoveSnapshot": "Nepavyko pašalinti darbo srities momentinės kopijos.",
-      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}"
+      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}",
+      "sandboxSleepingSoon": "Smėlio dėžė netrukus užmigs",
+      "sandboxDetailSleepingSoon": "Smėlio dėžė netrukus užmigs, jei nebus aktyvumo.",
+      "sandboxRuntime": "Vykdymo aplinka",
+      "sandboxType": "Smėlio dėžės tipas",
+      "sandboxInstanceType": "Egzemplioriaus tipas",
+      "sandboxCapacity": "Talpa",
+      "sandboxWorkspaceSnapshot": "Darbo srities momentinė kopija",
+      "sandboxCaptured": "Užfiksuota",
+      "sandboxTiming": "Laikas",
+      "sandboxSleepsInLabel": "Užmigs po",
+      "sandboxSleepsIn": "Maždaug po {{displayCount}} min., jei nebus aktyvumo",
+      "sandboxSleepsIn_one": "Maždaug po {{displayCount}} min., jei nebus aktyvumo",
+      "sandboxSleepsIn_few": "Maždaug po {{displayCount}} min., jei nebus aktyvumo",
+      "sandboxSleepsIn_many": "Maždaug po {{displayCount}} min., jei nebus aktyvumo",
+      "sandboxSleepsIn_other": "Maždaug po {{displayCount}} min., jei nebus aktyvumo"
     },
     "partRenderer": {
       "updatedFileCount_one": "Atnaujintas {{displayCount}} failas",

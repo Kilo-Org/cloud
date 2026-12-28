@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Kjo heq snapshot-in e ruajtur të hapësirës së punës, i cili nuk mund të lexohej. Ndryshimet pa commit nga ajo hapësirë pune do të humbasin.",
       "startFreshDone": "Snapshot-i i hapësirës së punës u hoq.",
       "couldNotRemoveSnapshot": "Snapshot-i i hapësirës së punës nuk mund të hiqej.",
-      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}"
+      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}",
+      "sandboxSleepingSoon": "Sandbox-i do të kalojë në gjumë së shpejti",
+      "sandboxDetailSleepingSoon": "Sandbox-i do të kalojë në gjumë së shpejti nëse vazhdon të jetë joaktiv.",
+      "sandboxRuntime": "Mjedisi i ekzekutimit",
+      "sandboxType": "Lloji i sandbox-it",
+      "sandboxInstanceType": "Lloji i instancës",
+      "sandboxCapacity": "Kapaciteti",
+      "sandboxWorkspaceSnapshot": "Fotografia e hapësirës së punës",
+      "sandboxCaptured": "Kapur",
+      "sandboxTiming": "Kohëzimi",
+      "sandboxSleepsInLabel": "Kalon në gjumë pas",
+      "sandboxSleepsIn": "Rreth {{displayCount}} min nëse është joaktiv",
+      "sandboxSleepsIn_one": "Rreth {{displayCount}} min nëse është joaktiv",
+      "sandboxSleepsIn_other": "Rreth {{displayCount}} min nëse është joaktiv"
     },
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",

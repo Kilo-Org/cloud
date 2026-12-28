@@ -1938,7 +1938,21 @@
       "startFreshMessageUnknown": "פעולה זו מוחקת את תמונת המצב השמורה של סביבת העבודה, שלא ניתן היה לקרוא אותה. שינויים שלא נשמרו ב-commit בסביבת העבודה הזו יאבדו.",
       "startFreshDone": "תמונת המצב של סביבת העבודה הוסרה.",
       "couldNotRemoveSnapshot": "לא ניתן היה להסיר את תמונת המצב של סביבת העבודה.",
-      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}"
+      "snapshotCaptured": "תמונת המצב של סביבת העבודה נלכדה {{when}}",
+      "sandboxSleepingSoon": "ארגז החול יירדם בקרוב",
+      "sandboxDetailSleepingSoon": "ארגז החול יירדם בקרוב אם לא תהיה פעילות.",
+      "sandboxRuntime": "סביבת ריצה",
+      "sandboxType": "סוג ארגז החול",
+      "sandboxInstanceType": "סוג מופע",
+      "sandboxCapacity": "קיבולת",
+      "sandboxWorkspaceSnapshot": "תמונת מצב של סביבת העבודה",
+      "sandboxCaptured": "נלכד",
+      "sandboxTiming": "תזמון",
+      "sandboxSleepsInLabel": "יירדם בעוד",
+      "sandboxSleepsIn": "בעוד כ-{{displayCount}} דקות אם לא תהיה פעילות",
+      "sandboxSleepsIn_one": "בעוד כ-{{displayCount}} דקה אם לא תהיה פעילות",
+      "sandboxSleepsIn_two": "בעוד כ-{{displayCount}} דקות אם לא תהיה פעילות",
+      "sandboxSleepsIn_other": "בעוד כ-{{displayCount}} דקות אם לא תהיה פעילות"
     },
     "partRenderer": {
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",

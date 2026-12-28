@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Kun sanaapshotii bakka hojii olkaa'ame, kan dubbifamuu hin dandeenye, ni balleessa. Jijjiiramoonni bakka hojii sanaa kan hin galmeeffamne ni badu.",
       "startFreshDone": "Sanaapshotiin bakka hojii haqameera.",
       "couldNotRemoveSnapshot": "Sanaapshotii bakka hojii haquu hin dandeenye.",
-      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera"
+      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera",
+      "sandboxSleepingSoon": "Sandbox dhiyootti hirriba deema",
+      "sandboxDetailSleepingSoon": "Sandbox kun yoo sochii dhabuun itti fufe dhiyootti hirriba deema.",
+      "sandboxRuntime": "Yeroo raawwii",
+      "sandboxType": "Gosa sandbox",
+      "sandboxInstanceType": "Gosa instance",
+      "sandboxCapacity": "Dandeettii",
+      "sandboxWorkspaceSnapshot": "Suuraa iddoo hojii",
+      "sandboxCaptured": "Qabame",
+      "sandboxTiming": "Yeroo",
+      "sandboxSleepsInLabel": "Hirriba deemuu",
+      "sandboxSleepsIn": "Naannoo {{displayCount}} daqiiqaa booda yoo sochii hin qabaatin hirriba deema",
+      "sandboxSleepsIn_one": "Naannoo {{displayCount}} daqiiqaa booda yoo sochii hin qabaatin hirriba deema",
+      "sandboxSleepsIn_other": "Naannoo {{displayCount}} daqiiqaa booda yoo sochii hin qabaatin hirriba deema"
     },
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",

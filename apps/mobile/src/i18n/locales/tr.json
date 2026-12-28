@@ -1915,7 +1915,20 @@
       "startFreshMessageUnknown": "Bu işlem, okunamayan kayıtlı çalışma alanı anlık görüntüsünü siler. O çalışma alanındaki commit edilmemiş değişiklikler kaybolur.",
       "startFreshDone": "Çalışma alanı anlık görüntüsü kaldırıldı.",
       "couldNotRemoveSnapshot": "Çalışma alanı anlık görüntüsü kaldırılamadı.",
-      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}"
+      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}",
+      "sandboxSleepingSoon": "Sandbox yakında uykuya geçecek",
+      "sandboxDetailSleepingSoon": "Etkinlik olmazsa sandbox yakında uykuya geçecek.",
+      "sandboxRuntime": "Çalışma zamanı",
+      "sandboxType": "Sandbox türü",
+      "sandboxInstanceType": "Örnek türü",
+      "sandboxCapacity": "Kapasite",
+      "sandboxWorkspaceSnapshot": "Çalışma alanı anlık görüntüsü",
+      "sandboxCaptured": "Alındı",
+      "sandboxTiming": "Zamanlama",
+      "sandboxSleepsInLabel": "Uykuya geçme süresi",
+      "sandboxSleepsIn": "Etkinlik olmazsa yaklaşık {{displayCount}} dk içinde uyur",
+      "sandboxSleepsIn_one": "Etkinlik olmazsa yaklaşık {{displayCount}} dk içinde uyur",
+      "sandboxSleepsIn_other": "Etkinlik olmazsa yaklaşık {{displayCount}} dk içinde uyur"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",

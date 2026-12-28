@@ -1915,7 +1915,20 @@
       "startFreshMessageUnknown": "Hiermee wordt de opgeslagen werkruimte-snapshot verwijderd, die niet kon worden gelezen. Niet-gecommitte wijzigingen uit die werkruimte gaan verloren.",
       "startFreshDone": "Werkruimte-snapshot verwijderd.",
       "couldNotRemoveSnapshot": "Kan de werkruimte-snapshot niet verwijderen.",
-      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}",
+      "sandboxSleepingSoon": "Sandbox gaat binnenkort in slaap",
+      "sandboxDetailSleepingSoon": "De sandbox gaat binnenkort in slaap als de inactiviteit aanhoudt.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Sandboxtype",
+      "sandboxInstanceType": "Instantetype",
+      "sandboxCapacity": "Capaciteit",
+      "sandboxWorkspaceSnapshot": "Workspace-snapshot",
+      "sandboxCaptured": "Vastgelegd",
+      "sandboxTiming": "Timing",
+      "sandboxSleepsInLabel": "Slaapt over",
+      "sandboxSleepsIn": "Ongeveer {{displayCount}} min bij inactiviteit",
+      "sandboxSleepsIn_one": "Ongeveer {{displayCount}} min bij inactiviteit",
+      "sandboxSleepsIn_other": "Ongeveer {{displayCount}} min bij inactiviteit"
     },
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",

@@ -2575,7 +2575,22 @@
       "startFreshMessageUnknown": "S tem zavržete shranjeni posnetek delovnega prostora, ki ga ni bilo mogoče prebrati. Neuveljavljene spremembe iz tega delovnega prostora bodo izgubljene.",
       "startFreshDone": "Posnetek delovnega prostora je odstranjen.",
       "couldNotRemoveSnapshot": "Posnetka delovnega prostora ni bilo mogoče odstraniti.",
-      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}"
+      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}",
+      "sandboxSleepingSoon": "Sandbox bo kmalu zaspal",
+      "sandboxDetailSleepingSoon": "Sandbox bo kmalu zaspal, če bo še naprej neaktiven.",
+      "sandboxRuntime": "Izvajalno okolje",
+      "sandboxType": "Vrsta sandboxa",
+      "sandboxInstanceType": "Vrsta instance",
+      "sandboxCapacity": "Zmogljivost",
+      "sandboxWorkspaceSnapshot": "Posnetek delovnega prostora",
+      "sandboxCaptured": "Zajeto",
+      "sandboxTiming": "Časovni potek",
+      "sandboxSleepsInLabel": "Zaspi čez",
+      "sandboxSleepsIn": "Približno {{displayCount}} min, če je neaktiven",
+      "sandboxSleepsIn_one": "Približno {{displayCount}} min, če je neaktiven",
+      "sandboxSleepsIn_two": "Približno {{displayCount}} min, če je neaktiven",
+      "sandboxSleepsIn_few": "Približno {{displayCount}} min, če je neaktiven",
+      "sandboxSleepsIn_other": "Približno {{displayCount}} min, če je neaktiven"
     },
     "partRenderer": {
       "updatedFileCount_one": "Posodobljena je {{displayCount}} datoteka.",

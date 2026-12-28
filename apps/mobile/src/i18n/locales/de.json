@@ -1915,7 +1915,20 @@
       "startFreshMessageUnknown": "Dadurch wird der gespeicherte Workspace-Snapshot verworfen, der nicht gelesen werden konnte. Nicht committete Änderungen aus diesem Workspace gehen verloren.",
       "startFreshDone": "Workspace-Snapshot entfernt.",
       "couldNotRemoveSnapshot": "Der Workspace-Snapshot konnte nicht entfernt werden.",
-      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt"
+      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt",
+      "sandboxSleepingSoon": "Sandbox schläft bald ein",
+      "sandboxDetailSleepingSoon": "Die Sandbox schläft bald ein, wenn weiterhin keine Aktivität erfolgt.",
+      "sandboxRuntime": "Laufzeit",
+      "sandboxType": "Sandbox-Typ",
+      "sandboxInstanceType": "Instanztyp",
+      "sandboxCapacity": "Kapazität",
+      "sandboxWorkspaceSnapshot": "Workspace-Snapshot",
+      "sandboxCaptured": "Erfasst",
+      "sandboxTiming": "Timing",
+      "sandboxSleepsInLabel": "Schläft ein in",
+      "sandboxSleepsIn": "Ca. {{displayCount}} Min. bei Inaktivität",
+      "sandboxSleepsIn_one": "Ca. {{displayCount}} Min. bei Inaktivität",
+      "sandboxSleepsIn_other": "Ca. {{displayCount}} Min. bei Inaktivität"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",

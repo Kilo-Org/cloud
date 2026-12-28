@@ -2432,7 +2432,19 @@
       "startFreshMessageUnknown": "សកម្មភាពនេះនឹងបោះបង់ Snapshot កន្លែងធ្វើការដែលបានរក្សាទុក ដែលមិនអាចអានបាន។ ការផ្លាស់ប្តូរដែលមិនទាន់ commit ពីកន្លែងធ្វើការនោះនឹងបាត់បង់។",
       "startFreshDone": "បានលុប Snapshot កន្លែងធ្វើការ។",
       "couldNotRemoveSnapshot": "មិនអាចលុប Snapshot កន្លែងធ្វើការបានទេ។",
-      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}"
+      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}",
+      "sandboxSleepingSoon": "Sandbox នឹងចូលដេកឆាប់ៗនេះ",
+      "sandboxDetailSleepingSoon": "Sandbox នឹងចូលដេកឆាប់ៗនេះ ប្រសិនបើគ្មានសកម្មភាពបន្តទៀត។",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "ប្រភេទ Sandbox",
+      "sandboxInstanceType": "ប្រភេទ Instance",
+      "sandboxCapacity": "សមត្ថភាព",
+      "sandboxWorkspaceSnapshot": "រូបថត Workspace",
+      "sandboxCaptured": "បានថត",
+      "sandboxTiming": "ពេលវេលា",
+      "sandboxSleepsInLabel": "នឹងដេកក្នុងរយៈពេល",
+      "sandboxSleepsIn": "ប្រហែល {{displayCount}} នាទី ប្រសិនបើគ្មានសកម្មភាព",
+      "sandboxSleepsIn_other": "ប្រហែល {{displayCount}} នាទី ប្រសិនបើគ្មានសកម្មភាព"
     },
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",

@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Itatapon nito ang naka-save na snapshot ng workspace, na hindi mabasa. Mawawala ang mga hindi na-commit na pagbabago mula sa workspace na iyon.",
       "startFreshDone": "Naalis na ang snapshot ng workspace.",
       "couldNotRemoveSnapshot": "Hindi maalis ang snapshot ng workspace.",
-      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}"
+      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}",
+      "sandboxSleepingSoon": "Malapit nang matulog ang sandbox",
+      "sandboxDetailSleepingSoon": "Malapit nang matulog ang sandbox kung magpapatuloy ang kawalan ng aktibidad.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Uri ng sandbox",
+      "sandboxInstanceType": "Uri ng instance",
+      "sandboxCapacity": "Kapasidad",
+      "sandboxWorkspaceSnapshot": "Snapshot ng workspace",
+      "sandboxCaptured": "Na-capture",
+      "sandboxTiming": "Timing",
+      "sandboxSleepsInLabel": "Matutulog sa loob ng",
+      "sandboxSleepsIn": "Humigit-kumulang {{displayCount}} min kung hindi aktibo",
+      "sandboxSleepsIn_one": "Humigit-kumulang {{displayCount}} min kung hindi aktibo",
+      "sandboxSleepsIn_other": "Humigit-kumulang {{displayCount}} min kung hindi aktibo"
     },
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",

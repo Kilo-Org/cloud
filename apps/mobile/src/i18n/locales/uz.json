@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Bu o‘qib bo‘lmagan saqlangan ish maydoni snapshotini o‘chirib tashlaydi. Ushbu ish maydonidagi commit qilinmagan o‘zgarishlar yo‘qoladi.",
       "startFreshDone": "Ish maydoni snapshoti o‘chirildi.",
       "couldNotRemoveSnapshot": "Ish maydoni snapshotini o‘chirib bo‘lmadi.",
-      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}"
+      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}",
+      "sandboxSleepingSoon": "Sandbox tez orada uyquga ketadi",
+      "sandboxDetailSleepingSoon": "Faolsizlik davom etsa, sandbox tez orada uyquga ketadi.",
+      "sandboxRuntime": "Ishlash muhiti",
+      "sandboxType": "Sandbox turi",
+      "sandboxInstanceType": "Instansiya turi",
+      "sandboxCapacity": "Sig'im",
+      "sandboxWorkspaceSnapshot": "Ish maydoni surati",
+      "sandboxCaptured": "Olingan",
+      "sandboxTiming": "Vaqt",
+      "sandboxSleepsInLabel": "Uyquga ketishigacha",
+      "sandboxSleepsIn": "Agar faol bo'lmasa, taxminan {{displayCount}} daqiqadan so'ng",
+      "sandboxSleepsIn_one": "Agar faol bo'lmasa, taxminan {{displayCount}} daqiqadan so'ng",
+      "sandboxSleepsIn_other": "Agar faol bo'lmasa, taxminan {{displayCount}} daqiqadan so'ng"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",

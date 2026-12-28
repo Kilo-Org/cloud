@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "Սա կհեռացնի աշխատանքային տարածքի պահպանված snapshot-ը, որը հնարավոր չեղավ կարդալ։ Այդ աշխատանքային տարածքի չպահպանված (uncommitted) փոփոխությունները կկորչեն։",
       "startFreshDone": "Աշխատանքային տարածքի snapshot-ը հեռացվեց։",
       "couldNotRemoveSnapshot": "Չհաջողվեց հեռացնել աշխատանքային տարածքի snapshot-ը։",
-      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}"
+      "snapshotCaptured": "Աշխատանքային տարածքի snapshot-ը ստեղծվել է {{when}}",
+      "sandboxSleepingSoon": "Սանդբոքսը շուտով կքնի",
+      "sandboxDetailSleepingSoon": "Սանդբոքսը շուտով կքնի, եթե անգործությունը շարունակվի։",
+      "sandboxRuntime": "Կատարման միջավայր",
+      "sandboxType": "Սանդբոքսի տեսակը",
+      "sandboxInstanceType": "Ինստանսի տեսակը",
+      "sandboxCapacity": "Տարողություն",
+      "sandboxWorkspaceSnapshot": "Աշխատանքային տարածքի պատկեր",
+      "sandboxCaptured": "Գրանցված",
+      "sandboxTiming": "Ժամանակացույց",
+      "sandboxSleepsInLabel": "Քնելու ժամանակը",
+      "sandboxSleepsIn": "Մոտ {{displayCount}} րոպե անգործության դեպքում",
+      "sandboxSleepsIn_one": "Մոտ {{displayCount}} րոպե անգործության դեպքում",
+      "sandboxSleepsIn_other": "Մոտ {{displayCount}} րոպե անգործության դեպքում"
     },
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",

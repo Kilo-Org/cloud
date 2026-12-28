@@ -1894,7 +1894,19 @@
       "startFreshMessageUnknown": "這會捨棄已儲存的工作區快照，該快照無法讀取。該工作區中未提交的變更將會遺失。",
       "startFreshDone": "已移除工作區快照。",
       "couldNotRemoveSnapshot": "無法移除工作區快照。",
-      "snapshotCaptured": "工作區快照擷取時間：{{when}}"
+      "snapshotCaptured": "工作區快照擷取時間：{{when}}",
+      "sandboxSleepingSoon": "沙箱即將休眠",
+      "sandboxDetailSleepingSoon": "若持續閒置，沙箱即將休眠。",
+      "sandboxRuntime": "執行階段",
+      "sandboxType": "沙箱類型",
+      "sandboxInstanceType": "執行個體類型",
+      "sandboxCapacity": "容量",
+      "sandboxWorkspaceSnapshot": "工作區快照",
+      "sandboxCaptured": "已擷取",
+      "sandboxTiming": "時間",
+      "sandboxSleepsInLabel": "距離休眠",
+      "sandboxSleepsIn": "若閒置，約 {{displayCount}} 分鐘後休眠",
+      "sandboxSleepsIn_other": "若閒置，約 {{displayCount}} 分鐘後休眠"
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",

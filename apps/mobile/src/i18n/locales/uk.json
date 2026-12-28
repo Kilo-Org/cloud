@@ -1961,7 +1961,22 @@
       "startFreshMessageUnknown": "Буде видалено збережений знімок робочого простору, який не вдалося прочитати. Незафіксовані зміни з цього робочого простору буде втрачено.",
       "startFreshDone": "Знімок робочого простору видалено.",
       "couldNotRemoveSnapshot": "Не вдалося видалити знімок робочого простору.",
-      "snapshotCaptured": "Знімок робочого простору створено {{when}}"
+      "snapshotCaptured": "Знімок робочого простору створено {{when}}",
+      "sandboxSleepingSoon": "Пісочниця скоро засне",
+      "sandboxDetailSleepingSoon": "Пісочниця скоро засне, якщо бездіяльність триватиме.",
+      "sandboxRuntime": "Середовище виконання",
+      "sandboxType": "Тип пісочниці",
+      "sandboxInstanceType": "Тип інстансу",
+      "sandboxCapacity": "Ємність",
+      "sandboxWorkspaceSnapshot": "Знімок робочої області",
+      "sandboxCaptured": "Зафіксовано",
+      "sandboxTiming": "Час",
+      "sandboxSleepsInLabel": "Засинає через",
+      "sandboxSleepsIn": "Приблизно через {{displayCount}} хв за відсутності активності",
+      "sandboxSleepsIn_one": "Приблизно через {{displayCount}} хв за відсутності активності",
+      "sandboxSleepsIn_few": "Приблизно через {{displayCount}} хв за відсутності активності",
+      "sandboxSleepsIn_many": "Приблизно через {{displayCount}} хв за відсутності активності",
+      "sandboxSleepsIn_other": "Приблизно через {{displayCount}} хв за відсутності активності"
     },
     "partRenderer": {
       "updatedFileCount_one": "Оновлено {{displayCount}} файл.",

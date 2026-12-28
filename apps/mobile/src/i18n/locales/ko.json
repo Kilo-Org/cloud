@@ -1893,7 +1893,19 @@
       "startFreshMessageUnknown": "읽을 수 없는 저장된 작업 공간 스냅샷이 삭제됩니다. 해당 작업 공간의 커밋되지 않은 변경 사항은 사라집니다.",
       "startFreshDone": "작업 공간 스냅샷이 제거되었습니다.",
       "couldNotRemoveSnapshot": "작업 공간 스냅샷을 제거할 수 없습니다.",
-      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨"
+      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨",
+      "sandboxSleepingSoon": "샌드박스가 곧 절전됩니다",
+      "sandboxDetailSleepingSoon": "비활성이 계속되면 샌드박스가 곧 절전 상태로 전환됩니다.",
+      "sandboxRuntime": "런타임",
+      "sandboxType": "샌드박스 유형",
+      "sandboxInstanceType": "인스턴스 유형",
+      "sandboxCapacity": "용량",
+      "sandboxWorkspaceSnapshot": "워크스페이스 스냅샷",
+      "sandboxCaptured": "캡처됨",
+      "sandboxTiming": "타이밍",
+      "sandboxSleepsInLabel": "절전까지",
+      "sandboxSleepsIn": "비활성 상태일 때 약 {{displayCount}}분",
+      "sandboxSleepsIn_other": "비활성 상태일 때 약 {{displayCount}}분"
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",

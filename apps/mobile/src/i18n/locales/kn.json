@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "ಇದು ಓದಲು ಸಾಧ್ಯವಾಗದ, ಉಳಿಸಲಾದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ ಅನ್ನು ತ್ಯಜಿಸುತ್ತದೆ. ಆ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ನ ಕಮಿಟ್ ಮಾಡದ ಬದಲಾವಣೆಗಳು ಕಳೆದುಹೋಗುತ್ತವೆ.",
       "startFreshDone": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ ಅನ್ನು ತೆಗೆದುಹಾಕಲಾಗಿದೆ.",
       "couldNotRemoveSnapshot": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ ಅನ್ನು ತೆಗೆದುಹಾಕಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
-      "snapshotCaptured": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ {{when}} ಸೆರೆಹಿಡಿಯಲಾಗಿದೆ"
+      "snapshotCaptured": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್ {{when}} ಸೆರೆಹಿಡಿಯಲಾಗಿದೆ",
+      "sandboxSleepingSoon": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಶೀಘ್ರದಲ್ಲೇ ನಿದ್ರಿಸುತ್ತದೆ",
+      "sandboxDetailSleepingSoon": "ನಿಷ್ಕ್ರಿಯತೆ ಮುಂದುವರಿದರೆ ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಶೀಘ್ರದಲ್ಲೇ ನಿದ್ರಿಸುತ್ತದೆ.",
+      "sandboxRuntime": "ರನ್‌ಟೈಮ್",
+      "sandboxType": "ಸ್ಯಾಂಡ್‌ಬಾಕ್ಸ್ ಪ್ರಕಾರ",
+      "sandboxInstanceType": "ಇನ್‌ಸ್ಟಾನ್ಸ್ ಪ್ರಕಾರ",
+      "sandboxCapacity": "ಸಾಮರ್ಥ್ಯ",
+      "sandboxWorkspaceSnapshot": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಸ್ನ್ಯಾಪ್‌ಶಾಟ್",
+      "sandboxCaptured": "ಸೆರೆಹಿಡಿಯಲಾಗಿದೆ",
+      "sandboxTiming": "ಸಮಯ",
+      "sandboxSleepsInLabel": "ನಿದ್ರಿಸುವವರೆಗೆ",
+      "sandboxSleepsIn": "ನಿಷ್ಕ್ರಿಯವಾಗಿದ್ದರೆ ಸುಮಾರು {{displayCount}} ನಿಮಿಷಗಳಲ್ಲಿ",
+      "sandboxSleepsIn_one": "ನಿಷ್ಕ್ರಿಯವಾಗಿದ್ದರೆ ಸುಮಾರು {{displayCount}} ನಿಮಿಷಗಳಲ್ಲಿ",
+      "sandboxSleepsIn_other": "ನಿಷ್ಕ್ರಿಯವಾಗಿದ್ದರೆ ಸುಮಾರು {{displayCount}} ನಿಮಿಷಗಳಲ್ಲಿ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ಫೈಲ್ ಅನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",

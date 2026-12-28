@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "මෙය කියවිය නොහැකි වූ, සුරැකි වැඩබිම් ස්නැප්ෂොට් එක ඉවත දමයි. එම වැඩබිමේ commit නොකළ වෙනස්කම් අහිමි වේ.",
       "startFreshDone": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කරන ලදී.",
       "couldNotRemoveSnapshot": "වැඩබිම් ස්නැප්ෂොට් එක ඉවත් කළ නොහැකි විය.",
-      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී"
+      "snapshotCaptured": "වැඩබිම් ස්නැප්ෂොට් එක {{when}} ග්‍රහණය කරන ලදී",
+      "sandboxSleepingSoon": "සෑන්ඩ්බොක්ස් ඉක්මනින් නිදාගනී",
+      "sandboxDetailSleepingSoon": "නිශ්ක්‍රියතාව දිගටම පැවතුනහොත් සෑන්ඩ්බොක්ස් ඉක්මනින් නිදාගනී.",
+      "sandboxRuntime": "රන්ටයිම්",
+      "sandboxType": "සෑන්ඩ්බොක්ස් වර්ගය",
+      "sandboxInstanceType": "ඉන්ස්ටන්ස් වර්ගය",
+      "sandboxCapacity": "ධාරිතාව",
+      "sandboxWorkspaceSnapshot": "වැඩබිම් ස්නැප්ෂෝට්",
+      "sandboxCaptured": "ගනු ලැබීය",
+      "sandboxTiming": "කාලය",
+      "sandboxSleepsInLabel": "නිදාගන්නට",
+      "sandboxSleepsIn": "නිශ්ක්‍රිය නම් මිනිත්තු {{displayCount}}කින් පමණ",
+      "sandboxSleepsIn_one": "නිශ්ක්‍රිය නම් මිනිත්තු {{displayCount}}කින් පමණ",
+      "sandboxSleepsIn_other": "නිශ්ක්‍රිය නම් මිනිත්තු {{displayCount}}කින් පමණ"
     },
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",

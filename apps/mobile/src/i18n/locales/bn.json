@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "এটি সংরক্ষিত ওয়ার্কস্পেস স্ন্যাপশটটি বাতিল করে দেবে, যেটি পড়া যায়নি। সেই ওয়ার্কস্পেসের কমিট না করা পরিবর্তনগুলো হারিয়ে যাবে।",
       "startFreshDone": "ওয়ার্কস্পেস স্ন্যাপশট সরানো হয়েছে।",
       "couldNotRemoveSnapshot": "ওয়ার্কস্পেস স্ন্যাপশট সরানো যায়নি।",
-      "snapshotCaptured": "ওয়ার্কস্পেস স্ন্যাপশট {{when}} ক্যাপচার করা হয়েছে"
+      "snapshotCaptured": "ওয়ার্কস্পেস স্ন্যাপশট {{when}} ক্যাপচার করা হয়েছে",
+      "sandboxSleepingSoon": "স্যান্ডবক্স শীঘ্রই ঘুমিয়ে পড়বে",
+      "sandboxDetailSleepingSoon": "নিষ্ক্রিয়তা চলতে থাকলে স্যান্ডবক্স শীঘ্রই ঘুমিয়ে পড়বে।",
+      "sandboxRuntime": "রানটাইম",
+      "sandboxType": "স্যান্ডবক্সের ধরন",
+      "sandboxInstanceType": "ইনস্ট্যান্সের ধরন",
+      "sandboxCapacity": "ক্ষমতা",
+      "sandboxWorkspaceSnapshot": "ওয়ার্কস্পেস স্ন্যাপশট",
+      "sandboxCaptured": "ক্যাপচার করা হয়েছে",
+      "sandboxTiming": "সময়",
+      "sandboxSleepsInLabel": "ঘুমাতে বাকি",
+      "sandboxSleepsIn": "নিষ্ক্রিয় থাকলে প্রায় {{displayCount}} মিনিটে ঘুমিয়ে পড়বে",
+      "sandboxSleepsIn_one": "নিষ্ক্রিয় থাকলে প্রায় {{displayCount}} মিনিটে ঘুমিয়ে পড়বে",
+      "sandboxSleepsIn_other": "নিষ্ক্রিয় থাকলে প্রায় {{displayCount}} মিনিটে ঘুমিয়ে পড়বে"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",

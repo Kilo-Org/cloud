@@ -2436,7 +2436,19 @@
       "startFreshMessageUnknown": "ການດຳເນີນການນີ້ຈະລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກທີ່ບັນທຶກໄວ້ ເຊິ່ງບໍ່ສາມາດອ່ານໄດ້. ການປ່ຽນແປງທີ່ຍັງບໍ່ໄດ້ commit ຈາກພື້ນທີ່ເຮັດວຽກນັ້ນຈະສູນຫາຍ.",
       "startFreshDone": "ລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ.",
       "couldNotRemoveSnapshot": "ບໍ່ສາມາດລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກໄດ້.",
-      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}"
+      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}",
+      "sandboxSleepingSoon": "ແຊນບັອກຈະນອນຫຼັບໃນໄວໆນີ້",
+      "sandboxDetailSleepingSoon": "ແຊນບັອກຈະນອນຫຼັບໃນໄວໆນີ້ ຖ້າບໍ່ມີການເຄື່ອນໄຫວຕໍ່ໄປ.",
+      "sandboxRuntime": "ຣັນໄທມ໌",
+      "sandboxType": "ປະເພດແຊນບັອກ",
+      "sandboxInstanceType": "ປະເພດອິນສະແຕນ",
+      "sandboxCapacity": "ຄວາມຈຸ",
+      "sandboxWorkspaceSnapshot": "ສະແນບຊອດພື້ນທີ່ເຮັດວຽກ",
+      "sandboxCaptured": "ຈັບພາບແລ້ວ",
+      "sandboxTiming": "ເວລາ",
+      "sandboxSleepsInLabel": "ຈະນອນໃນອີກ",
+      "sandboxSleepsIn": "ປະມານ {{displayCount}} ນາທີ ຖ້າບໍ່ມີການເຄື່ອນໄຫວ",
+      "sandboxSleepsIn_other": "ປະມານ {{displayCount}} ນາທີ ຖ້າບໍ່ມີການເຄື່ອນໄຫວ"
     },
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",

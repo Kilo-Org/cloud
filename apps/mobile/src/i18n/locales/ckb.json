@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "ئەمە سناپشۆتی پاشەکەوتکراوی شوێنی کار فڕێدەدات، کە نەتوانرا بخوێندرێتەوە. گۆڕانکارییە کۆمیت نەکراوەکانی ئەو شوێنی کارە لەدەست دەچن.",
       "startFreshDone": "سناپشۆتی شوێنی کار لابرا.",
       "couldNotRemoveSnapshot": "نەتوانرا سناپشۆتی شوێنی کار لاببرێت.",
-      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}"
+      "snapshotCaptured": "سناپشۆتی شوێنی کار گیرا {{when}}",
+      "sandboxSleepingSoon": "ساببۆکس بەم زووانە دەخەوتێت",
+      "sandboxDetailSleepingSoon": "ساببۆکس بەم زووانە دەخەوتێت ئەگەر بێکاری بەردەوام بێت.",
+      "sandboxRuntime": "کاتی جێبەجێکردن",
+      "sandboxType": "جۆری ساببۆکس",
+      "sandboxInstanceType": "جۆری ئینستانس",
+      "sandboxCapacity": "توانا",
+      "sandboxWorkspaceSnapshot": "سناپشۆتی شوێنی کار",
+      "sandboxCaptured": "وەرگیراوە",
+      "sandboxTiming": "کات",
+      "sandboxSleepsInLabel": "دەخەوتێت دوای",
+      "sandboxSleepsIn": "نزیکەی {{displayCount}} خولەک ئەگەر بێکار بێت",
+      "sandboxSleepsIn_one": "نزیکەی {{displayCount}} خولەک ئەگەر بێکار بێت",
+      "sandboxSleepsIn_other": "نزیکەی {{displayCount}} خولەک ئەگەر بێکار بێت"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",

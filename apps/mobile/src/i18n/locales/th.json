@@ -2433,7 +2433,19 @@
       "startFreshMessageUnknown": "การดำเนินการนี้จะทิ้งสแนปช็อตเวิร์กสเปซที่บันทึกไว้ซึ่งไม่สามารถอ่านได้ การเปลี่ยนแปลงที่ยังไม่ได้คอมมิตจากเวิร์กสเปซนั้นจะสูญหาย",
       "startFreshDone": "ลบสแนปช็อตเวิร์กสเปซแล้ว",
       "couldNotRemoveSnapshot": "ลบสแนปช็อตเวิร์กสเปซไม่ได้",
-      "snapshotCaptured": "บันทึกสแนปช็อตเวิร์กสเปซเมื่อ {{when}}"
+      "snapshotCaptured": "บันทึกสแนปช็อตเวิร์กสเปซเมื่อ {{when}}",
+      "sandboxSleepingSoon": "แซนด์บ็อกซ์จะหลับในไม่ช้า",
+      "sandboxDetailSleepingSoon": "แซนด์บ็อกซ์จะหลับในไม่ช้าหากไม่มีการใช้งานต่อเนื่อง",
+      "sandboxRuntime": "รันไทม์",
+      "sandboxType": "ประเภทแซนด์บ็อกซ์",
+      "sandboxInstanceType": "ประเภทอินสแตนซ์",
+      "sandboxCapacity": "ความจุ",
+      "sandboxWorkspaceSnapshot": "สแนปช็อตเวิร์กสเปซ",
+      "sandboxCaptured": "บันทึกแล้ว",
+      "sandboxTiming": "กำหนดเวลา",
+      "sandboxSleepsInLabel": "หลับในอีก",
+      "sandboxSleepsIn": "ประมาณ {{displayCount}} นาทีหากไม่มีการใช้งาน",
+      "sandboxSleepsIn_other": "ประมาณ {{displayCount}} นาทีหากไม่มีการใช้งาน"
     },
     "partRenderer": {
       "updatedFileCount": "อัปเดตไฟล์แล้ว {{displayCount}} ไฟล์",

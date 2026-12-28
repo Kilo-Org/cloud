@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "આ સાચવેલો વર્કસ્પેસ સ્નેપશોટ કાઢી નાખશે, જે વાંચી શકાયો નહીં. તે વર્કસ્પેસમાંના કમિટ ન થયેલા ફેરફારો ગુમ થઈ જશે.",
       "startFreshDone": "વર્કસ્પેસ સ્નેપશોટ દૂર કર્યો.",
       "couldNotRemoveSnapshot": "વર્કસ્પેસ સ્નેપશોટ દૂર કરી શકાયો નહીં.",
-      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો"
+      "snapshotCaptured": "વર્કસ્પેસ સ્નેપશોટ {{when}} કેપ્ચર કર્યો",
+      "sandboxSleepingSoon": "સેન્ડબૉક્સ ટૂંક સમયમાં સૂઈ જશે",
+      "sandboxDetailSleepingSoon": "નિષ્ક્રિયતા ચાલુ રહે તો સેન્ડબૉક્સ ટૂંક સમયમાં સૂઈ જશે.",
+      "sandboxRuntime": "રનટાઇમ",
+      "sandboxType": "સેન્ડબૉક્સ પ્રકાર",
+      "sandboxInstanceType": "ઇન્સ્ટન્સ પ્રકાર",
+      "sandboxCapacity": "ક્ષમતા",
+      "sandboxWorkspaceSnapshot": "વર્કસ્પેસ સ્નેપશૉટ",
+      "sandboxCaptured": "કૅપ્ચર થયું",
+      "sandboxTiming": "સમય",
+      "sandboxSleepsInLabel": "સૂવાનો સમય",
+      "sandboxSleepsIn": "નિષ્ક્રિય હોય તો લગભગ {{displayCount}} મિનિટ",
+      "sandboxSleepsIn_one": "નિષ્ક્રિય હોય તો લગભગ {{displayCount}} મિનિટ",
+      "sandboxSleepsIn_other": "નિષ્ક્રિય હોય તો લગભગ {{displayCount}} મિનિટ"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ફાઇલ અપડેટ થઈ.",

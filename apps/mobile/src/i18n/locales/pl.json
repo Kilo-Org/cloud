@@ -1961,7 +1961,22 @@
       "startFreshMessageUnknown": "Spowoduje to odrzucenie zapisanego snapshotu obszaru roboczego, którego nie udało się odczytać. Niezatwierdzone zmiany z tego obszaru roboczego zostaną utracone.",
       "startFreshDone": "Usunięto snapshot obszaru roboczego.",
       "couldNotRemoveSnapshot": "Nie udało się usunąć snapshotu obszaru roboczego.",
-      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}"
+      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}",
+      "sandboxSleepingSoon": "Sandbox wkrótce zaśnie",
+      "sandboxDetailSleepingSoon": "Sandbox wkrótce zaśnie, jeśli nie będzie żadnej aktywności.",
+      "sandboxRuntime": "Środowisko uruchomieniowe",
+      "sandboxType": "Typ sandboxa",
+      "sandboxInstanceType": "Typ instancji",
+      "sandboxCapacity": "Pojemność",
+      "sandboxWorkspaceSnapshot": "Migawka obszaru roboczego",
+      "sandboxCaptured": "Utworzono",
+      "sandboxTiming": "Czas",
+      "sandboxSleepsInLabel": "Uśpienie za",
+      "sandboxSleepsIn": "Około {{displayCount}} min bez aktywności",
+      "sandboxSleepsIn_one": "Około {{displayCount}} min bez aktywności",
+      "sandboxSleepsIn_few": "Około {{displayCount}} min bez aktywności",
+      "sandboxSleepsIn_many": "Około {{displayCount}} min bez aktywności",
+      "sandboxSleepsIn_other": "Około {{displayCount}} min bez aktywności"
     },
     "partRenderer": {
       "updatedFileCount_one": "Zaktualizowano {{displayCount}} plik.",

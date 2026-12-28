@@ -2526,7 +2526,21 @@
       "startFreshMessageUnknown": "Això descarta la instantània desada de l'espai de treball, que no s'ha pogut llegir. Es perdran els canvis no confirmats d'aquest espai de treball.",
       "startFreshDone": "S'ha eliminat la instantània de l'espai de treball.",
       "couldNotRemoveSnapshot": "No s'ha pogut eliminar la instantània de l'espai de treball.",
-      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}"
+      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}",
+      "sandboxSleepingSoon": "El sandbox s'adorm aviat",
+      "sandboxDetailSleepingSoon": "El sandbox s'adorm aviat si continua la inactivitat.",
+      "sandboxRuntime": "Entorn d'execució",
+      "sandboxType": "Tipus de sandbox",
+      "sandboxInstanceType": "Tipus d'instància",
+      "sandboxCapacity": "Capacitat",
+      "sandboxWorkspaceSnapshot": "Instantània de l'espai de treball",
+      "sandboxCaptured": "Capturada",
+      "sandboxTiming": "Temps",
+      "sandboxSleepsInLabel": "S'adorm d'aquí a",
+      "sandboxSleepsIn": "Aproximadament {{displayCount}} min si no hi ha activitat",
+      "sandboxSleepsIn_one": "Aproximadament {{displayCount}} min si no hi ha activitat",
+      "sandboxSleepsIn_many": "Aproximadament {{displayCount}} min si no hi ha activitat",
+      "sandboxSleepsIn_other": "Aproximadament {{displayCount}} min si no hi ha activitat"
     },
     "partRenderer": {
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",

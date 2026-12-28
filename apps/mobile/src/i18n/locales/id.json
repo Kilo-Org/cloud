@@ -1893,7 +1893,19 @@
       "startFreshMessageUnknown": "Tindakan ini akan membuang snapshot ruang kerja tersimpan, yang tidak dapat dibaca. Perubahan yang belum di-commit dari ruang kerja tersebut akan hilang.",
       "startFreshDone": "Snapshot ruang kerja dihapus.",
       "couldNotRemoveSnapshot": "Tidak dapat menghapus snapshot ruang kerja.",
-      "snapshotCaptured": "Snapshot ruang kerja diambil {{when}}"
+      "snapshotCaptured": "Snapshot ruang kerja diambil {{when}}",
+      "sandboxSleepingSoon": "Sandbox akan segera tidur",
+      "sandboxDetailSleepingSoon": "Sandbox akan segera tidur jika tidak ada aktivitas.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Jenis sandbox",
+      "sandboxInstanceType": "Jenis instans",
+      "sandboxCapacity": "Kapasitas",
+      "sandboxWorkspaceSnapshot": "Snapshot ruang kerja",
+      "sandboxCaptured": "Diambil",
+      "sandboxTiming": "Waktu",
+      "sandboxSleepsInLabel": "Tidur dalam",
+      "sandboxSleepsIn": "Sekitar {{displayCount}} mnt jika tidak aktif",
+      "sandboxSleepsIn_other": "Sekitar {{displayCount}} mnt jika tidak aktif"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} berkas diperbarui.",

@@ -2433,7 +2433,19 @@
       "startFreshMessageUnknown": "Tindakan ini membuang syot kilat ruang kerja yang disimpan, yang tidak dapat dibaca. Perubahan yang belum dikomit daripada ruang kerja tersebut akan hilang.",
       "startFreshDone": "Syot kilat ruang kerja telah dialih keluar.",
       "couldNotRemoveSnapshot": "Tidak dapat mengalih keluar syot kilat ruang kerja.",
-      "snapshotCaptured": "Syot kilat ruang kerja ditangkap {{when}}"
+      "snapshotCaptured": "Syot kilat ruang kerja ditangkap {{when}}",
+      "sandboxSleepingSoon": "Sandbox akan tidur tidak lama lagi",
+      "sandboxDetailSleepingSoon": "Sandbox akan tidur tidak lama lagi jika tidak aktif berterusan.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Jenis sandbox",
+      "sandboxInstanceType": "Jenis instans",
+      "sandboxCapacity": "Kapasiti",
+      "sandboxWorkspaceSnapshot": "Snapshot ruang kerja",
+      "sandboxCaptured": "Diambil",
+      "sandboxTiming": "Pemasaan",
+      "sandboxSleepsInLabel": "Tidur dalam",
+      "sandboxSleepsIn": "Kira-kira {{displayCount}} min jika tidak aktif",
+      "sandboxSleepsIn_other": "Kira-kira {{displayCount}} min jika tidak aktif"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",

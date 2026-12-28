@@ -1904,7 +1904,21 @@
       "startFreshMessageUnknown": "Lo snapshot salvato dell'area di lavoro, che non è stato possibile leggere, verrà eliminato. Le modifiche non sottoposte a commit in quell'area di lavoro andranno perse.",
       "startFreshDone": "Snapshot dell'area di lavoro rimosso.",
       "couldNotRemoveSnapshot": "Impossibile rimuovere lo snapshot dell'area di lavoro.",
-      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}"
+      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}",
+      "sandboxSleepingSoon": "Sandbox in sospensione a breve",
+      "sandboxDetailSleepingSoon": "La sandbox andrà in sospensione a breve se l'inattività continua.",
+      "sandboxRuntime": "Runtime",
+      "sandboxType": "Tipo di sandbox",
+      "sandboxInstanceType": "Tipo di istanza",
+      "sandboxCapacity": "Capacità",
+      "sandboxWorkspaceSnapshot": "Snapshot dell'area di lavoro",
+      "sandboxCaptured": "Acquisito",
+      "sandboxTiming": "Tempistica",
+      "sandboxSleepsInLabel": "Si sospende tra",
+      "sandboxSleepsIn": "Circa {{displayCount}} min se inattiva",
+      "sandboxSleepsIn_one": "Circa {{displayCount}} min se inattiva",
+      "sandboxSleepsIn_many": "Circa {{displayCount}} min se inattiva",
+      "sandboxSleepsIn_other": "Circa {{displayCount}} min se inattiva"
     },
     "partRenderer": {
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",

@@ -2477,7 +2477,20 @@
       "startFreshMessageUnknown": "اس سے محفوظ کردہ ورک اسپیس اسنیپ شاٹ ختم ہو جائے گا، جسے پڑھا نہیں جا سکا۔ اس ورک اسپیس کی غیر کمٹ شدہ تبدیلیاں ضائع ہو جائیں گی۔",
       "startFreshDone": "ورک اسپیس اسنیپ شاٹ ہٹا دیا گیا۔",
       "couldNotRemoveSnapshot": "ورک اسپیس اسنیپ شاٹ ہٹایا نہیں جا سکا۔",
-      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا"
+      "snapshotCaptured": "ورک اسپیس اسنیپ شاٹ {{when}} لیا گیا",
+      "sandboxSleepingSoon": "سینڈ باکس جلد سو جائے گا",
+      "sandboxDetailSleepingSoon": "اگر غیر فعالی جاری رہی تو سینڈ باکس جلد سو جائے گا۔",
+      "sandboxRuntime": "رن ٹائم",
+      "sandboxType": "سینڈ باکس کی قسم",
+      "sandboxInstanceType": "انسٹینس کی قسم",
+      "sandboxCapacity": "گنجائش",
+      "sandboxWorkspaceSnapshot": "ورک اسپیس اسنیپ شاٹ",
+      "sandboxCaptured": "محفوظ کیا گیا",
+      "sandboxTiming": "ٹائمنگ",
+      "sandboxSleepsInLabel": "سو جائے گا",
+      "sandboxSleepsIn": "اگر غیر فعال ہو تو تقریباً {{displayCount}} منٹ میں",
+      "sandboxSleepsIn_one": "اگر غیر فعال ہو تو تقریباً {{displayCount}} منٹ میں",
+      "sandboxSleepsIn_other": "اگر غیر فعال ہو تو تقریباً {{displayCount}} منٹ میں"
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",

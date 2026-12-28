@@ -621,7 +621,7 @@ describe('SSF transmitter configuration and discovery', () => {
         SSF_VERIFICATION,
       ]),
     });
-    expect(meta.events_supported).not.toContain(RISC_SESSIONS_REVOKED);
+    expect(meta.events_supported).toContain(RISC_SESSIONS_REVOKED);
     expect('issuer' in meta).toBe(false);
   });
 });

@@ -3784,7 +3784,9 @@
     "identity": {
       "kind": "worker-binding"
     },
-    "secrets": [],
+    "secrets": [
+      "NEXTAUTH_SECRET"
+    ],
     "scopes": [
       "web:kiloclaw.instance-ready.write",
       "web:kiloclaw.scheduled-actions.write",

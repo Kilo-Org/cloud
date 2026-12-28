@@ -7,7 +7,12 @@ import test from 'node:test';
 
 import { load } from 'js-yaml';
 
-import { wiringCommand } from './ci-wiring-suites.mjs';
+import {
+  WIRING_SHARD_COUNT,
+  wiringCommand,
+  wiringShardCommand,
+  wiringSuites,
+} from './ci-wiring-suites.mjs';
 
 const rootPath = '.github/workflows/ci.yml';
 const mobilePath = '.github/workflows/kilo-app-ci.yml';
@@ -92,10 +97,23 @@ function validateCheck(workflow, jobName) {
     `${jobName}: the check must run exactly when the changes job reports a wiring change`
   );
   assert.equal(job['continue-on-error'], undefined, `${jobName}: check failure must fail the job`);
+  assert.equal(
+    job.name,
+    `${jobName} (\${{ matrix.shard }}/${WIRING_SHARD_COUNT})`,
+    `${jobName}: each shard reports under its own check name`
+  );
+  assert.deepEqual(
+    job.strategy,
+    {
+      'fail-fast': false,
+      matrix: { shard: Array.from({ length: WIRING_SHARD_COUNT }, (_value, index) => index + 1) },
+    },
+    `${jobName}: one matrix leg per shard and no leg cancels another`
+  );
   const steps = job.steps;
-  // One step runs the shared suite command verbatim, so splitting the suite
+  // One step runs the shared shard command verbatim, so splitting the suite
   // back into per-file steps, or dropping or reordering a suite, fails here.
-  const checks = steps.filter(step => step.run === wiringCommand);
+  const checks = steps.filter(step => step.run === wiringShardCommand);
   assert.equal(checks.length, 1, `${jobName}: run the check exactly once`);
   const step = checks[0];
   assert.equal(step.if, undefined, `${jobName}: check step must be unconditional`);
@@ -223,11 +241,13 @@ for (const [index, jobName] of [[0, 'ci-wiring']]) {
     'directory',
     'before-install',
     'not-required',
+    'fail-fast',
+    'missing-shard',
   ]) {
     test(`${jobName} rejects a ${defect} check`, () => {
       const workflows = readWorkflows();
       const job = workflows[index].jobs[jobName];
-      const checkIndex = job.steps.findIndex(step => step.run === wiringCommand);
+      const checkIndex = job.steps.findIndex(step => step.run === wiringShardCommand);
       const check = job.steps[checkIndex];
       if (defect === 'missing') job.steps.splice(checkIndex, 1);
       if (defect === 'conditional-step') check.if = 'false';
@@ -243,6 +263,8 @@ for (const [index, jobName] of [[0, 'ci-wiring']]) {
         const test = workflows[index].jobs.test;
         test.needs = test.needs.filter(need => need !== jobName);
       }
+      if (defect === 'fail-fast') job.strategy['fail-fast'] = true;
+      if (defect === 'missing-shard') job.strategy.matrix.shard.pop();
       assert.throws(() => validate(...workflows), assert.AssertionError);
     });
   }
@@ -966,8 +988,8 @@ test('the probe suite is registered in the shared ci-wiring list and the workflo
   const [root] = readWorkflows();
   const step = root.jobs['ci-wiring'].steps.find(item => item.name === 'Test workflow wiring');
   assert.ok(step, 'the ci-wiring workflow step exists');
-  const listed = step.run.trim().split(/\s+/).slice(2);
-  assert.ok(listed.includes('scripts/ci/trpc-program-probe.test.mjs'));
+  assert.equal(step.run, wiringShardCommand);
+  assert.ok(wiringSuites.includes('scripts/ci/trpc-program-probe.test.mjs'));
   assert.ok(wiringCommand.split(' ').includes('scripts/ci/trpc-program-probe.test.mjs'));
 });
 

@@ -289,11 +289,13 @@ const workflowInputs = () => {
     ...new Set([...matrixBlock.matchAll(/--exclude ([a-z0-9@/_.-]+)/g)].map(match => match[1])),
   ];
   const shards = ciDoc.jobs['test-scripts'].strategy.matrix.shard;
+  const wiringShards = ciDoc.jobs['ci-wiring'].strategy.matrix.shard;
   return {
     jobNames: Object.keys(ciDoc.jobs),
     specialSuiteNames,
     workspaceExcludes,
     scriptShards: shards.map(shard => `${shard}/${shards.length}`),
+    wiringShards: wiringShards.map(shard => `${shard}/${wiringShards.length}`),
   };
 };
 
@@ -316,6 +318,12 @@ test('workflow coverage rejects a special suite split the inventory does not kno
   assert.ok(
     workflowCoverageProblems(inputs).some(problem => problem.includes('new-suite-workspace'))
   );
+});
+
+test('workflow coverage rejects a removed wiring shard', () => {
+  const inputs = workflowInputs();
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {

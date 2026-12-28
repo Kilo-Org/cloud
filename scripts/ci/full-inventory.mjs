@@ -35,6 +35,8 @@ export const DB_SUITES = [
 
 export const SCRIPT_SHARDS = ['1/2', '2/2'];
 
+export const WIRING_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
+
 export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
@@ -271,6 +273,7 @@ export function workflowCoverageProblems({
   specialSuiteNames,
   workspaceExcludes,
   scriptShards,
+  wiringShards,
 }) {
   const problems = [];
   const dedicated = new Set(DEDICATED_RULES.map(rule => rule.check));
@@ -296,6 +299,7 @@ export function workflowCoverageProblems({
   compare('special suite', Object.keys(SPECIAL_SUITES), specialSuiteNames);
   compare('workspace exclude', WORKSPACE_EXCLUDES, workspaceExcludes);
   compare('script shard', SCRIPT_SHARDS, scriptShards);
+  compare('wiring shard', WIRING_SHARDS, wiringShards);
   return problems;
 }
 

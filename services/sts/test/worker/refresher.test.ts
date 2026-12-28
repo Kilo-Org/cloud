@@ -2221,6 +2221,82 @@ describe('policy audit stream', () => {
     }
   );
 
+  it('paginates both historical workload index prefixes past the default KV page cap', async () => {
+    const refresher = getRefresherStub(env, config);
+    const fillPrefix = 'manager-fill:';
+    const knownPrefix = 'manager-known-workload:';
+    const shared = Array.from(
+      { length: 1000 },
+      (_, index) => `w-${String(index).padStart(4, '0')}`
+    );
+    const keys = [
+      ...shared.map(name => `${fillPrefix}${name}`),
+      ...shared.map(name => `${knownPrefix}${name}`),
+      `${fillPrefix}w-1000-fill-only`,
+      `${knownPrefix}w-1000-known-only`,
+    ];
+    const existing: Array<[string, string | number]> = [];
+    const listCalls: Array<{ prefix?: string; limit?: number; startAfter?: string }> = [];
+    let restoreKvList: (() => void) | undefined;
+    try {
+      await runInDurableObject(refresher, (_instance, state) => {
+        for (const prefix of [fillPrefix, knownPrefix]) {
+          let startAfter: string | undefined;
+          for (;;) {
+            const page = [
+              ...state.storage.kv.list<string | number>({
+                prefix,
+                limit: 1000,
+                ...(startAfter === undefined ? {} : { startAfter }),
+              }),
+            ];
+            for (const [key, value] of page) {
+              existing.push([key, value]);
+              state.storage.kv.delete(key);
+            }
+            if (page.length < 1000) break;
+            startAfter = page[page.length - 1]?.[0];
+          }
+        }
+        for (const key of keys) state.storage.kv.put(key, true);
+      });
+      await runInDurableObject(refresher, (_instance, state) => {
+        const bound = state.storage.kv.list.bind(state.storage.kv);
+        const storage = state.storage.kv as { list: typeof bound };
+        // Mirror Cloudflare's 1000-entry default page cap when `limit` is omitted.
+        storage.list = ((options?: { prefix?: string; limit?: number; startAfter?: string }) => {
+          listCalls.push({
+            prefix: options?.prefix,
+            limit: options?.limit,
+            startAfter: options?.startAfter,
+          });
+          return bound({ ...options, limit: Math.min(options?.limit ?? 1000, 1000) });
+        }) as typeof bound;
+        restoreKvList = () => {
+          storage.list = bound;
+        };
+      });
+      const result = await runInDurableObject(refresher, instance => instance.knownWorkloads());
+      for (const prefix of [fillPrefix, knownPrefix]) {
+        const calls = listCalls.filter(call => call.prefix === prefix);
+        expect(calls).toEqual([
+          { prefix, limit: 1000, startAfter: undefined },
+          { prefix, limit: 1000, startAfter: `${prefix}w-0999` },
+        ]);
+      }
+      const expected = [...shared, 'w-1000-fill-only', 'w-1000-known-only'].sort();
+      expect(result.workloads.slice().sort()).toEqual(expected);
+      expect(new Set(result.workloads).size).toBe(1002);
+      expect(result.indexedSinceMs).toEqual(expect.any(Number));
+    } finally {
+      await runInDurableObject(refresher, (_instance, state) => {
+        restoreKvList?.();
+        for (const key of keys) state.storage.kv.delete(key);
+        for (const [key, value] of existing) state.storage.kv.put(key, value);
+      });
+    }
+  });
+
   it('relays the refresher stream and advances its own watermark', async () => {
     const manager = installManager({ secrets: MANAGER });
     manager.setLoginStatus(500);

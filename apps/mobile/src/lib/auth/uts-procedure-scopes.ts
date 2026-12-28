@@ -285,6 +285,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'modelPreferences.setLastSelected': KILO_API_UTS_SCOPES.modelPreferencesWrite,
   // kilo-api:models.read
   'modelPreferences.get': KILO_API_UTS_SCOPES.modelsRead,
+  'models.byProvider': KILO_API_UTS_SCOPES.modelsRead,
   'models.list': KILO_API_UTS_SCOPES.modelsRead,
   'models.providerNames': KILO_API_UTS_SCOPES.modelsRead,
   // kilo-api:organizations.audit.read

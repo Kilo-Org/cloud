@@ -814,6 +814,15 @@ describe('policy table against the router', () => {
     expect(KILO_API_UTS_PROCEDURE_SCOPES['models.providerNames']).toBe(
       KILO_API_UTS_SCOPES.modelsRead
     );
+    // The mobile detail sheets read the same global catalog under the same
+    // scope as `models.list`, but the whole-catalog payload stays out of the
+    // delegated MCP reads above.
+    expect(KILO_API_UTS_PROCEDURE_SCOPES['models.byProvider']).toBe(KILO_API_UTS_SCOPES.modelsRead);
+    expect(kiloApiUtsProcedurePolicy(calls('query', 'models.byProvider'))).toEqual({
+      scope: KILO_API_UTS_SCOPES.modelsRead,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      requiresSession: true,
+    });
     // The delegated allowlist is the sole source of the MCP-read admission: the router metadata
     // must not declare `models.preferred` as a first-party procedure scope.
     expect(KILO_API_UTS_PROCEDURE_SCOPES['models.preferred']).toBeUndefined();

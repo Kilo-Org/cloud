@@ -194,6 +194,9 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 /** The clock skew allowance for a revocation-feed head issued slightly in the future. */
 export const FEED_MAX_FUTURE_MS = 5_000;
 
+/** A fetched revocation-feed head older than this counts as a failed fetch. */
+export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
+
 /** Fixed-width base64url coordinate pattern (32 bytes, 43 characters, unpadded). */
 export const BASE64URL_32_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 /** A 32-byte base64url value (unpadded): Ed25519/P-256 coordinate or SHA-256 digest. */

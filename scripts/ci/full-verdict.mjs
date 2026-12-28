@@ -1324,7 +1324,7 @@ Offline replay: --mode replay --jobs-file <path> --run-file <path> --logs-dir <d
 Environment: GH_TOKEN or GITHUB_TOKEN for live reads; in live enforce mode the repository, run, attempt and SHA must equal GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT and GITHUB_SHA when set.
 Unknown flags are errors. --firewall-configured false requires exactly one skipped vercel-firewall-rules row.
 Prints one bounded full-verdict-v1 record and appends the job summary to GITHUB_STEP_SUMMARY.
-Exit status: 0 only for a live enforce complete-green; replay, any other verdict and any error exit 1 after printing the record. --help alone prints this text and exits 0 without a record.`;
+Exit status: 0 only for a live enforce complete-green; replay, any other verdict and any error exit 1 after printing the record. --help alone prints this text and exits 1 without a record.`;
 
 const REPLAY_FLAGS = ['jobs-file', 'run-file', 'logs-dir', 'script-commands-file', 'trust-tree'];
 const KNOWN_FLAGS = new Set([
@@ -1368,10 +1368,10 @@ function errorVerdict(error, mode) {
 function writeOutputs(verdict, args, env) {
   try {
     if (args['summary-file']) writeFileSync(args['summary-file'], formatVerdictSummary(verdict));
-    if (args['verdict-file'])
-      writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
     if (env.GITHUB_STEP_SUMMARY)
       appendFileSync(env.GITHUB_STEP_SUMMARY, formatVerdictSummary(verdict));
+    if (args['verdict-file'])
+      writeFileSync(args['verdict-file'], `${JSON.stringify(verdict, null, 2)}\n`);
   } catch {
     throw coded('output-unwritable', 'the summary or verdict file cannot be written');
   }
@@ -1518,6 +1518,5 @@ async function computeVerdict(args, env) {
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
-  const verdict = await runFullVerdictCli();
-  if (verdict !== null) process.exitCode = verdictExitCode(verdict);
+  process.exitCode = verdictExitCode(await runFullVerdictCli());
 }

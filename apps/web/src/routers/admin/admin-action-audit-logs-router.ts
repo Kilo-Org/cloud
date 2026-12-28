@@ -1,4 +1,4 @@
-import { and, desc, eq, ilike, lt, or, type SQL } from 'drizzle-orm';
+import { and, desc, eq, ilike, lt, or, sql, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
 import { admin_action_audit_logs } from '@kilocode/db/schema';
 import { AdminActionAuditAction, AdminActionAuditTargetType } from '@kilocode/db/schema-types';
@@ -30,7 +30,9 @@ export const adminActionAuditLogsRouter = createTRPCRouter({
     const conditions: SQL[] = [];
     if (input.action) conditions.push(eq(admin_action_audit_logs.action, input.action));
     if (input.actorEmail) {
-      conditions.push(ilike(admin_action_audit_logs.actor_email, escapeLike(input.actorEmail)));
+      conditions.push(
+        eq(sql`lower(${admin_action_audit_logs.actor_email})`, sql`lower(${input.actorEmail})`)
+      );
     }
     if (input.targetType) {
       conditions.push(eq(admin_action_audit_logs.target_type, input.targetType));

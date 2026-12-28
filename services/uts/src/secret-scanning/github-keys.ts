@@ -203,7 +203,11 @@ function readInteger(der: Uint8Array, at: number): { value: Uint8Array; next: nu
   if (length === undefined || length < 1 || length > 33 || at + 2 + length > der.length)
     return null;
   let bytes = der.subarray(at + 2, at + 2 + length);
-  if (bytes[0] === 0 && bytes.length > 1) bytes = bytes.subarray(1);
+  if ((bytes[0] & 0x80) !== 0) return null;
+  if (bytes[0] === 0 && bytes.length > 1) {
+    if ((bytes[1] & 0x80) === 0) return null;
+    bytes = bytes.subarray(1);
+  }
   if (bytes.length > 32) return null;
   const value = new Uint8Array(32);
   value.set(bytes, 32 - bytes.length);

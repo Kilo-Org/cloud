@@ -295,6 +295,58 @@ describe('the GitHub partner key set', () => {
     expect(derToP1363(new Uint8Array([0x30, 0x02, 0x02, 0x00]))).toBeNull();
   });
 
+  it('rejects non-minimal and negative DER INTEGER encodings', () => {
+    const der = (...r: number[]) => {
+      const s = [0x02, 0x01, 0x01];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+    const derWithS = (...s: number[]) => {
+      const r = [0x02, 0x01, 0x01];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+
+    // Redundant leading zeros before a non-negative value or zero.
+    for (const r of [
+      [0x02, 0x02, 0x00, 0x00],
+      [0x02, 0x02, 0x00, 0x01],
+      [0x02, 0x02, 0x00, 0x7f],
+      [0x02, 0x03, 0x00, 0x00, 0x80],
+    ]) {
+      expect(derToP1363(der(...r))).toBeNull();
+      expect(derToP1363(derWithS(...r))).toBeNull();
+    }
+
+    // Negative two's-complement INTEGERs (sign bit set on the first content byte).
+    for (const value of [
+      [0x02, 0x01, 0x80],
+      [0x02, 0x01, 0xff],
+    ]) {
+      expect(derToP1363(der(...value))).toBeNull();
+      expect(derToP1363(derWithS(...value))).toBeNull();
+    }
+  });
+
+  it('round-trips minimal non-negative DER INTEGER boundary encodings', () => {
+    const encode = (bytes: number[]) => {
+      const r = [0x02, bytes.length, ...bytes];
+      const s = [0x02, 0x01, 0x00];
+      return new Uint8Array([0x30, r.length + s.length, ...r, ...s]);
+    };
+
+    expect(derToP1363(encode([0x00]))).toEqual(new Uint8Array(64));
+    expect(derToP1363(encode([0x7f]))?.[31]).toBe(0x7f);
+
+    const p1363 = new Uint8Array(64);
+    p1363[30] = 0x00;
+    p1363[31] = 0x80;
+    expect(derToP1363(encode([0x00, 0x80]))).toEqual(p1363);
+
+    const highBit = new Uint8Array(32).fill(0xab);
+    const expected = new Uint8Array(64);
+    expected.set(highBit, 0);
+    expect(derToP1363(encode([0x00, ...highBit]))).toEqual(expected);
+  });
+
   it('accepts a 256-character key identifier from GitHub keys and rejects 257', async () => {
     const maxId = 'k'.repeat(256);
     const fetcher = vi.fn(async () => keysResponse([{ key_identifier: maxId, key: pem }]));

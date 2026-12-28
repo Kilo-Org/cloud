@@ -369,7 +369,15 @@ async function coreImport(
   if (newer || fences.some(fence => BigInt(fence.version) > BigInt(version))) return stale;
   const sameVersion = fences.filter(fence => BigInt(fence.version) === BigInt(version));
   if (sameVersion.length !== 0) {
-    const refs = [...aliases.map(identity => identity.ref), ...keyIds.map(passkeyRef)];
+    const refs = [
+      ...aliases.flatMap(identity =>
+        identity.legacy_provider_subject === undefined ||
+        identity.legacy_provider_subject === identity.provider_subject
+          ? [identity.ref]
+          : [identity.ref, identityRef(identity.provider, identity.provider_subject)]
+      ),
+      ...keyIds.map(passkeyRef),
+    ];
     if (
       sameVersion.some(fence =>
         refs.some(

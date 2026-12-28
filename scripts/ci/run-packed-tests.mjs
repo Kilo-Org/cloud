@@ -356,12 +356,15 @@ export async function runPacked({
       let settled = false;
       let closeTimer = null;
       let killTimer = null;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        killGroup(child, 'SIGTERM');
-        killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
-        killTimer.unref?.();
-      }, timeoutMs ?? memberTimeoutMs(member));
+      const timer = setTimeout(
+        () => {
+          timedOut = true;
+          killGroup(child, 'SIGTERM');
+          killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), graceMs);
+          killTimer.unref?.();
+        },
+        timeoutMs ?? memberTimeoutMs(member)
+      );
       const prefix = data => {
         chunks.push(data);
         capturedBytes += data.length;

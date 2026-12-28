@@ -17,7 +17,13 @@ import { Writable } from 'node:stream';
 import { decodeExecutionRecordLines } from './execution-record.mjs';
 import { workspaceDirs } from '../affected-workspaces.mjs';
 import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
-import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable, packMatrix } from './pack-selected-tests.mjs';
+import {
+  SPECIAL_SUITES,
+  WEIGHTS,
+  commandFor,
+  isPackable,
+  packMatrix,
+} from './pack-selected-tests.mjs';
 import {
   BIN_DEADLINE_MS,
   PACKED_WORKER_CAP,
@@ -81,7 +87,12 @@ function resolver(behaviour) {
         `const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,process.env.TMPDIR+'\\n');fs.writeFileSync(process.env.TMPDIR+'/stuck','x');fs.chmodSync(process.env.TMPDIR,0o555);process.exit(0)`,
       ];
     if (b.argvProbe)
-      return ['node', '-e', `require('fs').appendFileSync(process.env.ORDER_FILE,process.argv.join(' ')+'\\n');process.exit(0)`, '--'];
+      return [
+        'node',
+        '-e',
+        `require('fs').appendFileSync(process.env.ORDER_FILE,process.argv.join(' ')+'\\n');process.exit(0)`,
+        '--',
+      ];
     if (b.loud)
       return ['node', '-e', `require('fs').writeSync(1,'x'.repeat(1 << 20));process.exit(3)`];
     if (b.envProbe)
@@ -136,7 +147,11 @@ function setup(members, behaviour, extra = {}) {
       stderr: err,
       summaryPath: summary,
       outputPath: output,
-    commandResolver: resolver(behaviour), timeoutMs: extra.timeoutMs ?? 10000, binDeadlineMs: extra.binDeadlineMs ?? 60000, graceMs: 200, closeGraceMs: 300,
+      commandResolver: resolver(behaviour),
+      timeoutMs: extra.timeoutMs ?? 10000,
+      binDeadlineMs: extra.binDeadlineMs ?? 60000,
+      graceMs: 200,
+      closeGraceMs: 300,
       keys: extra.keys ?? [],
       hits: extra.hits ?? [],
     },
@@ -519,7 +534,9 @@ test('no packed command loads a config whose worker limit the packed cap raises'
         }
         for (const match of text.matchAll(/maxWorkers\s*:\s*([^\n,}]+)/g)) {
           if (match[1].includes('%')) {
-            offenders.push(`${name} ${file}: percentage maxWorkers '${match[1].trim()}' scales with CPU count — a human must set the packed cap`);
+            offenders.push(
+              `${name} ${file}: percentage maxWorkers '${match[1].trim()}' scales with CPU count — a human must set the packed cap`
+            );
             continue;
           }
           const nums = (match[1].match(/\d+/g) ?? []).map(Number);
@@ -536,19 +553,27 @@ test('no packed command loads a config whose worker limit the packed cap raises'
             );
         }
         if (/fileParallelism\s*:\s*false/.test(text) && packedWorkerCap(variant) !== 1)
-          offenders.push(`${name}#${variant.suite ?? ''} ${file}: fileParallelism false but packed cap is not 1`);
+          offenders.push(
+            `${name}#${variant.suite ?? ''} ${file}: fileParallelism false but packed cap is not 1`
+          );
       }
       for (const src of [scriptText, argv.join(' ')]) {
         for (const match of src.matchAll(/--maxWorkers[= ]([^\s]+)/g)) {
           if (match[1].includes('%')) {
-            offenders.push(`${name}#${variant.suite ?? ''} script: percentage --maxWorkers '${match[1]}' scales with CPU count`);
+            offenders.push(
+              `${name}#${variant.suite ?? ''} script: percentage --maxWorkers '${match[1]}' scales with CPU count`
+            );
             continue;
           }
           const limit = Number(match[1]);
           if (!Number.isInteger(limit)) {
-            offenders.push(`${name}#${variant.suite ?? ''} script: unreadable --maxWorkers '${match[1]}'`);
+            offenders.push(
+              `${name}#${variant.suite ?? ''} script: unreadable --maxWorkers '${match[1]}'`
+            );
           } else if (packedWorkerCap(variant) > limit) {
-            offenders.push(`${name}#${variant.suite ?? ''} script: --maxWorkers=${limit} below packed cap ${packedWorkerCap(variant)}`);
+            offenders.push(
+              `${name}#${variant.suite ?? ''} script: --maxWorkers=${limit} below packed cap ${packedWorkerCap(variant)}`
+            );
           }
         }
       }
@@ -596,16 +621,32 @@ test('per-member timeouts follow the weight rule and every lane fits the bin dea
   const MED = 'blacksmith-4vcpu-ubuntu-2404';
   const rows = Object.keys(WEIGHTS).map((id, i) => {
     const [name, suite] = id.split('#');
-    return { name, dir: `x/${name}`, ...(suite ? { suite } : {}), runner: suite ? MED : i % 2 ? 'blacksmith-2vcpu-ubuntu-2404' : MED };
+    return {
+      name,
+      dir: `x/${name}`,
+      ...(suite ? { suite } : {}),
+      runner: suite ? MED : i % 2 ? 'blacksmith-2vcpu-ubuntu-2404' : MED,
+    };
   });
   rows.push({ name: 'auto-routing-benchmark', dir: 'x/arb', suite: 'python', runner: MED });
-  rows.push({ name: 'cloudflare-latency-ingest', dir: 'x/lat', runner: 'blacksmith-2vcpu-ubuntu-2404', fast: true });
+  rows.push({
+    name: 'cloudflare-latency-ingest',
+    dir: 'x/lat',
+    runner: 'blacksmith-2vcpu-ubuntu-2404',
+    fast: true,
+  });
   rows.push({ name: 'kilo-extension', dir: 'x/ext', suite: 'shard-1', runner: MED });
   rows.push({ name: 'kilo-extension', dir: 'x/ext', suite: 'shard-2', runner: MED });
-  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: 'blacksmith-2vcpu-ubuntu-2404' });
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+  });
   for (const bin of matrix.filter(r => r.bin)) {
     for (const lane of [0, 1]) {
-      const worst = bin.members.filter(m => m.lane === lane).reduce((a, m) => a + memberTimeoutMs(m), 0);
+      const worst = bin.members
+        .filter(m => m.lane === lane)
+        .reduce((a, m) => a + memberTimeoutMs(m), 0);
       assert.ok(worst < BIN_DEADLINE_MS, `bin ${bin.bin} lane ${lane} worst case ${worst}ms`);
     }
   }
@@ -642,14 +683,11 @@ test('the bin deadline fails unfinished members but keeps siblings saves and rec
   assert.ok(!out.includes('bin_01='), out);
   assert.ok(existsSync(join(s.dir, '.ci-check-cache', 'k-pass.pass')));
   const decoded = decodeExecutionRecordLines(s.out.text());
-  assert.deepEqual(
-    decoded.records.map(r => [r.commandId, r.status]).sort(),
-    [
-      ['hung-ws', 'failed'],
-      ['late-ws', 'failed'],
-      ['pass-ws', 'passed'],
-    ]
-  );
+  assert.deepEqual(decoded.records.map(r => [r.commandId, r.status]).sort(), [
+    ['hung-ws', 'failed'],
+    ['late-ws', 'failed'],
+    ['pass-ws', 'passed'],
+  ]);
 });
 
 test('a Jest member really receives the worker cap flag through runPacked', async () => {

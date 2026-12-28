@@ -36,7 +36,7 @@ jobs:
       # selects the extension for a web-source change as well, because the tRPC
       # declaration program reads the web routers, and that selection would
       # start the shards for an input the bundle cannot observe.
-      extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
+      extension_e2e: ${{ steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
       # and HEAD^2 for pull_request merge commits. Non-PR bases are fetched
@@ -281,7 +281,8 @@ jobs:
               - 'apps/extension/**'
               - '.github/workflows/extension-ci.yml'
               - 'packages/app-shared/**'
-              - 'packages/cloud-agent-sdk/**'
+              - 'packages/cloud-agent-sdk/package.json'
+              - 'packages/cloud-agent-sdk/tsconfig.json'
               - 'packages/session-ingest-contracts/**'
               - 'packages/sts-contracts/package.json'
               - 'packages/sts-contracts/src/assertion-keys.ts'
@@ -294,6 +295,36 @@ jobs:
               - 'pnpm-lock.yaml'
               - 'pnpm-workspace.yaml'
               - 'patches/**'
+
+      # The cloud-agent-sdk package contains Jest configs, benchmarks,
+      # unit tests, fixtures and test helpers that cannot reach the Chrome bundle.
+      # Its tsconfig.json reaches the bundle (Vite reads the nearest one for the
+      # TypeScript sources it transpiles), so the path filter above names it.
+      # A tree-only diff of its runtime sources avoids starting the shards for
+      # those files without relying on negation patterns in the path filter.
+      - name: Detect cloud-agent-sdk runtime changes
+        id: cloud_agent_sdk_runtime
+        if: steps.main_reuse.outputs.reused != 'true' && steps.filter.outputs.extension_e2e != 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.base_sha }}
+        run: |
+          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed=$(git diff --no-renames --name-only "$BASE_SHA" HEAD -- packages/cloud-agent-sdk/src/ 2>/dev/null); then
+            echo "runtime=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          runtime=false
+          while IFS= read -r path; do
+            if [ -z "$path" ]; then continue; fi
+            case "$path" in
+              packages/cloud-agent-sdk/src/__fixtures__/*|packages/cloud-agent-sdk/src/test-helpers.ts|*.test.ts) ;;
+              *) runtime=true ;;
+            esac
+          done <<< "$changed"
+          echo "runtime=$runtime" >> "$GITHUB_OUTPUT"
 
       - name: Detect affected workspaces
         id: workspaces

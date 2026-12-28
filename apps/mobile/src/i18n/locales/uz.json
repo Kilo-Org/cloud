@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "To‘lov amalga oshirilgach, shaxsiy xaridlaringiz uchun hisob-fakturalar shu yerda ko‘rinadi. App Store va Google Play cheklari Kreditlar tarixida.",
-    "personalPeriod": "So‘nggi 12 oy"
+    "personalPeriod": "So‘nggi 12 oy",
+    "billingEmailTitle": "To‘lov elektron pochtasi",
+    "billingEmailSubtitle": "To‘lov bildirishnomalari va hisob-fakturalar qayerga yuborilishini boshqaring"
   },
   "cloudAgent": {
     "compute": {

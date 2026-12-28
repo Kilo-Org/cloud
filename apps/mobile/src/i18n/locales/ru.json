@@ -5251,7 +5251,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Счета за ваши личные покупки появляются здесь после первого списания. Чеки в App Store и Google Play находятся в разделе «История кредитов».",
-    "personalPeriod": "Последние 12 месяцев"
+    "personalPeriod": "Последние 12 месяцев",
+    "billingEmailTitle": "Электронная почта для счетов",
+    "billingEmailSubtitle": "Настройте, куда отправляются уведомления о счетах и счета"
   },
   "cloudAgent": {
     "compute": {

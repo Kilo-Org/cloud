@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Zure erosketen fakturak hemen agertzen dira fakturatzen zaizunean. App Store-ko eta Google Play-ko ordainagiriak Kredituen historian daude.",
-    "personalPeriod": "Azken 12 hilabeteak"
+    "personalPeriod": "Azken 12 hilabeteak",
+    "billingEmailTitle": "Fakturazio-postela",
+    "billingEmailSubtitle": "Kudeatu fakturazio-jakinarazpenak eta fakturak nori bidaltzen zaizkion"
   },
   "cloudAgent": {
     "compute": {

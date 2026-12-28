@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "ඔබෙන් බිල්පත් අය කළ පසු, ඔබේම මිලදී ගැනීම් සඳහා ඉන්වොයිස් මෙහි දිස් වේ. App Store සහ Google Play වෙතින් ලැබුණු රිසිට්පත් ක්‍රෙඩිට් ඉතිහාසයේ ඇත.",
-    "personalPeriod": "පසුගිය මාස 12"
+    "personalPeriod": "පසුගිය මාස 12",
+    "billingEmailTitle": "බිල්පත් ඊමේල්",
+    "billingEmailSubtitle": "බිල්පත් දැනුම්දීම් සහ ඉන්වොයිස් යවන ස්ථානය කළමනාකරණය කරන්න"
   },
   "cloudAgent": {
     "compute": {

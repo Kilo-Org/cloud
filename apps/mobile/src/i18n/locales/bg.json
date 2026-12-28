@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Фактурите за личните ви покупки се показват тук, след като бъдете таксувани. Разписките от App Store и Google Play са в История на кредитите.",
-    "personalPeriod": "Последните 12 месеца"
+    "personalPeriod": "Последните 12 месеца",
+    "billingEmailTitle": "Имейл за фактуриране",
+    "billingEmailSubtitle": "Управлявайте къде се изпращат известията за фактуриране и фактурите"
   },
   "cloudAgent": {
     "compute": {

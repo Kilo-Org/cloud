@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "فاکتۆرەکانی کڕینەکانی خۆت دوای ئەوەی پارەت لێ وەردەگیرێت لێرە دەردەکەون. پسوولە لە App Store و Google Play لە مێژووی کرێدیت دان.",
-    "personalPeriod": "12 مانگی ڕابردوو"
+    "personalPeriod": "12 مانگی ڕابردوو",
+    "billingEmailTitle": "ئیمەیڵی پارەدان",
+    "billingEmailSubtitle": "ئەو شوێنە بەڕێوە ببە کە ئاگادارکردنەوەکانی پارەدان و فاکتۆرەکان بۆی دەنێردرێن"
   },
   "cloudAgent": {
     "compute": {

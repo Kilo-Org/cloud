@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "کله چې درڅخه پیسې واخیستل شي، ستاسو د شخصي پېرودنو بلونه دلته ښکاره شي. له App Store او Google Play څخه رسیدونه د کریډیټ تاریخچه کې دي.",
-    "personalPeriod": "وروستۍ 12 میاشتې"
+    "personalPeriod": "وروستۍ 12 میاشتې",
+    "billingEmailTitle": "د بیلینګ برېښنالیک",
+    "billingEmailSubtitle": "هغه ځای اداره کړئ چې د بیلینګ خبرتیاوې او بلونه ورته لېږل کېږي"
   },
   "cloudAgent": {
     "compute": {

@@ -4974,7 +4974,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "결제가 청구되면 본인 구매에 대한 인보이스가 여기에 표시됩니다. App Store 및 Google Play 영수증은 크레딧 내역에서 확인할 수 있습니다.",
-    "personalPeriod": "최근 12개월"
+    "personalPeriod": "최근 12개월",
+    "billingEmailTitle": "청구 이메일",
+    "billingEmailSubtitle": "청구 알림 및 인보이스가 전송되는 위치를 관리하세요"
   },
   "cloudAgent": {
     "compute": {

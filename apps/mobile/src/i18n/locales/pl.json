@@ -5251,7 +5251,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faktury za Twoje zakupy pojawiają się tutaj po pierwszym obciążeniu. Potwierdzenia w App Store i Google Play znajdują się w sekcji Historia kredytów.",
-    "personalPeriod": "Ostatnie 12 miesięcy"
+    "personalPeriod": "Ostatnie 12 miesięcy",
+    "billingEmailTitle": "E-mail do rozliczeń",
+    "billingEmailSubtitle": "Zarządzaj miejscem, do którego wysyłane są powiadomienia rozliczeniowe i faktury"
   },
   "cloudAgent": {
     "compute": {

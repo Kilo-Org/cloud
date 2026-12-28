@@ -289,6 +289,12 @@ export function redirectSystemPath({
     if (personalInvoicesFixture) {
       return `/(app)/(tabs)/(3_profile)/personal-invoices-fixture?state=${personalInvoicesFixture[1]}`;
     }
+    // Dev-only personal invoices billing email fixture against fixed Stripe
+    // answers (`dev/personal-invoices-billing-email-fixture/<listed|empty|error>`):
+    // opens while signed out so every capture state routes here.
+    const match = /personal-invoices-billing-email-fixture\/(listed|empty|error)/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (match) return `/(auth)/personal-invoices-billing-email-fixture?state=${match[1]}`;
     // Dev-only invite sheet: it navigates itself, so this returns falsy.
     if (handleOrganizationInviteMemberFixturePath(path)) {
       return null;

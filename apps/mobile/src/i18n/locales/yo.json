@@ -4983,7 +4983,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Àwọn ìwé owó fún àwọn ìrajà tìrẹ yóò hàn níbí nígbà tí a bá ti gba owó lọ́wọ́ rẹ. Ìwé ẹ̀rí ìsanwó láti App Store àti ìwé ẹ̀rí ìsanwó láti Google Play wà nínú Ìtàn kírẹ́dítì.",
-    "personalPeriod": "Oṣù 12 tó kọjá"
+    "personalPeriod": "Oṣù 12 tó kọjá",
+    "billingEmailTitle": "Íméèlì ìsanwó",
+    "billingEmailSubtitle": "Ṣàkóso ibi tí a ń rán àwọn ìwífún ìsanwó àti àwọn ìwé owó sí"
   },
   "cloudAgent": {
     "compute": {

@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Qaansheegyada iibsiyadaada gaarka ah halkan ayay ka muuqdaan marka lacag lagaa qaado. Rasiidada ka yimid App Store iyo Google Play waxay ku jiraan Taariikhda kiredit-ka.",
-    "personalPeriod": "12 bilood ee ugu dambeeyay"
+    "personalPeriod": "12 bilood ee ugu dambeeyay",
+    "billingEmailTitle": "Iimaylka biilka",
+    "billingEmailSubtitle": "Maamul halka ogeysiisyada biilka iyo qaansheegyada loo diro"
   },
   "cloudAgent": {
     "compute": {

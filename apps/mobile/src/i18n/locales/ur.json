@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "بل بننے کے بعد آپ کی اپنی خریداریوں کے انوائسز یہاں نظر آتے ہیں۔ App Store اور Google Play کی رسیدیں کریڈٹ کی تاریخچہ میں ہیں۔",
-    "personalPeriod": "پچھلے 12 ماہ"
+    "personalPeriod": "پچھلے 12 ماہ",
+    "billingEmailTitle": "بلنگ ای میل",
+    "billingEmailSubtitle": "بلنگ اطلاعات اور انوائسز کہاں بھیجے جاتے ہیں، اس کا انتظام کریں"
   },
   "cloudAgent": {
     "compute": {

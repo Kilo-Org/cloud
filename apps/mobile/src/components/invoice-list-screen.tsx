@@ -19,8 +19,10 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useManualRefresh } from '@/lib/hooks/use-manual-refresh';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
+import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
 import { useSideInsetStyle } from '@/lib/screen-insets';
+import { cn } from '@/lib/utils';
 
 /**
  * What the list reads from a scope's paged invoice query. The personal and the
@@ -91,6 +93,12 @@ type InvoiceListScreenProps = Readonly<{
    * whose empty copy points elsewhere passes the control that opens it.
    */
   emptyAction?: ReactNode;
+  /**
+   * A block pinned above the list body in every state, inset to the page
+   * gutter: the personal list's billing email entry stays visible while the
+   * read loads, fails, is empty, or shows rows.
+   */
+  headerContent?: ReactNode;
 }>;
 
 /**
@@ -109,6 +117,7 @@ export function InvoiceListScreen({
   emptyTitle,
   emptyDescription,
   emptyAction,
+  headerContent,
 }: InvoiceListScreenProps) {
   const { t } = useTranslation();
   const paddingBottom = useTabBarBottomPadding();
@@ -189,6 +198,8 @@ export function InvoiceListScreen({
         description={emptyDescription}
         action={emptyAction}
         refreshControl={refreshControl}
+        placement={headerContent ? 'top' : 'center'}
+        inset={headerContent ? 'gutter' : undefined}
       />
     );
   } else {
@@ -274,6 +285,9 @@ export function InvoiceListScreen({
     <View className="flex-1 bg-background">
       <ScreenHeader title={title} subtitle={subtitle} backFallback={backFallback} />
       <View className="flex-1" style={sideInsetStyle}>
+        {headerContent ? (
+          <View className={cn(SCREEN_GUTTER_CLASS, 'pb-3 pt-3')}>{headerContent}</View>
+        ) : null}
         {showsRefreshBand ? <RefreshProgress refreshControl={refreshControl} /> : null}
         {body}
       </View>

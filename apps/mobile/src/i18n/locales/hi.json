@@ -5064,7 +5064,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "आपसे बिलिंग होने के बाद, आपकी अपनी खरीदारी के इनवॉइस यहाँ दिखते हैं। App Store और Google Play की रसीदें क्रेडिट इतिहास में हैं।",
-    "personalPeriod": "पिछले 12 महीने"
+    "personalPeriod": "पिछले 12 महीने",
+    "billingEmailTitle": "बिलिंग ईमेल",
+    "billingEmailSubtitle": "बिलिंग सूचनाएँ और इनवॉइस कहाँ भेजे जाते हैं, यह प्रबंधित करें"
   },
   "cloudAgent": {
     "compute": {

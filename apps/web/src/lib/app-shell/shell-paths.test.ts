@@ -42,6 +42,7 @@ describe('buildAppShellTargetPath', () => {
     expect(buildAppShellTargetPath({ page: 'connected-accounts' })).toBe(
       '/app-shell/connected-accounts'
     );
+    expect(buildAppShellTargetPath({ page: 'billing-email' })).toBe('/app-shell/billing-email');
     expect(buildAppShellTargetPath({ page: 'kilo-pass-refer' })).toBe('/app-shell/kilo-pass-refer');
     expect(buildAppShellTargetPath({ page: 'personal-access-tokens' })).toBe(
       '/app-shell/personal-access-tokens'
@@ -64,6 +65,7 @@ describe('buildAppShellTargetPath', () => {
       { page: 'integration', platform: 'slack' },
       { page: 'integration', platform: 'gitlab', organizationId: ORGANIZATION_ID },
       { page: 'connected-accounts' },
+      { page: 'billing-email' },
       { page: 'kilo-pass-refer' },
       { page: 'personal-access-tokens' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
@@ -77,6 +79,12 @@ describe('buildAppShellTargetPath', () => {
 });
 
 describe('appShellTargetSchema', () => {
+  it('accepts the billing email target', () => {
+    expect(appShellTargetSchema.parse({ page: 'billing-email' })).toEqual({
+      page: 'billing-email',
+    });
+  });
+
   it('refuses a page the shell does not host', () => {
     expect(appShellTargetSchema.safeParse({ page: 'credits' }).success).toBe(false);
   });

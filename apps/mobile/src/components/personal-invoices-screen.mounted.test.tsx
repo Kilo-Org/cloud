@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the header, retention footer, and billing email row suites share one mounted harness. */
 // Personal invoices header contract: the person's own list titles itself with
 // the screen's name and paints no eyebrow, so only the organization scope swaps
 // a membership's name into the title. The scope reads are mocked, the same way
@@ -42,6 +43,8 @@ const screenHeaders = vi.hoisted(() => ({
 }));
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+
+const handoff = vi.hoisted(() => ({ openAppShellHandoff: vi.fn() }));
 
 const emptyStates = vi.hoisted(() => ({
   rendered: [] as {
@@ -106,6 +109,18 @@ vi.mock('@/components/empty-state', () => ({
 
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: navigation.push }) }));
 
+vi.mock('@/lib/app-shell-handoff', () => ({
+  openAppShellHandoff: handoff.openAppShellHandoff,
+}));
+
+vi.mock('@/components/ui/configure-row', () => ({
+  ConfigureRow: (props: Record<string, unknown>) => createElement('ConfigureRow', props),
+}));
+
+vi.mock('@/components/ui/row-group', () => ({
+  RowGroup: (props: Record<string, unknown>) => createElement('RowGroup', props),
+}));
+
 vi.mock('@/components/query-error', () => ({
   QueryError: () => null,
 }));
@@ -130,7 +145,11 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
-vi.mock('@/components/ui/icons', () => ({ Download: 'Download', FileText: 'FileText' }));
+vi.mock('@/components/ui/icons', () => ({
+  Download: 'Download',
+  FileText: 'FileText',
+  Mail: 'Mail',
+}));
 
 vi.mock('react-native-reanimated', () => ({
   default: { View: 'AnimatedView' },
@@ -177,6 +196,12 @@ const INVOICE = {
 
 beforeEach(() => {
   pageQuery.data = null;
+  pageQuery.isPending = false;
+  pageQuery.isError = false;
+  pageQuery.isFetchNextPageError = false;
+  pageQuery.isFetching = false;
+  pageQuery.isFetchingNextPage = false;
+  pageQuery.error = null;
   pageHook.entries = [];
   pageHook.hasMore = false;
   pageHook.isRetentionLimited = false;
@@ -184,6 +209,7 @@ beforeEach(() => {
   screenHeaders.rendered = [];
   emptyStates.rendered = [];
   navigation.push.mockClear();
+  handoff.openAppShellHandoff.mockClear();
 });
 
 describe('PersonalInvoicesScreen header', () => {
@@ -231,6 +257,74 @@ describe('PersonalInvoicesScreen header', () => {
       onPress?.();
     });
     expect(navigation.push).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/credit-history');
+  });
+});
+
+function findBillingEmailRow(root: ReactTestInstance) {
+  return root.findAll(
+    node =>
+      typeof node.type === 'string' &&
+      (node.type as string) === 'ConfigureRow' &&
+      node.props.title === i18n.t('invoices.billingEmailTitle')
+  )[0];
+}
+
+describe('PersonalInvoicesScreen billing email row', () => {
+  const arrangeState: Record<'loading' | 'empty' | 'error' | 'happy', () => void> = {
+    loading: () => {
+      pageQuery.isPending = true;
+      pageQuery.data = undefined;
+    },
+    empty: () => {
+      pageQuery.data = { pages: [] };
+    },
+    error: () => {
+      pageQuery.isError = true;
+      pageQuery.data = undefined;
+      pageQuery.error = new Error('failed');
+    },
+    happy: () => {
+      pageQuery.data = { pages: [{ entries: [INVOICE], nextCursor: null, hasMore: false }] };
+      pageHook.entries = [INVOICE];
+    },
+  };
+
+  it.each(['loading', 'empty', 'error', 'happy'] as const)(
+    'renders the billing email row in the %s state',
+    async state => {
+      arrangeState[state]();
+      const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+      const row = findBillingEmailRow(renderer.root);
+      expect(row).toBeDefined();
+      expect(row?.props.icon).toBe('Mail');
+      expect(row?.props.subtitle).toBe(i18n.t('invoices.billingEmailSubtitle'));
+      expect(
+        renderer.root.findAll(
+          node =>
+            typeof node.type === 'string' &&
+            (node.type as string) === 'RowGroup' &&
+            node.props.leadingTile
+        )
+      ).toHaveLength(1);
+    }
+  );
+
+  it('opens the billing email shell page with retry on error', async () => {
+    arrangeState.happy();
+    const { renderer } = await renderWithProviders(createElement(PersonalInvoicesScreen));
+
+    const row = findBillingEmailRow(renderer.root);
+    expect(row).toBeDefined();
+    const onPress = row?.props.onPress as (() => void) | undefined;
+    await act(() => {
+      onPress?.();
+    });
+
+    expect(handoff.openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'billing-email' },
+      { label: i18n.t('invoices.billingEmailTitle'), retryOnError: true }
+    );
   });
 });
 

@@ -5439,7 +5439,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Mae anfonebau ar gyfer eich pryniannau eich hun yn ymddangos yma unwaith y cewch eich bilio. Mae derbynneb gan yr App Store a derbynneb gan Google Play yn Hanes credydau.",
-    "personalPeriod": "Y 12 mis diwethaf"
+    "personalPeriod": "Y 12 mis diwethaf",
+    "billingEmailTitle": "E-bost bilio",
+    "billingEmailSubtitle": "Rheoli ble mae hysbysiadau bilio ac anfonebau yn cael eu hanfon"
   },
   "cloudAgent": {
     "compute": {

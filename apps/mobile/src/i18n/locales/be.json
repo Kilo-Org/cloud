@@ -5251,7 +5251,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Рахункі за вашы асабістыя пакупкі з'яўляюцца тут пасля першага спісання аплаты. Чэкі з App Store і Google Play знаходзяцца ў Гісторыі крэдытаў.",
-    "personalPeriod": "Апошнія 12 месяцаў"
+    "personalPeriod": "Апошнія 12 месяцаў",
+    "billingEmailTitle": "Электронная пошта для рахункаў",
+    "billingEmailSubtitle": "Кіруйце месцам, куды дасылаюцца апавяшчэнні аб рахунках і рахункі"
   },
   "cloudAgent": {
     "compute": {

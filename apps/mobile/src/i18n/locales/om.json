@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Beeksisni kaffaltii bittaa mataa keetii erga kaffaltiin siif herregamee booda asitti mul'ata. Nagaheewwan App Store irraa fi Google Play irraa Seenaa kireeditii keessa jiru.",
-    "personalPeriod": "Ji'oota 12 darban"
+    "personalPeriod": "Ji'oota 12 darban",
+    "billingEmailTitle": "Imeelii kaffaltii",
+    "billingEmailSubtitle": "Bakka nagaheewwan kaffaltii fi beeksisawwan kaffaltii itti ergaman bulchi"
   },
   "cloudAgent": {
     "compute": {

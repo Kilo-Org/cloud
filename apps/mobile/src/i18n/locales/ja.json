@@ -4976,7 +4976,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "ご自身の購入に対する請求書は、請求が発生するとここに表示されます。App Store と Google Play の領収書はクレジット履歴にあります。",
-    "personalPeriod": "過去12か月"
+    "personalPeriod": "過去12か月",
+    "billingEmailTitle": "請求メール",
+    "billingEmailSubtitle": "請求に関する通知と請求書の送付先を管理します"
   },
   "cloudAgent": {
     "compute": {

@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the pull, retention footer, and header content suites share one mounted harness. */
 // The invoice list both scopes render. A pull is the only way to ask for a
 // fresh page while rows are already on screen, so the gesture lives on the
 // body's scroller in both branches: the empty state's scroller when the read
@@ -16,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 
+import { EmptyState } from '@/components/empty-state';
 import { type Invoice } from '@/components/invoice-list-row';
 
 import { InvoiceListScreen } from './invoice-list-screen';
@@ -167,16 +169,14 @@ function settledQuery(): QueryFixture {
 
 let mounted: RenderWithProvidersResult | undefined = undefined;
 
-/** The three pagination states every caller passes: both flags always explicit. */
-const DEFAULT_LIST_FLAGS = {
-  hasMore: false,
-  isRetentionLimited: false,
-} as const;
-
 async function mount(
   entries: readonly Invoice[],
   query: QueryFixture,
-  flags: { readonly hasMore: boolean; readonly isRetentionLimited: boolean } = DEFAULT_LIST_FLAGS
+  options: {
+    readonly hasMore?: boolean;
+    readonly isRetentionLimited?: boolean;
+    readonly headerContent?: ReactElement;
+  } = {}
 ): Promise<RenderWithProvidersResult> {
   mounted = await renderWithProviders(
     createElement(InvoiceListScreen, {
@@ -184,10 +184,11 @@ async function mount(
       backFallback: '/' as Href,
       query,
       entries,
-      hasMore: flags.hasMore,
-      isRetentionLimited: flags.isRetentionLimited,
+      hasMore: options.hasMore ?? false,
+      isRetentionLimited: options.isRetentionLimited ?? false,
       emptyTitle: 'organization.invoices.emptyTitle',
       emptyDescription: 'invoices.personalEmptyDescription',
+      headerContent: options.headerContent,
     })
   );
   return mounted;
@@ -222,6 +223,30 @@ function flattenText(node: ReactTestInstance): string[] {
   walk(node);
   return collected;
 }
+
+describe('InvoiceListScreen header content', () => {
+  it('renders the header block above the body', async () => {
+    const view = await mount([invoice], settledQuery(), {
+      headerContent: createElement('HeaderContent'),
+    });
+    expect(view.renderer.root.findAllByType('HeaderContent' as ElementType)).toHaveLength(1);
+  });
+
+  it('places an empty list at the top with header content and centers it without', async () => {
+    const centered = await mount([], settledQuery());
+    const centeredEmpty = centered.renderer.root.findByType(EmptyState as ElementType);
+    expect(centeredEmpty.props.placement).toBe('center');
+    centered.unmount();
+    mounted = undefined;
+
+    const withHeader = await mount([], settledQuery(), {
+      headerContent: createElement('HeaderContent'),
+    });
+    const topEmpty = withHeader.renderer.root.findByType(EmptyState as ElementType);
+    expect(topEmpty.props.placement).toBe('top');
+    expect(topEmpty.props.inset).toBe('gutter');
+  });
+});
 
 describe('InvoiceListScreen pull to refresh', () => {
   it('puts the pull on the empty state scroller and refetches from it', async () => {

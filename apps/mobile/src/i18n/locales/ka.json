@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "თქვენი პირადი შენაძენების ინვოისები აქ გამოჩნდება, როგორც კი თანხა ჩამოგეჭრებათ. ქვითრები App Store-იდან და Google Play-დან კრედიტების ისტორიაშია.",
-    "personalPeriod": "ბოლო 12 თვე"
+    "personalPeriod": "ბოლო 12 თვე",
+    "billingEmailTitle": "ბილინგის ელფოსტა",
+    "billingEmailSubtitle": "მართეთ, სად იგზავნება ბილინგის შეტყობინებები და ინვოისები"
   },
   "cloudAgent": {
     "compute": {

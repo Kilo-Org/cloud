@@ -4981,7 +4981,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Akwụkwọ ụgwọ maka ihe gị onwe gị zụrụ na-apụta ebe a ozugbo a nara gị ụgwọ. Rịsịt sitere na App Store na Rịsịt sitere na Google Play dị na Akụkọ kredit.",
-    "personalPeriod": "Ọnwa 12 gara aga"
+    "personalPeriod": "Ọnwa 12 gara aga",
+    "billingEmailTitle": "Email ụgwọ",
+    "billingEmailSubtitle": "Jikwaa ebe a na-eziga ọkwa ụgwọ na akwụkwọ ụgwọ"
   },
   "cloudAgent": {
     "compute": {

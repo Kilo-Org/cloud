@@ -4979,7 +4979,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Faktur untuk pembelian pribadi Anda muncul di sini setelah Anda ditagih. Tanda terima dari App Store dan Google Play ada di Riwayat kredit.",
-    "personalPeriod": "12 Bulan Terakhir"
+    "personalPeriod": "12 Bulan Terakhir",
+    "billingEmailTitle": "Email penagihan",
+    "billingEmailSubtitle": "Kelola ke mana notifikasi penagihan dan faktur dikirim"
   },
   "cloudAgent": {
     "compute": {

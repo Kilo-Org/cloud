@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Lalabas dito ang mga invoice ng sarili mong mga binili kapag nasingil ka na. Ang mga resibo mula sa App Store at Google Play ay nasa Kasaysayan ng credit.",
-    "personalPeriod": "Huling 12 buwan"
+    "personalPeriod": "Huling 12 buwan",
+    "billingEmailTitle": "Email sa pagsingil",
+    "billingEmailSubtitle": "Pamahalaan kung saan ipinapadala ang mga abiso sa pagsingil at mga invoice"
   },
   "cloudAgent": {
     "compute": {

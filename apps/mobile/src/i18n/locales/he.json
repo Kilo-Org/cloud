@@ -5157,7 +5157,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "חשבוניות על הרכישות האישיות שלך יופיעו כאן לאחר החיוב. קבלות מ-App Store ומ-Google Play נמצאות בהיסטוריית קרדיטים.",
-    "personalPeriod": "12 החודשים האחרונים"
+    "personalPeriod": "12 החודשים האחרונים",
+    "billingEmailTitle": "אימייל חיוב",
+    "billingEmailSubtitle": "נהל לאן נשלחים התראות חיוב וחשבוניות"
   },
   "cloudAgent": {
     "compute": {

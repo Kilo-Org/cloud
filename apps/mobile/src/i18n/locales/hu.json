@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "A saját vásárlásaid számlái itt jelennek meg, amint kiállítjuk őket. Az App Store és a Google Play nyugtái a Kreditelőzményekben érhetők el.",
-    "personalPeriod": "Elmúlt 12 hónap"
+    "personalPeriod": "Elmúlt 12 hónap",
+    "billingEmailTitle": "Számlázási e-mail",
+    "billingEmailSubtitle": "Kezeld, hová érkeznek a számlázási értesítések és a számlák"
   },
   "cloudAgent": {
     "compute": {

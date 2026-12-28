@@ -5063,7 +5063,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "Reikningar fyrir þín eigin kaup birtast hér eftir fyrstu greiðslu. Kvittanir frá App Store og Google Play eru í Inneignarferli.",
-    "personalPeriod": "Síðustu 12 mánuðir"
+    "personalPeriod": "Síðustu 12 mánuðir",
+    "billingEmailTitle": "Reikningapóstur",
+    "billingEmailSubtitle": "Stjórnaðu hvert greiðslutilkynningar og reikningar eru sendir"
   },
   "cloudAgent": {
     "compute": {

@@ -5439,7 +5439,9 @@
   },
   "invoices": {
     "personalEmptyDescription": "تظهر هنا فواتير مشترياتك الشخصية بعد إصدار أول فاتورة لك. الإيصالات من App Store وGoogle Play موجودة في سجل الرصيد.",
-    "personalPeriod": "آخر 12 شهرًا"
+    "personalPeriod": "آخر 12 شهرًا",
+    "billingEmailTitle": "بريد الفوترة",
+    "billingEmailSubtitle": "إدارة وجهة إرسال إشعارات الفوترة والفواتير"
   },
   "cloudAgent": {
     "compute": {

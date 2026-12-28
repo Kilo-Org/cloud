@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Ange den delade hemligheten.",
         "authSecretTooShort": "Använd minst 16 tecken."
       }
+    },
+    "branchOperations": {
+      "title": "Grenåtgärder",
+      "baseBranch": "Basgren",
+      "restack": "Stapla om",
+      "restacked": "Grenen har staplats om.",
+      "nothingToRestack": "Inget att stapla om.",
+      "syncRetry": "GitHub hade redan rebasat det här lagret, så detta tillämpades som en synkronisering. Försök med Stapla om igen för att verifiera grenen.",
+      "conflictTitle": "Omstaplingskonflikt",
+      "sendToAgent": "Skicka till agenten",
+      "conflictSent": "Agenten löser konflikten.",
+      "loadFailedTitle": "Det gick inte att läsa in grendetaljer",
+      "loadFailedDescription": "Det gick inte att läsa grendetaljerna. Försök igen.",
+      "failedTitle": "Det gick inte att stapla om grenen",
+      "failedDescription": "Grenåtgärden slutfördes inte. Försök igen.",
+      "description": "Stapla om grenen på dess bas. Detta kan väcka miljön och ta några minuter.",
+      "conflictDescription": "Granska konfliktdetaljerna innan du skickar dem till agenten.",
+      "conflictSendFailed": "Konfliktinstruktionerna skickades inte. Granska dem och försök igen.",
+      "emptyTitle": "Ingen gren kopplad",
+      "emptyDescription": "Den här sessionen har ingen gren kopplad, så det finns inget att stapla om."
     }
   },
   "sessionShare": {

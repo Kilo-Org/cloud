@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Geli sirta la wadaago.",
         "authSecretTooShort": "Isticmaal ugu yaraan 16 xaraf."
       }
+    },
+    "branchOperations": {
+      "title": "Hawlgallada laanta",
+      "baseBranch": "Laanta saldhigga",
+      "restack": "Dib u habee",
+      "restacked": "Laanta waa la dib u habayay.",
+      "nothingToRestack": "Wax dib loo habayn karo ma jiro.",
+      "syncRetry": "GitHub mar hore ayuu lakabkan dib u habayay, markaa tan waxaa loo dabaqay isku-dubbarid ahaan. Ku celi Dib u habee si aad u xaqiijiso laanta.",
+      "conflictTitle": "Khilaafka dib u habaynta",
+      "sendToAgent": "U dir wakiilka",
+      "conflictSent": "Wakiilku wuxuu xallinayaa khilaafka.",
+      "loadFailedTitle": "Faahfaahinta laanta lama soo shubi karin",
+      "loadFailedDescription": "Faahfaahinta laanta lama akhriyi karin. Isku day mar kale.",
+      "failedTitle": "Laanta lama dib u habayn karin",
+      "failedDescription": "Hawlgalka laanta ma dhammaan. Isku day mar kale.",
+      "description": "Dib u dhaji laanta salkeeda. Tani waxay kicin kartaa deegaanka waxayna qaadan kartaa dhawr daqiiqo.",
+      "conflictDescription": "Dib u eeg faahfaahinta khilaafka ka hor inta aanad u dirin wakiilka.",
+      "conflictSendFailed": "Tilmaamaha khilaafka lama dirin. Dib u eeg oo isku day mar kale.",
+      "emptyTitle": "Ma jiro laan lifaaqan",
+      "emptyDescription": "Wadahadalkan ma laha laan lifaaqan, markaa ma jiraan wax dib loo dhajiyo."
     }
   },
   "sessionShare": {

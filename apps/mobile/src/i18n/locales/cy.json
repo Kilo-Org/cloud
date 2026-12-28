@@ -5559,6 +5559,26 @@
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
       }
+    },
+    "branchOperations": {
+      "title": "Gweithrediadau cangen",
+      "baseBranch": "Cangen sylfaen",
+      "restack": "Ail-stacio",
+      "restacked": "Ail-staciwyd y gangen.",
+      "nothingToRestack": "Dim byd i'w ail-stacio.",
+      "syncRetry": "Roedd GitHub eisoes wedi ailseilio'r haen hon, felly cymhwyswyd hyn fel sync. Rhowch gynnig ar Ail-stacio eto i wirio'r gangen.",
+      "conflictTitle": "Gwrthdaro ail-stacio",
+      "sendToAgent": "Anfon at yr asiant",
+      "conflictSent": "Mae'r asiant yn datrys y gwrthdaro.",
+      "loadFailedTitle": "Nid oedd modd llwytho manylion y gangen",
+      "loadFailedDescription": "Nid oedd modd darllen manylion y gangen. Rhowch gynnig eto.",
+      "failedTitle": "Nid oedd modd ail-stacio'r gangen",
+      "failedDescription": "Ni orffennodd gweithrediad y gangen. Rhowch gynnig eto.",
+      "description": "Ailbentyrrwch y gangen ar ei sylfaen. Gall hyn ddeffro'r amgylchedd a chymryd ychydig o funudau.",
+      "conflictDescription": "Adolygwch fanylion y gwrthdaro cyn eu hanfon at yr asiant.",
+      "conflictSendFailed": "Ni anfonwyd y cyfarwyddiadau gwrthdaro. Adolygwch nhw a rhowch gynnig eto.",
+      "emptyTitle": "Dim cangen ynghlwm",
+      "emptyDescription": "Nid oes cangen ynghlwm wrth y sesiwn hon, felly nid oes unrhyw beth i'w ailbentyrru."
     }
   },
   "sessionShare": {

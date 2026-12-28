@@ -5465,6 +5465,26 @@
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
       }
+    },
+    "branchOperations": {
+      "title": "Operazzjonijiet tal-fergħa",
+      "baseBranch": "Fergħa bażi",
+      "restack": "Erġa' stackja",
+      "restacked": "Il-fergħa ġiet restackjata.",
+      "nothingToRestack": "M'hemm xejn x'terġa' stackja.",
+      "syncRetry": "GitHub kien diġà għamel rebase ta' dan is-saff, għalhekk dan ġie applikat bħala sinkronizzazzjoni. Erġa' pprova Restack biex tivverifika l-fergħa.",
+      "conflictTitle": "Kunflitt fir-restack",
+      "sendToAgent": "Ibgħat lill-aġent",
+      "conflictSent": "L-aġent qed isolvi l-kunflitt.",
+      "loadFailedTitle": "Id-dettalji tal-fergħa ma setgħux jitgħabbew",
+      "loadFailedDescription": "Id-dettalji tal-fergħa ma setgħux jinqraw. Erġa' pprova.",
+      "failedTitle": "Il-fergħa ma setgħetx terġa' tiġi stackjata",
+      "failedDescription": "L-operazzjoni tal-fergħa ma tlestietx. Erġa' pprova.",
+      "description": "Erġa' stivja l-branch fuq il-bażi tiegħu. Dan jista' jqajjem l-ambjent u jieħu ftit minuti.",
+      "conflictDescription": "Irrevedi d-dettalji tal-kunflitt qabel ma tibgħathom lill-aġent.",
+      "conflictSendFailed": "L-istruzzjonijiet tal-kunflitt ma ntbagħtux. Irrevedihom u erġa' pprova.",
+      "emptyTitle": "L-ebda branch imwaħħal",
+      "emptyDescription": "Din is-sessjoni m'għandhiex branch imwaħħal, għalhekk m'hemm xejn x'terġa' tistivja."
     }
   },
   "sessionShare": {

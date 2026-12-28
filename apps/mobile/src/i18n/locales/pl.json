@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
       }
+    },
+    "branchOperations": {
+      "title": "Operacje na gałęzi",
+      "baseBranch": "Gałąź bazowa",
+      "restack": "Przestaw",
+      "restacked": "Przestawiono gałąź.",
+      "nothingToRestack": "Nie ma nic do przestawienia.",
+      "syncRetry": "GitHub już zmienił bazę tej warstwy, więc zastosowano to jako synchronizację. Ponów przestawianie, aby zweryfikować gałąź.",
+      "conflictTitle": "Konflikt przestawiania",
+      "sendToAgent": "Wyślij do agenta",
+      "conflictSent": "Agent rozwiązuje konflikt.",
+      "loadFailedTitle": "Nie udało się wczytać szczegółów gałęzi",
+      "loadFailedDescription": "Nie udało się odczytać szczegółów gałęzi. Spróbuj ponownie.",
+      "failedTitle": "Nie udało się przestawić gałęzi",
+      "failedDescription": "Operacja na gałęzi nie została zakończona. Spróbuj ponownie.",
+      "description": "Przestaw gałąź na jej gałąź bazową. Może to obudzić środowisko i zająć kilka minut.",
+      "conflictDescription": "Przejrzyj szczegóły konfliktu przed wysłaniem ich do agenta.",
+      "conflictSendFailed": "Nie wysłano instrukcji dotyczących konfliktu. Przejrzyj je i spróbuj ponownie.",
+      "emptyTitle": "Brak dołączonej gałęzi",
+      "emptyDescription": "Ta sesja nie ma dołączonej gałęzi, więc nie ma nic do przestawienia."
     }
   },
   "sessionShare": {

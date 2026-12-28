@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
       }
+    },
+    "branchOperations": {
+      "title": "Mga operasyon sa branch",
+      "baseBranch": "Batayang branch",
+      "restack": "I-restack",
+      "restacked": "Na-restack ang branch.",
+      "nothingToRestack": "Walang ma-restack.",
+      "syncRetry": "Nag-rebase na ang GitHub sa layer na ito, kaya inilapat ito bilang sync. Subukan ulit ang i-restack para i-verify ang branch.",
+      "conflictTitle": "Salungatan sa pag-restack",
+      "sendToAgent": "Ipadala sa agent",
+      "conflictSent": "Inaayos na ng agent ang salungatan.",
+      "loadFailedTitle": "Hindi ma-load ang mga detalye ng branch",
+      "loadFailedDescription": "Hindi mabasa ang mga detalye ng branch. Subukan ulit.",
+      "failedTitle": "Hindi ma-restack ang branch",
+      "failedDescription": "Hindi natapos ang operasyon sa branch. Subukan ulit.",
+      "description": "I-restack ang branch papunta sa base nito. Maaaring gisingin nito ang environment at tumagal ng ilang minuto.",
+      "conflictDescription": "Suriin ang mga detalye ng salungatan bago ipadala ang mga ito sa agent.",
+      "conflictSendFailed": "Hindi naipadala ang mga tagubilin sa salungatan. Suriin ang mga ito at subukan ulit.",
+      "emptyTitle": "Walang nakakabit na branch",
+      "emptyDescription": "Walang nakakabit na branch ang session na ito, kaya walang ma-i-restack."
     }
   },
   "sessionShare": {

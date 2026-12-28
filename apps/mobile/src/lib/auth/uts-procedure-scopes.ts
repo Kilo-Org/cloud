@@ -212,6 +212,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.releasePendingUploads': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.removeWorkspaceSnapshot': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.resizeTerminal': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+  'cloudAgentNext.restackWorktreeBranch': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudAgentNext.sendMessage': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.build': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
   'cloudEnvironments.cancelBuild': KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,

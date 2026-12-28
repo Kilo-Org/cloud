@@ -5097,6 +5097,26 @@
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
       }
+    },
+    "branchOperations": {
+      "title": "Operasi cawangan",
+      "baseBranch": "Cawangan asas",
+      "restack": "Susun semula",
+      "restacked": "Cawangan telah disusun semula.",
+      "nothingToRestack": "Tiada apa-apa untuk disusun semula.",
+      "syncRetry": "GitHub sudah pun melaksanakan rebase pada lapisan ini, jadi ini digunakan sebagai penyegerakan. Cuba lagi Susun semula untuk mengesahkan cawangan.",
+      "conflictTitle": "Konflik susun semula",
+      "sendToAgent": "Hantar kepada ejen",
+      "conflictSent": "Ejen sedang menyelesaikan konflik.",
+      "loadFailedTitle": "Tidak dapat memuatkan butiran cawangan",
+      "loadFailedDescription": "Butiran cawangan tidak dapat dibaca. Cuba lagi.",
+      "failedTitle": "Tidak dapat menyusun semula cawangan",
+      "failedDescription": "Operasi cawangan tidak selesai. Cuba lagi.",
+      "description": "Susun semula cawangan ke atas asasnya. Ini mungkin akan menghidupkan persekitaran dan mengambil masa beberapa minit.",
+      "conflictDescription": "Semak butiran konflik sebelum menghantarnya kepada ejen.",
+      "conflictSendFailed": "Arahan konflik tidak dihantar. Semak semula dan cuba lagi.",
+      "emptyTitle": "Tiada cawangan dilampirkan",
+      "emptyDescription": "Sesi ini tiada cawangan dilampirkan, jadi tiada apa-apa untuk disusun semula."
     }
   },
   "sessionShare": {

@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
       }
+    },
+    "branchOperations": {
+      "title": "Thao tác nhánh",
+      "baseBranch": "Nhánh gốc",
+      "restack": "Restack",
+      "restacked": "Đã restack nhánh.",
+      "nothingToRestack": "Không có gì để restack.",
+      "syncRetry": "GitHub đã rebase lớp này rồi, nên thao tác này được áp dụng dưới dạng đồng bộ. Hãy thử lại Restack để xác minh nhánh.",
+      "conflictTitle": "Xung đột khi restack",
+      "sendToAgent": "Gửi cho tác nhân",
+      "conflictSent": "Tác nhân đang xử lý xung đột.",
+      "loadFailedTitle": "Không thể tải chi tiết nhánh",
+      "loadFailedDescription": "Không thể đọc chi tiết nhánh. Hãy thử lại.",
+      "failedTitle": "Không thể restack nhánh",
+      "failedDescription": "Thao tác nhánh chưa hoàn tất. Hãy thử lại.",
+      "description": "Xếp chồng lại nhánh lên nhánh cơ sở của nó. Thao tác này có thể đánh thức môi trường và mất vài phút.",
+      "conflictDescription": "Xem lại chi tiết xung đột trước khi gửi chúng cho tác nhân.",
+      "conflictSendFailed": "Hướng dẫn xử lý xung đột chưa được gửi. Hãy xem lại và thử lại.",
+      "emptyTitle": "Chưa gắn nhánh nào",
+      "emptyDescription": "Phiên này chưa gắn nhánh nào nên không có gì để xếp chồng lại."
     }
   },
   "sessionShare": {

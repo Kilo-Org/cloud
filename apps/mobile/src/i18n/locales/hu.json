@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
       }
+    },
+    "branchOperations": {
+      "title": "Ágműveletek",
+      "baseBranch": "Alapág",
+      "restack": "Újrastackelés",
+      "restacked": "Az ág újra lett stackelve.",
+      "nothingToRestack": "Nincs mit újrastackelni.",
+      "syncRetry": "A GitHub már rebase-elte ezt a réteget, ezért ez szinkronként került alkalmazásra. Az ág ellenőrzéséhez próbálja újra az Újrastackelést.",
+      "conflictTitle": "Újrastackelési konfliktus",
+      "sendToAgent": "Küldés az ügynöknek",
+      "conflictSent": "Az ügynök éppen feloldja a konfliktust.",
+      "loadFailedTitle": "Nem sikerült betölteni az ág részleteit",
+      "loadFailedDescription": "Az ág részleteit nem sikerült beolvasni. Próbálja újra.",
+      "failedTitle": "Nem sikerült újrastackelni az ágat",
+      "failedDescription": "Az ágművelet nem fejeződött be. Próbálja újra.",
+      "description": "Helyezze újra az ágat az alapjára. Ez felébresztheti a környezetet, és néhány percet vehet igénybe.",
+      "conflictDescription": "Tekintse át a konfliktus részleteit, mielőtt elküldi őket az ügynöknek.",
+      "conflictSendFailed": "A konfliktusra vonatkozó utasítások nem lettek elküldve. Tekintse át őket, és próbálja újra.",
+      "emptyTitle": "Nincs csatolt ág",
+      "emptyDescription": "Ehhez a munkamenethez nincs csatolt ág, ezért nincs mit újrarendezni."
     }
   },
   "sessionShare": {

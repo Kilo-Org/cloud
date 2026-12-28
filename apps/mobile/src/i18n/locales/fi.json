@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
       }
+    },
+    "branchOperations": {
+      "title": "Haaratoiminnot",
+      "baseBranch": "Perushaara",
+      "restack": "Pinoa uudelleen",
+      "restacked": "Haara pinottu uudelleen.",
+      "nothingToRestack": "Ei mitään pinottavaa uudelleen.",
+      "syncRetry": "GitHub oli jo rebasettanut tämän kerroksen, joten tämä toteutettiin synkronointina. Yritä pinoamista uudelleen varmistaaksesi haaran.",
+      "conflictTitle": "Pinoamisen ristiriita",
+      "sendToAgent": "Lähetä agentille",
+      "conflictSent": "Agentti ratkaisee ristiriitaa.",
+      "loadFailedTitle": "Haaran tietoja ei voitu ladata",
+      "loadFailedDescription": "Haaran tietoja ei voitu lukea. Yritä uudelleen.",
+      "failedTitle": "Haaraa ei voitu pinota uudelleen",
+      "failedDescription": "Haaratoiminto ei valmistunut. Yritä uudelleen.",
+      "description": "Pinoa haara uudelleen sen perustan päälle. Tämä voi herättää ympäristön ja kestää muutaman minuutin.",
+      "conflictDescription": "Tarkista ristiriidan tiedot ennen kuin lähetät ne agentille.",
+      "conflictSendFailed": "Ristiriitaohjeita ei lähetetty. Tarkista ne ja yritä uudelleen.",
+      "emptyTitle": "Ei liitettyä haaraa",
+      "emptyDescription": "Tähän istuntoon ei ole liitetty haaraa, joten mitään ei voi pinota uudelleen."
     }
   },
   "sessionShare": {

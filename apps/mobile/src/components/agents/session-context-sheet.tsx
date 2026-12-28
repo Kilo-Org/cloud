@@ -117,6 +117,14 @@ const LazySessionPreviewRow = lazy(async () => {
   return { default: SessionPreviewRow };
 });
 
+// Branch operations own session metadata, restack mutations and the conflict
+// dispatch. Lazy-loading the row keeps those modules out of this sheet's graph
+// until a personal Cloud Agent session can show the row.
+const LazySessionBranchOperationsRow = lazy(async () => {
+  const { SessionBranchOperationsRow } = await import('./session-branch-operations-row');
+  return { default: SessionBranchOperationsRow };
+});
+
 const TONE_TEXT_CLASS = {
   destructive: 'text-destructive',
   warning: 'text-warn',
@@ -569,6 +577,12 @@ export function SessionContextSheet({
           cloudAgentSessionId={cloudAgentSessionId}
           organizationId={organizationId}
         />
+
+        <SessionBranchOperationsRowSlot
+          cloudAgentSessionId={cloudAgentSessionId}
+          organizationId={organizationId}
+          isReadOnly={isReadOnly}
+        />
       </ScrollView>
 
       <View style={{ height: insets.bottom }} className="bg-background" />
@@ -624,6 +638,29 @@ function SessionPreviewRowSlot({
         cloudAgentSessionId={cloudAgentSessionId}
         organizationId={organizationId}
       />
+    </Suspense>
+  );
+}
+
+/**
+ * Branch operations are personal-only: the organization router does not declare
+ * the same UTS scope metadata, and a read-only session cannot mutate its branch.
+ */
+function SessionBranchOperationsRowSlot({
+  cloudAgentSessionId,
+  organizationId,
+  isReadOnly,
+}: Readonly<{
+  cloudAgentSessionId: string | null;
+  organizationId: string | undefined;
+  isReadOnly: boolean;
+}>) {
+  if (organizationId !== undefined || isReadOnly || !isCloudAgentSessionId(cloudAgentSessionId)) {
+    return null;
+  }
+  return (
+    <Suspense fallback={null}>
+      <LazySessionBranchOperationsRow cloudAgentSessionId={cloudAgentSessionId} />
     </Suspense>
   );
 }

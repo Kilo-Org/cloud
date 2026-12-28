@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Inserisci il segreto condiviso.",
         "authSecretTooShort": "Usa almeno 16 caratteri."
       }
+    },
+    "branchOperations": {
+      "title": "Operazioni sul branch",
+      "baseBranch": "Branch di base",
+      "restack": "Restack",
+      "restacked": "Restack del branch completato.",
+      "nothingToRestack": "Nessun restack necessario.",
+      "syncRetry": "GitHub aveva già eseguito il rebase di questo layer, quindi è stato applicato come sincronizzazione. Riprova Restack per verificare il branch.",
+      "conflictTitle": "Conflitto di restack",
+      "sendToAgent": "Invia all'agente",
+      "conflictSent": "L'agente sta risolvendo il conflitto.",
+      "loadFailedTitle": "Impossibile caricare i dettagli del branch",
+      "loadFailedDescription": "Non è stato possibile leggere i dettagli del branch. Riprova.",
+      "failedTitle": "Impossibile eseguire il restack del branch",
+      "failedDescription": "L'operazione sul branch non è terminata. Riprova.",
+      "description": "Riallinea il branch sulla sua base. Questo potrebbe riattivare l'ambiente e richiedere qualche minuto.",
+      "conflictDescription": "Esamina i dettagli del conflitto prima di inviarli all'agente.",
+      "conflictSendFailed": "Le istruzioni sul conflitto non sono state inviate. Esaminale e riprova.",
+      "emptyTitle": "Nessun branch collegato",
+      "emptyDescription": "Questa sessione non ha alcun branch collegato, quindi non c'è nulla da riallineare."
     }
   },
   "sessionShare": {

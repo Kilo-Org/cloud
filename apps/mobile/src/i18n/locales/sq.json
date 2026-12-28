@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Vendos sekretin e përbashkët.",
         "authSecretTooShort": "Përdor të paktën 16 karaktere."
       }
+    },
+    "branchOperations": {
+      "title": "Veprimet e degës",
+      "baseBranch": "Dega bazë",
+      "restack": "Restack",
+      "restacked": "Restack i degës u krye.",
+      "nothingToRestack": "Asgjë për të bërë Restack.",
+      "syncRetry": "GitHub e kishte rebazuar tashmë këtë shtresë, prandaj kjo u aplikua si sinkronizim. Provo përsëri Restack për të verifikuar degën.",
+      "conflictTitle": "Konflikt në Restack",
+      "sendToAgent": "Dërgoji agjentit",
+      "conflictSent": "Agjenti po e zgjidh konfliktin.",
+      "loadFailedTitle": "Detajet e degës nuk mund të ngarkoheshin",
+      "loadFailedDescription": "Detajet e degës nuk mund të lexoheshin. Provo përsëri.",
+      "failedTitle": "Restack i degës nuk mund të kryhej",
+      "failedDescription": "Veprimi i degës nuk përfundoi. Provo përsëri.",
+      "description": "Ristako degën mbi bazën e saj. Kjo mund të zgjojë mjedisin dhe të zgjasë disa minuta.",
+      "conflictDescription": "Shqyrto detajet e konfliktit para se t'i dërgosh te agjenti.",
+      "conflictSendFailed": "Udhëzimet e konfliktit nuk u dërguan. Shqyrtoji dhe provo përsëri.",
+      "emptyTitle": "Nuk ka degë të lidhur",
+      "emptyDescription": "Ky sesion nuk ka një degë të lidhur, kështu që nuk ka asgjë për të ristakuar."
     }
   },
   "sessionShare": {

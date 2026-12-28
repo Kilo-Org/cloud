@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Whakaurua te muna tiritahi.",
         "authSecretTooShort": "Whakamahia kia 16 ngā pūāhua neke atu."
       }
+    },
+    "branchOperations": {
+      "title": "Ngā mahi peka",
+      "baseBranch": "Peka turanga",
+      "restack": "Whakaputu anō",
+      "restacked": "Kua whakaputua anō te peka.",
+      "nothingToRestack": "Kāore he mea hei whakaputu anō.",
+      "syncRetry": "Kua rebase kē a GitHub i tēnei paparanga, nō reira i whakamahia tēnei hei tukutahi. Whakamātauria anō te Whakaputu anō kia manatoko ai i te peka.",
+      "conflictTitle": "Taupatupatu whakaputu anō",
+      "sendToAgent": "Tukuna ki te māngai",
+      "conflictSent": "Kei te whakaoti te māngai i te taupatupatu.",
+      "loadFailedTitle": "Kāore i taea te uta i ngā taipitopito peka",
+      "loadFailedDescription": "Kāore i taea te pānui i ngā taipitopito peka. Whakamātauria anō.",
+      "failedTitle": "Kāore i taea te whakaputu anō i te peka",
+      "failedDescription": "Kāore anō te mahi peka kia oti. Whakamātauria anō.",
+      "description": "Whakatakotohia anō te peka ki tōna tūāpapa. Ka whakaara pea tēnei i te taiao, ā, ka roa pea ētahi meneti torutoru.",
+      "conflictDescription": "Arotakehia ngā taipitopito taupatupatu i mua i te tuku atu ki te māngai.",
+      "conflictSendFailed": "Kāore i tukuna ngā tohutohu taupatupatu. Arotakehia, ka whakamātauria anō.",
+      "emptyTitle": "Kāore he peka kua hono",
+      "emptyDescription": "Kāore he peka kua hono ki tēnei kōrerorero, nō reira kāore he mea hei whakatakoto anō."
     }
   },
   "sessionShare": {

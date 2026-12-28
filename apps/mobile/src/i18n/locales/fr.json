@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Saisissez le secret partagé.",
         "authSecretTooShort": "Utilisez au moins 16 caractères."
       }
+    },
+    "branchOperations": {
+      "title": "Opérations sur la branche",
+      "baseBranch": "Branche de base",
+      "restack": "Réempiler",
+      "restacked": "La branche a été réempilée.",
+      "nothingToRestack": "Rien à réempiler.",
+      "syncRetry": "GitHub avait déjà rebasé cette couche, cela a donc été appliqué comme une synchronisation. Réessayez Réempiler pour vérifier la branche.",
+      "conflictTitle": "Conflit de réempilement",
+      "sendToAgent": "Envoyer à l’agent",
+      "conflictSent": "L’agent résout le conflit.",
+      "loadFailedTitle": "Impossible de charger les détails de la branche",
+      "loadFailedDescription": "Impossible de lire les détails de la branche. Réessayez.",
+      "failedTitle": "Impossible de réempiler la branche",
+      "failedDescription": "L’opération sur la branche ne s’est pas terminée. Réessayez.",
+      "description": "Réempilez la branche sur sa base. Cela peut réveiller l’environnement et prendre quelques minutes.",
+      "conflictDescription": "Examinez les détails du conflit avant de les envoyer à l’agent.",
+      "conflictSendFailed": "Les instructions de conflit n’ont pas été envoyées. Examinez-les et réessayez.",
+      "emptyTitle": "Aucune branche associée",
+      "emptyDescription": "Cette session n’a pas de branche associée, il n’y a donc rien à réempiler."
     }
   },
   "sessionShare": {

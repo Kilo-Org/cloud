@@ -367,6 +367,12 @@ export function redirectSystemPath({
     if (usageFiltersFixture) {
       return `/(auth)/usage-filters-fixture?state=${usageFiltersFixture[1]}`;
     }
+    // Dev-only Branch operations sheet states (`kiloapp:///dev/branch-operations-fixture/<state>`).
+    const branchOperationsFixture =
+      /(?:^|\/)dev\/branch-operations-fixture\/(loading|empty|happy|conflict|error)\/?$/.exec(path);
+    if (branchOperationsFixture) {
+      return `/(auth)/branch-operations-fixture?state=${branchOperationsFixture[1]}`;
+    }
     // Dev-only usage breakdown states (`kiloapp:///dev/usage-breakdown-fixture/<state>`):
     // each link opens one fixed table state without a backend.
     const usageBreakdown =

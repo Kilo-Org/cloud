@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
       }
+    },
+    "branchOperations": {
+      "title": "Operacije veje",
+      "baseBranch": "Osnovna veja",
+      "restack": "Prezloži",
+      "restacked": "Veja je bila prezložena.",
+      "nothingToRestack": "Ni česa prezložiti.",
+      "syncRetry": "GitHub je ta sloj že rebasiral, zato je bilo to izvedeno kot sinhronizacija. Znova izvedite Prezloži, da preverite vejo.",
+      "conflictTitle": "Konflikt pri prezlaganju",
+      "sendToAgent": "Pošlji agentu",
+      "conflictSent": "Agent razrešuje konflikt.",
+      "loadFailedTitle": "Podrobnosti veje ni bilo mogoče naložiti",
+      "loadFailedDescription": "Podrobnosti veje ni bilo mogoče prebrati. Poskusite znova.",
+      "failedTitle": "Veje ni bilo mogoče prezložiti",
+      "failedDescription": "Operacija veje ni bila dokončana. Poskusite znova.",
+      "description": "Ponovno preložite vejo na njeno osnovo. To lahko prebudi okolje in traja nekaj minut.",
+      "conflictDescription": "Preglejte podrobnosti konflikta, preden jih pošljete agentu.",
+      "conflictSendFailed": "Navodila za konflikt niso bila poslana. Preglejte jih in poskusite znova.",
+      "emptyTitle": "Ni priložene veje",
+      "emptyDescription": "Ta seja nima priložene veje, zato ni ničesar za ponovno preložiti."
     }
   },
   "sessionShare": {

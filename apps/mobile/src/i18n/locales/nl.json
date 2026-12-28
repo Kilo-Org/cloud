@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
       }
+    },
+    "branchOperations": {
+      "title": "Branchbewerkingen",
+      "baseBranch": "Basisbranch",
+      "restack": "Restack",
+      "restacked": "De branch is gerestackt.",
+      "nothingToRestack": "Er is niets om te restacken.",
+      "syncRetry": "GitHub had deze laag al gerebased, dus dit is als synchronisatie toegepast. Probeer Restack opnieuw om de branch te verifiëren.",
+      "conflictTitle": "Restack-conflict",
+      "sendToAgent": "Naar de agent sturen",
+      "conflictSent": "De agent lost het conflict op.",
+      "loadFailedTitle": "Kan branchdetails niet laden",
+      "loadFailedDescription": "De branchdetails konden niet worden gelezen. Probeer het opnieuw.",
+      "failedTitle": "Kan de branch niet restacken",
+      "failedDescription": "De branchbewerking is niet voltooid. Probeer het opnieuw.",
+      "description": "Stapel de branch opnieuw op zijn basis. Dit kan de omgeving activeren en een paar minuten duren.",
+      "conflictDescription": "Bekijk de conflictdetails voordat je ze naar de agent stuurt.",
+      "conflictSendFailed": "De conflictinstructies zijn niet verzonden. Bekijk ze en probeer het opnieuw.",
+      "emptyTitle": "Geen branch gekoppeld",
+      "emptyDescription": "Aan deze sessie is geen branch gekoppeld, dus er is niets om opnieuw te stapelen."
     }
   },
   "sessionShare": {

@@ -5096,6 +5096,26 @@
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
       }
+    },
+    "branchOperations": {
+      "title": "ブランチ操作",
+      "baseBranch": "ベースブランチ",
+      "restack": "リスタック",
+      "restacked": "ブランチをリスタックしました。",
+      "nothingToRestack": "リスタックするものはありません。",
+      "syncRetry": "GitHubがこのレイヤーをすでにリベースしていたため、同期として適用されました。ブランチを確認するにはリスタックを再試行してください。",
+      "conflictTitle": "リスタックの競合",
+      "sendToAgent": "エージェントに送信",
+      "conflictSent": "エージェントが競合を解決しています。",
+      "loadFailedTitle": "ブランチの詳細を読み込めませんでした",
+      "loadFailedDescription": "ブランチの詳細を読み取れませんでした。再試行してください。",
+      "failedTitle": "ブランチをリスタックできませんでした",
+      "failedDescription": "ブランチ操作が完了しませんでした。再試行してください。",
+      "description": "ブランチをベースにリスタックします。これにより環境が起動し、数分かかる場合があります。",
+      "conflictDescription": "エージェントに送信する前に競合の詳細を確認してください。",
+      "conflictSendFailed": "競合の手順は送信されませんでした。確認して再試行してください。",
+      "emptyTitle": "アタッチされたブランチがありません",
+      "emptyDescription": "このセッションにはブランチがアタッチされていないため、リスタックする対象がありません。"
     }
   },
   "sessionShare": {

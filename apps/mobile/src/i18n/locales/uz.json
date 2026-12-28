@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
       }
+    },
+    "branchOperations": {
+      "title": "Tarmoq amallari",
+      "baseBranch": "Asosiy tarmoq",
+      "restack": "Qayta qatlamlash",
+      "restacked": "Tarmoq qayta qatlamlandi.",
+      "nothingToRestack": "Qayta qatlamlash uchun hech narsa yo‘q.",
+      "syncRetry": "GitHub bu qatlamni allaqachon rebase qilgan edi, shuning uchun bu sinxronlash sifatida qo‘llandi. Tarmoqni tekshirish uchun Qayta qatlamlashni qayta urinib ko‘ring.",
+      "conflictTitle": "Qayta qatlamlash konflikti",
+      "sendToAgent": "Agentga yuborish",
+      "conflictSent": "Agent konfliktni hal qilmoqda.",
+      "loadFailedTitle": "Tarmoq tafsilotlarini yuklab bo‘lmadi",
+      "loadFailedDescription": "Tarmoq tafsilotlarini o‘qib bo‘lmadi. Qayta urinib ko‘ring.",
+      "failedTitle": "Tarmoqni qayta qatlamlab bo‘lmadi",
+      "failedDescription": "Tarmoq amali tugallanmadi. Qayta urinib ko‘ring.",
+      "description": "Tarmoqni asosiga qayta joylashtiring. Bu muhitni uygʻotishi va bir necha daqiqa vaqt olishi mumkin.",
+      "conflictDescription": "Konflikt tafsilotlarini agentga yuborishdan oldin koʻrib chiqing.",
+      "conflictSendFailed": "Konflikt koʻrsatmalari yuborilmadi. Ularni koʻrib chiqib, qayta urinib koʻring.",
+      "emptyTitle": "Tarmoq biriktirilmagan",
+      "emptyDescription": "Bu sessiyaga tarmoq biriktirilmagan, shuning uchun qayta joylashtiradigan narsa yoʻq."
     }
   },
   "sessionShare": {

@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
       }
+    },
+    "branchOperations": {
+      "title": "Operacións da rama",
+      "baseBranch": "Rama base",
+      "restack": "Reapilar",
+      "restacked": "Reapilouse a rama.",
+      "nothingToRestack": "Non hai nada que reapilar.",
+      "syncRetry": "GitHub xa rebasara esta capa, polo que isto aplicouse como unha sincronización. Volve tentar Reapilar para verificar a rama.",
+      "conflictTitle": "Conflito de reapilado",
+      "sendToAgent": "Enviar ao axente",
+      "conflictSent": "O axente está resolvendo o conflito.",
+      "loadFailedTitle": "Non se puideron cargar os detalles da rama",
+      "loadFailedDescription": "Non se puideron ler os detalles da rama. Téntao de novo.",
+      "failedTitle": "Non se puido reapilar a rama",
+      "failedDescription": "A operación da rama non rematou. Téntao de novo.",
+      "description": "Reapila a rama sobre a súa base. Isto pode activar o contorno e tardar uns minutos.",
+      "conflictDescription": "Revisa os detalles do conflito antes de enviarllos ao axente.",
+      "conflictSendFailed": "Non se enviaron as instrucións do conflito. Revísaas e téntao de novo.",
+      "emptyTitle": "Sen rama asociada",
+      "emptyDescription": "Esta sesión non ten ningunha rama asociada, polo que non hai nada que reapilar."
     }
   },
   "sessionShare": {

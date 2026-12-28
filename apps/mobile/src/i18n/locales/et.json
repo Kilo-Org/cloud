@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Sisesta jagatud saladus.",
         "authSecretTooShort": "Kasuta vähemalt 16 tähemärki."
       }
+    },
+    "branchOperations": {
+      "title": "Haruoperatsioonid",
+      "baseBranch": "Baasharu",
+      "restack": "Taasvirnasta",
+      "restacked": "Haru taasvirnastati.",
+      "nothingToRestack": "Pole midagi taasvirnastada.",
+      "syncRetry": "GitHub oli selle kihi juba uuele baasile viinud, seega rakendati see sünkroonimisena. Haru kontrollimiseks käivita taasvirnastamine uuesti.",
+      "conflictTitle": "Taasvirnastamise konflikt",
+      "sendToAgent": "Saada agendile",
+      "conflictSent": "Agent lahendab konflikti.",
+      "loadFailedTitle": "Haru üksikasju ei õnnestunud laadida",
+      "loadFailedDescription": "Haru üksikasju ei saanud lugeda. Proovi uuesti.",
+      "failedTitle": "Haru ei õnnestunud taasvirnastada",
+      "failedDescription": "Haruoperatsioon ei lõppenud. Proovi uuesti.",
+      "description": "Laota haru uuesti selle aluse peale. See võib keskkonna äratada ja võtta paar minutit.",
+      "conflictDescription": "Vaata konflikti üksikasjad üle enne nende agendile saatmist.",
+      "conflictSendFailed": "Konflikti juhiseid ei saadetud. Vaata need üle ja proovi uuesti.",
+      "emptyTitle": "Haru pole kinnitatud",
+      "emptyDescription": "Sellel sessioonil pole haru kinnitatud, seega pole midagi uuesti laotada."
     }
   },
   "sessionShare": {

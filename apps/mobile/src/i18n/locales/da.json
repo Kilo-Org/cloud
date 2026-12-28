@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
       }
+    },
+    "branchOperations": {
+      "title": "Grenoperationer",
+      "baseBranch": "Basisgren",
+      "restack": "Restack",
+      "restacked": "Grenen er restacket.",
+      "nothingToRestack": "Intet at restacke.",
+      "syncRetry": "GitHub havde allerede rebaseret dette lag, så dette blev anvendt som en synkronisering. Prøv Restack igen for at bekræfte grenen.",
+      "conflictTitle": "Restack-konflikt",
+      "sendToAgent": "Send til agent",
+      "conflictSent": "Agenten løser konflikten.",
+      "loadFailedTitle": "Kunne ikke indlæse grenoplysninger",
+      "loadFailedDescription": "Grenoplysningerne kunne ikke læses. Prøv igen.",
+      "failedTitle": "Kunne ikke restacke grenen",
+      "failedDescription": "Grenoperationen blev ikke fuldført. Prøv igen.",
+      "description": "Stabl grenen igen på dens base. Det kan vække miljøet og tage et par minutter.",
+      "conflictDescription": "Gennemgå konfliktdetaljerne, før du sender dem til agenten.",
+      "conflictSendFailed": "Konfliktinstruktionerne blev ikke sendt. Gennemgå dem, og prøv igen.",
+      "emptyTitle": "Ingen gren tilknyttet",
+      "emptyDescription": "Denne session har ingen gren tilknyttet, så der er intet at stable igen."
     }
   },
   "sessionShare": {

@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Ievadiet koplietoto noslēpumu.",
         "authSecretTooShort": "Izmantojiet vismaz 16 rakstzīmes."
       }
+    },
+    "branchOperations": {
+      "title": "Zaru darbības",
+      "baseBranch": "Bāzes zars",
+      "restack": "Pārkārtot",
+      "restacked": "Zars pārkārtots.",
+      "nothingToRestack": "Nav ko pārkārtot.",
+      "syncRetry": "GitHub jau bija pārbāzējis šo slāni, tāpēc tas tika piemērots kā sinhronizācija. Mēģiniet vēlreiz Pārkārtot, lai pārbaudītu zaru.",
+      "conflictTitle": "Pārkārtošanas konflikts",
+      "sendToAgent": "Sūtīt aģentam",
+      "conflictSent": "Aģents risina konfliktu.",
+      "loadFailedTitle": "Neizdevās ielādēt zara informāciju",
+      "loadFailedDescription": "Neizdevās nolasīt zara informāciju. Mēģiniet vēlreiz.",
+      "failedTitle": "Neizdevās pārkārtot zaru",
+      "failedDescription": "Zara darbība netika pabeigta. Mēģiniet vēlreiz.",
+      "description": "Pārkārtojiet zaru uz tā bāzes. Tas var pamodināt vidi un aizņemt dažas minūtes.",
+      "conflictDescription": "Pārskatiet konflikta detaļas pirms to nosūtīšanas aģentam.",
+      "conflictSendFailed": "Konflikta norādījumi netika nosūtīti. Pārskatiet tos un mēģiniet vēlreiz.",
+      "emptyTitle": "Nav pievienots neviens zars",
+      "emptyDescription": "Šai sesijai nav pievienots neviens zars, tāpēc nav ko pārkārtot."
     }
   },
   "sessionShare": {

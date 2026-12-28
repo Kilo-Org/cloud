@@ -5103,6 +5103,26 @@
         "authSecretRequired": "Tẹ àṣírí tí a pín náà.",
         "authSecretTooShort": "Lo ó kéré tó 16 lẹ́tà."
       }
+    },
+    "branchOperations": {
+      "title": "Àwọn ìṣiṣẹ́ ẹ̀ka",
+      "baseBranch": "Ẹ̀ka ìpìlẹ̀",
+      "restack": "Tún ìtẹ̀lé ṣe",
+      "restacked": "A ti tún ìtẹ̀lé ẹ̀ka náà ṣe.",
+      "nothingToRestack": "Kò sí nǹkan láti tún ìtẹ̀lé ṣe.",
+      "syncRetry": "GitHub ti ṣe rebase ìpele yìí tẹ́lẹ̀, nítorí náà a fi sync ṣe é. Tún ìtẹ̀lé ṣe lẹ́ẹ̀kan sí i láti ṣàyẹ̀wò ẹ̀ka náà.",
+      "conflictTitle": "Ìforíkanlẹ̀ ìtẹ̀lé",
+      "sendToAgent": "Ránṣẹ́ sí aṣojú",
+      "conflictSent": "Aṣojú náà ń yanjú ìforíkanlẹ̀ náà.",
+      "loadFailedTitle": "A kò lè gbé àwọn àlàyé ẹ̀ka wọlé",
+      "loadFailedDescription": "A kò lè ka àwọn àlàyé ẹ̀ka. Tún gbìyànjú.",
+      "failedTitle": "A kò lè tún ìtẹ̀lé ẹ̀ka ṣe",
+      "failedDescription": "Ìṣiṣẹ́ ẹ̀ka náà kò parí. Tún gbìyànjú.",
+      "description": "Tún ẹ̀ka náà kó sórí ìpìlẹ̀ rẹ̀. Èyí lè jí àyíká náà, ó sì lè gba ìṣẹ́jú díẹ̀.",
+      "conflictDescription": "Ṣàyẹ̀wò àwọn àlàyé ìforígbárí kí o tó fi wọ́n ránṣẹ́ sí aṣojú.",
+      "conflictSendFailed": "A kò fi àwọn ìtọ́ni ìforígbárí ránṣẹ́. Ṣàyẹ̀wò wọ́n kí o sì tún gbìyànjú.",
+      "emptyTitle": "Kò sí ẹ̀ka tó so mọ́",
+      "emptyDescription": "Ìpàdé yìí kò ní ẹ̀ka kankan tó so mọ́, nítorí náà kò sí nǹkan láti tún kó."
     }
   },
   "sessionShare": {

@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
       }
+    },
+    "branchOperations": {
+      "title": "Shughuli za tawi",
+      "baseBranch": "Tawi la msingi",
+      "restack": "Sawazisha upya",
+      "restacked": "Tawi limesawazishwa upya.",
+      "nothingToRestack": "Hakuna cha kusawazisha upya.",
+      "syncRetry": "GitHub ilikuwa tayari imefanya rebase ya safu hii, kwa hiyo hii ilitumika kama usawazishaji. Jaribu tena Sawazisha upya ili kuthibitisha tawi.",
+      "conflictTitle": "Mgongano wa kusawazisha upya",
+      "sendToAgent": "Tuma kwa wakala",
+      "conflictSent": "Wakala anasuluhisha mgongano.",
+      "loadFailedTitle": "Imeshindwa kupakia maelezo ya tawi",
+      "loadFailedDescription": "Maelezo ya tawi hayakuweza kusomwa. Jaribu tena.",
+      "failedTitle": "Imeshindwa kusawazisha upya tawi",
+      "failedDescription": "Shughuli ya tawi haikukamilika. Jaribu tena.",
+      "description": "Rudisha tawi juu ya msingi wake. Hii inaweza kuamsha mazingira na kuchukua dakika chache.",
+      "conflictDescription": "Kagua maelezo ya mgogoro kabla ya kuyatuma kwa wakala.",
+      "conflictSendFailed": "Maelekezo ya mgogoro hayakutumwa. Yagugue na ujaribu tena.",
+      "emptyTitle": "Hakuna tawi lililoambatishwa",
+      "emptyDescription": "Kikao hiki hakina tawi lililoambatishwa, kwa hivyo hakuna cha kurudisha juu ya msingi."
     }
   },
   "sessionShare": {

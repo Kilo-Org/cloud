@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
       }
+    },
+    "branchOperations": {
+      "title": "Operacions de branca",
+      "baseBranch": "Branca base",
+      "restack": "Reapila",
+      "restacked": "S'ha reapilat la branca.",
+      "nothingToRestack": "No hi ha res per reapilar.",
+      "syncRetry": "GitHub ja havia fet rebase d'aquesta capa, de manera que això s'ha aplicat com una sincronització. Torna a provar Reapila per verificar la branca.",
+      "conflictTitle": "Conflicte de reapilament",
+      "sendToAgent": "Envia a l'agent",
+      "conflictSent": "L'agent està resolent el conflicte.",
+      "loadFailedTitle": "No s'han pogut carregar els detalls de la branca",
+      "loadFailedDescription": "No s'han pogut llegir els detalls de la branca. Torna-ho a provar.",
+      "failedTitle": "No s'ha pogut reapilar la branca",
+      "failedDescription": "L'operació de branca no ha finalitzat. Torna-ho a provar.",
+      "description": "Torna a apilar la branca sobre la seva base. Això pot despertar l'entorn i trigar uns quants minuts.",
+      "conflictDescription": "Revisa els detalls del conflicte abans d'enviar-los a l'agent.",
+      "conflictSendFailed": "Les instruccions del conflicte no s'han enviat. Revisa-les i torna-ho a provar.",
+      "emptyTitle": "No hi ha cap branca adjunta",
+      "emptyDescription": "Aquesta sessió no té cap branca adjunta, així que no hi ha res a reapilar."
     }
   },
   "sessionShare": {

@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
       }
+    },
+    "branchOperations": {
+      "title": "Operațiuni pe ramură",
+      "baseBranch": "Ramura de bază",
+      "restack": "Reașază",
+      "restacked": "Ramura a fost reașezată.",
+      "nothingToRestack": "Nimic de reașezat.",
+      "syncRetry": "GitHub deja rebazase acest strat, așa că a fost aplicat ca sincronizare. Reîncearcă reașezarea pentru a verifica ramura.",
+      "conflictTitle": "Conflict la reașezare",
+      "sendToAgent": "Trimite agentului",
+      "conflictSent": "Agentul rezolvă conflictul.",
+      "loadFailedTitle": "Nu s-au putut încărca detaliile ramurii",
+      "loadFailedDescription": "Detaliile ramurii nu au putut fi citite. Încearcă din nou.",
+      "failedTitle": "Nu s-a putut reașeza ramura",
+      "failedDescription": "Operațiunea pe ramură nu s-a finalizat. Încearcă din nou.",
+      "description": "Reașază ramura pe baza ei. Acest lucru poate reactiva mediul și poate dura câteva minute.",
+      "conflictDescription": "Verifică detaliile conflictului înainte de a le trimite agentului.",
+      "conflictSendFailed": "Instrucțiunile despre conflict nu au fost trimise. Verifică-le și încearcă din nou.",
+      "emptyTitle": "Nicio ramură atașată",
+      "emptyDescription": "Această sesiune nu are nicio ramură atașată, așa că nu este nimic de reașezat."
     }
   },
   "sessionShare": {

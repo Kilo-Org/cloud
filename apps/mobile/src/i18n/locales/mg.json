@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Ampidiro ny tsiambaratelo zaraina.",
         "authSecretTooShort": "Mampiasà farafahakeliny 16 tarehintsoratra."
       }
+    },
+    "branchOperations": {
+      "title": "Asa amin'ny sampana",
+      "baseBranch": "Sampana fototra",
+      "restack": "Averina amboarina",
+      "restacked": "Voamerina amboarina ny sampana.",
+      "nothingToRestack": "Tsy misy zavatra averina amboarina.",
+      "syncRetry": "Efa nanao rebase tamin'ity sosona ity i GitHub, ka nampiharina ho sync izany. Avereno indray ny famerenana amboarina mba hamarinana ny sampana.",
+      "conflictTitle": "Fifanoherana amin'ny famerenana amboarina",
+      "sendToAgent": "Alefa any amin'ny mpanampy",
+      "conflictSent": "Mamaha ny fifanoherana ny mpanampy.",
+      "loadFailedTitle": "Tsy afaka nampiditra ny antsipirian'ny sampana",
+      "loadFailedDescription": "Tsy voavaky ny antsipirian'ny sampana. Andramo indray.",
+      "failedTitle": "Tsy afaka namerina amboarina ny sampana",
+      "failedDescription": "Tsy vita ny asa amin'ny sampana. Andramo indray.",
+      "description": "Avereno apetraka eo amin'ny fotony ny sampana. Mety hamoha ny tontolo izany ary mety haharitra minitra vitsivitsy.",
+      "conflictDescription": "Diniho ny antsipirian'ny fifanoherana alohan'ny handefasana azy any amin'ny mpanampy.",
+      "conflictSendFailed": "Tsy nalefa ny torolalana momba ny fifanoherana. Diniho izy ireo ary andramo indray.",
+      "emptyTitle": "Tsy misy sampana mifamatotra",
+      "emptyDescription": "Tsy misy sampana mifamatotra amin'ity sesiôna ity, ka tsy misy azo averina apetraka."
     }
   },
   "sessionShare": {

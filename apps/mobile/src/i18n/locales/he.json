@@ -5277,6 +5277,26 @@
         "authSecretRequired": "הזינו את הסוד המשותף.",
         "authSecretTooShort": "השתמשו בלפחות 16 תווים."
       }
+    },
+    "branchOperations": {
+      "title": "פעולות ענף",
+      "baseBranch": "ענף בסיס",
+      "restack": "ריסטוק",
+      "restacked": "הענף עבר ריסטוק.",
+      "nothingToRestack": "אין מה לבצע ריסטוק.",
+      "syncRetry": "GitHub כבר ביצע ריבייס לשכבה הזו, ולכן זה הוחל כסנכרון. נסו שוב את הריסטוק כדי לאמת את הענף.",
+      "conflictTitle": "התנגשות בריסטוק",
+      "sendToAgent": "שליחה לסוכן",
+      "conflictSent": "הסוכן פותר את ההתנגשות.",
+      "loadFailedTitle": "לא ניתן היה לטעון את פרטי הענף",
+      "loadFailedDescription": "לא ניתן היה לקרוא את פרטי הענף. נסו שוב.",
+      "failedTitle": "לא ניתן היה לבצע ריסטוק לענף",
+      "failedDescription": "פעולת הענף לא הסתיימה. נסו שוב.",
+      "description": "לבסס מחדש את הענף על הבסיס שלו. פעולה זו עשויה להעיר את הסביבה ולהימשך כמה דקות.",
+      "conflictDescription": "יש לעיין בפרטי הקונפליקט לפני שליחתם לסוכן.",
+      "conflictSendFailed": "הוראות הקונפליקט לא נשלחו. יש לעיין בהן ולנסות שוב.",
+      "emptyTitle": "אין ענף מחובר",
+      "emptyDescription": "לסשן הזה אין ענף מחובר, ולכן אין מה לבסס מחדש."
     }
   },
   "sessionShare": {

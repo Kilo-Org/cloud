@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Faka imfihlo eyabiwe.",
         "authSecretTooShort": "Sebenzisa okungenani izinhlamvu eziyi-16."
       }
+    },
+    "branchOperations": {
+      "title": "Imisebenzi yegatsha",
+      "baseBranch": "Igatsha lesisekelo",
+      "restack": "Hlela kabusha",
+      "restacked": "Igatsha lihlelwe kabusha.",
+      "nothingToRestack": "Akukho okufanele kuhlelwe kabusha.",
+      "syncRetry": "I-GitHub yayivele yahlela kabusha le ngqimba, ngakho lokhu kwenziwe njengokuvumelanisa. Phinda uzame ukuhlela kabusha ukuze uqinisekise igatsha.",
+      "conflictTitle": "Ukungqubuzana kokuhlela kabusha",
+      "sendToAgent": "Thumela kumenzeli",
+      "conflictSent": "Umenzeli uxazulula ukungqubuzana.",
+      "loadFailedTitle": "Akukwazekanga ukulayisha imininingwane yegatsha",
+      "loadFailedDescription": "Imininingwane yegatsha ayikwazekanga ukufundwa. Zama futhi.",
+      "failedTitle": "Akukwazekanga ukuhlela kabusha igatsha",
+      "failedDescription": "Umsebenzi wegatsha awuqedwanga. Zama futhi.",
+      "description": "Phinda ubeke igatsha phezu kwesisekelo salo. Lokhu kungase kuvuse isimo futhi kuthathe imizuzu embalwa.",
+      "conflictDescription": "Buyekeza imininingwane yokungqubuzana ngaphambi kokuyithumela kumenzeli.",
+      "conflictSendFailed": "Imiyalelo yokungqubuzana ayithunyelwanga. Yibuyekeze bese uzama futhi.",
+      "emptyTitle": "Akukho igatsha elixhunywe",
+      "emptyDescription": "Le seshini ayinayo igatsha elixhunywe, ngakho akukho lutho olungaphindwa lubekwe."
     }
   },
   "sessionShare": {

@@ -5096,6 +5096,26 @@
     "personalEmptyDescription": "Invoices for your own purchases appear here once you are billed. App Store and Google Play receipts are in Credit history."
   },
   "cloudAgent": {
+    "branchOperations": {
+      "title": "Branch operations",
+      "description": "Restack the branch onto its base. This may wake the environment and take a few minutes.",
+      "baseBranch": "Base branch",
+      "restack": "Restack",
+      "restacked": "Restacked the branch.",
+      "nothingToRestack": "Nothing to restack.",
+      "syncRetry": "GitHub had already rebased this layer, so this was applied as a sync. Retry Restack to verify the branch.",
+      "conflictTitle": "Restack conflict",
+      "conflictDescription": "Review the conflict details before sending them to the agent.",
+      "sendToAgent": "Send to agent",
+      "conflictSent": "The agent is resolving the conflict.",
+      "conflictSendFailed": "The conflict instructions were not sent. Review them and try again.",
+      "emptyTitle": "No branch attached",
+      "emptyDescription": "This session has no branch attached, so there is nothing to restack.",
+      "loadFailedTitle": "Could not load branch details",
+      "loadFailedDescription": "The branch details could not be read. Try again.",
+      "failedTitle": "Could not restack the branch",
+      "failedDescription": "The branch operation did not finish. Try again."
+    },
     "compute": {
       "title": "Compute",
       "noUsage": "No usage yet",

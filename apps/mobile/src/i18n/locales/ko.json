@@ -5094,6 +5094,26 @@
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
       }
+    },
+    "branchOperations": {
+      "title": "브랜치 작업",
+      "baseBranch": "기본 브랜치",
+      "restack": "재스택",
+      "restacked": "브랜치를 재스택했습니다.",
+      "nothingToRestack": "재스택할 항목이 없습니다.",
+      "syncRetry": "GitHub에서 이미 이 레이어를 리베이스했으므로 동기화로 적용되었습니다. 브랜치를 확인하려면 재스택을 다시 시도하세요.",
+      "conflictTitle": "재스택 충돌",
+      "sendToAgent": "에이전트에게 보내기",
+      "conflictSent": "에이전트가 충돌을 해결하고 있습니다.",
+      "loadFailedTitle": "브랜치 세부 정보를 불러올 수 없습니다",
+      "loadFailedDescription": "브랜치 세부 정보를 읽을 수 없습니다. 다시 시도하세요.",
+      "failedTitle": "브랜치를 재스택할 수 없습니다",
+      "failedDescription": "브랜치 작업이 완료되지 않았습니다. 다시 시도하세요.",
+      "description": "브랜치를 기준 브랜치 위로 다시 스택합니다. 이 과정에서 환경이 깨어나며 몇 분 정도 걸릴 수 있습니다.",
+      "conflictDescription": "에이전트에게 보내기 전에 충돌 세부 정보를 검토하세요.",
+      "conflictSendFailed": "충돌 지침이 전송되지 않았습니다. 내용을 검토한 후 다시 시도하세요.",
+      "emptyTitle": "연결된 브랜치 없음",
+      "emptyDescription": "이 세션에는 연결된 브랜치가 없으므로 다시 스택할 항목이 없습니다."
     }
   },
   "sessionShare": {

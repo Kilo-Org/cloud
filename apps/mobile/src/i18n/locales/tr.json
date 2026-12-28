@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Paylaşılan gizli anahtarı girin.",
         "authSecretTooShort": "En az 16 karakter kullanın."
       }
+    },
+    "branchOperations": {
+      "title": "Dal işlemleri",
+      "baseBranch": "Temel dal",
+      "restack": "Yeniden yığınla",
+      "restacked": "Dal yeniden yığınlandı.",
+      "nothingToRestack": "Yeniden yığınlanacak bir şey yok.",
+      "syncRetry": "GitHub bu katmanı zaten yeniden tabanladığından bu, eşitleme olarak uygulandı. Dalı doğrulamak için Yeniden yığınla'yı tekrar dene.",
+      "conflictTitle": "Yeniden yığınlama çakışması",
+      "sendToAgent": "Ajana gönder",
+      "conflictSent": "Ajan çakışmayı çözüyor.",
+      "loadFailedTitle": "Dal ayrıntıları yüklenemedi",
+      "loadFailedDescription": "Dal ayrıntıları okunamadı. Tekrar deneyin.",
+      "failedTitle": "Dal yeniden yığınlanamadı",
+      "failedDescription": "Dal işlemi tamamlanmadı. Tekrar deneyin.",
+      "description": "Dalı temel dalına yeniden yığınla. Bu, ortamı uyandırabilir ve birkaç dakika sürebilir.",
+      "conflictDescription": "Çakışma ayrıntılarını ajana göndermeden önce gözden geçirin.",
+      "conflictSendFailed": "Çakışma talimatları gönderilmedi. Bunları gözden geçirip tekrar deneyin.",
+      "emptyTitle": "Bağlı dal yok",
+      "emptyDescription": "Bu oturuma bağlı dal yok, bu nedenle yeniden yığınlanacak bir şey yok."
     }
   },
   "sessionShare": {

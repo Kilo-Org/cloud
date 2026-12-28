@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Informe o segredo compartilhado.",
         "authSecretTooShort": "Use pelo menos 16 caracteres."
       }
+    },
+    "branchOperations": {
+      "title": "Operações de branch",
+      "baseBranch": "Branch base",
+      "restack": "Reempilhar",
+      "restacked": "O branch foi reempilhado.",
+      "nothingToRestack": "Nada para reempilhar.",
+      "syncRetry": "O GitHub já tinha feito rebase desta camada, então isso foi aplicado como uma sincronização. Repita o Reempilhar para verificar o branch.",
+      "conflictTitle": "Conflito de reempilhamento",
+      "sendToAgent": "Enviar ao agente",
+      "conflictSent": "O agente está resolvendo o conflito.",
+      "loadFailedTitle": "Não foi possível carregar os detalhes do branch",
+      "loadFailedDescription": "Não foi possível ler os detalhes do branch. Tente novamente.",
+      "failedTitle": "Não foi possível reempilhar o branch",
+      "failedDescription": "A operação no branch não foi concluída. Tente novamente.",
+      "description": "Reempilhe a branch sobre a base dela. Isso pode ativar o ambiente e levar alguns minutos.",
+      "conflictDescription": "Revise os detalhes do conflito antes de enviá-los ao agente.",
+      "conflictSendFailed": "As instruções do conflito não foram enviadas. Revise-as e tente novamente.",
+      "emptyTitle": "Nenhuma branch vinculada",
+      "emptyDescription": "Esta sessão não tem nenhuma branch vinculada, então não há nada para reempilhar."
     }
   },
   "sessionShare": {

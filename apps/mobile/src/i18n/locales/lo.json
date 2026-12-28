@@ -5100,6 +5100,26 @@
         "authSecretRequired": "ປ້ອນຄວາມລັບທີ່ແບ່ງປັນ.",
         "authSecretTooShort": "ໃຊ້ຢ່າງໜ້ອຍ 16 ຕົວອັກສອນ."
       }
+    },
+    "branchOperations": {
+      "title": "ການດຳເນີນການສາຂາ",
+      "baseBranch": "ສາຂາພື້ນຖານ",
+      "restack": "Restack",
+      "restacked": "Restack ສາຂາແລ້ວ.",
+      "nothingToRestack": "ບໍ່ມີຫຍັງໃຫ້ Restack.",
+      "syncRetry": "GitHub ໄດ້ rebase ຊັ້ນນີ້ໄປແລ້ວ, ດັ່ງນັ້ນອັນນີ້ຈຶ່ງຖືກນຳໃຊ້ເປັນການຊິງຄ໌. ລອງ Restack ອີກຄັ້ງເພື່ອກວດສອບສາຂາ.",
+      "conflictTitle": "ການຂັດແຍ່ງ Restack",
+      "sendToAgent": "ສົ່ງໃຫ້ຕົວແທນ",
+      "conflictSent": "ຕົວແທນກຳລັງແກ້ໄຂຂໍ້ຂັດແຍ່ງ.",
+      "loadFailedTitle": "ບໍ່ສາມາດໂຫຼດລາຍລະອຽດສາຂາໄດ້",
+      "loadFailedDescription": "ບໍ່ສາມາດອ່ານລາຍລະອຽດສາຂາໄດ້. ລອງອີກຄັ້ງ.",
+      "failedTitle": "ບໍ່ສາມາດ Restack ສາຂາໄດ້",
+      "failedDescription": "ການດຳເນີນການກັບສາຂາບໍ່ສຳເລັດ. ລອງອີກຄັ້ງ.",
+      "description": "ຊ້ອນກິ່ງງ່າຄືນເທິງພື້ນຖານຂອງມັນ. ການນີ້ອາດຈະປຸກສະພາບແວດລ້ອມ ແລະ ໃຊ້ເວລາສອງສາມນາທີ.",
+      "conflictDescription": "ກວດສອບລາຍລະອຽດຄວາມຂັດແຍ້ງກ່ອນສົ່ງໃຫ້ຕົວແທນ.",
+      "conflictSendFailed": "ຄຳແນະນຳກ່ຽວກັບຄວາມຂັດແຍ້ງບໍ່ໄດ້ຖືກສົ່ງ. ກວດສອບແລ້ວລອງອີກຄັ້ງ.",
+      "emptyTitle": "ບໍ່ມີກິ່ງງ່າທີ່ຜູກຕິດ",
+      "emptyDescription": "ເຊດຊັນນີ້ບໍ່ມີກິ່ງງ່າທີ່ຜູກຕິດ ດັ່ງນັ້ນຈຶ່ງບໍ່ມີຫຍັງໃຫ້ຊ້ອນຄືນໃໝ່."
     }
   },
   "sessionShare": {

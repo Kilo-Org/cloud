@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
       }
+    },
+    "branchOperations": {
+      "title": "Budaq əməliyyatları",
+      "baseBranch": "Əsas budaq",
+      "restack": "Yenidən yığ",
+      "restacked": "Budaq yenidən yığıldı.",
+      "nothingToRestack": "Yenidən yığılacaq heç nə yoxdur.",
+      "syncRetry": "GitHub bu qatı artıq rebase etmişdi, ona görə də bu sinxronizasiya kimi tətbiq olundu. Budağı yoxlamaq üçün Yenidən yığ əməliyyatını təkrar edin.",
+      "conflictTitle": "Yenidən yığma konflikti",
+      "sendToAgent": "Agentə göndər",
+      "conflictSent": "Agent konflikti həll edir.",
+      "loadFailedTitle": "Budaq təfərrüatları yüklənə bilmədi",
+      "loadFailedDescription": "Budaq təfərrüatları oxuna bilmədi. Yenidən cəhd edin.",
+      "failedTitle": "Budaq yenidən yığıla bilmədi",
+      "failedDescription": "Budaq əməliyyatı tamamlanmadı. Yenidən cəhd edin.",
+      "description": "Budağı əsas budağının üzərinə yenidən yığın. Bu, mühiti oyada bilər və bir neçə dəqiqə çəkə bilər.",
+      "conflictDescription": "Münaqişə təlimatlarını agentə göndərməzdən əvvəl nəzərdən keçirin.",
+      "conflictSendFailed": "Münaqişə təlimatları göndərilmədi. Onları nəzərdən keçirib yenidən cəhd edin.",
+      "emptyTitle": "Budaq qoşulmayıb",
+      "emptyDescription": "Bu sessiyaya budaq qoşulmayıb, ona görə yenidən yığmaq üçün heç nə yoxdur."
     }
   },
   "sessionShare": {

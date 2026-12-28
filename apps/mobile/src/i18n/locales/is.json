@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
       }
+    },
+    "branchOperations": {
+      "title": "Aðgerðir á grein",
+      "baseBranch": "Grunn grein",
+      "restack": "Endurraða",
+      "restacked": "Greininni var endurraðað.",
+      "nothingToRestack": "Ekkert til að endurraða.",
+      "syncRetry": "GitHub hafði þegar fært þetta lag yfir á nýjan grunn, svo þetta var gert sem samstilling. Reyndu Endurraða aftur til að staðfesta greinina.",
+      "conflictTitle": "Árekstur við endurröðun",
+      "sendToAgent": "Senda til fulltrúa",
+      "conflictSent": "Fulltrúinn er að leysa áreksturinn.",
+      "loadFailedTitle": "Ekki tókst að hlaða greinaupplýsingum",
+      "loadFailedDescription": "Ekki tókst að lesa greinaupplýsingarnar. Reyndu aftur.",
+      "failedTitle": "Ekki tókst að endurraða greininni",
+      "failedDescription": "Aðgerðin á greininni kláraðist ekki. Reyndu aftur.",
+      "description": "Endurstakkðu greinina á grunn hennar. Þetta getur vakið umhverfið og tekið nokkrar mínútur.",
+      "conflictDescription": "Skoðaðu átakaupplýsingarnar áður en þú sendir þær til fulltrúans.",
+      "conflictSendFailed": "Ekki tókst að senda átakaleiðbeiningarnar. Skoðaðu þær og reyndu aftur.",
+      "emptyTitle": "Engin grein tengd",
+      "emptyDescription": "Þessi lota er ekki með neina grein tengda, svo það er ekkert að endurstakka."
     }
   },
   "sessionShare": {

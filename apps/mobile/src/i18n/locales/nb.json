@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Skriv inn den delte hemmeligheten.",
         "authSecretTooShort": "Bruk minst 16 tegn."
       }
+    },
+    "branchOperations": {
+      "title": "Grenoperasjoner",
+      "baseBranch": "Basisgren",
+      "restack": "Restack",
+      "restacked": "Grenen ble restacket.",
+      "nothingToRestack": "Ingenting å restacke.",
+      "syncRetry": "GitHub hadde allerede rebaset dette laget, så dette ble brukt som en synkronisering. Prøv Restack på nytt for å verifisere grenen.",
+      "conflictTitle": "Restack-konflikt",
+      "sendToAgent": "Send til agent",
+      "conflictSent": "Agenten løser konflikten.",
+      "loadFailedTitle": "Kunne ikke laste inn grensdetaljer",
+      "loadFailedDescription": "Grensdetaljene kunne ikke leses. Prøv igjen.",
+      "failedTitle": "Kunne ikke restacke grenen",
+      "failedDescription": "Grenoperasjonen ble ikke fullført. Prøv igjen.",
+      "description": "Stable grenen på nytt på basen sin. Dette kan vekke miljøet og ta noen minutter.",
+      "conflictDescription": "Se gjennom konfliktdetaljene før du sender dem til agenten.",
+      "conflictSendFailed": "Konfliktinstruksjonene ble ikke sendt. Se gjennom dem og prøv igjen.",
+      "emptyTitle": "Ingen gren tilkoblet",
+      "emptyDescription": "Denne økten har ingen tilkoblet gren, så det er ingenting å stable på nytt."
     }
   },
   "sessionShare": {

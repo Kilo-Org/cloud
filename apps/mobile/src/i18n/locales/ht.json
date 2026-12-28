@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Antre sekrè pataje a.",
         "authSecretTooShort": "Sèvi ak omwen 16 karaktè."
       }
+    },
+    "branchOperations": {
+      "title": "Operasyon branch",
+      "baseBranch": "Branch baz",
+      "restack": "Rekonstwi",
+      "restacked": "Branch la rekonstwi.",
+      "nothingToRestack": "Pa gen anyen pou rekonstwi.",
+      "syncRetry": "GitHub te deja rebase kouch sa a, kidonk sa te aplike kòm yon senkronizasyon. Eseye Rekonstwi ankò pou verifye branch la.",
+      "conflictTitle": "Konfli rekonstwi",
+      "sendToAgent": "Voye bay ajan an",
+      "conflictSent": "Ajan an ap rezoud konfli a.",
+      "loadFailedTitle": "Pa t ka chaje detay branch la",
+      "loadFailedDescription": "Detay branch la pa t ka li. Eseye ankò.",
+      "failedTitle": "Pa t ka rekonstwi branch la",
+      "failedDescription": "Operasyon branch la pa t fini. Eseye ankò.",
+      "description": "Remete branch la sou baz li. Sa ka reveye anviwònman an epi pran kèk minit.",
+      "conflictDescription": "Revize detay konfli yo anvan ou voye yo bay ajan an.",
+      "conflictSendFailed": "Enstriksyon konfli yo pa t voye. Revize yo epi eseye ankò.",
+      "emptyTitle": "Pa gen branch ki tache",
+      "emptyDescription": "Sesyon sa a pa gen branch ki tache, kidonk pa gen anyen pou remete sou baz li."
     }
   },
   "sessionShare": {

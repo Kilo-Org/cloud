@@ -5101,6 +5101,26 @@
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
       }
+    },
+    "branchOperations": {
+      "title": "Ọrụ alaka",
+      "baseBranch": "Alaka ntọala",
+      "restack": "Restack",
+      "restacked": "Emeela Restack n'alaka a.",
+      "nothingToRestack": "Ọ dịghị ihe a ga-eme Restack.",
+      "syncRetry": "GitHub emegharịala oyi akwa a n'usoro na mbụ, yabụ etinyere nke a dị ka sync. Nwaa Restack ọzọ iji nyochaa alaka a.",
+      "conflictTitle": "Esemokwu Restack",
+      "sendToAgent": "Ziga na onye nnọchi anya",
+      "conflictSent": "Onye nnọchi anya na-edozi esemokwu ahụ.",
+      "loadFailedTitle": "Enweghị ike ibudata nkọwa alaka",
+      "loadFailedDescription": "Enweghị ike ịgụ nkọwa alaka. Nwaa ọzọ.",
+      "failedTitle": "Enweghị ike ịme Restack alaka a",
+      "failedDescription": "Ọrụ alaka ahụ emechaghị. Nwaa ọzọ.",
+      "description": "Tinyegharịa alaka ahụ n'elu ntọala ya. Nke a nwere ike ịkpọte gburugburu ebe obibi ma were nkeji ole na ole.",
+      "conflictDescription": "Lelee nkọwa esemokwu tupu ezipu ha n'aka onye nnọchi anya.",
+      "conflictSendFailed": "Ezipughị ntụziaka esemokwu. Lelee ha ma nwaa ọzọ.",
+      "emptyTitle": "Enweghị alaka ejikọrọ",
+      "emptyDescription": "Enweghị alaka ejikọrọ na nnọkọ a, yabụ enweghị ihe a ga-atinyegharịa."
     }
   },
   "sessionShare": {

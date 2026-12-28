@@ -5096,6 +5096,26 @@
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
       }
+    },
+    "branchOperations": {
+      "title": "分支操作",
+      "baseBranch": "基底分支",
+      "restack": "重新堆疊",
+      "restacked": "已重新堆疊分支。",
+      "nothingToRestack": "沒有需要重新堆疊的內容。",
+      "syncRetry": "GitHub 已經重新定基這一層，因此已套用為同步。請重試「重新堆疊」以驗證分支。",
+      "conflictTitle": "重新堆疊衝突",
+      "sendToAgent": "傳送給代理",
+      "conflictSent": "代理正在解決衝突。",
+      "loadFailedTitle": "無法載入分支詳細資料",
+      "loadFailedDescription": "無法讀取分支詳細資料。請再試一次。",
+      "failedTitle": "無法重新堆疊分支",
+      "failedDescription": "分支操作未完成。請再試一次。",
+      "description": "將分支重新疊加至其基底。這可能會喚醒環境，並需要幾分鐘的時間。",
+      "conflictDescription": "將衝突詳細資料傳送給代理前，請先檢視這些內容。",
+      "conflictSendFailed": "衝突指示未傳送。請檢視後再試一次。",
+      "emptyTitle": "未附加分支",
+      "emptyDescription": "此工作階段未附加分支，因此沒有可重新疊加的內容。"
     }
   },
   "sessionShare": {

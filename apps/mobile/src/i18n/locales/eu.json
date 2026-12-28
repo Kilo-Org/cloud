@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
       }
+    },
+    "branchOperations": {
+      "title": "Adar-eragiketak",
+      "baseBranch": "Oinarrizko adarra",
+      "restack": "Berrpilatu",
+      "restacked": "Adarra berrpilatu da.",
+      "nothingToRestack": "Ez dago berrpilatzeko ezer.",
+      "syncRetry": "GitHub-ek jada rebase egin zuen geruza hau, beraz, sinkronizazio gisa aplikatu da. Saiatu Berrpilatu berriro adarra egiaztatzeko.",
+      "conflictTitle": "Berrpilatze-gatazka",
+      "sendToAgent": "Bidali agenteari",
+      "conflictSent": "Agentea gatazka konpontzen ari da.",
+      "loadFailedTitle": "Ezin izan dira adarraren xehetasunak kargatu",
+      "loadFailedDescription": "Ezin izan dira adarraren xehetasunak irakurri. Saiatu berriro.",
+      "failedTitle": "Ezin izan da adarra berrpilatu",
+      "failedDescription": "Adar-eragiketa ez da amaitu. Saiatu berriro.",
+      "description": "Berrpilatu adarra bere oinarriaren gainean. Honek ingurunea esnarazi dezake eta minutu batzuk iraun ditzake.",
+      "conflictDescription": "Berrikusi gatazkaren xehetasunak agenteari bidali aurretik.",
+      "conflictSendFailed": "Gatazkaren argibideak ez dira bidali. Berrikusi eta saiatu berriro.",
+      "emptyTitle": "Ez dago adarrik erantsita",
+      "emptyDescription": "Saio honetan ez dago adarrik erantsita, beraz, ez dago berrpilatzeko ezer."
     }
   },
   "sessionShare": {

@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
       }
+    },
+    "branchOperations": {
+      "title": "Šakos operacijos",
+      "baseBranch": "Bazinė šaka",
+      "restack": "Perstatyti",
+      "restacked": "Šaka perstatyta.",
+      "nothingToRestack": "Nėra ką perstatyti.",
+      "syncRetry": "GitHub jau buvo perkėlęs šį sluoksnį, todėl tai buvo pritaikyta kaip sinchronizavimas. Pakartokite „Perstatyti“, kad patikrintumėte šaką.",
+      "conflictTitle": "Perstatymo konfliktas",
+      "sendToAgent": "Siųsti agentui",
+      "conflictSent": "Agentas sprendžia konfliktą.",
+      "loadFailedTitle": "Nepavyko įkelti šakos duomenų",
+      "loadFailedDescription": "Nepavyko perskaityti šakos duomenų. Bandykite dar kartą.",
+      "failedTitle": "Nepavyko perstatyti šakos",
+      "failedDescription": "Šakos operacija nebaigta. Bandykite dar kartą.",
+      "description": "Perstatyti šaką ant jos pagrindo. Tai gali pažadinti aplinką ir užtrukti kelias minutes.",
+      "conflictDescription": "Peržiūrėkite konflikto informaciją prieš siųsdami ją agentui.",
+      "conflictSendFailed": "Konflikto instrukcijos nebuvo išsiųstos. Peržiūrėkite jas ir bandykite dar kartą.",
+      "emptyTitle": "Neprijungta jokia šaka",
+      "emptyDescription": "Ši sesija neturi prijungtos šakos, todėl nėra ką perstatyti."
     }
   },
   "sessionShare": {

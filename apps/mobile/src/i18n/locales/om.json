@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
       }
+    },
+    "branchOperations": {
+      "title": "Hojiiwwan damee",
+      "baseBranch": "Damee bu'uuraa",
+      "restack": "Irra deebi'ii sirreessi",
+      "restacked": "Damee kana irra deebi'ii sirreesse.",
+      "nothingToRestack": "Irra deebi'ii sirreessuuf homaa hin jiru.",
+      "syncRetry": "GitHub sadarkaa kana duraanuu irra deebi'ii bu'uureera, kanaaf kun akka walsimsiisaatti hojiirra oole. Damee kana mirkaneessuuf Irra deebi'ii sirreessi irra deebi'ii yaali.",
+      "conflictTitle": "Walitti bu'iinsa irra deebi'ii sirreessuu",
+      "sendToAgent": "Ergamaaf ergi",
+      "conflictSent": "Ergamaan walitti bu'iinsa hiikaa jira.",
+      "loadFailedTitle": "Ibsa damee fe'amuu hin dandeenye",
+      "loadFailedDescription": "Ibsi damee dubbisamuu hin dandeenye. Irra deebi'ii yaali.",
+      "failedTitle": "Damee kana irra deebi'ii sirreessuu hin dandeenye",
+      "failedDescription": "Hojiin damee xumuramuu hin dandeenye. Irra deebi'ii yaali.",
+      "description": "Damee kana bu'uura isaatti irra deebi'ii kaa'i. Kun naannoo dammaqsuu danda'a, daqiiqaa muraasas fudhachuu danda'a.",
+      "conflictDescription": "Waldhabdee kana bal'ina isaa ergamaaf erguu kee dura ilaali.",
+      "conflictSendFailed": "Qajeelfamoonni waldhabdee hin ergamne. Isaan ilaalii irra deebi'ii yaali.",
+      "emptyTitle": "Damee walqabate hin jiru",
+      "emptyDescription": "Seeshiniin kun damee walqabate hin qabu, kanaaf wanti irra deebi'ii kaa'amu hin jiru."
     }
   },
   "sessionShare": {

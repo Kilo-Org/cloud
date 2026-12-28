@@ -5095,6 +5095,26 @@
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
       }
+    },
+    "branchOperations": {
+      "title": "分支操作",
+      "baseBranch": "基础分支",
+      "restack": "重新堆叠",
+      "restacked": "已重新堆叠分支。",
+      "nothingToRestack": "没有需要重新堆叠的内容。",
+      "syncRetry": "GitHub 已对此层执行过变基，因此本次以同步方式应用。请重试“重新堆叠”以验证分支。",
+      "conflictTitle": "重新堆叠冲突",
+      "sendToAgent": "发送给智能体",
+      "conflictSent": "智能体正在解决冲突。",
+      "loadFailedTitle": "无法加载分支详情",
+      "loadFailedDescription": "无法读取分支详情。请重试。",
+      "failedTitle": "无法重新堆叠分支",
+      "failedDescription": "分支操作未完成。请重试。",
+      "description": "将分支重新堆叠到其基础分支上。这可能会唤醒环境并需要几分钟。",
+      "conflictDescription": "在将冲突详情发送给智能体之前，请先查看。",
+      "conflictSendFailed": "冲突说明未发送。请查看后重试。",
+      "emptyTitle": "未附加分支",
+      "emptyDescription": "此会话未附加分支，因此没有可重新堆叠的内容。"
     }
   },
   "sessionShare": {

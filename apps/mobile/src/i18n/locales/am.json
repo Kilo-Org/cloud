@@ -5183,6 +5183,26 @@
         "authSecretRequired": "የተጋራውን ምስጢር ያስገቡ።",
         "authSecretTooShort": "ቢያንስ 16 ቁምፊዎችን ይጠቀሙ።"
       }
+    },
+    "branchOperations": {
+      "title": "የቅርንጫፍ ክንዋኔዎች",
+      "baseBranch": "መሠረት ቅርንጫፍ",
+      "restack": "እንደገና ደርድር",
+      "restacked": "ቅርንጫፉ እንደገና ተደርድሯል።",
+      "nothingToRestack": "እንደገና የሚደረደር ነገር የለም።",
+      "syncRetry": "GitHub ይህን ንብርብር አስቀድሞ በrebase አስተካክሎታል፣ ስለዚህ ይህ እንደ ማመሳሰል ተተግብሯል። ቅርንጫፉን ለማረጋገጥ የመደርደር እርምጃውን እንደገና ይሞክሩ።",
+      "conflictTitle": "የእንደገና መደርደር ግጭት",
+      "sendToAgent": "ወደ ወኪል ላክ",
+      "conflictSent": "ወኪሉ ግጭቱን በመፍታት ላይ ነው።",
+      "loadFailedTitle": "የቅርንጫፍ ዝርዝሮችን መጫን አልተቻለም",
+      "loadFailedDescription": "የቅርንጫፍ ዝርዝሮቹ ሊነበቡ አልቻሉም። እንደገና ይሞክሩ።",
+      "failedTitle": "ቅርንጫፉን እንደገና መደርደር አልተቻለም",
+      "failedDescription": "የቅርንጫፍ ክንዋኔው አልተጠናቀቀም። እንደገና ይሞክሩ።",
+      "description": "ቅርንጫፉን በመሠረቱ ላይ እንደገና ደራርብ። ይህ አካባቢውን ሊቀሰቅስ እና ጥቂት ደቂቃዎችን ሊወስድ ይችላል።",
+      "conflictDescription": "ወደ ወኪሉ ከመላክዎ በፊት የግጭት ዝርዝሮችን ይመልከቱ።",
+      "conflictSendFailed": "የግጭት መመሪያዎቹ አልተላኩም። ይመልከቷቸው እና እንደገና ይሞክሩ።",
+      "emptyTitle": "ምንም ቅርንጫፍ አልተያያዘም",
+      "emptyDescription": "ይህ ክፍለ ጊዜ ምንም ቅርንጫፍ አልተያያዘለትም፣ ስለዚህ እንደገና የሚደራረብ ነገር የለም።"
     }
   },
   "sessionShare": {

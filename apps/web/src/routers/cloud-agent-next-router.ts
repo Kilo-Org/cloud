@@ -1053,6 +1053,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   restackWorktreeBranch: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(baseRestackWorktreeBranchNextSchema)
     .output(baseRestackWorktreeBranchNextOutputSchema)
     .mutation(async ({ ctx, input }) => {

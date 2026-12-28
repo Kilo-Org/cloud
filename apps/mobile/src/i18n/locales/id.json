@@ -5099,6 +5099,26 @@
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
       }
+    },
+    "branchOperations": {
+      "title": "Operasi branch",
+      "baseBranch": "Branch dasar",
+      "restack": "Restack",
+      "restacked": "Branch telah di-restack.",
+      "nothingToRestack": "Tidak ada yang perlu di-restack.",
+      "syncRetry": "GitHub sudah melakukan rebase pada lapisan ini, jadi ini diterapkan sebagai sinkronisasi. Coba Restack lagi untuk memverifikasi branch.",
+      "conflictTitle": "Konflik Restack",
+      "sendToAgent": "Kirim ke agen",
+      "conflictSent": "Agen sedang menyelesaikan konflik.",
+      "loadFailedTitle": "Tidak dapat memuat detail branch",
+      "loadFailedDescription": "Detail branch tidak dapat dibaca. Coba lagi.",
+      "failedTitle": "Tidak dapat melakukan restack pada branch",
+      "failedDescription": "Operasi branch tidak selesai. Coba lagi.",
+      "description": "Susun ulang branch ke basisnya. Ini mungkin menyalakan lingkungan dan memerlukan beberapa menit.",
+      "conflictDescription": "Tinjau detail konflik sebelum mengirimkannya ke agen.",
+      "conflictSendFailed": "Instruksi konflik tidak terkirim. Tinjau lalu coba lagi.",
+      "emptyTitle": "Tidak ada branch yang terpasang",
+      "emptyDescription": "Sesi ini tidak memiliki branch yang terpasang, jadi tidak ada yang dapat disusun ulang."
     }
   },
   "sessionShare": {

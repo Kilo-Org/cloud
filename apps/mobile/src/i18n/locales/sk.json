@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
       }
+    },
+    "branchOperations": {
+      "title": "Operácie s vetvou",
+      "baseBranch": "Základná vetva",
+      "restack": "Znova preložiť",
+      "restacked": "Vetva bola znova preložená.",
+      "nothingToRestack": "Nie je čo znova preložiť.",
+      "syncRetry": "GitHub už túto vrstvu prebázoval, takže to prebehlo ako synchronizácia. Znova preložte vetvu, aby ste ju overili.",
+      "conflictTitle": "Konflikt pri znova preložení",
+      "sendToAgent": "Odoslať agentovi",
+      "conflictSent": "Agent rieši konflikt.",
+      "loadFailedTitle": "Nepodarilo sa načítať podrobnosti vetvy",
+      "loadFailedDescription": "Podrobnosti vetvy sa nepodarilo prečítať. Skúste to znova.",
+      "failedTitle": "Vetvu sa nepodarilo znova preložiť",
+      "failedDescription": "Operácia s vetvou sa nedokončila. Skúste to znova.",
+      "description": "Znovu položte vetvu na jej základ. Môže to prebudiť prostredie a trvať niekoľko minút.",
+      "conflictDescription": "Pred odoslaním agentovi skontrolujte podrobnosti konfliktu.",
+      "conflictSendFailed": "Pokyny ku konfliktu neboli odoslané. Skontrolujte ich a skúste to znova.",
+      "emptyTitle": "Žiadna vetva nie je pripojená",
+      "emptyDescription": "Táto relácia nemá pripojenú žiadnu vetvu, takže nie je čo znova položiť."
     }
   },
   "sessionShare": {

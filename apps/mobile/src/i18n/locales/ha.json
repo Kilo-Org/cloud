@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
       }
+    },
+    "branchOperations": {
+      "title": "Ayyukan reshe",
+      "baseBranch": "Reshen tushe",
+      "restack": "Sake tara",
+      "restacked": "An sake tara reshen.",
+      "nothingToRestack": "Babu abin sake tarawa.",
+      "syncRetry": "GitHub ya riga ya yi rebase na wannan Layer ɗin, don haka an yi wannan a matsayin daidaitawa. Sake gwada Sake tara don tabbatar da reshen.",
+      "conflictTitle": "Rikicin sake tarawa",
+      "sendToAgent": "Aika ga wakili",
+      "conflictSent": "Wakilin yana warware rikicin.",
+      "loadFailedTitle": "Ba a iya loda bayanan reshe ba",
+      "loadFailedDescription": "Ba a iya karanta bayanan reshen ba. Sake gwadawa.",
+      "failedTitle": "Ba a iya sake tara reshen ba",
+      "failedDescription": "Aikin reshen bai kammala ba. Sake gwadawa.",
+      "description": "Sake ɗora reshen a kan tushensa. Wannan na iya tada yanayin kuma yana iya ɗaukar minti kaɗan.",
+      "conflictDescription": "Duba cikakken bayanin rikici kafin aika shi ga wakili.",
+      "conflictSendFailed": "Ba a aika umarnin rikici ba. Duba su sannan a sake gwadawa.",
+      "emptyTitle": "Ba a haɗa reshe ba",
+      "emptyDescription": "Wannan zama ba shi da reshe da aka haɗa, don haka babu abin sake ɗorawa."
     }
   },
   "sessionShare": {

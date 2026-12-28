@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Introduza o segredo partilhado.",
         "authSecretTooShort": "Utilize pelo menos 16 caracteres."
       }
+    },
+    "branchOperations": {
+      "title": "Operações de ramo",
+      "baseBranch": "Ramo base",
+      "restack": "Reempilhar",
+      "restacked": "O ramo foi reempilhado.",
+      "nothingToRestack": "Nada para reempilhar.",
+      "syncRetry": "O GitHub já tinha feito rebase desta camada, por isso isto foi aplicado como uma sincronização. Tente Reempilhar novamente para verificar o ramo.",
+      "conflictTitle": "Conflito de reempilhamento",
+      "sendToAgent": "Enviar ao agente",
+      "conflictSent": "O agente está a resolver o conflito.",
+      "loadFailedTitle": "Não foi possível carregar os detalhes do ramo",
+      "loadFailedDescription": "Não foi possível ler os detalhes do ramo. Tente novamente.",
+      "failedTitle": "Não foi possível reempilhar o ramo",
+      "failedDescription": "A operação do ramo não terminou. Tente novamente.",
+      "description": "Reempilhe o ramo sobre a sua base. Isto pode ativar o ambiente e demorar alguns minutos.",
+      "conflictDescription": "Reveja os detalhes do conflito antes de os enviar ao agente.",
+      "conflictSendFailed": "As instruções do conflito não foram enviadas. Reveja-as e tente novamente.",
+      "emptyTitle": "Nenhum ramo associado",
+      "emptyDescription": "Esta sessão não tem nenhum ramo associado, por isso não há nada para reempilhar."
     }
   },
   "sessionShare": {

@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Introduce el secreto compartido.",
         "authSecretTooShort": "Usa al menos 16 caracteres."
       }
+    },
+    "branchOperations": {
+      "title": "Operaciones de rama",
+      "baseBranch": "Rama base",
+      "restack": "Reapilar",
+      "restacked": "Se reapiló la rama.",
+      "nothingToRestack": "Nada que reapilar.",
+      "syncRetry": "GitHub ya había hecho rebase de esta capa, así que esto se aplicó como una sincronización. Reintenta Reapilar para verificar la rama.",
+      "conflictTitle": "Conflicto de reapilado",
+      "sendToAgent": "Enviar al agente",
+      "conflictSent": "El agente está resolviendo el conflicto.",
+      "loadFailedTitle": "No se pudieron cargar los detalles de la rama",
+      "loadFailedDescription": "No se pudieron leer los detalles de la rama. Inténtalo de nuevo.",
+      "failedTitle": "No se pudo reapilar la rama",
+      "failedDescription": "La operación de la rama no finalizó. Inténtalo de nuevo.",
+      "description": "Reapila la rama sobre su base. Esto puede activar el entorno y tardar unos minutos.",
+      "conflictDescription": "Revisa los detalles del conflicto antes de enviarlos al agente.",
+      "conflictSendFailed": "No se enviaron las instrucciones del conflicto. Revísalas y vuelve a intentarlo.",
+      "emptyTitle": "Sin rama adjunta",
+      "emptyDescription": "Esta sesión no tiene ninguna rama adjunta, así que no hay nada que reapilar."
     }
   },
   "sessionShare": {

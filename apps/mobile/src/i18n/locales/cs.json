@@ -5371,6 +5371,26 @@
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
       }
+    },
+    "branchOperations": {
+      "title": "Operace s větví",
+      "baseBranch": "Základní větev",
+      "restack": "Přerovnat",
+      "restacked": "Větev byla přerovnána.",
+      "nothingToRestack": "Není co přerovnat.",
+      "syncRetry": "GitHub již tuto vrstvu rebasoval, takže byla použita synchronizace. Zkuste znovu Přerovnat a ověřte větev.",
+      "conflictTitle": "Konflikt při přerovnání",
+      "sendToAgent": "Odeslat agentovi",
+      "conflictSent": "Agent konflikt řeší.",
+      "loadFailedTitle": "Podrobnosti větve se nepodařilo načíst",
+      "loadFailedDescription": "Údaje o větvi se nepodařilo přečíst. Zkuste to znovu.",
+      "failedTitle": "Větev se nepodařilo přerovnat",
+      "failedDescription": "Operace s větví se nedokončila. Zkuste to znovu.",
+      "description": "Přeskládejte větev na její základ. To může probudit prostředí a trvat několik minut.",
+      "conflictDescription": "Než je odešlete agentovi, zkontrolujte podrobnosti konfliktu.",
+      "conflictSendFailed": "Pokyny ke konfliktu nebyly odeslány. Zkontrolujte je a zkuste to znovu.",
+      "emptyTitle": "Žádná připojená větev",
+      "emptyDescription": "K této relaci není připojena žádná větev, takže není co přeskládat."
     }
   },
   "sessionShare": {

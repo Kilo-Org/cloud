@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
       }
+    },
+    "branchOperations": {
+      "title": "Branch-Operationen",
+      "baseBranch": "Basis-Branch",
+      "restack": "Neu stapeln",
+      "restacked": "Der Branch wurde neu gestapelt.",
+      "nothingToRestack": "Nichts neu zu stapeln.",
+      "syncRetry": "GitHub hatte diese Ebene bereits rebased, daher wurde dies als Sync angewendet. Versuche „Neu stapeln“ erneut, um den Branch zu überprüfen.",
+      "conflictTitle": "Konflikt beim Neu-Stapeln",
+      "sendToAgent": "An Agenten senden",
+      "conflictSent": "Der Agent löst den Konflikt.",
+      "loadFailedTitle": "Branch-Details konnten nicht geladen werden",
+      "loadFailedDescription": "Die Branch-Details konnten nicht gelesen werden. Versuche es erneut.",
+      "failedTitle": "Branch konnte nicht neu gestapelt werden",
+      "failedDescription": "Die Branch-Operation wurde nicht abgeschlossen. Versuche es erneut.",
+      "description": "Den Branch auf seine Basis neu aufsetzen. Dadurch wird die Umgebung möglicherweise aufgeweckt, und es kann einige Minuten dauern.",
+      "conflictDescription": "Prüfe die Konfliktdetails, bevor du sie an den Agenten sendest.",
+      "conflictSendFailed": "Die Konfliktanweisungen wurden nicht gesendet. Prüfe sie und versuche es erneut.",
+      "emptyTitle": "Kein Branch verknüpft",
+      "emptyDescription": "Mit dieser Sitzung ist kein Branch verknüpft, daher gibt es nichts neu aufzusetzen."
     }
   },
   "sessionShare": {

@@ -5465,6 +5465,26 @@
         "authSecretRequired": "Cuir isteach an rún comhroinnte.",
         "authSecretTooShort": "Úsáid 16 charachtar ar a laghad."
       }
+    },
+    "branchOperations": {
+      "title": "Oibríochtaí brainse",
+      "baseBranch": "Bunbhrainse",
+      "restack": "Athchruach",
+      "restacked": "Athchruachadh an brainse.",
+      "nothingToRestack": "Níl aon rud le n-athchruachadh.",
+      "syncRetry": "Bhí GitHub tar éis an chiseal seo a athbhunú cheana féin, mar sin cuireadh i bhfeidhm é mar shioncronú. Bain triail eile as Athchruach chun an brainse a fhíorú.",
+      "conflictTitle": "Coimhlint athchruachta",
+      "sendToAgent": "Seol chuig an ngníomhaire",
+      "conflictSent": "Tá an gníomhaire ag réiteach na coimhlinte.",
+      "loadFailedTitle": "Níorbh fhéidir sonraí an bhrainse a lódáil",
+      "loadFailedDescription": "Níorbh fhéidir sonraí an bhrainse a léamh. Bain triail eile as.",
+      "failedTitle": "Níorbh fhéidir an brainse a athchruachadh",
+      "failedDescription": "Níor críochnaíodh oibríocht an bhrainse. Bain triail eile as.",
+      "description": "Cuir an brainse ar ais ar a bhun. D'fhéadfadh sé seo an timpeallacht a mhúscailt agus cúpla nóiméad a thógáil.",
+      "conflictDescription": "Déan na sonraí coimhlinte a athbhreithniú sula seolann tú iad chuig an ngníomhaire.",
+      "conflictSendFailed": "Níor seoladh na treoracha coimhlinte. Déan iad a athbhreithniú agus bain triail eile as.",
+      "emptyTitle": "Níl aon bhranse ceangailte",
+      "emptyDescription": "Níl aon bhranse ceangailte leis an seisiún seo, mar sin níl aon rud le hathchruachadh."
     }
   },
   "sessionShare": {

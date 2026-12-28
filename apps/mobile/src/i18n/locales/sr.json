@@ -5277,6 +5277,26 @@
         "authSecretRequired": "Unesite zajedničku tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
       }
+    },
+    "branchOperations": {
+      "title": "Operacije nad granom",
+      "baseBranch": "Osnovna grana",
+      "restack": "Preuredi",
+      "restacked": "Grana je preuređena.",
+      "nothingToRestack": "Nema šta da se preuredi.",
+      "syncRetry": "GitHub je već rebazirao ovaj sloj, pa je ovo primenjeno kao sinhronizacija. Ponovo pokrenite preuređivanje da biste proverili granu.",
+      "conflictTitle": "Konflikt pri preuređivanju",
+      "sendToAgent": "Pošalji agentu",
+      "conflictSent": "Agent rešava konflikt.",
+      "loadFailedTitle": "Nije moguće učitati detalje grane",
+      "loadFailedDescription": "Detalji grane nisu mogli da se pročitaju. Pokušajte ponovo.",
+      "failedTitle": "Nije moguće preurediti granu",
+      "failedDescription": "Operacija nad granom nije završena. Pokušajte ponovo.",
+      "description": "Ponovo postavite granu na njenu osnovu. Ovo može probuditi okruženje i potrajati nekoliko minuta.",
+      "conflictDescription": "Pregledajte detalje konflikta pre nego što ih pošaljete agentu.",
+      "conflictSendFailed": "Uputstva o konfliktu nisu poslata. Pregledajte ih i pokušajte ponovo.",
+      "emptyTitle": "Nema povezane grane",
+      "emptyDescription": "Ova sesija nema povezanu granu, pa nema šta da se ponovo postavi."
     }
   },
   "sessionShare": {

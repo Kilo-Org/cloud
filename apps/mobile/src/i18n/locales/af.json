@@ -5183,6 +5183,26 @@
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
       }
+    },
+    "branchOperations": {
+      "title": "Takbewerkings",
+      "baseBranch": "Basistak",
+      "restack": "Herstapel",
+      "restacked": "Die tak is herstapel.",
+      "nothingToRestack": "Niks om te herstapel nie.",
+      "syncRetry": "GitHub het hierdie laag reeds herbaseer, so dit is as 'n sinchronisasie toegepas. Probeer Herstapel weer om die tak te verifieer.",
+      "conflictTitle": "Herstapel-konflik",
+      "sendToAgent": "Stuur na agent",
+      "conflictSent": "Die agent los die konflik op.",
+      "loadFailedTitle": "Kon nie takbesonderhede laai nie",
+      "loadFailedDescription": "Die takbesonderhede kon nie gelees word nie. Probeer weer.",
+      "failedTitle": "Kon nie die tak herstapel nie",
+      "failedDescription": "Die takbewerking het nie voltooi nie. Probeer weer.",
+      "description": "Herstapel die tak op sy basis. Dit kan die omgewing wakker maak en ’n paar minute duur.",
+      "conflictDescription": "Kyk na die konflikbesonderhede voordat jy dit aan die agent stuur.",
+      "conflictSendFailed": "Die konflikinstruksies is nie gestuur nie. Kyk daarna en probeer weer.",
+      "emptyTitle": "Geen tak gekoppel nie",
+      "emptyDescription": "Hierdie sessie het geen tak gekoppel nie, so daar is niks om te herstapel nie."
     }
   },
   "sessionShare": {

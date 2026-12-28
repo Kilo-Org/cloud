@@ -1234,25 +1234,26 @@ function redactKeyValueEquals(text: string): string {
 const IRP_TOKEN_PREFIX_LITERAL = escapeRegExpLiteral(INTERNAL_READ_PROXY_TOKEN_PREFIX);
 const UTS_TOKEN_PREFIX_PATTERN = `(?:${escapeRegExpLiteral(PAT_PREFIX)}|${escapeRegExpLiteral(BOT_KEY_PREFIX)})`;
 const UPSTREAM_CREDENTIAL_PREFIX_RE = new RegExp(
-  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|')
+  INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|'),
+  'i'
 );
+const IRP_TOKEN_PREFIX_GUARD_RE = new RegExp(IRP_TOKEN_PREFIX_LITERAL, 'i');
+const UTS_TOKEN_PREFIX_GUARD_RE = new RegExp(UTS_TOKEN_PREFIX_PATTERN, 'i');
 
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
-    guard: text =>
-      text.indexOf(INTERNAL_READ_PROXY_TOKEN_PREFIX) !== -1 ||
-      UPSTREAM_CREDENTIAL_PREFIX_RE.test(text),
+    guard: text => IRP_TOKEN_PREFIX_GUARD_RE.test(text) || UPSTREAM_CREDENTIAL_PREFIX_RE.test(text),
     pattern: new RegExp(
       `${IRP_TOKEN_PREFIX_LITERAL}[a-z0-9-]+_[A-Za-z0-9_-]+|${INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PATTERNS.join('|')}`,
-      'g'
+      'gi'
     ),
     replacement: SECRET,
   },
   {
     // UTS PATs and org bot keys (`@kilocode/verify`): prefix + 43-char body + 6-char checksum.
     // The prefix alone is distinctive enough to match partial forms.
-    guard: text => text.indexOf(PAT_PREFIX) !== -1 || text.indexOf(BOT_KEY_PREFIX) !== -1,
-    pattern: new RegExp(`${UTS_TOKEN_PREFIX_PATTERN}[A-Za-z0-9_-]+`, 'g'),
+    guard: text => UTS_TOKEN_PREFIX_GUARD_RE.test(text),
+    pattern: new RegExp(`${UTS_TOKEN_PREFIX_PATTERN}[A-Za-z0-9_-]+`, 'gi'),
     replacement: SECRET,
   },
   {

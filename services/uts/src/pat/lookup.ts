@@ -507,14 +507,20 @@ async function lookupHash<Row>(
       } else if (checkRow === undefined) {
         outcome = { status: 'row', row: answer };
       } else {
-        const checkedPending = checkRow(answer, remainingMs);
-        const checked = await Promise.race([checkedPending, deadline.promise]);
-        if (checked === TIMED_OUT) {
-          holdLeaseUntilSettled(checkedPending);
+        const checkRemainingMs = callerDeadline - currentTime();
+        if (checkRemainingMs <= 0) {
           console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
           outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
         } else {
-          outcome = checked === null ? { status: 'not_found' } : { status: 'row', row: checked };
+          const checkedPending = checkRow(answer, checkRemainingMs);
+          const checked = await Promise.race([checkedPending, deadline.promise]);
+          if (checked === TIMED_OUT) {
+            holdLeaseUntilSettled(checkedPending);
+            console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
+            outcome = { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+          } else {
+            outcome = checked === null ? { status: 'not_found' } : { status: 'row', row: checked };
+          }
         }
       }
     } catch (error) {

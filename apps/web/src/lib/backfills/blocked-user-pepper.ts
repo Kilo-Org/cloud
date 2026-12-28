@@ -29,7 +29,8 @@ export async function countMissingBlockedUserPeppers(): Promise<number> {
 
 /** `onUpdated` receives the ids each committed batch changed. */
 export async function backfillBlockedUserPepperBatch(
-  onUpdated?: (userIds: string[]) => Promise<void>
+  onUpdated?: (userIds: string[]) => Promise<void>,
+  deadlineAt = Number.POSITIVE_INFINITY
 ): Promise<BackfillBatchResult> {
   return runUserBackfillBatch(
     blockedUserPepperBackfillCandidates,
@@ -37,6 +38,7 @@ export async function backfillBlockedUserPepperBatch(
       // Per-row rotation so each user gets a distinct pepper.
       api_token_pepper: sql`gen_random_uuid()::text`,
     },
-    onUpdated
+    onUpdated,
+    deadlineAt
   );
 }

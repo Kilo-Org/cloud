@@ -972,6 +972,10 @@ export const internal_read_proxy_revocations = pgTable(
       table.created_at
     ),
     index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+    index('IDX_internal_read_proxy_revocations_pending_attempt_created')
+      .on(table.attempt_count, table.created_at)
+      .where(isNull(table.delivered_at))
+      .concurrently(),
   ]
 );
 
@@ -4311,6 +4315,8 @@ export const stytch_fingerprints = pgTable(
     index('idx_stytch_fingerprints_reasons_gin').using('gin', table.reasons),
     index('idx_verdict_action').on(table.verdict_action),
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
+    index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
+    index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
   ]
 );
 
@@ -6769,6 +6775,19 @@ export const code_indexing_manifest = pgTable(
     index('IDX_code_indexing_manifest_project_id').on(table.project_id),
     index('IDX_code_indexing_manifest_git_branch').on(table.git_branch),
     index('IDX_code_indexing_manifest_created_at').on(table.created_at),
+    // Covering composite index for manifest aggregation queries that filter by
+    // (organization_id, project_id, git_branch) and order by file_path, file_hash
+    index('IDX_code_indexing_manifest_org_project_branch_path_hash')
+      .on(
+        table.organization_id,
+        table.project_id,
+        table.git_branch,
+        table.file_path,
+        table.file_hash,
+        table.total_lines,
+        table.total_ai_lines
+      )
+      .concurrently(),
     // Unique index to prevent race conditions during concurrent indexing
     // Using unique constraint with nullsNotDistinct to treat NULL values as equal
     unique('UQ_code_indexing_manifest_org_user_project_hash_branch')
@@ -8225,6 +8244,7 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_cli_session_id').on(table.cli_session_id),
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
+    index('idx_cloud_agent_code_review_attempts_created_at').on(table.created_at).concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`
@@ -8423,6 +8443,14 @@ export const cliSessions = pgTable(
     // Mirror of `IDX_cli_sessions_v2_user_created` for bounded list/top-N
     // lookups ordered by `created_at`. Built concurrently — `cli_sessions` is large.
     index('IDX_cli_sessions_user_created').on(table.kilo_user_id, table.created_at).concurrently(),
+    // Keyset pagination tiebreakers for list queries ordered by updated_at/created_at
+    // descending and session_id descending. Built concurrently — `cli_sessions` is large.
+    index('IDX_cli_sessions_user_updated_session')
+      .on(table.kilo_user_id, table.updated_at, table.session_id)
+      .concurrently(),
+    index('IDX_cli_sessions_user_created_session')
+      .on(table.kilo_user_id, table.created_at, table.session_id)
+      .concurrently(),
     index('idx_cli_sessions_forked_from').on(table.forked_from),
     index('idx_cli_sessions_parent_session_id').on(table.parent_session_id),
   ]
@@ -15446,6 +15474,18 @@ export const stripe_service_fee_assessments = pgTable(
     uniqueIndex('UQ_stripe_service_fee_assessments_invoice_fee_line_item_id')
       .on(table.stripe_invoice_fee_line_item_id)
       .where(isNotNull(table.stripe_invoice_fee_line_item_id)),
+    index('IDX_stripe_service_fee_assessments_rollback_candidates')
+      .on(table.created_at, table.assessment_key)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NOT NULL AND ${table.charged_fee_minor} > 0 AND (${table.charged_fee_minor} - ${table.refunded_fee_minor} - ${table.disputed_fee_minor}) > 0`
+      )
+      .concurrently(),
+    index('IDX_stripe_service_fee_assessments_unsettled_charged')
+      .on(table.created_at)
+      .where(
+        sql`${table.outcome} = 'charged' AND ${table.settled_at} IS NULL AND ${table.charged_fee_minor} > 0`
+      )
+      .concurrently(),
     enumCheck('stripe_service_fee_assessments_flow_check', table.flow, StripeServiceFeeFlow),
     enumCheck(
       'stripe_service_fee_assessments_outcome_check',
@@ -15576,6 +15616,10 @@ export const service_fee_rollback_refunds = pgTable(
       .on(table.stripe_refund_id)
       .where(isNotNull(table.stripe_refund_id)),
     index('IDX_service_fee_rollback_refunds_status').on(table.status),
+    index('IDX_service_fee_rollback_refunds_pending_updated_at')
+      .on(table.updated_at)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     enumCheck(
       'service_fee_rollback_refunds_status_check',
       table.status,

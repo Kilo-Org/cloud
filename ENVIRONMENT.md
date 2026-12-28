@@ -414,8 +414,8 @@ admission responses within the same slot and deadline.
 - `BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY` - Server-only BytePlus secret access key for Coding Plan seat resolution and quota usage APIs. STS-backed and runtime-enrolled: add it in Infisical under `/workloads/web` (else `/shared`) and grant the `web` STS workload read. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY` - Legacy encryption key for credit category labels/values, retained during key rotation for deployments running older source. `[SECRET]`
 - `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2` - Active encryption key for credit category labels/values. Falls back to `CREDIT_CATEGORIES_ENCRYPTION_KEY` when unset. `[SECRET]`
-- `AGENT_ENV_VARS_PUBLIC_KEY` - RSA public key (base64) used to encrypt agent environment variables. [SERVER]
-- `AGENT_ENV_VARS_PRIVATE_KEY` - Legacy alias for the above — the actual private key used to decrypt agent env vars (kept server-side). `[SECRET]`
+- `AGENT_ENV_VARS_PUBLIC_KEY` - RSA public key (base64) for local and preview agent secret writes only. Production uses Cloud KMS. [SERVER]
+- `AGENT_ENV_VARS_PRIVATE_KEY` - Matching private key for non-production workers without a KMS binding. `[SECRET]`
 
 ### Internal Services
 
@@ -438,8 +438,7 @@ admission responses within the same slot and deadline.
 - `CODE_REVIEW_WORKER_URL` - URL for the code review worker. In Vercel production the STS sender requires `https://kilo-code-review-worker.engineering-e11.workers.dev`, with or without one trailing slash. [SERVER]
 - `KILOCLAW_API_URL` - Base URL for KiloClaw API; used heavily by `apps/web/src/routers/kiloclaw-router.ts` and tests. It is also the legacy host in the dashboard's KiloClaw Open link (`workerUrl`). In the production Vercel deployment an unset value there means `https://claw.kilo.ai`. Anywhere else the link uses only an explicit `http(s)` value off the production KiloClaw hosts; otherwise the dashboard shows no Open link. [SERVER]
 - `CLOUD_AGENT_NEXT_API_URL` - URL for the Cloud Agent Next API. [SERVER]
-- Organization pending-interactions rollout uses the `web` workload production STS grants `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Keep the selectors off until the STS policy and both receivers are deployed and verified. [SERVER]
-- `KILO_MCP_ORG_PENDING_INTERACTIONS` - `on`, with `KILO_MCP_AUTHORIZATION_SERVER=uts`, offers the separate consent and requires it to read pending questions and permissions in the selected organization. Enable the issuer and both receivers first. A scoped refusal does not fall back to legacy. [SERVER]
+- Organization pending-interactions uses the `web` workload production STS grants `uts:selected-organization-grants.current` (audience `uts`) and `cloud-agent-next:org-pending-interactions.forward` (audience `cloud-agent-next`). Kilo MCP offers the separate consent and requires it to read pending questions and permissions in the selected organization; a scoped refusal does not fall back to legacy. [SERVER]
 - `NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL` - WebSocket URL for Cloud Agent Next from the browser. [PUBLIC]
 - `CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME` - R2 bucket for cloud agent file attachments. [SERVER]
 - `O11Y_SERVICE_URL` - URL for the observability (O11Y) service. [SERVER]
@@ -757,7 +756,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 
 | Variable | Targets | Dev | Production | Description |
 |---|---|---|---|---|
-| `AGENT_ENV_VARS_PUBLIC_KEY` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQklqQU5CZ2txaGtpRzl3M…` | Production non-secret Vercel config for AGENT_ENV_VARS_PUBLIC_KEY. |
 | `ANACONDA_CLIENT_ID` | `vercel:kilocode-app` | — | `8272288e-e862-4a1d-b31f-f06974b24c3f` | Production Anaconda OAuth client identifier. |
 | `API_BASE_URL` | `eas:shared` | — | `https://api.kilo.ai` | Public API base URL for the mobile app. |
 | `API_URL` | `worker:code-review-infra` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `API_URL`. |
@@ -824,7 +822,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CF_DEPLOY_ACCOUNT_ID` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CF_DEPLOY_ACCOUNT_ID_STS` | `worker:sts` (`CF_DEPLOY_ACCOUNT_ID`) | — | `e115e769bcdd4c3d66af59d3332cb394` | Cloudflare Worker Wrangler non-secret variable `CF_DEPLOY_ACCOUNT_ID`. |
 | `CI` | `eas:mobile-all` | — | `1` | Enables non-interactive CI behavior in mobile builds. |
-| `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Full-inventory deploy gate mode for CI selection ('off' disables; 'shadow' computes and prints the full inventory only; 'enforce' and 'hold' are reserved). |
+| `CI_DEPLOY_GATE` | `github:repo` | — | `shadow` | Deploy gate mode ('off' disables; 'shadow' reports only, with CI printing the full inventory and production jobs ungated; 'hold' stops new source, including automatic production migrations; 'enforce' runs the full inventory on every main push, gates production migrations on its verdict and requires admitted source). Also set a manual hold here before the next variable sync. |
 | `CI_EXECUTION_RECORDS` | `github:repo` | — | `1` | Emit bounded per-file CI execution records to job logs ('0' disables). |
 | `CLAUDE_BILLING_ASSERTION_AUDIENCE` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://auth.claude.com` | Production non-secret Vercel config for CLAUDE_BILLING_ASSERTION_AUDIENCE. |
 | `CLAUDE_BILLING_CLIENT_ID` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `clid_01BrGh9dj8XafvpnfX21Zysy` | Production non-secret Vercel config for CLAUDE_BILLING_CLIENT_ID. |
@@ -963,7 +961,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_CHAT_LOCAL_SECRET_BINDINGS` | `worker:kilo-chat-local` | — | `true` | Cloudflare Worker Wrangler non-secret variable `KILO_CHAT_LOCAL_SECRET_BINDINGS`. |
 | `KILO_CHAT_URL` | `eas:shared` | — | `https://chat.kiloapps.io` | Kilo Chat URL for the mobile app. |
 | `KILO_CLI_API_URL` | `worker:auto-routing-benchmark` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`. |
-| `KILO_MCP_ORG_PENDING_INTERACTIONS` | `worker:kilo-mcp` | — | `on` | Enable Kilo MCP support for organization pending-interactions scope after UTS issuer rollout. |
 | `KILO_OPENROUTER_BASE` | `worker:cloud-agent-next-dev` | — | `http://localhost:3000/api` | Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`. |
 | `KILO_SESSION_INGEST_URL` | `worker:cloud-agent-next-dev` | — | `http://localhost:8821` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
@@ -1240,13 +1237,10 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_ACCOUNT_IMPORT_PROVIDERS` | `vercel:kilocode-app` | — | `apple,claude,openai,anaconda,linkedin` | Production non-secret Vercel config for UTS_ACCOUNT_IMPORT_PROVIDERS. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_ATTESTATIONS`. |
 | `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `UTS_ACCOUNT_IMPORT_PROVIDER_REGISTRATION_VERSIONS`. |
-| `UTS_EMIT_SSO_ORG_CLAIM` | `worker:uts` | — | `on` | Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`. |
 | `UTS_ENVIRONMENT` | `worker:uts`, `worker:uts-feed` | — | `production` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_ENVIRONMENT_UTS_FEED_LOCAL` | `worker:uts-feed-local` (`UTS_ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`. |
 | `UTS_MAILGUN_DOMAIN` | `worker:uts` | — | `app.kilocode.ai` | Cloudflare Worker Wrangler non-secret variable `UTS_MAILGUN_DOMAIN`. |
 | `UTS_MAIL_FROM` | `worker:uts` | — | `Kilo Code <hi@app.kilocode.ai>` | Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`. |
-| `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE` | `worker:uts` | — | `on` | Enable UTS issuer support for MCP organization pending-interactions scope. |
-| `UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE` | `worker:uts` | — | `on` | Enable UTS issuer support for mobile organization pending-interactions scope. |
 | `UTS_PERSONAL_DOMAIN_SSO_MODE` | `worker:uts` | — | `observe` | Cloudflare Worker Wrangler non-secret variable `UTS_PERSONAL_DOMAIN_SSO_MODE`. |
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |

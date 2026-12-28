@@ -10,7 +10,7 @@ import {
   type StsEnvironment,
   type WorkloadName,
 } from '@kilocode/sts-contracts';
-import type { PolicySnapshotEntry } from '../policy/load';
+import type { PolicySnapshotEntry } from '../policy/schema';
 import type { BuildAttribution } from '../env';
 import { formatSharedRefSource, UNKNOWN_SECRET_SOURCE, type SecretSource } from '../types';
 import type { KeyRevocation, KeyRingChange } from '../tokens/key-ring';

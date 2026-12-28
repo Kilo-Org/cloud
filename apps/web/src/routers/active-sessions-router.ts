@@ -45,7 +45,6 @@ import {
   connectedInstancesResponseSchema,
   interruptTicketResponseSchema,
   rosterSelectionSchema,
-  scopedRosterResponseSchema,
   webTicketResponseSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -60,6 +59,7 @@ import {
 import {
   activeSessionSchema,
   listActiveSessions,
+  listScopedRoster,
   resolveActiveSessionStatus,
   CLOUD_AGENT_CONNECTION_ID,
   type ActiveSession,
@@ -706,78 +706,22 @@ async function mintRelayTicket(
  * session: there is no legacy or account-wide fallback once the scoped read is
  * selected, so a personal or organization answer can never silently widen.
  */
-async function listScopedRoster(
-  ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: true },
-  organizationId: string | null,
-  signal: AbortSignal
-) {
+function rosterTokenMinter(ctx: SessionIngestBrowserContext & { interactiveUtsBrowser?: true }) {
   if (ctx.interactiveUtsBrowser !== true) {
     throw new TRPCError({
       code: 'PRECONDITION_FAILED',
       message: 'Scoped roster is unavailable',
     });
   }
-  const { token } = await mintSessionIngestBrowserToken(
-    ctx,
-    SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
-    signal,
-    organizationId
-  );
-  const url = new URL(`${SESSION_INGEST_WORKER_URL}/api/sessions/active/scoped`);
-  if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
-
-  let response: Response;
-  try {
-    response = await fetchWithinBudget(
-      url.toString(),
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal,
-        redirect: 'error',
-      },
-      { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+  return async (organizationId: string | null, signal: AbortSignal) => {
+    const { token } = await mintSessionIngestBrowserToken(
+      ctx,
+      SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
+      signal,
+      organizationId
     );
-  } catch (error) {
-    if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'instances');
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Session ingest is unavailable',
-      cause: error,
-    });
-  }
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => undefined);
-    if (response.status === 503 || response.status === 504) {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Session ingest is unavailable',
-      });
-    }
-    throw new TRPCError({
-      code: 'BAD_GATEWAY',
-      message: `Session ingest worker returned ${response.status}`,
-    });
-  }
-
-  let raw: unknown;
-  try {
-    raw = await readJsonWithinBudget(
-      response,
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS,
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS
-    );
-  } catch (error) {
-    throw bodyReadFailureError(error, 'Invalid scoped roster response from session ingest');
-  }
-  const parsed = scopedRosterResponseSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new TRPCError({
-      code: 'BAD_GATEWAY',
-      message: 'Invalid scoped roster response from session ingest',
-      cause: parsed.error,
-    });
-  }
-  return parsed.data;
+    return token;
+  };
 }
 
 export const activeSessionsRouter = createTRPCRouter({
@@ -839,6 +783,8 @@ export const activeSessionsRouter = createTRPCRouter({
       // one, its signed organization's by default, or an explicitly requested
       // organization's after a live membership check. An interactive UTS
       // browser reads the scoped roster.
+      // The native bearer targets Kilo API, not Session Ingest. Only a browser
+      // session can mint the separate tenant-bound roster credential here.
       if (ctx.userBearerFamily === 'uts' && ctx.interactiveUtsBrowser !== true) {
         if (typeof organizationId === 'string') {
           // Only a personal token is gated to the mobile app: a tenant-bound
@@ -869,85 +815,22 @@ export const activeSessionsRouter = createTRPCRouter({
         });
       }
       if (ctx.interactiveUtsBrowser === true) {
-        // An omitted organization on an interactive UTS browser read is the
-        // caller's personal scope, never the account-wide roster. Merge the
-        // tenant-scoped roster with the exact-tenant UserConnectionDO/cloud
-        // list so VS Code and CLI hosts that still connect to `/api/user/cli`
-        // remain visible while scoped-roster rows keep precedence (and their
-        // interrupt fence) on ID collision.
         const rosterOrganizationId = organizationId ?? null;
         if (rosterOrganizationId !== null) {
           assertSignedOrganizationTarget(ctx, rosterOrganizationId);
           await assertMemberOrganizationAccessAndSso(ctx, rosterOrganizationId);
         }
-        const [scopedResult, legacyOutcome] = await Promise.all([
-          listScopedRoster(
-            ctx,
-            rosterOrganizationId,
-            AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
-          ),
-          listActiveSessions({
+        return listActiveSessions(
+          {
             userId: ctx.user.id,
             organizationId: rosterOrganizationId,
             includeCloudAgentSessions,
             signal,
             ...(sessionId === undefined ? {} : { sessionId }),
             ...(deadlineAt === undefined ? {} : { deadlineAt }),
-          }).then(
-            value => ({ ok: true as const, value }),
-            error => ({ ok: false as const, error })
-          ),
-        ]);
-        const scopedSessions: ActiveSession[] = scopedResult.sessions
-          .filter(
-            row =>
-              row.parentSessionId === null &&
-              (sessionId === undefined || row.sessionId === sessionId)
-          )
-          .map(row => ({
-            id: row.sessionId,
-            organizationId: row.organizationId,
-            title: row.title ?? 'Untitled session',
-            status: row.status ?? 'idle',
-            connectionId: row.connectionId,
-            scopedRosterWorktreeId: row.worktreeId,
-            scopedRosterFence: row.fence,
-            createdOnPlatform: row.createdOnPlatform ?? undefined,
-            lastActivityAt: row.lastActivityAt ?? undefined,
-            createdAt: row.createdAt,
-            updatedAt: row.updatedAt,
-          }));
-        if (!legacyOutcome.ok) {
-          if (scopedSessions.length > 0) {
-            console.warn({
-              event: 'active_sessions_legacy_merge_failed',
-              scopedCount: scopedSessions.length,
-              errorClass:
-                legacyOutcome.error instanceof Error ? legacyOutcome.error.name : 'UnknownError',
-            });
-            return { sessions: scopedSessions };
-          }
-          if (
-            legacyOutcome.error instanceof TRPCError &&
-            legacyOutcome.error.code === 'SERVICE_UNAVAILABLE'
-          ) {
-            throw legacyOutcome.error;
-          }
-          // Scoped UTS polling treats non-SERVICE_UNAVAILABLE errors as a terminal refusal that
-          // stops polling; keep transient legacy merge/DB errors retryable instead.
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            message: 'Active sessions are temporarily unavailable',
-            cause: legacyOutcome.error,
-          });
-        }
-        const scopedIds = new Set(scopedSessions.map(s => s.id));
-        return {
-          sessions: [
-            ...scopedSessions,
-            ...legacyOutcome.value.sessions.filter(session => !scopedIds.has(session.id)),
-          ],
-        };
+          },
+          rosterTokenMinter(ctx)
+        );
       }
       if (typeof organizationId === 'string') {
         assertSignedOrganizationTarget(ctx, organizationId);
@@ -1156,7 +1039,11 @@ export const activeSessionsRouter = createTRPCRouter({
         await assertMemberOrganizationAccessAndSso(ctx, input.organizationId);
       }
       const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
-      return listScopedRoster(ctx, input.organizationId, budgetSignal);
+      return listScopedRoster(
+        rosterTokenMinter(ctx),
+        input.organizationId?.toLowerCase() ?? null,
+        budgetSignal
+      );
     }),
 
   interruptScopedSession: baseProcedure

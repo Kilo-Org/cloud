@@ -14,7 +14,11 @@ const mockCaptureException: jest.Mock = jest.fn();
 const mockTxSelectLimit = jest.fn() as jest.MockedFunction<
   (...args: unknown[]) => Promise<unknown>
 >;
-const mockTxSelectWhere: jest.Mock = jest.fn(() => ({ limit: mockTxSelectLimit }));
+const mockTxSelectFor = jest.fn(() => ({ limit: mockTxSelectLimit }));
+const mockTxSelectWhere: jest.Mock = jest.fn(() => ({
+  limit: mockTxSelectLimit,
+  for: mockTxSelectFor,
+}));
 const mockTxSelectFrom: jest.Mock = jest.fn(() => ({ where: mockTxSelectWhere }));
 const mockTxSelect: jest.Mock = jest.fn(() => ({ from: mockTxSelectFrom }));
 
@@ -24,6 +28,7 @@ const mockTxUpdateReturning = jest.fn() as jest.MockedFunction<
 const mockTxUpdateWhere: jest.Mock = jest.fn(() => ({ returning: mockTxUpdateReturning }));
 const mockTxUpdateSet: jest.Mock = jest.fn(() => ({ where: mockTxUpdateWhere }));
 const mockTxUpdate: jest.Mock = jest.fn(() => ({ set: mockTxUpdateSet }));
+const mockTxExecute = jest.fn() as jest.MockedFunction<(...args: unknown[]) => Promise<unknown>>;
 
 const mockAuditReturning = jest.fn() as jest.MockedFunction<
   (...args: unknown[]) => Promise<unknown>
@@ -38,6 +43,7 @@ const mockTx = {
   select: mockTxSelect,
   update: mockTxUpdate,
   insert: mockAuditInsert,
+  execute: mockTxExecute,
 };
 const mockTransaction = jest.fn(async (callback: (tx: typeof mockTx) => Promise<unknown>) =>
   callback(mockTx)
@@ -54,11 +60,18 @@ jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 
 let cleanupStaleAnalyses: typeof analysisDbModule.cleanupStaleAnalyses;
 let enqueueBacklogFindings: typeof analysisDbModule.enqueueBacklogFindings;
+let tryReserveAnalysisRestartSlot: typeof analysisDbModule.tryReserveAnalysisRestartSlot;
+let tryReserveAnalysisStartSlot: typeof analysisDbModule.tryReserveAnalysisStartSlot;
 let updateAnalysisStatus: typeof analysisDbModule.updateAnalysisStatus;
 
 beforeAll(async () => {
-  ({ cleanupStaleAnalyses, enqueueBacklogFindings, updateAnalysisStatus } =
-    await import('./security-analysis'));
+  ({
+    cleanupStaleAnalyses,
+    enqueueBacklogFindings,
+    tryReserveAnalysisRestartSlot,
+    tryReserveAnalysisStartSlot,
+    updateAnalysisStatus,
+  } = await import('./security-analysis'));
 });
 
 beforeEach(() => {
@@ -66,6 +79,7 @@ beforeEach(() => {
   mockReturning.mockImplementation(async () => []);
   mockTxSelectLimit.mockImplementation(async () => []);
   mockTxUpdateReturning.mockImplementation(async () => []);
+  mockTxExecute.mockImplementation(async () => ({ rows: [{ total: 0 }] }));
   mockAuditReturning.mockImplementation(async () => [{ id: 'audit-1' }]);
 });
 
@@ -79,6 +93,63 @@ describe('cleanupStaleAnalyses', () => {
     expect(serialized).toContain('security_analysis_queue');
     expect(serialized).toContain('pending');
     expect(serialized).toContain('running');
+  });
+});
+
+describe('inflight analysis count query', () => {
+  const findingId = '22222222-2222-4222-8222-222222222222';
+
+  it('sums two disjoint literal-status scalar subqueries in a single statement', async () => {
+    mockTxSelectLimit.mockResolvedValueOnce([{ id: 'owner-state-1' }]);
+    mockTxExecute.mockResolvedValueOnce({ rows: [{ total: 2 }] });
+
+    const reservation = await tryReserveAnalysisStartSlot({ userId: 'user-1' }, findingId, 2);
+
+    expect(reservation).toEqual({ reserved: false, reason: 'cap', currentCount: 2, limit: 2 });
+    expect(mockTxExecute).toHaveBeenCalledTimes(1);
+
+    const { sql: text, params } = new PgDialect().sqlToQuery(
+      mockTxExecute.mock.calls[0]?.[0] as never
+    );
+    expect(text).not.toMatch(/left\s+join/i);
+    expect(text).not.toMatch(/count\s*\(\s*distinct/i);
+    expect(text.match(/FROM\s+"security_findings"/g)).toHaveLength(1);
+    expect(text).toMatch(
+      /"security_findings"\."analysis_status"\s+IN\s+\('pending',\s*'running'\)/
+    );
+    expect(text).toMatch(
+      /"security_analysis_queue"\."queue_status"\s+IN\s+\('pending',\s*'running'\)/
+    );
+    expect(text).toMatch(/"security_findings"\."analysis_status"\s+IS\s+NULL/);
+    expect(text).toMatch(/INNER JOIN\s+"security_findings"/);
+    expect(text).toContain('"security_findings"."owned_by_user_id" =');
+    expect(text).toContain('"security_analysis_queue"."owned_by_user_id" =');
+    expect(params).not.toContain('pending');
+    expect(params).not.toContain('running');
+    expect(text).not.toContain('<>');
+  });
+
+  it('excludes the restarted finding from both arms and scopes org owners', async () => {
+    mockTxSelectLimit.mockResolvedValueOnce([{ id: 'owner-state-1' }]);
+    mockTxExecute.mockResolvedValueOnce({ rows: [{ total: 1 }] });
+
+    const reservation = await tryReserveAnalysisRestartSlot(
+      { organizationId: '00000000-0000-4000-8000-000000000001' },
+      findingId,
+      2
+    );
+
+    expect(reservation).toEqual({ reserved: true });
+    expect(mockTxExecute).toHaveBeenCalledTimes(1);
+
+    const { sql: text, params } = new PgDialect().sqlToQuery(
+      mockTxExecute.mock.calls[0]?.[0] as never
+    );
+    expect(text).toContain('"security_findings"."id" <>');
+    expect(text).toContain('"security_analysis_queue"."finding_id" <>');
+    expect(text).toContain('"security_findings"."owned_by_organization_id" =');
+    expect(text).toContain('"security_analysis_queue"."owned_by_organization_id" =');
+    expect(params.filter(param => param === findingId)).toHaveLength(2);
   });
 });
 

@@ -400,7 +400,6 @@ const RECEIVER_EDGES = {
     grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
   },
   code_review_status: {
-    legacyHeaders: ['x-callback-token'],
     grants: [
       {
         scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,

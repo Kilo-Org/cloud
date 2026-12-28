@@ -1,6 +1,7 @@
 import {
   ACCESS_TOKEN_ALGORITHMS,
   ACCESS_TOKEN_TYPE,
+  SECRET_CRUD_LEDGER_DEADLINE_MS,
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER,
@@ -15,7 +16,6 @@ import {
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
-import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import { mintDoCapability } from '../dos/capability-auth';
 import {
   bundleObjectName,

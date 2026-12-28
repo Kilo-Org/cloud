@@ -39,6 +39,7 @@ import {
   CALLER_DENIED_REASONS,
   RetryAfterSchema,
   STS_BUNDLE_HTTP_PATH,
+  SecretNameSchema,
   bundleResultHttpStatus,
 } from './bundle';
 import { CI_CALLER_DENIED_REASONS, RetryAfterSchema as CiRouteRetryAfterSchema } from './ci-route';
@@ -63,7 +64,11 @@ import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS as SecretCrudApproverStepUpMaxAgeSeconds,
   SECRET_CHANGE_REQUEST_ACTIVE_STATUSES,
   SECRET_CHANGE_REQUEST_STATUSES,
+  SECRET_CRUD_ROUTE_DEADLINE_MS,
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   SecretCrudResultSchema,
+  SecretFolderSchema,
+  SecretKeySchema,
   isActiveSecretChangeRequestStatus,
 } from './secret-crud';
 import { MintResultSchema } from './token';
@@ -557,7 +562,10 @@ describe('UTS verification contract', () => {
   });
 
   it('defines private JWK members once and rejects own or inherited private key material', () => {
-    expect(PRIVATE_JWK_MEMBERS).toEqual(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth']);
+    const akp = { kty: 'AKP', alg: 'ML-DSA-87', pub: 'public' };
+    expect(isPublicJwk(akp)).toBe(true);
+    expect(isPublicJwk({ ...akp, priv: 'secret' })).toBe(false);
+    expect(PRIVATE_JWK_MEMBERS).toEqual(['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth', 'priv']);
     for (const member of PRIVATE_JWK_MEMBERS) {
       expect(isPublicJwk({ [member]: 'secret' })).toBe(false);
       expect(isPublicJwk(Object.create({ [member]: 'secret' }) as object)).toBe(false);
@@ -603,6 +611,32 @@ describe('secret CRUD lifecycle contract', () => {
     expect(APPROVER_STEP_UP_MAX_AGE_SECONDS).toBe(600);
   });
 
+  it('aliases SecretKeySchema to the canonical SecretNameSchema by identity', () => {
+    expect(SecretKeySchema).toBe(SecretNameSchema);
+    for (const valid of ['A', 'API_KEY', `${'A'.repeat(128)}`]) {
+      expect(SecretKeySchema.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of ['', 'api_key', '1KEY', `A${'A'.repeat(128)}`]) {
+      expect(SecretKeySchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('validates canonical secret folders using the shared workload-name pattern', () => {
+    for (const valid of ['/shared', `/workloads/${'a'.repeat(63)}`, '/ci/api-worker']) {
+      expect(SecretFolderSchema.safeParse(valid).success).toBe(true);
+    }
+    for (const invalid of [
+      '/',
+      '/shared/x',
+      '/workloads/',
+      `/workloads/${'a'.repeat(64)}`,
+      '/workloads/-bad',
+      '/ci/Upper',
+    ]) {
+      expect(SecretFolderSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
   it('classifies every lifecycle status as active or history through the shared predicate', () => {
     const expectedActive = new Set(['pending_approvals', 'approved_awaiting_write', 'executing']);
     for (const status of SECRET_CHANGE_REQUEST_STATUSES) {
@@ -611,5 +645,30 @@ describe('secret CRUD lifecycle contract', () => {
         SECRET_CHANGE_REQUEST_ACTIVE_STATUSES.includes(status)
       );
     }
+  });
+
+  it('pins shared route timeout budgets and keeps caller allowances above STS deadlines', () => {
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS).toEqual({
+      default: 20_000,
+      executeWrite: 25_000,
+      executeDelete: 35_000,
+      listMetadataDeadline: 15_000,
+      executeWritePreMutation: 13_000,
+      executeDeletePreMutation: 23_000,
+    });
+    expect(SECRET_CRUD_ROUTE_DEADLINE_MS).toEqual({
+      executeWrite: 23_250,
+      executeDelete: 33_250,
+      listMetadata: 15_000,
+    });
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.default).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_DEADLINE_MS.listMetadata
+    );
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWrite).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_DEADLINE_MS.executeWrite
+    );
+    expect(SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDelete).toBeGreaterThan(
+      SECRET_CRUD_ROUTE_DEADLINE_MS.executeDelete
+    );
   });
 });

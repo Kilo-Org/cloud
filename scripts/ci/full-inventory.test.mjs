@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 import { load } from 'js-yaml';
@@ -10,6 +12,7 @@ import { CLOUD_AGENT_FULL_PARTS, CLOUD_AGENT_FULL_ROWS } from './cloud-agent-pla
 import { evaluateFilters, loadFilters } from './match-path-filters.mjs';
 import {
   DB_SUITES,
+  DEDICATED_RULES,
   EXTENSION_IDENTITIES,
   EXTENSION_JOB_EXCLUSIONS,
   JOB_EXCLUSIONS,
@@ -47,17 +50,64 @@ test('deploy gate mode rejects an invalid value', () => {
   assert.throws(() => resolveDeployGateMode('enabled'), /CI_DEPLOY_GATE="enabled" is invalid/);
 });
 
-test('deploy gate mode rejects enforce as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('enforce'), /grants no permission/);
+test('deploy gate mode accepts enforce and hold', () => {
+  assert.equal(resolveDeployGateMode('enforce'), 'enforce');
+  assert.equal(resolveDeployGateMode('hold'), 'hold');
 });
 
-test('deploy gate mode rejects hold as unimplemented permission', () => {
-  assert.throws(() => resolveDeployGateMode('hold'), /grants no permission/);
+test('only the enforcing gate can request the full mode', () => {
+  const run = env => runFullInventory({ env, stdout: { write() {} }, workspaceRows: fakeRows });
+  for (const mode of ['off', 'shadow', 'hold']) {
+    assert.throws(
+      () => run({ CI_DEPLOY_GATE: mode, FORCE_FULL: 'true' }),
+      /requires CI_DEPLOY_GATE=enforce/
+    );
+  }
+  assert.throws(
+    () => run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'true' }),
+    /differs from the full inventory/,
+    'a selection that was never published is drift'
+  );
+  assert.ok(run({ CI_DEPLOY_GATE: 'enforce', FORCE_FULL: 'false' }), 'other runs only record');
 });
 
 test('deploy gate parser treats OFF as off and rejects SHADOW', () => {
   assert.equal(resolveDeployGateMode('OFF'), 'off');
   assert.throws(() => resolveDeployGateMode('SHADOW'), /is invalid/);
+});
+
+test('deploy gate parser rejects an untrimmed value the workflow would not match', () => {
+  assert.throws(() => resolveDeployGateMode(' enforce '), /is invalid/);
+  assert.throws(() => resolveDeployGateMode('shadow '), /is invalid/);
+});
+
+test('the summary names the firewall check only when it is not configured', () => {
+  const root = mkdtempSync(join(tmpdir(), 'full-inventory-summary-'));
+  try {
+    for (const [configured, expected] of [
+      [
+        'false',
+        /^Firewall check not configured: vercel-firewall-rules must be skipped in this run\.\n$/,
+      ],
+      ['true', /^$/],
+      [undefined, /^$/],
+    ]) {
+      const summary = join(root, `summary-${configured}`);
+      writeFileSync(summary, '');
+      runFullInventory({
+        env: {
+          CI_DEPLOY_GATE: 'enforce',
+          FIREWALL_CONFIGURED: configured,
+          GITHUB_STEP_SUMMARY: summary,
+        },
+        stdout: { write() {} },
+        workspaceRows: fakeRows,
+      });
+      assert.match(readFileSync(summary, 'utf8'), expected, String(configured));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('off produces no record', () => {
@@ -90,6 +140,10 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
+  for (const leg of ['ci-wiring (1/4)', 'ci-wiring (2/4)', 'ci-wiring (3/4)', 'ci-wiring (4/4)']) {
+    assert.ok(inventory.families.dedicated.includes(leg), leg);
+  }
+  assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
   assert.deepEqual(inventory.families.mobile, MOBILE_IDENTITIES);
   assert.deepEqual(inventory.families.extension, EXTENSION_IDENTITIES);
   assert.deepEqual(duplicateOwnershipProblems(inventory), []);
@@ -214,6 +268,29 @@ test('db suites match the test_scripts_db literal in ci.yml', () => {
   assert.ok(ci.includes(`test_scripts_db_suites='${JSON.stringify(DB_SUITES)}'`));
 });
 
+test('the ci-wiring rule names the matrix legs and the step that runs the suites', () => {
+  const job = load(repoFile('.github/workflows/ci.yml')).jobs['ci-wiring'];
+  const rule = DEDICATED_RULES.find(({ check }) => check === 'ci-wiring');
+  assert.deepEqual(
+    rule.legs,
+    job.strategy.matrix.shard.map(shard => job.name.replace('${{ matrix.shard }}', shard))
+  );
+  assert.deepEqual(rule.steps, ['Test workflow wiring']);
+  for (const name of rule.steps)
+    assert.ok(
+      job.steps.some(step => step.name === name),
+      name
+    );
+});
+
+test('validator requires every ci-wiring leg', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.dedicated = inventory.families.dedicated.filter(
+    check => check !== 'ci-wiring (4/4)'
+  );
+  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (4/4)'));
+});
+
 test('validator requires the mobile ssh rust integration check', () => {
   const inventory = fullInventory({ workspaceRows: fakeRows });
   inventory.families.dedicated = inventory.families.dedicated.filter(
@@ -289,11 +366,13 @@ const workflowInputs = () => {
     ...new Set([...matrixBlock.matchAll(/--exclude ([a-z0-9@/_.-]+)/g)].map(match => match[1])),
   ];
   const shards = ciDoc.jobs['test-scripts'].strategy.matrix.shard;
+  const wiringShards = ciDoc.jobs['ci-wiring'].strategy.matrix.shard;
   return {
     jobNames: Object.keys(ciDoc.jobs),
     specialSuiteNames,
     workspaceExcludes,
     scriptShards: shards.map(shard => `${shard}/${shards.length}`),
+    wiringShards: wiringShards.map(shard => `${shard}/${wiringShards.length}`),
   };
 };
 
@@ -316,6 +395,12 @@ test('workflow coverage rejects a special suite split the inventory does not kno
   assert.ok(
     workflowCoverageProblems(inputs).some(problem => problem.includes('new-suite-workspace'))
   );
+});
+
+test('workflow coverage rejects a removed wiring shard', () => {
+  const inputs = workflowInputs();
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {

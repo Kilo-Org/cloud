@@ -14,6 +14,7 @@ import {
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
 
 const mockVerifyServiceToken = jest.fn<() => Promise<{ ok: true; grant: { scope: string } }>>(
@@ -1027,6 +1028,122 @@ it('preserves admission precedence over later worker failures and rejections', a
 
   mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
   expect((await postAdmission(body)).status).toBe(503);
+});
+
+it('logs worker trigger lookup errors before returning 503', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-error-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-error-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: 'error',
+    error: 'UNCONFIGURED',
+    status: 503,
+  });
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] worker trigger lookup failed',
+      {
+        phase: 'prepare',
+        sourceScope: 'cloud-agent-next:webhook.personal.execute',
+        status: 503,
+        error: 'UNCONFIGURED',
+      }
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('logs unexpected dependency errors without leaking error messages', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-throw-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-throw-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const error = Object.assign(new Error('secret-token-value'), {
+    name: 'PostgresError',
+    code: '57014',
+  });
+  mockGetWorkerTrigger.mockRejectedValueOnce(error);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await postAdmission({
+      source,
+      phase: 'prepare',
+      cloudAgentSessionId: await automationWorkspaceId(source),
+      repository: { platform: 'github', identity: 'acme/repo' },
+    });
+
+    expect(response.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledWith(
+      '[cloud-agent-automation-admission] dependency unavailable',
+      {
+        phase: 'prepare',
+        sourceScope: 'cloud-agent-next:webhook.personal.execute',
+        errorName: 'PostgresError',
+        errorCode: '57014',
+      }
+    );
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('secret-token-value');
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('does not log expected TRPC refusals as dependency failures', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/worker-trpc-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  const triggerId = `worker-trpc-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, triggerId);
+  const body = {
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  };
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    for (const code of ['FORBIDDEN', 'NOT_FOUND'] as const) {
+      mockGetWorkerTrigger.mockRejectedValueOnce(new TRPCError({ code, message: 'refused' }));
+      expect((await postAdmission(body)).status).toBe(403);
+    }
+    expect(errorSpy).not.toHaveBeenCalled();
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 it('runs model admission checks concurrently and keeps model refusal precedence', async () => {

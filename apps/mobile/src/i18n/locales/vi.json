@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Gia hạn vào",
     "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
     "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
-    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn.",
+    "detail": {
+      "title": "Chi tiết Gói lập trình",
+      "price": "Giá",
+      "paymentSource": "Nguồn thanh toán",
+      "currentQuota": "Hạn mức hiện tại",
+      "quotaDescription": "Hạn mức do nhà cung cấp báo cáo cho gói được quản lý này.",
+      "quotaUnavailable": "Hạn mức hiện tại tạm thời không khả dụng.",
+      "quotaWindowHour": "Cửa sổ {{value}} giờ",
+      "quotaWindowDay": "Cửa sổ {{value}} ngày",
+      "quotaWindowWeek": "Cửa sổ {{value}} tuần",
+      "quotaWindowMonth": "Cửa sổ {{value}} tháng",
+      "quotaResetsAt": "Đặt lại vào {{date}}",
+      "lowQuotaLabel": "Hạn mức thấp",
+      "lowQuota": "Hạn mức thấp: còn lại {{percent}}.",
+      "apiKeyConfiguration": "Cấu hình khóa API",
+      "setup": "Thiết lập",
+      "routing": "Định tuyến",
+      "byokConfigured": "Đã cấu hình trong BYOK",
+      "noManagedKeyInstalled": "Chưa cài đặt khóa được quản lý",
+      "noManagedRouting": "Chưa cấu hình định tuyến được quản lý",
+      "emptyTitle": "Không có chi tiết Gói lập trình",
+      "emptyDescription": "Đăng ký Gói lập trình này không còn khả dụng."
+    }
   },
   "ssh": {
     "title": "SSH",

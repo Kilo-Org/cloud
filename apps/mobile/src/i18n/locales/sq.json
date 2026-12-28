@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Rinovohet më",
     "attentionPastDue": "Kërkohet rregullimi i pagesës përpara {{date}}.",
     "attentionPendingCancellation": "Aksesi mbetet aktiv deri më {{date}}.",
-    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit."
+    "staleRefresh": "Nuk mundëm të rifreskonim Planet e tua të Kodimit.",
+    "detail": {
+      "title": "Detajet e Planit të Kodimit",
+      "price": "Çmimi",
+      "paymentSource": "Burimi i pagesës",
+      "currentQuota": "Kuota aktuale",
+      "quotaDescription": "Kuota e raportuar nga ofruesi për këtë plan të menaxhuar.",
+      "quotaUnavailable": "Kuota aktuale është përkohësisht e padisponueshme.",
+      "quotaWindowHour": "Dritare {{value}}-orëshe",
+      "quotaWindowDay": "Dritare {{value}}-ditore",
+      "quotaWindowWeek": "Dritare {{value}}-javore",
+      "quotaWindowMonth": "Dritare {{value}}-mujore",
+      "quotaResetsAt": "Rivendoset më {{date}}",
+      "lowQuotaLabel": "Kuotë e ulët",
+      "lowQuota": "Kuotë e ulët: {{percent}} e mbetur.",
+      "apiKeyConfiguration": "Konfigurimi i çelësit API",
+      "setup": "Vendosja",
+      "routing": "Rrugëzimi",
+      "byokConfigured": "Konfiguruar në BYOK",
+      "noManagedKeyInstalled": "Nuk është instaluar asnjë çelës i menaxhuar",
+      "noManagedRouting": "Nuk është konfiguruar asnjë rrugëzim i menaxhuar",
+      "emptyTitle": "Asnjë detaj i Planit të Kodimit",
+      "emptyDescription": "Ky abonim në Planin e Kodimit nuk është më i disponueshëm."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Es renova el",
     "attentionPastDue": "Cal regularitzar el pagament abans del {{date}}.",
     "attentionPendingCancellation": "L'accés continua actiu fins al {{date}}.",
-    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació."
+    "staleRefresh": "No s'han pogut actualitzar els teus plans de programació.",
+    "detail": {
+      "title": "Detalls del pla de programació",
+      "price": "Preu",
+      "paymentSource": "Font de pagament",
+      "currentQuota": "Quota actual",
+      "quotaDescription": "Quota informada pel proveïdor per a aquest pla gestionat.",
+      "quotaUnavailable": "La quota actual no està disponible temporalment.",
+      "quotaWindowHour": "Finestra de {{value}} hores",
+      "quotaWindowDay": "Finestra de {{value}} dies",
+      "quotaWindowWeek": "Finestra de {{value}} setmanes",
+      "quotaWindowMonth": "Finestra de {{value}} mesos",
+      "quotaResetsAt": "Es reinicia el {{date}}",
+      "lowQuotaLabel": "Quota baixa",
+      "lowQuota": "Quota baixa: {{percent}} restant.",
+      "apiKeyConfiguration": "Configuració de la clau API",
+      "setup": "Configuració",
+      "routing": "Enrutament",
+      "byokConfigured": "Configurat a BYOK",
+      "noManagedKeyInstalled": "No hi ha cap clau gestionada instal·lada",
+      "noManagedRouting": "No hi ha cap enrutament gestionat configurat",
+      "emptyTitle": "No hi ha detalls del pla de programació",
+      "emptyDescription": "Aquesta subscripció al pla de programació ja no està disponible."
+    }
   },
   "ssh": {
     "title": "SSH",

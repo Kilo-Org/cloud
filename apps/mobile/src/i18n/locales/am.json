@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "የሚታደስበት ቀን",
     "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
     "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
-    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።",
+    "detail": {
+      "title": "የኮድ እቅድ ዝርዝሮች",
+      "price": "ዋጋ",
+      "paymentSource": "የክፍያ ምንጭ",
+      "currentQuota": "የአሁኑ ኮታ",
+      "quotaDescription": "በአቅራቢው የተመለከተ የዚህ የተመራ እቅድ ኮታ።",
+      "quotaUnavailable": "የአሁኑ ኮታ ለጊዜው አይገኝም።",
+      "quotaWindowHour": "የ{{value}} ሰዓት መስኮት",
+      "quotaWindowDay": "የ{{value}} ቀን መስኮት",
+      "quotaWindowWeek": "የ{{value}} ሳምንት መስኮት",
+      "quotaWindowMonth": "የ{{value}} ወር መስኮት",
+      "quotaResetsAt": "{{date}} ይታደሳል",
+      "lowQuotaLabel": "ዝቅተኛ ኮታ",
+      "lowQuota": "ዝቅተኛ ኮታ፦ {{percent}} ቀርቷል።",
+      "apiKeyConfiguration": "የAPI ቁልፍ ውቅር",
+      "setup": "ማዋቀር",
+      "routing": "ማዞሪያ",
+      "byokConfigured": "በBYOK ተዋቅሯል",
+      "noManagedKeyInstalled": "ምንም የተመራ ቁልፍ አልተጫነም",
+      "noManagedRouting": "ምንም የተመራ ማዞሪያ አልተዋቀረም",
+      "emptyTitle": "ምንም የኮድ እቅድ ዝርዝሮች የሉም",
+      "emptyDescription": "ይህ የኮድ እቅድ ምዝገባ ከእንግዲህ አይገኝም።"
+    }
   },
   "ssh": {
     "title": "SSH",

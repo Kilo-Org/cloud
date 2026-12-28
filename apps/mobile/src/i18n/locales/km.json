@@ -5236,7 +5236,30 @@
     "billingDateRenewsAt": "បន្តជាវនៅ",
     "attentionPastDue": "ត្រូវការទូទាត់ប្រាក់ឡើងវិញមុន {{date}}។",
     "attentionPendingCancellation": "ការចូលប្រើនៅតែសកម្មរហូតដល់ {{date}}។",
-    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។"
+    "staleRefresh": "មិនអាចផ្ទុកឡើងវិញគម្រោងសរសេរកូដរបស់អ្នកបានទេ។",
+    "detail": {
+      "title": "ព័ត៌មានលម្អិតគម្រោងសរសេរកូដ",
+      "price": "តម្លៃ",
+      "paymentSource": "ប្រភពទូទាត់",
+      "currentQuota": "កូតាបច្ចុប្បន្ន",
+      "quotaDescription": "កូតាដែលរាយការណ៍ដោយអ្នកផ្តល់សេវាសម្រាប់គម្រោងដែលបានគ្រប់គ្រងនេះ។",
+      "quotaUnavailable": "កូតាបច្ចុប្បន្នមិនអាចប្រើបានជាបណ្តោះអាសន្នទេ។",
+      "quotaWindowHour": "រយៈពេល {{value}} ម៉ោង",
+      "quotaWindowDay": "រយៈពេល {{value}} ថ្ងៃ",
+      "quotaWindowWeek": "រយៈពេល {{value}} សប្តាហ៍",
+      "quotaWindowMonth": "រយៈពេល {{value}} ខែ",
+      "quotaResetsAt": "កំណត់ឡើងវិញនៅ {{date}}",
+      "lowQuotaLabel": "កូតាទាប",
+      "lowQuota": "កូតាទាប៖ នៅសល់ {{percent}}។",
+      "apiKeyConfiguration": "ការកំណត់រចនាសម្ព័ន្ធសោ API",
+      "setup": "ការដំឡើង",
+      "routing": "ការបញ្ជូនផ្លូវ",
+      "byokConfigured": "បានកំណត់ក្នុង BYOK",
+      "noManagedKeyInstalled": "គ្មានសោគ្រប់គ្រងដែលបានដំឡើងទេ",
+      "noManagedRouting": "គ្មានការកំណត់បញ្ជូនផ្លូវគ្រប់គ្រងទេ",
+      "emptyTitle": "គ្មានព័ត៌មានលម្អិតគម្រោងសរសេរកូដ",
+      "emptyDescription": "ការជាវគម្រោងសរសេរកូដនេះលែងមានទៀតហើយ។"
+    }
   },
   "ssh": {
     "title": "SSH",

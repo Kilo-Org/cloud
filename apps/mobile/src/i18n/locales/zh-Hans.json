@@ -5235,7 +5235,30 @@
     "billingDateRenewsAt": "续订于",
     "attentionPastDue": "需在 {{date}} 前恢复付款。",
     "attentionPendingCancellation": "访问权限持续有效至 {{date}}。",
-    "staleRefresh": "无法刷新你的编程计划。"
+    "staleRefresh": "无法刷新你的编程计划。",
+    "detail": {
+      "title": "编程计划详情",
+      "price": "价格",
+      "paymentSource": "付款来源",
+      "currentQuota": "当前配额",
+      "quotaDescription": "此托管计划的配额由服务商报告。",
+      "quotaUnavailable": "当前配额暂时不可用。",
+      "quotaWindowHour": "{{value}} 小时窗口",
+      "quotaWindowDay": "{{value}} 天窗口",
+      "quotaWindowWeek": "{{value}} 周窗口",
+      "quotaWindowMonth": "{{value}} 个月窗口",
+      "quotaResetsAt": "于 {{date}} 重置",
+      "lowQuotaLabel": "配额不足",
+      "lowQuota": "配额不足：剩余 {{percent}}。",
+      "apiKeyConfiguration": "API 密钥配置",
+      "setup": "设置",
+      "routing": "路由",
+      "byokConfigured": "已在 BYOK 中配置",
+      "noManagedKeyInstalled": "未安装托管密钥",
+      "noManagedRouting": "未配置托管路由",
+      "emptyTitle": "没有编程计划详情",
+      "emptyDescription": "此编程计划订阅已不再可用。"
+    }
   },
   "ssh": {
     "title": "SSH",

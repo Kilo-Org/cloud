@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Havaozina amin'ny",
     "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
     "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
-    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao.",
+    "detail": {
+      "title": "Antsipiriany momba ny Drafitra Fandaharana",
+      "price": "Vidiny",
+      "paymentSource": "Loharanon'ny fandoavana",
+      "currentQuota": "Fetra ankehitriny",
+      "quotaDescription": "Fetra notaterin'ny mpamatsy momba ity drafitra voafehy ity.",
+      "quotaUnavailable": "Tsy misy vonjimaika ny fetra ankehitriny.",
+      "quotaWindowHour": "Fe-potoana {{value}} ora",
+      "quotaWindowDay": "Fe-potoana {{value}} andro",
+      "quotaWindowWeek": "Fe-potoana {{value}} herinandro",
+      "quotaWindowMonth": "Fe-potoana {{value}} volana",
+      "quotaResetsAt": "Miverina amin'ny {{date}}",
+      "lowQuotaLabel": "Fetra ambany",
+      "lowQuota": "Fetra ambany: {{percent}} sisa.",
+      "apiKeyConfiguration": "Fandrindrana ny lakilen'ny API",
+      "setup": "Fametrahana",
+      "routing": "Fandefasana",
+      "byokConfigured": "Voarindra ao amin'ny BYOK",
+      "noManagedKeyInstalled": "Tsy misy lakile voafehy napetraka",
+      "noManagedRouting": "Tsy misy fandefasana voafehy voarindra",
+      "emptyTitle": "Tsy misy antsipirian'ny Drafitra Fandaharana",
+      "emptyDescription": "Tsy misy intsony ity famandrihana Drafitra Fandaharana ity."
+    }
   },
   "ssh": {
     "title": "SSH",

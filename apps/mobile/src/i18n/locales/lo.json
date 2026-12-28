@@ -5240,7 +5240,30 @@
     "billingDateRenewsAt": "ຕໍ່ອາຍຸເມື່ອ",
     "attentionPastDue": "ຕ້ອງຟື້ນຟູການຊຳລະກ່ອນ {{date}}.",
     "attentionPendingCancellation": "ການເຂົ້າເຖິງຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}.",
-    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້."
+    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້.",
+    "detail": {
+      "title": "ລາຍລະອຽດແຜນຂຽນໂຄດ",
+      "price": "ລາຄາ",
+      "paymentSource": "ແຫຼ່ງການຊຳລະເງິນ",
+      "currentQuota": "ໂຄຕາປັດຈຸບັນ",
+      "quotaDescription": "ໂຄຕາທີ່ຜູ້ໃຫ້ບໍລິການລາຍງານສຳລັບແຜນທີ່ຈັດການນີ້.",
+      "quotaUnavailable": "ໂຄຕາປັດຈຸບັນບໍ່ສາມາດໃຊ້ໄດ້ຊົ່ວຄາວ.",
+      "quotaWindowHour": "ຊ່ວງເວລາ {{value}} ຊົ່ວໂມງ",
+      "quotaWindowDay": "ຊ່ວງເວລາ {{value}} ມື້",
+      "quotaWindowWeek": "ຊ່ວງເວລາ {{value}} ອາທິດ",
+      "quotaWindowMonth": "ຊ່ວງເວລາ {{value}} ເດືອນ",
+      "quotaResetsAt": "ຣີເຊັດເມື່ອ {{date}}",
+      "lowQuotaLabel": "ໂຄຕາຕ່ຳ",
+      "lowQuota": "ໂຄຕາຕ່ຳ: ຍັງເຫຼືອ {{percent}}.",
+      "apiKeyConfiguration": "ການຕັ້ງຄ່າຄີ API",
+      "setup": "ການຕັ້ງຄ່າ",
+      "routing": "ການເລືອກເສັ້ນທາງ",
+      "byokConfigured": "ຕັ້ງຄ່າໃນ BYOK",
+      "noManagedKeyInstalled": "ບໍ່ໄດ້ຕິດຕັ້ງຄີທີ່ຈັດການ",
+      "noManagedRouting": "ບໍ່ໄດ້ຕັ້ງຄ່າການເລືອກເສັ້ນທາງທີ່ຈັດການ",
+      "emptyTitle": "ບໍ່ມີລາຍລະອຽດແຜນຂຽນໂຄດ",
+      "emptyDescription": "ການສະໝັກແຜນຂຽນໂຄດນີ້ບໍ່ສາມາດໃຊ້ໄດ້ອີກແລ້ວ."
+    }
   },
   "ssh": {
     "title": "SSH",

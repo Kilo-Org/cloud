@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Se reînnoiește pe",
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
-    "staleRefresh": "Nu am putut actualiza planurile de codare."
+    "staleRefresh": "Nu am putut actualiza planurile de codare.",
+    "detail": {
+      "title": "Detalii plan de codare",
+      "price": "Preț",
+      "paymentSource": "Sursă de plată",
+      "currentQuota": "Cota actuală",
+      "quotaDescription": "Cota raportată de furnizor pentru acest plan gestionat.",
+      "quotaUnavailable": "Cota actuală este temporar indisponibilă.",
+      "quotaWindowHour": "Fereastră de {{value}} ore",
+      "quotaWindowDay": "Fereastră de {{value}} zile",
+      "quotaWindowWeek": "Fereastră de {{value}} săptămâni",
+      "quotaWindowMonth": "Fereastră de {{value}} luni",
+      "quotaResetsAt": "Se resetează la {{date}}",
+      "lowQuotaLabel": "Cotă redusă",
+      "lowQuota": "Cotă redusă: {{percent}} rămas.",
+      "apiKeyConfiguration": "Configurare cheie API",
+      "setup": "Configurare",
+      "routing": "Rutare",
+      "byokConfigured": "Configurat în BYOK",
+      "noManagedKeyInstalled": "Nicio cheie gestionată instalată",
+      "noManagedRouting": "Nicio rutare gestionată configurată",
+      "emptyTitle": "Nu există detalii pentru planul de codare",
+      "emptyDescription": "Acest abonament la planul de codare nu mai este disponibil."
+    }
   },
   "ssh": {
     "title": "SSH",

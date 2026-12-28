@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je podmiriti plaćanje prije {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja."
+    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja.",
+    "detail": {
+      "title": "Pojedinosti plana kodiranja",
+      "price": "Cijena",
+      "paymentSource": "Izvor plaćanja",
+      "currentQuota": "Trenutna kvota",
+      "quotaDescription": "Kvota koju je naveo davatelj usluga za ovaj upravljani plan.",
+      "quotaUnavailable": "Trenutna kvota privremeno je nedostupna.",
+      "quotaWindowHour": "{{value}}-satni prozor",
+      "quotaWindowDay": "{{value}}-dnevni prozor",
+      "quotaWindowWeek": "{{value}}-tjedni prozor",
+      "quotaWindowMonth": "{{value}}-mjesečni prozor",
+      "quotaResetsAt": "Ponovno se postavlja {{date}}",
+      "lowQuotaLabel": "Niska kvota",
+      "lowQuota": "Niska kvota: preostalo {{percent}}.",
+      "apiKeyConfiguration": "Konfiguracija API ključa",
+      "setup": "Postavljanje",
+      "routing": "Usmjeravanje",
+      "byokConfigured": "Konfigurirano u BYOK",
+      "noManagedKeyInstalled": "Nije instaliran nijedan upravljani ključ",
+      "noManagedRouting": "Nije konfigurirano upravljano usmjeravanje",
+      "emptyTitle": "Nema pojedinosti plana kodiranja",
+      "emptyDescription": "Ova pretplata na plan kodiranja više nije dostupna."
+    }
   },
   "ssh": {
     "title": "SSH",

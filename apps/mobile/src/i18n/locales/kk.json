@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Жаңартылатын күні",
     "attentionPastDue": "{{date}} дейін төлемді қалпына келтіру қажет.",
     "attentionPendingCancellation": "Қолжетімділік {{date}} дейін белсенді болып қалады.",
-    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады."
+    "staleRefresh": "Кодтау жоспарларыңызды жаңарту мүмкін болмады.",
+    "detail": {
+      "title": "Кодтау жоспарының мәліметтері",
+      "price": "Бағасы",
+      "paymentSource": "Төлем көзі",
+      "currentQuota": "Ағымдағы квота",
+      "quotaDescription": "Осы басқарылатын жоспар үшін провайдер хабарлаған квота.",
+      "quotaUnavailable": "Ағымдағы квота уақытша қолжетімсіз.",
+      "quotaWindowHour": "{{value}} сағаттық терезе",
+      "quotaWindowDay": "{{value}} күндік терезе",
+      "quotaWindowWeek": "{{value}} апталық терезе",
+      "quotaWindowMonth": "{{value}} айлық терезе",
+      "quotaResetsAt": "{{date}} күні қалпына келеді",
+      "lowQuotaLabel": "Төмен квота",
+      "lowQuota": "Төмен квота: {{percent}} қалды.",
+      "apiKeyConfiguration": "API кілтінің конфигурациясы",
+      "setup": "Баптау",
+      "routing": "Маршруттау",
+      "byokConfigured": "BYOK ішінде конфигурацияланған",
+      "noManagedKeyInstalled": "Басқарылатын кілт орнатылмаған",
+      "noManagedRouting": "Басқарылатын маршруттау бапталмаған",
+      "emptyTitle": "Кодтау жоспарының мәліметтері жоқ",
+      "emptyDescription": "Бұл Кодтау жоспары жазылымы енді қолжетімсіз."
+    }
   },
   "ssh": {
     "title": "SSH",

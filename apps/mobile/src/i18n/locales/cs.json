@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Obnoví se dne",
     "attentionPastDue": "Před {{date}} je nutné obnovit platbu.",
     "attentionPendingCancellation": "Přístup zůstává aktivní do {{date}}.",
-    "staleRefresh": "Nepodařilo se obnovit vaše kódovací plány."
+    "staleRefresh": "Nepodařilo se obnovit vaše kódovací plány.",
+    "detail": {
+      "title": "Podrobnosti kódovacího plánu",
+      "price": "Cena",
+      "paymentSource": "Zdroj platby",
+      "currentQuota": "Aktuální kvóta",
+      "quotaDescription": "Kvóta nahlášená poskytovatelem pro tento spravovaný plán.",
+      "quotaUnavailable": "Aktuální kvóta je dočasně nedostupná.",
+      "quotaWindowHour": "Okno {{value}} hodin",
+      "quotaWindowDay": "Okno {{value}} dní",
+      "quotaWindowWeek": "Okno {{value}} týdnů",
+      "quotaWindowMonth": "Okno {{value}} měsíců",
+      "quotaResetsAt": "Obnoví se {{date}}",
+      "lowQuotaLabel": "Nízká kvóta",
+      "lowQuota": "Nízká kvóta: zbývá {{percent}}.",
+      "apiKeyConfiguration": "Konfigurace klíče API",
+      "setup": "Nastavení",
+      "routing": "Směrování",
+      "byokConfigured": "Nastaveno v BYOK",
+      "noManagedKeyInstalled": "Není nainstalován žádný spravovaný klíč",
+      "noManagedRouting": "Není nastaveno žádné spravované směrování",
+      "emptyTitle": "Žádné podrobnosti kódovacího plánu",
+      "emptyDescription": "Toto předplatné kódovacího plánu již není k dispozici."
+    }
   },
   "ssh": {
     "title": "SSH",

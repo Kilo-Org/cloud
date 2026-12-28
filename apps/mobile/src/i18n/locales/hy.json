@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Երկարաձգվում է",
     "attentionPastDue": "Մինչև {{date}} անհրաժեշտ է վերականգնել վճարումը։",
     "attentionPendingCancellation": "Հասանելիությունը ակտիվ է մինչև {{date}}։",
-    "staleRefresh": "Չհաջողվեց թարմացնել ձեր Կոդավորման պլանները։"
+    "staleRefresh": "Չհաջողվեց թարմացնել ձեր Կոդավորման պլանները։",
+    "detail": {
+      "title": "Կոդավորման պլանի մանրամասները",
+      "price": "Գին",
+      "paymentSource": "Վճարման աղբյուր",
+      "currentQuota": "Ընթացիկ քվոտա",
+      "quotaDescription": "Այս կառավարվող պլանի համար մատակարարի հաղորդած քվոտան։",
+      "quotaUnavailable": "Ընթացիկ քվոտան ժամանակավորապես անհասանելի է։",
+      "quotaWindowHour": "{{value}} ժամվա պատուհան",
+      "quotaWindowDay": "{{value}} օրվա պատուհան",
+      "quotaWindowWeek": "{{value}} շաբաթվա պատուհան",
+      "quotaWindowMonth": "{{value}} ամսվա պատուհան",
+      "quotaResetsAt": "Վերականգնվում է {{date}}",
+      "lowQuotaLabel": "Ցածր քվոտա",
+      "lowQuota": "Ցածր քվոտա: {{percent}} մնացել է։",
+      "apiKeyConfiguration": "API բանալու կարգավորում",
+      "setup": "Կարգավորում",
+      "routing": "Երթուղավորում",
+      "byokConfigured": "Կարգավորված է BYOK-ում",
+      "noManagedKeyInstalled": "Կառավարվող բանալի տեղադրված չէ",
+      "noManagedRouting": "Կառավարվող երթուղավորում կարգավորված չէ",
+      "emptyTitle": "Կոդավորման պլանի մանրամասներ չկան",
+      "emptyDescription": "Այս Կոդավորման պլանի բաժանորդագրությունն այլևս հասանելի չէ։"
+    }
   },
   "ssh": {
     "title": "SSH",

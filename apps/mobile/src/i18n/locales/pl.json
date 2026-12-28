@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Odnawia się dnia",
     "attentionPastDue": "Wymagane uregulowanie płatności przed {{date}}.",
     "attentionPendingCancellation": "Dostęp pozostaje aktywny do {{date}}.",
-    "staleRefresh": "Nie udało się odświeżyć planów kodowania."
+    "staleRefresh": "Nie udało się odświeżyć planów kodowania.",
+    "detail": {
+      "title": "Szczegóły planu kodowania",
+      "price": "Cena",
+      "paymentSource": "Źródło płatności",
+      "currentQuota": "Aktualny limit",
+      "quotaDescription": "Limit zgłaszany przez dostawcę dla tego zarządzanego planu.",
+      "quotaUnavailable": "Aktualny limit jest tymczasowo niedostępny.",
+      "quotaWindowHour": "{{value}}-godzinne okno",
+      "quotaWindowDay": "{{value}}-dniowe okno",
+      "quotaWindowWeek": "{{value}}-tygodniowe okno",
+      "quotaWindowMonth": "{{value}}-miesięczne okno",
+      "quotaResetsAt": "Resetuje się {{date}}",
+      "lowQuotaLabel": "Niski limit",
+      "lowQuota": "Niski limit: pozostało {{percent}}.",
+      "apiKeyConfiguration": "Konfiguracja klucza API",
+      "setup": "Konfiguracja",
+      "routing": "Routing",
+      "byokConfigured": "Skonfigurowano w BYOK",
+      "noManagedKeyInstalled": "Brak zainstalowanego zarządzanego klucza",
+      "noManagedRouting": "Brak skonfigurowanego zarządzanego routingu",
+      "emptyTitle": "Brak szczegółów planu kodowania",
+      "emptyDescription": "Ta subskrypcja planu kodowania nie jest już dostępna."
+    }
   },
   "ssh": {
     "title": "SSH",

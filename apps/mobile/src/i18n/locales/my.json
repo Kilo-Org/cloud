@@ -5241,7 +5241,30 @@
     "billingDateRenewsAt": "သက်တမ်းတိုးမည့်ရက်",
     "attentionPastDue": "{{date}} မတိုင်မီ ငွေပေးချေမှုကို ပြန်လည်ကိုင်တွယ်ရန် လိုအပ်သည်။",
     "attentionPendingCancellation": "{{date}} အထိ အသုံးပြုခွင့် ဆက်လက်သက်ဝင်နေမည်။",
-    "staleRefresh": "သင့်ကုဒ်ရေးခြင်းအစီအစဉ်များကို ပြန်လည်မွမ်းမံ၍ မရပါ။"
+    "staleRefresh": "သင့်ကုဒ်ရေးခြင်းအစီအစဉ်များကို ပြန်လည်မွမ်းမံ၍ မရပါ။",
+    "detail": {
+      "title": "ကုဒ်ရေးခြင်းအစီအစဉ် အသေးစိတ်များ",
+      "price": "စျေးနှုန်း",
+      "paymentSource": "ငွေပေးချေမှု ရင်းမြစ်",
+      "currentQuota": "လက်ရှိ ခွဲတမ်း",
+      "quotaDescription": "ဤစီမံခန့်ခွဲသော အစီအစဉ်အတွက် ပံ့ပိုးသူက သတင်းပို့ထားသည့် ခွဲတမ်း။",
+      "quotaUnavailable": "လက်ရှိ ခွဲတမ်းသည် ယာယီ မရရှိနိုင်ပါ။",
+      "quotaWindowHour": "{{value}} နာရီကြာ အချိန်ကာလ",
+      "quotaWindowDay": "{{value}} ရက်ကြာ အချိန်ကာလ",
+      "quotaWindowWeek": "{{value}} ပတ်ကြာ အချိန်ကာလ",
+      "quotaWindowMonth": "{{value}} လကြာ အချိန်ကာလ",
+      "quotaResetsAt": "{{date}} တွင် ပြန်လည်သတ်မှတ်မည်",
+      "lowQuotaLabel": "ခွဲတမ်းနည်း",
+      "lowQuota": "ခွဲတမ်းနည်း: {{percent}} ကျန်ရှိသည်။",
+      "apiKeyConfiguration": "API key ပြင်ဆင်သတ်မှတ်မှု",
+      "setup": "ပြင်ဆင်သတ်မှတ်မှု",
+      "routing": "လမ်းကြောင်းသတ်မှတ်ခြင်း",
+      "byokConfigured": "BYOK တွင် ပြင်ဆင်သတ်မှတ်ထားသည်",
+      "noManagedKeyInstalled": "စီမံခန့်ခွဲထားသော key မထည့်သွင်းထားပါ",
+      "noManagedRouting": "စီမံခန့်ခွဲသော လမ်းကြောင်းသတ်မှတ်မှု မရှိပါ",
+      "emptyTitle": "ကုဒ်ရေးခြင်းအစီအစဉ် အသေးစိတ်များ မရှိပါ",
+      "emptyDescription": "ဤကုဒ်ရေးခြင်းအစီအစဉ် စာရင်းသွင်းမှုကို ယခုအခါ မရရှိနိုင်တော့ပါ။"
+    }
   },
   "ssh": {
     "title": "SSH",

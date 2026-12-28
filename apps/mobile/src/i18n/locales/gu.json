@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "નવીકરણ થાય છે",
     "attentionPastDue": "{{date}} પહેલાં ચુકવણી પુનઃપ્રાપ્ત કરવી જરૂરી છે.",
     "attentionPendingCancellation": "ઍક્સેસ {{date}} સુધી સક્રિય રહેશે.",
-    "staleRefresh": "તમારા કોડિંગ પ્લાન્સ રિફ્રેશ કરી શકાયા નથી."
+    "staleRefresh": "તમારા કોડિંગ પ્લાન્સ રિફ્રેશ કરી શકાયા નથી.",
+    "detail": {
+      "title": "કોડિંગ પ્લાનની વિગતો",
+      "price": "કિંમત",
+      "paymentSource": "ચુકવણીનો સ્રોત",
+      "currentQuota": "વર્તમાન ક્વોટા",
+      "quotaDescription": "આ મેનેજ્ડ પ્લાન માટે પ્રદાતા દ્વારા જાણ કરાયેલ ક્વોટા.",
+      "quotaUnavailable": "વર્તમાન ક્વોટા અસ્થાયી રૂપે ઉપલબ્ધ નથી.",
+      "quotaWindowHour": "{{value}} કલાકની વિન્ડો",
+      "quotaWindowDay": "{{value}} દિવસની વિન્ડો",
+      "quotaWindowWeek": "{{value}} અઠવાડિયાની વિન્ડો",
+      "quotaWindowMonth": "{{value}} મહિનાની વિન્ડો",
+      "quotaResetsAt": "{{date}} પર રીસેટ થાય છે",
+      "lowQuotaLabel": "ઓછો ક્વોટા",
+      "lowQuota": "ઓછો ક્વોટા: {{percent}} બાકી છે.",
+      "apiKeyConfiguration": "API કી કન્ફિગરેશન",
+      "setup": "સેટઅપ",
+      "routing": "રાઉટિંગ",
+      "byokConfigured": "BYOK માં કન્ફિગર કરેલ છે",
+      "noManagedKeyInstalled": "કોઈ મેનેજ્ડ કી ઇન્સ્ટોલ કરેલી નથી",
+      "noManagedRouting": "કોઈ મેનેજ્ડ રાઉટિંગ કન્ફિગર કરેલું નથી",
+      "emptyTitle": "કોઈ કોડિંગ પ્લાન વિગતો નથી",
+      "emptyDescription": "આ કોડિંગ પ્લાન સબ્સ્ક્રિપ્શન હવે ઉપલબ્ધ નથી."
+    }
   },
   "ssh": {
     "title": "SSH",

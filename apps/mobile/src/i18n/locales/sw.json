@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Inasasishwa tarehe",
     "attentionPastDue": "Urejeshaji wa malipo unahitajika kabla ya {{date}}.",
     "attentionPendingCancellation": "Ufikiaji unabaki hai hadi {{date}}.",
-    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu."
+    "staleRefresh": "Imeshindwa kusasisha Mipango yako ya Uandishi wa Programu.",
+    "detail": {
+      "title": "Maelezo ya Mpango wa Uandishi wa Programu",
+      "price": "Bei",
+      "paymentSource": "Chanzo cha malipo",
+      "currentQuota": "Kiasi cha sasa",
+      "quotaDescription": "Kiasi kilichoripotiwa na mtoa huduma kwa mpango huu unaosimamiwa.",
+      "quotaUnavailable": "Kiasi cha sasa hakipatikani kwa muda.",
+      "quotaWindowHour": "Dirisha la saa {{value}}",
+      "quotaWindowDay": "Dirisha la siku {{value}}",
+      "quotaWindowWeek": "Dirisha la wiki {{value}}",
+      "quotaWindowMonth": "Dirisha la mwezi {{value}}",
+      "quotaResetsAt": "Husasishwa {{date}}",
+      "lowQuotaLabel": "Kiasi kidogo",
+      "lowQuota": "Kiasi kidogo: {{percent}} imesalia.",
+      "apiKeyConfiguration": "Usanidi wa ufunguo wa API",
+      "setup": "Usanidi",
+      "routing": "Uelekezaji",
+      "byokConfigured": "Imesanidiwa katika BYOK",
+      "noManagedKeyInstalled": "Hakuna ufunguo unaosimamiwa uliowekwa",
+      "noManagedRouting": "Hakuna uelekezaji unaosimamiwa uliosanidiwa",
+      "emptyTitle": "Hakuna maelezo ya Mpango wa Uandishi wa Programu",
+      "emptyDescription": "Usajili huu wa Mpango wa Uandishi wa Programu haupatikani tena."
+    }
   },
   "ssh": {
     "title": "SSH",

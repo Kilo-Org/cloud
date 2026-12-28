@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "නැවත අලුත් වන්නේ",
     "attentionPastDue": "{{date}} ට පෙර ගෙවීම් ප්‍රකෘතිමත් කිරීම අවශ්‍යයි.",
     "attentionPendingCancellation": "{{date}} දක්වා ප්‍රවේශය සක්‍රීයව පවතී.",
-    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය."
+    "staleRefresh": "ඔබගේ කේතීකරණ සැලසුම් නැවුම් කිරීමට නොහැකි විය.",
+    "detail": {
+      "title": "කේතීකරණ සැලසුම් විස්තර",
+      "price": "මිල",
+      "paymentSource": "ගෙවීම් මූලාශ්‍රය",
+      "currentQuota": "වත්මන් කෝටාව",
+      "quotaDescription": "මෙම කළමනාකරණය කරන ලද සැලසුම සඳහා සැපයුම්කරු විසින් වාර්තා කළ කෝටාව.",
+      "quotaUnavailable": "වත්මන් කෝටාව තාවකාලිකව ලබා ගත නොහැක.",
+      "quotaWindowHour": "{{value}} පැය කාල කවුළුව",
+      "quotaWindowDay": "{{value}} දින කාල කවුළුව",
+      "quotaWindowWeek": "{{value}} සති කාල කවුළුව",
+      "quotaWindowMonth": "{{value}} මාස කාල කවුළුව",
+      "quotaResetsAt": "නැවත සකසන්නේ {{date}}",
+      "lowQuotaLabel": "අඩු කෝටාව",
+      "lowQuota": "අඩු කෝටාව: {{percent}} ඉතිරිව ඇත.",
+      "apiKeyConfiguration": "API යතුරු වින්‍යාසය",
+      "setup": "සැකසුම",
+      "routing": "මාර්ගගත කිරීම",
+      "byokConfigured": "BYOK හි වින්‍යාස කර ඇත",
+      "noManagedKeyInstalled": "කළමනාකරණය කළ යතුරක් ස්ථාපනය කර නැත",
+      "noManagedRouting": "කළමනාකරණය කළ මාර්ගගත කිරීම වින්‍යාස කර නැත",
+      "emptyTitle": "කේතීකරණ සැලසුම් විස්තර නැත",
+      "emptyDescription": "මෙම කේතීකරණ සැලසුම් දායකත්වය තවදුරටත් ලබා ගත නොහැක."
+    }
   },
   "ssh": {
     "title": "SSH",

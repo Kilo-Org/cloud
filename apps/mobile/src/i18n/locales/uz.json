@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Yangilanadi",
     "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
     "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
-    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi.",
+    "detail": {
+      "title": "Kodlash rejasi tafsilotlari",
+      "price": "Narx",
+      "paymentSource": "To'lov manbasi",
+      "currentQuota": "Joriy kvota",
+      "quotaDescription": "Ushbu boshqariladigan reja uchun provayder tomonidan xabar qilingan kvota.",
+      "quotaUnavailable": "Joriy kvota vaqtincha mavjud emas.",
+      "quotaWindowHour": "{{value}} soatlik oyna",
+      "quotaWindowDay": "{{value}} kunlik oyna",
+      "quotaWindowWeek": "{{value}} haftalik oyna",
+      "quotaWindowMonth": "{{value}} oylik oyna",
+      "quotaResetsAt": "{{date}} da tiklanadi",
+      "lowQuotaLabel": "Kvota kam",
+      "lowQuota": "Kvota kam: {{percent}} qoldi.",
+      "apiKeyConfiguration": "API kalit sozlamalari",
+      "setup": "Sozlash",
+      "routing": "Marshrutlash",
+      "byokConfigured": "BYOK da sozlangan",
+      "noManagedKeyInstalled": "Boshqariladigan kalit o'rnatilmagan",
+      "noManagedRouting": "Boshqariladigan marshrutlash sozlanmagan",
+      "emptyTitle": "Kodlash rejasi tafsilotlari yo'q",
+      "emptyDescription": "Ushbu Kodlash rejasi obunasi endi mavjud emas."
+    }
   },
   "ssh": {
     "title": "SSH",

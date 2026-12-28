@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Продлевается",
     "attentionPastDue": "Необходимо восстановить оплату до {{date}}.",
     "attentionPendingCancellation": "Доступ остаётся активным до {{date}}.",
-    "staleRefresh": "Не удалось обновить ваши тарифы для программирования."
+    "staleRefresh": "Не удалось обновить ваши тарифы для программирования.",
+    "detail": {
+      "title": "Детали тарифа для программирования",
+      "price": "Цена",
+      "paymentSource": "Источник оплаты",
+      "currentQuota": "Текущая квота",
+      "quotaDescription": "Квота, указанная провайдером для этого управляемого тарифа.",
+      "quotaUnavailable": "Текущая квота временно недоступна.",
+      "quotaWindowHour": "{{value}}-часовое окно",
+      "quotaWindowDay": "{{value}}-дневное окно",
+      "quotaWindowWeek": "{{value}}-недельное окно",
+      "quotaWindowMonth": "{{value}}-месячное окно",
+      "quotaResetsAt": "Сбрасывается {{date}}",
+      "lowQuotaLabel": "Низкая квота",
+      "lowQuota": "Низкая квота: осталось {{percent}}.",
+      "apiKeyConfiguration": "Настройка API-ключа",
+      "setup": "Настройка",
+      "routing": "Маршрутизация",
+      "byokConfigured": "Настроено в BYOK",
+      "noManagedKeyInstalled": "Управляемый ключ не установлен",
+      "noManagedRouting": "Управляемая маршрутизация не настроена",
+      "emptyTitle": "Нет деталей тарифа для программирования",
+      "emptyDescription": "Эта подписка на тариф для программирования больше недоступна."
+    }
   },
   "ssh": {
     "title": "SSH",

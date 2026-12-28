@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "ನವೀಕರಣವಾಗುತ್ತದೆ",
     "attentionPastDue": "{{date}} ಮೊದಲು ಪಾವತಿ ಮರುಪಡೆಯುವಿಕೆ ಅಗತ್ಯವಿದೆ.",
     "attentionPendingCancellation": "{{date}} ವರೆಗೆ ಪ್ರವೇಶ ಸಕ್ರಿಯವಾಗಿರುತ್ತದೆ.",
-    "staleRefresh": "ನಿಮ್ಮ ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
+    "staleRefresh": "ನಿಮ್ಮ ಕೋಡಿಂಗ್ ಯೋಜನೆಗಳನ್ನು ರಿಫ್ರೆಶ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+    "detail": {
+      "title": "ಕೋಡಿಂಗ್ ಯೋಜನೆಯ ವಿವರಗಳು",
+      "price": "ಬೆಲೆ",
+      "paymentSource": "ಪಾವತಿ ಮೂಲ",
+      "currentQuota": "ಪ್ರಸ್ತುತ ಕೋಟಾ",
+      "quotaDescription": "ಈ ನಿರ್ವಹಿತ ಯೋಜನೆಗಾಗಿ ಪ್ರೊವೈಡರ್ ವರದಿ ಮಾಡಿದ ಕೋಟಾ.",
+      "quotaUnavailable": "ಪ್ರಸ್ತುತ ಕೋಟಾ ತಾತ್ಕಾಲಿಕವಾಗಿ ಲಭ್ಯವಿಲ್ಲ.",
+      "quotaWindowHour": "{{value}} ಗಂಟೆಗಳ ಅವಧಿ",
+      "quotaWindowDay": "{{value}} ದಿನಗಳ ಅವಧಿ",
+      "quotaWindowWeek": "{{value}} ವಾರಗಳ ಅವಧಿ",
+      "quotaWindowMonth": "{{value}} ತಿಂಗಳುಗಳ ಅವಧಿ",
+      "quotaResetsAt": "{{date}} ರಂದು ಮರುಹೊಂದಾಗುತ್ತದೆ",
+      "lowQuotaLabel": "ಕಡಿಮೆ ಕೋಟಾ",
+      "lowQuota": "ಕಡಿಮೆ ಕೋಟಾ: {{percent}} ಉಳಿದಿದೆ.",
+      "apiKeyConfiguration": "API ಕೀ ಸಂರಚನೆ",
+      "setup": "ಸೆಟಪ್",
+      "routing": "ರೂಟಿಂಗ್",
+      "byokConfigured": "BYOK ನಲ್ಲಿ ಸಂರಚಿಸಲಾಗಿದೆ",
+      "noManagedKeyInstalled": "ಯಾವುದೇ ನಿರ್ವಹಿತ ಕೀ ಸ್ಥಾಪಿಸಲಾಗಿಲ್ಲ",
+      "noManagedRouting": "ಯಾವುದೇ ನಿರ್ವಹಿತ ರೂಟಿಂಗ್ ಸಂರಚಿಸಲಾಗಿಲ್ಲ",
+      "emptyTitle": "ಕೋಡಿಂಗ್ ಯೋಜನೆಯ ವಿವರಗಳಿಲ್ಲ",
+      "emptyDescription": "ಈ ಕೋಡಿಂಗ್ ಯೋಜನೆ ಚಂದಾದಾರಿಕೆ ಇನ್ನು ಲಭ್ಯವಿಲ್ಲ."
+    }
   },
   "ssh": {
     "title": "SSH",

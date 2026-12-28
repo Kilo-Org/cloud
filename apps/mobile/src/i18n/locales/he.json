@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "מתחדש ב־",
     "attentionPastDue": "נדרשת הסדרת תשלום לפני {{date}}.",
     "attentionPendingCancellation": "הגישה תישאר פעילה עד {{date}}.",
-    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך."
+    "staleRefresh": "לא ניתן היה לרענן את תוכניות הקידוד שלך.",
+    "detail": {
+      "title": "פרטי תוכנית קידוד",
+      "price": "מחיר",
+      "paymentSource": "מקור תשלום",
+      "currentQuota": "מכסה נוכחית",
+      "quotaDescription": "מכסה שדווחה על ידי הספק עבור תוכנית מנוהלת זו.",
+      "quotaUnavailable": "המכסה הנוכחית אינה זמינה באופן זמני.",
+      "quotaWindowHour": "חלון של {{value}} שעות",
+      "quotaWindowDay": "חלון של {{value}} ימים",
+      "quotaWindowWeek": "חלון של {{value}} שבועות",
+      "quotaWindowMonth": "חלון של {{value}} חודשים",
+      "quotaResetsAt": "מתאפס ב־{{date}}",
+      "lowQuotaLabel": "מכסה נמוכה",
+      "lowQuota": "מכסה נמוכה: נותרו {{percent}}.",
+      "apiKeyConfiguration": "הגדרת מפתח API",
+      "setup": "הגדרה",
+      "routing": "ניתוב",
+      "byokConfigured": "מוגדר ב־BYOK",
+      "noManagedKeyInstalled": "לא הותקן מפתח מנוהל",
+      "noManagedRouting": "לא הוגדר ניתוב מנוהל",
+      "emptyTitle": "אין פרטי תוכנית קידוד",
+      "emptyDescription": "מנוי תוכנית קידוד זה אינו זמין עוד."
+    }
   },
   "ssh": {
     "title": "SSH",

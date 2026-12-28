@@ -5325,7 +5325,30 @@
     "billingDateRenewsAt": "పునరుద్ధరణ తేదీ",
     "attentionPastDue": "{{date}} లోపు చెల్లింపు రికవరీ అవసరం.",
     "attentionPendingCancellation": "{{date}} వరకు యాక్సెస్ క్రియాశీలంగా ఉంటుంది.",
-    "staleRefresh": "మీ కోడింగ్ ప్లాన్‌లను రిఫ్రెష్ చేయలేకపోయాము."
+    "staleRefresh": "మీ కోడింగ్ ప్లాన్‌లను రిఫ్రెష్ చేయలేకపోయాము.",
+    "detail": {
+      "title": "కోడింగ్ ప్లాన్ వివరాలు",
+      "price": "ధర",
+      "paymentSource": "చెల్లింపు మూలం",
+      "currentQuota": "ప్రస్తుత కోటా",
+      "quotaDescription": "ఈ మేనేజ్ చేయబడిన ప్లాన్ కోసం ప్రొవైడర్ నివేదించిన కోటా.",
+      "quotaUnavailable": "ప్రస్తుత కోటా తాత్కాలికంగా అందుబాటులో లేదు.",
+      "quotaWindowHour": "{{value}}-గంటల విండో",
+      "quotaWindowDay": "{{value}}-రోజుల విండో",
+      "quotaWindowWeek": "{{value}}-వారాల విండో",
+      "quotaWindowMonth": "{{value}}-నెలల విండో",
+      "quotaResetsAt": "{{date}}కి రీసెట్ అవుతుంది",
+      "lowQuotaLabel": "తక్కువ కోటా",
+      "lowQuota": "తక్కువ కోటా: {{percent}} మిగిలి ఉంది.",
+      "apiKeyConfiguration": "API కీ కాన్ఫిగరేషన్",
+      "setup": "సెటప్",
+      "routing": "రూటింగ్",
+      "byokConfigured": "BYOKలో కాన్ఫిగర్ చేయబడింది",
+      "noManagedKeyInstalled": "మేనేజ్ చేయబడిన కీ ఇన్‌స్టాల్ చేయబడలేదు",
+      "noManagedRouting": "మేనేజ్ చేయబడిన రూటింగ్ కాన్ఫిగర్ చేయబడలేదు",
+      "emptyTitle": "కోడింగ్ ప్లాన్ వివరాలు లేవు",
+      "emptyDescription": "ఈ కోడింగ్ ప్లాన్ సబ్‌స్క్రిప్షన్ ఇప్పుడు అందుబాటులో లేదు."
+    }
   },
   "ssh": {
     "title": "SSH",

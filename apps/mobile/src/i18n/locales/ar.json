@@ -5699,7 +5699,30 @@
     "billingDateRenewsAt": "يتجدد في",
     "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
     "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
-    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك.",
+    "detail": {
+      "title": "تفاصيل خطة البرمجة",
+      "price": "السعر",
+      "paymentSource": "مصدر الدفع",
+      "currentQuota": "الحصة الحالية",
+      "quotaDescription": "الحصة التي أبلغ عنها المزوّد لهذه الخطة المُدارة.",
+      "quotaUnavailable": "الحصة الحالية غير متاحة مؤقتًا.",
+      "quotaWindowHour": "نافذة {{value}} ساعة",
+      "quotaWindowDay": "نافذة {{value}} يوم",
+      "quotaWindowWeek": "نافذة {{value}} أسبوع",
+      "quotaWindowMonth": "نافذة {{value}} شهر",
+      "quotaResetsAt": "تتجدد الحصة في {{date}}",
+      "lowQuotaLabel": "حصة منخفضة",
+      "lowQuota": "حصة منخفضة: المتبقي {{percent}}.",
+      "apiKeyConfiguration": "تكوين مفتاح API",
+      "setup": "الإعداد",
+      "routing": "التوجيه",
+      "byokConfigured": "تم التكوين في BYOK",
+      "noManagedKeyInstalled": "لم يتم تثبيت أي مفتاح مُدار",
+      "noManagedRouting": "لم يتم تكوين أي توجيه مُدار",
+      "emptyTitle": "لا توجد تفاصيل لخطة البرمجة",
+      "emptyDescription": "لم يعد اشتراك خطة البرمجة هذا متاحًا."
+    }
   },
   "ssh": {
     "title": "SSH",

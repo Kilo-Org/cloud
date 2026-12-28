@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Се обновува на",
     "attentionPastDue": "Потребно е плаќањето да се изврши пред {{date}}.",
     "attentionPendingCancellation": "Пристапот останува активен заклучно со {{date}}.",
-    "staleRefresh": "Не можевме да ги освежиме вашите планови за кодирање."
+    "staleRefresh": "Не можевме да ги освежиме вашите планови за кодирање.",
+    "detail": {
+      "title": "Детали за планот за кодирање",
+      "price": "Цена",
+      "paymentSource": "Извор на плаќање",
+      "currentQuota": "Тековна квота",
+      "quotaDescription": "Квота пријавена од провајдерот за овој управуван план.",
+      "quotaUnavailable": "Тековната квота е привремено недостапна.",
+      "quotaWindowHour": "{{value}}-часовен прозорец",
+      "quotaWindowDay": "{{value}}-дневен прозорец",
+      "quotaWindowWeek": "{{value}}-неделен прозорец",
+      "quotaWindowMonth": "{{value}}-месечен прозорец",
+      "quotaResetsAt": "Се ресетира {{date}}",
+      "lowQuotaLabel": "Ниска квота",
+      "lowQuota": "Ниска квота: преостанати {{percent}}.",
+      "apiKeyConfiguration": "Конфигурација на API клуч",
+      "setup": "Поставување",
+      "routing": "Рутирање",
+      "byokConfigured": "Конфигурирано во BYOK",
+      "noManagedKeyInstalled": "Нема инсталиран управуван клуч",
+      "noManagedRouting": "Нема конфигурирано управувано рутирање",
+      "emptyTitle": "Нема детали за планот за кодирање",
+      "emptyDescription": "Оваа претплата на План за кодирање повеќе не е достапна."
+    }
   },
   "ssh": {
     "title": "SSH",

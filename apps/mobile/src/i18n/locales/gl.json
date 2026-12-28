@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Renóvase o",
     "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
-    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación.",
+    "detail": {
+      "title": "Detalles do plan de programación",
+      "price": "Prezo",
+      "paymentSource": "Fonte de pagamento",
+      "currentQuota": "Cota actual",
+      "quotaDescription": "Cota informada polo provedor para este plan xestionado.",
+      "quotaUnavailable": "A cota actual non está dispoñible temporalmente.",
+      "quotaWindowHour": "xanela de {{value}} horas",
+      "quotaWindowDay": "xanela de {{value}} días",
+      "quotaWindowWeek": "xanela de {{value}} semanas",
+      "quotaWindowMonth": "xanela de {{value}} meses",
+      "quotaResetsAt": "Restablécese {{date}}",
+      "lowQuotaLabel": "Cota baixa",
+      "lowQuota": "Cota baixa: queda {{percent}}.",
+      "apiKeyConfiguration": "Configuración da chave API",
+      "setup": "Configuración",
+      "routing": "Enrutamento",
+      "byokConfigured": "Configurado en BYOK",
+      "noManagedKeyInstalled": "Non hai ningunha chave xestionada instalada",
+      "noManagedRouting": "Non hai ningún enrutamento xestionado configurado",
+      "emptyTitle": "Non hai detalles do plan de programación",
+      "emptyDescription": "Esta subscrición ao plan de programación xa non está dispoñible."
+    }
   },
   "ssh": {
     "title": "SSH",

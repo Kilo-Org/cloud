@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "نوێ دەبێتەوە لە",
     "attentionPastDue": "پێویستە پارەدان چاکبکرێتەوە پێش {{date}}.",
     "attentionPendingCancellation": "دەستڕاگەیشتن تا {{date}} چالاک دەمێنێتەوە.",
-    "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە."
+    "staleRefresh": "نەتوانرا پلانەکانی کۆدکردنەکەت نوێ بکرێنەوە.",
+    "detail": {
+      "title": "وردەکارییەکانی پلانی کۆدکردن",
+      "price": "نرخ",
+      "paymentSource": "سەرچاوەی پارەدان",
+      "currentQuota": "بڕی ئێستا",
+      "quotaDescription": "بڕی ڕاپۆرتکراو لەلایەن پێشکەشکار بۆ ئەم پلانە بەڕێوەبراوە.",
+      "quotaUnavailable": "بڕی ئێستا بە کاتی بەردەست نییە.",
+      "quotaWindowHour": "ماوەی {{value}} کاتژمێر",
+      "quotaWindowDay": "ماوەی {{value}} ڕۆژ",
+      "quotaWindowWeek": "ماوەی {{value}} هەفتە",
+      "quotaWindowMonth": "ماوەی {{value}} مانگ",
+      "quotaResetsAt": "لە {{date}} نوێ دەبێتەوە",
+      "lowQuotaLabel": "بڕی کەم",
+      "lowQuota": "بڕی کەم: {{percent}} ماوە.",
+      "apiKeyConfiguration": "ڕێکخستنی کلیلی API",
+      "setup": "ڕێکخستن",
+      "routing": "ڕێدۆزی",
+      "byokConfigured": "ڕێکخراوە لە BYOK",
+      "noManagedKeyInstalled": "هیچ کلیلی بەڕێوەبراو دانەنراوە",
+      "noManagedRouting": "هیچ ڕێدۆزییەکی بەڕێوەبراو ڕێک نەخراوە",
+      "emptyTitle": "هیچ وردەکارییەکی پلانی کۆدکردن نییە",
+      "emptyDescription": "ئەم ئابوونەی پلانی کۆدکردن چیتر بەردەست نییە."
+    }
   },
   "ssh": {
     "title": "SSH",

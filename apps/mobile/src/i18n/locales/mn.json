@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Дахин сунгагдана",
     "attentionPastDue": "{{date}}-аас өмнө төлбөрөө нөхөх шаардлагатай.",
     "attentionPendingCancellation": "Хандалт {{date}} хүртэл идэвхтэй хэвээр байна.",
-    "staleRefresh": "Кодчилолын төлөвлөгөөг шинэчлэх боломжгүй."
+    "staleRefresh": "Кодчилолын төлөвлөгөөг шинэчлэх боломжгүй.",
+    "detail": {
+      "title": "Кодчилолын төлөвлөгөөний дэлгэрэнгүй мэдээлэл",
+      "price": "Үнэ",
+      "paymentSource": "Төлбөрийн эх сурвалж",
+      "currentQuota": "Одоогийн квот",
+      "quotaDescription": "Энэ удирдлагатай төлөвлөгөөний нийлүүлэгчийн мэдээлсэн квот.",
+      "quotaUnavailable": "Одоогийн квот түр хугацаанд боломжгүй байна.",
+      "quotaWindowHour": "{{value}} цагийн цонх",
+      "quotaWindowDay": "{{value}} өдрийн цонх",
+      "quotaWindowWeek": "{{value}} долоо хоногийн цонх",
+      "quotaWindowMonth": "{{value}} сарын цонх",
+      "quotaResetsAt": "{{date}}-д дахин тохируулагдана",
+      "lowQuotaLabel": "Бага квот",
+      "lowQuota": "Бага квот: {{percent}} үлдсэн.",
+      "apiKeyConfiguration": "API түлхүүрийн тохиргоо",
+      "setup": "Тохиргоо",
+      "routing": "Чиглүүлэлт",
+      "byokConfigured": "BYOK-д тохируулсан",
+      "noManagedKeyInstalled": "Удирдлагатай түлхүүр суулгаагүй",
+      "noManagedRouting": "Удирдлагатай чиглүүлэлт тохируулаагүй",
+      "emptyTitle": "Кодчилолын төлөвлөгөөний дэлгэрэнгүй мэдээлэл байхгүй",
+      "emptyDescription": "Энэ кодчилолын төлөвлөгөөний захиалга одоо боломжгүй болсон."
+    }
   },
   "ssh": {
     "title": "SSH",

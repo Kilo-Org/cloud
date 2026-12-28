@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "নবায়ন হবে",
     "attentionPastDue": "{{date}}-এর আগে পেমেন্ট পুনরুদ্ধার প্রয়োজন।",
     "attentionPendingCancellation": "{{date}} পর্যন্ত অ্যাক্সেস সক্রিয় থাকবে।",
-    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।"
+    "staleRefresh": "আপনার কোডিং প্ল্যান রিফ্রেশ করা যায়নি।",
+    "detail": {
+      "title": "কোডিং প্ল্যানের বিবরণ",
+      "price": "মূল্য",
+      "paymentSource": "পেমেন্টের উৎস",
+      "currentQuota": "বর্তমান কোটা",
+      "quotaDescription": "এই ম্যানেজড প্ল্যানের জন্য প্রোভাইডার রিপোর্ট করা কোটা।",
+      "quotaUnavailable": "বর্তমান কোটা সাময়িকভাবে পাওয়া যাচ্ছে না।",
+      "quotaWindowHour": "{{value}}-ঘণ্টার উইন্ডো",
+      "quotaWindowDay": "{{value}}-দিনের উইন্ডো",
+      "quotaWindowWeek": "{{value}}-সপ্তাহের উইন্ডো",
+      "quotaWindowMonth": "{{value}}-মাসের উইন্ডো",
+      "quotaResetsAt": "রিসেট হবে {{date}}",
+      "lowQuotaLabel": "কম কোটা",
+      "lowQuota": "কম কোটা: {{percent}} বাকি আছে।",
+      "apiKeyConfiguration": "API কী কনফিগারেশন",
+      "setup": "সেটআপ",
+      "routing": "রাউটিং",
+      "byokConfigured": "BYOK-এ কনফিগার করা হয়েছে",
+      "noManagedKeyInstalled": "কোনো ম্যানেজড কী ইনস্টল করা নেই",
+      "noManagedRouting": "কোনো ম্যানেজড রাউটিং কনফিগার করা নেই",
+      "emptyTitle": "কোডিং প্ল্যানের কোনো বিবরণ নেই",
+      "emptyDescription": "এই কোডিং প্ল্যান সাবস্ক্রিপশন আর উপলব্ধ নেই।"
+    }
   },
   "ssh": {
     "title": "SSH",

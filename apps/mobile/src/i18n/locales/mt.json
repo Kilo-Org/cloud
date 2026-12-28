@@ -5605,7 +5605,30 @@
     "billingDateRenewsAt": "Jiġġedded fi",
     "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
     "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
-    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek.",
+    "detail": {
+      "title": "Dettalji tal-Pjan ta' Kodifikazzjoni",
+      "price": "Prezz",
+      "paymentSource": "Sors tal-ħlas",
+      "currentQuota": "Kwota kurrenti",
+      "quotaDescription": "Kwota rrappurtata mill-fornitur għal dan il-pjan immaniġġjat.",
+      "quotaUnavailable": "Il-kwota kurrenti mhix disponibbli temporanjament.",
+      "quotaWindowHour": "tieqa ta' {{value}} siegħa",
+      "quotaWindowDay": "tieqa ta' {{value}} jum",
+      "quotaWindowWeek": "tieqa ta' {{value}} ġimgħa",
+      "quotaWindowMonth": "tieqa ta' {{value}} xahar",
+      "quotaResetsAt": "Jirrisettja {{date}}",
+      "lowQuotaLabel": "Kwota baxxa",
+      "lowQuota": "Kwota baxxa: fadal {{percent}}.",
+      "apiKeyConfiguration": "Konfigurazzjoni taċ-ċavetta API",
+      "setup": "Twaqqif",
+      "routing": "Routing",
+      "byokConfigured": "Ikkonfigurat f'BYOK",
+      "noManagedKeyInstalled": "L-ebda ċavetta ġestita installata",
+      "noManagedRouting": "L-ebda routing ġestit ikkonfigurat",
+      "emptyTitle": "L-ebda dettalji tal-Pjan ta' Kodifikazzjoni",
+      "emptyDescription": "Dan l-abbonament tal-Pjan ta' Kodifikazzjoni m'għadux disponibbli."
+    }
   },
   "ssh": {
     "title": "SSH",

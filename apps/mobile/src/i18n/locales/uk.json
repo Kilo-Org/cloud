@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Поновлюється",
     "attentionPastDue": "Необхідно відновити оплату до {{date}}.",
     "attentionPendingCancellation": "Доступ залишатиметься активним до {{date}}.",
-    "staleRefresh": "Не вдалося оновити ваші плани кодування."
+    "staleRefresh": "Не вдалося оновити ваші плани кодування.",
+    "detail": {
+      "title": "Деталі плану кодування",
+      "price": "Ціна",
+      "paymentSource": "Джерело оплати",
+      "currentQuota": "Поточна квота",
+      "quotaDescription": "Квота, повідомлена провайдером, для цього керованого плану.",
+      "quotaUnavailable": "Поточна квота тимчасово недоступна.",
+      "quotaWindowHour": "{{value}}-годинне вікно",
+      "quotaWindowDay": "{{value}}-денне вікно",
+      "quotaWindowWeek": "{{value}}-тижневе вікно",
+      "quotaWindowMonth": "{{value}}-місячне вікно",
+      "quotaResetsAt": "Скидається {{date}}",
+      "lowQuotaLabel": "Низька квота",
+      "lowQuota": "Низька квота: залишилося {{percent}}.",
+      "apiKeyConfiguration": "Налаштування API-ключа",
+      "setup": "Налаштування",
+      "routing": "Маршрутизація",
+      "byokConfigured": "Налаштовано в BYOK",
+      "noManagedKeyInstalled": "Керований ключ не встановлено",
+      "noManagedRouting": "Керовану маршрутизацію не налаштовано",
+      "emptyTitle": "Немає деталей плану кодування",
+      "emptyDescription": "Ця підписка на план кодування більше недоступна."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Atjaunojas",
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
-    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus.",
+    "detail": {
+      "title": "Kodēšanas plāna informācija",
+      "price": "Cena",
+      "paymentSource": "Maksājuma avots",
+      "currentQuota": "Pašreizējā kvota",
+      "quotaDescription": "Pakalpojumu sniedzēja norādītā kvota šim pārvaldītajam plānam.",
+      "quotaUnavailable": "Pašreizējā kvota īslaicīgi nav pieejama.",
+      "quotaWindowHour": "{{value}} stundu logs",
+      "quotaWindowDay": "{{value}} dienu logs",
+      "quotaWindowWeek": "{{value}} nedēļu logs",
+      "quotaWindowMonth": "{{value}} mēnešu logs",
+      "quotaResetsAt": "Atiestatīsies {{date}}",
+      "lowQuotaLabel": "Zema kvota",
+      "lowQuota": "Zema kvota: atlicis {{percent}}.",
+      "apiKeyConfiguration": "API atslēgas konfigurācija",
+      "setup": "Iestatīšana",
+      "routing": "Maršrutēšana",
+      "byokConfigured": "Konfigurēts BYOK",
+      "noManagedKeyInstalled": "Nav instalēta pārvaldītā atslēga",
+      "noManagedRouting": "Nav konfigurēta pārvaldītā maršrutēšana",
+      "emptyTitle": "Nav kodēšanas plāna informācijas",
+      "emptyDescription": "Šis kodēšanas plāna abonements vairs nav pieejams."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Ana sabunta shi a",
     "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
     "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
-    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba.",
+    "detail": {
+      "title": "Bayanin Tsare-tsaren Coding",
+      "price": "Farashi",
+      "paymentSource": "Tushen biya",
+      "currentQuota": "Adadin yanzu",
+      "quotaDescription": "Adadin da mai bayarwa ya ba da rahoto don wannan tsare-tsaren da ake sarrafawa.",
+      "quotaUnavailable": "Adadin yanzu ba ya samuwa na ɗan lokaci.",
+      "quotaWindowHour": "taga awanni {{value}}",
+      "quotaWindowDay": "taga kwanaki {{value}}",
+      "quotaWindowWeek": "taga makonni {{value}}",
+      "quotaWindowMonth": "taga watanni {{value}}",
+      "quotaResetsAt": "Ana sake saita shi a {{date}}",
+      "lowQuotaLabel": "Ƙarancin adadi",
+      "lowQuota": "Ƙarancin adadi: {{percent}} ya rage.",
+      "apiKeyConfiguration": "Tsarin maɓallin API",
+      "setup": "Saitawa",
+      "routing": "Tsarin hanya",
+      "byokConfigured": "An saita a cikin BYOK",
+      "noManagedKeyInstalled": "Ba a shigar da maɓallin da ake sarrafawa ba",
+      "noManagedRouting": "Ba a saita tsarin hanyar da ake sarrafawa ba",
+      "emptyTitle": "Babu bayanan Tsare-tsaren Coding",
+      "emptyDescription": "Wannan rajistar Tsare-tsaren Coding ba ta sake samuwa ba."
+    }
   },
   "ssh": {
     "title": "SSH",

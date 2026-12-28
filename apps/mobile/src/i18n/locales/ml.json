@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "പുതുക്കുന്ന തീയതി",
     "attentionPastDue": "{{date}}-ന് മുമ്പായി പേയ്മെന്റ് വീണ്ടെടുക്കൽ ആവശ്യമാണ്.",
     "attentionPendingCancellation": "{{date}} വരെ ആക്സസ് സജീവമായിരിക്കും.",
-    "staleRefresh": "നിങ്ങളുടെ കോഡിംഗ് പ്ലാനുകൾ പുതുക്കാൻ കഴിഞ്ഞില്ല."
+    "staleRefresh": "നിങ്ങളുടെ കോഡിംഗ് പ്ലാനുകൾ പുതുക്കാൻ കഴിഞ്ഞില്ല.",
+    "detail": {
+      "title": "കോഡിംഗ് പ്ലാൻ വിശദാംശങ്ങൾ",
+      "price": "വില",
+      "paymentSource": "പേയ്മെന്റ് സ്രോതസ്സ്",
+      "currentQuota": "നിലവിലെ ക്വോട്ട",
+      "quotaDescription": "ഈ മാനേജ്ഡ് പ്ലാനിനായി പ്രൊവൈഡർ റിപ്പോർട്ട് ചെയ്ത ക്വോട്ട.",
+      "quotaUnavailable": "നിലവിലെ ക്വോട്ട താൽക്കാലികമായി ലഭ്യമല്ല.",
+      "quotaWindowHour": "{{value}} മണിക്കൂർ വിൻഡോ",
+      "quotaWindowDay": "{{value}} ദിവസ വിൻഡോ",
+      "quotaWindowWeek": "{{value}} ആഴ്ച വിൻഡോ",
+      "quotaWindowMonth": "{{value}} മാസ വിൻഡോ",
+      "quotaResetsAt": "{{date}}-ന് പുനഃസജ്ജീകരിക്കുന്നു",
+      "lowQuotaLabel": "കുറഞ്ഞ ക്വോട്ട",
+      "lowQuota": "കുറഞ്ഞ ക്വോട്ട: {{percent}} ശേഷിക്കുന്നു.",
+      "apiKeyConfiguration": "API കീ കോൺഫിഗറേഷൻ",
+      "setup": "സെറ്റപ്പ്",
+      "routing": "റൂട്ടിംഗ്",
+      "byokConfigured": "BYOK-യിൽ കോൺഫിഗർ ചെയ്തു",
+      "noManagedKeyInstalled": "മാനേജ്ഡ് കീ ഇൻസ്റ്റാൾ ചെയ്തിട്ടില്ല",
+      "noManagedRouting": "മാനേജ്ഡ് റൂട്ടിംഗ് കോൺഫിഗർ ചെയ്തിട്ടില്ല",
+      "emptyTitle": "കോഡിംഗ് പ്ലാൻ വിശദാംശങ്ങളില്ല",
+      "emptyDescription": "ഈ കോഡിംഗ് പ്ലാൻ സബ്സ്ക്രിപ്ഷൻ ഇനി ലഭ്യമല്ല."
+    }
   },
   "ssh": {
     "title": "SSH",

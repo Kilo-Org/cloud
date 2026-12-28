@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -36,6 +37,7 @@ import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refr
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { selectInvoiceErrorVariant } from '@/lib/organization-invoice-error-variant';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { encodeRouteSegment } from '@/lib/route-params';
 import { useTRPC } from '@/lib/trpc';
 import { cn, parseTimestamp } from '@/lib/utils';
 
@@ -55,7 +57,8 @@ const STATUS_BADGE_TEXT_CLASS = {
   canceled: 'text-muted-foreground',
 } satisfies Record<CodingPlanDisplayStatus, string>;
 
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+type CodingPlanRowProps = Readonly<{ subscription: CodingPlanSubscription; onPress?: () => void }>;
+function CodingPlanRow({ subscription, onPress }: CodingPlanRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
@@ -75,9 +78,9 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const attentionKey = codingPlanAttentionNoteKey(status);
   const attentionNote = attentionKey === null ? null : t(attentionKey, { date: formattedDate });
   const title = `${subscription.providerName} ${subscription.planName}`;
-
+  const trailing = onPress === undefined ? undefined : ({ kind: 'chevron' } as const);
   return (
-    <RowFrame icon={Code}>
+    <RowFrame icon={Code} trailing={trailing} onPress={onPress}>
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -118,6 +121,7 @@ type CodingPlansListViewProps = Readonly<{
   onRetry: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  onOpenSubscription?: (subscription: CodingPlanSubscription) => void;
 }>;
 
 /**
@@ -136,6 +140,7 @@ export function CodingPlansListView({
   onRetry,
   refreshing,
   onRefresh,
+  onOpenSubscription,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
@@ -227,7 +232,16 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={
+                      onOpenSubscription &&
+                      (() => {
+                        onOpenSubscription(subscription);
+                      })
+                    }
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +250,16 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={
+                      onOpenSubscription &&
+                      (() => {
+                        onOpenSubscription(subscription);
+                      })
+                    }
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -261,6 +284,7 @@ export function CodingPlansListView({
 /** The personal Coding Plans subscription list, read through `codingPlans.listSubscriptions`. */
 export function CodingPlansScreen() {
   const { t } = useTranslation();
+  const router = useRouter();
   const trpc = useTRPC();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
@@ -289,6 +313,11 @@ export function CodingPlansScreen() {
       }}
       refreshing={refreshing}
       onRefresh={onRefresh}
+      onOpenSubscription={subscription => {
+        router.push(
+          `/(app)/(tabs)/(3_profile)/coding-plans/${encodeRouteSegment(subscription.id)}` as Href
+        );
+      }}
     />
   );
 }

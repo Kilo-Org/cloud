@@ -5239,7 +5239,30 @@
     "billingDateRenewsAt": "Diperpanjang pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda.",
+    "detail": {
+      "title": "Detail Paket Coding",
+      "price": "Harga",
+      "paymentSource": "Sumber pembayaran",
+      "currentQuota": "Kuota saat ini",
+      "quotaDescription": "Kuota yang dilaporkan penyedia untuk paket terkelola ini.",
+      "quotaUnavailable": "Kuota saat ini untuk sementara tidak tersedia.",
+      "quotaWindowHour": "jendela {{value}} jam",
+      "quotaWindowDay": "jendela {{value}} hari",
+      "quotaWindowWeek": "jendela {{value}} minggu",
+      "quotaWindowMonth": "jendela {{value}} bulan",
+      "quotaResetsAt": "Direset {{date}}",
+      "lowQuotaLabel": "Kuota rendah",
+      "lowQuota": "Kuota rendah: tersisa {{percent}}.",
+      "apiKeyConfiguration": "Konfigurasi kunci API",
+      "setup": "Penyiapan",
+      "routing": "Perutean",
+      "byokConfigured": "Dikonfigurasi di BYOK",
+      "noManagedKeyInstalled": "Tidak ada kunci terkelola yang terpasang",
+      "noManagedRouting": "Tidak ada perutean terkelola yang dikonfigurasi",
+      "emptyTitle": "Tidak Ada Detail Paket Coding",
+      "emptyDescription": "Langganan Paket Coding ini sudah tidak tersedia."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Hernu op",
     "attentionPastDue": "Betaling moet voor {{date}} herstel word.",
     "attentionPendingCancellation": "Toegang bly aktief tot {{date}}.",
-    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie."
+    "staleRefresh": "Kon nie jou Koderingsplanne verfris nie.",
+    "detail": {
+      "title": "Koderingsplan-besonderhede",
+      "price": "Prys",
+      "paymentSource": "Betaalbron",
+      "currentQuota": "Huidige kwota",
+      "quotaDescription": "Kwota wat deur die verskaffer gerapporteer word vir hierdie bestuurde plan.",
+      "quotaUnavailable": "Huidige kwota is tydelik nie beskikbaar nie.",
+      "quotaWindowHour": "{{value}}-uurvenster",
+      "quotaWindowDay": "{{value}}-dagvenster",
+      "quotaWindowWeek": "{{value}}-weekvenster",
+      "quotaWindowMonth": "{{value}}-maandvenster",
+      "quotaResetsAt": "Herstel {{date}}",
+      "lowQuotaLabel": "Lae kwota",
+      "lowQuota": "Lae kwota: {{percent}} oor.",
+      "apiKeyConfiguration": "API-sleutelkonfigurasie",
+      "setup": "Opstelling",
+      "routing": "Roetering",
+      "byokConfigured": "Gekonfigureer in BYOK",
+      "noManagedKeyInstalled": "Geen bestuurde sleutel geïnstalleer nie",
+      "noManagedRouting": "Geen bestuurde roetering gekonfigureer nie",
+      "emptyTitle": "Geen Koderingsplan-besonderhede nie",
+      "emptyDescription": "Hierdie Koderingsplan-intekening is nie meer beskikbaar nie."
+    }
   },
   "ssh": {
     "title": "SSH",

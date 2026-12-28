@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Yenilənir",
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
-    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı.",
+    "detail": {
+      "title": "Kodlaşdırma Planı təfərrüatları",
+      "price": "Qiymət",
+      "paymentSource": "Ödəniş mənbəyi",
+      "currentQuota": "Cari kvota",
+      "quotaDescription": "Bu idarə olunan plan üçün provayderin bildirdiyi kvota.",
+      "quotaUnavailable": "Cari kvota müvəqqəti olaraq əlçatan deyil.",
+      "quotaWindowHour": "{{value}} saatlıq pəncərə",
+      "quotaWindowDay": "{{value}} günlük pəncərə",
+      "quotaWindowWeek": "{{value}} həftəlik pəncərə",
+      "quotaWindowMonth": "{{value}} aylıq pəncərə",
+      "quotaResetsAt": "{{date}} tarixində sıfırlanır",
+      "lowQuotaLabel": "Aşağı kvota",
+      "lowQuota": "Aşağı kvota: {{percent}} qalır.",
+      "apiKeyConfiguration": "API açarı konfiqurasiyası",
+      "setup": "Qurulum",
+      "routing": "Marşrutlaşdırma",
+      "byokConfigured": "BYOK-da konfiqurasiya edilib",
+      "noManagedKeyInstalled": "İdarə olunan açar quraşdırılmayıb",
+      "noManagedRouting": "İdarə olunan marşrutlaşdırma konfiqurasiya edilməyib",
+      "emptyTitle": "Kodlaşdırma Planı təfərrüatı yoxdur",
+      "emptyDescription": "Bu Kodlaşdırma Planı abunəliyi artıq əlçatan deyil."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Ka whakahou i",
     "attentionPastDue": "Me whakaora te utu i mua i te {{date}}.",
     "attentionPendingCancellation": "Ka hohe tonu te uru tae atu ki te {{date}}.",
-    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere."
+    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere.",
+    "detail": {
+      "title": "Ngā taipitopito Mahere Waehere",
+      "price": "Utu",
+      "paymentSource": "Pūtake utu",
+      "currentQuota": "Kuota o nāianei",
+      "quotaDescription": "Te kuota i pūrongohia e te kaiwhakarato mō tēnei mahere e whakahaeretia ana.",
+      "quotaUnavailable": "Kāore te kuota o nāianei e wātea mō tētahi wā.",
+      "quotaWindowHour": "Matapihi {{value}} haora",
+      "quotaWindowDay": "Matapihi {{value}} rā",
+      "quotaWindowWeek": "Matapihi {{value}} wiki",
+      "quotaWindowMonth": "Matapihi {{value}} marama",
+      "quotaResetsAt": "Ka whakahou anō i {{date}}",
+      "lowQuotaLabel": "Kuota iti",
+      "lowQuota": "Kuota iti: {{percent}} e toe ana.",
+      "apiKeyConfiguration": "Whirihoranga kī API",
+      "setup": "Whakatūnga",
+      "routing": "Ararere",
+      "byokConfigured": "Kua whirihorahia i BYOK",
+      "noManagedKeyInstalled": "Kāore he kī whakahaere kua tāutahia",
+      "noManagedRouting": "Kāore he ararere whakahaere kua whirihorahia",
+      "emptyTitle": "Kāore he taipitopito Mahere Waehere",
+      "emptyDescription": "Kāore e wātea ana tēnei ohaurunga Mahere Waehere."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "नूतनीकरण दिनांक",
     "attentionPastDue": "{{date}} च्या आधी पेमेंट वसुली आवश्यक आहे.",
     "attentionPendingCancellation": "{{date}} पर्यंत प्रवेश सक्रिय राहील.",
-    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत."
+    "staleRefresh": "तुमचे कोडिंग प्लॅन्स रिफ्रेश करता आले नाहीत.",
+    "detail": {
+      "title": "कोडिंग प्लॅन तपशील",
+      "price": "किंमत",
+      "paymentSource": "पेमेंट स्रोत",
+      "currentQuota": "सध्याचा कोटा",
+      "quotaDescription": "या व्यवस्थापित प्लॅनसाठी प्रदात्याने नोंदवलेला कोटा.",
+      "quotaUnavailable": "सध्याचा कोटा तात्पुरता उपलब्ध नाही.",
+      "quotaWindowHour": "{{value}}-तासांची विंडो",
+      "quotaWindowDay": "{{value}}-दिवसांची विंडो",
+      "quotaWindowWeek": "{{value}}-आठवड्यांची विंडो",
+      "quotaWindowMonth": "{{value}}-महिन्यांची विंडो",
+      "quotaResetsAt": "{{date}} रोजी रीसेट होते",
+      "lowQuotaLabel": "कमी कोटा",
+      "lowQuota": "कमी कोटा: {{percent}} शिल्लक.",
+      "apiKeyConfiguration": "API की कॉन्फिगरेशन",
+      "setup": "सेटअप",
+      "routing": "राउटिंग",
+      "byokConfigured": "BYOK मध्ये कॉन्फिगर केलेले",
+      "noManagedKeyInstalled": "कोणतीही व्यवस्थापित की इन्स्टॉल केलेली नाही",
+      "noManagedRouting": "कोणतेही व्यवस्थापित राउटिंग कॉन्फिगर केलेले नाही",
+      "emptyTitle": "कोडिंग प्लॅन तपशील नाहीत",
+      "emptyDescription": "ही कोडिंग प्लॅन सदस्यता आता उपलब्ध नाही."
+    }
   },
   "ssh": {
     "title": "SSH",

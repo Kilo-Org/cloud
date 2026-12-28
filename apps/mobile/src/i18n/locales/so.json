@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Wuu cusboonaysiin doonaa",
     "attentionPastDue": "Lacag-bixinta waa in dib loo soo celiyaa ka hor {{date}}.",
     "attentionPendingCancellation": "Helitaanku wuu sii firfircoon yahay ilaa {{date}}.",
-    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta."
+    "staleRefresh": "Lama cusboonaysiin karin Qorshayaashaada Koodhaynta.",
+    "detail": {
+      "title": "Faahfaahinta Qorshaha Koodhaynta",
+      "price": "Qiimaha",
+      "paymentSource": "Isha lacag-bixinta",
+      "currentQuota": "Qoontada hadda",
+      "quotaDescription": "Qoontada uu bixiyuhu soo sheegay ee qorshahan la maamulayo.",
+      "quotaUnavailable": "Qoontada hadda si ku-meel-gaar ah looma heli karo.",
+      "quotaWindowHour": "Dariishadda {{value}} saacadood",
+      "quotaWindowDay": "Dariishadda {{value}} maalmood",
+      "quotaWindowWeek": "Dariishadda {{value}} toddobaad",
+      "quotaWindowMonth": "Dariishadda {{value}} bilood",
+      "quotaResetsAt": "Dib ayuu u bilaabmayaa {{date}}",
+      "lowQuotaLabel": "Qoonto yar",
+      "lowQuota": "Qoonto yar: {{percent}} ayaa hadhay.",
+      "apiKeyConfiguration": "Habaynta furaha API",
+      "setup": "Dejinta",
+      "routing": "Wado-u-marin",
+      "byokConfigured": "Lagu habeeyay BYOK",
+      "noManagedKeyInstalled": "Furaha la maamulo lama rakibin",
+      "noManagedRouting": "Wado-u-marin la maamulo lama habeeyin",
+      "emptyTitle": "Faahfaahin Qorshaha Koodhaynta ma jiraan",
+      "emptyDescription": "Is-diiwaangelinta Qorshahan Koodhaynta hadda lama heli karo."
+    }
   },
   "ssh": {
     "title": "SSH",

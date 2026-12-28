@@ -5234,7 +5234,30 @@
     "billingDateRenewsAt": "갱신일",
     "attentionPastDue": "{{date}} 전에 결제를 복구해야 합니다.",
     "attentionPendingCancellation": "{{date}}까지 액세스가 유지됩니다.",
-    "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다."
+    "staleRefresh": "코딩 플랜을 새로고침하지 못했습니다.",
+    "detail": {
+      "title": "코딩 플랜 상세",
+      "price": "가격",
+      "paymentSource": "결제 수단",
+      "currentQuota": "현재 할당량",
+      "quotaDescription": "이 관리형 플랜에 대해 제공자가 보고한 할당량입니다.",
+      "quotaUnavailable": "현재 할당량을 일시적으로 사용할 수 없습니다.",
+      "quotaWindowHour": "{{value}}시간 창",
+      "quotaWindowDay": "{{value}}일 창",
+      "quotaWindowWeek": "{{value}}주 창",
+      "quotaWindowMonth": "{{value}}개월 창",
+      "quotaResetsAt": "{{date}}에 초기화",
+      "lowQuotaLabel": "할당량 부족",
+      "lowQuota": "할당량 부족: {{percent}} 남음.",
+      "apiKeyConfiguration": "API 키 구성",
+      "setup": "설정",
+      "routing": "라우팅",
+      "byokConfigured": "BYOK에 구성됨",
+      "noManagedKeyInstalled": "설치된 관리 키 없음",
+      "noManagedRouting": "구성된 관리 라우팅 없음",
+      "emptyTitle": "코딩 플랜 상세 없음",
+      "emptyDescription": "이 코딩 플랜 구독은 더 이상 사용할 수 없습니다."
+    }
   },
   "ssh": {
     "title": "SSH",

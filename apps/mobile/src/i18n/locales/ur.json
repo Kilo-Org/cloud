@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "تجدید کی تاریخ",
     "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
     "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
-    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔",
+    "detail": {
+      "title": "کوڈنگ پلان کی تفصیلات",
+      "price": "قیمت",
+      "paymentSource": "ادائیگی کا ذریعہ",
+      "currentQuota": "موجودہ کوٹہ",
+      "quotaDescription": "اس مینیجڈ پلان کے لیے پرووائیڈر کی رپورٹ کردہ کوٹہ۔",
+      "quotaUnavailable": "موجودہ کوٹہ عارضی طور پر دستیاب نہیں ہے۔",
+      "quotaWindowHour": "{{value}} گھنٹے کی ونڈو",
+      "quotaWindowDay": "{{value}} دن کی ونڈو",
+      "quotaWindowWeek": "{{value}} ہفتے کی ونڈو",
+      "quotaWindowMonth": "{{value}} ماہ کی ونڈو",
+      "quotaResetsAt": "{{date}} کو ری سیٹ ہوگا",
+      "lowQuotaLabel": "کم کوٹہ",
+      "lowQuota": "کم کوٹہ: {{percent}} باقی۔",
+      "apiKeyConfiguration": "API key کنفیگریشن",
+      "setup": "سیٹ اپ",
+      "routing": "روٹنگ",
+      "byokConfigured": "BYOK میں کنفیگر شدہ",
+      "noManagedKeyInstalled": "کوئی مینیجڈ کلید انسٹال نہیں",
+      "noManagedRouting": "کوئی مینیجڈ روٹنگ کنفیگر نہیں",
+      "emptyTitle": "کوڈنگ پلان کی کوئی تفصیلات نہیں",
+      "emptyDescription": "یہ کوڈنگ پلان سبسکرپشن اب دستیاب نہیں ہے۔"
+    }
   },
   "ssh": {
     "title": "SSH",

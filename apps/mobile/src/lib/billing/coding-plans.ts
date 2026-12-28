@@ -13,6 +13,16 @@ import { parseTimestamp } from '@/lib/utils';
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
 
+/** One provider-reported quota window returned by `codingPlans.getUsage`. */
+export type CodingPlanQuotaWindow =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getUsage']['subscription']['windows'][number];
+
+type CodingPlanBillingHistoryEntry =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory']['entries'][number];
+
+/** One credit billing-history entry returned by `codingPlans.getBillingHistory`. */
+export type CodingPlanBillingEntry = Extract<CodingPlanBillingHistoryEntry, { kind: 'credits' }>;
+
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
 /** The badge shown for a subscription: an active plan set to cancel reads as cancelling. */
@@ -56,6 +66,26 @@ export function codingPlanAttentionNoteKey(
     return 'codingPlans.attentionPendingCancellation';
   }
   return null;
+}
+
+const LOW_REMAINING_PERCENT_THRESHOLD = 10;
+
+/** Whether a provider-reported quota window is at or below the low-quota threshold. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_REMAINING_PERCENT_THRESHOLD;
+}
+
+const QUOTA_PERIOD_WINDOW_KEYS = {
+  hour: 'codingPlans.detail.quotaWindowHour',
+  day: 'codingPlans.detail.quotaWindowDay',
+  week: 'codingPlans.detail.quotaWindowWeek',
+  month: 'codingPlans.detail.quotaWindowMonth',
+} satisfies Record<CodingPlanQuotaWindow['period']['unit'], string>;
+
+export function codingPlanQuotaPeriodWindowKey(
+  unit: CodingPlanQuotaWindow['period']['unit']
+): string {
+  return QUOTA_PERIOD_WINDOW_KEYS[unit];
 }
 
 const LIVE_STATUS_RANK = {
@@ -153,4 +183,111 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+/** The detail screen's one content state: loading, error, empty, or the subscription. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'detail'; readonly subscription: CodingPlanSubscription };
+
+/** Derive the detail's visible state from the `getSubscriptionDetail` read. */
+export function deriveCodingPlanDetailState({
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanSubscription | null | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (isError) {
+    return { kind: 'error' };
+  }
+  if (data == null) {
+    return { kind: 'empty' };
+  }
+  return { kind: 'detail', subscription: data };
+}
+
+/** The quota section's state: loading, an inline error, or the provider's windows. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error'; readonly retryable: boolean }
+  | { readonly kind: 'ready'; readonly windows: readonly CodingPlanQuotaWindow[] };
+
+/** Derive the quota section's state from the `getUsage` read. */
+export function deriveCodingPlanUsageState({
+  isPending,
+  isError,
+  retryable,
+  windows,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  retryable: boolean;
+  windows: readonly CodingPlanQuotaWindow[] | undefined;
+}>): CodingPlanUsageState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (isError) {
+    return { kind: 'error', retryable };
+  }
+  return { kind: 'ready', windows: windows ?? [] };
+}
+
+/** The billing-history section's state, independent of the plan detail read. */
+export type CodingPlanBillingHistoryState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error'; readonly retryable: boolean }
+  | { readonly kind: 'empty' }
+  | {
+      readonly kind: 'entries';
+      readonly entries: readonly CodingPlanBillingEntry[];
+      readonly hasMore: boolean;
+      readonly loadingMore: boolean;
+      readonly loadMoreError: boolean;
+      readonly retryable: boolean;
+    };
+
+/** Derive the billing-history section's state from the paged read. */
+export function deriveCodingPlanBillingHistoryState({
+  isPending,
+  isError,
+  isFetchNextPageError,
+  isFetchingNextPage,
+  hasNextPage,
+  entries,
+  retryable,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  isFetchNextPageError: boolean;
+  isFetchingNextPage: boolean;
+  hasNextPage: boolean;
+  entries: readonly CodingPlanBillingEntry[];
+  retryable: boolean;
+}>): CodingPlanBillingHistoryState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (isError && entries.length === 0) {
+    return { kind: 'error', retryable };
+  }
+  if (entries.length === 0) {
+    return { kind: 'empty' };
+  }
+  return {
+    kind: 'entries',
+    entries,
+    hasMore: hasNextPage,
+    loadingMore: isFetchingNextPage,
+    loadMoreError: isFetchNextPageError,
+    retryable,
+  };
 }

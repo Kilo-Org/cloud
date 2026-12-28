@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Berritzen da",
     "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
     "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
-    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu.",
+    "detail": {
+      "title": "Kodeketa-planaren xehetasunak",
+      "price": "Prezioa",
+      "paymentSource": "Ordainketa-iturria",
+      "currentQuota": "Uneko kuota",
+      "quotaDescription": "Plan kudeatu honetarako hornitzaileak jakinarazitako kuota.",
+      "quotaUnavailable": "Uneko kuota aldi baterako ez dago eskuragarri.",
+      "quotaWindowHour": "{{value}} orduko leihoa",
+      "quotaWindowDay": "{{value}} eguneko leihoa",
+      "quotaWindowWeek": "{{value}} asteko leihoa",
+      "quotaWindowMonth": "{{value}} hilabeteko leihoa",
+      "quotaResetsAt": "{{date}}(e)an berrezartzen da",
+      "lowQuotaLabel": "Kuota baxua",
+      "lowQuota": "Kuota baxua: {{percent}} geratzen da.",
+      "apiKeyConfiguration": "API gakoaren konfigurazioa",
+      "setup": "Ezarpena",
+      "routing": "Bideratzea",
+      "byokConfigured": "BYOK-en konfiguratuta",
+      "noManagedKeyInstalled": "Ez dago gako kudeaturik instalatuta",
+      "noManagedRouting": "Ez dago bideratze kudeaturik konfiguratuta",
+      "emptyTitle": "Ez dago Kodeketa-planaren xehetasunik",
+      "emptyDescription": "Kodeketa-plan honen harpidetza ez dago jada erabilgarri."
+    }
   },
   "ssh": {
     "title": "SSH",

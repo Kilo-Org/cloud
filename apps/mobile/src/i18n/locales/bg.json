@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Подновява се на",
     "attentionPastDue": "Необходимо е възстановяване на плащането преди {{date}}.",
     "attentionPendingCancellation": "Достъпът остава активен до {{date}}.",
-    "staleRefresh": "Не успяхме да обновим плановете ви за програмиране."
+    "staleRefresh": "Не успяхме да обновим плановете ви за програмиране.",
+    "detail": {
+      "title": "Подробности за плана за програмиране",
+      "price": "Цена",
+      "paymentSource": "Източник на плащане",
+      "currentQuota": "Текуща квота",
+      "quotaDescription": "Квота, отчетена от доставчика, за този управляван план.",
+      "quotaUnavailable": "Текущата квота временно не е налична.",
+      "quotaWindowHour": "{{value}}-часов прозорец",
+      "quotaWindowDay": "{{value}}-дневен прозорец",
+      "quotaWindowWeek": "{{value}}-седмичен прозорец",
+      "quotaWindowMonth": "{{value}}-месечен прозорец",
+      "quotaResetsAt": "Нулира се на {{date}}",
+      "lowQuotaLabel": "Ниска квота",
+      "lowQuota": "Ниска квота: остават {{percent}}.",
+      "apiKeyConfiguration": "Конфигурация на API ключ",
+      "setup": "Настройка",
+      "routing": "Маршрутизация",
+      "byokConfigured": "Конфигуриран в BYOK",
+      "noManagedKeyInstalled": "Не е инсталиран управляван ключ",
+      "noManagedRouting": "Не е конфигурирана управлявана маршрутизация",
+      "emptyTitle": "Няма подробности за плана за програмиране",
+      "emptyDescription": "Този абонамент за план за програмиране вече не е наличен."
+    }
   },
   "ssh": {
     "title": "SSH",

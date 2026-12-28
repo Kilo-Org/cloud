@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Uusiutuu",
     "attentionPastDue": "Maksun on oltava kunnossa ennen {{date}}.",
     "attentionPendingCancellation": "Käyttöoikeus pysyy aktiivisena {{date}} asti.",
-    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui."
+    "staleRefresh": "Koodaussuunnitelmiesi päivittäminen epäonnistui.",
+    "detail": {
+      "title": "Koodaussuunnitelman tiedot",
+      "price": "Hinta",
+      "paymentSource": "Maksulähde",
+      "currentQuota": "Nykyinen kiintiö",
+      "quotaDescription": "Palveluntarjoajan ilmoittama kiintiö tälle hallinnoidulle suunnitelmalle.",
+      "quotaUnavailable": "Nykyinen kiintiö ei ole tilapäisesti saatavilla.",
+      "quotaWindowHour": "{{value}} tunnin ikkuna",
+      "quotaWindowDay": "{{value}} päivän ikkuna",
+      "quotaWindowWeek": "{{value}} viikon ikkuna",
+      "quotaWindowMonth": "{{value}} kuukauden ikkuna",
+      "quotaResetsAt": "Nollautuu {{date}}",
+      "lowQuotaLabel": "Alhainen kiintiö",
+      "lowQuota": "Alhainen kiintiö: {{percent}} jäljellä.",
+      "apiKeyConfiguration": "API-avaimen määritys",
+      "setup": "Käyttöönotto",
+      "routing": "Reititys",
+      "byokConfigured": "Määritetty BYOKissa",
+      "noManagedKeyInstalled": "Hallinnoitua avainta ei ole asennettu",
+      "noManagedRouting": "Hallinnoitua reititystä ei ole määritetty",
+      "emptyTitle": "Ei Koodaussuunnitelman tietoja",
+      "emptyDescription": "Tämä Koodaussuunnitelman tilaus ei ole enää saatavilla."
+    }
   },
   "ssh": {
     "title": "SSH",

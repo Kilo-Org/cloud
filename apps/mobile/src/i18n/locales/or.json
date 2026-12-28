@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "ନବୀକରଣ ତାରିଖ",
     "attentionPastDue": "{{date}} ପୂର୍ବରୁ ଦେୟ ପୁନରୁଦ୍ଧାର ଆବଶ୍ୟକ।",
     "attentionPendingCancellation": "{{date}} ପର୍ଯ୍ୟନ୍ତ ପ୍ରବେଶ ସକ୍ରିୟ ରହିବ।",
-    "staleRefresh": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକୁ ରିଫ୍ରେସ୍ କରାଯାଇପାରିଲା ନାହିଁ।"
+    "staleRefresh": "ଆପଣଙ୍କ କୋଡିଂ ଯୋଜନାଗୁଡ଼ିକୁ ରିଫ୍ରେସ୍ କରାଯାଇପାରିଲା ନାହିଁ।",
+    "detail": {
+      "title": "କୋଡିଂ ଯୋଜନା ବିବରଣୀ",
+      "price": "ମୂଲ୍ୟ",
+      "paymentSource": "ଦେୟ ଉତ୍ସ",
+      "currentQuota": "ବର୍ତ୍ତମାନ କୋଟା",
+      "quotaDescription": "ଏହି ପରିଚାଳିତ ଯୋଜନା ପାଇଁ ପ୍ରୋଭାଇଡର୍ ଦ୍ୱାରା ରିପୋର୍ଟ କରାଯାଇଥିବା କୋଟା।",
+      "quotaUnavailable": "ବର୍ତ୍ତମାନ କୋଟା ସାମୟିକ ଭାବରେ ଉପଲବ୍ଧ ନାହିଁ।",
+      "quotaWindowHour": "{{value}}-ଘଣ୍ଟା ୱିଣ୍ଡୋ",
+      "quotaWindowDay": "{{value}}-ଦିନ ୱିଣ୍ଡୋ",
+      "quotaWindowWeek": "{{value}}-ସପ୍ତାହ ୱିଣ୍ଡୋ",
+      "quotaWindowMonth": "{{value}}-ମାସ ୱିଣ୍ଡୋ",
+      "quotaResetsAt": "{{date}} ରେ ରିସେଟ୍ ହୁଏ",
+      "lowQuotaLabel": "କମ୍ କୋଟା",
+      "lowQuota": "କମ୍ କୋଟା: {{percent}} ବାକି ଅଛି।",
+      "apiKeyConfiguration": "API କି ବିନ୍ୟାସ",
+      "setup": "ସେଟଅପ୍",
+      "routing": "ରାଉଟିଂ",
+      "byokConfigured": "BYOK ରେ ବିନ୍ୟାସିତ",
+      "noManagedKeyInstalled": "କୌଣସି ପରିଚାଳିତ କି ସ୍ଥାପିତ ନାହିଁ",
+      "noManagedRouting": "କୌଣସି ପରିଚାଳିତ ରାଉଟିଂ ବିନ୍ୟାସିତ ନାହିଁ",
+      "emptyTitle": "କୋଡିଂ ଯୋଜନା ବିବରଣୀ ନାହିଁ",
+      "emptyDescription": "ଏହି କୋଡିଂ ଯୋଜନା ସବସ୍କ୍ରିପସନ୍ ଆଉ ଉପଲବ୍ଧ ନାହିଁ।"
+    }
   },
   "ssh": {
     "title": "SSH",

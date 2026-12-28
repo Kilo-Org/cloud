@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "تمدید در",
     "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
     "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
-    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد.",
+    "detail": {
+      "title": "جزئیات طرح کدنویسی",
+      "price": "قیمت",
+      "paymentSource": "منبع پرداخت",
+      "currentQuota": "سهمیه فعلی",
+      "quotaDescription": "سهمیه گزارش‌شده توسط ارائه‌دهنده برای این طرح مدیریت‌شده.",
+      "quotaUnavailable": "سهمیه فعلی موقتاً در دسترس نیست.",
+      "quotaWindowHour": "پنجرهٔ {{value}} ساعته",
+      "quotaWindowDay": "پنجرهٔ {{value}} روزه",
+      "quotaWindowWeek": "پنجرهٔ {{value}} هفته‌ای",
+      "quotaWindowMonth": "پنجرهٔ {{value}} ماهه",
+      "quotaResetsAt": "بازنشانی در {{date}}",
+      "lowQuotaLabel": "سهمیه کم",
+      "lowQuota": "سهمیه کم: {{percent}} باقی مانده.",
+      "apiKeyConfiguration": "پیکربندی کلید API",
+      "setup": "راه‌اندازی",
+      "routing": "مسیریابی",
+      "byokConfigured": "در BYOK پیکربندی شده",
+      "noManagedKeyInstalled": "هیچ کلید مدیریت‌شده‌ای نصب نشده است",
+      "noManagedRouting": "هیچ مسیریابی مدیریت‌شده‌ای پیکربندی نشده است",
+      "emptyTitle": "جزئیات طرح کدنویسی وجود ندارد",
+      "emptyDescription": "این اشتراک طرح کدنویسی دیگر در دسترس نیست."
+    }
   },
   "ssh": {
     "title": "SSH",

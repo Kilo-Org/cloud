@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "د تجدید نېټه",
     "attentionPastDue": "د {{date}} څخه مخکې د تادیې بیا ترلاسه کول اړین دي.",
     "attentionPendingCancellation": "لاسرسی تر {{date}} پورې فعال پاتې کیږي.",
-    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول."
+    "staleRefresh": "ستاسو د کوډ کولو پلانونه تازه نه شول.",
+    "detail": {
+      "title": "د کوډ کولو پلان جزیات",
+      "price": "بیه",
+      "paymentSource": "د تادیې سرچینه",
+      "currentQuota": "اوسنی کوټا",
+      "quotaDescription": "د دې مدیریت شوي پلان لپاره د عرضه کوونکي لخوا راپور شوی کوټا.",
+      "quotaUnavailable": "اوسنی کوټا په لنډمهاله توګه شتون نلري.",
+      "quotaWindowHour": "{{value}} ساعته کړکۍ",
+      "quotaWindowDay": "{{value}} ورځې کړکۍ",
+      "quotaWindowWeek": "{{value}} اونۍ کړکۍ",
+      "quotaWindowMonth": "{{value}} میاشتې کړکۍ",
+      "quotaResetsAt": "بیا تنظیمېږي {{date}}",
+      "lowQuotaLabel": "کمه کوټا",
+      "lowQuota": "کمه کوټا: {{percent}} پاتې.",
+      "apiKeyConfiguration": "د API کیلي تنظیم",
+      "setup": "ترتیب",
+      "routing": "روټینګ",
+      "byokConfigured": "په BYOK کې تنظیم شوی",
+      "noManagedKeyInstalled": "هیڅ مدیریت شوې کیلي نصب نه ده شوې",
+      "noManagedRouting": "هیڅ مدیریت شوی روټینګ تنظیم نه دی شوی",
+      "emptyTitle": "د کوډ کولو پلان جزیات نشته",
+      "emptyDescription": "دا د کوډ کولو پلان ګډون نور شتون نلري."
+    }
   },
   "ssh": {
     "title": "SSH",

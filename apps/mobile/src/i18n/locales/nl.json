@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Wordt verlengd op",
     "attentionPastDue": "Betaling moet vóór {{date}} worden hersteld.",
     "attentionPendingCancellation": "Toegang blijft actief tot en met {{date}}.",
-    "staleRefresh": "Kon je Codingplannen niet vernieuwen."
+    "staleRefresh": "Kon je Codingplannen niet vernieuwen.",
+    "detail": {
+      "title": "Details van Codingplan",
+      "price": "Prijs",
+      "paymentSource": "Betaalbron",
+      "currentQuota": "Huidig quotum",
+      "quotaDescription": "Door de provider gerapporteerd quotum voor dit beheerde plan.",
+      "quotaUnavailable": "Huidig quotum is tijdelijk niet beschikbaar.",
+      "quotaWindowHour": "{{value}}-uurvenster",
+      "quotaWindowDay": "{{value}}-dagvenster",
+      "quotaWindowWeek": "{{value}}-weekvenster",
+      "quotaWindowMonth": "{{value}}-maandvenster",
+      "quotaResetsAt": "Wordt gereset op {{date}}",
+      "lowQuotaLabel": "Laag quotum",
+      "lowQuota": "Laag quotum: nog {{percent}} over.",
+      "apiKeyConfiguration": "API-sleutelconfiguratie",
+      "setup": "Instellen",
+      "routing": "Routering",
+      "byokConfigured": "Geconfigureerd in BYOK",
+      "noManagedKeyInstalled": "Geen beheerde sleutel geïnstalleerd",
+      "noManagedRouting": "Geen beheerde routering geconfigureerd",
+      "emptyTitle": "Geen Codingplan-details",
+      "emptyDescription": "Dit Codingplan-abonnement is niet meer beschikbaar."
+    }
   },
   "ssh": {
     "title": "SSH",

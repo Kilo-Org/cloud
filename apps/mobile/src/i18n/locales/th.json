@@ -5237,7 +5237,30 @@
     "billingDateRenewsAt": "ต่ออายุเมื่อ",
     "attentionPastDue": "ต้องชำระเงินให้เรียบร้อยก่อน {{date}}",
     "attentionPendingCancellation": "สิทธิ์การเข้าถึงยังใช้งานได้จนถึง {{date}}",
-    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้"
+    "staleRefresh": "ไม่สามารถรีเฟรชแผนการเขียนโค้ดของคุณได้",
+    "detail": {
+      "title": "รายละเอียดแผนการเขียนโค้ด",
+      "price": "ราคา",
+      "paymentSource": "แหล่งที่มาของการชำระเงิน",
+      "currentQuota": "โควตาปัจจุบัน",
+      "quotaDescription": "โควตาที่ผู้ให้บริการรายงานสำหรับแผนที่มีการจัดการนี้",
+      "quotaUnavailable": "โควตาปัจจุบันไม่พร้อมใช้งานชั่วคราว",
+      "quotaWindowHour": "รอบ {{value}} ชั่วโมง",
+      "quotaWindowDay": "รอบ {{value}} วัน",
+      "quotaWindowWeek": "รอบ {{value}} สัปดาห์",
+      "quotaWindowMonth": "รอบ {{value}} เดือน",
+      "quotaResetsAt": "รีเซ็ตเมื่อ {{date}}",
+      "lowQuotaLabel": "โควตาต่ำ",
+      "lowQuota": "โควตาต่ำ: เหลือ {{percent}}.",
+      "apiKeyConfiguration": "การกำหนดค่าคีย์ API",
+      "setup": "การตั้งค่า",
+      "routing": "การกำหนดเส้นทาง",
+      "byokConfigured": "กำหนดค่าใน BYOK",
+      "noManagedKeyInstalled": "ไม่ได้ติดตั้งคีย์ที่มีการจัดการ",
+      "noManagedRouting": "ไม่มีการกำหนดเส้นทางที่มีการจัดการ",
+      "emptyTitle": "ไม่มีรายละเอียดแผนการเขียนโค้ด",
+      "emptyDescription": "การสมัครใช้แผนการเขียนโค้ดนี้ไม่พร้อมใช้งานแล้ว"
+    }
   },
   "ssh": {
     "title": "SSH",

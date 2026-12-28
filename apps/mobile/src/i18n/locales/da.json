@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Fornyes den",
     "attentionPastDue": "Betaling skal genoprettes før {{date}}.",
     "attentionPendingCancellation": "Adgangen er fortsat aktiv indtil {{date}}.",
-    "staleRefresh": "Kunne ikke opdatere dine kodeplaner."
+    "staleRefresh": "Kunne ikke opdatere dine kodeplaner.",
+    "detail": {
+      "title": "Detaljer om kodeplan",
+      "price": "Pris",
+      "paymentSource": "Betalingskilde",
+      "currentQuota": "Aktuel kvote",
+      "quotaDescription": "Kvoten, som udbyderen har rapporteret, for denne administrerede plan.",
+      "quotaUnavailable": "Den aktuelle kvote er midlertidigt utilgængelig.",
+      "quotaWindowHour": "{{value}}-timers vindue",
+      "quotaWindowDay": "{{value}}-dages vindue",
+      "quotaWindowWeek": "{{value}}-ugers vindue",
+      "quotaWindowMonth": "{{value}}-måneders vindue",
+      "quotaResetsAt": "Nulstilles {{date}}",
+      "lowQuotaLabel": "Lav kvote",
+      "lowQuota": "Lav kvote: {{percent}} tilbage.",
+      "apiKeyConfiguration": "API-nøglekonfiguration",
+      "setup": "Opsætning",
+      "routing": "Routing",
+      "byokConfigured": "Konfigureret i BYOK",
+      "noManagedKeyInstalled": "Ingen administreret nøgle installeret",
+      "noManagedRouting": "Ingen administreret routing konfigureret",
+      "emptyTitle": "Ingen kodeplandetaljer",
+      "emptyDescription": "Dette kodeplanabonnement er ikke længere tilgængeligt."
+    }
   },
   "ssh": {
     "title": "SSH",

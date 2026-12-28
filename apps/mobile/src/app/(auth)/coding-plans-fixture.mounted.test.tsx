@@ -9,6 +9,7 @@ const params = vi.hoisted((): { state?: string | string[] } => ({}));
 vi.mock('expo-router', () => ({
   Redirect: 'Redirect',
   useLocalSearchParams: () => params,
+  useRouter: () => ({ push: vi.fn() }),
 }));
 
 vi.mock('react-native', () => ({

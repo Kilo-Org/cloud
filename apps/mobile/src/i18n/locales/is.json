@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Endurnýjast",
     "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
     "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
-    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar.",
+    "detail": {
+      "title": "Upplýsingar um kóðunaráætlun",
+      "price": "Verð",
+      "paymentSource": "Greiðsluheimild",
+      "currentQuota": "Núverandi kvóti",
+      "quotaDescription": "Kvóti tilkynntur af þjónustuveitanda fyrir þessa stýrðu áætlun.",
+      "quotaUnavailable": "Núverandi kvóti er tímabundið ekki tiltækur.",
+      "quotaWindowHour": "{{value}} klukkustunda gluggi",
+      "quotaWindowDay": "{{value}} daga gluggi",
+      "quotaWindowWeek": "{{value}} vikna gluggi",
+      "quotaWindowMonth": "{{value}} mánaða gluggi",
+      "quotaResetsAt": "Endurstillist {{date}}",
+      "lowQuotaLabel": "Lágur kvóti",
+      "lowQuota": "Lágur kvóti: {{percent}} eftir.",
+      "apiKeyConfiguration": "Stilling API-lykils",
+      "setup": "Uppsetning",
+      "routing": "Leiðsla",
+      "byokConfigured": "Stillt í BYOK",
+      "noManagedKeyInstalled": "Enginn stýrður lykill uppsettur",
+      "noManagedRouting": "Engin stýrð leiðsla stillt",
+      "emptyTitle": "Engar upplýsingar um kóðunaráætlun",
+      "emptyDescription": "Þessi áskrift að kóðunaráætlun er ekki lengur tiltæk."
+    }
   },
   "ssh": {
     "title": "SSH",

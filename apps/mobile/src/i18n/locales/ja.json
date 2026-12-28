@@ -5236,7 +5236,30 @@
     "billingDateRenewsAt": "更新日",
     "attentionPastDue": "{{date}} までに未払い分のお支払いが必要です。",
     "attentionPendingCancellation": "{{date}} までアクセスは有効です。",
-    "staleRefresh": "コーディングプランを更新できませんでした。"
+    "staleRefresh": "コーディングプランを更新できませんでした。",
+    "detail": {
+      "title": "コーディングプランの詳細",
+      "price": "料金",
+      "paymentSource": "支払元",
+      "currentQuota": "現在のクォータ",
+      "quotaDescription": "このマネージドプランのプロバイダー報告クォータ。",
+      "quotaUnavailable": "現在のクォータは一時的に利用できません。",
+      "quotaWindowHour": "{{value}}時間のウィンドウ",
+      "quotaWindowDay": "{{value}}日間のウィンドウ",
+      "quotaWindowWeek": "{{value}}週間のウィンドウ",
+      "quotaWindowMonth": "{{value}}か月間のウィンドウ",
+      "quotaResetsAt": "{{date}} にリセット",
+      "lowQuotaLabel": "クォータ残量少",
+      "lowQuota": "クォータ残量少: 残り {{percent}}。",
+      "apiKeyConfiguration": "API キーの設定",
+      "setup": "セットアップ",
+      "routing": "ルーティング",
+      "byokConfigured": "BYOK で設定済み",
+      "noManagedKeyInstalled": "マネージドキーがインストールされていません",
+      "noManagedRouting": "マネージドルーティングは設定されていません",
+      "emptyTitle": "コーディングプランの詳細はありません",
+      "emptyDescription": "このコーディングプランのサブスクリプションは利用できなくなっています。"
+    }
   },
   "ssh": {
     "title": "SSH",

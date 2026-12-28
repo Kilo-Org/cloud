@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "नवीकरण हुने मिति",
     "attentionPastDue": "{{date}} अघि भुक्तानी पुनःप्राप्ति आवश्यक छ।",
     "attentionPendingCancellation": "{{date}} सम्म पहुँच सक्रिय रहनेछ।",
-    "staleRefresh": "तपाईंका कोडिङ प्लानहरू रिफ्रेस गर्न सकिएन।"
+    "staleRefresh": "तपाईंका कोडिङ प्लानहरू रिफ्रेस गर्न सकिएन।",
+    "detail": {
+      "title": "कोडिङ प्लान विवरण",
+      "price": "मूल्य",
+      "paymentSource": "भुक्तानी स्रोत",
+      "currentQuota": "हालको कोटा",
+      "quotaDescription": "यस व्यवस्थापित प्लानका लागि प्रदायकद्वारा रिपोर्ट गरिएको कोटा।",
+      "quotaUnavailable": "हालको कोटा अस्थायी रूपमा उपलब्ध छैन।",
+      "quotaWindowHour": "{{value}} घण्टाको अवधि",
+      "quotaWindowDay": "{{value}} दिनको अवधि",
+      "quotaWindowWeek": "{{value}} हप्ताको अवधि",
+      "quotaWindowMonth": "{{value}} महिनाको अवधि",
+      "quotaResetsAt": "{{date}} मा रिसेट हुन्छ",
+      "lowQuotaLabel": "कम कोटा",
+      "lowQuota": "कम कोटा: {{percent}} बाँकी छ।",
+      "apiKeyConfiguration": "API कुञ्जी कन्फिगरेसन",
+      "setup": "सेटअप",
+      "routing": "राउटिङ",
+      "byokConfigured": "BYOK मा कन्फिगर गरिएको",
+      "noManagedKeyInstalled": "कुनै व्यवस्थापित कुञ्जी स्थापना गरिएको छैन",
+      "noManagedRouting": "कुनै व्यवस्थापित राउटिङ कन्फिगर गरिएको छैन",
+      "emptyTitle": "कुनै कोडिङ प्लान विवरण छैन",
+      "emptyDescription": "यो कोडिङ प्लान सदस्यता अब उपलब्ध छैन।"
+    }
   },
   "ssh": {
     "title": "SSH",

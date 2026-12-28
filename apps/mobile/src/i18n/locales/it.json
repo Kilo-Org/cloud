@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Rinnovo il",
     "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
     "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
-    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding.",
+    "detail": {
+      "title": "Dettagli del Piano Coding",
+      "price": "Prezzo",
+      "paymentSource": "Fonte di pagamento",
+      "currentQuota": "Quota attuale",
+      "quotaDescription": "Quota segnalata dal provider per questo piano gestito.",
+      "quotaUnavailable": "La quota attuale è temporaneamente non disponibile.",
+      "quotaWindowHour": "Finestra di {{value}} ore",
+      "quotaWindowDay": "Finestra di {{value}} giorni",
+      "quotaWindowWeek": "Finestra di {{value}} settimane",
+      "quotaWindowMonth": "Finestra di {{value}} mesi",
+      "quotaResetsAt": "Si azzera il {{date}}",
+      "lowQuotaLabel": "Quota bassa",
+      "lowQuota": "Quota bassa: {{percent}} rimanente.",
+      "apiKeyConfiguration": "Configurazione chiave API",
+      "setup": "Impostazione",
+      "routing": "Routing",
+      "byokConfigured": "Configurato in BYOK",
+      "noManagedKeyInstalled": "Nessuna chiave gestita installata",
+      "noManagedRouting": "Nessun routing gestito configurato",
+      "emptyTitle": "Nessun dettaglio del Piano Coding",
+      "emptyDescription": "Questo abbonamento al Piano Coding non è più disponibile."
+    }
   },
   "ssh": {
     "title": "SSH",

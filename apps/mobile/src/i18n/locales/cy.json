@@ -5699,7 +5699,30 @@
     "billingDateRenewsAt": "Adnewyddir ar",
     "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
     "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
-    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
+    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio.",
+    "detail": {
+      "title": "Manylion y Cynllun Codio",
+      "price": "Pris",
+      "paymentSource": "Ffynhonnell y taliad",
+      "currentQuota": "Cwota presennol",
+      "quotaDescription": "Cwota a adroddwyd gan y darparwr ar gyfer y cynllun rheoledig hwn.",
+      "quotaUnavailable": "Nid yw'r cwota presennol ar gael dros dro.",
+      "quotaWindowHour": "ffenestr {{value}} awr",
+      "quotaWindowDay": "ffenestr {{value}} diwrnod",
+      "quotaWindowWeek": "ffenestr {{value}} wythnos",
+      "quotaWindowMonth": "ffenestr {{value}} mis",
+      "quotaResetsAt": "Ailosodir {{date}}",
+      "lowQuotaLabel": "Cwota isel",
+      "lowQuota": "Cwota isel: {{percent}} yn weddill.",
+      "apiKeyConfiguration": "Ffurfweddiad allwedd API",
+      "setup": "Sefydlu",
+      "routing": "Llwybro",
+      "byokConfigured": "Wedi'i ffurfweddu yn BYOK",
+      "noManagedKeyInstalled": "Dim allwedd reoledig wedi'i gosod",
+      "noManagedRouting": "Dim llwybro rheoledig wedi'i ffurfweddu",
+      "emptyTitle": "Dim manylion Cynllun Codio",
+      "emptyDescription": "Nid yw'r tanysgrifiad Cynllun Codio hwn ar gael mwyach."
+    }
   },
   "ssh": {
     "title": "SSH",

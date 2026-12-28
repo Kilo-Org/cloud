@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Mag-renew sa",
     "attentionPastDue": "Kailangan ang pag-recover ng bayad bago ang {{date}}.",
     "attentionPendingCancellation": "Mananatiling aktibo ang access hanggang {{date}}.",
-    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan."
+    "staleRefresh": "Hindi ma-refresh ang iyong mga Coding Plan.",
+    "detail": {
+      "title": "Mga detalye ng Coding Plan",
+      "price": "Presyo",
+      "paymentSource": "Pinagmumulan ng bayad",
+      "currentQuota": "Kasalukuyang quota",
+      "quotaDescription": "Quota na iniulat ng provider para sa managed plan na ito.",
+      "quotaUnavailable": "Pansamantalang hindi available ang kasalukuyang quota.",
+      "quotaWindowHour": "{{value}}-oras na window",
+      "quotaWindowDay": "{{value}}-araw na window",
+      "quotaWindowWeek": "{{value}}-linggo na window",
+      "quotaWindowMonth": "{{value}}-buwan na window",
+      "quotaResetsAt": "Magre-reset sa {{date}}",
+      "lowQuotaLabel": "Mababang quota",
+      "lowQuota": "Mababang quota: {{percent}} ang natitira.",
+      "apiKeyConfiguration": "Configuration ng API key",
+      "setup": "Setup",
+      "routing": "Routing",
+      "byokConfigured": "Naka-configure sa BYOK",
+      "noManagedKeyInstalled": "Walang naka-install na managed key",
+      "noManagedRouting": "Walang naka-configure na managed routing",
+      "emptyTitle": "Walang detalye ng Coding Plan",
+      "emptyDescription": "Hindi na available ang subscription sa Coding Plan na ito."
+    }
   },
   "ssh": {
     "title": "SSH",

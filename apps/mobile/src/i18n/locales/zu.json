@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Kuvuselelwa ngo",
     "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
     "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
-    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
+    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi.",
+    "detail": {
+      "title": "Imininingwane yehlelo lokubhala amakhodi",
+      "price": "Inani",
+      "paymentSource": "Umthombo wenkokhelo",
+      "currentQuota": "Isabelo samanje",
+      "quotaDescription": "Isabelo esibikwe umhlinzeki sale hlelo elilawulwayo.",
+      "quotaUnavailable": "Isabelo samanje asitholakali okwesikhashana.",
+      "quotaWindowHour": "Iwindi lamahora angu-{{value}}",
+      "quotaWindowDay": "Iwindi lezinsuku ezingu-{{value}}",
+      "quotaWindowWeek": "Iwindi lamaviki angu-{{value}}",
+      "quotaWindowMonth": "Iwindi lezinyanga ezingu-{{value}}",
+      "quotaResetsAt": "Kusethwa kabusha {{date}}",
+      "lowQuotaLabel": "Isabelo esiphansi",
+      "lowQuota": "Isabelo esiphansi: {{percent}} kusele.",
+      "apiKeyConfiguration": "Ukucushwa kokhiye we-API",
+      "setup": "Ukusetha",
+      "routing": "Ukuhambisa",
+      "byokConfigured": "Kucushwe ku-BYOK",
+      "noManagedKeyInstalled": "Akukho ukhiye olawulwayo ofakiwe",
+      "noManagedRouting": "Akukho ukuhambisa okulawulwayo okucushiwe",
+      "emptyTitle": "Ayikho imininingwane yehlelo lokubhala amakhodi",
+      "emptyDescription": "Lokhu kubhalisa kwehlelo lokubhala amakhodi akusatholakali."
+    }
   },
   "ssh": {
     "title": "SSH",

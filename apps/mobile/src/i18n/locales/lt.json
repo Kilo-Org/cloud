@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Atsinaujins",
     "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
     "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
-    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
+    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų.",
+    "detail": {
+      "title": "Kodavimo plano informacija",
+      "price": "Kaina",
+      "paymentSource": "Mokėjimo šaltinis",
+      "currentQuota": "Dabartinė kvota",
+      "quotaDescription": "Tiekėjo nurodyta šio valdomo plano kvota.",
+      "quotaUnavailable": "Dabartinė kvota laikinai neprieinama.",
+      "quotaWindowHour": "{{value}} valandų langas",
+      "quotaWindowDay": "{{value}} dienų langas",
+      "quotaWindowWeek": "{{value}} savaičių langas",
+      "quotaWindowMonth": "{{value}} mėnesių langas",
+      "quotaResetsAt": "Atkuriama {{date}}",
+      "lowQuotaLabel": "Maža kvota",
+      "lowQuota": "Maža kvota: liko {{percent}}.",
+      "apiKeyConfiguration": "API rakto konfigūracija",
+      "setup": "Sąranka",
+      "routing": "Maršrutizavimas",
+      "byokConfigured": "Konfigūruota BYOK",
+      "noManagedKeyInstalled": "Neįdiegtas valdomas raktas",
+      "noManagedRouting": "Nesukonfigūruotas valdomas maršrutizavimas",
+      "emptyTitle": "Nėra kodavimo plano informacijos",
+      "emptyDescription": "Ši kodavimo plano prenumerata nebeprieinama."
+    }
   },
   "ssh": {
     "title": "SSH",

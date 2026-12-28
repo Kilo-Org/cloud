@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Renouvle sou",
     "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
     "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
-    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo.",
+    "detail": {
+      "title": "Detay Plan Kodaj",
+      "price": "Pri",
+      "paymentSource": "Sous peman",
+      "currentQuota": "Kota aktyèl",
+      "quotaDescription": "Kota ke founisè a rapòte pou plan jere sa a.",
+      "quotaUnavailable": "Kota aktyèl la pa disponib pou kounye a.",
+      "quotaWindowHour": "fenèt {{value}} èdtan",
+      "quotaWindowDay": "fenèt {{value}} jou",
+      "quotaWindowWeek": "fenèt {{value}} semèn",
+      "quotaWindowMonth": "fenèt {{value}} mwa",
+      "quotaResetsAt": "Rekòmanse {{date}}",
+      "lowQuotaLabel": "Kota ba",
+      "lowQuota": "Kota ba: {{percent}} ki rete.",
+      "apiKeyConfiguration": "Konfigirasyon kle API",
+      "setup": "Enstalasyon",
+      "routing": "Routaj",
+      "byokConfigured": "Konfigire nan BYOK",
+      "noManagedKeyInstalled": "Pa gen kle jere ki enstale",
+      "noManagedRouting": "Pa gen routaj jere ki konfigire",
+      "emptyTitle": "Pa gen detay Plan Kodaj",
+      "emptyDescription": "Abònman Plan Kodaj sa a pa disponib ankò."
+    }
   },
   "ssh": {
     "title": "SSH",

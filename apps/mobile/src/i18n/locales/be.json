@@ -5511,7 +5511,30 @@
     "billingDateRenewsAt": "Аднаўляецца",
     "attentionPastDue": "Неабходна аднавіць плацёж да {{date}}.",
     "attentionPendingCancellation": "Доступ застаецца актыўным да {{date}}.",
-    "staleRefresh": "Не ўдалося абнавіць вашы планы праграмавання."
+    "staleRefresh": "Не ўдалося абнавіць вашы планы праграмавання.",
+    "detail": {
+      "title": "Дэталі плана праграмавання",
+      "price": "Цана",
+      "paymentSource": "Крыніца аплаты",
+      "currentQuota": "Бягучая квота",
+      "quotaDescription": "Квота, паведамленая правайдэрам, для гэтага кіраванага плана.",
+      "quotaUnavailable": "Бягучая квота часова недаступная.",
+      "quotaWindowHour": "Акно на {{value}} гадзін",
+      "quotaWindowDay": "Акно на {{value}} дзён",
+      "quotaWindowWeek": "Акно на {{value}} тыдняў",
+      "quotaWindowMonth": "Акно на {{value}} месяцаў",
+      "quotaResetsAt": "Скідаецца {{date}}",
+      "lowQuotaLabel": "Нізкая квота",
+      "lowQuota": "Нізкая квота: засталося {{percent}}.",
+      "apiKeyConfiguration": "Канфігурацыя API-ключа",
+      "setup": "Наладка",
+      "routing": "Маршрутызацыя",
+      "byokConfigured": "Наладжана ў BYOK",
+      "noManagedKeyInstalled": "Кіраваны ключ не ўсталяваны",
+      "noManagedRouting": "Кіраваная маршрутызацыя не наладжана",
+      "emptyTitle": "Няма дэталяў плана праграмавання",
+      "emptyDescription": "Гэтая падпіска на план праграмавання больш недаступная."
+    }
   },
   "ssh": {
     "title": "SSH",

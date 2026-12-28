@@ -5605,7 +5605,30 @@
     "billingDateRenewsAt": "Athnuaitear ar",
     "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
     "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
-    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan.",
+    "detail": {
+      "title": "Sonraí an Phlean Códaithe",
+      "price": "Praghas",
+      "paymentSource": "Foinse íocaíochta",
+      "currentQuota": "Cuóta reatha",
+      "quotaDescription": "Cuóta arna thuairisciú ag an soláthraí don phlean bhainistithe seo.",
+      "quotaUnavailable": "Níl an cuóta reatha ar fáil go sealadach.",
+      "quotaWindowHour": "fuinneog {{value}} uair an chloig",
+      "quotaWindowDay": "fuinneog {{value}} lá",
+      "quotaWindowWeek": "fuinneog {{value}} seachtaine",
+      "quotaWindowMonth": "fuinneog {{value}} míosa",
+      "quotaResetsAt": "Athshocraítear {{date}}",
+      "lowQuotaLabel": "Cuóta íseal",
+      "lowQuota": "Cuóta íseal: {{percent}} fágtha.",
+      "apiKeyConfiguration": "Cumraíocht eochair API",
+      "setup": "Socrú",
+      "routing": "Ródú",
+      "byokConfigured": "Cumraithe i BYOK",
+      "noManagedKeyInstalled": "Níl aon eochair bhainistithe suiteáilte",
+      "noManagedRouting": "Níl aon ródú bainistithe cumraithe",
+      "emptyTitle": "Gan sonraí Plean Códaithe",
+      "emptyDescription": "Níl an síntiús Plean Códaithe seo ar fáil a thuilleadh."
+    }
   },
   "ssh": {
     "title": "SSH",

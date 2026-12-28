@@ -5237,7 +5237,30 @@
     "billingDateRenewsAt": "Diperbaharui pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda.",
+    "detail": {
+      "title": "Butiran Pelan Pengekodan",
+      "price": "Harga",
+      "paymentSource": "Sumber pembayaran",
+      "currentQuota": "Kuota semasa",
+      "quotaDescription": "Kuota yang dilaporkan penyedia untuk pelan terurus ini.",
+      "quotaUnavailable": "Kuota semasa tidak tersedia buat sementara waktu.",
+      "quotaWindowHour": "tetingkap {{value}} jam",
+      "quotaWindowDay": "tetingkap {{value}} hari",
+      "quotaWindowWeek": "tetingkap {{value}} minggu",
+      "quotaWindowMonth": "tetingkap {{value}} bulan",
+      "quotaResetsAt": "Ditetapkan semula {{date}}",
+      "lowQuotaLabel": "Kuota rendah",
+      "lowQuota": "Kuota rendah: {{percent}} berbaki.",
+      "apiKeyConfiguration": "Konfigurasi kunci API",
+      "setup": "Persediaan",
+      "routing": "Penghalaan",
+      "byokConfigured": "Dikonfigurasikan dalam BYOK",
+      "noManagedKeyInstalled": "Tiada kunci terurus dipasang",
+      "noManagedRouting": "Tiada penghalaan terurus dikonfigurasikan",
+      "emptyTitle": "Tiada butiran Pelan Pengekodan",
+      "emptyDescription": "Langganan Pelan Pengekodan ini tidak lagi tersedia."
+    }
   },
   "ssh": {
     "title": "SSH",

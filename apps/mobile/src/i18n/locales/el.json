@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Ανανεώνεται στις",
     "attentionPastDue": "Απαιτείται αποκατάσταση πληρωμής πριν από {{date}}.",
     "attentionPendingCancellation": "Η πρόσβαση παραμένει ενεργή έως {{date}}.",
-    "staleRefresh": "Δεν ήταν δυνατή η ανανέωση των Προγραμμάτων Κωδικοποίησης."
+    "staleRefresh": "Δεν ήταν δυνατή η ανανέωση των Προγραμμάτων Κωδικοποίησης.",
+    "detail": {
+      "title": "Λεπτομέρειες Προγράμματος Κωδικοποίησης",
+      "price": "Τιμή",
+      "paymentSource": "Πηγή πληρωμής",
+      "currentQuota": "Τρέχον όριο",
+      "quotaDescription": "Όριο που αναφέρει ο πάροχος για αυτό το διαχειριζόμενο πρόγραμμα.",
+      "quotaUnavailable": "Το τρέχον όριο είναι προσωρινά μη διαθέσιμο.",
+      "quotaWindowHour": "Παράθυρο {{value}} ωρών",
+      "quotaWindowDay": "Παράθυρο {{value}} ημερών",
+      "quotaWindowWeek": "Παράθυρο {{value}} εβδομάδων",
+      "quotaWindowMonth": "Παράθυρο {{value}} μηνών",
+      "quotaResetsAt": "Επαναφέρεται {{date}}",
+      "lowQuotaLabel": "Χαμηλό όριο",
+      "lowQuota": "Χαμηλό όριο: απομένει {{percent}}.",
+      "apiKeyConfiguration": "Διαμόρφωση κλειδιού API",
+      "setup": "Ρύθμιση",
+      "routing": "Δρομολόγηση",
+      "byokConfigured": "Έχει ρυθμιστεί στο BYOK",
+      "noManagedKeyInstalled": "Δεν έχει εγκατασταθεί διαχειριζόμενο κλειδί",
+      "noManagedRouting": "Δεν έχει ρυθμιστεί διαχειριζόμενη δρομολόγηση",
+      "emptyTitle": "Δεν υπάρχουν λεπτομέρειες Προγράμματος Κωδικοποίησης",
+      "emptyDescription": "Αυτή η συνδρομή στο Πρόγραμμα Κωδικοποίησης δεν είναι πλέον διαθέσιμη."
+    }
   },
   "ssh": {
     "title": "SSH",

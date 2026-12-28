@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Verlängert sich am",
     "attentionPastDue": "Zahlung muss vor {{date}} beglichen werden.",
     "attentionPendingCancellation": "Zugriff bleibt bis {{date}} aktiv.",
-    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden."
+    "staleRefresh": "Coding-Pläne konnten nicht aktualisiert werden.",
+    "detail": {
+      "title": "Coding-Plan-Details",
+      "price": "Preis",
+      "paymentSource": "Zahlungsquelle",
+      "currentQuota": "Aktuelles Kontingent",
+      "quotaDescription": "Vom Anbieter gemeldetes Kontingent für diesen verwalteten Plan.",
+      "quotaUnavailable": "Das aktuelle Kontingent ist vorübergehend nicht verfügbar.",
+      "quotaWindowHour": "{{value}}-Stunden-Fenster",
+      "quotaWindowDay": "{{value}}-Tage-Fenster",
+      "quotaWindowWeek": "{{value}}-Wochen-Fenster",
+      "quotaWindowMonth": "{{value}}-Monats-Fenster",
+      "quotaResetsAt": "Zurücksetzung am {{date}}",
+      "lowQuotaLabel": "Niedriges Kontingent",
+      "lowQuota": "Niedriges Kontingent: {{percent}} verbleibend.",
+      "apiKeyConfiguration": "API-Schlüsselkonfiguration",
+      "setup": "Einrichtung",
+      "routing": "Routing",
+      "byokConfigured": "In BYOK konfiguriert",
+      "noManagedKeyInstalled": "Kein verwalteter Schlüssel installiert",
+      "noManagedRouting": "Kein verwaltetes Routing konfiguriert",
+      "emptyTitle": "Keine Coding-Plan-Details",
+      "emptyDescription": "Dieses Coding-Plan-Abonnement ist nicht mehr verfügbar."
+    }
   },
   "ssh": {
     "title": "SSH",

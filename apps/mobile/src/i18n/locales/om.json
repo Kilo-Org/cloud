@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Haaromsama",
     "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
     "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
-    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye.",
+    "detail": {
+      "title": "Odeeffannoo Karoora Koodingii",
+      "price": "Gatii",
+      "paymentSource": "Madda kaffaltii",
+      "currentQuota": "Quota ammaa",
+      "quotaDescription": "Quota dhiyeessituun gabaafame karoora bulamu kanaaf.",
+      "quotaUnavailable": "Quota ammaan yeroof hin argamu.",
+      "quotaWindowHour": "Yeroo sa'aatii {{value}}",
+      "quotaWindowDay": "Yeroo guyyaa {{value}}",
+      "quotaWindowWeek": "Yeroo torban {{value}}",
+      "quotaWindowMonth": "Yeroo ji'a {{value}}",
+      "quotaResetsAt": "{{date}} irratti deebi'ee eegala",
+      "lowQuotaLabel": "Quota gadi aanaa",
+      "lowQuota": "Quota gadi aanaa: {{percent}} hafe.",
+      "apiKeyConfiguration": "Qindaa'ina furtuu API",
+      "setup": "Qopheessuu",
+      "routing": "Daandii",
+      "byokConfigured": "BYOK keessatti qindaa'e",
+      "noManagedKeyInstalled": "Furtuun bulamu hin kaa'amne",
+      "noManagedRouting": "Daandiin bulamu hin qindaa'in",
+      "emptyTitle": "Odeeffannoon Karoora Koodingii Hin Jiru",
+      "emptyDescription": "Galmeen Karoora Koodingii kun hin argamu."
+    }
   },
   "ssh": {
     "title": "SSH",

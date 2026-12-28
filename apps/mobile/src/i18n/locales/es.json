@@ -5417,7 +5417,30 @@
     "billingDateRenewsAt": "Se renueva el",
     "attentionPastDue": "Se requiere regularizar el pago antes del {{date}}.",
     "attentionPendingCancellation": "El acceso permanece activo hasta el {{date}}.",
-    "staleRefresh": "No se pudieron actualizar tus planes de programación."
+    "staleRefresh": "No se pudieron actualizar tus planes de programación.",
+    "detail": {
+      "title": "Detalles del plan de programación",
+      "price": "Precio",
+      "paymentSource": "Fuente de pago",
+      "currentQuota": "Cuota actual",
+      "quotaDescription": "Cuota informada por el proveedor para este plan gestionado.",
+      "quotaUnavailable": "La cuota actual no está disponible temporalmente.",
+      "quotaWindowHour": "Ventana de {{value}} horas",
+      "quotaWindowDay": "Ventana de {{value}} días",
+      "quotaWindowWeek": "Ventana de {{value}} semanas",
+      "quotaWindowMonth": "Ventana de {{value}} meses",
+      "quotaResetsAt": "Se restablece el {{date}}",
+      "lowQuotaLabel": "Cuota baja",
+      "lowQuota": "Cuota baja: queda {{percent}}.",
+      "apiKeyConfiguration": "Configuración de la clave de API",
+      "setup": "Configuración",
+      "routing": "Enrutamiento",
+      "byokConfigured": "Configurado en BYOK",
+      "noManagedKeyInstalled": "No hay ninguna clave gestionada instalada",
+      "noManagedRouting": "No hay enrutamiento gestionado configurado",
+      "emptyTitle": "No hay detalles del plan de programación",
+      "emptyDescription": "Esta suscripción al plan de programación ya no está disponible."
+    }
   },
   "ssh": {
     "title": "SSH",

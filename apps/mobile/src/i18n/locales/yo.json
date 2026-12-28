@@ -5243,7 +5243,30 @@
     "billingDateRenewsAt": "Yóò sọ̀tún ní",
     "attentionPastDue": "A nílò ìgbàpadà ìsanwó kí {{date}} tó dé.",
     "attentionPendingCancellation": "Ìwọlé yóò ṣì wà lọ́nà títí dé {{date}}.",
-    "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun."
+    "staleRefresh": "A kò lè mú àwọn Ètò Kóòdù rẹ tuntun.",
+    "detail": {
+      "title": "Àlàyé Ètò Kóòdù",
+      "price": "Iye",
+      "paymentSource": "Orísun ìsanwó",
+      "currentQuota": "Kóòtà ìsinsìnyí",
+      "quotaDescription": "Kóòtà tí olùpèsè ròyìn fún ètò tí a ń ṣakoso yìí.",
+      "quotaUnavailable": "Kóòtà ìsinsìnyí kò wà fún ìgbà díẹ̀.",
+      "quotaWindowHour": "{{value}}-wákàtí àkókò",
+      "quotaWindowDay": "{{value}}-ọjọ́ àkókò",
+      "quotaWindowWeek": "{{value}}-ọ̀sẹ̀ àkókò",
+      "quotaWindowMonth": "{{value}}-oṣù àkókò",
+      "quotaResetsAt": "Yóò tún bẹ̀rẹ̀ ní {{date}}",
+      "lowQuotaLabel": "Kóòtà tó kéré",
+      "lowQuota": "Kóòtà tó kéré: {{percent}} ló kù.",
+      "apiKeyConfiguration": "Ìṣètò kọ́kọ́rọ́ API",
+      "setup": "Ìṣètò",
+      "routing": "Ìtọ́sọ́nà",
+      "byokConfigured": "A ti ṣètò rẹ̀ ní BYOK",
+      "noManagedKeyInstalled": "Kò sí kọ́kọ́rọ́ ìṣakoso tí a fi sori ẹrọ",
+      "noManagedRouting": "Kò sí ìtọ́sọ́nà ìṣakoso tí a ṣètò",
+      "emptyTitle": "Kò sí àlàyé Ètò Kóòdù",
+      "emptyDescription": "Ìforúkọsílẹ̀ Ètò Kóòdù yìí kò sí mọ́."
+    }
   },
   "ssh": {
     "title": "SSH",

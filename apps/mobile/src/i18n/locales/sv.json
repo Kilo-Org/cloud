@@ -5323,7 +5323,30 @@
     "billingDateRenewsAt": "Förnyas den",
     "attentionPastDue": "Betalningen måste regleras före {{date}}.",
     "attentionPendingCancellation": "Åtkomsten är aktiv till och med {{date}}.",
-    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner."
+    "staleRefresh": "Det gick inte att uppdatera dina kodningsplaner.",
+    "detail": {
+      "title": "Detaljer för kodningsplan",
+      "price": "Pris",
+      "paymentSource": "Betalningskälla",
+      "currentQuota": "Aktuell kvot",
+      "quotaDescription": "Leverantörsrapporterad kvot för denna hanterade plan.",
+      "quotaUnavailable": "Aktuell kvot är tillfälligt otillgänglig.",
+      "quotaWindowHour": "{{value}}-timmarsfönster",
+      "quotaWindowDay": "{{value}}-dygnsfönster",
+      "quotaWindowWeek": "{{value}}-veckorsfönster",
+      "quotaWindowMonth": "{{value}}-månadsfönster",
+      "quotaResetsAt": "Återställs {{date}}",
+      "lowQuotaLabel": "Låg kvot",
+      "lowQuota": "Låg kvot: {{percent}} återstår.",
+      "apiKeyConfiguration": "API-nyckelkonfiguration",
+      "setup": "Inställning",
+      "routing": "Routning",
+      "byokConfigured": "Konfigurerad i BYOK",
+      "noManagedKeyInstalled": "Ingen hanterad nyckel installerad",
+      "noManagedRouting": "Ingen hanterad routning konfigurerad",
+      "emptyTitle": "Inga detaljer för kodningsplan",
+      "emptyDescription": "Denna prenumeration på kodningsplan är inte längre tillgänglig."
+    }
   },
   "ssh": {
     "title": "SSH",

@@ -1,4 +1,5 @@
 import { fail, ok, type Result, type SyncError } from './protocol';
+import { toHex } from './hex';
 
 const CHECKSUM_MISMATCH_MESSAGE = 'The body does not match its SHA-256 hash';
 
@@ -17,6 +18,18 @@ function isR2ChecksumMismatch(error: unknown): boolean {
 
 const UPLOAD_TIMEOUT_MESSAGE = 'The upload did not finish in time';
 
+/** Verified object metadata returned by a successful R2 put. */
+export type UploadedBlob = { size: number; sha256?: string };
+
+/** Extracts the verified metadata from an R2 put result; mocks that resolve void return null. */
+function uploadedMetadata(object: unknown): UploadedBlob | null {
+  if (typeof object !== 'object' || object === null) return null;
+  const { size, checksums } = object as { size?: unknown; checksums?: { sha256?: ArrayBuffer } };
+  if (typeof size !== 'number') return null;
+  const sha256 = checksums?.sha256;
+  return sha256 === undefined ? { size } : { size, sha256: toHex(sha256) };
+}
+
 /**
  * Streams a request body into R2 without buffering it. The stream counts each
  * chunk; a wrong length errors the stream before it ends, so R2 never stores
@@ -32,7 +45,7 @@ export async function uploadBlob(
   hash: string,
   bytes: number,
   waitUntil?: (promise: Promise<unknown>) => void
-): Promise<Result<null>> {
+): Promise<Result<UploadedBlob | null>> {
   const remaining = target.deadline - Date.now();
   if (remaining <= 0) {
     return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
@@ -122,7 +135,7 @@ export async function uploadBlob(
     }
 
     const settled = put.then(
-      () => ({ ok: true as const }),
+      object => ({ ok: true as const, object }),
       (error: unknown) => ({ ok: false as const, error })
     );
 
@@ -151,7 +164,7 @@ export async function uploadBlob(
         else await cleanup;
         return fail('upload_timeout', UPLOAD_TIMEOUT_MESSAGE);
       }
-      return ok(null);
+      return ok(uploadedMetadata(result.object));
     }
 
     stop(result.error);

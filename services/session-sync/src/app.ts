@@ -13,7 +13,7 @@ import { isTransientDurableObjectFailure } from '@kilocode/worker-utils';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
-import { uploadBlob } from './blob-upload';
+import { uploadBlob, type UploadedBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
 import { internal } from './internal';
@@ -419,7 +419,7 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const attemptInput = { ...input, attempt: begun.value.attempt };
 
   const executionCtx = honoExecutionCtx(c);
-  let uploaded: Result<null>;
+  let uploaded: Result<UploadedBlob | null>;
   try {
     uploaded = await timed(c.req.raw, 'r2Ms', () =>
       uploadBlob(
@@ -450,10 +450,12 @@ app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
     return failure(uploaded.error);
   }
 
+  const commitInput =
+    uploaded.value === null ? attemptInput : { ...attemptInput, verified: uploaded.value };
   const committed = await call(
     c,
     input.sessionID,
-    async s => await s.commitBlob(attemptInput, c.get('hostedProducer')),
+    async s => await s.commitBlob(commitInput, c.get('hostedProducer')),
     'commitBlob'
   );
   if (!committed.ok) return failure(committed.error);

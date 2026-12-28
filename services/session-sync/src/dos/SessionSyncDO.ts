@@ -92,6 +92,16 @@ const pageInput = z.strictObject({
 });
 const blobInput = z.strictObject({ ...target, blob: blobRefSchema });
 const attemptInput = z.strictObject({ ...target, blob: blobRefSchema, attempt: z.uuid() });
+const uploadedBlobSchema = z.strictObject({
+  size: z.number().int().min(0),
+  sha256: hashSchema.optional(),
+});
+const commitInput = z.strictObject({
+  ...target,
+  blob: blobRefSchema,
+  attempt: z.uuid(),
+  verified: uploadedBlobSchema.optional(),
+});
 const locateInput = z.strictObject({ ...target, hash: hashSchema });
 const precreateInput = z.strictObject({
   sessionID: sessionIDSchema,
@@ -862,7 +872,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       begun.error.details = { ...begun.error.details, retryAt: this.purgeRetryAt };
     }
     if (begun.ok || begun.error.code === 'upload_in_progress') {
-      await this.scheduleSweep();
+      this.deferSweep();
     }
     return begun;
   }
@@ -889,11 +899,11 @@ export class SessionSyncDO extends DurableObject<Env> {
    * the commit and only this attempt's object is deleted.
    */
   async commitBlob(input: unknown, producerInput?: unknown): Promise<Result<BlobAck>> {
-    const parsed = parse(attemptInput, input);
+    const parsed = parse(commitInput, input);
     if (!parsed.ok) return parsed;
     const producer = parseProducer(producerInput);
     if (!producer.ok) return producer;
-    const { principal, sessionID, blob: ref, attempt } = parsed.value;
+    const { principal, sessionID, blob: ref, attempt, verified } = parsed.value;
     const missing = this.missingSession();
     if (missing) return missing;
     const located = this.tx(() => blob.target(this.db, principal, sessionID, ref.hash, attempt));
@@ -910,11 +920,22 @@ export class SessionSyncDO extends DurableObject<Env> {
       };
     }
 
-    const started = performance.now();
-    const object = await bucket.head(key);
-    r2Ms += performance.now() - started;
-    const checksum = object?.checksums.sha256;
-    if (!object || object.size !== ref.bytes || (checksum && toHex(checksum) !== ref.hash)) {
+    let matches = false;
+    if (verified !== undefined) {
+      matches =
+        verified.size === ref.bytes &&
+        (verified.sha256 === undefined || verified.sha256 === ref.hash);
+    } else {
+      const started = performance.now();
+      const object = await bucket.head(key);
+      r2Ms += performance.now() - started;
+      const checksum = object?.checksums.sha256;
+      matches =
+        object !== null &&
+        object.size === ref.bytes &&
+        (checksum === undefined || toHex(checksum) === ref.hash);
+    }
+    if (!matches) {
       const aborted = this.tx(() =>
         blob.abort(this.db, principal, sessionID, ref.hash, attempt, producer.value)
       );
@@ -930,15 +951,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       blob.commit(this.db, principal, sessionID, ref, attempt, Date.now(), producer.value)
     );
     if (committed.ok) {
-      if (committed.value.created) {
-        await this.serial(async () => {
-          const meta = session.load(this.db);
-          if (meta && meta.deleted_at === null) {
-            await this.throttleActivitySummary(meta, session.readStatus(this.db));
-          }
-        });
-      }
-      await this.scheduleSweep();
+      this.deferCommitMaintenance(committed.value.created);
     }
     if (
       !committed.ok &&
@@ -1721,6 +1734,46 @@ export class SessionSyncDO extends DurableObject<Env> {
   private retentionDeadline(meta: session.Meta): number | null {
     if (meta.retention_policy === 'hosted_explicit') return null;
     return (meta.last_write_at || meta.updated_at) + RETENTION_MS;
+  }
+
+  private logMaintenanceFailure(stage: 'sweep' | 'summary', error: unknown): void {
+    console.error('session-sync post-commit maintenance failed', {
+      stage,
+      error: error instanceof Error ? error.name : typeof error,
+    });
+  }
+
+  /** Schedules the sweep alarm off the response path while preserving its deadline. */
+  private deferSweep(): void {
+    this.ctx.waitUntil(
+      this.scheduleSweep().catch(error => this.logMaintenanceFailure('sweep', error))
+    );
+  }
+
+  /** Summarizes committed activity and arms the sweep without blocking the response. */
+  private deferCommitMaintenance(created: boolean): void {
+    this.ctx.waitUntil(
+      (async () => {
+        let scheduled = false;
+        try {
+          if (created) {
+            scheduled = await this.serial(async () => {
+              const meta = session.load(this.db);
+              if (!meta || meta.deleted_at !== null) return false;
+              return await this.throttleActivitySummary(meta, session.readStatus(this.db));
+            });
+          }
+        } catch (error) {
+          this.logMaintenanceFailure('summary', error);
+        }
+        if (scheduled) return;
+        try {
+          await this.scheduleSweep();
+        } catch (error) {
+          this.logMaintenanceFailure('sweep', error);
+        }
+      })()
+    );
   }
 
   private async scheduleSweep(): Promise<void> {

@@ -243,6 +243,121 @@ describe('blob attempt fencing', () => {
   });
 });
 
+async function commitWithSpiedHead(
+  stub: DurableObjectStub<SessionSyncDO>,
+  input: {
+    principal: Principal;
+    sessionID: string;
+    blob: { hash: string; bytes: number };
+    attempt: string;
+  },
+  verified?: { size: number; sha256?: string }
+) {
+  return runInDurableObject(stub, async (instance, state) => {
+    const exposed = instance as unknown as { env: Env };
+    const original = exposed.env;
+    const originalBucket = original.SESSION_SYNC_R2;
+    const head = vi.fn(originalBucket.head.bind(originalBucket));
+    const originalWaitUntil = state.waitUntil.bind(state);
+    const waited: Promise<unknown>[] = [];
+    state.waitUntil = promise => {
+      waited.push(promise);
+      originalWaitUntil(promise);
+    };
+    exposed.env = {
+      ...original,
+      SESSION_SYNC_R2: {
+        head,
+        delete: originalBucket.delete.bind(originalBucket),
+      } as unknown as R2Bucket,
+    };
+    try {
+      const result = await instance.commitBlob(
+        verified === undefined ? input : { ...input, verified }
+      );
+      for (let index = 0; index < waited.length; index++) await waited[index];
+      return { result, headCalls: head.mock.calls.length };
+    } finally {
+      exposed.env = original;
+      state.waitUntil = originalWaitUntil;
+    }
+  });
+}
+
+describe('commit verification', () => {
+  it('skips bucket.head when verified metadata matches the reservation', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const upload = await begin(
+      stub,
+      principal,
+      sessionID,
+      new TextEncoder().encode('verified bytes')
+    );
+    await store(upload);
+    const { result, headCalls } = await commitWithSpiedHead(stub, upload.input, {
+      size: upload.bytes.byteLength,
+      sha256: upload.input.blob.hash,
+    });
+    expect(result).toMatchObject({ ok: true, value: { created: true } });
+    expect(headCalls).toBe(0);
+  });
+
+  it('skips bucket.head when verified metadata carries only the size', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const upload = await begin(stub, principal, sessionID, new TextEncoder().encode('size only'));
+    await store(upload);
+    const { result, headCalls } = await commitWithSpiedHead(stub, upload.input, {
+      size: upload.bytes.byteLength,
+    });
+    expect(result).toMatchObject({ ok: true, value: { created: true } });
+    expect(headCalls).toBe(0);
+  });
+
+  it('refuses mismatched verified size and hash with blob_missing without reading R2', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const firstBytes = new TextEncoder().encode('size mismatch');
+    const firstHash = await sha256(firstBytes);
+    const first = await begin(stub, principal, sessionID, firstBytes);
+    await store(first);
+    const firstResult = await commitWithSpiedHead(stub, first.input, {
+      size: firstBytes.byteLength + 1,
+      sha256: firstHash,
+    });
+    expect(firstResult.result).toMatchObject({
+      ok: false,
+      error: { code: 'blob_missing', details: { hash: firstHash } },
+    });
+    expect(firstResult.headCalls).toBe(0);
+
+    const secondBytes = new TextEncoder().encode('hash mismatch');
+    const second = await begin(stub, principal, sessionID, secondBytes);
+    await store(second);
+    const secondResult = await commitWithSpiedHead(stub, second.input, {
+      size: secondBytes.byteLength,
+      sha256: 'f'.repeat(64),
+    });
+    expect(secondResult.result).toMatchObject({
+      ok: false,
+      error: { code: 'blob_missing', details: { hash: second.input.blob.hash } },
+    });
+    expect(secondResult.headCalls).toBe(0);
+  });
+
+  it('falls back to bucket.head when verified metadata is omitted', async () => {
+    const { principal, sessionID, stub } = await fixture();
+    const upload = await begin(
+      stub,
+      principal,
+      sessionID,
+      new TextEncoder().encode('fallback head')
+    );
+    await store(upload);
+    const { result, headCalls } = await commitWithSpiedHead(stub, upload.input);
+    expect(result).toMatchObject({ ok: true, value: { created: true } });
+    expect(headCalls).toBe(1);
+  });
+});
+
 describe('bounded blob cleanup', () => {
   it('cleans more than a SQL parameter limit in bounded alarm pages and refunds quota', async () => {
     const { principal, api, sessionID, stub } = await fixture();

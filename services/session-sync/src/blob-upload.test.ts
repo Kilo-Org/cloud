@@ -89,6 +89,56 @@ describe('uploadBlob', () => {
     });
   });
 
+  it('returns verified object metadata from the R2 put result', async () => {
+    const bytes = encoder.encode('verified metadata');
+    const hash = await sha256(bytes);
+    const checksum = await crypto.subtle.digest('SHA-256', bytes);
+    const object = {
+      size: bytes.byteLength,
+      checksums: { sha256: checksum },
+    } as unknown as R2Object;
+    const putSpy = vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+      await consume(value);
+      return object;
+    });
+    const bucket = { put: putSpy } as unknown as R2Bucket;
+
+    const result = await uploadBlob(
+      bucket,
+      { key: 'blob/metadata', deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: { size: bytes.byteLength, sha256: hash },
+    });
+  });
+
+  it('returns only the size when the put result has no checksum', async () => {
+    const bytes = encoder.encode('size only');
+    const hash = await sha256(bytes);
+    const object = { size: bytes.byteLength, checksums: {} } as unknown as R2Object;
+    const bucket = {
+      put: vi.fn(async (_key: string, value: ReadableStream<Uint8Array>) => {
+        await consume(value);
+        return object;
+      }),
+    } as unknown as R2Bucket;
+
+    const result = await uploadBlob(
+      bucket,
+      { key: 'blob/size-only', deadline: Date.now() + 60_000 },
+      streamOf(bytes),
+      hash,
+      bytes.byteLength
+    );
+
+    expect(result).toEqual({ ok: true, value: { size: bytes.byteLength } });
+  });
+
   it('accepts an empty body with its declared empty hash', async () => {
     const hash = await sha256(new Uint8Array(0));
     const putSpy = vi.fn(nativeR2Put({ sha256: hash }));

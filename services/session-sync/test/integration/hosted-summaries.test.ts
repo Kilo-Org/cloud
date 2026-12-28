@@ -1928,14 +1928,23 @@ describe('summary publication on session mutations', () => {
     await testEnv.SESSION_SYNC_R2.put(begun.value.key, bytes, { sha256: blob.hash });
     const writes = await captureSummaryWrites(stub);
     const at = Date.now() + 5_000;
-    const committed = await runInDurableObject(stub, async instance => {
+    const committed = await runInDurableObject(stub, async (instance, state) => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(at);
+      const originalWaitUntil = state.waitUntil.bind(state);
+      const waited: Promise<unknown>[] = [];
+      state.waitUntil = promise => {
+        waited.push(promise);
+        originalWaitUntil(promise);
+      };
       try {
-        return await instance.commitBlob(
+        const result = await instance.commitBlob(
           { principal, sessionID: fixture.sessionID, blob, attempt },
           producer
         );
+        for (let index = 0; index < waited.length; index++) await waited[index];
+        return result;
       } finally {
+        state.waitUntil = originalWaitUntil;
         clock.mockRestore();
       }
     });
@@ -1946,14 +1955,23 @@ describe('summary publication on session mutations', () => {
     });
     expect(writes).toHaveLength(1);
 
-    const replay = await runInDurableObject(stub, async instance => {
+    const replay = await runInDurableObject(stub, async (instance, state) => {
       const clock = vi.spyOn(Date, 'now').mockReturnValue(at + SUMMARY_ACTIVITY_MS + 1_000);
+      const originalWaitUntil = state.waitUntil.bind(state);
+      const waited: Promise<unknown>[] = [];
+      state.waitUntil = promise => {
+        waited.push(promise);
+        originalWaitUntil(promise);
+      };
       try {
-        return await instance.commitBlob(
+        const result = await instance.commitBlob(
           { principal, sessionID: fixture.sessionID, blob, attempt },
           producer
         );
+        for (let index = 0; index < waited.length; index++) await waited[index];
+        return result;
       } finally {
+        state.waitUntil = originalWaitUntil;
         clock.mockRestore();
       }
     });

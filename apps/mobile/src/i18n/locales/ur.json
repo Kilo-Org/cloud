@@ -3750,7 +3750,8 @@
       "ownerAuthority": "صرف تنظیم کا مالک ہی مالکان کا انتظام کر سکتا ہے۔",
       "ownRoleChange": "آپ اپنا کردار تبدیل نہیں کر سکتے۔",
       "inviteExpired": "یہ دعوت کی میعاد ختم ہو گئی ہے۔",
-      "inviteAccepted": "یہ دعوت پہلے ہی قبول کی جا چکی ہے۔"
+      "inviteAccepted": "یہ دعوت پہلے ہی قبول کی جا چکی ہے۔",
+      "childTeamsSummary": "ذیلی ٹیمیں: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "ویب پر تنظیم کی سیٹنگز",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "پروسیسنگ مسدود",
       "processingNeedsReview": "پروسیسنگ کا جائزہ درکار ہے",
       "retryHint": "Kilo Pass کی حالت دوبارہ لوڈ کرنے کی کوشش کرتا ہے۔"
+    },
+    "memberChildOrgs": {
+      "description": "اس پیرنٹ رکن کو ذیلی ٹیموں میں تفویض کریں۔",
+      "emptyDescription": "اس تنظیم میں ابھی تک کوئی ذیلی ٹیم نہیں ہے۔",
+      "emptyTitle": "کوئی ذیلی ٹیم نہیں",
+      "permissionDenied": "صرف تنظیم کا مالک، منتظم یا بلنگ مینیجر ہی ذیلی ٹیموں کا انتظام کر سکتا ہے۔",
+      "roleInChildTeam": "ذیلی ٹیم میں {{role}}",
+      "title": "ذیلی ٹیمیں"
     }
   },
   "authErrors": {

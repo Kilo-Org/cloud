@@ -3693,7 +3693,8 @@
       "ownerAuthority": "Naanị onye nwe òtù nwere ike ijikwa ndị nwe.",
       "ownRoleChange": "Ị nweghị ike ịgbanwe ọrụ gị.",
       "inviteExpired": "Òkù a agwụla.",
-      "inviteAccepted": "A nakweelarị òkù a."
+      "inviteAccepted": "A nakweelarị òkù a.",
+      "childTeamsSummary": "Òtù ụmụ: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Ntọala òtù na weebụ",
@@ -3806,6 +3807,14 @@
       "processingBlocked": "Egbochiri nhazi",
       "processingNeedsReview": "Nhazi chọrọ nyocha",
       "retryHint": "Ọ na-anwa ibudata ọnọdụ Kilo Pass ọzọ."
+    },
+    "memberChildOrgs": {
+      "description": "Kenye onye otu nne a na òtù ụmụ.",
+      "emptyDescription": "Òtù a enwebeghị òtù ụmụ.",
+      "emptyTitle": "Enweghị òtù ụmụ",
+      "permissionDenied": "Naanị onye nwe òtù, onye nchịkwa ma ọ bụ onye njikwa ịgba ụgwọ nwere ike ijikwa òtù ụmụ.",
+      "roleInChildTeam": "{{role}} n'òtù ụmụ",
+      "title": "Òtù ụmụ"
     }
   },
   "authErrors": {

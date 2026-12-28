@@ -3750,7 +3750,8 @@
       "ownerAuthority": "හිමිකරුවන් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට පමණි.",
       "ownRoleChange": "ඔබට ඔබේම භූමිකාව වෙනස් කළ නොහැක.",
       "inviteExpired": "මෙම ආරාධනය කල් ඉකුත් වී ඇත.",
-      "inviteAccepted": "මෙම ආරාධනය දැනටමත් පිළිගෙන ඇත."
+      "inviteAccepted": "මෙම ආරාධනය දැනටමත් පිළිගෙන ඇත.",
+      "childTeamsSummary": "අනු කණ්ඩායම්: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "වෙබයේ ඇති සංවිධාන සැකසීම්",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "සැකසීම අවහිර වී ඇත",
       "processingNeedsReview": "සැකසීම සමාලෝචනය කළ යුතුයි",
       "retryHint": "Kilo Pass තත්ත්වය පූරණය කිරීමට නැවත උත්සාහ කරයි."
+    },
+    "memberChildOrgs": {
+      "description": "මෙම මව් සාමාජිකයා අනු කණ්ඩායම්වලට පවරන්න.",
+      "emptyDescription": "මෙම සංවිධානයට තවම අනු කණ්ඩායම් නැත.",
+      "emptyTitle": "අනු කණ්ඩායම් නැත",
+      "permissionDenied": "අනු කණ්ඩායම් කළමනාකරණය කළ හැක්කේ සංවිධානයේ හිමිකරුට, පරිපාලකට හෝ බිල්පත් කළමනාකරුට පමණි.",
+      "roleInChildTeam": "අනු කණ්ඩායමේ {{role}}",
+      "title": "අනු කණ්ඩායම්"
     }
   },
   "authErrors": {

@@ -656,6 +656,7 @@ export const organizationsMembersRouter = createTRPCRouter({
   // Not on the billing builder: for staff without a billing role its guard
   // would spend the operation proof before this resolver validates the request.
   setChildMemberships: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsMembersWrite })
     .input(SetChildMembershipsSchema)
     .mutation(async ({ input, ctx }) => {
       const { user } = ctx;

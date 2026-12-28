@@ -3754,7 +3754,8 @@
       "ownerAuthority": "Chỉ chủ sở hữu tổ chức mới có thể quản lý các chủ sở hữu.",
       "ownRoleChange": "Bạn không thể thay đổi vai trò của chính mình.",
       "inviteExpired": "Lời mời này đã hết hạn.",
-      "inviteAccepted": "Lời mời này đã được chấp nhận rồi."
+      "inviteAccepted": "Lời mời này đã được chấp nhận rồi.",
+      "childTeamsSummary": "Nhóm con: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Cài đặt tổ chức trên web",
@@ -3857,6 +3858,14 @@
       "processingBlocked": "Không thể tiếp tục xử lý",
       "processingNeedsReview": "Cần kiểm tra quá trình xử lý",
       "retryHint": "Thử tải lại trạng thái Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Gán thành viên cha này cho các nhóm con.",
+      "emptyDescription": "Tổ chức này chưa có nhóm con nào.",
+      "emptyTitle": "Không có nhóm con",
+      "permissionDenied": "Chỉ chủ sở hữu tổ chức, quản trị viên hoặc người quản lý thanh toán mới có thể quản lý nhóm con.",
+      "roleInChildTeam": "{{role}} trong nhóm con",
+      "title": "Nhóm con"
     }
   },
   "feedback": {

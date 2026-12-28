@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Vetëm pronari i organizatës mund të menaxhojë pronarët.",
       "ownRoleChange": "Nuk mund të ndryshosh rolin tënd.",
       "inviteExpired": "Kjo ftesë ka skaduar.",
-      "inviteAccepted": "Kjo ftesë është pranuar tashmë."
+      "inviteAccepted": "Kjo ftesë është pranuar tashmë.",
+      "childTeamsSummary": "Ekipet fëmijë: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Cilësimet e organizatës në ueb",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Përpunimi i bllokuar",
       "processingNeedsReview": "Përpunimi kërkon shqyrtim",
       "retryHint": "Riprovon ngarkimin e statusit të Kilo Pass."
+    },
+    "memberChildOrgs": {
+      "description": "Cakto këtë anëtar prind në ekipet fëmijë.",
+      "emptyDescription": "Kjo organizatë nuk ka ende ekipe fëmijë.",
+      "emptyTitle": "Nuk ka ekipe fëmijë",
+      "permissionDenied": "Vetëm pronari, administratori ose menaxheri i faturimit i një organizate mund të menaxhojë ekipet fëmijë.",
+      "roleInChildTeam": "{{role}} në ekipin fëmijë",
+      "title": "Ekipet fëmijë"
     }
   },
   "authErrors": {

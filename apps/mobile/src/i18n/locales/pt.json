@@ -3886,7 +3886,8 @@
       "ownerAuthority": "Apenas um proprietário da organização pode gerenciar proprietários.",
       "ownRoleChange": "Você não pode alterar sua própria função.",
       "inviteExpired": "Este convite expirou.",
-      "inviteAccepted": "Este convite já foi aceito."
+      "inviteAccepted": "Este convite já foi aceito.",
+      "childTeamsSummary": "Equipas subordinadas: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Definições da organização na Web",
@@ -4005,6 +4006,14 @@
       "processingNeedsReview": "O processamento requer revisão",
       "retryHint": "Volta a tentar carregar o estado do Kilo Pass.",
       "paidSeat_many": "{{displayCount}} lugares pagos"
+    },
+    "memberChildOrgs": {
+      "description": "Atribuir este membro principal a equipas subordinadas.",
+      "emptyDescription": "Esta organização ainda não tem equipas subordinadas.",
+      "emptyTitle": "Sem equipas subordinadas",
+      "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
+      "roleInChildTeam": "{{role}} na equipa subordinada",
+      "title": "Equipas subordinadas"
     }
   },
   "authErrors": {

@@ -3750,7 +3750,8 @@
       "ownerAuthority": "Erakunde baten jabeak soilik kudea ditzake beste jabeak.",
       "ownRoleChange": "Ezin duzu zure rola aldatu.",
       "inviteExpired": "Gonbidapen hau iraungi da.",
-      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da."
+      "inviteAccepted": "Gonbidapen hau dagoeneko onartu da.",
+      "childTeamsSummary": "Azpitaldeak: {{teams}}"
     },
     "settingsOnWeb": {
       "title": "Erakundearen ezarpenak webean",
@@ -3865,6 +3866,14 @@
       "processingBlocked": "Prozesamendua blokeatuta",
       "processingNeedsReview": "Prozesamenduak berrikuspena behar du",
       "retryHint": "Kilo Pass-en egoera kargatzen saiatzen da berriro."
+    },
+    "memberChildOrgs": {
+      "description": "Esleitu kide nagusi hau azpitaldeei.",
+      "emptyDescription": "Erakunde honek ez du azpitalderik oraindik.",
+      "emptyTitle": "Ez dago azpitalderik",
+      "permissionDenied": "Erakunde baten jabeak, administratzaileak edo fakturazio-kudeatzaileak soilik kudea ditzake azpitaldeak.",
+      "roleInChildTeam": "{{role}} azpitaldean",
+      "title": "Azpitaldeak"
     }
   },
   "authErrors": {

@@ -1688,11 +1688,19 @@ Rules the loader enforces (`src/policy/schema.ts`):
 - **Operator targets (`app-readonly`, `app-dml`):** there is no shared operator role.
   `sql/setup-lease-issuer-app.sql` grants the ephemeral `kilo_ro_*` / `kilo_op_*` login its own
   `USAGE` on schema `public`, `SELECT` on ordinary and partitioned base tables in `public` minus
-  `web_browser_authorities` / `web_browser_continuations` / `uts_guided_subject_reservations`
-  (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for `kilo_op_*` `USAGE, SELECT` on
-  `public` sequences. Every operator login is `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION
-  LIMIT 4` with **zero role memberships**, so `CURRENT_USER` is the login itself and its own direct
-  grants are the whole of its access. Setup fails closed unless `PUBLIC` holds no privilege on any
+  `web_browser_authorities` / `web_browser_continuations` / `web_session_revoked_sessions` /
+  `web_session_signout_attempts` / `play_integrity_decode_budget` /
+  `uts_guided_subject_reservations` (`SELECT, INSERT, UPDATE, DELETE` for `kilo_op_*`), and for
+  `kilo_op_*` `USAGE, SELECT` on `public` sequences. `create_operator_lease` takes one snapshot
+  of the `public` base tables for both validation and grants: it refuses to issue a lease when a
+  `web_browser_*`, `web_session_*`, or `play_integrity_*` table is not classified in its exclusion
+  list, and grants only the relations from that same snapshot, so a table created concurrently
+  after it is neither rejected by this lease nor granted by it. Each snapshotted relation is
+  locked under `ACCESS SHARE` and re-validated by its current name before granting, so a
+  concurrent rename into a protected prefix cannot receive grants. Every operator login is
+  `NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 4` with **zero role memberships**,
+  so `CURRENT_USER` is the login itself and its own direct grants are the whole of its access.
+  Setup fails closed unless `PUBLIC` holds no privilege on any
   `public` table, partitioned table, view, matview, sequence, or column, no `CREATE` on `public`,
   no `USAGE`/`CREATE` on `drizzle` or `kilo_mig_lease`, no `EXECUTE` on a `SECURITY DEFINER`
   function in `public`, and every other connectable database grants no `CONNECT` to `PUBLIC`.

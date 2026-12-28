@@ -1119,7 +1119,11 @@ async function runProductionShapedAppFixture(
       ['public.restricted_view', 'SELECT'],
     ] as const) {
       const { rows } = await admin.query<{ column_ok: boolean; table_ok: boolean }>(
-        `SELECT pg_catalog.has_any_column_privilege($1::name, $2::regclass, $3) AS column_ok,
+        `SELECT CASE
+                  WHEN $3 IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+                    THEN pg_catalog.has_any_column_privilege($1::name, $2::regclass, $3)
+                  ELSE false
+                END AS column_ok,
                 pg_catalog.has_table_privilege($1::name, $2::regclass, $3) AS table_ok`,
         [opRole, relation, privilege]
       );
@@ -1215,31 +1219,36 @@ async function runProductionShapedAppFixture(
     expect(owner.rows[0]?.owner).toBe(roRole);
   });
 
-  // An unclassified protected table fails closed before any operator login is created.
-  await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
-    await web.query('CREATE TABLE public.web_session_unclassified_probe (id int PRIMARY KEY)');
-  });
-  try {
-    const blockedRole = newMigrationRoleName(`7302${expectedMajor}`, 'app-dml');
-    const blocked = await pgClient.createLease(issuerConn(dbName), {
-      roleName: blockedRole,
-      passwordVerifier: await scramVerifier(randomPostgresPassword()),
-      validUntil: new Date(Date.now() + 15 * 60 * 1000),
-      target: 'app-dml',
-      statementTimeoutMs: 60_000,
-    });
-    expect(blocked.status).toBe('refused');
-    await withClient(appPgUrl, async admin => {
-      const { rows } = await admin.query<{ exists: boolean }>(
-        'SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists',
-        [blockedRole]
-      );
-      expect(rows[0]?.exists).toBe(false);
-    });
-  } finally {
+  // An unclassified table in a protected prefix fails closed before any operator login is created.
+  for (const [table, runId] of [
+    ['web_session_unclassified_table', '7302'],
+    ['play_integrity_unclassified_table', '7303'],
+  ] as const) {
     await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
-      await web.query('DROP TABLE IF EXISTS public.web_session_unclassified_probe');
+      await web.query(`CREATE TABLE public.${table} (id int PRIMARY KEY)`);
     });
+    try {
+      const blockedRole = newMigrationRoleName(`${runId}${expectedMajor}`, 'app-dml');
+      const blocked = await pgClient.createLease(issuerConn(dbName), {
+        roleName: blockedRole,
+        passwordVerifier: await scramVerifier(randomPostgresPassword()),
+        validUntil: new Date(Date.now() + 15 * 60 * 1000),
+        target: 'app-dml',
+        statementTimeoutMs: 60_000,
+      });
+      expect(blocked.status, table).toBe('refused');
+      await withClient(appPgUrl, async admin => {
+        const { rows } = await admin.query<{ exists: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists',
+          [blockedRole]
+        );
+        expect(rows[0]?.exists).toBe(false);
+      });
+    } finally {
+      await withClient(dbUrlFor('kilocode_web', WEB_RUNTIME_PASSWORD, dbName), async web => {
+        await web.query(`DROP TABLE IF EXISTS public.${table}`);
+      });
+    }
   }
 
   // A table created after finalize is invisible to an existing direct-grant lease, and rerunning

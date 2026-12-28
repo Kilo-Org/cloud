@@ -168,10 +168,14 @@ describe('compileGlob', () => {
   // measured as CPU time (`process.cpuUsage` delta, minimum of 3 repetitions
   // of the whole measured block) instead of wall-clock time: CPU time does
   // not grow when other processes take the cores, and the minimum removes
-  // scheduler and GC outliers, so runner load cannot fail them. tokenCount
-  // and the path-read counters stay as deterministic additions: the import
-  // budget multiplies tokenCount by candidate path bytes, which is valid
-  // only while one token costs one linear pass.
+  // scheduler and GC outliers, so load cannot move the measured quantity.
+  // The repetitions do consume wall-clock time, though: each budget test
+  // carries an explicit 60 s timeout as a pure hang guard so the default
+  // test timeout cannot fire first on a slow runner. The CPU budget stays
+  // the assertion. tokenCount and the path-read counters stay as
+  // deterministic additions: the import budget multiplies tokenCount by
+  // candidate path bytes, which is valid only while one token costs one
+  // linear pass.
   const cpuMs = (block: () => void): number => {
     let best = Number.POSITIVE_INFINITY;
     for (let rep = 0; rep < 3; rep++) {
@@ -198,7 +202,7 @@ describe('compileGlob', () => {
         })
       ).toBeLessThan(budgetMs);
     }
-  });
+  }, 60_000);
 
   test('matches a path several levels deep', () => {
     const deepPath = Array.from({ length: 200 }, (_, index) => `d${index}`).join('/');
@@ -210,7 +214,7 @@ describe('compileGlob', () => {
         glob.matches(`${deepPath}.md`);
       })
     ).toBeLessThan(500);
-  });
+  }, 60_000);
 
   test('matches a long file name', () => {
     const glob = compileGlob(`${'*a'.repeat(16)}*x.md`);
@@ -252,7 +256,7 @@ describe('compileGlob', () => {
     const segments = path.split('/').length;
     expect(charCodeAtCalls).toBeLessThanOrEqual(glob.tokenCount * path.length);
     expect(indexOfCalls).toBeLessThanOrEqual(glob.tokenCount * segments);
-  });
+  }, 60_000);
 
   test('reuses its matcher across paths of different lengths without crossing segments', () => {
     const { matches } = compileGlob('*a/*b');

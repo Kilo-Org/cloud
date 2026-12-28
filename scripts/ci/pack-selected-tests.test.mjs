@@ -75,7 +75,8 @@ function broad() {
   rows.push(row('kilo-extension', 'apps/extension', 'shard-2'));
   return rows;
 }
-const flat = matrix => matrix.flatMap(r => (r.bin ? r.members.map(({ lane: _lane, ...m }) => m) : [r]));
+const flat = matrix =>
+  matrix.flatMap(r => (r.bin ? r.members.map(({ lane: _lane, ...m }) => m) : [r]));
 const ids = list => list.map(logicalId).sort();
 const commands = list =>
   list

@@ -1591,9 +1591,33 @@ test('the required test result denies a missing repo-guards (ACL + PQC + plugin 
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
   // Packed bins fail closed: a missing receipt or a skipped selected matrix fails.
-  assert.equal(aggregate('success', '["success"]', { matrix: '[{"name":"packed-01","bin":1}]', result: 'success', expected: '{"bin_01":"a,b"}', completed: '{"bin_01":"a,b"}' }), 0);
-  assert.notEqual(aggregate('success', '["success"]', { matrix: '[{"name":"packed-01","bin":1}]', result: 'success', expected: '{"bin_01":"a,b"}', completed: '{}' }), 0);
-  assert.notEqual(aggregate('success', '["success","skipped"]', { matrix: '[{"name":"x"}]', result: 'skipped', expected: '{}', completed: '{}' }), 0);
+  assert.equal(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{"bin_01":"a,b"}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success","skipped"]', {
+      matrix: '[{"name":"x"}]',
+      result: 'skipped',
+      expected: '{}',
+      completed: '{}',
+    }),
+    0
+  );
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -8732,9 +8756,17 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
   const saves = steps.filter(step => step.name?.startsWith('Save packed check cache'));
   assert.equal(restores.length, 9);
   assert.equal(saves.length, 9);
-  for (const save of saves) assert.match(String(save.if), /head\.repo\.full_name == github\.repository/, 'fork PRs cannot save pass markers');
+  for (const save of saves)
+    assert.match(
+      String(save.if),
+      /head\.repo\.full_name == github\.repository/,
+      'fork PRs cannot save pass markers'
+    );
   const outputs = ciJobs['workspace-tests'].outputs;
-  assert.deepEqual(Object.keys(outputs).sort(), Array.from({ length: 12 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort());
+  assert.deepEqual(
+    Object.keys(outputs).sort(),
+    Array.from({ length: 12 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
+  );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {
@@ -8742,7 +8774,10 @@ test('selected workspace skips and missing bin receipts fail the required check'
   assert.equal(step.env.WORKSPACE_EXPECTED, '${{ needs.changes.outputs.workspace_expected }}');
   assert.match(step.run, /WORKSPACE_COMPLETED/);
   assert.match(step.run, /\$result == "success"/);
-  assert.equal(ciJobs.changes.outputs.workspace_expected, '${{ steps.workspaces.outputs.expected }}');
+  assert.equal(
+    ciJobs.changes.outputs.workspace_expected,
+    '${{ steps.workspaces.outputs.expected }}'
+  );
   const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
   assert.equal(detect.env.CI_PACK_TESTS, '${{ vars.CI_PACK_TESTS }}');
   assert.match(detect.run, /pack-selected-tests\.mjs/);

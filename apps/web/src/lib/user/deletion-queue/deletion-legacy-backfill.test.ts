@@ -30,7 +30,10 @@ import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client'
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { USER_DELETION_ID_ONLY_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
-import { enqueueHistoricalUserDeletion } from '@/lib/user/deletion-queue/deletion-legacy-backfill';
+import {
+  enqueueHistoricalUserDeletion,
+  enqueueHistoricalUserDeletions,
+} from '@/lib/user/deletion-queue/deletion-legacy-backfill';
 import { retryAttentionTask } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { claimNextTaskForRequest } from '@/lib/user/deletion-queue/deletion-task-selector';
 import { runClaimedDeletionTask } from '@/lib/user/deletion-queue/deletion-task-runner';
@@ -240,6 +243,48 @@ describe('historical GDPR user-ID backfill', () => {
       requestId: active.id,
     });
     expect(await queueState()).toEqual({ requests: [active], steps: [], audits: [] });
+  });
+
+  it('batches historical enqueue into one transaction with duplicate and case-collision precedence', async () => {
+    const upper = await historicalUser(`oauth/GitHub/CaseRace-${crypto.randomUUID()}-Alpha`);
+    const lower = await historicalUser(upper.id.toLowerCase());
+    const missingId = `missing-${crypto.randomUUID()}`;
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      return transaction(...args);
+    });
+
+    try {
+      const results = await enqueueHistoricalUserDeletions({
+        userIds: [upper.id, upper.id, lower.id, missingId],
+        adminUserId: admin.id,
+        execute: true,
+      });
+      expect(transactionCount).toBe(1);
+      if (results[0]?.status !== 'enqueued') throw new Error('expected enqueued');
+      expect(results).toEqual([
+        { status: 'enqueued', requestId: results[0].requestId },
+        {
+          status: 'existing',
+          requestId: results[0].requestId,
+          requestStatus: RequestStatus.InProgress,
+        },
+        {
+          status: 'refused',
+          code: 'active_deletion_request',
+          requestId: results[0].requestId,
+        },
+        { status: 'refused', code: 'user_not_found' },
+      ]);
+      const state = await queueState();
+      expect(state.requests).toHaveLength(1);
+      expect(state.steps).toHaveLength(6);
+      expect(state.audits).toHaveLength(1);
+    } finally {
+      transactionSpy.mockRestore();
+    }
   });
 
   it('bootstraps exactly once across concurrent and repeated imports without reblocking the user', async () => {

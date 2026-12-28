@@ -25,6 +25,14 @@ import {
   withEnforcedAdminNetwork,
 } from '@/tests/helpers/admin-network.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import jwt from 'jsonwebtoken';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import {
+  issueRuntimeProxyAttestation,
+  RUNTIME_PROXY_ATTESTATION_HEADER,
+} from '@kilocode/worker-utils/runtime-proxy-attestation';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 // The REST staff admission reads the request headers for the network check.
 // The global `jest` (not the `@jest/globals` binding) lets SWC hoist this mock
@@ -97,6 +105,7 @@ function bearerAuth(
     botId?: string;
     internalApiUse?: boolean;
     cloudAgentAuthority?: AuthSuccess['cloudAgentAuthority'];
+    cloudAgentRuntimeProxied?: boolean;
     userBearerFamily?: 'uts';
   } = {}
 ): typeof getUserFromAuth {
@@ -953,6 +962,7 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', botId: 'bot-123' }),
         bearerAuth({ ...user, is_bot: true }, { credential: 'human_bearer' }),
         bearerAuth(user, { credential: 'delegated_workload', userBearerFamily: 'uts' }),
+        bearerAuth(user, { credential: 'human_bearer', cloudAgentRuntimeProxied: true }),
         bearerAuth(user, {
           credential: 'service_assertion',
           userBearerFamily: 'uts',
@@ -984,6 +994,7 @@ describe('getAuthorizedOrgContext', () => {
         bearerAuth(user, { credential: 'human_bearer', signedOrganizationId: testOrganizationId }),
         bearerAuth(user, { credential: 'delegated_workload' }),
         bearerAuth(user, { credential: 'delegated_workload', tokenSource: 'kilo-chat' }),
+        bearerAuth(user, { credential: 'human_bearer', cloudAgentRuntimeProxied: false }),
       ];
 
       for (const getUserFromAuthOverride of refusedAuths) {
@@ -999,6 +1010,62 @@ describe('getAuthorizedOrgContext', () => {
           await expect(result.nextResponse.json()).resolves.toEqual({ error: 'sso_required' });
         }
       }
+    });
+
+    test('admits a verified runtime-proxied Cloud Agent credential on an SSO-required organization', async () => {
+      const user = await insertTestUser({ is_admin: false, api_token_pepper: crypto.randomUUID() });
+      await addTestMember(testOrganizationId, user.id);
+      await requireOrganizationSso(testOrganizationId, 'runtime-sso-signed.example.test');
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'org_runtime_signed' })
+        .where(eq(organizations.id, testOrganizationId));
+
+      const secret = getEnvVariable('NEXTAUTH_SECRET');
+      const authorizationId = '00000000-0000-4000-8000-000000000001';
+      const resourceId = 'workspace_fixture';
+      const token = jwt.sign(
+        {
+          env: process.env.NODE_ENV,
+          version: KILO_TOKEN_VERSION,
+          kiloUserId: user.id,
+          apiTokenPepper: user.api_token_pepper,
+          aud: KILO_API_AUDIENCE,
+          runtimeAuthorization: {
+            id: authorizationId,
+            resourceKind: 'cloud-agent-next',
+            resourceId,
+          },
+        },
+        secret,
+        { algorithm: 'HS256', expiresIn: 3600 }
+      );
+
+      const missingAttestation = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        requestHeaders: new Headers({ authorization: `Bearer ${token}` }),
+      });
+      expect(missingAttestation.success).toBe(false);
+      if (!missingAttestation.success) {
+        expect(missingAttestation.nextResponse.status).toBe(401);
+      }
+
+      const attestation = await issueRuntimeProxyAttestation({
+        secret,
+        audience: 'kilo-api',
+        userId: user.id,
+        authorizationId,
+        resourceId,
+        bearer: token,
+      });
+      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        requestHeaders: new Headers({
+          authorization: `Bearer ${token}`,
+          [RUNTIME_PROXY_ATTESTATION_HEADER]: attestation,
+        }),
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.data.user.role).toBe('member');
     });
 
     test('refuses real signed legacy bearer tokens through getUserFromAuth on an SSO-required organization', async () => {

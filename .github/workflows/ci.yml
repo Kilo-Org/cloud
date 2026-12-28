@@ -2652,10 +2652,11 @@ jobs:
     needs: changes
     # cloud_agent_next_rows is the validated physical plan: the logical
     # selection (pull requests run only own-file changes; merge_group and push
-    # keep the dependency selection) packs adjacent numeric shards of one
-    # family into a single row. The row names every logical part it runs.
+    # keep the dependency selection) packs numeric shards of one family into
+    # a single row by measured duration under a per-row cap. The row names
+    # every logical part it runs.
     if: needs.changes.outputs.cloud_agent_next_rows != '[]'
-    # Each row runs its one or two logical parts sequentially after the shared
+    # Each row runs its logical parts sequentially after the shared
     # checkout and install; test:all chains the same suites.
     strategy:
       fail-fast: false
@@ -2793,10 +2794,10 @@ jobs:
           --filter 'cloudflare-uts-feed...'
           --filter kilocode-monorepo
 
-      # One shared runner validates the physical row, runs its one or two
-      # logical parts sequentially with their original commands and
+      # One shared runner validates the physical row, runs its logical
+      # parts sequentially with their original commands and
       # denominators, records per-part results by logical name, continues to
-      # the second part after an ordinary failure, and forwards the runner's
+      # the next part after an ordinary failure, and forwards the runner's
       # cancellation signal to the active child, records the cancelled logical
       # part and stops before the next one. exec makes the runner script the
       # step entry process the GitHub runner signals.

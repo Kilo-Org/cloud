@@ -62,6 +62,10 @@ const SUITES = [
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  [
+    'build-web-timing-manifest',
+    ['node', '--test', 'scripts/ci/build-web-timing-manifest.test.mjs'],
+  ],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();

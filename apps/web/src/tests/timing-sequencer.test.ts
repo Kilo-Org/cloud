@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 type TestEntry = { path: string };
 type ShardOptions = { shardIndex: number; shardCount: number };
 
@@ -8,7 +11,30 @@ type SequencerModule = (new (options: unknown) => {
   testWeight: (testPath: string) => number;
 };
 
-const sequencerModule = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
+const manifestPath = path.join(__dirname, 'setup/timing-manifest.json');
+const repoRoot = path.resolve(__dirname, '../../../..');
+
+function loadSequencer(readManifest: () => string): SequencerModule {
+  const readFileSync = fs.readFileSync;
+  const read = jest.spyOn(fs, 'readFileSync').mockImplementation(((
+    ...args: Parameters<typeof readFileSync>
+  ) => (args[0] === manifestPath ? readManifest() : readFileSync(...args))) as typeof readFileSync);
+  try {
+    let loaded: SequencerModule | undefined;
+    jest.isolateModules(() => {
+      loaded = jest.requireActual<SequencerModule>('./setup/timing-sequencer.cjs');
+    });
+    if (!loaded) throw new Error('timing-sequencer did not load');
+    expect(read).toHaveBeenCalledWith(manifestPath, 'utf8');
+    return loaded;
+  } finally {
+    read.mockRestore();
+  }
+}
+
+const sequencerModule = loadSequencer(() => {
+  throw new Error('ENOENT');
+});
 
 const testFiles = [
   'apps/web/src/lib/utils.test.ts',
@@ -152,5 +178,84 @@ describe('timing-sequencer', () => {
     );
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 0, shardCount: 6 })).toThrow();
     expect(() => sequencerModule.shardTests(tests, { shardIndex: 7, shardCount: 6 })).toThrow();
+  });
+
+  describe('with a timing manifest', () => {
+    const manifest = {
+      schema: 'web-jest-timing-manifest-v1',
+      classMediansMs: { 1: 1500, 3: 2500, 4: 6400, 8: 4400 },
+      files: {
+        'apps/web/src/lib/utils.test.ts': 52_000,
+        'apps/web/src/integration/auth.integration.test.ts': 300,
+      },
+    };
+    const measured = loadSequencer(() => JSON.stringify(manifest));
+    const tests = testFiles.map(file => ({ path: path.join(repoRoot, file) }));
+    const weigh = (file: string) => measured.testWeight(path.join(repoRoot, file));
+
+    it('weighs a listed file by its measured duration', () => {
+      expect(weigh('apps/web/src/lib/utils.test.ts')).toBe(52_000);
+      expect(weigh('apps/web/src/integration/auth.integration.test.ts')).toBe(300);
+    });
+
+    it('weighs an unlisted file by the measured median of its path class', () => {
+      expect(weigh('apps/web/src/lib/new.test.ts')).toBe(1500);
+      expect(weigh('apps/web/src/app/api/new/route.test.ts')).toBe(2500);
+      expect(weigh('apps/web/src/routers/new.test.ts')).toBe(6400);
+      expect(weigh('apps/web/src/integration/new.integration.test.ts')).toBe(4400);
+    });
+
+    it('gives the longest measured file a shard of its own', () => {
+      const shard = [1, 2, 3]
+        .map(shardIndex => measured.shardTests(tests, { shardIndex, shardCount: 3 }))
+        .find(files => files.some(test => test.path.endsWith('/lib/utils.test.ts')));
+      expect(shard).toHaveLength(1);
+    });
+
+    it.each([1, 2, 3, 6, 16, 36])(
+      'places every test file in exactly one of %i shards in any input order',
+      shardCount => {
+        const partition = (input: TestEntry[]) =>
+          Array.from({ length: shardCount }, (_, index) =>
+            measured
+              .shardTests(input, { shardIndex: index + 1, shardCount })
+              .map(test => test.path)
+          );
+        const shards = partition(tests);
+        expect(shards.flat().sort()).toEqual(tests.map(test => test.path).sort());
+        expect(partition([...tests].reverse())).toEqual(shards);
+      }
+    );
+
+    it.each([
+      ['truncated JSON', JSON.stringify(manifest).slice(0, -5)],
+      ['JSON null', 'null'],
+      ['another schema', JSON.stringify({ ...manifest, schema: 'other' })],
+      ['no files', JSON.stringify({ ...manifest, files: undefined })],
+      ['a missing class median', JSON.stringify({ ...manifest, classMediansMs: { 1: 1500 } })],
+      [
+        'an invalid duration',
+        JSON.stringify({
+          ...manifest,
+          files: { ...manifest.files, 'apps/web/src/lib/url.test.ts': -1 },
+        }),
+      ],
+    ])('falls back to the path-class weights for %s', (_name, text) => {
+      const fallback = loadSequencer(() => text);
+      for (const test of tests) {
+        expect(fallback.testWeight(test.path)).toBe(sequencerModule.testWeight(test.path));
+      }
+    });
+  });
+
+  it('accepts the committed manifest', () => {
+    const text = fs.readFileSync(manifestPath, 'utf8');
+    const { files } = JSON.parse(text) as { files: Record<string, number> };
+    const entries = Object.entries(files);
+    expect(entries.length).toBeGreaterThan(0);
+    const committed = loadSequencer(() => text);
+    for (const [file, durationMs] of entries) {
+      expect(committed.testWeight(path.join(repoRoot, file))).toBe(durationMs);
+    }
   });
 });

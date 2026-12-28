@@ -1,38 +1,51 @@
 'use strict';
 
+const fs = require('node:fs');
 const { createRequire } = require('node:module');
 const path = require('node:path');
 
-// Deterministic duration-weighted sharding for `jest --shard`. Heavy suites are mirrored by
-// path (.integration.test., routers/, app/api/); LPT bin-packing spreads them across shards
-// so no shard inherits every slow file.
+const { pathClassWeight } = require('./timing-path-class.cjs');
 
-const INTEGRATION_WEIGHT = 8;
-const ROUTER_WEIGHT = 4;
-const API_ROUTE_WEIGHT = 3;
-const UNIT_WEIGHT = 1;
+// Deterministic duration-weighted sharding for `jest --shard`. A file listed in
+// timing-manifest.json weighs its measured median duration; any other file weighs the measured
+// median of its path class. scripts/ci/build-web-timing-manifest.mjs generates the manifest.
+// Without a valid manifest every file weighs its path class (8/4/3/1). The two scales never mix.
+
+const MANIFEST_PATH = path.join(__dirname, 'timing-manifest.json');
+const MANIFEST_SCHEMA = 'web-jest-timing-manifest-v1';
+const CLASS_WEIGHTS = [1, 3, 4, 8];
+const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+
+function isDuration(value) {
+  return Number.isFinite(value) && value > 0;
+}
+
+function loadManifest() {
+  try {
+    const { schema, classMediansMs, files } = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8'));
+    const valid =
+      schema === MANIFEST_SCHEMA &&
+      CLASS_WEIGHTS.every(weight => isDuration(classMediansMs[weight])) &&
+      Object.values(files).every(isDuration);
+    return valid ? { classMediansMs, files: new Map(Object.entries(files)) } : null;
+  } catch {
+    return null;
+  }
+}
+
+const manifest = loadManifest();
 
 function testWeight(testPath) {
-  const normalized = testPath.replace(/\\/g, '/');
-  if (/\.integration(?:\.test)?\.[cm]?[jt]sx?$/.test(normalized)) return INTEGRATION_WEIGHT;
-  // Heavy DB-backed lib suites: at UNIT_WEIGHT several collide on one shard
-  // (web-test max 81s vs min 36s). Weight them so LPT spreads each onto its
-  // own shard instead of packing multiple heavy suites together.
-  if (/(?:^|\/)lib\/stripe\//.test(normalized)) return INTEGRATION_WEIGHT;
-  if (/(?:^|\/)lib\/auto-routing-analytics\//.test(normalized)) return INTEGRATION_WEIGHT;
-  if (/(?:^|\/)lib\/integrations\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)lib\/kilo-pass\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)deletion-queue\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)routers\//.test(normalized)) return ROUTER_WEIGHT;
-  if (/(?:^|\/)app\/api\//.test(normalized)) return API_ROUTE_WEIGHT;
-  return UNIT_WEIGHT;
+  const classWeight = pathClassWeight(testPath);
+  if (manifest === null) return classWeight;
+  const file = path.relative(REPO_ROOT, testPath).replace(/\\/g, '/');
+  return manifest.files.get(file) ?? manifest.classMediansMs[classWeight];
 }
 
 function compareByWeightThenPath(left, right) {
-  const weightDelta = testWeight(right.path) - testWeight(left.path);
-  if (weightDelta !== 0) return weightDelta;
-  if (left.path < right.path) return -1;
-  if (left.path > right.path) return 1;
+  if (left.weight !== right.weight) return right.weight - left.weight;
+  if (left.test.path < right.test.path) return -1;
+  if (left.test.path > right.test.path) return 1;
   return 0;
 }
 
@@ -53,15 +66,17 @@ function shardTests(tests, { shardIndex, shardCount }) {
       `timing-sequencer: invalid shard ${shardIndex}/${shardCount}; expected 1 <= index <= count`
     );
   }
-  const ordered = [...tests].sort(compareByWeightThenPath);
+  const ordered = tests
+    .map(test => ({ test, weight: testWeight(test.path) }))
+    .sort(compareByWeightThenPath);
   const shards = Array.from({ length: shardCount }, () => []);
   const loads = new Array(shardCount).fill(0);
-  for (const test of ordered) {
+  for (const { test, weight } of ordered) {
     let target = 0;
     for (let index = 1; index < shardCount; index++) {
       if (loads[index] < loads[target]) target = index;
     }
-    loads[target] += testWeight(test.path);
+    loads[target] += weight;
     shards[target].push(test);
   }
   return shards[shardIndex - 1];

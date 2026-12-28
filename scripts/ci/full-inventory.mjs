@@ -103,7 +103,10 @@ const parseJsonList = value => {
   }
 };
 
-const onFilter = name => ({ filters }) => filters[name] === 'true';
+const onFilter =
+  name =>
+  ({ filters }) =>
+    filters[name] === 'true';
 
 export const DEDICATED_RULES = [
   { check: 'format-check', when: () => true },

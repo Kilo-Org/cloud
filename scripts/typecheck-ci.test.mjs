@@ -2385,7 +2385,11 @@ test('the full-inventory shadow step stays isolated and lets the script judge th
   const steps = ciJobs.changes.steps;
   const step = steps.find(candidate => candidate.name === 'Compute full inventory in shadow');
   assert.ok(step, 'changes: full-inventory shadow step is missing');
-  assert.equal(step, steps.at(-1), 'the shadow step must stay last so it can delay nothing upstream');
+  assert.equal(
+    step,
+    steps.at(-1),
+    'the shadow step must stay last so it can delay nothing upstream'
+  );
   assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
   assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
   assert.equal(step['timeout-minutes'], 1);

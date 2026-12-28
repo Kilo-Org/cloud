@@ -165,9 +165,7 @@ test('validator requires the mobile ssh rust integration check', () => {
   inventory.families.dedicated = inventory.families.dedicated.filter(
     check => check !== 'mobile-ssh-rust-integration'
   );
-  assert.ok(
-    missingObligations(inventory).includes('dedicated:mobile-ssh-rust-integration')
-  );
+  assert.ok(missingObligations(inventory).includes('dedicated:mobile-ssh-rust-integration'));
 });
 
 test('record reports an unresolved base as invalid', () => {
@@ -220,7 +218,10 @@ const workflowInputs = () => {
     return ciText.slice(start, ciText.indexOf('elif', start + 1)).includes('suite:"');
   });
   const matrixStart = ciText.indexOf('Detect changed workspaces with tests');
-  const matrixBlock = ciText.slice(matrixStart, ciText.indexOf('Compute full inventory', matrixStart));
+  const matrixBlock = ciText.slice(
+    matrixStart,
+    ciText.indexOf('Compute full inventory', matrixStart)
+  );
   const workspaceExcludes = [
     ...new Set([...matrixBlock.matchAll(/--exclude ([a-z0-9@/_.-]+)/g)].map(match => match[1])),
   ];
@@ -243,9 +244,7 @@ test('every ci.yml job maps to a family, a dedicated check, or a reasoned exclus
 test('workflow coverage rejects a job with no inventory mapping', () => {
   const inputs = workflowInputs();
   inputs.jobNames = [...inputs.jobNames, 'fake-new-job'];
-  assert.ok(
-    workflowCoverageProblems(inputs).some(problem => problem.includes('fake-new-job'))
-  );
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('fake-new-job')));
 });
 
 test('workflow coverage rejects a special suite split the inventory does not know', () => {
@@ -259,9 +258,7 @@ test('workflow coverage rejects a special suite split the inventory does not kno
 test('workflow coverage rejects a removed workspace exclude', () => {
   const inputs = workflowInputs();
   inputs.workspaceExcludes = inputs.workspaceExcludes.filter(dir => dir !== 'apps/mobile');
-  assert.ok(
-    workflowCoverageProblems(inputs).some(problem => problem.includes('apps/mobile'))
-  );
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('apps/mobile')));
 });
 
 test('format record carries family counts', () => {

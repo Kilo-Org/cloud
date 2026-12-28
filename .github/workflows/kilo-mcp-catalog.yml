@@ -1024,7 +1024,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
-            git fetch --no-tags --filter=blob:none origin main
+            timeout --signal=KILL 5s git fetch --no-tags --filter=blob:none origin main
             read -ra inputs <<< "$INDEX_INPUTS"
             for input in "${inputs[@]}"; do
               latest=$(git rev-parse --verify "FETCH_HEAD:$input")

@@ -129,13 +129,17 @@ export async function observePersonalDomainSso(
   const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
   const controller = new AbortController();
   let domainSso: OrgAuthority;
+  let didTimeOut = false;
   const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
-  const timer = setTimeout(() => {
+  const triggerTimeout = () => {
+    if (didTimeOut) return;
+    didTimeOut = true;
     const error = new Error('Observe-mode personal domain SSO probe timed out');
     error.name = 'TimeoutError';
     controller.abort(error);
     timedOut.resolve(OBSERVE_TIMEOUT);
-  }, timeoutMs);
+  };
+  const timer = setTimeout(triggerTimeout, timeoutMs);
   try {
     const lookup = Promise.resolve()
       .then(() =>
@@ -144,9 +148,15 @@ export async function observePersonalDomainSso(
           timeoutMs,
         })
       )
-      .catch((): OrgAuthority => ({ kind: 'unavailable' }));
+      .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
+        if (error instanceof Error && error.name === 'TimeoutError') {
+          triggerTimeout();
+          return OBSERVE_TIMEOUT;
+        }
+        return { kind: 'unavailable' };
+      });
     const raced = await Promise.race([lookup, timedOut.promise]);
-    if (raced === OBSERVE_TIMEOUT) {
+    if (raced === OBSERVE_TIMEOUT || didTimeOut) {
       console.warn(
         JSON.stringify({
           event: 'uts.grant.personal_domain_sso_timeout',

@@ -718,6 +718,40 @@ describe('identityStoreWebSessions mint observe-mode domain SSO deferral', () =>
     }
   });
 
+  it('classifies a thrown authority TimeoutError as a timeout instead of unavailable', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const timeout = new Error('authority timed out');
+    timeout.name = 'TimeoutError';
+    const sso = vi.fn(async () => {
+      throw timeout;
+    });
+
+    try {
+      await observePersonalDomainSso(
+        { sso },
+        {
+          primaryEmail: 'alice@target.example',
+          sessionSso: null,
+          proof: { connection: null, organization: null },
+          meta: { flow: 'browser_token', clientKind: 'first_party' },
+          timeoutMs: 10,
+        }
+      );
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+        event: 'uts.grant.personal_domain_sso_timeout',
+        flow: 'browser_token',
+        mode: 'observe',
+        hasProof: false,
+        clientKind: 'first_party',
+        timeoutMs: 10,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('still logs authority unavailability when the domain lookup answers unavailable', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const sso = vi.fn(async () => ({ outcome: 'retry' as const }));

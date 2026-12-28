@@ -40,10 +40,18 @@ type InflightSlot<Result> = {
   aliveAt: number;
   done: boolean;
   failed: boolean;
+  timedOut: boolean;
+  ttlMs: number;
   result: Result | undefined;
 };
 
 const POLL_ABORTED = Symbol('poll-aborted');
+
+function coalescedTimeoutError(): Error {
+  const error = new Error('Coalesced SSO authority read timed out');
+  error.name = 'TimeoutError';
+  return error;
+}
 
 function sleepUnlessAborted(ms: number, signal: AbortSignal | undefined): Promise<boolean> {
   if (signal === undefined) {
@@ -79,6 +87,10 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
   // settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
   // above is what frees its key. Port-local so one port's reset never clears another's slots.
   const inflightReads = new Map<string, InflightSlot<Response>>();
+  // Signal- or timeout-scoped callers coalesce in their own lane so a short-budget probe can
+  // never starve, cancel, or be cancelled by a full-budget caller. Plain data only, bounded and
+  // cleared with the full-budget lane.
+  const restrictedInflightReads = new Map<string, InflightSlot<Response>>();
   let sequence = 0;
 
   const trim = (map: Map<string, unknown>, cap: number) => {
@@ -94,21 +106,30 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
       entries.clear();
       generations.clear();
       inflightReads.clear();
+      restrictedInflightReads.clear();
     },
     memoize: (inner: (request: Request, options?: Options) => Promise<Response>) => {
       return async (request: Request, options?: Options): Promise<Response> => {
-        const invoke = () => (options === undefined ? inner(request) : inner(request, options));
+        const invokeWith = (callOptions: Options | undefined) =>
+          callOptions === undefined ? inner(request) : inner(request, callOptions);
         const signal = options?.signal;
         const isAborted = () => signal?.aborted === true;
         const restricted = signal !== undefined || options?.timeoutMs !== undefined;
         const key = keyOf(request);
-        if (key === null) return await invoke();
+        if (key === null) return await invokeWith(options);
         if (isAborted()) {
-          return coalesceTimeout !== undefined ? coalesceTimeout() : await invoke();
+          return coalesceTimeout !== undefined ? coalesceTimeout() : await invokeWith(options);
         }
         const now = Date.now();
         const entry = entries.get(key);
         if (entry !== undefined && now < entry.expiresAt) return entry.response;
+        const callerBudgetMs = restricted
+          ? options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
+            ? Math.max(0, options.timeoutMs)
+            : INFLIGHT_TTL_MS
+          : INFLIGHT_TTL_MS;
+        const callerDeadline = now + callerBudgetMs;
+        let waitedForSlot = false;
 
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
@@ -116,13 +137,13 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
           // The poll is bounded by the slot's own deadline and this caller's deadline. If an
           // abandoned slot is replaced by another waiter, subsequent waiters join that single
           // replacement rather than overwriting it and issuing duplicate upstream HTTP reads.
-          const callerDeadline = now + INFLIGHT_TTL_MS;
           const pollSlot = async (
             target: InflightSlot<Response>
           ): Promise<Response | undefined | typeof POLL_ABORTED> => {
             if (target.done && !target.failed && target.result !== undefined) return target.result;
-            if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
-              const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
+            const targetDeadline = target.startedAt + target.ttlMs;
+            if (!target.done && Date.now() < targetDeadline) {
+              const deadline = Math.min(targetDeadline, callerDeadline);
               let delay = INFLIGHT_POLL_MS;
               while (!target.done && Date.now() < deadline) {
                 if (isAborted()) return POLL_ABORTED;
@@ -143,33 +164,181 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
           const slot = inflightReads.get(key);
           if (slot !== undefined) {
             if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
-            const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
+            const waited = !slot.done && Date.now() - slot.startedAt < slot.ttlMs;
             if (waited) {
+              waitedForSlot = true;
               const answer = await pollSlot(slot);
               if (answer === POLL_ABORTED) return coalesceTimeout();
               if (answer !== undefined) return answer;
               if (isAborted()) return coalesceTimeout();
             }
-            if (restricted) return await invoke();
-            if (inflightReads.get(key) === slot) inflightReads.delete(key);
-            const replacement = inflightReads.get(key);
-            if (replacement !== undefined) {
-              if (Date.now() < callerDeadline) {
-                const replacedAnswer = await pollSlot(replacement);
-                if (replacedAnswer === POLL_ABORTED) return coalesceTimeout();
-                if (replacedAnswer !== undefined) return replacedAnswer;
-                if (isAborted()) return coalesceTimeout();
+            if (!restricted) {
+              if (inflightReads.get(key) === slot) inflightReads.delete(key);
+              const replacement = inflightReads.get(key);
+              if (replacement !== undefined) {
+                if (Date.now() < callerDeadline) {
+                  waitedForSlot = true;
+                  const replacedAnswer = await pollSlot(replacement);
+                  if (replacedAnswer === POLL_ABORTED) return coalesceTimeout();
+                  if (replacedAnswer !== undefined) return replacedAnswer;
+                  if (isAborted()) return coalesceTimeout();
+                }
+                // Another waiter already owns a live replacement read: return retryable instead
+                // of overwriting that slot and issuing duplicate upstream HTTP reads.
+                return coalesceTimeout();
               }
-              // Another waiter already owns a live replacement read: return retryable instead
-              // of overwriting that slot and issuing duplicate upstream HTTP reads.
-              return coalesceTimeout();
+              if (waited && Date.now() >= callerDeadline) {
+                return coalesceTimeout();
+              }
             }
-            if (waited && Date.now() >= callerDeadline) {
-              return coalesceTimeout();
+          }
+          if (restricted) {
+            // Restricted callers never publish into the full-budget lane. They coalesce onto
+            // their own lane, polling a full-budget slot above only within their own budget and
+            // without deleting or replacing it.
+            while (true) {
+              if (isAborted()) return coalesceTimeout();
+              const nowMs = Date.now();
+              const existing = restrictedInflightReads.get(key);
+              if (existing !== undefined) {
+                if (existing.done && !existing.failed && existing.result !== undefined) {
+                  return existing.result;
+                }
+                if (existing.done && existing.failed && existing.timedOut) {
+                  if (restrictedInflightReads.get(key) === existing) {
+                    restrictedInflightReads.delete(key);
+                  }
+                  throw coalescedTimeoutError();
+                }
+              }
+              if (nowMs >= callerDeadline) return coalesceTimeout();
+              if (existing === undefined) break;
+              const agedOut = nowMs - existing.startedAt >= INFLIGHT_TTL_MS;
+              const abandoned = !existing.done && nowMs - existing.aliveAt >= INFLIGHT_ABANDONED_MS;
+              if (agedOut || abandoned) {
+                // Recover a stalled or abandoned slot instead of poisoning the key until the
+                // maximum in-flight lifetime: take over below.
+                if (restrictedInflightReads.get(key) === existing) {
+                  restrictedInflightReads.delete(key);
+                }
+                continue;
+              }
+              const live = !existing.done && nowMs - existing.startedAt < existing.ttlMs;
+              if (live) {
+                waitedForSlot = true;
+                const answer = await pollSlot(existing);
+                if (answer === POLL_ABORTED) return coalesceTimeout();
+                if (answer !== undefined) return answer;
+                if (isAborted()) return coalesceTimeout();
+                if (existing.done && existing.failed && existing.timedOut) {
+                  if (restrictedInflightReads.get(key) === existing) {
+                    restrictedInflightReads.delete(key);
+                  }
+                  throw coalescedTimeoutError();
+                }
+                const afterPoll = Date.now();
+                if (afterPoll >= callerDeadline) return coalesceTimeout();
+                const stillLive =
+                  !existing.done && afterPoll - existing.aliveAt < INFLIGHT_ABANDONED_MS;
+                if (stillLive && afterPoll - existing.startedAt < INFLIGHT_TTL_MS) {
+                  // The owner's own budget elapsed while its upstream call is still unsettled
+                  // and heartbeating; only recover after it has failed or been abandoned, or
+                  // aged out.
+                  return coalesceTimeout();
+                }
+                if (restrictedInflightReads.get(key) === existing) {
+                  restrictedInflightReads.delete(key);
+                }
+                continue;
+              }
+              if (!existing.done && nowMs >= existing.startedAt + existing.ttlMs) {
+                // The owner's own budget elapsed while its heartbeat is still fresh.
+                return coalesceTimeout();
+              }
+              if (restrictedInflightReads.get(key) === existing) {
+                restrictedInflightReads.delete(key);
+              }
+              if (Date.now() >= callerDeadline) return coalesceTimeout();
+            }
+            const startedAt = Date.now();
+            const remainingMs = callerDeadline - startedAt;
+            if (remainingMs <= 0) return coalesceTimeout();
+            const elapsed = waitedForSlot ? startedAt - now : 0;
+            const invokeOptions: Options | undefined =
+              options === undefined
+                ? undefined
+                : elapsed > 0 &&
+                    options.timeoutMs !== undefined &&
+                    Number.isFinite(options.timeoutMs)
+                  ? { ...options, timeoutMs: Math.min(options.timeoutMs, remainingMs) }
+                  : options;
+            const timeoutForSlot = invokeOptions?.timeoutMs;
+            const ttlMs = Math.min(
+              INFLIGHT_TTL_MS,
+              timeoutForSlot !== undefined && Number.isFinite(timeoutForSlot)
+                ? timeoutForSlot
+                : INFLIGHT_TTL_MS
+            );
+            const restrictedSlot: InflightSlot<Response> = {
+              startedAt,
+              aliveAt: startedAt,
+              done: false,
+              failed: false,
+              timedOut: false,
+              ttlMs: Math.max(0, ttlMs),
+              result: undefined,
+            };
+            restrictedInflightReads.set(key, restrictedSlot);
+            trim(restrictedInflightReads, MAX_CACHE_ENTRIES * 2);
+            const heartbeat = setInterval(() => {
+              if (
+                restrictedSlot.done ||
+                Date.now() - restrictedSlot.startedAt >= restrictedSlot.ttlMs ||
+                restrictedInflightReads.get(key) !== restrictedSlot
+              ) {
+                clearInterval(heartbeat);
+                return;
+              }
+              restrictedSlot.aliveAt = Date.now();
+            }, INFLIGHT_HEARTBEAT_MS);
+            const onAbort = () => {
+              const reason: unknown = signal?.reason;
+              restrictedSlot.failed = true;
+              restrictedSlot.timedOut = reason instanceof Error && reason.name === 'TimeoutError';
+              restrictedSlot.done = true;
+              clearInterval(heartbeat);
+              if (restrictedInflightReads.get(key) === restrictedSlot) {
+                restrictedInflightReads.delete(key);
+              }
+            };
+            if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true });
+            try {
+              const response = await invokeWith(invokeOptions);
+              if (!restrictedSlot.failed) {
+                restrictedSlot.result = response;
+                restrictedSlot.done = true;
+              }
+              if (restrictedInflightReads.get(key) === restrictedSlot) {
+                restrictedInflightReads.delete(key);
+              }
+              return response;
+            } catch (error) {
+              if (!restrictedSlot.done && error instanceof Error && error.name === 'TimeoutError') {
+                restrictedSlot.timedOut = true;
+              }
+              restrictedSlot.failed = true;
+              restrictedSlot.done = true;
+              if (restrictedInflightReads.get(key) === restrictedSlot) {
+                restrictedInflightReads.delete(key);
+              }
+              throw error;
+            } finally {
+              if (signal !== undefined) signal.removeEventListener('abort', onAbort);
+              clearInterval(heartbeat);
             }
           }
         }
-        if (restricted) return await invoke();
+        if (restricted) return await invokeWith(options);
 
         // Store only plain data; promises cannot cross requests. A read that finishes behind a
         // newer request must not overwrite that request's answer.
@@ -179,7 +348,15 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
         trim(generations, MAX_CACHE_ENTRIES * 2);
         const startedAt = Date.now();
         const slot: InflightSlot<Response> | null = coalesce
-          ? { startedAt, aliveAt: startedAt, done: false, failed: false, result: undefined }
+          ? {
+              startedAt,
+              aliveAt: startedAt,
+              done: false,
+              failed: false,
+              timedOut: false,
+              ttlMs: INFLIGHT_TTL_MS,
+              result: undefined,
+            }
           : null;
         let heartbeat: ReturnType<typeof setInterval> | undefined;
         if (slot !== null) {
@@ -188,7 +365,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
           heartbeat = setInterval(() => {
             if (
               slot.done ||
-              Date.now() - slot.startedAt >= INFLIGHT_TTL_MS ||
+              Date.now() - slot.startedAt >= slot.ttlMs ||
               inflightReads.get(key) !== slot
             ) {
               if (heartbeat !== undefined) clearInterval(heartbeat);
@@ -199,7 +376,7 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
         }
         let response: Response;
         try {
-          response = await invoke();
+          response = await invokeWith(options);
           if (slot !== null) {
             slot.result = response;
             slot.done = true;

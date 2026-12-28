@@ -4194,9 +4194,10 @@ test('STS readiness blocks dependent Workers on a failed or empty key set', t =>
     spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
       env: { ...process.env, RUNNER_TEMP: dir, STATUS: status, BODY: body, EXIT_CODE: exitCode },
     }).status;
-  const healthy = '{"keys":[{"kid":"current","kty":"AKP"}]}';
+  const healthy = '{"keys":[{"kid":"current","kty":"AKP","alg":"ML-DSA-87","pub":"abc"}]}';
+  const ed25519 = '{"keys":[{},{"kid":"current","kty":"OKP","crv":"Ed25519","x":"abc"}]}';
   assert.equal(run(200, healthy), 0);
-  assert.equal(run(200, '{"keys":[{},{"kid":"current","kty":"OKP"}]}'), 0);
+  assert.equal(run(200, ed25519), 0);
   assert.notEqual(run(200, healthy, 28), 0);
   assert.notEqual(run(302, healthy), 0);
   for (const body of [
@@ -4206,6 +4207,10 @@ test('STS readiness blocks dependent Workers on a failed or empty key set', t =>
     '{"keys":[]}',
     '{"keys":[{}]}',
     '{"keys":[{"kid":"current"},{"kty":"AKP"}]}',
+    '{"keys":[{"kid":"current","kty":"AKP"}]}',
+    '{"keys":[{"kid":"current","kty":"AKP","alg":"ML-DSA-87","pub":""}]}',
+    '{"keys":[{"kid":"current","kty":"OKP","crv":"Ed25519"}]}',
+    '{"keys":[{"kid":"","kty":"OKP","crv":"Ed25519","x":"abc"}]}',
     '{"keys":[{"kid":"","kty":"AKP"},{"kid":"current","kty":""}]}',
     '{"keys":[{"kid":1,"kty":"AKP"},{"kid":"current","kty":1}]}',
   ]) {

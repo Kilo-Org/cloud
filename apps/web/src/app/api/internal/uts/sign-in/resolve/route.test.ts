@@ -1886,6 +1886,77 @@ it('retries when the deletion fence itself is unavailable', async () => {
   await expectUntouched(input, id);
 });
 
+it('logs bounded error details and preserves the retry contract when resolution throws unexpectedly', async () => {
+  const fixture = await seed(null);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockDeletionFenceVerdict.mockRejectedValueOnce(
+      Object.assign(new Error(`provider unavailable for ${fixture.email} ${fixture.id}`), {
+        status: 503,
+        cause: { code: 'E_PROVIDER' },
+      })
+    );
+    const response = await call({ provider: 'email', subject: fixture.email });
+    expect({ status: response.status, cache: response.headers.get('cache-control') }).toEqual({
+      status: 503,
+      cache: 'no-store',
+    });
+    expect(await response.json()).toEqual({ outcome: 'retry' });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const logged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(logged).toEqual({
+      event: 'uts.sign_in_resolve.error',
+      provider: 'email',
+      error: { name: 'Error', status: 503, code: 'E_PROVIDER' },
+    });
+    expect(JSON.stringify(logged)).not.toContain('provider unavailable');
+    expect(JSON.stringify(logged)).not.toContain(fixture.email);
+    expect(JSON.stringify(logged)).not.toContain(fixture.id);
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
+it('sanitizes unsafe error metadata while capturing a bounded cause code', async () => {
+  const fixture = await seed(null);
+  const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    mockDeletionFenceVerdict.mockRejectedValueOnce(
+      Object.assign(new Error('unsafe fixture'), {
+        name: `Unsafe Name ${'x'.repeat(80)}`,
+        status: 503.5,
+        code: 'unsafe code!',
+      })
+    );
+    const unsafeResponse = await call({ provider: 'email', subject: fixture.email });
+    expect(unsafeResponse.status).toBe(503);
+    const unsafeLogged = JSON.parse(String(errorSpy.mock.calls[0][0]));
+    expect(unsafeLogged).toEqual({
+      event: 'uts.sign_in_resolve.error',
+      provider: 'email',
+      error: { name: 'Error' },
+    });
+
+    mockDeletionFenceVerdict.mockRejectedValueOnce(
+      Object.assign(new TypeError('cause fixture'), {
+        status: 400,
+        cause: { code: 'cause_code-1.2' },
+      })
+    );
+    const causeResponse = await call({ provider: 'email', subject: fixture.email });
+    expect(causeResponse.status).toBe(503);
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    const causeLogged = JSON.parse(String(errorSpy.mock.calls[1][0]));
+    expect(causeLogged).toEqual({
+      event: 'uts.sign_in_resolve.error',
+      provider: 'email',
+      error: { name: 'TypeError', status: 400, code: 'cause_code-1.2' },
+    });
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
 it('retries while a session-end effect still defers the copy', async () => {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);

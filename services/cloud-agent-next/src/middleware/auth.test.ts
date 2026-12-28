@@ -1765,6 +1765,145 @@ describe('UTS kilo-api forwarded-grant admission', () => {
   });
 });
 
+describe('UTS kilo-api environment build status admission', () => {
+  const fixture = utsFixture;
+  const claims = {
+    aud: 'kilo-api',
+    scope: 'kilo-api:cloud-agent.sessions.read',
+    sub: 'mobile-user',
+    client_id: 'kilo-mobile',
+  };
+  const mint = async (overrides: Partial<FixtureClaims> = {}) =>
+    (await fixture).mint({ ...claims, ...overrides });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(validateKiloToken).mockResolvedValue({ success: false, error: 'Invalid token' });
+    vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  });
+
+  async function request(
+    token: string,
+    {
+      path = '/trpc/getEnvironmentBuildStatus',
+      method = 'GET',
+      headers = {},
+    }: {
+      path?: string;
+      method?: string;
+      headers?: Record<string, string>;
+    } = {}
+  ) {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.all('/trpc/*', c =>
+      c.json({
+        environmentBuildRead: c.get('utsEnvironmentBuildReadUserId') ?? null,
+        sessionReader: c.get('utsSessionReaderUserId') ?? null,
+        userId: c.get('userId') ?? null,
+        organization: c.get('utsSessionReaderOrganizationId') ?? null,
+        hasToken: c.get('authToken') !== undefined,
+      })
+    );
+    const pending: Promise<unknown>[] = [];
+    const response = await app.request(
+      path,
+      { method, headers: { authorization: `Bearer ${token}`, ...headers } },
+      {
+        NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
+        HYPERDRIVE: { connectionString: 'fixture' },
+        ENVIRONMENT: 'development',
+        UTS_FEED: (await fixture).feed,
+      } as Env,
+      {
+        waitUntil: promise => void pending.push(promise),
+        props: {},
+        passThroughOnException() {},
+      }
+    );
+    await Promise.allSettled(pending);
+    return response;
+  }
+
+  it('admits forwarded sessions.read without the browser build-read identity', async () => {
+    const response = await request(await mint());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      environmentBuildRead: null,
+      sessionReader: claims.sub,
+      userId: claims.sub,
+      organization: null,
+      hasToken: false,
+    });
+  });
+
+  it('answers the live SSO policy for the selected organization', async () => {
+    const organization = '22222222-2222-4222-8222-222222222222';
+    const headers = { 'x-kilocode-organizationid': organization };
+
+    const admitted = await request(await mint(), { headers });
+    expect(admitted.status).toBe(200);
+    expect(await admitted.json()).toEqual({
+      environmentBuildRead: null,
+      sessionReader: claims.sub,
+      userId: claims.sub,
+      organization,
+      hasToken: false,
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: organization,
+      amr: undefined,
+    });
+
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const refused = await request(await mint(), { headers });
+    expect(refused.status).toBe(403);
+    expect(refused.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it.each<[string, Partial<FixtureClaims>, number]>([
+    ['wrong build-read scope', { scope: 'cloud-agent-next:environment-build.read' }, 403],
+    ['wrong write scope', { scope: 'kilo-api:cloud-agent.sessions.write' }, 403],
+    ['organization claim', { org: '11111111-1111-4111-8111-111111111111' }, 403],
+    ['disallowed client', { client_id: 'kilo-web' }, 403],
+    ['delegated actor', { act: { sub: 'workload' } }, 403],
+  ])(
+    'refuses a kilo-api build status token with %s before account lookup',
+    async (_name, overrides, status) => {
+      const response = await request(await mint(overrides));
+      expect(response.status).toBe(status);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(findKiloUserPepper).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps cloud-agent-next sessions.read refused on build status', async () => {
+    const token = await mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      client_id: 'kilo-web',
+    });
+    expect((await request(token)).status).toBe(403);
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+
+  it('keeps logs, mutations, POST and batched requests refused', async () => {
+    const token = await mint();
+    expect((await request(token, { path: '/trpc/getEnvironmentBuildLogs' })).status).toBe(403);
+    expect((await request(token, { path: '/trpc/buildEnvironment', method: 'POST' })).status).toBe(
+      401
+    );
+    expect((await request(token, { method: 'POST' })).status).toBe(401);
+    for (const path of [
+      '/trpc/getEnvironmentBuildStatus?batch=1',
+      '/trpc/getEnvironmentBuildStatus,getEnvironmentBuildLogs?batch=1',
+    ]) {
+      expect((await request(token, { path })).status).toBe(401);
+    }
+    expect(findKiloUserPepper).not.toHaveBeenCalled();
+  });
+});
+
 describe('hosted event stream', () => {
   async function openStream(sid: string, frames: string[]) {
     vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });

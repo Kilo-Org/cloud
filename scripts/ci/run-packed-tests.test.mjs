@@ -81,7 +81,7 @@ function resolver(behaviour) {
         `const fs=require('fs');fs.appendFileSync(process.env.ORDER_FILE,process.env.TMPDIR+'\\n');fs.writeFileSync(process.env.TMPDIR+'/stuck','x');fs.chmodSync(process.env.TMPDIR,0o555);process.exit(0)`,
       ];
     if (b.argvProbe)
-      return ['node', '-e', `require('fs').appendFileSync(process.env.ORDER_FILE,process.argv.join(' ')+'\\n');process.exit(0)`];
+      return ['node', '-e', `require('fs').appendFileSync(process.env.ORDER_FILE,process.argv.join(' ')+'\\n');process.exit(0)`, '--'];
     if (b.loud)
       return ['node', '-e', `require('fs').writeSync(1,'x'.repeat(1 << 20));process.exit(3)`];
     if (b.envProbe)

@@ -4,6 +4,7 @@ import {
   UTS_BOT_KEY_LOOKUP_PATH,
   type UtsBotKeyLookupResult,
 } from '@kilocode/uts-contracts';
+import type * as VerifyModule from '@kilocode/verify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PatLookupTarget } from '../../src/db/lookups';
 import { handleBotKeyLookup } from '../../src/pat/http';
@@ -49,6 +50,8 @@ async function answerWith(
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.doUnmock('@kilocode/verify');
   vi.restoreAllMocks();
 });
 
@@ -87,5 +90,42 @@ describe('the org bot key HTTPS lookup', () => {
       status: 503,
     });
     expect(touch).not.toHaveBeenCalled();
+  });
+
+  it('derives the route abort deadline and lookup budget from @kilocode/verify', async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const sharedTimeoutMs = 12_345;
+    vi.doMock('@kilocode/verify', async importOriginal => ({
+      ...(await importOriginal<typeof VerifyModule>()),
+      PAT_LOOKUP_TIMEOUT_MS: sharedTimeoutMs,
+    }));
+
+    const { handleBotKeyLookup: handle } = await import('../../src/pat/http');
+    const { PAT_LOOKUP_DEADLINE_MS, PAT_LOOKUP_LEASE_MS } = await import('../../src/pat/lookup');
+    expect(PAT_LOOKUP_DEADLINE_MS).toBe(sharedTimeoutMs);
+    expect(PAT_LOOKUP_LEASE_MS).toBe(2 * sharedTimeoutMs);
+
+    let settled = false;
+    const responsePromise = handle(lookupRequest(), {
+      environment: 'production',
+      callers: async () => ({ status: 'verified', workload: 'ai-gateway' }),
+      lookup: () => new Promise(() => {}),
+      touch: vi.fn(),
+    }).then(response => {
+      settled = true;
+      return response;
+    });
+
+    await vi.advanceTimersByTimeAsync(sharedTimeoutMs - 501);
+    expect(settled).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1);
+    const response = await responsePromise;
+    expect(settled).toBe(true);
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe(
+      JSON.stringify({ status: 'unavailable', retryAfterSeconds: 2 })
+    );
   });
 });

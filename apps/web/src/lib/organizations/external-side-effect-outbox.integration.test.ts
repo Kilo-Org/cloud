@@ -8,7 +8,10 @@ import {
   type NewExternalSideEffectOutboxRow,
 } from '@kilocode/db/schema';
 import {
+  claimDueKFactoryOrganizationErasures,
   cleanupInviteEmailOutbox,
+  INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  rearmFailedKFactoryOrganizationErasures,
   revokeInviteEmail,
 } from '@kilocode/db/external-side-effect-outbox';
 
@@ -705,6 +708,338 @@ describe('revokeInviteEmail', () => {
           .from(external_side_effect_outbox)
           .where(eq(external_side_effect_outbox.invitation_id, activeOnlyInvitationId));
         expect(activeOnlyStillDelivered).toEqual(activeOnlyBefore);
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+});
+
+describe('claimDueKFactoryOrganizationErasures operation scoping', () => {
+  test('claims only due pending organization erasure rows and leaves other operations unchanged', async () => {
+    const rollback = new Error('rollback transaction');
+
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`CREATE TEMP TABLE external_side_effect_outbox (LIKE public.external_side_effect_outbox INCLUDING ALL) ON COMMIT DROP`
+        );
+
+        const createdAt = (second: number) =>
+          `2020-01-01T00:00:${String(second).padStart(2, '0')}.000Z`;
+        const erasurePayload = () => ({ organizationId: randomUUID() });
+
+        const futureErasureId = randomUUID();
+        const sendingErasureId = randomUUID();
+        const deliveredErasureId = randomUUID();
+        const unrelatedInviteId = randomUUID();
+        const unrelatedPurgeId = randomUUID();
+        const eligibleFirstId = randomUUID();
+        const eligibleSecondId = randomUUID();
+
+        await tx.insert(external_side_effect_outbox).values([
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: futureErasureId,
+            payload: erasurePayload(),
+            status: 'pending',
+            created_at: createdAt(0),
+            next_attempt_at: '2030-01-01T00:00:00.000Z',
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: sendingErasureId,
+            payload: erasurePayload(),
+            status: 'sending',
+            created_at: createdAt(1),
+            claimed_at: CLAIMED_AT,
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: deliveredErasureId,
+            payload: erasurePayload(),
+            status: 'delivered',
+            created_at: createdAt(2),
+            delivered_at: DELIVERED_AT,
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: unrelatedInviteId,
+            payload: {
+              invitationId: unrelatedInviteId,
+              to: 'pending-invite@example.com',
+              organizationName: 'Test Org',
+              inviterName: 'Test Inviter',
+              acceptInviteUrl: 'https://example.com/accept/pending-invite',
+            },
+            status: 'pending',
+            created_at: createdAt(3),
+            next_attempt_at: '2020-01-01T00:00:00.000Z',
+          },
+          {
+            operation: 'purge_bot_identity_links',
+            invitation_id: unrelatedPurgeId,
+            payload: { userId: randomUUID() },
+            status: 'pending',
+            created_at: createdAt(4),
+            next_attempt_at: '2020-01-01T00:00:00.000Z',
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: eligibleFirstId,
+            payload: erasurePayload(),
+            status: 'pending',
+            attempts: 2,
+            created_at: createdAt(5),
+            next_attempt_at: null,
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: eligibleSecondId,
+            payload: erasurePayload(),
+            status: 'pending',
+            attempts: 1,
+            created_at: createdAt(6),
+            next_attempt_at: '2020-01-01T00:00:00.000Z',
+          },
+        ]);
+
+        const loadRows = async () =>
+          new Map(
+            (
+              await tx
+                .select()
+                .from(external_side_effect_outbox)
+                .orderBy(asc(external_side_effect_outbox.id))
+            ).map(row => [row.id, row] as const)
+          );
+        const findIdByInvitationId = async (invitationId: string) => {
+          const rows = await loadRows();
+          for (const row of rows.values()) {
+            if (row.invitation_id === invitationId) return row.id;
+          }
+          throw new Error(`row not found for invitation ${invitationId}`);
+        };
+
+        const futureErasureRowId = await findIdByInvitationId(futureErasureId);
+        const sendingErasureRowId = await findIdByInvitationId(sendingErasureId);
+        const deliveredErasureRowId = await findIdByInvitationId(deliveredErasureId);
+        const unrelatedInviteRowId = await findIdByInvitationId(unrelatedInviteId);
+        const unrelatedPurgeRowId = await findIdByInvitationId(unrelatedPurgeId);
+        const eligibleFirstRowId = await findIdByInvitationId(eligibleFirstId);
+        const eligibleSecondRowId = await findIdByInvitationId(eligibleSecondId);
+        const before = await loadRows();
+
+        const firstClaim = await claimDueKFactoryOrganizationErasures(tx, 1);
+        expect(firstClaim).toHaveLength(1);
+        expect(firstClaim[0].id).toBe(eligibleFirstRowId);
+        expect(firstClaim[0].status).toBe('sending');
+        expect(firstClaim[0].claimed_at).not.toBeNull();
+
+        const afterFirstClaim = await loadRows();
+        expect(afterFirstClaim.get(eligibleFirstRowId)).toMatchObject({
+          status: 'sending',
+          attempts: 2,
+        });
+        expect(afterFirstClaim.get(eligibleFirstRowId)!.claimed_at).not.toBeNull();
+        for (const unchangedId of [
+          futureErasureRowId,
+          sendingErasureRowId,
+          deliveredErasureRowId,
+          unrelatedInviteRowId,
+          unrelatedPurgeRowId,
+          eligibleSecondRowId,
+        ]) {
+          expect(afterFirstClaim.get(unchangedId)).toEqual(before.get(unchangedId));
+        }
+
+        const secondClaim = await claimDueKFactoryOrganizationErasures(tx, 5);
+        expect(secondClaim).toHaveLength(1);
+        expect(secondClaim[0].id).toBe(eligibleSecondRowId);
+        expect(secondClaim[0].status).toBe('sending');
+        expect(secondClaim[0].claimed_at).not.toBeNull();
+
+        const afterSecondClaim = await loadRows();
+        for (const unchangedId of [
+          futureErasureRowId,
+          sendingErasureRowId,
+          deliveredErasureRowId,
+          unrelatedInviteRowId,
+          unrelatedPurgeRowId,
+        ]) {
+          expect(afterSecondClaim.get(unchangedId)).toEqual(before.get(unchangedId));
+        }
+
+        expect(await claimDueKFactoryOrganizationErasures(tx, 5)).toEqual([]);
+
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    }
+  });
+});
+
+describe('rearmFailedKFactoryOrganizationErasures operation scoping', () => {
+  test('rearms only failed non-malformed organization erasure rows and leaves other rows unchanged', async () => {
+    const rollback = new Error('rollback transaction');
+
+    try {
+      await db.transaction(async tx => {
+        await tx.execute(
+          sql`CREATE TEMP TABLE external_side_effect_outbox (LIKE public.external_side_effect_outbox INCLUDING ALL) ON COMMIT DROP`
+        );
+
+        const erasurePayload = () => ({ organizationId: randomUUID() });
+        const ids = {
+          eligibleNullError: randomUUID(),
+          eligibleTransientError: randomUUID(),
+          malformed: randomUUID(),
+          otherInviteError: randomUUID(),
+          otherPurgeError: randomUUID(),
+          pendingErasure: randomUUID(),
+          sendingErasure: randomUUID(),
+          deliveredErasure: randomUUID(),
+        };
+
+        await tx.insert(external_side_effect_outbox).values([
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.eligibleNullError,
+            payload: erasurePayload(),
+            status: 'failed',
+            attempts: 3,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: null,
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.eligibleTransientError,
+            payload: erasurePayload(),
+            status: 'failed',
+            attempts: 4,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'transient-failure',
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.malformed,
+            payload: erasurePayload(),
+            status: 'failed',
+            attempts: 5,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'kfactory_organization_erasure_malformed',
+          },
+          {
+            operation: 'send_org_invite_email',
+            invitation_id: ids.otherInviteError,
+            payload: {
+              invitationId: ids.otherInviteError,
+              to: 'failed-invite@example.com',
+              organizationName: 'Test Org',
+              inviterName: 'Test Inviter',
+              acceptInviteUrl: 'https://example.com/accept/failed-invite',
+            },
+            status: 'failed',
+            attempts: 2,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: null,
+          },
+          {
+            operation: 'purge_bot_identity_links',
+            invitation_id: ids.otherPurgeError,
+            payload: { userId: randomUUID() },
+            status: 'failed',
+            attempts: 2,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: 'transient-failure',
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.pendingErasure,
+            payload: erasurePayload(),
+            status: 'pending',
+            attempts: 1,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: null,
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.sendingErasure,
+            payload: erasurePayload(),
+            status: 'sending',
+            attempts: 1,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            last_error: null,
+          },
+          {
+            operation: 'purge_kfactory_organization',
+            invitation_id: ids.deliveredErasure,
+            payload: erasurePayload(),
+            status: 'delivered',
+            attempts: 1,
+            claimed_at: CLAIMED_AT,
+            next_attempt_at: NEXT_ATTEMPT_AT,
+            delivered_at: DELIVERED_AT,
+            last_error: null,
+          },
+        ]);
+
+        const loadRows = async () =>
+          new Map(
+            (
+              await tx
+                .select()
+                .from(external_side_effect_outbox)
+                .orderBy(asc(external_side_effect_outbox.id))
+            ).map(row => [row.invitation_id, row] as const)
+          );
+        const before = await loadRows();
+        const beforeMs = Date.now();
+        const rearmed = await rearmFailedKFactoryOrganizationErasures(tx);
+        const afterMs = Date.now();
+
+        expect(rearmed.map(row => row.invitation_id).sort()).toEqual(
+          [ids.eligibleNullError, ids.eligibleTransientError].sort()
+        );
+
+        const after = await loadRows();
+        for (const invitationId of [ids.eligibleNullError, ids.eligibleTransientError]) {
+          const row = after.get(invitationId)!;
+          expect(row).toEqual({
+            ...before.get(invitationId)!,
+            status: 'pending',
+            attempts: 0,
+            claimed_at: null,
+            next_attempt_at: row.next_attempt_at,
+          });
+          const nextAttemptMs = new Date(row.next_attempt_at!).getTime();
+          expect(nextAttemptMs).toBeGreaterThanOrEqual(
+            beforeMs + INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS - 60_000
+          );
+          expect(nextAttemptMs).toBeLessThanOrEqual(
+            afterMs + INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS + 60_000
+          );
+        }
+
+        for (const invitationId of [
+          ids.malformed,
+          ids.otherInviteError,
+          ids.otherPurgeError,
+          ids.pendingErasure,
+          ids.sendingErasure,
+          ids.deliveredErasure,
+        ]) {
+          expect(after.get(invitationId)).toEqual(before.get(invitationId));
+        }
 
         throw rollback;
       });

@@ -382,3 +382,178 @@ test('CLI trusts the base policy and refuses a second pending request', () => {
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+const workflow = readFileSync(
+  new URL('../../.github/workflows/infra-plan.yml', import.meta.url),
+  'utf8'
+);
+const stepScript = (() => {
+  const marker = '      - name: Check Cloudflare change request\n';
+  const start = workflow.indexOf(marker);
+  assert.notEqual(start, -1);
+  const tail = workflow.slice(start + marker.length);
+  const runMarker = '        run: |\n';
+  const runStart = tail.indexOf(runMarker);
+  assert.notEqual(runStart, -1);
+  const body = tail.slice(runStart + runMarker.length);
+  const next = body.search(/\n      - name: /);
+  const raw = next === -1 ? body : body.slice(0, next);
+  return raw.replace(/^          /gm, '');
+})();
+
+const runWorkflowStep = (repo, headSha) => {
+  const runnerTemp = mkdtempSync(join(tmpdir(), 'cf-step-'));
+  const summaryPath = join(runnerTemp, 'summary.md');
+  writeFileSync(summaryPath, '');
+  try {
+    const result = spawnSync('bash', ['-c', stepScript], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HEAD_SHA: headSha,
+        RUNNER_TEMP: runnerTemp,
+        GITHUB_STEP_SUMMARY: summaryPath,
+        GITHUB_WORKSPACE: repo,
+      },
+    });
+    return { ...result, summary: readFileSync(summaryPath, 'utf8') };
+  } finally {
+    rmSync(runnerTemp, { recursive: true, force: true });
+  }
+};
+
+const scriptSource = readFileSync(
+  new URL('./check-cloudflare-request.mjs', import.meta.url),
+  'utf8'
+);
+const commitFiles = (repo, files, message) => {
+  writeFiles(repo, files);
+  return commitAll(repo, message);
+};
+const baseFiles = extra => ({
+  [POLICY_PATH]: JSON.stringify(d1Policy),
+  'infra/scripts/check-cloudflare-request.mjs': scriptSource,
+  'infra/other.txt': 'base\n',
+  ...extra,
+});
+
+test('workflow compares current main with the merge result when main moved on', () => {
+  const repo = freshRepo();
+  try {
+    commitFiles(repo, baseFiles(), 'base');
+    assert.equal(git(repo, ['checkout', '-q', '-b', 'pr']).status, 0);
+    const headBranch = commitFiles(repo, { [REQUEST_PATH]: JSON.stringify(d1Request) }, 'request');
+    assert.equal(git(repo, ['checkout', '-q', 'main']).status, 0);
+    const main = commitFiles(repo, { 'infra/other.txt': 'main moved on\n' }, 'main moved');
+    const merge = git(repo, ['merge', '--no-ff', '--no-edit', '-m', 'merge pr', 'pr']);
+    assert.equal(merge.status, 0, merge.stderr);
+    assert.equal(git(repo, ['rev-parse', 'HEAD^1']).stdout.trim(), main);
+    assert.equal(git(repo, ['rev-parse', 'HEAD^2']).stdout.trim(), headBranch);
+
+    const result = runWorkflowStep(repo, headBranch);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.summary, /Cloudflare change request admitted/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('workflow keeps main-pending request unchanged for an older unrelated branch', () => {
+  const repo = freshRepo();
+  try {
+    commitFiles(repo, baseFiles(), 'base');
+    assert.equal(git(repo, ['checkout', '-q', '-b', 'old-branch']).status, 0);
+    const branch = commitFiles(repo, { 'infra/other.txt': 'branch change\n' }, 'branch change');
+    assert.equal(git(repo, ['checkout', '-q', 'main']).status, 0);
+    const main = commitFiles(
+      repo,
+      { [REQUEST_PATH]: JSON.stringify(d1Request) },
+      'pending request'
+    );
+    const merge = git(repo, ['merge', '--no-ff', '--no-edit', '-m', 'merge old', 'old-branch']);
+    assert.equal(merge.status, 0, merge.stderr);
+
+    const result = runWorkflowStep(repo, branch);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.summary, /Cloudflare change request is unchanged/);
+    assert.equal(
+      git(repo, ['show', `HEAD:${REQUEST_PATH}`]).stdout,
+      JSON.stringify(d1Request),
+      `request stays in merge result; base main was ${main}`
+    );
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('second request from an old branch conflicts on the request file and is refused', () => {
+  const repo = freshRepo();
+  try {
+    commitFiles(repo, baseFiles(), 'base');
+    assert.equal(git(repo, ['checkout', '-q', '-b', 'old-second']).status, 0);
+    const branch = commitFiles(
+      repo,
+      { [REQUEST_PATH]: JSON.stringify({ ...d1Request, from: 'auto', to: 'disabled' }) },
+      'second request'
+    );
+    assert.equal(git(repo, ['checkout', '-q', 'main']).status, 0);
+    commitFiles(repo, { [REQUEST_PATH]: JSON.stringify(d1Request) }, 'pending request');
+
+    const merge = git(repo, [
+      'merge',
+      '--no-ff',
+      '--no-edit',
+      '-m',
+      'merge old-second',
+      'old-second',
+    ]);
+    assert.notEqual(merge.status, 0);
+    assert.match(`${merge.stdout}${merge.stderr}`, /CONFLICT/);
+    const unmerged = git(repo, ['diff', '--name-only', '--diff-filter=U'])
+      .stdout.trim()
+      .split('\n')
+      .filter(Boolean);
+    assert.deepEqual(unmerged, [REQUEST_PATH]);
+
+    assert.equal(git(repo, ['checkout', '--theirs', '--', REQUEST_PATH]).status, 0);
+    assert.equal(git(repo, ['add', REQUEST_PATH]).status, 0);
+    const resolved = git(repo, ['commit', '-q', '--no-edit']);
+    assert.equal(resolved.status, 0, resolved.stderr);
+    const result = runWorkflowStep(repo, branch);
+    assert.equal(result.status, 1);
+    assert.match(`${result.stdout}${result.stderr}${result.summary}`, /already pending/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('workflow bootstrap diff compares main with the merge result too', () => {
+  const repo = freshRepo();
+  try {
+    writeFiles(repo, {
+      [POLICY_PATH]: JSON.stringify(d1Policy),
+      'infra/other.txt': 'base\n',
+    });
+    commitAll(repo, 'base without validator');
+    assert.equal(git(repo, ['checkout', '-q', '-b', 'old-bootstrap']).status, 0);
+    const branch = commitFiles(repo, { 'infra/other.txt': 'branch change\n' }, 'branch change');
+    assert.equal(git(repo, ['checkout', '-q', 'main']).status, 0);
+    commitFiles(repo, { [REQUEST_PATH]: JSON.stringify(d1Request) }, 'pending request');
+    const merge = git(repo, [
+      'merge',
+      '--no-ff',
+      '--no-edit',
+      '-m',
+      'merge old-bootstrap',
+      'old-bootstrap',
+    ]);
+    assert.equal(merge.status, 0, merge.stderr);
+
+    const result = runWorkflowStep(repo, branch);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.summary, /validator is not on the base branch yet and no request changed/);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

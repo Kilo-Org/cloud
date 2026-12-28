@@ -42,15 +42,16 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # The second parent proves that this is the merge commit of the pull request, so HEAD^1 is
-          # the base commit it was merged into and HEAD^2 is the proposed head.
+          # The second parent proves that this is the merge commit of the pull request. HEAD^1 is
+          # current main and HEAD is the merge result; compare those two trees so main's own newer
+          # commits are not mistaken for pull request changes.
           if [ "$(git rev-parse --verify "HEAD^2^{commit}")" != "$HEAD_SHA" ]; then
             echo "::error::The checkout is not the merge commit of this pull request. Push a new commit, or close and reopen the pull request." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
           echo '### Cloudflare change request' >> "$GITHUB_STEP_SUMMARY"
           if ! git cat-file -e "HEAD^1:infra/scripts/check-cloudflare-request.mjs" 2>/dev/null; then
-            if ! git diff --quiet HEAD^1 HEAD^2 -- infra/requests/cloudflare.json; then
+            if ! git diff --quiet HEAD^1 HEAD -- infra/requests/cloudflare.json; then
               echo "::error::Cannot check a Cloudflare change request because the trusted validator is not on the base branch. Merge the gate first." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
@@ -61,7 +62,7 @@ jobs:
           validator="$RUNNER_TEMP/check-cloudflare-request.mjs"
           git show HEAD^1:infra/scripts/check-cloudflare-request.mjs > "$validator"
           set +e
-          node "$validator" --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD^2 --trusted-rev HEAD^1 2>&1 | tee "$RUNNER_TEMP/cf-request.txt"
+          node "$validator" --repo "$GITHUB_WORKSPACE" --base HEAD^1 --head HEAD --trusted-rev HEAD^1 2>&1 | tee "$RUNNER_TEMP/cf-request.txt"
           status=${PIPESTATUS[0]}
           set -e
           sed 's/^/    /' "$RUNNER_TEMP/cf-request.txt" >> "$GITHUB_STEP_SUMMARY"

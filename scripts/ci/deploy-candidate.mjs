@@ -520,7 +520,14 @@ export async function collectEvidence({
   for (let attempt = 1; ; attempt++) {
     const chain = firstParentChain ?? firstParentChainFromGit(cwd, deadline);
     try {
-      const runs = await readWindow(get, workflow, chain, sha, baselineSha, firstParentChain === undefined);
+      const runs = await readWindow(
+        get,
+        workflow,
+        chain,
+        sha,
+        baselineSha,
+        firstParentChain === undefined
+      );
       remaining(deadline);
       return {
         workflow,

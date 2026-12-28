@@ -1467,7 +1467,9 @@ test('nested checkout replay retries only evidence errors and restores a clean r
     assert.equal(replay.result.status, 0, replay.result.stderr);
     assert.equal(replay.calls.length, 1);
     verifyRuntimeSourceCheckout(source, cwd);
-    const wrongPath = execute('0', { GITHUB_ACTION_PATH: `${root}/../.deploy-gate-trusted/.github/actions/require-deploy-gate` });
+    const wrongPath = execute('0', {
+      GITHUB_ACTION_PATH: `${root}/../.deploy-gate-trusted/.github/actions/require-deploy-gate`,
+    });
     assert.equal(wrongPath.result.status, 1);
     assert.deepEqual(wrongPath.calls, []);
     assert.ok(existsSync(root));

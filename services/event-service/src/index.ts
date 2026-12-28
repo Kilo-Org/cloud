@@ -157,6 +157,44 @@ type RequestDurationLine = {
   reason?: TicketMintReason;
 };
 
+const KNOWN_ERROR_CLASSES = new Set([
+  'Error',
+  'TypeError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'EvalError',
+  'URIError',
+  'AggregateError',
+  'RequestDeadlineError',
+  'DeviceSessionCheckError',
+  'AccountLookupTimeoutError',
+  'SecretUnavailableError',
+]);
+const UNKNOWN_ERROR_CLASS = 'UnknownError';
+
+/** A fixed error class label: only allow-listed names, never a raw name or message. */
+function boundedErrorClass(error: unknown): string {
+  if (!(error instanceof Error)) return UNKNOWN_ERROR_CLASS;
+  return KNOWN_ERROR_CLASSES.has(error.name) ? error.name : UNKNOWN_ERROR_CLASS;
+}
+
+/**
+ * Unexpected connect-ticket failures are converted to generic failure outcomes, so emit a
+ * separate structured line with fixed route, stage, and bounded error class only. Never include
+ * raw error text, request data, query strings, credentials, or user ids.
+ */
+function logUnexpectedConnectTicketFailure(error: unknown, stage: TicketMintStage): void {
+  console.error(
+    JSON.stringify({
+      event: 'connect_ticket_unexpected_error',
+      route: '/connect-ticket',
+      stage,
+      errorClass: boundedErrorClass(error),
+    })
+  );
+}
+
 function logRequestDuration(line: RequestDurationLine): void {
   console.log(JSON.stringify(line));
 }
@@ -370,6 +408,7 @@ async function mintConnectionTicket(
     if (isTransientDurableObjectFailure(error) || isDurableObjectRetryDeadline(error)) {
       return { kind: 'unavailable', reason: durableObjectFailureReason(error) };
     }
+    logUnexpectedConnectTicketFailure(error, 'do_mint');
     return { kind: 'rejected' };
   }
 }
@@ -526,6 +565,7 @@ async function authenticateAndMintTicket(
     if (err instanceof SecretUnavailableError && err.reason === 'unavailable') {
       return { outcome: 'auth_unavailable', stage, reason: 'auth_unavailable' };
     }
+    logUnexpectedConnectTicketFailure(err, stage);
     return { outcome: stage === 'do_mint' ? 'mint_rejected' : 'auth_failed', stage };
   }
 }

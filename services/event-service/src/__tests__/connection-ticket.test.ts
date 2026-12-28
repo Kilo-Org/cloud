@@ -1293,6 +1293,291 @@ describe('event-service WebSocket connection tickets', () => {
     }
   });
 
+  it('emits bounded error attribution for an unexpected mint failure without leaking request data', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const detail = 'private mint failure detail private-marker';
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name?.startsWith('ticket-shard-')
+        ? ({
+            mint: async () => {
+              throw Object.assign(new Error(detail), { name: 'PrivateMintFailure' });
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-unexpected-mint');
+    try {
+      const res = await SELF.fetch(
+        'https://events.test/connect-ticket?query=query-value&userId=query-user',
+        { method: 'POST', headers: { authorization: `Bearer ${token}` } }
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get('retry-after')).toBeNull();
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(errorLog).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_unexpected_error',
+          route: '/connect-ticket',
+          stage: 'do_mint',
+          errorClass: 'UnknownError',
+        })
+      );
+      const serializedErrors = JSON.stringify(errorLog.mock.calls);
+      expect(serializedErrors).not.toContain(detail);
+      expect(serializedErrors).not.toContain(token);
+      expect(serializedErrors).not.toContain('user-ticket-unexpected-mint');
+      expect(serializedErrors).not.toContain('query-value');
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 500,
+          outcome: 'mint_rejected',
+          stage: 'do_mint',
+        }),
+      ]);
+    } finally {
+      get.mockRestore();
+      errorLog.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      label: 'allow-listed',
+      failure: () => new TypeError('private mint detail'),
+      errorClass: 'TypeError',
+    },
+    {
+      label: 'unknown-name',
+      failure: () => Object.assign(new Error('private mint detail'), { name: 'private_mint_name' }),
+      errorClass: 'UnknownError',
+    },
+    {
+      label: 'non-Error',
+      failure: () => 'private mint throw',
+      errorClass: 'UnknownError',
+    },
+  ])('emits bounded attribution for a $label mint throw', async ({ failure, errorClass }) => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name?.startsWith('ticket-shard-')
+        ? ({
+            mint: async () => {
+              throw failure();
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const token = await chatToken('user-ticket-unexpected-mint-class');
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(errorLog).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_unexpected_error',
+          route: '/connect-ticket',
+          stage: 'do_mint',
+          errorClass,
+        })
+      );
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain('private mint');
+    } finally {
+      get.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('emits bounded error attribution for an unexpected auth failure without changing the response', async () => {
+    const token = await chatToken('user-ticket-unexpected-auth');
+    const detail = 'private account failure detail';
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
+    selectAccountRows.mockClear();
+    selectAccountRows.mockRejectedValueOnce(
+      Object.assign(new Error(detail), { name: 'PrivateAccountFailure' })
+    );
+    try {
+      const res = await SELF.fetch(
+        'https://events.test/connect-ticket?query=query-value&userId=query-user',
+        { method: 'POST', headers: { authorization: `Bearer ${token}` } }
+      );
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get('retry-after')).toBeNull();
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(allocate).not.toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_unexpected_error',
+          route: '/connect-ticket',
+          stage: 'legacy_auth',
+          errorClass: 'UnknownError',
+        })
+      );
+      const serializedErrors = JSON.stringify(errorLog.mock.calls);
+      expect(serializedErrors).not.toContain(detail);
+      expect(serializedErrors).not.toContain(token);
+      expect(serializedErrors).not.toContain('user-ticket-unexpected-auth');
+      expect(serializedErrors).not.toContain('query-value');
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 500,
+          outcome: 'auth_failed',
+          stage: 'legacy_auth',
+        }),
+      ]);
+    } finally {
+      allocate.mockRestore();
+      errorLog.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('emits bounded error attribution when the rate limiter throws without changing the response', async () => {
+    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+      configurable: true,
+      enumerable: true,
+      value: {
+        limit: async () => {
+          throw new TypeError('private limiter detail');
+        },
+      },
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-limiter-throws');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get('retry-after')).toBeNull();
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(errorLog).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_unexpected_error',
+          route: '/connect-ticket',
+          stage: 'do_mint',
+          errorClass: 'TypeError',
+        })
+      );
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain('private limiter detail');
+      const durations = log.mock.calls
+        .map(call => call[0])
+        .filter((line): line is string => typeof line === 'string')
+        .flatMap(line => {
+          try {
+            return [JSON.parse(line) as Record<string, unknown>];
+          } catch {
+            return [];
+          }
+        })
+        .filter(line => line.route === '/connect-ticket');
+      expect(durations).toEqual([
+        expect.objectContaining({
+          status: 500,
+          outcome: 'mint_rejected',
+          stage: 'do_mint',
+        }),
+      ]);
+    } finally {
+      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      errorLog.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('does not emit unexpected-error attribution for a classified transient mint failure', async () => {
+    const namespace = ticketNamespace();
+    const realGet = namespace.get.bind(namespace);
+    const get = vi.spyOn(namespace, 'get').mockImplementation((id, options) =>
+      id.name?.startsWith('ticket-shard-')
+        ? ({
+            mint: async () => {
+              throw new Error('Durable Object is overloaded. Too much data queued.');
+            },
+          } as unknown as DurableObjectStub<ConnectionTicketDO>)
+        : realGet(id, options)
+    );
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-transient-attribution');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      errorLog.mockRestore();
+    }
+  });
+
+  it('does not emit unexpected-error attribution for a rate-limited request', async () => {
+    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+      configurable: true,
+      enumerable: true,
+      value: { limit: async () => ({ success: false }) },
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const token = await chatToken('user-ticket-rate-limited-attribution');
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+
+      expect(res.status).toBe(429);
+      expect(errorLog).not.toHaveBeenCalled();
+    } finally {
+      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      errorLog.mockRestore();
+    }
+  });
+
   it.each([
     {
       name: 'direct query timeout',
@@ -1488,6 +1773,12 @@ describe('event-service WebSocket connection tickets', () => {
             `"outcome":"timeout","stage":"${stage}","budget":"event_service_ticket_mint"`
           )
         );
+        expect(
+          error.mock.calls.some(
+            call =>
+              typeof call[0] === 'string' && call[0].includes('connect_ticket_unexpected_error')
+          )
+        ).toBe(false);
         expect(elapsed).toBeGreaterThanOrEqual(TEST_TICKET_MINT_BUDGET_MS - 10);
         expect(elapsed).toBeLessThan(TICKET_MINT_BUDGET_MS);
       } finally {

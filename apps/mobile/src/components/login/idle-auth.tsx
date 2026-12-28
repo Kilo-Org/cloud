@@ -1,9 +1,9 @@
 /* eslint-disable max-lines -- the idle login screen owns every provider control, the SSO recovery block, the pending-link switch, and the email/OTP switch in one surface */
 import { isAvailableAsync as isAppleAuthAvailableAsync } from 'expo-apple-authentication';
 import { useRouter } from 'expo-router';
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Platform, Pressable, View } from 'react-native';
+import { type LayoutChangeEvent, Platform, Pressable, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { EmailOtpForm } from '@/components/login/email-otp-form';
@@ -128,6 +128,61 @@ export function IdleAuth({
   const [hasEmail, setHasEmail] = useState(/\S/.test(initialEmail));
   const browserAuthStartingRef = useRef(false);
 
+  // The tall layout centers the brand lockup and step content between the
+  // language pill and the legal footer. Once a state change alters their
+  // height, freeze the centered top offset instead of re-centering: the
+  // brand header and field stay anchored while the extra content grows
+  // downward in the column.
+  const [tallAnchorTop, setTallAnchorTop] = useState<number | null>(null);
+  const centeredTopRef = useRef<number | null>(null);
+  const skipInitialSsoAnchorRef = useRef(false);
+  const ssoKey = ssoRecovery
+    ? `${ssoRecovery.email}\u0000${ssoRecovery.ssoOrganizationId ?? ''}`
+    : '';
+  const anchorWithoutSso = [
+    view,
+    emailErrorKey ?? '',
+    pendingLink?.token ?? '',
+    verifyRefusal?.message ?? '',
+    pendingLinkFailure?.message ?? '',
+  ].join('\u0000');
+  const anchorKey = `${anchorWithoutSso}\u0000${ssoKey}`;
+  const previousAnchorRef = useRef({ key: anchorKey, withoutSso: anchorWithoutSso });
+
+  useLayoutEffect(() => {
+    const previous = previousAnchorRef.current;
+    previousAnchorRef.current = { key: anchorKey, withoutSso: anchorWithoutSso };
+    if (previous.key === anchorKey || compact || tallAnchorTop !== null) {
+      return;
+    }
+    if (skipInitialSsoAnchorRef.current && previous.withoutSso === anchorWithoutSso) {
+      skipInitialSsoAnchorRef.current = false;
+      return;
+    }
+    skipInitialSsoAnchorRef.current = false;
+    if (centeredTopRef.current !== null) {
+      setTallAnchorTop(centeredTopRef.current);
+    }
+  }, [anchorKey, anchorWithoutSso, compact, tallAnchorTop]);
+
+  useEffect(() => {
+    if (compact) {
+      centeredTopRef.current = null;
+      skipInitialSsoAnchorRef.current = false;
+      setTallAnchorTop(null);
+    }
+  }, [compact]);
+
+  const handleGroupLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      if (compact || tallAnchorTop !== null) {
+        return;
+      }
+      centeredTopRef.current = Math.max(0, event.nativeEvent.layout.y);
+    },
+    [compact, tallAnchorTop]
+  );
+
   const reportBelowFieldHeight = useCallback(
     (height: number) => {
       onBelowFieldHeightChange?.(height);
@@ -207,6 +262,7 @@ export function IdleAuth({
   // Restore an SSO-recovery banner that survived an RTL language reload.
   useEffect(() => {
     if (initialSsoRecovery) {
+      skipInitialSsoAnchorRef.current = true;
       handleSsoError(initialSsoRecovery.email, initialSsoRecovery.ssoOrganizationId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one-shot restore on mount
@@ -291,21 +347,41 @@ export function IdleAuth({
   };
 
   // One shell for every step so the header stays mounted in the same wrapper
-  // across step and state changes. On tall viewports the inner group grows to
-  // fill the band and centres the brand lockup and step content between the
-  // top language pill and the pinned legal footer. `grow` keeps a content-sized
-  // basis, so a taller step (keyboard open, large type, long copy) expands the
-  // scrolling content instead of clipping above the top edge. Compact viewports
-  // keep both columns content-sized so the flow scrolls top-down unchanged.
-  const renderStep = (content: ReactNode, footer?: ReactNode) => (
-    <View className={compact ? 'gap-3' : 'grow gap-6'}>
-      <View className={compact ? 'gap-3' : 'grow justify-center gap-6'}>
+  // across step and state changes. On tall viewports the group grows to fill
+  // the band and centres the brand lockup and step content between the top
+  // language pill and the pinned legal footer until a state change pins the
+  // measured top offset, so later height changes grow downward instead of
+  // re-centering and moving the header and field. `grow` keeps a
+  // content-sized basis, so a taller step (keyboard open, large type, long
+  // copy) expands the scrolling content instead of clipping above the top
+  // edge. Compact viewports keep the top-down scrolling flow.
+  const renderStep = (content: ReactNode, footer?: ReactNode) => {
+    const group = (
+      <View
+        className={compact ? 'gap-3' : 'gap-6'}
+        onLayout={compact ? undefined : handleGroupLayout}
+      >
         {header}
         {content}
       </View>
-      {footer}
-    </View>
-  );
+    );
+    return (
+      <View className={compact ? 'gap-3' : 'grow gap-6'}>
+        {compact ? (
+          group
+        ) : (
+          <View
+            className={tallAnchorTop === null ? 'grow justify-center' : 'grow'}
+            // eslint-disable-next-line react-native/no-inline-styles -- the measured centered top stays fixed once state changes can grow the group
+            style={tallAnchorTop === null ? undefined : { paddingTop: tallAnchorTop }}
+          >
+            {group}
+          </View>
+        )}
+        {footer}
+      </View>
+    );
+  };
 
   if (view === 'otp') {
     const form = (

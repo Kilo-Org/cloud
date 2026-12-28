@@ -1567,6 +1567,81 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     ).toThrow(/DB_MIGRATION_LEASE_TARGETS is invalid/);
   });
 
+  it('requires operator lease targets to match app transport and client endpoint', () => {
+    const appHyperdrive = {
+      mode: 'hyperdrive',
+      binding: 'DB_MIGRATION_LEASE_APP',
+      clientHost: 'db.abcdefghijklmnopqrst.supabase.co',
+      clientPort: 5432,
+      clientDatabase: 'postgres',
+      sslMode: 'verify-full',
+    } as const;
+    const appDirect = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      clientHost: 'db.abcdefghijklmnopqrst.supabase.co',
+      clientPort: 5432,
+      sslMode: 'verify-full',
+    } as const;
+    const appLoopback = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      sslMode: 'disable',
+    } as const;
+    const readTargets = (targets: Record<string, unknown>) =>
+      readConfig({ ...env, DB_MIGRATION_LEASE_TARGETS: JSON.stringify(targets) });
+
+    expect(() =>
+      readTargets({
+        app: appHyperdrive,
+        'app-readonly': appHyperdrive,
+        'app-dml': appHyperdrive,
+      })
+    ).not.toThrow();
+    expect(() =>
+      readTargets({
+        app: appDirect,
+        'app-readonly': appDirect,
+        'app-dml': appDirect,
+      })
+    ).not.toThrow();
+    expect(() => readTargets({ 'app-readonly': appDirect })).not.toThrow();
+
+    for (const [app, divergent] of [
+      [appHyperdrive, { ...appHyperdrive, binding: 'DB_MIGRATION_LEASE_UTS' }],
+      [appHyperdrive, appDirect],
+      [appDirect, { ...appDirect, host: '127.0.0.2' }],
+      [appDirect, { ...appDirect, port: 5433 }],
+      [appDirect, { ...appDirect, database: 'other' }],
+      [appDirect, { ...appDirect, user: 'other_user' }],
+      [appDirect, { ...appDirect, passwordSecret: 'DB_MIGRATION_ISSUER_UTS_PASSWORD' }],
+    ] as const) {
+      expect(() => readTargets({ app, 'app-readonly': divergent })).toThrow(
+        /must use the same database transport as app/
+      );
+    }
+
+    for (const [app, divergent] of [
+      [appHyperdrive, { ...appHyperdrive, clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co' }],
+      [appHyperdrive, { ...appHyperdrive, clientPort: 5433 }],
+      [appDirect, { ...appDirect, clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co' }],
+      [appDirect, { ...appDirect, clientPort: 5433 }],
+      [appLoopback, { ...appLoopback, sslMode: 'verify-full' }],
+    ] as const) {
+      expect(() => readTargets({ app, 'app-dml': divergent })).toThrow(
+        /must resolve to the same client endpoint as app/
+      );
+    }
+  });
+
   it('rejects sslMode other than verify-full for non-loopback hosts', () => {
     expect(() =>
       readConfig({

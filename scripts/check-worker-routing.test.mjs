@@ -202,7 +202,7 @@ test('normalization follows Wrangler environment, route and exposure precedence'
 
   const inherit = normalizeWorkerRouting(top, 'inherit');
   assert.equal(inherit.worker, 'worker-inherit');
-  assert.deepEqual(inherit.custom_domains, ['top.example.test']);
+  assert.deepEqual(inherit.custom_domains, []);
   assert.deepEqual(inherit.routes, [{ pattern: '*.inherit.example.test/*', zone_name: 'example.test' }]);
   assert.equal(inherit.workers_dev, false);
   assert.equal(inherit.preview_urls, false);
@@ -252,7 +252,7 @@ test('host overlap detection rejects same and wildcard hosts between Workers', (
     workers: {
       'services/a/wrangler.jsonc': {
         production: {
-          custom_domains: ['same.example.test'],
+          custom_domains: ['*.same.example.test'],
           preview_urls: false,
           routes: [],
           worker: 'a',

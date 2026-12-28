@@ -125,16 +125,13 @@ function writeFixtureFile(path, content) {
   );
 }
 
-function deployFixture(config = STS_CONFIG, { generatedConfig } = {}) {
+function deployFixture(config = STS_CONFIG, { generatedConfig, approvedConfig = STS_CONFIG } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'deploy-prebuilt-'));
   const worker = join(root, 'services', 'sts');
   const bin = join(worker, 'node_modules', '.bin');
   const log = join(root, 'wrangler.log');
   mkdirSync(bin, { recursive: true });
-  writeFixtureFile(join(worker, 'wrangler.jsonc'), config);
-  if (generatedConfig !== undefined) {
-    writeFixtureFile(join(worker, 'wrangler.runtime-generated.json'), generatedConfig);
-  }
+  writeFixtureFile(join(worker, 'wrangler.jsonc'), approvedConfig);
   const wrangler = `#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> ${JSON.stringify(log)}
@@ -147,6 +144,10 @@ exit 0
     configPaths: ['services/sts/wrangler.jsonc'],
   });
   writeFileSync(policyPath, formatSnapshot(snapshot));
+  writeFixtureFile(join(worker, 'wrangler.jsonc'), config);
+  if (generatedConfig !== undefined) {
+    writeFixtureFile(join(worker, 'wrangler.runtime-generated.json'), generatedConfig);
+  }
   return {
     root,
     worker,

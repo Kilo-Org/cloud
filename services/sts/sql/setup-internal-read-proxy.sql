@@ -95,96 +95,8 @@ SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
--- Disable statement/duration/parameter/utility logging before reading the password.
-DO $$
-DECLARE
-  v text;
-BEGIN
-  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_statement = ''none''';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_statement=% cannot be disabled by %',
-        pg_catalog.current_setting('log_statement'), session_user;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_min_duration_statement');
-  IF v <> '-1' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_min_duration_statement = -1';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_min_duration_statement=% cannot be disabled', v;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_min_duration_sample');
-  IF v <> '-1' AND pg_catalog.current_setting('log_statement_sample_rate') <> '0' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_min_duration_sample = -1';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_min_duration_sample=% cannot be disabled', v;
-    END;
-  END IF;
-  v := pg_catalog.current_setting('log_parameter_max_length_on_error');
-  IF v <> '0' THEN
-    BEGIN
-      EXECUTE 'SET LOCAL log_parameter_max_length_on_error = 0';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'log_parameter_max_length_on_error=% cannot be disabled', v;
-    END;
-  END IF;
-  IF pg_catalog.current_setting('pg_stat_statements.track', true) = 'all'
-    AND COALESCE(pg_catalog.current_setting('pg_stat_statements.track_utility', true), 'off') = 'on'
-  THEN
-    BEGIN
-      EXECUTE 'SET LOCAL pg_stat_statements.track = none';
-    EXCEPTION WHEN insufficient_privilege THEN
-      RAISE EXCEPTION 'pg_stat_statements.track=all cannot be disabled';
-    END;
-  END IF;
-  IF pg_catalog.current_setting('debug_print_parse') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_parse = off';
-  END IF;
-  IF pg_catalog.current_setting('debug_print_rewritten') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_rewritten = off';
-  END IF;
-  IF pg_catalog.current_setting('debug_print_plan') <> 'off' THEN
-    EXECUTE 'SET LOCAL debug_print_plan = off';
-  END IF;
-  IF pg_catalog.current_setting('auto_explain.log_min_duration', true) IS NOT NULL
-    AND pg_catalog.current_setting('auto_explain.log_min_duration') <> '-1'
-    AND COALESCE(pg_catalog.current_setting('auto_explain.sample_rate', true), '1')::numeric > 0
-  THEN
-    EXECUTE 'SET LOCAL auto_explain.log_min_duration = -1';
-  END IF;
-  IF pg_catalog.current_setting('pgaudit.log', true) IS NOT NULL
-    AND pg_catalog.current_setting('pgaudit.log') <> 'none' THEN
-    EXECUTE 'SET LOCAL pgaudit.log = ''none''';
-  END IF;
-END
-$$;
-
--- Fail closed: confirm unsafe logging is off before ingesting the secret.
-DO $$
-BEGIN
-  IF pg_catalog.current_setting('log_statement') <> 'none' THEN
-    RAISE EXCEPTION 'statement logging is enabled (log_statement=%)',
-      pg_catalog.current_setting('log_statement');
-  END IF;
-  IF pg_catalog.current_setting('log_min_duration_statement') <> '-1' THEN
-    RAISE EXCEPTION 'duration logging is enabled (log_min_duration_statement=%)',
-      pg_catalog.current_setting('log_min_duration_statement');
-  END IF;
-  IF pg_catalog.current_setting('log_parameter_max_length_on_error') <> '0' THEN
-    RAISE EXCEPTION 'error parameter logging is enabled';
-  END IF;
-  IF COALESCE(pg_catalog.current_setting('pgaudit.log', true), 'none') <> 'none' THEN
-    RAISE EXCEPTION 'pgaudit logging is enabled';
-  END IF;
-END
-$$;
-
-CREATE TEMP TABLE kilo_irp_secret (password text NOT NULL) ON COMMIT DROP;
-\copy kilo_irp_secret (password) FROM PROGRAM 'P="$KILO_INTERNAL_READ_PROXY_PASSWORD"; case "$P" in ""|*[!A-Za-z0-9._~+/=-]*) exit 22;; esac; L=${#P}; [ "$L" -ge 32 ] || exit 22; printf "PGCOPY\n\377\r\n\0"; printf "\0\0\0\0\0\0\0\0"; printf "\0\1"; printf "\\$(printf "%03o" $(( (L>>24)&255 )))\\$(printf "%03o" $(( (L>>16)&255 )))\\$(printf "%03o" $(( (L>>8)&255 )))\\$(printf "%03o" $(( L&255 )))"; printf "%s" "$P"; printf "\377\377"' WITH (FORMAT binary)
+\set setup_secret_env KILO_INTERNAL_READ_PROXY_PASSWORD
+\ir setup-security-preamble.sql
 
 SELECT FROM pg_catalog.set_config('kilo_irp.owner_role', :'owner_role', true);
 SELECT FROM pg_catalog.set_config('kilo_irp.proxy_role', :'proxy_role', true);
@@ -478,7 +390,7 @@ BEGIN
   IF proxy_role IN ('postgres', 'supabase_admin', owner_role) THEN
     RAISE EXCEPTION 'proxy_role % collides with reserved or owner role', proxy_role;
   END IF;
-  SELECT password INTO STRICT pw FROM kilo_irp_secret;
+  SELECT password INTO STRICT pw FROM kilo_setup_secret;
   IF pw !~ '^[A-Za-z0-9._~+/=-]{32,}$' THEN
     RAISE EXCEPTION 'KILO_INTERNAL_READ_PROXY_PASSWORD must be 32+ characters from [A-Za-z0-9._~+/=-]';
   END IF;

@@ -238,6 +238,41 @@ describe('getSignInCallbackUrl', () => {
       test('rejects paths starting with double slash', () => {
         expect(isValidCallbackPath('//profile')).toBe(false);
       });
+
+      test('rejects paths containing characters invalid in HTTP headers', () => {
+        for (const invalidCodeUnit of [
+          '\r',
+          '\n',
+          '\r\n',
+          '\x00',
+          '\t',
+          '\x1f',
+          '\x7f',
+          '\x80',
+          '\u0100',
+          '\ud800',
+        ]) {
+          expect(isValidCallbackPath(`/profile${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/users/accept-invite${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/cloud${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/organizations/acme${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/c/campaign${invalidCodeUnit}x`)).toBe(false);
+          expect(isValidCallbackPath(`/profile?x=${invalidCodeUnit}`)).toBe(false);
+          expect(isValidCallbackPath(`/profile#${invalidCodeUnit}`)).toBe(false);
+        }
+      });
+
+      test('omits callbackPath containing invalid HTTP header characters', () => {
+        expect(getSignInCallbackUrl({ callbackPath: '/cloud\r\nSet-Cookie: a=b' })).toBe(
+          '/users/after-sign-in'
+        );
+        expect(getSignInCallbackUrl({ callbackPath: '/profile?x=\x00' })).toBe(
+          '/users/after-sign-in'
+        );
+        expect(getSignInCallbackUrl({ callbackPath: '/profile#\u0100' })).toBe(
+          '/users/after-sign-in'
+        );
+      });
     });
 
     describe('edge cases', () => {

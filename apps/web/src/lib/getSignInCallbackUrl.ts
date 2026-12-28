@@ -22,6 +22,15 @@ export function stripHost(url: string): string {
 }
 
 export function isValidCallbackPath(path: string): boolean {
+  // HTTP header values (such as the redirect Location) only accept visible
+  // printable ASCII. Reject control characters and non-ByteString code units
+  // before any prefix, exact-path, or regex allowance can accept them.
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) {
+      return false;
+    }
+  }
   if (path === '/api/auth/pending-link/complete') {
     return true;
   }

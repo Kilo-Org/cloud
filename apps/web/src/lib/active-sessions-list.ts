@@ -891,11 +891,18 @@ export async function listScopedRoster(
     });
   }
   const parsed = scopedRosterResponseSchema.safeParse(raw);
-  if (!parsed.success || parsed.data.sessions.some(row => row.organizationId !== organizationId)) {
+  if (!parsed.success) {
     throw new TRPCError({
       code: 'BAD_GATEWAY',
       message: 'Invalid scoped roster response from session ingest',
       cause: parsed.error,
+    });
+  }
+  if (parsed.data.sessions.some(row => row.organizationId !== organizationId)) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid scoped roster response from session ingest',
+      cause: new Error('Cross-tenant session row returned by session ingest'),
     });
   }
   return parsed.data;
@@ -917,9 +924,10 @@ export async function listActiveSessions(
   // Never widen an omitted tenant or substitute the heartbeat result on a scoped refusal.
   const organizationId = input.organizationId?.toLowerCase() ?? null;
   const remaining = (input.deadlineAt ?? Infinity) - Date.now();
-  const timeout = AbortSignal.timeout(
-    Math.max(0, Math.min(CONTROL_PLANE_UPSTREAM_BUDGET_MS, remaining))
-  );
+  const timeout =
+    remaining <= 0
+      ? AbortSignal.abort(new DOMException('Scoped roster deadline exceeded', 'TimeoutError'))
+      : AbortSignal.timeout(Math.ceil(Math.min(CONTROL_PLANE_UPSTREAM_BUDGET_MS, remaining)));
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
   const [roster, compatibility] = await Promise.all([
     listScopedRoster(mintRosterToken, organizationId, signal),

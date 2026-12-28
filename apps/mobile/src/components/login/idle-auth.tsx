@@ -290,18 +290,19 @@ export function IdleAuth({
     }
   };
 
-  // One shell for every step so the header stays mounted at the top of the
-  // column across step and state changes. The step content follows it directly
-  // at the section gap, so the brand lockup and form stay grouped; on tall
-  // viewports the column grows to fill the band and the legal footer takes the
-  // remaining slack. `grow` keeps a content-sized basis, so a taller step
-  // (keyboard open, large type, long copy) expands the scrolling content
-  // instead of clipping above the top edge. Compact viewports keep the
-  // top-down scrolling flow.
+  // One shell for every step so the header stays mounted in the same wrapper
+  // across step and state changes. On tall viewports the inner group grows to
+  // fill the band and centres the brand lockup and step content between the
+  // top language pill and the pinned legal footer. `grow` keeps a content-sized
+  // basis, so a taller step (keyboard open, large type, long copy) expands the
+  // scrolling content instead of clipping above the top edge. Compact viewports
+  // keep both columns content-sized so the flow scrolls top-down unchanged.
   const renderStep = (content: ReactNode, footer?: ReactNode) => (
     <View className={compact ? 'gap-3' : 'grow gap-6'}>
-      {header}
-      {content}
+      <View className={compact ? 'gap-3' : 'grow justify-center gap-6'}>
+        {header}
+        {content}
+      </View>
       {footer}
     </View>
   );

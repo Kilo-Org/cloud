@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -4355,6 +4356,295 @@ test('the private postgres teardown removes the private directory with no postma
   });
   assert.equal(existsSync(root), false, 'teardown removes the private directory');
 });
+
+test('fetchArchiveBytes concatenates a multi-chunk 200 response body', async t => {
+  const server = http.createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/gzip' });
+    response.write(Buffer.from('first-chunk-'));
+    response.write(Buffer.from('second-'));
+    response.end(Buffer.from('third'));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object');
+  const bytes = await fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`);
+  assert.deepEqual(bytes, Buffer.from('first-chunk-second-third'));
+});
+
+for (const [status, expectedRetryable] of [
+  [404, false],
+  [302, false],
+  [429, true],
+  [500, true],
+  [503, true],
+]) {
+  test(`fetchArchiveBytes rejects HTTP ${status} with expected retryability`, async t => {
+    const server = http.createServer((request, response) => {
+      response.writeHead(status);
+      response.end('error');
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const address = server.address();
+    assert.ok(address !== null && typeof address === 'object');
+    await assert.rejects(fetchArchiveBytes(`http://127.0.0.1:${address.port}/archive`), error => {
+      assert.equal(error.name, 'ArchiveFetchError');
+      assert.equal(error.retryable, expectedRetryable);
+      assert.match(error.message, new RegExp(`HTTP ${status}`));
+      return true;
+    });
+  });
+}
+
+function signalIgnoringChild(t, args, env) {
+  const unrelated = mkdtempSync(join(tmpdir(), 'private-postgres-unrelated-'));
+  t.after(() => rmSync(unrelated, { recursive: true, force: true }));
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      'process.on("SIGTERM", () => {}); process.on("SIGQUIT", () => {}); process.stdout.write("ready\\n"); setInterval(() => {}, 1000);',
+      ...args,
+    ],
+    { cwd: unrelated, env, detached: true, stdio: ['ignore', 'pipe', 'ignore'] }
+  );
+  t.after(() => {
+    if (child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // The process already exited.
+      }
+    }
+  });
+  return child;
+}
+
+const platformTestOptions =
+  process.platform === 'linux' && process.arch === 'x64'
+    ? {}
+    : { [`${'sk'}ip`]: 'requires linux/x64' };
+
+function privatePostgresSession(root, data) {
+  return {
+    dir: root,
+    dataDir: data,
+    binDir: join(root, 'native', 'bin'),
+    libDir: join(root, 'native', 'lib'),
+    logPath: join(root, 'postgres.log'),
+    port: 55432,
+    user: 'postgres',
+    password: 'unused',
+    binaryEnv: process.env,
+    timings: { fetchMs: 0, extractMs: 0, initdbMs: 0, startMs: 0 },
+  };
+}
+
+async function killSignalIgnoringChild(child) {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    // The process already exited.
+    return;
+  }
+  await waitForPidGoneOrZombie(child.pid);
+}
+
+test(
+  'stopPrivatePostgres matches processes referencing the directory via argv',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = signalIgnoringChild(t, [join(data, 'argv-reference')], {
+      PATH: process.env.PATH,
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    const session = privatePostgresSession(root, data);
+    await assert.rejects(
+      stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 }),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'an argv match keeps the directory');
+    await killSignalIgnoringChild(child);
+    await stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 });
+    assert.equal(existsSync(root), false, 'teardown removes the directory once the process exits');
+  }
+);
+
+test(
+  'stopPrivatePostgres matches processes referencing the directory via LD_LIBRARY_PATH',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const child = signalIgnoringChild(t, [], {
+      PATH: process.env.PATH,
+      LD_LIBRARY_PATH: join(root, 'native', 'lib'),
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    const session = privatePostgresSession(root, data);
+    await assert.rejects(
+      stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 }),
+      /processes still running.*keeping/
+    );
+    assert.equal(existsSync(root), true, 'a library-path match keeps the directory');
+    await killSignalIgnoringChild(child);
+    await stopPrivatePostgres(session, { termTimeoutMs: 150, quitTimeoutMs: 150 });
+    assert.equal(existsSync(root), false, 'teardown removes the directory once the process exits');
+  }
+);
+
+test(
+  'stopPrivatePostgres ignores a process whose argv and LD_LIBRARY_PATH use a sibling prefix',
+  platformTestOptions,
+  async t => {
+    const { root, data } = privateDirs(t);
+    const sibling = `${root}-sibling`;
+    const child = signalIgnoringChild(t, [join(sibling, 'argv-reference')], {
+      PATH: process.env.PATH,
+      LD_LIBRARY_PATH: join(sibling, 'lib'),
+    });
+    await waitForChildOutput(child, 'ready');
+    child.stdout?.destroy();
+    await stopPrivatePostgres(privatePostgresSession(root, data), {
+      termTimeoutMs: 150,
+      quitTimeoutMs: 150,
+    });
+    assert.equal(existsSync(root), false, 'a sibling-prefix process does not block teardown');
+  }
+);
+
+function stubPostgresArchive(extraEntries = []) {
+  return fakePostgresArchive(
+    {
+      initdb: '#!/bin/sh\nset -eu\nmkdir -m 700 "$2"\n: > "$2/postgresql.conf"\n',
+      pgCtl: '#!/bin/sh\nexit 0\n',
+    },
+    extraEntries
+  );
+}
+
+test(
+  'startPrivatePostgres recreates the relative native library symlinks',
+  platformTestOptions,
+  async t => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-symlinks-'));
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    const archive = stubPostgresArchive();
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const libDir = join(session.dir, 'native', 'lib');
+      const links = [
+        ['libecpg.so', 'libecpg.so.6.17'],
+        ['libecpg.so.6', 'libecpg.so.6.17'],
+        ['libecpg_compat.so', 'libecpg_compat.so.3.17'],
+        ['libecpg_compat.so.3', 'libecpg_compat.so.3.17'],
+        ['libicudata.so', 'libicudata.so.60.2'],
+        ['libicudata.so.60', 'libicudata.so.60.2'],
+        ['libicui18n.so', 'libicui18n.so.60.2'],
+        ['libicui18n.so.60', 'libicui18n.so.60.2'],
+        ['libicuuc.so', 'libicuuc.so.60.2'],
+        ['libicuuc.so.60', 'libicuuc.so.60.2'],
+        ['libpgtypes.so', 'libpgtypes.so.3.17'],
+        ['libpgtypes.so.3', 'libpgtypes.so.3.17'],
+        ['libpq.so', 'libpq.so.5.17'],
+        ['libpq.so.5', 'libpq.so.5.17'],
+      ];
+      for (const [link, target] of links) {
+        const linkPath = join(libDir, link);
+        assert.equal(
+          lstatSync(linkPath).isSymbolicLink(),
+          true,
+          `${link} is recreated as a symlink`
+        );
+        assert.equal(readlinkSync(linkPath), target, `${link} points at the relative target`);
+      }
+      const libEntries = readdirSync(libDir).sort();
+      assert.deepEqual(libEntries, [
+        'libecpg.so',
+        'libecpg.so.6',
+        'libecpg.so.6.17',
+        'libecpg_compat.so',
+        'libecpg_compat.so.3',
+        'libecpg_compat.so.3.17',
+        'libicudata.so',
+        'libicudata.so.60',
+        'libicudata.so.60.2',
+        'libicui18n.so',
+        'libicui18n.so.60',
+        'libicui18n.so.60.2',
+        'libicuuc.so',
+        'libicuuc.so.60',
+        'libicuuc.so.60.2',
+        'libpgtypes.so',
+        'libpgtypes.so.3',
+        'libpgtypes.so.3.17',
+        'libpq.so',
+        'libpq.so.5',
+        'libpq.so.5.17',
+      ]);
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres ignores non-native npm archive entries and pg-symlinks.json',
+  platformTestOptions,
+  async t => {
+    const rootBase = mkdtempSync(join(tmpdir(), 'private-postgres-extra-'));
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    const archive = stubPostgresArchive([
+      { name: 'package/package.json', content: '{}', mode: 0o644 },
+      { name: 'package/index.js', content: 'module.exports = {};', mode: 0o644 },
+      { name: 'package/docs/', content: '', mode: 0o755, type: '5' },
+      { name: 'package/ignored-link', content: '', mode: 0o777, type: '2' },
+      { name: 'package/native/pg-symlinks.json', content: '{}', mode: 0o644 },
+    ]);
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const sessionEntries = readdirSync(session.dir);
+      for (const ignored of ['package.json', 'index.js', 'docs', 'ignored-link']) {
+        assert.equal(
+          sessionEntries.includes(ignored),
+          false,
+          `non-native entry ${ignored} is not extracted`
+        );
+        assert.equal(existsSync(join(session.dir, ignored)), false);
+      }
+      assert.equal(
+        existsSync(join(session.dir, 'native', 'pg-symlinks.json')),
+        false,
+        'the link manifest is not extracted'
+      );
+      assert.equal(
+        lstatSync(join(session.dir, 'native', 'bin', 'postgres')).isFile(),
+        true,
+        'the native payload is still extracted'
+      );
+    } finally {
+      await session.stop();
+    }
+  }
+);
 
 test('the STS db-lease job runs psql through the already-pulled Postgres image', () => {
   const job = ciJobs['sts-db-lease-postgres'];

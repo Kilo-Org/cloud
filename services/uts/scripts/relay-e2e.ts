@@ -38,7 +38,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import { createSpawnGuard, startWorker, stopWorker, waitForHttp } from './e2e-worker';
 import { openE2eStore } from './e2e-store';
-import { readArchive } from './relay-archive';
+import { readArchive, summarizeRelayLogs } from './relay-archive';
 
 const PORT = z.coerce
   .number()
@@ -183,10 +183,6 @@ async function triggerCron(): Promise<void> {
   url.searchParams.set('cron', '* * * * *');
   const response = await fetch(url);
   log('cron', String(response.status));
-}
-
-function countMatches(text: string, pattern: RegExp): number {
-  return text.match(pattern)?.length ?? 0;
 }
 
 const SYNTHETIC_SECRETS = JSON.stringify({
@@ -369,40 +365,14 @@ async function main(): Promise<void> {
 
     await triggerCron();
     await sleep(3000);
-    const text = lines.join('');
-    const eventNames = [
-      ...new Set(
-        [...text.matchAll(/"event":"((?:uts\.)?audit_relay\.[a-z_.]+)"/g)].map(match => match[1])
-      ),
-    ].sort();
-    log(
-      'relay events',
-      Object.fromEntries(
-        eventNames.map(name => [
-          name,
-          countMatches(text, new RegExp(`"event":"${name.replaceAll('.', '\\.')}"`, 'g')),
-        ])
-      )
-    );
-    const failureReasons = [
-      ...new Set([...text.matchAll(/"reason":"(gap|duplicate[a-z_]*)"/g)].map(match => match[1])),
-    ];
-    log(
-      'consumer failures',
-      Object.fromEntries(
-        failureReasons.map(name => [
-          name,
-          countMatches(text, new RegExp(`"reason":"${name}"`, 'g')),
-        ])
-      )
-    );
+    const summary = summarizeRelayLogs(lines.join(''));
+    log('relay events', summary.events);
+    log('consumer failures', summary.terminalSignals);
+    log('duplicate batches', summary.duplicateBatches);
+    check(summary.lagAlerts === 0, 'a cron run after the drain logs no lag alert');
     check(
-      countMatches(text, /"event":"uts\.audit_relay\.lagging"/g) === 0,
-      'a cron run after the drain logs no lag alert'
-    );
-    check(
-      countMatches(text, /"reason":"(gap|duplicate[a-z_]*)"/g) === 0,
-      'the consumer logged no gap and no duplicate'
+      Object.keys(summary.terminalSignals).length === 0,
+      'the consumer logged no terminal signal event'
     );
 
     if (failures === 0) console.log('relay e2e: all checks passed');

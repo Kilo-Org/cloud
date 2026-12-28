@@ -11,6 +11,7 @@ import {
 } from './audit';
 import {
   AUDIT_RELAY_ALL_SIGNAL_EVENTS,
+  AUDIT_RELAY_BATCH_EVENTS,
   AUDIT_RELAY_HOLE_SWEEP_EVENT,
   AUDIT_RELAY_HOLE_SWEEP_FIELDS,
   AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
@@ -473,6 +474,10 @@ describe('audit relay delete-gate contract', () => {
       ...AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
       'audit_relay.custody_register_failed',
     ]);
+    expect(AUDIT_RELAY_BATCH_EVENTS).toEqual({
+      archived: 'audit_relay.batch_archived',
+      duplicate: 'audit_relay.batch_duplicate',
+    });
   });
 
   it('pins the hole-sweep event, field keys, and zero-checked order', () => {

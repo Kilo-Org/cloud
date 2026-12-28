@@ -18,6 +18,9 @@ export { ROW_MAINTENANCE_BATCH };
  * (README, "Audit outbox"). Each step logs its own failure and the next step runs regardless.
  */
 
+/** Wire event name of the cron's relay-lag alert log line. */
+export const AUDIT_RELAY_LAGGING_EVENT = 'uts.audit_relay.lagging';
+
 /** Alert threshold for the oldest unrelayed audit row (design 8.1). */
 export const UNRELAYED_ALERT_SECONDS = 60;
 export const PARTITION_RUNWAY_DAYS = PARTITION_LEAD_DAYS + 1; // today plus the lead days
@@ -131,7 +134,7 @@ async function relayLag(store: IdentityStore): Promise<void> {
     if (ageSeconds > UNRELAYED_ALERT_SECONDS) {
       console.error(
         JSON.stringify({
-          event: 'uts.audit_relay.lagging',
+          event: AUDIT_RELAY_LAGGING_EVENT,
           shard,
           ageSeconds: Math.round(ageSeconds),
         })

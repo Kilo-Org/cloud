@@ -194,6 +194,12 @@ export const AUDIT_RELAY_SIGNAL_EVENTS = {
   custodyRegisterFailed: 'audit_relay.custody_register_failed',
 } as const;
 
+/** Wire names of the relay's batch settlement log events. */
+export const AUDIT_RELAY_BATCH_EVENTS = {
+  archived: 'audit_relay.batch_archived',
+  duplicate: 'audit_relay.batch_duplicate',
+} as const;
+
 /** Signal events queried across the full audit evidence window, in wire order. */
 export const AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS = [
   AUDIT_RELAY_SIGNAL_EVENTS.deadLetterAxiomOwed,

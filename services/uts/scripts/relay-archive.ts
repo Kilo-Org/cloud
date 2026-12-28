@@ -2,7 +2,13 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { gunzipSync } from 'node:zlib';
-import { ArchivedBatchSchema, AuditBatchSchema } from '@kilocode/sts-contracts';
+import {
+  AUDIT_RELAY_BATCH_EVENTS,
+  AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  ArchivedBatchSchema,
+  AuditBatchSchema,
+} from '@kilocode/sts-contracts';
+import { AUDIT_RELAY_LAGGING_EVENT } from '../src/audit/maintenance';
 
 const ARCHIVE_PREFIX = 'streams/';
 
@@ -130,4 +136,34 @@ export function readArchive(root: string): Archived {
     }
   }
   return { archived, objects, conflicts };
+}
+
+const RELAY_EVENT_PATTERN = /"event":"((?:uts\.)?audit_relay\.[a-z_.]+)"/g;
+
+export type RelayLogSummary = {
+  events: Record<string, number>;
+  lagAlerts: number;
+  duplicateBatches: number;
+  terminalSignals: Record<string, number>;
+};
+
+/** Counts relay log events by wire name, separating lag alerts, duplicate batches, and terminal signals. */
+export function summarizeRelayLogs(text: string): RelayLogSummary {
+  const events: Record<string, number> = {};
+  for (const match of text.matchAll(RELAY_EVENT_PATTERN)) {
+    const name = match[1];
+    if (name === undefined) continue;
+    events[name] = (events[name] ?? 0) + 1;
+  }
+  const terminalSignals: Record<string, number> = {};
+  for (const name of AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS) {
+    const count = events[name] ?? 0;
+    if (count > 0) terminalSignals[name] = count;
+  }
+  return {
+    events,
+    lagAlerts: events[AUDIT_RELAY_LAGGING_EVENT] ?? 0,
+    duplicateBatches: events[AUDIT_RELAY_BATCH_EVENTS.duplicate] ?? 0,
+    terminalSignals,
+  };
 }

@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
   UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS,
@@ -2009,6 +2010,43 @@ describe('native sign-in token', () => {
     expect(result.status).toBe(200);
     const issued = grants.calls.find(entry => entry.method === 'issueCode');
     expect(issued?.input as JsonBody).toMatchObject({ scopes, orgId: null });
+  });
+
+  it('refuses org-bound mobile pending-interactions beside another scope before settling', async () => {
+    const grants = fakeGrants();
+    const provider = fakeProviderStore();
+    const result = await call(
+      nativeDeps({ grants, providerStore: provider.store }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      {
+        ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, [
+          KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+          'kilo-api:profile.read',
+        ]),
+        org: crypto.randomUUID(),
+      }
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_scope' } });
+    expect(provider.calls).toHaveLength(0);
+    expect(grants.calls).toHaveLength(0);
+  });
+
+  it('refuses a single-scope org-bound mobile pending-interactions request before settling', async () => {
+    const grants = fakeGrants();
+    const provider = fakeProviderStore();
+    const result = await call(
+      nativeDeps({ grants, providerStore: provider.store }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      {
+        ...tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' }, [
+          KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+        ]),
+        org: crypto.randomUUID(),
+      }
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'invalid_scope' } });
+    expect(provider.calls).toHaveLength(0);
+    expect(grants.calls).toHaveLength(0);
   });
 
   it('refuses a GET', async () => {

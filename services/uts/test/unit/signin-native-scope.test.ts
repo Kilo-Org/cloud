@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { utsScopeEntry } from '@kilocode/uts-contracts';
+import {
+  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  utsScopeEntry,
+} from '@kilocode/uts-contracts';
 
 import { scopeRefusal, type NativeSignInDeps } from '../../src/signin/native/routes';
 
@@ -28,6 +31,36 @@ describe('native sign-in scope policy', () => {
     expect(scopeRefusal(body(undefined), deps)).toEqual({
       scopes: ['session-ingest:sessions.diff'],
       audiences: ['session-ingest'],
+    });
+  });
+
+  it('refuses an organization-bound pending-interactions scope beside another scope', async () => {
+    const result = scopeRefusal(
+      {
+        client_id: 'kilo-mobile',
+        scope: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'],
+        org: ORG,
+      },
+      deps
+    );
+    expect(result).toBeInstanceOf(Response);
+    const response = result as Response;
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+  });
+
+  it('admits the personal pending-interactions scope beside another scope without an organization', () => {
+    expect(
+      scopeRefusal(
+        {
+          client_id: 'kilo-mobile',
+          scope: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'],
+        },
+        deps
+      )
+    ).toEqual({
+      scopes: [KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'kilo-api:profile.read'].sort(),
+      audiences: ['kilo-api'],
     });
   });
 

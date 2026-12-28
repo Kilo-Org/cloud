@@ -4,11 +4,10 @@ import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MCP_AUDIENCE as MCP_AUDIENCE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE as MCP_SCOPE,
-  KILO_MOBILE_CLIENT_ID,
-  KILO_MOBILE_REDIRECT_URI,
   UTS_NATIVE_CODE_LIFETIME_SECONDS,
   isOidcScope,
   oidcClaimsOf,
+  orgPendingInteractionsScopeIssue,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -163,12 +162,16 @@ export async function issueCode(
   const firstParty = client.kind !== 'third_party';
   const clientKind = firstParty ? 'first_party' : 'third_party';
   const consentId = client.kind === 'third_party' ? client.consentId : null;
-  if (
-    mcp &&
-    (firstParty || scopes.length !== 1 || audiences.length !== 1 || audiences[0] !== MCP_AUDIENCE)
-  ) {
-    return { outcome: 'invalid_scope' };
-  }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client: { kind: client.kind, clientId: client.clientId },
+    orgId,
+    audiences,
+    redirectUri,
+    mobileAudience: KILO_API_AUDIENCE,
+    mcpAudience: MCP_AUDIENCE,
+  });
+  if (pendingIssue !== null) return { outcome: 'invalid_scope' };
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
@@ -203,17 +206,6 @@ export async function issueCode(
       }))
   )
     return { outcome: 'invalid_scope' };
-  if (
-    mobile &&
-    (client.clientId !== KILO_MOBILE_CLIENT_ID ||
-      !firstParty ||
-      scopes.length !== 1 ||
-      audiences.length !== 1 ||
-      audiences[0] !== KILO_API_AUDIENCE ||
-      redirectUri !== KILO_MOBILE_REDIRECT_URI)
-  ) {
-    return { outcome: 'invalid_scope' };
-  }
   const orgRequired = selectedOrgSsoRequirement(authority) === 'required';
   const requiresProof = mcp || mobile || orgRequired || cliOrg?.kind === 'required';
   if (

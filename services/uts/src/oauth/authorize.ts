@@ -1,8 +1,6 @@
 import {
   KILO_EXTENSION_CLIENT_ID,
   KILO_MOBILE_CLIENT_ID,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
@@ -21,6 +19,7 @@ import {
   audienceOfScope,
   isOidcScope,
   isPreregisteredThirdPartyClientId,
+  orgPendingInteractionsScopeIssue,
   parseAuthorizationDetails,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -1070,32 +1069,15 @@ async function authorize(
       'organization authorization requires the extension Cloud Agent scopes'
     );
   }
-  if (
-    scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    (client.kind !== 'third_party' || scopes.length !== 1 || orgHint === null)
-  ) {
-    return refuse(
-      'invalid_scope',
-      'request organization pending interactions separately for one organization'
-    );
-  }
-  if (
-    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    orgHint !== null &&
-    scopes.length !== 1
-  ) {
-    return refuse(
-      'invalid_scope',
-      'this scope requires one selected organization and no other scope'
-    );
-  }
-  if (
-    orgHint !== null &&
-    scopes.includes(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE) &&
-    !state?.trim()
-  ) {
-    return refuse('invalid_request', 'state is required for selected organization authorization');
-  }
+  const pendingIssue = orgPendingInteractionsScopeIssue({
+    scopes,
+    client: { kind: client.kind, clientId: client.clientId },
+    orgId: orgHint,
+    audiences,
+    redirectUri,
+    state,
+  });
+  if (pendingIssue !== null) return refuse(pendingIssue.error, pendingIssue.description);
 
   let recoveryRequest: string | undefined;
   let freshAfterMs: number | undefined;

@@ -234,6 +234,15 @@ describe('the development fixture paths module', () => {
     }
   });
 
+  it('keeps end-to-end scripts on canonical uts-contracts literals', () => {
+    const canonicalLiteral =
+      /(['"`])(?:event-service:events\.subscribe|kilo-cli|uts|uts:accounts\.read|\/internal\/accounts\/check)\1/;
+    for (const name of ['dev-stack-proof.ts', 'notices-e2e.ts', 'feed-https-e2e.ts']) {
+      const text = stripComments(readFileSync(script(name), 'utf8'));
+      expect(text, name).not.toMatch(canonicalLiteral);
+    }
+  });
+
   it('keeps comment stripping in sync across regex literals containing quotes', () => {
     const text = [
       'const confirmation = /name="confirmation" value="([^"]+)"/.exec(html);',

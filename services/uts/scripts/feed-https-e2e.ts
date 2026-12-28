@@ -25,6 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   KILO_API_AUDIENCE,
+  UTS_ACCOUNT_AUDIENCE,
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
   UTS_FEED_HEAD_AGE_HEADER,
@@ -119,7 +120,7 @@ async function refusals() {
   );
   const cases = [
     ['a workload the environment does not admit (o11y)', { workload: 'o11y' }, 403],
-    ['another audience (uts)', { audience: 'uts' }, 403],
+    ['another audience (uts)', { audience: UTS_ACCOUNT_AUDIENCE }, 403],
     ['another scope', { scope: 'uts-feed:revocation.write' }, 403],
     ['another environment (production)', { environment: 'production' }, 401],
     ['an expired token', { expired: true }, 401],

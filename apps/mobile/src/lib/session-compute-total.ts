@@ -39,6 +39,18 @@ export function computeHourlyUsdFromCentsPerSecond(rateCentsPerSecond: number): 
  */
 export const SESSION_COMPUTE_POLL_MS = 15_000;
 
+/**
+ * Whether a session has any charged compute activity. Earlier runs beyond the
+ * listed page count as activity, since the server only reports them when more
+ * charged runs exist than the page lists.
+ */
+export function hasSessionComputeRuns(charges: {
+  runs: readonly unknown[];
+  earlierRuns: { count: number } | null;
+}): boolean {
+  return charges.runs.length > 0 || (charges.earlierRuns?.count ?? 0) > 0;
+}
+
 /** The session's compute amount in microdollars, or null when none is recorded. */
 export function computeChargesMicrodollars(
   charges: Pick<SessionComputeCharges, 'amountMicrodollars'> | undefined

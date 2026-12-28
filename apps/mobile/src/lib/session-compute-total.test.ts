@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   computeChargesMicrodollars,
   computeHourlyUsdFromCentsPerSecond,
+  hasSessionComputeRuns,
   isCloudAgentSessionId,
   sessionTotalMicrodollars,
 } from './session-compute-total';
@@ -35,6 +36,25 @@ describe('computeChargesMicrodollars', () => {
   it('reports nothing for an unsettled or malformed read', () => {
     expect(computeChargesMicrodollars(undefined)).toBeNull();
     expect(computeChargesMicrodollars({ amountMicrodollars: Number.NaN })).toBeNull();
+  });
+});
+
+describe('hasSessionComputeRuns', () => {
+  it('reports no activity for a session with no runs', () => {
+    expect(hasSessionComputeRuns({ runs: [], earlierRuns: null })).toBe(false);
+  });
+
+  it('reports activity when the listed page has runs', () => {
+    expect(hasSessionComputeRuns({ runs: [{}, {}], earlierRuns: null })).toBe(true);
+  });
+
+  it('reports activity when earlier runs exist beyond the listed page', () => {
+    expect(
+      hasSessionComputeRuns({
+        runs: Array.from({ length: 10 }, () => ({})),
+        earlierRuns: { count: 3 },
+      })
+    ).toBe(true);
   });
 });
 

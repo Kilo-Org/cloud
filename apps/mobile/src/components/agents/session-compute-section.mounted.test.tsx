@@ -186,6 +186,9 @@ describe('SessionComputeSection uncharged compute history', () => {
   it('shows the uncharged note beside charged runs when uncharged compute also ran', () => {
     const renderer = renderSection({ ...chargesFor(120), hasUnchargedUsage: true });
 
+    expect(measureLine(renderer)).toBe(
+      `${isolateBidiText(formatDuration(120, i18n.language))} × ${ISOLATED_RATE}`
+    );
     expect(texts(renderer)).toContain(i18n.t('cloudAgent.compute.additionalNoCharge'));
     expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.noCharge'));
     expect(texts(renderer)).not.toContain(i18n.t('cloudAgent.compute.noUsage'));
@@ -194,8 +197,20 @@ describe('SessionComputeSection uncharged compute history', () => {
   });
 
   it('keeps earlier activity instead of empty-usage copy and notes uncharged compute', () => {
+    const listedRuns = Array.from({ length: 10 }, (_, index) => ({
+      startedAt: new Date(Date.UTC(2026, 10, 12, 10, index)).toISOString(),
+      stoppedAt: new Date(Date.UTC(2026, 10, 12, 10, index, 2)).toISOString(),
+      running: false,
+      instance: 'standard-3' as const,
+      rateCentsPerSecond: RATE_CENTS_PER_SECOND,
+      seconds: 120,
+      amountMicrodollars: 240_000,
+    }));
     const renderer = renderSection({
-      ...NO_RUNS,
+      amountMicrodollars: 3_600_000,
+      seconds: 1_800,
+      scope: 'session',
+      runs: listedRuns,
       earlierRuns: { count: 3, seconds: 600, amountMicrodollars: 1_200_000 },
       hasUnchargedUsage: true,
     });

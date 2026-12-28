@@ -14,6 +14,7 @@ import {
 import { useComputeRates } from '@/lib/hooks/use-session-compute';
 import {
   computeHourlyUsdFromCentsPerSecond,
+  hasSessionComputeRuns,
   type SessionComputeCharges,
   type SessionComputeRate,
   type SessionComputeRun,
@@ -137,7 +138,7 @@ export function SessionComputeSection({
     (rate): rate is SessionComputeRate & { hourlyUsd: number } =>
       rate.available && rate.hourlyUsd !== null && rate.hourlyUsd > 0
   );
-  const hasChargedRuns = charges.runs.length + (charges.earlierRuns?.count ?? 0) > 0;
+  const hasChargedRuns = hasSessionComputeRuns(charges);
 
   return (
     <View

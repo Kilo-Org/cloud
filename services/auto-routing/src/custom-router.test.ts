@@ -1549,6 +1549,85 @@ describe('public custom router decide', () => {
     expect(capabilityLookup.calls).toBe(1);
   });
 
+  it('records classifier usage when routing prerequisites fail after a successful classification', async () => {
+    findCustomRouter.mockResolvedValue(customRouter({ entries: [sonnet] }));
+    capabilityLookup.error = new Error('db down');
+    const classified = Promise.withResolvers<void>();
+    classifyNormalizedInput.mockImplementation(async () => {
+      const result = {
+        cost: 0.000002,
+        classifierModel: 'test/classifier',
+        classification,
+      };
+      classified.resolve();
+      return result;
+    });
+    benchmarkFetch.mockImplementation(async url => {
+      await classified.promise;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const path = new URL(url).pathname;
+      if (path === CUSTOM_ROUTER_EPOCH_PATH) return Response.json({ epoch: 1 });
+      if (path === CUSTOM_ROUTER_TABLE_VERSION_PATH) {
+        return Response.json({ readinessVersion: 'readiness-1' });
+      }
+      if (path === CUSTOM_ROUTER_TABLE_PATH) return Response.json({ table: customTable });
+      return Response.json({ error: 'unexpected path' }, { status: 500 });
+    });
+    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody());
+    expect(res.status).toBe(500);
+    expect(await errorCode(res)).toBe('internal_error');
+    await drainBackgroundTasks();
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage.mock.calls[0]?.[0].core.requested_model).toBe('kilo-auto/custom/mine');
+  });
+
+  it('records classifier usage when sticky preparation fails after a successful classification', async () => {
+    const stickyEnv = {
+      ...env,
+      AUTO_ROUTING_DECISION_CACHE: {
+        ...env.AUTO_ROUTING_DECISION_CACHE,
+        get: () => ({
+          readConversationState: async () => ({
+            classification: null,
+            sticky: { model: SONNET, variant: null, routeKey: ROUTE },
+          }),
+          recordClassifierUsage: recordUsage,
+          putEntry: async () => {},
+          putStickyDecision: async () => {},
+          putConversationState: async () => {},
+        }),
+      },
+    } as unknown as Env;
+    findCustomRouter.mockResolvedValue(customRouter({ entries: [sonnet] }));
+    capabilityLookup.error = new Error('db down');
+    const classified = Promise.withResolvers<void>();
+    classifyNormalizedInput.mockImplementation(async () => {
+      const result = {
+        cost: 0.000002,
+        classifierModel: 'test/classifier',
+        classification,
+      };
+      classified.resolve();
+      return result;
+    });
+    benchmarkFetch.mockImplementation(async url => {
+      await classified.promise;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const path = new URL(url).pathname;
+      if (path === CUSTOM_ROUTER_EPOCH_PATH) return Response.json({ epoch: 1 });
+      if (path === CUSTOM_ROUTER_TABLE_VERSION_PATH) {
+        return Response.json({ readinessVersion: 'readiness-1' });
+      }
+      if (path === CUSTOM_ROUTER_TABLE_PATH) return Response.json({ table: customTable });
+      return Response.json({ error: 'unexpected path' }, { status: 500 });
+    });
+    const res = await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody(), {}, stickyEnv);
+    expect(res.status).toBe(500);
+    expect(await errorCode(res)).toBe('internal_error');
+    await drainBackgroundTasks();
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+  });
+
   it('serves a client-only pool without requiring a gateway capability lookup', async () => {
     findCustomRouter.mockResolvedValue(
       customRouter({ entries: [ollama], defaultEntryKey: 'client:ollama/qwen3:32b' })

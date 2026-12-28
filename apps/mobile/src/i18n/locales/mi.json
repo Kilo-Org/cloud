@@ -1626,6 +1626,22 @@
         "majority": "Nuinga",
         "majorityDescription": "Ka ārai i te whakakotahitanga ina pūrongohia e te nuinga o ngā mātanga he take tino kino anake."
       }
+    },
+    "compute": {
+      "title": "Te rorohiko arotake",
+      "description": "Kōwhiria te miihini e mahia ai ia arotake waehere. Ka whakamahi te rorohiko taunoa a Kilo i te rorohiko arotake motuhake.",
+      "kiloDefault": "Te rorohiko taunoa a Kilo",
+      "kiloDefaultDescription": "Whakamahia te rorohiko arotake motuhake e whakahaeretia ana e Kilo",
+      "emptyTitle": "Kāore he kōwhiringa rorohiko e wātea ana",
+      "emptyDescription": "Kāore he tukunga rorohiko arotake a tēnei rōpū, kāore hoki he tohatoha kua tiakina hei whakawātea.",
+      "couldNotLoad": "Kāore i taea te uta i ngā kōwhiringa rorohiko",
+      "reason": {
+        "kiloHosted": "Kāore e wātea ana ngā rahi ipu e whakahaeretia ana e Kilo mō ngā arotake waehere. Kōwhiria te rorohiko taunoa a Kilo, tētahi tohatoha BYOC rānei.",
+        "unsupportedProvider": "Kāore e wātea ana tēnei kaiwhakarato rorohiko mō ngā arotake waehere. Kōwhiria te rorohiko taunoa a Kilo, tētahi tohatoha BYOC e tautokohia ana rānei.",
+        "notEnabled": "Kāore i whakahohehia te kōwhiringa rorohiko mō tēnei rōpū.",
+        "notOffered": "Kua kore e tukua tēnei tohanga rorohiko."
+      },
+      "savedUnavailable": "Kāore e wātea ana te tohanga rorohiko kua penapenatia: {{reason}} Kōwhiria te taunoa Kilo, tētahi atu kōwhiringa rānei."
     }
   },
   "securityAgent": {

@@ -1686,6 +1686,22 @@
         "majority": "Většinové",
         "majorityDescription": "Zablokuje sloučení, jen když většina specialistů nahlásí kritický problém."
       }
+    },
+    "compute": {
+      "title": "Výpočetní prostředky pro kontrolu",
+      "description": "Vyberte stroj, na kterém se každá kontrola kódu spouští. Výchozí nastavení Kilo používá vyhrazené výpočetní prostředky pro kontroly.",
+      "kiloDefault": "Výchozí výpočetní prostředky Kilo",
+      "kiloDefaultDescription": "Použít vyhrazené výpočetní prostředky pro kontroly spravované službou Kilo",
+      "emptyTitle": "Nejsou k dispozici žádné možnosti výpočetních prostředků",
+      "emptyDescription": "Tato organizace nemá žádné nabídky výpočetních prostředků pro kontroly ani žádnou uloženou alokaci k vymazání.",
+      "couldNotLoad": "Možnosti výpočetních prostředků se nepodařilo načíst",
+      "reason": {
+        "kiloHosted": "Velikosti kontejnerů hostovaných službou Kilo nejsou pro kontroly kódu dostupné. Vyberte výchozí výpočetní prostředky Kilo nebo alokaci BYOC.",
+        "unsupportedProvider": "Tento poskytovatel výpočetních prostředků není pro kontroly kódu dostupný. Vyberte výchozí výpočetní prostředky Kilo nebo podporovanou alokaci BYOC.",
+        "notEnabled": "Výběr výpočetních prostředků není pro tuto organizaci povolen.",
+        "notOffered": "Toto přidělení výpočetních prostředků již není nabízeno."
+      },
+      "savedUnavailable": "Uložené přidělení výpočetních prostředků není k dispozici: {{reason}} Vyberte výchozí možnost Kilo nebo jinou možnost."
     }
   },
   "securityAgent": {

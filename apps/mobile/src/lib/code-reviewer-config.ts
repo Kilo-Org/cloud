@@ -145,4 +145,6 @@ export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
+    /** Organization only: the Cloud Agent compute allocation reviews run on. */
+    sandboxAllocation: OrgReviewConfig['sandboxAllocation'];
   }>;

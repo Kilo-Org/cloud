@@ -1,5 +1,6 @@
 import {
   Brain,
+  Cpu,
   FileSliders,
   FolderGit2,
   Gauge,
@@ -45,6 +46,8 @@ export function buildOverviewRows({
   onOpenModelPicker,
   onOpenReviewMemory,
   onOpenCouncil,
+  onOpenCompute,
+  computeSubtitle,
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
@@ -58,6 +61,9 @@ export function buildOverviewRows({
    * the council route paints the refusal that explains it.
    */
   onOpenCouncil?: () => void;
+  /** The organization compute picker entry, wired only when offers exist or a saved allocation must stay clearable. */
+  onOpenCompute?: () => void;
+  computeSubtitle?: string;
 }): OverviewRow[] {
   return [
     {
@@ -101,6 +107,17 @@ export function buildOverviewRows({
       subtitle: modelLabelFromCatalogue(models, data.modelSlug),
       onPress: modelsLoading || models.length === 0 ? undefined : onOpenModelPicker,
     },
+    ...(onOpenCompute
+      ? [
+          {
+            field: 'compute',
+            icon: Cpu,
+            title: i18n.t('codeReviewer.compute.title'),
+            subtitle: computeSubtitle ?? i18n.t('codeReviewer.compute.kiloDefault'),
+            onPress: onOpenCompute,
+          },
+        ]
+      : []),
     ...(capabilities.gateRow
       ? [
           {

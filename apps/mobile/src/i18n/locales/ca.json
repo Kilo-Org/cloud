@@ -1656,6 +1656,22 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "compute": {
+      "title": "Computació per a la revisió",
+      "description": "Tria la màquina en què s'executa cada revisió de codi. El valor predeterminat de Kilo utilitza la computació dedicada per a revisions.",
+      "kiloDefault": "Computació predeterminada de Kilo",
+      "kiloDefaultDescription": "Utilitza la computació dedicada per a revisions gestionada per Kilo",
+      "emptyTitle": "No hi ha opcions de computació disponibles",
+      "emptyDescription": "Aquesta organització no té ofertes de computació per a revisions ni cap assignació desada per eliminar.",
+      "couldNotLoad": "No s'han pogut carregar les opcions de computació",
+      "reason": {
+        "kiloHosted": "Les mides de contenidor allotjades per Kilo no estan disponibles per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC.",
+        "unsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi. Tria el valor predeterminat de Kilo o una assignació BYOC compatible.",
+        "notEnabled": "La selecció de còmput no està activada per a aquesta organització.",
+        "notOffered": "Aquesta assignació de còmput ja no s'ofereix."
+      },
+      "savedUnavailable": "L'assignació de còmput desada no està disponible: {{reason}}. Tria l'opció predeterminada de Kilo o una altra opció."
     }
   },
   "securityAgent": {

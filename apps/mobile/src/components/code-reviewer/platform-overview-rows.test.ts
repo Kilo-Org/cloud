@@ -16,6 +16,7 @@ import { i18n } from '@/i18n';
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
+  Cpu: 'Cpu',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',

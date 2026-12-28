@@ -95,6 +95,7 @@ type PersonalPatch = {
   }[];
   disableReviewMd?: boolean;
   autoConfigureWebhooks?: boolean;
+  sandboxAllocation?: string | null;
 };
 
 type OrgPatch = PersonalPatch & { organizationId: string };
@@ -754,6 +755,40 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     expect(personalPatchMutateMock).not.toHaveBeenCalled();
     expect(personalSaveMutateMock).not.toHaveBeenCalled();
     expect(orgSaveMutateMock).not.toHaveBeenCalled();
+  });
+
+  it('forwards sandboxAllocation on the organization branch only and clears it with null', async () => {
+    const opts = getSaveOptions('org_42', 'github');
+
+    await opts.mutationFn?.({ sandboxAllocation: 'aws-ec2-4g' });
+    const selected = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(selected).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-4g',
+    });
+
+    orgPatchMutateMock.mockClear();
+    await opts.mutationFn?.({ sandboxAllocation: null });
+    const cleared = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(cleared).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+  });
+
+  it('omits sandboxAllocation when undefined and never sends it on the personal branch', async () => {
+    const orgOpts = getSaveOptions('org_42', 'github');
+    await orgOpts.mutationFn?.({ gateThreshold: 'critical' });
+    const orgSent = orgPatchMutateMock.mock.calls[0]?.[0] as OrgPatch;
+    expect(orgSent).not.toHaveProperty('sandboxAllocation');
+
+    const personalOpts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    await personalOpts.mutationFn?.({ sandboxAllocation: 'aws-ec2-4g' });
+    const personalSent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(personalSent).toEqual({ platform: 'github' });
+    expect(personalSent).not.toHaveProperty('sandboxAllocation');
   });
 
   it('does NOT narrow string-id repository overrides for the org path (org schema accepts both)', async () => {

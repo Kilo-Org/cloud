@@ -1605,6 +1605,22 @@
       "nSelected_other": "{{displayCount}} selected",
       "proposedReviewMdGuidance": "Proposed REVIEW.md guidance"
     },
+    "compute": {
+      "title": "Review compute",
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "kiloDefault": "Kilo default compute",
+      "kiloDefaultDescription": "Use the dedicated review compute managed by Kilo",
+      "emptyTitle": "No compute options available",
+      "emptyDescription": "This organization has no review compute offers and no saved allocation to clear.",
+      "couldNotLoad": "Could not load compute options",
+      "savedUnavailable": "The saved compute allocation is unavailable: {{reason}}\nChoose Kilo default or another option.",
+      "reason": {
+        "notEnabled": "Compute selection is not enabled for this organization.",
+        "notOffered": "This compute allocation is no longer offered.",
+        "kiloHosted": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+        "unsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation."
+      }
+    },
     "decision": {
       "pass": "Pass",
       "block": "Block",

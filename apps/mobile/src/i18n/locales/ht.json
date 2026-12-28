@@ -1626,6 +1626,22 @@
         "majority": "Majorite",
         "majorityDescription": "Bloke fizyon an sèlman lè pifò espesyalis rapòte yon pwoblèm kritik."
       }
+    },
+    "compute": {
+      "title": "Konputasyon revizyon",
+      "description": "Chwazi machin chak revizyon kòd la kouri sou li. Default Kilo a sèvi ak konputasyon revizyon dedye a.",
+      "kiloDefault": "Konputasyon default Kilo",
+      "kiloDefaultDescription": "Sèvi ak konputasyon revizyon dedye a ke Kilo jere",
+      "emptyTitle": "Pa gen okenn opsyon konputasyon ki disponib",
+      "emptyDescription": "Òganizasyon sa a pa gen okenn òf konputasyon revizyon e pa gen okenn alokasyon anrejistre pou efase.",
+      "couldNotLoad": "Nou pa t ka chaje opsyon konputasyon yo",
+      "reason": {
+        "kiloHosted": "Gwosè kontenè ki akomode pa Kilo yo pa disponib pou revizyon kòd yo. Chwazi default Kilo oswa yon alokasyon BYOC.",
+        "unsupportedProvider": "Founisè konputasyon sa a pa disponib pou revizyon kòd yo. Chwazi default Kilo oswa yon alokasyon BYOC ki sipòte.",
+        "notEnabled": "Seleksyon kalkil la pa aktive pou òganizasyon sa a.",
+        "notOffered": "Alokasyon kalkil sa a pa ofri ankò."
+      },
+      "savedUnavailable": "Alokasyon kalkil ki te anrejistre a pa disponib: {{reason}} Chwazi valè pa defo Kilo a oswa yon lòt opsyon."
     }
   },
   "securityAgent": {

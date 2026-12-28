@@ -1064,6 +1064,22 @@
         "majority": "Mehrheit",
         "majorityDescription": "Blockiert den Merge nur, wenn die meisten Spezialisten ein kritisches Problem melden."
       }
+    },
+    "compute": {
+      "title": "Review-Compute",
+      "description": "Wähle die Maschine aus, auf der jedes Code-Review läuft. Die Kilo-Standardoption verwendet das dedizierte Review-Compute.",
+      "kiloDefault": "Kilo-Standard-Compute",
+      "kiloDefaultDescription": "Verwendet das dedizierte Review-Compute, das von Kilo verwaltet wird",
+      "emptyTitle": "Keine Compute-Optionen verfügbar",
+      "emptyDescription": "Diese Organisation hat keine Review-Compute-Angebote und keine gespeicherte Zuweisung zum Aufheben.",
+      "couldNotLoad": "Compute-Optionen konnten nicht geladen werden",
+      "reason": {
+        "kiloHosted": "Von Kilo gehostete Container-Größen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuweisung.",
+        "unsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuweisung.",
+        "notEnabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
+        "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
+      },
+      "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar: {{reason}} Wähle den Kilo-Standard oder eine andere Option."
     }
   },
   "securityAgent": {

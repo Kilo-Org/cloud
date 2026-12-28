@@ -1038,6 +1038,22 @@
         "majority": "Maioria",
         "majorityDescription": "Bloqueia a mesclagem apenas quando a maioria dos especialistas relata um problema crítico."
       }
+    },
+    "compute": {
+      "title": "Computação das revisões",
+      "description": "Escolha a máquina em que cada revisão de código é executada. O padrão do Kilo usa a computação dedicada para revisões.",
+      "kiloDefault": "Computação padrão do Kilo",
+      "kiloDefaultDescription": "Use a computação dedicada para revisões gerenciada pelo Kilo",
+      "emptyTitle": "Nenhuma opção de computação disponível",
+      "emptyDescription": "Esta organização não tem ofertas de computação para revisões nem alocação salva para limpar.",
+      "couldNotLoad": "Não foi possível carregar as opções de computação",
+      "reason": {
+        "kiloHosted": "Os tamanhos de contêiner hospedados pelo Kilo não estão disponíveis para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC.",
+        "unsupportedProvider": "Este provedor de computação não está disponível para revisões de código. Escolha o padrão do Kilo ou uma alocação BYOC compatível.",
+        "notEnabled": "A seleção de computação não está habilitada para esta organização.",
+        "notOffered": "Esta alocação de computação não é mais oferecida."
+      },
+      "savedUnavailable": "A alocação de computação salva está indisponível: {{reason}} Escolha o padrão do Kilo ou outra opção."
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,22 @@
         "majority": "Enemmistö",
         "majorityDescription": "Estää yhdistämisen vain, jos useimmat asiantuntijat raportoivat kriittisen ongelman."
       }
+    },
+    "compute": {
+      "title": "Katselmoinnin laskenta",
+      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää katselmointiin tarkoitettua laskentaa.",
+      "kiloDefault": "Kilon oletuslaskenta",
+      "kiloDefaultDescription": "Käytä Kilon hallinnoimaa katselmointiin tarkoitettua laskentaa",
+      "emptyTitle": "Laskentavaihtoehtoja ei ole saatavilla",
+      "emptyDescription": "Tällä organisaatiolla ei ole katselmointilaskennan tarjouksia eikä tallennettua allokaatiota poistettavaksi.",
+      "couldNotLoad": "Laskentavaihtoehtoja ei voitu ladata",
+      "reason": {
+        "kiloHosted": "Kilon ylläpitämiä konttikokoja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai BYOC-allokaatio.",
+        "unsupportedProvider": "Tämä laskentapalveluntarjoaja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-allokaatio.",
+        "notEnabled": "Laskentaresurssin valinta ei ole käytössä tässä organisaatiossa.",
+        "notOffered": "Tätä laskentaresurssin jakoa ei enää tarjota."
+      },
+      "savedUnavailable": "Tallennettu laskentaresurssin jako ei ole käytettävissä: {{reason}}. Valitse Kilon oletusarvo tai jokin muu vaihtoehto."
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,22 @@
         "majority": "Gehiengoa",
         "majorityDescription": "Bateratzea blokeatzen du espezialista gehienek arazo kritiko bat jakinarazten dutenean soilik."
       }
+    },
+    "compute": {
+      "title": "Berrikuspen-konputua",
+      "description": "Aukeratu kode-berrikuspen bakoitza exekutatzen den makina. Kiloren lehenetsiak berrikuspen-konputu dedikatua erabiltzen du.",
+      "kiloDefault": "Kiloren konputu lehenetsia",
+      "kiloDefaultDescription": "Erabili Kilok kudeatzen duen berrikuspen-konputu dedikatua",
+      "emptyTitle": "Ez dago konputu-aukerarik erabilgarri",
+      "emptyDescription": "Erakunde honek ez du berrikuspen-konputuko eskaintzarik eta ez du gordetako esleipenik garbitzeko.",
+      "couldNotLoad": "Ezin izan dira konputu-aukerak kargatu",
+      "reason": {
+        "kiloHosted": "Kilok ostatatutako edukiontzi-tamainak ez daude erabilgarri kode-berrikuspenetarako. Aukeratu Kiloren lehenetsia edo BYOC esleipen bat.",
+        "unsupportedProvider": "Konputu-hornitzaile hau ez dago erabilgarri kode-berrikuspenetarako. Aukeratu Kiloren lehenetsia edo onartutako BYOC esleipen bat.",
+        "notEnabled": "Konputu-hautaketa ez dago gaituta erakunde honentzat.",
+        "notOffered": "Konputu-esleipen hau ez da jada eskaintzen."
+      },
+      "savedUnavailable": "Gordetako konputu-esleipena ez dago erabilgarri: {{reason}}. Aukeratu Kilo-ren lehenetsia edo beste aukera bat."
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,22 @@
         "majority": "Meirihluti",
         "majorityDescription": "Hindrar sameininguna aðeins þegar meirihluti sérfræðinga tilkynnir alvarlegt vandamál."
       }
+    },
+    "compute": {
+      "title": "Reikniafl fyrir yfirferð",
+      "description": "Veldu vélina sem hver kóðarýni keyrir á. Sjálfgefið reikniafl Kilo notar sérstakt reikniafl fyrir yfirferðir.",
+      "kiloDefault": "Sjálfgefið reikniafl Kilo",
+      "kiloDefaultDescription": "Nota sérstakt reikniafl fyrir yfirferðir sem Kilo stýrir",
+      "emptyTitle": "Engir reikniaflsvalkostir í boði",
+      "emptyDescription": "Þessi samtök eru ekki með nein tilboð um reikniafl fyrir yfirferðir og enga vistaða úthlutun til að hreinsa.",
+      "couldNotLoad": "Ekki tókst að sækja reikniaflsvalkosti",
+      "reason": {
+        "kiloHosted": "Stærðir á gámum sem Kilo hýsir eru ekki í boði fyrir kóðarýni. Veldu sjálfgefið reikniafl Kilo eða BYOC-úthlutun.",
+        "unsupportedProvider": "Þessi reikniaflsveitandi er ekki í boði fyrir kóðarýni. Veldu sjálfgefið reikniafl Kilo eða studda BYOC-úthlutun.",
+        "notEnabled": "Ekki er kveikt á vali á reikniúthlutun fyrir þessi samtök.",
+        "notOffered": "Þessi reikniúthlutun er ekki lengur í boði."
+      },
+      "savedUnavailable": "Vistaða reikniúthlutunin er ekki tiltæk: {{reason}}. Veldu sjálfgefinn Kilo-valkost eða annan valkost."
     }
   },
   "securityAgent": {

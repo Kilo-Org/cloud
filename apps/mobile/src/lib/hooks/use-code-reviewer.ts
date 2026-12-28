@@ -689,10 +689,12 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
     const {
       selectedRepositoryIds: rawSelectedRepositoryIds,
       repositoryModelOverrides: rawRepositoryModelOverrides,
-      // Council is org-only (the personal PATCH schema does not accept it), so
-      // these two keys are pulled out here and forwarded on the org branch only.
+      // Council and compute are org-only (the personal PATCH schema does not
+      // accept them), so these keys are pulled out here and forwarded on the
+      // org branch only.
       council: rawCouncil,
       councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds,
+      sandboxAllocation: rawSandboxAllocation,
       ...restPatch
     } = patch;
     // The personal schema only accepts numeric repository IDs (bitbucket, the
@@ -747,6 +749,9 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
           ...(rawCouncil !== undefined ? { council: rawCouncil } : {}),
           ...(rawCouncilEnabledRepositoryIds !== undefined
             ? { councilEnabledRepositoryIds: rawCouncilEnabledRepositoryIds }
+            : {}),
+          ...(rawSandboxAllocation !== undefined
+            ? { sandboxAllocation: rawSandboxAllocation }
             : {}),
           ...gitlabAutoConfigure,
         });

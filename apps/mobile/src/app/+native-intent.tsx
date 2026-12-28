@@ -372,6 +372,10 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only Code Reviewer compute states.
+    const computeFixture = /(?:^|\/)dev\/code-reviewer-compute-fixture\/([a-z-]+)\/?$/.exec(path);
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (computeFixture) return `/(auth)/code-reviewer-compute-fixture?state=${computeFixture[1]}`;
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>` and
     // `dev/byok-kilo-credits-fallback-fixture/<state>`).

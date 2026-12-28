@@ -1626,6 +1626,22 @@
         "majority": "Iningi",
         "majorityDescription": "Ivimba ukuhlanganisa kuphela uma iningi lochwepheshe libika inkinga ebucayi."
       }
+    },
+    "compute": {
+      "title": "Ikhompyutha yokuhlola",
+      "description": "Khetha ikhompyutha okugijwa kuyo ukuhlola kwekhodi ngakunye. Ikhompyutha emisiwe ye-Kilo isebenzisa ikhompyutha yokuhlola ezinikezelwe.",
+      "kiloDefault": "Ikhompyutha emisiwe ye-Kilo",
+      "kiloDefaultDescription": "Sebenzisa ikhompyutha yokuhlola ezinikezelwe ephethwe yi-Kilo",
+      "emptyTitle": "Azikho izinketho zekhompyutha ezitholakalayo",
+      "emptyDescription": "Le nhlangano ayinazo izinto ezinikezelwayo zekhompyutha yokuhlola futhi ayinaso isabelo esigciniwe okufanele sisulwe.",
+      "couldNotLoad": "Asikwazanga ukulayisha izinketho zekhompyutha",
+      "reason": {
+        "kiloHosted": "Izilinganiso zeziqukathi ezisingathwa yi-Kilo azitholakali ekuhloleni kwekhodi. Khetha ikhompyutha emisiwe ye-Kilo noma isabelo se-BYOC.",
+        "unsupportedProvider": "Lo mhlinzeki wekhompyutha akatholakali ekuhloleni kwekhodi. Khetha ikhompyutha emisiwe ye-Kilo noma isabelo se-BYOC esisekelwayo.",
+        "notEnabled": "Ukukhethwa kokubala akukavulwanga kule nhlangano.",
+        "notOffered": "Lesi sabelo sokubala asisanikezwa."
+      },
+      "savedUnavailable": "Isabelo sokubala esilondoloziwe asitholakali: {{reason}} Khetha okujwayelekile kwe-Kilo noma enye inketho."
     }
   },
   "securityAgent": {

@@ -1072,6 +1072,22 @@
         "majority": "Większość",
         "majorityDescription": "Blokuje scalanie tylko wtedy, gdy większość specjalistów zgłosi krytyczny problem."
       }
+    },
+    "compute": {
+      "title": "Zasoby obliczeniowe przeglądów",
+      "description": "Wybierz maszynę, na której uruchamiany jest każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanych zasobów obliczeniowych do przeglądów.",
+      "kiloDefault": "Domyślne zasoby obliczeniowe Kilo",
+      "kiloDefaultDescription": "Użyj dedykowanych zasobów obliczeniowych zarządzanych przez Kilo",
+      "emptyTitle": "Brak dostępnych opcji zasobów obliczeniowych",
+      "emptyDescription": "Ta organizacja nie ma ofert zasobów obliczeniowych do przeglądów ani zapisanej alokacji do wyczyszczenia.",
+      "couldNotLoad": "Nie udało się wczytać opcji zasobów obliczeniowych",
+      "reason": {
+        "kiloHosted": "Rozmiary kontenerów hostowanych przez Kilo nie są dostępne dla przeglądów kodu. Wybierz domyślną opcję Kilo lub alokację BYOC.",
+        "unsupportedProvider": "Ten dostawca zasobów obliczeniowych nie jest dostępny dla przeglądów kodu. Wybierz domyślną opcję Kilo lub obsługiwaną alokację BYOC.",
+        "notEnabled": "Wybór mocy obliczeniowej nie jest włączony dla tej organizacji.",
+        "notOffered": "Ten przydział mocy obliczeniowej nie jest już oferowany."
+      },
+      "savedUnavailable": "Zapisany przydział mocy obliczeniowej jest niedostępny: {{reason}}. Wybierz domyślną opcję Kilo lub inną opcję."
     }
   },
   "securityAgent": {

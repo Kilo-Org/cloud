@@ -167,6 +167,9 @@ vi.mock('@/lib/hooks/use-bitbucket', () => ({
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => (state.connectivity.known ? 'offline' : 'unknown'),
 }));
+vi.mock('@/lib/hooks/use-review-compute-offers', () => ({
+  useReviewComputeOffers: () => ({ data: undefined }),
+}));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
 }));

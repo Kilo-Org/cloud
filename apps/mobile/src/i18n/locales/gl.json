@@ -1626,6 +1626,22 @@
         "majority": "Por maioría",
         "majorityDescription": "Bloquea a fusión só cando a maioría dos especialistas informa dun problema crítico."
       }
+    },
+    "compute": {
+      "title": "Computación da revisión",
+      "description": "Escolle a máquina na que se executa cada revisión de código. O predeterminado de Kilo usa a computación dedicada para revisións.",
+      "kiloDefault": "Computación predeterminada de Kilo",
+      "kiloDefaultDescription": "Usa a computación dedicada para revisións xestionada por Kilo",
+      "emptyTitle": "Non hai opcións de computación dispoñibles",
+      "emptyDescription": "Esta organización non ten ofertas de computación para revisións nin ningunha asignación gardada que eliminar.",
+      "couldNotLoad": "Non se puideron cargar as opcións de computación",
+      "reason": {
+        "kiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para revisións de código. Escolle o predeterminado de Kilo ou unha asignación BYOC.",
+        "unsupportedProvider": "Este provedor de computación non está dispoñible para revisións de código. Escolle o predeterminado de Kilo ou unha asignación BYOC compatible.",
+        "notEnabled": "A selección de computación non está activada para esta organización.",
+        "notOffered": "Esta asignación de computación xa non se ofrece."
+      },
+      "savedUnavailable": "A asignación de computación gardada non está dispoñible: {{reason}} Escolle a opción predeterminada de Kilo ou outra opción."
     }
   },
   "securityAgent": {

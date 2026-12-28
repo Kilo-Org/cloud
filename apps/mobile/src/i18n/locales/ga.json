@@ -1716,6 +1716,22 @@
         "majority": "Tromlach",
         "majorityDescription": "Ní bhacann sé an cumasc ach nuair a thuairiscíonn formhór na speisialtóirí fadhb chriticiúil."
       }
+    },
+    "compute": {
+      "title": "Ríomh athbhreithnithe",
+      "description": "Roghnaigh an meaisín a ritheann gach athbhreithniú cóid air. Úsáideann réamhshocrú Kilo an ríomh tiomnaithe athbhreithnithe.",
+      "kiloDefault": "Ríomh réamhshocraithe Kilo",
+      "kiloDefaultDescription": "Úsáid an ríomh tiomnaithe athbhreithnithe a bhainistíonn Kilo",
+      "emptyTitle": "Níl aon roghanna ríomha ar fáil",
+      "emptyDescription": "Níl aon tairiscintí ríomha athbhreithnithe ag an eagraíocht seo agus níl aon leithdháileadh sábháilte le glanadh.",
+      "couldNotLoad": "Níorbh fhéidir roghanna ríomha a lódáil",
+      "reason": {
+        "kiloHosted": "Níl méideanna coimeádán arna n-óstáil ag Kilo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC.",
+        "unsupportedProvider": "Níl an soláthraí ríomha seo ar fáil le haghaidh athbhreithnithe cóid. Roghnaigh réamhshocrú Kilo nó leithdháileadh BYOC tacaithe.",
+        "notEnabled": "Níl roghnú ríomhaireachta cumasaithe don eagraíocht seo.",
+        "notOffered": "Ní thairgtear an leithdháileadh ríomhaireachta seo a thuilleadh."
+      },
+      "savedUnavailable": "Níl an leithdháileadh ríomhaireachta a sábháladh ar fáil: {{reason}} Roghnaigh réamhshocrú Kilo nó rogha eile."
     }
   },
   "securityAgent": {

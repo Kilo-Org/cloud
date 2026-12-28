@@ -1626,6 +1626,22 @@
         "majority": "Majoritet",
         "majorityDescription": "Blockerar sammanfogningen endast när de flesta experter rapporterar ett kritiskt problem."
       }
+    },
+    "compute": {
+      "title": "Beräkningskapacitet för granskning",
+      "description": "Välj maskinen som varje kodgranskning körs på. Kilos standardalternativ använder den dedikerade beräkningskapaciteten för granskning.",
+      "kiloDefault": "Kilos standardberäkning",
+      "kiloDefaultDescription": "Använd den dedikerade granskningsberäkningen som hanteras av Kilo",
+      "emptyTitle": "Inga beräkningsalternativ tillgängliga",
+      "emptyDescription": "Den här organisationen har inga erbjudanden för granskningsberäkning och ingen sparad tilldelning att rensa.",
+      "couldNotLoad": "Kunde inte läsa in beräkningsalternativ",
+      "reason": {
+        "kiloHosted": "Containerstorlekar som hanteras av Kilo är inte tillgängliga för kodgranskningar. Välj Kilos standard eller en BYOC-tilldelning.",
+        "unsupportedProvider": "Den här beräkningsleverantören är inte tillgänglig för kodgranskningar. Välj Kilos standard eller en BYOC-tilldelning som stöds.",
+        "notEnabled": "Val av beräkningstilldelning är inte aktiverat för den här organisationen.",
+        "notOffered": "Den här beräkningstilldelningen erbjuds inte längre."
+      },
+      "savedUnavailable": "Den sparade beräkningstilldelningen är inte tillgänglig: {{reason}}. Välj Kilos standard eller ett annat alternativ."
     }
   },
   "securityAgent": {

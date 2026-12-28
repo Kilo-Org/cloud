@@ -1600,6 +1600,22 @@
         "majority": "Majoriti",
         "majorityDescription": "Menyekat penggabungan hanya apabila majoriti pakar melaporkan isu kritikal."
       }
+    },
+    "compute": {
+      "title": "Komputeran semakan",
+      "description": "Pilih mesin yang digunakan untuk menjalankan setiap semakan kod. Lalai Kilo menggunakan komputeran semakan khusus.",
+      "kiloDefault": "Komputeran lalai Kilo",
+      "kiloDefaultDescription": "Gunakan komputeran semakan khusus yang diurus oleh Kilo",
+      "emptyTitle": "Tiada pilihan komputeran tersedia",
+      "emptyDescription": "Organisasi ini tiada tawaran komputeran semakan dan tiada peruntukan tersimpan untuk dikosongkan.",
+      "couldNotLoad": "Tidak dapat memuatkan pilihan komputeran",
+      "reason": {
+        "kiloHosted": "Saiz kontena yang dihoskan oleh Kilo tidak tersedia untuk semakan kod. Pilih Lalai Kilo atau peruntukan BYOC.",
+        "unsupportedProvider": "Penyedia komputeran ini tidak tersedia untuk semakan kod. Pilih Lalai Kilo atau peruntukan BYOC yang disokong.",
+        "notEnabled": "Pemilihan komputasi tidak didayakan untuk organisasi ini.",
+        "notOffered": "Peruntukan komputasi ini tidak lagi ditawarkan."
+      },
+      "savedUnavailable": "Peruntukan komputasi yang disimpan tidak tersedia: {{reason}}. Pilih lalai Kilo atau pilihan lain."
     }
   },
   "securityAgent": {

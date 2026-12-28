@@ -1626,6 +1626,22 @@
         "majority": "Nakararami",
         "majorityDescription": "Hinaharangan lang ang merge kapag karamihan ng espesyalista ay nag-ulat ng kritikal na isyu."
       }
+    },
+    "compute": {
+      "title": "Compute para sa pagsusuri",
+      "description": "Piliin ang machine kung saan tumatakbo ang bawat pagsusuri ng code. Gumagamit ang Kilo default ng nakalaang compute para sa pagsusuri.",
+      "kiloDefault": "Kilo default na compute",
+      "kiloDefaultDescription": "Gamitin ang nakalaang compute para sa pagsusuri na pinamamahalaan ng Kilo",
+      "emptyTitle": "Walang magagamit na opsyon sa compute",
+      "emptyDescription": "Walang mga alok na compute para sa pagsusuri ang organisasyong ito at walang naka-save na allocation na aalisin.",
+      "couldNotLoad": "Hindi ma-load ang mga opsyon sa compute",
+      "reason": {
+        "kiloHosted": "Hindi magagamit ang mga laki ng container na naka-host sa Kilo para sa mga pagsusuri ng code. Pumili ng Kilo default o allocation ng BYOC.",
+        "unsupportedProvider": "Hindi magagamit ang provider ng compute na ito para sa mga pagsusuri ng code. Pumili ng Kilo default o suportadong allocation ng BYOC.",
+        "notEnabled": "Hindi naka-enable ang pagpili ng compute para sa organisasyong ito.",
+        "notOffered": "Hindi na inaalok ang compute allocation na ito."
+      },
+      "savedUnavailable": "Hindi magagamit ang na-save na compute allocation: {{reason}} Pumili ng Kilo default o ibang opsyon."
     }
   },
   "securityAgent": {

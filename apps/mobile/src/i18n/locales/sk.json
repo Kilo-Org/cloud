@@ -1686,6 +1686,22 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "compute": {
+      "title": "Výpočtové prostredie kontroly",
+      "description": "Vyberte stroj, na ktorom sa spúšťa každá kontrola kódu. Predvolené nastavenie Kilo používa vyhradené výpočtové prostredie na kontrolu.",
+      "kiloDefault": "Predvolené výpočtové prostredie Kilo",
+      "kiloDefaultDescription": "Použiť vyhradené výpočtové prostredie na kontrolu spravované službou Kilo",
+      "emptyTitle": "Nie sú dostupné žiadne možnosti výpočtového prostredia",
+      "emptyDescription": "Táto organizácia nemá žiadne ponuky výpočtového prostredia na kontrolu ani uloženú alokáciu, ktorú by bolo možné vymazať.",
+      "couldNotLoad": "Možnosti výpočtového prostredia sa nepodarilo načítať",
+      "reason": {
+        "kiloHosted": "Veľkosti kontajnerov hostovaných v Kilo nie sú dostupné na kontroly kódu. Vyberte predvolené prostredie Kilo alebo alokáciu BYOC.",
+        "unsupportedProvider": "Tento poskytovateľ výpočtového prostredia nie je dostupný na kontroly kódu. Vyberte predvolené prostredie Kilo alebo podporovanú alokáciu BYOC.",
+        "notEnabled": "Výber alokácie výpočtového výkonu nie je pre túto organizáciu povolený.",
+        "notOffered": "Táto alokácia výpočtového výkonu sa už neponúka."
+      },
+      "savedUnavailable": "Uložená alokácia výpočtového výkonu nie je dostupná: {{reason}} Vyberte predvolené nastavenie Kilo alebo inú možnosť."
     }
   },
   "securityAgent": {

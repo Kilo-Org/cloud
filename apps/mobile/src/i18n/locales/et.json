@@ -1626,6 +1626,22 @@
         "majority": "Enamus",
         "majorityDescription": "Blokeerib ühendamise ainult siis, kui enamik spetsialiste teatab kriitilisest probleemist."
       }
+    },
+    "compute": {
+      "title": "Ülevaatuse arvutusressurss",
+      "description": "Vali masin, millel iga koodiülevaatus töötab. Kilo vaikevalik kasutab selleks ettenähtud ülevaatuse arvutusressurssi.",
+      "kiloDefault": "Kilo vaikimisi arvutusressurss",
+      "kiloDefaultDescription": "Kasuta Kilo hallatavat ülevaatuseks ettenähtud arvutusressurssi",
+      "emptyTitle": "Ühtegi arvutusressursi valikut pole saadaval",
+      "emptyDescription": "Sellel organisatsioonil pole ülevaatuse arvutusressursi pakkumisi ega salvestatud eraldist, mida eemaldada.",
+      "couldNotLoad": "Arvutusressursi valikuid ei õnnestunud laadida",
+      "reason": {
+        "kiloHosted": "Kilo majutatud konteinerisuurused pole koodiülevaatuste jaoks saadaval. Vali Kilo vaikevalik või BYOC-eraldis.",
+        "unsupportedProvider": "See arvutusressursi pakkuja pole koodiülevaatuste jaoks saadaval. Vali Kilo vaikevalik või toetatud BYOC-eraldis.",
+        "notEnabled": "Arvutusressursi valimine pole selle organisatsiooni jaoks lubatud.",
+        "notOffered": "Seda arvutusressursi jaotust enam ei pakuta."
+      },
+      "savedUnavailable": "Salvestatud arvutusressursi jaotus pole saadaval: {{reason}} Vali Kilo vaikeseade või mõni muu valik."
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,22 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "compute": {
+      "title": "Hersieningsrekenkrag",
+      "description": "Kies die masjien waarop elke kodehersiening uitgevoer word. Kilo-verstek gebruik die toegewyde hersieningsrekenkrag.",
+      "kiloDefault": "Kilo-verstekrekenkrag",
+      "kiloDefaultDescription": "Gebruik die toegewyde hersieningsrekenkrag wat deur Kilo bestuur word",
+      "emptyTitle": "Geen rekenkragopsies beskikbaar nie",
+      "emptyDescription": "Hierdie organisasie het geen aanbiedinge vir hersieningsrekenkrag nie en geen gestoorde toewysing om te wis nie.",
+      "couldNotLoad": "Kon nie rekenkragopsies laai nie",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste houergroottes is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n BYOC-toewysing.",
+        "unsupportedProvider": "Hierdie rekenkragverskaffer is nie vir kodehersienings beskikbaar nie. Kies Kilo-verstek of 'n ondersteunde BYOC-toewysing.",
+        "notEnabled": "Berekeningskeuse is nie vir hierdie organisasie geaktiveer nie.",
+        "notOffered": "Hierdie berekeningstoewysing word nie meer aangebied nie."
+      },
+      "savedUnavailable": "Die gestoorde berekeningstoewysing is nie beskikbaar nie: {{reason}} Kies Kilo se verstek of 'n ander opsie."
     }
   },
   "securityAgent": {

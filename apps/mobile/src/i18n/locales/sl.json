@@ -1686,6 +1686,22 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "compute": {
+      "title": "Računalniški viri za preglede",
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namenske pregledovalne računalniške vire.",
+      "kiloDefault": "Privzeti računalniški viri Kilo",
+      "kiloDefaultDescription": "Uporabi namenske pregledovalne računalniške vire, ki jih upravlja Kilo",
+      "emptyTitle": "Na voljo ni nobenih možnosti računalniških virov",
+      "emptyDescription": "Ta organizacija nima ponudb za pregledovalne računalniške vire niti shranjene dodelitve, ki bi jo bilo mogoče odstraniti.",
+      "couldNotLoad": "Možnosti računalniških virov ni bilo mogoče naložiti",
+      "reason": {
+        "kiloHosted": "Velikosti vsebnikov, ki jih gosti Kilo, niso na voljo za preglede kode. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računalniških virov ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
+        "notEnabled": "Izbira računalniške zmogljivosti ni omogočena za to organizacijo.",
+        "notOffered": "Ta dodelitev računalniške zmogljivosti se ne ponuja več."
+      },
+      "savedUnavailable": "Shranjena dodelitev računalniške zmogljivosti ni na voljo: {{reason}} Izberi privzeto možnost Kilo ali drugo možnost."
     }
   },
   "securityAgent": {

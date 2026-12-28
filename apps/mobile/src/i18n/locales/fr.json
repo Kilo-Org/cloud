@@ -1034,6 +1034,22 @@
         "majority": "Majorité",
         "majorityDescription": "Bloque la fusion uniquement si la plupart des spécialistes signalent un problème critique."
       }
+    },
+    "compute": {
+      "title": "Capacité de calcul des revues",
+      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. La valeur par défaut de Kilo utilise la capacité de calcul dédiée aux revues.",
+      "kiloDefault": "Capacité de calcul par défaut de Kilo",
+      "kiloDefaultDescription": "Utiliser la capacité de calcul dédiée aux revues gérée par Kilo",
+      "emptyTitle": "Aucune option de calcul disponible",
+      "emptyDescription": "Cette organisation n'a aucune offre de calcul pour les revues et aucune allocation enregistrée à effacer.",
+      "couldNotLoad": "Impossible de charger les options de calcul",
+      "reason": {
+        "kiloHosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code. Choisissez la valeur par défaut de Kilo ou une allocation BYOC.",
+        "unsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code. Choisissez la valeur par défaut de Kilo ou une allocation BYOC prise en charge.",
+        "notEnabled": "La sélection du calcul n'est pas activée pour cette organisation.",
+        "notOffered": "Cette allocation de calcul n'est plus proposée."
+      },
+      "savedUnavailable": "L'allocation de calcul enregistrée n'est pas disponible : {{reason}}. Choisissez l'option par défaut de Kilo ou une autre option."
     }
   },
   "securityAgent": {

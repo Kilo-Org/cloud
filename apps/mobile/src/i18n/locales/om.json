@@ -1626,6 +1626,22 @@
         "majority": "Baay'ina",
         "majorityDescription": "Yoo ogeessota baay'een rakkoo cimaa gabaasan qofa walitti makuu uggura."
       }
+    },
+    "compute": {
+      "title": "Kompiitii sakatta'aa",
+      "description": "Maashinii sakatta'a koodii tokkoon tokkoon irratti adeemsifamu filadhu. Kilo default kompiitii sakatta'aa addaa kan Kilo bulfamu fayyadama.",
+      "kiloDefault": "Kompiitii Kilo default",
+      "kiloDefaultDescription": "Kompiitii sakatta'aa addaa kan Kilo bulfamu fayyadami",
+      "emptyTitle": "Filannoowwan kompiitii hin argaman",
+      "emptyDescription": "Dhaabbata kanaaf dhiyeessii kompiitii sakatta'aa fi ramaddii kuufame kan qulqulleeffamu hin jiru.",
+      "couldNotLoad": "Filannoowwan kompiitii fe'uun hin danda'amne",
+      "reason": {
+        "kiloHosted": "Guddinawwan konteenara kan Kilo keessummeessu sakatta'a koodiitiif hin argaman. Kilo default ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitii kun sakatta'a koodiitiif hin argamu. Kilo default ykn ramaddii BYOC kan deeggaramu filadhu.",
+        "notEnabled": "Filannoon kompyuta dhaabbata kanaaf hin dandeessifamne.",
+        "notOffered": "Ramaddiin kompyuta kun amma hin kennamu."
+      },
+      "savedUnavailable": "Ramaddiin kompyuta kuufame hin argamu: {{reason}} Filannoo duraa kan Kilo ykn filannoo biroo filadhu."
     }
   },
   "securityAgent": {

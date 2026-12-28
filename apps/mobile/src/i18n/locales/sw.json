@@ -1626,6 +1626,22 @@
         "majority": "Wengi",
         "majorityDescription": "Huzuia muunganisho tu wakati wataalamu wengi wanaripoti suala la hatari sana."
       }
+    },
+    "compute": {
+      "title": "Kompyuta ya ukaguzi",
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo huendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefault": "Kompyuta chaguo-msingi ya Kilo",
+      "kiloDefaultDescription": "Tumia kompyuta maalum ya ukaguzi inayosimamiwa na Kilo",
+      "emptyTitle": "Hakuna chaguo za kompyuta zinazopatikana",
+      "emptyDescription": "Shirika hili halina matoleo ya kompyuta ya ukaguzi na hakuna mgao uliohifadhiwa wa kufuta.",
+      "couldNotLoad": "Imeshindikana kupakia chaguo za kompyuta",
+      "reason": {
+        "kiloHosted": "Saizi za kontena zinazohifadhiwa na Kilo hazipatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au mgao wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au mgao wa BYOC unaoungwa mkono.",
+        "notEnabled": "Uchaguzi wa kompyuta haujawezeshwa kwa shirika hili.",
+        "notOffered": "Mgao huu wa kompyuta hautolewi tena."
+      },
+      "savedUnavailable": "Mgao wa kompyuta uliohifadhiwa haupatikani: {{reason}}. Chagua chaguo-msingi la Kilo au chaguo jingine."
     }
   },
   "securityAgent": {

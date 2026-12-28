@@ -1060,6 +1060,22 @@
         "majority": "多数决定",
         "majorityDescription": "只有在多数专家报告严重问题时才阻止合并。"
       }
+    },
+    "compute": {
+      "title": "审查计算资源",
+      "description": "选择每次代码审查运行的机器。Kilo 默认使用专用审查计算资源。",
+      "kiloDefault": "Kilo 默认计算资源",
+      "kiloDefaultDescription": "使用由 Kilo 管理的专用审查计算资源",
+      "emptyTitle": "没有可用的计算资源选项",
+      "emptyDescription": "此组织没有审查计算资源可用方案，也没有可清除的已保存分配。",
+      "couldNotLoad": "无法加载计算资源选项",
+      "reason": {
+        "kiloHosted": "Kilo 托管的容器规格不可用于代码审查。请选择 Kilo 默认或 BYOC 分配。",
+        "unsupportedProvider": "此计算提供商不可用于代码审查。请选择 Kilo 默认或受支持的 BYOC 分配。",
+        "notEnabled": "此组织未启用计算选择。",
+        "notOffered": "此计算配额不再提供。"
+      },
+      "savedUnavailable": "已保存的计算配额不可用：{{reason}}。请选择 Kilo 默认选项或其他选项。"
     }
   },
   "securityAgent": {

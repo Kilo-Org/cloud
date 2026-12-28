@@ -1060,6 +1060,22 @@
         "majority": "多數決",
         "majorityDescription": "只有在多數專家回報嚴重問題時才阻止合併。"
       }
+    },
+    "compute": {
+      "title": "審查運算",
+      "description": "選擇每項程式碼審查執行的機器。Kilo 預設使用專用審查運算。",
+      "kiloDefault": "Kilo 預設運算",
+      "kiloDefaultDescription": "使用由 Kilo 管理的專用審查運算",
+      "emptyTitle": "沒有可用的運算選項",
+      "emptyDescription": "此組織沒有審查運算方案，也沒有可清除的已儲存配置。",
+      "couldNotLoad": "無法載入運算選項",
+      "reason": {
+        "kiloHosted": "Kilo 託管的容器大小不適用於程式碼審查。請選擇 Kilo 預設或 BYOC 配置。",
+        "unsupportedProvider": "此運算供應商不適用於程式碼審查。請選擇 Kilo 預設或支援的 BYOC 配置。",
+        "notEnabled": "此組織未啟用運算選擇功能。",
+        "notOffered": "此運算配額已不再提供。"
+      },
+      "savedUnavailable": "已儲存的運算配額無法使用：{{reason}}。請選擇 Kilo 預設值或另一個選項。"
     }
   },
   "securityAgent": {

@@ -1626,6 +1626,22 @@
         "majority": "Aqlabiyad",
         "majorityDescription": "Waxay xannibtaa isku-darka oo kaliya marka aqlabiyadda takhasusleyaashu ay soo sheegto arrin halis daran ah."
       }
+    },
+    "compute": {
+      "title": "Kombuyuutarka dib-u-eegista",
+      "description": "Dooro mashiinka ay ku shaqeyso dib-u-eegis kasta oo koodh ah. Kan caadiga ah ee Kilo wuxuu isticmaalaa kombuyuutarka dib-u-eegista ee u gaarka ah.",
+      "kiloDefault": "Kombuyuutarka caadiga ah ee Kilo",
+      "kiloDefaultDescription": "Isticmaal kombuyuutarka dib-u-eegista ee u gaarka ah oo uu Kilo maamulo",
+      "emptyTitle": "Ma jiraan ikhtiyaaro kombuyuutar oo la heli karo",
+      "emptyDescription": "Ururkan ma haysto dalabyo kombuyuutar oo dib-u-eegis ah, mana jirto qoondo la kaydiyay oo la tirtiro.",
+      "couldNotLoad": "Ikhtiyaarrada kombuyuutarka lama soo dejin karin",
+      "reason": {
+        "kiloHosted": "Cabbirrada konteenarka ee uu Kilo martigeliyo lama heli karo dib-u-eegista koodhka. Dooro kombuyuutarka caadiga ah ee Kilo ama qoondada BYOC.",
+        "unsupportedProvider": "Bixiyahan kombuyuutarka dib-u-eegista koodhka lama heli karo. Dooro kombuyuutarka caadiga ah ee Kilo ama qoondada BYOC ee la taageero.",
+        "notEnabled": "Doorashada xisaabinta lama suurtagelin ururkan.",
+        "notOffered": "Qaybintan xisaabinta mar dambe lama bixiyo."
+      },
+      "savedUnavailable": "Qaybinta xisaabinta ee kaydsan lama heli karo: {{reason}}. Dooro ikhtiyaarka caadiga ah ee Kilo ama ikhtiyaar kale."
     }
   },
   "securityAgent": {

@@ -1716,6 +1716,22 @@
         "majority": "Maġġoranza",
         "majorityDescription": "Jibblokka l-għaqda biss meta l-maġġoranza tal-ispeċjalisti tirrapporta problema kritika."
       }
+    },
+    "compute": {
+      "title": "Compute tar-reviżjoni",
+      "description": "Agħżel il-magna li fuqha tiġri kull reviżjoni tal-kodiċi. Il-default ta' Kilo juża l-compute dedikat tar-reviżjoni.",
+      "kiloDefault": "Compute default ta' Kilo",
+      "kiloDefaultDescription": "Uża l-compute dedikat tar-reviżjoni ġestit minn Kilo",
+      "emptyTitle": "M'hemm l-ebda għażla ta' compute disponibbli",
+      "emptyDescription": "Din l-organizzazzjoni m'għandha l-ebda offerta ta' compute għar-reviżjoni u l-ebda allokazzjoni salvata x'titneħħa.",
+      "couldNotLoad": "Ma setgħux jitgħabbew l-għażliet ta' compute",
+      "reason": {
+        "kiloHosted": "Id-daqsijiet tal-kontenituri ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-compute mhux disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel il-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "notEnabled": "L-għażla tal-compute mhix attivata għal din l-organizzazzjoni.",
+        "notOffered": "Din l-allokazzjoni tal-compute m'għadiex offruta."
+      },
+      "savedUnavailable": "L-allokazzjoni tal-compute salvata mhix disponibbli: {{reason}}. Agħżel id-default ta' Kilo jew għażla oħra."
     }
   },
   "securityAgent": {

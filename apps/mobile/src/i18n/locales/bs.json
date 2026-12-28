@@ -1656,6 +1656,22 @@
         "majority": "Većina",
         "majorityDescription": "Blokira spajanje samo kada većina specijalista prijavi kritičan problem."
       }
+    },
+    "compute": {
+      "title": "Računarska snaga za pregled",
+      "description": "Odaberi mašinu na kojoj se izvršava svaki pregled koda. Kilo zadano koristi namjensku računarsku snagu za pregled.",
+      "kiloDefault": "Kilo zadana računarska snaga",
+      "kiloDefaultDescription": "Koristi namjensku računarsku snagu za pregled kojom upravlja Kilo",
+      "emptyTitle": "Nema dostupnih opcija računarske snage",
+      "emptyDescription": "Ova organizacija nema ponuda računarske snage za pregled niti sačuvane alokacije za brisanje.",
+      "couldNotLoad": "Nije moguće učitati opcije računarske snage",
+      "reason": {
+        "kiloHosted": "Kilo hostovane veličine kontejnera nisu dostupne za preglede koda. Odaberi Kilo zadano ili BYOC alokaciju.",
+        "unsupportedProvider": "Ovaj provajder računarske snage nije dostupan za preglede koda. Odaberi Kilo zadano ili podržanu BYOC alokaciju.",
+        "notEnabled": "Odabir računanja nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova dodjela računanja više se ne nudi."
+      },
+      "savedUnavailable": "Sačuvana dodjela računanja nije dostupna: {{reason}} Odaberi zadanu Kilo opciju ili drugu opciju."
     }
   },
   "securityAgent": {

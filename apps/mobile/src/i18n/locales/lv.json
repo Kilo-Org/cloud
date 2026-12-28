@@ -1656,6 +1656,22 @@
         "majority": "Vairākums",
         "majorityDescription": "Bloķē apvienošanu tikai tad, ja vairākums speciālistu ziņo kritisku problēmu."
       }
+    },
+    "compute": {
+      "title": "Pārskatīšanas skaitļošana",
+      "description": "Izvēlies mašīnu, uz kuras tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanu.",
+      "kiloDefault": "Kilo noklusējuma skaitļošana",
+      "kiloDefaultDescription": "Izmanto Kilo pārvaldīto īpašo pārskatīšanas skaitļošanu",
+      "emptyTitle": "Nav pieejamu skaitļošanas opciju",
+      "emptyDescription": "Šai organizācijai nav pārskatīšanas skaitļošanas piedāvājumu un nav saglabāta piešķīruma, ko notīrīt.",
+      "couldNotLoad": "Neizdevās ielādēt skaitļošanas opcijas",
+      "reason": {
+        "kiloHosted": "Kilo mitinātie konteineru izmēri nav pieejami koda pārskatīšanai. Izvēlies Kilo noklusējumu vai BYOC piešķīrumu.",
+        "unsupportedProvider": "Šis skaitļošanas nodrošinātājs nav pieejams koda pārskatīšanai. Izvēlies Kilo noklusējumu vai atbalstītu BYOC piešķīrumu.",
+        "notEnabled": "Skaitļošanas izvēle šai organizācijai nav iespējota.",
+        "notOffered": "Šis skaitļošanas resursu piešķīrums vairs netiek piedāvāts."
+      },
+      "savedUnavailable": "Saglabātais skaitļošanas resursu piešķīrums nav pieejams: {{reason}} Izvēlies Kilo noklusējumu vai citu opciju."
     }
   },
   "securityAgent": {

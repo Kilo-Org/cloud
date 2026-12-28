@@ -1626,6 +1626,22 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "compute": {
+      "title": "Llogaritja për shqyrtimin",
+      "description": "Zgjidh makinerinë ku ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar për shqyrtimet.",
+      "kiloDefault": "Llogaritja parazgjedhëse e Kilo",
+      "kiloDefaultDescription": "Përdor llogaritjen e dedikuar të shqyrtimit të menaxhuar nga Kilo",
+      "emptyTitle": "Nuk ka opsione llogaritjeje të disponueshme",
+      "emptyDescription": "Kjo organizatë nuk ka oferta llogaritjeje për shqyrtime dhe asnjë alokim të ruajtur për të pastruar.",
+      "couldNotLoad": "Nuk u ngarkuan opsionet e llogaritjes",
+      "reason": {
+        "kiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC.",
+        "unsupportedProvider": "Ky ofrues llogaritjeje nuk është i disponueshëm për shqyrtime kodi. Zgjidh parazgjedhjen e Kilo ose një alokim BYOC të mbështetur.",
+        "notEnabled": "Zgjedhja e burimeve kompjuterike nuk është e aktivizuar për këtë organizatë.",
+        "notOffered": "Kjo ndarje e burimeve kompjuterike nuk ofrohet më."
+      },
+      "savedUnavailable": "Ndarja e ruajtur e burimeve kompjuterike nuk është e disponueshme: {{reason}} Zgjidh parazgjedhjen e Kilo ose një opsion tjetër."
     }
   },
   "securityAgent": {

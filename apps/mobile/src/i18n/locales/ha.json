@@ -1626,6 +1626,22 @@
         "majority": "Rinjaye",
         "majorityDescription": "Yana hana haɗawa ne kawai idan yawancin ƙwararru suka ba da rahoton babbar matsala."
       }
+    },
+    "compute": {
+      "title": "Injin sarrafawar bita",
+      "description": "Zaɓi injin da kowace bitar lambar shiri ke gudana a kai. Tsoho na Kilo yana amfani da injin sarrafawar bita na musamman.",
+      "kiloDefault": "Tsohon injin sarrafawa na Kilo",
+      "kiloDefaultDescription": "Yi amfani da injin sarrafawar bita na musamman da Kilo ke sarrafawa",
+      "emptyTitle": "Babu zaɓuɓɓukan sarrafawa da ke akwai",
+      "emptyDescription": "Wannan ƙungiyar ba ta da tayin injin sarrafawar bita kuma babu rabon da aka ajiye da za a share.",
+      "couldNotLoad": "An kasa loda zaɓuɓɓukan sarrafawa",
+      "reason": {
+        "kiloHosted": "Girman kwantena da Kilo ke ɗaukar nauyi ba su samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai ba da sarrafawa ba ya samuwa don bitar lambar shiri. Zaɓi tsoho na Kilo ko rabon BYOC da ake goyan bayansa.",
+        "notEnabled": "Ba a kunna zaɓin lissafi ga wannan ƙungiyar ba.",
+        "notOffered": "Ba a sake bayar da wannan kason lissafin ba."
+      },
+      "savedUnavailable": "Kason lissafin da aka adana ba ya samuwa: {{reason}}. Zaɓi na asali na Kilo ko wani zaɓi."
     }
   },
   "securityAgent": {

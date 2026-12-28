@@ -1626,6 +1626,22 @@
         "majority": "Maro an'isa",
         "majorityDescription": "Manakana ny fampiraisana ihany raha ny ankamaroan'ny manam-pahaizana no mitatitra olana mafy."
       }
+    },
+    "compute": {
+      "title": "Mpikajy ho an'ny fanamarinana",
+      "description": "Safidio ny milina anatanterahana ny fanamarinana kaody tsirairay. Mampiasa ny mpikajy voatokana ho an'ny fanamarinana ny Kilo default.",
+      "kiloDefault": "Mpikajy default an'ny Kilo",
+      "kiloDefaultDescription": "Ampiasao ny mpikajy voatokana ho an'ny fanamarinana tantanan'ny Kilo",
+      "emptyTitle": "Tsy misy safidy mpikajy azo ampiasaina",
+      "emptyDescription": "Tsy manana tolotra mpikajy ho an'ny fanamarinana ity fikambanana ity ary tsy misy fizarana voatahiry hesorina.",
+      "couldNotLoad": "Tsy nety nampidirina ny safidy mpikajy",
+      "reason": {
+        "kiloHosted": "Tsy misy ho an'ny fanamarinana kaody ny haben'ny kaontenera ampian'ny Kilo. Safidio ny Kilo default na fizarana BYOC.",
+        "unsupportedProvider": "Tsy misy ho an'ny fanamarinana kaody ity mpanome mpikajy ity. Safidio ny Kilo default na fizarana BYOC tohana.",
+        "notEnabled": "Tsy alefa ny fisafidianana kajy ho an'ity fikambanana ity.",
+        "notOffered": "Tsy atolotra intsony ity fizarana kajy ity."
+      },
+      "savedUnavailable": "Tsy azo ampiasaina ny fizarana kajy voatahiry: {{reason}}. Mifidiana ny safidy fototra an'ny Kilo na safidy hafa."
     }
   },
   "securityAgent": {

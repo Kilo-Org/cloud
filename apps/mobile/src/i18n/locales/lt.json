@@ -1686,6 +1686,22 @@
         "majority": "Dauguma",
         "majorityDescription": "Blokuoja sujungimą tik tada, kai dauguma specialistų praneša kritinę problemą."
       }
+    },
+    "compute": {
+      "title": "Peržiūros skaičiavimo ištekliai",
+      "description": "Pasirink mašiną, kurioje vykdoma kiekviena kodo peržiūra. Kilo numatytieji naudoja skirtuosius peržiūros skaičiavimo išteklius.",
+      "kiloDefault": "Kilo numatytieji skaičiavimo ištekliai",
+      "kiloDefaultDescription": "Naudoti Kilo valdomus skirtuosius peržiūros skaičiavimo išteklius",
+      "emptyTitle": "Nėra pasiekiamų skaičiavimo parinkčių",
+      "emptyDescription": "Ši organizacija neturi peržiūros skaičiavimo pasiūlymų ir išsaugotų paskirstymų, kuriuos būtų galima išvalyti.",
+      "couldNotLoad": "Nepavyko įkelti skaičiavimo parinkčių",
+      "reason": {
+        "kiloHosted": "Kilo talpinami konteinerių dydžiai neprieinami kodo peržiūroms. Pasirink Kilo numatytąją parinktį arba BYOC paskirstymą.",
+        "unsupportedProvider": "Šis skaičiavimo teikėjas neprieinamas kodo peržiūroms. Pasirink Kilo numatytąją parinktį arba palaikomą BYOC paskirstymą.",
+        "notEnabled": "Šiai organizacijai skaičiavimo pasirinkimas neįjungtas.",
+        "notOffered": "Šis skaičiavimo paskirstymas nebeteikiamas."
+      },
+      "savedUnavailable": "Išsaugotas skaičiavimo paskirstymas nepasiekiamas: {{reason}} Pasirinkite numatytąjį „Kilo“ variantą ar kitą parinktį."
     }
   },
   "securityAgent": {

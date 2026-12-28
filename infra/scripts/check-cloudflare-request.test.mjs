@@ -142,11 +142,7 @@ test('admits D1 and Queue requests with exact types, bounds and increase-only re
     [{ resource: 'approved-replica-pilot', attribute: 'read_replication.mode' }, d1Policy, /exactly/],
     [{ ...d1Request, resource: 'bad_alias' }, d1Policy, /alias is invalid/],
     [{ ...d1Request, attribute: 'unknown.attr' }, d1Policy, /not in the change policy/],
-    [
-      { ...d1Request, attribute: 'settings.delivery_delay', resource: 'approved-replica-pilot' },
-      d1Policy,
-      /not approved/,
-    ],
+    [{ ...d1Request, resource: 'long-retention' }, d1Policy, /not approved/],
   ];
   for (const [request, policy, pattern] of refusals) {
     const result = admit({ head: requestText(request), policy });

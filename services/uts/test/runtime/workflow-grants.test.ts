@@ -16,6 +16,9 @@ import {
   UTS_ENDPOINTS,
   UTS_EXCHANGE_LIMITS,
   UTS_GIT_FORGE_GRANT_SCOPES,
+  GITHUB_USER_TOKEN_SCOPE,
+  GITLAB_CREDENTIALS_READ_SCOPE,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   UTS_SANDBOX_WORKLOAD,
   UTS_WORKFLOW_GRANTS_PATH,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
@@ -612,6 +615,42 @@ describe('POST /account/workflow-grants', () => {
       grantDeps()
     );
     expect(unasserted.status).toBe(401);
+  });
+
+  it('refuses non-canonical git-forge consent scope sets without writing a grant', async () => {
+    const store = recordingGrants();
+    const deps = grantDeps({ grants: store.access, policies: gitForgePolicies });
+    const invalidFields: Record<string, string | string[]>[] = [
+      { scope: [GITHUB_USER_TOKEN_SCOPE, GITLAB_CREDENTIALS_READ_SCOPE] },
+      { scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE },
+      {
+        org: ORG,
+        scope: [
+          BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+          ...Object.values(BITBUCKET_CODE_REVIEW_SCOPES),
+        ],
+      },
+    ];
+    for (const fields of invalidFields) {
+      const response = await call({ purpose: 'git-forge', ...fields }, deps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_scope' });
+    }
+    expect(store.creates).toHaveLength(0);
+  });
+
+  it.each<Record<string, string | string[]>>([
+    { purpose: 'git-forge', scope: GITHUB_USER_TOKEN_SCOPE },
+    { purpose: 'git-forge', scope: GITLAB_CREDENTIALS_READ_SCOPE },
+    { purpose: 'git-forge', scope: GITLAB_CREDENTIALS_READ_SCOPE, org: ORG },
+    { purpose: 'git-forge', scope: BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE, org: ORG },
+    { purpose: 'git-forge', scope: Object.values(BITBUCKET_CODE_REVIEW_SCOPES), org: ORG },
+  ])('creates a canonical git-forge grant for $scope', async fields => {
+    const store = recordingGrants();
+    const deps = grantDeps({ grants: store.access, policies: gitForgePolicies });
+    const response = await call(fields, deps);
+    expect(response.status).toBe(200);
+    expect(store.creates).toHaveLength(1);
   });
 
   it('answers the statement refusals', async () => {

@@ -809,3 +809,28 @@ describe('retireSandboxGrants', () => {
     });
   });
 });
+
+describe('persisted sandbox grant binding ids', () => {
+  it('preserves state whose binding uses 256-code-point non-BMP identifiers', async () => {
+    const storage = memory();
+    const astralId = '😀'.repeat(256);
+    const astralSessionKey = '😀'.repeat(254) + ':0';
+    await storage.put(UTS_SANDBOX_GRANT_KEY, {
+      generation: 1,
+      attempt: 'attempt-1',
+      current: {
+        sessionKey: astralSessionKey,
+        sub: 'user-1',
+        org: null,
+        authorizationId: astralId,
+        allocationId: astralId,
+        attemptId: 'attempt-1',
+        grantId: null,
+        expiresAt: null,
+      },
+      retiring: [],
+      retryAt: NOW + 60_000,
+    });
+    expect(await sandboxGrantRetryAt(storage)).toBe(NOW + 60_000);
+  });
+});

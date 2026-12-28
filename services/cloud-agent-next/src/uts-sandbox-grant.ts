@@ -4,6 +4,8 @@ import {
   SANDBOX_GRANT_DENIALS,
   type SandboxGrantEndRequest,
   SandboxGrantResponseSchema,
+  SandboxResourceIdSchema,
+  SandboxSessionKeySchema,
   SandboxTokenResponseSchema,
   UTS_SANDBOX_GRANT_ISSUE_SCOPE,
   UTS_SANDBOX_GRANT_MAX_TTL_SECONDS,
@@ -54,11 +56,11 @@ function retryDelayMs(failures: number): number {
  * persisted, in milliseconds) are null until UTS answers.
  */
 const BindingSchema = z.strictObject({
-  sessionKey: z.string().min(1).max(256),
+  sessionKey: SandboxSessionKeySchema,
   sub: z.string().min(1),
   org: z.string().min(1).nullable(),
-  authorizationId: z.string().min(1),
-  allocationId: z.string().min(1),
+  authorizationId: SandboxResourceIdSchema,
+  allocationId: SandboxResourceIdSchema,
   /** The route attempt the key was reserved for; a Stop of that attempt retires it. */
   attemptId: z.string().min(1),
   grantId: z.uuid().nullable(),

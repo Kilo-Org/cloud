@@ -138,11 +138,6 @@ const DEDICATED_STEPS = {
   'format-check': ['Format check'],
   'repo-guards': ['Run plugin and inventory guards'],
   'browser-acl': ['Check browser table privileges'],
-  'ci-wiring': [
-    'Check runtime publication workflow admission',
-    'Test workflow wiring',
-    'Test release workflow wiring',
-  ],
   'harness-sdk': ['Check harness-sdk'],
   'mobile-diagram-host': ['Check the diagram host page in a browser'],
   'mobile-ssh-rust': ['Check formatting', 'Lint', 'Test'],

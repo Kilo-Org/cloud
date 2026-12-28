@@ -10,6 +10,7 @@ import { CLOUD_AGENT_FULL_PARTS, CLOUD_AGENT_FULL_ROWS } from './cloud-agent-pla
 import { evaluateFilters, loadFilters } from './match-path-filters.mjs';
 import {
   DB_SUITES,
+  DEDICATED_RULES,
   EXTENSION_IDENTITIES,
   EXTENSION_JOB_EXCLUSIONS,
   JOB_EXCLUSIONS,
@@ -90,6 +91,10 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
+  for (const leg of ['ci-wiring (1/4)', 'ci-wiring (2/4)', 'ci-wiring (3/4)', 'ci-wiring (4/4)']) {
+    assert.ok(inventory.families.dedicated.includes(leg), leg);
+  }
+  assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
   assert.deepEqual(inventory.families.mobile, MOBILE_IDENTITIES);
   assert.deepEqual(inventory.families.extension, EXTENSION_IDENTITIES);
   assert.deepEqual(duplicateOwnershipProblems(inventory), []);
@@ -214,6 +219,29 @@ test('db suites match the test_scripts_db literal in ci.yml', () => {
   assert.ok(ci.includes(`test_scripts_db_suites='${JSON.stringify(DB_SUITES)}'`));
 });
 
+test('the ci-wiring rule names the matrix legs and the step that runs the suites', () => {
+  const job = load(repoFile('.github/workflows/ci.yml')).jobs['ci-wiring'];
+  const rule = DEDICATED_RULES.find(({ check }) => check === 'ci-wiring');
+  assert.deepEqual(
+    rule.legs,
+    job.strategy.matrix.shard.map(shard => job.name.replace('${{ matrix.shard }}', shard))
+  );
+  assert.deepEqual(rule.steps, ['Test workflow wiring']);
+  for (const name of rule.steps)
+    assert.ok(
+      job.steps.some(step => step.name === name),
+      name
+    );
+});
+
+test('validator requires every ci-wiring leg', () => {
+  const inventory = fullInventory({ workspaceRows: fakeRows });
+  inventory.families.dedicated = inventory.families.dedicated.filter(
+    check => check !== 'ci-wiring (4/4)'
+  );
+  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (4/4)'));
+});
+
 test('validator requires the mobile ssh rust integration check', () => {
   const inventory = fullInventory({ workspaceRows: fakeRows });
   inventory.families.dedicated = inventory.families.dedicated.filter(
@@ -289,11 +317,13 @@ const workflowInputs = () => {
     ...new Set([...matrixBlock.matchAll(/--exclude ([a-z0-9@/_.-]+)/g)].map(match => match[1])),
   ];
   const shards = ciDoc.jobs['test-scripts'].strategy.matrix.shard;
+  const wiringShards = ciDoc.jobs['ci-wiring'].strategy.matrix.shard;
   return {
     jobNames: Object.keys(ciDoc.jobs),
     specialSuiteNames,
     workspaceExcludes,
     scriptShards: shards.map(shard => `${shard}/${shards.length}`),
+    wiringShards: wiringShards.map(shard => `${shard}/${wiringShards.length}`),
   };
 };
 
@@ -316,6 +346,12 @@ test('workflow coverage rejects a special suite split the inventory does not kno
   assert.ok(
     workflowCoverageProblems(inputs).some(problem => problem.includes('new-suite-workspace'))
   );
+});
+
+test('workflow coverage rejects a removed wiring shard', () => {
+  const inputs = workflowInputs();
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {

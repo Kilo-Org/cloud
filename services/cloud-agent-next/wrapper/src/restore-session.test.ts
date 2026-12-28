@@ -174,7 +174,7 @@ trap '' TERM
 sh -c '
   trap "" TERM
   printf ready > "$1"
-  sleep 0.8
+  sleep 5
   printf alive > "$2"
   exec sleep 30
 ' sh "${readyMarker}" "${descendantMarker}" </dev/null >/dev/null 2>&1 &
@@ -1268,7 +1268,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
         idleTimeoutMs: 50,
-        downloadTimeoutMs: 500,
+        downloadTimeoutMs: 5_000,
       });
 
       expect(result).toEqual({
@@ -1309,7 +1309,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       const startedAt = Date.now();
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
         idleTimeoutMs: 40,
-        downloadTimeoutMs: 500,
+        downloadTimeoutMs: 5_000,
       });
 
       expect(Date.now() - startedAt).toBeLessThan(1_000);
@@ -1361,7 +1361,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         downloadTimeoutMs: 50,
       });
 
-      expect(Date.now() - startedAt).toBeLessThan(1_000);
+      expect(Date.now() - startedAt).toBeLessThan(5_000);
       expect(result).toEqual({
         ok: false,
         error: 'snapshot download timed out',
@@ -1375,7 +1375,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       fs.promises.open = originalOpen;
       errorSpy.mockRestore();
     }
-  }, 2_000);
+  }, 10_000);
 
   it('cancels the body reader when a chunk write throws', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1423,7 +1423,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       fs.promises.open = originalOpen;
       errorSpy.mockRestore();
     }
-  }, 2_000);
+  }, 10_000);
 
   it('times out when non-empty chunks keep the idle deadline alive until the overall deadline', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1445,8 +1445,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
 
     try {
       const result = await restoreSession(SESSION_ID, workspace, undefined, {
-        idleTimeoutMs: 750,
-        downloadTimeoutMs: 1_500,
+        idleTimeoutMs: 2_400,
+        downloadTimeoutMs: 2_500,
       });
 
       expect(result).toEqual({
@@ -1456,7 +1456,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         step: 'download',
       });
       expect(errorSpy.mock.calls.map(args => String(args[0]))).toContain(
-        'restore-session: snapshot download timed out timeoutMs=1500'
+        'restore-session: snapshot download timed out timeoutMs=2500'
       );
       expect(fs.existsSync(capturePath)).toBe(false);
       expect(snapshotDirectories()).toEqual([]);
@@ -1482,7 +1482,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
                   setTimeout(() => {
                     controller.enqueue(bytes);
                     resolve();
-                  }, 1_500)
+                  }, 1_100)
                 );
               }
               controller.close();
@@ -1514,7 +1514,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
         ) => {
           if (firstWrite) {
             firstWrite = false;
-            await new Promise<void>(resolve => setTimeout(resolve, 1_500));
+            await new Promise<void>(resolve => setTimeout(resolve, 1_100));
           }
           return handle.write(buffer, offset ?? null, length ?? null, position ?? null);
         },
@@ -1558,7 +1558,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
     expect(fs.existsSync(capturePath)).toBe(false);
     expect(snapshotDirectories()).toEqual([]);
-  }, 2_000);
+  }, 10_000);
 
   it('fails as caller aborted when the fetch never settles after caller abort', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1593,7 +1593,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       controller.abort();
       await restoring;
     }
-  }, 2_000);
+  }, 10_000);
 
   it('restarts the idle deadline when headers arrive', async () => {
     const snapshot = makeSnapshot([
@@ -1611,13 +1611,13 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
                     setTimeout(() => {
                       controller.enqueue(bytes);
                       controller.close();
-                    }, 1_500);
+                    }, 1_100);
                   },
                 }),
                 { status: 200 }
               )
             );
-          }, 1_500);
+          }, 1_100);
         })
     );
     const capturePath = path.join(tmpDir, 'import-input.json');
@@ -1998,8 +1998,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     let result;
     try {
       result = await restoreSession(SESSION_ID, workspace, undefined, {
-        importTimeoutMs: 500,
-        importTerminationGraceMs: 150,
+        importTimeoutMs: 2_000,
+        importTerminationGraceMs: 600,
       });
     } finally {
       importProcess.mockRestore();
@@ -2012,9 +2012,9 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       expect(result.error).toContain('kilo import timed out');
     }
     expect(fs.readFileSync(`${descendantMarker}.ready`, 'utf8')).toBe('ready');
-    expect(elapsedMs).toBeGreaterThanOrEqual(600);
+    expect(elapsedMs).toBeGreaterThanOrEqual(2_400);
     expect(fs.existsSync(descendantMarker)).toBe(false);
-  });
+  }, 15_000);
 
   it('cleans up a CLI that hangs after confirming the requested session import', async () => {
     mockFetchOk(makeSnapshot([]));

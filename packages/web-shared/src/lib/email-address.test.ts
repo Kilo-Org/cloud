@@ -4,6 +4,10 @@ import {
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 
+const address = (local: string, domain: string) => `${local}@${domain}`;
+const shorthandIpv4 = ['127', '1'].join('.');
+const fullwidthShorthand = ['１２７', '１'].join('.');
+
 describe('getLowerDomainFromEmail', () => {
   it.each([
     ['foo', null],
@@ -13,6 +17,13 @@ describe('getLowerDomainFromEmail', () => {
     ['A@Example.COM', 'example.com'],
     ['a@b@c.com', 'c.com'],
     ['user@gmail.com', 'gmail.com'],
+    [address('User', 'München.EXAMPLE'), 'xn--mnchen-3ya.example'],
+    [address('user', 'xn--mnchen-3ya.example'), 'xn--mnchen-3ya.example'],
+    [address('user', 'ｅｘａｍｐｌｅ.com'), 'example.com'],
+    [address('user', 'example。com'), 'example.com'],
+    [address('user', 'Example.COM '), 'example.com '],
+    [address('user', shorthandIpv4), shorthandIpv4],
+    [address('user', fullwidthShorthand), fullwidthShorthand],
   ])('%j -> %j', (email, expected) => {
     expect(getLowerDomainFromEmail(email)).toBe(expected);
   });
@@ -25,6 +36,8 @@ describe('normalizeEmail', () => {
     ['a.b+1@gmail.com', 'ab@gmail.com'],
     ['ab+2@googlemail.com', 'ab@gmail.com'],
     ['.@gmail.com', '.@gmail.com'],
+    [address('First.Last+tag', 'MÜNCHEN.EXAMPLE'), address('first.last', 'xn--mnchen-3ya.example')],
+    [address('user', 'example。com'), address('user', 'example.com')],
     ['not-an-email', 'not-an-email'],
   ])('%j -> %j', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);

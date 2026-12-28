@@ -28,6 +28,8 @@ import {
   requestOrganizationId,
 } from './account-access';
 
+const address = (local: string, domain: string) => `${local}@${domain}`;
+
 const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
 
 describe('account access rules', () => {
@@ -197,6 +199,25 @@ describe('account access rules', () => {
     // A host equal to the entry also matches; only off-boundary suffixes do not.
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
+  });
+
+  it('matches U-label and A-label spellings of domains and TLDs in both directions', () => {
+    const punycode = 'xn--mnchen-3ya.example';
+    expect(isEmailBlacklistedByDomain(address('user', 'münchen.example'), [punycode])).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(address('user', 'xn--mnchen-3ya.example'), ['MÜNCHEN.EXAMPLE'])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'mail.münchen.example'), [punycode])).toBe(
+      true
+    );
+    expect(isEmailBlacklistedByDomain(address('user', 'ｅｘａｍｐｌｅ.com'), ['example.com'])).toBe(
+      true
+    );
+    expect(isEmailBlacklistedByDomain(address('user', 'example.рф'), ['xn--p1ai'])).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'example.xn--p1ai'), ['рф'])).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'notmünchen.example'), [punycode])).toBe(
+      false
+    );
   });
 });
 
@@ -428,6 +449,13 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
   });
 
+  it('canonicalizes IDN hosts to A-labels and trims the extracted host', () => {
+    const suffixes = ['mail.xn--mnchen-3ya.example', 'xn--mnchen-3ya.example', 'example'];
+    expect(emailDomainSuffixes(address('user', 'Mail.München.EXAMPLE'))).toEqual(suffixes);
+    expect(emailDomainSuffixes(address('user', 'mail.xn--mnchen-3ya.example'))).toEqual(suffixes);
+    expect(emailDomainSuffixes(address('user', 'ｍａｉｌ.münchen.example '))).toEqual(suffixes);
+  });
+
   it('yields only dotted suffixes for an address without @', () => {
     expect(emailDomainSuffixes('something.evil.com')).toEqual(['evil.com', 'com']);
     expect(emailDomainSuffixes('evil')).toEqual([]);
@@ -480,6 +508,19 @@ describe('email domain blacklist lookups', () => {
 
     expect(await cache.isBlacklisted(db, 'dev@notexample.com')).toBe(false);
     expect(await cache.isBlacklisted(db, 'example.com@legit.org')).toBe(false);
+  });
+
+  it('looks up IDN hosts in canonical A-label form', async () => {
+    const { db, lookups } = blacklistDb(['xn--mnchen-3ya.example']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, address('dev', 'Mail.München.EXAMPLE'))).toBe(true);
+    expect(lookups).toEqual([
+      {
+        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
+        domains: ['mail.xn--mnchen-3ya.example', 'xn--mnchen-3ya.example', 'example'],
+      },
+    ]);
   });
 
   it('does not query for an address or domain list without suffixes', async () => {

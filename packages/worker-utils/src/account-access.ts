@@ -21,6 +21,7 @@ import {
 } from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
+import { canonicalizeEmailDomain } from '../../uts-contracts/src/email-address';
 import {
   activeOrganizationJoinCondition,
   directOrganizationMembershipCondition,
@@ -606,7 +607,7 @@ const MAX_DOMAIN_LENGTH = 253;
 export function emailDomainSuffixes(email: string): string[] {
   const normalizedEmail = email.toLowerCase();
   const at = normalizedEmail.lastIndexOf('@');
-  const host = normalizedEmail.slice(at + 1);
+  const host = canonicalizeEmailDomain(normalizedEmail.slice(at + 1).trim());
   const minStart = Math.max(0, host.length - MAX_DOMAIN_LENGTH);
   const suffixes: string[] = [];
   if (at !== -1 && minStart === 0 && host.length > 0) suffixes.push(host);
@@ -675,6 +676,6 @@ export function isEmailBlacklistedByDomain(
   blacklistedDomains: readonly string[] | undefined
 ): boolean {
   if (!blacklistedDomains?.length) return false;
-  const index = new Set(blacklistedDomains.map(domain => domain.toLowerCase()));
+  const index = new Set(blacklistedDomains.map(domain => canonicalizeEmailDomain(domain.trim())));
   return emailDomainSuffixes(email).some(suffix => index.has(suffix));
 }

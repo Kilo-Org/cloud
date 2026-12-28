@@ -3874,7 +3874,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     ['changes', 'e2e-chrome-shard'],
     'the aggregator still publishes the required context'
   );
-  assert.equal(jobs['e2e-chrome'].if, '${{ !cancelled() }}');
+  assert.equal(
+    jobs['e2e-chrome'].if,
+    "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/extension-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}"
+  );
 });
 
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
@@ -6493,9 +6496,7 @@ const gateContext = ({
     steps,
     ...rest,
   };
-  const full = String(
-    ghaTruthy(evaluateTemplate(ciJobs.changes.env.FORCE_FULL, context))
-  );
+  const full = String(ghaTruthy(evaluateTemplate(ciJobs.changes.env.FORCE_FULL, context)));
   context.env = { FORCE_FULL: full };
   context.needs = {
     changes: { result: 'success', outputs: { force_full: full } },
@@ -6561,7 +6562,9 @@ test('no pass marker is restored, written or saved in the full mode', () => {
     assert.equal(evaluateStepCondition(key.if, enforcing()), false, `${job} ${id} full`);
     assert.equal(evaluateStepCondition(key.if, gateContext({ gate: 'shadow' })), true);
     const markers = steps.filter(step =>
-      `${step.with?.path ?? ''}${step.run ?? ''}${step.env?.CHECK_KEY ?? ''}`.includes(`steps.${id}.`)
+      `${step.with?.path ?? ''}${step.run ?? ''}${step.env?.CHECK_KEY ?? ''}`.includes(
+        `steps.${id}.`
+      )
     );
     assert.equal(markers.length, 3, `${job} ${id}: restore, write and save`);
     for (const cacheable of [undefined, 'true']) {
@@ -6583,7 +6586,9 @@ test('no pass marker is restored, written or saved in the full mode', () => {
     }
   }
   const saved = Object.values(ciJobs).flatMap(job =>
-    (job.steps ?? []).filter(step => /cache\/save@/.test(step.uses) && /\.pass$/.test(step.with.path))
+    (job.steps ?? []).filter(
+      step => /cache\/save@/.test(step.uses) && /\.pass$/.test(step.with.path)
+    )
   );
   assert.equal(saved.length, lanes.length, 'every marker save belongs to a tested lane');
 });
@@ -6607,7 +6612,9 @@ test('the full mode keeps every shared cache write of a main push', () => {
   }
   assert.ok(writers > 60, `${writers} cache steps checked`);
   const actions = new URL('../.github/actions/', import.meta.url);
-  for (const file of readdirSync(actions, { recursive: true }).filter(f => /action\.ya?ml$/.test(f))) {
+  for (const file of readdirSync(actions, { recursive: true }).filter(f =>
+    /action\.ya?ml$/.test(f)
+  )) {
     assert.doesNotMatch(
       readFileSync(new URL(file, actions), 'utf8'),
       /force_full|CI_DEPLOY_GATE/,
@@ -6701,7 +6708,10 @@ test('the full mode runs both sibling suites once, read-only and without secrets
       with: { force_full: true },
     });
     const called = workflows[file];
-    for (const scope of [called.permissions, ...Object.values(called.jobs).map(j => j.permissions)]) {
+    for (const scope of [
+      called.permissions,
+      ...Object.values(called.jobs).map(j => j.permissions),
+    ]) {
       for (const [key, access] of Object.entries(scope ?? {})) {
         assert.equal(access, permissions[key], `${file} needs no more than ${name} grants: ${key}`);
       }
@@ -6768,7 +6778,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
   assert.deepEqual(
     [...verdict.needs].sort(),
     Object.keys(ciJobs)
-      .filter(name => !['uts-migrations', 'uts-migrations-gated', 'full-tests', 'deploy-gate'].includes(name))
+      .filter(
+        name =>
+          !['uts-migrations', 'uts-migrations-gated', 'full-tests', 'deploy-gate'].includes(name)
+      )
       .sort(),
     'the verdict waits for every other job'
   );
@@ -6788,7 +6801,10 @@ test('production migrations and the deploy gate wait for a complete-green verdic
       assert.equal(evaluateStepCondition(job.if, gateContext(run)), false, JSON.stringify(run));
     }
   }
-  assert.deepEqual(gate.steps.map(step => step.name), ['Enforce deploy gate v1']);
+  assert.deepEqual(
+    gate.steps.map(step => step.name),
+    ['Enforce deploy gate v1']
+  );
   const outcomes = ['success', 'failure', 'cancelled', 'skipped', ''];
   for (const tests of outcomes) {
     for (const migrations of outcomes) {
@@ -6813,7 +6829,9 @@ test('production migrations and the deploy gate wait for a complete-green verdic
 test('the detector steps select exactly the full inventory in the full mode', () => {
   const root = mkdtempSync(join(tmpdir(), 'ci-full-mode-'));
   try {
-    const steps = Object.fromEntries(ciJobs.changes.steps.map(step => [step.id ?? step.name, step]));
+    const steps = Object.fromEntries(
+      ciJobs.changes.steps.map(step => [step.id ?? step.name, step])
+    );
     const base = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     const context = enforcing({ steps: { base: { outputs: { base_sha: base } } } });
     const run = (id, overrides = {}) => {

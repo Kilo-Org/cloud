@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { asc } from 'drizzle-orm';
 import { blacklisted_domains, blacklisted_domains_settings } from '@kilocode/db/schema';
 import { createEmailDomainBlacklistCache } from '@kilocode/worker-utils/account-access';
+import { canonicalizeEmailDomain } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -47,10 +48,12 @@ export const BlacklistDomainsInputSchema = z.object({
 export function normalizeSignupTlds(values: readonly string[]): string[] {
   const normalized = values
     .map(value =>
-      value
-        .trim()
-        .toLowerCase()
-        .replace(/^\.+|\.+$/g, '')
+      canonicalizeEmailDomain(
+        value
+          .trim()
+          .toLowerCase()
+          .replace(/^[.。．｡]+|[.。．｡]+$/g, '')
+      )
     )
     .filter(Boolean);
   return [...new Set(normalized)];

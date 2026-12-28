@@ -28,6 +28,7 @@ import {
   requestOrganizationId,
 } from './account-access';
 
+const address = (local: string, domain: string) => `${local}@${domain}`;
 const organization = { total_microdollars_acquired: 5_000, microdollars_used: 1_000 };
 
 describe('account access rules', () => {
@@ -197,6 +198,30 @@ describe('account access rules', () => {
     // A host equal to the entry also matches; only off-boundary suffixes do not.
     expect(isEmailBlacklistedByDomain('user@asia', ['asia'])).toBe(true);
     expect(isEmailBlacklistedByDomain('user@notasia.com', ['asia'])).toBe(false);
+  });
+
+  it('matches U-label and A-label spellings of listed IDN domains and TLDs', () => {
+    expect(
+      isEmailBlacklistedByDomain(address('user', 'münchen.example'), ['xn--mnchen-3ya.example'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(address('user', 'xn--mnchen-3ya.example'), ['münchen.example'])
+    ).toBe(true);
+    expect(
+      isEmailBlacklistedByDomain(address('user', 'sub.münchen.example'), ['xn--mnchen-3ya.example'])
+    ).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'site.пример'), ['пример'])).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'site.xn--e1afmkfd'), ['пример'])).toBe(true);
+    expect(isEmailBlacklistedByDomain(address('user', 'ｓｐａｍ.example'), ['spam.example'])).toBe(
+      true
+    );
+  });
+
+  it('admits legitimate IDN domains that are not listed', () => {
+    expect(isEmailBlacklistedByDomain(address('user', 'münchen.example'), ['example.com'])).toBe(
+      false
+    );
+    expect(isEmailBlacklistedByDomain(address('user', 'site.пример'), ['shop'])).toBe(false);
   });
 });
 
@@ -424,6 +449,51 @@ describe('emailDomainSuffixes', () => {
     expect(emailDomainSuffixes('user@localhost')).toEqual(['localhost']);
   });
 
+  it('canonicalizes IDN hosts to ASCII Punycode suffixes', () => {
+    expect(emailDomainSuffixes(address('user', 'münchen.example'))).toEqual([
+      'xn--mnchen-3ya.example',
+      'example',
+    ]);
+    expect(emailDomainSuffixes(address('user', 'MÜNCHEN.EXAMPLE'))).toEqual([
+      'xn--mnchen-3ya.example',
+      'example',
+    ]);
+    expect(emailDomainSuffixes(address('user', 'xn--mnchen-3ya.example'))).toEqual([
+      'xn--mnchen-3ya.example',
+      'example',
+    ]);
+    expect(emailDomainSuffixes(address('user', 'sub.münchen。example'))).toEqual([
+      'sub.xn--mnchen-3ya.example',
+      'xn--mnchen-3ya.example',
+      'example',
+    ]);
+  });
+
+  it('bounds the suffixes of a very long non-ASCII host before canonicalization', () => {
+    const host = `${'ü.'.repeat(100_000)}münchen.example`;
+    const started = performance.now();
+    const suffixes = emailDomainSuffixes(address('user', host));
+    expect(performance.now() - started).toBeLessThan(1_000);
+
+    expect(suffixes.every(suffix => suffix.length <= 253)).toBe(true);
+    expect(suffixes.slice(-2)).toEqual(['xn--mnchen-3ya.example', 'example']);
+  });
+
+  it('bounds very long hosts whose labels are separated by Unicode dots', () => {
+    const host = `${'ü。'.repeat(100_000)}münchen。example`;
+    const started = performance.now();
+    const suffixes = emailDomainSuffixes(address('user', host));
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(suffixes.every(suffix => suffix.length <= 253)).toBe(true);
+    expect(suffixes.slice(-2)).toEqual(['xn--mnchen-3ya.example', 'example']);
+
+    const blockedHost = `${'a'.repeat(254)}。blocked。example`;
+    expect(emailDomainSuffixes(address('user', blockedHost))).toEqual([
+      'blocked.example',
+      'example',
+    ]);
+  });
+
   it('takes the host after the last @', () => {
     expect(emailDomainSuffixes('spam.com@legit.org')).toEqual(['legit.org', 'org']);
   });
@@ -499,6 +569,49 @@ describe('email domain blacklist lookups', () => {
     );
     expect(lookups).toHaveLength(1);
     expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+  });
+
+  it('blocks every spelling of a listed IDN domain and admits unlisted ones', async () => {
+    const { db } = blacklistDb(['xn--mnchen-3ya.example']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, address('dev', 'münchen.example'))).toBe(true);
+    expect(await cache.isBlacklisted(db, address('dev', 'MÜNCHEN.EXAMPLE'))).toBe(true);
+    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(true);
+
+    const allowed = blacklistDb(['allowed.example']);
+    const allowedCache = createEmailDomainBlacklistCache();
+    expect(await allowedCache.isBlacklisted(allowed.db, address('dev', 'münchen.example'))).toBe(
+      false
+    );
+  });
+
+  it('blocks long hosts whose labels are separated by Unicode dots', async () => {
+    const { db } = blacklistDb(['xn--mnchen-3ya.example']);
+    const cache = createEmailDomainBlacklistCache();
+    const host = `${'a。'.repeat(200)}münchen。example`;
+
+    expect(await cache.isBlacklisted(db, address('dev', host))).toBe(true);
+  });
+
+  it('matches legacy U-label blacklisted_domains rows without poisoning canonical cache keys', async () => {
+    const { db, lookups } = blacklistDb(['münchen.example']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, address('dev', 'münchen.example'))).toBe(true);
+    expect(lookups[0]?.domains).toEqual(['xn--mnchen-3ya.example', 'example', 'münchen.example']);
+    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(true);
+    expect(lookups).toHaveLength(1);
+  });
+
+  it('does not let a canonical negative cache hide a legacy U-label row', async () => {
+    const { db, lookups } = blacklistDb(['münchen.example']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(false);
+    expect(await cache.isBlacklisted(db, address('dev', 'münchen.example'))).toBe(true);
+    expect(await cache.isBlacklisted(db, address('dev', 'xn--mnchen-3ya.example'))).toBe(true);
+    expect(lookups).toHaveLength(2);
   });
 });
 

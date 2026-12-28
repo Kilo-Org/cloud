@@ -25,6 +25,7 @@ import { sql, count, isNotNull, desc, min, max, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { createHash } from 'node:crypto';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { canonicalizeEmailDomain } from '@kilocode/uts-contracts';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
 import {
   BLACKLIST_STATS_ROW_LIMIT,
@@ -105,7 +106,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
     .input(AdminBlacklistDomainsInputSchema)
     .mutation(async ({ input, ctx }) => {
       const normalizedDomains = [
-        ...new Set(input.domains.map(d => d.toLowerCase().trim()).filter(Boolean)),
+        ...new Set(
+          input.domains.map(d => canonicalizeEmailDomain(d.trim().toLowerCase())).filter(Boolean)
+        ),
       ];
 
       let saved;
@@ -267,6 +270,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = domain.toLowerCase();
-  return normalizedBlacklist.some(entry => lower === entry || lower.endsWith('.' + entry));
+  const lower = canonicalizeEmailDomain(domain.toLowerCase());
+  return normalizedBlacklist.some(entry => {
+    const canonicalEntry = canonicalizeEmailDomain(entry.toLowerCase());
+    return lower === canonicalEntry || lower.endsWith('.' + canonicalEntry);
+  });
 }

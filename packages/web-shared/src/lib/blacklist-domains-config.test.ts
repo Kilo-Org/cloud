@@ -361,6 +361,21 @@ describe('normalizeSignupTlds', () => {
     expect(normalizeSignupTlds(['.', ' . '])).toEqual([]);
     expect(normalizeSignupTlds(['asia.'])).toEqual(['asia']);
   });
+
+  test('strips leading and trailing dots before canonicalizing and deduplicating IDN TLDs', () => {
+    expect(
+      normalizeSignupTlds([
+        '.пример',
+        'пример',
+        'пример.',
+        '。пример。',
+        '.münchen.',
+        'MÜNCHEN',
+        'xn--mnchen-3ya',
+        '．münchen．',
+      ])
+    ).toEqual(['xn--e1afmkfd', 'xn--mnchen-3ya']);
+  });
 });
 
 describe('BlacklistDomainsInputSchema', () => {

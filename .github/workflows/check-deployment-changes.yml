@@ -74,6 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_FILE: ${{ inputs.workflow_file }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
         run: |
           set -euo pipefail
           find_latest_successful_main_push() {
@@ -108,8 +109,41 @@ jobs:
             done
           }
 
-          if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
-            exit 1
+          # The deploy gate reader runs from this checkout only because this
+          # workflow always checks out the caller's main revision
+          # (github.sha), never the candidate. Off, absent or shadow keeps
+          # the legacy success lookup below exactly as it was. Exit 1 from
+          # the reader is a hold (no deploy this cycle); any other non-zero
+          # exit is broken evidence and fails the job.
+          run_deploy_gate() {
+            local out status
+            out=$(mktemp)
+            node scripts/ci/deploy-candidate.mjs "$@" > "$out" && status=0 || status=$?
+            cat "$out"
+            rm -f "$out"
+            return "$status"
+          }
+
+          deploy_gate_legacy() {
+            case "${CI_DEPLOY_GATE:-}" in
+              ''|off|shadow) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
+          if deploy_gate_legacy; then
+            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+              exit 1
+            fi
+          elif target_sha=$(run_deploy_gate latest); then
+            :
+          else
+            gate_status=$?
+            if [ "$gate_status" -ne 1 ]; then
+              echo "::error::Deploy gate reader failed with status $gate_status" >&2
+              exit 1
+            fi
+            target_sha=""
           fi
 
           if [ -z "$target_sha" ]; then
@@ -159,6 +193,25 @@ jobs:
             fi
             echo "::error::Last deployed SHA and tested candidate have diverged"
             exit 1
+          fi
+
+          if ! deploy_gate_legacy && [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ]; then
+            if run_deploy_gate require --sha "$target_sha" --baseline "$base_sha" > /dev/null; then
+              :
+            else
+              gate_status=$?
+              if [ "$gate_status" -ne 1 ]; then
+                echo "::error::Deploy gate reader failed with status $gate_status" >&2
+                exit 1
+              fi
+              echo "::notice::Deploy gate holds candidate $target_sha against the deployed baseline"
+              echo "Deploy gate holds candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
+              echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+              echo "github_app_relay_changed=false" >> "$GITHUB_OUTPUT"
+              echo "has_env_manifest=false" >> "$GITHUB_OUTPUT"
+              echo "github_egress_changed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
 
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"

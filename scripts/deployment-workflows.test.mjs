@@ -1082,6 +1082,97 @@ test('successful main CI selects the tested deployment SHA', () => {
   }
 });
 
+const DEPLOY_GATE_NONLEGACY_IF =
+  "${{ vars.CI_DEPLOY_GATE != '' && vars.CI_DEPLOY_GATE != 'off' && vars.CI_DEPLOY_GATE != 'shadow' }}";
+
+function deployGateSteps(job) {
+  return job.steps.filter(step => step.name?.includes('deploy gate'));
+}
+
+test('deploy gate replaces the success-only lookup outside legacy modes and rechecks the baseline', () => {
+  const check = gate.jobs.check.steps.find(step => step.id === 'changes');
+  assert.equal(check.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+  assert.match(check.run, /''\|off\|shadow\) return 0/);
+  assert.match(check.run, /if deploy_gate_legacy; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/);
+  assert.match(check.run, /elif target_sha=\$\(run_deploy_gate latest\)/);
+  assert.match(check.run, /run_deploy_gate require --sha "\$target_sha" --baseline "\$base_sha"/);
+  assert.match(check.run, /node scripts\/ci\/deploy-candidate\.mjs "\$@"/);
+  assert.match(check.run, /gate_status" -ne 1/);
+});
+
+test('deploy gate steps are skipped in every legacy mode and run in enforce, hold and invalid modes', () => {
+  const cases = [
+    ['', false],
+    ['off', false],
+    ['shadow', false],
+    ['enforce', true],
+    ['hold', true],
+    ['bogus', true],
+  ];
+  const gated = [
+    ...deployGateSteps(production.jobs['db-gate']),
+    ...deployGateSteps(production.jobs['deploy-github-app-relay']),
+    ...deployGateSteps(workers.jobs['admit-manual']),
+  ];
+  assert.equal(gated.length, 6);
+  for (const step of gated) {
+    assert.equal(step.if, DEPLOY_GATE_NONLEGACY_IF);
+    for (const [value, expected] of cases) {
+      assert.equal(
+        evaluateExpression(step.if.replace(/^\$\{\{|\}\}$/g, ''), { vars: { CI_DEPLOY_GATE: value } }),
+        expected,
+        `CI_DEPLOY_GATE=${value || '<absent>'}`,
+      );
+    }
+  }
+});
+
+test('production re-verifies admission from a trusted main checkout before the migration lease and the relay deploy', () => {
+  for (const [jobName, firstMutation] of [
+    ['db-gate', 'Issue DB migration lease from STS'],
+    ['deploy-github-app-relay', 'Authenticate to Google Cloud'],
+  ]) {
+    const names = production.jobs[jobName].steps.map(step => step.name);
+    const checkout = names.indexOf('Checkout trusted deploy gate reader');
+    const requireStep = names.indexOf('Require deploy gate admission');
+    assert.ok(checkout > -1 && checkout < requireStep && requireStep < names.indexOf(firstMutation), jobName);
+    const checkoutStep = production.jobs[jobName].steps[checkout];
+    assert.equal(checkoutStep.with.ref, '${{ github.sha }}');
+    assert.equal(checkoutStep.with.path, '.deploy-gate-trusted');
+    assert.equal(checkoutStep.with['fetch-depth'], 0);
+    assert.equal(checkoutStep.with['persist-credentials'], false);
+    const admission = production.jobs[jobName].steps[requireStep];
+    assert.equal(admission.uses, './.deploy-gate-trusted/.github/actions/require-deploy-gate');
+    assert.equal(admission.with.sha, '${{ needs.check-changes.outputs.target_sha }}');
+  }
+});
+
+test('manual Worker deploys re-verify admission after selection before any OIDC job can start', () => {
+  const names = workers.jobs['admit-manual'].steps.map(step => step.name);
+  const select = names.indexOf('Select CI-green commit');
+  const requireStep = names.indexOf('Require deploy gate admission');
+  assert.ok(select > -1 && select < requireStep);
+  assert.equal(workers.jobs['admit-manual'].steps[requireStep].with.sha, '${{ steps.select.outputs.source_sha }}');
+  assert.ok([workers.jobs['deploy-manual-sts'].needs].flat().includes('admit-manual'));
+});
+
+test('the require-deploy-gate action verifies its trusted checkout and runs the reader from it', () => {
+  const action = load(
+    readFileSync(new URL('../.github/actions/require-deploy-gate/action.yml', import.meta.url), 'utf8'),
+  );
+  assert.equal(action.runs.using, 'composite');
+  assert.equal(action.inputs.sha.required, true);
+  const step = action.runs.steps[0];
+  assert.equal(step.if, DEPLOY_GATE_NONLEGACY_IF);
+  assert.match(step.run, /\$GITHUB_REPOSITORY" != "Kilo-Org\/cloud"/);
+  assert.match(step.run, /\$GITHUB_REF" != "refs\/heads\/main"/);
+  assert.match(step.run, /head_sha=\$\(git -C "\$trusted_root" rev-parse HEAD\)/);
+  assert.match(step.run, /\$head_sha" != "\$GITHUB_SHA"/);
+  assert.match(step.run, /node scripts\/ci\/deploy-candidate\.mjs/);
+  assert.equal(step.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+  assert.equal(step.env.GITHUB_TOKEN, '${{ github.token }}');
+});
+
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
   const job = production.jobs['promote-app'];
   const condition = (job.if ?? 'success()')

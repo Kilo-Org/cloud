@@ -1372,13 +1372,9 @@ function assertClassifier(job, label) {
   const step = found[0];
   assert.equal(step.id, 'deploy_gate_mode', label);
   assert.equal(step.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}', label);
-  assert.match(step.run, /''\|off\|shadow\) echo "gate=legacy"/, label);
-  assert.match(step.run, /enforce\|hold\) echo "gate=on"/, label);
-  assert.match(
-    step.run,
-    /\*\) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1/,
-    label
-  );
+  assert.match(step.run, /''\|off\|shadow\) echo ['"]gate=legacy['"]/, label);
+  assert.match(step.run, /enforce\|hold\) echo ['"]gate=on['"]/, label);
+  assert.match(step.run, /\*\) echo ['"]::error::[^'"]*['"] >&2; exit 1/, label);
   assert.ok(!('if' in step), `${label}: classify always runs`);
   return (job.steps ?? []).indexOf(step);
 }

@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import { accounts, deviceSessions, refreshGrants } from '../db/schema';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { refreshGrantLivenessSql } from './predicates';
 import {
   authorityAnswerVersion,
   membershipAuthorityFenced,
@@ -48,9 +49,12 @@ export function selectedOrganizationMobileCurrent(
               eq(refreshGrants.clientId, clientId),
               eq(refreshGrants.orgId, organizationId),
               sql`${refreshGrants.allowedScopes} = array[${scope}::text]`,
-              eq(refreshGrants.status, 'active'),
-              sql`now() < least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
-              eq(deviceSessions.status, 'active'),
+              refreshGrantLivenessSql({
+                status: refreshGrants.status,
+                deviceStatus: deviceSessions.status,
+                expiresAt: refreshGrants.expiresAt,
+                idleExpiresAt: refreshGrants.idleExpiresAt,
+              }),
               eq(deviceSessions.accountId, subject)
             )
           )

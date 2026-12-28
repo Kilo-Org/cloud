@@ -4,9 +4,12 @@ import {
   type SelectedOrganizationMobileCurrentRequest,
 } from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as DbClientModule from '../../src/db/client';
+import { deviceSessions, refreshGrants } from '../../src/db/schema';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
+import { refreshGrantLivenessSql } from '../../src/subjects/predicates';
 import { selectedOrganizationMobileCurrent } from '../../src/subjects/selected-organization';
 
 const ORG = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -264,5 +267,26 @@ describe('selectedOrganizationMobileCurrent', () => {
     expect(fenceQueries).toHaveLength(1);
     expect(fenceQueries[0]!.sql).not.toContain('subject_operations');
     expect(state.queries.some(query => query.table === 'refresh_grants')).toBe(true);
+  });
+
+  it('uses the shared refresh-grant liveness predicate for the mobile org check', async () => {
+    setMemberAuthority(5);
+    setLiveGrant();
+
+    await expect(port()(request)).resolves.toEqual({ current: true });
+
+    const dialect = new PgDialect();
+    const shared = dialect.sqlToQuery(
+      refreshGrantLivenessSql({
+        status: refreshGrants.status,
+        deviceStatus: deviceSessions.status,
+        expiresAt: refreshGrants.expiresAt,
+        idleExpiresAt: refreshGrants.idleExpiresAt,
+      })
+    ).sql;
+    const grantQuery = state.queries.find(query => query.table === 'refresh_grants');
+    expect(grantQuery).toBeDefined();
+    expect(grantQuery!.sql).toContain(shared);
+    expect(grantQuery!.sql).not.toContain('least(');
   });
 });

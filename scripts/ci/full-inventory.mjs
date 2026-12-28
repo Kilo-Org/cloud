@@ -557,7 +557,7 @@ export function runFullInventory({
   if (env.FIREWALL_CONFIGURED === 'false' && env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       env.GITHUB_STEP_SUMMARY,
-      'Firewall check not configured: vercel-firewall-rules is excluded from the full inventory.\n'
+      'Firewall check not configured: vercel-firewall-rules must be skipped in this run.\n'
     );
   }
   if (full) {

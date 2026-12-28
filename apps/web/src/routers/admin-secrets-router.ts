@@ -6,6 +6,7 @@ import { inArray } from 'drizzle-orm';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
   STS_SECRET_CRUD_DEV_DELETE_PATH,
@@ -326,7 +327,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // STS bounds the whole execute-write route (including settlement) inside this allowance.
       const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input, {
-        timeoutMs: 25_000,
+        timeoutMs: SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWrite,
         // The staff token is bound to this request and value; the digest is never logged.
         secretCrudWrite: {
           request_id: input.requestId,
@@ -355,7 +356,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // STS bounds the whole delete (inventory read + Axiom + Infisical) well inside this.
       const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input, {
-        timeoutMs: 35_000,
+        timeoutMs: SECRET_CRUD_ROUTE_TIMEOUT_MS.executeDelete,
       });
       const request = required(result.request);
       await recordAdminAction(ctx, {

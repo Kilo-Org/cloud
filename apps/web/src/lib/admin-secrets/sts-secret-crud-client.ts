@@ -1,5 +1,6 @@
 import 'server-only';
 import {
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   STS_ISSUERS,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
@@ -185,7 +186,7 @@ export async function callStsSecretCrud(
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
+      signal: AbortSignal.timeout(options.timeoutMs ?? SECRET_CRUD_ROUTE_TIMEOUT_MS.default),
     });
   } catch {
     throw unavailable();

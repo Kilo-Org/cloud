@@ -1148,6 +1148,8 @@ const modeCases = [
   ['SHADOW', null],
   ['Shadow', null],
   ['ENFORCE', null],
+  ['Enforce', null],
+  [' enforce', null],
   ['Hold', null],
   ['off ', null],
   ['shadow\n', null],
@@ -1579,6 +1581,66 @@ test('nested checkout replay retries only evidence errors and restores a clean r
         verifyRuntimeSourceCheckout(source, cwd);
       }
     }
+    const catalogWriter = workflow('kilo-mcp-catalog').jobs['catalog-index-sts'];
+    const catalogPairs = gatePairs(catalogWriter);
+    assert.equal(catalogPairs.length, 2);
+    const [entry, final] = catalogPairs;
+    assert.ok(entry.requireIndex < stepIndex(catalogWriter, 'Get a deploy token from STS'));
+    assert.equal(
+      final.checkoutIndex,
+      stepIndex(catalogWriter, 'Wait for Workers AI authentication') + 1
+    );
+    const upsertIndex = stepIndex(
+      catalogWriter,
+      'Upsert Vectorize index and prune removed procedures'
+    );
+    assert.equal(final.requireIndex + 1, upsertIndex);
+    const { decideAdmission, CANONICAL_REPOSITORY, CANONICAL_WORKFLOW_PATH } =
+      await import('./ci/deploy-candidate.mjs');
+    const newer = 'c'.repeat(40);
+    const repository = { full_name: CANONICAL_REPOSITORY };
+    const decision = decideAdmission({
+      sha,
+      mode: 'enforce',
+      evidence: {
+        workflow: { id: 1, path: CANONICAL_WORKFLOW_PATH },
+        firstParentChain: [newer, sha],
+        runsComplete: true,
+        runs: [
+          {
+            id: 2,
+            workflow_id: 1,
+            path: CANONICAL_WORKFLOW_PATH,
+            repository,
+            head_repository: repository,
+            event: 'push',
+            head_branch: 'main',
+            head_sha: newer,
+            run_attempt: 1,
+            status: 'completed',
+            conclusion: 'failure',
+          },
+        ],
+      },
+    });
+    assert.deepEqual(decision, { kind: 'held', reason: 'newer-or-equal-main-run-is-red' });
+    const context = {
+      steps: {
+        deploy_gate_mode: { outputs: { gate: 'on' } },
+        index_gate: { outputs: { needs_upsert: 'true' } },
+      },
+    };
+    assert.equal(execute('0').result.status, 0);
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), true);
+    const rejection = execute('1');
+    assert.equal(rejection.result.status, 1);
+    verifyRuntimeSourceCheckout(source, cwd);
+    assert.equal(
+      evaluateJobCondition(catalogWriter.steps[upsertIndex].if, context, ['failure']),
+      false
+    );
+    context.steps.index_gate.outputs.needs_upsert = 'false';
+    assert.equal(evaluateExpression(final.require.if.slice(3, -2), context), false);
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
     assert.equal(replay.result.status, 0, replay.result.stderr);
@@ -1776,7 +1838,7 @@ const exemptions = {
   'kilo-app-release/publish-kwf-e2e-apk': 'Test automation APK, not store distribution',
   'kilo-app-release/annotate-release': 'Post-release changelog, PR or annotation only',
   'kilo-mcp-catalog-publish/commit-catalog': 'Updates PR branches only',
-  'kilo-mcp-catalog/catalog-merge': 'Checks regenerated files; index writes run separately',
+  'kilo-mcp-catalog/catalog-verify': 'Checks regenerated files; index writes run separately',
   'kilo-mcp-release/open-pr': 'Changelog PR only',
   'meta-janitor-approve/approve': 'Repository review automation only',
   'prod-operator-script/run-read-only':
@@ -1984,7 +2046,9 @@ test('every privileged workflow job admits its source or has a current exemption
             pair,
             key === 'infra-apply/apply' && index === 1
               ? { ...row, extraIf: " && inputs.mode == 'apply'" }
-              : row
+              : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
+                ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
+                : row
           );
         }
         const exception = {
@@ -2299,6 +2363,80 @@ test('remaining consumers admit the deployed SHA before their first credential m
   }
 });
 
+test('automatic UTS apply refuses a hold before issuing a lease', () => {
+  const job = workflow('uts-production-migrations').jobs.migrate;
+  const refusal = stepIndex(job, 'Refuse an automatic apply under a production hold');
+  const lease = stepIndex(job, 'Issue UTS migration lease from STS');
+  assert.ok(refusal >= 0 && refusal < lease);
+  const step = job.steps[refusal];
+  assert.equal(step['continue-on-error'], undefined);
+  assert.equal(spawnSync('bash', ['-eo', 'pipefail', '-c', step.run]).status, 1);
+  for (const [mode, event, runMigrate, expected] of [
+    ['hold', 'push', 'true', true],
+    ['hold', 'push', '', true],
+    ['hold', 'workflow_dispatch', 'true', false],
+    ['hold', 'push', 'false', false],
+    ['shadow', 'push', 'true', false],
+    ['enforce', 'push', 'true', false],
+  ]) {
+    assert.equal(
+      evaluateExpression(step.if.slice(3, -2), {
+        vars: { CI_DEPLOY_GATE: mode },
+        github: { event_name: event },
+        needs: { build: { outputs: { run_migrate: runMigrate } } },
+      }),
+      expected,
+      mode + ':' + event + ':' + runMigrate
+    );
+  }
+});
+
+test('deployment conditions consume the exact gate classification', () => {
+  // The CI selection matrix is exercised in typecheck-ci.test.mjs.
+  const selection = new Set([
+    'ci.yml/uts-migrations',
+    'extension-ci.yml/changes',
+    'extension-ci.yml/e2e-chrome',
+    'kilo-app-ci.yml/mobile-changes',
+    'kilo-app-ci.yml/mobile-test-result',
+  ]);
+  for (const [file, doc] of allWorkflows())
+    for (const [name, job] of Object.entries(doc.jobs)) {
+      if (!selection.has(file + '/' + name))
+        assert.doesNotMatch(job.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name);
+      for (const step of job.steps ?? []) {
+        if (
+          file === 'ci.yml' &&
+          name === 'changes' &&
+          step.name === 'Compute full inventory in shadow' &&
+          step.if === "${{ vars.CI_DEPLOY_GATE != '' && env.FORCE_FULL != 'true' }}"
+        )
+          continue;
+        if (
+          file === 'uts-production-migrations.yml' &&
+          name === 'migrate' &&
+          step.name === 'Refuse an automatic apply under a production hold'
+        )
+          continue;
+        assert.doesNotMatch(step.if ?? '', /CI_DEPLOY_GATE/i, file + '/' + name + '/' + step.name);
+      }
+    }
+  const detect = workflow('kilo-mcp-catalog').jobs['catalog-detect'];
+  const verify = secureProxy.jobs['verify-main'];
+  const dir = mkdtempSync(join(tmpdir(), 'consumer-jobs-'));
+  try {
+    for (const job of [detect, verify]) {
+      assert.equal(job.outputs.gate, '${{ steps.deploy_gate_mode.outputs.gate }}');
+      const classifier = job.steps.find(step => step.id === 'deploy_gate_mode');
+      assert.equal(classifier.env.CI_DEPLOY_GATE, '${{ vars.CI_DEPLOY_GATE }}');
+      for (const [value, expected] of modeCases)
+        runClassifier(classifier, value, expected, dir, join(dir, 'output'));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('promotion re-admits the staged source at promotion time (red-after-staging)', () => {
   const promote = workflow('promote-vercel-deployment');
   assert.equal(promote.on.workflow_call.inputs.source_sha.default, '');
@@ -2339,15 +2477,15 @@ test('promotion re-admits the staged source at promotion time (red-after-staging
   assert.ok([redeploy.jobs['stage-app'].needs].flat().includes('verify-main'));
   assert.ok([secureProxy.jobs['sync-vercel-env'].needs].flat().includes('verify-main'));
   const sync = secureProxy.jobs['sync-vercel-env'].if;
-  for (const mode of ['', 'off', 'shadow', 'hold', 'enforce']) {
+  for (const [, gate] of modeCases) {
     assert.equal(
       evaluateJobCondition(sync, {
         cancelled: false,
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main' },
-        needs: { 'verify-main': { result: 'failure' } },
-        vars: { CI_DEPLOY_GATE: mode, ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
+        needs: { 'verify-main': { result: 'failure', outputs: { gate: gate ?? '' } } },
+        vars: { ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
       }),
-      ['', 'off', 'shadow'].includes(mode)
+      gate === 'legacy'
     );
   }
   assert.ok([secureProxy.jobs['stage-secure-proxy'].needs].flat().includes('verify-main'));
@@ -2395,6 +2533,12 @@ test('app release re-admits before submission; privileged plans require entry ad
       extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
     });
     assert.ok(fresh.checkoutIndex > initial.requireIndex);
+    const [exchange, apply] =
+      job === infra.jobs.apply
+        ? ['Exchange the GitHub OIDC token for a Vercel apply token', 'Apply plan']
+        : ['Mint 15-minute Cloudflare token from STS', 'Apply the checked plan'];
+    assert.equal(stepIndex(job, exchange), fresh.requireIndex + 1);
+    assert.equal(stepIndex(job, apply), fresh.requireIndex + 2);
   }
   const applyExpr = gatePairs(infra.jobs.apply)[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
   const ctx = gate => ({
@@ -2419,6 +2563,43 @@ function evaluateJobCondition(condition, context, ancestorResults = []) {
   return evaluateExpression(condition, context);
 }
 
+test('only a prepared main push can start the catalog verifier; the read-only result reports failures', () => {
+  const jobs = workflow('kilo-mcp-catalog').jobs;
+  const verifier = jobs['catalog-verify'];
+  const result = jobs['catalog-merge'];
+  assert.equal(result.name, 'catalog + Vectorize (main)');
+  assert.deepEqual(result.permissions, {});
+  assert.equal(result.environment, undefined);
+  assert.deepEqual(result.needs, ['catalog-detect', 'catalog-prepare', 'catalog-verify']);
+  const failure = result.steps.find(step => step.name === 'Require catalog verification');
+  assert.equal(failure.run, 'exit 1');
+  for (const [detect, changed, prepare, verify, starts, fails] of [
+    ['failure', '', 'skipped', 'skipped', false, true],
+    ['success', 'false', 'skipped', 'skipped', false, false],
+    ['success', 'true', 'failure', 'skipped', false, true],
+    ['success', 'true', 'skipped', 'skipped', false, true],
+    ['success', 'true', 'success', 'failure', true, true],
+    ['success', 'true', 'success', 'skipped', true, true],
+    ['success', 'true', 'success', 'success', true, false],
+  ]) {
+    const context = {
+      cancelled: false,
+      github: { event_name: 'push', ref: 'refs/heads/main' },
+      needs: {
+        'catalog-detect': { result: detect, outputs: { catalog: changed } },
+        'catalog-prepare': {
+          result: prepare,
+          outputs: { catalog: prepare === 'success' ? changed : '' },
+        },
+      },
+    };
+    assert.equal(evaluateJobCondition(verifier.if, context), starts);
+    context.needs['catalog-verify'] = { result: verify };
+    assert.equal(evaluateJobCondition(result.if.slice(3, -2), context), true);
+    assert.equal(evaluateExpression(failure.if, context), fails);
+  }
+});
+
 test('catalog admission waits only on pending evidence before the push-only writer', () => {
   const jobs = workflow('kilo-mcp-catalog').jobs;
   const wait = jobs['catalog-index-admission'];
@@ -2427,50 +2608,59 @@ test('catalog admission waits only on pending evidence before the push-only writ
   assert.equal(wait.environment, undefined);
   assert.equal(wait['timeout-minutes'], 40);
   assert.equal(wait.needs, 'catalog-merge');
-  assert.equal(wait.outputs.upsert, '${{ steps.index_gate.outputs.needs_upsert }}');
+  const detect = jobs['catalog-detect'];
+  const merge = jobs['catalog-merge'];
+  const initial = detect.steps.find(step => step.id === 'index_gate');
+  assert.equal(initial.if, "steps.deploy_gate_mode.outputs.gate == 'on'");
+  assert.equal(detect.outputs.upsert, '${{ steps.index_gate.outputs.needs_upsert }}');
+  assert.equal(merge.outputs.gate, '${{ needs.catalog-detect.outputs.gate }}');
+  assert.equal(merge.outputs.upsert, '${{ needs.catalog-detect.outputs.upsert }}');
   assert.equal(wait.steps[0].with.ref, '${{ github.sha }}');
-  assert.deepEqual(
-    wait.steps[1],
-    writer.steps.find(step => step.id === 'index_gate')
-  );
+  const locked = writer.steps.find(step => step.id === 'index_gate');
+  assert.equal(locked.run, initial.run);
+  assert.deepEqual(locked.env, initial.env);
   const poll = wait.steps.at(-1);
-  const context = (mode, result, upsert) => ({
+  const ctx = (gate, catalog, upsert, result) => ({
     cancelled: false,
     github: { event_name: 'push', ref: 'refs/heads/main' },
-    vars: { CI_DEPLOY_GATE: mode },
     needs: {
-      'catalog-merge': { result: 'success', outputs: { catalog: 'true' } },
-      'catalog-index-admission': { result, outputs: { upsert } },
+      'catalog-merge': { result: 'success', outputs: { gate, catalog, upsert } },
+      'catalog-index-admission': { result },
     },
   });
-  for (const mode of ['', 'shadow', 'off', 'enforce', 'hold']) {
-    const ctx = context(mode, 'skipped', '');
-    const active = mode === 'enforce' || mode === 'hold';
-    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
-    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), !active);
-    ctx.needs['catalog-merge'].outputs.catalog = '';
-    assert.equal(evaluateJobCondition(wait.if, ctx, ['skipped']), active);
-    assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), false);
-    if (active) {
-      ctx.needs['catalog-index-admission'] = { result: 'success', outputs: { upsert: 'true' } };
-      assert.equal(evaluateJobCondition(writer.if, ctx, ['skipped']), true);
-    }
+  for (const gate of ['legacy', 'on', '']) {
+    const context = ctx(gate, 'true', 'true', 'skipped');
+    assert.equal(evaluateJobCondition(wait.if, context, ['skipped']), gate === 'on');
+    assert.equal(evaluateJobCondition(writer.if, context, ['skipped']), gate === 'legacy');
+    context.needs['catalog-merge'].outputs.catalog = '';
+    assert.equal(evaluateJobCondition(wait.if, context, ['skipped']), false);
+    assert.equal(evaluateJobCondition(writer.if, context, ['skipped']), false);
   }
-  const failed = context('enforce', 'skipped', '');
-  failed.needs['catalog-merge'].result = 'failure';
-  assert.equal(evaluateJobCondition(wait.if, failed), false);
-  assert.equal(evaluateJobCondition(writer.if, failed), false);
   for (const upsert of ['true', 'false']) {
-    assert.equal(
-      evaluateExpression(poll.if, { steps: { index_gate: { outputs: { needs_upsert: upsert } } } }),
-      upsert === 'true'
-    );
-    assert.equal(
-      evaluateJobCondition(writer.if, context('enforce', 'success', upsert)),
-      upsert === 'true'
-    );
+    const context = ctx('on', 'true', upsert, 'skipped');
+    assert.equal(evaluateJobCondition(wait.if, context), upsert === 'true');
   }
-  assert.equal(evaluateJobCondition(writer.if, context('enforce', 'failure', 'true')), false);
+  const recovery = evaluateExpression(detect.outputs.catalog.slice(3, -2), {
+    steps: {
+      catalog_changes: { outputs: { catalog: 'false' } },
+      index_gate: { outputs: { needs_upsert: 'true' } },
+    },
+  });
+  assert.equal(recovery, true);
+  const prepare = jobs['catalog-prepare'];
+  assert.equal(
+    evaluateJobCondition(prepare.if, {
+      github: { event_name: 'push', ref: 'refs/heads/main' },
+      needs: { 'catalog-detect': { result: 'success', outputs: { catalog: String(recovery) } } },
+    }),
+    true
+  );
+  const success = ctx('on', 'true', 'true', 'success');
+  assert.equal(evaluateJobCondition(writer.if, success), true);
+  success.needs['catalog-merge'].result = 'failure';
+  assert.equal(evaluateJobCondition(wait.if, success), false);
+  assert.equal(evaluateJobCondition(writer.if, success), false);
+  assert.equal(evaluateJobCondition(writer.if, ctx('on', 'true', 'true', 'failure')), false);
   for (const [answers, status, waits] of [
     ['pg', 0, 1],
     ['r', 1, 0],
@@ -2538,6 +2728,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
           steps: {
             deploy_gate_mode: { outputs: { gate } },
             handoff: { outputs: { artifact_id: '1' } },
+            index_gate: { outputs: { needs_upsert: 'true' } },
           },
           inputs: { pinned_version_id: '', mode: 'apply', kind: 'vercel' },
           needs: { build: { result: 'success' } },
@@ -2567,7 +2758,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 450);
+  assert.equal(evaluated, 460);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {
@@ -6707,7 +6898,7 @@ test('only deploy-token jobs and isolated bundle readers hold OIDC, with no stor
       const dedicatedCall = file === workers && DEDICATED_DEPLOY_CALLS.includes(id);
       const bundleReader =
         (file === workers && id === 'upload-cloud-agent-sentry') ||
-        (file === mcpCatalog && id === 'catalog-merge');
+        (file === mcpCatalog && id === 'catalog-verify');
       assert.equal(
         job.permissions?.['id-token'],
         sts || pinned || dedicatedCall || bundleReader ? 'write' : undefined,

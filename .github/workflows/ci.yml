@@ -587,7 +587,7 @@ jobs:
           fi
 
       - name: Compute full inventory in shadow
-        if: ${{ vars.CI_DEPLOY_GATE != '' }}
+        if: ${{ vars.CI_DEPLOY_GATE != '' && env.FORCE_FULL != 'true' }}
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -3386,12 +3386,11 @@ jobs:
           docker rm -f ssh-core-password ssh-core-twofactor ssh-core-silent ssh-core-http ssh-core-bastion ssh-core-target || true
           docker network rm ssh-core-net || true
 
-  # Applies every pending UTS identity-store migration on each push to main, before CI can report
-  # success. The production deploy starts only from a successful main CI run, so a Worker or web
-  # release can never go live before the migrations of its commit; a failed apply fails CI, and
-  # with it the deploy. The called workflow binds the environment and reads the credential; this
-  # job only grants its permission ceiling. Dispatch `UTS production migrations` on main to read
-  # the ledger or to apply by hand.
+  # Main pushes run UTS migrations except under hold. Under enforce, only a
+  # complete green verdict from the same attempt allows migrations to start.
+  # A held commit can have green CI without a migration receipt. Before resuming
+  # deploys, rerun all jobs on the tip or land a push with migrations enabled.
+  # The called workflow binds the environment and issues the lease.
   uts-migrations:
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && (vars.CI_DEPLOY_GATE == '' || vars.CI_DEPLOY_GATE == 'off' || vars.CI_DEPLOY_GATE == 'shadow')
     permissions:

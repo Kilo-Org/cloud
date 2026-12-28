@@ -298,16 +298,16 @@ export function isCanonicalGitForgeGrantScopeSet(
   }
 }
 
-/**
- * Every automation the web app can create a grant for, and the STS workload that requests its
- * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
- * browser can never create a grant another workload would hold. The bot automations run inside
- * the web app today, so their workload is `web`.
- */
+/** The bot automations run inside the web app today, so their workload is `web`. */
 const BOT_WORKFLOW_PURPOSES = Object.fromEntries(
   BOT_RUNTIME_PURPOSES.map(purpose => [purpose, 'web' as const])
 ) as { [P in BotRuntimePurpose]: 'web' };
 
+/**
+ * Every automation the web app can create a grant for, and the STS workload that requests its
+ * tokens. The purpose names the consent the user gives; UTS derives the workload from it, so a
+ * browser can never create a grant another workload would hold.
+ */
 export const UTS_WORKFLOW_PURPOSES = {
   'code-review': 'web',
   'security-auto-analysis': 'security-auto-analysis',

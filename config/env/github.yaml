@@ -72,7 +72,7 @@ vars:
     targets:
       - github:repo
   CI_FAST_GATE:
-    description: Fast merge-queue gate mode ('off' disables; 'enforce' defers proven non-overlapping static checks in merge_group runs; 'packed' is reserved for packed queue execution and behaves as 'enforce' for static deferral).
+    description: Fast merge-queue gate mode ('off' disables; 'enforce' and 'packed' defer disjoint typecheck and lint groups only with CI_DEPLOY_GATE enforcing). Keep off until the full deploy gate enforces on main.
     production: 'off'
     targets:
       - github:repo

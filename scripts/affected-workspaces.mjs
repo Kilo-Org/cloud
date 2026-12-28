@@ -593,11 +593,11 @@ function blacksmithDependencyKeys(text) {
   return keys;
 }
 
-export function relativeReferences(dirs) {
+export function relativeReferences(dirs, runGit = git) {
   const ownerOf = ownerLookup(dirs);
   let out = '';
   try {
-    out = git('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
+    out = runGit('grep', '-I', '-l', '-z', '-F', '../', '--', ...SOURCE_GLOBS.map(ext => `*.${ext}`));
   } catch (error) {
     if (error.status !== 1) throw error;
   }
@@ -981,7 +981,7 @@ function matchesAlias(specifier, pattern) {
   );
 }
 
-export function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
+function collectTargetClosures(items, dirs, references, dirtyWorkspaces = new Set()) {
   const ownerOf = ownerLookup(dirs);
   const statCache = new Map();
   const moduleCache = new Map();
@@ -1730,6 +1730,12 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   return { typecheck_groups, lint_groups };
 }
 
+export function workspaceGraph(items = workspaces(), dirtyWorkspaces, runGit) {
+  const dirs = items.map(item => item.dir);
+  const references = relativeReferences(dirs, runGit);
+  return { items, references, targetClosures: collectTargetClosures(items, dirs, references, dirtyWorkspaces) };
+}
+
 function detect(base, worktree, omitReaderEdges = []) {
   const items = workspaces();
   const valid =
@@ -1752,7 +1758,6 @@ function detect(base, worktree, omitReaderEdges = []) {
         .split('\n')
         .filter(Boolean)
     : [];
-  const dirs = items.map(item => item.dir);
   const deletedFiles = valid
     ? git(
         'diff',
@@ -1777,7 +1782,7 @@ function detect(base, worktree, omitReaderEdges = []) {
       if (error.status !== 1) throw error;
       dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD');
     }
-    const ownerOf = ownerLookup(dirs);
+    const ownerOf = ownerLookup(items.map(item => item.dir));
     for (const file of dirty.split('\0').filter(Boolean)) {
       const dir = ownerOf(file);
       if (dir) dirtyWorkspaces.add(dir);
@@ -1789,10 +1794,9 @@ function detect(base, worktree, omitReaderEdges = []) {
       file =>
         !OWNED.some(([pattern]) => pattern.test(file)) && GLOBAL.some(pattern => pattern.test(file))
     );
-  const references = hitsGlobal ? [] : relativeReferences(dirs);
-  const targetClosures = hitsGlobal
-    ? {}
-    : collectTargetClosures(items, dirs, references, dirtyWorkspaces);
+  const graph = hitsGlobal
+    ? { items, references: [], targetClosures: {} }
+    : workspaceGraph(items, dirtyWorkspaces);
   let repoRoot = process.cwd();
   try {
     repoRoot = git('rev-parse', '--show-toplevel').trim() || process.cwd();
@@ -1807,11 +1811,9 @@ function detect(base, worktree, omitReaderEdges = []) {
       // another workflow's selection must not read that widening as an answer.
       base_valid: valid,
       ...selectAffected({
-        items,
+        ...graph,
         changedFiles,
         dependencyDirs,
-        references,
-        targetClosures,
         deletedFiles,
         root: repoRoot,
         omitReaderEdges,

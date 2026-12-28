@@ -45925,33 +45925,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "IDX_stripe_early_fraud_warning_cases_warning_order": {
-          "name": "IDX_stripe_early_fraud_warning_cases_warning_order",
-          "columns": [
-            {
-              "expression": "\"warning_created_at\" DESC NULLS LAST",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": false,
-              "nulls": "first"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -46707,6 +46680,36 @@
           ],
           "isUnique": false,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_browser_fingerprint": {
+          "name": "idx_browser_fingerprint",
+          "columns": [
+            {
+              "expression": "browser_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_network_fingerprint": {
+          "name": "idx_network_fingerprint",
+          "columns": [
+            {
+              "expression": "network_fingerprint",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

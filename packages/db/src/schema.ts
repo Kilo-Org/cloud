@@ -4322,6 +4322,8 @@ export const stytch_fingerprints = pgTable(
     index('idx_stytch_fingerprints_reasons_gin').using('gin', table.reasons),
     index('idx_verdict_action').on(table.verdict_action),
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
+    index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
+    index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
   ]
 );
 
@@ -8249,6 +8251,7 @@ export const cloud_agent_code_review_attempts = pgTable(
     index('idx_cloud_agent_code_review_attempts_cli_session_id').on(table.cli_session_id),
     index('idx_cloud_agent_code_review_attempts_status').on(table.status),
     index('idx_cloud_agent_code_review_attempts_retry_reason').on(table.retry_reason),
+    index('idx_cloud_agent_code_review_attempts_created_at').on(table.created_at).concurrently(),
     check(
       'cloud_agent_code_review_attempts_attempt_number_check',
       sql`${table.attempt_number} >= 1`

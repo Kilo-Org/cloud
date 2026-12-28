@@ -1628,6 +1628,11 @@
         "majority": "Meerderheid",
         "majorityDescription": "Blokkeer die samesmelting net wanneer die meeste spesialiste 'n kritieke kwessie rapporteer."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Los hersieningsdrade vir reggestelde bevindings op",
+      "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
+      "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
     }
   },
   "securityAgent": {

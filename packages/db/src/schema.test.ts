@@ -1472,13 +1472,13 @@ it('migration 0610 adds a retry-safe concurrent covering index for manifest aggr
 
 const EARLY_FRAUD_WARNING_CASES_ORDER_INDEX = 'IDX_stripe_early_fraud_warning_cases_warning_order';
 
-it('migration 0611 adds a retry-safe concurrent ordering index for early fraud warning cases', () => {
+it('migration 0613 adds a retry-safe concurrent ordering index for early fraud warning cases', () => {
   expect(EARLY_FRAUD_WARNING_CASES_ORDER_INDEX.length).toBeLessThanOrEqual(63);
 
   const migration = fs.readFileSync(
     path.join(
       __dirname,
-      'migrations/0611_stripe_early_fraud_warning_cases_warning_order_index.sql'
+      'migrations/0613_stripe_early_fraud_warning_cases_warning_order_index.sql'
     ),
     'utf8'
   );
@@ -1529,20 +1529,20 @@ it('migration 0611 adds a retry-safe concurrent ordering index for early fraud w
     fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
   ) as { entries: { idx: number; when: number; tag: string }[] };
   const entry = journal.entries.find(
-    candidate => candidate.tag === '0611_stripe_early_fraud_warning_cases_warning_order_index'
+    candidate => candidate.tag === '0613_stripe_early_fraud_warning_cases_warning_order_index'
   );
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(611);
+  expect(entry.idx).toBe(613);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0610_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0612_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(__dirname, 'migrations/meta/0611_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0613_snapshot.json'), 'utf8')
   ) as {
     prevId: string;
     tables: Record<string, { indexes: Record<string, unknown> }>;

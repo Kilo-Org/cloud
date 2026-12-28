@@ -25,6 +25,7 @@ import {
   scopeAudience,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
+import { UTS_BOT_TOKEN_MINT_SCOPE, UTS_BOT_TOKEN_MINT_WORKLOADS } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
@@ -2498,6 +2499,14 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
           `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
         );
       }
+    }
+    if (
+      scope === UTS_BOT_TOKEN_MINT_SCOPE &&
+      !UTS_BOT_TOKEN_MINT_WORKLOADS.includes(policy.workload)
+    ) {
+      problems.push(
+        `scope ${scope} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`
+      );
     }
   }
   for (const audience of policy.audiences) {

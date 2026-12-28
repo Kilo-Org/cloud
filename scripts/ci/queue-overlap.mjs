@@ -8,6 +8,7 @@ import {
   selectAffected,
   workspaceGraph,
 } from '../affected-workspaces.mjs';
+import { isMainModule } from '../validate.mjs';
 
 const REPO = 'Kilo-Org/cloud';
 const QUEUE = 'refs/heads/gh-readonly-queue/main/';
@@ -208,7 +209,7 @@ export async function evaluateQueueOverlap(
       if (git('diff', ...RAW, fork, prHead) !== raw) return unknown('head-diff-mismatch');
 
       // Dependency inputs are global, so dependencyDirs is necessarily empty.
-      graph ??= workspaceGraph(undefined, undefined, git);
+      graph ??= workspaceGraph({ runGit: git });
       const select = files => selectAffected({ ...graph, ...files, dependencyDirs: [] });
       const ours = select(entry);
       const theirs = select(drift);
@@ -223,7 +224,7 @@ export async function evaluateQueueOverlap(
   }
 }
 
-if (import.meta.main) {
+if (isMainModule(import.meta.url, process.argv[1])) {
   const { decision, reason } = await evaluateQueueOverlap();
   console.error(`queue-overlap decision=${decision} reason=${reason}`);
   console.log(decision);

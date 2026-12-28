@@ -1739,7 +1739,7 @@ export function selectGroups({ full_checks: fullChecks = [], dirs = [], packages
   return { typecheck_groups, lint_groups };
 }
 
-export function workspaceGraph(items = workspaces(), dirtyWorkspaces, runGit) {
+export function workspaceGraph({ items = workspaces(), dirtyWorkspaces, runGit }) {
   const dirs = items.map(item => item.dir);
   const references = relativeReferences(dirs, runGit);
   return {
@@ -1788,17 +1788,16 @@ function detect(base, worktree, omitReaderEdges = []) {
   // HEAD dependency.
   const dirtyWorkspaces = new Set();
   if (valid && !worktree) {
-    let dirty = '';
     try {
       git('diff', '--quiet', 'HEAD');
     } catch (error) {
       if (error.status !== 1) throw error;
-      dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD');
-    }
-    const ownerOf = ownerLookup(items.map(item => item.dir));
-    for (const file of dirty.split('\0').filter(Boolean)) {
-      const dir = ownerOf(file);
-      if (dir) dirtyWorkspaces.add(dir);
+      const dirty = git('diff', '-z', '--no-renames', '--name-only', 'HEAD');
+      const ownerOf = ownerLookup(items.map(item => item.dir));
+      for (const file of dirty.split('\0').filter(Boolean)) {
+        const dir = ownerOf(file);
+        if (dir) dirtyWorkspaces.add(dir);
+      }
     }
   }
   const hitsGlobal =
@@ -1809,7 +1808,7 @@ function detect(base, worktree, omitReaderEdges = []) {
     );
   const graph = hitsGlobal
     ? { items, references: [], targetClosures: {} }
-    : workspaceGraph(items, dirtyWorkspaces);
+    : workspaceGraph({ items, dirtyWorkspaces });
   let repoRoot = process.cwd();
   try {
     repoRoot = git('rev-parse', '--show-toplevel').trim() || process.cwd();

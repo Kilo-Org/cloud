@@ -595,50 +595,42 @@ test('required static publishers reject missing decisions, failures and skipped 
     ['lint', 'lint-groups'],
   ]) {
     const check = ci.jobs[fanIn].steps[0];
-    assert.equal(check.env.STATIC_DEFERRED, '${{ needs.changes.outputs.static_deferred }}');
-    assert.equal(check.env.GROUPS_RESULT, `\${{ needs.${groupsJob}.result }}`);
-    const runFanIn = env =>
-      spawnSync('bash', ['-c', check.run], {
-        encoding: 'utf8',
-        env: {
-          PATH: process.env.PATH,
-          RESULTS: '{"changes":"success","groups":"skipped","trpc":"skipped"}',
-          GROUPS_SELECTED: 'true',
-          GROUPS_RESULT: 'skipped',
-          TRPC_SELECTED: 'false',
-          TRPC_RESULT: 'skipped',
-          STATIC_DEFERRED: 'true',
-          ...env,
+    const runFanIn = ({
+      deferred = 'true',
+      groups = 'skipped',
+      changes = 'success',
+      trpc = 'skipped',
+      selected = ['web'],
+    }) => {
+      const context = ciJobContext({
+        event: 'merge_group',
+        needsChanges: {
+          static_deferred: deferred,
+          [`${fanIn}_groups`]: JSON.stringify(selected),
+          [`${fanIn}_groups_non_trpc`]: JSON.stringify(selected.filter(group => group !== 'trpc')),
         },
-      }).status;
+      });
+      context.needs[groupsJob] = { result: groups };
+      context.needs['trpc-checks'] = { result: trpc };
+      const env = { PATH: process.env.PATH };
+      for (const [name, expression] of Object.entries(check.env)) {
+        env[name] =
+          expression === '${{ toJSON(needs.*.result) }}'
+            ? JSON.stringify([changes, groups, trpc])
+            : renderGha(expression, context);
+      }
+      return spawnSync('bash', ['-ec', check.run], { env }).status;
+    };
     assert.equal(runFanIn({}), 0, `${fanIn}: deferred groups pass`);
-    assert.equal(runFanIn({ TRPC_SELECTED: 'true' }), 1, `${fanIn}: selected trpc cannot defer`);
-    assert.equal(runFanIn({ TRPC_SELECTED: 'true', TRPC_RESULT: 'success' }), 0);
-    assert.equal(
-      runFanIn({
-        STATIC_DEFERRED: 'false',
-        GROUPS_RESULT: 'success',
-        RESULTS: '{"changes":"success","groups":"success"}',
-      }),
-      0,
-      `${fanIn}: ran groups pass`
-    );
-    assert.equal(
-      runFanIn({ STATIC_DEFERRED: 'false' }),
-      1,
-      `${fanIn}: skipped selected groups fail when not deferred`
-    );
-    assert.equal(runFanIn({ STATIC_DEFERRED: '' }), 1, `${fanIn}: a missing decision fails`);
-    assert.equal(
-      runFanIn({ RESULTS: '{"changes":"success","groups":"failure"}' }),
-      1,
-      `${fanIn}: a failed group fails even when deferred`
-    );
-    assert.equal(
-      runFanIn({ RESULTS: '{"changes":"failure"}' }),
-      1,
-      `${fanIn}: a failed changes job fails`
-    );
+    assert.equal(runFanIn({ selected: ['trpc'] }), 1, `${fanIn}: selected trpc cannot defer`);
+    assert.equal(runFanIn({ selected: ['trpc'], trpc: 'success' }), 0);
+    assert.equal(runFanIn({ deferred: 'false', selected: [] }), 0, `${fanIn}: empty selection`);
+    assert.equal(runFanIn({ deferred: 'false', groups: 'success' }), 0, `${fanIn}: ran groups pass`);
+    assert.equal(runFanIn({ deferred: 'false' }), 1, `${fanIn}: skipped selected groups fail`);
+    assert.equal(runFanIn({ deferred: '' }), 1, `${fanIn}: a missing decision fails`);
+    assert.equal(runFanIn({ groups: 'failure' }), 1, `${fanIn}: failure overrides deferral`);
+    assert.equal(runFanIn({ groups: 'cancelled' }), 1, `${fanIn}: cancellation overrides deferral`);
+    assert.equal(runFanIn({ changes: 'failure' }), 1, `${fanIn}: a failed changes job fails`);
   }
 });
 

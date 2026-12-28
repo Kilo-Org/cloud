@@ -1418,6 +1418,64 @@ describe('browser-session API', () => {
     expect(sessions.calls).toEqual([]);
   });
 
+  it('lowercases an uppercase organization UUID on token and ticket mints', async () => {
+    const upperOrg = '6B1D2C3E-4F5A-4B6C-8D7E-9F0A1B2C3D4E';
+    const lowerOrg = upperOrg.toLowerCase();
+    const scope = 'git-token-service:bitbucket.repositories.read';
+    const resource = resourceOriginOf(config.environment, 'git-token-service') ?? ISSUER;
+    const mintedAt = Date.now();
+    const sessions = fakeSessions({
+      mint: async input => ({
+        outcome: 'issued',
+        sessionId: SESSION_ID,
+        mintTime: new Date(mintedAt),
+        sessionDeadline: new Date(mintedAt + 60_000),
+        subjectId: SUBJECT,
+        orgId: input.orgId,
+        orgRole: 'member',
+        authTime: new Date(mintedAt),
+        amr: ['oauth'],
+        tokenIds: [crypto.randomUUID()],
+        scopes: [input.scope],
+      }),
+      issueTicket: async () => ({ outcome: 'issued', expiresAt: new Date(mintedAt + 60_000) }),
+    });
+    const web = webDeps(sessions, { now: () => mintedAt });
+    const token = await call(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope,
+          resource,
+          org: upperOrg,
+          include_session_deadline: 'true',
+        })
+      ),
+      web
+    );
+    expect(token.status).toBe(200);
+    const tokenBody = BrowserSessionTokenSchema.parse(await token.json());
+    expect(decodeJwt(tokenBody.access_token).org).toBe(lowerOrg);
+
+    const ticket = await call(
+      formRequest(
+        path('tickets'),
+        await fields('tickets', {
+          scope: 'cloud-agent-next:stream',
+          purpose: 'stream',
+          resource: 'cloud-agent-stream',
+          org: upperOrg,
+        })
+      ),
+      web
+    );
+    expect(ticket.status).toBe(200);
+    expect(sessions.calls).toMatchObject([
+      { method: 'mint', input: { orgId: lowerOrg } },
+      { method: 'issueTicket', input: { orgId: lowerOrg } },
+    ]);
+  });
+
   it('passes the organization and maps a ticket statement’s refusals', async () => {
     const org = '6b1d2c3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e';
     const sessions = fakeSessions({

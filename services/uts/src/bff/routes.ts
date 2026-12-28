@@ -130,7 +130,7 @@ function orgOf(params: Params): { ok: true; orgId: string | null } | { ok: false
   if (param.status === 'absent') return { ok: true, orgId: null };
   if (param.status === 'repeated') return { ok: false };
   const parsed = OrgSchema.safeParse(param.value);
-  return parsed.success ? { ok: true, orgId: parsed.data } : { ok: false };
+  return parsed.success ? { ok: true, orgId: parsed.data.toLowerCase() } : { ok: false };
 }
 
 const InheritedMembershipSchema = z

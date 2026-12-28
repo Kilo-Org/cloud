@@ -731,6 +731,64 @@ describe('the credential hash lookup', () => {
     }
   });
 
+  it('passes the post-store remaining budget to enforce-mode primary email lookup', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const row = patRow('pat-post-store-latency');
+      const primaryEmailLookup = vi.fn(async () => 'alice@corp.example');
+      const result = await lookupPatHash(
+        HASH,
+        async () => {
+          vi.setSystemTime(now + 2000);
+          return row;
+        },
+        4,
+        lookupLimiter(),
+        now,
+        'target',
+        async () => liveSso(),
+        { personalDomainSsoMode: 'enforce', primaryEmailLookup }
+      );
+      expect(result).toEqual({ status: 'not_found' });
+      expect(primaryEmailLookup).toHaveBeenCalledTimes(1);
+      expect(primaryEmailLookup).toHaveBeenCalledWith(row.accountId, PAT_LOOKUP_DEADLINE_MS - 2000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns retryable unavailable without invoking checkRow when the store exhausts the deadline', async () => {
+    vi.useFakeTimers();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const now = 1_800_000_000_000;
+      vi.setSystemTime(now);
+      const row = patRow('pat-expired-after-store');
+      const primaryEmailLookup = vi.fn(async () => 'alice@corp.example');
+      const result = await lookupPatHash(
+        HASH,
+        async () => {
+          vi.setSystemTime(now + PAT_LOOKUP_DEADLINE_MS);
+          return row;
+        },
+        4,
+        lookupLimiter(),
+        now,
+        'target',
+        async () => liveSso(),
+        { personalDomainSsoMode: 'enforce', primaryEmailLookup }
+      );
+      expect(result).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      expect(primaryEmailLookup).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(JSON.stringify({ event: 'uts.pat_lookup.timed_out' }));
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('clamps the store budget and passes bounded deadlines to the identity store and pg', async () => {
     vi.useFakeTimers();
     try {

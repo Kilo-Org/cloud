@@ -136,8 +136,8 @@ vars:
     targets:
       - github:repo
   KWF_CI_SEED_PUBLISH:
-    description: Publish the pnpm seed to the regional seed buckets after the first manual proof ('0' skips both publish-ci-pnpm-seed jobs; flip to '1' once storage and identity are verified).
-    production: '0'
+    description: Publish the pnpm seed to the regional seed buckets ('0' skips both publish-ci-pnpm-seed jobs; '1' enables the first manual proof and the regular publication).
+    production: '1'
     targets:
       - github:repo
   KWF_IOS_UPLOAD_SERVICE_ACCOUNT:

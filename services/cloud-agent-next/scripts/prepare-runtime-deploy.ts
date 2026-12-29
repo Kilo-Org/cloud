@@ -267,6 +267,7 @@ export async function main(
           try {
             return await probePublication(
               sourceSha,
+              runtimeSourceSha,
               repository,
               token,
               waitedMs,

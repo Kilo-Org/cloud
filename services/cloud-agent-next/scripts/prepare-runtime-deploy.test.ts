@@ -12,7 +12,11 @@ import {
   waitForRuntimePublication,
 } from './prepare-runtime-deploy.js';
 import { runtimeHandoffKey } from './runtime-handoff.js';
-import { publicationFailure, publicationRunTitle } from './runtime-publication-runs.js';
+import {
+  probePublication,
+  publicationFailure,
+  publicationRunTitle,
+} from './runtime-publication-runs.js';
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 
 const { lookup } = vi.hoisted(() => ({
@@ -199,6 +203,17 @@ describe('exact-SHA handoff wait', () => {
     const getBytes = vi.fn(async () => (reads.length > 1 ? reads.shift() : reads[0]) ?? null);
     return { getBytes, putIfAbsent: vi.fn() } satisfies ArtifactObjectStore;
   };
+  const publicationRun = (targetSha: string, status: string, conclusion: string | null) => ({
+    display_title: publicationRunTitle(targetSha),
+    head_branch: 'main',
+    status,
+    conclusion,
+    html_url: 'https://example.invalid/run-' + targetSha,
+  });
+  const pairProbe =
+    (sourceSha: string, runtimeSha: string, request: typeof fetch) =>
+    (waitedMs: number, signal: AbortSignal) =>
+      probePublication(sourceSha, runtimeSha, 'Kilo-Org/cloud', 'token', waitedMs, request, signal);
 
   it('fails on the first probe once the publication can no longer produce a handoff', async () => {
     const store = handoffStore([null]);
@@ -264,22 +279,10 @@ describe('exact-SHA handoff wait', () => {
     const sourceSha = 'f'.repeat(40);
     const runtimeSha = 'd'.repeat(40);
     const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
-    const probe = vi.fn(async elapsed =>
-      publicationFailure(
-        sourceSha,
-        [
-          {
-            display_title: publicationRunTitle(sourceSha),
-            head_branch: 'main',
-            status: 'completed',
-            conclusion: 'success',
-            html_url: 'https://example.invalid/skipped-publication-run',
-          },
-        ],
-        [],
-        elapsed
-      )
-    );
+    const request = vi.fn(async () =>
+      Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] })
+    ) as unknown as typeof fetch;
+    const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
     const store = {
       getBytes: vi.fn(async () => new Uint8Array([1])),
       putIfAbsent: vi.fn(),
@@ -291,6 +294,62 @@ describe('exact-SHA handoff wait', () => {
     expect(Date.now()).toBe(start);
     expect(probe).toHaveBeenCalledTimes(1);
     expect(store.getBytes).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
+  });
+
+  it('waits for an active runtime source publication when SOURCE_SHA publication skipped needed=false', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const completesAt = start + 30_000;
+    const sourceSha = 'f'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
+    const request = vi.fn(async () =>
+      Response.json({
+        workflow_runs: [
+          publicationRun(sourceSha, 'completed', 'success'),
+          publicationRun(
+            runtimeSha,
+            Date.now() < completesAt ? 'in_progress' : 'completed',
+            Date.now() < completesAt ? null : 'success'
+          ),
+        ],
+      })
+    ) as unknown as typeof fetch;
+    const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
+    const store = {
+      getBytes: vi.fn(async () => (Date.now() >= completesAt ? new Uint8Array([1]) : null)),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const wait = waitForRuntimePublication(sourceSha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, runtimeSha, probe, deadline)
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(wait).resolves.toBeUndefined();
+    expect(Date.now()).toBe(completesAt);
+    expect(store.getBytes).toHaveBeenCalledWith(runtimeHandoffKey(runtimeSha));
+  });
+
+  it('fails cleanly when both publications are terminal and the runtime handoff is missing', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const sourceSha = 'f'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const deadline = start + RUNTIME_HANDOFF_WAIT_MS;
+    const request = vi.fn(async () =>
+      Response.json({ workflow_runs: [publicationRun(sourceSha, 'completed', 'success')] })
+    ) as unknown as typeof fetch;
+    const probe = vi.fn(pairProbe(sourceSha, runtimeSha, request));
+    const store = {
+      getBytes: vi.fn(async () => null),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const wait = waitForRuntimePublication(sourceSha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, runtimeSha, probe, deadline)
+    );
+    await expect(wait).rejects.toThrow(
+      `Runtime publication for ${sourceSha} finished without a handoff`
+    );
+    expect(Date.now()).toBe(start);
   });
 
   it('probes the deployed source SHA publication while loading the runtime source handoff', async () => {

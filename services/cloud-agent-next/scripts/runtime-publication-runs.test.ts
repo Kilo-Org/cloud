@@ -18,6 +18,18 @@ const run = (status: string, conclusion: string | null, id = 1): PublicationRun 
   conclusion,
   html_url: 'https://github.com/Kilo-Org/cloud/actions/runs/' + id,
 });
+const runFor = (
+  shaValue: string,
+  status: string,
+  conclusion: string | null,
+  id = 1
+): PublicationRun => ({
+  display_title: publicationRunTitle(shaValue),
+  head_branch: 'main',
+  status,
+  conclusion,
+  html_url: 'https://github.com/Kilo-Org/cloud/actions/runs/' + id,
+});
 const now = Date.parse('2026-11-04T12:00:00Z');
 const ci = (status: string, conclusion: string | null, minutesAgo = 0): CiRun => ({
   status,
@@ -128,6 +140,7 @@ describe('publication probe', () => {
     await expect(
       probePublication(
         sha,
+        sha,
         'Kilo-Org/cloud',
         'token',
         30 * 60_000,
@@ -152,7 +165,7 @@ describe('publication probe', () => {
       ci: [],
     });
     await expect(
-      probePublication(sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
+      probePublication(sha, sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
     ).resolves.toBeNull();
     expect(request).toHaveBeenCalledTimes(1);
   });
@@ -160,9 +173,73 @@ describe('publication probe', () => {
   it('does not read CI once a publication attempt exists', async () => {
     const request = github({ publication: [run('completed', 'failure', 3)], ci: [] });
     await expect(
-      probePublication(sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
+      probePublication(sha, sha, 'Kilo-Org/cloud', 'token', 0, request as unknown as typeof fetch)
     ).resolves.toContain('finished without a handoff');
     expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps waiting while the runtime source publication is active after the deployed SHA finished', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const request = vi.fn(async () =>
+      Response.json({
+        workflow_runs: [
+          runFor(sourceSha, 'completed', 'success', 1),
+          runFor(runtimeSha, 'in_progress', null, 2),
+        ],
+      })
+    );
+    await expect(
+      probePublication(
+        sourceSha,
+        runtimeSha,
+        'Kilo-Org/cloud',
+        'token',
+        0,
+        request as unknown as typeof fetch
+      )
+    ).resolves.toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails after both SHAs are terminal and the deployed SHA completed without a handoff', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const request = vi.fn(async () =>
+      Response.json({
+        workflow_runs: [runFor(sourceSha, 'completed', 'success', 1)],
+      })
+    );
+    const failure = await probePublication(
+      sourceSha,
+      runtimeSha,
+      'Kilo-Org/cloud',
+      'token',
+      0,
+      request as unknown as typeof fetch
+    );
+    expect(failure).toContain('finished without a handoff');
+    expect(failure).toContain(sourceSha);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps waiting while the runtime source publication is active even if the deployed SHA has no run', async () => {
+    const sourceSha = 'c'.repeat(40);
+    const runtimeSha = 'd'.repeat(40);
+    const request = vi.fn(async () =>
+      Response.json({ workflow_runs: [runFor(runtimeSha, 'queued', null, 2)] })
+    );
+    await expect(
+      probePublication(
+        sourceSha,
+        runtimeSha,
+        'Kilo-Org/cloud',
+        'token',
+        0,
+        request as unknown as typeof fetch
+      )
+    ).resolves.toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });
 

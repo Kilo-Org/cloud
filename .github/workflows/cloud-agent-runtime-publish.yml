@@ -89,8 +89,8 @@ jobs:
           key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
           lookup-only: true
       # The catalog at the source SHA owns enablement: only downloaded targets need a release.
-      # An exact published marker, or a last published run matching the resolved runtime source
-      # SHA, skips publication (zero STS mint); anything else fails closed to a full publication.
+      # An exact published-runtime cache marker skips publication (zero STS mint); any cache
+      # miss or unprovable marker check fails closed to an idempotent full publication.
       - name: Check catalog and runtime input changes
         id: catalog
         if: github.event_name == 'workflow_run'

@@ -149,19 +149,31 @@ export function publicationFailure(
   return `No runtime publication run for ${sourceSha} started within ${NO_RUN_GRACE_MS / 60_000} minutes of its CI succeeding. ${retry}`;
 }
 
-/** Read run state for the SHA. CI is read only while no publication attempt exists. */
+/**
+ * Read run state for the deployed source SHA and its resolved runtime source SHA. An active
+ * publication for either SHA keeps waiting; a completed publication run for the source SHA only
+ * fails the wait once neither SHA has an active run (the caller rechecks the durable R2 handoff
+ * before treating that failure as terminal). CI is read only while the source SHA has no
+ * publication attempt.
+ */
 export async function probePublication(
   sourceSha: string,
+  runtimeSourceSha: string,
   repository: string,
   token: string,
   waitedMs: number,
   request: typeof fetch = fetch,
   signal?: AbortSignal
 ): Promise<string | null> {
-  const runs = await readPublicationRuns(sourceSha, repository, token, request, signal);
-  const ciRuns =
-    publicationAttempts(runs).length > 0
-      ? []
-      : await readCiRuns(sourceSha, repository, token, request, signal);
-  return publicationFailure(sourceSha, runs, ciRuns, waitedMs);
+  const sourceRuns = await readPublicationRuns(sourceSha, repository, token, request, signal);
+  const sourceAttempts = publicationAttempts(sourceRuns);
+  if (sourceAttempts.some(run => run.status !== 'completed')) return null;
+  const runtimeRuns =
+    runtimeSourceSha === sourceSha
+      ? sourceRuns
+      : await readPublicationRuns(runtimeSourceSha, repository, token, request, signal);
+  if (publicationAttempts(runtimeRuns).some(run => run.status !== 'completed')) return null;
+  if (sourceAttempts.length > 0) return publicationFailure(sourceSha, sourceRuns, [], waitedMs);
+  const ciRuns = await readCiRuns(sourceSha, repository, token, request, signal);
+  return publicationFailure(sourceSha, sourceRuns, ciRuns, waitedMs);
 }

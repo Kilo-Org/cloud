@@ -658,6 +658,7 @@ describe('Analytics Engine data plane', () => {
       expect(first.body).toMatchObject({ status: 'ok', durationMs: 500 });
       const second = await run();
       expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ status: 'ok', durationMs: 0 });
     } finally {
       nowSpy.mockRestore();
     }
@@ -666,6 +667,68 @@ describe('Analytics Engine data plane', () => {
       .filter(event => event.type === 'ai.kilo.internal_read_proxy.query.executed')
       .map(event => event.data.attributes.durationMs);
     expect(durations).toEqual([500, 0]);
+  });
+
+  it('reports each coalesced request duration in its own response body', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let releaseFetch!: () => void;
+    const fetchGate = new Promise<void>(resolve => {
+      releaseFetch = resolve;
+    });
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve;
+    });
+    fetchImpl.mockImplementation(async () => {
+      markFetchStarted();
+      await fetchGate;
+      return Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      });
+    });
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      const executeFlightSpy = vi.spyOn(AnalyticsEngineResultCache.prototype, 'executeFlight');
+      const run = async () => {
+        const response = await post(
+          INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+          { sql: VALID_SQL },
+          fetchImpl,
+          minted.token,
+          undefined,
+          minted.subject
+        );
+        const text = await response.text();
+        return {
+          status: response.status,
+          body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+        };
+      };
+      const firstPromise = run();
+      await fetchStarted;
+      clock += 300;
+      const secondPromise = run();
+      for (let attempt = 0; attempt < 100 && executeFlightSpy.mock.calls.length < 2; attempt += 1) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(executeFlightSpy.mock.calls).toHaveLength(2);
+      clock += 200;
+      releaseFetch();
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ status: 'ok', durationMs: 500 });
+      expect(second.status).toBe(200);
+      expect(second.body).toMatchObject({ status: 'ok', durationMs: 200 });
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('keeps a streamed response read alive while a longer-deadline waiter remains', async () => {
@@ -1384,6 +1447,53 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     }
   });
 
+  it('detects top-level OR after qualified identifiers named case or end', () => {
+    const sql =
+      "SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS `case`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old' LIMIT 5";
+    expect(apply(sql)).toBe(
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN (SELECT 'x' AS \`case\`) AS x ON 1 = 1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND (a.timestamp >= NOW() AND x.case = 'x' OR a.blob1 = 'old') LIMIT 5`
+    );
+
+    const withEnd =
+      "SELECT a.blob1 FROM o11y_api_metrics AS a WHERE CASE WHEN a.end = 'x' AND a.timestamp >= NOW() THEN 1 ELSE 0 END = 1 LIMIT 5";
+    expect(apply(withEnd)).toContain(`WHERE ${TIMESTAMP_PREDICATE} AND (`);
+  });
+
+  it('does not accept a timestamp-derived SELECT alias as an independent lower bound', () => {
+    const sql = 'SELECT timestamp AS ts FROM o11y_api_metrics WHERE timestamp >= ts LIMIT 5';
+    expect(apply(sql)).toBe(
+      `SELECT timestamp AS ts FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= ts) LIMIT 5`
+    );
+
+    const chained =
+      'SELECT timestamp AS ts AS later FROM o11y_api_metrics WHERE timestamp >= later LIMIT 5';
+    expect(apply(chained)).toBe(
+      `SELECT timestamp AS ts AS later FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (timestamp >= later) LIMIT 5`
+    );
+
+    const unrelated = 'SELECT blob1 AS ts FROM o11y_api_metrics WHERE timestamp >= ts LIMIT 5';
+    expect(apply(unrelated)).toBe(unrelated);
+  });
+
+  it('bounds WHERE before QUALIFY and WINDOW clauses', () => {
+    const qualify =
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'x' QUALIFY row_number() OVER () = 1 LIMIT 5";
+    expect(apply(qualify)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (blob1 = 'x') QUALIFY row_number() OVER () = 1 LIMIT 5`
+    );
+
+    const window =
+      "SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'x' WINDOW w AS (PARTITION BY blob1) LIMIT 5";
+    const expectedWindow = `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (blob1 = 'x') WINDOW w AS (PARTITION BY blob1) LIMIT 5`;
+    expect(apply(window)).toBe(expectedWindow);
+
+    const windowOnly =
+      'SELECT blob1 FROM o11y_api_metrics WINDOW w AS (PARTITION BY blob1) LIMIT 5';
+    expect(apply(windowOnly)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} WINDOW w AS (PARTITION BY blob1) LIMIT 5`
+    );
+  });
+
   it('keeps explicit lower bounds and flipped or BETWEEN forms without rewriting', () => {
     const cases = [
       "SELECT blob1 FROM o11y_api_metrics WHERE timestamp >= NOW() - INTERVAL '30' DAY LIMIT 5",
@@ -1612,6 +1722,44 @@ describe('Analytics Engine result cache', () => {
       release(output);
       expect((await longWaiter).status).toBe('ok');
       expect(signal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a shared flight lifetime relative to its start across joiners', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new AnalyticsEngineResultCache();
+      let signal: AbortSignal | undefined;
+      const run = vi.fn((flightSignal: AbortSignal) => {
+        signal = flightSignal;
+        return new Promise<ReturnType<typeof okOutput>>(() => {});
+      });
+      const startedAt = Date.now();
+      const first = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 1_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      const second = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 50_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(29_000);
+      const third = cache.executeFlight(
+        'key',
+        { ttlMs: 1_000, deadlineMs: startedAt + 80_000, startedAt },
+        run
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(signal?.aborted).toBe(true);
+      expect((await first).status).toBe('timeout');
+      expect((await second).status).toBe('timeout');
+      expect((await third).status).toBe('timeout');
+      expect(run).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

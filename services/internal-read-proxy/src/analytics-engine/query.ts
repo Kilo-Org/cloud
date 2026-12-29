@@ -38,6 +38,7 @@ export const AE_CATALOG_CACHE_TTL_MS = 5 * 60_000;
 export const AE_RESULT_CACHE_MAX_ENTRIES = 64;
 export const AE_RESULT_CACHE_MAX_BYTES = 8 * 1024 * 1024;
 export const AE_RESULT_CACHE_MAX_FLIGHTS = 64;
+export const AE_MAX_FLIGHT_LIFETIME_MS = 30_000;
 
 type AeCacheEntry = {
   expiresAtMs: number;
@@ -149,13 +150,18 @@ export class AnalyticsEngineResultCache {
     const existing = this.flights.get(key);
     if (existing !== undefined) {
       if (!existing.settled && !existing.cancelled) {
-        existing.deadlineMs = Math.max(existing.deadlineMs, options.deadlineMs);
-        return await this.attachWaiter(existing, options.deadlineMs);
+        const deadlineMs = Math.min(
+          options.deadlineMs,
+          existing.startedAt + AE_MAX_FLIGHT_LIFETIME_MS
+        );
+        existing.deadlineMs = Math.max(existing.deadlineMs, deadlineMs);
+        return await this.attachWaiter(existing, deadlineMs);
       }
       if (this.flights.get(key) === existing) this.flights.delete(key);
     }
     const now = Date.now();
-    if (options.deadlineMs <= now) return encodeRouteOutput({ status: 'timeout' });
+    const deadlineMs = Math.min(options.deadlineMs, options.startedAt + AE_MAX_FLIGHT_LIFETIME_MS);
+    if (deadlineMs <= now) return encodeRouteOutput({ status: 'timeout' });
     if (this.flights.size >= this.maxFlights) {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
@@ -163,7 +169,7 @@ export class AnalyticsEngineResultCache {
       key,
       generation: this.generation,
       controller: new AbortController(),
-      deadlineMs: options.deadlineMs,
+      deadlineMs,
       startedAt: options.startedAt,
       ttlMs: options.ttlMs,
       waiters: new Set(),
@@ -171,7 +177,7 @@ export class AnalyticsEngineResultCache {
       cancelled: false,
     };
     this.flights.set(key, flight);
-    const waiter = this.attachWaiter(flight, options.deadlineMs);
+    const waiter = this.attachWaiter(flight, deadlineMs);
     void Promise.resolve()
       .then(() => run(flight.controller.signal, () => flight.deadlineMs))
       .then(
@@ -345,12 +351,57 @@ function logQueryFailure(
   console.error(JSON.stringify(record));
 }
 
+const DURATION_MARKER = encoder.encode('"durationMs":');
+
+function withBodyDuration(encodedBody: Uint8Array, durationMs: number): Uint8Array {
+  const last = encodedBody.byteLength - 1;
+  if (last < 0 || encodedBody[last] !== 0x7d) return encodedBody;
+  let markerStart = -1;
+  outer: for (let i = last - DURATION_MARKER.byteLength; i >= 0; i -= 1) {
+    for (let j = 0; j < DURATION_MARKER.byteLength; j += 1) {
+      if (encodedBody[i + j] !== DURATION_MARKER[j]) continue outer;
+    }
+    markerStart = i;
+    break;
+  }
+  if (markerStart < 0) return encodedBody;
+  const digitsLength = last - (markerStart + DURATION_MARKER.byteLength);
+  if (digitsLength <= 0) return encodedBody;
+  const digitsStart = markerStart + DURATION_MARKER.byteLength;
+  for (let i = digitsStart; i < last; i += 1) {
+    const code = encodedBody[i];
+    if (code < 0x30 || code > 0x39) return encodedBody;
+  }
+  const durationText = String(durationMs);
+  if (durationText.length === digitsLength) {
+    let unchanged = true;
+    for (let i = 0; i < durationText.length; i += 1) {
+      if (encodedBody[digitsStart + i] !== durationText.charCodeAt(i)) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return encodedBody;
+  }
+  const digits = encoder.encode(durationText);
+  const rewritten = new Uint8Array(encodedBody.byteLength - digitsLength + digits.byteLength);
+  rewritten.set(encodedBody.subarray(0, digitsStart), 0);
+  rewritten.set(digits, digitsStart);
+  rewritten.set(encodedBody.subarray(last), digitsStart + digits.byteLength);
+  return rewritten;
+}
+
 function withElapsedDuration(
   output: RouteExecutionOutput,
   startedAt: number
 ): RouteExecutionOutput {
   if (output.status !== 'ok') return output;
-  return { ...output, durationMs: Math.max(0, Date.now() - startedAt) };
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  return {
+    ...output,
+    durationMs,
+    encodedBody: withBodyDuration(output.encodedBody, durationMs),
+  };
 }
 
 async function executeQuery(

@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires -- @swc/jest does not hoist jest.mock above imports, so the mocked page is required after the mocks register. */
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
-import React, { createElement, type ComponentType } from 'react';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement, type ComponentType } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { QueryClient as QueryClientClass } from '@tanstack/react-query';
 import type { CreditCampaign } from '@kilocode/db/schema';
@@ -25,13 +27,25 @@ const { QueryClient } = jest.requireActual<{ QueryClient: typeof QueryClientClas
 
 let mockQueryClient: InstanceType<typeof QueryClient>;
 const mockMutations: Record<string, MutationOptions> = {};
+const mockSwitchProps: Array<{
+  checked: boolean;
+  disabled: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}> = [];
 const mockToastSuccess = jest.fn();
 const mockToastError = jest.fn();
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: () => ({ data: undefined, isLoading: false }),
+  useQuery: (options?: { queryKey?: readonly unknown[] }) => ({
+    data: options?.queryKey ? mockQueryClient.getQueryData(options.queryKey) : undefined,
+    isLoading: false,
+  }),
   useQueryClient: () => mockQueryClient,
-  useMutation: (options: MutationOptions) => options,
+  useMutation: (options: MutationOptions) => ({
+    ...options,
+    isPending: false,
+    mutate: () => {},
+  }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -99,23 +113,48 @@ jest.mock('@/app/admin/components/CreditManagementAccessOverlay', () => ({
   CreditManagementAccessOverlay: () => null,
 }));
 jest.mock('./CampaignForm', () => ({ __esModule: true, default: () => null }));
-jest.mock('@/components/ui/card', () => ({
-  Card: () => null,
-  CardContent: () => null,
-  CardDescription: () => null,
-  CardHeader: () => null,
-  CardTitle: () => null,
+jest.mock('@/components/ui/card', () => {
+  const Passthrough = ({ children }: { children?: unknown }) => children ?? null;
+  return {
+    Card: Passthrough,
+    CardContent: Passthrough,
+    CardDescription: Passthrough,
+    CardHeader: Passthrough,
+    CardTitle: Passthrough,
+  };
+});
+jest.mock('@/components/ui/button', () => ({
+  Button: ({ children }: { children?: unknown }) => children ?? null,
 }));
-jest.mock('@/components/ui/button', () => ({ Button: () => null }));
-jest.mock('@/components/ui/table', () => ({
-  Table: () => null,
-  TableBody: () => null,
-  TableCell: () => null,
-  TableHead: () => null,
-  TableHeader: () => null,
-  TableRow: () => null,
+jest.mock('@/components/ui/table', () => {
+  const Passthrough = ({ children }: { children?: unknown }) => children ?? null;
+  return {
+    Table: Passthrough,
+    TableBody: Passthrough,
+    TableCell: Passthrough,
+    TableHead: Passthrough,
+    TableHeader: Passthrough,
+    TableRow: Passthrough,
+  };
+});
+jest.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    checked,
+    disabled,
+    onCheckedChange,
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+  }) => {
+    mockSwitchProps.push({
+      checked: Boolean(checked),
+      disabled: Boolean(disabled),
+      onCheckedChange,
+    });
+    return null;
+  },
 }));
-jest.mock('@/components/ui/switch', () => ({ Switch: () => null }));
 jest.mock('lucide-react', () => ({
   Plus: () => null,
   X: () => null,
@@ -174,6 +213,70 @@ function renderPage() {
   renderToStaticMarkup(createElement(CreditCampaignsPage));
 }
 
+type LinkedomModule = {
+  parseHTML: (html: string) => { window: Record<string, any>; document: Document };
+};
+
+function installDom(): { container: HTMLElement; cleanup: () => void } {
+  const requireFromHere = createRequire(__filename);
+  let linkedom: LinkedomModule;
+  try {
+    linkedom = requireFromHere('linkedom') as LinkedomModule;
+  } catch {
+    linkedom = requireFromHere(
+      '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
+    ) as LinkedomModule;
+  }
+
+  const { window, document } = linkedom.parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const installed = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Text: window.Text,
+    Comment: window.Comment,
+    DocumentFragment: window.DocumentFragment,
+    Document: window.Document,
+    SVGElement: window.SVGElement,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    navigator: window.navigator,
+    requestAnimationFrame: (callback: FrameRequestCallback) =>
+      setTimeout(() => callback(Date.now()), 0),
+    cancelAnimationFrame: (id: number) => clearTimeout(id),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(installed).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, installed);
+
+  const container = document.getElementById('root');
+  if (!container) throw new Error('linkedom root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => {
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    },
+  };
+}
+
+let mounted: { root?: Root; cleanup: () => void } | undefined;
+
+afterEach(() => {
+  if (mounted?.root) act(() => mounted?.root?.unmount());
+  mounted?.cleanup();
+  mounted = undefined;
+  mockSwitchProps.length = 0;
+});
+
 describe('CreditCampaignsPage mutation cache patching', () => {
   let invalidateSpy: ReturnType<typeof jest.spyOn>;
 
@@ -182,6 +285,7 @@ describe('CreditCampaignsPage mutation cache patching', () => {
     for (const key of Object.keys(mockMutations)) delete mockMutations[key];
     mockToastSuccess.mockClear();
     mockToastError.mockClear();
+    mockSwitchProps.length = 0;
     invalidateSpy = jest.spyOn(mockQueryClient, 'invalidateQueries');
     renderPage();
   });
@@ -359,6 +463,31 @@ describe('CreditCampaignsPage mutation cache patching', () => {
   });
 
   it('clears togglingId on setActive settle', () => {
-    expect(mockMutations.setActive.onSettled?.()).toBeUndefined();
+    const dom = installDom();
+    const entry: { root?: Root; cleanup: () => void } = { cleanup: dom.cleanup };
+    mounted = entry;
+    mockQueryClient.setQueryData(LIST_KEY, [makeListRow(makeCampaign({ id: 1, active: true }))]);
+
+    act(() => {
+      entry.root = createRoot(dom.container);
+      entry.root.render(createElement(CreditCampaignsPage));
+    });
+    expect(mockSwitchProps.at(-1)).toMatchObject({ checked: true, disabled: false });
+
+    const toggle = mockSwitchProps.at(-1)?.onCheckedChange;
+    expect(toggle).toBeDefined();
+    act(() => toggle?.(false));
+    expect(mockSwitchProps.at(-1)).toMatchObject({ disabled: true });
+
+    act(() => {
+      mockMutations.setActive.onSuccess?.(makeCampaign({ id: 1, active: false }));
+    });
+    expect(mockQueryClient.getQueryData<CampaignListRow[]>(LIST_KEY)?.[0]?.active).toBe(false);
+    expect(mockSwitchProps.at(-1)).toMatchObject({ disabled: true });
+
+    act(() => {
+      mockMutations.setActive.onSettled?.();
+    });
+    expect(mockSwitchProps.at(-1)).toMatchObject({ checked: false, disabled: false });
   });
 });

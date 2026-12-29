@@ -207,8 +207,6 @@ if [ -n "$group" ]; then
       fi
       if affects kilo-extension && ! extension_ci_typechecks; then
         prepare_extension_types
-        # This group runs one compiler, so it can use the CI checker budget
-        # instead of the two-thread cap the multi-workspace groups need.
         pnpm --filter kilo-extension run typecheck
       fi
       ;;

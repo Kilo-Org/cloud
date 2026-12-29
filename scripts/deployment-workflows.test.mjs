@@ -1008,8 +1008,10 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
 });
 
 test('firewall verifier retries bounded setup once before requesting credentials', () => {
-  const { steps, permissions } = workflow('check-vercel-firewall-rules').jobs.verify;
+  const verifyJob = workflow('check-vercel-firewall-rules').jobs.verify;
+  const { steps, permissions } = verifyJob;
   assert.deepEqual(permissions, { contents: 'read', 'id-token': 'write' });
+  assert.equal(verifyJob['timeout-minutes'], 8);
   const checkout = steps.filter(step => step.uses?.includes('/checkout@'));
   const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
   for (const step of checkout) {
@@ -1021,8 +1023,15 @@ test('firewall verifier retries bounded setup once before requesting credentials
     assert.equal(pair.length, 2);
     assert.equal(pair[0].uses, pair[1].uses);
     assert.deepEqual(pair[0].with, pair[1].with);
+    assert.equal(pair[0]['continue-on-error'], true);
     for (const step of pair) assert.equal(step['timeout-minutes'], 1);
   }
+  // Worst passing path (~532s if every retry and request runs to its limit)
+  // exceeds the 480s job limit and then fails closed as cancelled; what must
+  // always fit is the retry itself: two attempts at 60s plus stop grace.
+  const jobSeconds = verifyJob['timeout-minutes'] * 60;
+  const retryWorstSeconds = checkout.reduce((sum, step) => sum + step['timeout-minutes'] * 60 + 10, 0);
+  assert.ok(retryWorstSeconds < jobSeconds, `checkout retry worst case ${retryWorstSeconds}s fits the ${jobSeconds}s job limit`);
   const manifest = steps.find(step => step.env?.SOURCE_SHA);
   const exchange = steps.find(step => step.uses === './.github/actions/vercel-oidc-token');
   const verify = steps.find(step => step.env?.MANIFEST_PATH);

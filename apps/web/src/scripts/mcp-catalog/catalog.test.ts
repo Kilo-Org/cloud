@@ -710,6 +710,37 @@ describe('mcp-catalog catalog', () => {
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
 
+    it('publishes the lightweight organizations.getName query with only an organizationId input', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            kind?: string;
+            summary?: string;
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['organizations.getName'];
+      expect(row).toMatchObject({
+        kind: 'query',
+        summary: "Get an organization's id and name. Use for a lightweight organization lookup.",
+        inputSchema: {
+          properties: {
+            organizationId: {
+              type: 'string',
+              format: 'uuid',
+            },
+          },
+          required: ['organizationId'],
+        },
+        tags: ['organizations', 'getname', 'organizationid'],
+      });
+      expect(Object.keys(row?.inputSchema?.properties ?? {})).toEqual(['organizationId']);
+      expect(row?.searchBlob).toContain('organizations.getName');
+    });
+
     it('publishes the bounded activeSessions.list sessionId contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,

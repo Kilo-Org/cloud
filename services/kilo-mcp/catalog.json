@@ -32240,6 +32240,31 @@
     ],
     "searchBlob": "organizations.getExpiringCredits Get the credits in an organization that have expiration dates, grouped by expiry date with the remaining balance for each date. organizations getexpiringcredits organizationid organizationId"
   },
+  "organizations.getName": {
+    "path": "organizations.getName",
+    "kind": "query",
+    "summary": "Get an organization's id and name. Use for a lightweight organization lookup.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "getname",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.getName Get an organization's id and name. Use for a lightweight organization lookup. organizations getname organizationid organizationId"
+  },
   "organizations.getOnboardingChecklist": {
     "path": "organizations.getOnboardingChecklist",
     "kind": "query",

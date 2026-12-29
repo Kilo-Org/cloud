@@ -98,7 +98,16 @@ function runDriftPlan(tokens) {
       join(bin, 'node'),
       `#!/usr/bin/env bash
 { env; printf '%s\\n' "$@"; } > "$SEEN/\${4//\\//-}"
-printf 'root: %s\\nstate: clean\\ncounts: import=0\\nnot in plan: 1\\nrestapi_object.f: update [etag]\\n' "$4"
+if [[ "$1" == *"inventory.mjs"* ]]; then
+  if [ -z "\${CLOUDFLARE_API_TOKEN:-}" ]; then
+    printf 'inventory d1 unchecked error=missing_token\\ninventory kv unchecked error=missing_token\\ninventory r2 unchecked error=missing_token\\ninventory queues unchecked error=missing_token\\ninventory hyperdrive unchecked error=missing_token\\ninventory r2-retention unchecked error=missing_token\\n'
+  else
+    printf 'inventory d1 clean undeclared=0\\ninventory kv clean undeclared=0\\ninventory r2 clean undeclared=0\\ninventory queues clean undeclared=0\\ninventory hyperdrive clean undeclared=0\\ninventory r2-retention clean mismatches=0\\n'
+  fi
+  exit \${INVENTORY_CODE:-0}
+else
+  printf 'root: %s\\nstate: clean\\ncounts: import=0\\nnot in plan: 1\\nrestapi_object.f: update [etag]\\n' "$4"
+fi
 `,
       { mode: 0o755 }
     );
@@ -136,6 +145,18 @@ printf 'root: %s\\nstate: clean\\ncounts: import=0\\nnot in plan: 1\\nrestapi_ob
   }
 }
 
+const INV_CLEAN_LINES = [
+  'inventory d1 clean undeclared=0',
+  'inventory kv clean undeclared=0',
+  'inventory r2 clean undeclared=0',
+  'inventory queues clean undeclared=0',
+  'inventory hyperdrive clean undeclared=0',
+  'inventory r2-retention clean mismatches=0',
+];
+const INV_UNCHECKED_LINES = INV_CLEAN_LINES.map(l =>
+  l.replace(/clean (undeclared|mismatches)=0/, 'unchecked error=missing_token')
+);
+
 test('drift plan gives each provider token only to its own root', () => {
   const run = runDriftPlan(TOKENS);
   assert.equal(run.status, 0, run.log);
@@ -150,6 +171,18 @@ test('drift plan gives each provider token only to its own root', () => {
     'infra/gcp clean import=0',
     'infra/vercel clean import=0',
     'infra clean import=0',
+    ...INV_CLEAN_LINES,
+  ]);
+});
+
+test('a non-zero inventory exit fails the job even when all roots are clean', () => {
+  const run = runDriftPlan({ ...TOKENS, INVENTORY_CODE: '2' });
+  assert.equal(run.status, 1, run.log);
+  assert.deepEqual(run.summary, [
+    'infra/gcp clean import=0',
+    'infra/vercel clean import=0',
+    'infra clean import=0',
+    ...INV_CLEAN_LINES,
   ]);
 });
 
@@ -163,12 +196,12 @@ test('a missing provider token leaves only its own root unchecked and fails the 
     assert.equal(run.status, 1);
     assert.equal(run.received[root], 'not planned');
     assert.ok(run.log.includes(`error: ${error}\n`));
-    assert.deepEqual(
-      run.summary,
-      ['infra/gcp', 'infra/vercel', 'infra'].map(name =>
+    assert.deepEqual(run.summary, [
+      ...['infra/gcp', 'infra/vercel', 'infra'].map(name =>
         name === root ? `${name} unchecked -` : `${name} clean import=0`
-      )
-    );
+      ),
+      ...(root === 'infra' ? INV_UNCHECKED_LINES : INV_CLEAN_LINES),
+    ]);
   }
 });
 

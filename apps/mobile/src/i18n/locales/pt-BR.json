@@ -2644,6 +2644,20 @@
       "interrupted": "A resposta anterior foi interrompida.",
       "restarted": "O servidor foi reiniciado enquanto o agente estava trabalhando.",
       "output-limit": "A resposta atingiu o limite de tokens de saída."
+    },
+    "feedback": {
+      "description": "Conte como está sendo sua experiência com o Cloud Agent. O contexto da sua sessão atual será incluído automaticamente.",
+      "placeholder": "O que você está pensando?",
+      "sending": "Enviando…",
+      "rateLimited": "Você enviou um feedback recentemente. Tente novamente mais tarde.",
+      "thankYou": "Agradecemos pelo seu feedback!",
+      "recentHistory": "Seus feedbacks recentes",
+      "historyEmptyTitle": "Nenhum feedback ainda",
+      "historyEmptyDescription": "Os feedbacks que você enviar aparecerão aqui.",
+      "historyErrorTitle": "Não foi possível carregar os feedbacks recentes",
+      "historyErrorDescription": "Tente novamente em instantes.",
+      "sendFailed": "Falha ao enviar o feedback. Tente novamente.",
+      "label": "Feedback da sessão"
     }
   },
   "bootstrap": {

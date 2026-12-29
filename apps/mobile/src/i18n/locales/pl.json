@@ -2678,6 +2678,20 @@
       "interrupted": "Poprzednia odpowiedź została przerwana.",
       "restarted": "Serwer został ponownie uruchomiony, gdy agent pracował.",
       "output-limit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
+    },
+    "feedback": {
+      "description": "Daj nam znać, jak przebiega korzystanie z Cloud Agent. Bieżący kontekst sesji zostanie dołączony automatycznie.",
+      "placeholder": "Co masz na myśli?",
+      "sending": "Wysyłanie…",
+      "rateLimited": "Niedawno przesłano opinię. Spróbuj ponownie później.",
+      "thankYou": "Dziękujemy za opinię!",
+      "recentHistory": "Twoje ostatnie opinie",
+      "historyEmptyTitle": "Brak opinii",
+      "historyEmptyDescription": "Wysyłane opinie pojawią się tutaj.",
+      "historyErrorTitle": "Nie udało się wczytać ostatnich opinii",
+      "historyErrorDescription": "Spróbuj ponownie za chwilę.",
+      "sendFailed": "Nie udało się wysłać opinii. Spróbuj ponownie.",
+      "label": "Opinia o sesji"
     }
   },
   "bootstrap": {

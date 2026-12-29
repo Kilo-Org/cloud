@@ -3118,6 +3118,20 @@
       "interrupted": "A dá ìdáhùn tó ṣáájú náà dúró ní àárín.",
       "restarted": "Sébà náà tún bẹ̀rẹ̀ nígbà tí agent náà ń ṣiṣẹ́.",
       "output-limit": "Ìdáhùn náà dé ààlà tọ́kèn ìjáde."
+    },
+    "feedback": {
+      "description": "Jẹ́ kí a mọ bí ìrírí Cloud Agent rẹ ṣe ń lọ. A ó fi àyíká ìgbà iṣẹ́ rẹ tó wà báyìí kún un ní àdáṣe.",
+      "placeholder": "Kí ló wà lọ́kàn rẹ?",
+      "sending": "Ń ránṣẹ́…",
+      "rateLimited": "O ti fi èsì ránṣẹ́ láìpẹ́ yìí. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i lẹ́yìn náà.",
+      "thankYou": "Ẹ ṣé fún èsì rẹ!",
+      "recentHistory": "Èsì rẹ tó ṣẹ̀ṣẹ̀",
+      "historyEmptyTitle": "Kò tíì sí èsì",
+      "historyEmptyDescription": "Èsì tí o bá ránṣẹ́ yóò farahàn níbí.",
+      "historyErrorTitle": "A kò lè gbé èsì tó ṣẹ̀ṣẹ̀ wọlé",
+      "historyErrorDescription": "Gbìyànjú lẹ́ẹ̀kan sí i lẹ́yìn díẹ̀.",
+      "sendFailed": "Fífi èsì ránṣẹ́ kùnà. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
+      "label": "Èsì ìgbà iṣẹ́"
     }
   },
   "bootstrap": {

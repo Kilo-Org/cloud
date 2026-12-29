@@ -3416,6 +3416,20 @@
       "interrupted": "Cafodd yr ymateb blaenorol ei dorri.",
       "restarted": "Ailgychwynnodd y gweinydd tra oedd yr asiant yn gweithio.",
       "output-limit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn."
+    },
+    "feedback": {
+      "description": "Rhowch wybod i ni sut mae eich profiad Cloud Agent yn mynd. Bydd cyd-destun eich sesiwn gyfredol yn cael ei gynnwys yn awtomatig.",
+      "placeholder": "Beth sydd ar eich meddwl?",
+      "sending": "Yn anfon...",
+      "rateLimited": "Rydych chi wedi cyflwyno adborth yn ddiweddar. Ceisiwch eto yn nes ymlaen.",
+      "thankYou": "Diolch am eich adborth!",
+      "recentHistory": "Eich adborth diweddar",
+      "historyEmptyTitle": "Dim adborth eto",
+      "historyEmptyDescription": "Bydd yr adborth a anfonwch yn ymddangos yma.",
+      "historyErrorTitle": "Methu llwytho adborth diweddar",
+      "historyErrorDescription": "Ceisiwch eto ymhen ychydig.",
+      "sendFailed": "Methu anfon adborth. Ceisiwch eto.",
+      "label": "Adborth sesiwn"
     }
   },
   "bootstrap": {

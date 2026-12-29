@@ -3113,6 +3113,20 @@
       "interrupted": "Respons sebelumnya telah terganggu.",
       "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
       "output-limit": "Respons telah mencapai had token output."
+    },
+    "feedback": {
+      "description": "Beritahu kami bagaimana pengalaman Cloud Agent anda. Konteks sesi semasa anda akan disertakan secara automatik.",
+      "placeholder": "Apa yang anda fikirkan?",
+      "sending": "Menghantar...",
+      "rateLimited": "Anda telah menghantar maklum balas baru-baru ini. Sila cuba semula kemudian.",
+      "thankYou": "Terima kasih atas maklum balas anda!",
+      "recentHistory": "Maklum balas terkini anda",
+      "historyEmptyTitle": "Belum ada maklum balas",
+      "historyEmptyDescription": "Maklum balas yang anda hantar akan dipaparkan di sini.",
+      "historyErrorTitle": "Tidak dapat memuatkan maklum balas terkini",
+      "historyErrorDescription": "Cuba semula sebentar lagi.",
+      "sendFailed": "Gagal menghantar maklum balas. Sila cuba semula.",
+      "label": "Maklum balik sesi"
     }
   },
   "bootstrap": {

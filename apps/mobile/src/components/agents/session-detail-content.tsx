@@ -3188,6 +3188,9 @@ export function SessionDetailContent({
                 anchorMessageId={anchor ?? resumeAnchor}
                 sessionTitle={rename.title}
                 activeSessionType={activeSessionType}
+                model={sessionConfig?.model}
+                repository={sessionConfig?.repository}
+                isStreaming={isStreaming}
                 ownerConnectionId={remoteModelState.ownerConnectionId}
                 modelDisplay={contextModelAndProvider.model}
                 providerDisplay={contextModelAndProvider.provider}

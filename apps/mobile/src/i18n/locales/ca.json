@@ -3230,6 +3230,20 @@
       "interrupted": "La resposta anterior es va interrompre.",
       "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
       "output-limit": "La resposta ha arribat al límit de tokens de sortida."
+    },
+    "feedback": {
+      "description": "Explica'ns com va la teva experiència amb Cloud Agent. El context de la sessió actual s'inclourà automàticament.",
+      "placeholder": "Què tens al cap?",
+      "sending": "S'està enviant...",
+      "rateLimited": "Has enviat comentaris recentment. Torna-ho a provar més tard.",
+      "thankYou": "Gràcies pels teus comentaris!",
+      "recentHistory": "Els teus comentaris recents",
+      "historyEmptyTitle": "Encara no hi ha comentaris",
+      "historyEmptyDescription": "Els comentaris que enviïs apareixeran aquí.",
+      "historyErrorTitle": "No s'han pogut carregar els comentaris recents",
+      "historyErrorDescription": "Torna-ho a provar d'aquí a un moment.",
+      "sendFailed": "No s'ha pogut enviar el comentari. Torna-ho a provar.",
+      "label": "Comentaris de la sessió"
     }
   },
   "bootstrap": {

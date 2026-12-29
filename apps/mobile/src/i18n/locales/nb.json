@@ -3168,6 +3168,20 @@
       "interrupted": "Det forrige svaret ble avbrutt.",
       "restarted": "Serveren ble startet på nytt mens agenten arbeidet.",
       "output-limit": "Svaret nådde grensen for utdatatokens."
+    },
+    "feedback": {
+      "description": "Fortell oss hvordan opplevelsen med Cloud Agent går. Gjeldende øktkontekst tas med automatisk.",
+      "placeholder": "Hva har du på hjertet?",
+      "sending": "Sender…",
+      "rateLimited": "Du sendte tilbakemelding for nylig. Prøv igjen senere.",
+      "thankYou": "Takk for tilbakemeldingen!",
+      "recentHistory": "Dine siste tilbakemeldinger",
+      "historyEmptyTitle": "Ingen tilbakemeldinger ennå",
+      "historyEmptyDescription": "Tilbakemeldinger du sender, vises her.",
+      "historyErrorTitle": "Kunne ikke laste inn nylige tilbakemeldinger",
+      "historyErrorDescription": "Prøv igjen om et øyeblikk.",
+      "sendFailed": "Kunne ikke sende tilbakemeldingen. Prøv igjen.",
+      "label": "Tilbakemelding om økten"
     }
   },
   "bootstrap": {

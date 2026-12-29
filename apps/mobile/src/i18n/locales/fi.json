@@ -3168,6 +3168,20 @@
       "interrupted": "Edellinen vastaus keskeytettiin.",
       "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
       "output-limit": "Vastaus saavutti tulostustokenien rajan."
+    },
+    "feedback": {
+      "description": "Kerro, miten Cloud Agent -kokemuksesi sujuu. Nykyinen istuntokontekstisi sisällytetään automaattisesti.",
+      "placeholder": "Mitä mielessäsi on?",
+      "sending": "Lähetetään…",
+      "rateLimited": "Lähetit palautetta äskettäin. Yritä myöhemmin uudelleen.",
+      "thankYou": "Kiitos palautteestasi!",
+      "recentHistory": "Viimeisimmät palautteesi",
+      "historyEmptyTitle": "Ei vielä palautetta",
+      "historyEmptyDescription": "Lähettämäsi palaute näkyy tässä.",
+      "historyErrorTitle": "Viimeisimpiä palautteita ei voitu ladata",
+      "historyErrorDescription": "Yritä uudelleen hetken kuluttua.",
+      "sendFailed": "Palautteen lähetys epäonnistui. Yritä uudelleen.",
+      "label": "Istunnon palaute"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,20 @@
       "interrupted": "I haukotia te whakautu o mua.",
       "restarted": "I whakaara anō te tūmau i te wā e mahi ana te māngai.",
       "output-limit": "Kua eke te whakautu ki te tepe o ngā tohu whakaputa."
+    },
+    "feedback": {
+      "description": "Whakamōhiotia mai he pēhea tō wheako Cloud Agent. Ka whakaurua aunoa tō horopaki wātū o nāianei.",
+      "placeholder": "He aha tō whakaaro?",
+      "sending": "E tuku ana…",
+      "rateLimited": "Kua tuku urupare koe inātata nei. Tēnā koa, whakamātau anō ā muri ake nei.",
+      "thankYou": "Kia ora mō tō urupare!",
+      "recentHistory": "Ō urupare inā tata nei",
+      "historyEmptyTitle": "Kāore anō he urupare",
+      "historyEmptyDescription": "Ka kitea i konei ngā urupare ka tukuna e koe.",
+      "historyErrorTitle": "Kāore i taea te uta i ngā urupare tata nei",
+      "historyErrorDescription": "Whakamātau anō ā muri tata nei.",
+      "sendFailed": "I rahua te tuku i te urupare. Whakamātau anō.",
+      "label": "Whakahoki kōrero mō te wātū"
     }
   },
   "bootstrap": {

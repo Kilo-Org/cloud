@@ -3292,6 +3292,20 @@
       "interrupted": "Prejšnji odziv je bil prekinjen.",
       "restarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
       "output-limit": "Odziv je dosegel omejitev izhodnih žetonov."
+    },
+    "feedback": {
+      "description": "Povej nam, kako poteka tvoja izkušnja s Cloud Agent. Trenutni kontekst seje bo samodejno vključen.",
+      "placeholder": "Kaj imaš v mislih?",
+      "sending": "Pošiljanje…",
+      "rateLimited": "Pred kratkim si poslal povratne informacije. Poskusi znova pozneje.",
+      "thankYou": "Hvala za tvoje povratne informacije!",
+      "recentHistory": "Tvoje nedavne povratne informacije",
+      "historyEmptyTitle": "Še ni povratnih informacij",
+      "historyEmptyDescription": "Povratne informacije, ki jih pošlješ, se prikažejo tukaj.",
+      "historyErrorTitle": "Nedavnih povratnih informacij ni bilo mogoče naložiti",
+      "historyErrorDescription": "Čez trenutek poskusi znova.",
+      "sendFailed": "Povratnih informacij ni bilo mogoče poslati. Poskusi znova.",
+      "label": "Povratne informacije o seji"
     }
   },
   "bootstrap": {

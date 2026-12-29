@@ -3168,6 +3168,20 @@
       "interrupted": "Jawaabtii hore waa dhexda laga joojiyay.",
       "restarted": "Seerfarku waa dib u bilowday intii wakiilku shaqaynayay.",
       "output-limit": "Jawaabtu waxay gaadhay xadka token-ka soo-saarka."
+    },
+    "feedback": {
+      "description": "Noo sheeg sida waayo-aragnimadaada ee Cloud Agent u socoto. Macluumaadka kalfadhigaaga hadda jira si toos ah ayaa loo dari doonaa.",
+      "placeholder": "Maxaa maskaxdaada ku jira?",
+      "sending": "Waa la dirayaa...",
+      "rateLimited": "Waxaad soo dirtay jawaab celin dhowaan. Fadlan mar kale isku day goor dambe.",
+      "thankYou": "Waad ku mahadsan tahay jawaab celintaada!",
+      "recentHistory": "Jawaab celintaadii ugu dambeysay",
+      "historyEmptyTitle": "Weli ma jiraan jawaab celin",
+      "historyEmptyDescription": "Jawaab celinta aad dirto waxay ka soo muuqataa halkan.",
+      "historyErrorTitle": "Jawaab celintaadii ugu dambeysay lama soo shubi karin",
+      "historyErrorDescription": "Mar kale isku day wax yar ka dib.",
+      "sendFailed": "Jawaab celinta lama diri karin. Fadlan mar kale isku day.",
+      "label": "Jawaab celinta kalfadhiga"
     }
   },
   "bootstrap": {

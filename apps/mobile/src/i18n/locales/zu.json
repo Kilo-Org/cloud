@@ -3168,6 +3168,20 @@
       "interrupted": "Impendulo yangaphambilini yaphazanyiswa.",
       "restarted": "Iseva yaqala kabusha ngenkathi i-agent isebenza.",
       "output-limit": "Impendulo ifinyelele umkhawulo wamathokheni okukhiphayo."
+    },
+    "feedback": {
+      "description": "Sitshele ukuthi isipiliyoni sakho se-Cloud Agent sihamba kanjani. Umongo weseshini yakho yamanje uzofakwa ngokuzenzakalela.",
+      "placeholder": "Ucabangani?",
+      "sending": "Kuyathunyelwa…",
+      "rateLimited": "Uthumele impendulo muva nje. Sicela uzame futhi ngemva kwesikhashana.",
+      "thankYou": "Siyabonga ngempendulo yakho!",
+      "recentHistory": "Impendulo yakho yamuva",
+      "historyEmptyTitle": "Ayikho impendulo okwamanje",
+      "historyEmptyDescription": "Impendulo oyithumelayo ibonakala lapha.",
+      "historyErrorTitle": "Asikwazanga ukulayisha impendulo yamuva",
+      "historyErrorDescription": "Zama futhi ngemva kwesikhashana.",
+      "sendFailed": "Kuhlulekile ukuthumela impendulo. Sicela uzame futhi.",
+      "label": "Impendulo yeseshini"
     }
   },
   "bootstrap": {

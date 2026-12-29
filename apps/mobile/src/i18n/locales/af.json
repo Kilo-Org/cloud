@@ -3168,6 +3168,20 @@
       "interrupted": "Die vorige antwoord is onderbreek.",
       "restarted": "Die bediener het herbegin terwyl die agent besig was.",
       "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
+    },
+    "feedback": {
+      "description": "Laat ons weet hoe dit met jou Cloud Agent-ervaring gaan. Jou huidige sessiekonteks sal outomaties ingesluit word.",
+      "placeholder": "Wat sit op jou gedagtes?",
+      "sending": "Besig om te stuur...",
+      "rateLimited": "Jy het onlangs terugvoer ingedien. Probeer asseblief later weer.",
+      "thankYou": "Dankie vir jou terugvoer!",
+      "recentHistory": "Jou onlangse terugvoer",
+      "historyEmptyTitle": "Nog geen terugvoer nie",
+      "historyEmptyDescription": "Terugvoer wat jy stuur, verskyn hier.",
+      "historyErrorTitle": "Onlangse terugvoer kon nie gelaai word nie",
+      "historyErrorDescription": "Probeer oor 'n oomblik weer.",
+      "sendFailed": "Terugvoer kon nie gestuur word nie. Probeer asseblief weer.",
+      "label": "Sessie-terugvoer"
     }
   },
   "bootstrap": {

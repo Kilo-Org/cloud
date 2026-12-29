@@ -3218,6 +3218,20 @@
       "stepsCount_other": "{{steps}} steps",
       "modelAccessibilityLabel": "{{name}}, {{provider}}, {{steps}}, {{cost}}"
     },
+    "feedback": {
+      "description": "Let us know how your Cloud Agent experience is going. Your current session context will be included automatically.",
+      "placeholder": "What's on your mind?",
+      "sending": "Sending...",
+      "rateLimited": "You submitted feedback recently. Please try again later.",
+      "thankYou": "Thank you for your feedback!",
+      "recentHistory": "Your recent feedback",
+      "historyEmptyTitle": "No feedback yet",
+      "historyEmptyDescription": "Feedback you send appears here.",
+      "historyErrorTitle": "Couldn't load recent feedback",
+      "historyErrorDescription": "Try again in a moment.",
+      "sendFailed": "Failed to send feedback. Please try again.",
+      "label": "Session feedback"
+    },
     "sessionChanges": {
       "viewChanges": "View changes",
       "asOf": "As of {{time}}",

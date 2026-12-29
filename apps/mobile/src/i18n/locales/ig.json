@@ -3115,6 +3115,20 @@
       "interrupted": "Akwụsịrị nzaghachi gara aga.",
       "restarted": "Sava ahụ maliteghachiri mgbe onye nnọchite ahụ na-arụ ọrụ.",
       "output-limit": "Nzaghachi ahụ ruru oke token mmepụta."
+    },
+    "feedback": {
+      "description": "Mee ka anyị mara otú ahụmịhe Cloud Agent gị si aga. A ga-agụnye ọnọdụ nnọkọ gị ugbu a na-akpaghị aka.",
+      "placeholder": "Gịnị na-eche gị n'uche?",
+      "sending": "Na-eziga…",
+      "rateLimited": "I nyefere nzaghachi n'oge na-adịbeghị anya. Biko nwaa ọzọ ma emesịa.",
+      "thankYou": "Daalụ maka nzaghachi gị!",
+      "recentHistory": "Nzaghachi gị ndị na-adịbeghị anya",
+      "historyEmptyTitle": "Nzaghachi adịbeghị",
+      "historyEmptyDescription": "Nzaghachi ị na-eziga na-apụta ebe a.",
+      "historyErrorTitle": "Enweghị ike ibudata nzaghachi ndị na-adịbeghị anya",
+      "historyErrorDescription": "Nwaa ọzọ n'obere oge.",
+      "sendFailed": "Enweghị ike iziga nzaghachi. Biko nwaa ọzọ.",
+      "label": "Ntugharị uche nnọkọ"
     }
   },
   "bootstrap": {

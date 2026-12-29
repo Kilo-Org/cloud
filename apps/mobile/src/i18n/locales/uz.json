@@ -3168,6 +3168,20 @@
       "interrupted": "Oldingi javob to'xtatildi.",
       "restarted": "Agent ishlayotgan paytda server qayta ishga tushdi.",
       "output-limit": "Javob chiqish tokenlari chegarasiga yetdi."
+    },
+    "feedback": {
+      "description": "Cloud Agent bilan tajribangiz qanday ketayotganini bizga bildiring. Joriy sessiya kontekstingiz avtomatik ravishda qo'shiladi.",
+      "placeholder": "Nima haqida o'ylayapsiz?",
+      "sending": "Yuborilmoqda…",
+      "rateLimited": "Siz yaqinda fikr-mulohaza yubordingiz. Iltimos, keyinroq qayta urinib ko'ring.",
+      "thankYou": "Fikringiz uchun rahmat!",
+      "recentHistory": "So'nggi fikrlaringiz",
+      "historyEmptyTitle": "Hali fikrlar yo'q",
+      "historyEmptyDescription": "Yuborgan fikrlaringiz shu yerda ko'rinadi.",
+      "historyErrorTitle": "So'nggi fikrlarni yuklab bo'lmadi",
+      "historyErrorDescription": "Birozdan keyin qayta urinib ko'ring.",
+      "sendFailed": "Fikrni yuborib bo'lmadi. Qayta urinib ko'ring.",
+      "label": "Sessiya fikr-mulohazasi"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,20 @@
       "interrupted": "Përgjigja e mëparshme u ndërpre.",
       "restarted": "Serveri u rinis ndërsa agjenti ishte duke punuar.",
       "output-limit": "Përgjigja arriti kufirin e tokenëve të daljes."
+    },
+    "feedback": {
+      "description": "Na trego si po shkon përvoja jote me Cloud Agent. Konteksti i seancës tënde aktuale do të përfshihet automatikisht.",
+      "placeholder": "Çfarë ke në mendje?",
+      "sending": "Duke dërguar…",
+      "rateLimited": "Ke dërguar komente kohët e fundit. Provo përsëri më vonë.",
+      "thankYou": "Faleminderit për komentet e tua!",
+      "recentHistory": "Komentet e tua të fundit",
+      "historyEmptyTitle": "Ende nuk ka komente",
+      "historyEmptyDescription": "Komentet që dërgon shfaqen këtu.",
+      "historyErrorTitle": "Nuk u ngarkuan komentet e fundit",
+      "historyErrorDescription": "Provo përsëri pas pak.",
+      "sendFailed": "Dështoi dërgimi i komenteve. Provo përsëri.",
+      "label": "Komente për seancën"
     }
   },
   "bootstrap": {

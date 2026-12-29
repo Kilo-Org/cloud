@@ -2573,6 +2573,20 @@
       "interrupted": "先前的回應已中斷。",
       "restarted": "代理程式運作期間伺服器已重新啟動。",
       "output-limit": "回應已達到輸出 token 上限。"
+    },
+    "feedback": {
+      "description": "告訴我們你的 Cloud Agent 使用體驗如何。你目前的工作階段內容會自動一併傳送。",
+      "placeholder": "有什麼想法？",
+      "sending": "傳送中…",
+      "rateLimited": "您最近已提交意見回饋，請稍後再試。",
+      "thankYou": "感謝你的回饋！",
+      "recentHistory": "你最近的回饋",
+      "historyEmptyTitle": "尚無回饋",
+      "historyEmptyDescription": "你傳送的回饋會顯示在這裡。",
+      "historyErrorTitle": "無法載入最近的回饋",
+      "historyErrorDescription": "請稍後再試一次。",
+      "sendFailed": "無法傳送回饋。請再試一次。",
+      "label": "工作階段意見反應"
     }
   },
   "bootstrap": {

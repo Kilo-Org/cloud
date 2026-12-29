@@ -2574,6 +2574,20 @@
       "interrupted": "Respons sebelumnya terputus.",
       "restarted": "Server dimulai ulang saat agen sedang bekerja.",
       "output-limit": "Respons mencapai batas token keluaran."
+    },
+    "feedback": {
+      "description": "Beri tahu kami bagaimana pengalaman Anda menggunakan Cloud Agent. Konteks sesi Anda saat ini akan disertakan secara otomatis.",
+      "placeholder": "Apa yang Anda pikirkan?",
+      "sending": "Mengirim…",
+      "rateLimited": "Anda baru-baru ini mengirimkan masukan. Silakan coba lagi nanti.",
+      "thankYou": "Terima kasih atas masukan Anda!",
+      "recentHistory": "Masukan terbaru Anda",
+      "historyEmptyTitle": "Belum ada masukan",
+      "historyEmptyDescription": "Masukan yang Anda kirim akan muncul di sini.",
+      "historyErrorTitle": "Tidak dapat memuat masukan terbaru",
+      "historyErrorDescription": "Coba lagi sebentar lagi.",
+      "sendFailed": "Gagal mengirim masukan. Silakan coba lagi.",
+      "label": "Masukan sesi"
     }
   },
   "bootstrap": {

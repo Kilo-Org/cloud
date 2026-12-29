@@ -3168,6 +3168,20 @@
       "interrupted": "Jibu lililotangulia lilikatika.",
       "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
       "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
+    },
+    "feedback": {
+      "description": "Tujulishe uzoefu wako wa Cloud Agent unaendelea vipi. Muktadha wa kikao chako cha sasa utajumuishwa kiotomatiki.",
+      "placeholder": "Unawaza nini?",
+      "sending": "Inatuma...",
+      "rateLimited": "Umetuma maoni hivi karibuni. Tafadhali jaribu tena baadaye.",
+      "thankYou": "Asante kwa maoni yako!",
+      "recentHistory": "Maoni yako ya hivi karibuni",
+      "historyEmptyTitle": "Bado hakuna maoni",
+      "historyEmptyDescription": "Maoni unayotuma yanaonekana hapa.",
+      "historyErrorTitle": "Imeshindikana kupakia maoni ya hivi karibuni",
+      "historyErrorDescription": "Jaribu tena baada ya muda mfupi.",
+      "sendFailed": "Imeshindikana kutuma maoni. Tafadhali jaribu tena.",
+      "label": "Maoni ya kikao"
     }
   },
   "bootstrap": {

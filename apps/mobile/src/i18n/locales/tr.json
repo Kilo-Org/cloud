@@ -2606,6 +2606,20 @@
       "interrupted": "Önceki yanıt kesintiye uğradı.",
       "restarted": "Aracı çalışırken sunucu yeniden başlatıldı.",
       "output-limit": "Yanıt, çıktı token sınırına ulaştı."
+    },
+    "feedback": {
+      "description": "Cloud Agent deneyiminizin nasıl gittiğini bize bildirin. Geçerli oturum bağlamınız otomatik olarak eklenecek.",
+      "placeholder": "Aklında ne var?",
+      "sending": "Gönderiliyor…",
+      "rateLimited": "Yakın zamanda geri bildirim gönderdin. Lütfen daha sonra tekrar dene.",
+      "thankYou": "Geri bildirimin için teşekkürler!",
+      "recentHistory": "Son geri bildirimlerin",
+      "historyEmptyTitle": "Henüz geri bildirim yok",
+      "historyEmptyDescription": "Gönderdiğin geri bildirimler burada görünür.",
+      "historyErrorTitle": "Son geri bildirimler yüklenemedi",
+      "historyErrorDescription": "Birazdan tekrar dene.",
+      "sendFailed": "Geri bildirim gönderilemedi. Lütfen tekrar dene.",
+      "label": "Oturum geri bildirimi"
     }
   },
   "bootstrap": {

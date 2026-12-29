@@ -3168,6 +3168,20 @@
       "interrupted": "Repons anvan an te entèwonpi.",
       "restarted": "Sèvè a te rekòmanse pandan ajan an t ap travay.",
       "output-limit": "Repons lan te rive nan limit token nan sorti a."
+    },
+    "feedback": {
+      "description": "Fè nou konnen kijan eksperyans Cloud Agent ou a ap pase. Kontèks sesyon aktyèl ou a ap enkli otomatikman.",
+      "placeholder": "Ki sa ou ap panse?",
+      "sending": "Ap voye...",
+      "rateLimited": "Ou te soumèt fidbak dènyèman. Tanpri eseye ankò pita.",
+      "thankYou": "Mèsi pou fidbak ou!",
+      "recentHistory": "Fidbak resan ou yo",
+      "historyEmptyTitle": "Pa gen fidbak ankò",
+      "historyEmptyDescription": "Fidbak ou voye a parèt isit la.",
+      "historyErrorTitle": "Nou pa t ka chaje fidbak resan yo",
+      "historyErrorDescription": "Eseye ankò nan yon ti moman.",
+      "sendFailed": "Nou pa t ka voye fidbak la. Tanpri eseye ankò.",
+      "label": "Fidbak sesyon an"
     }
   },
   "bootstrap": {

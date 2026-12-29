@@ -3168,6 +3168,20 @@
       "interrupted": "Notapahina ny valiny teo aloha.",
       "restarted": "Namerina niasa ny mpizara raha mbola niasa ny agent.",
       "output-limit": "Nahatratra ny fetran'ny token mivoaka ny valiny."
+    },
+    "feedback": {
+      "description": "Ampahafantaro anay ny fandehan'ny traikefanao amin'ny Cloud Agent. Ho tafiditra ho azy ny tontolon'ny fotoam-piasanao ankehitriny.",
+      "placeholder": "Inona no ao an-tsainao?",
+      "sending": "Mandefa…",
+      "rateLimited": "Nandefa fanehoan-kevitra ianao vao haingana. Andramo indray afaka kelikely azafady.",
+      "thankYou": "Misaotra amin'ny fanehoan-kevitrao!",
+      "recentHistory": "Ny fanehoan-kevitrao farany",
+      "historyEmptyTitle": "Mbola tsy misy fanehoan-kevitra",
+      "historyEmptyDescription": "Miseho eto ny fanehoan-kevitra alefanao.",
+      "historyErrorTitle": "Tsy voaray ny fanehoan-kevitra farany",
+      "historyErrorDescription": "Andramo indray afaka kelikely.",
+      "sendFailed": "Tsy nahomby ny fandefasana fanehoan-kevitra. Andramo indray azafady.",
+      "label": "Fanehoan-kevitry ny fotoam-piasana"
     }
   },
   "bootstrap": {

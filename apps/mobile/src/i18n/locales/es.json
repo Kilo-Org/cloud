@@ -2642,6 +2642,20 @@
       "interrupted": "La respuesta anterior se interrumpió.",
       "restarted": "El servidor se reinició mientras el agente estaba trabajando.",
       "output-limit": "La respuesta alcanzó el límite de tokens de salida."
+    },
+    "feedback": {
+      "description": "Cuéntanos cómo va tu experiencia con Cloud Agent. El contexto de tu sesión actual se incluirá automáticamente.",
+      "placeholder": "¿Qué tienes en mente?",
+      "sending": "Enviando…",
+      "rateLimited": "Enviaste comentarios recientemente. Inténtalo de nuevo más tarde.",
+      "thankYou": "¡Gracias por tus comentarios!",
+      "recentHistory": "Tus comentarios recientes",
+      "historyEmptyTitle": "Aún no hay comentarios",
+      "historyEmptyDescription": "Los comentarios que envíes aparecerán aquí.",
+      "historyErrorTitle": "No se pudieron cargar los comentarios recientes",
+      "historyErrorDescription": "Inténtalo de nuevo en un momento.",
+      "sendFailed": "No se pudieron enviar los comentarios. Inténtalo de nuevo.",
+      "label": "Comentarios de la sesión"
     }
   },
   "bootstrap": {

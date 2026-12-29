@@ -2606,6 +2606,20 @@
       "interrupted": "Het vorige antwoord is onderbroken.",
       "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
       "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
+    },
+    "feedback": {
+      "description": "Laat ons weten hoe je Cloud Agent-ervaring verloopt. Je huidige sessiecontext wordt automatisch meegestuurd.",
+      "placeholder": "Wat wil je ons laten weten?",
+      "sending": "Bezig met verzenden…",
+      "rateLimited": "Je hebt onlangs feedback verstuurd. Probeer het later opnieuw.",
+      "thankYou": "Bedankt voor je feedback!",
+      "recentHistory": "Je recente feedback",
+      "historyEmptyTitle": "Nog geen feedback",
+      "historyEmptyDescription": "Feedback die je verstuurt, verschijnt hier.",
+      "historyErrorTitle": "Recente feedback kon niet worden geladen",
+      "historyErrorDescription": "Probeer het zo opnieuw.",
+      "sendFailed": "Verzenden van feedback mislukt. Probeer het opnieuw.",
+      "label": "Sessiefeedback"
     }
   },
   "bootstrap": {

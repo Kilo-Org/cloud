@@ -131,6 +131,7 @@ vi.mock('@/components/ui/icons', () => ({
   Copy: 'Copy',
   FileDiff: 'FileDiff',
   History: 'History',
+  MessageSquare: 'MessageSquare',
 }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalChevronRight: 'ChevronRight' }));
 vi.mock('@/components/agents/context-usage-ring', () => ({
@@ -139,6 +140,7 @@ vi.mock('@/components/agents/context-usage-ring', () => ({
 vi.mock('@/components/agents/session-page-sheet', () => ({
   SessionPageSheet: 'SessionPageSheet',
 }));
+vi.mock('./session-feedback-sheet', () => ({ SessionFeedbackSheet: 'SessionFeedbackSheet' }));
 vi.mock('@/components/todos/session-todo-link', () => ({
   SessionTodoLinkRow: 'SessionTodoLinkRow',
 }));
@@ -245,6 +247,37 @@ it.each([undefined, 'fixture-user'])('offers View Changes only with a UTS accoun
     view.unmount();
     holder.utsUserId = undefined;
   }
+});
+
+it.each([undefined, 'fixture-user'])(
+  'offers Send feedback only with a UTS account (%s)',
+  userId => {
+    holder.utsUserId = userId;
+    const view = renderSheet('unavailable');
+    try {
+      expect(
+        view.root.findAllByProps({ testID: 'session-context-sheet-send-feedback' }).length > 0
+      ).toBe(userId !== undefined);
+    } finally {
+      view.unmount();
+      holder.utsUserId = undefined;
+    }
+  }
+);
+
+it('opens the feedback sheet above the context sheet from the Send feedback row', async () => {
+  holder.utsUserId = 'fixture-user';
+  const renderer = await mountSheet();
+  expect(findByType(renderer.root, 'SessionFeedbackSheet')).toHaveLength(0);
+  await act(async () => {
+    pressByTestID(renderer, 'session-context-sheet-send-feedback');
+    await Promise.resolve();
+  });
+  const feedbackSheets = findByType(renderer.root, 'SessionFeedbackSheet');
+  expect(feedbackSheets).toHaveLength(1);
+  expect(feedbackSheets[0]?.props.visible).toBe(true);
+  holder.utsUserId = undefined;
+  await unmount(renderer);
 });
 
 describe('SessionContextSheet auto-approve row', () => {

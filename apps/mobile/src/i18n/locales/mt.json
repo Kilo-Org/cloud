@@ -3354,6 +3354,20 @@
       "interrupted": "Ir-risposta ta' qabel ġiet interrotta.",
       "restarted": "Is-server reġa' tela' waqt li l-aġent kien qed jaħdem.",
       "output-limit": "Ir-risposta laħqet il-limitu ta' tokens tal-output."
+    },
+    "feedback": {
+      "description": "Għarrafna kif qed tmur l-esperjenza tiegħek tal-Cloud Agent. Il-kuntest tas-sessjoni attwali tiegħek se jiġi inkluż awtomatikament.",
+      "placeholder": "X'inhu f'moħħok?",
+      "sending": "Qed tintbagħat...",
+      "rateLimited": "Int bagħatt feedback reċentement. Jekk jogħġbok erġa' prova aktar tard.",
+      "thankYou": "Grazzi għall-feedback tiegħek!",
+      "recentHistory": "Il-feedback reċenti tiegħek",
+      "historyEmptyTitle": "L-ebda feedback s'issa",
+      "historyEmptyDescription": "Il-feedback li tibgħat jidher hawn.",
+      "historyErrorTitle": "Ma setax jiġi mgħabbi l-feedback reċenti",
+      "historyErrorDescription": "Erġa' pprova fi ftit.",
+      "sendFailed": "Ma ntbagħatx il-feedback. Jekk jogħġbok erġa' prova.",
+      "label": "Feedback tas-sessjoni"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,20 @@
       "interrupted": "An katse amsar da ta gabata.",
       "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
       "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
+    },
+    "feedback": {
+      "description": "Faɗa mana yadda gogewarka da Cloud Agent take tafiya. Za a haɗa mahallin zaman ka na yanzu ta atomatik.",
+      "placeholder": "Me ke zuciyarka?",
+      "sending": "Ana aikawa…",
+      "rateLimited": "Ka gabatar da ra'ayi kwanan nan. Sake gwadawa daga baya.",
+      "thankYou": "Na gode da ra'ayinka!",
+      "recentHistory": "Ra'ayinka na kwanan nan",
+      "historyEmptyTitle": "Babu ra'ayi har yanzu",
+      "historyEmptyDescription": "Ra'ayin da ka aika yana bayyana a nan.",
+      "historyErrorTitle": "An kasa loda ra'ayin kwanan nan",
+      "historyErrorDescription": "Sake gwadawa bayan ɗan lokaci.",
+      "sendFailed": "An kasa aika ra'ayi. Don Allah sake gwadawa.",
+      "label": "Ra'ayin zama"
     }
   },
   "bootstrap": {

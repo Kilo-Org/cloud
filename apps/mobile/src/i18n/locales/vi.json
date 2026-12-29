@@ -2606,6 +2606,20 @@
       "interrupted": "Phản hồi trước đã bị gián đoạn.",
       "restarted": "Máy chủ đã khởi động lại trong khi tác nhân đang làm việc.",
       "output-limit": "Phản hồi đã đạt giới hạn token đầu ra."
+    },
+    "feedback": {
+      "description": "Hãy cho chúng tôi biết trải nghiệm Cloud Agent của bạn đang diễn ra thế nào. Ngữ cảnh phiên hiện tại của bạn sẽ được tự động đưa vào.",
+      "placeholder": "Bạn đang nghĩ gì?",
+      "sending": "Đang gửi...",
+      "rateLimited": "Bạn đã gửi phản hồi gần đây. Vui lòng thử lại sau.",
+      "thankYou": "Cảm ơn bạn đã gửi phản hồi!",
+      "recentHistory": "Phản hồi gần đây của bạn",
+      "historyEmptyTitle": "Chưa có phản hồi",
+      "historyEmptyDescription": "Phản hồi bạn gửi sẽ xuất hiện tại đây.",
+      "historyErrorTitle": "Không thể tải phản hồi gần đây",
+      "historyErrorDescription": "Hãy thử lại sau giây lát.",
+      "sendFailed": "Không thể gửi phản hồi. Vui lòng thử lại.",
+      "label": "Phản hồi về phiên"
     }
   },
   "bootstrap": {

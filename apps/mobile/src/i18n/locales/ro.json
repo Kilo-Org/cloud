@@ -3230,6 +3230,20 @@
       "interrupted": "Răspunsul anterior a fost întrerupt.",
       "restarted": "Serverul a repornit în timp ce agentul lucra.",
       "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
+    },
+    "feedback": {
+      "description": "Spune-ne cum decurge experiența ta cu Cloud Agent. Contextul sesiunii curente va fi inclus automat.",
+      "placeholder": "Ce ai pe minte?",
+      "sending": "Se trimite…",
+      "rateLimited": "Ai trimis recent feedback. Încearcă din nou mai târziu.",
+      "thankYou": "Mulțumim pentru feedback!",
+      "recentHistory": "Feedbackul tău recent",
+      "historyEmptyTitle": "Încă niciun feedback",
+      "historyEmptyDescription": "Feedbackul pe care îl trimiți apare aici.",
+      "historyErrorTitle": "Nu s-a putut încărca feedbackul recent",
+      "historyErrorDescription": "Încearcă din nou peste puțin timp.",
+      "sendFailed": "Nu s-a putut trimite feedbackul. Încearcă din nou.",
+      "label": "Feedback pentru sesiune"
     }
   },
   "bootstrap": {

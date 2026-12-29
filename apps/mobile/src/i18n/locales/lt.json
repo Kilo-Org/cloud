@@ -3292,6 +3292,20 @@
       "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
       "restarted": "Agentui dirbant, serveris buvo paleistas iš naujo.",
       "output-limit": "Atsakymas pasiekė išvesties žetonų limitą."
+    },
+    "feedback": {
+      "description": "Pasakykite, kaip sekasi naudotis „Cloud Agent“. Dabartinės sesijos kontekstas bus įtrauktas automatiškai.",
+      "placeholder": "Ką galvojate?",
+      "sending": "Siunčiama…",
+      "rateLimited": "Neseniai pateikėte atsiliepimą. Bandykite dar kartą vėliau.",
+      "thankYou": "Dėkojame už atsiliepimą!",
+      "recentHistory": "Jūsų naujausi atsiliepimai",
+      "historyEmptyTitle": "Atsiliepimų dar nėra",
+      "historyEmptyDescription": "Čia rodomi jūsų siunčiami atsiliepimai.",
+      "historyErrorTitle": "Nepavyko įkelti naujausių atsiliepimų",
+      "historyErrorDescription": "Netrukus bandykite dar kartą.",
+      "sendFailed": "Nepavyko išsiųsti atsiliepimo. Bandykite dar kartą.",
+      "label": "Sesijos atsiliepimas"
     }
   },
   "bootstrap": {

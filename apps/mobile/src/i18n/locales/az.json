@@ -3168,6 +3168,20 @@
       "interrupted": "Əvvəlki cavab yarıda kəsildi.",
       "restarted": "Agent işləyərkən server yenidən işə salındı.",
       "output-limit": "Cavab çıxış token limitinə çatdı."
+    },
+    "feedback": {
+      "description": "Cloud Agent təcrübənin necə getdiyini bizə bildir. Cari sessiya kontekstin avtomatik olaraq daxil ediləcək.",
+      "placeholder": "Nə düşünürsən?",
+      "sending": "Göndərilir…",
+      "rateLimited": "Yaxınlarda rəy göndərdiniz. Zəhmət olmasa sonra yenidən cəhd et.",
+      "thankYou": "Rəyin üçün təşəkkür edirik!",
+      "recentHistory": "Son rəylərin",
+      "historyEmptyTitle": "Hələ rəy yoxdur",
+      "historyEmptyDescription": "Göndərdiyin rəylər burada görünür.",
+      "historyErrorTitle": "Son rəyləri yükləmək mümkün olmadı",
+      "historyErrorDescription": "Bir az sonra yenidən cəhd et.",
+      "sendFailed": "Rəy göndərilmədi. Zəhmət olmasa yenidən cəhd et.",
+      "label": "Sessiya rəyi"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,20 @@
       "interrupted": "Deebiin duraanii addaan citeera.",
       "restarted": "Sarvariin agjentiin hojii irra jiraa ta'ee irra deebi'ee jalqabe.",
       "output-limit": "Deebiin daangaa tokenii bahaa gahate."
+    },
+    "feedback": {
+      "description": "Muuxannoo Cloud Agent kee akkamitti akka deemu nuuf beeksisi. Qoodinsi turtii kee yeroo ammaa ofiin ni dabalama.",
+      "placeholder": "Yaadni kee maali?",
+      "sending": "Ergaa jira…",
+      "rateLimited": "Yaada yeroo dhiyoo dhiyeessite. Maaloo booda deebi'ii yaali.",
+      "thankYou": "Yaada keetif galatoomi!",
+      "recentHistory": "Yaada kee dhiyeenyaa",
+      "historyEmptyTitle": "Hanga ammaatti yaadni hin jiru",
+      "historyEmptyDescription": "Yaadni ati ergitu asitti mul'ata.",
+      "historyErrorTitle": "Yaada dhiyeenyaa fe'uu hin danda'amne",
+      "historyErrorDescription": "Yeroo muraasa booda deebi'ii yaali.",
+      "sendFailed": "Yaada erguu hin danda'amne. Maaloo deebi'ii yaali.",
+      "label": "Yaada turtii"
     }
   },
   "bootstrap": {

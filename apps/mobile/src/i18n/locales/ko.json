@@ -2572,6 +2572,20 @@
       "interrupted": "이전 응답이 중단되었습니다.",
       "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
       "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
+    },
+    "feedback": {
+      "description": "Cloud Agent 사용 경험은 어떠신지 알려주세요. 현재 세션 컨텍스트가 자동으로 포함됩니다.",
+      "placeholder": "어떤 생각을 하고 계신가요?",
+      "sending": "전송 중…",
+      "rateLimited": "최근에 피드백을 제출했습니다. 나중에 다시 시도하세요.",
+      "thankYou": "피드백을 보내주셔서 감사합니다!",
+      "recentHistory": "최근 피드백",
+      "historyEmptyTitle": "아직 피드백이 없습니다",
+      "historyEmptyDescription": "보낸 피드백이 여기에 표시됩니다.",
+      "historyErrorTitle": "최근 피드백을 불러올 수 없습니다",
+      "historyErrorDescription": "잠시 후 다시 시도하세요.",
+      "sendFailed": "피드백을 보내지 못했습니다. 다시 시도하세요.",
+      "label": "세션 피드백"
     }
   },
   "bootstrap": {

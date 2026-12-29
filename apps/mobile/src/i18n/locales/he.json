@@ -2642,6 +2642,20 @@
       "interrupted": "התגובה הקודמת נקטעה.",
       "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
       "output-limit": "התגובה הגיעה למגבלת טוקני הפלט."
+    },
+    "feedback": {
+      "description": "ספר לנו איך החוויה שלך עם Cloud Agent מתקדמת. הקשר של הסשן הנוכחי שלך ייכלל אוטומטית.",
+      "placeholder": "מה יש לך בראש?",
+      "sending": "שולח…",
+      "rateLimited": "שלחת משוב לאחרונה. נסה שוב מאוחר יותר.",
+      "thankYou": "תודה על המשוב שלך!",
+      "recentHistory": "המשוב האחרון שלך",
+      "historyEmptyTitle": "אין עדיין משוב",
+      "historyEmptyDescription": "המשוב שתשלח יופיע כאן.",
+      "historyErrorTitle": "לא ניתן היה לטעון את המשוב האחרון",
+      "historyErrorDescription": "נסה שוב בעוד רגע.",
+      "sendFailed": "שליחת המשוב נכשלה. נסה שוב.",
+      "label": "משוב על הסשן"
     }
   },
   "bootstrap": {

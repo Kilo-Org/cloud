@@ -2572,6 +2572,20 @@
       "interrupted": "上一条回复被中断。",
       "restarted": "代理工作期间服务器已重启。",
       "output-limit": "回复已达到输出 token 上限。"
+    },
+    "feedback": {
+      "description": "请告诉我们你的 Cloud Agent 使用体验如何。当前会话上下文会自动包含在内。",
+      "placeholder": "有什么想说的？",
+      "sending": "正在发送…",
+      "rateLimited": "您最近已提交过反馈。请稍后再试。",
+      "thankYou": "感谢你的反馈！",
+      "recentHistory": "你最近的反馈",
+      "historyEmptyTitle": "暂无反馈",
+      "historyEmptyDescription": "你发送的反馈会显示在这里。",
+      "historyErrorTitle": "无法加载最近的反馈",
+      "historyErrorDescription": "请稍后重试。",
+      "sendFailed": "发送反馈失败。请重试。",
+      "label": "会话反馈"
     }
   },
   "bootstrap": {

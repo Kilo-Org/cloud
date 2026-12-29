@@ -2572,6 +2572,20 @@
       "interrupted": "前回の応答は中断されました。",
       "restarted": "エージェントの処理中にサーバーが再起動しました。",
       "output-limit": "応答が出力トークンの上限に達しました。"
+    },
+    "feedback": {
+      "description": "Cloud Agentの使用感をお聞かせください。現在のセッションのコンテキストは自動的に含まれます。",
+      "placeholder": "ご意見をお聞かせください",
+      "sending": "送信中…",
+      "rateLimited": "最近フィードバックを送信しました。しばらくしてから、もう一度お試しください。",
+      "thankYou": "フィードバックをありがとうございます！",
+      "recentHistory": "最近のフィードバック",
+      "historyEmptyTitle": "フィードバックはまだありません",
+      "historyEmptyDescription": "送信したフィードバックはここに表示されます。",
+      "historyErrorTitle": "最近のフィードバックを読み込めませんでした。",
+      "historyErrorDescription": "しばらくしてから、もう一度お試しください。",
+      "sendFailed": "フィードバックを送信できませんでした。もう一度お試しください。",
+      "label": "セッションのフィードバック"
     }
   },
   "bootstrap": {

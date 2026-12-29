@@ -3168,6 +3168,20 @@
       "interrupted": "Naputol ang naunang tugon.",
       "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
       "output-limit": "Naabot ng tugon ang limitasyon ng output token."
+    },
+    "feedback": {
+      "description": "Ipaalam sa amin kung kumusta ang karanasan mo sa Cloud Agent. Awtomatikong isasama ang kasalukuyang konteksto ng sesyon mo.",
+      "placeholder": "Ano ang nasa isip mo?",
+      "sending": "Ipinapadala...",
+      "rateLimited": "Nagpadala ka ng feedback kamakailan. Subukang muli mamaya.",
+      "thankYou": "Salamat sa iyong feedback!",
+      "recentHistory": "Ang kamakailan mong feedback",
+      "historyEmptyTitle": "Wala pang feedback",
+      "historyEmptyDescription": "Lalabas dito ang feedback na ipinapadala mo.",
+      "historyErrorTitle": "Hindi ma-load ang kamakailang feedback",
+      "historyErrorDescription": "Subukang muli pagkalipas ng ilang sandali.",
+      "sendFailed": "Nabigo ang pagpapadala ng feedback. Subukang muli.",
+      "label": "Feedback sa sesyon"
     }
   },
   "bootstrap": {

@@ -3168,6 +3168,20 @@
       "interrupted": "Az előző válasz megszakadt.",
       "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
       "output-limit": "A válasz elérte a kimeneti tokenkorlátot."
+    },
+    "feedback": {
+      "description": "Mondd el, milyen a Cloud Agent használati tapasztalatod. A jelenlegi munkamenet kontextusa automatikusan mellékelve lesz.",
+      "placeholder": "Mi jár a fejedben?",
+      "sending": "Küldés…",
+      "rateLimited": "Nemrég visszajelzést küldtél. Próbáld újra később.",
+      "thankYou": "Köszönjük a visszajelzésed!",
+      "recentHistory": "Legutóbbi visszajelzéseid",
+      "historyEmptyTitle": "Még nincs visszajelzés",
+      "historyEmptyDescription": "A küldött visszajelzések itt jelennek meg.",
+      "historyErrorTitle": "Nem sikerült betölteni a legutóbbi visszajelzéseket",
+      "historyErrorDescription": "Próbáld újra egy kicsit később.",
+      "sendFailed": "Nem sikerült elküldeni a visszajelzést. Próbáld újra.",
+      "label": "Munkamenet visszajelzése"
     }
   },
   "bootstrap": {

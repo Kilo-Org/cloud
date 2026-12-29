@@ -3168,6 +3168,20 @@
       "interrupted": "Aurreko erantzuna eten egin zen.",
       "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zen bitartean.",
       "output-limit": "Erantzunak irteerako token-mugara iritsi da."
+    },
+    "feedback": {
+      "description": "Eman iezaguzu jakiten nola doan zure Cloud Agent esperientzia. Zure uneko saioaren testuingurua automatikoki sartuko da.",
+      "placeholder": "Zer duzu buruan?",
+      "sending": "Bidaltzen…",
+      "rateLimited": "Duela gutxi bidali duzu iritzia. Saiatu berriro geroago.",
+      "thankYou": "Eskerrik asko zure iritziagatik!",
+      "recentHistory": "Zure azken iritziak",
+      "historyEmptyTitle": "Oraindik ez dago iritzirik",
+      "historyEmptyDescription": "Bidaltzen duzun iritzia hemen agertuko da.",
+      "historyErrorTitle": "Ezin izan dira azken iritziak kargatu",
+      "historyErrorDescription": "Saiatu berriro une bat barru.",
+      "sendFailed": "Ezin izan da iritzia bidali. Saiatu berriro.",
+      "label": "Saioaren iritzia"
     }
   },
   "bootstrap": {

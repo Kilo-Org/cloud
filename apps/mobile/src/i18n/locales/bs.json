@@ -3230,6 +3230,20 @@
       "interrupted": "Prethodni odgovor je prekinut.",
       "restarted": "Server se ponovo pokrenuo dok je agent radio.",
       "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
+    },
+    "feedback": {
+      "description": "Reci nam kako ide tvoje iskustvo s Cloud Agentom. Kontekst tvoje trenutne sesije bit će automatski uključen.",
+      "placeholder": "Šta imaš na umu?",
+      "sending": "Slanje…",
+      "rateLimited": "Nedavno si poslao povratne informacije. Pokušaj ponovo kasnije.",
+      "thankYou": "Hvala ti na povratnoj informaciji!",
+      "recentHistory": "Tvoja nedavna povratna informacija",
+      "historyEmptyTitle": "Još nema povratnih informacija",
+      "historyEmptyDescription": "Povratne informacije koje pošalješ pojavit će se ovdje.",
+      "historyErrorTitle": "Nije moguće učitati nedavne povratne informacije",
+      "historyErrorDescription": "Pokušaj ponovo za trenutak.",
+      "sendFailed": "Slanje povratne informacije nije uspjelo. Pokušaj ponovo.",
+      "label": "Povratne informacije o sesiji"
     }
   },
   "bootstrap": {

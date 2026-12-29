@@ -3168,6 +3168,20 @@
       "interrupted": "ያለፈው ምላሽ ተቋርጧል።",
       "restarted": "ኤጀንቱ እየሰራ ሳለ አገልጋዩ እንደገና ተጀምሯል።",
       "output-limit": "ምላሹ የውጤት ቶከን ገደቡ ላይ ደርሷል።"
+    },
+    "feedback": {
+      "description": "የCloud Agent ተሞክሮዎ እንዴት እየሄደ ያሳውቁን። የአሁኑ ክፍለ ጊዜ አውድዎ በራስ-ሰር ይካተታል።",
+      "placeholder": "ምን አስተያየት አለዎት?",
+      "sending": "በመላክ ላይ…",
+      "rateLimited": "በቅርቡ አስተያየት አስገብተዋል። እባክዎ ቆይተው እንደገና ይሞክሩ።",
+      "thankYou": "ስለ አስተያየትዎ እናመሰግናለን!",
+      "recentHistory": "የቅርብ ጊዜ አስተያየትዎ",
+      "historyEmptyTitle": "እስካሁን አስተያየት የለም",
+      "historyEmptyDescription": "የሚልኩት አስተያየት እዚህ ይታያል።",
+      "historyErrorTitle": "የቅርብ ጊዜ አስተያየትን መጫን አልተቻለም",
+      "historyErrorDescription": "ትንሽ ቆይተው እንደገና ይሞክሩ።",
+      "sendFailed": "አስተያየት መላክ አልተሳካም። እባክዎ እንደገና ይሞክሩ።",
+      "label": "የክፍለ ጊዜ አስተያየት"
     }
   },
   "bootstrap": {

@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { TRPCError } from '@trpc/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_feedback } from '@kilocode/db/schema';
@@ -177,6 +178,7 @@ export const cloudAgentNextFeedbackRouter = createTRPCRouter({
    * personal scope, reads only the submissions made there.
    */
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(ListCloudAgentFeedbackInputSchema.optional())
     .query(async ({ ctx, input }) => {
       const signedOrganizationId = ctx.signedOrganizationId ?? ctx.utsSignedOrganizationId;
@@ -204,6 +206,7 @@ export const cloudAgentNextFeedbackRouter = createTRPCRouter({
     }),
 
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite })
     .input(CreateCloudAgentFeedbackInputSchema)
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, input.organization_id);

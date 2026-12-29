@@ -3230,6 +3230,20 @@
       "interrupted": "Iepriekšējā atbilde tika pārtraukta.",
       "restarted": "Serveris restartējās, kamēr aģents strādāja.",
       "output-limit": "Atbilde sasniedza izvades tokenu ierobežojumu."
+    },
+    "feedback": {
+      "description": "Informē mums, kā tev sokas ar Cloud Agent. Tavs pašreizējais sesijas konteksts tiks automātiski iekļauts.",
+      "placeholder": "Kas tev ir prātā?",
+      "sending": "Sūta…",
+      "rateLimited": "Tu nesen iesniedzi atsauksmes. Lūdzu, mēģini vēlreiz vēlāk.",
+      "thankYou": "Paldies par tavu atsauksmi!",
+      "recentHistory": "Tavas nesenās atsauksmes",
+      "historyEmptyTitle": "Atsauksmju vēl nav",
+      "historyEmptyDescription": "Šeit parādīsies tavas nosūtītās atsauksmes.",
+      "historyErrorTitle": "Neizdevās ielādēt nesenās atsauksmes",
+      "historyErrorDescription": "Mēģini vēlreiz pēc mirkļa.",
+      "sendFailed": "Neizdevās nosūtīt atsauksmi. Lūdzu, mēģini vēlreiz.",
+      "label": "Sesijas atsauksmes"
     }
   },
   "bootstrap": {

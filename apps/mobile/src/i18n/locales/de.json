@@ -2606,6 +2606,20 @@
       "interrupted": "Die vorherige Antwort wurde unterbrochen.",
       "restarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
       "output-limit": "Die Antwort hat das Ausgabe-Token-Limit erreicht."
+    },
+    "feedback": {
+      "description": "Gib uns Bescheid, wie dein Cloud Agent-Erlebnis läuft. Dein aktueller Sitzungskontext wird automatisch einbezogen.",
+      "placeholder": "Was denkst du?",
+      "sending": "Wird gesendet…",
+      "rateLimited": "Du hast kürzlich Feedback gesendet. Bitte versuche es später erneut.",
+      "thankYou": "Danke für dein Feedback!",
+      "recentHistory": "Dein kürzliches Feedback",
+      "historyEmptyTitle": "Noch kein Feedback",
+      "historyEmptyDescription": "Gesendetes Feedback wird hier angezeigt.",
+      "historyErrorTitle": "Kürzliches Feedback konnte nicht geladen werden",
+      "historyErrorDescription": "Versuche es gleich noch einmal.",
+      "sendFailed": "Feedback konnte nicht gesendet werden. Bitte versuche es erneut.",
+      "label": "Sitzungsfeedback"
     }
   },
   "bootstrap": {

@@ -3354,6 +3354,20 @@
       "interrupted": "Cuireadh isteach ar an bhfreagra roimhe seo.",
       "restarted": "D'atosaigh an freastalaí fad a bhí an gníomhaire ag obair.",
       "output-limit": "Shroich an freagra teorainn na gcomharthaí aschuir."
+    },
+    "feedback": {
+      "description": "Cuir in iúl dúinn conas atá do thaithí Cloud Agent ag dul. Cuirfear comhthéacs do sheisiúin reatha san áireamh go huathoibríoch.",
+      "placeholder": "Cad atá ar d'intinn?",
+      "sending": "Á sheoladh…",
+      "rateLimited": "Chuir tú aiseolas isteach le déanaí. Bain triail eile as níos déanaí.",
+      "thankYou": "Go raibh maith agat as d'aiseolas!",
+      "recentHistory": "D'aiseolas le déanaí",
+      "historyEmptyTitle": "Níl aon aiseolas ann fós",
+      "historyEmptyDescription": "Beidh an t-aiseolas a sheolann tú le feiceáil anseo.",
+      "historyErrorTitle": "Níorbh fhéidir an t-aiseolas le déanaí a lódáil",
+      "historyErrorDescription": "Bain triail as arís i gceann nóiméid.",
+      "sendFailed": "Theip ar an aiseolas a sheoladh. Bain triail as arís le do thoil.",
+      "label": "Aiseolas seisiúin"
     }
   },
   "bootstrap": {

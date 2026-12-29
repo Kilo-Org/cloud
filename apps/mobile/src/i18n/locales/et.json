@@ -3168,6 +3168,20 @@
       "interrupted": "Eelmine vastus katkestati.",
       "restarted": "Server käivitati uuesti, kui agent töötas.",
       "output-limit": "Vastus jõudis väljundtokenite piirini."
+    },
+    "feedback": {
+      "description": "Anna meile teada, kuidas sinu Cloud Agenti kogemus kulgeb. Sinu praeguse seansi kontekst lisatakse automaatselt.",
+      "placeholder": "Mis sul mõttes on?",
+      "sending": "Saatmine…",
+      "rateLimited": "Sa saatsid hiljuti tagasisidet. Palun proovi hiljem uuesti.",
+      "thankYou": "Täname tagasiside eest!",
+      "recentHistory": "Sinu hiljutine tagasiside",
+      "historyEmptyTitle": "Tagasisidet pole veel",
+      "historyEmptyDescription": "Saadetud tagasiside kuvatakse siin.",
+      "historyErrorTitle": "Hiljutise tagasiside laadimine ebaõnnestus",
+      "historyErrorDescription": "Proovi hetke pärast uuesti.",
+      "sendFailed": "Tagasiside saatmine ebaõnnestus. Palun proovi uuesti.",
+      "label": "Seansi tagasiside"
     }
   },
   "bootstrap": {

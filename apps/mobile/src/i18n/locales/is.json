@@ -3168,6 +3168,20 @@
       "interrupted": "Fyrri svörun var rofin.",
       "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
       "output-limit": "Svörunin náði úttakstáknmörkum."
+    },
+    "feedback": {
+      "description": "Láttu okkur vita hvernig gengur með Cloud Agent. Núverandi samhengi lotunnar þinnar verður tekið með sjálfkrafa.",
+      "placeholder": "Hvað ertu að hugsa um?",
+      "sending": "Sendir…",
+      "rateLimited": "Þú sendir endurgjöf nýlega. Reyndu aftur síðar.",
+      "thankYou": "Takk fyrir endurgjöfina!",
+      "recentHistory": "Nýleg endurgjöf þín",
+      "historyEmptyTitle": "Engin endurgjöf ennþá",
+      "historyEmptyDescription": "Endurgjöf sem þú sendir birtist hér.",
+      "historyErrorTitle": "Ekki tókst að hlaða nýlegri endurgjöf",
+      "historyErrorDescription": "Reyndu aftur eftir augnablik.",
+      "sendFailed": "Ekki tókst að senda endurgjöf. Reyndu aftur.",
+      "label": "Endurgjöf um lotu"
     }
   },
   "bootstrap": {

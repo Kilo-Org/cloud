@@ -3168,6 +3168,20 @@
       "interrupted": "Det forrige svar blev afbrudt.",
       "restarted": "Serveren blev genstartet, mens agenten arbejdede.",
       "output-limit": "Svaret nåede grænsen for output-tokens."
+    },
+    "feedback": {
+      "description": "Fortæl os, hvordan din oplevelse med Cloud Agent går. Din aktuelle sessionskontekst inkluderes automatisk.",
+      "placeholder": "Hvad tænker du på?",
+      "sending": "Sender…",
+      "rateLimited": "Du har for nylig indsendt feedback. Prøv igen senere.",
+      "thankYou": "Tak for din feedback!",
+      "recentHistory": "Din seneste feedback",
+      "historyEmptyTitle": "Ingen feedback endnu",
+      "historyEmptyDescription": "Feedback, du sender, vises her.",
+      "historyErrorTitle": "Kunne ikke indlæse seneste feedback",
+      "historyErrorDescription": "Prøv igen om et øjeblik.",
+      "sendFailed": "Kunne ikke sende feedback. Prøv igen.",
+      "label": "Feedback om sessionen"
     }
   },
   "bootstrap": {

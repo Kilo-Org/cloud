@@ -3168,6 +3168,20 @@
       "interrupted": "Det föregående svaret avbröts.",
       "restarted": "Servern startades om medan agenten arbetade.",
       "output-limit": "Svaret nådde gränsen för utdatatoken."
+    },
+    "feedback": {
+      "description": "Berätta vad du tycker om Cloud Agent. Din aktuella sessionskontext inkluderas automatiskt.",
+      "placeholder": "Vad har du på hjärnan?",
+      "sending": "Skickar…",
+      "rateLimited": "Du skickade feedback nyligen. Försök igen senare.",
+      "thankYou": "Tack för din feedback!",
+      "recentHistory": "Din senaste feedback",
+      "historyEmptyTitle": "Ingen feedback ännu",
+      "historyEmptyDescription": "Feedback du skickar visas här.",
+      "historyErrorTitle": "Det gick inte att läsa in senaste feedbacken",
+      "historyErrorDescription": "Försök igen om en stund.",
+      "sendFailed": "Det gick inte att skicka feedback. Försök igen.",
+      "label": "Sessionsfeedback"
     }
   },
   "bootstrap": {

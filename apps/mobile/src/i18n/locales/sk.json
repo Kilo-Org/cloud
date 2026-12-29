@@ -3292,6 +3292,20 @@
       "interrupted": "Predchádzajúca odpoveď bola prerušená.",
       "restarted": "Server sa reštartoval počas práce agenta.",
       "output-limit": "Odpoveď dosiahla limit výstupných tokenov."
+    },
+    "feedback": {
+      "description": "Daj nám vedieť, ako hodnotíš svoje skúsenosti s Cloud Agent. Kontext aktuálnej relácie bude zahrnutý automaticky.",
+      "placeholder": "Čo máš na mysli?",
+      "sending": "Odosiela sa…",
+      "rateLimited": "Nedávno si už odoslal spätnú väzbu. Skús to znova neskôr.",
+      "thankYou": "Ďakujeme za spätnú väzbu!",
+      "recentHistory": "Tvoja nedávna spätná väzba",
+      "historyEmptyTitle": "Zatiaľ žiadna spätná väzba",
+      "historyEmptyDescription": "Spätná väzba, ktorú odošleš, sa zobrazí tu.",
+      "historyErrorTitle": "Nedávnu spätnú väzbu sa nepodarilo načítať",
+      "historyErrorDescription": "Skús to znova o chvíľu.",
+      "sendFailed": "Spätnú väzbu sa nepodarilo odoslať. Skús to znova.",
+      "label": "Spätná väzba k relácii"
     }
   },
   "bootstrap": {

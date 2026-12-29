@@ -1412,68 +1412,66 @@ function mergeEnvironmentSecrets(
 }
 
 /** Grants for one STS environment. */
-const EnvironmentGrantsSchema = z
-  .strictObject({
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
-    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
-    /**
-     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
-     * the deploy-token capacity check reads the base policy.
-     */
-    dynamic: z
-      .array(GithubAppTokenGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-      .default([]),
-    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z
-      .record(SecretNameSchema, SecretNameSchema)
-      .optional(),
-  })
-  .transform(grants => ({
-    audiences: audiencesOf(grants.scopes),
-    scopes: grants.scopes,
-    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
-    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
-    // restriction of an already-granted base secret when checking for duplicates.
-    declaredSecrets: grants.secrets,
-    localOnlySecrets: grants.localOnlySecrets,
-    dynamic: grants.dynamic,
-    aliases: grants.aliases,
-  }));
+export const EnvironmentGrantsInputSchema = z.strictObject({
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  /**
+   * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+   * the deploy-token capacity check reads the base policy.
+   */
+  dynamic: z
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+    .default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z.record(SecretNameSchema, SecretNameSchema).optional(),
+});
 
-export const PolicySchema = z
-  .strictObject({
-    workload: WorkloadNameSchema,
-    environments: z.array(StsEnvironmentSchema).min(1).max(2),
-    identity: PolicyIdentitySchema,
-    [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
-    [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
-    sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
-    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /**
-     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
-     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
-     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
-     */
-    dynamic: z
-      .array(DynamicGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-      .default([]),
-    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
-  })
-  .transform(policy => ({
-    workload: policy.workload,
-    environments: policy.environments,
-    identity: policy.identity,
-    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
-    localOnlySecrets: policy.localOnlySecrets,
-    audiences: audiencesOf(policy.scopes),
-    scopes: policy.scopes,
-    dynamic: policy.dynamic,
-    sharedFolder: policy.sharedFolder,
-    environmentGrants: policy.environmentGrants,
-  }));
+const EnvironmentGrantsSchema = EnvironmentGrantsInputSchema.transform(grants => ({
+  audiences: audiencesOf(grants.scopes),
+  scopes: grants.scopes,
+  secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+  // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+  // restriction of an already-granted base secret when checking for duplicates.
+  declaredSecrets: grants.secrets,
+  localOnlySecrets: grants.localOnlySecrets,
+  dynamic: grants.dynamic,
+  aliases: grants.aliases,
+}));
+
+export const PolicyInputSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
+  identity: PolicyIdentitySchema,
+  [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
+  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  /**
+   * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+   * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+   * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+   */
+  dynamic: z
+    .array(DynamicGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .default([]),
+  environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+});
+
+export const PolicySchema = PolicyInputSchema.transform(policy => ({
+  workload: policy.workload,
+  environments: policy.environments,
+  identity: policy.identity,
+  secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
+  localOnlySecrets: policy.localOnlySecrets,
+  audiences: audiencesOf(policy.scopes),
+  scopes: policy.scopes,
+  dynamic: policy.dynamic,
+  sharedFolder: policy.sharedFolder,
+  environmentGrants: policy.environmentGrants,
+}));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;

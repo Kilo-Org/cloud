@@ -2504,7 +2504,11 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
+      "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
+      "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

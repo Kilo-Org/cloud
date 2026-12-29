@@ -6,6 +6,7 @@ import {
   type RepositoryPlatform,
 } from '@/components/agents/new-session-repository-state';
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
+import { type NewSessionEligibilityNoticeProps } from '@/components/agents/new-session-eligibility-notice';
 import { type RemoteSpawnFailure } from '@/components/agents/use-remote-spawn-dispatch';
 import { type AgentMode } from '@/components/agents/mode-selector';
 import { type ModelSelectionFailure } from '@/components/agents/new-session-prompt-types';
@@ -155,6 +156,11 @@ export type NewSessionConfigureFormProps = {
    * and a fixture can paint either one.
    */
   planRefusalAction?: TrialRefusalAction;
+  /**
+   * The Cloud Agent limited-access notice data, or null/omitted when the
+   * balance is unknown, eligible, or the target is remote.
+   */
+  eligibilityNotice?: NewSessionEligibilityNoticeProps | null;
   /** The remote spawn's settled or timed-out failure, or null before one. */
   remoteSpawnFailure?: RemoteSpawnFailure | null;
   /** Re-runs the remote spawn with the same draft (the retryable recovery). */

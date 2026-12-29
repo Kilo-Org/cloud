@@ -2455,7 +2455,11 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modele gratuite disponibile",
+      "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
+      "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe."
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

@@ -1844,7 +1844,11 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
+      "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
+      "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

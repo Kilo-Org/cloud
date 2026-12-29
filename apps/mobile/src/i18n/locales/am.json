@@ -2406,7 +2406,11 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
+      "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
+      "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

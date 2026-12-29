@@ -343,8 +343,9 @@ tokens. It is stored only in `/ci/minting`, readable only by the `minting` ident
 3. `DeployTokenDO` caches the value in memory for 4 minutes and evicts it on a 401/403. Wait 4
    minutes; no Worker deploy is required.
 4. Verify with one CI deploy job: the job receives a token and the mint succeeds
-   (`deploy_token.minted` in `kilo-audit`; a `deploy_token.denied` with `minting_credential` means
-   the old value is still cached).
+   (`ai.kilo.sts.deploy_token.minted` in `kilo-audit`). An
+   `ai.kilo.sts.deploy_token.mint_failed` with `outcome: 'refused'` and `httpStatus` 401 or 403
+   means Cloudflare still refuses the minting credential, so the old value is still cached.
 5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
    confirm a second deploy still mints.
 
@@ -354,6 +355,9 @@ Blast radius:
 
 - `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (`Kilo Maintainer` App): minting installation tokens against
   `Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
+- `KWF_READONLY_APP_PRIVATE_KEY` (`kilo-kwf-readonly` App): minting strictly read-only
+  single-repository installation tokens for KWF workloads against `Kilo-Org/cloud`,
+  `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
 - `KWF_PUBLISHER_APP_PRIVATE_KEY` (`kilo-kwf-publisher` App): minting write-scoped publisher
   installation tokens against `Kilo-Org/cloud`, `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
 - `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY` (`kilo-release-committer` App): minting `contents: write`
@@ -368,14 +372,15 @@ Blast radius:
   `Kilo-Org/byok_lambda` and `Kilo-Org/kilo-workflow`, plus organization members and teams.
   No write access.
 
-1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`,
-   `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, or `kilo-infra-github`) →
-   `Key pairs` → `New key`. Download the PEM once.
+1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-readonly`,
+   `kilo-kwf-publisher`, `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, or
+   `kilo-infra-github`) → `Key pairs` → `New key`. Download the PEM once.
 2. Write it to Infisical EU under `/ci/minting/<APP_PRIVATE_KEY_SECRET>`
-   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
-   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-   `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep
-   `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
+   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_READONLY_APP_PRIVATE_KEY`,
+   `KWF_PUBLISHER_APP_PRIVATE_KEY`, `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   `KILO_ENV_SYNC_APP_PRIVATE_KEY`, `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or
+   `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a
+   legacy caller still reads it).
 3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
    up the rotated key on its next mint.
 4. Verify: `POST https://sts.kilo-sts.dev/v1/ci/github-app-token` with a granted caller returns an

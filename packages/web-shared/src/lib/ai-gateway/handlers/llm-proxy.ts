@@ -454,7 +454,6 @@ export async function handleLlmProxyRequest(
         request: requestBodyParsed,
         requestBodyText,
         autoDecisionToken: request.headers.get(AUTO_DECISION_HEADER),
-        ipAddress,
         headers,
         providerHints: redactProviderHints(requestBodyParsed.body),
         effectivePrivacy,

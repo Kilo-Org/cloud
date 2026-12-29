@@ -43,8 +43,18 @@ import {
   startPrivatePostgres,
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
-import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
-import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
+import {
+  CLOUD_AGENT_FULL_PARTS,
+  CLOUD_AGENT_FULL_ROWS,
+  planCloudAgentParts,
+} from './ci/cloud-agent-plan.mjs';
+import {
+  MAX_BINS,
+  SPECIAL_SUITES,
+  WEIGHTS,
+  commandFor,
+  isPackable,
+} from './ci/pack-selected-tests.mjs';
 import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
@@ -2934,54 +2944,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
 });
 
-const cloudAgentFullRows = [
-  'unit-1+unit-7',
-  'unit-2+unit-3+unit-8',
-  'unit-4+unit-6',
-  'unit-5',
-  'workers-1',
-  'workers-2+workers-44',
-  'workers-3',
-  'workers-4+workers-12',
-  'workers-5+workers-9',
-  'workers-6',
-  'workers-7+workers-36',
-  'workers-8',
-  'workers-10+workers-40',
-  'workers-11',
-  'workers-13',
-  'workers-14+workers-31',
-  'workers-15',
-  'workers-16+workers-43',
-  'workers-17',
-  'workers-18+workers-29',
-  'workers-19',
-  'workers-20',
-  'workers-21',
-  'workers-22+workers-34',
-  'workers-23+workers-24',
-  'workers-25',
-  'workers-26+workers-48',
-  'workers-27',
-  'workers-28+workers-46',
-  'workers-30',
-  'workers-32',
-  'workers-33+workers-38',
-  'workers-35',
-  'workers-37',
-  'workers-39',
-  'workers-41+workers-42',
-  'workers-45',
-  'workers-47',
-  'wrapper-process',
-  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
-  'wrapper-other-2+wrapper-other-4',
-  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
-  'other',
-  'other-pg-1',
-  'other-pg-2',
-  'other-pg-3',
-];
+const cloudAgentFullRows = [...CLOUD_AGENT_FULL_ROWS];
 const cloudAgentRepoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 function writeCloudAgentStub(bin, name) {
@@ -3587,7 +3550,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 46);
+  assert.equal(cloudAgentFullRows.length, 67);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -6450,10 +6413,20 @@ const wiringInstall =
 test('the ci-wiring job installs its closure in one pass', () => {
   assert.equal(
     ciJobs['ci-wiring']['runs-on'],
-    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
-    'ci-wiring stays on the vendor runner until its memory use is measured'
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    'ci-wiring runs on the 21 GiB warm pool with the medium Blacksmith fallback'
   );
   const steps = ciJobs['ci-wiring'].steps;
+  const warm = steps.find(step => step.name === 'Fast warm checkout');
+  assert.equal(warm?.if, "${{ startsWith(runner.name, 'kwf-spot-') }}");
+  const checkout = steps.find(step =>
+    String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+  );
+  assert.equal(checkout?.if, "${{ !startsWith(runner.name, 'kwf-spot-') }}");
+  assert.ok(
+    steps.indexOf(warm) < steps.indexOf(checkout),
+    'the warm checkout precedes the Blacksmith fallback'
+  );
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
@@ -7666,8 +7639,6 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
   // pinned to `@main`.
   const vendorOnly = {
     'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
-    'ci-wiring':
-      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
     'mobile-diagram-host':
       'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
     'mobile-ssh-rust':
@@ -7677,10 +7648,6 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
     'vercel-firewall-rules':
       'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
   };
-  // A memory exception names a job whose own steps carry no vendor-capability
-  // signal: its suites do not fit the small own-pool lane. It stays strict:
-  // the job must be named here and its reason must name memory.
-  const memoryVendorOnly = new Set(['ci-wiring']);
   const plainVendor = [];
   for (const id of ciJobs.test.needs) {
     const job = ciJobs[id];
@@ -7713,8 +7680,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
       `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
     );
     assert.ok(
-      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
-      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
+      needsVendorCapability,
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain`
     );
   }
   assert.deepEqual(
@@ -9899,10 +9866,17 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       'fork PRs cannot save pass markers'
     );
   const outputs = ciJobs['workspace-tests'].outputs;
-  assert.deepEqual(
-    Object.keys(outputs).sort(),
-    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
-  );
+  const expectedBins = Array.from(
+    { length: MAX_BINS },
+    (_, i) => `bin_${String(i + 1).padStart(2, '0')}`
+  ).sort();
+  assert.deepEqual(Object.keys(outputs).sort(), expectedBins);
+  for (const bin of expectedBins)
+    assert.equal(
+      outputs[bin],
+      `\${{ steps.packed_run.outputs.${bin} }}`,
+      `workspace-tests declares the ${bin} receipt`
+    );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

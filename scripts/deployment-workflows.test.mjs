@@ -897,6 +897,11 @@ test('the deploy uses the coalesced 10-minute schedule and manual dispatch on ca
     assert.deepEqual(deployment.on.schedule, [{ cron: '3-59/10 * * * *' }]);
     assert.ok(Object.hasOwn(deployment.on, 'workflow_dispatch'));
     assert.equal(deployment.concurrency['cancel-in-progress'], false);
+    assert.equal(
+      deployment.concurrency.queue,
+      'max',
+      `${name} queues ticks instead of cancelling the pending scheduled run`
+    );
     assert.equal(deployment.jobs['check-changes'].with.workflow_file, `deploy-${name}.yml`);
     // One runner reservation per run: the admission guard lives on the job that
     // does the candidate lookup, so no guard-only job reserves a runner first.
@@ -6269,6 +6274,159 @@ test('deployment gate only deploys changes since the last complete run', () => {
   }
 });
 
+test('scheduled deploy circuit breaker skips a twice-failed unchanged target, resumes on a new target, and never skips a dispatch', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'circuit-gate-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  const commit = message => {
+    git('add', '-A');
+    git('commit', '-q', '-m', message);
+    return git('rev-parse', 'HEAD');
+  };
+  const ciRun = (sha, createdAt) => ({
+    head_sha: sha,
+    head_branch: 'main',
+    event: 'push',
+    status: 'completed',
+    conclusion: 'success',
+    created_at: createdAt,
+  });
+  const deployRun = (conclusion, createdAt, headSha) => ({
+    head_sha: headSha,
+    head_branch: 'main',
+    event: 'schedule',
+    status: 'completed',
+    conclusion,
+    created_at: createdAt,
+  });
+  let lastStdout = '';
+  let baseSha = '';
+  const runGate = (eventName, ciRuns, deployRuns) => {
+    const outputPath = join(directory, '.git', 'test-output');
+    const summaryPath = join(directory, '.git', 'test-summary');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `gh() {
+          local jq_expr='' data='' prev=''
+          for arg in "$@"; do
+            if [ "$prev" = '--jq' ]; then jq_expr="$arg"; fi
+            prev="$arg"
+          done
+          if [[ "$2" == *'workflows/ci.yml/runs'* ]]; then
+            data="$CI_RUNS"
+          elif [[ "$2" == *'workflows/deploy-production.yml/runs'* ]]; then
+            data="$DEPLOY_RUNS"
+          elif [[ "$2" == *'/statuses?'* ]]; then
+            printf 'success\\n'; return 0
+          else
+            printf '123\\t%s\\n' "$BASE_SHA"; return 0
+          fi
+          if [ -n "$jq_expr" ]; then jq -r "$jq_expr" <<< "$data"; else printf '%s\\n' "$data"; fi
+        }\n${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          GITHUB_REPOSITORY: 'example/repo',
+          GITHUB_EVENT_NAME: eventName,
+          WORKFLOW_FILE: 'deploy-production.yml',
+          DEPLOY_GATE_PATH: 'legacy',
+          BASE_SHA: baseSha,
+          CI_RUNS: JSON.stringify({ workflow_runs: ciRuns }),
+          DEPLOY_RUNS: JSON.stringify({ workflow_runs: deployRuns }),
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    lastStdout = result.stdout;
+    return Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+  };
+
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'initial');
+    baseSha = commit('initial');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'broken');
+    const brokenSha = commit('broken candidate');
+    const ciBroken = [ciRun(brokenSha, '2026-12-25T00:01:00Z')];
+    const twoFailures = [
+      deployRun('failure', '2026-12-25T00:21:00Z', brokenSha),
+      deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
+    ];
+
+    // 2nd consecutive identical-target failure: scheduled tick skips.
+    assert.equal(runGate('schedule', ciBroken, twoFailures).should_deploy, 'false');
+    assert.match(
+      lastStdout,
+      new RegExp(`::warning::Skipping scheduled retry of unchanged failing target SHA ${brokenSha}`)
+    );
+
+    // A prior breaker skip concludes success on the same undeployed target;
+    // two failures behind it still skip (no alternating fail/fail/skip loop).
+    assert.equal(
+      runGate('schedule', ciBroken, [
+        deployRun('success', '2026-12-25T00:31:00Z', brokenSha),
+        deployRun('failure', '2026-12-25T00:21:00Z', brokenSha),
+        deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
+      ]).should_deploy,
+      'false'
+    );
+    assert.match(
+      lastStdout,
+      new RegExp(`::warning::Skipping scheduled retry of unchanged failing target SHA ${brokenSha}`)
+    );
+
+    // 1st failure only: still retries once for a transient fault.
+    assert.equal(
+      runGate('schedule', ciBroken, [
+        deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
+        deployRun('success', '2026-12-25T00:01:30Z', baseSha),
+      ]).should_deploy,
+      'true'
+    );
+
+    // Manual dispatch never skips, even after two identical failures.
+    assert.equal(runGate('workflow_dispatch', ciBroken, twoFailures).should_deploy, 'true');
+
+    // A newer target resumes scheduled deploys immediately: prior failures
+    // reconstruct to the old candidate, not the new target.
+    writeFileSync(join(directory, 'apps/web/file'), 'fixed');
+    const fixedSha = commit('fix candidate');
+    const ciFixed = [...ciBroken, ciRun(fixedSha, '2026-12-25T00:31:00Z')];
+    assert.equal(runGate('schedule', ciFixed, twoFailures).should_deploy, 'true');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('every Worker deployment path retries a deploy once', () => {
   // Cloudflare's upload validation rejected a script that it accepted with a
   // byte-identical bundle a moment earlier, so one retry stands between that
@@ -10981,7 +11139,15 @@ test('deploy-github-egress uses split build/deploy, keyless AWS OIDC, no pnpm in
   const installIndex = build.steps.findIndex(step => step.name === 'Install dependencies');
   const bundleIndex = build.steps.findIndex(step => step.id === 'bundle');
   assert.ok(validateShaIndex >= 0 && validateShaIndex < buildCheckoutIndex);
-  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 0);
+  // Shallow tree checkout (was ~88s at fetch-depth 0); ancestry proof moved
+  // to the sparse helper checkout's full blobless history.
+  assert.equal(build.steps[buildCheckoutIndex].with['fetch-depth'], 1);
+  assert.equal(build.steps[helperCheckoutIndex].with['fetch-depth'], 0);
+  assert.equal(build.steps[helperCheckoutIndex].with.filter, 'blob:none');
+  assert.equal(build.steps[resolveIndex].env.ANCESTRY_ONLY, '1');
+  assert.match(build.steps[resolveIndex].env.REPO_DIR, /\.ci-helpers$/);
+  assert.match(build.steps[resolveIndex].env.SOURCE_SHA, /github\.sha/);
+  assert.equal(build.steps[resolveIndex].env.WORKSPACE_DIR, '${{ github.workspace }}');
   assert.ok(helperCheckoutIndex > buildCheckoutIndex);
   assert.equal(
     build.steps[helperCheckoutIndex].with.ref,

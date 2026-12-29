@@ -135,6 +135,65 @@ jobs:
             exit 0
           }
 
+          # Circuit breaker for the 10-minute cron: on schedule only, skip a
+          # candidate that the last two completed runs of this workflow both
+          # failed on unchanged. A prior run's target is reconstructed with
+          # the same runs-API lookup the selector above uses (latest
+          # successful main ci.yml push, as an ancestor of that run's
+          # head_sha at its creation time), never from logs. One identical
+          # failure still retries once for transient faults; a new
+          # target_sha (or any manual dispatch) deploys immediately. The
+          # two failures already alerted via
+          # notify-production-deploy-failure.yml, so skipping is not silent.
+          prior_target_for_run() {
+            local created_at="$1" head_sha="$2" sha
+            while IFS= read -r sha; do
+              if [ -n "$sha" ] && git merge-base --is-ancestor "$sha" "$head_sha" 2>/dev/null; then
+                printf '%s\n' "$sha"
+                return 0
+              fi
+            done <<< "$CI_GREEN_SHAS"
+            return 0
+          }
+
+          skip_unchanged_failing_target() {
+            [ "${GITHUB_EVENT_NAME:-}" = schedule ] || return 0
+            local prior_runs prior_created prior_head prior_conclusion prior_target count=0 ci_runs
+            if ! prior_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_FILE/runs?per_page=100" \
+              --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .status == "completed") | [.created_at, .head_sha, .conclusion] | @tsv'); then
+              echo "::warning::Failed to look up prior $WORKFLOW_FILE runs for the unchanged-failure check; continuing without it" >&2
+              return 0
+            fi
+            if ! ci_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=100" \
+              --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success") | [.created_at, .head_sha] | @tsv'); then
+              echo "::warning::Failed to look up CI runs for the unchanged-failure check; continuing without it" >&2
+              return 0
+            fi
+            # target_sha has not been successfully deployed (checked above), so
+            # any success/cancelled/skipped run for it was a no-op or a prior
+            # breaker skip, not a deployment: keep counting failures across it
+            # so the breaker cannot alternate fail/fail/skip forever.
+            while IFS=$'\t' read -r prior_created prior_head prior_conclusion; do
+              [ -n "$prior_created" ] || continue
+              # CI runs created after this prior deploy run started cannot
+              # have been its candidate.
+              CI_GREEN_SHAS=$(awk -F '\t' -v before="$prior_created" '$1 <= before { print $2 }' <<< "$ci_runs")
+              prior_target=$(prior_target_for_run "$prior_created" "$prior_head")
+              [ "$prior_target" = "$target_sha" ] || return 0
+              case "$prior_conclusion" in
+                failure)
+                  count=$((count + 1))
+                  if [ "$count" -ge 2 ]; then
+                    echo "::warning::Skipping scheduled retry of unchanged failing target SHA $target_sha; fix main or dispatch manually"
+                    echo "Skipped scheduled retry of unchanged failing target \`$target_sha\` after two consecutive failures." >> "$GITHUB_STEP_SUMMARY"
+                    skip_deploy
+                  fi
+                  ;;
+              esac
+            done <<< "$prior_runs"
+            return 0
+          }
+
           run_deploy_gate() {
             local answer status attempt reason
             for attempt in 1 2 3; do
@@ -281,6 +340,8 @@ jobs:
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             skip_deploy
           fi
+
+          skip_unchanged_failing_target
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
           if [[ "$DEPLOY_GATE_PATH" = legacy ]]; then echo "should_deploy=true" >> "$GITHUB_OUTPUT"; fi

@@ -17,6 +17,11 @@ permissions:
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  # Queue every tick instead of cancelling the pending one: a tick that waits
+  # behind a long deploy re-runs check-changes afterwards and exits as a
+  # ~15s no-op when nothing new is deployable, so ticks drain instead of
+  # being cancelled by the next cron fire.
+  queue: max
 
 env:
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}

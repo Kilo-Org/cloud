@@ -4072,6 +4072,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/actions/ci-tools/**',
       '.github/workflows/extension-ci.yml',
+      'scripts/affected-workspaces.mjs',
       'scripts/ci/pnpm-seed-probe.mjs',
       'scripts/ci/pnpm-seed-key.mjs',
       'scripts/ci/publish-pnpm-seed.mjs',
@@ -4096,6 +4097,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     '.github/actions/ci-tools/action.yml',
     'apps/extension/src/shared/auth.ts',
+    'scripts/affected-workspaces.mjs',
     'scripts/ci/pnpm-seed-probe.mjs',
     'scripts/ci/pnpm-seed-key.mjs',
     'scripts/ci/publish-pnpm-seed.mjs',

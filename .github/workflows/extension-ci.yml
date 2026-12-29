@@ -368,6 +368,7 @@ jobs:
               - 'apps/extension/**'
               - '.github/actions/ci-tools/**'
               - '.github/workflows/extension-ci.yml'
+              - 'scripts/affected-workspaces.mjs'
               - 'scripts/ci/pnpm-seed-probe.mjs'
               - 'scripts/ci/pnpm-seed-key.mjs'
               - 'scripts/ci/publish-pnpm-seed.mjs'

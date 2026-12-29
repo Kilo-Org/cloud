@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "enableNewModels": "Aktive nouvo modèl yo pa defo",
+    "enableNewModelsNote": "Manm yo ka itilize nouvo modèl yo touswit lè yon founisè otorize ofri yo.",
+    "disableNewModelsNote": "Nouvo modèl yo rete dezaktive jiskaske yon administratè aktive yo nan onglè Modèl la. Chak nouvo modèl parèt nan jounal odit la.",
+    "newModelsAutoTierRefusal": "Ranplase nenpòt nivo Òganizasyon Auto ki itilize kòm wout oswa ranplasan anvan w dezaktive nouvo modèl pa defo."
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

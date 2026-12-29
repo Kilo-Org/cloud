@@ -5552,7 +5552,11 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "enableNewModels": "Activar nuevos modelos de forma predeterminada",
+    "enableNewModelsNote": "Los miembros pueden usar los nuevos modelos en cuanto un proveedor activado los ofrezca.",
+    "disableNewModelsNote": "Los nuevos modelos permanecen desactivados hasta que un administrador los active en la pestaña Modelos. Cada nuevo modelo figura en el registro de auditoría.",
+    "newModelsAutoTierRefusal": "Sustituye cualquier nivel Auto de la organización que se use como ruta o respaldo antes de desactivar los nuevos modelos de forma predeterminada."
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

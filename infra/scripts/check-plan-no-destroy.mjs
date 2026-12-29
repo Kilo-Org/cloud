@@ -352,15 +352,21 @@ async function settingsOnly(plan, root, phase) {
     )
       refuse('only in-place D1 or Queue settings updates are allowed');
     if (++updates > 3) refuse('at most three resources per run');
+    const nullPause =
+      spec.group === 'settings' && change.before?.settings?.delivery_paused === null;
     if (
       spec.group === 'settings' &&
-      change.before?.settings?.delivery_paused !== false &&
-      change.before?.settings?.delivery_paused !== null
+      !nullPause &&
+      change.before?.settings?.delivery_paused !== false
     )
       refuse('delivery_paused must stay false');
     for (const [field, flags] of Object.entries(change)) {
       if (!/_(unknown|sensitive)$/.test(field)) continue;
-      if (!flags || typeof flags !== 'object' || marked(writable(flags, spec)))
+      const checkFlags =
+        nullPause && field === 'after_unknown' && flags?.settings?.delivery_paused === true
+          ? { ...flags, settings: { ...flags.settings, delivery_paused: false } }
+          : flags;
+      if (!checkFlags || typeof checkFlags !== 'object' || marked(writable(checkFlags, spec)))
         refuse('unknown or sensitive setting');
     }
     const { before, after } = change;
@@ -375,14 +381,17 @@ async function settingsOnly(plan, root, phase) {
     const { group, rules } = spec;
     if (group === 'settings' && before.queue_name !== key)
       refuse('queue name differs from inventory');
+    const pauseOmitted = nullPause && after.settings?.delivery_paused === undefined;
     if (
       group === 'settings' &&
+      !pauseOmitted &&
       (after.settings?.delivery_paused !== before.settings?.delivery_paused ||
         ![false, null].includes(after.settings?.delivery_paused))
     )
       refuse('delivery_paused must stay false');
     const expected = writable(before, spec);
     expected[group] = { ...before[group] };
+    if (pauseOmitted) delete expected[group].delivery_paused;
     const count = list.length;
     for (const [field, valid] of Object.entries(rules)) {
       const from = before[group]?.[field];

@@ -74,7 +74,7 @@ Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queue
 4. Directly after the merge, run `infra-self-serve-apply.yml` on `main` with **settings** (the default, **create**, still creates resources). Until the run succeeds, the daily check reports `infra` as drift; if more than three resources are waiting, no settings run can proceed until some changes are reverted.
 5. A member of `@Kilo-Org/cloud-codeowners` who did not start the run (the reviewer from step 3 can approve) checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
 
-One run can update up to three databases and queues combined. It refuses changes to paused queues or queues with unknown pause status, shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+One run can update up to three databases and queues combined. It refuses changes to paused queues (checked in state and live in Cloudflare before writing), shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
 
 If a write is unconfirmed or Cloudflare differs from state:
 

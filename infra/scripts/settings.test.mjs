@@ -164,27 +164,35 @@ test('both queue settings count as one resource alongside two databases', t => {
   }
 });
 
-test('null delivery_paused in state passes when unchanged and known, while unknown still blocks', t => {
+test('null delivery_paused in state accepts the real unknown-after shape, while other unknowns still block', t => {
   const check = guard(t);
-  const nullUnchanged = check(
+  const realNull = check(
     queueChange(c => {
       c.before.settings.delivery_paused = null;
-      c.after.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_unknown.settings = { delivery_paused: true };
     })
   );
-  assert.equal(nullUnchanged.status, 0, nullUnchanged.stderr);
-  assert.match(nullUnchanged.stdout, /demo-pilot-queue settings\.delivery_delay/);
-  const omit = c => {
-    c.before.settings.delivery_paused = null;
-    delete c.after.settings.delivery_paused;
-    c.after_unknown.settings = { delivery_paused: true };
-  };
-  const missing = check(queueChange(omit));
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
-  const other = check((_c, _r, data) => omit(data.resource_changes[1].change));
-  assert.equal(other.status, 0, other.stderr);
-  assert.equal(other.stdout, `${key} ${setting} disabled -> auto\n`);
+  assert.equal(realNull.status, 0, realNull.stderr);
+  assert.match(realNull.stdout, /demo-pilot-queue settings\.delivery_delay/);
+  const otherUnknown = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_unknown.settings = { delivery_paused: true, delivery_delay: true };
+    })
+  );
+  assert.equal(otherUnknown.status, 1);
+  assert.match(otherUnknown.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
+  const sensitivePause = check(
+    queueChange(c => {
+      c.before.settings.delivery_paused = null;
+      delete c.after.settings.delivery_paused;
+      c.after_sensitive.settings = { delivery_paused: true };
+    })
+  );
+  assert.equal(sensitivePause.status, 1);
+  assert.match(sensitivePause.stderr, /demo-pilot-queue.*unknown or sensitive setting/);
 });
 
 test('queue limits, identity and sibling settings are mandatory', t => {

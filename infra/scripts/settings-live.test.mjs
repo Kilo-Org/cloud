@@ -21,7 +21,8 @@ plan.configuration = { provider_config: { cloudflare } };
 queue.change.actions = ['update'];
 queue.change.after.settings.delivery_delay = 10;
 queue.change.before.settings.delivery_paused = null;
-queue.change.after.settings.delivery_paused = null;
+delete queue.change.after.settings.delivery_paused;
+queue.change.after_unknown.settings = { delivery_paused: true };
 const settings = {
   d1_replication: { [db.index]: 'auto' },
   queue_settings: { [queue.index]: { delivery_delay: 10, message_retention_period: 345600 } },

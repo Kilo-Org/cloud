@@ -349,6 +349,7 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'githubApps.getUserAuthorization',
       'githubApps.listIntegrations',
       'organizations.bitbucket.getStatus',
+      'organizations.getName',
       'organizations.groups.get',
       'organizations.groups.list',
       'organizations.groups.searchMembers',

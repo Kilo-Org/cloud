@@ -1,6 +1,7 @@
 import { parseCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import { AUTO_ROUTING_CLASSIFIER_METRICS_DATASET } from '@kilocode/sts-contracts';
+import { formatError } from '@kilocode/worker-utils';
 import { ClassifierRunError } from './model-classifier';
 
 // Caller-supplied requested model IDs can be arbitrary strings or per-user
@@ -211,7 +212,16 @@ export function writeClassifierMetricsDataPoint(
       blobs: CLASSIFIER_ANALYTICS_BLOB_ORDER.map(field => blobValues[field]),
       doubles: CLASSIFIER_ANALYTICS_DOUBLE_ORDER.map(field => doubleValues[field]),
     });
-  } catch {
-    // Best effort only. Analytics must not affect routing responses.
+  } catch (error) {
+    // Best effort only. Analytics must not affect routing responses, but
+    // failures must stay observable through structured logs.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_classifier_metrics_write_failed',
+        source: params.source,
+        status: params.status,
+        ...formatError(error),
+      })
+    );
   }
 }

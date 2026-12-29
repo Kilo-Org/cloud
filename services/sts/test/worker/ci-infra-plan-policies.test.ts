@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
-import { loadPolicies } from '../../src/policy/load';
+import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
 import {
   INFRA_PLAN_POLICIES,
   cloudflareDeployGrant,
@@ -118,6 +118,24 @@ function withoutList(source: string, field: string): string {
   return source.replace(new RegExp(`^${field}:.*\\n(?: {2}- .*\\n)*`, 'm'), '');
 }
 
+type DynamicGrantDocument = {
+  dynamic: Array<Record<string, unknown>>;
+} & Record<string, unknown>;
+
+function clonedResolvedDocument(workload: string): DynamicGrantDocument {
+  const source = SOURCES[workload];
+  if (source === undefined) throw new Error(`missing source for ${workload}`);
+  const file = `${workload}.yaml`;
+  const resolved = parsePolicySources({ [file]: source });
+  return structuredClone(resolved[file]) as DynamicGrantDocument;
+}
+
+function grantOf(document: DynamicGrantDocument, kind: string): Record<string, unknown> {
+  const grant = document.dynamic.find(entry => entry.grant === kind);
+  if (grant === undefined) throw new Error(`missing ${kind} grant`);
+  return grant;
+}
+
 async function fixture(): Promise<{
   verify: (body: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
@@ -182,24 +200,50 @@ describe('shipped infra plan policies', () => {
         maxPerRun: 1,
       });
       for (const [label, changed] of Object.entries({
-        repository: source.replace(
-          '      - Kilo-Org/cloud',
-          '      - Kilo-Org/cloud\n      - Kilo-Org/other'
-        ),
-        write: source.replace('administration: read', 'administration: write'),
-        installation: source.replace('kilo-infra-github', 'kilo-maintainer'),
         event: source.replace(/ {2}events: .*/, '  events: [push]'),
         environment: source.replace(/ {2}environment: .*/, '  environment: staging'),
-        extraPermission: source.replace('members: read', 'members: read\n      contents: read'),
-        hourlyLimit: source.replace(
-          /(grant: github-app-token[\s\S]*?)maxPerHour: 6/,
-          '$1maxPerHour: 7'
-        ),
-        runLimit: source.replace('maxPerRun: 1', 'maxPerRun: 2'),
-        missing: source.replace(/ {2}- grant: github-app-token[\s\S]+$/, ''),
       })) {
         expect(changed, label).not.toBe(source);
         expect(() => loadPolicies({ [`${workload}.yaml`]: changed }), label).toThrow(
+          /infra plan policy must match/
+        );
+      }
+      const documentMutations: Record<string, (document: DynamicGrantDocument) => void> = {
+        repository: document => {
+          const repositories = grantOf(document, 'github-app-token').repositories as string[];
+          repositories.push('Kilo-Org/other');
+        },
+        write: document => {
+          const permissions = grantOf(document, 'github-app-token').permissions as Record<
+            string,
+            string
+          >;
+          permissions.administration = 'write';
+        },
+        installation: document => {
+          grantOf(document, 'github-app-token').installation = 'kilo-maintainer';
+        },
+        extraPermission: document => {
+          const permissions = grantOf(document, 'github-app-token').permissions as Record<
+            string,
+            string
+          >;
+          permissions.contents = 'read';
+        },
+        hourlyLimit: document => {
+          grantOf(document, 'github-app-token').maxPerHour = 7;
+        },
+        runLimit: document => {
+          grantOf(document, 'github-app-token').maxPerRun = 2;
+        },
+        missing: document => {
+          document.dynamic = document.dynamic.filter(entry => entry.grant !== 'github-app-token');
+        },
+      };
+      for (const [label, mutate] of Object.entries(documentMutations)) {
+        const changed = clonedResolvedDocument(workload);
+        mutate(changed);
+        expect(() => loadPolicyDocuments({ [`${workload}.yaml`]: changed }), label).toThrow(
           /infra plan policy must match/
         );
       }
@@ -209,11 +253,9 @@ describe('shipped infra plan policies', () => {
   it.each(['ci-infra-bouncer-apply', 'ci-infra-bouncer-drift'])(
     '%s rejects a pinned github-app-token grant whose maxPerRun is omitted',
     workload => {
-      const source = SOURCES[workload];
-      if (source === undefined) throw new Error(`missing bouncer source`);
-      const changed = source.replace(/\n {4}maxPerRun: 1/, '');
-      expect(changed).not.toBe(source);
-      expect(() => loadPolicies({ [`${workload}.yaml`]: changed })).toThrow(
+      const changed = clonedResolvedDocument(workload);
+      delete grantOf(changed, 'github-app-token').maxPerRun;
+      expect(() => loadPolicyDocuments({ [`${workload}.yaml`]: changed })).toThrow(
         /infra plan policy must match/
       );
     }
@@ -317,26 +359,22 @@ describe('shipped infra plan policies', () => {
   });
 
   it('refuses a write group in a pinned infra plan policy on kilo-sts.dev', () => {
-    const source = SOURCES['ci-infra-bouncer-apply'];
-    if (source === undefined) throw new Error('missing bouncer source');
-    const withWrite = source.replace(
-      `      - accessAppsAndPoliciesRead`,
-      `      - id: 28f4b596e7d643029c524985477ae49a
-        name: Workers Routes Write
-        scope: zone`
-    );
-    expect(withWrite).not.toBe(source);
-    expect(() => loadPolicies({ 'ci-infra-bouncer-apply.yaml': withWrite })).toThrow(
+    const withWrite = clonedResolvedDocument('ci-infra-bouncer-apply');
+    const groups = grantOf(withWrite, 'cloudflare-deploy').permissionGroups as unknown[];
+    groups.push({
+      id: '28f4b596e7d643029c524985477ae49a',
+      name: 'Workers Routes Write',
+      scope: 'zone',
+    });
+    expect(() => loadPolicyDocuments({ 'ci-infra-bouncer-apply.yaml': withWrite })).toThrow(
       /infra plan policy must match/
     );
   });
 
   it.each(INFRA_PLAN_POLICIES)('$workload loader refuses raised grant limits', workload => {
-    const source = SOURCES[workload.workload];
-    if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-    const raised = source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 7');
-    expect(raised).not.toBe(source);
-    expect(() => loadPolicies({ [`${workload.workload}.yaml`]: raised })).toThrow(
+    const raised = clonedResolvedDocument(workload.workload);
+    raised.dynamic[0]!.maxPerHour = 7;
+    expect(() => loadPolicyDocuments({ [`${workload.workload}.yaml`]: raised })).toThrow(
       /infra plan policy must match/
     );
   });
@@ -344,41 +382,49 @@ describe('shipped infra plan policies', () => {
   it.each(INFRA_PLAN_POLICIES)(
     '$workload loader refuses extra grant fields and non-empty script or route lists',
     workload => {
-      const source = SOURCES[workload.workload];
-      if (source === undefined) throw new Error(`missing source for ${workload.workload}`);
-      const cases: [string, string, RegExp][] = [
+      const cases: [string, (document: DynamicGrantDocument) => void, RegExp][] = [
         [
           'scriptTags',
-          source.replace(/ {4}intendedRoutes: \[\]/, '    intendedRoutes: []\n    scriptTags: {}'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').scriptTags = {};
+          },
           /infra plan policy must match/,
         ],
         [
           'maxPerRun',
-          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    maxPerRun: 2'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').maxPerRun = 2;
+          },
           /infra plan policy must match/,
         ],
         [
           'a route',
-          source.replace(
-            / {4}intendedRoutes: \[\]/,
-            '    intendedRoutes:\n      - "example.com/*"'
-          ),
+          document => {
+            grantOf(document, 'cloudflare-deploy').intendedRoutes = ['example.com/*'];
+          },
           /infra plan policy must match/,
         ],
         [
           'a script',
-          source.replace(/ {4}intendedScripts: \[\]/, '    intendedScripts:\n      - "fixture"'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').intendedScripts = ['fixture'];
+          },
           /infra plan policy must match/,
         ],
         [
           'an unknown key',
-          source.replace(/ {4}maxPerHour: \d+/, '    maxPerHour: 6\n    futureField: true'),
+          document => {
+            grantOf(document, 'cloudflare-deploy').futureField = true;
+          },
           /infra plan policy must match|Unrecognized key/,
         ],
       ];
-      for (const [name, mutated, error] of cases) {
-        expect(mutated, name).not.toBe(source);
-        expect(() => loadPolicies({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(error);
+      for (const [name, mutate, error] of cases) {
+        const mutated = clonedResolvedDocument(workload.workload);
+        mutate(mutated);
+        expect(() => loadPolicyDocuments({ [`${workload.workload}.yaml`]: mutated }), name).toThrow(
+          error
+        );
       }
     }
   );

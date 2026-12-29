@@ -8,6 +8,7 @@ import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolv
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
+import grantPresets from '../../src/policy/grant-presets.json';
 import {
   loadPolicies,
   loadPolicyDocuments,
@@ -127,6 +128,95 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  describe('grant presets', () => {
+    const BOUNCER_FILES = ['ci-infra-bouncer-apply.yaml', 'ci-infra-bouncer-drift.yaml'];
+
+    it.each(BOUNCER_FILES)(
+      '%s references the shared bouncer-infra-read preset without preset-owned fields',
+      file => {
+        const source = shippedPolicySources()[file];
+        if (source === undefined) throw new Error(`missing ${file}`);
+        const document = parseYaml(source) as {
+          dynamic: Array<Record<string, unknown>>;
+        };
+        const presets = grantPresets as Record<string, Record<string, Record<string, unknown>>>;
+        const presetGrants = presets['bouncer-infra-read'];
+        if (presetGrants === undefined) throw new Error('missing bouncer-infra-read preset');
+        expect(document.dynamic).toHaveLength(2);
+        for (const entry of document.dynamic) {
+          expect(entry.preset).toBe('bouncer-infra-read');
+          const kind = entry.grant;
+          if (typeof kind !== 'string') throw new Error(`${file}: missing grant kind`);
+          const fields = presetGrants[kind];
+          if (fields === undefined) throw new Error(`${file}: preset missing ${kind}`);
+          for (const field of Object.keys(fields)) {
+            expect(Object.hasOwn(entry, field), `${file}: ${kind} duplicates ${field}`).toBe(false);
+          }
+        }
+        expect(document.dynamic.map(entry => entry.permissionSet)).toEqual([
+          file === 'ci-infra-bouncer-apply.yaml' ? 'bouncer-infra-read' : 'bouncer-drift-read',
+          undefined,
+        ]);
+      }
+    );
+
+    it('expands presets in declaration order to match the compiled policy output', () => {
+      const parsed = parsePolicySources(shippedPolicySources());
+      const compiled = compiledPolicies as Record<string, unknown>;
+      for (const file of BOUNCER_FILES) {
+        expect(JSON.stringify(parsed[file])).toBe(JSON.stringify(compiled[file]));
+      }
+    });
+
+    it('expands preset fields as fresh clones', () => {
+      const source = shippedPolicySources()['ci-infra-bouncer-apply.yaml'];
+      if (source === undefined) throw new Error('missing ci-infra-bouncer-apply.yaml');
+      const first = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const second = parsePolicySources({ 'plan.yaml': source })['plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      expect(first.dynamic[0]?.permissionGroups).not.toBe(second.dynamic[0]?.permissionGroups);
+      expect(first.dynamic[1]?.repositories).not.toBe(second.dynamic[1]?.repositories);
+    });
+
+    it.each([
+      [
+        'non-string preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: 7\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'empty preset name',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: ""\n',
+        /preset must be a non-empty string/,
+      ],
+      [
+        'missing grant kind',
+        'workload: plan\ndynamic:\n  - preset: bouncer-infra-read\n',
+        /requires a grant kind/,
+      ],
+      [
+        'unknown preset',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: missing-preset\n',
+        /unknown grant preset missing-preset/,
+      ],
+      [
+        'grant kind not defined by the preset',
+        'workload: plan\ndynamic:\n  - grant: db-migration-lease\n    preset: bouncer-infra-read\n',
+        /does not define db-migration-lease/,
+      ],
+      [
+        'preset-owned field override',
+        'workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    preset: bouncer-infra-read\n    maxActive: 1\n',
+        /cannot be combined with maxActive/,
+      ],
+    ])('rejects a %s', (_, source, error) => {
+      expect(() => parsePolicySources({ 'plan.yaml': source })).toThrow(error);
+    });
   });
 
   it('derives the bouncer plan script tags from the deploy policy in place', () => {

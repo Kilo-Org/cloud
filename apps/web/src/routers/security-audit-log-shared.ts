@@ -11,15 +11,16 @@ import {
   count,
   min,
   max,
-  ilike,
   gte,
   lte,
   inArray,
+  or,
   sql,
   type SQL,
 } from 'drizzle-orm';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 import { csvLiteral } from '@/lib/admin-csv';
+import { escapeLikePattern } from '@/lib/sql-like';
 import {
   auditActorEmailFilter,
   logSecurityAudit,
@@ -28,6 +29,8 @@ import {
 
 const PAGE_SIZE = 100;
 const MAX_EXPORT_ROWS = 10_000;
+const EXPORT_BATCH_SIZE = 500;
+const MAX_FUZZY_SEARCH_SCAN_ROWS = 5_000;
 
 const CSV_HEADER =
   'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
@@ -58,6 +61,13 @@ export const ExportSecurityAuditLogsBaseInputSchema = z.object({
 type ListSecurityAuditLogsInput = z.infer<typeof ListSecurityAuditLogsBaseInputSchema>;
 type ExportSecurityAuditLogsInput = z.infer<typeof ExportSecurityAuditLogsBaseInputSchema>;
 
+type FuzzyCandidateScanRow = {
+  scanned_count: number;
+  min_created_at: string | Date | null;
+  max_created_at: string | Date | null;
+  matched_ids: string[] | null;
+};
+
 const securityAuditLogSelectColumns = {
   id: security_audit_log.id,
   action: security_audit_log.action,
@@ -85,7 +95,6 @@ type SecurityAuditLogFilterParams = {
   actorEmail?: string;
   resourceType?: string;
   resourceId?: string;
-  fuzzySearch?: string;
   startTime?: string;
   endTime?: string;
   before?: string;
@@ -99,7 +108,6 @@ function buildSecurityAuditLogFilters({
   actorEmail,
   resourceType,
   resourceId,
-  fuzzySearch,
   startTime,
   endTime,
   before,
@@ -121,12 +129,6 @@ function buildSecurityAuditLogFilters({
   }
   if (resourceType) whereConditions.push(eq(security_audit_log.resource_type, resourceType));
   if (resourceId) whereConditions.push(eq(security_audit_log.resource_id, resourceId));
-  if (fuzzySearch) {
-    const escapedSearch = fuzzySearch.replace(/[%_\\]/g, '\\$&');
-    whereConditions.push(
-      ilike(sql`COALESCE(${security_audit_log.metadata}::text, '')`, `%${escapedSearch}%`)
-    );
-  }
   if (startTime) whereConditions.push(gte(security_audit_log.created_at, startTime));
   if (endTime) whereConditions.push(lte(security_audit_log.created_at, endTime));
   if (before) whereConditions.push(lt(security_audit_log.created_at, before));
@@ -135,18 +137,147 @@ function buildSecurityAuditLogFilters({
   return whereConditions;
 }
 
+function toIsoTimestamp(value: string | Date | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  return new Date(value).toISOString();
+}
+
+async function scanFuzzySearchCandidates({
+  fuzzySearch,
+  whereConditions,
+  after,
+}: {
+  fuzzySearch: string;
+  whereConditions: SQL[];
+  after: string | undefined;
+}): Promise<FuzzyCandidateScanRow> {
+  const direction = after ? sql`ASC` : sql`DESC`;
+  const pattern = `%${escapeLikePattern(fuzzySearch)}%`;
+  const result = await db.execute<FuzzyCandidateScanRow>(sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT
+        ${security_audit_log.id} AS id,
+        ${security_audit_log.created_at} AS created_at,
+        ${security_audit_log.metadata} AS metadata
+      FROM ${security_audit_log}
+      WHERE ${and(...whereConditions)}
+      ORDER BY ${security_audit_log.created_at} ${direction}
+      LIMIT ${MAX_FUZZY_SEARCH_SCAN_ROWS}
+    ),
+    matched AS (
+      SELECT candidates.id, candidates.created_at
+      FROM candidates
+      WHERE candidates.metadata IS NOT NULL
+        AND candidates.metadata::text ILIKE ${pattern}
+      ORDER BY candidates.created_at ${direction}
+      LIMIT ${PAGE_SIZE + 1}
+    )
+    SELECT
+      (SELECT COUNT(*)::int FROM candidates) AS scanned_count,
+      (SELECT MIN(candidates.created_at) FROM candidates) AS min_created_at,
+      (SELECT MAX(candidates.created_at) FROM candidates) AS max_created_at,
+      COALESCE(
+        (SELECT array_agg(matched.id ORDER BY matched.created_at ${direction}) FROM matched),
+        ARRAY[]::uuid[]
+      ) AS matched_ids
+  `);
+
+  return (
+    result.rows[0] ?? {
+      scanned_count: 0,
+      min_created_at: null,
+      max_created_at: null,
+      matched_ids: [],
+    }
+  );
+}
+
+async function listFuzzySecurityAuditLogs({
+  input,
+  callerReadsStaffActors,
+  fuzzySearch,
+  whereConditions,
+}: {
+  input: ListSecurityAuditLogsInput;
+  callerReadsStaffActors: boolean;
+  fuzzySearch: string;
+  whereConditions: SQL[];
+}) {
+  const { before, after } = input;
+  const scan = await scanFuzzySearchCandidates({ fuzzySearch, whereConditions, after });
+  const matchedIds = scan.matched_ids ?? [];
+  const matchesTruncated = matchedIds.length > PAGE_SIZE;
+  const pageIds = matchesTruncated ? matchedIds.slice(0, PAGE_SIZE) : matchedIds;
+
+  const orderBy = after ? asc(security_audit_log.created_at) : desc(security_audit_log.created_at);
+  const logs =
+    pageIds.length === 0
+      ? []
+      : await db
+          .select(securityAuditLogSelectColumns)
+          .from(security_audit_log)
+          .where(inArray(security_audit_log.id, pageIds))
+          .orderBy(orderBy);
+
+  if (after) {
+    logs.reverse();
+  }
+
+  const maskedLogs = maskKiloAdminActors(logs, callerReadsStaffActors);
+  const hitScanWindow = !matchesTruncated && scan.scanned_count === MAX_FUZZY_SEARCH_SCAN_ROWS;
+
+  let hasNext = matchesTruncated;
+  if (hitScanWindow && !after) {
+    hasNext = true;
+  }
+  const hasPrevious = !!after || (!!before && logs.length > 0);
+
+  let oldestTimestamp =
+    maskedLogs.length > 0
+      ? new Date(maskedLogs[maskedLogs.length - 1].created_at).toISOString()
+      : null;
+  let newestTimestamp =
+    maskedLogs.length > 0 ? new Date(maskedLogs[0].created_at).toISOString() : null;
+
+  if (hitScanWindow) {
+    if (!after) {
+      oldestTimestamp = toIsoTimestamp(scan.min_created_at) ?? oldestTimestamp;
+    } else {
+      newestTimestamp = toIsoTimestamp(scan.max_created_at) ?? newestTimestamp;
+    }
+  }
+
+  return {
+    logs: maskedLogs,
+    hasNext,
+    hasPrevious,
+    oldestTimestamp,
+    newestTimestamp,
+  };
+}
+
 export async function listSecurityAuditLogs(
   owner: SecurityAuditLogOwner,
   input: ListSecurityAuditLogsInput,
   callerReadsStaffActors: boolean
 ) {
-  const { before, after } = input;
+  const { fuzzySearch, ...filters } = input;
   const whereConditions = buildSecurityAuditLogFilters({
     owner,
     callerReadsStaffActors,
-    ...input,
+    ...filters,
   });
 
+  if (fuzzySearch) {
+    return listFuzzySecurityAuditLogs({
+      input,
+      callerReadsStaffActors,
+      fuzzySearch,
+      whereConditions,
+    });
+  }
+
+  const { before, after } = input;
   const orderBy = after ? asc(security_audit_log.created_at) : desc(security_audit_log.created_at);
 
   const logs = await db
@@ -201,27 +332,34 @@ export async function getSecurityAuditLogSummary(owner: SecurityAuditLogOwner) {
   };
 }
 
-export function formatSecurityAuditLogsCsv(
-  logs: Awaited<ReturnType<typeof listSecurityAuditLogs>>['logs']
-): string {
-  const rows = logs.map(log =>
-    [
-      log.id,
-      log.created_at,
-      log.action,
-      log.actor_id ?? '',
-      log.actor_email ?? '',
-      log.actor_name ?? '',
-      log.resource_type,
-      log.resource_id,
-      log.before_state ? JSON.stringify(log.before_state) : '',
-      log.after_state ? JSON.stringify(log.after_state) : '',
-      log.metadata ? JSON.stringify(log.metadata) : '',
-    ]
-      .map(field => `"${csvLiteral(String(field)).replace(/"/g, '""')}"`)
-      .join(',')
+type SecurityAuditLogRow = Awaited<ReturnType<typeof listSecurityAuditLogs>>['logs'][number];
+
+function csvCell(value: unknown): string {
+  return `"${csvLiteral(String(value)).replace(/"/g, '""')}"`;
+}
+
+function formatSecurityAuditLogCsvRow(log: SecurityAuditLogRow): string {
+  return (
+    `${csvCell(log.id)},` +
+    `${csvCell(log.created_at)},` +
+    `${csvCell(log.action)},` +
+    `${csvCell(log.actor_id ?? '')},` +
+    `${csvCell(log.actor_email ?? '')},` +
+    `${csvCell(log.actor_name ?? '')},` +
+    `${csvCell(log.resource_type)},` +
+    `${csvCell(log.resource_id)},` +
+    `${csvCell(log.before_state ? JSON.stringify(log.before_state) : '')},` +
+    `${csvCell(log.after_state ? JSON.stringify(log.after_state) : '')},` +
+    `${csvCell(log.metadata ? JSON.stringify(log.metadata) : '')}`
   );
-  return [CSV_HEADER, ...rows].join('\n');
+}
+
+export function formatSecurityAuditLogsCsv(logs: SecurityAuditLogRow[]): string {
+  const lines = [CSV_HEADER];
+  for (const log of logs) {
+    lines.push(formatSecurityAuditLogCsvRow(log));
+  }
+  return lines.join('\n');
 }
 
 type ExportSecurityAuditLogsParams = {
@@ -251,12 +389,46 @@ export async function exportSecurityAuditLogs({
     action,
   });
 
-  const logs = await db
-    .select(securityAuditLogSelectColumns)
-    .from(security_audit_log)
-    .where(and(...whereConditions))
-    .orderBy(desc(security_audit_log.created_at))
-    .limit(MAX_EXPORT_ROWS);
+  const jsonChunks: string[] = [];
+  const csvLines = [CSV_HEADER];
+  let rowCount = 0;
+  let last: { id: string; created_at: string } | null = null;
+
+  while (rowCount < MAX_EXPORT_ROWS) {
+    const batchLimit = Math.min(EXPORT_BATCH_SIZE, MAX_EXPORT_ROWS - rowCount);
+    const batchConditions = [...whereConditions];
+    if (last) {
+      const cursorCondition = or(
+        lt(security_audit_log.created_at, last.created_at),
+        and(eq(security_audit_log.created_at, last.created_at), lt(security_audit_log.id, last.id))
+      );
+      if (cursorCondition) batchConditions.push(cursorCondition);
+    }
+
+    const batch = await db
+      .select(securityAuditLogSelectColumns)
+      .from(security_audit_log)
+      .where(and(...batchConditions))
+      .orderBy(desc(security_audit_log.created_at), desc(security_audit_log.id))
+      .limit(batchLimit);
+
+    if (batch.length === 0) break;
+
+    const maskedBatch = maskKiloAdminActors(batch, callerReadsStaffActors);
+    if (format === 'csv') {
+      for (const log of maskedBatch) {
+        csvLines.push(formatSecurityAuditLogCsvRow(log));
+      }
+    } else {
+      jsonChunks.push(maskedBatch.map(log => JSON.stringify(log)).join(','));
+    }
+
+    rowCount += maskedBatch.length;
+    const lastRow = batch[batch.length - 1];
+    last = { id: lastRow.id, created_at: lastRow.created_at };
+
+    if (batch.length < batchLimit) break;
+  }
 
   logSecurityAudit({
     owner,
@@ -266,23 +438,21 @@ export async function exportSecurityAuditLogs({
     action: SecurityAuditLogAction.AuditLogExported,
     resource_type: 'audit_log',
     resource_id: 'userId' in owner ? owner.userId : owner.organizationId,
-    metadata: { format, rowCount: logs.length, startTime, endTime },
+    metadata: { format, rowCount, startTime, endTime },
   });
-
-  const maskedLogs = maskKiloAdminActors(logs, callerReadsStaffActors);
 
   if (format === 'csv') {
     return {
       format: 'csv' as const,
-      data: formatSecurityAuditLogsCsv(maskedLogs),
-      rowCount: maskedLogs.length,
+      data: csvLines.join('\n'),
+      rowCount,
     };
   }
 
   return {
     format: 'json' as const,
-    data: JSON.stringify(maskedLogs, null, 2),
-    rowCount: maskedLogs.length,
+    data: `[${jsonChunks.join(',')}]`,
+    rowCount,
   };
 }
 

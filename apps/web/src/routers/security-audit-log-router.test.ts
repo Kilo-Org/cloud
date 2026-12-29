@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
-import { and, eq } from 'drizzle-orm';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { and, eq, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { security_audit_log } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -29,6 +30,13 @@ const MASKED_ACTOR = {
   actor_email: 'admin@kilocode.ai',
   actor_name: 'Kilo Admin',
 };
+
+const CSV_HEADER =
+  'id,timestamp,action,actor_id,actor_email,actor_name,resource_type,resource_id,before_state,after_state,metadata';
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
 
 async function seedPersonalAuditEntries(kiloUserId: string) {
   await db.insert(security_audit_log).values([
@@ -319,5 +327,170 @@ describe('securityAuditLog enforces personal tenant scope', () => {
     await expect(personal.securityAuditLog.getSummary()).resolves.toMatchObject({
       totalEvents: 2,
     });
+  });
+});
+
+describe('securityAuditLog bounded fuzzy search and chunked exports', () => {
+  afterEach(cleanupDbForTest);
+
+  it('fuzzy search matches literal wildcard characters and ignores null metadata', async () => {
+    const user = await insertTestUser({ google_user_email: 'fuzzy-escape@example.test' });
+    await db.insert(security_audit_log).values([
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'percent-match',
+        metadata: { note: '100% done' },
+      },
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'percent-decoy',
+        metadata: { note: '1000 done' },
+      },
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'underscore-match',
+        metadata: { note: 'foo_bar' },
+      },
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'underscore-decoy',
+        metadata: { note: 'fooXbar' },
+      },
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'backslash-match',
+        metadata: { note: 'a\\b' },
+      },
+      {
+        owned_by_user_id: user.id,
+        action: SecurityAuditLogAction.ConfigUpdated,
+        resource_type: 'security_config',
+        resource_id: 'null-metadata',
+        metadata: null,
+      },
+    ]);
+    const caller = await createSessionCallerForUser(user.id);
+
+    const percent = await caller.securityAuditLog.list({ fuzzySearch: '100%' });
+    expect(percent.logs.map(log => log.resource_id)).toEqual(['percent-match']);
+
+    const underscore = await caller.securityAuditLog.list({ fuzzySearch: 'foo_bar' });
+    expect(underscore.logs.map(log => log.resource_id)).toEqual(['underscore-match']);
+
+    const backslash = await caller.securityAuditLog.list({ fuzzySearch: '\\' });
+    expect(backslash.logs.map(log => log.resource_id)).toEqual(['backslash-match']);
+
+    const unmatched = await caller.securityAuditLog.list({ fuzzySearch: 'not-present' });
+    expect(unmatched.logs).toEqual([]);
+  });
+
+  it('bounds fuzzy search with a materialized candidate window and window-edge cursor', async () => {
+    const user = await insertTestUser({ google_user_email: 'fuzzy-window@example.test' });
+    const caller = await createSessionCallerForUser(user.id);
+    const dialect = new PgDialect();
+
+    const scanSpy = jest.spyOn(db, 'execute');
+    await caller.securityAuditLog.list({ fuzzySearch: 'needle' });
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    const scanQuery = scanSpy.mock.calls[0]?.[0] as SQL;
+    const compiled = dialect.sqlToQuery(scanQuery);
+    expect(compiled.sql).toContain('candidates AS MATERIALIZED');
+    expect(compiled.sql).toMatch(/metadata IS NOT NULL/i);
+    expect(compiled.sql).toMatch(/ILIKE/i);
+    expect(compiled.sql).not.toMatch(/COALESCE\(\s*"?security_audit_log"?\."?metadata"?::text/i);
+    expect(compiled.params).toContain(5_000);
+    expect(compiled.params).toContain(101);
+    scanSpy.mockRestore();
+
+    const selectSpy = jest.spyOn(db, 'select');
+    const executeSpy = jest.spyOn(db, 'execute').mockResolvedValue({
+      rows: [
+        {
+          scanned_count: 5_000,
+          min_created_at: '2026-01-01T00:00:00.000Z',
+          max_created_at: '2026-02-01T00:00:00.000Z',
+          matched_ids: [],
+        },
+      ],
+    } as never);
+
+    const olderWindow = await caller.securityAuditLog.list({ fuzzySearch: 'needle' });
+    expect(olderWindow.logs).toEqual([]);
+    expect(olderWindow.hasNext).toBe(true);
+    expect(olderWindow.oldestTimestamp).toBe('2026-01-01T00:00:00.000Z');
+    expect(selectSpy).not.toHaveBeenCalled();
+
+    const newerWindow = await caller.securityAuditLog.list({
+      fuzzySearch: 'needle',
+      after: '2026-01-15T00:00:00.000Z',
+    });
+    expect(newerWindow.logs).toEqual([]);
+    expect(newerWindow.newestTimestamp).toBe('2026-02-01T00:00:00.000Z');
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('exports compact JSON and header-only CSV for empty results', async () => {
+    const emptyJsonUser = await insertTestUser({ google_user_email: 'empty-json@example.test' });
+    const emptyJsonCaller = await createSessionCallerForUser(emptyJsonUser.id);
+    const emptyJson = await emptyJsonCaller.securityAuditLog.export({ format: 'json' });
+    expect(emptyJson.data).toBe('[]');
+    expect(emptyJson.rowCount).toBe(0);
+
+    const emptyCsvUser = await insertTestUser({ google_user_email: 'empty-csv@example.test' });
+    const emptyCsvCaller = await createSessionCallerForUser(emptyCsvUser.id);
+    const emptyCsv = await emptyCsvCaller.securityAuditLog.export({ format: 'csv' });
+    expect(emptyCsv.data).toBe(CSV_HEADER);
+    expect(emptyCsv.rowCount).toBe(0);
+
+    const user = await insertUserWithEntries({
+      google_user_email: 'compact-export@example.test',
+    });
+    const caller = await createSessionCallerForUser(user.id);
+    const compact = await caller.securityAuditLog.export({ format: 'json' });
+    expect(compact.rowCount).toBe(2);
+    expect(compact.data).not.toContain('\n  ');
+    expect(compact.data.split('\n')).toHaveLength(1);
+    const parsed = JSON.parse(compact.data) as ListedLog[];
+    expect(parsed).toHaveLength(2);
+    expect(actorsByResource(parsed)['staff-resource']).toEqual(MASKED_ACTOR);
+  });
+
+  it('chunks exports by keyset across tied timestamps without duplicates or skipped rows', async () => {
+    const user = await insertTestUser({ google_user_email: 'chunked-export@example.test' });
+    const createdAt = '2026-01-01T00:00:00.000Z';
+    const rows = Array.from({ length: 1_100 }, (_, index) => ({
+      owned_by_user_id: user.id,
+      action: SecurityAuditLogAction.ConfigUpdated,
+      resource_type: 'security_config',
+      resource_id: `tied-${index}`,
+      actor_id: CUSTOMER_ACTOR.actor_id,
+      actor_email: CUSTOMER_ACTOR.actor_email,
+      actor_name: CUSTOMER_ACTOR.actor_name,
+      created_at: createdAt,
+    }));
+    await db.insert(security_audit_log).values(rows);
+
+    const caller = await createSessionCallerForUser(user.id);
+    const selectSpy = jest.spyOn(db, 'select');
+    const exported = await caller.securityAuditLog.export({ format: 'json' });
+    expect(selectSpy).toHaveBeenCalledTimes(3);
+
+    expect(exported.rowCount).toBe(1_100);
+    const parsed = JSON.parse(exported.data) as Array<{ id: string; created_at: string }>;
+    expect(parsed).toHaveLength(1_100);
+    expect(new Set(parsed.map(row => row.id)).size).toBe(1_100);
+    expect(new Set(parsed.map(row => new Date(row.created_at).toISOString()))).toEqual(
+      new Set([createdAt])
+    );
   });
 });

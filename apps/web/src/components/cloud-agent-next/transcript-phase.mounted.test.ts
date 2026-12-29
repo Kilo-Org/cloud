@@ -30,9 +30,9 @@ const mockSetAtom = jest.fn();
 const mockSetLocalComposer = jest.fn();
 const mockUseCloudAgentEnvironment = jest.fn();
 const mockRequestOlderMessages = jest.fn();
-const mockPlanResumeAttempt = jest.fn((): ResumeAttemptStep => 'wait');
-const mockResumeAnchorForTranscript = jest.fn((): ResumeAnchor | null => null);
-const mockSendTakesOverResume = jest.fn(() => true);
+const mockPlanResumeAttempt = jest.fn((_input?: unknown): ResumeAttemptStep => 'wait');
+const mockResumeAnchorForTranscript = jest.fn((..._args: unknown[]): ResumeAnchor | null => null);
+const mockSendTakesOverResume = jest.fn((..._args: unknown[]) => true);
 const mockResizeObserve = jest.fn();
 const mockResizeDisconnect = jest.fn();
 const mockResizeObservers = new Map<MockResizeObserver, ResizeObserverCallback>();
@@ -146,9 +146,9 @@ jest.mock('./CloudAgentProvider', () => ({
   useUserWebConnection: () => null,
 }));
 jest.mock('./resume-anchor', () => ({
-  planResumeAttempt: () => mockPlanResumeAttempt(),
-  resumeAnchorForTranscript: () => mockResumeAnchorForTranscript(),
-  sendTakesOverResume: () => mockSendTakesOverResume(),
+  planResumeAttempt: (...args: unknown[]) => mockPlanResumeAttempt(...args),
+  resumeAnchorForTranscript: (...args: unknown[]) => mockResumeAnchorForTranscript(...args),
+  sendTakesOverResume: (...args: unknown[]) => mockSendTakesOverResume(...args),
 }));
 jest.mock('./useWorktreeReview', () => ({ useWorktreeReview: () => ({ scope: null }) }));
 jest.mock('./WorktreeReviewDialog', () => ({ WorktreeReviewDialog: () => null }));
@@ -1144,6 +1144,149 @@ describe('CloudChatPage route-aware transcript phase', () => {
     });
 
     expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for a resume-requested older page without regrouping or scanning while it loads', () => {
+    mockAtParam = 'msg_target';
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+    mockPlanResumeAttempt.mockReturnValue('load-older');
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(1);
+    expect(mockRequestOlderMessages).toHaveBeenCalledTimes(1);
+    expect(mockSetAtom).toHaveBeenCalledWith({ shouldAutoScroll: false });
+    const countPausedWrites = () =>
+      mockSetAtom.mock.calls.filter(
+        call => JSON.stringify(call[0]) === JSON.stringify({ shouldAutoScroll: false })
+      ).length;
+    const pausedWrites = countPausedWrites();
+    expect(pausedWrites).toBeGreaterThan(0);
+
+    const scroller = scrollContainer();
+    const scan = jest.spyOn(scroller, 'querySelectorAll');
+    mockAtomValues.isLoadingOlderMessages = true;
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(1);
+    expect(scan).not.toHaveBeenCalled();
+    expect(countPausedWrites()).toBeGreaterThan(pausedWrites);
+
+    mockResumeAnchorForTranscript.mockReturnValue({ groupIndex: 0, selectorIds: ['msg_1'] });
+    mockPlanResumeAttempt.mockReturnValue('wait');
+    mockAtomValues.isLoadingOlderMessages = false;
+    mockAtomValues.staticMessages = [anchorMessage('msg_older'), anchorMessage('msg_1')];
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+    expect(mockPlanResumeAttempt).toHaveBeenCalledTimes(2);
+    expect(scan).toHaveBeenCalledTimes(1);
+  });
+
+  it('probes anchor candidates nearest-first with one DOM scan per attempt', () => {
+    const offsetDescriptor = Object.getOwnPropertyDescriptor(
+      window.HTMLElement.prototype,
+      'offsetTop'
+    );
+    Object.defineProperty(window.HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.dataset.messageId === 'msg_target' ? 420 : 300;
+      },
+    });
+    try {
+      mockAtParam = 'msg_target';
+      mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+      mockAtomValues.staticMessages = [anchorMessage('msg_near'), anchorMessage('msg_target')];
+      mockAtomValues.isLoading = false;
+      mockResumeAnchorForTranscript.mockReturnValue({
+        groupIndex: 0,
+        selectorIds: ['msg_missing', 'msg_near', 'msg_target'],
+      });
+      mockPlanResumeAttempt.mockReturnValue('wait');
+      render();
+
+      const scroller = scrollContainer();
+      const scan = jest.spyOn(scroller, 'querySelectorAll');
+      mockPlanResumeAttempt.mockReturnValue('scroll');
+      mockAtomValues.hasOlderMessages = true;
+      render();
+
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(scroller.scrollTop).toBe(300);
+    } finally {
+      if (offsetDescriptor) {
+        Object.defineProperty(window.HTMLElement.prototype, 'offsetTop', offsetDescriptor);
+      }
+    }
+  });
+
+  it('keeps the first DOM node when a message id is duplicated', () => {
+    mockAtParam = 'msg_target';
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    mockAtomValues.staticMessages = [anchorMessage('msg_target')];
+    mockAtomValues.isLoading = false;
+    mockResumeAnchorForTranscript.mockReturnValue({ groupIndex: 0, selectorIds: ['msg_target'] });
+    mockPlanResumeAttempt.mockReturnValue('wait');
+    render();
+
+    const scroller = scrollContainer();
+    const original = scroller.querySelector<HTMLElement>('[data-message-id="msg_target"]');
+    if (!original) throw new Error('rendered message missing');
+    const duplicate = document.createElement('div');
+    duplicate.dataset.messageId = 'msg_target';
+    Object.defineProperty(duplicate, 'offsetTop', { configurable: true, value: 600 });
+    original.parentNode?.appendChild(duplicate);
+    const scan = jest.spyOn(scroller, 'querySelectorAll');
+
+    mockPlanResumeAttempt.mockReturnValue('scroll');
+    mockAtomValues.hasOlderMessages = true;
+    render();
+
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(scroller.scrollTop).toBe(300);
+  });
+
+  it('reuses the combined resume transcript until its source arrays or route reset changes', () => {
+    mockAtParam = 'msg_1';
+    mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };
+    const staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.staticMessages = staticMessages;
+    mockAtomValues.isLoading = false;
+    mockPlanResumeAttempt.mockReturnValue('wait');
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(1);
+    const firstCombined = mockResumeAnchorForTranscript.mock.calls[0][0];
+
+    mockAtomValues.hasOlderMessages = true;
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(2);
+    expect(mockResumeAnchorForTranscript.mock.calls[1][0]).toBe(firstCombined);
+
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(3);
+    const secondCombined = mockResumeAnchorForTranscript.mock.calls[2][0];
+    expect(secondCombined).not.toBe(firstCombined);
+
+    mockAtomValues.dynamicMessages = [anchorMessage('msg_2')];
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(4);
+    const thirdCombined = mockResumeAnchorForTranscript.mock.calls[3][0];
+    expect(thirdCombined).not.toBe(secondCombined);
+
+    mockAtParam = 'msg_2';
+    render();
+
+    expect(mockResumeAnchorForTranscript).toHaveBeenCalledTimes(5);
+    expect(mockResumeAnchorForTranscript.mock.calls[4][0]).not.toBe(thirdCombined);
   });
 
   it('does not re-run the URL reset when a cached ?at= open finishes refreshing', () => {

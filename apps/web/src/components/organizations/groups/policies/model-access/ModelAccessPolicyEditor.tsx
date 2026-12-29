@@ -155,6 +155,20 @@ export function ModelAccessPolicyEditor({
     [isKiloByokOnlyOffering, providers]
   );
 
+  const endpointModelIdsByProviderSlug = useMemo(() => {
+    const bySlug = new Map<string, string[]>();
+    for (const provider of providers) {
+      const slug = normalizeInferenceProviderId(provider.slug);
+      if (bySlug.has(slug)) continue;
+      const modelIds: string[] = [];
+      for (const model of provider.models) {
+        if (model.endpoint) modelIds.push(normalizeModelId(model.slug));
+      }
+      bySlug.set(slug, modelIds);
+    }
+    return bySlug;
+  }, [providers]);
+
   // Saved selections can be missing from the catalog. The lists leave them out; `save` keeps them.
   const listedModels = useMemo(
     () => new Set(modelRows.map(row => row.modelId).filter(id => selectedModels.has(id))),
@@ -201,23 +215,24 @@ export function ModelAccessPolicyEditor({
   const selectedModelCountByProvider = useMemo(() => {
     const counts = new Map<string, number>();
     providerRows.forEach(provider => {
-      const models =
-        providers.find(item => normalizeInferenceProviderId(item.slug) === provider.providerSlug)
-          ?.models ?? [];
-      counts.set(
-        provider.providerSlug,
-        models.filter(model => {
-          if (!model.endpoint) return false;
-          const modelId = normalizeModelId(model.slug);
-          return (
-            selectedModels.has(modelId) ||
-            (selectedProviders.has(provider.providerSlug) && providerGrants.has(modelId))
-          );
-        }).length
-      );
+      const modelIds = endpointModelIdsByProviderSlug.get(provider.providerSlug) ?? [];
+      const providerSelected = selectedProviders.has(provider.providerSlug);
+      let count = 0;
+      for (const modelId of modelIds) {
+        if (selectedModels.has(modelId) || (providerSelected && providerGrants.has(modelId))) {
+          count += 1;
+        }
+      }
+      counts.set(provider.providerSlug, count);
     });
     return counts;
-  }, [providerGrants, providerRows, providers, selectedModels, selectedProviders]);
+  }, [
+    endpointModelIdsByProviderSlug,
+    providerGrants,
+    providerRows,
+    selectedModels,
+    selectedProviders,
+  ]);
 
   const onToggleModelAllowed = useCallback((modelId: string, selected: boolean) => {
     setModelIds(current =>

@@ -38,7 +38,7 @@ describe('profile redirect path cache', () => {
       readCachedProfileRedirectPath('user-1', false, load, { now: clock })
     ).resolves.toBe('/profile');
     await expect(
-      readCachedProfileRedirectPath('  USER-1 ', false, load, { now: clock })
+      readCachedProfileRedirectPath('user-1', false, load, { now: clock })
     ).resolves.toBe('/profile');
     expect(loads).toBe(1);
 
@@ -51,7 +51,7 @@ describe('profile redirect path cache', () => {
     expect(loads).toBe(2);
   });
 
-  test('keys entries by normalized user ID and personal-account state', async () => {
+  test('keys entries by exact user ID and personal-account state', async () => {
     let enabledLoads = 0;
     let disabledLoads = 0;
     const enabledLoad = async () => {
@@ -77,6 +77,66 @@ describe('profile redirect path cache', () => {
     );
     expect(enabledLoads).toBe(1);
     expect(disabledLoads).toBe(1);
+  });
+
+  test('keeps case- and whitespace-distinct user IDs isolated', async () => {
+    const loadsByUser = new Map<string, number>();
+    const loadFor = (userId: string) => async () => {
+      loadsByUser.set(userId, (loadsByUser.get(userId) ?? 0) + 1);
+      return redirectResult(`/organizations/${userId}`, [userId]);
+    };
+
+    const mixedCase = 'oauth/provider:AbC';
+    const lowerCase = 'oauth/provider:abc';
+    const padded = ` ${lowerCase} `;
+
+    await expect(readCachedProfileRedirectPath(mixedCase, false, loadFor(mixedCase))).resolves.toBe(
+      `/organizations/${mixedCase}`
+    );
+    await expect(readCachedProfileRedirectPath(lowerCase, false, loadFor(lowerCase))).resolves.toBe(
+      `/organizations/${lowerCase}`
+    );
+    await expect(readCachedProfileRedirectPath(padded, false, loadFor(padded))).resolves.toBe(
+      `/organizations/${padded}`
+    );
+
+    await readCachedProfileRedirectPath(mixedCase, false, loadFor(mixedCase));
+    await readCachedProfileRedirectPath(lowerCase, false, loadFor(lowerCase));
+    await readCachedProfileRedirectPath(padded, false, loadFor(padded));
+    expect(loadsByUser.get(mixedCase)).toBe(1);
+    expect(loadsByUser.get(lowerCase)).toBe(1);
+    expect(loadsByUser.get(padded)).toBe(1);
+
+    invalidateProfileRedirectPathCache(lowerCase);
+    await readCachedProfileRedirectPath(lowerCase, false, loadFor(lowerCase));
+    await readCachedProfileRedirectPath(mixedCase, false, loadFor(mixedCase));
+    expect(loadsByUser.get(lowerCase)).toBe(2);
+    expect(loadsByUser.get(mixedCase)).toBe(1);
+  });
+
+  test('invalidates exact user keys without evicting IDs that share a colon prefix', async () => {
+    const loadsByKey = new Map<string, number>();
+    const loadFor = (userId: string, personalAccountDisabled: boolean) => async () => {
+      const key = `${userId}:${personalAccountDisabled ? '1' : '0'}`;
+      loadsByKey.set(key, (loadsByKey.get(key) ?? 0) + 1);
+      return redirectResult(`/organizations/${userId}`, [userId]);
+    };
+    const target = 'oauth/provider:abc';
+    const longer = 'oauth/provider:abc:extra';
+
+    await readCachedProfileRedirectPath(target, false, loadFor(target, false));
+    await readCachedProfileRedirectPath(target, true, loadFor(target, true));
+    await readCachedProfileRedirectPath(longer, false, loadFor(longer, false));
+
+    invalidateProfileRedirectPathCache(target);
+
+    await readCachedProfileRedirectPath(target, false, loadFor(target, false));
+    await readCachedProfileRedirectPath(target, true, loadFor(target, true));
+    await readCachedProfileRedirectPath(longer, false, loadFor(longer, false));
+
+    expect(loadsByKey.get(`${target}:0`)).toBe(2);
+    expect(loadsByKey.get(`${target}:1`)).toBe(2);
+    expect(loadsByKey.get(`${longer}:0`)).toBe(1);
   });
 
   test('evicts the least-recently-used entry when the bounded cache is full', async () => {
@@ -170,7 +230,7 @@ describe('profile redirect path cache', () => {
 
     const pendingOld = readCachedProfileRedirectPath('user-fenced', false, oldLoad);
     expect(oldLoads).toBe(1);
-    invalidateProfileRedirectPathCache(' USER-FENCED ');
+    invalidateProfileRedirectPathCache('user-fenced');
 
     let freshLoads = 0;
     const fresh = await readCachedProfileRedirectPath('user-fenced', false, async () => {
@@ -240,7 +300,7 @@ describe('profile redirect path cache', () => {
 
     await readCachedProfileRedirectPath('user-invalidated', false, enabledLoad);
     await readCachedProfileRedirectPath('user-invalidated', true, disabledLoad);
-    invalidateProfileRedirectPathCache(' USER-INVALIDATED ');
+    invalidateProfileRedirectPathCache('user-invalidated');
 
     await readCachedProfileRedirectPath('user-invalidated', false, enabledLoad);
     await readCachedProfileRedirectPath('user-invalidated', true, disabledLoad);

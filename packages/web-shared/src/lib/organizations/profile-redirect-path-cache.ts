@@ -46,16 +46,12 @@ const cache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, InFlightEntry>();
 let generation = 0;
 
-function normalizeUserId(userId: string): string {
-  return userId.trim().toLowerCase();
-}
-
 function normalizeOrganizationId(organizationId: string): string {
   return organizationId.trim().toLowerCase();
 }
 
-function cacheKey(normalizedUserId: string, personalAccountDisabled: boolean): string {
-  return `${normalizedUserId}:${personalAccountDisabled ? '1' : '0'}`;
+function cacheKey(userId: string, personalAccountDisabled: boolean): string {
+  return `${userId}:${personalAccountDisabled ? '1' : '0'}`;
 }
 
 function normalizeRelatedOrganizationIds(ids: readonly string[]): string[] {
@@ -91,8 +87,7 @@ export async function readCachedProfileRedirectPath(
   load: () => Promise<ProfileRedirectPathLoadResult>,
   options: ReadCachedProfileRedirectPathOptions = {}
 ): Promise<string> {
-  const normalizedUserId = normalizeUserId(userId);
-  const key = cacheKey(normalizedUserId, Boolean(personalAccountDisabled));
+  const key = cacheKey(userId, Boolean(personalAccountDisabled));
   const now = options.now ?? Date.now;
   const currentTime = now();
 
@@ -145,14 +140,9 @@ export async function readCachedProfileRedirectPath(
 /** Drops both personal-account-state entries for one user. */
 export function invalidateProfileRedirectPathCache(userId: string): void {
   generation += 1;
-  const normalizedUserId = normalizeUserId(userId);
-  if (normalizedUserId) {
-    const prefix = `${normalizedUserId}:`;
-    for (const key of cache.keys()) {
-      if (key.startsWith(prefix)) {
-        cache.delete(key);
-      }
-    }
+  if (userId) {
+    cache.delete(cacheKey(userId, false));
+    cache.delete(cacheKey(userId, true));
   }
   inFlight.clear();
 }

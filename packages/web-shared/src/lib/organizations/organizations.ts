@@ -954,6 +954,11 @@ export async function tryLockOrganizationMembershipMutation(
   return result.rows[0]?.locked === true;
 }
 
+/**
+ * Adds an SSO-authenticated user to an organization. A caller-supplied `tx`
+ * keeps the caller's commit boundary and must call `invalidateProfileRedirectPathCache`
+ * for the user after commit when this reports `true`.
+ */
 export async function addSsoUserToOrganization(
   organizationId: Organization['id'],
   userId: User['id'],

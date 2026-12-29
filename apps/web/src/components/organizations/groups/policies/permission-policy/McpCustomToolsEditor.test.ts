@@ -136,7 +136,13 @@ jest.mock('@/components/ui/popover', () => {
 
 jest.mock('@/components/ui/tooltip', () => {
   const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
-  return { Tooltip: PassThrough, TooltipTrigger: PassThrough, TooltipContent: PassThrough };
+  return {
+    Tooltip: PassThrough,
+    TooltipRoot: PassThrough,
+    TooltipProvider: PassThrough,
+    TooltipTrigger: PassThrough,
+    TooltipContent: PassThrough,
+  };
 });
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
@@ -530,10 +536,14 @@ describe('McpCustomToolsEditor', () => {
       },
     } satisfies AgentPermissionsV2Document;
     const { container, changes } = mountEditor(crossOsDocument);
-    const osButton = byLabel(container, 'Operating system for pattern 1 for MCP tools: Linux');
-    const moveSelect = osButton
-      .closest<HTMLElement>('[data-dropdown-menu]')
-      ?.querySelector<HTMLSelectElement>('select[data-os-move]');
+    const osButton = byLabel<HTMLButtonElement>(
+      container,
+      'Operating system for pattern 1 for MCP tools: Linux'
+    );
+    click(osButton);
+    const moveSelect = container.querySelector<HTMLSelectElement>(
+      '[data-dropdown-menu] select[data-os-move]'
+    );
     if (!moveSelect) throw new Error('Rule OS selector missing');
 
     changeSelect(moveSelect, 'macos');
@@ -563,9 +573,15 @@ describe('McpCustomToolsEditor', () => {
     const os = container.querySelector<HTMLSelectElement>('select[id$="-os"]');
     if (!search || !os) throw new Error('Rules toolbar missing');
     function tryMove() {
-      const move = byLabel(container, 'Operating system for pattern 1 for MCP tools: All OS')
-        .closest('[data-dropdown-menu]')
-        ?.querySelector<HTMLSelectElement>('select[data-os-move]');
+      click(
+        byLabel<HTMLButtonElement>(
+          container,
+          'Operating system for pattern 1 for MCP tools: All OS'
+        )
+      );
+      const move = container.querySelector<HTMLSelectElement>(
+        '[data-dropdown-menu] select[data-os-move]'
+      );
       if (!move) throw new Error('Rule OS selector missing');
       changeSelect(move, 'linux');
       expect(container.querySelector('[role="alert"]')?.textContent).toContain(

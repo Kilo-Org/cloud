@@ -332,12 +332,7 @@ function validateExtension(value) {
   for (const field of ['extension', 'extensionE2e', 'forceFull']) {
     requireBoolean(extension[field], `extension.${field}`);
   }
-  if (extension.extensionFiles !== undefined) {
-    requireBoolean(extension.extensionFiles, 'extension.extensionFiles');
-  }
-  // Without the merge-group extension-file answer, be conservative and
-  // keep the shards (a superset) rather than silently dropping them.
-  return { ...extension, extensionFiles: extension.extensionFiles ?? true };
+  return extension;
 }
 
 function validatePriorObligations(value) {
@@ -645,25 +640,20 @@ function mobileRows({ mobile, full }) {
   return rows;
 }
 
-function extensionRows({ extension, full, eventName }) {
+function extensionRows({ extension, full }) {
   if (extension == null) return [];
   const rows = [];
   const add = id =>
     rows.push(makeRow('extension', `extension/${id}`, full ? 'broad-fallback' : 'dependent'));
   // verify (with its build-firefox step) gates on `extension`; the Chrome
-  // shards gate on `extension_e2e` independently. On merge_group the shards
-  // also require an apps/extension change (`extension_files`), so a merge
-  // queue entry touching only web routers or packages skips four Chrome
-  // shards.
+  // shards gate on `extension_e2e` independently. `extension_e2e` names only
+  // real Chrome bundle inputs (never web or tRPC-only sources), so the same
+  // gate applies on merge_group.
   if (extension.extension === true || extension.forceFull) {
     add('build-firefox');
     add('verify');
   }
-  if (
-    extension.forceFull ||
-    (extension.extensionE2e === true &&
-      (eventName !== 'merge_group' || extension.extensionFiles === true))
-  ) {
+  if (extension.extensionE2e === true || extension.forceFull) {
     for (const shard of [1, 2, 3, 4]) add(`e2e-chrome-${shard}/4`);
   }
   return rows;
@@ -1016,13 +1006,7 @@ export function buildSelectedObligations(input = {}) {
       );
     }
   } else {
-    for (const row of extensionRows({
-      extension: extensionInput,
-      full: broad,
-      eventName,
-    })) {
-      add(row);
-    }
+    for (const row of extensionRows({ extension: extensionInput, full: broad })) add(row);
   }
 
   // Surviving obligations of earlier entries in a cumulative merge group.

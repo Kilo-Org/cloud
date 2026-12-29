@@ -343,7 +343,6 @@ function extractEnvExpr(stepBlockText, key) {
 
 const EXT_OUTPUT_EXPRS = {
   extension: extractNamedExpr(EXT_TEXT, 'extension'),
-  extension_files: extractNamedExpr(EXT_TEXT, 'extension_files'),
   extension_e2e: extractNamedExpr(EXT_TEXT, 'extension_e2e'),
 };
 const TTSC_OUTPUT_EXPR = extractNamedExpr(CI_TEXT, 'ttsc_plugin_missing');
@@ -474,7 +473,7 @@ const REVIEWED_RULES = [
   {
     rule: 'extension outputs fail an unresolved merge group base closed; workspaces stays gone',
     check: () => {
-      for (const key of ['extension', 'extension_files', 'extension_e2e']) {
+      for (const key of ['extension', 'extension_e2e']) {
         assert.ok(
           EXT_OUTPUT_EXPRS[key].includes(
             "(github.event_name == 'merge_group' && steps.base.outputs.base_sha == '')"
@@ -1103,7 +1102,6 @@ function runCase(fixture, scratchDir, caseDef) {
   // force_full) publish empty outputs.
   const extStepsSkipped = opts.mainReused && !opts.full;
   const filterExtensionOut = extStepsSkipped ? '' : String(filterHit('extension'));
-  const filterExtensionFilesOut = extStepsSkipped ? '' : String(filterHit('extension_files'));
   const filterE2eOut = extStepsSkipped ? '' : String(filterHit('extension_e2e'));
   let runtimeOutStr = '';
   if (!opts.full && !extStepsSkipped && filterE2eOut !== 'true') {
@@ -1118,13 +1116,7 @@ function runCase(fixture, scratchDir, caseDef) {
     inputs: { force_full: opts.full },
     github: { event_name: event },
     steps: {
-      filter: {
-        outputs: {
-          extension: filterExtensionOut,
-          extension_files: filterExtensionFilesOut,
-          extension_e2e: filterE2eOut,
-        },
-      },
+      filter: { outputs: { extension: filterExtensionOut, extension_e2e: filterE2eOut } },
       cloud_agent_sdk_runtime: { outputs: { runtime: runtimeOutStr } },
       base: { outputs: { base_sha: extStepsSkipped || opts.full ? '' : effectiveBase } },
     },
@@ -1132,15 +1124,11 @@ function runCase(fixture, scratchDir, caseDef) {
   const extensionOutFlag = expressionTruthy(
     evaluateExpression(EXT_OUTPUT_EXPRS.extension, extOutputCtx)
   );
-  const extensionFilesFlag = expressionTruthy(
-    evaluateExpression(EXT_OUTPUT_EXPRS.extension_files, extOutputCtx)
-  );
   const extensionE2eFlag = expressionTruthy(
     evaluateExpression(EXT_OUTPUT_EXPRS.extension_e2e, extOutputCtx)
   );
   const extensionInput = {
     extension: extensionOutFlag,
-    extensionFiles: extensionFilesFlag,
     extensionE2e: extensionE2eFlag,
     forceFull: opts.full,
   };
@@ -1234,7 +1222,6 @@ function runCase(fixture, scratchDir, caseDef) {
       changes: {
         outputs: {
           extension: String(extensionOutFlag),
-          extension_files: String(extensionFilesFlag),
           extension_e2e: String(extensionE2eFlag),
         },
       },
@@ -2557,26 +2544,16 @@ test('extension Chrome shards gate on extensionE2e alone', () => {
   ]);
   const pullRequest = buildSelectedObligations(
     baseInput({
-      extension: {
-        extension: true,
-        extensionE2e: true,
-        extensionFiles: false,
-        forceFull: false,
-      },
+      extension: { extension: true, extensionE2e: true, forceFull: false },
     })
   );
   assert.equal(rowsByFamily(pullRequest, 'extension').length, 6);
 });
 
-test('extension Chrome shards skip merge_group entries without an extension file change', () => {
-  const options = files => ({
+test('extension Chrome shards follow extensionE2e on merge_group too', () => {
+  const options = extensionE2e => ({
     eventName: 'merge_group',
-    extension: {
-      extension: true,
-      extensionE2e: true,
-      extensionFiles: files,
-      forceFull: false,
-    },
+    extension: { extension: true, extensionE2e, forceFull: false },
   });
   assert.deepEqual(
     rowsByFamily(buildSelectedObligations(baseInput(options(false))), 'extension').sort(),

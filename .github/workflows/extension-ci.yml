@@ -46,14 +46,11 @@ jobs:
       # changed. `workflow_call` with force_full (the ci.yml main-push and
       # merge-group full inventory) is untouched.
       extension: ${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
-      # True only when apps/extension itself changed. On merge_group the
-      # Chrome shards require it, so a merge queue entry whose cumulative
-      # diff touches only packages or web routers never pays for four
-      # Blacksmith Chrome shards.
-      extension_files: ${{ inputs.force_full || steps.filter.outputs.extension_files == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
       # What the Chrome e2e shards read. The bundle holds the extension, the two
       # workspace packages it imports at run time and the install inputs; the
       # web sources reach it as declarations only, which `verify` typechecks.
+      # Pure web/tRPC-only edits never match it, so the shards skip on every
+      # event while every real bundle input starts them, including on merge_group.
       extension_e2e: ${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}
     steps:
       # Shallow blobless checkout (fetch-depth: 2) already carries HEAD, HEAD^1,
@@ -138,14 +135,6 @@ jobs:
           # fetches below need no token.
           persist-credentials: false
 
-      - name: Setup pnpm
-        uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
-
-      - name: Mount pnpm store
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -197,88 +186,11 @@ jobs:
           fi
           echo "base_sha=$base" >> "$GITHUB_OUTPUT"
 
-      # dorny/paths-filter has no built-in retry: one dropped connection to
-      # api.github.com ("other side closed" while listing the PR's changed
-      # files) fails the step and, with it, every check that needs this job.
-      # The first attempt is allowed to fail so the retry below absorbs
-      # transient resets; a persistent failure still fails the job.
-      - name: Detect dependency-input changes
-        id: filter_resources
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        continue-on-error: true
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-      - name: Detect dependency-input changes (retry)
-        id: filter_resources_retry
-        if: steps.filter_resources.outcome == 'failure' && !inputs.force_full
-        uses: dorny/paths-filter@fbd0ab8f3e69293af611ebaee6363fc25e6d187d # v4.0.1
-        with:
-          filters: |
-            resources:
-              - 'pnpm-lock.yaml'
-              - 'pnpm-workspace.yaml'
-              - 'patches/**'
-
-      # dorny/paths-filter answers from the pull request's own diff (its
-      # merge-base), while scripts/affected-workspaces.mjs diffs the base tip.
-      # On a branch that is behind main the two disagree about a dependency
-      # input main changed after the branch point: only the detector's diff
-      # names it, and its run then calls scripts/changed-dependencies.mjs, which
-      # imports js-yaml. This check diffs the detector's own base for that run.
-      # The input set comes from the detector, so it stays in one place.
-      - name: Detect dependency-input changes against the detector base
-        id: resources_base
-        if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
-        env:
-          BASE_SHA: ${{ steps.base.outputs.base_sha }}
-        run: |
-          # A base that is not a commit in the checkout selects every
-          # workspace, and that selection parses no dependency.
-          if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "manifests=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          # The input set is asked of the detector, never listed here.
-          answer=$(git diff --name-only "$BASE_SHA" HEAD | node -e '
-            const read = require("node:fs").readFileSync;
-            import("./scripts/affected-workspaces.mjs").then(module => {
-              const files = read(0, "utf8").split("\n").filter(Boolean);
-              console.log(files.some(module.isDependencyInput));
-            });
-          ' 2>/dev/null || true)
-          if [ "$answer" != true ] && [ "$answer" != false ]; then
-            # An unreadable detector cannot prove the diff is clean, so keep the
-            # install rather than risk a run without js-yaml.
-            answer=true
-          fi
-          echo "manifests=$answer" >> "$GITHUB_OUTPUT"
-
-      # The detection steps in this job read the repository, not node_modules:
-      # only scripts/changed-dependencies.mjs imports a package (js-yaml), and
-      # the detector calls it only for a dependency input. A skip without
-      # js-yaml fails the detector, and scripts/changed-workspaces.sh then
-      # selects every workspace with tests, so a wrong skip cannot drop a check.
-      - name: Install root dependencies
-        if: >-
-          !inputs.force_full &&
-          steps.main_reuse.outputs.reused != 'true' &&
-          (steps.filter_resources.outputs.resources == 'true' || steps.filter_resources_retry.outputs.resources == 'true' || steps.resources_base.outputs.manifests == 'true')
-        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
-
-      # Narrowed from the workspace-granular `changed-workspaces.sh`: that
-      # detector selects apps/extension for every apps/web change (through the
-      # packages/trpc declaration program), so unrelated web UI edits started
-      # the whole extension suite. `extension` keeps every input that can
-      # change the extension's own checks: the extension, its runtime
-      # packages, the tRPC declaration program (packages/trpc and the web
-      # routers it aliases via @/*), the dependency/install inputs, the lint
-      # and format configs, and this workflow. A persistent filter failure
-      # still fails the job (the retry has no continue-on-error).
+      # Narrowed path filters: `extension` keeps every input that can change
+      # the extension's own checks: the extension, its runtime packages, the
+      # tRPC declaration program (packages/trpc and the web routers it aliases
+      # via @/*), the install/action inputs, the lint and format configs, and
+      # this workflow.
       - name: Detect explicit changes
         id: filter
         if: steps.main_reuse.outputs.reused != 'true' && !inputs.force_full
@@ -286,8 +198,6 @@ jobs:
         with:
           base: ${{ github.event_name == 'merge_group' && steps.base.outputs.base_sha || '' }}
           filters: |
-            extension_files:
-              - 'apps/extension/**'
             extension:
               - 'apps/extension/**'
               - '.github/workflows/extension-ci.yml'
@@ -554,7 +464,7 @@ jobs:
   # runners free, because the bundle this job builds resolves no web source.
   e2e-chrome-shard:
     needs: changes
-    if: needs.changes.outputs.extension_e2e == 'true' && (github.event_name != 'merge_group' || needs.changes.outputs.extension_files == 'true')
+    if: needs.changes.outputs.extension_e2e == 'true'
     name: e2e-chrome (${{ matrix.shard }}/4)
     strategy:
       fail-fast: false

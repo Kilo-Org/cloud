@@ -51,6 +51,15 @@ describe('briefing schedule', () => {
     expect(
       nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T05:00:00Z')).toISOString()
     ).toBe('2026-03-08T07:30:00.000Z');
+    expect(
+      nextBriefingTime('02:30', 'America/New_York', new Date('2026-03-08T07:10:00Z')).toISOString()
+    ).toBe('2026-03-08T07:30:00.000Z');
+    expect(
+      nextBriefingTime('02:30', 'Europe/Berlin', new Date('2026-03-28T22:00:00Z')).toISOString()
+    ).toBe('2026-03-29T01:30:00.000Z');
+    expect(
+      nextBriefingTime('02:30', 'Europe/Berlin', new Date('2026-03-29T01:10:00Z')).toISOString()
+    ).toBe('2026-03-29T01:30:00.000Z');
   });
   it('derives the previous configured overnight window from a due morning across DST', () => {
     expect(scheduledBriefingWindow(defaults, new Date('2026-10-25T07:00:00Z'))).toEqual({

@@ -24,11 +24,80 @@ export function validateBriefingSchedule(schedule: BriefingSchedule): void {
   if (refusal !== null)
     throw new Error('Night and morning windows must be nonempty and not overlap');
 }
+function localParts(date: Date, timezone: string) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const value = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find(part => part.type === type)?.value);
+  return {
+    year: value('year'),
+    month: value('month'),
+    day: value('day'),
+    hour: value('hour'),
+    minute: value('minute'),
+    second: value('second'),
+  };
+}
+
+function timezoneOffsetMs(date: Date, timezone: string): number {
+  const parts = localParts(date, timezone);
+  const localAsUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second
+  );
+  return localAsUtc - Math.floor(date.getTime() / 1000) * 1000;
+}
+
+function adjustedGapTime(
+  run: Date,
+  timezone: string,
+  hour: number,
+  minute: number,
+  gapEndLocal: ReturnType<typeof localParts>
+): Date {
+  // The requested local time falls in a DST gap. Interpret it with the offset in
+  // effect before the gap, keeping the pre-gap calendar date when the gap crosses
+  // midnight (e.g. 23:00 -> 00:00).
+  const offsetBeforeGap = timezoneOffsetMs(new Date(run.getTime() - 1), timezone);
+  const dayShift =
+    hour * 60 + minute > gapEndLocal.hour * 60 + gapEndLocal.minute ? -86_400_000 : 0;
+  return new Date(
+    Date.UTC(gapEndLocal.year, gapEndLocal.month - 1, gapEndLocal.day, hour, minute) +
+      dayShift -
+      offsetBeforeGap
+  );
+}
+
 export function nextBriefingTime(time: string, timezone: string, after: Date): Date {
   const [hour, minute] = time.split(':').map(Number);
-  const next = new Cron(`${minute} ${hour} * * *`, { timezone, paused: true }).nextRun(after);
-  if (!next) throw new Error('No next briefing time');
-  return next;
+  const job = new Cron(`${minute} ${hour} * * *`, { timezone, paused: true });
+  // Look back far enough to see a DST-gap occurrence whose adjusted run may still
+  // be ahead of `after`, even though croner resolved it to the transition instant.
+  let cursor = new Date(after.getTime() - 48 * 3600_000);
+  for (let attempts = 0; attempts < 10; attempts++) {
+    const run = job.nextRun(cursor);
+    if (!run) break;
+    const runLocal = localParts(run, timezone);
+    if (runLocal.hour !== hour || runLocal.minute !== minute) {
+      const adjusted = adjustedGapTime(run, timezone, hour, minute, runLocal);
+      if (adjusted > after) return adjusted;
+    }
+    if (run > after) return run;
+    cursor = run;
+  }
+  throw new Error('No next briefing time');
 }
 export function briefingWindow(schedule: BriefingSchedule, nightStart: Date): BriefingWindow {
   validateBriefingSchedule(schedule);

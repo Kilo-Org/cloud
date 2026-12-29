@@ -3210,6 +3210,26 @@ export const auto_top_up_configs = pgTable(
 
 export type AutoTopUpConfig = typeof auto_top_up_configs.$inferSelect;
 
+/**
+ * Canonicalizes an email address inside PostgreSQL using only immutable built-in
+ * expressions, mirroring `normalizeEmail` for ASCII addresses: trims ASCII
+ * whitespace, lowercases, splits at the last `@`, strips a `+tag` only after a
+ * non-empty local prefix, removes dots from Gmail local parts without collapsing
+ * a dot-only local part, and maps `googlemail.com` to `gmail.com`.
+ *
+ * Each intermediate is referenced through a shallow expression tree: a deeply
+ * nested `sql` fragment set expands into a parse tree that exceeds PostgreSQL's
+ * 8 KiB catalog tuple limit for `pg_index.indexprs` on PostgreSQL 16.
+ */
+export function normalizedEmailSql(emailColumn: AnyPgColumn): SQL<string> {
+  const trimmed = sql`lower(btrim(${emailColumn}, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))`;
+  const domain = sql`split_part(${trimmed}, '@', -1)`;
+  const local = sql`left(${trimmed}, length(${trimmed}) - length(${domain}) - 1)`;
+  const withoutTag = sql`(case when left(${local}, 1) = '+' then ${local} else split_part(${local}, '+', 1) end)`;
+  const gmailMailbox = sql`regexp_replace(${withoutTag}, '^(\\.+)$|\\.', '\\1', 'g')`;
+  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when ${domain} in ('gmail.com', 'googlemail.com') then ${gmailMailbox} || '@gmail.com' else ${withoutTag} || '@' || ${domain} end)`;
+}
+
 export const user_auth_provider = pgTable(
   'user_auth_provider',
   {
@@ -3230,6 +3250,10 @@ export const user_auth_provider = pgTable(
     index('IDX_user_auth_provider_hosted_domain').on(table.hosted_domain),
     index('IDX_user_auth_provider_lower_email')
       .on(sql`lower(${table.email})`)
+      .concurrently(),
+    index('IDX_user_auth_provider_email_lower_btrim_account')
+      .on(sql`lower(btrim(${table.provider_account_id}))`)
+      .where(sql`${table.provider} = 'email'`)
       .concurrently(),
   ]
 );
@@ -7221,6 +7245,10 @@ export const magic_link_tokens = pgTable(
       .on(table.challenge_id)
       .concurrently()
       .where(sql`${table.challenge_id} IS NOT NULL`),
+    index('IDX_magic_link_tokens_unconsumed_normalized_email')
+      .on(normalizedEmailSql(table.email))
+      .where(sql`${table.consumed_at} IS NULL`)
+      .concurrently(),
     check('check_expires_at_future', sql`${table.expires_at} > ${table.created_at}`),
     // `purpose` decides what a token may authorize, so an unknown value must never
     // reach a consumer that matches on the known set. The column is plain text, so

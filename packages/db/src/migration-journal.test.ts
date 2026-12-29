@@ -71,7 +71,7 @@ describe('migration journal', () => {
   });
 
   it('keeps the external side-effect outbox retention index migration retry-safe', () => {
-    const migrationTag = '0634_external_side_effect_outbox_retention_indexes';
+    const migrationTag = '0635_external_side_effect_outbox_retention_indexes';
     const journalPath = path.join(__dirname, 'migrations', 'meta', '_journal.json');
     const journal = JSON.parse(fs.readFileSync(journalPath, 'utf-8')) as {
       entries: { idx: number; when: number; tag: string }[];
@@ -81,7 +81,7 @@ describe('migration journal', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(634);
+    expect(entry.idx).toBe(635);
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const migrationPath = path.join(__dirname, 'migrations', `${migrationTag}.sql`);

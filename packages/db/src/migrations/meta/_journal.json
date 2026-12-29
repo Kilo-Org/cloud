@@ -4443,8 +4443,15 @@
     {
       "idx": 634,
       "version": "7",
-      "when": 1798554614437,
-      "tag": "0634_external_side_effect_outbox_retention_indexes",
+      "when": 1798554614438,
+      "tag": "0634_account_recovery_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 635,
+      "version": "7",
+      "when": 1798554614439,
+      "tag": "0635_external_side_effect_outbox_retention_indexes",
       "breakpoints": true
     }
   ]

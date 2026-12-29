@@ -722,6 +722,21 @@ describe('mcp-catalog catalog', () => {
       });
     });
 
+    it('publishes the optional includeSummary switch for paginated credit transactions', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: { properties?: Record<string, unknown>; required?: string[] };
+            tags?: string[];
+          }
+        | undefined
+      >;
+      const schema = catalog['organizations.creditTransactionsPage']?.inputSchema;
+      expect(schema?.properties?.['includeSummary']).toMatchObject({ type: 'boolean' });
+      expect(schema?.required ?? []).not.toContain('includeSummary');
+      expect(catalog['organizations.creditTransactionsPage']?.tags).toContain('includesummary');
+    });
+
     it('publishes the optional profileId filter for agentProfiles.listRepoBindings', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,

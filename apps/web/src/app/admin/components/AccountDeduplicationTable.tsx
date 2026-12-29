@@ -3,7 +3,7 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { useSearchParams, usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
   Table,
@@ -28,28 +28,91 @@ const PAGE_SIZE = 20;
 const DEFAULT_MIN_ACCOUNTS = 2;
 const MIN_ACCOUNTS_DEBOUNCE_MS = 300;
 
+interface AccountDeduplicationTableState {
+  page: number;
+  minAccounts: number;
+  hideAllBlocked: boolean;
+}
+
+function parseMinAccounts(value: string | null | undefined): number {
+  return Math.max(
+    DEFAULT_MIN_ACCOUNTS,
+    parseInt(value ?? String(DEFAULT_MIN_ACCOUNTS), 10) || DEFAULT_MIN_ACCOUNTS
+  );
+}
+
+function parseTableState(searchParams: {
+  get(name: string): string | null;
+}): AccountDeduplicationTableState {
+  return {
+    page: Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1),
+    minAccounts: parseMinAccounts(searchParams.get('minAccounts')),
+    hideAllBlocked: searchParams.get('hideAllBlocked') === 'true',
+  };
+}
+
+function applyTableStateUpdates(
+  state: AccountDeduplicationTableState,
+  updates: Record<string, string>
+): AccountDeduplicationTableState {
+  const next = { ...state };
+  if (updates.page !== undefined) {
+    next.page = Math.max(1, parseInt(updates.page, 10) || 1);
+  }
+  if (updates.minAccounts !== undefined) {
+    next.minAccounts = parseMinAccounts(updates.minAccounts);
+  }
+  if (updates.hideAllBlocked !== undefined) {
+    next.hideAllBlocked = updates.hideAllBlocked === 'true';
+  }
+  return next;
+}
+
 export function AccountDeduplicationTable() {
   const searchParams = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
+  const searchParamsString = searchParams.toString();
 
-  const page = Math.max(1, parseInt(searchParams.get('page') ?? '1', 10) || 1);
-  const minAccounts = Math.max(
-    2,
-    parseInt(searchParams.get('minAccounts') ?? String(DEFAULT_MIN_ACCOUNTS), 10) ||
-      DEFAULT_MIN_ACCOUNTS
-  );
-  const hideAllBlocked = searchParams.get('hideAllBlocked') === 'true';
+  const [tableStateOverride, setTableStateOverride] = useState<{
+    searchParamsString: string;
+    state: AccountDeduplicationTableState;
+  } | null>(null);
+
+  const parsedTableState = parseTableState(searchParams);
+  let activeTableStateOverride = tableStateOverride;
+  if (tableStateOverride && tableStateOverride.searchParamsString !== searchParamsString) {
+    // URL-driven navigation (e.g. back/forward) supersedes local filter state.
+    activeTableStateOverride = null;
+    setTableStateOverride(null);
+  }
+
+  const tableState = activeTableStateOverride?.state ?? parsedTableState;
+  const tableStateRef = useRef(tableState);
+  tableStateRef.current = tableState;
+
+  const { page, minAccounts, hideAllBlocked } = tableState;
 
   const updateParams = useCallback(
     (updates: Record<string, string>) => {
-      const params = new URLSearchParams(searchParams);
+      const nextState = applyTableStateUpdates(tableStateRef.current, updates);
+      tableStateRef.current = nextState;
+
+      const params = new URLSearchParams(window.location.search);
       for (const [key, value] of Object.entries(updates)) {
         params.set(key, value);
       }
-      router.replace(`${pathname}?${params}`);
+      const queryString = params.toString();
+      const nextUrl = `${pathname}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
+
+      try {
+        window.history.replaceState(window.history.state, '', nextUrl);
+      } catch {
+        // Restricted environments can reject history updates; table state still updates.
+      }
+
+      setTableStateOverride({ searchParamsString, state: nextState });
     },
-    [searchParams, router, pathname]
+    [pathname, searchParamsString]
   );
 
   const [minAccountsInput, setMinAccountsInput] = useState(() => String(minAccounts));

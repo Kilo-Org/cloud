@@ -37,6 +37,7 @@ export function OrganizationCreditActivity({ organizationId }: { organizationId:
   const activity = useQuery(
     trpc.organizations.creditTransactionsPage.queryOptions({
       organizationId,
+      includeSummary: false,
       ...(cursor === undefined ? {} : { cursor }),
     })
   );

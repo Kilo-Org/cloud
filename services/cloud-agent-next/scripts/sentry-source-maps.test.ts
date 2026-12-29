@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { SourceMap, type SourceMapPayload } from 'node:module';
+import { createRequire, SourceMap, type SourceMapPayload } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -20,6 +20,7 @@ import {
   workerBuildArgs,
 } from './sentry-source-maps.js';
 
+const require = createRequire(import.meta.url);
 const directories: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -36,6 +37,13 @@ async function fixture(): Promise<string> {
 }
 
 describe('Cloud Agent Sentry build artifacts', () => {
+  it('pins the Sentry CLI catalog to the installed v4 release', async () => {
+    const workspace = await readFile(resolve('../../pnpm-workspace.yaml'), 'utf8');
+    expect(workspace).toMatch(/^ {2}'@sentry\/cli': 4\.8\.0$/m);
+    const cli = join(dirname(require.resolve('@sentry/cli')), 'bin.cjs');
+    expect(execFileSync(cli, ['--version'], { encoding: 'utf8' }).trim()).toBe('4.8.0');
+  });
+
   it('keeps built image, dist, and published runtime bytes identical to injected artifacts', async () => {
     execFileSync('bun', ['run', 'build.ts'], {
       cwd: resolve('wrapper'),

@@ -4732,7 +4732,36 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam impor",
     "importConfigOverwriteTitle": "Timpa definisi yang ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada di profil ini akan digantikan oleh definisi yang dipilih saat impor. Hal lainnya tetap seperti semula.",
-    "importConfigApplied": "Config diimpor"
+    "importConfigApplied": "Config diimpor",
+    "networkSecrets": {
+      "title": "Rahasia jaringan",
+      "description": "Kilo hanya menambahkan setiap rahasia ke permintaan untuk domain yang Anda pilih. Perintah melihat placeholder, bukan nilainya.",
+      "empty": "Belum ada rahasia jaringan",
+      "add": "Tambahkan rahasia jaringan",
+      "replaceValue": "Ganti nilai",
+      "edit": "Ganti rahasia jaringan {{key}}",
+      "delete": "Hapus rahasia jaringan {{key}}",
+      "deleteTitle": "Hapus rahasia jaringan {{key}}?",
+      "deleteMessage": "Sesi baru yang menggunakan profil ini tidak lagi mengirim rahasia ini. Hal ini tidak dapat dibatalkan.",
+      "deleteConfirm": "Hapus rahasia jaringan",
+      "keyLabel": "Nama variabel",
+      "keyHint": "Perintah membaca variabel ini. Variabel ini berisi placeholder.",
+      "keyInvalid": "Gunakan huruf, angka, dan garis bawah, dimulai dengan huruf atau garis bawah",
+      "keyScm": "Variabel ini milik SCM terkelola. Gunakan nama lain, seperti NPM_TOKEN.",
+      "valuePlaceholder": "Masukkan nilai rahasia",
+      "valueInvalid": "Rahasia jaringan tidak dapat berisi baris baru atau NUL",
+      "hostsLabel": "Domain yang diizinkan",
+      "hostsPlaceholder": "misalnya sentry.io, us.sentry.io",
+      "hostsHint": "Pisahkan domain dengan koma. Kilo hanya mengirimkan nilai ke domain ini.",
+      "hostsRequired": "Masukkan setidaknya satu domain yang diizinkan",
+      "hostsTooMany": "Masukkan maksimal {{max}} domain yang diizinkan",
+      "hostTooLong": "Domain yang diizinkan harus {{max}} karakter atau kurang",
+      "hostInvalid": "Masukkan nama domain yang valid, seperti contoh.com",
+      "hostForbidden": "Rahasia jaringan memerlukan domain publik di luar Kilo dan host SCM terkelola",
+      "limitReached": "Profil dapat menampung hingga {{max}} rahasia jaringan. Hapus salah satu untuk menambahkan yang lain.",
+      "saveFailed": "Tidak dapat menyimpan rahasia jaringan",
+      "deleteFailed": "Tidak dapat menghapus rahasia jaringan"
+    }
   },
   "credits": {
     "history": {

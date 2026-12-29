@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "כלילת {{name}} בייבוא",
     "importConfigOverwriteTitle": "להחליף הגדרות קיימות?",
     "importConfigOverwriteMessage": "ההגדרות שכבר קיימות בפרופיל זה יוחלפו באלו שהייבוא בוחר. כל השאר יישאר כפי שהוא.",
-    "importConfigApplied": "ההגדרות יובאו"
+    "importConfigApplied": "ההגדרות יובאו",
+    "networkSecrets": {
+      "title": "סודות רשת",
+      "description": "Kilo מוסיף כל סוד רק לבקשות עבור הדומיינים שבחרת. הפקודות רואות מציין מיקום, לא את הערך.",
+      "empty": "עדיין אין סודות רשת",
+      "add": "הוסף סוד רשת",
+      "replaceValue": "החלף ערך",
+      "edit": "החלף סוד רשת {{key}}",
+      "delete": "מחק סוד רשת {{key}}",
+      "deleteTitle": "מחק סוד רשת {{key}}?",
+      "deleteMessage": "הפעלות חדשות המשתמשות בפרופיל זה לא שולחות עוד את הסוד הזה. לא ניתן לבטל זאת.",
+      "deleteConfirm": "מחק סוד רשת",
+      "keyLabel": "שם משתנה",
+      "keyHint": "פקודות קוראות את המשתנה הזה. הוא מכיל מציין מיקום.",
+      "keyInvalid": "השתמש באותיות, מספרים וקווים תחתונים, החל באות או בקו תחתון",
+      "keyScm": "משתנה זה שייך ל-SCM המנוהל. השתמש בשם אחר, כגון NPM_TOKEN.",
+      "valuePlaceholder": "הזן ערך סוד",
+      "valueInvalid": "סוד רשת לא יכול להכיל מעבר שורה או NUL",
+      "hostsLabel": "דומיינים מותרים",
+      "hostsPlaceholder": "לְמָשָׁל sentry.io, us.sentry.io",
+      "hostsHint": "הפרד את הדומיינים בפסיקים. Kilo שולח את הערך רק לדומיינים אלה.",
+      "hostsRequired": "הזן לפחות דומיין מותר אחד",
+      "hostsTooMany": "הזן לכל היותר {{max}} דומיינים מותרים",
+      "hostTooLong": "הדומיינים המותרים חייבים להיות באורך של {{max}} תווים או פחות",
+      "hostInvalid": "הזן שם דומיין תקין, כגון example.com",
+      "hostForbidden": "סודות רשת דורשים דומיין ציבורי מחוץ ל-Kilo ומחוץ למארחי SCM מנוהלים",
+      "limitReached": "פרופיל יכול להכיל עד {{max}} סודות רשת. מחק אחד כדי להוסיף אחר.",
+      "saveFailed": "לא ניתן היה לשמור את סוד הרשת",
+      "deleteFailed": "לא ניתן היה למחוק את סוד הרשת"
+    }
   },
   "credits": {
     "history": {

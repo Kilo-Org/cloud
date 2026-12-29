@@ -4980,7 +4980,36 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "networkSecrets": {
+      "title": "Tinklo paslaptys",
+      "description": "Kilo kiekvieną paslaptį prideda tik prie jūsų pasirinktų domenų užklausų. Komandos mato vietos žymeklį, o ne reikšmę.",
+      "empty": "Dar nėra tinklo paslapčių",
+      "add": "Pridėti tinklo paslaptį",
+      "replaceValue": "Pakeisti reikšmę",
+      "edit": "Pakeisti tinklo paslaptį {{key}}",
+      "delete": "Ištrinti tinklo paslaptį {{key}}",
+      "deleteTitle": "Ištrinti tinklo paslaptį {{key}}?",
+      "deleteMessage": "Nauji seansai, kurie naudoja šį profilį, šios paslapties nebesiųs. Šio veiksmo atšaukti negalima.",
+      "deleteConfirm": "Ištrinti tinklo paslaptį",
+      "keyLabel": "Kintamojo pavadinimas",
+      "keyHint": "Komandos nuskaito šį kintamąjį. Jame yra vietos žymeklis.",
+      "keyInvalid": "Naudokite raides, skaičius ir pabraukimus, pradedant raide arba pabraukimu",
+      "keyScm": "Šis kintamasis priklauso valdomai SCM sistemai. Naudokite kitą pavadinimą, pavyzdžiui, NPM_TOKEN.",
+      "valuePlaceholder": "Įveskite paslapties reikšmę",
+      "valueInvalid": "Tinklo paslaptyje negali būti naujos eilutės ženklo arba NUL",
+      "hostsLabel": "Leidžiami domenai",
+      "hostsPlaceholder": "pvz. sentry.io, us.sentry.io",
+      "hostsHint": "Atskir kite domenus kableliais. Kilo reikšmę siunčia tik šiems domenams.",
+      "hostsRequired": "Įveskite bent vieną leidžiamą domeną",
+      "hostsTooMany": "Įveskite ne daugiau nei {{max}} leidžiamų domenų",
+      "hostTooLong": "Leidžiamų domenų ilgis turi būti ne daugiau kaip {{max}} simbolių",
+      "hostInvalid": "Įveskite galiojantį domeno pavadinimą, pavyzdžiui, pavyzdys.com",
+      "hostForbidden": "Tinklo paslaptims reikalingas viešasis domenas už Kilo ir valdomų SCM prieglobų ribų",
+      "limitReached": "Profile gali būti ne daugiau nei {{max}} tinklo paslapčių. Ištrinkite vieną, kad galėtumėte pridėti kitą.",
+      "saveFailed": "Nepavyko išsaugoti tinklo paslapties",
+      "deleteFailed": "Nepavyko ištrinti tinklo paslapties"
+    }
   },
   "credits": {
     "history": {

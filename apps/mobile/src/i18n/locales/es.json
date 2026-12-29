@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Incluir {{name}} en la importación",
     "importConfigOverwriteTitle": "¿Sobrescribir definiciones existentes?",
     "importConfigOverwriteMessage": "Las definiciones que ya existen en este perfil se sustituyen por las que selecciona la importación. Todo lo demás permanece tal como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "networkSecrets": {
+      "title": "Secretos de red",
+      "description": "Kilo añade cada secreto solo a las solicitudes de los dominios que elijas. Los comandos ven un marcador de posición, no el valor.",
+      "empty": "Aún no hay secretos de red",
+      "add": "Añadir secreto de red",
+      "replaceValue": "Reemplazar valor",
+      "edit": "Reemplazar secreto de red {{key}}",
+      "delete": "Eliminar secreto de red {{key}}",
+      "deleteTitle": "¿Eliminar secreto de red {{key}}?",
+      "deleteMessage": "Las nuevas sesiones que usen este perfil ya no enviarán este secreto. Esto no se puede deshacer.",
+      "deleteConfirm": "Eliminar secreto de red",
+      "keyLabel": "Nombre de la variable",
+      "keyHint": "Los comandos leen esta variable. Contiene un marcador de posición.",
+      "keyInvalid": "Usa letras, números y guiones bajos, empezando por una letra o un guion bajo",
+      "keyScm": "Esta variable pertenece a SCM gestionado. Usa otro nombre, como NPM_TOKEN.",
+      "valuePlaceholder": "Introduce el valor del secreto",
+      "valueInvalid": "Un secreto de red no puede contener un salto de línea ni NUL",
+      "hostsLabel": "Dominios permitidos",
+      "hostsPlaceholder": "p. ej. sentry.io, us.sentry.io",
+      "hostsHint": "Separa los dominios con comas. Kilo envía el valor solo a estos dominios.",
+      "hostsRequired": "Introduce al menos un dominio permitido",
+      "hostsTooMany": "Introduce como máximo {{max}} dominios permitidos",
+      "hostTooLong": "Los dominios permitidos deben tener {{max}} caracteres o menos",
+      "hostInvalid": "Introduce un nombre de dominio válido, como ejemplo.com",
+      "hostForbidden": "Los secretos de red requieren un dominio público fuera de Kilo y de los hosts de SCM gestionado",
+      "limitReached": "Un perfil puede contener hasta {{max}} secretos de red. Elimina uno para añadir otro.",
+      "saveFailed": "No se pudo guardar el secreto de red",
+      "deleteFailed": "No se pudo eliminar el secreto de red"
+    }
   },
   "credits": {
     "history": {

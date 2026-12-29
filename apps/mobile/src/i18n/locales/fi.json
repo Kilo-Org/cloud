@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "networkSecrets": {
+      "title": "Verkkosalaisuudet",
+      "description": "Kilo lisää kunkin salaisuuden vain valitsemiesi verkkotunnusten pyyntöihin. Komennot näkevät paikkamerkin, eivät arvoa.",
+      "empty": "Ei vielä verkkosalaisuuksia",
+      "add": "Lisää verkkosalaisuus",
+      "replaceValue": "Korvaa arvo",
+      "edit": "Korvaa verkkosalaisuus {{key}}",
+      "delete": "Poista verkkosalaisuus {{key}}",
+      "deleteTitle": "Poista verkkosalaisuus {{key}}?",
+      "deleteMessage": "Uudet istunnot, jotka käyttävät tätä profiilia, eivät enää lähetä tätä salaisuutta. Tätä ei voi kumota.",
+      "deleteConfirm": "Poista verkkosalaisuus",
+      "keyLabel": "Muuttujan nimi",
+      "keyHint": "Komennot lukevat tämän muuttujan. Se sisältää paikkamerkin.",
+      "keyInvalid": "Käytä kirjaimia, numeroita ja alaviivoja ja aloita kirjaimella tai alaviivalla",
+      "keyScm": "Tämä muuttuja kuuluu hallinnoituun SCM:ään. Käytä toista nimeä, kuten NPM_TOKEN.",
+      "valuePlaceholder": "Anna salainen arvo",
+      "valueInvalid": "Verkkosalaisuus ei voi sisältää rivinvaihtoa tai NUL-merkkiä",
+      "hostsLabel": "Sallitut verkkotunnukset",
+      "hostsPlaceholder": "esim. sentry.io, us.sentry.io",
+      "hostsHint": "Erottele verkkotunnukset pilkuilla. Kilo lähettää arvon vain näille verkkotunnuksille.",
+      "hostsRequired": "Anna vähintään yksi sallittu verkkotunnus",
+      "hostsTooMany": "Anna enintään {{max}} sallittua verkkotunnusta",
+      "hostTooLong": "Sallittujen verkkotunnusten pituus on enintään {{max}} merkkiä",
+      "hostInvalid": "Anna kelvollinen verkkotunnus, kuten esimerkki.fi",
+      "hostForbidden": "Verkkosalaisuudet vaativat julkisen verkkotunnuksen Kilon ja hallinnoitujen SCM-isäntien ulkopuolella",
+      "limitReached": "Profiili voi sisältää enintään {{max}} verkkosalaisuutta. Poista yksi lisätäksesi toisen.",
+      "saveFailed": "Verkkosalaisuutta ei voitu tallentaa",
+      "deleteFailed": "Verkkosalaisuutta ei voitu poistaa"
+    }
   },
   "credits": {
     "history": {

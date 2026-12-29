@@ -21,6 +21,8 @@ export type ProfileVarSource = Readonly<{
   isSecret: boolean;
   /** `network` marks a network secret. It is not an environment variable, so it has no row. */
   delivery?: 'env' | 'network';
+  /** The domains a network secret may be sent to. Present only for network delivery rows. */
+  allowedHosts?: readonly string[] | null;
 }>;
 
 /** One environment-variable row as the screen renders it. */
@@ -53,6 +55,182 @@ export function variableRows(vars: readonly ProfileVarSource[]): VariableRow[] {
       maskedValue: v.isSecret ? SECRET_MASK : v.value,
     }));
 }
+
+/** One network-secret row as the screen renders it. A network secret is always masked. */
+export type NetworkSecretRow = Readonly<{
+  key: string;
+  /** What the row shows in place of the stored value. */
+  maskedValue: string;
+  allowedHosts: readonly string[];
+}>;
+
+/** The bounds the server enforces for a profile network secret. */
+export const NETWORK_SECRET_LIMITS = {
+  MAX_SECRETS: 20,
+  MAX_HOSTS: 10,
+  MAX_KEY_LENGTH: 128,
+  MAX_VALUE_LENGTH: 8192,
+  MAX_HOST_LENGTH: 253,
+} as const;
+
+const MANAGED_SCM_KEYS = new Set([
+  'GH_TOKEN',
+  'GITLAB_TOKEN',
+  'GLAB_IS_OAUTH2',
+  'GITLAB_HOST',
+  'GITLAB_SUBFOLDER',
+  'BITBUCKET_TOKEN',
+]);
+
+const FORBIDDEN_NETWORK_SECRET_HOSTS = new Set([
+  'api.github.com',
+  'github.com',
+  'uploads.github.com',
+  'bitbucket.org',
+  'api.bitbucket.org',
+  'gitlab.com',
+  'metadata.google.internal',
+  'metadata.goog',
+  'instance-data.ec2.internal',
+]);
+
+const BLOCKED_NETWORK_SECRET_DOMAINS = [
+  'kilo.ai',
+  'kilocode.ai',
+  'kiloapps.io',
+  'kilosessions.ai',
+  'localhost',
+  'local',
+  'internal',
+  'home.arpa',
+] as const;
+
+/**
+ * Render the profile's network-delivery secrets. The value is intentionally
+ * absent from the row: the server returns `***`, and the screen never shows a
+ * stored network secret in plaintext.
+ */
+export function networkSecretRows(vars: readonly ProfileVarSource[]): NetworkSecretRow[] {
+  return vars
+    .filter(v => v.delivery === 'network')
+    .map(v => ({ key: v.key, maskedValue: SECRET_MASK, allowedHosts: v.allowedHosts ?? [] }));
+}
+
+/** Normalize one typed host the same way the server's domain schema does. */
+function normalizeNetworkSecretHost(value: string): string {
+  return value.trim().toLowerCase().replace(/\.$/, '');
+}
+
+/** Split an allowed-domains field into the sorted, unique host list the server stores. */
+export function parseNetworkSecretHosts(typed: string): string[] {
+  const hosts = typed
+    .split(/[\s,]+/)
+    .map(host => normalizeNetworkSecretHost(host))
+    .filter(host => host.length > 0);
+  return [...new Set(hosts)].sort();
+}
+
+function isValidNetworkSecretHost(host: string): boolean {
+  if (!/^[a-z0-9.-]+$/.test(host)) {
+    return false;
+  }
+  const labels = host.split('.');
+  if (labels.length < 2) {
+    return false;
+  }
+  if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
+    return false;
+  }
+  return !/^\d+\.\d+\.\d+\.\d+$/.test(host);
+}
+
+function isForbiddenNetworkSecretHost(host: string): boolean {
+  if (FORBIDDEN_NETWORK_SECRET_HOSTS.has(host)) {
+    return true;
+  }
+  return BLOCKED_NETWORK_SECRET_DOMAINS.some(
+    domain => host === domain || host.endsWith(`.${domain}`)
+  );
+}
+
+export type NetworkSecretInputError =
+  | 'key-empty'
+  | 'key-too-long'
+  | 'key-invalid'
+  | 'key-scm'
+  | 'duplicate'
+  | 'value-empty'
+  | 'value-too-long'
+  | 'value-invalid-chars'
+  | 'hosts-empty'
+  | 'hosts-too-many'
+  | 'host-too-long'
+  | 'host-invalid'
+  | 'host-forbidden';
+
+/**
+ * Validate a network secret before a save. Mirrors the server's key, value,
+ * host and SCM rules without importing the Worker package. `takenKeys` includes
+ * both environment variables and network secrets because the server stores
+ * them in one `(profile_id, key)` namespace; a replace keeps its existing key.
+ */
+export function validateNetworkSecretInput(
+  input: Readonly<{ key: string; value: string; allowedHosts: readonly string[] }>,
+  takenKeys: readonly string[] = [],
+  options: Readonly<{ replacing?: boolean }> = {}
+): NetworkSecretInputError | null {
+  const key = input.key.trim();
+  if (key.length === 0) {
+    return 'key-empty';
+  }
+  if (key.length > NETWORK_SECRET_LIMITS.MAX_KEY_LENGTH) {
+    return 'key-too-long';
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    return 'key-invalid';
+  }
+  if (MANAGED_SCM_KEYS.has(key)) {
+    return 'key-scm';
+  }
+  if (options.replacing !== true && takenKeys.includes(key)) {
+    return 'duplicate';
+  }
+  if (input.value.length === 0) {
+    return 'value-empty';
+  }
+  if (input.value.length > NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH) {
+    return 'value-too-long';
+  }
+  if (/[\r\n\0]/.test(input.value)) {
+    return 'value-invalid-chars';
+  }
+  if (input.allowedHosts.length === 0) {
+    return 'hosts-empty';
+  }
+  if (input.allowedHosts.length > NETWORK_SECRET_LIMITS.MAX_HOSTS) {
+    return 'hosts-too-many';
+  }
+  for (const value of input.allowedHosts) {
+    const host = normalizeNetworkSecretHost(value);
+    if (host.length > NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH) {
+      return 'host-too-long';
+    }
+    if (!isValidNetworkSecretHost(host)) {
+      return 'host-invalid';
+    }
+    if (isForbiddenNetworkSecretHost(host)) {
+      return 'host-forbidden';
+    }
+  }
+  return null;
+}
+
+/** A saved network secret, as the screen sends it to `setVar`. */
+export type NetworkSecretEdit = Readonly<{
+  key: string;
+  value: string;
+  allowedHosts: readonly string[];
+}>;
 
 export type VariableInputError = 'empty' | 'too-long' | 'duplicate' | 'reserved' | 'value-required';
 

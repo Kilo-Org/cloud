@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Uključi {{name}} u uvoz",
     "importConfigOverwriteTitle": "Zameniti postojeće definicije?",
     "importConfigOverwriteMessage": "Definicije koje već postoje na ovom profilu biće zamenjene onima koje uvoz izabere. Sve ostalo ostaje kako jeste.",
-    "importConfigApplied": "Konfiguracija uvezena"
+    "importConfigApplied": "Konfiguracija uvezena",
+    "networkSecrets": {
+      "title": "Mrežne tajne",
+      "description": "Kilo dodaje svaku tajnu samo u zahteve za domene koje izaberete. Komande vide zamenjivu vrednost, a ne stvarnu vrednost.",
+      "empty": "Još nema mrežnih tajni",
+      "add": "Dodajte mrežnu tajnu",
+      "replaceValue": "Zamenite vrednost",
+      "edit": "Zamenite mrežnu tajnu {{key}}",
+      "delete": "Obrišite mrežnu tajnu {{key}}",
+      "deleteTitle": "Obrišite mrežnu tajnu {{key}}?",
+      "deleteMessage": "Nove sesije koje koriste ovaj profil više ne šalju ovu tajnu. Ovo se ne može poništiti.",
+      "deleteConfirm": "Obrišite mrežnu tajnu",
+      "keyLabel": "Ime promenljive",
+      "keyHint": "Komande čitaju ovu promenljivu. Ona sadrži zamenjivu vrednost.",
+      "keyInvalid": "Koristite slova, brojeve i donje crte, počevši od slova ili donje crte",
+      "keyScm": "Ova promenljiva pripada upravljanom SCM-u. Koristite drugo ime, npr. NPM_TOKEN.",
+      "valuePlaceholder": "Unesite vrednost tajne",
+      "valueInvalid": "Mrežna tajna ne može da sadrži novi red ili NUL",
+      "hostsLabel": "Dozvoljeni domeni",
+      "hostsPlaceholder": "npr. sentry.io, us.sentry.io",
+      "hostsHint": "Odvojite domene zapetama. Kilo šalje vrednost samo ovim domenima.",
+      "hostsRequired": "Unesite najmanje jedan dozvoljen domen",
+      "hostsTooMany": "Unesite najviše {{max}} dozvoljenih domena",
+      "hostTooLong": "Dozvoljeni domeni moraju imati najviše {{max}} znakova",
+      "hostInvalid": "Unesite važeće ime domena, npr. primer.com",
+      "hostForbidden": "Mrežne tajne zahtevaju javni domen izvan Kilo hostova i hostova upravljanog SCM-a",
+      "limitReached": "Profil može da sadrži najviše {{max}} mrežnih tajni. Obrišite jednu da biste dodali drugu.",
+      "saveFailed": "Nije moguće sačuvati mrežnu tajnu",
+      "deleteFailed": "Nije moguće obrisati mrežnu tajnu"
+    }
   },
   "credits": {
     "history": {

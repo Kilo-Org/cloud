@@ -4728,7 +4728,36 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "networkSecrets": {
+      "title": "网络机密",
+      "description": "Kilo 仅将每个机密添加到所选域名的请求中。命令看到的是占位符，而非实际值。",
+      "empty": "还没有网络机密",
+      "add": "添加网络机密",
+      "replaceValue": "替换值",
+      "edit": "替换网络机密 {{key}}",
+      "delete": "删除网络机密 {{key}}",
+      "deleteTitle": "删除网络机密 {{key}}？",
+      "deleteMessage": "使用此配置文件的新会话将不再发送此机密。此操作无法撤消。",
+      "deleteConfirm": "删除网络机密",
+      "keyLabel": "变量名称",
+      "keyHint": "命令读取此变量。变量中保存的是占位符。",
+      "keyInvalid": "使用字母、数字和下划线，并以字母或下划线开头",
+      "keyScm": "此变量属于托管 SCM。请使用其他名称，例如 NPM_TOKEN。",
+      "valuePlaceholder": "输入机密值",
+      "valueInvalid": "网络机密不能包含换行符或 NUL",
+      "hostsLabel": "允许的域名",
+      "hostsPlaceholder": "例如 sentry.io、us.sentry.io",
+      "hostsHint": "使用逗号分隔域名。Kilo 仅将该值发送到这些域名。",
+      "hostsRequired": "输入至少一个允许的域名",
+      "hostsTooMany": "最多输入 {{max}} 个允许的域名",
+      "hostTooLong": "允许的域名长度必须不超过 {{max}} 个字符",
+      "hostInvalid": "输入有效的域名，例如示例.com",
+      "hostForbidden": "网络机密必须使用 Kilo 和托管 SCM 主机以外的公共域名",
+      "limitReached": "一个配置文件最多可包含 {{max}} 个网络机密。删除一个即可添加另一个。",
+      "saveFailed": "无法保存网络机密",
+      "deleteFailed": "无法删除网络机密"
+    }
   },
   "credits": {
     "history": {

@@ -4980,7 +4980,36 @@
     "importConfigIncludeSection": "Zahrnúť {{name}} do importu",
     "importConfigOverwriteTitle": "Prepísať existujúce definície?",
     "importConfigOverwriteMessage": "Definície, ktoré už na tomto profile sú, sa nahradia tými, ktoré vyberie import. Všetko ostatné zostane tak, ako je.",
-    "importConfigApplied": "Konfigurácia importovaná"
+    "importConfigApplied": "Konfigurácia importovaná",
+    "networkSecrets": {
+      "title": "Sieťové tajomstvá",
+      "description": "Kilo pridáva každé tajomstvo iba do požiadaviek pre domény, ktoré si vyberiete. Príkazy vidia zástupný text, nie hodnotu.",
+      "empty": "Zatiaľ žiadne sieťové tajomstvá",
+      "add": "Pridať sieťové tajomstvo",
+      "replaceValue": "Nahradiť hodnotu",
+      "edit": "Nahradiť sieťové tajomstvo {{key}}",
+      "delete": "Odstrániť sieťové tajomstvo {{key}}",
+      "deleteTitle": "Odstrániť sieťové tajomstvo {{key}}?",
+      "deleteMessage": "Nové relácie, ktoré používajú tento profil, už toto tajomstvo neodosielajú. Túto akciu nie je možné vrátiť späť.",
+      "deleteConfirm": "Odstrániť sieťové tajomstvo",
+      "keyLabel": "Názov premennej",
+      "keyHint": "Príkazy čítajú túto premennú. Obsahuje zástupný text.",
+      "keyInvalid": "Použite písmená, číslice a podčiarkovníky, pričom názov musí začínať písmenom alebo podčiarkovníkom",
+      "keyScm": "Táto premenná patrí spravovanému SCM. Použite iný názov, napríklad NPM_TOKEN.",
+      "valuePlaceholder": "Zadajte hodnotu tajomstva",
+      "valueInvalid": "Sieťové tajomstvo nemôže obsahovať nový riadok ani NUL",
+      "hostsLabel": "Povolené domény",
+      "hostsPlaceholder": "napr. sentry.io, us.sentry.io",
+      "hostsHint": "Domény oddeľujte čiarkami. Kilo odosiela hodnotu iba do týchto domén.",
+      "hostsRequired": "Zadajte aspoň jednu povolenú doménu",
+      "hostsTooMany": "Zadajte maximálne {{max}} povolených domén",
+      "hostTooLong": "Povolené domény musia mať najviac {{max}} znakov",
+      "hostInvalid": "Zadajte platný názov domény, napríklad priklad.sk",
+      "hostForbidden": "Sieťové tajomstvá vyžadujú verejnú doménu mimo domén Kilo a spravovaného SCM",
+      "limitReached": "Profil môže obsahovať maximálne {{max}} sieťových tajomstiev. Odstráňte jedno a pridajte ďalšie.",
+      "saveFailed": "Sieťové tajomstvo sa nepodarilo uložiť",
+      "deleteFailed": "Sieťové tajomstvo sa nepodarilo odstrániť"
+    }
   },
   "credits": {
     "history": {

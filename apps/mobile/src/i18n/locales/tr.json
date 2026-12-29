@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "networkSecrets": {
+      "title": "Ağ gizli bilgileri",
+      "description": "Kilo her gizli bilgiyi yalnızca seçtiğiniz alan adlarına yönelik isteklere ekler. Komutlar değeri değil, bir yer tutucuyu görür.",
+      "empty": "Henüz ağ gizli bilgisi yok",
+      "add": "Ağ gizli bilgisi ekle",
+      "replaceValue": "Değeri değiştir",
+      "edit": "{{key}} ağ gizli bilgisini değiştir",
+      "delete": "{{key}} ağ gizli bilgisini sil",
+      "deleteTitle": "{{key}} ağ gizli bilgisi silinsin mi?",
+      "deleteMessage": "Bu profili kullanan yeni oturumlar artık bu gizli bilgiyi göndermez. Bu geri alınamaz.",
+      "deleteConfirm": "Ağ gizli bilgisini sil",
+      "keyLabel": "Değişken adı",
+      "keyHint": "Komutlar bu değişkeni okur. Değişken bir yer tutucu içerir.",
+      "keyInvalid": "Bir harf veya alt çizgiyle başlayarak harfler, rakamlar ve alt çizgiler kullanın",
+      "keyScm": "Bu değişken yönetilen SCM'ye aittir. NPM_TOKEN gibi başka bir ad kullanın.",
+      "valuePlaceholder": "Gizli bilgiyi girin",
+      "valueInvalid": "Bir ağ gizli bilgisi yeni satır veya NUL içeremez",
+      "hostsLabel": "İzin verilen alan adları",
+      "hostsPlaceholder": "örneğin sentry.io, us.sentry.io",
+      "hostsHint": "Alan adlarını virgüllerle ayırın. Kilo değeri yalnızca bu alan adlarına gönderir.",
+      "hostsRequired": "En az bir izin verilen alan adı girin",
+      "hostsTooMany": "En fazla {{max}} izin verilen alan adı girin",
+      "hostTooLong": "İzin verilen alan adları en fazla {{max}} karakter olmalıdır",
+      "hostInvalid": "Geçerli bir alan adı girin, örneğin ornek.com",
+      "hostForbidden": "Ağ gizli bilgileri Kilo ve yönetilen SCM hostlarının dışında herkese açık bir alan adı gerektirir",
+      "limitReached": "Bir profil en fazla {{max}} ağ gizli bilgisi içerebilir. Başka bir tane eklemek için birini silin.",
+      "saveFailed": "Ağ gizli bilgisi kaydedilemedi",
+      "deleteFailed": "Ağ gizli bilgisi silinemedi"
+    }
   },
   "credits": {
     "history": {

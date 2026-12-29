@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Medtag {{name}} i importen",
     "importConfigOverwriteTitle": "Overskriv eksisterende definitioner?",
     "importConfigOverwriteMessage": "Definitioner, der allerede findes på denne profil, erstattes af dem, importen vælger. Alt andet forbliver, som det er.",
-    "importConfigApplied": "Konfiguration importeret"
+    "importConfigApplied": "Konfiguration importeret",
+    "networkSecrets": {
+      "title": "Netværkshemmeligheder",
+      "description": "Kilo tilføjer kun hver hemmelighed til anmodninger til de domæner, du vælger. Kommandoer ser en pladsholder, ikke værdien.",
+      "empty": "Ingen netværkshemmeligheder endnu",
+      "add": "Tilføj netværkshemmelighed",
+      "replaceValue": "Erstat værdi",
+      "edit": "Erstat netværkshemmelighed {{key}}",
+      "delete": "Slet netværkshemmelighed {{key}}",
+      "deleteTitle": "Slet netværkshemmelighed {{key}}?",
+      "deleteMessage": "Nye sessioner, der bruger denne profil, sender ikke længere denne hemmelighed. Dette kan ikke fortrydes.",
+      "deleteConfirm": "Slet netværkshemmelighed",
+      "keyLabel": "Variabelnavn",
+      "keyHint": "Kommandoer læser denne variabel. Den indeholder en pladsholder.",
+      "keyInvalid": "Brug bogstaver, tal og understreger, og start med et bogstav eller en understreg",
+      "keyScm": "Denne variabel tilhører administreret SCM. Brug et andet navn, f.eks. NPM_TOKEN.",
+      "valuePlaceholder": "Indtast hemmelighedens værdi",
+      "valueInvalid": "En netværkshemmelighed må ikke indeholde et linjeskift eller NUL",
+      "hostsLabel": "Tilladte domæner",
+      "hostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "hostsHint": "Adskil domæner med kommaer. Kilo sender kun værdien til disse domæner.",
+      "hostsRequired": "Indtast mindst ét tilladt domæne",
+      "hostsTooMany": "Indtast højst {{max}} tilladte domæner",
+      "hostTooLong": "Tilladte domæner må være højst {{max}} tegn",
+      "hostInvalid": "Indtast et gyldigt domænenavn, f.eks. example.com",
+      "hostForbidden": "Netværkshemmeligheder kræver et offentligt domæne uden for Kilo og administrerede SCM-værter",
+      "limitReached": "En profil kan indeholde op til {{max}} netværkshemmeligheder. Slet én for at tilføje en anden.",
+      "saveFailed": "Kunne ikke gemme netværkshemmeligheden",
+      "deleteFailed": "Kunne ikke slette netværkshemmeligheden"
+    }
   },
   "credits": {
     "history": {

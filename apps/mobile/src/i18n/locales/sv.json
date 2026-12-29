@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Skriv över befintliga definitioner?",
     "importConfigOverwriteMessage": "Definitioner som redan finns på den här profilen ersätts av dem som importen väljer. Allt annat förblir som det är.",
-    "importConfigApplied": "Konfig importerad"
+    "importConfigApplied": "Konfig importerad",
+    "networkSecrets": {
+      "title": "Nätverkshemligheter",
+      "description": "Kilo lägger bara till varje hemlighet i förfrågningar till de domäner du väljer. Kommandon ser en platshållare, inte värdet.",
+      "empty": "Inga nätverkshemligheter än",
+      "add": "Lägg till nätverkshemlighet",
+      "replaceValue": "Ersätt värde",
+      "edit": "Ersätt nätverkshemlighet {{key}}",
+      "delete": "Ta bort nätverkshemlighet {{key}}",
+      "deleteTitle": "Ta bort nätverkshemlighet {{key}}?",
+      "deleteMessage": "Nya sessioner som använder den här profilen skickar inte längre den här hemligheten. Detta kan inte ångras.",
+      "deleteConfirm": "Ta bort nätverkshemlighet",
+      "keyLabel": "Variabelnamn",
+      "keyHint": "Kommandon läser den här variabeln. Den innehåller en platshållare.",
+      "keyInvalid": "Använd bokstäver, siffror och understreck, som börjar med en bokstav eller ett understreck",
+      "keyScm": "Den här variabeln tillhör hanterad SCM. Använd ett annat namn, till exempel NPM_TOKEN.",
+      "valuePlaceholder": "Ange hemlighetens värde",
+      "valueInvalid": "En nätverkshemlighet får inte innehålla en radbrytning eller NUL",
+      "hostsLabel": "Tillåtna domäner",
+      "hostsPlaceholder": "till exempel sentry.io, us.sentry.io",
+      "hostsHint": "Separera domäner med kommatecken. Kilo skickar värdet bara till de här domänerna.",
+      "hostsRequired": "Ange minst en tillåten domän",
+      "hostsTooMany": "Ange högst {{max}} tillåtna domäner",
+      "hostTooLong": "Tillåtna domäner måste vara {{max}} tecken eller färre",
+      "hostInvalid": "Ange ett giltigt domännamn, till exempel example.com",
+      "hostForbidden": "Nätverkshemligheter kräver en offentlig domän utanför Kilo och hanterade SCM-värdar",
+      "limitReached": "En profil kan innehålla upp till {{max}} nätverkshemligheter. Ta bort en för att lägga till en annan.",
+      "saveFailed": "Det gick inte att spara nätverkshemligheten",
+      "deleteFailed": "Det gick inte att ta bort nätverkshemligheten"
+    }
   },
   "credits": {
     "history": {

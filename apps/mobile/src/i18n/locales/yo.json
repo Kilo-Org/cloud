@@ -4735,7 +4735,36 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "networkSecrets": {
+      "title": "Àwọn ìkọ̀kọ̀ nẹtiwọọki",
+      "description": "Kilo fi ìkọ̀kọ̀ kọọkan kun àwọn ìbéèrè nìkan fún àwọn domeini tí o bá yan. Àwọn aṣẹ rí àmi ìdúró, kì í ṣe iye náà.",
+      "empty": "Ko si àwọn ìkọ̀kọ̀ nẹtiwọọki sibẹsibẹ",
+      "add": "Fi ìkọ̀kọ̀ nẹtiwọọki kun",
+      "replaceValue": "Yí iye padà",
+      "edit": "Yí ìkọ̀kọ̀ nẹtiwọọki {{key}} padà",
+      "delete": "Pa ìkọ̀kọ̀ nẹtiwọọki {{key}}",
+      "deleteTitle": "Pa ìkọ̀kọ̀ nẹtiwọọki {{key}}?",
+      "deleteMessage": "Àwọn akoko tuntun tí ó lo profaili yìí kò ní fi ìkọ̀kọ̀ yìí ránṣẹ́ mọ́. Eyi ko le ṣe atunṣe.",
+      "deleteConfirm": "Pa ìkọ̀kọ̀ nẹtiwọọki",
+      "keyLabel": "Orukọ oniyipada",
+      "keyHint": "Àwọn aṣẹ ka oniyipada yìí. Ó ní àmi ìdúró nínú.",
+      "keyInvalid": "Lo àwọn lẹ́tà, àwọn nọmba, àti àwọn ìlà-ìsàlẹ̀, kí o bẹ̀rẹ̀ pẹ̀lú lẹ́tà tàbí ìlà-ìsàlẹ̀",
+      "keyScm": "Oniyipada yìí jẹ́ ti SCM tí a ṣàkóso. Lo orukọ miiran, bíi NPM_TOKEN.",
+      "valuePlaceholder": "Tẹ iye ìkọ̀kọ̀ sii",
+      "valueInvalid": "Ìkọ̀kọ̀ nẹtiwọọki kò lè ní ìlà tuntun tàbí NUL nínú",
+      "hostsLabel": "Àwọn domeini tí a gbà láàyè",
+      "hostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "hostsHint": "Ya àwọn domeini pẹ̀lú àwọn kóma. Kilo fi iye náà ránṣẹ́ sí àwọn domeini wọ̀nyí nìkan.",
+      "hostsRequired": "Tẹ ó kéré tán domeini kan tí a gbà láàyè sii",
+      "hostsTooMany": "Tẹ ó pọ̀ jùlọ {{max}} domeini tí a gbà láàyè sii",
+      "hostTooLong": "Àwọn domeini tí a gbà láàyè gbọdọ̀ ní {{max}} àmì tàbí díẹ̀ sí i",
+      "hostInvalid": "Tẹ orukọ domeini tí ó tọ́, bíi apeere.com",
+      "hostForbidden": "Àwọn ìkọ̀kọ̀ nẹtiwọọki nílò domeini gbogbogbò tí ó wà níta Kilo àti àwọn host SCM tí a ṣàkóso",
+      "limitReached": "Profaili kan lè ní ìkọ̀kọ̀ nẹtiwọọki tó tó {{max}}. Pa ọ̀kan rẹ́ kí o lè fi mìíràn kun.",
+      "saveFailed": "Ko le fi ìkọ̀kọ̀ nẹtiwọọki pamọ",
+      "deleteFailed": "Ko le pa ìkọ̀kọ̀ nẹtiwọọki"
+    }
   },
   "credits": {
     "history": {

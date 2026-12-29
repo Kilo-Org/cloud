@@ -4980,7 +4980,36 @@
     "importConfigIncludeSection": "Uwzględnij {{name}} w imporcie",
     "importConfigOverwriteTitle": "Nadpisać istniejące definicje?",
     "importConfigOverwriteMessage": "Definicje już obecne w tym profilu zostaną zastąpione tymi wybranymi do importu. Wszystko inne pozostaje bez zmian.",
-    "importConfigApplied": "Konfiguracja zaimportowana"
+    "importConfigApplied": "Konfiguracja zaimportowana",
+    "networkSecrets": {
+      "title": "Sekrety sieciowe",
+      "description": "Kilo dodaje każdy sekret tylko do żądań dotyczących wybranych przez Ciebie domen. Polecenia widzą symbol zastępczy, a nie wartość.",
+      "empty": "Nie ma jeszcze sekretów sieciowych",
+      "add": "Dodaj sekret sieciowy",
+      "replaceValue": "Zastąp wartość",
+      "edit": "Zastąp sekret sieciowy {{key}}",
+      "delete": "Usuń sekret sieciowy {{key}}",
+      "deleteTitle": "Usunąć sekret sieciowy {{key}}?",
+      "deleteMessage": "Nowe sesje korzystające z tego profilu nie będą już wysyłać tego sekretu. Tej czynności nie można cofnąć.",
+      "deleteConfirm": "Usuń sekret sieciowy",
+      "keyLabel": "Nazwa zmiennej",
+      "keyHint": "Polecenia odczytują tę zmienną. Przechowuje symbol zastępczy.",
+      "keyInvalid": "Użyj liter, cyfr i znaków podkreślenia, zaczynając od litery lub znaku podkreślenia",
+      "keyScm": "Ta zmienna należy do zarządzanego SCM. Użyj innej nazwy, np. NPM_TOKEN.",
+      "valuePlaceholder": "Wprowadź wartość sekretu",
+      "valueInvalid": "Sekret sieciowy nie może zawierać znaku nowej linii ani znaku NUL",
+      "hostsLabel": "Dozwolone domeny",
+      "hostsPlaceholder": "np. sentry.io, us.sentry.io",
+      "hostsHint": "Oddziel domeny przecinkami. Kilo wysyła wartość tylko do tych domen.",
+      "hostsRequired": "Wprowadź co najmniej jedną dozwoloną domenę",
+      "hostsTooMany": "Wprowadź co najwyżej {{max}} dozwolonych domen",
+      "hostTooLong": "Dozwolone domeny mogą mieć maksymalnie {{max}} znaków",
+      "hostInvalid": "Wprowadź prawidłową nazwę domeny, np. example.com",
+      "hostForbidden": "Sekrety sieciowe wymagają publicznej domeny spoza Kilo i hostów zarządzanego SCM",
+      "limitReached": "Profil może przechowywać maksymalnie {{max}} sekretów sieciowych. Usuń jeden, aby dodać kolejny sekret.",
+      "saveFailed": "Nie udało się zapisać sekretu sieciowego",
+      "deleteFailed": "Nie udało się usunąć sekretu sieciowego"
+    }
   },
   "credits": {
     "history": {

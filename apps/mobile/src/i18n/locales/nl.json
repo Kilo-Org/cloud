@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "networkSecrets": {
+      "title": "Netwerkgeheimen",
+      "description": "Kilo voegt elk geheim alleen toe aan verzoeken voor de domeinen die je kiest. Opdrachten zien een plaatsaanduiding, niet de waarde.",
+      "empty": "Nog geen netwerkgeheimen",
+      "add": "Netwerkgeheim toevoegen",
+      "replaceValue": "Waarde vervangen",
+      "edit": "Netwerkgeheim {{key}} vervangen",
+      "delete": "Netwerkgeheim {{key}} verwijderen",
+      "deleteTitle": "Netwerkgeheim {{key}} verwijderen?",
+      "deleteMessage": "Nieuwe sessies die dit profiel gebruiken, sturen dit geheim niet meer. Dit kan niet ongedaan worden gemaakt.",
+      "deleteConfirm": "Netwerkgeheim verwijderen",
+      "keyLabel": "Variabelenaam",
+      "keyHint": "Opdrachten lezen deze variabele. Deze bevat een plaatsaanduiding.",
+      "keyInvalid": "Gebruik letters, cijfers en onderstrepingstekens, beginnend met een letter of onderstrepingsteken",
+      "keyScm": "Deze variabele behoort tot het beheerde SCM. Gebruik een andere naam, zoals NPM_TOKEN.",
+      "valuePlaceholder": "Voer de geheime waarde in",
+      "valueInvalid": "Een netwerkgeheim mag geen nieuwe regel of NUL bevatten",
+      "hostsLabel": "Toegestane domeinen",
+      "hostsPlaceholder": "bijv. sentry.io, us.sentry.io",
+      "hostsHint": "Scheid domeinen met komma's. Kilo verzendt de waarde alleen naar deze domeinen.",
+      "hostsRequired": "Voer ten minste één toegestaan domein in",
+      "hostsTooMany": "Voer maximaal {{max}} toegestane domeinen in",
+      "hostTooLong": "Toegestane domeinen mogen maximaal {{max}} tekens bevatten",
+      "hostInvalid": "Voer een geldige domeinnaam in, zoals voorbeeld.com",
+      "hostForbidden": "Netwerkgeheimen vereisen een openbaar domein buiten de hosts van Kilo en het beheerde SCM",
+      "limitReached": "Een profiel kan maximaal {{max}} netwerkgeheimen bevatten. Verwijder er een om een ander toe te voegen.",
+      "saveFailed": "Kan netwerkgeheim niet opslaan",
+      "deleteFailed": "Kan netwerkgeheim niet verwijderen"
+    }
   },
   "credits": {
     "history": {

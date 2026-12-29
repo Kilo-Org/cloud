@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Inclure {{name}} dans l'import",
     "importConfigOverwriteTitle": "Écraser les définitions existantes ?",
     "importConfigOverwriteMessage": "Les définitions déjà présentes sur ce profil sont remplacées par celles sélectionnées lors de l'importation. Tout le reste reste inchangé.",
-    "importConfigApplied": "Config importée"
+    "importConfigApplied": "Config importée",
+    "networkSecrets": {
+      "title": "Secrets réseau",
+      "description": "Kilo ajoute chaque secret uniquement aux requêtes destinées aux domaines de votre choix. Les commandes voient un espace réservé, pas la valeur.",
+      "empty": "Aucun secret réseau pour l'instant",
+      "add": "Ajouter un secret réseau",
+      "replaceValue": "Remplacer la valeur",
+      "edit": "Remplacer le secret réseau {{key}}",
+      "delete": "Supprimer le secret réseau {{key}}",
+      "deleteTitle": "Supprimer le secret réseau {{key}} ?",
+      "deleteMessage": "Les nouvelles sessions qui utilisent ce profil n'enverront plus ce secret. Cette action est irréversible.",
+      "deleteConfirm": "Supprimer le secret réseau",
+      "keyLabel": "Nom de la variable",
+      "keyHint": "Les commandes lisent cette variable. Elle contient un espace réservé.",
+      "keyInvalid": "Utilisez des lettres, des chiffres et des traits de soulignement, en commençant par une lettre ou un trait de soulignement",
+      "keyScm": "Cette variable appartient au SCM géré. Utilisez un autre nom, par ex. NPM_TOKEN.",
+      "valuePlaceholder": "Entrez la valeur du secret",
+      "valueInvalid": "Un secret réseau ne peut pas contenir de saut de ligne ni de caractère NUL",
+      "hostsLabel": "Domaines autorisés",
+      "hostsPlaceholder": "par ex. sentry.io, us.sentry.io",
+      "hostsHint": "Séparez les domaines par des virgules. Kilo envoie la valeur uniquement à ces domaines.",
+      "hostsRequired": "Entrez au moins un domaine autorisé",
+      "hostsTooMany": "Entrez au maximum {{max}} domaines autorisés",
+      "hostTooLong": "Les domaines autorisés ne doivent pas dépasser {{max}} caractères",
+      "hostInvalid": "Entrez un nom de domaine valide, par ex. exemple.com",
+      "hostForbidden": "Les secrets réseau requièrent un domaine public en dehors de Kilo et des hôtes du SCM géré",
+      "limitReached": "Un profil peut contenir jusqu'à {{max}} secrets réseau. Supprimez-en un pour en ajouter un autre.",
+      "saveFailed": "Impossible d'enregistrer le secret réseau",
+      "deleteFailed": "Impossible de supprimer le secret réseau"
+    }
   },
   "credits": {
     "history": {

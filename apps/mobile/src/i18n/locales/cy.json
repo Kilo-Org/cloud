@@ -5152,7 +5152,36 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "networkSecrets": {
+      "title": "Cyfrinachau rhwydwaith",
+      "description": "Mae Kilo yn ychwanegu pob cyfrinach dim ond at geisiadau i'r parthau rydych yn eu dewis. Mae gorchmynion yn gweld dalfan, nid y gwerth.",
+      "empty": "Dim cyfrinachau rhwydwaith eto",
+      "add": "Ychwanegu cyfrinach rhwydwaith",
+      "replaceValue": "Amnewid y gwerth",
+      "edit": "Amnewid cyfrinach rhwydwaith {{key}}",
+      "delete": "Dileu cyfrinach rhwydwaith {{key}}",
+      "deleteTitle": "Dileu cyfrinach rhwydwaith {{key}}?",
+      "deleteMessage": "Nid yw sesiynau newydd sy'n defnyddio'r proffil hwn yn anfon y gyfrinach hon mwyach. Ni ellir dadwneud hyn.",
+      "deleteConfirm": "Dileu cyfrinach rhwydwaith",
+      "keyLabel": "Enw'r newidyn",
+      "keyHint": "Mae gorchmynion yn darllen y newidyn hwn. Mae'n dal dalfan.",
+      "keyInvalid": "Defnyddiwch lythrennau, rhifau, a thanlinellau, gan ddechrau gyda llythyren neu danlinell",
+      "keyScm": "Mae'r newidyn hwn yn perthyn i SCM a reolir. Defnyddiwch enw arall, fel NPM_TOKEN.",
+      "valuePlaceholder": "Rhowch werth y gyfrinach",
+      "valueInvalid": "Ni all cyfrinach rhwydwaith gynnwys llinell newydd na NUL",
+      "hostsLabel": "Parthau a ganiateir",
+      "hostsPlaceholder": "e.e. sentry.io, us.sentry.io",
+      "hostsHint": "Gwahanwch barthau â chomas. Mae Kilo yn anfon y gwerth dim ond i'r parthau hyn.",
+      "hostsRequired": "Rhowch o leiaf un parth a ganiateir",
+      "hostsTooMany": "Rhowch ddim mwy na {{max}} o barthau a ganiateir",
+      "hostTooLong": "Rhaid i barthau a ganiateir fod yn {{max}} nod neu lai",
+      "hostInvalid": "Rhowch enw parth dilys, fel example.com",
+      "hostForbidden": "Mae cyfrinachau rhwydwaith yn gofyn am barth cyhoeddus y tu allan i Kilo a gwesteiwyr SCM a reolir",
+      "limitReached": "Gall proffil ddal hyd at {{max}} o gyfrinachau rhwydwaith. Dilewch un i ychwanegu un arall.",
+      "saveFailed": "Methu cadw cyfrinach rhwydwaith",
+      "deleteFailed": "Methu dileu cyfrinach rhwydwaith"
+    }
   },
   "credits": {
     "history": {

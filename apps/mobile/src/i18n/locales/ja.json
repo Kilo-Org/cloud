@@ -4729,7 +4729,36 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "networkSecrets": {
+      "title": "ネットワークシークレット",
+      "description": "Kilo は各シークレットを、選択したドメインへのリクエストにのみ追加します。コマンドには値ではなくプレースホルダーが表示されます。",
+      "empty": "まだネットワークシークレットがありません",
+      "add": "ネットワークシークレットを追加",
+      "replaceValue": "値を置き換える",
+      "edit": "ネットワークシークレット {{key}} を置き換える",
+      "delete": "ネットワークシークレット {{key}} を削除",
+      "deleteTitle": "ネットワークシークレット {{key}} を削除しますか？",
+      "deleteMessage": "このプロフィールを使用する新しいセッションは、このシークレットを送信しなくなります。これを元に戻すことはできません。",
+      "deleteConfirm": "ネットワークシークレットを削除",
+      "keyLabel": "変数名",
+      "keyHint": "コマンドはこの変数を読み取ります。これにはプレースホルダーが格納されます。",
+      "keyInvalid": "英字、数字、アンダースコアを使用し、英字またはアンダースコアで始めてください",
+      "keyScm": "この変数は管理対象の SCM に属しています。NPM_TOKEN など別の名前を使用してください。",
+      "valuePlaceholder": "シークレットの値を入力",
+      "valueInvalid": "ネットワークシークレットに改行や NUL を含めることはできません",
+      "hostsLabel": "許可されたドメイン",
+      "hostsPlaceholder": "例えば sentry.io、us.sentry.io",
+      "hostsHint": "ドメインはカンマで区切ります。Kilo はこれらのドメインにのみ値を送信します。",
+      "hostsRequired": "許可されたドメインを少なくとも 1 つ入力してください",
+      "hostsTooMany": "許可されたドメインは最大 {{max}} 件まで入力してください",
+      "hostTooLong": "許可されたドメインは {{max}} 文字以下である必要があります",
+      "hostInvalid": "example.com のような有効なドメイン名を入力してください",
+      "hostForbidden": "ネットワークシークレットには、Kilo および管理対象の SCM ホスト以外のパブリックドメインが必要です",
+      "limitReached": "プロフィールには最大 {{max}} 件のネットワークシークレットを保持できます。追加するには 1 件削除してください。",
+      "saveFailed": "ネットワークシークレットを保存できませんでした",
+      "deleteFailed": "ネットワークシークレットを削除できませんでした"
+    }
   },
   "credits": {
     "history": {

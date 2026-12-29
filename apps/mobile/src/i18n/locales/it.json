@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Includi {{name}} nell'importazione",
     "importConfigOverwriteTitle": "Sovrascrivere le definizioni esistenti?",
     "importConfigOverwriteMessage": "Le definizioni già presenti su questo profilo vengono sostituite da quelle selezionate dall'importazione. Tutto il resto rimane invariato.",
-    "importConfigApplied": "Config importato"
+    "importConfigApplied": "Config importato",
+    "networkSecrets": {
+      "title": "Segreti di rete",
+      "description": "Kilo aggiunge ogni segreto solo alle richieste per i domini che scegli. I comandi vedono un segnaposto, non il valore.",
+      "empty": "Nessun segreto di rete ancora",
+      "add": "Aggiungi segreto di rete",
+      "replaceValue": "Sostituisci valore",
+      "edit": "Sostituisci segreto di rete {{key}}",
+      "delete": "Elimina segreto di rete {{key}}",
+      "deleteTitle": "Elimina segreto di rete {{key}}?",
+      "deleteMessage": "Le nuove sessioni che utilizzano questo profilo non inviano più questo segreto. Questa azione non può essere annullata.",
+      "deleteConfirm": "Elimina segreto di rete",
+      "keyLabel": "Nome della variabile",
+      "keyHint": "I comandi leggono questa variabile. Contiene un segnaposto.",
+      "keyInvalid": "Usa lettere, numeri e trattini bassi, iniziando con una lettera o un trattino basso",
+      "keyScm": "Questa variabile appartiene a SCM gestito. Usa un altro nome, ad esempio NPM_TOKEN.",
+      "valuePlaceholder": "Inserisci il valore del segreto",
+      "valueInvalid": "Un segreto di rete non può contenere un carattere di nuova riga o NUL",
+      "hostsLabel": "Domini consentiti",
+      "hostsPlaceholder": "per esempio. sentry.io, us.sentry.io",
+      "hostsHint": "Separa i domini con virgole. Kilo invia il valore solo a questi domini.",
+      "hostsRequired": "Inserisci almeno un dominio consentito",
+      "hostsTooMany": "Inserisci al massimo {{max}} domini consentiti",
+      "hostTooLong": "I domini consentiti devono avere al massimo {{max}} caratteri",
+      "hostInvalid": "Inserisci un nome di dominio valido, ad esempio esempio.com",
+      "hostForbidden": "I segreti di rete richiedono un dominio pubblico al di fuori di Kilo e degli host SCM gestiti",
+      "limitReached": "Un profilo può contenere fino a {{max}} segreti di rete. Eliminane uno per aggiungerne un altro.",
+      "saveFailed": "Impossibile salvare il segreto di rete",
+      "deleteFailed": "Impossibile eliminare il segreto di rete"
+    }
   },
   "credits": {
     "history": {

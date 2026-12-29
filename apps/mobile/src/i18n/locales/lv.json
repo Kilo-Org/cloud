@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "networkSecrets": {
+      "title": "Tīkla noslēpumi",
+      "description": "Kilo pievieno katru noslēpumu tikai jūsu izvēlēto domēnu pieprasījumiem. Komandas redz vietturi, nevis vērtību.",
+      "empty": "Vēl nav neviena tīkla noslēpuma",
+      "add": "Pievienot tīkla noslēpumu",
+      "replaceValue": "Aizstāt vērtību",
+      "edit": "Aizstāt tīkla noslēpumu {{key}}",
+      "delete": "Dzēst tīkla noslēpumu {{key}}",
+      "deleteTitle": "Dzēst tīkla noslēpumu {{key}}?",
+      "deleteMessage": "Jaunas sesijas, kurās tiek izmantots šis profils, vairs nesūta šo noslēpumu. Šo darbību nevar atsaukt.",
+      "deleteConfirm": "Dzēst tīkla noslēpumu",
+      "keyLabel": "Mainīgā nosaukums",
+      "keyHint": "Komandas nolasa šo mainīgo. Tajā ir vietturis.",
+      "keyInvalid": "Izmantojiet burtus, ciparus un pasvītras, sākot ar burtu vai pasvītru",
+      "keyScm": "Šis mainīgais pieder pārvaldītajam SCM. Izmantojiet citu nosaukumu, piemēram, NPM_TOKEN.",
+      "valuePlaceholder": "Ievadiet noslēpuma vērtību",
+      "valueInvalid": "Tīkla noslēpums nevar saturēt jaunas rindas rakstzīmi vai NUL",
+      "hostsLabel": "Atļautie domēni",
+      "hostsPlaceholder": "piem. sentry.io, us.sentry.io",
+      "hostsHint": "Atdaliet domēnus ar komatiem. Kilo sūta vērtību tikai šiem domēniem.",
+      "hostsRequired": "Ievadiet vismaz vienu atļauto domēnu",
+      "hostsTooMany": "Ievadiet ne vairāk kā {{max}} atļautos domēnus",
+      "hostTooLong": "Atļautie domēni nedrīkst pārsniegt {{max}} rakstzīmes",
+      "hostInvalid": "Ievadiet derīgu domēna nosaukumu, piemēram, paraugs.lv",
+      "hostForbidden": "Tīkla noslēpumiem ir nepieciešams publisks domēns, kas nav ne Kilo, ne pārvaldītā SCM resursdators",
+      "limitReached": "Profilā var būt līdz {{max}} tīkla noslēpumiem. Dzēsiet vienu, lai pievienotu citu.",
+      "saveFailed": "Nevarēja saglabāt tīkla noslēpumu",
+      "deleteFailed": "Nevarēja dzēst tīkla noslēpumu"
+    }
   },
   "credits": {
     "history": {

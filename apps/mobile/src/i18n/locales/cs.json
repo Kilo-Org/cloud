@@ -4980,7 +4980,36 @@
     "importConfigIncludeSection": "Zahrnout {{name}} do importu",
     "importConfigOverwriteTitle": "Přepsat existující definice?",
     "importConfigOverwriteMessage": "Definice, které jsou již v tomto profilu, budou nahrazeny těmi, které import vybere. Vše ostatní zůstane beze změny.",
-    "importConfigApplied": "Konfigurace importována"
+    "importConfigApplied": "Konfigurace importována",
+    "networkSecrets": {
+      "title": "Síťová tajemství",
+      "description": "Kilo přidává každé tajemství pouze do požadavků na domény, které si vyberete. Příkazy vidí zástupnou hodnotu, nikoli skutečnou hodnotu.",
+      "empty": "Zatím žádná síťová tajemství",
+      "add": "Přidat síťové tajemství",
+      "replaceValue": "Nahradit hodnotu",
+      "edit": "Nahradit síťové tajemství {{key}}",
+      "delete": "Odstranit síťové tajemství {{key}}",
+      "deleteTitle": "Odstranit síťové tajemství {{key}}?",
+      "deleteMessage": "Nové relace, které používají tento profil, již toto tajemství neodesílají. Tuto akci nelze vrátit zpět.",
+      "deleteConfirm": "Odstranit síťové tajemství",
+      "keyLabel": "Název proměnné",
+      "keyHint": "Příkazy čtou tuto proměnnou. Obsahuje zástupnou hodnotu.",
+      "keyInvalid": "Používejte písmena, čísla a podtržítka začínající písmenem nebo podtržítkem",
+      "keyScm": "Tato proměnná patří spravovanému SCM. Použijte jiný název, například NPM_TOKEN.",
+      "valuePlaceholder": "Zadejte hodnotu tajemství",
+      "valueInvalid": "Síťové tajemství nemůže obsahovat nový řádek ani NUL",
+      "hostsLabel": "Povolené domény",
+      "hostsPlaceholder": "např. sentry.io, us.sentry.io",
+      "hostsHint": "Domény oddělujte čárkami. Kilo odesílá hodnotu pouze těmto doménám.",
+      "hostsRequired": "Zadejte alespoň jednu povolenou doménu",
+      "hostsTooMany": "Zadejte nejvýše {{max}} povolených domén",
+      "hostTooLong": "Povolené domény smí mít nejvýše {{max}} znaků",
+      "hostInvalid": "Zadejte platný název domény, například example.com",
+      "hostForbidden": "Síťová tajemství vyžadují veřejnou doménu mimo Kilo a hostitelů spravovaného SCM",
+      "limitReached": "Profil může obsahovat až {{max}} síťových tajemství. Odstraňte jedno, abyste mohli přidat další.",
+      "saveFailed": "Síťové tajemství se nepodařilo uložit",
+      "deleteFailed": "Síťové tajemství se nepodařilo odstranit"
+    }
   },
   "credits": {
     "history": {

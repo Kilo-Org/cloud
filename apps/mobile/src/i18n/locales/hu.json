@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "networkSecrets": {
+      "title": "Hálózati titkok",
+      "description": "A Kilo minden titkot csak az Ön által választott domainekre irányuló kérésekhez ad hozzá. A parancsok helykitöltőt látnak, nem az értéket.",
+      "empty": "Még nincsenek hálózati titkok",
+      "add": "Hálózati titok hozzáadása",
+      "replaceValue": "Érték cseréje",
+      "edit": "{{key}} hálózati titok cseréje",
+      "delete": "{{key}} hálózati titok törlése",
+      "deleteTitle": "{{key}} hálózati titok törlése?",
+      "deleteMessage": "Azok az új munkamenetek, amelyek ezt a profilt használják, többé nem küldik ezt a titkot. Ezt nem lehet visszavonni.",
+      "deleteConfirm": "Hálózati titok törlése",
+      "keyLabel": "Változó neve",
+      "keyHint": "A parancsok ezt a változót olvassák. A változó egy helykitöltőt tartalmaz.",
+      "keyInvalid": "Használjon betűket, számokat és aláhúzásokat, és kezdje betűvel vagy aláhúzással",
+      "keyScm": "Ez a változó a felügyelt SCM-hez tartozik. Használjon másik nevet, például NPM_TOKEN.",
+      "valuePlaceholder": "Adja meg a titok értékét",
+      "valueInvalid": "A hálózati titok nem tartalmazhat új sort vagy NUL-t",
+      "hostsLabel": "Engedélyezett domainek",
+      "hostsPlaceholder": "például sentry.io, us.sentry.io",
+      "hostsHint": "A domaineket vesszővel válassza el. A Kilo az értéket csak ezekhez a domainekhez küldi.",
+      "hostsRequired": "Adjon meg legalább egy engedélyezett domaint",
+      "hostsTooMany": "Adjon meg legfeljebb {{max}} engedélyezett domaint",
+      "hostTooLong": "Az engedélyezett domainek hossza legfeljebb {{max}} karakter lehet",
+      "hostInvalid": "Adjon meg egy érvényes domainnevet, például pelda.hu",
+      "hostForbidden": "A hálózati titkokhoz a Kilón és a felügyelt SCM gazdagépeken kívüli nyilvános domain szükséges",
+      "limitReached": "Egy profil legfeljebb {{max}} hálózati titkot tárolhat. Töröljön egyet egy másik hozzáadásához.",
+      "saveFailed": "Nem sikerült menteni a hálózati titkot",
+      "deleteFailed": "Nem sikerült törölni a hálózati titkot"
+    }
   },
   "credits": {
     "history": {

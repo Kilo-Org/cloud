@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Përfshi {{name}} në importim",
     "importConfigOverwriteTitle": "Të mbishkruhen përkufizimet ekzistuese?",
     "importConfigOverwriteMessage": "Përkufizimet që ndodhen tashmë në këtë profil zëvendësohen nga ato që zgjedh importimi. Gjithçka tjetër mbetet ashtu si është.",
-    "importConfigApplied": "Konfigurimi u importua"
+    "importConfigApplied": "Konfigurimi u importua",
+    "networkSecrets": {
+      "title": "Sekretet e rrjetit",
+      "description": "Kilo e shton çdo sekret vetëm në kërkesat për domenet që zgjidhni. Komandat shohin një vendmbajtës, jo vlerën.",
+      "empty": "Nuk ka ende sekrete të rrjetit",
+      "add": "Shto një sekret i rrjetit",
+      "replaceValue": "Zëvendëso vlerën",
+      "edit": "Zëvendëso sekretin e rrjetit {{key}}",
+      "delete": "Fshi sekretin e rrjetit {{key}}",
+      "deleteTitle": "Fshi sekretin e rrjetit {{key}}?",
+      "deleteMessage": "Sesione të reja që përdorin këtë profil nuk e dërgojnë më këtë sekret. Kjo nuk mund të zhbëhet.",
+      "deleteConfirm": "Fshi sekretin e rrjetit",
+      "keyLabel": "Emri i variablit",
+      "keyHint": "Komandat lexojnë këtë variabël. Ai përmban një vendmbajtës.",
+      "keyInvalid": "Përdorni shkronja, numra dhe nënvizime, duke filluar me një shkronjë ose me një nënvizim",
+      "keyScm": "Ky variabël i përket SCM të menaxhuar. Përdorni një emër tjetër, p.sh. NPM_TOKEN.",
+      "valuePlaceholder": "Futni vlerën e sekretit",
+      "valueInvalid": "Një sekret i rrjetit nuk mund të përmbajë një rresht të ri ose NUL",
+      "hostsLabel": "Domenet e lejuara",
+      "hostsPlaceholder": "p.sh. sentry.io, us.sentry.io",
+      "hostsHint": "Ndani domenet me presje. Kilo e dërgon vlerën vetëm te këto domene.",
+      "hostsRequired": "Futni të paktën një domen të lejuar",
+      "hostsTooMany": "Futni më së shumti {{max}} domene të lejuara",
+      "hostTooLong": "Domenet e lejuara duhet të kenë {{max}} karaktere ose më pak",
+      "hostInvalid": "Futni një emër domeni të vlefshëm, p.sh. shembull.com",
+      "hostForbidden": "Sekretet e rrjetit kërkojnë një domen publik jashtë Kilo dhe hosteve që menaxhohen nga SCM",
+      "limitReached": "Një profil mund të përmbajë deri në {{max}} sekrete të rrjetit. Fshini një sekret për të shtuar një tjetër.",
+      "saveFailed": "Sekreti i rrjetit nuk mund të ruhej",
+      "deleteFailed": "Sekreti i rrjetit nuk mund të fshihej"
+    }
   },
   "credits": {
     "history": {

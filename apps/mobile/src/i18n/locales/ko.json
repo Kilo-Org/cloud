@@ -4727,7 +4727,36 @@
     "importConfigIncludeSection": "가져오기에 {{name}} 포함",
     "importConfigOverwriteTitle": "기존 정의를 덮어쓸까요?",
     "importConfigOverwriteMessage": "이 프로필에 이미 있는 정의는 가져오기에서 선택한 정의로 대체됩니다. 나머지는 그대로 유지됩니다.",
-    "importConfigApplied": "Config를 가져왔습니다"
+    "importConfigApplied": "Config를 가져왔습니다",
+    "networkSecrets": {
+      "title": "네트워크 비밀 정보",
+      "description": "Kilo는 선택한 도메인에 대한 요청에만 각 비밀 정보를 추가합니다. 명령에는 값이 아닌 자리 표시자가 표시됩니다.",
+      "empty": "아직 네트워크 비밀 정보가 없습니다",
+      "add": "네트워크 비밀 정보 추가",
+      "replaceValue": "값 교체",
+      "edit": "네트워크 비밀 정보 {{key}} 교체",
+      "delete": "네트워크 비밀 정보 {{key}} 삭제",
+      "deleteTitle": "네트워크 비밀 정보 {{key}}을(를) 삭제하시겠습니까?",
+      "deleteMessage": "이 프로필을 사용하는 새 세션에서는 이 비밀 정보를 더 이상 전송하지 않습니다. 이 작업은 취소할 수 없습니다.",
+      "deleteConfirm": "네트워크 비밀 정보 삭제",
+      "keyLabel": "변수 이름",
+      "keyHint": "명령은 이 변수를 읽습니다. 이 변수에는 자리 표시자가 들어 있습니다.",
+      "keyInvalid": "문자로 시작하거나 밑줄로 시작하며 문자, 숫자, 밑줄만 사용하세요",
+      "keyScm": "이 변수는 관리형 SCM에 속합니다. NPM_TOKEN과 같은 다른 이름을 사용하세요.",
+      "valuePlaceholder": "비밀 값 입력",
+      "valueInvalid": "네트워크 비밀 정보에는 줄 바꿈 또는 NUL이 포함될 수 없습니다",
+      "hostsLabel": "허용된 도메인",
+      "hostsPlaceholder": "예: sentry.io, us.sentry.io",
+      "hostsHint": "도메인은 쉼표로 구분하세요. Kilo는 이 도메인에만 값을 보냅니다.",
+      "hostsRequired": "허용된 도메인을 하나 이상 입력하세요",
+      "hostsTooMany": "허용된 도메인은 최대 {{max}}개까지 입력하세요",
+      "hostTooLong": "허용된 도메인은 {{max}}자 이하여야 합니다",
+      "hostInvalid": "example.com과 같은 유효한 도메인 이름을 입력하세요",
+      "hostForbidden": "네트워크 비밀 정보에는 Kilo 및 관리형 SCM 호스트를 제외한 공개 도메인이 필요합니다",
+      "limitReached": "프로필에는 최대 {{max}}개의 네트워크 비밀 정보를 저장할 수 있습니다. 하나를 삭제하면 다른 하나를 추가할 수 있습니다.",
+      "saveFailed": "네트워크 비밀 정보를 저장할 수 없습니다",
+      "deleteFailed": "네트워크 비밀 정보를 삭제할 수 없습니다"
+    }
   },
   "credits": {
     "history": {

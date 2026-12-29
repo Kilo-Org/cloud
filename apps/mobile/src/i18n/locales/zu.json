@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Faka {{name}} ekungenisweni",
     "importConfigOverwriteTitle": "Ungabhalisa phezu kwezincazelo ezikhona?",
     "importConfigOverwriteMessage": "Izincazelo ezivele zikule phrofayela zithathelwa indawo yilezo ezikhethwa ukungenisa. Konke okunye kuhlala njengoba kunjalo.",
-    "importConfigApplied": "Ikhonsifigi ingenisiwe"
+    "importConfigApplied": "Ikhonsifigi ingenisiwe",
+    "networkSecrets": {
+      "title": "Izimfihlo zenethiwekhi",
+      "description": "I-Kilo ingeza imfihlo ngayinye kuphela ezicelweni zamadomeyini akhethwe nguwe. Imiyalo ibona isibambi sendawo, hhayi inani.",
+      "empty": "Azikho izimfihlo zenethiwekhi okwamanje",
+      "add": "Engeza imfihlo yenethiwekhi",
+      "replaceValue": "Shintsha inani",
+      "edit": "Shintsha imfihlo yenethiwekhi {{key}}",
+      "delete": "Susa imfihlo yenethiwekhi {{key}}",
+      "deleteTitle": "Susa imfihlo yenethiwekhi {{key}}?",
+      "deleteMessage": "Izikhathi ezintsha ezisebenzisa le phrofayela azisathumeli le mfihlo. Lokhu akukwazi ukuhlehliswa.",
+      "deleteConfirm": "Susa imfihlo yenethiwekhi",
+      "keyLabel": "Igama lokuguquguqukayo",
+      "keyHint": "Imiyalo ifunda lokhu okuguquguqukayo. Igcina isibambi sendawo.",
+      "keyInvalid": "Sebenzisa izinhlamvu, izinombolo, nama-underscore, uqale ngenhlamvu noma i-underscore",
+      "keyScm": "Lokhu okuguquguqukayo kungokwe-SCM elawulwayo. Sebenzisa elinye igama, isib. i-NPM_TOKEN.",
+      "valuePlaceholder": "Faka inani lemfihlo",
+      "valueInvalid": "Imfihlo yenethiwekhi ayikwazi ukuqukatha umugqa omusha noma i-NUL",
+      "hostsLabel": "Amadomeyini avumelekile",
+      "hostsPlaceholder": "isib. sentry.io, us.sentry.io",
+      "hostsHint": "Hlukanisa amadomeyini ngamakoma. I-Kilo ithumela inani kuphela kula madomeyini.",
+      "hostsRequired": "Faka okungenani idomeyini eyodwa evumelekile",
+      "hostsTooMany": "Faka amadomeyini avumelekile angadluli ku-{{max}}",
+      "hostTooLong": "Amadomeyini avumelekile kumele abe nezinhlamvu ezingadluli ku-{{max}}",
+      "hostInvalid": "Faka igama ledomeyini elivumelekile, isib. example.com",
+      "hostForbidden": "Izimfihlo zenethiwekhi zidinga idomeyini yomphakathi engaphandle kwe-Kilo kanye ne-SCM elawulwayo",
+      "limitReached": "Iphrofayela ingagcina izimfihlo zenethiwekhi ezingafiki ku-{{max}}. Susa eyodwa ukuze wengeze enye.",
+      "saveFailed": "Ayikwazanga ukulondoloza imfihlo yenethiwekhi",
+      "deleteFailed": "Ayikwazanga ukususa imfihlo yenethiwekhi"
+    }
   },
   "credits": {
     "history": {

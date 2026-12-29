@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "networkSecrets": {
+      "title": "Şəbəkə sirləri",
+      "description": "Kilo hər sirri yalnız seçdiyiniz domenlərə göndərilən sorğulara əlavə edir. Əmrlər dəyəri yox, yer tutucunu görür.",
+      "empty": "Hələ şəbəkə sirri yoxdur",
+      "add": "Şəbəkə sirrini əlavə edin",
+      "replaceValue": "Dəyəri əvəz edin",
+      "edit": "{{key}} şəbəkə sirrini əvəz edin",
+      "delete": "{{key}} şəbəkə sirrini silin",
+      "deleteTitle": "{{key}} şəbəkə sirrini silmək istəyirsiniz?",
+      "deleteMessage": "Bu profildən istifadə edən yeni sessiyalar bu sirri artıq göndərmir. Bu geri qaytarıla bilməz.",
+      "deleteConfirm": "Şəbəkə sirrini silin",
+      "keyLabel": "Dəyişən adı",
+      "keyHint": "Əmrlər bu dəyişəni oxuyur. O yer tutucunu saxlayır.",
+      "keyInvalid": "Hərf və ya alt xəttlə başlayan hərflərdən, rəqəmlərdən və alt xətlərdən istifadə edin",
+      "keyScm": "Bu dəyişən idarə olunan SCM dəyişənidir. Başqa bir ad istifadə edin, məsələn NPM_TOKEN.",
+      "valuePlaceholder": "Sirr dəyərini daxil edin",
+      "valueInvalid": "Şəbəkə sirri yeni sətir və ya NUL simvolu ehtiva edə bilməz",
+      "hostsLabel": "İcazə verilən domenlər",
+      "hostsPlaceholder": "məs. sentry.io, us.sentry.io",
+      "hostsHint": "Domenləri vergüllə ayırın. Kilo dəyəri yalnız bu domenlərə göndərir.",
+      "hostsRequired": "Ən azı bir icazə verilən domen daxil edin",
+      "hostsTooMany": "Ən çoxu {{max}} icazə verilən domen daxil edin",
+      "hostTooLong": "İcazə verilən domenlərin uzunluğu {{max}} simvoldan çox olmamalıdır",
+      "hostInvalid": "Düzgün domen adı daxil edin, məsələn nümunə.com",
+      "hostForbidden": "Şəbəkə sirləri Kilo və idarə olunan SCM hostlarının xaricində ümumi bir domen tələb edir",
+      "limitReached": "Bir profil ən çoxu {{max}} şəbəkə sirrini saxlaya bilər. Başqa birini əlavə etmək üçün birini silin.",
+      "saveFailed": "Şəbəkə sirrini yadda saxlamaq mümkün olmadı",
+      "deleteFailed": "Şəbəkə sirrini silmək mümkün olmadı"
+    }
   },
   "credits": {
     "history": {

@@ -4734,7 +4734,36 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "networkSecrets": {
+      "title": "Ihe nzuzo netwọk",
+      "description": "Kilo na-agbakwunye ihe nzuzo ọ bụla naanị na arịrịọ maka domein ndị ị họọrọ. Iwu na-ahụ ihe nnọchite anya, ọ bụghị uru ahụ.",
+      "empty": "Enweghị ihe nzuzo netwọk ọ bụla ruo ugbua",
+      "add": "Tinye ihe nzuzo netwọk",
+      "replaceValue": "Dochie uru",
+      "edit": "Dochie ihe nzuzo netwọk {{key}}",
+      "delete": "Hichapụ ihe nzuzo netwọk {{key}}",
+      "deleteTitle": "Hichapụ ihe nzuzo netwọk {{key}}?",
+      "deleteMessage": "Nnọkọ ọhụrụ ndị na-eji profaịlụ a agaghị ezipụ ihe nzuzo a ọzọ. Enweghị ike ịkagbu nke a.",
+      "deleteConfirm": "Hichapụ ihe nzuzo netwọk",
+      "keyLabel": "Aha mgbanwe",
+      "keyHint": "Iwu na-agụ mgbanwe a. Ọ na-ejide ihe nnọchite anya.",
+      "keyInvalid": "Jiri mkpụrụedemede, nọmba, na underscore, na-amalite na mkpụrụedemede ma ọ bụ underscore",
+      "keyScm": "Mgbanwe a bụ nke SCM a na-achịkwa. Jiri aha ọzọ, dị ka NPM_TOKEN.",
+      "valuePlaceholder": "Tinye uru ihe nzuzo",
+      "valueInvalid": "Ihe nzuzo netwọk enweghị ike ịnwe ahịrị ọhụrụ ma ọ bụ NUL",
+      "hostsLabel": "Domein ndị a kwere",
+      "hostsPlaceholder": "dịka sentry.io, us.sentry.io",
+      "hostsHint": "Kewaa domein ndị ahụ na koma. Kilo na-eziga uru ahụ naanị na domein ndị a.",
+      "hostsRequired": "Tinye ọ dịkarịa ala otu domein a kwere",
+      "hostsTooMany": "Tinye domein a kwere ọ bụghị ihe karịrị {{max}}",
+      "hostTooLong": "Domein ndị a kwere ga-abụrịrị mkpụrụedemede {{max}} ma ọ bụ ihe na-erughị ya",
+      "hostInvalid": "Tinye aha domein dị irè, dị ka example.com",
+      "hostForbidden": "Ihe nzuzo netwọk chọrọ domein ọha n'èzí Kilo na host SCM a na-achịkwa",
+      "limitReached": "Profaịlụ nwere ike ịnwe ihe nzuzo netwọk ruru {{max}}. Hichapụ otu ka ị tinye ọzọ.",
+      "saveFailed": "Enweghị ike ịchekwa ihe nzuzo netwọk",
+      "deleteFailed": "Enweghị ike ihichapụ ihe nzuzo netwọk"
+    }
   },
   "credits": {
     "history": {

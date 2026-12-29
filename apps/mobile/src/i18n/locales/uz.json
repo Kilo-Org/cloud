@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "networkSecrets": {
+      "title": "Tarmoq sirlari",
+      "description": "Kilo har bir sirni faqat siz tanlagan domenlarga yuboriladigan so'rovlarga qo'shadi. Buyruqlar qiymatni emas, balki o'rinbosarni ko'radi.",
+      "empty": "Hozircha tarmoq sirlari yo'q",
+      "add": "Tarmoq sirini qo'shish",
+      "replaceValue": "Qiymatni almashtirish",
+      "edit": "{{key}} tarmoq sirini almashtirish",
+      "delete": "{{key}} tarmoq sirini o'chirish",
+      "deleteTitle": "{{key}} tarmoq sirini o'chirish?",
+      "deleteMessage": "Ushbu profildan foydalanadigan yangi seanslar endi bu sirni yubormaydi. Buni ortga qaytarib bo'lmaydi.",
+      "deleteConfirm": "Tarmoq sirini o'chirish",
+      "keyLabel": "O'zgaruvchi nomi",
+      "keyHint": "Buyruqlar ushbu o'zgaruvchini o'qiydi. Unda o'rinbosar saqlanadi.",
+      "keyInvalid": "Harf, raqam va pastki chiziqlardan foydalaning, harf yoki pastki chiziq bilan boshlang",
+      "keyScm": "Bu o'zgaruvchi boshqariladigan SCM ga tegishli. Boshqa nomdan foydalaning, masalan, NPM_TOKEN.",
+      "valuePlaceholder": "Sir qiymatini kiriting",
+      "valueInvalid": "Tarmoq siri yangi qator yoki NUL ni o'z ichiga olishi mumkin emas",
+      "hostsLabel": "Ruxsat etilgan domenlar",
+      "hostsPlaceholder": "masalan, sentry.io, us.sentry.io",
+      "hostsHint": "Domenlarni vergullar bilan ajrating. Kilo qiymatni faqat ushbu domenlarga yuboradi.",
+      "hostsRequired": "Kamida bitta ruxsat etilgan domenni kiriting",
+      "hostsTooMany": "Ko'pi bilan {{max}} ta ruxsat etilgan domen kiriting",
+      "hostTooLong": "Ruxsat etilgan domenlar {{max}} belgidan oshmasligi kerak",
+      "hostInvalid": "To'g'ri domen nomini kiriting, masalan, misol.uz",
+      "hostForbidden": "Tarmoq sirlari uchun Kilo va boshqariladigan SCM hostlaridan tashqaridagi ommaviy domen talab qilinadi",
+      "limitReached": "Profil {{max}} tagacha tarmoq sirini saqlashi mumkin. Yana birini qo'shish uchun birini o'chiring.",
+      "saveFailed": "Tarmoq sirini saqlab bo'lmadi",
+      "deleteFailed": "Tarmoq sirini o'chirib bo'lmadi"
+    }
   },
   "credits": {
     "history": {

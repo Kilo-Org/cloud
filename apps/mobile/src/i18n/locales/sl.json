@@ -4980,7 +4980,36 @@
     "importConfigIncludeSection": "Vključi {{name}} v uvoz",
     "importConfigOverwriteTitle": "Prepisati obstoječe definicije?",
     "importConfigOverwriteMessage": "Definicije, ki so že na tem profilu, se nadomestijo s tistimi, ki jih izbere uvoz. Vse ostalo ostane nespremenjeno.",
-    "importConfigApplied": "Konfiguracija uvožena"
+    "importConfigApplied": "Konfiguracija uvožena",
+    "networkSecrets": {
+      "title": "Omrežne skrivnosti",
+      "description": "Kilo vsako skrivnost doda samo zahtevam za domene, ki jih izberete. Ukazi vidijo nadomestno vrednost, ne dejanske vrednosti.",
+      "empty": "Še ni omrežnih skrivnosti",
+      "add": "Dodajte omrežno skrivnost",
+      "replaceValue": "Zamenjajte vrednost",
+      "edit": "Zamenjajte omrežno skrivnost {{key}}",
+      "delete": "Izbrišite omrežno skrivnost {{key}}",
+      "deleteTitle": "Želite izbrisati omrežno skrivnost {{key}}?",
+      "deleteMessage": "Nove seje, ki uporabljajo ta profil, te skrivnosti ne pošiljajo več. Tega ni mogoče razveljaviti.",
+      "deleteConfirm": "Izbrišite omrežno skrivnost",
+      "keyLabel": "Ime spremenljivke",
+      "keyHint": "Ukazi berejo to spremenljivko. Vsebuje nadomestno vrednost.",
+      "keyInvalid": "Uporabite črke, številke in podčrtaje, ime pa se mora začeti s črko ali podčrtajem",
+      "keyScm": "Ta spremenljivka pripada upravljanemu SCM. Uporabite drugo ime, npr. NPM_TOKEN.",
+      "valuePlaceholder": "Vnesite vrednost skrivnosti",
+      "valueInvalid": "Omrežna skrivnost ne sme vsebovati nove vrstice ali znaka NUL",
+      "hostsLabel": "Dovoljene domene",
+      "hostsPlaceholder": "npr. sentry.io, us.sentry.io",
+      "hostsHint": "Domene ločite z vejicami. Kilo vrednost pošlje samo tem domenam.",
+      "hostsRequired": "Vnesite vsaj eno dovoljeno domeno",
+      "hostsTooMany": "Vnesite največ {{max}} dovoljenih domen",
+      "hostTooLong": "Dovoljene domene morajo imeti največ {{max}} znakov",
+      "hostInvalid": "Vnesite veljavno ime domene, npr. primer.com",
+      "hostForbidden": "Omrežne skrivnosti zahtevajo javno domeno zunaj gostiteljev Kilo in upravljanega SCM",
+      "limitReached": "Profil lahko vsebuje največ {{max}} omrežnih skrivnosti. Izbrišite eno, če želite dodati drugo.",
+      "saveFailed": "Omrežne skrivnosti ni bilo mogoče shraniti",
+      "deleteFailed": "Omrežne skrivnosti ni bilo mogoče izbrisati"
+    }
   },
   "credits": {
     "history": {

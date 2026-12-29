@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "networkSecrets": {
+      "title": "Icciitiiwwan neetworkii",
+      "description": "Kilo icciitii hunda doomeeniiwwan filattan qofaaf gaaffiiwwan irratti ni dabala. Ajajoonni gatii osoo hin taane bakka bu'aa ni argan.",
+      "empty": "Ammatti icciitiiwwan neetworkii hin jiran",
+      "add": "Icciitii neetworkii dabali",
+      "replaceValue": "Gatii jijjiiri",
+      "edit": "Icciitii neetworkii {{key}} jijjiiri",
+      "delete": "Icciitii neetworkii {{key}} balleessi",
+      "deleteTitle": "Icciitii neetworkii {{key}} haquu?",
+      "deleteMessage": "Turtiiwwan haaraa piroofaayilii kana fayyadaman icciitii kana amma hin ergani. Kun duubatti deebi'uu hin danda'u.",
+      "deleteConfirm": "Icciitii neetworkii balleessi",
+      "keyLabel": "Maqaa jijjiiramaa",
+      "keyHint": "Ajajoonni jijjiiramaa kana ni dubbisan. Inni bakka bu'aa qaba.",
+      "keyInvalid": "Qubeewwan, lakkoofsota, fi sarara jalaa fayyadami, qubee ykn sarara jalaan jalqabi",
+      "keyScm": "Jijjiiramaan kun kan SCM bulfamaati. Maqaa biraa, fkn. NPM_TOKEN fayyadami.",
+      "valuePlaceholder": "Gatii icciitii galchi",
+      "valueInvalid": "Icciitiin neetworkii sarara haaraa ykn NUL qabaachuu hin danda'u",
+      "hostsLabel": "Doomeeniiwwan hayyamaman",
+      "hostsPlaceholder": "fkn. sentry.io, us.sentry.io",
+      "hostsHint": "Doomeeniiwwan kommaan gargar baasi. Kilo gatii kana doomeeniiwwan kanneen qofaatti ni erga.",
+      "hostsRequired": "Doomeenii hayyamame tokko ykn isaa ol galchi",
+      "hostsTooMany": "Doomeeniiwwan hayyamaman hanga {{max}} qofa galchi",
+      "hostTooLong": "Doomeeniiwwan hayyamaman qubee hanga {{max}} ykn isaa gadi ta'uu qabu",
+      "hostInvalid": "Maqaa doomeenii sirrii, fkn. example.com galchi",
+      "hostForbidden": "Icciitiin neetworkii doomeenii ummataa Kilo fi hostoota SCM bulfamaa ala ta'e barbaada",
+      "limitReached": "Piroofaayiliin icciitiiwwan neetworkii hanga {{max}} qofa qabachuu danda'a. Kan biraa dabaluuf tokko haqi.",
+      "saveFailed": "Icciitii neetworkii qusachuu hin dandeenye",
+      "deleteFailed": "Icciitii neetworkii haquu hin dandeenye"
+    }
   },
   "credits": {
     "history": {

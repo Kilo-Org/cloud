@@ -20,7 +20,7 @@ import {
   type TestVars,
   toggleSecret,
 } from '@/components/profiles/profile-variables-screen.test-helpers';
-import { SECRET_MASK } from '@/components/profiles/profile-variables-model';
+import { NETWORK_SECRET_LIMITS, SECRET_MASK } from '@/components/profiles/profile-variables-model';
 import { MAX_PROFILE_VARS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { act } from '@/test/renderer';
@@ -325,7 +325,11 @@ describe('ProfileVariablesScreen', () => {
       }))
     );
     const belowLimit = await mountScreen();
-    expect(findOne(belowLimit.renderer.root, 'Button').props.disabled).toBe(false);
+    const addVariable = findAll(belowLimit.renderer.root, 'Button').find(
+      node =>
+        node.findAll(child => child.props.children === i18n.t('profiles.addVariable')).length > 0
+    );
+    expect(addVariable?.props.disabled).toBe(false);
     expect(
       findAll(belowLimit.renderer.root, 'Text').map(node => node.props.children)
     ).not.toContain(limitCopy);
@@ -1069,6 +1073,258 @@ describe('ProfileVariablesScreen delete confirmation', () => {
       profileId: 'profile-1',
       key: VARIABLE_KEY,
     });
+
+    unmount();
+  });
+});
+
+type TestProfileVar = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery?: 'env' | 'network';
+  allowedHosts?: string[];
+};
+
+function varsWithNetwork(rows: TestProfileVar[]): TestVars {
+  return rows as unknown as TestVars;
+}
+
+const NETWORK_SECRET = {
+  key: 'NPM_TOKEN',
+  value: '***',
+  isSecret: true,
+  delivery: 'network' as const,
+  allowedHosts: ['registry.npmjs.org'],
+};
+
+describe('ProfileVariablesScreen network secrets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
+    h.connectivity = 'online';
+    h.query.data = testVars();
+    h.query.error = undefined;
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    Object.assign(h.mutations.setVar, { isPending: false });
+    Object.assign(h.mutations.deleteVar, { isPending: false });
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+    h.mutations.deleteVar.mutateAsync.mockResolvedValue({ success: true });
+  });
+
+  it('lists a network secret masked with its allowed domains and no value', async () => {
+    h.query.data = varsWithNetwork([NETWORK_SECRET]);
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findPressable(renderer.root, 'Replace network secret NPM_TOKEN')).toBeDefined();
+    expect(findPressable(renderer.root, 'Delete network secret NPM_TOKEN')).toBeDefined();
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain('NPM_TOKEN');
+    expect(texts).toContain('registry.npmjs.org');
+    expect(texts).toContain(SECRET_MASK);
+    expect(texts).not.toContain('***');
+
+    unmount();
+  });
+
+  it('adds a masked network secret and sends its policy through setVar', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressButton(renderer.root, 'Add network secret');
+    const keyField = findField(renderer.root, 'Variable name');
+    const valueField = findField(renderer.root, 'Value');
+    expect(valueField.props.secureTextEntry).toBe(true);
+    expect(keyField.props.disabled).toBe(false);
+
+    changeText(renderer.root, 'Variable name', 'SENTRY_AUTH_TOKEN');
+    changeText(renderer.root, 'Value', 'plaintext-secret');
+    changeText(renderer.root, 'Allowed domains', 'us.sentry.io, sentry.io');
+
+    pressPressable(renderer.root, 'Reveal value');
+    expect(findField(renderer.root, 'Value').props.secureTextEntry).toBe(false);
+    pressPressable(renderer.root, 'Hide value');
+    expect(findField(renderer.root, 'Value').props.secureTextEntry).toBe(true);
+
+    pressButton(renderer.root, 'Save');
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'SENTRY_AUTH_TOKEN',
+      value: 'plaintext-secret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['sentry.io', 'us.sentry.io'],
+        locations: ['header'],
+      },
+    });
+    await waitFor(() => findAll(renderer.root, 'FormField').length === 0);
+
+    unmount();
+  });
+
+  it('refuses a network secret key that collides with an environment variable', async () => {
+    h.query.data = varsWithNetwork([
+      { key: 'API_KEY', value: '1', isSecret: false, delivery: 'env' },
+    ]);
+    const { renderer, unmount } = await mountScreen();
+
+    pressButton(renderer.root, 'Add network secret');
+    changeText(renderer.root, 'Variable name', 'API_KEY');
+    changeText(renderer.root, 'Value', 'secret');
+    changeText(renderer.root, 'Allowed domains', 'example.com');
+    pressButton(renderer.root, 'Save');
+
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Variable name').props.error).toBe(
+      'This key already exists in the profile'
+    );
+
+    unmount();
+  });
+
+  it('refuses a managed SCM key and a forbidden host inline', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressButton(renderer.root, 'Add network secret');
+    changeText(renderer.root, 'Variable name', 'GH_TOKEN');
+    changeText(renderer.root, 'Value', 'secret');
+    changeText(renderer.root, 'Allowed domains', 'github.com');
+    pressButton(renderer.root, 'Save');
+    expect(findField(renderer.root, 'Variable name').props.error).toBe(
+      i18n.t('profiles.networkSecrets.keyScm')
+    );
+
+    changeText(renderer.root, 'Variable name', 'NPM_TOKEN');
+    changeText(renderer.root, 'Allowed domains', 'github.com');
+    pressButton(renderer.root, 'Save');
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Allowed domains').props.error).toBe(
+      i18n.t('profiles.networkSecrets.hostForbidden')
+    );
+
+    unmount();
+  });
+
+  it('replaces a stored network secret value under the same key', async () => {
+    h.query.data = varsWithNetwork([NETWORK_SECRET]);
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Replace network secret NPM_TOKEN');
+    const keyField = findField(renderer.root, 'Variable name');
+    expect(keyField.props.disabled).toBe(true);
+    expect(keyField.props.defaultValue).toBe('NPM_TOKEN');
+    expect(findField(renderer.root, 'Allowed domains').props.defaultValue).toBe(
+      'registry.npmjs.org'
+    );
+    expect(findField(renderer.root, 'Value').props.secureTextEntry).toBe(true);
+
+    changeText(renderer.root, 'Value', 'rotated-secret');
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+      value: 'rotated-secret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+      },
+    });
+
+    unmount();
+  });
+
+  it('confirms before deleting a network secret', async () => {
+    h.query.data = varsWithNetwork([NETWORK_SECRET]);
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, 'Delete network secret NPM_TOKEN');
+    const request = h.confirm.mock.calls[0]?.[0] as {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      onConfirm: () => void;
+    };
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.networkSecrets.deleteTitle', {
+        key: isolateLtrBidiText('NPM_TOKEN'),
+      }),
+      message: i18n.t('profiles.networkSecrets.deleteMessage'),
+      confirmLabel: i18n.t('profiles.networkSecrets.deleteConfirm'),
+    });
+    expect(h.mutations.deleteVar.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.onConfirm();
+      await Promise.resolve();
+    });
+    expect(h.mutations.deleteVar.mutateAsync).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+    });
+
+    unmount();
+  });
+
+  it('shows the network secret cap and disables adding at the cap', async () => {
+    h.query.data = varsWithNetwork(
+      Array.from({ length: NETWORK_SECRET_LIMITS.MAX_SECRETS }, (_, index) => ({
+        key: `SECRET_${String(index)}`,
+        value: '***',
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['example.com'],
+      }))
+    );
+    const { renderer, unmount } = await mountScreen();
+    const limitCopy = i18n.t('profiles.networkSecrets.limitReached', {
+      max: NETWORK_SECRET_LIMITS.MAX_SECRETS,
+    });
+
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(limitCopy);
+    const addButton = findAll(renderer.root, 'Button').find(
+      node =>
+        node.findAll(child => child.props.children === i18n.t('profiles.networkSecrets.add'))
+          .length > 0
+    );
+    expect(addButton?.props.disabled).toBe(true);
+
+    unmount();
+  });
+
+  it('read-only hides network secret controls and closes and clears an open editor', async () => {
+    h.query.data = varsWithNetwork([NETWORK_SECRET]);
+    const { renderer, queryClient, unmount } = await mountScreen();
+
+    pressButton(renderer.root, 'Add network secret');
+    changeText(renderer.root, 'Variable name', 'PORTAL_TOKEN');
+    changeText(renderer.root, 'Value', 'super-secret-value');
+
+    h.permission = 'read-only';
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+    expect(
+      findAll(renderer.root, 'Pressable').filter(node =>
+        String(node.props.accessibilityLabel).includes('network secret')
+      )
+    ).toHaveLength(0);
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+
+    h.permission = 'allowed';
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    expect(findAll(renderer.root, 'FormField')).toHaveLength(0);
+    pressButton(renderer.root, 'Add network secret');
+    expect(findField(renderer.root, 'Variable name').props.defaultValue).toBe('');
+    expect(findField(renderer.root, 'Value').props.defaultValue).toBe('');
 
     unmount();
   });

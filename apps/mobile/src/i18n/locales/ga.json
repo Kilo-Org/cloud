@@ -5066,7 +5066,36 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "networkSecrets": {
+      "title": "Rúin líonra",
+      "description": "Ní chuireann Kilo gach rún ach le hiarratais do na fearainn a roghnaíonn tú. Feiceann orduithe ionad sealadach, ní an luach.",
+      "empty": "Níl rúin líonra ann fós",
+      "add": "Cuir rún líonra isteach",
+      "replaceValue": "Athsholáthair luach",
+      "edit": "Athsholáthair rún líonra {{key}}",
+      "delete": "Scrios rún líonra {{key}}",
+      "deleteTitle": "Scrios rún líonra {{key}}?",
+      "deleteMessage": "Ní sheolann seisiúin nua a úsáideann an phróifíl seo an rún seo a thuilleadh. Ní féidir é seo a chur ar ais.",
+      "deleteConfirm": "Scrios rún líonra",
+      "keyLabel": "Ainm athróige",
+      "keyHint": "Léann orduithe an athróg seo. Coinníonn sí ionad sealadach.",
+      "keyInvalid": "Úsáid litreacha, uimhreacha, agus fo-línte, ag tosú le litir nó fo-líne",
+      "keyScm": "Baineann an athróg seo le SCM bainistithe. Úsáid ainm eile, mar shampla NPM_TOKEN.",
+      "valuePlaceholder": "Cuir isteach luach an rúin",
+      "valueInvalid": "Ní féidir líne nua nó NUL a bheith i rún líonra",
+      "hostsLabel": "Fearainn cheadaithe",
+      "hostsPlaceholder": "m.sh. sentry.io, us.sentry.io",
+      "hostsHint": "Scar na fearainn le camóga. Seolann Kilo an luach chuig na fearainn seo amháin.",
+      "hostsRequired": "Cuir isteach fearann ceadaithe amháin ar a laghad",
+      "hostsTooMany": "Cuir isteach {{max}} fearann ceadaithe ar a mhéad",
+      "hostTooLong": "Ní mór do na fearainn cheadaithe a bheith {{max}} carachtar nó níos lú",
+      "hostInvalid": "Cuir isteach ainm fearainn bailí, mar shampla example.com",
+      "hostForbidden": "Éilíonn rúin líonra fearann poiblí lasmuigh de Kilo agus óstaigh SCM bainistithe",
+      "limitReached": "Is féidir le próifíl suas le {{max}} rún líonra a choinneáil. Scrios ceann amháin chun ceann eile a chur ina áit.",
+      "saveFailed": "Níorbh fhéidir rún líonra a shábháil",
+      "deleteFailed": "Níorbh fhéidir rún líonra a scriosadh"
+    }
   },
   "credits": {
     "history": {

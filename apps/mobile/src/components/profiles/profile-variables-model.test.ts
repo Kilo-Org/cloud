@@ -1,9 +1,14 @@
+/* eslint-disable max-lines -- the model suite covers environment variables and network-secret parsing, validation, and masking together. */
 import { describe, expect, it } from 'vitest';
 
 import {
   applyVariableEdit,
+  NETWORK_SECRET_LIMITS,
+  networkSecretRows,
+  parseNetworkSecretHosts,
   savedVariableKey,
   SECRET_MASK,
+  validateNetworkSecretInput,
   validateVariableInput,
   variableKeyPreview,
   variableRows,
@@ -146,6 +151,164 @@ describe('validateVariableInput', () => {
     // A different key, or no stored keys, still passes.
     expect(validateVariableInput({ key: 'foo-bar', value: 'x' }, ['OTHER_KEY'])).toBeNull();
     expect(validateVariableInput({ key: 'foo-bar', value: 'x' })).toBeNull();
+  });
+});
+
+describe('networkSecretRows', () => {
+  it('keeps only network-delivery rows and carries their allowed domains', () => {
+    const rows = networkSecretRows([
+      { key: 'API_KEY', value: 'plain', isSecret: false, delivery: 'env' },
+      {
+        key: 'NPM_TOKEN',
+        value: '***',
+        isSecret: true,
+        delivery: 'network',
+        allowedHosts: ['registry.npmjs.org'],
+      },
+      { key: 'LEGACY_TOKEN', value: '***', isSecret: true, delivery: 'network' },
+    ]);
+
+    expect(rows).toEqual([
+      { key: 'NPM_TOKEN', maskedValue: SECRET_MASK, allowedHosts: ['registry.npmjs.org'] },
+      { key: 'LEGACY_TOKEN', maskedValue: SECRET_MASK, allowedHosts: [] },
+    ]);
+    expect(rows.some(row => 'value' in row)).toBe(false);
+  });
+});
+
+describe('parseNetworkSecretHosts', () => {
+  it('splits on commas and whitespace, normalizes, dedupes and sorts', () => {
+    expect(
+      parseNetworkSecretHosts(' Registry.Example.com, us.example.com\nregistry.example.com. ')
+    ).toEqual(['registry.example.com', 'us.example.com']);
+    expect(parseNetworkSecretHosts('   ')).toEqual([]);
+  });
+});
+
+describe('validateNetworkSecretInput', () => {
+  const valid = {
+    key: 'NPM_TOKEN',
+    value: 'secret-value',
+    allowedHosts: ['registry.npmjs.org'],
+  };
+
+  it('accepts a valid key, value and public host', () => {
+    expect(validateNetworkSecretInput(valid)).toBeNull();
+    expect(
+      validateNetworkSecretInput({ ...valid, allowedHosts: ['Registry.Example.com'] })
+    ).toBeNull();
+    expect(validateNetworkSecretInput({ ...valid, key: `a${'b'.repeat(127)}` })).toBeNull();
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        value: 'x'.repeat(NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH),
+      })
+    ).toBeNull();
+  });
+
+  it('reports empty, over-long and malformed keys', () => {
+    expect(validateNetworkSecretInput({ ...valid, key: '   ' })).toBe('key-empty');
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        key: 'a'.repeat(NETWORK_SECRET_LIMITS.MAX_KEY_LENGTH + 1),
+      })
+    ).toBe('key-too-long');
+    expect(validateNetworkSecretInput({ ...valid, key: '1TOKEN' })).toBe('key-invalid');
+    expect(validateNetworkSecretInput({ ...valid, key: 'API-KEY' })).toBe('key-invalid');
+  });
+
+  it('rejects keys owned by managed SCM', () => {
+    for (const key of [
+      'GH_TOKEN',
+      'GITLAB_TOKEN',
+      'GLAB_IS_OAUTH2',
+      'GITLAB_HOST',
+      'GITLAB_SUBFOLDER',
+      'BITBUCKET_TOKEN',
+    ]) {
+      expect(validateNetworkSecretInput({ ...valid, key })).toBe('key-scm');
+    }
+  });
+
+  it('rejects a duplicate key across environment variables and network secrets', () => {
+    expect(validateNetworkSecretInput(valid, ['API_KEY', 'NPM_TOKEN'])).toBe('duplicate');
+    expect(validateNetworkSecretInput(valid, ['NPM_TOKEN'], { replacing: true })).toBeNull();
+  });
+
+  it('reports empty, over-long and newline/NUL values', () => {
+    expect(validateNetworkSecretInput({ ...valid, value: '' })).toBe('value-empty');
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        value: 'x'.repeat(NETWORK_SECRET_LIMITS.MAX_VALUE_LENGTH + 1),
+      })
+    ).toBe('value-too-long');
+    expect(validateNetworkSecretInput({ ...valid, value: 'line\nbreak' })).toBe(
+      'value-invalid-chars'
+    );
+    expect(validateNetworkSecretInput({ ...valid, value: 'nul\0byte' })).toBe(
+      'value-invalid-chars'
+    );
+    expect(validateNetworkSecretInput({ ...valid, value: 'cr\rbyte' })).toBe('value-invalid-chars');
+  });
+
+  it('reports missing, too many, over-long and malformed hosts', () => {
+    expect(validateNetworkSecretInput({ ...valid, allowedHosts: [] })).toBe('hosts-empty');
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        allowedHosts: Array.from(
+          { length: NETWORK_SECRET_LIMITS.MAX_HOSTS + 1 },
+          (_, index) => `h${String(index)}.example.com`
+        ),
+      })
+    ).toBe('hosts-too-many');
+    expect(
+      validateNetworkSecretInput({
+        ...valid,
+        allowedHosts: [
+          `${'a'.repeat(60)}.${'b'.repeat(60)}.${'c'.repeat(60)}.${'d'.repeat(59)}.example.com`,
+        ],
+      })
+    ).toBe('host-too-long');
+    for (const host of [
+      'localhost',
+      'https://example.com',
+      '*.example.com',
+      '127.0.0.1',
+      'example',
+      'bad host.example.com',
+    ]) {
+      expect(validateNetworkSecretInput({ ...valid, allowedHosts: [host] })).toBe('host-invalid');
+    }
+  });
+
+  it('rejects managed SCM, Kilo, private and metadata hosts', () => {
+    for (const host of [
+      'github.com',
+      'api.github.com',
+      'uploads.github.com',
+      'gitlab.com',
+      'bitbucket.org',
+      'api.bitbucket.org',
+      'kilo.ai',
+      'api.kilocode.ai',
+      'kiloapps.io',
+      'sessions.kilosessions.ai',
+      'foo.localhost',
+      'service.internal',
+      'printer.local',
+      'metadata.google.internal',
+      'metadata.goog',
+      'instance-data.ec2.internal',
+    ]) {
+      expect(validateNetworkSecretInput({ ...valid, allowedHosts: [host] })).toBe('host-forbidden');
+    }
+    // npm.pkg.github.com is deliberately allowed by the server's SCM host rule.
+    expect(
+      validateNetworkSecretInput({ ...valid, allowedHosts: ['npm.pkg.github.com'] })
+    ).toBeNull();
   });
 });
 

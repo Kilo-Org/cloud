@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "networkSecrets": {
+      "title": "Võrgusaladused",
+      "description": "Kilo lisab iga saladuse ainult teie valitud domeenide päringutele. Käsud näevad kohatäidet, mitte väärtust.",
+      "empty": "Võrgusaladused veel puuduvad",
+      "add": "Lisa võrgusaladus",
+      "replaceValue": "Asenda väärtus",
+      "edit": "Asenda võrgusaladus {{key}}",
+      "delete": "Kustuta võrgusaladus {{key}}",
+      "deleteTitle": "Kustuta võrgusaladus {{key}}?",
+      "deleteMessage": "Uued seansid, mis seda profiili kasutavad, ei saada seda saladust enam. Seda ei saa tagasi võtta.",
+      "deleteConfirm": "Kustuta võrgusaladus",
+      "keyLabel": "Muutuja nimi",
+      "keyHint": "Käsud loevad seda muutujat. See sisaldab kohatäidet.",
+      "keyInvalid": "Kasuta tähti, numbreid ja allkriipse, alustades tähe või allkriipsuga",
+      "keyScm": "See muutuja kuulub hallatavale SCM-ile. Kasuta teist nime, näiteks NPM_TOKEN.",
+      "valuePlaceholder": "Sisesta saladuse väärtus",
+      "valueInvalid": "Võrgusaladus ei saa sisaldada reavahetust ega NUL-i",
+      "hostsLabel": "Lubatud domeenid",
+      "hostsPlaceholder": "nt. sentry.io, us.sentry.io",
+      "hostsHint": "Eralda domeenid komadega. Kilo saadab väärtuse ainult neile domeenidele.",
+      "hostsRequired": "Sisesta vähemalt üks lubatud domeen",
+      "hostsTooMany": "Sisesta kõige rohkem {{max}} lubatud domeeni",
+      "hostTooLong": "Lubatud domeenid peavad olema {{max}} tähemärki või vähem",
+      "hostInvalid": "Sisesta kehtiv domeeninimi, näiteks naide.ee",
+      "hostForbidden": "Võrgusaladused nõuavad avalikku domeeni väljaspool Kilot ja hallatavaid SCM-i hoste",
+      "limitReached": "Profiil võib sisaldada kuni {{max}} võrgusaladust. Kustuta üks, et saaksid lisada teise.",
+      "saveFailed": "Võrgusaladust ei saanud salvestada",
+      "deleteFailed": "Võrgusaladust ei saanud kustutada"
+    }
   },
   "credits": {
     "history": {

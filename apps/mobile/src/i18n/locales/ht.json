@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "networkSecrets": {
+      "title": "Sekrè rezo yo",
+      "description": "Kilo ajoute chak sekrè sèlman nan demann yo pou domèn ou chwazi yo. Kòmandman yo wè yon valè plas, pa valè a.",
+      "empty": "Pa gen sekrè rezo ankò",
+      "add": "Ajoute sekrè rezo",
+      "replaceValue": "Ranplase valè a",
+      "edit": "Ranplase sekrè rezo {{key}}",
+      "delete": "Efase sekrè rezo {{key}}",
+      "deleteTitle": "Efase sekrè rezo {{key}}?",
+      "deleteMessage": "Nouvo sesyon ki itilize pwofil sa a pa voye sekrè sa a ankò. Sa a pa ka defèt.",
+      "deleteConfirm": "Efase sekrè rezo",
+      "keyLabel": "Non varyab la",
+      "keyHint": "Kòmandman yo li varyab sa a. Li kenbe yon valè plas.",
+      "keyInvalid": "Itilize lèt, nimewo, ak souliye, kòmanse ak yon lèt oswa yon souliye",
+      "keyScm": "Varyab sa a fè pati SCM jere a. Itilize yon lòt non, tankou NPM_TOKEN.",
+      "valuePlaceholder": "Antre valè sekrè a",
+      "valueInvalid": "Yon sekrè rezo pa ka gen yon nouvo liy oswa NUL",
+      "hostsLabel": "Domèn otorize yo",
+      "hostsPlaceholder": "pa egzanp sentry.io, us.sentry.io",
+      "hostsHint": "Separe domèn yo ak vigil. Kilo voye valè a sèlman bay domèn sa yo.",
+      "hostsRequired": "Antre omwen yon domèn otorize",
+      "hostsTooMany": "Antre pa plis pase {{max}} domèn otorize",
+      "hostTooLong": "Domèn otorize yo dwe gen {{max}} karaktè oswa mwens",
+      "hostInvalid": "Antre yon non domèn valid, tankou egzanp.com",
+      "hostForbidden": "Sekrè rezo yo mande yon domèn piblik deyò Kilo ak domèn SCM jere yo",
+      "limitReached": "Yon pwofil ka genyen jiska {{max}} sekrè rezo. Efase youn pou ajoute yon lòt.",
+      "saveFailed": "Pa t 'kapab sove sekrè rezo a",
+      "deleteFailed": "Pa t 'kapab efase sekrè rezo a"
+    }
   },
   "credits": {
     "history": {

@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "networkSecrets": {
+      "title": "Mga network secret",
+      "description": "Idinadagdag ng Kilo ang bawat secret sa mga request para lang sa mga domain na pinili mo. Nakikita ng mga utos ang placeholder, hindi ang value.",
+      "empty": "Wala pang mga network secret",
+      "add": "Magdagdag ng network secret",
+      "replaceValue": "Palitan ang value",
+      "edit": "Palitan ang network secret {{key}}",
+      "delete": "Tanggalin ang network secret {{key}}",
+      "deleteTitle": "Tanggalin ang network secret {{key}}?",
+      "deleteMessage": "Ang mga bagong session na gumagamit ng profile na ito ay hindi na magpapadala ng secret na ito. Hindi na ito maaaring bawiin.",
+      "deleteConfirm": "Tanggalin ang network secret",
+      "keyLabel": "Pangalan ng variable",
+      "keyHint": "Binabasa ng mga utos ang variable na ito. Naglalaman ito ng placeholder.",
+      "keyInvalid": "Gumamit ng mga titik, numero, at underscore na nagsisimula sa titik o underscore",
+      "keyScm": "Ang variable na ito ay pagmamay-ari ng managed SCM. Gumamit ng ibang pangalan, tulad ng NPM_TOKEN.",
+      "valuePlaceholder": "Ilagay ang value ng secret",
+      "valueInvalid": "Hindi maaaring maglaman ng newline o NUL ang network secret",
+      "hostsLabel": "Mga pinapayagang domain",
+      "hostsPlaceholder": "hal. sentry.io, us.sentry.io",
+      "hostsHint": "Paghiwalayin ang mga domain gamit ang mga kuwit. Ipinapadala ng Kilo ang value sa mga domain na ito lang.",
+      "hostsRequired": "Maglagay ng hindi bababa sa isang pinapayagang domain",
+      "hostsTooMany": "Maglagay ng hindi hihigit sa {{max}} pinapayagang domain",
+      "hostTooLong": "Dapat ay {{max}} character o mas kaunti ang mga pinapayagang domain",
+      "hostInvalid": "Maglagay ng wastong pangalan ng domain, tulad ng halimbawa.com",
+      "hostForbidden": "Nangangailangan ang mga network secret ng pampublikong domain sa labas ng Kilo at ng mga host ng managed SCM",
+      "limitReached": "Maaaring maglaman ang profile ng hanggang {{max}} network secret. Tanggalin ang isa para makapagdagdag ng isa pa.",
+      "saveFailed": "Hindi ma-save ang network secret",
+      "deleteFailed": "Hindi matanggal ang network secret"
+    }
   },
   "credits": {
     "history": {

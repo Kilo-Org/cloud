@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "networkSecrets": {
+      "title": "Siri za mtandao",
+      "description": "Kilo huongeza kila siri kwenye maombi ya vikoa unavyochagua pekee. Amri huona kibainishi cha nafasi, si thamani.",
+      "empty": "Bado hakuna siri za mtandao",
+      "add": "Ongeza siri ya mtandao",
+      "replaceValue": "Badilisha thamani",
+      "edit": "Badilisha siri ya mtandao {{key}}",
+      "delete": "Futa siri ya mtandao {{key}}",
+      "deleteTitle": "Futa siri ya mtandao {{key}}?",
+      "deleteMessage": "Vipindi vipya vinavyotumia wasifu huu havitumi tena siri hii. Hili haliwezi kutenduliwa.",
+      "deleteConfirm": "Futa siri ya mtandao",
+      "keyLabel": "Jina la kigezo",
+      "keyHint": "Amri husoma kigezo hiki. Kinashikilia kibainishi cha nafasi.",
+      "keyInvalid": "Tumia herufi, nambari na mistari ya chini, ukianza na herufi au mstari wa chini",
+      "keyScm": "Kigezo hiki ni cha SCM inayosimamiwa. Tumia jina lingine, k.m. NPM_TOKEN.",
+      "valuePlaceholder": "Ingiza thamani ya siri",
+      "valueInvalid": "Siri ya mtandao haiwezi kujumuisha mstari mpya au NUL",
+      "hostsLabel": "Vikoa vinavyoruhusiwa",
+      "hostsPlaceholder": "k.m. sentry.io, us.sentry.io",
+      "hostsHint": "Tenganisha vikoa kwa koma. Kilo hutuma thamani kwenye vikoa hivi pekee.",
+      "hostsRequired": "Ingiza angalau kikoa kimoja kinachoruhusiwa",
+      "hostsTooMany": "Ingiza hadi {{max}} vikoa vinavyoruhusiwa",
+      "hostTooLong": "Vikoa vinavyoruhusiwa lazima viwe na herufi {{max}} au chini zaidi",
+      "hostInvalid": "Ingiza jina halali la kikoa, k.m. mfano.com",
+      "hostForbidden": "Siri za mtandao zinahitaji kikoa cha umma kilicho nje ya Kilo na vikoa vya SCM vinavyosimamiwa",
+      "limitReached": "Wasifu unaweza kuwa na hadi {{max}} siri za mtandao. Futa moja ili kuongeza nyingine.",
+      "saveFailed": "Haikuweza kuhifadhi siri ya mtandao",
+      "deleteFailed": "Haikuweza kufuta siri ya mtandao"
+    }
   },
   "credits": {
     "history": {

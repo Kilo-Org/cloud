@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "networkSecrets": {
+      "title": "Netleyndarmál",
+      "description": "Kilo bætir hverju leyndarmáli aðeins við beiðnir til léna sem þú velur. Skipanir sjá staðgengil, ekki gildið.",
+      "empty": "Engin netleyndarmál ennþá",
+      "add": "Bættu við netleyndarmáli",
+      "replaceValue": "Skiptu um gildi",
+      "edit": "Skiptu um netleyndarmál {{key}}",
+      "delete": "Eyða netleyndarmál {{key}}",
+      "deleteTitle": "Eyða netleyndarmál {{key}}?",
+      "deleteMessage": "Nýjar lotur sem nota þennan prófíl senda þetta leyndarmál ekki lengur. Þetta er ekki hægt að afturkalla.",
+      "deleteConfirm": "Eyða netleyndarmál",
+      "keyLabel": "Nafn breytu",
+      "keyHint": "Skipanir lesa þessa breytu. Hún geymir staðgengil.",
+      "keyInvalid": "Notaðu bókstafi, tölur og undirstrik, byrjaðu á bókstaf eða undirstriki",
+      "keyScm": "Þessi breyta tilheyrir stýrðu SCM. Notaðu annað nafn, t.d. NPM_TOKEN.",
+      "valuePlaceholder": "Sláðu inn gildi leyndarmáls",
+      "valueInvalid": "Netleyndarmál má ekki innihalda nýja línu eða NUL",
+      "hostsLabel": "Leyfð lén",
+      "hostsPlaceholder": "t.d. sentry.io, us.sentry.io",
+      "hostsHint": "Notaðu kommur til að aðskilja lénin. Kilo sendir gildið aðeins til þessara léna.",
+      "hostsRequired": "Sláðu inn að minnsta kosti eitt leyft lén",
+      "hostsTooMany": "Sláðu inn í mesta lagi {{max}} leyfð lén",
+      "hostTooLong": "Leyfð lén mega vera {{max}} stafir eða færri",
+      "hostInvalid": "Sláðu inn gilt lénnafn, t.d. dæmi.is",
+      "hostForbidden": "Netleyndarmál krefjast opinbers léns utan Kilo og stýrðra SCM-gestgjafa",
+      "limitReached": "Prófíll getur geymt allt að {{max}} netleyndarmál. Eyðu einu til að bæta við öðru.",
+      "saveFailed": "Ekki tókst að vista netleyndarmálið",
+      "deleteFailed": "Ekki tókst að eyða netleyndarmálið"
+    }
   },
   "credits": {
     "history": {

@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Overskrive eksisterende definisjoner?",
     "importConfigOverwriteMessage": "Definisjoner som allerede finnes på denne profilen, erstattes av dem importen velger. Alt annet forblir som det er.",
-    "importConfigApplied": "Konfigurasjonen er importert"
+    "importConfigApplied": "Konfigurasjonen er importert",
+    "networkSecrets": {
+      "title": "Nettverkshemmeligheter",
+      "description": "Kilo legger hver hemmelighet bare til forespørsler til domenene du velger. Kommandoer ser en plassholder, ikke verdien.",
+      "empty": "Ingen nettverkshemmeligheter ennå",
+      "add": "Legg til nettverkshemmelighet",
+      "replaceValue": "Erstatt verdi",
+      "edit": "Erstatt nettverkshemmeligheten {{key}}",
+      "delete": "Slett nettverkshemmeligheten {{key}}",
+      "deleteTitle": "Slett nettverkshemmeligheten {{key}}?",
+      "deleteMessage": "Nye økter som bruker denne profilen, sender ikke lenger denne hemmeligheten. Dette kan ikke angres.",
+      "deleteConfirm": "Slett nettverkshemmelighet",
+      "keyLabel": "Variabelnavn",
+      "keyHint": "Kommandoer leser denne variabelen. Den inneholder en plassholder.",
+      "keyInvalid": "Bruk bokstaver, tall og understreker, og start med en bokstav eller understrek",
+      "keyScm": "Denne variabelen tilhører administrert SCM. Bruk et annet navn, for eksempel NPM_TOKEN.",
+      "valuePlaceholder": "Skriv inn hemmelighetsverdi",
+      "valueInvalid": "En nettverkshemmelighet kan ikke inneholde linjeskift eller NUL",
+      "hostsLabel": "Tillatte domener",
+      "hostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "hostsHint": "Skill domener med kommaer. Kilo sender verdien bare til disse domenene.",
+      "hostsRequired": "Skriv inn minst ett tillatt domene",
+      "hostsTooMany": "Skriv inn maksimalt {{max}} tillatte domener",
+      "hostTooLong": "Tillatte domener må være maksimalt {{max}} tegn",
+      "hostInvalid": "Skriv inn et gyldig domenenavn, for eksempel eksempel.com",
+      "hostForbidden": "Nettverkshemmeligheter krever et offentlig domene utenfor Kilo og administrerte SCM-verter",
+      "limitReached": "En profil kan inneholde opptil {{max}} nettverkshemmeligheter. Slett en for å legge til en ny.",
+      "saveFailed": "Kunne ikke lagre nettverkshemmeligheten",
+      "deleteFailed": "Kunne ikke slette nettverkshemmeligheten"
+    }
   },
   "credits": {
     "history": {

@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "networkSecrets": {
+      "title": "Sirto shabakadeed",
+      "description": "Kilo waxay sir kasta ku dartaa oo keliya codsiyada domain-yada aad doorato. Amarradu waxay arkaan boos-hayaha, ma ahan qiimaha.",
+      "empty": "Weli sirto shabakadeed ma jiraan",
+      "add": "Ku dar sir shabakadeed",
+      "replaceValue": "Beddel qiimaha",
+      "edit": "Beddel sir shabakadeed {{key}}",
+      "delete": "Tirtir sir shabakadeed {{key}}",
+      "deleteTitle": "Tirtir sir shabakadeed {{key}}?",
+      "deleteMessage": "Kalfadhiyada cusub ee isticmaala profile-kan dambe ma diri doonaan sirtaan. Tan lama celin karo.",
+      "deleteConfirm": "Tirtir sir shabakadeed",
+      "keyLabel": "Magaca doorsoomaha",
+      "keyHint": "Amarradu waxay akhriyaan doorsoomahan. Wuxuu hayaa boos-hayaha.",
+      "keyInvalid": "Isticmaal xuruuf, tirooyin, iyo hoos-xariiqyo, adoo ku bilaabaya xaraf ama hoos-xariiq",
+      "keyScm": "Doorroomahan wuxuu iska leeyahay SCM-ga la maareeyo. Isticmaal magac kale, sida NPM_TOKEN.",
+      "valuePlaceholder": "Geli qiimaha sirta",
+      "valueInvalid": "Sir shabakadeed ma ka koobnaan karto xariiq cusub ama NUL",
+      "hostsLabel": "Domain-yada la oggol yahay",
+      "hostsPlaceholder": "tusaale. sentry.io, us.sentry.io",
+      "hostsHint": "Domain-yada ku kala sooc harkado. Kilo waxay qiimaha u dirtaa oo keliya domain-yadan.",
+      "hostsRequired": "Geli ugu yaraan hal domain oo la oggol yahay",
+      "hostsTooMany": "Geli ugu badnaan {{max}} domain oo la oggol yahay",
+      "hostTooLong": "Domain-yada la oggol yahay waa inay noqdaan {{max}} xaraf ama ka yar",
+      "hostInvalid": "Geli magac domain oo sax ah, sida tusaale.com",
+      "hostForbidden": "Sirta shabakadda waxay u baahan tahay domain guud oo ka baxsan Kilo iyo host-yada SCM-ga la maareeyo",
+      "limitReached": "Profile-ku wuxuu qaadi karaa ilaa {{max}} sirto shabakadeed. Tirtir mid si aad mid kale u dartid.",
+      "saveFailed": "Ma kaydin kari waayay sir shabakadeed",
+      "deleteFailed": "Waa la tirtiri waayay sir shabakadeed"
+    }
   },
   "credits": {
     "history": {

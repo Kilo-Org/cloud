@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "networkSecrets": {
+      "title": "Sirrukan hanyar sadarwa",
+      "description": "Kilo yana ƙara kowane sirri zuwa buƙatun yankunan da ka zaɓa kawai. Umarni suna ganin madadin wuri, ba ƙimar ba.",
+      "empty": "Babu sirrukan hanyar sadarwa tukuna",
+      "add": "Ƙara sirrin hanyar sadarwa",
+      "replaceValue": "Sauya ƙima",
+      "edit": "Sauya sirrin hanyar sadarwa {{key}}",
+      "delete": "Share sirrin hanyar sadarwa {{key}}",
+      "deleteTitle": "Share sirrin hanyar sadarwa {{key}}?",
+      "deleteMessage": "Sabbin zaman da ke amfani da wannan bayanin martaba ba za su sake aika wannan sirrin ba. Ba za a iya soke wannan ba.",
+      "deleteConfirm": "Share sirrin hanyar sadarwa",
+      "keyLabel": "Sunan mai canji",
+      "keyHint": "Umarni suna karanta wannan mai canji. Yana riƙe madadin wuri.",
+      "keyInvalid": "Yi amfani da haruffa, lambobi, da layukan ƙasa, farawa da harafi ko layin ƙasa",
+      "keyScm": "Wannan mai canji na SCM da aka sarrafa ne. Yi amfani da wani suna, kamar NPM_TOKEN.",
+      "valuePlaceholder": "Shigar da ƙimar sirri",
+      "valueInvalid": "Sirrin hanyar sadarwa ba zai iya ɗauke da sabuwar layi ko NUL ba",
+      "hostsLabel": "Yankunan da aka yarda da su",
+      "hostsPlaceholder": "misali sentry.io, us.sentry.io",
+      "hostsHint": "Raba yankuna da wakafi. Kilo yana aika ƙimar ga waɗannan yankuna kawai.",
+      "hostsRequired": "Shigar da aƙalla yanki ɗaya da aka yarda da shi",
+      "hostsTooMany": "Shigar da yankuna {{max}} a mafi yawa da aka yarda da su",
+      "hostTooLong": "Dole ne yankunan da aka yarda da su su zama haruffa {{max}} ko ƙasa da haka",
+      "hostInvalid": "Shigar da ingantaccen sunan yanki, kamar misali.com",
+      "hostForbidden": "Sirrukan hanyar sadarwa suna buƙatar yanki na jama'a a waje da Kilo da SCM da aka sarrafa",
+      "limitReached": "Bayanin martaba yana iya riƙe har zuwa {{max}} sirrukan hanyar sadarwa. Share ɗaya don ƙara wani.",
+      "saveFailed": "An kasa ajiye sirrin hanyar sadarwa",
+      "deleteFailed": "An kasa share sirrin hanyar sadarwa"
+    }
   },
   "credits": {
     "history": {

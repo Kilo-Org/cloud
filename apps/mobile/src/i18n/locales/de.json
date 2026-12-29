@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} in den Import einbeziehen",
     "importConfigOverwriteTitle": "Vorhandene Definitionen überschreiben?",
     "importConfigOverwriteMessage": "Bereits auf diesem Profil vorhandene Definitionen werden durch die ersetzt, die der Import auswählt. Alles andere bleibt unverändert.",
-    "importConfigApplied": "Config importiert"
+    "importConfigApplied": "Config importiert",
+    "networkSecrets": {
+      "title": "Netzwerkgeheimnisse",
+      "description": "Kilo fügt jedes Geheimnis nur Anfragen für die von dir gewählten Domains hinzu. Befehle sehen einen Platzhalter, nicht den Wert.",
+      "empty": "Noch keine Netzwerkgeheimnisse",
+      "add": "Netzwerkgeheimnis hinzufügen",
+      "replaceValue": "Wert ersetzen",
+      "edit": "Netzwerkgeheimnis {{key}} ersetzen",
+      "delete": "Netzwerkgeheimnis {{key}} löschen",
+      "deleteTitle": "Netzwerkgeheimnis {{key}} löschen?",
+      "deleteMessage": "Neue Sitzungen, die dieses Profil verwenden, senden dieses Geheimnis nicht mehr. Dies kann nicht rückgängig gemacht werden.",
+      "deleteConfirm": "Netzwerkgeheimnis löschen",
+      "keyLabel": "Variablenname",
+      "keyHint": "Befehle lesen diese Variable. Sie enthält einen Platzhalter.",
+      "keyInvalid": "Verwende Buchstaben, Zahlen und Unterstriche, beginnend mit einem Buchstaben oder Unterstrich",
+      "keyScm": "Diese Variable gehört zum verwalteten SCM. Verwende einen anderen Namen, z.B. NPM_TOKEN.",
+      "valuePlaceholder": "Gib den Geheimniswert ein",
+      "valueInvalid": "Ein Netzwerkgeheimnis darf keinen Zeilenumbruch oder NUL enthalten",
+      "hostsLabel": "Zugelassene Domains",
+      "hostsPlaceholder": "z.B. sentry.io, us.sentry.io",
+      "hostsHint": "Trenne Domains mit Kommas. Kilo sendet den Wert nur an diese Domains.",
+      "hostsRequired": "Gib mindestens eine zugelassene Domain ein",
+      "hostsTooMany": "Gib höchstens {{max}} zugelassene Domains ein",
+      "hostTooLong": "Zugelassene Domains dürfen höchstens {{max}} Zeichen lang sein",
+      "hostInvalid": "Gib einen gültigen Domainnamen ein, z.B. beispiel.com",
+      "hostForbidden": "Netzwerkgeheimnisse erfordern eine öffentliche Domain außerhalb von Kilo und verwalteten SCM-Hosts",
+      "limitReached": "Ein Profil kann bis zu {{max}} Netzwerkgeheimnisse enthalten. Lösche eins, um ein weiteres hinzuzufügen.",
+      "saveFailed": "Netzwerkgeheimnis konnte nicht gespeichert werden",
+      "deleteFailed": "Netzwerkgeheimnis konnte nicht gelöscht werden"
+    }
   },
   "credits": {
     "history": {

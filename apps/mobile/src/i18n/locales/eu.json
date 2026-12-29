@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "networkSecrets": {
+      "title": "Sareko sekretuak",
+      "description": "Kilok sekretu bakoitza zuk aukeratutako domeinuetarako eskaeretara soilik gehitzen du. Komandoek leku-marka bat ikusten dute, ez balioa.",
+      "empty": "Oraindik ez dago sareko sekreturik",
+      "add": "Gehitu sareko sekretua",
+      "replaceValue": "Ordeztu balioa",
+      "edit": "Ordeztu {{key}} sareko sekretua",
+      "delete": "Ezabatu {{key}} sareko sekretua",
+      "deleteTitle": "Ezabatu {{key}} sareko sekretua?",
+      "deleteMessage": "Profil hau erabiltzen duten saio berriek ez dute sekretu hau gehiago bidaliko. Hau ezin da desegin.",
+      "deleteConfirm": "Ezabatu sareko sekretua",
+      "keyLabel": "Aldagaiaren izena",
+      "keyHint": "Komandoek aldagai hau irakurtzen dute. Leku-marka bat gordetzen du.",
+      "keyInvalid": "Erabili hizkiak, zenbakiak eta azpimarrak, hasi hizki edo azpimarra batekin",
+      "keyScm": "Aldagai hau kudeatutako SCMarena da. Erabili beste izen bat, adibidez NPM_TOKEN.",
+      "valuePlaceholder": "Sartu sekretuaren balioa",
+      "valueInvalid": "Sareko sekretu batek ezin du lerro-jauzi edo NUL karaktererik izan",
+      "hostsLabel": "Baimendutako domeinuak",
+      "hostsPlaceholder": "adib. sentry.io, us.sentry.io",
+      "hostsHint": "Bereizi domeinuak komarekin. Kilok balioa domeinu hauetara soilik bidaltzen du.",
+      "hostsRequired": "Sartu gutxienez baimendutako domeinu bat",
+      "hostsTooMany": "Sartu gehienez {{max}} baimendutako domeinu",
+      "hostTooLong": "Baimendutako domeinuek {{max}} karaktere edo gutxiago izan behar dute",
+      "hostInvalid": "Sartu baliozko domeinu-izena, adibidez example.com",
+      "hostForbidden": "Sareko sekretuek domeinu publiko bat behar dute, Kilotik eta kudeatutako SCM ostalarietatik kanpokoa",
+      "limitReached": "Profil batek gehienez {{max}} sareko sekretu eduki ditzake. Ezabatu bat beste bat gehitzeko.",
+      "saveFailed": "Ezin izan da sareko sekretua gorde",
+      "deleteFailed": "Ezin izan da sareko sekretua ezabatu"
+    }
   },
   "credits": {
     "history": {

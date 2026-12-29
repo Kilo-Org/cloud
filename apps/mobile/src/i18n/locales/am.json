@@ -4808,7 +4808,36 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "networkSecrets": {
+      "title": "የአውታረ መረብ ሚስጥሮች",
+      "description": "Kilo እያንዳንዱን የአውታረ መረብ ሚስጥር ለሚመርጧቸው ጎራዎች በሚላኩ ጥያቄዎች ላይ ብቻ ይጨምራል። ትዕዛዞቹ እሴቱን ሳይሆን ቦታ ያዥን ያያሉ።",
+      "empty": "እስካሁን ምንም የአውታረ መረብ ሚስጥሮች የሉም",
+      "add": "የአውታረ መረብ ሚስጥር ጨምር",
+      "replaceValue": "እሴትን ተካ",
+      "edit": "የአውታረ መረብ ሚስጥር {{key}} ተካ",
+      "delete": "የአውታረ መረብ ሚስጥር {{key}} ሰርዝ",
+      "deleteTitle": "የአውታረ መረብ ሚስጥር {{key}} ሰርዝ?",
+      "deleteMessage": "ይህን መገለጫን የሚጠቀሙ አዳዲስ ክፍለ-ጊዜዎች ከአሁን በኋላ ይህንን ሚስጥር አይልኩም። ይህ ሊቀለበስ አይችልም።",
+      "deleteConfirm": "ይህን የአውታረ መረብ ሚስጥር ሰርዝ",
+      "keyLabel": "የተለዋዋጭ ስም",
+      "keyHint": "ትዕዛዞቹ ይህንን ተለዋዋጭ ያነባሉ። ይህ ቦታ ያዥን ይይዛል።",
+      "keyInvalid": "በፊደል ወይም ከታች ባለ መስመር በመጀመር ፊደሎችን፣ ቁጥሮችን እና ከታች ያሉ መስመሮችን ተጠቀም",
+      "keyScm": "ይህ ተለዋዋጭ በሚተዳደር SCM ውስጥ ይገኛል። እንደ NPM_TOKEN ያለ ሌላ ስም ተጠቀም።",
+      "valuePlaceholder": "የሚስጥር እሴትን አስገባ",
+      "valueInvalid": "የአውታረ መረብ ሚስጥር አዲስ መስመር ወይም NUL ሊይዝ አይችልም",
+      "hostsLabel": "የተፈቀዱ ጎራዎች",
+      "hostsPlaceholder": "ለምሳሌ. sentry.io፣ us.sentry.io",
+      "hostsHint": "ጎራዎችን በኮማዎች ለይ። Kilo እሴቱን ወደ እነዚህ ጎራዎች ብቻ ይልካል።",
+      "hostsRequired": "ቢያንስ አንድ የተፈቀደ ጎራ አስገባ",
+      "hostsTooMany": "ቢበዛ {{max}} የተፈቀዱ ጎራዎችን አስገባ",
+      "hostTooLong": "የተፈቀዱ ጎራዎች {{max}} ቁምፊዎች ወይም ያነሱ መሆን አለባቸው",
+      "hostInvalid": "እንደ example.com ያለ ትክክለኛ የጎራ ስም አስገባ",
+      "hostForbidden": "የአውታረ መረብ ሚስጥሮች ከKilo እና ከሚተዳደር SCM አስተናጋጆች ውጭ የሕዝብ ጎራን ይፈልጋሉ",
+      "limitReached": "መገለጫ እስከ {{max}} የአውታረ መረብ ሚስጥሮችን ሊይዝ ይችላል። ሌላ ለመጨመር አንድን ሰርዝ።",
+      "saveFailed": "የአውታረ መረብ ሚስጥር ማስቀመጥ አልተቻለም",
+      "deleteFailed": "የአውታረ መረብ ሚስጥርን መሰረዝ አልተቻለም"
+    }
   },
   "credits": {
     "history": {

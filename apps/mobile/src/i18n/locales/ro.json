@@ -4894,7 +4894,36 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "networkSecrets": {
+      "title": "Secrete de rețea",
+      "description": "Kilo adaugă fiecare secret numai la cererile pentru domeniile pe care le alegeți. Comenzile văd un substituent, nu valoarea.",
+      "empty": "Niciun secret de rețea încă",
+      "add": "Adăugați un secret de rețea",
+      "replaceValue": "Înlocuiți valoarea",
+      "edit": "Înlocuiți secretul de rețea {{key}}",
+      "delete": "Ștergeți secretul de rețea {{key}}",
+      "deleteTitle": "Ștergeți secretul de rețea {{key}}?",
+      "deleteMessage": "Sesiunile noi care utilizează acest profil nu mai trimit acest secret. Această acțiune nu poate fi anulată.",
+      "deleteConfirm": "Ștergeți secretul de rețea",
+      "keyLabel": "Numele variabilei",
+      "keyHint": "Comenzile citesc această variabilă. Această variabilă conține un substituent.",
+      "keyInvalid": "Utilizați litere, cifre și subliniări, începând cu o literă sau o subliniere",
+      "keyScm": "Această variabilă aparține SCM gestionat. Utilizați alt nume, de ex. NPM_TOKEN.",
+      "valuePlaceholder": "Introduceți valoarea secretului",
+      "valueInvalid": "Un secret de rețea nu poate conține o linie nouă sau NUL",
+      "hostsLabel": "Domenii permise",
+      "hostsPlaceholder": "de ex. sentry.io, us.sentry.io",
+      "hostsHint": "Separați domeniile cu virgule. Kilo trimite valoarea numai către aceste domenii.",
+      "hostsRequired": "Introduceți cel puțin un domeniu permis",
+      "hostsTooMany": "Introduceți cel mult {{max}} domenii permise",
+      "hostTooLong": "Domeniile permise trebuie să aibă cel mult {{max}} caractere",
+      "hostInvalid": "Introduceți un nume de domeniu valid, de ex. exemplu.com",
+      "hostForbidden": "Secretele de rețea necesită un domeniu public în afara Kilo și a gazdelor SCM gestionate",
+      "limitReached": "Un profil poate conține cel mult {{max}} secrete de rețea. Ștergeți unul pentru a adăuga altul.",
+      "saveFailed": "Nu s-a putut salva secretul de rețea",
+      "deleteFailed": "Nu s-a putut șterge secretul de rețea"
+    }
   },
   "credits": {
     "history": {

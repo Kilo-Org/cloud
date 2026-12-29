@@ -5066,7 +5066,36 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "networkSecrets": {
+      "title": "Sigrieti tan-network",
+      "description": "Kilo jżid kull sigriet biss mat-talbiet għad-dominji li tagħżel. Il-kmandi jaraw placeholder, mhux il-valur.",
+      "empty": "Għadu l-ebda sigriet tan-network",
+      "add": "Żid sigriet tan-network",
+      "replaceValue": "Ibdel il-valur",
+      "edit": "Ibdel is-sigriet tan-network {{key}}",
+      "delete": "Ħassar is-sigriet tan-network {{key}}",
+      "deleteTitle": "Ħassar is-sigriet tan-network {{key}}?",
+      "deleteMessage": "Sessjonijiet ġodda li jużaw dan il-profil ma jibagħtux aktar dan is-sigriet. Dan ma jistax jitneħħa.",
+      "deleteConfirm": "Ħassar is-sigriet tan-network",
+      "keyLabel": "Isem tal-varjabbli",
+      "keyHint": "Il-kmandi jaqraw din il-varjabbli. Tżomm placeholder.",
+      "keyInvalid": "Uża ittri, numri, u sottolinji, billi tibda b'ittra jew sottolinja",
+      "keyScm": "Din il-varjabbli hija tal-SCM amministrat. Uża isem ieħor, bħal NPM_TOKEN.",
+      "valuePlaceholder": "Daħħal il-valur tas-sigriet",
+      "valueInvalid": "Sigriet tan-network ma jistax ikun fih linja ġdida jew NUL",
+      "hostsLabel": "Dominji permessi",
+      "hostsPlaceholder": "eż. sentry.io, us.sentry.io",
+      "hostsHint": "Ifred id-dominji b'virgoli. Kilo jibgħat il-valur biss lil dawn id-dominji.",
+      "hostsRequired": "Daħħal mill-inqas dominju permess wieħed",
+      "hostsTooMany": "Daħħal mhux aktar minn {{max}} dominji permessi",
+      "hostTooLong": "Id-dominji permessi għandhom ikunu {{max}} karattri jew inqas",
+      "hostInvalid": "Daħħal isem ta' dominju validu, bħal example.com",
+      "hostForbidden": "Is-sigrieti tan-network jeħtieġu dominju pubbliku barra Kilo u l-hosts tal-SCM amministrat",
+      "limitReached": "Profil jista' jżomm sa {{max}} sigrieti tan-network. Ħassar wieħed biex iżżid ieħor.",
+      "saveFailed": "Ma setgħetx issalva s-sigriet tan-network",
+      "deleteFailed": "Ma setgħetx tħassar is-sigriet tan-network"
+    }
   },
   "credits": {
     "history": {

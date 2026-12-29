@@ -4730,7 +4730,36 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam import",
     "importConfigOverwriteTitle": "Tulis ganti definisi sedia ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada pada profil ini akan digantikan oleh definisi yang dipilih oleh import. Semua yang lain kekal seperti sedia ada.",
-    "importConfigApplied": "Konfigurasi diimport"
+    "importConfigApplied": "Konfigurasi diimport",
+    "networkSecrets": {
+      "title": "Rahsia rangkaian",
+      "description": "Kilo menambah setiap rahsia hanya kepada permintaan untuk domain yang anda pilih. Perintah melihat pemegang tempat, bukan nilai.",
+      "empty": "Tiada rahsia rangkaian lagi",
+      "add": "Tambah rahsia rangkaian",
+      "replaceValue": "Ganti nilai",
+      "edit": "Ganti rahsia rangkaian {{key}}",
+      "delete": "Padam rahsia rangkaian {{key}}",
+      "deleteTitle": "Padam rahsia rangkaian {{key}}?",
+      "deleteMessage": "Sesi baharu yang menggunakan profil ini tidak lagi menghantar rahsia ini. Ini tidak boleh dibuat asal.",
+      "deleteConfirm": "Padam rahsia rangkaian",
+      "keyLabel": "Nama pembolehubah",
+      "keyHint": "Perintah membaca pembolehubah ini. Ia menyimpan pemegang tempat.",
+      "keyInvalid": "Gunakan huruf, nombor dan garis bawah, bermula dengan huruf atau garis bawah",
+      "keyScm": "Pembolehubah ini dimiliki oleh SCM terurus. Gunakan nama lain, seperti NPM_TOKEN.",
+      "valuePlaceholder": "Masukkan nilai rahsia",
+      "valueInvalid": "Rahsia rangkaian tidak boleh mengandungi baris baharu atau NUL",
+      "hostsLabel": "Domain yang dibenarkan",
+      "hostsPlaceholder": "cth. sentry.io, us.sentry.io",
+      "hostsHint": "Asingkan domain dengan koma. Kilo menghantar nilai hanya kepada domain ini.",
+      "hostsRequired": "Masukkan sekurang-kurangnya satu domain yang dibenarkan",
+      "hostsTooMany": "Masukkan paling banyak {{max}} domain yang dibenarkan",
+      "hostTooLong": "Domain yang dibenarkan mestilah {{max}} aksara atau kurang",
+      "hostInvalid": "Masukkan nama domain yang sah, seperti contoh.com",
+      "hostForbidden": "Rahsia rangkaian memerlukan domain awam di luar Kilo dan hos SCM terurus",
+      "limitReached": "Profil boleh menyimpan sehingga {{max}} rahsia rangkaian. Padam satu untuk menambah satu lagi.",
+      "saveFailed": "Tidak dapat menyimpan rahsia rangkaian",
+      "deleteFailed": "Tidak dapat memadamkan rahsia rangkaian"
+    }
   },
   "credits": {
     "history": {

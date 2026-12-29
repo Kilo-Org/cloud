@@ -15,6 +15,8 @@ import {
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
   StsEnvironmentSchema,
   VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
@@ -1413,8 +1415,8 @@ function mergeEnvironmentSecrets(
 const EnvironmentGrantsSchema = z
   .strictObject({
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
     /**
      * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
      * the deploy-token capacity check reads the base policy.
@@ -1423,7 +1425,9 @@ const EnvironmentGrantsSchema = z
       .array(GithubAppTokenGrantSchema)
       .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
       .default([]),
-    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
+    [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z
+      .record(SecretNameSchema, SecretNameSchema)
+      .optional(),
   })
   .transform(grants => ({
     audiences: audiencesOf(grants.scopes),
@@ -1442,8 +1446,8 @@ export const PolicySchema = z
     workload: WorkloadNameSchema,
     environments: z.array(StsEnvironmentSchema).min(1).max(2),
     identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+    [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
     sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),

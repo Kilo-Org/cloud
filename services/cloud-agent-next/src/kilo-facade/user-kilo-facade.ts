@@ -73,6 +73,7 @@ import {
 } from './native-routes.js';
 import { type PublicCloudAgentExtensionEvent } from './cloud-agent-extension-events.js';
 import { hasDuplicateQueryParameters } from '../shared/http-query.js';
+import { parseTraceContext, runWithTraceContext } from '../trace.js';
 import {
   projectPublicListedSession,
   projectPublicSession,
@@ -1267,6 +1268,22 @@ async function readOwnedKiloSession(params: {
 }
 
 export async function handleKiloFacadeRequest(params: {
+  request: Request;
+  env: Env;
+  /** The invocation's context for background cleanup and secret bundle revalidation. */
+  ctx?: SecretsExecutionContext;
+  userId: string;
+  /** A hosted CLI token's tenant; every session it reaches must belong to it. */
+  tenant?: HostedTenant;
+  authToken?: string;
+  deps?: KiloFacadeRequestDeps;
+}): Promise<Response> {
+  return runWithTraceContext(parseTraceContext(params.request.headers), () =>
+    handleKiloFacadeRequestWithTrace(params)
+  );
+}
+
+async function handleKiloFacadeRequestWithTrace(params: {
   request: Request;
   env: Env;
   /** The invocation's context for background cleanup and secret bundle revalidation. */

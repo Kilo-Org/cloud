@@ -22,6 +22,7 @@ import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readCloudAgentStreamTicketSecret } from './secrets.js';
 import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
+import { parseTraceContext, runWithTraceContext } from './trace.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { FEATURE_HEADER } from '@kilocode/app-shared/platforms';
@@ -1585,6 +1586,16 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
   // The preview marker selects the physical sandbox DO's port path, so a client
   // copy never passes ingress, whichever route later forwards the request.
   const request = withoutPreviewMarkers(incoming);
+  return runWithTraceContext(parseTraceContext(request.headers), () =>
+    serveRequest(request, env, ctx)
+  );
+}
+
+function serveRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext
+): Response | Promise<Response> {
   const url = new URL(request.url);
   if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
     return handlePreviewRequest(request, env, undefined, ctx);

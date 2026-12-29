@@ -273,6 +273,7 @@ export function useWorktreeReview({
     };
   }, [store]);
 
+  const hasActiveReview = isOpen || draft?.editor != null || (draft?.comments.length ?? 0) > 0;
   const sessions = useQuery({
     ...trpc.cliSessionsV2.list.queryOptions(
       userId && worktreeId
@@ -284,7 +285,7 @@ export function useWorktreeReview({
           }
         : skipToken
     ),
-    enabled: enabled && Boolean(scope),
+    enabled: enabled && Boolean(scope) && hasActiveReview,
     staleTime: WORKTREE_REVIEW_SESSION_STALE_TIME_MS,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -429,7 +430,7 @@ export function useWorktreeReview({
       ? 'Restoring saved review…'
       : sessions.isError
         ? 'Could not verify access to this worktree. Reload the session list before sending.'
-        : destinations.length === 0
+        : sessions.data !== undefined && destinations.length === 0
           ? 'No eligible destination chat is available in this worktree.'
           : locked
             ? 'This review is locked until delivery is confirmed.'

@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "board": {
+      "title": "Allon",
+      "subtitle": "Saƙonni tsakanin babban wakili da wakilansa na baya",
+      "rowUnreadAccessibility": "Allon, sabbin saƙonni",
+      "hasMore": "Ana nuna saƙonni {{shown}} na baya-bayan nan",
+      "loadingTitle": "Ana loda allon wakilai",
+      "emptyTitle": "Babu saƙonni a allon wakilai",
+      "emptyDescription": "Saƙonni tsakanin babban wakili da wakilansa na baya za su bayyana a nan.",
+      "errorTitle": "An kasa loda allon wakilai",
+      "errorDescription": "Ba a samun allon wakilai a yanzu.",
+      "primaryAgent": "Babban wakili",
+      "allAgents": "Dukan wakilai",
+      "openTranscript": "Buɗe tarihin tattaunawar {{agent}}",
+      "fromTo": "Daga {{from}} zuwa {{to}}"
     }
   },
   "bootstrap": {

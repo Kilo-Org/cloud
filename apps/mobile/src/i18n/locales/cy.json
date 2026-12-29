@@ -3352,6 +3352,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "board": {
+      "title": "Bwrdd",
+      "subtitle": "Negeseuon rhwng yr asiant cynradd a'i asiantau cefndir",
+      "rowUnreadAccessibility": "Bwrdd, negeseuon newydd",
+      "hasMore": "Yn dangos y {{shown}} neges ddiweddaraf",
+      "loadingTitle": "Yn llwytho bwrdd yr asiant",
+      "emptyTitle": "Dim negeseuon ar y bwrdd asiant",
+      "emptyDescription": "Bydd negeseuon rhwng yr asiant cynradd a'i asiantau cefndir yn ymddangos yma.",
+      "errorTitle": "Methu llwytho bwrdd yr asiant",
+      "errorDescription": "Nid yw bwrdd yr asiant ar gael ar hyn o bryd.",
+      "primaryAgent": "Asiant cynradd",
+      "allAgents": "Yr holl asiantau",
+      "openTranscript": "Agor trawsgrifiad {{agent}}",
+      "fromTo": "O {{from}} i {{to}}"
     }
   },
   "bootstrap": {

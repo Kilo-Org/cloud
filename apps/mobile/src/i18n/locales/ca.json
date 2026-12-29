@@ -3169,6 +3169,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "board": {
+      "title": "Tauler",
+      "subtitle": "Missatges entre l'agent principal i els seus agents en segon pla",
+      "rowUnreadAccessibility": "Tauler, missatges nous",
+      "hasMore": "Es mostren els {{shown}} missatges més recents",
+      "loadingTitle": "S'està carregant el tauler d'agents",
+      "emptyTitle": "No hi ha missatges al tauler d'agents",
+      "emptyDescription": "Els missatges entre l'agent principal i els seus agents en segon pla apareixeran aquí.",
+      "errorTitle": "No s'ha pogut carregar el tauler d'agents",
+      "errorDescription": "El tauler d'agents no està disponible ara mateix.",
+      "primaryAgent": "Agent principal",
+      "allAgents": "Tots els agents",
+      "openTranscript": "Obre la transcripció de {{agent}}",
+      "fromTo": "De {{from}} a {{to}}"
     }
   },
   "bootstrap": {

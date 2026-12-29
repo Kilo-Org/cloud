@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "board": {
+      "title": "Tavle",
+      "subtitle": "Beskeder mellem den primære agent og dens baggrundsagenter",
+      "rowUnreadAccessibility": "Tavle, nye beskeder",
+      "hasMore": "Viser de seneste {{shown}} beskeder",
+      "loadingTitle": "Indlæser agenttavle",
+      "emptyTitle": "Ingen beskeder på agenttavlen",
+      "emptyDescription": "Beskeder mellem den primære agent og dens baggrundsagenter vises her.",
+      "errorTitle": "Kunne ikke indlæse agenttavlen",
+      "errorDescription": "Agenttavlen er ikke tilgængelig lige nu.",
+      "primaryAgent": "Primær agent",
+      "allAgents": "Alle agenter",
+      "openTranscript": "Åbn samtalehistorik for {{agent}}",
+      "fromTo": "Fra {{from}} til {{to}}"
     }
   },
   "bootstrap": {

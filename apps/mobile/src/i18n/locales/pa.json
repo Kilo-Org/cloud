@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "board": {
+      "title": "ਬੋਰਡ",
+      "subtitle": "ਪ੍ਰਾਇਮਰੀ ਏਜੰਟ ਅਤੇ ਇਸਦੇ ਬੈਕਗਰਾਊਂਡ ਏਜੰਟਾਂ ਵਿਚਕਾਰ ਸੁਨੇਹੇ",
+      "rowUnreadAccessibility": "ਬੋਰਡ, ਨਵੇਂ ਸੁਨੇਹੇ",
+      "hasMore": "ਨਵੀਨਤਮ {{shown}} ਸੁਨੇਹੇ ਦਿਖਾਏ ਜਾ ਰਹੇ ਹਨ",
+      "loadingTitle": "ਏਜੰਟ ਬੋਰਡ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ",
+      "emptyTitle": "ਕੋਈ ਏਜੰਟ ਬੋਰਡ ਸੁਨੇਹੇ ਨਹੀਂ",
+      "emptyDescription": "ਪ੍ਰਾਇਮਰੀ ਏਜੰਟ ਅਤੇ ਇਸਦੇ ਬੈਕਗਰਾਊਂਡ ਏਜੰਟਾਂ ਵਿਚਕਾਰ ਸੁਨੇਹੇ ਇੱਥੇ ਦਿਖਾਈ ਦੇਣਗੇ।",
+      "errorTitle": "ਏਜੰਟ ਬੋਰਡ ਲੋਡ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ",
+      "errorDescription": "ਏਜੰਟ ਬੋਰਡ ਇਸ ਸਮੇਂ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "primaryAgent": "ਪ੍ਰਾਇਮਰੀ ਏਜੰਟ",
+      "allAgents": "ਸਾਰੇ ਏਜੰਟ",
+      "openTranscript": "{{agent}} ਦੀ ਲਿਖਤ ਖੋਲ੍ਹੋ",
+      "fromTo": "{{from}} ਤੋਂ {{to}} ਤੱਕ"
     }
   },
   "bootstrap": {

@@ -2959,6 +2959,21 @@
       "loading": "Loading subagent session",
       "loadingDescription": "Waiting for subagent messages…"
     },
+    "board": {
+      "title": "Board",
+      "subtitle": "Messages between the primary agent and its background agents",
+      "rowUnreadAccessibility": "Board, new messages",
+      "hasMore": "Showing the latest {{shown}} messages",
+      "loadingTitle": "Loading agent board",
+      "emptyTitle": "No agent board messages",
+      "emptyDescription": "Messages between the primary agent and its background agents will appear here.",
+      "errorTitle": "Could not load agent board",
+      "errorDescription": "The agent board is unavailable right now.",
+      "primaryAgent": "Primary agent",
+      "allAgents": "All agents",
+      "openTranscript": "Open {{agent}} transcript",
+      "fromTo": "From {{from}} to {{to}}"
+    },
     "messageBubble": {
       "failure": "{{title}}.",
       "failureRetryAvailable": "{{title}}. Retry available.",

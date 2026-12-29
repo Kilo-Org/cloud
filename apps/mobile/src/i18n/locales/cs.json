@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "board": {
+      "title": "Nástěnka",
+      "subtitle": "Zprávy mezi primárním agentem a jeho agenty na pozadí",
+      "rowUnreadAccessibility": "Nástěnka, nové zprávy",
+      "hasMore": "Zobrazeno posledních {{shown}} zpráv",
+      "loadingTitle": "Načítání nástěnky agentů",
+      "emptyTitle": "Žádné zprávy na nástěnce agentů",
+      "emptyDescription": "Zprávy mezi primárním agentem a jeho agenty na pozadí se zobrazí zde.",
+      "errorTitle": "Nástěnku agentů se nepodařilo načíst",
+      "errorDescription": "Nástěnka agentů je právě nedostupná.",
+      "primaryAgent": "Primární agent",
+      "allAgents": "Všichni agenti",
+      "openTranscript": "Otevřít přepis {{agent}}",
+      "fromTo": "Od {{from}} do {{to}}"
     }
   },
   "bootstrap": {

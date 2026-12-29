@@ -2546,6 +2546,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "board": {
+      "title": "Board",
+      "subtitle": "Nachrichten zwischen dem primären Agenten und seinen Hintergrundagenten",
+      "rowUnreadAccessibility": "Board, neue Nachrichten",
+      "hasMore": "Die neuesten {{shown}} Nachrichten werden angezeigt",
+      "loadingTitle": "Agenten-Board wird geladen",
+      "emptyTitle": "Keine Nachrichten auf dem Agenten-Board",
+      "emptyDescription": "Nachrichten zwischen dem primären Agenten und seinen Hintergrundagenten erscheinen hier.",
+      "errorTitle": "Agenten-Board konnte nicht geladen werden",
+      "errorDescription": "Das Agenten-Board ist derzeit nicht verfügbar.",
+      "primaryAgent": "Primärer Agent",
+      "allAgents": "Alle Agenten",
+      "openTranscript": "Protokoll von {{agent}} öffnen",
+      "fromTo": "Von {{from}} bis {{to}}"
     }
   },
   "bootstrap": {

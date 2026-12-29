@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "board": {
+      "title": "Papa",
+      "subtitle": "Ngā karere i waenga i te māngai matua me ōna māngai papamuri",
+      "rowUnreadAccessibility": "Papa, ngā karere hou",
+      "hasMore": "E whakaatu ana i ngā karere {{shown}} hou rawa",
+      "loadingTitle": "Kei te uta i te papa māngai",
+      "emptyTitle": "Kāore he karere o te papa māngai",
+      "emptyDescription": "Ka puta mai ki konei ngā karere i waenga i te māngai matua me ōna māngai papamuri.",
+      "errorTitle": "Kāore i taea te uta i te papa māngai",
+      "errorDescription": "Kāore te papa māngai e wātea ana ināianei.",
+      "primaryAgent": "Māngai matua",
+      "allAgents": "Ngā māngai katoa",
+      "openTranscript": "Whakatuwheratia te tuhinga kōrero o {{agent}}",
+      "fromTo": "Mai i {{from}} ki {{to}}"
     }
   },
   "bootstrap": {

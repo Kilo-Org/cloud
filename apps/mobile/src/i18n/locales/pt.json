@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "board": {
+      "title": "Painel",
+      "subtitle": "Mensagens entre o agente principal e os seus agentes em segundo plano",
+      "rowUnreadAccessibility": "Painel, novas mensagens",
+      "hasMore": "A mostrar as {{shown}} mensagens mais recentes",
+      "loadingTitle": "A carregar o painel do agente",
+      "emptyTitle": "Sem mensagens no painel do agente",
+      "emptyDescription": "As mensagens entre o agente principal e os seus agentes em segundo plano serão apresentadas aqui.",
+      "errorTitle": "Não foi possível carregar o painel do agente",
+      "errorDescription": "O painel do agente está indisponível neste momento.",
+      "primaryAgent": "Agente principal",
+      "allAgents": "Todos os agentes",
+      "openTranscript": "Abrir a transcrição de {{agent}}",
+      "fromTo": "De {{from}} para {{to}}"
     }
   },
   "bootstrap": {

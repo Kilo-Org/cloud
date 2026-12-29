@@ -2581,6 +2581,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "board": {
+      "title": "Tablero",
+      "subtitle": "Mensajes entre el agente principal y sus agentes en segundo plano",
+      "rowUnreadAccessibility": "Tablero, mensajes nuevos",
+      "hasMore": "Mostrando los últimos {{shown}} mensajes",
+      "loadingTitle": "Cargando el tablero de agentes",
+      "emptyTitle": "No hay mensajes en el tablero de agentes",
+      "emptyDescription": "Los mensajes entre el agente principal y sus agentes en segundo plano aparecerán aquí.",
+      "errorTitle": "No se pudo cargar el tablero de agentes",
+      "errorDescription": "El tablero de agentes no está disponible en este momento.",
+      "primaryAgent": "Agente principal",
+      "allAgents": "Todos los agentes",
+      "openTranscript": "Abrir la transcripción de {{agent}}",
+      "fromTo": "De {{from}} a {{to}}"
     }
   },
   "bootstrap": {

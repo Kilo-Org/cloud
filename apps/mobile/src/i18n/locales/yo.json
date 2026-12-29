@@ -3059,6 +3059,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "board": {
+      "title": "Bọ́ọ̀dù",
+      "subtitle": "Àwọn ìfiránṣẹ́ láàárín aṣojú àkọ́kọ́ àti àwọn aṣojú ẹ̀yìn rẹ̀",
+      "rowUnreadAccessibility": "Bọ́ọ̀dù, àwọn ìfiránṣẹ́ tuntun",
+      "hasMore": "Ń fi àwọn ìfiránṣẹ́ {{shown}} tuntun hàn",
+      "loadingTitle": "Ń gbé bọ́ọ̀dù aṣojú wọlé",
+      "emptyTitle": "Kò sí ìfiránṣẹ́ bọ́ọ̀dù aṣojú",
+      "emptyDescription": "Àwọn ìfiránṣẹ́ láàárín aṣojú àkọ́kọ́ àti àwọn aṣojú ẹ̀yìn rẹ̀ yóò farahàn níbí.",
+      "errorTitle": "A kò lè gbé bọ́ọ̀dù aṣojú wọlé",
+      "errorDescription": "Bọ́ọ̀dù aṣojú kò sí lárọ̀ọ́wọ́tó báyìí.",
+      "primaryAgent": "Aṣojú àkọ́kọ́",
+      "allAgents": "Gbogbo aṣojú",
+      "openTranscript": "Ṣí àkọsílẹ̀ {{agent}}",
+      "fromTo": "Láti {{from}} sí {{to}}"
     }
   },
   "bootstrap": {

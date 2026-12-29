@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "board": {
+      "title": "Borð",
+      "subtitle": "Skilaboð milli aðalumboðsmanns og bakgrunnsumboðsmanna hans",
+      "rowUnreadAccessibility": "Borð, ný skilaboð",
+      "hasMore": "Sýnir nýjustu {{shown}} skilaboð",
+      "loadingTitle": "Hleður umboðsmannaborð",
+      "emptyTitle": "Engin skilaboð á umboðsmannaborði",
+      "emptyDescription": "Skilaboð milli aðalumboðsmanns og bakgrunnsumboðsmanna hans birtast hér.",
+      "errorTitle": "Ekki tókst að hlaða umboðsmannaborði",
+      "errorDescription": "Umboðsmannaborðið er ekki tiltækt núna.",
+      "primaryAgent": "Aðalumboðsmaður",
+      "allAgents": "Allir umboðsmenn",
+      "openTranscript": "Opna samtalsferil {{agent}}",
+      "fromTo": "Frá {{from}} til {{to}}"
     }
   },
   "bootstrap": {

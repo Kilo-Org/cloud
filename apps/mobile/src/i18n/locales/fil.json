@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "board": {
+      "title": "Board",
+      "subtitle": "Mga mensahe sa pagitan ng pangunahing agent at ng mga background agent nito",
+      "rowUnreadAccessibility": "Board, may mga bagong mensahe",
+      "hasMore": "Ipinapakita ang pinakabagong {{shown}} mensahe",
+      "loadingTitle": "Nilo-load ang Board ng agent",
+      "emptyTitle": "Walang mensahe sa Board ng agent",
+      "emptyDescription": "Lalabas dito ang mga mensahe sa pagitan ng pangunahing agent at ng mga background agent nito.",
+      "errorTitle": "Hindi ma-load ang Board ng agent",
+      "errorDescription": "Hindi available ang Board ng agent sa ngayon.",
+      "primaryAgent": "Pangunahing agent",
+      "allAgents": "Lahat ng agent",
+      "openTranscript": "Buksan ang tala ng pag-uusap ng {{agent}}",
+      "fromTo": "Mula {{from}} hanggang {{to}}"
     }
   },
   "bootstrap": {

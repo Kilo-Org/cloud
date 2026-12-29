@@ -3291,6 +3291,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "board": {
+      "title": "Clár",
+      "subtitle": "Teachtaireachtaí idir an príomhghníomhaire agus a ghníomhairí cúlra",
+      "rowUnreadAccessibility": "Clár, teachtaireachtaí nua",
+      "hasMore": "Ag taispeáint na {{shown}} teachtaireacht is déanaí",
+      "loadingTitle": "Ag lódáil chláir na ngníomhairí",
+      "emptyTitle": "Níl aon teachtaireachtaí ar chlár na ngníomhairí",
+      "emptyDescription": "Beidh teachtaireachtaí idir an príomhghníomhaire agus a ghníomhairí cúlra le feiceáil anseo.",
+      "errorTitle": "Níorbh fhéidir clár na ngníomhairí a lódáil",
+      "errorDescription": "Níl clár na ngníomhairí ar fáil faoi láthair.",
+      "primaryAgent": "Príomhghníomhaire",
+      "allAgents": "Na gníomhairí go léir",
+      "openTranscript": "Oscail athscríbhinn {{agent}}",
+      "fromTo": "Ó {{from}} go {{to}}"
     }
   },
   "bootstrap": {

@@ -2513,6 +2513,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "board": {
+      "title": "보드",
+      "subtitle": "기본 에이전트와 백그라운드 에이전트 간의 메시지",
+      "rowUnreadAccessibility": "보드, 새 메시지",
+      "hasMore": "최신 {{shown}}개 메시지 표시 중",
+      "loadingTitle": "에이전트 보드 로딩 중",
+      "emptyTitle": "에이전트 보드 메시지가 없습니다",
+      "emptyDescription": "기본 에이전트와 백그라운드 에이전트 간의 메시지가 여기에 표시됩니다.",
+      "errorTitle": "에이전트 보드를 불러올 수 없습니다",
+      "errorDescription": "현재 에이전트 보드를 사용할 수 없습니다.",
+      "primaryAgent": "기본 에이전트",
+      "allAgents": "모든 에이전트",
+      "openTranscript": "{{agent}} 기록 열기",
+      "fromTo": "{{from}}에서 {{to}}로"
     }
   },
   "bootstrap": {

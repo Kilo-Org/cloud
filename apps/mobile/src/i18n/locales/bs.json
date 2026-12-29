@@ -3169,6 +3169,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "board": {
+      "title": "Tabla",
+      "subtitle": "Poruke između primarnog agenta i njegovih agenata u pozadini",
+      "rowUnreadAccessibility": "Tabla, nove poruke",
+      "hasMore": "Prikazano najnovijih {{shown}} poruka",
+      "loadingTitle": "Učitavanje table agenata",
+      "emptyTitle": "Nema poruka na tabli agenata",
+      "emptyDescription": "Poruke između primarnog agenta i njegovih agenata u pozadini pojavit će se ovdje.",
+      "errorTitle": "Nije moguće učitati tablu agenata",
+      "errorDescription": "Tabla agenata trenutno nije dostupna.",
+      "primaryAgent": "Primarni agent",
+      "allAgents": "Svi agenti",
+      "openTranscript": "Otvori transkript za {{agent}}",
+      "fromTo": "Od {{from}} do {{to}}"
     }
   },
   "bootstrap": {

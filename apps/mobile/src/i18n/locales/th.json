@@ -3054,6 +3054,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "board": {
+      "title": "บอร์ด",
+      "subtitle": "ข้อความระหว่างเอเจนต์หลักและเอเจนต์เบื้องหลัง",
+      "rowUnreadAccessibility": "บอร์ด, ข้อความใหม่",
+      "hasMore": "กำลังแสดงข้อความล่าสุด {{shown}} รายการ",
+      "loadingTitle": "กำลังโหลดบอร์ดเอเจนต์",
+      "emptyTitle": "ไม่มีข้อความในบอร์ดเอเจนต์",
+      "emptyDescription": "ข้อความระหว่างเอเจนต์หลักและเอเจนต์เบื้องหลังจะแสดงที่นี่",
+      "errorTitle": "ไม่สามารถโหลดบอร์ดเอเจนต์ได้",
+      "errorDescription": "ขณะนี้บอร์ดเอเจนต์ไม่พร้อมใช้งาน",
+      "primaryAgent": "เอเจนต์หลัก",
+      "allAgents": "เอเจนต์ทั้งหมด",
+      "openTranscript": "เปิดบันทึกการสนทนาของ {{agent}}",
+      "fromTo": "จาก {{from}} ถึง {{to}}"
     }
   },
   "bootstrap": {

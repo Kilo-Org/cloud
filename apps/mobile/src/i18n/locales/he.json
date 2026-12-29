@@ -2581,6 +2581,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "board": {
+      "title": "לוח",
+      "subtitle": "הודעות בין הסוכן הראשי לסוכני הרקע שלו",
+      "rowUnreadAccessibility": "לוח, הודעות חדשות",
+      "hasMore": "מציג את {{shown}} ההודעות האחרונות",
+      "loadingTitle": "טוען את לוח הסוכן",
+      "emptyTitle": "אין הודעות בלוח הסוכן",
+      "emptyDescription": "הודעות בין הסוכן הראשי לסוכני הרקע שלו יופיעו כאן.",
+      "errorTitle": "לא ניתן היה לטעון את לוח הסוכן",
+      "errorDescription": "לוח הסוכן אינו זמין כרגע.",
+      "primaryAgent": "סוכן ראשי",
+      "allAgents": "כל הסוכנים",
+      "openTranscript": "פתיחת תמליל {{agent}}",
+      "fromTo": "מ־{{from}} אל {{to}}"
     }
   },
   "bootstrap": {

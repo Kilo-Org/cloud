@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "board": {
+      "title": "تختهٔ عامل",
+      "subtitle": "پیام‌های میان عامل اصلی و عامل‌های پس‌زمینهٔ آن",
+      "rowUnreadAccessibility": "تختهٔ عامل، پیام‌های جدید",
+      "hasMore": "نمایش آخرین {{shown}} پیام",
+      "loadingTitle": "در حال بارگذاری تختهٔ عامل",
+      "emptyTitle": "پیامی در تختهٔ عامل نیست",
+      "emptyDescription": "پیام‌های میان عامل اصلی و عامل‌های پس‌زمینهٔ آن اینجا نمایش داده می‌شوند.",
+      "errorTitle": "بارگذاری تختهٔ عامل ممکن نشد",
+      "errorDescription": "تختهٔ عامل در حال حاضر در دسترس نیست.",
+      "primaryAgent": "عامل اصلی",
+      "allAgents": "همهٔ عامل‌ها",
+      "openTranscript": "باز کردن متن گفت‌وگوی {{agent}}",
+      "fromTo": "از {{from}} تا {{to}}"
     }
   },
   "bootstrap": {

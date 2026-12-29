@@ -603,6 +603,13 @@ vi.mock('@/components/empty-state', () => ({
   EmptyState: 'EmptyState',
   StateAction: 'StateAction',
 }));
+// The board sheet reaches native bottom-sheet and SVG modules; queue behavior
+// is covered here, while the board surface has its own mounted suite.
+vi.mock('@/components/agents/agent-board-sheet', () => ({
+  AgentBoardRow: 'AgentBoardRow',
+  AgentBoardSheet: 'AgentBoardSheet',
+  agentBoardSheetState: (state: unknown) => state,
+}));
 vi.mock('@/components/query-error', () => ({
   QueryError: 'QueryError',
 }));
@@ -693,6 +700,7 @@ function makeManager() {
       resolvedDeliveryFailures: { value: new Set<string>() },
       supersededInFlightMessageIds: { value: new Set<string>() },
       deliveredFailedPrompt: { value: null },
+      agentBoard: { value: { status: 'inactive' } },
     },
     switchSession: vi.fn(),
     send: vi.fn(),

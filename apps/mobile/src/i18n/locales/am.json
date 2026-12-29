@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "board": {
+      "title": "ሰሌዳ",
+      "subtitle": "በዋናው ወኪል እና በጀርባ ወኪሎቹ መካከል ያሉ መልእክቶች",
+      "rowUnreadAccessibility": "ሰሌዳ፣ አዲስ መልእክቶች",
+      "hasMore": "የመጨረሻዎቹን {{shown}} መልእክቶች በማሳየት ላይ",
+      "loadingTitle": "የወኪል ሰሌዳ በመጫን ላይ",
+      "emptyTitle": "የወኪል ሰሌዳ መልእክቶች የሉም",
+      "emptyDescription": "በዋናው ወኪል እና በጀርባ ወኪሎቹ መካከል ያሉ መልእክቶች እዚህ ይታያሉ።",
+      "errorTitle": "የወኪል ሰሌዳ መጫን አልተቻለም",
+      "errorDescription": "የወኪል ሰሌዳው አሁን አይገኝም።",
+      "primaryAgent": "ዋና ወኪል",
+      "allAgents": "ሁሉም ወኪሎች",
+      "openTranscript": "የ{{agent}} ግልባጭ ይክፈቱ",
+      "fromTo": "ከ{{from}} ወደ {{to}}"
     }
   },
   "bootstrap": {

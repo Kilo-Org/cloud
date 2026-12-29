@@ -2686,6 +2686,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "board": {
+      "title": "اللوحة",
+      "subtitle": "الرسائل بين الوكيل الأساسي ووكلائه في الخلفية",
+      "rowUnreadAccessibility": "اللوحة، رسائل جديدة",
+      "hasMore": "عرض أحدث {{shown}} من الرسائل",
+      "loadingTitle": "جارٍ تحميل لوحة الوكلاء",
+      "emptyTitle": "لا توجد رسائل في لوحة الوكلاء",
+      "emptyDescription": "ستظهر هنا الرسائل بين الوكيل الأساسي ووكلائه في الخلفية.",
+      "errorTitle": "تعذّر تحميل لوحة الوكلاء",
+      "errorDescription": "لوحة الوكلاء غير متاحة الآن.",
+      "primaryAgent": "الوكيل الأساسي",
+      "allAgents": "كل الوكلاء",
+      "openTranscript": "فتح سجل محادثة {{agent}}",
+      "fromTo": "من {{from}} إلى {{to}}"
     }
   },
   "bootstrap": {

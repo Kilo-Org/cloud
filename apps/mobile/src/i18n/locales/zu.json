@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "board": {
+      "title": "Ibhodi",
+      "subtitle": "Imilayezo phakathi kwe-ejenti eyinhloko kanye nama-ejenti ayo angemuva",
+      "rowUnreadAccessibility": "Ibhodi, imilayezo emisha",
+      "hasMore": "Kuboniswa imilayezo yamuva engu-{{shown}}",
+      "loadingTitle": "Ibhodi le-ejenti liyalayishwa",
+      "emptyTitle": "Ayikho imilayezo yebhodi le-ejenti",
+      "emptyDescription": "Imilayezo phakathi kwe-ejenti eyinhloko kanye nama-ejenti ayo angemuva izovela lapha.",
+      "errorTitle": "Asikwazanga ukulayisha ibhodi le-ejenti",
+      "errorDescription": "Ibhodi le-ejenti alitholakali njengamanje.",
+      "primaryAgent": "I-ejenti eyinhloko",
+      "allAgents": "Wonke ama-ejenti",
+      "openTranscript": "Vula umbhalo ka-{{agent}}",
+      "fromTo": "Kusuka ku-{{from}} kuya ku-{{to}}"
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "board": {
+      "title": "Tabilao",
+      "subtitle": "Hafatra eo amin'ny mpiasa voalohany sy ny mpiasa ao ambadiny",
+      "rowUnreadAccessibility": "Tabilao, hafatra vaovao",
+      "hasMore": "Mampiseho ny hafatra {{shown}} farany",
+      "loadingTitle": "Eo am-pakana ny tabilaon'ny mpiasa",
+      "emptyTitle": "Tsy misy hafatra ao amin'ny tabilaon'ny mpiasa",
+      "emptyDescription": "Hiseho eto ny hafatra eo amin'ny mpiasa voalohany sy ny mpiasa ao ambadiny.",
+      "errorTitle": "Tsy voaray ny tabilaon'ny mpiasa",
+      "errorDescription": "Tsy azo ampiasaina izao ny tabilaon'ny mpiasa.",
+      "primaryAgent": "Mpiasa voalohany",
+      "allAgents": "Mpiasa rehetra",
+      "openTranscript": "Sokafy ny rakitsoratry ny {{agent}}",
+      "fromTo": "Avy amin'ny {{from}} ka hatramin'ny {{to}}"
     }
   },
   "bootstrap": {

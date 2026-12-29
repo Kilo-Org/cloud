@@ -3169,6 +3169,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "board": {
+      "title": "Panou",
+      "subtitle": "Mesaje între agentul principal și agenții săi de fundal",
+      "rowUnreadAccessibility": "Panou, mesaje noi",
+      "hasMore": "Se afișează cele mai recente {{shown}} mesaje",
+      "loadingTitle": "Se încarcă panoul agentului",
+      "emptyTitle": "Niciun mesaj în panoul agentului",
+      "emptyDescription": "Mesajele dintre agentul principal și agenții săi de fundal vor apărea aici.",
+      "errorTitle": "Nu s-a putut încărca panoul agentului",
+      "errorDescription": "Panoul agentului nu este disponibil momentan.",
+      "primaryAgent": "Agent principal",
+      "allAgents": "Toți agenții",
+      "openTranscript": "Deschide transcrierea {{agent}}",
+      "fromTo": "De la {{from}} la {{to}}"
     }
   },
   "bootstrap": {

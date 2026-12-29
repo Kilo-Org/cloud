@@ -84,6 +84,7 @@ const getSessionQuery = vi.fn();
 const getWithRuntimeStateQuery = vi.fn();
 const getSessionMessagesPageQuery = vi.fn();
 const getCloudSessionQuery = vi.fn();
+const getAgentBoardQuery = vi.fn();
 const getCloudSessionMessagesPageQuery = vi.fn();
 const getOrganizationCloudSessionQuery = vi.fn();
 const getOrganizationCloudSessionMessagesPageQuery = vi.fn();
@@ -101,6 +102,7 @@ vi.mock('@/lib/trpc', () => ({
     },
     cloudAgentNext: {
       getSession: { query: getCloudSessionQuery },
+      getAgentBoard: { query: getAgentBoardQuery },
       getSessionMessagesPage: { query: getCloudSessionMessagesPageQuery },
       getAttachmentDownloadUrl: { mutate },
       prepareSession: { mutate: prepareSessionMutate },
@@ -810,6 +812,69 @@ describe('createMobileAgentSessionManager onSendFailed', () => {
     config.onSendFailed?.('hello', 'Insufficient credits: $1 minimum required', error);
 
     expect(vi.mocked(sonnerToast.error)).not.toHaveBeenCalled();
+  });
+});
+
+describe('createMobileAgentSessionManager api.getAgentBoard', () => {
+  beforeEach(() => {
+    configHolder.current = null;
+    getAgentBoardQuery.mockReset();
+    getSessionQuery.mockReset();
+    mockCreateSessionManager.mockClear();
+  });
+
+  function setup(organizationId?: string): SessionManagerConfig {
+    const options = {
+      store: {},
+      userWebConnection: {},
+      ...(organizationId ? { organizationId } : {}),
+    };
+    createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (config === null) {
+      throw new Error('createSessionManager did not capture a config');
+    }
+    return config;
+  }
+
+  it('reads the personal board with the caller signal', async () => {
+    const config = setup();
+    getAgentBoardQuery.mockResolvedValueOnce(null);
+    const controller = new AbortController();
+    const getAgentBoard = config.api.getAgentBoard;
+    if (!getAgentBoard) {
+      throw new Error('expected getAgentBoard api');
+    }
+    await expect(
+      getAgentBoard({ sessionId: 'agent_1' as never, signal: controller.signal })
+    ).resolves.toBeNull();
+    expect(getAgentBoardQuery).toHaveBeenCalledWith(
+      { cloudAgentSessionId: 'agent_1' },
+      { signal: controller.signal }
+    );
+  });
+
+  it('skips the board request for organization sessions, including late discovery', async () => {
+    const explicit = setup(ORGANIZATION_ID);
+    const explicitBoard = explicit.api.getAgentBoard;
+    if (!explicitBoard) {
+      throw new Error('expected getAgentBoard api');
+    }
+    await expect(explicitBoard({ sessionId: 'agent_1' as never })).resolves.toBeNull();
+
+    getSessionQuery.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      cloud_agent_session_id: 'agent_1',
+      organization_id: ORGANIZATION_ID,
+    });
+    const discovered = setup();
+    await discovered.resolveSession(SESSION_ID);
+    const discoveredBoard = discovered.api.getAgentBoard;
+    if (!discoveredBoard) {
+      throw new Error('expected getAgentBoard api');
+    }
+    await expect(discoveredBoard({ sessionId: 'agent_1' as never })).resolves.toBeNull();
+    expect(getAgentBoardQuery).not.toHaveBeenCalled();
   });
 });
 

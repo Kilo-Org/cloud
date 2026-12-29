@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "board": {
+      "title": "Boordii",
+      "subtitle": "Ergaawwan gidduu ageentii ijoo fi ageentiiwwan duubaa isaa",
+      "rowUnreadAccessibility": "Boordii, ergaawwan haaraa",
+      "hasMore": "Ergaawwan dhiyoo {{shown}} agarsiisaa jira",
+      "loadingTitle": "Boordii ageentii fe'aa jira",
+      "emptyTitle": "Ergaawwan boordii ageentii hin jiru",
+      "emptyDescription": "Ergaawwan gidduu ageentii ijoo fi ageentiiwwan duubaa isaa asitti mul'atu.",
+      "errorTitle": "Boordii ageentii fe'uu hin danda'amne",
+      "errorDescription": "Boordiin ageentii yeroo ammaa hin argamu.",
+      "primaryAgent": "Ageentii ijoo",
+      "allAgents": "Ageentiiwwan hunda",
+      "openTranscript": "Galmee {{agent}} bani",
+      "fromTo": "Irraa {{from}} hanga {{to}}"
     }
   },
   "bootstrap": {

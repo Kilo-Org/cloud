@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ප්‍රතිඵලය කෙටි කරන ලදී."
+    },
+    "board": {
+      "title": "පුවරුව",
+      "subtitle": "ප්‍රධාන නියෝජිතයා සහ එහි පසුබිම් නියෝජිතයන් අතර පණිවිඩ",
+      "rowUnreadAccessibility": "පුවරුව, නව පණිවිඩ",
+      "hasMore": "නවතම පණිවිඩ {{shown}}ක් පෙන්වමින්",
+      "loadingTitle": "නියෝජිත පුවරුව පූරණය කරමින්",
+      "emptyTitle": "නියෝජිත පුවරුවේ පණිවිඩ නැත",
+      "emptyDescription": "ප්‍රධාන නියෝජිතයා සහ එහි පසුබිම් නියෝජිතයන් අතර පණිවිඩ මෙහි දිස්වනු ඇත.",
+      "errorTitle": "නියෝජිත පුවරුව පූරණය කළ නොහැකි විය",
+      "errorDescription": "නියෝජිත පුවරුව දැනට ලබා ගත නොහැක.",
+      "primaryAgent": "ප්‍රධාන නියෝජිතයා",
+      "allAgents": "සියලුම නියෝජිතයන්",
+      "openTranscript": "{{agent}} සංවාද පිටපත විවෘත කරන්න",
+      "fromTo": "{{from}} සිට {{to}} දක්වා"
     }
   },
   "bootstrap": {

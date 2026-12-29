@@ -2616,6 +2616,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "board": {
+      "title": "Доска",
+      "subtitle": "Сообщения между основным агентом и его фоновыми агентами",
+      "rowUnreadAccessibility": "Доска, новые сообщения",
+      "hasMore": "Показаны последние {{shown}} сообщений",
+      "loadingTitle": "Загрузка доски агентов",
+      "emptyTitle": "Нет сообщений на доске агентов",
+      "emptyDescription": "Здесь будут появляться сообщения между основным агентом и его фоновыми агентами.",
+      "errorTitle": "Не удалось загрузить доску агентов",
+      "errorDescription": "Доска агентов сейчас недоступна.",
+      "primaryAgent": "Основной агент",
+      "allAgents": "Все агенты",
+      "openTranscript": "Открыть переписку {{agent}}",
+      "fromTo": "От {{from}} к {{to}}"
     }
   },
   "bootstrap": {

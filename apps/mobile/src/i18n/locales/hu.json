@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "board": {
+      "title": "Ügynöktábla",
+      "subtitle": "Üzenetek az elsődleges ügynök és háttérügynökei között",
+      "rowUnreadAccessibility": "Ügynöktábla, új üzenetek",
+      "hasMore": "A legutóbbi {{shown}} üzenet megjelenítve",
+      "loadingTitle": "Ügynöktábla betöltése",
+      "emptyTitle": "Nincs üzenet az ügynöktáblán",
+      "emptyDescription": "Az elsődleges ügynök és háttérügynökei közötti üzenetek itt jelennek meg.",
+      "errorTitle": "Nem sikerült betölteni az ügynöktáblát",
+      "errorDescription": "Az ügynöktábla jelenleg nem érhető el.",
+      "primaryAgent": "Elsődleges ügynök",
+      "allAgents": "Minden ügynök",
+      "openTranscript": "{{agent}} átiratának megnyitása",
+      "fromTo": "Küldő: {{from}}, címzett: {{to}}"
     }
   },
   "bootstrap": {

@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "board": {
+      "title": "Nástenka",
+      "subtitle": "Správy medzi hlavným agentom a jeho agentmi na pozadí",
+      "rowUnreadAccessibility": "Nástenka, nové správy",
+      "hasMore": "Zobrazuje sa posledných {{shown}} správ",
+      "loadingTitle": "Načítava sa nástenka agenta",
+      "emptyTitle": "Žiadne správy na nástenke agenta",
+      "emptyDescription": "Tu sa zobrazia správy medzi hlavným agentom a jeho agentmi na pozadí.",
+      "errorTitle": "Nástenku agenta sa nepodarilo načítať",
+      "errorDescription": "Nástenka agenta je momentálne nedostupná.",
+      "primaryAgent": "Hlavný agent",
+      "allAgents": "Všetci agenti",
+      "openTranscript": "Otvoriť prepis {{agent}}",
+      "fromTo": "Od {{from}} pre {{to}}"
     }
   },
   "bootstrap": {

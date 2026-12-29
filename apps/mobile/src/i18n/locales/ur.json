@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "board": {
+      "title": "بورڈ",
+      "subtitle": "بنیادی ایجنٹ اور اس کے پس منظر کے ایجنٹس کے درمیان پیغامات",
+      "rowUnreadAccessibility": "بورڈ، نئے پیغامات",
+      "hasMore": "تازہ ترین {{shown}} پیغامات دکھائے جا رہے ہیں",
+      "loadingTitle": "ایجنٹ بورڈ لوڈ ہو رہا ہے",
+      "emptyTitle": "ایجنٹ بورڈ پر کوئی پیغام نہیں",
+      "emptyDescription": "بنیادی ایجنٹ اور اس کے پس منظر کے ایجنٹس کے درمیان پیغامات یہاں ظاہر ہوں گے۔",
+      "errorTitle": "ایجنٹ بورڈ لوڈ نہیں ہو سکا",
+      "errorDescription": "ایجنٹ بورڈ اس وقت دستیاب نہیں ہے۔",
+      "primaryAgent": "بنیادی ایجنٹ",
+      "allAgents": "تمام ایجنٹس",
+      "openTranscript": "{{agent}} کی گفتگو کا متن کھولیں",
+      "fromTo": "{{from}} سے {{to}} تک"
     }
   },
   "bootstrap": {

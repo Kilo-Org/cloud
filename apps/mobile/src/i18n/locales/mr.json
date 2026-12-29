@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "board": {
+      "title": "बोर्ड",
+      "subtitle": "प्राथमिक एजंट आणि त्याच्या पार्श्वभूमीतील एजंट्समधील संदेश",
+      "rowUnreadAccessibility": "बोर्ड, नवीन संदेश",
+      "hasMore": "नवीनतम {{shown}} संदेश दाखवत आहे",
+      "loadingTitle": "एजंट बोर्ड लोड होत आहे",
+      "emptyTitle": "एजंट बोर्डवर संदेश नाहीत",
+      "emptyDescription": "प्राथमिक एजंट आणि त्याच्या पार्श्वभूमीतील एजंट्समधील संदेश येथे दिसतील.",
+      "errorTitle": "एजंट बोर्ड लोड करता आले नाही",
+      "errorDescription": "एजंट बोर्ड सध्या उपलब्ध नाही.",
+      "primaryAgent": "प्राथमिक एजंट",
+      "allAgents": "सर्व एजंट्स",
+      "openTranscript": "{{agent}} ट्रान्सक्रिप्ट उघडा",
+      "fromTo": "{{from}} पासून {{to}} पर्यंत"
     }
   },
   "bootstrap": {

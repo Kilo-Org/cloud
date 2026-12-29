@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "board": {
+      "title": "Tabela",
+      "subtitle": "Mesazhet midis agjentit kryesor dhe agjentëve të tij në sfond",
+      "rowUnreadAccessibility": "Tabela, mesazhe të reja",
+      "hasMore": "Duke shfaqur {{shown}} mesazhet më të reja",
+      "loadingTitle": "Duke ngarkuar tabelën e agjentëve",
+      "emptyTitle": "Nuk ka mesazhe në tabelën e agjentëve",
+      "emptyDescription": "Mesazhet midis agjentit kryesor dhe agjentëve të tij në sfond do të shfaqen këtu.",
+      "errorTitle": "Nuk u ngarkua tabela e agjentëve",
+      "errorDescription": "Tabela e agjentëve nuk është e disponueshme për momentin.",
+      "primaryAgent": "Agjenti kryesor",
+      "allAgents": "Të gjithë agjentët",
+      "openTranscript": "Hap transkriptin e {{agent}}",
+      "fromTo": "Nga {{from}} te {{to}}"
     }
   },
   "bootstrap": {

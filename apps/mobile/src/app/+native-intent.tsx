@@ -153,6 +153,20 @@ export function redirectSystemPath({
     if (/(?:^|\/)dev\/button-label-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/button-label-fixture';
     }
+    // Dev-only agent board states (`kiloapp:///dev/agent-board-fixture?state=happy`
+    // or `.../agent-board-fixture/<state>`): the fixture renders each fixed state.
+    const agentBoardFixture =
+      /(?:^|\/)dev\/agent-board-fixture(?:\/(loading|empty|error|unread|happy))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (agentBoardFixture) {
+      const state = agentBoardFixture[1];
+      const query = agentBoardFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/agent-board-fixture?state=${state}`;
+      }
+      return `/(auth)/agent-board-fixture${query ? `?${query}` : ''}`;
+    }
     // The fixture reads `lang` and `rows` from the query, so it forwards them:
     // a Hindi inspection is the default and another catalog is one link away.
     const sessionRowFixture = /(?:^|\/)dev\/session-row-fixture\/?(\?.*)?$/.exec(path);

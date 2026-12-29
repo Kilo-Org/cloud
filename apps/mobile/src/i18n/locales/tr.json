@@ -2546,6 +2546,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "board": {
+      "title": "Pano",
+      "subtitle": "Birincil ajan ile arka plan ajanları arasındaki mesajlar",
+      "rowUnreadAccessibility": "Pano, yeni mesajlar",
+      "hasMore": "En son {{shown}} mesaj gösteriliyor",
+      "loadingTitle": "Ajan panosu yükleniyor",
+      "emptyTitle": "Ajan panosu mesajı yok",
+      "emptyDescription": "Birincil ajan ile arka plan ajanları arasındaki mesajlar burada görünecek.",
+      "errorTitle": "Ajan panosu yüklenemedi",
+      "errorDescription": "Ajan panosu şu anda kullanılamıyor.",
+      "primaryAgent": "Birincil ajan",
+      "allAgents": "Tüm ajanlar",
+      "openTranscript": "{{agent}} dökümünü aç",
+      "fromTo": "{{from}} → {{to}}"
     }
   },
   "bootstrap": {

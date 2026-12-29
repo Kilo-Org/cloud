@@ -2546,6 +2546,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "board": {
+      "title": "Bord",
+      "subtitle": "Berichten tussen de primaire agent en zijn achtergrondagents",
+      "rowUnreadAccessibility": "Bord, nieuwe berichten",
+      "hasMore": "Nieuwste {{shown}} berichten worden getoond",
+      "loadingTitle": "Agentbord wordt geladen",
+      "emptyTitle": "Geen berichten op het agentbord",
+      "emptyDescription": "Berichten tussen de primaire agent en zijn achtergrondagents verschijnen hier.",
+      "errorTitle": "Het agentbord kon niet worden geladen",
+      "errorDescription": "Het agentbord is momenteel niet beschikbaar.",
+      "primaryAgent": "Primaire agent",
+      "allAgents": "Alle agents",
+      "openTranscript": "Gespreksverloop van {{agent}} openen",
+      "fromTo": "Van {{from}} naar {{to}}"
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "board": {
+      "title": "Doska",
+      "subtitle": "Asosiy agent va uning fon agentlari o'rtasidagi xabarlar",
+      "rowUnreadAccessibility": "Doska, yangi xabarlar",
+      "hasMore": "Eng so'nggi {{shown}} ta xabar ko'rsatilmoqda",
+      "loadingTitle": "Agent doskasi yuklanmoqda",
+      "emptyTitle": "Agent doskasida xabarlar yo'q",
+      "emptyDescription": "Asosiy agent va uning fon agentlari o'rtasidagi xabarlar shu yerda paydo bo'ladi.",
+      "errorTitle": "Agent doskasini yuklab bo'lmadi",
+      "errorDescription": "Agent doskasi hozir mavjud emas.",
+      "primaryAgent": "Asosiy agent",
+      "allAgents": "Barcha agentlar",
+      "openTranscript": "{{agent}} transkriptini ochish",
+      "fromTo": "{{from}} dan {{to}} ga"
     }
   },
   "bootstrap": {

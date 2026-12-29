@@ -3169,6 +3169,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "board": {
+      "title": "Tāfele",
+      "subtitle": "Ziņojumi starp galveno aģentu un tā fona aģentiem",
+      "rowUnreadAccessibility": "Tāfele, jauni ziņojumi",
+      "hasMore": "Tiek rādīti jaunākie {{shown}} ziņojumi",
+      "loadingTitle": "Ielādē aģentu tāfeli",
+      "emptyTitle": "Nav aģentu tāfeles ziņojumu",
+      "emptyDescription": "Šeit parādīsies ziņojumi starp galveno aģentu un tā fona aģentiem.",
+      "errorTitle": "Neizdevās ielādēt aģentu tāfeli",
+      "errorDescription": "Aģentu tāfele šobrīd nav pieejama.",
+      "primaryAgent": "Galvenais aģents",
+      "allAgents": "Visi aģenti",
+      "openTranscript": "Atvērt {{agent}} saraksti",
+      "fromTo": "No {{from}} līdz {{to}}"
     }
   },
   "bootstrap": {

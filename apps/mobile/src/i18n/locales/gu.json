@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "પરિણામ કાપી નાખવામાં આવ્યું."
+    },
+    "board": {
+      "title": "બોર્ડ",
+      "subtitle": "મુખ્ય એજન્ટ અને તેના પૃષ્ઠભૂમિ એજન્ટો વચ્ચેના સંદેશા",
+      "rowUnreadAccessibility": "બોર્ડ, નવા સંદેશા",
+      "hasMore": "તાજેતરના {{shown}} સંદેશા દર્શાવ્યા છે",
+      "loadingTitle": "એજન્ટ બોર્ડ લોડ થઈ રહ્યું છે",
+      "emptyTitle": "એજન્ટ બોર્ડમાં કોઈ સંદેશા નથી",
+      "emptyDescription": "મુખ્ય એજન્ટ અને તેના પૃષ્ઠભૂમિ એજન્ટો વચ્ચેના સંદેશા અહીં દેખાશે.",
+      "errorTitle": "એજન્ટ બોર્ડ લોડ કરી શકાયું નહીં",
+      "errorDescription": "એજન્ટ બોર્ડ હાલ ઉપલબ્ધ નથી.",
+      "primaryAgent": "મુખ્ય એજન્ટ",
+      "allAgents": "બધા એજન્ટો",
+      "openTranscript": "{{agent}}નું ટ્રાન્સક્રિપ્ટ ખોલો",
+      "fromTo": "{{from}}થી {{to}} સુધી"
     }
   },
   "bootstrap": {

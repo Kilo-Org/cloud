@@ -2546,6 +2546,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "board": {
+      "title": "Bảng",
+      "subtitle": "Tin nhắn giữa agent chính và các agent nền của nó",
+      "rowUnreadAccessibility": "Bảng, tin nhắn mới",
+      "hasMore": "Đang hiển thị {{shown}} tin nhắn mới nhất",
+      "loadingTitle": "Đang tải bảng agent",
+      "emptyTitle": "Không có tin nhắn trên bảng agent",
+      "emptyDescription": "Tin nhắn giữa agent chính và các agent nền của nó sẽ xuất hiện tại đây.",
+      "errorTitle": "Không thể tải bảng agent",
+      "errorDescription": "Bảng agent hiện không khả dụng.",
+      "primaryAgent": "Agent chính",
+      "allAgents": "Tất cả agent",
+      "openTranscript": "Mở bản ghi của {{agent}}",
+      "fromTo": "Từ {{from}} đến {{to}}"
     }
   },
   "bootstrap": {

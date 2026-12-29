@@ -2513,6 +2513,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "board": {
+      "title": "ボード",
+      "subtitle": "プライマリエージェントとバックグラウンドエージェント間のメッセージ",
+      "rowUnreadAccessibility": "ボード、新着メッセージ",
+      "hasMore": "最新{{shown}}件のメッセージを表示",
+      "loadingTitle": "エージェントボードを読み込み中",
+      "emptyTitle": "エージェントボードのメッセージはありません",
+      "emptyDescription": "プライマリエージェントとバックグラウンドエージェント間のメッセージがここに表示されます。",
+      "errorTitle": "エージェントボードを読み込めませんでした",
+      "errorDescription": "エージェントボードは現在利用できません。",
+      "primaryAgent": "プライマリエージェント",
+      "allAgents": "すべてのエージェント",
+      "openTranscript": "{{agent}}の会話履歴を開く",
+      "fromTo": "{{from}}から{{to}}まで"
     }
   },
   "bootstrap": {

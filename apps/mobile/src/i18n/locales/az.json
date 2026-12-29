@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "board": {
+      "title": "Lövhə",
+      "subtitle": "Əsas agentlə onun arxa plan agentləri arasındakı mesajlar",
+      "rowUnreadAccessibility": "Lövhə, yeni mesajlar",
+      "hasMore": "Ən son {{shown}} mesaj göstərilir",
+      "loadingTitle": "Agent lövhəsi yüklənir",
+      "emptyTitle": "Agent lövhəsində mesaj yoxdur",
+      "emptyDescription": "Əsas agentlə onun arxa plan agentləri arasındakı mesajlar burada görünəcək.",
+      "errorTitle": "Agent lövhəsini yükləmək mümkün olmadı",
+      "errorDescription": "Agent lövhəsi hazırda əlçatan deyil.",
+      "primaryAgent": "Əsas agent",
+      "allAgents": "Bütün agentlər",
+      "openTranscript": "{{agent}} transkriptini aç",
+      "fromTo": "{{from}} → {{to}}"
     }
   },
   "bootstrap": {

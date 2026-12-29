@@ -3291,6 +3291,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "board": {
+      "title": "Bord",
+      "subtitle": "Messaġġi bejn l-aġent primarju u l-aġenti tiegħu fl-isfond",
+      "rowUnreadAccessibility": "Bord, messaġġi ġodda",
+      "hasMore": "Qed jintwerew l-aħħar {{shown}} messaġġi",
+      "loadingTitle": "Qed jitgħabba l-bord tal-aġent",
+      "emptyTitle": "L-ebda messaġġi fuq il-bord tal-aġent",
+      "emptyDescription": "Il-messaġġi bejn l-aġent primarju u l-aġenti tiegħu fl-isfond se jidhru hawn.",
+      "errorTitle": "Ma setax jitgħabba l-bord tal-aġent",
+      "errorDescription": "Il-bord tal-aġent mhux disponibbli bħalissa.",
+      "primaryAgent": "Aġent primarju",
+      "allAgents": "L-aġenti kollha",
+      "openTranscript": "Iftaħ it-traskrizzjoni ta' {{agent}}",
+      "fromTo": "Minn {{from}} għal {{to}}"
     }
   },
   "bootstrap": {

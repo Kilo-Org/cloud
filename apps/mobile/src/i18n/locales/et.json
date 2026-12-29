@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "board": {
+      "title": "Tahvel",
+      "subtitle": "Sõnumid peamise agendi ja tema taustaagentide vahel",
+      "rowUnreadAccessibility": "Tahvel, uued sõnumid",
+      "hasMore": "Kuvatakse {{shown}} uusimat sõnumit",
+      "loadingTitle": "Agentide tahvli laadimine",
+      "emptyTitle": "Agentide tahvlil pole sõnumeid",
+      "emptyDescription": "Siia ilmuvad peamise agendi ja tema taustaagentide vahelised sõnumid.",
+      "errorTitle": "Agentide tahvlit ei õnnestunud laadida",
+      "errorDescription": "Agentide tahvel pole praegu saadaval.",
+      "primaryAgent": "Peamine agent",
+      "allAgents": "Kõik agendid",
+      "openTranscript": "Ava {{agent}} vestlusajalugu",
+      "fromTo": "Kellelt {{from}} kellele {{to}}"
     }
   },
   "bootstrap": {

@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "board": {
+      "title": "Lenta",
+      "subtitle": "Pagrindinio agento ir jo foninių agentų žinutės",
+      "rowUnreadAccessibility": "Lenta, naujų žinučių",
+      "hasMore": "Rodomos naujausios {{shown}} žinutės",
+      "loadingTitle": "Įkeliama agentų lenta",
+      "emptyTitle": "Agentų lentoje nėra žinučių",
+      "emptyDescription": "Čia bus rodomos pagrindinio agento ir jo foninių agentų žinutės.",
+      "errorTitle": "Nepavyko įkelti agentų lentos",
+      "errorDescription": "Agentų lenta šiuo metu nepasiekiama.",
+      "primaryAgent": "Pagrindinis agentas",
+      "allAgents": "Visi agentai",
+      "openTranscript": "Atidaryti {{agent}} pokalbio išrašą",
+      "fromTo": "Nuo {{from}} iki {{to}}"
     }
   },
   "bootstrap": {

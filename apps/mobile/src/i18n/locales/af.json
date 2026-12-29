@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "board": {
+      "title": "Bord",
+      "subtitle": "Boodskappe tussen die primêre agent en sy agtergrondagente",
+      "rowUnreadAccessibility": "Bord, nuwe boodskappe",
+      "hasMore": "Wys die nuutste {{shown}} boodskappe",
+      "loadingTitle": "Agentbord word gelaai",
+      "emptyTitle": "Geen agentbordboodskappe nie",
+      "emptyDescription": "Boodskappe tussen die primêre agent en sy agtergrondagente sal hier verskyn.",
+      "errorTitle": "Kon nie die agentbord laai nie",
+      "errorDescription": "Die agentbord is tans nie beskikbaar nie.",
+      "primaryAgent": "Primêre agent",
+      "allAgents": "Alle agente",
+      "openTranscript": "Maak {{agent}}-transkripsie oop",
+      "fromTo": "Van {{from}} tot {{to}}"
     }
   },
   "bootstrap": {

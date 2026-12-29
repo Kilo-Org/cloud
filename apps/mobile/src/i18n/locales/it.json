@@ -2547,6 +2547,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Risultato troncato."
+    },
+    "board": {
+      "title": "Bacheca",
+      "subtitle": "Messaggi tra l'agente principale e i suoi agenti in background",
+      "rowUnreadAccessibility": "Bacheca, nuovi messaggi",
+      "hasMore": "Visualizzati gli ultimi {{shown}} messaggi",
+      "loadingTitle": "Caricamento della bacheca degli agenti",
+      "emptyTitle": "Nessun messaggio nella bacheca degli agenti",
+      "emptyDescription": "I messaggi tra l'agente principale e i suoi agenti in background appariranno qui.",
+      "errorTitle": "Impossibile caricare la bacheca degli agenti",
+      "errorDescription": "La bacheca degli agenti non è disponibile al momento.",
+      "primaryAgent": "Agente principale",
+      "allAgents": "Tutti gli agenti",
+      "openTranscript": "Apri la trascrizione di {{agent}}",
+      "fromTo": "Da {{from}} a {{to}}"
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ফলাফল সংক্ষিপ্ত করা হয়েছে।"
+    },
+    "board": {
+      "title": "বোর্ড",
+      "subtitle": "প্রধান এজেন্ট ও এর ব্যাকগ্রাউন্ড এজেন্টদের মধ্যে বার্তা",
+      "rowUnreadAccessibility": "বোর্ড, নতুন বার্তা",
+      "hasMore": "সর্বশেষ {{shown}}টি বার্তা দেখানো হচ্ছে",
+      "loadingTitle": "এজেন্ট বোর্ড লোড হচ্ছে",
+      "emptyTitle": "এজেন্ট বোর্ডে কোনো বার্তা নেই",
+      "emptyDescription": "প্রধান এজেন্ট ও এর ব্যাকগ্রাউন্ড এজেন্টদের মধ্যে বার্তা এখানে দেখা যাবে।",
+      "errorTitle": "এজেন্ট বোর্ড লোড করা যায়নি",
+      "errorDescription": "এজেন্ট বোর্ডটি এখন উপলভ্য নয়।",
+      "primaryAgent": "প্রধান এজেন্ট",
+      "allAgents": "সব এজেন্ট",
+      "openTranscript": "{{agent}}-এর ট্রান্সক্রিপ্ট খুলুন",
+      "fromTo": "{{from}} থেকে {{to}}"
     }
   },
   "bootstrap": {

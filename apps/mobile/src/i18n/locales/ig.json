@@ -3056,6 +3056,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "board": {
+      "title": "Bọọdụ",
+      "subtitle": "Ozi n'etiti onye nnọchiteanya bụ isi na ndị nnọchiteanya ya nọ n'azụ",
+      "rowUnreadAccessibility": "Bọọdụ, ozi ọhụrụ",
+      "hasMore": "Na-egosi ozi {{shown}} kacha ọhụrụ",
+      "loadingTitle": "Na-ebudata bọọdụ onye nnọchiteanya",
+      "emptyTitle": "Enweghị ozi bọọdụ onye nnọchiteanya",
+      "emptyDescription": "Ozi n'etiti onye nnọchiteanya bụ isi na ndị nnọchiteanya ya nọ n'azụ ga-apụta ebe a.",
+      "errorTitle": "Enweghị ike ibudata bọọdụ onye nnọchiteanya",
+      "errorDescription": "Bọọdụ onye nnọchiteanya adịghị ugbu a.",
+      "primaryAgent": "Onye nnọchiteanya bụ isi",
+      "allAgents": "Ndị nnọchiteanya niile",
+      "openTranscript": "Mepee ndekọ {{agent}}",
+      "fromTo": "Site na {{from}} ruo {{to}}"
     }
   },
   "bootstrap": {

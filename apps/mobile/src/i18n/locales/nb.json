@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er avkortet."
+    },
+    "board": {
+      "title": "Tavle",
+      "subtitle": "Meldinger mellom hovedagenten og dens bakgrunnsagenter",
+      "rowUnreadAccessibility": "Tavle, nye meldinger",
+      "hasMore": "Viser de siste {{shown}} meldingene",
+      "loadingTitle": "Laster inn agenttavlen",
+      "emptyTitle": "Ingen meldinger på agenttavlen",
+      "emptyDescription": "Meldinger mellom hovedagenten og dens bakgrunnsagenter vises her.",
+      "errorTitle": "Kunne ikke laste inn agenttavlen",
+      "errorDescription": "Agenttavlen er utilgjengelig akkurat nå.",
+      "primaryAgent": "Hovedagent",
+      "allAgents": "Alle agenter",
+      "openTranscript": "Åpne samtaleloggen for {{agent}}",
+      "fromTo": "Fra {{from}} til {{to}}"
     }
   },
   "bootstrap": {

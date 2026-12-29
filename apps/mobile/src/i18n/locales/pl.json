@@ -2616,6 +2616,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "board": {
+      "title": "Tablica",
+      "subtitle": "Wiadomości między agentem głównym a jego agentami w tle",
+      "rowUnreadAccessibility": "Tablica, nowe wiadomości",
+      "hasMore": "Wyświetlanie najnowszych wiadomości ({{shown}})",
+      "loadingTitle": "Wczytywanie tablicy agenta",
+      "emptyTitle": "Brak wiadomości na tablicy agenta",
+      "emptyDescription": "Tutaj pojawią się wiadomości między agentem głównym a jego agentami w tle.",
+      "errorTitle": "Nie udało się wczytać tablicy agenta",
+      "errorDescription": "Tablica agenta jest teraz niedostępna.",
+      "primaryAgent": "Agent główny",
+      "allAgents": "Wszyscy agenci",
+      "openTranscript": "Otwórz zapis {{agent}}",
+      "fromTo": "Od {{from}} do {{to}}"
     }
   },
   "bootstrap": {

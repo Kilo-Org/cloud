@@ -3169,6 +3169,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "board": {
+      "title": "Ploča",
+      "subtitle": "Poruke između glavnog agenta i njegovih pozadinskih agenata",
+      "rowUnreadAccessibility": "Ploča, nove poruke",
+      "hasMore": "Prikazuje se najnovijih {{shown}} poruka",
+      "loadingTitle": "Učitavanje ploče agenata",
+      "emptyTitle": "Nema poruka na ploči agenata",
+      "emptyDescription": "Ovdje će se pojaviti poruke između glavnog agenta i njegovih pozadinskih agenata.",
+      "errorTitle": "Nije moguće učitati ploču agenata",
+      "errorDescription": "Ploča agenata trenutačno nije dostupna.",
+      "primaryAgent": "Glavni agent",
+      "allAgents": "Svi agenti",
+      "openTranscript": "Otvori transkript agenta {{agent}}",
+      "fromTo": "Od {{from}} do {{to}}"
     }
   },
   "bootstrap": {

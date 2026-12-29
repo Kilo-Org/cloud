@@ -3054,6 +3054,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "board": {
+      "title": "Papan",
+      "subtitle": "Mesej antara agen utama dan agen latar belakangnya",
+      "rowUnreadAccessibility": "Papan, mesej baharu",
+      "hasMore": "Menunjukkan {{shown}} mesej terkini",
+      "loadingTitle": "Memuatkan papan agen",
+      "emptyTitle": "Tiada mesej papan agen",
+      "emptyDescription": "Mesej antara agen utama dan agen latar belakangnya akan muncul di sini.",
+      "errorTitle": "Tidak dapat memuatkan papan agen",
+      "errorDescription": "Papan agen tidak tersedia buat masa ini.",
+      "primaryAgent": "Agen utama",
+      "allAgents": "Semua agen",
+      "openTranscript": "Buka transkrip {{agent}}",
+      "fromTo": "Daripada {{from}} kepada {{to}}"
     }
   },
   "bootstrap": {

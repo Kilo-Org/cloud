@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "board": {
+      "title": "Tablo",
+      "subtitle": "Mesaj ant ajan prensipal la ak ajan background li yo",
+      "rowUnreadAccessibility": "Tablo, nouvo mesaj",
+      "hasMore": "N ap montre {{shown}} dènye mesaj yo",
+      "loadingTitle": "Ap chaje tablo ajan an",
+      "emptyTitle": "Pa gen mesaj nan tablo ajan an",
+      "emptyDescription": "Mesaj ant ajan prensipal la ak ajan background li yo ap parèt isit la.",
+      "errorTitle": "Nou pa t ka chaje tablo ajan an",
+      "errorDescription": "Tablo ajan an pa disponib pou kounye a.",
+      "primaryAgent": "Ajan prensipal",
+      "allAgents": "Tout ajan yo",
+      "openTranscript": "Louvri transkripsyon {{agent}}",
+      "fromTo": "Soti nan {{from}} rive nan {{to}}"
     }
   },
   "bootstrap": {

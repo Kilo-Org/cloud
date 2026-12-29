@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "board": {
+      "title": "Tavla",
+      "subtitle": "Meddelanden mellan primäragenten och dess bakgrundsagenter",
+      "rowUnreadAccessibility": "Tavla, nya meddelanden",
+      "hasMore": "Visar de senaste {{shown}} meddelandena",
+      "loadingTitle": "Läser in agenttavlan",
+      "emptyTitle": "Inga meddelanden på agenttavlan",
+      "emptyDescription": "Meddelanden mellan primäragenten och dess bakgrundsagenter visas här.",
+      "errorTitle": "Det gick inte att läsa in agenttavlan",
+      "errorDescription": "Agenttavlan är inte tillgänglig just nu.",
+      "primaryAgent": "Primär agent",
+      "allAgents": "Alla agenter",
+      "openTranscript": "Öppna transkriptet för {{agent}}",
+      "fromTo": "Från {{from}} till {{to}}"
     }
   },
   "bootstrap": {

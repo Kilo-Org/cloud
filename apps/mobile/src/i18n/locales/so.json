@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "board": {
+      "title": "Looxda",
+      "subtitle": "Farriimaha u dhexeeya wakiilka ugu horreeya iyo wakiillada gadaal ka shaqeeya",
+      "rowUnreadAccessibility": "Looxda, farriimo cusub",
+      "hasMore": "Waxaa la muujinayaa {{shown}} farriimood ee ugu dambeeyay",
+      "loadingTitle": "Looxda wakiillada waa la soo shubayaa",
+      "emptyTitle": "Looxda wakiillada farriimo kuma jiraan",
+      "emptyDescription": "Farriimaha u dhexeeya wakiilka ugu horreeya iyo wakiillada gadaal ka shaqeeya ayaa halkan ka soo muuqan doona.",
+      "errorTitle": "Looxda wakiillada lama soo shubi karin",
+      "errorDescription": "Looxda wakiillada hadda lama heli karo.",
+      "primaryAgent": "Wakiilka ugu horreeya",
+      "allAgents": "Wakiillada oo dhan",
+      "openTranscript": "Fur qoraalka {{agent}}",
+      "fromTo": "Ka {{from}} ilaa {{to}}"
     }
   },
   "bootstrap": {

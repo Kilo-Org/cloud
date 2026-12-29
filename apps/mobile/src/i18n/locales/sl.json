@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "board": {
+      "title": "Plošča",
+      "subtitle": "Sporočila med primarnim agentom in njegovimi agenti v ozadju",
+      "rowUnreadAccessibility": "Plošča, nova sporočila",
+      "hasMore": "Prikazanih je najnovejših {{shown}} sporočil",
+      "loadingTitle": "Nalaganje plošče agentov",
+      "emptyTitle": "Ni sporočil na plošči agentov",
+      "emptyDescription": "Tukaj se bodo prikazala sporočila med primarnim agentom in njegovimi agenti v ozadju.",
+      "errorTitle": "Plošče agentov ni bilo mogoče naložiti",
+      "errorDescription": "Plošča agentov trenutno ni na voljo.",
+      "primaryAgent": "Primarni agent",
+      "allAgents": "Vsi agenti",
+      "openTranscript": "Odpri zapis pogovora {{agent}}",
+      "fromTo": "Od {{from}} do {{to}}"
     }
   },
   "bootstrap": {

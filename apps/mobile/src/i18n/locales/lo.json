@@ -3057,6 +3057,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ຜົນໄດ້ຮັບຖືກຕັດຫຍໍ້."
+    },
+    "board": {
+      "title": "ກະດານ",
+      "subtitle": "ຂໍ້ຄວາມລະຫວ່າງເອເຈນຫຼັກ ແລະ ເອເຈນພື້ນຫຼັງຂອງມັນ",
+      "rowUnreadAccessibility": "ກະດານ, ຂໍ້ຄວາມໃໝ່",
+      "hasMore": "ສະແດງຂໍ້ຄວາມລ່າສຸດ {{shown}} ຂໍ້",
+      "loadingTitle": "ກຳລັງໂຫຼດກະດານເອເຈນ",
+      "emptyTitle": "ບໍ່ມີຂໍ້ຄວາມໃນກະດານເອເຈນ",
+      "emptyDescription": "ຂໍ້ຄວາມລະຫວ່າງເອເຈນຫຼັກ ແລະ ເອເຈນພື້ນຫຼັງຈະສະແດງຢູ່ນີ້.",
+      "errorTitle": "ບໍ່ສາມາດໂຫຼດກະດານເອເຈນໄດ້",
+      "errorDescription": "ກະດານເອເຈນບໍ່ພ້ອມໃຊ້ງານໃນຕອນນີ້.",
+      "primaryAgent": "ເອເຈນຫຼັກ",
+      "allAgents": "ເອເຈນທັງໝົດ",
+      "openTranscript": "ເປີດບັນທຶກການສົນທະນາຂອງ {{agent}}",
+      "fromTo": "ຈາກ {{from}} ເຖິງ {{to}}"
     }
   },
   "bootstrap": {

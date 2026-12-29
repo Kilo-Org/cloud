@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "board": {
+      "title": "بورډ",
+      "subtitle": "د اصلي اجنټ او د هغه د شالید اجنټونو ترمنځ پیغامونه",
+      "rowUnreadAccessibility": "بورډ، نوي پیغامونه",
+      "hasMore": "وروستي {{shown}} پیغامونه ښودل کېږي",
+      "loadingTitle": "د اجنټ بورډ بارول",
+      "emptyTitle": "د اجنټ بورډ پیغامونه نشته",
+      "emptyDescription": "د اصلي اجنټ او د هغه د شالید اجنټونو ترمنځ پیغامونه به دلته ښکاره شي.",
+      "errorTitle": "اجنټ بورډ بار نه شو",
+      "errorDescription": "اجنټ بورډ اوس شتون نه لري.",
+      "primaryAgent": "اصلي اجنټ",
+      "allAgents": "ټول اجنټان",
+      "openTranscript": "د {{agent}} متن خلاص کړئ",
+      "fromTo": "له {{from}} څخه {{to}} ته"
     }
   },
   "bootstrap": {

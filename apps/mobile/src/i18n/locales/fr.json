@@ -2473,6 +2473,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "board": {
+      "title": "Tableau",
+      "subtitle": "Messages entre l'agent principal et ses agents en arrière-plan",
+      "rowUnreadAccessibility": "Tableau, nouveaux messages",
+      "hasMore": "Affichage des {{shown}} derniers messages",
+      "loadingTitle": "Chargement du tableau de l'agent",
+      "emptyTitle": "Aucun message dans le tableau de l'agent",
+      "emptyDescription": "Les messages entre l'agent principal et ses agents en arrière-plan apparaîtront ici.",
+      "errorTitle": "Impossible de charger le tableau de l'agent",
+      "errorDescription": "Le tableau de l'agent est indisponible pour le moment.",
+      "primaryAgent": "Agent principal",
+      "allAgents": "Tous les agents",
+      "openTranscript": "Ouvrir la transcription de {{agent}}",
+      "fromTo": "De {{from}} à {{to}}"
     }
   },
   "bootstrap": {

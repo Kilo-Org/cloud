@@ -2546,6 +2546,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "board": {
+      "title": "बोर्ड",
+      "subtitle": "प्राथमिक एजेंट और उसके बैकग्राउंड एजेंटों के बीच संदेश",
+      "rowUnreadAccessibility": "बोर्ड, नए संदेश",
+      "hasMore": "नवीनतम {{shown}} संदेश दिखाए जा रहे हैं",
+      "loadingTitle": "एजेंट बोर्ड लोड हो रहा है",
+      "emptyTitle": "एजेंट बोर्ड में कोई संदेश नहीं",
+      "emptyDescription": "प्राथमिक एजेंट और उसके बैकग्राउंड एजेंटों के बीच के संदेश यहाँ दिखाई देंगे।",
+      "errorTitle": "एजेंट बोर्ड लोड नहीं हो सका",
+      "errorDescription": "एजेंट बोर्ड अभी उपलब्ध नहीं है।",
+      "primaryAgent": "प्राथमिक एजेंट",
+      "allAgents": "सभी एजेंट",
+      "openTranscript": "{{agent}} का ट्रांसक्रिप्ट खोलें",
+      "fromTo": "{{from}} से {{to}} तक"
     }
   },
   "bootstrap": {

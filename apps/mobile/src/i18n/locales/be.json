@@ -3230,6 +3230,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "board": {
+      "title": "Дошка",
+      "subtitle": "Паведамленні паміж асноўным агентам і яго фонавымі агентамі",
+      "rowUnreadAccessibility": "Дошка, новыя паведамленні",
+      "hasMore": "Паказаны апошнія {{shown}} паведамленняў",
+      "loadingTitle": "Загрузка дошкі агента",
+      "emptyTitle": "Няма паведамленняў на дошцы агента",
+      "emptyDescription": "Тут будуць з'яўляцца паведамленні паміж асноўным агентам і яго фонавымі агентамі.",
+      "errorTitle": "Не ўдалося загрузіць дошку агента",
+      "errorDescription": "Дошка агента зараз недаступная.",
+      "primaryAgent": "Асноўны агент",
+      "allAgents": "Усе агенты",
+      "openTranscript": "Адкрыць транскрыпт {{agent}}",
+      "fromTo": "Ад {{from}} да {{to}}"
     }
   },
   "bootstrap": {

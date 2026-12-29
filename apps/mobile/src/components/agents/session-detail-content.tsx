@@ -33,6 +33,12 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner-native';
 
 import { getBlockingInteraction } from '@/components/agents/agent-interaction-policy';
+import { isAgentBoardUnread } from '@/components/agents/agent-board';
+import {
+  AgentBoardRow,
+  AgentBoardSheet,
+  agentBoardSheetState,
+} from '@/components/agents/agent-board-sheet';
 import {
   ChatComposer,
   type ChatComposerControl,
@@ -397,6 +403,14 @@ export function SessionDetailContent({
     visible: false,
   });
   const childSheetReleaseTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [agentBoardOpen, setAgentBoardOpen] = useState<{
+    sessionId: KiloSessionId;
+    open: boolean;
+  }>({ sessionId, open: false });
+  const [agentBoardSeen, setAgentBoardSeen] = useState<{
+    ownerSessionID: string;
+    revision: number;
+  } | null>(null);
   const composerControlRef = useRef<ChatComposerControl | null>(null);
   // How far the composer's input grew past its one-line floor. The transcript
   // holds its bottom edge on that growth in the same commit it lands: the
@@ -535,6 +549,8 @@ export function SessionDetailContent({
   );
   const getChildSessionHydrationState = useAtomValue(manager.atoms.childSessionHydrationState);
   const getChildSessionError = useAtomValue(manager.atoms.childSessionError);
+  const agentBoardState = useAtomValue(manager.atoms.agentBoard);
+  const agentBoard = agentBoardState.status === 'current' ? agentBoardState.board : null;
   const pendingMessages = useAtomValue(manager.atoms.pendingMessages);
   const activeSessionType = useAtomValue(manager.atoms.activeSessionType);
   // Per-session auto-approve lives in an in-memory store keyed by session id.
@@ -1166,6 +1182,43 @@ export function SessionDetailContent({
       void manager.hydrateChildSession(childSessionId);
     },
     [manager, clearChildSheetReleaseTimeout]
+  );
+
+  const markAgentBoardSeen = useCallback(() => {
+    if (agentBoard) {
+      setAgentBoardSeen({
+        ownerSessionID: agentBoard.ownerSessionID,
+        revision: agentBoard.revision,
+      });
+    }
+  }, [agentBoard]);
+
+  const agentBoardIsOpen = agentBoardOpen.sessionId === sessionId && agentBoardOpen.open;
+  const agentBoardSeenRevision =
+    agentBoard && agentBoardSeen?.ownerSessionID === agentBoard.ownerSessionID
+      ? agentBoardSeen.revision
+      : null;
+  const agentBoardUnread = isAgentBoardUnread(agentBoard, agentBoardSeenRevision, agentBoardIsOpen);
+
+  const handleOpenAgentBoard = useCallback(() => {
+    markAgentBoardSeen();
+    setAgentBoardOpen({ sessionId, open: true });
+  }, [markAgentBoardSeen, sessionId]);
+
+  const handleCloseAgentBoard = useCallback(() => {
+    markAgentBoardSeen();
+    setAgentBoardOpen(current =>
+      current.sessionId === sessionId ? { ...current, open: false } : current
+    );
+  }, [markAgentBoardSeen, sessionId]);
+
+  const handleOpenAgentBoardChild = useCallback(
+    (childSessionId: KiloSessionId, childTitle: string) => {
+      markAgentBoardSeen();
+      setAgentBoardOpen({ sessionId, open: false });
+      handleOpenChildSession(childSessionId, childTitle);
+    },
+    [markAgentBoardSeen, sessionId, handleOpenChildSession]
   );
 
   const CHILD_SHEET_RELEASE_DELAY_MS = 350;
@@ -3102,6 +3155,9 @@ export function SessionDetailContent({
                 }
               : {})}
           />
+          {agentBoard !== null && agentBoard.messages.length > 0 ? (
+            <AgentBoardRow unread={agentBoardUnread} onPress={handleOpenAgentBoard} />
+          ) : null}
           {sessionProfileIndicatorState ? (
             <Animated.View
               entering={FadeIn.duration(200)}
@@ -3225,6 +3281,16 @@ export function SessionDetailContent({
               detailsForkCut !== null && sessionDataLoaded ? handleForkFromHere : undefined
             }
           />
+
+          {agentBoardIsOpen ? (
+            <AgentBoardSheet
+              visible
+              state={agentBoardSheetState(agentBoardState)}
+              onClose={handleCloseAgentBoard}
+              onDismiss={handleCloseAgentBoard}
+              onOpenChildSession={handleOpenAgentBoardChild}
+            />
+          ) : null}
 
           {childSessionSheet.sheet ? (
             <ChildSessionSheet

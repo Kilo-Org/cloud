@@ -1738,6 +1738,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getAgentBoard: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
     .output(agentBoardSchema.nullable())
     .query(async ({ ctx, input, signal }) => {

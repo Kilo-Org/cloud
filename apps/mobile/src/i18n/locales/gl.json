@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "board": {
+      "title": "Taboleiro",
+      "subtitle": "Mensaxes entre o agente principal e os seus axentes en segundo plano",
+      "rowUnreadAccessibility": "Taboleiro, mensaxes novas",
+      "hasMore": "Mostrando as últimas {{shown}} mensaxes",
+      "loadingTitle": "Cargando o taboleiro de axentes",
+      "emptyTitle": "Non hai mensaxes no taboleiro de axentes",
+      "emptyDescription": "As mensaxes entre o agente principal e os seus axentes en segundo plano aparecerán aquí.",
+      "errorTitle": "Non se puido cargar o taboleiro de axentes",
+      "errorDescription": "O taboleiro de axentes non está dispoñible agora mesmo.",
+      "primaryAgent": "Agente principal",
+      "allAgents": "Todos os axentes",
+      "openTranscript": "Abrir a transcrición de {{agent}}",
+      "fromTo": "De {{from}} a {{to}}"
     }
   },
   "bootstrap": {

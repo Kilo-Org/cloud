@@ -2514,6 +2514,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "board": {
+      "title": "看板",
+      "subtitle": "主要代理與其背景代理之間的訊息",
+      "rowUnreadAccessibility": "看板，新訊息",
+      "hasMore": "顯示最新的 {{shown}} 則訊息",
+      "loadingTitle": "正在載入代理看板",
+      "emptyTitle": "沒有代理看板訊息",
+      "emptyDescription": "主要代理與其背景代理之間的訊息會顯示在這裡。",
+      "errorTitle": "無法載入代理看板",
+      "errorDescription": "代理看板目前無法使用。",
+      "primaryAgent": "主要代理",
+      "allAgents": "所有代理",
+      "openTranscript": "開啟 {{agent}} 的對話記錄",
+      "fromTo": "從 {{from}} 到 {{to}}"
     }
   },
   "bootstrap": {

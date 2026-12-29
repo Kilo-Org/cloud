@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "board": {
+      "title": "Bodi",
+      "subtitle": "Ujumbe kati ya wakala mkuu na mawakala wake wa chinichini",
+      "rowUnreadAccessibility": "Bodi, ujumbe mpya",
+      "hasMore": "Inaonyesha ujumbe {{shown}} wa hivi karibuni",
+      "loadingTitle": "Inapakia bodi ya wakala",
+      "emptyTitle": "Hakuna ujumbe wa bodi ya wakala",
+      "emptyDescription": "Ujumbe kati ya wakala mkuu na mawakala wake wa chinichini utaonekana hapa.",
+      "errorTitle": "Imeshindikana kupakia bodi ya wakala",
+      "errorDescription": "Bodi ya wakala haipatikani sasa hivi.",
+      "primaryAgent": "Wakala mkuu",
+      "allAgents": "Mawakala wote",
+      "openTranscript": "Fungua nakala ya mazungumzo ya {{agent}}",
+      "fromTo": "Kutoka {{from}} hadi {{to}}"
     }
   },
   "bootstrap": {

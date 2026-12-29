@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "board": {
+      "title": "بۆرد",
+      "subtitle": "پەیامەکان لە نێوان بریکاری سەرەکی و بریکارەکانی باکگراوندی ئەو",
+      "rowUnreadAccessibility": "بۆرد، پەیامی نوێ",
+      "hasMore": "پیشاندانی دوایین {{shown}} پەیام",
+      "loadingTitle": "بارکردنی بۆردی بریکار",
+      "emptyTitle": "هیچ پەیامێکی بۆردی بریکار نییە",
+      "emptyDescription": "پەیامەکان لە نێوان بریکاری سەرەکی و بریکارەکانی باکگراوندی ئەو لێرە دەردەکەون.",
+      "errorTitle": "نەتوانرا بۆردی بریکار بار بکرێت",
+      "errorDescription": "بۆردی بریکار ئێستا بەردەست نییە.",
+      "primaryAgent": "بریکاری سەرەکی",
+      "allAgents": "هەموو بریکارەکان",
+      "openTranscript": "کردنەوەی تۆماری {{agent}}",
+      "fromTo": "لە {{from}} بۆ {{to}}"
     }
   },
   "bootstrap": {

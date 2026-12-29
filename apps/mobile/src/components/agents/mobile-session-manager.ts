@@ -784,6 +784,15 @@ export function createMobileAgentSessionManager({
       return metadata;
     },
     api: {
+      getAgentBoard: payload => {
+        if (organizationId) {
+          return Promise.resolve(null);
+        }
+        return trpcClient.cloudAgentNext.getAgentBoard.query(
+          { cloudAgentSessionId: payload.sessionId },
+          { signal: payload.signal }
+        );
+      },
       send: async input => {
         const baseInput = {
           cloudAgentSessionId: input.sessionId as string,

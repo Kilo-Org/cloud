@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "board": {
+      "title": "Taula",
+      "subtitle": "Agente nagusiaren eta bere atzeko agenteen arteko mezuak",
+      "rowUnreadAccessibility": "Taula, mezu berriak",
+      "hasMore": "Azken {{shown}} mezuak erakusten",
+      "loadingTitle": "Agenteen taula kargatzen",
+      "emptyTitle": "Ez dago agenteen taulako mezurik",
+      "emptyDescription": "Agente nagusiaren eta bere atzeko agenteen arteko mezuak hemen agertuko dira.",
+      "errorTitle": "Ezin izan da agenteen taula kargatu",
+      "errorDescription": "Agenteen taula ez dago erabilgarri oraintxe.",
+      "primaryAgent": "Agente nagusia",
+      "allAgents": "Agente guztiak",
+      "openTranscript": "Ireki {{agent}} transkripzioa",
+      "fromTo": "{{from}}tik {{to}}ra"
     }
   },
   "bootstrap": {

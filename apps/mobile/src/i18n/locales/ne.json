@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "board": {
+      "title": "बोर्ड",
+      "subtitle": "प्राथमिक एजेन्ट र यसका पृष्ठभूमि एजेन्टहरूबीचका सन्देशहरू",
+      "rowUnreadAccessibility": "बोर्ड, नयाँ सन्देशहरू",
+      "hasMore": "पछिल्ला {{shown}} सन्देशहरू देखाइँदै",
+      "loadingTitle": "एजेन्ट बोर्ड लोड हुँदै",
+      "emptyTitle": "एजेन्ट बोर्डमा कुनै सन्देश छैन",
+      "emptyDescription": "प्राथमिक एजेन्ट र यसका पृष्ठभूमि एजेन्टहरूबीचका सन्देशहरू यहाँ देखिनेछन्।",
+      "errorTitle": "एजेन्ट बोर्ड लोड गर्न सकिएन",
+      "errorDescription": "एजेन्ट बोर्ड अहिले उपलब्ध छैन।",
+      "primaryAgent": "प्राथमिक एजेन्ट",
+      "allAgents": "सबै एजेन्टहरू",
+      "openTranscript": "{{agent}} को कुराकानीको अभिलेख खोल्नुहोस्",
+      "fromTo": "{{from}} बाट {{to}} सम्म"
     }
   },
   "bootstrap": {

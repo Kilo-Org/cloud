@@ -3108,6 +3108,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "board": {
+      "title": "Agenttitaulu",
+      "subtitle": "Ensisijaisen agentin ja sen tausta-agenttien väliset viestit",
+      "rowUnreadAccessibility": "Agenttitaulu, uusia viestejä",
+      "hasMore": "Näytetään {{shown}} uusinta viestiä",
+      "loadingTitle": "Ladataan agenttitaulua",
+      "emptyTitle": "Ei agenttitaulun viestejä",
+      "emptyDescription": "Ensisijaisen agentin ja sen tausta-agenttien väliset viestit näkyvät tässä.",
+      "errorTitle": "Agenttitaulua ei voitu ladata",
+      "errorDescription": "Agenttitaulu ei ole juuri nyt käytettävissä.",
+      "primaryAgent": "Ensisijainen agentti",
+      "allAgents": "Kaikki agentit",
+      "openTranscript": "Avaa agentin {{agent}} viestihistoria",
+      "fromTo": "Lähettäjältä {{from}} vastaanottajalle {{to}}"
     }
   },
   "bootstrap": {

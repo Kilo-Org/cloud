@@ -2513,6 +2513,21 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "board": {
+      "title": "看板",
+      "subtitle": "主代理与其后台代理之间的消息",
+      "rowUnreadAccessibility": "看板，有新消息",
+      "hasMore": "显示最新的 {{shown}} 条消息",
+      "loadingTitle": "正在加载代理看板",
+      "emptyTitle": "暂无代理看板消息",
+      "emptyDescription": "主代理与其后台代理之间的消息将显示在此处。",
+      "errorTitle": "无法加载代理看板",
+      "errorDescription": "代理看板当前不可用。",
+      "primaryAgent": "主代理",
+      "allAgents": "所有代理",
+      "openTranscript": "打开 {{agent}} 的会话记录",
+      "fromTo": "从 {{from}} 到 {{to}}"
     }
   },
   "bootstrap": {

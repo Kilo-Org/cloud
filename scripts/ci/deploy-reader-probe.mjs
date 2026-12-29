@@ -458,6 +458,12 @@ const tipQuery = `query { rateLimit { cost } repository(owner:"Kilo-Org",name:"c
   ref(qualifiedName:"refs/heads/main"){target{oid}}
 }}`;
 
+export const probeGraphqlQueries = {
+  closing: shas => closingQuery(shas),
+  checkCounts: checkQuery,
+  tip: tipQuery,
+};
+
 export async function closure(http, shas, found, paged) {
   const start = performance.now();
   const calls = [];

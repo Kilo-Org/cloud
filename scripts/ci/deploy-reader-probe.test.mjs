@@ -393,11 +393,14 @@ test('an exact pending read is reported as measured at its candidate', async () 
               ? {
                   id: found.node_id,
                   runAttempt: found.run_attempt,
-                  status: 'QUEUED',
-                  conclusion: null,
                   event: 'push',
-                  headSha: found.head_sha,
                   workflow: { id: 'W4242' },
+                  checkSuite: {
+                    id: found.check_suite_node_id,
+                    status: 'QUEUED',
+                    conclusion: null,
+                    commit: { oid: found.head_sha },
+                  },
                 }
               : null;
           }),

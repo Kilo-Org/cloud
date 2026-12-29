@@ -18,7 +18,9 @@ import {
   decideLatestAdmitted,
   deployGateMode,
   parseCliArgs,
+  readerGraphqlQueries,
 } from './deploy-candidate.mjs';
+import { probeGraphqlQueries } from './deploy-reader-probe.mjs';
 
 const A = 'a'.repeat(40);
 const B = 'b'.repeat(40);
@@ -484,7 +486,15 @@ function adapter(rows, respond, options = {}) {
         return fakeResponse({ data });
       }
       if (body.query.includes('on WorkflowRun')) {
-        for (const field of ['runAttempt', 'status', 'conclusion', 'event', 'headSha'])
+        for (const field of [
+          'runAttempt',
+          'event',
+          'workflow{id}',
+          'checkSuite',
+          'status',
+          'conclusion',
+          'commit',
+        ])
           assert.ok(body.query.includes(field), field);
         const nodes = body.variables.ids.map(id => {
           const row = rows.find(candidate => candidate.node_id === id);
@@ -492,15 +502,18 @@ function adapter(rows, respond, options = {}) {
           return {
             id: row.node_id,
             runAttempt: row.run_attempt,
-            status: String(row.status).toUpperCase(),
-            conclusion: row.conclusion ? String(row.conclusion).toUpperCase() : null,
             event: row.event,
-            headSha: row.head_sha,
             workflow: {
               id:
                 row.path === CANONICAL_WORKFLOW_PATH && row.workflow_id === WORKFLOW.id
                   ? WORKFLOW.node_id
                   : 'Wother',
+            },
+            checkSuite: {
+              id: row.check_suite_node_id,
+              status: String(row.status).toUpperCase(),
+              conclusion: row.conclusion ? String(row.conclusion).toUpperCase() : null,
+              commit: { oid: row.head_sha },
             },
           };
         });
@@ -1015,7 +1028,7 @@ function gql(rows, tip, init) {
   if (body.query.includes('on WorkflowRun')) {
     return { status: 200, json: async () => ({ data: { rateLimit: { cost: 1 }, repository: { ref: { target: { oid: tip } } }, nodes: body.variables.ids.map(id => {
       const r = rows.find(x => x.node_id === id);
-      return r ? { id: r.node_id, runAttempt: r.run_attempt, status: String(r.status).toUpperCase(), conclusion: r.conclusion ? String(r.conclusion).toUpperCase() : null, event: r.event, headSha: r.head_sha, workflow: { id: r.path === '.github/workflows/ci.yml' && r.workflow_id === 4242 ? 'W4242' : 'Wother' } } : null;
+      return r ? { id: r.node_id, runAttempt: r.run_attempt, event: r.event, workflow: { id: r.path === '.github/workflows/ci.yml' && r.workflow_id === 4242 ? 'W4242' : 'Wother' }, checkSuite: { id: r.check_suite_node_id, status: String(r.status).toUpperCase(), conclusion: r.conclusion ? String(r.conclusion).toUpperCase() : null, commit: { oid: r.head_sha } } } : null;
     }) } }) };
   }
   const oids = [...body.query.matchAll(/object\\(oid:"([0-9a-f]{40})"\\)/g)].map(m => m[1]);
@@ -2123,11 +2136,14 @@ test('seeded static worlds agree with the pure decision oracle', async () => {
                   ? {
                       id: found.node_id,
                       runAttempt: found.run_attempt,
-                      status: found.status.toUpperCase(),
-                      conclusion: found.conclusion?.toUpperCase() ?? null,
                       event: 'push',
-                      headSha: found.head_sha,
                       workflow: { id: 'WF' },
+                      checkSuite: {
+                        id: found.check_suite_node_id,
+                        status: found.status.toUpperCase(),
+                        conclusion: found.conclusion?.toUpperCase() ?? null,
+                        commit: { oid: found.head_sha },
+                      },
                     }
                   : null;
               }),
@@ -2254,7 +2270,7 @@ test('an attempt-only zero-check mismatch restarts and converges', async () => {
 test('request counts stay exact across depths and window shapes', async () => {
   const depths = [20, 60, 140, 300];
   const deepRest = [3, 3, 4, 5];
-  const deepGraphql = [4, 5, 7, 11];
+  const deepGraphql = [4, 5, 8, 13];
   const redRest = [2, 2, 3, 4];
   for (const [index, depth] of depths.entries()) {
     const chain = deepChain(depth);
@@ -2343,8 +2359,8 @@ test('an active run completing red before the final recheck restarts to a hold',
         if (!mutated && query.includes('on WorkflowRun')) {
           mutated = true;
           const node = data.nodes.find(candidate => candidate?.id === active.node_id);
-          node.status = 'COMPLETED';
-          node.conclusion = 'FAILURE';
+          node.checkSuite.status = 'COMPLETED';
+          node.checkSuite.conclusion = 'FAILURE';
           Object.assign(active, { status: 'completed', conclusion: 'failure' });
         }
       },
@@ -2369,7 +2385,7 @@ test('active-to-active movement at the final recheck stays admitted without rest
       onGraphql(data, query) {
         if (query.includes('on WorkflowRun')) {
           for (const node of data.nodes)
-            if (node?.id === active.node_id) node.status = 'IN_PROGRESS';
+            if (node?.id === active.node_id) node.checkSuite.status = 'IN_PROGRESS';
         }
       },
     }
@@ -2430,7 +2446,7 @@ test('a candidate that changed before the final recheck restarts to a hold', asy
         if (!mutated && query.includes('on WorkflowRun')) {
           mutated = true;
           const node = data.nodes.find(item => item?.id === candidate.node_id);
-          if (node) node.conclusion = 'FAILURE';
+          if (node) node.checkSuite.conclusion = 'FAILURE';
           Object.assign(candidate, { conclusion: 'failure' });
         }
       },
@@ -2477,6 +2493,240 @@ test('zero-check batch stops at the bound below the candidate', async () => {
   });
   const evidence = await api.collect({ sha: C });
   assert.equal(admit(C, [], { evidence }).kind, 'admitted');
+});
+
+test('every GraphQL query selects only fields that exist in the schema fixture', () => {
+  const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/github-graphql-fields.json', import.meta.url), 'utf8')
+  );
+  const tokenize = text => {
+    const tokens = [];
+    let i = 0;
+    while (i < text.length) {
+      const ch = text[i];
+      if (/\s|,/.test(ch)) {
+        i++;
+      } else if (ch === '#') {
+        while (i < text.length && text[i] !== '\n') i++;
+      } else if (text.startsWith('"""', i)) {
+        const end = text.indexOf('"""', i + 3);
+        i = end < 0 ? text.length : end + 3;
+      } else if (ch === '"') {
+        i++;
+        while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+        i++;
+      } else if (text.startsWith('...', i)) {
+        tokens.push('...');
+        i += 3;
+      } else if (/[_A-Za-z]/.test(ch)) {
+        let j = i;
+        while (j < text.length && /[_0-9A-Za-z]/.test(text[j])) j++;
+        tokens.push(text.slice(i, j));
+        i = j;
+      } else {
+        tokens.push(ch);
+        i++;
+      }
+    }
+    return tokens;
+  };
+  const parseSelectionSet = (tokens, state) => {
+    const items = [];
+    assert.equal(tokens[state.pos], '{');
+    state.pos++;
+    while (tokens[state.pos] !== '}') {
+      if (tokens[state.pos] === '...') {
+        state.pos++;
+        if (tokens[state.pos] === 'on') {
+          state.pos++;
+          const typeName = tokens[state.pos++];
+          items.push({ fragmentOn: typeName, selection: parseSelectionSet(tokens, state) });
+        } else {
+          items.push({ spread: tokens[state.pos++] });
+        }
+        continue;
+      }
+      let name = tokens[state.pos++];
+      let alias = null;
+      if (tokens[state.pos] === ':') {
+        alias = name;
+        state.pos++;
+        name = tokens[state.pos++];
+      }
+      if (tokens[state.pos] === '(') {
+        let depth = 0;
+        while (state.pos < tokens.length) {
+          if (tokens[state.pos] === '(') depth++;
+          else if (tokens[state.pos] === ')' && --depth === 0) {
+            state.pos++;
+            break;
+          }
+          state.pos++;
+        }
+      }
+      const selection = tokens[state.pos] === '{' ? parseSelectionSet(tokens, state) : null;
+      items.push({ alias, field: name, selection });
+    }
+    state.pos++;
+    return items;
+  };
+  const parseDocument = text => {
+    const tokens = tokenize(text);
+    const state = { pos: 0 };
+    const fragments = new Map();
+    let selection = null;
+    while (state.pos < tokens.length) {
+      if (tokens[state.pos] === 'query') {
+        state.pos++;
+        if (tokens[state.pos] && tokens[state.pos] !== '(' && tokens[state.pos] !== '{')
+          state.pos++;
+        if (tokens[state.pos] === '(') {
+          let depth = 0;
+          while (state.pos < tokens.length) {
+            if (tokens[state.pos] === '(') depth++;
+            else if (tokens[state.pos] === ')' && --depth === 0) {
+              state.pos++;
+              break;
+            }
+            state.pos++;
+          }
+        }
+        selection = parseSelectionSet(tokens, state);
+      } else if (tokens[state.pos] === 'fragment') {
+        state.pos++;
+        const name = tokens[state.pos++];
+        assert.equal(tokens[state.pos++], 'on');
+        const typeName = tokens[state.pos++];
+        fragments.set(name, { typeName, selection: parseSelectionSet(tokens, state) });
+      } else if (tokens[state.pos] === '{') {
+        selection = parseSelectionSet(tokens, state);
+      } else {
+        throw new Error('unexpected token ' + tokens[state.pos]);
+      }
+    }
+    return { selection, fragments };
+  };
+  const validate = (selection, typeName, fragments, label, path, errors) => {
+    const typeInfo = fixture.types[typeName];
+    if (!typeInfo) {
+      errors.push(`${label}: unknown type ${typeName} at ${path}`);
+      return;
+    }
+    for (const item of selection) {
+      if (item.spread) {
+        const fragment = fragments.get(item.spread);
+        if (!fragment) errors.push(`${label}: unknown fragment ${item.spread} at ${path}`);
+        else validate(fragment.selection, fragment.typeName, fragments, label, path, errors);
+      } else if (item.fragmentOn) {
+        validate(item.selection, item.fragmentOn, fragments, label, path, errors);
+      } else {
+        const field = typeInfo.fields.find(candidate => candidate.name === item.field);
+        if (!field) {
+          errors.push(`${label}: ${typeName}.${item.field} does not exist at ${path}`);
+          continue;
+        }
+        if (item.selection) {
+          const child = field.type;
+          if (!child || !fixture.types[child]) {
+            errors.push(`${label}: ${typeName}.${item.field} has no selectable type at ${path}`);
+          } else {
+            validate(item.selection, child, fragments, label, `${path}.${item.field}`, errors);
+          }
+        }
+      }
+    }
+  };
+  const queries = {
+    'reader closing': readerGraphqlQueries.closing([A, B]),
+    'reader suite page': readerGraphqlQueries.suitePage(A),
+    'reader check counts': readerGraphqlQueries.checkCounts,
+    'reader recheck': readerGraphqlQueries.recheck,
+    'reader tip': readerGraphqlQueries.tip,
+    'probe closing': probeGraphqlQueries.closing([A]),
+    'probe check counts': probeGraphqlQueries.checkCounts,
+    'probe tip': probeGraphqlQueries.tip,
+  };
+  const errors = [];
+  for (const [label, query] of Object.entries(queries)) {
+    const { selection, fragments } = parseDocument(query);
+    validate(selection, 'Query', fragments, label, label, errors);
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('a completed sibling on the candidate commit re-run red before the recheck restarts then holds', async () => {
+  const sibling = run(C, 'success', {
+    jobs: [
+      {
+        name: 'full-tests',
+        status: 'completed',
+        conclusion: 'success',
+        started_at: '2026-12-28T00:00:00Z',
+        steps: [],
+      },
+    ],
+  });
+  const candidate = run(C, 'success');
+  const rows = [run(D, null, { status: 'queued' }), sibling, candidate];
+  let mutated = false;
+  const api = adapter(
+    rows,
+    path => {
+      if (path.endsWith(`/runs/${candidate.id}/attempts/1/jobs`))
+        return { total_count: 2, jobs: candidate.jobs };
+      if (path.endsWith(`/runs/${sibling.id}/attempts/1/jobs`))
+        return { total_count: sibling.jobs.length, jobs: sibling.jobs };
+      throw new Error('unexpected rest ' + path);
+    },
+    {
+      onGraphql(data, query) {
+        if (!mutated && query.includes('on WorkflowRun')) {
+          mutated = true;
+          const node = data.nodes.find(item => item?.id === sibling.node_id);
+          if (node) node.checkSuite.conclusion = 'FAILURE';
+          Object.assign(sibling, { conclusion: 'failure' });
+        }
+      },
+    }
+  );
+  const evidence = await api.collect();
+  assert.equal(mutated, true);
+  assert.ok(evidence.counts.restarts >= 1);
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).kind, 'held');
+});
+
+test('a duplicate node at the final recheck is an evidence error', async () => {
+  const green = run(C, 'success');
+  const api = adapter(
+    [green],
+    path => {
+      assert.ok(path.endsWith('/jobs'));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      onGraphql(data, query) {
+        if (query.includes('on WorkflowRun')) data.nodes.push(data.nodes[0]);
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /recheck-invalid/);
+});
+
+test('a moved tip at the final recheck restarts and never admits', async () => {
+  const green = run(C, 'success');
+  const api = adapter(
+    [green],
+    path => {
+      assert.ok(path.endsWith('/jobs'));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      onGraphql(data, query) {
+        if (query.includes('on WorkflowRun')) data.repository.ref.target.oid = 'e'.repeat(40);
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /main-tip-changed/);
 });
 
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {

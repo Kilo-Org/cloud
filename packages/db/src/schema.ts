@@ -15736,6 +15736,10 @@ export const agent_briefing_snapshots = pgTable(
     index('agent_briefing_snapshots_running_deadline')
       .on(table.generation_deadline_at)
       .where(sql`${table.summary}->>'status' = 'running'`),
+    index('agent_briefing_snapshots_generation_id')
+      .on(table.generation_id)
+      .where(isNotNull(table.generation_id))
+      .concurrently(),
   ]
 );
 

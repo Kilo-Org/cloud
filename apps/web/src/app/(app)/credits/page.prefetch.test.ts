@@ -10,7 +10,7 @@ const mockGetUserFromAuthOrRedirect =
 const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreditsPageClient = jest.fn(() => null);
-function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
+function makeProxy(options: { reject?: unknown; hang?: boolean; autoTopUpReject?: unknown } = {}) {
   const run = <T>(value: T): Promise<T> => {
     if (options.hang) return new Promise<T>(() => {});
     if (options.reject !== undefined) return Promise.reject(options.reject);
@@ -18,6 +18,17 @@ function makeProxy(options: { reject?: unknown; hang?: boolean } = {}) {
   };
   return {
     user: {
+      getAutoTopUpPaymentMethod: {
+        queryOptions: () => ({
+          queryKey: ['autoTopUpPaymentMethod'],
+          queryFn: () => {
+            if (options.autoTopUpReject !== undefined) {
+              return Promise.reject(options.autoTopUpReject);
+            }
+            return run({ enabled: true, amountCents: 2000, paymentMethod: null });
+          },
+        }),
+      },
       getCreditSummary: {
         queryOptions: (_input: unknown) => ({
           queryKey: ['creditSummary'],
@@ -100,7 +111,7 @@ describe('CreditsPage prefetch', () => {
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
 
-  it('seeds balance summary, deduction history, purchase history, grant history, and paid-credit policy so the loaded screen paints first', async () => {
+  it('seeds balance summary, deduction history, purchase history, grant history, paid-credit policy, and auto top-up so the loaded screen paints first', async () => {
     const CreditsPage = await loadPage();
     const page = await CreditsPage();
 
@@ -128,6 +139,31 @@ describe('CreditsPage prefetch', () => {
     });
     expect(hydratedQueryData(page, ['creditGrants'])).toEqual({ grants: [], hasMore: false });
     expect(hydratedQueryData(page, ['policy'])).toEqual({ creditExpiryPolicy: 'one_year' });
+    expect(hydratedQueryData(page, ['autoTopUpPaymentMethod'])).toEqual({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
+    expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
+      true
+    );
+  });
+
+  it('keeps the page and other hydrated queries when the auto top-up prefetch fails', async () => {
+    const failure = new Error('auto top-up unavailable');
+    mockCreateTRPCOptionsProxy.mockImplementationOnce(() =>
+      makeProxy({ autoTopUpReject: failure })
+    );
+    const CreditsPage = await loadPage();
+    const page = await CreditsPage();
+
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
+    expect(hydratedQueryData(page, ['autoTopUpPaymentMethod'])).toBeUndefined();
+    expect(hydratedQueryData(page, ['creditSummary'])).toEqual({
+      totalBalance_mUsd: 0,
+      expiringCreditGroups: [],
+      isFirstPurchase: false,
+    });
     expect(collectElements(page).some(element => element.type === mockCreditsPageClient)).toBe(
       true
     );
@@ -213,6 +249,7 @@ describe('CreditsPage prefetch', () => {
       expect(hydratedQueryData(page, ['purchaseHistory', 0])).toBeUndefined();
       expect(hydratedQueryData(page, ['creditGrants'])).toBeUndefined();
       expect(hydratedQueryData(page, ['policy'])).toBeUndefined();
+      expect(hydratedQueryData(page, ['autoTopUpPaymentMethod'])).toBeUndefined();
     } finally {
       cancelQueries.mockRestore();
       jest.useRealTimers();

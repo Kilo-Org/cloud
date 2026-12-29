@@ -26,6 +26,7 @@ import {
 import type {
   OrganizationRole,
   OrganizationPlan,
+  OrganizationSsoConfigView,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
@@ -70,6 +71,7 @@ type Props = {
   showLocalSessionSync: boolean;
   plan?: OrganizationPlan;
   parentOrganizationId?: string | null;
+  initialSsoConfig?: OrganizationSsoConfigView | false;
 };
 
 export function OrganizationDashboard({
@@ -81,6 +83,7 @@ export function OrganizationDashboard({
   showLocalSessionSync,
   plan,
   parentOrganizationId,
+  initialSsoConfig,
 }: Props) {
   const [welcomeDismissals, setWelcomeDismissals] = useState<{
     organizationId: string;
@@ -252,7 +255,11 @@ export function OrganizationDashboard({
             )}
             {organizationData?.plan === 'enterprise' && (
               <LockableContainer>
-                <SSOSignupCard organization={organizationData} role={currentRole} />
+                <SSOSignupCard
+                  organization={organizationData}
+                  role={currentRole}
+                  initialSsoConfig={initialSsoConfig}
+                />
               </LockableContainer>
             )}
             {canManageOrganization(currentRole) && (

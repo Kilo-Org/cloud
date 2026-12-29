@@ -12,11 +12,15 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type {
+  OrganizationRole,
+  OrganizationSsoConfigView,
+} from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationDashboard as OrganizationDashboardComponent } from './OrganizationDashboard';
 
 const mockUseOrganizationWithMembers = jest.fn();
 const mockUseQuery = jest.fn((_options: unknown) => ({ data: [], isError: false }));
+const mockSSOSignupCard = jest.fn((_props: unknown) => null);
 let mockIsKiloAdmin = false;
 let mockAssumedRole: OrganizationRole | 'KILO ADMIN' | null = null;
 
@@ -57,7 +61,9 @@ jest.mock('./SeatUsageCard', () => ({ SeatUsageCard: () => null }));
 jest.mock('./KiloPassUsageCard', () => ({
   KiloPassUsageCard: () => createElement('output', { 'data-card': 'kilopass' }),
 }));
-jest.mock('./SSOSignupCard', () => ({ SSOSignupCard: () => null }));
+jest.mock('./SSOSignupCard', () => ({
+  SSOSignupCard: (props: unknown) => mockSSOSignupCard(props),
+}));
 jest.mock('./OrganizationWelcomeHeader', () => ({
   OrganizationWelcomeHeader: ({
     organizationName,
@@ -276,6 +282,7 @@ type DashboardRenderProps = {
   topupTransactionId?: string;
   plan?: 'enterprise' | 'teams';
   parentOrganizationId?: string | null;
+  initialSsoConfig?: OrganizationSsoConfigView | false;
 };
 
 function dashboardElement(role: OrganizationRole = 'member', props: DashboardRenderProps = {}) {
@@ -386,6 +393,33 @@ describe('OrganizationDashboard server-provided organization metadata', () => {
 
     expect(html).toContain('data-card="data-collection"');
     expect(html).not.toContain('data-card="providers"');
+  });
+
+  it('forwards the server-loaded SSO config to SSOSignupCard for enterprise organizations', () => {
+    const initialSsoConfig = {
+      kind: 'status' as const,
+      isDomainVerified: true,
+      hasConnection: true,
+      domain: 'example.test',
+    };
+
+    renderDashboard('owner', { initialSsoConfig });
+
+    expect(mockSSOSignupCard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization: mockOrganization,
+        role: 'owner',
+        initialSsoConfig,
+      })
+    );
+  });
+
+  it('forwards an unconfigured SSO status to SSOSignupCard', () => {
+    renderDashboard('owner', { initialSsoConfig: false });
+
+    expect(mockSSOSignupCard).toHaveBeenCalledWith(
+      expect.objectContaining({ initialSsoConfig: false })
+    );
   });
 
   it('falls back to organization data gating when metadata props are omitted', () => {

@@ -1487,6 +1487,7 @@ test('laned runner runs both lanes at once with separate caches and scratch dirs
   const summary = readFileSync(f.summary, 'utf8');
   assert.match(summary, /`workers-1` \| passed/);
   assert.match(summary, /`workers-2` \| passed/);
+  assert.match(summary, /\(workers-1\\\|workers-2\)/, 'row name pipe is escaped for the table');
 });
 
 test('laned runner fails the job when one lane member fails', async t => {
@@ -1539,14 +1540,22 @@ test('a termination signal during lane launch still stops every lane', async t =
   });
   child.stdout.resume();
   const exited = new Promise(resolve => child.on('close', resolve));
-  // The launch loop is still registering lanes (slow mkdir stub): the signal
-  // must be deferred until both lane pids exist, then acted on.
-  setTimeout(() => child.kill('SIGTERM'), 300);
+  // Wait until lane 1 is actually running (its stub wrote a pid file); lane 2
+  // is still registering behind the slow mkdir. The signal must be deferred
+  // until both lanes exist and then stop both: on the unfixed runner the trap
+  // fires immediately and lane 2 never launches.
+  const firstPidFile = join(f.dir, 'pid-1');
+  const deadline = Date.now() + 15000;
+  while (!existsSync(firstPidFile)) {
+    assert.ok(Date.now() < deadline, 'lane 1 stub never started');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  child.kill('SIGTERM');
   const code = await exited;
   assert.equal(code, 143, stderr);
   for (const shard of ['1', '2']) {
     const pidFile = join(f.dir, `pid-${shard}`);
-    if (!existsSync(pidFile)) continue;
+    assert.ok(existsSync(pidFile), `lane ${shard} must have launched`);
     const pid = Number(readFileSync(pidFile, 'utf8').trim());
     assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane stub ${pid} must not survive`);
   }

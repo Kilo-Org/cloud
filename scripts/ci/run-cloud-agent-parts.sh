@@ -93,7 +93,7 @@ ensure_summary_header() {
 }
 row_display() {
   local display="${CLOUD_AGENT_ROW_DISPLAY:-$row}"
-  printf '%s' "${display//|/\|}"
+  printf '%s' "${display//|/\\|}"
 }
 record_part_cancelled() {
   local logical="$1"

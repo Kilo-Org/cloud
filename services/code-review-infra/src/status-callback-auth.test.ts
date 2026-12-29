@@ -5,6 +5,7 @@ import {
   STATUS_CALLBACK_SCOPE,
   StatusCallbackCredentialError,
   statusCallbackCredential,
+  type StatusCallbackEnv,
 } from './status-callback-auth';
 
 const SECRET = 'synthetic-callback-secret';
@@ -54,6 +55,15 @@ function denied(request: MintRequest): MintResult {
       scope,
       reason: 'unknown_scope',
     })),
+  };
+}
+
+function localEnv(sts?: StatusCallbackEnv['STS']): StatusCallbackEnv {
+  return {
+    STS_BROKER_CALLER_HMAC_KEY: SECRET.repeat(2),
+    CALLBACK_TOKEN_SECRET: SECRET,
+    ENVIRONMENT: 'development',
+    ...(sts ? { STS: sts } : {}),
   };
 }
 
@@ -197,6 +207,46 @@ describe('status callback credentials', () => {
         ATTEMPT_ID,
         API_URL
       )
+    ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
+  });
+
+  it('refuses the loopback write in development when STS answers unavailable', async () => {
+    const sts = binding(() => ({ status: 'unavailable', retryAfterSeconds: 5 }));
+    const write = statusCallbackCredential(
+      localEnv(sts),
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      'http://127.0.0.1:3000'
+    );
+    await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+    await expect(write).rejects.toMatchObject({ reason: 'token_unavailable' });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      { tokens: [STATUS_CALLBACK_SCOPE] },
+      expect.any(String)
+    );
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses the loopback write in development when STS minting rejects', async () => {
+    const sts = binding(() => {
+      throw new Error('STS transport failed');
+    });
+    const write = statusCallbackCredential(
+      localEnv(sts),
+      ctx,
+      REVIEW_ID,
+      ATTEMPT_ID,
+      'http://127.0.0.1:3000'
+    );
+    await expect(write).rejects.toBeInstanceOf(StatusCallbackCredentialError);
+    await expect(write).rejects.toMatchObject({ reason: 'token_unavailable' });
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
+
+  it('refuses the loopback write in development without the STS binding', async () => {
+    await expect(
+      statusCallbackCredential(localEnv(), ctx, REVIEW_ID, ATTEMPT_ID, 'http://127.0.0.1:3000')
     ).rejects.toMatchObject({ reason: 'sts_binding_missing' });
   });
 });

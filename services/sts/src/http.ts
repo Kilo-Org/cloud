@@ -78,12 +78,13 @@ import {
   type GithubRun,
   type IdentityProvider,
 } from './identity/verify';
-import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
+import { WebhookGate, parseWebhookSignature, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
 import { callWithDeadline, deadlineFailureReason, type DeadlineOutcome } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
+import { parseTraceContext, runWithTraceContext } from './trace';
 import type { BodyReadResult } from './types';
 
 const decoder = new TextDecoder();
@@ -1003,7 +1004,7 @@ function logWebhookRefresherFailure(
  */
 async function managerWebhook(request: Request, env: Env, config: StsConfig): Promise<Response> {
   const signature = request.headers.get('x-infisical-signature');
-  if (signature === null || !/^t=\d{1,16};[0-9a-f]{64}$/.test(signature)) {
+  if (parseWebhookSignature(signature) === null) {
     return jsonResponse({ error: 'invalid_signature' }, 401, 'no-store');
   }
   const body = await readCappedText(request, WEBHOOK_MAX_BODY_BYTES);
@@ -1079,6 +1080,17 @@ export async function handleRequest(
   env: Env,
   ctx: ExecutionContext,
   authority: MintAuthority = defaultMintAuthority
+): Promise<Response> {
+  return await runWithTraceContext(parseTraceContext(request.headers), () =>
+    handleRequestInContext(request, env, ctx, authority)
+  );
+}
+
+async function handleRequestInContext(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  authority: MintAuthority
 ): Promise<Response> {
   const config = readConfig(env);
   const { pathname } = new URL(request.url);

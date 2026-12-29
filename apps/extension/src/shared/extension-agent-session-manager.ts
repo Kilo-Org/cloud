@@ -38,6 +38,14 @@ export {
  */
 const SNAPSHOT_RETRY_INITIAL_DELAY_MS = 1000;
 const SNAPSHOT_RETRY_MAX_DELAY_MS = 8000;
+/**
+ * Requested server-side wait on running-session history retries. The web
+ * router holds one request open until content or a watermark appears (bounded
+ * by its own maximum), replacing a chain of client sleep-and-query round trips.
+ */
+const SNAPSHOT_WAIT_FOR_CONTENT_MS = SNAPSHOT_RETRY_MAX_DELAY_MS;
+/** End-grace reads keep the original 1s window but wait on the server. */
+const SNAPSHOT_END_GRACE_WAIT_MS = SNAPSHOT_RETRY_INITIAL_DELAY_MS;
 /** Short freshness window for per-manager session and active-session caches. */
 const SESSION_METADATA_CACHE_TTL_MS = 5000;
 const SESSION_KIND_CACHE_TTL_MS = 5000;
@@ -196,7 +204,7 @@ async function readActiveHistoryWithRetry(
     queryPage,
     signal,
   }: {
-    queryPage: () => Promise<SessionMessagesPageResult>;
+    queryPage: (waitForContentMs?: number) => Promise<SessionMessagesPageResult>;
     fetchActiveSessions: (forceRefresh: boolean) => Promise<ActiveSessionsLiveness>;
     isSessionWorking: (active: ActiveSessionsLiveness) => boolean;
     signal?: AbortSignal | undefined;
@@ -205,11 +213,9 @@ async function readActiveHistoryWithRetry(
   let result = initialResult;
   for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
     signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- retry persistence after a backoff delay
-    await defaultFetchSessionSleep(snapshotRetryDelayMs(attempt), signal);
-    signal?.throwIfAborted();
+    const startedAt = Date.now();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
-    result = await queryPage();
+    result = await queryPage(SNAPSHOT_WAIT_FOR_CONTENT_MS);
     signal?.throwIfAborted();
     if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       return result;
@@ -221,6 +227,19 @@ async function readActiveHistoryWithRetry(
       if (!isSessionWorking(current)) {
         return readPageInEndGraceWindow(result, queryPage, signal);
       }
+    }
+    /*
+     * A server that honored `waitForContentMs` already spent the backoff
+     * window waiting for content, so no extra client sleep is needed. Older
+     * servers ignore the field and answer immediately: sleep the remaining
+     * bounded backoff so those clients cannot spin tightly.
+     */
+    const fallbackDelayMs = snapshotRetryDelayMs(attempt);
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < fallbackDelayMs) {
+      // eslint-disable-next-line no-await-in-loop -- back off when the server did not wait
+      await defaultFetchSessionSleep(fallbackDelayMs - elapsedMs, signal);
+      signal?.throwIfAborted();
     }
   }
   return result;
@@ -234,20 +253,24 @@ async function readActiveHistoryWithRetry(
  */
 async function readPageInEndGraceWindow(
   initialResult: SessionMessagesPageResult,
-  queryPage: () => Promise<SessionMessagesPageResult>,
+  queryPage: (waitForContentMs?: number) => Promise<SessionMessagesPageResult>,
   signal?: AbortSignal
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
+    const startedAt = Date.now();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(SNAPSHOT_RETRY_INITIAL_DELAY_MS, signal);
-    signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    result = await queryPage();
+    result = await queryPage(SNAPSHOT_END_GRACE_WAIT_MS);
     signal?.throwIfAborted();
     if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       break;
+    }
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < SNAPSHOT_RETRY_INITIAL_DELAY_MS) {
+      // eslint-disable-next-line no-await-in-loop -- back off when the server did not wait
+      await defaultFetchSessionSleep(SNAPSHOT_RETRY_INITIAL_DELAY_MS - elapsedMs, signal);
+      signal?.throwIfAborted();
     }
   }
   return result;
@@ -363,10 +386,11 @@ async function fetchExtensionSessionSnapshotPage(
 ): Promise<SessionSnapshotPageOutcome | null> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const queryPage = (): Promise<SessionMessagesPageResult> => {
+  const queryPage = (waitForContentMs?: number): Promise<SessionMessagesPageResult> => {
     const input = {
       session_id: kiloSessionId,
       ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+      ...(waitForContentMs === undefined ? {} : { waitForContentMs }),
     };
     return signal === undefined
       ? trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)

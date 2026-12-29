@@ -13,6 +13,7 @@ import {
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
@@ -332,12 +333,15 @@ export class GithubAppTokens {
       response = await fetchWithTimeout(
         this.#fetch,
         `${this.#baseUrl}${path}`,
-        {
-          method: init?.method ?? 'GET',
-          headers,
-          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-          redirect: 'manual',
-        },
+        withTraceRequestInit(
+          {
+            method: init?.method ?? 'GET',
+            headers,
+            body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+            redirect: 'manual',
+          },
+          currentTraceContext()
+        ),
         GITHUB_FETCH_TIMEOUT_MS
       );
     } catch (error) {

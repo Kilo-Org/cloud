@@ -9,6 +9,7 @@ import type { KiloCommandsTab as KiloCommandsTabComponent } from './KiloCommands
 const mockToast = { success: jest.fn(), error: jest.fn() };
 const createKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
 const updateKiloCommand = jest.fn<(input: unknown) => Promise<void>>();
+const mockUseProfileMutations = jest.fn();
 let mockModelsSelectorResult: { data: { data: { id: string; name: string }[] } | undefined } = {
   data: { data: [] },
 };
@@ -18,11 +19,14 @@ let mockModelComboboxProps:
 
 jest.mock('sonner', () => ({ toast: mockToast }));
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useProfileMutations: () => ({
-    createKiloCommand: { mutateAsync: createKiloCommand },
-    updateKiloCommand: { mutateAsync: updateKiloCommand },
-    deleteKiloCommand: { mutateAsync: jest.fn() },
-  }),
+  useProfileMutations: (options: unknown) => {
+    mockUseProfileMutations(options);
+    return {
+      createKiloCommand: { mutateAsync: createKiloCommand },
+      updateKiloCommand: { mutateAsync: updateKiloCommand },
+      deleteKiloCommand: { mutateAsync: jest.fn() },
+    };
+  },
 }));
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: () => mockModelsSelectorResult,
@@ -53,6 +57,7 @@ describe('KiloCommandsTab name validation', () => {
     updateKiloCommand.mockReset();
     createKiloCommand.mockResolvedValue(undefined);
     updateKiloCommand.mockResolvedValue(undefined);
+    mockUseProfileMutations.mockClear();
 
     const requireFromNext = createRequire(require.resolve('next/package.json'));
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
@@ -153,6 +158,32 @@ describe('KiloCommandsTab name validation', () => {
     if (!button) throw new Error(`Button ${text} missing`);
     return button;
   }
+
+  it('allocates the mutation bundle once per tab regardless of command count', async () => {
+    await act(async () => {
+      root?.render(
+        createElement(KiloCommandsTab, {
+          profileId: 'profile-1',
+          organizationId: undefined,
+          kiloCommands: ['one', 'two', 'three', 'four'].map((name, index) => ({
+            id: name,
+            name,
+            description: null,
+            template: 'Do something',
+            agent: null,
+            model: null,
+            subtask: false,
+            enabled: true,
+            sortOrder: index,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            updatedAt: '2026-01-01T00:00:00.000Z',
+          })),
+        })
+      );
+    });
+
+    expect(mockUseProfileMutations).toHaveBeenCalledTimes(1);
+  });
 
   it('passes catalog models to the model picker as mapped options', async () => {
     mockModelsSelectorResult = {

@@ -111,6 +111,15 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
 });
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
+// Planner pairing target in measured seconds. At the 75s row cap a paired
+// row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of
+// setup, so one physical job took 86-89s. At 35s no two measured worker or
+// unit shards pair (the lightest sums exceed it), so each part runs in its
+// own parallel job bounded by its own seconds; a single part over the
+// target still runs alone, and wrapper-other pairs <=35s keep packing.
+// Follow-up: turning CI_PACK_AGENT_LANES on (config/env/github.yaml, owned
+// outside this change) gives each row two concurrent lanes instead.
+export const CLOUD_AGENT_PACK_TARGET_SECONDS = 35;
 
 export function cloudAgentPartSeconds(part) {
   return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;
@@ -209,7 +218,7 @@ function packWorkerLanes(members) {
     let fullest = null;
     for (const bin of bins) {
       for (let lane = 0; lane < 2; lane++) {
-        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_ROW_CAP_SECONDS)
+        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_PACK_TARGET_SECONDS)
           continue;
         if (fullest === null || bin.totals[lane] > fullest.total)
           fullest = { bin, lane, total: bin.totals[lane] };
@@ -235,10 +244,10 @@ function packWorkerLanes(members) {
 // Keep the selected logical parts as the source of truth and pack them only
 // for execution. Numeric shards of one family share the runner's per-row
 // setup and services, so packing stays inside a family. Longest first, each
-// part joins the fullest row that stays at or under the cap, which keeps the
-// longest row near the cap with as few rows as the cap allows. A single part
-// over the cap runs alone. Packing covers exactly the selected parts, so it
-// never widens a partial selection.
+// part joins the fullest row that stays at or under the planner's pairing
+// target, which keeps the longest row near the target with as few rows as
+// the target allows. A single part over the target runs alone. Packing
+// covers exactly the selected parts, so it never widens a partial selection.
 export function packCloudAgentParts(parts, { lanes = false } = {}) {
   if (!isValidCloudAgentParts(parts)) return [];
   const selected = new Set(parts);
@@ -269,7 +278,7 @@ export function packCloudAgentParts(parts, { lanes = false } = {}) {
       const seconds = cloudAgentPartSeconds(part);
       let fullest = null;
       for (const bin of bins) {
-        if (bin.total + seconds > CLOUD_AGENT_ROW_CAP_SECONDS) continue;
+        if (bin.total + seconds > CLOUD_AGENT_PACK_TARGET_SECONDS) continue;
         if (fullest === null || bin.total > fullest.total) fullest = bin;
       }
       if (fullest === null) {

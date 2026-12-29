@@ -5380,7 +5380,11 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "enableNewModels": "Gbanye ihe nlere ọhụrụ na ndabara",
+    "enableNewModelsNote": "Ndị otu nwere ike iji ihe nlere ọhụrụ ozugbo onye na-enye ọrụ agbanyere nyere ha.",
+    "disableNewModelsNote": "Ihe nlere ọhụrụ na-anọgide na-agbanyụ ruo mgbe onye nchịkwa gbanyere ha na taabụ Ihe nlere. A na-edepụta ihe nlere ọhụrụ ọ bụla na ndekọ nyocha.",
+    "newModelsAutoTierRefusal": "Dochie ọkwa Organization Auto ọ bụla ejiri dị ka ụzọ ma ọ bụ ihe ndabere tupu ịgbanyụọ ihe nlere ọhụrụ na ndabara."
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

@@ -5656,7 +5656,11 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais económico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Encaminhadores personalizados",
     "customRoutersDescription": "Encaminhe pedidos através de um conjunto de modelos que escolher, com o estado das entradas e o progresso do benchmark.",
-    "openAutoRouting": "Abrir encaminhamento automático"
+    "openAutoRouting": "Abrir encaminhamento automático",
+    "enableNewModels": "Ativar novos modelos por predefinição",
+    "enableNewModelsNote": "Os membros podem utilizar novos modelos assim que um fornecedor ativado os disponibilizar.",
+    "disableNewModelsNote": "Os novos modelos permanecem desativados até um administrador os ativar no separador Modelos. Cada novo modelo é registado no registo de auditoria.",
+    "newModelsAutoTierRefusal": "Substitua qualquer nível Organization Auto utilizado como rota ou alternativa antes de desativar os novos modelos por predefinição."
   },
   "settingsSearch": {
     "placeholder": "Pesquisar nas preferências",

@@ -471,10 +471,19 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'extension output includes the workspaces clause; extension_e2e includes the runtime clause',
+    rule: 'extension outputs fail an unresolved merge group base closed; workspaces stays gone',
     check: () => {
+      for (const key of ['extension', 'extension_e2e']) {
+        assert.ok(
+          EXT_OUTPUT_EXPRS[key].includes(
+            "(github.event_name == 'merge_group' && steps.base.outputs.base_sha == '')"
+          ),
+          `${key} must fail closed on an unresolved merge group base`
+        );
+      }
       assert.ok(
-        EXT_OUTPUT_EXPRS.extension.includes("steps.workspaces.outputs.extension == 'true'")
+        !EXT_OUTPUT_EXPRS.extension.includes('workspaces'),
+        'the workspace-granular detector must not select the extension job'
       );
       assert.ok(
         EXT_OUTPUT_EXPRS.extension_e2e.includes(
@@ -1103,24 +1112,11 @@ function runCase(fixture, scratchDir, caseDef) {
     });
     runtimeOutStr = runtimeOut.runtime ?? '';
   }
-  let workspacesExtOut = '';
-  if (!opts.full && !extStepsSkipped) {
-    const extWorkspaceRows = JSON.parse(
-      runInRepo(['bash', 'scripts/changed-workspaces.sh'], {
-        AFFECTED: affectedJson,
-        BASE_SHA: effectiveBase,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_EVENT_PATH: eventPath,
-      })
-    );
-    workspacesExtOut = String(extWorkspaceRows.some(row => row.dir === 'apps/extension'));
-  }
   const extOutputCtx = {
     inputs: { force_full: opts.full },
     github: { event_name: event },
     steps: {
       filter: { outputs: { extension: filterExtensionOut, extension_e2e: filterE2eOut } },
-      workspaces: { outputs: { extension: workspacesExtOut } },
       cloud_agent_sdk_runtime: { outputs: { runtime: runtimeOutStr } },
       base: { outputs: { base_sha: extStepsSkipped || opts.full ? '' : effectiveBase } },
     },
@@ -1488,7 +1484,7 @@ const CASES = [
     event: 'pull_request',
     mutate: mutateText('pnpm-lock.yaml', '# comment\n'),
     spot: ({ doc }) => {
-      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
+      assert.ok(!rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
       assert.ok(rowsByFamily(doc, 'extension').includes('extension/e2e-chrome-1/4'));
     },
   },
@@ -1989,7 +1985,7 @@ const CASES = [
     opts: { kwfReceipt: true },
     mutate: mutateText('packages/db/src/index.ts', 'export const db = 6;\n'),
     spot: ({ doc }) => {
-      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
+      assert.ok(!rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules'));
       assert.equal(rowsByFamily(doc, 'workspace-tests').length, 0);
     },
   },
@@ -2546,6 +2542,34 @@ test('extension Chrome shards gate on extensionE2e alone', () => {
     'extension/e2e-chrome-3/4',
     'extension/e2e-chrome-4/4',
   ]);
+  const pullRequest = buildSelectedObligations(
+    baseInput({
+      extension: { extension: true, extensionE2e: true, forceFull: false },
+    })
+  );
+  assert.equal(rowsByFamily(pullRequest, 'extension').length, 6);
+});
+
+test('extension Chrome shards follow extensionE2e on merge_group too', () => {
+  const options = extensionE2e => ({
+    eventName: 'merge_group',
+    extension: { extension: true, extensionE2e, forceFull: false },
+  });
+  assert.deepEqual(
+    rowsByFamily(buildSelectedObligations(baseInput(options(false))), 'extension').sort(),
+    ['extension/build-firefox', 'extension/verify']
+  );
+  assert.deepEqual(
+    rowsByFamily(buildSelectedObligations(baseInput(options(true))), 'extension').sort(),
+    [
+      'extension/build-firefox',
+      'extension/e2e-chrome-1/4',
+      'extension/e2e-chrome-2/4',
+      'extension/e2e-chrome-3/4',
+      'extension/e2e-chrome-4/4',
+      'extension/verify',
+    ]
+  );
 });
 
 test('extension rows run on merge_group when selected', () => {
@@ -2561,7 +2585,7 @@ test('extension rows run on merge_group when selected', () => {
   ]);
 });
 
-test('firewall check: pull request and main push always, merge group by filter, fork and policy gate', () => {
+test('firewall check: main push always, pull request and merge group by filter, fork and policy gate', () => {
   const withFilters = overrides =>
     buildSelectedObligations(
       baseInput({
@@ -2571,13 +2595,25 @@ test('firewall check: pull request and main push always, merge group by filter, 
       })
     );
   const has = doc => rowsByFamily(doc, 'dedicated').includes('dedicated/vercel-firewall-rules');
-  assert.ok(has(withFilters({}))); // same-repo PR, policy configured
-  assert.ok(has(withFilters({ eventName: 'push' }))); // main push
+  const firewallChanged = ['packages/web-shared/src/lib/vercel-firewall-rules.json'];
+  assert.ok(!has(withFilters({}))); // unrelated PR skips live firewall check
+  assert.ok(has(withFilters({ changedFiles: firewallChanged }))); // firewall-touching PR runs it
+  assert.ok(has(withFilters({ eventName: 'push' }))); // main push always runs
   assert.ok(!has(withFilters({ eventName: 'merge_group' }))); // filter false on merge group
-  assert.ok(!has(withFilters({ fork: true }))); // fork PR
-  assert.ok(!has(withFilters({ firewallPolicyConfigured: false })));
-  assert.ok(!has(withFilters({ mainReused: true, workspaceRows: [] })));
-  assert.ok(has(withFilters({ kwfReceiptReused: true }))); // KWF receipt does not skip it
+  assert.ok(has(withFilters({ eventName: 'merge_group', changedFiles: firewallChanged })));
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, fork: true }))); // fork PR
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, firewallPolicyConfigured: false })));
+  assert.ok(
+    !has(
+      withFilters({
+        eventName: 'push',
+        changedFiles: firewallChanged,
+        mainReused: true,
+        workspaceRows: [],
+      })
+    )
+  );
+  assert.ok(!has(withFilters({ changedFiles: firewallChanged, kwfReceiptReused: true })));
 });
 
 test('KWF scopes clear non-trpc rows per scope on pull requests only', () => {

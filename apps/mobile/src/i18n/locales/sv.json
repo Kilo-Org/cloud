@@ -5464,7 +5464,11 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "enableNewModels": "Aktivera nya modeller som standard",
+    "enableNewModelsNote": "Medlemmar kan använda nya modeller så snart en aktiverad leverantör erbjuder dem.",
+    "disableNewModelsNote": "Nya modeller förblir inaktiverade tills en administratör aktiverar dem på fliken Modeller. Varje ny modell visas i granskningsloggen.",
+    "newModelsAutoTierRefusal": "Ersätt alla Organization Auto-nivåer som används som rutt eller reserv innan du inaktiverar nya modeller som standard."
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

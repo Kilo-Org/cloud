@@ -416,6 +416,14 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only organization Gateways tab states
+    // (`kiloapp:///dev/providers-gateways-fixture/<state>`).
+    const providersGatewaysFixture = /(?:^|\/)dev\/providers-gateways-fixture\/([^/?#]+)\/?$/.exec(
+      path
+    );
+    if (providersGatewaysFixture) {
+      return `/(auth)/providers-gateways-fixture?state=${providersGatewaysFixture[1]}`;
+    }
     // Dev-only Bitbucket OAuth workspace-selection and recovery states
     // (`kiloapp:///dev/bitbucket-oauth-fixture/<state>`).
     const bitbucketOAuthFixture = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/.exec(path);
@@ -472,6 +480,7 @@ export function redirectSystemPath({
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>`,
     // `dev/code-reviewer-auto-resolve-fixture/<state>` and
+    // `dev/providers-gateways-fixture/<state>` and
     // `dev/runtime-continuation-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget

@@ -5464,7 +5464,11 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "enableNewModels": "Yeni modelləri standart olaraq aktivləşdir",
+    "enableNewModelsNote": "Üzvlər yeni modelləri aktivləşdirilmiş provayder onları təqdim edən kimi istifadə edə bilər.",
+    "disableNewModelsNote": "Yeni modellər inzibatçı onları Modellər nişanında aktivləşdirənə qədər deaktiv qalır. Hər yeni model audit jurnalında qeyd olunur.",
+    "newModelsAutoTierRefusal": "Yeni modelləri standart olaraq söndürməzdən əvvəl marşrut və ya ehtiyat kimi istifadə olunan hər hansı Organization Auto səviyyəsini əvəz edin."
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

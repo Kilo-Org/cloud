@@ -868,6 +868,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
@@ -5383,6 +5389,16 @@ export const organization_mcp_connect_events = pgTable(
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
       .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`
@@ -5666,6 +5682,10 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`

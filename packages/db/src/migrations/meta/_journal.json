@@ -4460,6 +4460,27 @@
       "when": 1798555614439,
       "tag": "0636_credit_expiration_ordering_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 637,
+      "version": "7",
+      "when": 1798556614439,
+      "tag": "0637_kilocode_users_active_non_admin_email_domain_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 638,
+      "version": "7",
+      "when": 1798557614439,
+      "tag": "0638_org_mcp_connect_events_user_aggregate_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 639,
+      "version": "7",
+      "when": 1798573467266,
+      "tag": "0639_organization_service_accounts_picker_index",
+      "breakpoints": true
     }
   ]
 }

@@ -5378,7 +5378,11 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "enableNewModels": "Aktifkan model baru secara bawaan",
+    "enableNewModelsNote": "Anggota dapat menggunakan model baru begitu penyedia yang diaktifkan menawarkannya.",
+    "disableNewModelsNote": "Model baru tetap dinonaktifkan hingga admin mengaktifkannya di tab Model. Setiap model baru dicatat dalam log audit.",
+    "newModelsAutoTierRefusal": "Ganti tingkat Organization Auto yang digunakan sebagai rute atau cadangan sebelum menonaktifkan model baru secara bawaan."
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

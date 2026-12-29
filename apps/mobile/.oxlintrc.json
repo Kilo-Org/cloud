@@ -36,6 +36,10 @@
       "specifier": "../../tools/oxlint/hermes-compat/index.ts"
     },
     {
+      "name": "test-hygiene",
+      "specifier": "../../tools/oxlint/test-hygiene/index.ts"
+    },
+    {
       "name": "no-date-parse",
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
@@ -98,6 +102,11 @@
   },
   "ignorePatterns": ["dist/*", "node_modules/**"],
   "rules": {
+    "eslint/no-div-regex": "off",
+    "typescript/no-unsafe-enum-assignment": "off",
+    "unicorn/prefer-string-raw": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-type-error": "off",
     "new-cap": [
       "error",
       {
@@ -1045,6 +1054,20 @@
       ],
       "rules": {
         "mobile-mutation-network-mode/require-network-mode": "error"
+      }
+    },
+    {
+      "files": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/*.spec.ts",
+        "**/*.spec.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     }
   ]

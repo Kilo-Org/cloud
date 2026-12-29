@@ -1159,6 +1159,75 @@ describe('authorization endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('forwards an actionable refusal description and keeps the default when none is given', async () => {
+    const requested = authorizeUrl({
+      ...base,
+      org: crypto.randomUUID(),
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+    });
+    const actionable =
+      'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain';
+    for (const [decision, expected] of [
+      [{ status: 'refused', error: 'server_error', description: actionable }, actionable],
+      [{ status: 'refused', error: 'server_error' }, 'the authorization could not be completed'],
+    ] as const) {
+      const grants = fakeGrants();
+      const response = await call(
+        requested.clone(),
+        oauthDeps(grants.access, { handoff: async () => decision })
+      );
+      const { searchParams } = redirectOf(response);
+      expect(searchParams.get('error')).toBe('server_error');
+      expect(searchParams.get('error_description')).toBe(expected);
+      expect(searchParams.get('state')).toBe(base.state);
+      expect(searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(searchParams.has('code')).toBe(false);
+      expect(grants.calls).toEqual([]);
+    }
+  });
+
+  it('forwards a refusal description for prompt=none dependency failures', async () => {
+    const actionable =
+      'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain';
+    const knownClient = async (clientId: string) => ({
+      kind: 'client' as const,
+      client: {
+        clientId,
+        name: 'Example',
+        redirectUris: ['https://client.example.com/callback'],
+        authorizationCode: true,
+        deviceGrant: false,
+      },
+    });
+    const requested = authorizeUrl({
+      ...base,
+      client_id: THIRD_PARTY,
+      redirect_uri: 'https://client.example.com/callback',
+      dpop_jkt: '',
+      scope: 'openid',
+      prompt: 'none',
+    });
+    for (const [decision, expected] of [
+      [{ status: 'refused', error: 'server_error', description: actionable }, actionable],
+      [{ status: 'refused', error: 'server_error' }, 'the authorization could not be completed'],
+    ] as const) {
+      const grants = fakeGrants();
+      const response = await call(
+        requested.clone(),
+        oauthDeps(grants.access, {
+          clients: knownClient,
+          handoff: async () => decision,
+        })
+      );
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({
+        error: 'server_error',
+        error_description: expected,
+      });
+      expect(grants.calls).toEqual([]);
+    }
+  });
+
   it('issues a code bound to the DPoP key and returns it with state and iss', async () => {
     let pending: PendingAuthorization | undefined;
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });

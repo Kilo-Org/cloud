@@ -5560,7 +5560,11 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "enableNewModels": "Activer les nouveaux modèles par défaut",
+    "enableNewModelsNote": "Les membres peuvent utiliser les nouveaux modèles dès qu'un fournisseur autorisé les propose.",
+    "disableNewModelsNote": "Les nouveaux modèles restent désactivés jusqu'à ce qu'un administrateur les active dans l'onglet Modèles. Chaque nouveau modèle est répertorié dans le journal d'audit.",
+    "newModelsAutoTierRefusal": "Remplacez tout niveau Organization Auto utilisé comme route ou solution de repli avant de désactiver les nouveaux modèles par défaut."
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

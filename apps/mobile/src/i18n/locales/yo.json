@@ -5382,7 +5382,11 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "enableNewModels": "Gbà àwọn àwòṣe tuntun láàyè ní ipò àkọ́kọ́",
+    "enableNewModelsNote": "Àwọn ọmọ ẹgbẹ́ lè lo àwọn àwòṣe tuntun ní kété tí olùpèsè tí a gbà láàyè bá ti pèsè wọn.",
+    "disableNewModelsNote": "Àwọn àwòṣe tuntun yóò wà ní ipò pípa dà títí alákòóso yóò fi gbà wọ́n láàyè ní títàn Àwọn àwòṣe. A kọ àwòṣe tuntun kọ̀ọ̀kan sínú àkọsílẹ̀ ìṣàyẹ̀wò.",
+    "newModelsAutoTierRefusal": "Rọ́pò ìpele Ìtọ́sọ́nà aládàáṣe Àjọ èyíkéyìí tí a ń lò gẹ́gẹ́ bí ọ̀nà tàbí àbẹ̀wò kí o tó pa àwọn àwòṣe tuntun dà ní ipò àkọ́kọ́."
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

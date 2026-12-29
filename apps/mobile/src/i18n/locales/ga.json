@@ -5752,7 +5752,11 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "enableNewModels": "Cumasaigh samhlacha nua de réir réamhshocraithe",
+    "enableNewModelsNote": "Is féidir le comhaltaí samhlacha nua a úsáid chomh luath agus a chuireann soláthraí ceadaithe ar fáil iad.",
+    "disableNewModelsNote": "Fanann samhlacha nua múchta go dtí go gcuireann riarthóir ar siúl iad ar an gcluaisín Samhlacha. Tá gach samhail nua liostaithe sa log iniúchóireachta.",
+    "newModelsAutoTierRefusal": "Athchuir aon leibhéal Organization Auto atá in úsáid mar ród nó mar chúltaca sula múchfar samhlacha nua de réir réamhshocraithe."
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

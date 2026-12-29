@@ -5464,7 +5464,11 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "enableNewModels": "Avelao ho velona amin'ny fototra ny modely vaovao",
+    "enableNewModelsNote": "Afaka mampiasa ny modely vaovao ny mpikambana raha vantany vao manolotra azy ireo ny mpamatsy iray avela.",
+    "disableNewModelsNote": "Mijanona voavono ny modely vaovao mandra-pampandehanan'ny mpitantana azy ireo ao amin'ny takelaka Modely. Ny modely vaovao tsirairay dia voatanisa ao amin'ny diary fanaraha-maso.",
+    "newModelsAutoTierRefusal": "Soloy ny sokajy Auto an'ny Fikambanana ampiasaina ho lalana na lalana miverina alohan'ny hamonoana ny modely vaovao amin'ny fototra."
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

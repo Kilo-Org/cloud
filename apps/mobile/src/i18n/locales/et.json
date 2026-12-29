@@ -5464,7 +5464,11 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "enableNewModels": "Luba uued mudelid vaikimisi",
+    "enableNewModelsNote": "Liikmed saavad uusi mudeleid kasutada kohe, kui lubatud teenusepakkuja need pakub.",
+    "disableNewModelsNote": "Uued mudelid jäävad välja lülitatuks, kuni administraator need vahekaardil Mudelid sisse lülitab. Iga uus mudel lisatakse auditi logisse.",
+    "newModelsAutoTierRefusal": "Enne uute mudelite vaikimisi väljalülitamist asenda iga marsruudina või varuvariandina kasutatav organisatsiooni automaatne tase."
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

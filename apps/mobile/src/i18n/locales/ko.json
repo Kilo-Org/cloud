@@ -5373,7 +5373,11 @@
     "autoRoutingModeDescription": "달러당 최고 정확도, 최고 정확도 또는 최저 비용을 선택하거나 각 구성원의 모드를 상속하세요.",
     "customRoutersTitle": "사용자 지정 라우터",
     "customRoutersDescription": "선택한 모델 풀을 통해 요청을 라우팅하고 항목 상태와 벤치마크 진행 상황을 확인할 수 있습니다",
-    "openAutoRouting": "자동 라우팅 열기"
+    "openAutoRouting": "자동 라우팅 열기",
+    "enableNewModels": "기본적으로 새 모델 활성화",
+    "enableNewModelsNote": "활성화된 공급자가 새 모델을 제공하면 구성원이 즉시 사용할 수 있습니다.",
+    "disableNewModelsNote": "새 모델은 관리자가 모델 탭에서 활성화할 때까지 비활성 상태로 유지됩니다. 새 모델은 각각 감사 로그에 기록됩니다.",
+    "newModelsAutoTierRefusal": "기본적으로 새 모델 활성화를 끄기 전에 경로 또는 폴백으로 사용 중인 조직 자동 티어를 교체하세요."
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

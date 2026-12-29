@@ -25,7 +25,8 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import { attachDatabasePool } from '@vercel/functions';
 import { parseIPv6 } from '@kilocode/web-shared/lib/cloudflare-ip';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
-export const { Client, Pool } = pg;
+export const Client = pg.Client;
+export const Pool = pg.Pool;
 const { VERCEL_REGION, NODE_ENV } = process.env;
 
 // Shared through globalThis so jest.resetModules() / jest.isolateModules() cannot lose

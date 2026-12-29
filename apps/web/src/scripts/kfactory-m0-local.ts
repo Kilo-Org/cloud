@@ -17,6 +17,7 @@ import {
 import type { LocalFlowContext } from '../lib/kfactory/m0-smoke/local/local-context';
 import { assertLocalOnlyTargets } from '../lib/kfactory/m0-smoke/local/local-targets';
 import { captureXtermWindowPng } from '../lib/kfactory/m0-smoke/local/local-screenshot';
+import { parseAgentScopes } from '../lib/kfactory/m0-smoke/local/local-agent-session';
 import {
   createConfigRedactor,
   createSmokeManifest,
@@ -169,6 +170,25 @@ function mergeIntoState(
   };
 }
 
+async function recordPhaseFailure(
+  runner: ReturnType<typeof createSmokeRunner>,
+  phase: string,
+  error: unknown
+): Promise<void> {
+  const failure = error instanceof Error ? error : new Error(String(error));
+  await runner.runIndependentCase(
+    {
+      id: `${phase}.phase.error`,
+      area: 'phase',
+      title: `${phase} phase completed without an uncaught exception`,
+      expected: `the ${phase} phase completes and records all selected cases`,
+    },
+    async () => {
+      throw failure;
+    }
+  );
+}
+
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const repoRoot = findRepoRoot(process.cwd());
@@ -179,6 +199,7 @@ async function main(): Promise<void> {
     );
     return;
   }
+  const agentScopes = parseAgentScopes(process.env.KFACTORY_M0_AGENT_SCOPES);
   const sha = gitSha(repoRoot);
   const runStartedAt = new Date().toISOString();
   const toolVersions = collectToolVersions(repoRoot);
@@ -292,6 +313,7 @@ async function main(): Promise<void> {
         await runApiSmoke({ config, runner: apiRunner });
       } catch (error) {
         log(`api phase stopped: ${error instanceof Error ? error.message : String(error)}`);
+        await recordPhaseFailure(apiRunner, 'api', error);
         const webTail = await env.webLogs(80).catch(() => '');
         log(`web logs tail:\n${webTail}`);
       }
@@ -338,6 +360,7 @@ async function main(): Promise<void> {
         await runLocalPreAgentFlow(localContext);
       } catch (error) {
         log(`local phase stopped: ${error instanceof Error ? error.message : String(error)}`);
+        await recordPhaseFailure(localRunner, 'local', error);
         log(`web state: ${await env.webState().catch(() => 'unknown')}`);
         const webTail = await env.webLogs(80).catch(() => '');
         log(`web logs tail:\n${webTail}`);
@@ -382,10 +405,7 @@ async function main(): Promise<void> {
         checkpoint,
         clearScreen,
       };
-      const scopeFilter = (process.env.KFACTORY_M0_AGENT_SCOPES ?? 'personal,x')
-        .split(',')
-        .map(item => item.trim())
-        .filter((item): item is 'personal' | 'x' => item === 'personal' || item === 'x');
+      const scopeFilter = agentScopes;
       const agentStartedAt = Date.now();
       try {
         agentState = await prepareAgentConfigs(agentContext);
@@ -397,6 +417,7 @@ async function main(): Promise<void> {
         await runLocalAgentRestartRecovery(agentContext, agentState, scopeFilter);
       } catch (error) {
         log(`agent phase stopped: ${error instanceof Error ? error.message : String(error)}`);
+        await recordPhaseFailure(agentRunner, 'local-ai', error);
         log(`web state after agent failure: ${await env.webState().catch(() => 'unknown')}`);
         const webTail = await env.webLogs(80).catch(() => '');
         log(`web logs tail:\n${webTail}`);
@@ -435,15 +456,17 @@ async function main(): Promise<void> {
       clearScreen,
     };
     const failureStartedAt = Date.now();
-    if (!options.skipFailure)
+    if (!options.skipFailure) {
       try {
         await runLocalFailureFlow(failureContext, agentState);
       } catch (error) {
         log(`failure phase stopped: ${error instanceof Error ? error.message : String(error)}`);
-        log(`web state after failure failure: ${await env.webState().catch(() => 'unknown')}`);
+        await recordPhaseFailure(failureRunner, 'failure', error);
+        log(`web state after failure phase: ${await env.webState().catch(() => 'unknown')}`);
         const webTail = await env.webLogs(100).catch(() => '');
         log(`web logs tail:\n${webTail}`);
       }
+    }
     state = mergeIntoState(state, 'local', failureRunner).state;
     saveSmokeState(reportDir, state);
     for (const item of failureRunner.cases.filter(entry => entry.outcome !== 'passed')) {
@@ -469,7 +492,7 @@ async function main(): Promise<void> {
         }
       }
       log(
-        `cleanup removed containers=${cleanupResult.removedContainers.join(',')} volume=${cleanupResult.removedVolume} remaining=${cleanupResult.remainingContainers.length} remainingVolume=${cleanupResult.remainingVolume ?? 'none'}`
+        `cleanup removed containers=${cleanupResult.removedContainers.join(',')} volume=${cleanupResult.removedVolume ?? 'none'} remaining=${cleanupResult.remainingContainers.length} remainingVolume=${cleanupResult.remainingVolume ?? 'none'}`
       );
     }
 
@@ -482,18 +505,20 @@ async function main(): Promise<void> {
         metrics,
       });
       const cleanup = cleanupResult;
-      await cleanupRunner.runIndependentCase(
+      const cleanupCase = await cleanupRunner.runIndependentCase(
         {
           id: 'local.cleanup.verification',
           area: 'cleanup',
           title:
             'Verify only this run synthetic local resources were removed and sanitized evidence retained',
           expected:
-            'all three local run containers and the PostgreSQL volume are absent, the disposable run directory is removed, and only sanitized evidence remains',
+            'all three local run containers and the PostgreSQL volume are removed, no Docker errors occurred, the disposable run directory is removed, and only sanitized evidence remains',
         },
         async () => {
           assertCleanup(
-            cleanup.removedContainers.length === 3 &&
+            cleanup.errors.length === 0 &&
+              cleanup.removedContainers.length === 3 &&
+              cleanup.removedVolume === env.state.names.volume &&
               cleanup.remainingContainers.length === 0 &&
               cleanup.remainingVolume === null &&
               cleanup.runDirRemoved &&
@@ -501,12 +526,13 @@ async function main(): Promise<void> {
           );
           return {
             value: undefined,
-            actual: `removed containers=${cleanup.removedContainers.join(',')} volume=${cleanup.removedVolume}; remaining containers=0 volume=none; runDirRemoved=${cleanup.runDirRemoved}; evidencePreserved=${cleanup.evidenceDirPreserved}`,
+            actual: `removed containers=${cleanup.removedContainers.join(',')} volume=${cleanup.removedVolume ?? 'none'}; remaining containers=${cleanup.remainingContainers.length} volume=${cleanup.remainingVolume ?? 'none'}; dockerErrors=${cleanup.errors.length}; runDirRemoved=${cleanup.runDirRemoved}; evidencePreserved=${cleanup.evidenceDirPreserved}`,
             details: {
               removedContainers: cleanup.removedContainers,
               removedVolume: cleanup.removedVolume,
               remainingContainers: cleanup.remainingContainers,
               remainingVolume: cleanup.remainingVolume,
+              errors: cleanup.errors,
               runDirRemoved: cleanup.runDirRemoved,
               evidenceDirPreserved: cleanup.evidenceDirPreserved,
             },
@@ -516,16 +542,25 @@ async function main(): Promise<void> {
       state = mergeIntoState(state, 'local', cleanupRunner).state;
       saveSmokeState(reportDir, state);
       clearScreen();
-      process.stdout.write(
-        `[case] local.cleanup.verification PASSED: synthetic containers, volume and run directory removed; sanitized evidence preserved\n`
-      );
-      process.stdout.write(
-        `title: Verify only this run synthetic local resources were removed and sanitized evidence retained\n`
-      );
-      process.stdout.write(
-        `expected: all three local run containers and the PostgreSQL volume are absent, the disposable run directory is removed, and only sanitized evidence remains\n`
-      );
-      await checkpoint('18b-cleanup-verification');
+      if (cleanupCase.ok) {
+        process.stdout.write(
+          `[case] local.cleanup.verification PASSED: synthetic containers, volume and run directory removed; sanitized evidence preserved\n`
+        );
+        process.stdout.write(
+          `title: Verify only this run synthetic local resources were removed and sanitized evidence retained\n`
+        );
+        process.stdout.write(
+          `expected: all three local run containers and the PostgreSQL volume are absent, the disposable run directory is removed, and only sanitized evidence remains\n`
+        );
+        await checkpoint('18b-cleanup-verification');
+      } else {
+        const failedCleanup = cleanupRunner.cases.find(
+          item => item.id === 'local.cleanup.verification'
+        );
+        process.stdout.write(
+          `[case] local.cleanup.verification FAILED: ${failedCleanup?.actual ?? failedCleanup?.failureEvidence ?? 'cleanup verification failed'}\n`
+        );
+      }
     }
 
     writeSmokeReport(reportDir, state, { redactor });

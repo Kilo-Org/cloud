@@ -61,6 +61,30 @@ export type WebEnvOverrides = {
   remove?: string[];
 };
 
+export type LocalCleanupResult = {
+  removedContainers: string[];
+  removedVolume: string | null;
+  remainingContainers: string[];
+  remainingVolume: string | null;
+  runDirRemoved: boolean;
+  evidenceDirPreserved: boolean;
+  errors: string[];
+};
+
+export function buildCloudMigrationEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  cloudHostUrl: string
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    POSTGRES_URL: cloudHostUrl,
+    USE_PRODUCTION_DB: 'false',
+    NODE_ENV: 'development',
+  };
+  delete env.POSTGRES_URL_PRODUCTION;
+  return env;
+}
+
 export function runLocalCommand(
   command: string,
   args: string[],
@@ -189,6 +213,7 @@ export class LocalEnvironment {
   private readonly baseEnv: Record<string, string>;
   private webEnvFile: string;
   private blobUsesHostMounts = false;
+  private readonly imageProvided: boolean;
 
   constructor(options: LocalEnvironmentOptions) {
     this.options = options;
@@ -210,10 +235,10 @@ export class LocalEnvironment {
     const ports = { postgres: 0, web: 0, blob: 0 };
     const storeId = `store_local_m0_${runTag.replace(/[^a-z0-9]/gi, '').toLowerCase()}`;
     const oidcToken = createLocalOidcToken();
-    const image =
-      options.image ??
-      process.env.KFACTORY_M0_LOCAL_IMAGE?.trim() ??
-      `kfactory-local:${options.sha}`;
+    const configuredImage =
+      options.image?.trim() || process.env.KFACTORY_M0_LOCAL_IMAGE?.trim() || '';
+    const image = configuredImage || `kfactory-local:${options.sha}`;
+    this.imageProvided = configuredImage.length > 0;
     const nextAuth = randomBytes(32).toString('hex');
     const cron = randomBytes(16).toString('hex');
     const state: LocalEnvironmentState = {
@@ -248,10 +273,12 @@ export class LocalEnvironment {
     this.state = state;
     this.webEnvFile = path.join(runDir, 'env', 'web.env');
     const testEnv = parseEnvFile(path.join(options.repoRoot, 'apps/web/.env.test'));
+    delete testEnv.POSTGRES_URL_PRODUCTION;
     const randomKey = randomBytes(32).toString('base64');
     this.baseEnv = {
       ...testEnv,
       NODE_ENV: 'development',
+      USE_PRODUCTION_DB: 'false',
       DEBUG_SHOW_DEV_UI: 'true',
       VERCEL: '',
       VERCEL_ENV: '',
@@ -311,8 +338,12 @@ export class LocalEnvironment {
     return requireCommand('docker', args);
   }
 
-  private async removeContainer(name: string): Promise<void> {
-    await runLocalCommand('docker', ['rm', '-f', name]);
+  private async removeContainer(name: string): Promise<boolean> {
+    const result = await runLocalCommand('docker', ['rm', '-f', name]);
+    if (result.code === 0) return true;
+    const output = `${result.stderr}\n${result.stdout}`;
+    if (/no such container/i.test(output)) return false;
+    throw new Error(`docker rm -f ${name} failed (${result.code}): ${output.trim().slice(-500)}`);
   }
 
   private async waitForWeb(timeoutMs = 120_000): Promise<void> {
@@ -407,11 +438,7 @@ export class LocalEnvironment {
   }
 
   private async applyCloudMigrations(): Promise<void> {
-    const env = {
-      ...process.env,
-      POSTGRES_URL: this.state.urls.cloudHostUrl,
-      NODE_ENV: 'development' as const,
-    };
+    const env = buildCloudMigrationEnv(process.env, this.state.urls.cloudHostUrl);
     this.log('applying Cloud PostgreSQL migrations from scratch');
     await requireCommand('pnpm', ['--filter', '@kilocode/db', 'exec', 'drizzle-kit', 'migrate'], {
       cwd: this.options.repoRoot,
@@ -470,25 +497,31 @@ export class LocalEnvironment {
   }
 
   private async ensureImage(): Promise<void> {
-    if (process.env.KFACTORY_M0_LOCAL_IMAGE?.trim()) {
-      this.state.image = process.env.KFACTORY_M0_LOCAL_IMAGE.trim();
-      return;
-    }
+    if (this.imageProvided) return;
     const existing = await runLocalCommand('docker', ['image', 'inspect', this.state.image]);
     if (existing.code === 0) return;
     const contextDir = path.join(this.state.runDir, 'build-context');
-    mkdirSync(contextDir, { recursive: true });
+    mkdirSync(contextDir, { recursive: true, mode: 0o700 });
     this.log(`building local application image ${this.state.image} from ${this.options.sha}`);
-    const archive = await runLocalCommand('git', ['archive', this.options.sha], {
-      cwd: this.options.repoRoot,
-    });
+    const archive = await runLocalCommand(
+      'bash',
+      [
+        '-o',
+        'pipefail',
+        '-c',
+        'git archive "$1" | tar -x -C "$2"',
+        'bash',
+        this.options.sha,
+        contextDir,
+      ],
+      { cwd: this.options.repoRoot }
+    );
     if (archive.code !== 0)
       throw new Error('git archive failed while preparing the local image context');
     const dockerfile = path.join(
       this.options.repoRoot,
       'apps/web/tests/kfactory-m0-smoke/local/Dockerfile'
     );
-    await requireCommand('tar', ['-x', '-C', contextDir], { input: archive.stdout });
     await requireCommand(
       'docker',
       ['build', '-t', this.state.image, '-f', dockerfile, contextDir],
@@ -706,44 +739,75 @@ export class LocalEnvironment {
     });
   }
 
-  async cleanup(): Promise<{
-    removedContainers: string[];
-    removedVolume: string;
-    remainingContainers: string[];
-    remainingVolume: string | null;
-    runDirRemoved: boolean;
-    evidenceDirPreserved: boolean;
-  }> {
-    for (const name of [this.state.names.web, this.state.names.blob, this.state.names.postgres]) {
-      await this.removeContainer(name);
+  async cleanup(): Promise<LocalCleanupResult> {
+    const containerNames = [this.state.names.web, this.state.names.blob, this.state.names.postgres];
+    const errors: string[] = [];
+    const removedContainers: string[] = [];
+    for (const name of containerNames) {
+      try {
+        if (await this.removeContainer(name)) removedContainers.push(name);
+      } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+      }
     }
-    await runLocalCommand('docker', ['volume', 'rm', '-f', this.state.names.volume]);
+    const volumeResult = await runLocalCommand('docker', [
+      'volume',
+      'rm',
+      '-f',
+      this.state.names.volume,
+    ]);
+    let removedVolume: string | null = null;
+    if (volumeResult.code === 0) {
+      removedVolume = this.state.names.volume;
+    } else {
+      const output = `${volumeResult.stderr}\n${volumeResult.stdout}`;
+      if (!/no such volume/i.test(output)) {
+        errors.push(
+          `docker volume rm ${this.state.names.volume} failed (${volumeResult.code}): ${output.trim().slice(-500)}`
+        );
+      }
+    }
     const remaining = await runLocalCommand('docker', ['ps', '-a', '--format', '{{.Names}}']);
-    const names = remaining.stdout
-      .split('\n')
-      .map(item => item.trim())
-      .filter(Boolean);
-    const remainingContainers = [
-      this.state.names.web,
-      this.state.names.blob,
-      this.state.names.postgres,
-    ].filter(name => names.includes(name));
+    let remainingContainers = [...containerNames];
+    if (remaining.code === 0) {
+      const names = remaining.stdout
+        .split('\n')
+        .map(item => item.trim())
+        .filter(Boolean);
+      remainingContainers = containerNames.filter(name => names.includes(name));
+    } else {
+      errors.push(
+        `docker ps -a failed (${remaining.code}): ${`${remaining.stderr}\n${remaining.stdout}`.trim().slice(-500)}`
+      );
+    }
     const volumeCheck = await runLocalCommand('docker', [
       'volume',
       'inspect',
       this.state.names.volume,
     ]);
-    const remainingVolume = volumeCheck.code === 0 ? this.state.names.volume : null;
+    let remainingVolume: string | null = this.state.names.volume;
+    if (volumeCheck.code === 0) {
+      remainingVolume = this.state.names.volume;
+    } else {
+      const output = `${volumeCheck.stderr}\n${volumeCheck.stdout}`;
+      if (/no such volume/i.test(output)) remainingVolume = null;
+      else {
+        errors.push(
+          `docker volume inspect ${this.state.names.volume} failed (${volumeCheck.code}): ${output.trim().slice(-500)}`
+        );
+      }
+    }
     rmSync(this.state.runDir, { recursive: true, force: true });
     const runDirRemoved = !existsSync(this.state.runDir);
     const evidenceDirPreserved = existsSync(this.state.evidenceDir);
     return {
-      removedContainers: [this.state.names.web, this.state.names.blob, this.state.names.postgres],
-      removedVolume: this.state.names.volume,
+      removedContainers,
+      removedVolume,
       remainingContainers,
       remainingVolume,
       runDirRemoved,
       evidenceDirPreserved,
+      errors,
     };
   }
 }

@@ -712,9 +712,10 @@ pnpm --filter web kfactory:m0-local
 By default the script exports `HEAD` into a disposable build directory and builds
 `kfactory-local:<sha>` with `apps/web/tests/kfactory-m0-smoke/local/Dockerfile`. Set
 `KFACTORY_M0_LOCAL_IMAGE` to reuse a prebuilt image. Iteration flags: `--skip-api`,
-`--skip-local`, `--skip-agents`, `--keep-environment`, `--evidence-dir <dir>`,
-`--image <tag>`. `KFACTORY_M0_AGENT_SCOPES=personal|x` limits real agent scenarios during
-development. Real Kilo CLI sessions run on the host (the CLI binary and authenticated profile are
+`--skip-local`, `--skip-agents`, `--skip-failure`, `--keep-environment`,
+`--evidence-dir <dir>`, `--image <tag>`. `KFACTORY_M0_AGENT_SCOPES=personal` or
+`KFACTORY_M0_AGENT_SCOPES=personal,x` limits real agent scenarios during development; unknown
+scope tokens are rejected. Real Kilo CLI sessions run on the host (the CLI binary and authenticated profile are
 host-only) against the containerized application through the local recording proxy; each session
 gets a fresh workspace containing only `docs/kfactory-skills/kfactory-planning/SKILL.md`, an
 isolated XDG home with only copied CLI auth/config files, and a new device-session credential.

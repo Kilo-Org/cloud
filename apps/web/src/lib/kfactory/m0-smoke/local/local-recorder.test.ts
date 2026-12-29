@@ -11,6 +11,8 @@ async function startEchoServer(): Promise<{ server: http.Server; url: string }> 
         method: request.method,
         url: request.url,
         organization: request.headers['x-kilocode-organizationid'] ?? null,
+        transferEncoding: request.headers['transfer-encoding'] ?? null,
+        contentLength: request.headers['content-length'] ?? null,
         body: Buffer.concat(chunks).toString('utf8'),
       })
     );
@@ -51,6 +53,44 @@ describe('startRecordingProxy', () => {
         organizationHeaders: ['00000000-0000-4000-8000-000000000001'],
       });
       expect(JSON.stringify(proxy.requests())).not.toContain('super-secret-token');
+
+      const chunked = await new Promise<{
+        status: number;
+        body: string;
+        transferEncoding: string | null;
+        contentLength: string | null;
+      }>((resolve, reject) => {
+        const request = http.request(
+          `${proxy.url}/chunked`,
+          { method: 'POST', headers: { 'transfer-encoding': 'chunked' } },
+          response => {
+            const chunks: Buffer[] = [];
+            response.on('data', chunk => chunks.push(Buffer.from(chunk)));
+            response.on('end', () => {
+              const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+                transferEncoding?: string | null;
+                contentLength?: string | null;
+                body?: string;
+              };
+              resolve({
+                status: response.statusCode ?? 0,
+                body: parsed.body ?? '',
+                transferEncoding: parsed.transferEncoding ?? null,
+                contentLength: parsed.contentLength ?? null,
+              });
+            });
+            response.on('error', reject);
+          }
+        );
+        request.on('error', reject);
+        request.write('chunk-one');
+        request.write('chunk-two');
+        request.end();
+      });
+      expect(chunked.status).toBe(200);
+      expect(chunked.body).toBe('chunk-onechunk-two');
+      expect(chunked.transferEncoding).toBeNull();
+      expect(chunked.contentLength).toBe(String('chunk-onechunk-two'.length));
 
       proxy.holdNext({ method: 'GET', pathPrefix: '/held' });
       const held = fetch(`${proxy.url}/held`);

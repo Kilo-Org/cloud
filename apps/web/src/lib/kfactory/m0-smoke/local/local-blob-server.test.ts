@@ -86,6 +86,30 @@ describe('local Blob substitute', () => {
     }
   });
 
+  it('uses the resolved port in the advertised URL when started on port 0 without publicUrl', async () => {
+    const server = await startLocalBlobServer({
+      port: 0,
+      host: '127.0.0.1',
+      storeId,
+      token,
+      dataDir,
+    });
+    try {
+      expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
+      expect(server.url).not.toContain(':0');
+      process.env.VERCEL_BLOB_API_URL = server.url;
+      const created = await put('factory/resolved-port.txt', 'resolved', {
+        access: 'private',
+        storeId,
+        oidcToken: token,
+        addRandomSuffix: false,
+      });
+      expect(created.url).toContain(`http://127.0.0.1:${server.port}/`);
+    } finally {
+      await server.close();
+    }
+  });
+
   it('rejects missing store ids and injects controlled failures', async () => {
     const server = await startLocalBlobServer({
       port: 0,

@@ -877,6 +877,7 @@ export async function runLocalFailureFlow(
         'select deleted_at from organizations where id = $1',
         [zId]
       );
+      assertSmokeEqual(deletedOrg.length, 1, 'organization row missing after soft deletion');
       assertSmoke(
         deletedOrg[0]?.deleted_at !== null,
         'organization deletion did not set deleted_at'
@@ -1147,7 +1148,8 @@ export async function runLocalFailureFlow(
             (select count(*) from factory.journal where owner_id = any($1::text[])) +
             (select count(*) from factory.messages where owner_id = any($1::text[])) +
             (select count(*) from factory.instruction_versions where owner_id = any($1::text[])) +
-            (select count(*) from factory.content_versions where owner_id = any($1::text[]))
+            (select count(*) from factory.content_versions where owner_id = any($1::text[])) +
+            (select count(*) from factory.idempotency_records where owner_id = any($1::text[]))
           )::text as count`,
           [ownerKeys]
         );

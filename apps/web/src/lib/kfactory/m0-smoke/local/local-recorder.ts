@@ -103,7 +103,13 @@ export async function startRecordingProxy(options: RecordingProxyOptions): Promi
       const name = request.rawHeaders[index] ?? '';
       const value = request.rawHeaders[index + 1] ?? '';
       const lower = name.toLowerCase();
-      if (lower === 'host' || lower === 'connection' || lower === 'content-length') continue;
+      if (
+        lower === 'host' ||
+        lower === 'connection' ||
+        lower === 'content-length' ||
+        lower === 'transfer-encoding'
+      )
+        continue;
       const existing = headers[lower];
       if (existing === undefined) headers[lower] = value;
       else if (Array.isArray(existing)) existing.push(value);

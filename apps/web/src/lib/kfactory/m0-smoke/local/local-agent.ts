@@ -261,7 +261,7 @@ const SCENARIO_C_REPLY_EDIT_PROMPT = (
   return [
     'Fresh-session recovery with a reply. This is a brand-new agent process with no previous conversation transcript.',
     `The intended workspace is ${scopeInfo}. The intended task ID is ${taskId}.`,
-    'Recover the task and read its open question thread and the new reply from the persisted messages API.',
+    'Recover the task and read its open question thread and the new reply from the persisted messages API. List messages, then fetch the exact question and reply messages by their IDs (GET /api/kfactory/tasks/{taskId}/messages/{messageId}) before editing.',
     "Apply exactly one task edit: update unit D's description to record the confirmed integration verification decision from the reply (use POST task preview first, then PATCH the task with expectedVersion and stable ids).",
     'Then post one task-wide update message (kind "update") summarizing the applied change and the decision.',
     'Do not ask another question. Do not change configuration, documents, handoffs, assertions or transitions. Report what you read, the applied task version and the update message ID.',
@@ -859,6 +859,7 @@ export async function runLocalAgentInitialFlow(
       await ctx.checkpoint?.('11-org-scoped-agent');
     }
     const taskIdsAfterB = await listTaskIds(ctx, scope);
+    let bTaskLookupError: string | null = null;
     try {
       scopeState.bTaskId = await findNewTaskIdByPrompt(
         ctx,
@@ -869,21 +870,21 @@ export async function runLocalAgentInitialFlow(
         [scopeState.aTaskId],
         'scenario B'
       );
-    } catch {
+    } catch (error) {
       scopeState.bTaskId = undefined;
+      bTaskLookupError = error instanceof Error ? error.message : String(error);
     }
-    const bSession2 = await runKiloAgentSession(ctx, {
-      name: `scenario-b-documents-repin-${scope}`,
-      scope,
-      identityKey: 'a',
-      prompt: SCENARIO_B_FINISH_PROMPT(
-        scopeState.featureConfig,
-        scopeState.bTaskId ?? 'missing-task-id'
-      ),
-      timeoutMs: 600_000,
-    });
-    scopeState.bSession2 = bSession2;
-    if (bSession2.sessionId) scopeState.sessionIds.push(bSession2.sessionId);
+    if (scopeState.bTaskId) {
+      const bSession2 = await runKiloAgentSession(ctx, {
+        name: `scenario-b-documents-repin-${scope}`,
+        scope,
+        identityKey: 'a',
+        prompt: SCENARIO_B_FINISH_PROMPT(scopeState.featureConfig, scopeState.bTaskId),
+        timeoutMs: 600_000,
+      });
+      scopeState.bSession2 = bSession2;
+      if (bSession2.sessionId) scopeState.sessionIds.push(bSession2.sessionId);
+    }
 
     await runner.runIndependentCase(
       {
@@ -897,7 +898,10 @@ export async function runLocalAgentInitialFlow(
         assertSessionCompleted(bSession, 'scenario B');
         assertFreshHome(bSession, 'scenario B');
         assertAgentScopeHeaders(bSession, orgId, 'scenario B');
-        assertSmoke(scopeState.bTaskId !== undefined, 'scenario B did not create a task');
+        assertSmoke(
+          scopeState.bTaskId !== undefined,
+          bTaskLookupError ?? 'scenario B did not create exactly one task'
+        );
         const taskId = scopeState.bTaskId ?? '';
         const task = await getTask(ctx, scope, taskId);
         assertNoDispatchFields(task, 'agent scenario B task');
@@ -1028,7 +1032,10 @@ export async function runLocalAgentInitialFlow(
           'real agent creates Markdown PRD, YAML contract, JSON defaults and validation documents, revises them, publishes and accepts superseding contracts, pins B/C consumptions, and publishes handoffs',
       },
       async () => {
-        assertSmoke(scopeState.bTaskId !== undefined, 'scenario B task missing');
+        assertSmoke(
+          scopeState.bTaskId !== undefined,
+          bTaskLookupError ?? 'scenario B task missing'
+        );
         assertSmoke(scopeState.bSession2 !== undefined, 'scenario B continuation session missing');
         assertSessionCompleted(scopeState.bSession2, 'scenario B continuation');
         assertFreshHome(scopeState.bSession2, 'scenario B continuation');
@@ -1118,9 +1125,9 @@ export async function runLocalAgentInitialFlow(
           latestPublication?.acceptance.accepted === true,
           'latest contract publication was not accepted'
         );
-        assertSmoke(
-          latestPublication?.supersedesPublicationId === earlierPublication?.id ||
-            (latestPublication?.version ?? 0) > (earlierPublication?.version ?? 0),
+        assertSmokeEqual(
+          latestPublication?.supersedesPublicationId,
+          earlierPublication?.id,
           'newer contract publication does not supersede the earlier publication'
         );
         const currentConsumptions = await listConsumptions(ctx, scope, taskId, true);
@@ -1250,7 +1257,10 @@ export async function runLocalAgentInitialFlow(
           'real agent saves a new configuration revision with changed prompt/skill defaults, previews and applies an explicit task repin, and old task/config revisions remain preserved',
       },
       async () => {
-        assertSmoke(scopeState.bTaskId !== undefined, 'scenario B task missing');
+        assertSmoke(
+          scopeState.bTaskId !== undefined,
+          bTaskLookupError ?? 'scenario B task missing'
+        );
         assertSmoke(scopeState.bSession2 !== undefined, 'scenario B continuation session missing');
         assertSessionCompleted(scopeState.bSession2, 'scenario B continuation');
         assertAgentScopeHeaders(scopeState.bSession2, orgId, 'scenario B continuation');
@@ -1347,6 +1357,9 @@ export async function runLocalAgentInitialFlow(
     );
     if (scope === 'personal') {
       await recordCaseCheckpoint(ctx, `agent.${scope}.scenario-b.config-repin`, '07-config-repin');
+    }
+    if (bTaskLookupError || !scopeState.bTaskId) {
+      continue;
     }
 
     const currentConfig = await readConfigSummary(ctx, scope, scopeState.featureConfig.id);
@@ -1627,15 +1640,22 @@ export async function runLocalAgentInitialFlow(
           unitDBeforeEdit,
           'historical unit D description was rewritten'
         );
-        const openQuestionsAfter = await listMessages(ctx, scope, bTask.id, {
-          openQuestions: 'true',
-        });
         assertSmoke(
-          !openQuestionsAfter.some(item => item.id === scopeState.cQuestionId),
-          'fresh reply processing did not process the open question'
+          hasRequest(
+            c2Session,
+            request =>
+              request.method === 'GET' &&
+              request.path === `/api/kfactory/tasks/${bTask.id}/messages/${scopeState.cReplyId}`
+          ),
+          'fresh reply processing did not read the reply message by id'
         );
         const messages = await listMessages(ctx, scope, bTask.id);
         const knownMessages = new Set(scopeState.messageIdsBeforeC2 ?? []);
+        assertSmokeEqual(
+          messages.filter(item => !knownMessages.has(item.id) && item.kind === 'question').length,
+          0,
+          'fresh reply processing created an unexpected question'
+        );
         const updateMessage = messages.find(
           item =>
             !knownMessages.has(item.id) && item.kind === 'update' && item.replyToMessageId === null

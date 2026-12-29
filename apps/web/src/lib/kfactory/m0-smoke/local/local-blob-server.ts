@@ -110,7 +110,7 @@ export async function startLocalBlobServer(
   options: LocalBlobServerOptions
 ): Promise<LocalBlobServer> {
   const host = options.host ?? '0.0.0.0';
-  const baseUrl = options.publicUrl ?? `http://127.0.0.1:${options.port}`;
+  let baseUrl = options.publicUrl ?? `http://127.0.0.1:${options.port}`;
   const indexPath = path.join(options.dataDir, 'index.json');
   mkdirSync(options.dataDir, { recursive: true });
 
@@ -391,7 +391,12 @@ export async function startLocalBlobServer(
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
-    server.listen(options.port, host, () => resolve());
+    server.listen(options.port, host, () => {
+      const address = server.address();
+      const boundPort = typeof address === 'object' && address ? address.port : options.port;
+      baseUrl = options.publicUrl ?? `http://127.0.0.1:${boundPort}`;
+      resolve();
+    });
   });
 
   const address = server.address();

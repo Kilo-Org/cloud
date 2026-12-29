@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import {
+  appendFileSync,
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -80,12 +82,17 @@ function resolveKiloAuthDir(): string {
 function createIsolatedKiloHome(homeDir: string): void {
   const configDir = path.join(homeDir, '.config/kilo');
   const dataDir = path.join(homeDir, '.local/share/kilo');
-  mkdirSync(configDir, { recursive: true });
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(homeDir, { recursive: true, mode: 0o700 });
+  chmodSync(homeDir, 0o700);
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  chmodSync(configDir, 0o700);
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  chmodSync(dataDir, 0o700);
   const model =
     process.env.KFACTORY_M0_AGENT_MODEL?.trim() || 'kilo/~deepseek/deepseek-flash-latest';
+  const configPath = path.join(configDir, 'kilo.json');
   writeFileSync(
-    path.join(configDir, 'kilo.json'),
+    configPath,
     `${JSON.stringify(
       {
         $schema: 'https://kilo.ai/config.json',
@@ -97,16 +104,86 @@ function createIsolatedKiloHome(homeDir: string): void {
       },
       null,
       2
-    )}\n`
+    )}\n`,
+    { mode: 0o600 }
   );
+  chmodSync(configPath, 0o600);
   const sourceAuthDir = resolveKiloAuthDir();
   for (const name of ['auth.json', 'account.json']) {
     const source = path.join(sourceAuthDir, name);
-    if (existsSync(source)) copyFileSync(source, path.join(dataDir, name));
+    const destination = path.join(dataDir, name);
+    if (existsSync(source)) {
+      copyFileSync(source, destination);
+      chmodSync(destination, 0o600);
+    }
   }
   if (!existsSync(path.join(dataDir, 'auth.json'))) {
     throw new Error('Local Kilo CLI auth.json was not found for isolated agent sessions');
   }
+}
+
+export function parseAgentScopes(value: string | undefined): AgentScope[] {
+  if (value === undefined) return ['personal', 'x'];
+  const tokens = value.split(',').map(item => item.trim());
+  if (tokens.some(token => token !== 'personal' && token !== 'x')) {
+    throw new Error('KFACTORY_M0_AGENT_SCOPES must list personal and/or x separated by commas');
+  }
+  return [...new Set(tokens)] as AgentScope[];
+}
+
+export const MAX_AGENT_OUTPUT_TAIL_CHARS = 64_000;
+
+export function createBoundedOutputSpool(options: {
+  logPath: string;
+  token: string;
+  sessionRoot: string;
+  workspace: string;
+  maxTailChars?: number;
+}) {
+  const maxTail = options.maxTailChars ?? MAX_AGENT_OUTPUT_TAIL_CHARS;
+  const keepLength = options.token.length;
+  writeFileSync(options.logPath, '');
+  let carry = '';
+  let tail = '';
+  let skillSeen = false;
+
+  function emit(text: string): string {
+    if (!text) return '';
+    const live = sanitizeLiveText(text, options.token, options.sessionRoot, options.workspace);
+    const clean = stripAnsi(live);
+    if (clean) {
+      appendFileSync(options.logPath, clean);
+      tail = (tail + clean).slice(-maxTail);
+      if (/kfactory-planning/i.test(clean)) skillSeen = true;
+    }
+    return live;
+  }
+
+  function partialTokenSuffixLength(combined: string): number {
+    if (keepLength === 0) return 0;
+    const max = Math.min(keepLength - 1, combined.length);
+    for (let length = max; length > 0; length -= 1) {
+      if (combined.endsWith(options.token.slice(0, length))) return length;
+    }
+    return 0;
+  }
+
+  return {
+    push(chunk: string): string {
+      const combined = carry + chunk;
+      const hold = partialTokenSuffixLength(combined);
+      const emitPart = combined.slice(0, combined.length - hold);
+      carry = combined.slice(combined.length - hold);
+      return emit(emitPart);
+    },
+    finish(): string {
+      const remaining = carry;
+      carry = '';
+      return emit(remaining);
+    },
+    tail: (): string => tail,
+    skillMentioned: (): boolean => skillSeen,
+  };
 }
 
 export function agentScopeDetails(
@@ -201,137 +278,167 @@ export async function runKiloAgentSession(
   const identity = ctx.identities.identities[identityKey];
   const slug = options.name.replace(/[^a-z0-9_-]/gi, '-');
   const sessionRoot = path.join(ctx.env.state.runDir, 'agent-sessions', slug);
-  rmSync(sessionRoot, { recursive: true, force: true });
   const workspace = path.join(sessionRoot, 'workspace');
   const home = path.join(sessionRoot, 'home');
-  mkdirSync(path.join(workspace, '.kilo/skills/kfactory-planning'), { recursive: true });
-  const skillSource = path.join(
-    ctx.env.options.repoRoot,
-    'docs/kfactory-skills/kfactory-planning/SKILL.md'
-  );
-  copyFileSync(skillSource, path.join(workspace, SKILL_RELATIVE_PATH));
-  mkdirSync(home, { recursive: true });
-  createIsolatedKiloHome(home);
-  const initialWorkspaceFiles = listFilesRecursive(workspace);
-  assertSmokeEqual(
-    initialWorkspaceFiles.join(','),
-    SKILL_RELATIVE_PATH,
-    `${options.name}: clean workspace must contain only the published planning skill`
-  );
-  const initialHomeFiles = listFilesRecursive(home);
-  assertSmoke(
-    initialHomeFiles.every(file =>
-      [
-        '.config/kilo/kilo.json',
-        '.local/share/kilo/auth.json',
-        '.local/share/kilo/account.json',
-      ].includes(file)
-    ),
-    `${options.name}: isolated Kilo home contained unexpected prior-session files`
-  );
-
-  const credential: DeviceCredential = await ctx.identities.createDeviceCredential(identity);
-  const scopeInfo = agentScopeDetails(ctx, options.scope);
-  ctx.proxy.clearRequests();
-  const timeoutMs = options.timeoutMs ?? 360_000;
-  const startedAt = Date.now();
-  const kiloCwd = workspace;
-  const env: NodeJS.ProcessEnv = {
-    NODE_ENV: 'development',
-    PATH: process.env.PATH,
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-    XDG_DATA_HOME: path.join(home, '.local/share'),
-    XDG_CACHE_HOME: path.join(home, '.cache'),
-    XDG_STATE_HOME: path.join(home, '.local/state'),
-    TERM: process.env.TERM ?? 'xterm-256color',
-    LANG: process.env.LANG ?? 'en_US.UTF-8',
-    SHELL: existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh',
-    TMPDIR: '/tmp',
-    KILO_DISABLE_TELEMETRY: '1',
-    KFACTORY_BASE_URL: ctx.proxy.url,
-    KFACTORY_TOKEN: credential.token,
-  };
-  if (scopeInfo.orgId) env.KFACTORY_ORGANIZATION_ID = scopeInfo.orgId;
-  const fullPrompt = `${agentPromptPrefix(ctx, options.scope)}\n\n${options.prompt}`;
-  let rawOutput = '';
-  let exitCode = 1;
-  let timedOut = false;
-  ctx.clearScreen?.();
-  process.stdout.write(`\n---- agent session ${options.name} [${scopeInfo.label}] ----\n`);
-  const kiloTail = await new Promise<{ code: number; timedOut: boolean }>(resolve => {
-    const child = spawn(
-      resolveKiloBin(),
-      ['run', '--pure', '--auto', '--dir', workspace, fullPrompt],
-      {
-        cwd: kiloCwd,
-        env,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
+  rmSync(sessionRoot, { recursive: true, force: true });
+  try {
+    mkdirSync(sessionRoot, { recursive: true, mode: 0o700 });
+    chmodSync(sessionRoot, 0o700);
+    mkdirSync(path.join(workspace, '.kilo/skills/kfactory-planning'), {
+      recursive: true,
+      mode: 0o700,
+    });
+    chmodSync(workspace, 0o700);
+    const skillSource = path.join(
+      ctx.env.options.repoRoot,
+      'docs/kfactory-skills/kfactory-planning/SKILL.md'
     );
-    let finished = false;
-    const timer = setTimeout(() => {
-      if (finished) return;
-      timedOut = true;
-      child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 5000);
-    }, timeoutMs);
-    const consume = (chunk: Buffer, stream: NodeJS.WriteStream): void => {
-      const text = chunk.toString('utf8');
-      rawOutput += text;
-      stream.write(sanitizeLiveText(text, credential.token, sessionRoot, workspace));
+    copyFileSync(skillSource, path.join(workspace, SKILL_RELATIVE_PATH));
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(home, 0o700);
+    createIsolatedKiloHome(home);
+    const initialWorkspaceFiles = listFilesRecursive(workspace);
+    assertSmokeEqual(
+      initialWorkspaceFiles.join(','),
+      SKILL_RELATIVE_PATH,
+      `${options.name}: clean workspace must contain only the published planning skill`
+    );
+    const initialHomeFiles = listFilesRecursive(home);
+    assertSmoke(
+      initialHomeFiles.every(file =>
+        [
+          '.config/kilo/kilo.json',
+          '.local/share/kilo/auth.json',
+          '.local/share/kilo/account.json',
+        ].includes(file)
+      ),
+      `${options.name}: isolated Kilo home contained unexpected prior-session files`
+    );
+
+    const credential: DeviceCredential = await ctx.identities.createDeviceCredential(identity);
+    const scopeInfo = agentScopeDetails(ctx, options.scope);
+    ctx.proxy.clearRequests();
+    const timeoutMs = options.timeoutMs ?? 360_000;
+    const startedAt = Date.now();
+    const logPath = path.join(ctx.env.state.evidenceDir, 'logs', `agent-${slug}.log`);
+    const spool = createBoundedOutputSpool({
+      logPath,
+      token: credential.token,
+      sessionRoot,
+      workspace,
+    });
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: 'development',
+      PATH: process.env.PATH,
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, '.config'),
+      XDG_DATA_HOME: path.join(home, '.local/share'),
+      XDG_CACHE_HOME: path.join(home, '.cache'),
+      XDG_STATE_HOME: path.join(home, '.local/state'),
+      TERM: process.env.TERM ?? 'xterm-256color',
+      LANG: process.env.LANG ?? 'en_US.UTF-8',
+      SHELL: existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh',
+      TMPDIR: '/tmp',
+      KILO_DISABLE_TELEMETRY: '1',
+      KFACTORY_BASE_URL: ctx.proxy.url,
+      KFACTORY_TOKEN: credential.token,
     };
-    child.stdout.on('data', chunk => consume(Buffer.from(chunk), process.stdout));
-    child.stderr.on('data', chunk => consume(Buffer.from(chunk), process.stderr));
-    child.on('error', error => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      rawOutput += `\nKilo CLI spawn error: ${error.message}\n`;
-      resolve({ code: 1, timedOut });
+    if (scopeInfo.orgId) env.KFACTORY_ORGANIZATION_ID = scopeInfo.orgId;
+    const fullPrompt = `${agentPromptPrefix(ctx, options.scope)}\n\n${options.prompt}`;
+    let timedOut = false;
+    ctx.clearScreen?.();
+    process.stdout.write(`\n---- agent session ${options.name} [${scopeInfo.label}] ----\n`);
+    const kiloTail = await new Promise<{ code: number; timedOut: boolean }>(resolve => {
+      const child = spawn(
+        resolveKiloBin(),
+        ['run', '--pure', '--auto', '--dir', workspace, fullPrompt],
+        {
+          cwd: workspace,
+          env,
+          detached: process.platform !== 'win32',
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      );
+      let finished = false;
+      let timer: NodeJS.Timeout | null = null;
+      let killTimer: NodeJS.Timeout | null = null;
+      let hardStopTimer: NodeJS.Timeout | null = null;
+      const signalProcessGroup = (signal: NodeJS.Signals): void => {
+        if (!child.pid) return;
+        try {
+          process.kill(-child.pid, signal);
+        } catch {
+          child.kill(signal);
+        }
+      };
+      const finish = (code: number, spawnError?: string): void => {
+        if (finished) return;
+        finished = true;
+        if (timer) clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
+        if (hardStopTimer) clearTimeout(hardStopTimer);
+        if (spawnError) spool.push(`\nKilo CLI spawn error: ${spawnError}\n`);
+        resolve({ code, timedOut });
+      };
+      timer = setTimeout(() => {
+        if (finished) return;
+        timedOut = true;
+        signalProcessGroup('SIGTERM');
+        killTimer = setTimeout(() => {
+          if (!finished) signalProcessGroup('SIGKILL');
+        }, 5000);
+        killTimer.unref();
+        hardStopTimer = setTimeout(() => {
+          if (!finished) {
+            signalProcessGroup('SIGKILL');
+            finish(1);
+          }
+        }, 10_000);
+        hardStopTimer.unref();
+      }, timeoutMs);
+      const consume = (chunk: Buffer, stream: NodeJS.WriteStream): void => {
+        const live = spool.push(chunk.toString('utf8'));
+        if (live) stream.write(live);
+      };
+      child.stdout.on('data', chunk => consume(Buffer.from(chunk), process.stdout));
+      child.stderr.on('data', chunk => consume(Buffer.from(chunk), process.stderr));
+      child.on('error', error => finish(1, error.message));
+      child.on('close', code => finish(code ?? 1));
     });
-    child.on('close', code => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      resolve({ code: code ?? 1, timedOut });
-    });
-  });
-  exitCode = kiloTail.code;
-  timedOut = kiloTail.timedOut;
-  const durationMs = Date.now() - startedAt;
-  const cleanOutput = stripAnsi(rawOutput);
-  const logPath = path.join(ctx.env.state.evidenceDir, 'logs', `agent-${slug}.log`);
-  writeFileSync(
-    logPath,
-    `${sanitizeLiveText(cleanOutput, credential.token, sessionRoot, workspace)}\n`
-  );
-  const postWorkspaceFiles = listFilesRecursive(workspace);
-  const requests = ctx.proxy.requests().map(item => ({
-    ...item,
-    organizationHeaders: [...item.organizationHeaders],
-  }));
-  process.stdout.write(
-    `---- agent session ${options.name} exit=${exitCode}${timedOut ? ' timeout' : ''} in ${durationMs}ms requests=${requests.length} ----\n`
-  );
-  return {
-    name: options.name,
-    scope: options.scope,
-    identityKey,
-    sessionId: credential.sessionId,
-    exitCode,
-    timedOut,
-    durationMs,
-    workspace,
-    home,
-    logPath,
-    output: cleanOutput,
-    requests,
-    initialWorkspaceFiles,
-    initialHomeFiles,
-    postWorkspaceFiles,
-    skillMentioned: /kfactory-planning/i.test(cleanOutput),
-  };
+    const trailing = spool.finish();
+    if (trailing) process.stdout.write(trailing);
+    const exitCode = kiloTail.code;
+    timedOut = kiloTail.timedOut;
+    const durationMs = Date.now() - startedAt;
+    const postWorkspaceFiles = listFilesRecursive(workspace);
+    const requests = ctx.proxy.requests().map(item => ({
+      ...item,
+      organizationHeaders: [...item.organizationHeaders],
+    }));
+    process.stdout.write(
+      `---- agent session ${options.name} exit=${exitCode}${timedOut ? ' timeout' : ''} in ${durationMs}ms requests=${requests.length} ----\n`
+    );
+    return {
+      name: options.name,
+      scope: options.scope,
+      identityKey,
+      sessionId: credential.sessionId,
+      exitCode,
+      timedOut,
+      durationMs,
+      workspace,
+      home,
+      logPath,
+      output: spool.tail(),
+      requests,
+      initialWorkspaceFiles,
+      initialHomeFiles,
+      postWorkspaceFiles,
+      skillMentioned: spool.skillMentioned(),
+    };
+  } finally {
+    rmSync(sessionRoot, { recursive: true, force: true });
+  }
 }
 
 function sanitizeLiveText(

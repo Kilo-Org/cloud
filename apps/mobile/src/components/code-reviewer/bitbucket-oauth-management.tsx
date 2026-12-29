@@ -14,8 +14,9 @@ import { Sheet } from '@/components/ui/sheet';
 import { Text } from '@/components/ui/text';
 import { type BitbucketIntegrationStatus } from '@/lib/code-reviewer-bitbucket';
 import { useDisconnectBitbucket, useSelectBitbucketWorkspace } from '@/lib/hooks/use-bitbucket';
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { readTrpcErrorField } from '@/lib/trpc-error';
+import { readTrpcServerMessage } from '@/lib/trpc-error';
 
 type OAuthIntegrationStatus = Extract<BitbucketIntegrationStatus, { method: 'oauth' }>;
 
@@ -53,9 +54,11 @@ function workspaceKey(workspace: { uuid: string; slug: string }): string {
 }
 
 function failureMessage(error: unknown, fallback: string): string {
-  const message = readTrpcErrorField(error, 'message');
-  return message !== undefined && message.trim().length > 0 ? message : fallback;
+  const message = readTrpcServerMessage(error)?.trim();
+  return message !== undefined && message.length > 0 ? message : fallback;
 }
+
+type OAuthManagementFailure = { readonly kind: 'mutation-failed'; readonly message: string };
 
 function OAuthNotice({ title, description }: Readonly<{ title: string; description: string }>) {
   return (
@@ -68,6 +71,11 @@ function OAuthNotice({ title, description }: Readonly<{ title: string; descripti
   );
 }
 
+type BitbucketOAuthManagementProps = Readonly<{
+  scope: string;
+  status: BitbucketOAuthAttentionStatus;
+}>;
+
 /**
  * The native Bitbucket OAuth workspace selection and recovery surface. It owns
  * the workspace picker, the waiting-on-another-user and no-workspaces notices,
@@ -75,16 +83,25 @@ function OAuthNotice({ title, description }: Readonly<{ title: string; descripti
  * need. `BitbucketConnectSheet` renders it inline; `BitbucketOAuthSheet` wraps
  * it in the shared native sheet for the reviewer overview.
  */
-export function BitbucketOAuthManagement({
-  scope,
-  status,
-}: Readonly<{ scope: string; status: BitbucketOAuthAttentionStatus }>) {
+export function BitbucketOAuthManagement(props: BitbucketOAuthManagementProps) {
+  const { scope, status } = props;
+  // Keyed to the connection state so a failure or in-flight request from an
+  // earlier status and scope cannot publish over the current one.
+  return (
+    <BitbucketOAuthManagementSurface
+      key={`${scope}:${status.status}:${status.integrationId ?? 'none'}`}
+      {...props}
+    />
+  );
+}
+
+function BitbucketOAuthManagementSurface({ scope, status }: BitbucketOAuthManagementProps) {
   const { t } = useTranslation();
   const selectWorkspace = useSelectBitbucketWorkspace(scope);
   const disconnect = useDisconnectBitbucket(scope);
   const { confirm, dialog } = useConfirmDialog();
+  const { feedback, begin } = useSurfaceFeedback<OAuthManagementFailure>();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
 
   const availableWorkspaces =
     status.status === 'workspace_selection_required' ? status.availableWorkspaces : [];
@@ -94,40 +111,60 @@ export function BitbucketOAuthManagement({
   const selecting = selectWorkspace.isPending;
   const disconnecting = disconnect.isPending;
   const canDisconnect = status.canManage && Boolean(status.integrationId);
+  const failure = feedback.status === 'failed' ? feedback.failure.message : null;
 
   const submitWorkspace = () => {
     if (
       status.status !== 'workspace_selection_required' ||
       !status.canManage ||
+      disconnecting ||
       selectedWorkspace === undefined
     ) {
       return;
     }
+    const attempt = begin();
+    if (attempt === null) {
+      return;
+    }
     const { uuid, slug } = selectedWorkspace;
-    setFailure(null);
     void (async () => {
       try {
         await selectWorkspace.mutateAsync({
           workspaceUuid: uuid,
           workspaceSlug: slug,
         });
+        attempt.succeed();
       } catch (error) {
-        setFailure(failureMessage(error, t('codeReviewer.bitbucketOAuth.selectFailed')));
+        if (attempt.owns()) {
+          attempt.fail({
+            kind: 'mutation-failed',
+            message: failureMessage(error, t('codeReviewer.bitbucketOAuth.selectFailed')),
+          });
+        }
       }
     })();
   };
 
   const performDisconnect = () => {
     const integrationId = status.integrationId;
-    if (!canDisconnect || !integrationId) {
+    if (!canDisconnect || !integrationId || selecting) {
       return;
     }
-    setFailure(null);
+    const attempt = begin();
+    if (attempt === null) {
+      return;
+    }
     void (async () => {
       try {
         await disconnect.mutateAsync({ integrationId });
+        attempt.succeed();
       } catch (error) {
-        setFailure(failureMessage(error, t('codeReviewer.bitbucketOAuth.disconnectFailed')));
+        if (attempt.owns()) {
+          attempt.fail({
+            kind: 'mutation-failed',
+            message: failureMessage(error, t('codeReviewer.bitbucketOAuth.disconnectFailed')),
+          });
+        }
       }
     })();
   };
@@ -190,7 +227,7 @@ export function BitbucketOAuthManagement({
                     selected={
                       selectedWorkspace !== undefined && workspaceKey(selectedWorkspace) === key
                     }
-                    disabled={selecting}
+                    disabled={selecting || disconnecting}
                     onPress={() => {
                       setSelectedKey(key);
                     }}
@@ -200,7 +237,7 @@ export function BitbucketOAuthManagement({
             </RowGroup>
           </RadioGroup>
           <Button
-            disabled={selecting || selectedWorkspace === undefined}
+            disabled={selecting || disconnecting || selectedWorkspace === undefined}
             loading={selecting}
             onPress={submitWorkspace}
           >
@@ -265,7 +302,7 @@ export function BitbucketOAuthSheet({
   const { height: windowHeight } = useWindowDimensions();
 
   return (
-    <Sheet visible={visible} onClose={onClose}>
+    <Sheet visible={visible} onClose={onClose} dismissGestures={false}>
       <View className="bg-background" style={{ paddingBottom: bottom }}>
         <SheetHeader
           title={t('codeReviewer.bitbucketOAuth.title')}

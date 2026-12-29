@@ -278,6 +278,23 @@ describe('BitbucketOAuthManagement workspace selection', () => {
     const submit = buttonWithLabel(root, i18n.t('codeReviewer.bitbucketOAuth.selectWorkspace'));
     expect(submit?.props.disabled).toBe(true);
   });
+
+  it('keeps the picker and submit disabled while a disconnect is in flight', async () => {
+    hookState.disconnectPending = true;
+    const root = await mountManagement(selectionStatus());
+
+    expect(root.findAllByType('ChoiceRow').every(row => row.props.disabled === true)).toBe(true);
+    const submit = buttonWithLabel(root, i18n.t('codeReviewer.bitbucketOAuth.selectWorkspace'));
+    expect(submit?.props.disabled).toBe(true);
+    if (!submit) {
+      throw new Error('expected the workspace selection button');
+    }
+    await act(async () => {
+      (submit.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(selectMock.mutateAsync).not.toHaveBeenCalled();
+  });
 });
 
 describe('BitbucketOAuthManagement reconnect and permissions', () => {
@@ -340,7 +357,27 @@ describe('BitbucketOAuthManagement reconnect and permissions', () => {
     expect(buttonWithLabel(root, i18n.t('integrations.disconnect'))).toBeUndefined();
   });
 
-  it('reports a failed selection inline', async () => {
+  it('shows an authored refusal sentence from the server inline', async () => {
+    const refusal = Object.assign(new Error('Select an available workspace'), {
+      name: 'TRPCClientError',
+      data: { code: 'BAD_REQUEST', zodError: null },
+    });
+    selectMock.mutateAsync.mockRejectedValueOnce(refusal);
+    const root = await mountManagement(selectionStatus());
+
+    const submit = buttonWithLabel(root, i18n.t('codeReviewer.bitbucketOAuth.selectWorkspace'));
+    if (!submit) {
+      throw new Error('expected the workspace selection button');
+    }
+    await act(async () => {
+      (submit.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+
+    expect(root.findByType('AccessibleStatus').props.message).toBe('Select an available workspace');
+  });
+
+  it('falls back to localized copy for a raw transport message', async () => {
     selectMock.mutateAsync.mockRejectedValueOnce(new Error('Select failed'));
     const root = await mountManagement(selectionStatus());
 
@@ -353,13 +390,13 @@ describe('BitbucketOAuthManagement reconnect and permissions', () => {
       await Promise.resolve();
     });
 
-    expect(root.findByType('AccessibleStatus').props.message).toBe('Select failed');
+    expect(root.findByType('AccessibleStatus').props.message).toBe(
+      i18n.t('codeReviewer.bitbucketOAuth.selectFailed')
+    );
   });
 
   it('reports a failed disconnect with the fallback copy', async () => {
-    const blankError = new Error('disconnect failed');
-    blankError.message = '';
-    disconnectMock.mutateAsync.mockRejectedValueOnce(blankError);
+    disconnectMock.mutateAsync.mockRejectedValueOnce(new Error('disconnect failed'));
     const root = await mountManagement(reconnectStatus());
 
     const disconnectButton = buttonWithLabel(root, i18n.t('integrations.disconnect'));
@@ -379,6 +416,45 @@ describe('BitbucketOAuthManagement reconnect and permissions', () => {
       i18n.t('codeReviewer.bitbucketOAuth.disconnectFailed')
     );
   });
+
+  it('retires a failure when the connection status changes', async () => {
+    const view = await renderWithProviders(
+      createElement(BitbucketOAuthManagement, {
+        scope: 'org-1',
+        status: selectionStatus(),
+      })
+    );
+    mounted.push(view.unmount);
+    const root = view.renderer.root;
+
+    const refusal = Object.assign(new Error('Select an available workspace'), {
+      name: 'TRPCClientError',
+      data: { code: 'BAD_REQUEST', zodError: null },
+    });
+    selectMock.mutateAsync.mockRejectedValueOnce(refusal);
+    const submit = buttonWithLabel(root, i18n.t('codeReviewer.bitbucketOAuth.selectWorkspace'));
+    if (!submit) {
+      throw new Error('expected the workspace selection button');
+    }
+    await act(async () => {
+      (submit.props.onPress as () => void)();
+      await Promise.resolve();
+    });
+    expect(root.findByType('AccessibleStatus').props.message).toBe('Select an available workspace');
+
+    await act(async () => {
+      view.renderer.update(
+        createElement(BitbucketOAuthManagement, {
+          scope: 'org-1',
+          status: reconnectStatus(),
+        })
+      );
+      await Promise.resolve();
+    });
+    // The connection state remounts the management surface, so read the root
+    // from the mounted view again rather than the previous surface's root.
+    expect(view.renderer.root.findByType('AccessibleStatus').props.message).toBeNull();
+  });
 });
 
 describe('BitbucketOAuthSheet', () => {
@@ -387,6 +463,7 @@ describe('BitbucketOAuthSheet', () => {
 
     const sheet = root.findByType('Sheet');
     expect(sheet.props.visible).toBe(true);
+    expect(sheet.props.dismissGestures).toBe(false);
     expect(root.findByType('SheetHeader').props.title).toBe(
       i18n.t('codeReviewer.bitbucketOAuth.title')
     );

@@ -116,14 +116,23 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   const canManage = canManageOrganizationBilling(role);
 
   const integrationId = readiness.data?.integrationId ?? null;
-  const repair = readiness.data === undefined ? null : bitbucketRepair(readiness.data, status.data);
+  // A connected workspace access token outranks a possibly stale OAuth status,
+  // matching `classifyBitbucketConnection`, so that status must not steer the
+  // repair either: it could otherwise hide the token form behind the OAuth
+  // management note.
+  const tokenConnected = readiness.data?.connected === true;
+  const repair =
+    readiness.data === undefined
+      ? null
+      : bitbucketRepair(readiness.data, tokenConnected ? null : status.data);
   // An OAuth authorization that still needs a workspace chosen or a reconnect
   // has a native management surface; a connected or unspecified OAuth answer
   // keeps the read-only note that names where it is managed.
-  const oauthAttentionStatus = isBitbucketOAuthAttentionStatus(status.data) ? status.data : null;
+  const oauthAttentionStatus =
+    !tokenConnected && isBitbucketOAuthAttentionStatus(status.data) ? status.data : null;
   // A workspace connected through Bitbucket OAuth has no token integration to
   // name, so the sheet is about the connection itself rather than about a form.
-  const managesExisting = repair?.kind === 'manage-connection';
+  const managesExisting = repair?.kind === 'manage-connection' || oauthAttentionStatus !== null;
   // Until the two reads settle the sheet cannot know which repair it will
   // offer, and a failed read leaves the answer unknown, not "not connected":
   // the title names the platform in both cases instead of promising a form the
@@ -154,7 +163,11 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
   // a read that answers while a token is typed can replace the form with an
   // error, and a Back there must still find a prompt to answer.
   const renderBody = (): ReactNode => {
-    if (isResolving || readiness.isPending || status.isPending) {
+    // An OAuth attention answer outranks the token-readiness read's loading
+    // and error states: workspace selection and disconnect stay reachable
+    // while that unrelated read is pending or fails.
+    const oauthAttentionRendering = oauthAttentionStatus !== null;
+    if (isResolving || ((readiness.isPending || status.isPending) && !oauthAttentionRendering)) {
       return (
         <SheetScrollView
           className="flex-1 bg-background"
@@ -201,7 +214,7 @@ function ScopedBitbucketConnectSheet({ scope }: Readonly<{ scope: string }>) {
       );
     }
 
-    if (readiness.isError && readiness.data == null) {
+    if (readiness.isError && readiness.data == null && !oauthAttentionRendering) {
       return isPermissionDeniedError(readiness.error) ? (
         <PermissionDenied
           description={denialParagraphs([

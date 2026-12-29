@@ -50,6 +50,7 @@ const refetchMock = vi.hoisted(() => ({
 const state = vi.hoisted(() => ({
   role: 'owner' as string | undefined,
   isTrialExpiredForEnforcement: false,
+  readinessPending: false,
   readiness: {
     connected: false,
     ready: false,
@@ -163,7 +164,7 @@ vi.mock('@/lib/hooks/use-bitbucket', async () => {
   return {
     useBitbucketReadiness: () => ({
       data: state.readinessError === undefined ? state.readiness : undefined,
-      isPending: false,
+      isPending: state.readinessPending,
       isError: state.readinessError !== undefined,
       isFetching: false,
       error: state.readinessError,
@@ -314,6 +315,8 @@ export function resetSheetMocks(): void {
   state.isTrialExpiredForEnforcement = false;
   platformMock.OS = 'ios';
   state.readiness.integrationId = null;
+  state.readiness.connected = false;
+  state.readinessPending = false;
   state.readinessError = undefined;
   state.status.data = undefined;
   state.status.isPending = false;

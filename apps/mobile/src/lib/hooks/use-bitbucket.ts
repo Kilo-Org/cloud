@@ -138,7 +138,6 @@ export function useRefreshBitbucketRepositories(scope: string) {
  */
 export function useSelectBitbucketWorkspace(scope: string) {
   const refresh = useBitbucketRefresh(scope);
-  const queryClient = useQueryClient();
   return useMutation({
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (vars: { workspaceUuid: string; workspaceSlug: string }) =>
@@ -147,20 +146,16 @@ export function useSelectBitbucketWorkspace(scope: string) {
         workspaceUuid: vars.workspaceUuid,
         workspaceSlug: vars.workspaceSlug,
       }),
-    // A workspace selection writes an organization audit row, like the connect.
-    onSuccess: async () => {
-      await refresh();
-      if (!isPersonal(scope)) {
-        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(scope));
-      }
-    },
+    // A workspace selection changes the integration row without writing an
+    // organization audit row, so only the connection reads are refreshed.
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    onSuccess: () => refresh(),
   });
 }
 
 /** Disconnects the organization's Bitbucket OAuth connection. */
 export function useDisconnectBitbucket(scope: string) {
   const refresh = useBitbucketRefresh(scope);
-  const queryClient = useQueryClient();
   return useMutation({
     // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
     mutationFn: (vars: { integrationId: string }) =>
@@ -168,12 +163,9 @@ export function useDisconnectBitbucket(scope: string) {
         organizationId: scope,
         integrationId: vars.integrationId,
       }),
-    // A disconnect writes an organization audit row, like the connect.
-    onSuccess: async () => {
-      await refresh();
-      if (!isPersonal(scope)) {
-        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(scope));
-      }
-    },
+    // A disconnect deletes the integration without writing an organization
+    // audit row, so only the connection reads are refreshed.
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    onSuccess: () => refresh(),
   });
 }

@@ -218,18 +218,8 @@ describe('useSelectBitbucketWorkspace', () => {
     });
   });
 
-  it('reconciles the audit log page one for an organization scope', async () => {
+  it('refreshes the connection reads without reconciling the audit log', async () => {
     await selectWorkspaceOptions(ORG_ID).onSuccess?.();
-
-    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
-      'organizations.auditLogs.list',
-      ORG_ID,
-    ]);
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
-  });
-
-  it('leaves the audit log alone for the personal scope', async () => {
-    await selectWorkspaceOptions(PERSONAL_SCOPE).onSuccess?.();
 
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
@@ -251,18 +241,8 @@ describe('useDisconnectBitbucket', () => {
     });
   });
 
-  it('reconciles the audit log page one for an organization scope', async () => {
+  it('refreshes the connection reads without reconciling the audit log', async () => {
     await disconnectOptions(ORG_ID).onSuccess?.();
-
-    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClientMock, [
-      'organizations.auditLogs.list',
-      ORG_ID,
-    ]);
-    expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);
-  });
-
-  it('leaves the audit log alone for the personal scope', async () => {
-    await disconnectOptions(PERSONAL_SCOPE).onSuccess?.();
 
     expect(reconcileFirstPageMock).not.toHaveBeenCalled();
     expect(invalidateQueriesMock).toHaveBeenCalledTimes(5);

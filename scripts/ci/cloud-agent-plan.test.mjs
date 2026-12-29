@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -72,7 +72,7 @@ const fullRows = [
   'other-pg-2',
   'other-pg-3',
 ];
-const logicalPartsFromRows = rows => rows.flatMap(row => row.split('+'));
+const logicalPartsFromRows = rows => rows.flatMap(row => row.split(/[+|]/));
 
 function expectedRows(parts) {
   if (parts.length === CLOUD_AGENT_FULL_PARTS.length) return fullRows;
@@ -1342,4 +1342,145 @@ test('duration packing covers each part once within the cap and its family', () 
     'the Postgres parts keep their own service rows'
   );
   assert.equal(cloudAgentRowSeconds('workers-1+workers-2'), Number.POSITIVE_INFINITY);
+});
+
+test('laned packing partitions worker shards into two capped lanes', () => {
+  const rows = packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true });
+  assert.equal(isValidCloudAgentRows(rows), true);
+  assert.deepEqual(
+    [...logicalPartsFromRows(rows)].sort(),
+    [...CLOUD_AGENT_FULL_PARTS].sort(),
+    'every logical part appears exactly once'
+  );
+  const laned = rows.filter(row => row.includes('|'));
+  assert.ok(laned.length > 0, 'worker rows carry lanes');
+  assert.ok(rows.length < fullRows.length, `laned rows ${rows.length} < sequential ${fullRows.length}`);
+  for (const row of rows) {
+    assert.ok(cloudAgentRowSeconds(row) <= CLOUD_AGENT_ROW_CAP_SECONDS, `${row} longest lane within cap`);
+    if (row.includes('|'))
+      assert.ok(
+        row.split(/[+|]/).every(part => part.startsWith('workers-')),
+        `${row} lanes only worker shards`
+      );
+  }
+  for (const row of [
+    'workers-1|workers-2|workers-3',
+    'unit-1|unit-2',
+    'workers-1|unit-1',
+    'workers-1+workers-2|workers-3',
+    'workers-2|workers-2',
+    'workers-1|',
+  ])
+    assert.equal(isValidCloudAgentRows([row]), false, row);
+  assert.equal(cloudAgentRowSeconds('workers-47|workers-42'), 66);
+});
+
+function lanedRunnerFixture(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'cloud-agent-laned-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'pnpm'),
+    [
+      '#!/bin/sh',
+      'shard=$(printf %s "$*" | sed -n \'s/.*--shard=\\([0-9]*\\)\\/48.*/\\1/p\')',
+      'echo $$ > "$STUB_DIR/pid-$shard"',
+      'echo "start $(date +%s%N) suffix=$CLOUD_AGENT_VITE_CACHE_SUFFIX tmpdir=$TMPDIR" >> "$STUB_DIR/log-$shard"',
+      'sleep "${STUB_SLEEP:-1}"',
+      'echo "end $(date +%s%N)" >> "$STUB_DIR/log-$shard"',
+      '[ "$shard" = "${STUB_FAIL_SHARD:-}" ] && exit 3',
+      'exit 0',
+      '',
+    ].join('\n')
+  );
+  chmodSync(join(bin, 'pnpm'), 0o755);
+  const summary = join(dir, 'summary.md');
+  const env = extra => ({
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    ROW: 'workers-1|workers-2',
+    CLOUD_AGENT_LANES_ACTIVE: 'true',
+    RUNNER_TEMP: dir,
+    GITHUB_STEP_SUMMARY: summary,
+    STUB_DIR: dir,
+    ...extra,
+  });
+  const script = fileURLToPath(new URL('./run-cloud-agent-parts.sh', import.meta.url));
+  const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
+  return { dir, summary, env, script, repoRoot };
+}
+
+test('laned runner runs both lanes at once with separate caches and scratch dirs', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], { cwd: f.repoRoot, encoding: 'utf8', env: f.env({}), timeout: 60000 });
+  assert.equal(result.status, 0, result.stderr);
+  const logs = [1, 2].map(shard => readFileSync(join(f.dir, `log-${shard}`), 'utf8'));
+  const span = logs.map(log => {
+    const start = Number(/start (\d+)/.exec(log)[1]);
+    const end = Number(/end (\d+)/.exec(log)[1]);
+    return { start, end, log };
+  });
+  assert.ok(span[0].start < span[1].end && span[1].start < span[0].end, 'the two workers overlapped in time');
+  assert.notEqual(/suffix=(\S*)/.exec(logs[0])[1], /suffix=(\S*)/.exec(logs[1])[1], 'separate vite caches');
+  assert.notEqual(/tmpdir=(\S*)/.exec(logs[0])[1], /tmpdir=(\S*)/.exec(logs[1])[1], 'separate scratch dirs');
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| passed/);
+  assert.match(summary, /`workers-2` \| passed/);
+});
+
+test('laned runner fails the job when one lane member fails', async t => {
+  const f = lanedRunnerFixture(t);
+  const result = spawnSync('bash', [f.script], {
+    cwd: f.repoRoot,
+    encoding: 'utf8',
+    env: f.env({ STUB_FAIL_SHARD: '2', STUB_SLEEP: '0.2' }),
+    timeout: 60000,
+  });
+  assert.notEqual(result.status, 0);
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| passed/);
+  assert.match(summary, /`workers-2` \| failed \(exit 3\)/);
+});
+
+test('laned runner terminates both process groups on cancellation', async t => {
+  const f = lanedRunnerFixture(t);
+  const child = spawn('bash', [f.script], { cwd: f.repoRoot, env: f.env({ STUB_SLEEP: '30' }) });
+  const exited = new Promise(resolve => child.on('exit', code => resolve(code)));
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    try {
+      if (readFileSync(join(f.dir, 'pid-1'), 'utf8') && readFileSync(join(f.dir, 'pid-2'), 'utf8')) break;
+    } catch { /* not started yet */ }
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  process.kill(child.pid, 'SIGTERM');
+  const code = await Promise.race([
+    exited,
+    new Promise(resolve => setTimeout(() => resolve('timeout'), 15000)),
+  ]);
+  assert.equal(code, 143);
+  for (const shard of [1, 2]) {
+    const pid = Number(readFileSync(join(f.dir, `pid-${shard}`), 'utf8'));
+    assert.throws(() => process.kill(pid, 0), /ESRCH/, `lane ${shard} child is gone`);
+  }
+  const summary = readFileSync(f.summary, 'utf8');
+  assert.match(summary, /`workers-1` \| cancelled \(SIGTERM\)/);
+  assert.match(summary, /`workers-2` \| cancelled \(SIGTERM\)/);
+});
+
+test('lanes apply only to pull requests and merge groups, never to full mode', () => {
+  for (const eventName of ['pull_request', 'merge_group']) {
+    const plan = planCloudAgentParts({ eventName, own: true, changed: true, laned: true });
+    assert.ok(plan.rows.some(row => row.includes('|')), eventName);
+    assert.ok(plan.rows.length < fullRows.length, eventName);
+  }
+  for (const args of [
+    { eventName: 'push', changed: true, laned: true },
+    { eventName: 'pull_request', own: true, laned: true, full: true },
+    { eventName: 'merge_group', changed: true, laned: false },
+  ]) {
+    const plan = planCloudAgentParts(args);
+    assert.deepEqual(plan.rows, fullRows, JSON.stringify(args));
+  }
 });

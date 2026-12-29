@@ -426,6 +426,7 @@ jobs:
           CLOUD_AGENT_TARGETED_FILES: ${{ steps.filters.outputs.cloud_agent_next_targeted_files }}
           CLOUD_AGENT_LABELS: ${{ steps.pr_labels.outputs.labels }}
           AFFECTED: ${{ steps.affected.outputs.affected }}
+          CLOUD_AGENT_LANES: ${{ vars.CI_PACK_AGENT_LANES == 'on' }}
         run: |
           set -euo pipefail
           if [ "${FORCE_FULL:-}" = "true" ]; then
@@ -2784,7 +2785,9 @@ jobs:
     # selection (pull requests run only own-file changes; merge_group and push
     # keep the dependency selection) packs numeric shards of one family into
     # a single row by measured duration under a per-row cap. The row names
-    # every logical part it runs.
+    # every logical part it runs. With CI_PACK_AGENT_LANES on, worker rows on
+    # pull requests and merge groups may carry two lanes (`lane|lane`) that
+    # run concurrently on warm runners and sequentially everywhere else.
     if: needs.changes.outputs.cloud_agent_next_rows != '[]'
     # Each row runs its logical parts sequentially after the shared
     # checkout and install; test:all chains the same suites.
@@ -2935,6 +2938,7 @@ jobs:
       - name: Run Cloud Agent parts
         env:
           ROW: ${{ matrix.part }}
+          CLOUD_AGENT_LANES_ACTIVE: ${{ startsWith(runner.name, 'kwf-spot-') }}
           TARGETED_FILES: ${{ needs.changes.outputs.cloud_agent_next_targeted_files }}
           TARGETED_FROM_TEST_ONLY: ${{ needs.changes.outputs.cloud_agent_next_targeted_from_test_only }}
         run: exec bash scripts/ci/run-cloud-agent-parts.sh

@@ -10,7 +10,12 @@ if ! node "$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row" >/d
   echo "::error::Refusing to run invalid Cloud Agent row '$row'" >&2
   exit 1
 fi
-IFS='+' read -r -a logical_parts <<< "$row"
+IFS='|' read -r -a lane_rows <<< "$row"
+logical_parts=()
+for lane_row in "${lane_rows[@]}"; do
+  IFS='+' read -r -a lane_parts <<< "$lane_row"
+  logical_parts+=("${lane_parts[@]}")
+done
 family=""
 case "${logical_parts[0]}" in
   unit-*) family="unit" ;;
@@ -240,6 +245,76 @@ run_logical_part() {
     other-pg) run_other_pg_part "$logical" ;;
   esac
 }
+
+# Laned execution: a worker row with two lanes on a warm runner runs each
+# lane as its own sequential invocation of this script (same per-part
+# results, same cancellation handling inside the lane), concurrently. The
+# outer process only owns both lane groups, the merged summary and the
+# completeness check: exactly one terminal result per logical part.
+if [ "${#lane_rows[@]}" -eq 2 ] && [ "${CLOUD_AGENT_LANES_ACTIVE:-false}" = "true" ]; then
+  lane_pids=()
+  lane_summaries=()
+  lane_cancel_code=""
+  outer_cancel() {
+    local signal="$1"
+    local code="$2"
+    if [ -n "$lane_cancel_code" ]; then exit "$lane_cancel_code"; fi
+    lane_cancel_code="$code"
+    for pid in "${lane_pids[@]}"; do
+      kill -TERM -- -"$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+    done
+    for pid in "${lane_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    ensure_summary_header
+    recorded=$(grep -ho 'cloud-agent-next ([^)]*) | `[^`]*`' "${lane_summaries[@]}" 2>/dev/null | sed 's/.*`//; s/`$//' | sort)
+    for logical in "${logical_parts[@]}"; do
+      if ! grep -qx "$logical" <<< "$recorded"; then
+        record_part_cancelled "$logical" "$signal"
+      fi
+    done
+    exit "$code"
+  }
+  trap 'outer_cancel SIGINT 130' INT
+  trap 'outer_cancel SIGTERM 143' TERM
+  lane_index=0
+  for lane_row in "${lane_rows[@]}"; do
+    lane_tmp="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-${lane_index}"
+    mkdir -p "$lane_tmp"
+    lane_summary="${RUNNER_TEMP:-/tmp}/cloud-agent-lane-${lane_index}.summary"
+    : > "$lane_summary"
+    lane_summaries+=("$lane_summary")
+    if command -v setsid >/dev/null 2>&1; then
+      ROW="$lane_row" CLOUD_AGENT_LANES_ACTIVE=false \
+        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" \
+        TMPDIR="$lane_tmp" GITHUB_STEP_SUMMARY="$lane_summary" \
+        setsid bash "$repo_root/scripts/ci/run-cloud-agent-parts.sh" &
+    else
+      ROW="$lane_row" CLOUD_AGENT_LANES_ACTIVE=false \
+        CLOUD_AGENT_VITE_CACHE_SUFFIX="-lane-${lane_index}" \
+        TMPDIR="$lane_tmp" GITHUB_STEP_SUMMARY="$lane_summary" \
+        bash "$repo_root/scripts/ci/run-cloud-agent-parts.sh" &
+    fi
+    lane_pids+=($!)
+    lane_index=$((lane_index + 1))
+  done
+  lane_failed=0
+  for pid in "${lane_pids[@]}"; do
+    wait "$pid" || lane_failed=1
+  done
+  ensure_summary_header
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    for lane_summary in "${lane_summaries[@]}"; do
+      grep -v '^| Physical job' "$lane_summary" >> "$GITHUB_STEP_SUMMARY" || true
+    done
+  fi
+  for lane_summary in "${lane_summaries[@]}"; do cat "$lane_summary"; done
+  recorded=$(grep -ho 'cloud-agent-next ([^)]*) | `[^`]*`' "${lane_summaries[@]}" 2>/dev/null | sed 's/.*`//; s/`$//' | sort)
+  expected=$(printf '%s\n' "${logical_parts[@]}" | sort)
+  if [ "$recorded" != "$expected" ]; then
+    echo "::error::laned Cloud Agent row '$row' is missing terminal results (recorded: $(echo $recorded))" >&2
+    lane_failed=1
+  fi
+  exit "$lane_failed"
+fi
 
 failed=0
 for logical in "${logical_parts[@]}"; do

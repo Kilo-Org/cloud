@@ -15,7 +15,9 @@ function resolveWarmCacheDir(): string | undefined {
     accessSync(WARM_VITE_CACHE_ROOT, constants.W_OK);
     const fsStats = statfsSync(WARM_VITE_CACHE_ROOT);
     if (fsStats.blocks > 0 && fsStats.bavail / fsStats.blocks <= 0.2) return undefined;
-    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next`;
+    // Laned rows run two Vitest processes in one job; each lane gets its own
+    // cache root so concurrent dep-optimizer writes never share a directory.
+    return `${WARM_VITE_CACHE_ROOT}/vite-cloud-agent-next${process.env.CLOUD_AGENT_VITE_CACHE_SUFFIX ?? ''}`;
   } catch {
     return undefined;
   }

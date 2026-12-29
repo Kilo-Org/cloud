@@ -18,7 +18,11 @@
 // stays untouched.
 import { readFileSync } from 'node:fs';
 
-import { selectGroups } from '../affected-workspaces.mjs';
+import {
+  PACKAGE_TYPECHECK_GROUPS,
+  WEB_LINT_GROUPS,
+  selectGroups,
+} from '../affected-workspaces.mjs';
 import { wiringLegNames } from '../ci-wiring-suites.mjs';
 import { isMainModule } from '../validate.mjs';
 import {
@@ -181,12 +185,37 @@ function validateAffected(value) {
   return { ...affected };
 }
 
+const FILTER_LIST_KEYS = new Set([
+  'web_test_files',
+  'web_test_shards',
+  'cloud_agent_next_targeted_parts',
+  'cloud_agent_next_targeted_files',
+  'uts_postgres_suites',
+]);
+
 function validateFilters(value) {
   const filters = requireObject(value, 'filters');
   for (const [key, entry] of Object.entries(filters)) {
     if (typeof entry !== 'string' && typeof entry !== 'boolean') {
       fail(`filters.${key} must be a string or boolean`);
     }
+    if (
+      !FILTER_LIST_KEYS.has(key) &&
+      key !== 'web_test_mode' &&
+      key !== 'web_test_shard_count' &&
+      entry !== 'true' &&
+      entry !== 'false' &&
+      entry !== true &&
+      entry !== false
+    ) {
+      fail(`filters.${key} must be 'true' or 'false'`);
+    }
+  }
+  if (
+    filters.web_test_shard_count !== undefined &&
+    !/^\d+$/.test(String(filters.web_test_shard_count))
+  ) {
+    fail('filters.web_test_shard_count must be a number string');
   }
   for (const key of REQUIRED_FILTER_KEYS) {
     if (!(key in filters)) fail(`filters.${key} is required`);
@@ -211,12 +240,27 @@ function validateFilters(value) {
   return filters;
 }
 
+const KNOWN_TYPECHECK_GROUPS = new Set(['web', 'storybook', 'trpc', ...PACKAGE_TYPECHECK_GROUPS]);
+const KNOWN_LINT_GROUPS = new Set([
+  'trpc',
+  'packages',
+  'services-1',
+  'services-2',
+  ...WEB_LINT_GROUPS,
+]);
+
 function validateGroups(value) {
   const groups = requireObject(value, 'groups');
-  return {
-    typecheck_groups: requireStringArray(groups.typecheck_groups, 'groups.typecheck_groups'),
-    lint_groups: requireStringArray(groups.lint_groups, 'groups.lint_groups'),
-  };
+  const typecheck_groups = requireStringArray(groups.typecheck_groups, 'groups.typecheck_groups');
+  const lint_groups = requireStringArray(groups.lint_groups, 'groups.lint_groups');
+  for (const group of typecheck_groups) {
+    if (!KNOWN_TYPECHECK_GROUPS.has(group))
+      fail(`groups.typecheck_groups has unknown group ${group}`);
+  }
+  for (const group of lint_groups) {
+    if (!KNOWN_LINT_GROUPS.has(group)) fail(`groups.lint_groups has unknown group ${group}`);
+  }
+  return { typecheck_groups, lint_groups };
 }
 
 function validateCloudAgentPlan(value) {
@@ -278,9 +322,11 @@ function validateExtension(value) {
 }
 
 function validatePriorObligations(value) {
-  if (value === undefined) return [];
-  const rows = Array.isArray(value) ? value : requireObject(value, 'priorObligations').obligations;
+  if (value === undefined) return { obligations: [], changedFiles: [] };
+  const doc = requireObject(value, 'priorObligations');
+  const rows = doc.obligations;
   if (!Array.isArray(rows)) fail('priorObligations.obligations must be an array');
+  const changedFiles = requireStringArray(doc.changedFiles, 'priorObligations.changedFiles');
   for (const [index, row] of rows.entries()) {
     requireObject(row, `priorObligations.obligations[${index}]`);
     if (typeof row.id !== 'string' || row.id === '') {
@@ -295,7 +341,7 @@ function validatePriorObligations(value) {
       requireStringArray(row.files, `priorObligations.obligations[${index}].files`);
     }
   }
-  return rows;
+  return { obligations: rows, changedFiles };
 }
 
 function profile(family, id, row = {}) {
@@ -317,7 +363,14 @@ function profile(family, id, row = {}) {
       // workspaces) keeps its own legacy job. isPackable is the packer's
       // own predicate, so the lane cannot drift from packing.
       if (row.fast === true) return 'fast';
-      if (!isPackable({ name: row.name, dir: row.dir, suite: row.suite })) return 'isolated';
+      if (
+        !isPackable(
+          { name: row.name, dir: row.dir, suite: row.suite },
+          { heartbeatResponsible: row.heartbeatResponsible === true }
+        )
+      ) {
+        return 'isolated';
+      }
       return 'normal';
     }
     if (row.fast === true) return 'fast';
@@ -572,17 +625,22 @@ function extensionRows({ extension, full }) {
  * affected-workspaces document, the evaluated path filters, the Cloud Agent
  * plan, the static-check groups and the pre-packing workspace rows from
  * scripts/changed-workspaces.sh. Required inputs: eventName, baseSha,
- * baseValid, full, changedFiles, affected, fork and
- * firewallPolicyConfigured. filters, groups and cloudAgentPlan may be
+ * baseValid, full, changedFiles, affected, fork, firewallPolicyConfigured,
+ * labels and ttscPluginMissing. filters, groups and cloudAgentPlan may be
  * omitted and are then derived with the same exported planners the workflow
  * calls; on a full run, an invalid base, an unknown event or a reused tree
- * the caller-supplied narrow plans are ignored. workspaceRows is required
- * unless the tree was reused (ci.yml publishes an empty matrix then).
- * mobile and extension selections may be omitted; all of their identities
- * are then emitted unless the main tree was reused. mainReused (main tree
- * reuse) and kwfReceiptReused (a verified KWF receipt for the pull request)
- * are separate states: the firewall check runs in the second, not the
- * first.
+ * the caller-supplied narrow plans are ignored. In full mode the mobile
+ * and extension selections and the KWF scopes are ignored too and every
+ * identity is emitted; an invalid base alone does not do that, because
+ * each companion workflow resolves its own base. workspaceRows is required
+ * unless the tree was reused (ci.yml publishes an empty matrix then) and
+ * must not be empty in full mode. mobile and extension selections may be
+ * omitted; all of their identities are then emitted unless the main tree
+ * was reused. mainReused (main tree reuse) and kwfReceiptReused (a
+ * verified KWF receipt for the pull request) are separate states: the
+ * firewall check runs in the second, not the first. priorObligations, when
+ * supplied, must be a full earlier document: its changedFiles decide
+ * whether file-less rows survive.
  */
 export function buildSelectedObligations(input = {}) {
   requireObject(input, 'input');
@@ -598,8 +656,8 @@ export function buildSelectedObligations(input = {}) {
   const changedFiles = requireStringArray(input.changedFiles, 'changedFiles');
   const suppliedAffected = validateAffected(input.affected);
   const kwfVerifiedScopes = optionalStringArray(input.kwfVerifiedScopes, 'kwfVerifiedScopes', []);
-  const labels = optionalStringArray(input.labels, 'labels', []);
-  const ttscPluginMissing = optionalBoolean(input.ttscPluginMissing, 'ttscPluginMissing', false);
+  const labels = requireStringArray(input.labels, 'labels');
+  const ttscPluginMissing = requireBoolean(input.ttscPluginMissing, 'ttscPluginMissing');
   if (
     input.testScriptsDb !== undefined &&
     typeof input.testScriptsDb !== 'boolean' &&
@@ -614,11 +672,18 @@ export function buildSelectedObligations(input = {}) {
     input.cloudAgentPlan === undefined ? null : validateCloudAgentPlan(input.cloudAgentPlan);
   const suppliedDbSuites =
     input.dbSuites === undefined ? null : requireStringArray(input.dbSuites, 'dbSuites');
+  if (suppliedDbSuites) {
+    for (const suite of suppliedDbSuites) {
+      if (!DB_SUITES.includes(suite)) fail(`dbSuites has unknown suite ${suite}`);
+    }
+  }
   const mainReusedInput = optionalBoolean(input.mainReused, 'mainReused', false);
   const kwfReceiptReused = optionalBoolean(input.kwfReceiptReused, 'kwfReceiptReused', false);
   const mobileInput = validateMobile(input.mobile);
   const extensionInput = validateExtension(input.extension);
-  const priorRows = validatePriorObligations(input.priorObligations);
+  const { obligations: priorRows, changedFiles: priorChangedFiles } = validatePriorObligations(
+    input.priorObligations
+  );
 
   const unknownEvent = !SUPPORTED_EVENTS.has(eventName);
   const full = input.full === true || unknownEvent;
@@ -629,12 +694,25 @@ export function buildSelectedObligations(input = {}) {
   // "invalid base" widens the answer.
   const baseValid = input.baseValid && suppliedAffected.base_valid;
   const broad = full || !baseValid;
+  if (baseValid && !reuse) {
+    if (!/^[0-9a-f]{40}$/.test(input.baseSha)) {
+      fail('baseSha must be a 40-character hex sha when the base is valid');
+    }
+    if (input.baseSha !== suppliedAffected.base) {
+      fail('baseSha must equal affected.base when the base is valid');
+    }
+  }
+  // A full run emits the full sets: KWF scopes never narrow it.
+  const effectiveScopes = full ? [] : kwfVerifiedScopes;
 
   if (!reuse && input.workspaceRows === undefined) {
     fail('workspaceRows is required unless the tree was reused');
   }
   const suppliedWorkspaceRows =
     input.workspaceRows === undefined ? [] : validateWorkspaceRows(input.workspaceRows);
+  if (full && suppliedWorkspaceRows.length === 0) {
+    fail('workspaceRows must not be empty in full mode');
+  }
 
   let affected = suppliedAffected;
   if (reuse) {
@@ -664,7 +742,7 @@ export function buildSelectedObligations(input = {}) {
       ? suppliedGroups
       : reuse
         ? { typecheck_groups: [], lint_groups: [] }
-        : staticGroups(affected, eventName, kwfVerifiedScopes);
+        : staticGroups(affected, eventName, effectiveScopes);
 
   const obligations = [];
   const add = row => obligations.push(row);
@@ -691,7 +769,13 @@ export function buildSelectedObligations(input = {}) {
         'workspace-tests',
         id,
         workspaceReason(row, affected, broad && full),
-        { ...row, eventName },
+        {
+          ...row,
+          eventName,
+          heartbeatResponsible:
+            !truthy(filters.test_scripts_db) &&
+            !(affected.full !== true && affected.packages.includes('cloudflare-session-ingest')),
+        },
         files.length > 0 ? { files } : {}
       )
     );
@@ -706,12 +790,14 @@ export function buildSelectedObligations(input = {}) {
       : truthy(webTestFromTestOnly(affected));
   const webSelected =
     (truthy(filters.kilocode_backend) || affected.packages.includes('web') || webFromTestOnly) &&
-    !(eventName === 'pull_request' && kwfVerifiedScopes.includes('apps/web/package.json#test'));
+    !(eventName === 'pull_request' && effectiveScopes.includes('apps/web/package.json#test'));
   if (webSelected) {
     const mode = filters.web_test_mode;
     if (mode === 'related' || mode === 'related-sharded') {
       const guards = new Set(WEB_SOURCE_GUARD_TESTS);
-      for (const file of parseJsonListStrict(filters.web_test_files, 'filters.web_test_files')) {
+      const files = parseJsonListStrict(filters.web_test_files, 'filters.web_test_files');
+      if (files.length === 0) fail('filters.web_test_files must not be empty when web is selected');
+      for (const file of files) {
         if (typeof file !== 'string') fail('filters.web_test_files must contain strings');
         const reason = guards.has(file)
           ? 'reader-guard'
@@ -721,7 +807,10 @@ export function buildSelectedObligations(input = {}) {
         add(makeRow('web-test', `web-test/file:${file}`, reason, {}, { files: [file] }));
       }
     } else {
-      for (const shard of parseJsonListStrict(filters.web_test_shards, 'filters.web_test_shards')) {
+      const shards = parseJsonListStrict(filters.web_test_shards, 'filters.web_test_shards');
+      if (shards.length === 0)
+        fail('filters.web_test_shards must not be empty when web is selected');
+      for (const shard of shards) {
         add(makeRow('web-test', `web-test/shard-${shard}`, 'broad-fallback'));
       }
     }
@@ -809,16 +898,18 @@ export function buildSelectedObligations(input = {}) {
     mainReused,
     fork: input.fork,
     firewallPolicyConfigured: input.firewallPolicyConfigured,
-    kwfVerifiedScopes,
+    kwfVerifiedScopes: effectiveScopes,
     harnessSdk: ttscPluginMissing,
   })) {
     add(row);
   }
 
-  // Mobile and extension: a supplied selection is projected exactly; when
-  // it is not supplied, emit every identity (a superset) unless the main
-  // tree was reused, where both companion workflows publish no selection.
-  if (mobileInput == null) {
+  // Mobile and extension: a supplied selection is projected exactly,
+  // except in full mode, which emits every identity and ignores narrow
+  // companion selections. When no selection is supplied, emit every
+  // identity (a superset) unless the main tree was reused, where both
+  // companion workflows publish no selection.
+  if (mobileInput == null || full) {
     if (!mainReused) {
       for (const id of MOBILE_IDENTITIES) {
         add(
@@ -837,7 +928,7 @@ export function buildSelectedObligations(input = {}) {
   } else {
     for (const row of mobileRows({ mobile: mobileInput, full: broad })) add(row);
   }
-  if (extensionInput == null) {
+  if (extensionInput == null || full) {
     if (!mainReused) {
       for (const id of EXTENSION_IDENTITIES) {
         add(
@@ -858,12 +949,14 @@ export function buildSelectedObligations(input = {}) {
   }
 
   // Surviving obligations of earlier entries in a cumulative merge group.
-  // An earlier row survives only when one of the files that selected it
-  // still differs from the base; rows without file provenance cannot prove
-  // that and drop. A full (broad) document and a full 36-shard web
-  // selection replace earlier file rows outright. File lists on surviving
-  // rows merge by union.
+  // A row with a file list survives only when one of its files still
+  // differs from the base. A row without one survives only when one of
+  // the prior document's changed files still differs. A broad document
+  // replaces earlier rows outright, and a full 36-shard web selection
+  // replaces earlier web file rows. File lists merged from earlier rows
+  // keep only files that still differ from the base.
   const changedSet = new Set(changedFiles);
+  const priorStillDiffers = priorChangedFiles.some(file => changedSet.has(file));
   const fullWeb =
     obligations.filter(row => row.id.startsWith('web-test/shard-')).length >= 36 &&
     obligations.some(row => row.id === 'web-test/shard-36');
@@ -872,14 +965,21 @@ export function buildSelectedObligations(input = {}) {
     const existing = byId.get(prior.id);
     if (existing) {
       if (Array.isArray(prior.files) && prior.files.length > 0) {
-        existing.files = [...new Set([...(existing.files ?? []), ...prior.files])].sort();
+        existing.files = [
+          ...new Set([
+            ...(existing.files ?? []),
+            ...prior.files.filter(file => changedSet.has(file)),
+          ]),
+        ].sort();
       }
       continue;
     }
-    if (broad || fullWeb) continue;
-    if (!Array.isArray(prior.files) || !prior.files.some(file => changedSet.has(file))) {
-      continue;
-    }
+    if (broad) continue;
+    if (fullWeb && prior.family === 'web-test' && prior.id.startsWith('web-test/file:')) continue;
+    const survives = Array.isArray(prior.files)
+      ? prior.files.some(file => changedSet.has(file))
+      : priorStillDiffers;
+    if (!survives) continue;
     byId.set(prior.id, {
       ...prior,
       reason: 'earlier-queue-entry',

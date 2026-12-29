@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path';
 import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { matchesFilterPattern } from './match-path-filters.mjs';
+import { evaluateFilters, matchesFilterPattern } from './match-path-filters.mjs';
 import {
   buildSelectedObligations,
   rowsByFamily,
@@ -206,7 +206,16 @@ function evaluateExpression(expr, ctx) {
     assert.ok(root in ctx, `unknown context ${root} in expression: ${expr}`);
     let current = ctx[root];
     for (const segment of rest) {
-      if (current === null || current === undefined) return '';
+      if (current === null || current === undefined) {
+        if (root === 'needs')
+          throw new Error(`missing needs path ${path.join('.')} in expression: ${expr}`);
+        return '';
+      }
+      if (!(segment in Object(current))) {
+        if (root === 'needs')
+          throw new Error(`missing needs path ${path.join('.')} in expression: ${expr}`);
+        return '';
+      }
       current = current[segment] ?? '';
     }
     return current;
@@ -291,12 +300,14 @@ function evaluateExpression(expr, ctx) {
     return left;
   }
 
+  // GitHub && and || return operand values, not booleans; output
+  // expressions depend on that (`... && 'true' || 'false'`).
   function parseAnd() {
     let left = parseEquality();
     while (peek().type === 'op' && peek().value === '&&') {
       next();
       const right = parseEquality();
-      left = expressionTruthy(left) && expressionTruthy(right);
+      left = expressionTruthy(left) ? right : left;
     }
     return left;
   }
@@ -306,7 +317,7 @@ function evaluateExpression(expr, ctx) {
     while (peek().type === 'op' && peek().value === '||') {
       next();
       const right = parseAnd();
-      left = expressionTruthy(left) || expressionTruthy(right);
+      left = expressionTruthy(left) ? left : right;
     }
     return left;
   }
@@ -317,6 +328,27 @@ function evaluateExpression(expr, ctx) {
 }
 
 const evalJobIf = (text, job, ctx) => expressionTruthy(evaluateExpression(jobIf(text, job), ctx));
+
+function extractNamedExpr(text, key) {
+  const match = text.match(new RegExp(`^\\s+${key}: \\$\\{\\{ (.+) \\}\\}$`, 'm'));
+  assert.ok(match, `expression for ${key} not found in workflow`);
+  return match[1];
+}
+
+function extractEnvExpr(stepBlockText, key) {
+  const match = stepBlockText.match(new RegExp(`^\\s+${key}: \\$\\{\\{ (.+) \\}\\}$`, 'm'));
+  assert.ok(match, `env expression for ${key} not found in step`);
+  return match[1];
+}
+
+const EXT_OUTPUT_EXPRS = {
+  extension: extractNamedExpr(EXT_TEXT, 'extension'),
+  extension_e2e: extractNamedExpr(EXT_TEXT, 'extension_e2e'),
+};
+const TTSC_OUTPUT_EXPR = extractNamedExpr(CI_TEXT, 'ttsc_plugin_missing');
+const WORKSPACES_STEP_BLOCK = jobBlock(CI_TEXT, 'changes');
+const HARNESS_SDK_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'HARNESS_SDK');
+const DATA_SESSION_INGEST_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'DATA_SESSION_INGEST');
 
 // ---------------------------------------------------------------------------
 // The one reviewed table: rules that cannot be read mechanically from a job
@@ -337,9 +369,15 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'build-firefox is a step inside the extension verify job, so it gates on extension',
+    rule: 'build-firefox is a step inside the extension verify job with no step if, so it gates on extension',
     check: () => {
-      assert.match(jobBlock(EXT_TEXT, 'verify'), /- name: Build \(Firefox MV3\)/);
+      const lines = jobBlock(EXT_TEXT, 'verify').split('\n');
+      const start = lines.findIndex(line => line.includes('- name: Build (Firefox MV3)'));
+      assert.notEqual(start, -1, 'Firefox build step not found in verify');
+      for (let i = start + 1; i < lines.length; i++) {
+        if (/^ {6}- /.test(lines[i])) break;
+        assert.doesNotMatch(lines[i], /^ {8}if:/, 'Firefox build step gained an if');
+      }
     },
   },
   {
@@ -402,10 +440,31 @@ const REVIEWED_RULES = [
     rule: 'extension_e2e also fires on a merge_group whose resolved base is empty',
     check: () => {
       assert.ok(
-        EXT_TEXT.includes(
+        EXT_OUTPUT_EXPRS.extension_e2e.includes(
           "(github.event_name == 'merge_group' && steps.base.outputs.base_sha == '')"
         )
       );
+    },
+  },
+  {
+    rule: 'extension output includes the workspaces clause; extension_e2e includes the runtime clause',
+    check: () => {
+      assert.ok(
+        EXT_OUTPUT_EXPRS.extension.includes("steps.workspaces.outputs.extension == 'true'")
+      );
+      assert.ok(
+        EXT_OUTPUT_EXPRS.extension_e2e.includes(
+          "steps.cloud_agent_sdk_runtime.outputs.runtime == 'true'"
+        )
+      );
+    },
+  },
+  {
+    rule: 'ttsc_plugin_missing output gates on a main push with an empty cache key',
+    check: () => {
+      assert.ok(TTSC_OUTPUT_EXPR.includes("github.event_name == 'push'"));
+      assert.ok(TTSC_OUTPUT_EXPR.includes("steps.ttsc_probe.outputs.cache-matched-key == ''"));
+      assert.ok(TTSC_OUTPUT_EXPR.includes("&& 'true'"));
     },
   },
   {
@@ -413,6 +472,11 @@ const REVIEWED_RULES = [
     check: () => {
       assert.ok(CI_TEXT.includes('$n == "cloudflare-latency-ingest"'));
       assert.ok(CI_TEXT.includes('(. + {runner:$default, fast:true})'));
+      assert.equal(
+        CI_TEXT.match(/fast:true/g)?.length ?? 0,
+        1,
+        'ci.yml marks more than one workspace fast'
+      );
     },
   },
   {
@@ -433,6 +497,72 @@ test('reviewed rules still match the workflow text they mirror', () => {
   }
 });
 
+// Every ci.yml job is either evaluated by the parity oracle below or is a
+// selection/aggregate/deploy job this document does not project. A new job
+// fails here until it is classified in one of the two sets.
+const ORACLE_COVERED_CI_JOBS = new Set([
+  'browser-acl',
+  'build',
+  'build-ai-gateway',
+  'build-ai-gateway-secure-proxy',
+  'ci-wiring',
+  'cloud-agent-next',
+  'dependency-cycle-check',
+  'drizzle-check',
+  'format-check',
+  'harness-sdk',
+  'lint-groups',
+  'mobile-diagram-host',
+  'mobile-ssh-rust',
+  'mobile-ssh-rust-integration',
+  'repo-guards',
+  'session-sync-postgres',
+  'sts-db-lease-postgres',
+  'test-scripts',
+  'test-scripts-db',
+  'trpc-checks',
+  'typecheck-groups',
+  'uts-postgres',
+  'vercel-firewall-rules',
+  'web-test',
+  'webhook-execution-callbacks',
+  'workspace-tests',
+]);
+const EXCLUDED_CI_JOBS = {
+  changes: 'the selection job itself; its outputs feed the oracle contexts',
+  typecheck: 'fan-in over typecheck-groups and trpc-checks',
+  lint: 'fan-in over lint-groups and trpc-checks',
+  test: 'fan-in over the workspace and dedicated jobs',
+  'uts-migrations': 'runs only on main pushes outside the changes outputs',
+  'uts-migrations-gated': 'fan-in over the full-tests job',
+  'mobile-full': 'workflow_call fan-in for the mobile workflow in full mode',
+  'extension-full': 'workflow_call fan-in for the extension workflow in full mode',
+  'full-tests': 'full-mode aggregate suite, not a per-change selection',
+  'deploy-gate': 'full-mode deploy gate aggregate',
+};
+
+test('every ci.yml job is covered by the oracle or explicitly excluded', () => {
+  const lines = CI_TEXT.split('\n');
+  const jobsIdx = lines.findIndex(line => line === 'jobs:');
+  assert.notEqual(jobsIdx, -1, 'jobs section not found in ci.yml');
+  const names = [];
+  for (let i = jobsIdx + 1; i < lines.length; i++) {
+    if (/^[^ ]/.test(lines[i]) && lines[i].trim() !== '') break;
+    const match = lines[i].match(/^ {2}([a-z0-9-]+):$/);
+    if (match) names.push(match[1]);
+  }
+  assert.ok(names.length > 20, 'ci.yml job list looks truncated');
+  for (const name of names) {
+    assert.ok(
+      ORACLE_COVERED_CI_JOBS.has(name) || name in EXCLUDED_CI_JOBS,
+      `ci.yml job ${name} is neither oracle-covered nor excluded; classify it in this test`
+    );
+  }
+  for (const name of ORACLE_COVERED_CI_JOBS) {
+    assert.ok(names.includes(name), `covered job ${name} no longer exists in ci.yml`);
+  }
+});
+
 test('expression evaluator fails loudly on syntax outside the supported subset', () => {
   assert.throws(() => evaluateExpression("foo('x')", {}), /unsupported function/);
   assert.throws(
@@ -440,6 +570,13 @@ test('expression evaluator fails loudly on syntax outside the supported subset',
     /unsupported character/
   );
   assert.throws(() => evaluateExpression('unknown.thing == true', {}), /unknown context/);
+  assert.throws(
+    () =>
+      evaluateExpression("needs.changes.outputs.brand_new_flag == 'true'", {
+        needs: { changes: { outputs: {} } },
+      }),
+    /missing needs path/
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -460,7 +597,7 @@ const FIXTURE_WORKSPACES = [
   ['packages/app-shared', '@kilocode/app-shared', []],
   ['packages/worker-utils', '@kilocode/worker-utils', []],
   ['packages/trpc', '@kilocode/trpc', []],
-  ['packages/harness-sdk', '@kilocode/harness-sdk', []],
+  ['packages/harness-sdk', '@kilocode/harness-sdk', ['@kilocode/shared']],
   ['services/cloud-agent-next', 'cloud-agent-next', ['@kilocode/worker-utils']],
   ['services/sts', 'cloudflare-sts', []],
   ['services/uts', 'cloudflare-uts', []],
@@ -572,6 +709,11 @@ function makeFixtureRepo(root) {
     "import { readFileSync } from 'node:fs';\nreadFileSync(new URL('../../../../packages/trpc/src/data.json', import.meta.url), 'utf8');\n"
   );
   write('packages/trpc/src/data.json', '{}\n');
+  write(
+    'services/uts/src/data-reader.test.ts',
+    "import { readFileSync } from 'node:fs';\nreadFileSync(new URL('../../../packages/trpc/src/other-data.json', import.meta.url), 'utf8');\n"
+  );
+  write('packages/trpc/src/other-data.json', '{}\n');
   write('services/sts/sql/browser-acl/check.sql', 'select 1;\n');
   write('services/cloud-agent-next/src/unit/example.test.ts', `export const unit = true;\n`);
   write(
@@ -755,8 +897,32 @@ function runCase(fixture, scratchDir, caseDef) {
   const affectedJson = affectedOut.affected;
 
   // Workspace step (oracle matrix) and the raw changed-workspaces.sh rows
-  // (script input), with the excludes/includes the step itself passes.
-  const harnessSdkFlag = filters.harness_sdk === 'true' || (event === 'push' && opts.ttscMissing);
+  // (script input), with the excludes/includes the step itself passes. The
+  // step env values and the ttsc output come from the workflows' own
+  // expressions, evaluated here.
+  const ref = event === 'push' || event === 'merge_group' ? 'refs/heads/main' : 'refs/pull/1/merge';
+  const ttscCacheKey = opts.ttscMissing ? '' : 'matched-key';
+  const ttscResult = evaluateExpression(TTSC_OUTPUT_EXPR, {
+    github: { event_name: event, ref },
+    steps: { ttsc_probe: { outputs: { 'cache-matched-key': ttscCacheKey } } },
+  });
+  const ttscValue = ttscResult === 'true' || ttscResult === true ? 'true' : 'false';
+  const harnessSdkFlag = expressionTruthy(
+    evaluateExpression(HARNESS_SDK_ENV_EXPR, {
+      github: { event_name: event, ref },
+      steps: {
+        filters: { outputs: { harness_sdk: filters.harness_sdk } },
+        ttsc_probe: { outputs: { 'cache-matched-key': ttscCacheKey } },
+      },
+    })
+  );
+  const dataSessionIngestFlag = expressionTruthy(
+    evaluateExpression(DATA_SESSION_INGEST_ENV_EXPR, {
+      steps: {
+        affected: { outputs: { full: String(affected.full), affected: affectedJson } },
+      },
+    })
+  );
   const workspacesOut = runStepBlock(stepBlocks.ciWorkspaces, {
     cwd: dir,
     scratchDir,
@@ -769,10 +935,7 @@ function runCase(fixture, scratchDir, caseDef) {
       RUNNER_MEDIUM: 'blacksmith-4vcpu-ubuntu-2404',
       CI_PACK_TESTS: '',
       TEST_SCRIPTS_DB: filters.test_scripts_db ?? 'false',
-      DATA_SESSION_INGEST:
-        affected.full !== true && affected.packages.includes('cloudflare-session-ingest')
-          ? 'true'
-          : 'false',
+      DATA_SESSION_INGEST: dataSessionIngestFlag ? 'true' : 'false',
       FORCE_FULL: opts.full ? 'true' : 'false',
       GITHUB_EVENT_NAME: event,
     },
@@ -843,23 +1006,23 @@ function runCase(fixture, scratchDir, caseDef) {
     changedFiles.some(file =>
       EXT_FILTER_PATTERNS[name].some(pattern => matchesFilterPattern(file, pattern))
     );
-  let extensionOutFlag = false;
-  let extensionE2eFlag = false;
-  if (opts.full) {
-    extensionOutFlag = true;
-    extensionE2eFlag = true;
-  } else if (!opts.mainReused) {
-    extensionOutFlag = filterHit('extension');
-    extensionE2eFlag = filterHit('extension_e2e');
-    if (!extensionE2eFlag) {
-      const runtimeOut = runStepBlock(stepBlocks.extensionRuntime, {
-        cwd: dir,
-        scratchDir,
-        env: { BASE_SHA: effectiveBase },
-      });
-      extensionE2eFlag = runtimeOut.runtime === 'true';
-    }
-    if (event === 'merge_group' && effectiveBase === '') extensionE2eFlag = true;
+  // The extension outputs are the workflow's own output expressions,
+  // evaluated over the step outputs above. Skipped steps (main reuse,
+  // force_full) publish empty outputs.
+  const extStepsSkipped = opts.mainReused && !opts.full;
+  const filterExtensionOut = extStepsSkipped ? '' : String(filterHit('extension'));
+  const filterE2eOut = extStepsSkipped ? '' : String(filterHit('extension_e2e'));
+  let runtimeOutStr = '';
+  if (!opts.full && !extStepsSkipped && filterE2eOut !== 'true') {
+    const runtimeOut = runStepBlock(stepBlocks.extensionRuntime, {
+      cwd: dir,
+      scratchDir,
+      env: { BASE_SHA: effectiveBase },
+    });
+    runtimeOutStr = runtimeOut.runtime ?? '';
+  }
+  let workspacesExtOut = '';
+  if (!opts.full && !extStepsSkipped) {
     const extWorkspaceRows = JSON.parse(
       runInRepo(['bash', 'scripts/changed-workspaces.sh'], {
         AFFECTED: affectedJson,
@@ -867,10 +1030,24 @@ function runCase(fixture, scratchDir, caseDef) {
         GITHUB_EVENT_NAME: event,
       })
     );
-    if (extWorkspaceRows.some(row => row.dir === 'apps/extension')) {
-      extensionOutFlag = true;
-    }
+    workspacesExtOut = String(extWorkspaceRows.some(row => row.dir === 'apps/extension'));
   }
+  const extOutputCtx = {
+    inputs: { force_full: opts.full },
+    github: { event_name: event },
+    steps: {
+      filter: { outputs: { extension: filterExtensionOut, extension_e2e: filterE2eOut } },
+      workspaces: { outputs: { extension: workspacesExtOut } },
+      cloud_agent_sdk_runtime: { outputs: { runtime: runtimeOutStr } },
+      base: { outputs: { base_sha: extStepsSkipped || opts.full ? '' : effectiveBase } },
+    },
+  };
+  const extensionOutFlag = expressionTruthy(
+    evaluateExpression(EXT_OUTPUT_EXPRS.extension, extOutputCtx)
+  );
+  const extensionE2eFlag = expressionTruthy(
+    evaluateExpression(EXT_OUTPUT_EXPRS.extension_e2e, extOutputCtx)
+  );
   const extensionInput = {
     extension: extensionOutFlag,
     extensionE2e: extensionE2eFlag,
@@ -878,7 +1055,6 @@ function runCase(fixture, scratchDir, caseDef) {
   };
 
   // Oracle contexts.
-  const ref = event === 'push' || event === 'merge_group' ? 'refs/heads/main' : 'refs/pull/1/merge';
   const changesOutputs = {
     ...filters,
     affected: affectedJson,
@@ -891,7 +1067,7 @@ function runCase(fixture, scratchDir, caseDef) {
     kwf_verified_scopes: JSON.stringify(opts.scopes),
     main_reused: opts.mainReused && !opts.full ? 'true' : 'false',
     force_full: opts.full ? 'true' : 'false',
-    ttsc_plugin_missing: opts.ttscMissing ? 'true' : 'false',
+    ttsc_plugin_missing: ttscValue,
     workspace_matrix: workspacesOut.matrix,
     cloud_agent_next_rows: agentOut.rows,
   };
@@ -1097,7 +1273,7 @@ function runCase(fixture, scratchDir, caseDef) {
     filters,
     kwfVerifiedScopes: opts.scopes,
     labels: opts.labels,
-    ttscPluginMissing: opts.ttscMissing,
+    ttscPluginMissing: ttscValue === 'true',
     workspaceRows: rawWorkspaceRows,
     mobile: mobileInput,
     extension: extensionInput,
@@ -1164,6 +1340,23 @@ function runCase(fixture, scratchDir, caseDef) {
       }
     }
   }
+  // The fast lane must match the executed step's matrix exactly: every row
+  // the step marks fast, and no other row, is fast in the document.
+  const oracleFast = new Set(
+    oracleMatrix
+      .filter(row => row.fast === true)
+      .map(row => `${row.name}${row.suite ? `#${row.suite}` : ''}`)
+  );
+  const scriptFast = new Set(
+    doc.obligations
+      .filter(row => row.family === 'workspace-tests' && row.profile.lane === 'fast')
+      .map(row => row.id.slice('workspace-tests/'.length))
+  );
+  assert.deepEqual(
+    scriptFast,
+    oracleFast,
+    `${caseDef.name} (${event}): fast workspace rows must match the executed matrix`
+  );
   return { doc, oracle, opts };
 }
 
@@ -1473,6 +1666,21 @@ const CASES = [
     },
   },
   {
+    name: 'uts non-repository reader test',
+    event: 'pull_request',
+    mutate: mutateText('packages/trpc/src/other-data.json', '\n'),
+    spot: ({ doc }) => {
+      const utsRows = rowsByFamily(doc, 'workspace-tests').filter(id =>
+        id.startsWith('workspace-tests/cloudflare-uts')
+      );
+      assert.ok(
+        utsRows.length > 1,
+        `non-repo reader keeps the full UTS suite set: ${JSON.stringify(utsRows)}`
+      );
+      assert.ok(utsRows.includes('workspace-tests/cloudflare-uts#shard-1'));
+    },
+  },
+  {
     name: 'uts repository test only',
     event: 'merge_group',
     mutate: mutateText('packages/trpc/src/data.json', '\n'),
@@ -1574,6 +1782,40 @@ const CASES = [
     spot: ({ doc }) => {
       assert.equal(rowsByFamily(doc, 'typecheck').length, 0);
       assert.equal(rowsByFamily(doc, 'lint').length, 0);
+    },
+  },
+  {
+    name: 'KWF web scope on a pull request',
+    event: 'pull_request',
+    opts: { scopes: ['apps/web/package.json#test'] },
+    mutate: mutateText('apps/web/src/main.ts', 'export const mainWebScope = 2;\n'),
+    spot: ({ doc }) => {
+      assert.equal(rowsByFamily(doc, 'web-test').length, 0, 'verified web scope skips web-test');
+    },
+  },
+  {
+    name: 'KWF web scope on a merge group',
+    event: 'merge_group',
+    opts: { scopes: ['apps/web/package.json#test'] },
+    mutate: mutateText('apps/web/src/main.ts', 'export const mainWebScope = 3;\n'),
+    spot: ({ doc }) => {
+      assert.ok(
+        rowsByFamily(doc, 'web-test').length > 0,
+        'web scope does not apply on merge_group'
+      );
+    },
+  },
+  {
+    name: 'compiler seed missing on a main push',
+    event: 'push',
+    opts: { ttscMissing: true },
+    mutate: mutateText('packages/shared/src/index.ts', 'export const sharedSeed = 2;\n'),
+    spot: ({ doc }) => {
+      assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/harness-sdk'));
+      assert.ok(
+        !rowsByFamily(doc, 'workspace-tests').some(id => id.includes('harness-sdk')),
+        'harness-sdk workspace row is excluded when the seed is missing'
+      );
     },
   },
   {
@@ -1706,6 +1948,8 @@ const baseInput = overrides => ({
   full: false,
   fork: false,
   firewallPolicyConfigured: true,
+  labels: [],
+  ttscPluginMissing: false,
   changedFiles: [],
   affected: emptyAffected(),
   workspaceRows: [],
@@ -1762,20 +2006,74 @@ const malformedInputs = [
   [
     'priorObligations member without family',
     baseInput({
-      priorObligations: { obligations: [{ id: 'workspace-tests/leaf' }] },
+      priorObligations: { obligations: [{ id: 'workspace-tests/leaf' }], changedFiles: [] },
     }),
     /family must be one of/,
   ],
   [
     'priorObligations unknown family',
-    baseInput({ priorObligations: [{ id: 'x/y', family: 'bogus' }] }),
+    baseInput({
+      priorObligations: { obligations: [{ id: 'x/y', family: 'bogus' }], changedFiles: [] },
+    }),
     /family must be one of/,
+  ],
+  [
+    'priorObligations bare array',
+    baseInput({ priorObligations: [{ id: 'x/y', family: 'web-test' }] }),
+    /priorObligations must be an object/,
+  ],
+  [
+    'priorObligations without changedFiles',
+    baseInput({ priorObligations: { obligations: [] } }),
+    /priorObligations\.changedFiles/,
   ],
   ['fork missing', baseInput({ fork: undefined }), /fork must be a boolean/],
   [
     'firewall policy missing',
     baseInput({ firewallPolicyConfigured: undefined }),
     /firewallPolicyConfigured/,
+  ],
+  ['labels omitted', baseInput({ labels: undefined }), /labels must be an array/],
+  [
+    'ttscPluginMissing omitted',
+    baseInput({ ttscPluginMissing: undefined }),
+    /ttscPluginMissing must be a boolean/,
+  ],
+  [
+    'gate value banana',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        kilocode_backend: 'banana',
+      },
+    }),
+    /filters\.kilocode_backend must be 'true' or 'false'/,
+  ],
+  [
+    'groups unknown typecheck group',
+    baseInput({ groups: { typecheck_groups: ['bogus-group'], lint_groups: [] } }),
+    /unknown group/,
+  ],
+  [
+    'groups unknown lint group',
+    baseInput({ groups: { typecheck_groups: [], lint_groups: ['bogus-group'] } }),
+    /unknown group/,
+  ],
+  ['dbSuites bogus suite', baseInput({ dbSuites: ['bogus'] }), /unknown suite/],
+  [
+    'baseSha not a sha',
+    baseInput({ baseSha: 'not-a-sha' }),
+    /baseSha must be a 40-character hex sha/,
+  ],
+  [
+    'baseSha differs from affected.base',
+    baseInput({ baseSha: 'b'.repeat(40) }),
+    /baseSha must equal affected\.base/,
+  ],
+  [
+    'full mode with empty workspaceRows',
+    baseInput({ full: true, workspaceRows: [] }),
+    /workspaceRows must not be empty in full mode/,
   ],
 ];
 
@@ -1994,6 +2292,130 @@ test('a reused main tree publishes no workspace rows even when rows are supplied
   assert.equal(rowsByFamily(doc, 'workspace-tests').length, 0);
 });
 
+test('full mode ignores narrow mobile, extension and KWF selections', () => {
+  const narrow = {
+    mobile: false,
+    lintOnly: false,
+    trpcOnly: false,
+    catalogs: false,
+    forceFull: false,
+  };
+  const doc = buildSelectedObligations(
+    baseInput({
+      full: true,
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({
+        dirs: ['apps/web'],
+        packages: ['web'],
+        full_checks: ['typecheck', 'lint'],
+      }),
+      workspaceRows: [{ name: 'web', dir: 'apps/web' }],
+      kwfVerifiedScopes: [
+        'apps/web/package.json#test',
+        'package.json#typecheck',
+        'package.json#lint',
+      ],
+      mobile: narrow,
+      extension: { extension: false, extensionE2e: false, forceFull: false },
+    })
+  );
+  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'extension').length, 6);
+  assert.equal(rowsByFamily(doc, 'web-test').length, 36);
+  assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
+});
+
+test('unknown event ignores narrow mobile and extension selections', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      eventName: 'made-up-event',
+      workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
+      mobile: {
+        mobile: false,
+        lintOnly: false,
+        trpcOnly: false,
+        catalogs: false,
+        forceFull: false,
+      },
+      extension: { extension: false, extensionE2e: false, forceFull: false },
+    })
+  );
+  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'extension').length, 6);
+});
+
+test('union keeps file-less earlier rows whose changed files still differ', () => {
+  const first = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/AGENTS.md'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+    })
+  );
+  assert.equal(rowsByFamily(first, 'web-test').length, 36);
+  const second = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/AGENTS.md', 'apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      priorObligations: first,
+    })
+  );
+  const shard = second.obligations.find(row => row.id === 'web-test/shard-1');
+  assert.ok(shard, 'entry 1 shard row survives while its file still differs');
+  assert.equal(shard.reason, 'earlier-queue-entry');
+});
+
+test('lane: session-ingest is isolated only when heartbeat-responsible', () => {
+  const row = { name: 'cloudflare-session-ingest', dir: 'services/session-ingest' };
+  const busy = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['docs/x.md'],
+      affected: emptyAffected(),
+      workspaceRows: [row],
+    })
+  );
+  assert.equal(
+    busy.obligations.find(entry => entry.id === 'workspace-tests/cloudflare-session-ingest')
+      ?.profile.lane,
+    'isolated'
+  );
+});
+
+test('compiler seed excludes the harness-sdk workspace row when rows are supplied', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      eventName: 'push',
+      ttscPluginMissing: true,
+      changedFiles: ['packages/shared/src/index.ts'],
+      workspaceRows: [{ name: '@kilocode/harness-sdk', dir: 'packages/harness-sdk' }],
+    })
+  );
+  assert.ok(!rowsByFamily(doc, 'workspace-tests').some(id => id.includes('harness-sdk')));
+  assert.ok(rowsByFamily(doc, 'dedicated').includes('dedicated/harness-sdk'));
+});
+
+test('KWF cycle-check scope clears the cycle row on pull requests only', () => {
+  const affected = emptyAffected({ dirs: ['apps/web'], packages: ['web'] });
+  const pr = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['apps/web/src/main.ts'],
+      affected,
+      kwfVerifiedScopes: ['package.json#web:dependency-cycle-check'],
+    })
+  );
+  assert.ok(!rowsByFamily(pr, 'dedicated').includes('dedicated/dependency-cycle-check'));
+  const mg = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/src/main.ts'],
+      affected,
+      kwfVerifiedScopes: ['package.json#web:dependency-cycle-check'],
+    })
+  );
+  assert.ok(rowsByFamily(mg, 'dedicated').includes('dedicated/dependency-cycle-check'));
+});
+
 test('targeted Cloud Agent rows carry their files and unions merge file lists', () => {
   const plan = file => ({
     parts: ['unit-targeted'],
@@ -2071,6 +2493,7 @@ test('full mode replaces earlier file rows', () => {
     baseInput({
       full: true,
       changedFiles: ['apps/web/src/main.ts'],
+      workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
       priorObligations: related,
     })
   );

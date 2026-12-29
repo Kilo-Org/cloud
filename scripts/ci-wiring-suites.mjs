@@ -140,6 +140,7 @@ export const wiringSuiteSeconds = {
   'scripts/pnpm-store-node-cache.test.mjs': 1,
   'scripts/ci/check-cache-key.test.mjs': 17,
   'scripts/ci/pack-selected-tests.test.mjs': 1,
+  'scripts/ci/selected-obligations.test.mjs': 66,
   'scripts/ci/run-packed-tests.test.mjs': 3,
   'scripts/ci/check-uts-migrations-needed.test.mjs': 1,
   'scripts/ci/cancel-destroyed-merge-group.test.mjs': 1,

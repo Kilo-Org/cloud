@@ -108,6 +108,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getBillingHistory': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getCreditHistory': KILO_API_UTS_SCOPES.billingRead,
+  'kiloPass.getReferralRewardSummary': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getScheduledChange': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getState': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getBreakdown': KILO_API_UTS_SCOPES.billingRead,

@@ -1,4 +1,5 @@
-import { useRouter } from 'expo-router';
+/* eslint-disable max-lines -- the screen keeps the subscription states, ledgers, and referral destinations together in one modal surface. */
+import { type Href, useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -19,7 +20,7 @@ import { SheetHeader } from '@/components/sheet-header';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Crown, Share2 } from '@/components/ui/icons';
+import { Crown, Share2, Sparkles } from '@/components/ui/icons';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
@@ -149,6 +150,24 @@ function ShareReferralRow() {
   );
 }
 
+function ReferralRewardsRow() {
+  const { t } = useTranslation();
+  const router = useRouter();
+  return (
+    <RowGroup>
+      <ConfigureRow
+        icon={Sparkles}
+        title={t('kiloPass.referrals.rowTitle')}
+        subtitle={t('kiloPass.referrals.rowSubtitle')}
+        subtitleNumberOfLines={2}
+        onPress={() => {
+          router.push('/(app)/kilo-pass-referrals' as Href);
+        }}
+      />
+    </RowGroup>
+  );
+}
+
 /**
  * A resolved pass: the same details the web console prints, the actions the
  * subscriber can take from the phone, and both ledgers.
@@ -192,6 +211,7 @@ function KiloPassDetailBody({
           </RowGroup>
         ) : null}
         <ShareReferralRow />
+        <ReferralRewardsRow />
         <KiloPassManagementSections subscription={subscription} scheduledChange={scheduledChange} />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
@@ -217,6 +237,7 @@ function KiloPassMessageBody({ title, description }: { title: string; descriptio
           />
         </View>
         <ShareReferralRow />
+        <ReferralRewardsRow />
       </DetailScreenScrollView>
     </KiloPassFrame>
   );
@@ -246,6 +267,7 @@ function KiloPassEndedBody({
           <Text variant="muted">{detail.endedLabel}</Text>
         </View>
         <ShareReferralRow />
+        <ReferralRewardsRow />
         <KiloPassCreditHistorySection history={creditHistory} />
         {/* A store-sold pass has no Stripe invoices, and the read rejects one. */}
         {!isStoreManagedPass(subscription) && (

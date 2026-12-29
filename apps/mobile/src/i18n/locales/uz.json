@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Shaxsiy kirish tokenlari",
       "rowSubtitle": "kilo.ai saytida shaxsiy kirish tokenlari sahifasini ochadi"
-    }
+    },
+    "requestLogsSubtitle": "Tashkilotdan tashqari gateway so'rovlaringiz"
   },
   "preferences": {
     "general": "Umumiy",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtrlar",
+    "filtersTitle": "So'rov jurnallarini filtrlash",
+    "modelPrefix": "Model prefiksi",
+    "projectId": "Loyiha ID",
+    "autoModel": "Avtomatik model",
+    "taskType": "Vazifa turi",
+    "allTaskTypes": "Barcha vazifa turlari",
+    "allSubtasks": "Barcha kichik vazifalar",
+    "emptyFilteredTitle": "Mos so'rovlar yo'q",
+    "emptyFilteredDescription": "Boshqa filtrlarni sinab ko'ring yoki avvalgi so'rovlarni ko'rish uchun Eski soat dan foydalaning."
   }
 }

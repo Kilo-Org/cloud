@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "ವೈಯಕ್ತಿಕ ಪ್ರವೇಶ ಟೋಕನ್‌ಗಳು",
       "rowSubtitle": "kilo.ai ನಲ್ಲಿ ವೈಯಕ್ತಿಕ ಪ್ರವೇಶ ಟೋಕನ್‌ಗಳ ಪುಟವನ್ನು ತೆರೆಯುತ್ತದೆ"
-    }
+    },
+    "requestLogsSubtitle": "ಯಾವುದೇ ಸಂಸ್ಥೆಯ ಹೊರಗಿನ ನಿಮ್ಮ ಗೇಟ್‌ವೇ ವಿನಂತಿಗಳು"
   },
   "preferences": {
     "general": "ಸಾಮಾನ್ಯ",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDEಗಳಿಗಾಗಿ Kilo Code ಪ್ಲಗಿನ್ ಸ್ಥಾಪಿಸಿ.",
     "cliSubtitle": "Kilo CLI ಸ್ಥಾಪಿಸಿ.",
     "allOptions": "ಎಲ್ಲಾ ಸ್ಥಾಪನೆ ಆಯ್ಕೆಗಳನ್ನು ವೀಕ್ಷಿಸಿ"
+  },
+  "personalRequestLogs": {
+    "filters": "ಫಿಲ್ಟರ್‌ಗಳು",
+    "filtersTitle": "ವಿನಂತಿ ಲಾಗ್‌ಗಳನ್ನು ಫಿಲ್ಟರ್ ಮಾಡಿ",
+    "modelPrefix": "ಮಾಡೆಲ್ ಪ್ರೀಫಿಕ್ಸ್",
+    "projectId": "ಪ್ರಾಜೆಕ್ಟ್ ID",
+    "autoModel": "ಸ್ವಯಂಚಾಲಿತ ಮಾಡೆಲ್",
+    "taskType": "ಕಾರ್ಯ ಪ್ರಕಾರ",
+    "allTaskTypes": "ಎಲ್ಲಾ ಕಾರ್ಯ ಪ್ರಕಾರಗಳು",
+    "allSubtasks": "ಎಲ್ಲಾ ಉಪಕಾರ್ಯಗಳು",
+    "emptyFilteredTitle": "ಹೊಂದಿಕೆಯಾಗುವ ವಿನಂತಿಗಳಿಲ್ಲ",
+    "emptyFilteredDescription": "ಬೇರೆ ಫಿಲ್ಟರ್‌ಗಳನ್ನು ಪ್ರಯತ್ನಿಸಿ ಅಥವಾ ಹಿಂದಿನ ವಿನಂತಿಗಳನ್ನು ನೋಡಲು ಹಳೆಯ ಗಂಟೆ ಬಳಸಿ."
   }
 }

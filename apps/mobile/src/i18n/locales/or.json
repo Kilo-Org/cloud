@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "ବ୍ୟକ୍ତିଗତ ପ୍ରବେଶ ଟୋକନ୍",
       "rowSubtitle": "kilo.ai ରେ ବ୍ୟକ୍ତିଗତ ପ୍ରବେଶ ଟୋକନ୍ ପୃଷ୍ଠା ଖୋଲେ"
-    }
+    },
+    "requestLogsSubtitle": "ଯେକୌଣସି ସଂଗଠନ ବାହାରେ ଆପଣଙ୍କ ଗେଟୱେ ଅନୁରୋଧ"
   },
   "preferences": {
     "general": "ସାଧାରଣ",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE ପାଇଁ Kilo Code ପ୍ଲଗଇନ୍ ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "cliSubtitle": "Kilo CLI ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "allOptions": "ସମସ୍ତ ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ ଦେଖନ୍ତୁ"
+  },
+  "personalRequestLogs": {
+    "filters": "ଫିଲ୍ଟର୍",
+    "filtersTitle": "ଅନୁରୋଧ ଲଗ୍ ଫିଲ୍ଟର୍ କରନ୍ତୁ",
+    "modelPrefix": "ମଡେଲ୍ ପ୍ରିଫିକ୍ସ",
+    "projectId": "ପ୍ରୋଜେକ୍ଟ ID",
+    "autoModel": "ଅଟୋ ମଡେଲ୍",
+    "taskType": "କାର୍ଯ୍ୟ ପ୍ରକାର",
+    "allTaskTypes": "ସମସ୍ତ କାର୍ଯ୍ୟ ପ୍ରକାର",
+    "allSubtasks": "ସମସ୍ତ ଉପ-କାର୍ଯ୍ୟ",
+    "emptyFilteredTitle": "କୌଣସି ମେଳ ଖାଉଥିବା ଅନୁରୋଧ ନାହିଁ",
+    "emptyFilteredDescription": "ଅନ୍ୟ ଫିଲ୍ଟର୍ ଚେଷ୍ଟା କରନ୍ତୁ କିମ୍ବା ପୂର୍ବ ଅନୁରୋଧ ଦେଖିବା ପାଇଁ Older hour ବ୍ୟବହାର କରନ୍ତୁ।"
   }
 }

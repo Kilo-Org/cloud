@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Хувийн хандалтын токенууд",
       "rowSubtitle": "kilo.ai дээр хувийн хандалтын токенуудын хуудсыг нээнэ"
-    }
+    },
+    "requestLogsSubtitle": "Ямар ч байгууллагаас гадуурх таны гарцын хүсэлтүүд"
   },
   "preferences": {
     "general": "Ерөнхий",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE-д зориулсан Kilo Code плагиныг суулгана уу.",
     "cliSubtitle": "Kilo CLI суулгана уу.",
     "allOptions": "Бүх суулгах сонголтыг харах"
+  },
+  "personalRequestLogs": {
+    "filters": "Шүүлтүүр",
+    "filtersTitle": "Хүсэлтийн бүртгэлийг шүүх",
+    "modelPrefix": "Загварын угтвар",
+    "projectId": "Төслийн ID",
+    "autoModel": "Авто загвар",
+    "taskType": "Даалгаврын төрөл",
+    "allTaskTypes": "Бүх даалгаврын төрөл",
+    "allSubtasks": "Бүх дэд даалгавар",
+    "emptyFilteredTitle": "Тохирох хүсэлт байхгүй",
+    "emptyFilteredDescription": "Өөр шүүлтүүр туршиж үзээрэй эсвэл өмнөх хүсэлтүүдийг харахын тулд «Өмнөх цаг» сонголтыг ашиглана уу."
   }
 }

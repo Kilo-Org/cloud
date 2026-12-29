@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "პერსონალური წვდომის ტოკენები",
       "rowSubtitle": "ხსნის პერსონალური წვდომის ტოკენების გვერდს kilo.ai-ზე"
-    }
+    },
+    "requestLogsSubtitle": "თქვენი გეითვეის მოთხოვნები ნებისმიერი ორგანიზაციის გარეთ"
   },
   "preferences": {
     "general": "ზოგადი",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "დააინსტალირეთ Kilo Code-ის დანამატი JetBrains IDE-ებისთვის.",
     "cliSubtitle": "დააინსტალირეთ Kilo CLI.",
     "allOptions": "ნახეთ ინსტალაციის ყველა ვარიანტი"
+  },
+  "personalRequestLogs": {
+    "filters": "ფილტრები",
+    "filtersTitle": "მოთხოვნების ლოგების გაფილტვრა",
+    "modelPrefix": "მოდელის პრეფიქსი",
+    "projectId": "პროექტის ID",
+    "autoModel": "ავტომოდელი",
+    "taskType": "დავალების ტიპი",
+    "allTaskTypes": "ყველა დავალების ტიპი",
+    "allSubtasks": "ყველა ქვედავალება",
+    "emptyFilteredTitle": "შესაბამისი მოთხოვნები არ არის",
+    "emptyFilteredDescription": "სცადეთ სხვა ფილტრები ან გამოიყენეთ წინა საათი ადრინდელი მოთხოვნების სანახავად."
   }
 }

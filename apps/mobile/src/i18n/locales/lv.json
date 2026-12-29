@@ -577,7 +577,8 @@
     "personalAccessTokens": {
       "title": "Personīgās piekļuves pilnvaras",
       "rowSubtitle": "Atver personīgo piekļuves pilnvaru lapu vietnē kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Tavi vārtejas pieprasījumi ārpus jebkuras organizācijas"
   },
   "preferences": {
     "general": "Vispārīgi",
@@ -5915,5 +5916,17 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtri",
+    "filtersTitle": "Filtrēt pieprasījumu žurnālus",
+    "modelPrefix": "Modeļa prefikss",
+    "projectId": "Projekta ID",
+    "autoModel": "Automātiskais modelis",
+    "taskType": "Uzdevuma veids",
+    "allTaskTypes": "Visi uzdevumu veidi",
+    "allSubtasks": "Visi apakšuzdevumi",
+    "emptyFilteredTitle": "Nav atbilstošu pieprasījumu",
+    "emptyFilteredDescription": "Izmēģini citus filtrus vai izmanto “Vecākā stunda”, lai skatītu agrākos pieprasījumus."
   }
 }

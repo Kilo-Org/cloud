@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "ໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວ",
       "rowSubtitle": "ເປີດໜ້າໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວໃນ kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "ຄຳຂໍເກດເວຂອງທ່ານທີ່ຢູ່ນອກອົງກອນໃດໆ"
   },
   "preferences": {
     "general": "ທົ່ວໄປ",
@@ -5734,5 +5735,17 @@
     "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code ສຳລັບ JetBrains IDEs.",
     "cliSubtitle": "ຕິດຕັ້ງ Kilo CLI.",
     "allOptions": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
+  },
+  "personalRequestLogs": {
+    "filters": "ຕົວກອງ",
+    "filtersTitle": "ກັ່ນຕອງບັນທຶກຄຳຂໍ",
+    "modelPrefix": "ຄຳນຳໜ້າແບບຈຳລອງ",
+    "projectId": "ID ໂຄງການ",
+    "autoModel": "ແບບຈຳລອງອັດຕະໂນມັດ",
+    "taskType": "ປະເພດໜ້າວຽກ",
+    "allTaskTypes": "ປະເພດໜ້າວຽກທັງໝົດ",
+    "allSubtasks": "ໜ້າວຽກຍ່ອຍທັງໝົດ",
+    "emptyFilteredTitle": "ບໍ່ມີຄຳຂໍທີ່ກົງກັນ",
+    "emptyFilteredDescription": "ລອງຕົວກອງອື່ນ ຫຼື ໃຊ້ ຊົ່ວໂມງກ່ອນ ເພື່ອເບິ່ງຄຳຂໍກ່ອນໜ້າ."
   }
 }

@@ -577,7 +577,8 @@
     "personalAccessTokens": {
       "title": "אסימוני גישה אישיים",
       "rowSubtitle": "פותח את עמוד אסימוני הגישה האישיים ב-kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "בקשות ה-Gateway שלך מחוץ לכל ארגון"
   },
   "preferences": {
     "general": "כללי",
@@ -5915,5 +5916,17 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "personalRequestLogs": {
+    "filters": "מסננים",
+    "filtersTitle": "סינון יומני בקשות",
+    "modelPrefix": "קידומת מודל",
+    "projectId": "מזהה פרויקט",
+    "autoModel": "מודל אוטומטי",
+    "taskType": "סוג משימה",
+    "allTaskTypes": "כל סוגי המשימות",
+    "allSubtasks": "כל תתי־המשימות",
+    "emptyFilteredTitle": "אין בקשות תואמות",
+    "emptyFilteredDescription": "נסו מסננים אחרים או השתמשו באפשרות ״שעה קודמת״ כדי לראות בקשות מוקדמות יותר."
   }
 }

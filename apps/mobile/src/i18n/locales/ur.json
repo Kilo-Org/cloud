@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "ذاتی رسائی ٹوکنز",
       "rowSubtitle": "kilo.ai پر ذاتی رسائی ٹوکنز کا صفحہ کھولتا ہے"
-    }
+    },
+    "requestLogsSubtitle": "کسی بھی تنظیم سے باہر آپ کی گیٹ وے کی درخواستیں"
   },
   "preferences": {
     "general": "عمومی",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "personalRequestLogs": {
+    "filters": "فلٹرز",
+    "filtersTitle": "درخواست لاگز فلٹر کریں",
+    "modelPrefix": "ماڈل پریفکس",
+    "projectId": "پروجیکٹ ID",
+    "autoModel": "خودکار ماڈل",
+    "taskType": "ٹاسک کی قسم",
+    "allTaskTypes": "تمام ٹاسک اقسام",
+    "allSubtasks": "تمام سب ٹاسک",
+    "emptyFilteredTitle": "کوئی مماثل درخواست نہیں",
+    "emptyFilteredDescription": "مختلف فلٹرز آزمائیں یا پہلے کی درخواستیں دیکھنے کے لیے پرانے گھنٹے کا استعمال کریں۔"
   }
 }

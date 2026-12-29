@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Alamun shiga na sirri",
       "rowSubtitle": "Yana buɗe shafin alamun shiga na sirri a kan kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Buƙatun gateway ɗinku a wajen kowace ƙungiya"
   },
   "preferences": {
     "general": "Gaba ɗaya",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "personalRequestLogs": {
+    "filters": "Matattara",
+    "filtersTitle": "Tace bayanan buƙatu",
+    "modelPrefix": "Farkon model",
+    "projectId": "ID ɗin aikin",
+    "autoModel": "Model na atomatik",
+    "taskType": "Nau'in aiki",
+    "allTaskTypes": "Duk nau'ikan aiki",
+    "allSubtasks": "Duk ƙananan ayyuka",
+    "emptyFilteredTitle": "Babu buƙatun da suka dace",
+    "emptyFilteredDescription": "Gwada matattara daban-daban ko yi amfani da Sa'a mafi tsufa don ganin buƙatun da suka gabata."
   }
 }

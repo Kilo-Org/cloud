@@ -577,7 +577,8 @@
     "personalAccessTokens": {
       "title": "Lični pristupni tokeni",
       "rowSubtitle": "Otvara stranicu ličnih pristupnih tokena na kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Zahtjevi vašeg gatewaya izvan bilo koje organizacije"
   },
   "preferences": {
     "general": "Općenito",
@@ -5915,5 +5916,17 @@
     "jetbrainsSubtitle": "Instalirajte Kilo Code dodatak za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Pogledajte sve opcije instalacije"
+  },
+  "personalRequestLogs": {
+    "filters": "Filteri",
+    "filtersTitle": "Filtriraj dnevnike zahtjeva",
+    "modelPrefix": "Prefiks modela",
+    "projectId": "ID projekta",
+    "autoModel": "Automatski model",
+    "taskType": "Vrsta zadatka",
+    "allTaskTypes": "Sve vrste zadataka",
+    "allSubtasks": "Svi podzadaci",
+    "emptyFilteredTitle": "Nema odgovarajućih zahtjeva",
+    "emptyFilteredDescription": "Pokušajte druge filtre ili koristite Stariji sat da vidite ranije zahtjeve."
   }
 }

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ",
       "rowSubtitle": "kilo.ai 'ਤੇ ਪਰਸਨਲ ਐਕਸੈਸ ਟੋਕਨ ਪੰਨਾ ਖੋਲ੍ਹਦਾ ਹੈ"
-    }
+    },
+    "requestLogsSubtitle": "ਕਿਸੇ ਵੀ ਸੰਸਥਾ ਦੇ ਬਾਹਰ ਤੁਹਾਡੀਆਂ ਗੇਟਵੇਅ ਬੇਨਤੀਆਂ"
   },
   "preferences": {
     "general": "ਆਮ",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDEs ਲਈ Kilo Code ਪਲੱਗਇਨ ਇੰਸਟਾਲ ਕਰੋ।",
     "cliSubtitle": "Kilo CLI ਇੰਸਟਾਲ ਕਰੋ।",
     "allOptions": "ਸਾਰੇ ਇੰਸਟਾਲ ਵਿਕਲਪ ਵੇਖੋ"
+  },
+  "personalRequestLogs": {
+    "filters": "ਫਿਲਟਰ",
+    "filtersTitle": "ਬੇਨਤੀ ਲੌਗ ਫਿਲਟਰ ਕਰੋ",
+    "modelPrefix": "ਮਾਡਲ ਪ੍ਰੀਫਿਕਸ",
+    "projectId": "ਪ੍ਰੋਜੈਕਟ ID",
+    "autoModel": "ਆਟੋ ਮਾਡਲ",
+    "taskType": "ਕਾਰਜ ਦੀ ਕਿਸਮ",
+    "allTaskTypes": "ਸਾਰੀਆਂ ਕਾਰਜ ਕਿਸਮਾਂ",
+    "allSubtasks": "ਸਾਰੇ ਉਪ-ਕਾਰਜ",
+    "emptyFilteredTitle": "ਕੋਈ ਮੇਲ ਖਾਂਦੀ ਬੇਨਤੀ ਨਹੀਂ",
+    "emptyFilteredDescription": "ਵੱਖਰੇ ਫਿਲਟਰ ਅਜ਼ਮਾਓ ਜਾਂ ਪਹਿਲਾਂ ਦੀਆਂ ਬੇਨਤੀਆਂ ਵੇਖਣ ਲਈ ਪੁਰਾਣਾ ਘੰਟਾ ਵਰਤੋ।"
   }
 }

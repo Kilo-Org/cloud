@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "โทเค็นการเข้าถึงส่วนบุคคล",
       "rowSubtitle": "เปิดหน้าโทเค็นการเข้าถึงส่วนบุคคลบน kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "คำขอเกตเวย์ของคุณที่อยู่นอกองค์กรใด ๆ"
   },
   "preferences": {
     "general": "ทั่วไป",
@@ -5731,5 +5732,17 @@
     "jetbrainsSubtitle": "ติดตั้งปลั๊กอิน Kilo Code สำหรับ IDE ของ JetBrains",
     "cliSubtitle": "ติดตั้ง Kilo CLI",
     "allOptions": "ดูตัวเลือกการติดตั้งทั้งหมด"
+  },
+  "personalRequestLogs": {
+    "filters": "ตัวกรอง",
+    "filtersTitle": "กรองบันทึกคำขอ",
+    "modelPrefix": "คำนำหน้าโมเดล",
+    "projectId": "ID โปรเจกต์",
+    "autoModel": "โมเดลอัตโนมัติ",
+    "taskType": "ประเภทงาน",
+    "allTaskTypes": "ประเภทงานทั้งหมด",
+    "allSubtasks": "งานย่อยทั้งหมด",
+    "emptyFilteredTitle": "ไม่มีคำขอที่ตรงกัน",
+    "emptyFilteredDescription": "ลองใช้ตัวกรองอื่นหรือใช้ชั่วโมงก่อนหน้าเพื่อดูคำขอก่อนหน้า"
   }
 }

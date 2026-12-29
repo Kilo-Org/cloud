@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "个人访问令牌",
       "rowSubtitle": "打开 kilo.ai 上的个人访问令牌页面"
-    }
+    },
+    "requestLogsSubtitle": "你在任何组织之外的网关请求"
   },
   "preferences": {
     "general": "通用",
@@ -5729,5 +5730,17 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "personalRequestLogs": {
+    "filters": "筛选",
+    "filtersTitle": "筛选请求日志",
+    "modelPrefix": "模型前缀",
+    "projectId": "项目 ID",
+    "autoModel": "自动模型",
+    "taskType": "任务类型",
+    "allTaskTypes": "所有任务类型",
+    "allSubtasks": "所有子任务",
+    "emptyFilteredTitle": "没有匹配的请求",
+    "emptyFilteredDescription": "尝试不同的筛选条件，或使用“更早的小时”查看更早的请求。"
   }
 }

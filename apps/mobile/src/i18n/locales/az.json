@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Şəxsi giriş tokenləri",
       "rowSubtitle": "kilo.ai saytında şəxsi giriş tokenləri səhifəsini açır"
-    }
+    },
+    "requestLogsSubtitle": "Hər hansı təşkilatdan kənar gateway sorğularınız"
   },
   "preferences": {
     "general": "Ümumi",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtrlər",
+    "filtersTitle": "Sorğu jurnallarını filtr et",
+    "modelPrefix": "Model prefiksi",
+    "projectId": "Layihə ID",
+    "autoModel": "Avtomatik model",
+    "taskType": "Tapşırıq növü",
+    "allTaskTypes": "Bütün tapşırıq növləri",
+    "allSubtasks": "Bütün alt tapşırıqlar",
+    "emptyFilteredTitle": "Uyğun sorğu yoxdur",
+    "emptyFilteredDescription": "Fərqli filtrlər sınayın və ya daha əvvəlki sorğuları görmək üçün Daha köhnə saat seçimindən istifadə edin."
   }
 }

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Անձնական հասանելիության թոկեններ",
       "rowSubtitle": "Բացում է անձնական հասանելիության թոկենների էջը kilo.ai-ում"
-    }
+    },
+    "requestLogsSubtitle": "Ձեր դարպասի հարցումները ցանկացած կազմակերպությունից դուրս"
   },
   "preferences": {
     "general": "Ընդհանուր",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը JetBrains IDE-ների համար։",
     "cliSubtitle": "Տեղադրեք Kilo CLI-ն։",
     "allOptions": "Դիտել տեղադրման բոլոր տարբերակները"
+  },
+  "personalRequestLogs": {
+    "filters": "Զտիչներ",
+    "filtersTitle": "Զտել հարցումների մատյանը",
+    "modelPrefix": "Մոդելի նախածանց",
+    "projectId": "Նախագծի ID",
+    "autoModel": "Ավտոմատ մոդել",
+    "taskType": "Առաջադրանքի տեսակ",
+    "allTaskTypes": "Բոլոր առաջադրանքների տեսակները",
+    "allSubtasks": "Բոլոր ենթաառաջադրանքները",
+    "emptyFilteredTitle": "Համապատասխանող հարցումներ չկան",
+    "emptyFilteredDescription": "Փորձեք այլ զտիչներ կամ օգտագործեք «Ավելի հին ժամ» տարբերակը՝ ավելի վաղ հարցումները տեսնելու համար։"
   }
 }

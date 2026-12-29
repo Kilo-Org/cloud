@@ -579,7 +579,8 @@
     "personalAccessTokens": {
       "title": "Comharthaí rochtana pearsanta",
       "rowSubtitle": "Osclaíonn sé leathanach na gcomharthaí rochtana pearsanta ar kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Do chuid iarratas geata lasmuigh d'aon eagraíocht"
   },
   "preferences": {
     "general": "Ginearálta",
@@ -6107,5 +6108,17 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "personalRequestLogs": {
+    "filters": "Scagairí",
+    "filtersTitle": "Scag logaí iarratais",
+    "modelPrefix": "Réimír mhúnla",
+    "projectId": "ID tionscadail",
+    "autoModel": "Múnla uathoibríoch",
+    "taskType": "Cineál taisc",
+    "allTaskTypes": "Gach cineál taisc",
+    "allSubtasks": "Gach fo-thasc",
+    "emptyFilteredTitle": "Níl aon iarratas comhoiriúnach",
+    "emptyFilteredDescription": "Bain triail as scagairí eile nó bain úsáid as Uair níos luaithe chun iarratais níos luaithe a fheiceáil."
   }
 }

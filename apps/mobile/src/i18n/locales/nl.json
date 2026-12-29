@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Persoonlijke toegangstokens",
       "rowSubtitle": "Opent de pagina voor persoonlijke toegangstokens op kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Je gatewayverzoeken buiten een organisatie"
   },
   "preferences": {
     "general": "Algemeen",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "personalRequestLogs": {
+    "filters": "Filters",
+    "filtersTitle": "Verzoeklogboeken filteren",
+    "modelPrefix": "Modelvoorvoegsel",
+    "projectId": "Project-ID",
+    "autoModel": "Automatisch model",
+    "taskType": "Taaktype",
+    "allTaskTypes": "Alle taaktypen",
+    "allSubtasks": "Alle subtaken",
+    "emptyFilteredTitle": "Geen overeenkomende verzoeken",
+    "emptyFilteredDescription": "Probeer andere filters of gebruik vorig uur om eerdere verzoeken te zien."
   }
 }

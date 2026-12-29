@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "વ્યક્તિગત ઍક્સેસ ટોકન્સ",
       "rowSubtitle": "kilo.ai પર વ્યક્તિગત ઍક્સેસ ટોકન્સ પૃષ્ઠ ખોલે છે"
-    }
+    },
+    "requestLogsSubtitle": "કોઈપણ સંસ્થાની બહાર તમારી ગેટવે વિનંતીઓ"
   },
   "preferences": {
     "general": "સામાન્ય",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE માટે Kilo Code પ્લગઇન ઇન્સ્ટોલ કરો.",
     "cliSubtitle": "Kilo CLI ઇન્સ્ટોલ કરો.",
     "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ"
+  },
+  "personalRequestLogs": {
+    "filters": "ફિલ્ટર્સ",
+    "filtersTitle": "વિનંતી લોગ્સ ફિલ્ટર કરો",
+    "modelPrefix": "મોડેલ પ્રીફિક્સ",
+    "projectId": "પ્રોજેક્ટ ID",
+    "autoModel": "ઓટો મોડેલ",
+    "taskType": "કાર્ય પ્રકાર",
+    "allTaskTypes": "બધા કાર્ય પ્રકારો",
+    "allSubtasks": "બધા પેટા કાર્યો",
+    "emptyFilteredTitle": "કોઈ મેળ ખાતી વિનંતીઓ નથી",
+    "emptyFilteredDescription": "અલગ ફિલ્ટર્સ અજમાવો અથવા પહેલાંની વિનંતીઓ જોવા માટે અગાઉનો કલાક વાપરો."
   }
 }

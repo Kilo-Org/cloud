@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "தனிப்பட்ட அணுகல் டோக்கன்கள்",
       "rowSubtitle": "kilo.ai இல் தனிப்பட்ட அணுகல் டோக்கன்கள் பக்கத்தைத் திறக்கும்"
-    }
+    },
+    "requestLogsSubtitle": "எந்த நிறுவனத்திற்கும் வெளியே உள்ள உங்கள் கேட்வே கோரிக்கைகள்"
   },
   "preferences": {
     "general": "பொது",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE-களுக்கான Kilo Code செருகுநிரலை நிறுவவும்.",
     "cliSubtitle": "Kilo CLI ஐ நிறுவவும்.",
     "allOptions": "அனைத்து நிறுவல் விருப்பங்களையும் காண்க"
+  },
+  "personalRequestLogs": {
+    "filters": "வடிகட்டிகள்",
+    "filtersTitle": "கோரிக்கைப் பதிவுகளை வடிகட்டவும்",
+    "modelPrefix": "மாதிரி முன்னொட்டு",
+    "projectId": "திட்ட ID",
+    "autoModel": "தானியங்கி மாதிரி",
+    "taskType": "பணி வகை",
+    "allTaskTypes": "அனைத்துப் பணி வகைகள்",
+    "allSubtasks": "அனைத்துத் துணைப்பணிகள்",
+    "emptyFilteredTitle": "பொருந்தும் கோரிக்கைகள் இல்லை",
+    "emptyFilteredDescription": "வேறு வடிகட்டிகளை முயற்சிக்கவும் அல்லது முந்தைய கோரிக்கைகளைப் பார்க்க பழைய மணிநேரத்தைப் பயன்படுத்தவும்."
   }
 }

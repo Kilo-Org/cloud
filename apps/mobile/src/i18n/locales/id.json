@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "Token akses pribadi",
       "rowSubtitle": "Membuka halaman token akses pribadi di kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Permintaan gateway Anda di luar organisasi mana pun"
   },
   "preferences": {
     "general": "Umum",
@@ -5733,5 +5734,17 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "personalRequestLogs": {
+    "filters": "Filter",
+    "filtersTitle": "Filter log permintaan",
+    "modelPrefix": "Prefiks model",
+    "projectId": "ID proyek",
+    "autoModel": "Model otomatis",
+    "taskType": "Jenis tugas",
+    "allTaskTypes": "Semua jenis tugas",
+    "allSubtasks": "Semua subtugas",
+    "emptyFilteredTitle": "Tidak ada permintaan yang cocok",
+    "emptyFilteredDescription": "Coba filter lain atau gunakan Jam lebih lama untuk melihat permintaan sebelumnya."
   }
 }

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "شخصي لاسرسي ټوکنونه",
       "rowSubtitle": "په kilo.ai کې د شخصي لاسرسي ټوکنونو پاڼه پرانیزي"
-    }
+    },
+    "requestLogsSubtitle": "ستاسو د ګېټوې غوښتنې له هر سازمان بهر"
   },
   "preferences": {
     "general": "عمومي",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
     "allOptions": "د نصب ټول اختیارونه وګورئ"
+  },
+  "personalRequestLogs": {
+    "filters": "فلټرونه",
+    "filtersTitle": "د غوښتنو لاګونه فلټر کړئ",
+    "modelPrefix": "د ماډل پریفکس",
+    "projectId": "د پروژې ID",
+    "autoModel": "اتومات ماډل",
+    "taskType": "د دندې ډول",
+    "allTaskTypes": "ټول د دندې ډولونه",
+    "allSubtasks": "ټولې فرعي دندې",
+    "emptyFilteredTitle": "هیڅ ورته غوښتنې ونه موندل شوې",
+    "emptyFilteredDescription": "بېل فلټرونه وازمویئ یا د مخکینیو غوښتنو د لیدلو لپاره زاړه ساعت وکاروئ."
   }
 }

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Calaamadaha gelitaanka gaarka ah",
       "rowSubtitle": "Waxay furtaa bogga calamadaha gelitaanka gaarka ah ee kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Codsiyadaada gateway-ka ee ka baxsan urur kasta"
   },
   "preferences": {
     "general": "Guud",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "personalRequestLogs": {
+    "filters": "Shaandhooyin",
+    "filtersTitle": "Shaandhee diiwaannada codsiyada",
+    "modelPrefix": "Horgale moodel",
+    "projectId": "Aqoonsiga mashruuca",
+    "autoModel": "Moodel otomaatig ah",
+    "taskType": "Nooca hawsha",
+    "allTaskTypes": "Dhammaan noocyada hawsha",
+    "allSubtasks": "Dhammaan hawlo-hoosaadyada",
+    "emptyFilteredTitle": "Ma jiraan codsiyo u dhigma",
+    "emptyFilteredDescription": "Isku day shaandhooyin kala duwan ama isticmaal Saacad hore si aad u aragto codsiyada hore."
   }
 }

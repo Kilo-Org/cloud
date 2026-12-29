@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Personliga åtkomsttoken",
       "rowSubtitle": "Öppnar sidan för personliga åtkomsttoken på kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Dina gateway-förfrågningar utanför någon organisation"
   },
   "preferences": {
     "general": "Allmänt",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "personalRequestLogs": {
+    "filters": "Filter",
+    "filtersTitle": "Filtrera förfrågningsloggar",
+    "modelPrefix": "Modellprefix",
+    "projectId": "Projekt-ID",
+    "autoModel": "Auto-modell",
+    "taskType": "Uppgiftstyp",
+    "allTaskTypes": "Alla uppgiftstyper",
+    "allSubtasks": "Alla deluppgifter",
+    "emptyFilteredTitle": "Inga matchande förfrågningar",
+    "emptyFilteredDescription": "Prova andra filter eller använd Äldre timme för att se tidigare förfrågningar."
   }
 }

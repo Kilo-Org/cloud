@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Henkilökohtaiset käyttöoikeustunnukset",
       "rowSubtitle": "Avaa henkilökohtaisten käyttöoikeustunnusten sivun osoitteessa kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Yhdyskäytäväsi pyynnöt organisaatioiden ulkopuolella"
   },
   "preferences": {
     "general": "Yleiset",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "personalRequestLogs": {
+    "filters": "Suodattimet",
+    "filtersTitle": "Suodata pyyntölokeja",
+    "modelPrefix": "Mallin etuliite",
+    "projectId": "Projektin tunnus",
+    "autoModel": "Automaattinen malli",
+    "taskType": "Tehtävän tyyppi",
+    "allTaskTypes": "Kaikki tehtävätyypit",
+    "allSubtasks": "Kaikki alitehtävät",
+    "emptyFilteredTitle": "Ei vastaavia pyyntöjä",
+    "emptyFilteredDescription": "Kokeile eri suodattimia tai käytä Vanhempi tunti -vaihtoehtoa nähdäksesi aiemmat pyynnöt."
   }
 }

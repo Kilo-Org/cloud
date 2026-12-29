@@ -577,7 +577,8 @@
     "personalAccessTokens": {
       "title": "Tokens d'accés personal",
       "rowSubtitle": "Obre la pàgina de tokens d'accés personal a kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Les teves sol·licituds de passarel·la fora de qualsevol organització"
   },
   "preferences": {
     "general": "General",
@@ -5915,5 +5916,17 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtres",
+    "filtersTitle": "Filtra els registres de sol·licituds",
+    "modelPrefix": "Prefix del model",
+    "projectId": "ID del projecte",
+    "autoModel": "Model automàtic",
+    "taskType": "Tipus de tasca",
+    "allTaskTypes": "Tots els tipus de tasca",
+    "allSubtasks": "Totes les subtasques",
+    "emptyFilteredTitle": "No hi ha sol·licituds coincidents",
+    "emptyFilteredDescription": "Prova altres filtres o fes servir Hora més antiga per veure sol·licituds anteriors."
   }
 }

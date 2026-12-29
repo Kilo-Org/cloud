@@ -9,12 +9,19 @@ import { i18n } from '@/i18n';
 import { isolateBidiText } from '@/lib/bidi';
 import { formatClockTime, formatNumber, formatPrefixedUsd, UNMEASURED_VALUE } from '@/lib/format';
 import { type OrgRequestLogEntry } from '@/lib/hooks/use-org-billing-queries';
+import { type PersonalRequestLogEntry } from '@/lib/hooks/use-personal-request-logs';
 import { parseTimestamp } from '@/lib/utils';
 
-/** The name the web table prints for a request's user, with its own fallbacks. */
+type RequestLogEntry = OrgRequestLogEntry | PersonalRequestLogEntry;
+
+/**
+ * One gateway request row. Organization logs name the requesting member;
+ * personal logs hide that redundant line and show the request's project instead.
+ */
 export const RequestLogRow = memo(function RequestLogRow({
   entry,
-}: Readonly<{ entry: OrgRequestLogEntry }>) {
+  showUser = true,
+}: Readonly<{ entry: RequestLogEntry; showUser?: boolean }>) {
   const { t } = useTranslation();
   const locale = i18n.language;
   const created = parseTimestamp(entry.created_at);
@@ -35,6 +42,7 @@ export const RequestLogRow = memo(function RequestLogRow({
   // an empty value rather than printing a blank cell.
   const userName =
     [entry.user.name, entry.user.email, entry.user.id].find(Boolean) ?? UNMEASURED_VALUE;
+  const secondary = showUser ? userName : (entry.project_id ?? UNMEASURED_VALUE);
 
   return (
     <Card className="mx-4">
@@ -46,7 +54,7 @@ export const RequestLogRow = memo(function RequestLogRow({
       </View>
       <View className="flex-row items-center gap-3">
         <Text variant="caption" className="flex-1" numberOfLines={1}>
-          {userName}
+          {secondary}
         </Text>
         <Text variant="caption" className="shrink-0" numberOfLines={1}>
           {entry.provider ?? UNMEASURED_VALUE}

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Amathokheni okufinyelela komuntu siqu",
       "rowSubtitle": "Ivula ikhasi lamathokheni okufinyelela komuntu siqu ku-kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Izicelo zakho ze-gateway ngaphandle kwanoma yiluphi inhlangano"
   },
   "preferences": {
     "general": "Okujwayelekile",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "personalRequestLogs": {
+    "filters": "Izihlungi",
+    "filtersTitle": "Hlunga amalogi ezicelo",
+    "modelPrefix": "Isiqalo semodeli",
+    "projectId": "I-ID yephrojekthi",
+    "autoModel": "Imodeli ezenzakalelayo",
+    "taskType": "Uhlobo lomsebenzi",
+    "allTaskTypes": "Zonke izinhlobo zemisebenzi",
+    "allSubtasks": "Yonke imisebenzi engaphansi",
+    "emptyFilteredTitle": "Azikho izicelo ezihambisanayo",
+    "emptyFilteredDescription": "Zama izihlungi ezihlukile noma usebenzise ihora elidala ukuze ubone izicelo zangaphambili."
   }
 }

@@ -580,7 +580,8 @@
     "personalAccessTokens": {
       "title": "رموز الوصول الشخصية",
       "rowSubtitle": "فتح صفحة رموز الوصول الشخصية على kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "طلبات البوابة الخاصة بك خارج أي مؤسسة"
   },
   "preferences": {
     "general": "عام",
@@ -6203,5 +6204,17 @@
     "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
     "cliSubtitle": "ثبّت Kilo CLI.",
     "allOptions": "عرض جميع خيارات التثبيت"
+  },
+  "personalRequestLogs": {
+    "filters": "عوامل التصفية",
+    "filtersTitle": "تصفية سجلات الطلبات",
+    "modelPrefix": "بادئة النموذج",
+    "projectId": "معرّف المشروع",
+    "autoModel": "النموذج التلقائي",
+    "taskType": "نوع المهمة",
+    "allTaskTypes": "جميع أنواع المهام",
+    "allSubtasks": "جميع المهام الفرعية",
+    "emptyFilteredTitle": "لا توجد طلبات مطابقة",
+    "emptyFilteredDescription": "جرّب عوامل تصفية مختلفة أو استخدم «الساعة الأقدم» لعرض الطلبات السابقة."
   }
 }

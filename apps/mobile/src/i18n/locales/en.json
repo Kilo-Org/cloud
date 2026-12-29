@@ -370,6 +370,7 @@
   "profile": {
     "creditHistorySubtitle": "Purchases, receipts, and credit activity",
     "invoicesSubtitle": "Download invoices for your purchases",
+    "requestLogsSubtitle": "Your gateway requests outside any organization",
     "codeReviewerSubtitle": "Automatic PR reviews",
     "securityAgentSubtitle": "Find and remediate vulnerabilities",
     "reviews": "Reviews",
@@ -5060,6 +5061,18 @@
   },
   "systemSearch": {
     "couldNotOpenResult": "Could not open this search result"
+  },
+  "personalRequestLogs": {
+    "filters": "Filters",
+    "filtersTitle": "Filter request logs",
+    "modelPrefix": "Model prefix",
+    "projectId": "Project ID",
+    "autoModel": "Auto model",
+    "taskType": "Task type",
+    "allTaskTypes": "All task types",
+    "allSubtasks": "All subtasks",
+    "emptyFilteredTitle": "No matching requests",
+    "emptyFilteredDescription": "Try different filters or use Older hour to see earlier requests."
   },
   "usage": {
     "title": "Usage",

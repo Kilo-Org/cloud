@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Tokeni za ufikiaji za kibinafsi",
       "rowSubtitle": "Hufungua ukurasa wa tokeni za ufikiaji za kibinafsi kwenye kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Maombi yako ya lango nje ya shirika lolote"
   },
   "preferences": {
     "general": "Jumla",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "personalRequestLogs": {
+    "filters": "Vichujio",
+    "filtersTitle": "Chuja kumbukumbu za maombi",
+    "modelPrefix": "Kiambishi awali cha modeli",
+    "projectId": "Kitambulisho cha mradi",
+    "autoModel": "Modeli ya kiotomatiki",
+    "taskType": "Aina ya kazi",
+    "allTaskTypes": "Aina zote za kazi",
+    "allSubtasks": "Kazi ndogo zote",
+    "emptyFilteredTitle": "Hakuna maombi yanayolingana",
+    "emptyFilteredDescription": "Jaribu vichujio tofauti au tumia Saa ya awali ili kuona maombi ya mapema."
   }
 }

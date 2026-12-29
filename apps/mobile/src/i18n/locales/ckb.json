@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "تۆکنەکانی دەستگەیشتنی کەسی",
       "rowSubtitle": "پەڕەی تۆکنەکانی دەستگەیشتنی کەسی لە kilo.ai دەکاتەوە"
-    }
+    },
+    "requestLogsSubtitle": "داواکارییەکانی دەروازەکەت لە دەرەوەی هەر ڕێکخراوێک"
   },
   "preferences": {
     "general": "گشتی",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "پێوەکراوی Kilo Code بۆ JetBrains IDEs دابمەزرێنە.",
     "cliSubtitle": "Kilo CLI دابمەزرێنە.",
     "allOptions": "بینینی هەموو هەڵبژاردەکانی دامەزراندن"
+  },
+  "personalRequestLogs": {
+    "filters": "فلتەرەکان",
+    "filtersTitle": "فلتەرکردنی تۆمارەکانی داواکاری",
+    "modelPrefix": "پێشگری مۆدێل",
+    "projectId": "ناسنامەی پڕۆژە",
+    "autoModel": "مۆدێلی خۆکار",
+    "taskType": "جۆری ئەرک",
+    "allTaskTypes": "هەموو جۆرەکانی ئەرک",
+    "allSubtasks": "هەموو ژێرئەرکەکان",
+    "emptyFilteredTitle": "هیچ داواکارییەکی گونجاو نییە",
+    "emptyFilteredDescription": "فلتەرە جیاوازەکان تاقی بکەرەوە یان «کاتژمێری کۆنتر» بەکاربهێنە بۆ بینینی داواکارییەکانی پێشووتر."
   }
 }

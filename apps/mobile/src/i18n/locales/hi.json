@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "व्यक्तिगत एक्सेस टोकन",
       "rowSubtitle": "kilo.ai पर व्यक्तिगत एक्सेस टोकन पेज खोलता है"
-    }
+    },
+    "requestLogsSubtitle": "किसी भी संगठन के बाहर आपके गेटवे अनुरोध"
   },
   "preferences": {
     "general": "सामान्य",
@@ -5820,5 +5821,17 @@
     "jetbrainsSubtitle": "JetBrains IDE के लिए Kilo Code प्लगइन इंस्टॉल करें।",
     "cliSubtitle": "Kilo CLI इंस्टॉल करें।",
     "allOptions": "सभी इंस्टॉल विकल्प देखें"
+  },
+  "personalRequestLogs": {
+    "filters": "फ़िल्टर",
+    "filtersTitle": "अनुरोध लॉग फ़िल्टर करें",
+    "modelPrefix": "मॉडल प्रीफ़िक्स",
+    "projectId": "प्रोजेक्ट ID",
+    "autoModel": "ऑटो मॉडल",
+    "taskType": "कार्य प्रकार",
+    "allTaskTypes": "सभी कार्य प्रकार",
+    "allSubtasks": "सभी उपकार्य",
+    "emptyFilteredTitle": "कोई मेल खाते अनुरोध नहीं",
+    "emptyFilteredDescription": "अलग फ़िल्टर आज़माएँ या पहले के अनुरोध देखने के लिए पुराने घंटे का उपयोग करें।"
   }
 }

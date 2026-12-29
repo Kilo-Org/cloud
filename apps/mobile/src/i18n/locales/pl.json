@@ -578,7 +578,8 @@
     "personalAccessTokens": {
       "title": "Osobiste tokeny dostępu",
       "rowSubtitle": "Otwiera stronę osobistych tokenów dostępu na kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Twoje żądania bramy poza dowolną organizacją"
   },
   "preferences": {
     "general": "Ogólne",
@@ -6011,5 +6012,17 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtry",
+    "filtersTitle": "Filtruj dzienniki żądań",
+    "modelPrefix": "Prefiks modelu",
+    "projectId": "Identyfikator projektu",
+    "autoModel": "Model automatyczny",
+    "taskType": "Typ zadania",
+    "allTaskTypes": "Wszystkie typy zadań",
+    "allSubtasks": "Wszystkie podzadania",
+    "emptyFilteredTitle": "Brak pasujących żądań",
+    "emptyFilteredDescription": "Wypróbuj inne filtry lub użyj opcji Starsza godzina, aby zobaczyć wcześniejsze żądania."
   }
 }

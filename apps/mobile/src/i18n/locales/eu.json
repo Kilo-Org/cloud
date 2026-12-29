@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Sarbide-token pertsonalak",
       "rowSubtitle": "kilo.ai-ko sarbide-token pertsonalen orria irekitzen du"
-    }
+    },
+    "requestLogsSubtitle": "Zure atebideko eskaerak edozein erakundetik kanpo"
   },
   "preferences": {
     "general": "Orokorra",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "personalRequestLogs": {
+    "filters": "Iragazkiak",
+    "filtersTitle": "Eskaeren erregistroak iragazi",
+    "modelPrefix": "Modeloaren aurrizkia",
+    "projectId": "Proiektuaren IDa",
+    "autoModel": "Modelo automatikoa",
+    "taskType": "Zeregin mota",
+    "allTaskTypes": "Zeregin mota guztiak",
+    "allSubtasks": "Azpizeregin guztiak",
+    "emptyFilteredTitle": "Ez dago bat datorren eskaerarik",
+    "emptyFilteredDescription": "Saiatu beste iragazki batzuekin edo erabili Ordu zaharragoa aurreko eskaerak ikusteko."
   }
 }

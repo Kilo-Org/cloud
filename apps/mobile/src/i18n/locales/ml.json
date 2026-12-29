@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "വ്യക്തിഗത ആക്സസ് ടോക്കണുകൾ",
       "rowSubtitle": "kilo.ai-യിൽ വ്യക്തിഗത ആക്സസ് ടോക്കണുകൾ പേജ് തുറക്കുന്നു"
-    }
+    },
+    "requestLogsSubtitle": "ഏതെങ്കിലും ഓർഗനൈസേഷന് പുറത്തുള്ള നിങ്ങളുടെ ഗേറ്റ്വേ അഭ്യർത്ഥനകൾ"
   },
   "preferences": {
     "general": "പൊതുവായത്",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE-കൾക്കായി Kilo Code പ്ലഗിൻ ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "cliSubtitle": "Kilo CLI ഇൻസ്റ്റാൾ ചെയ്യുക.",
     "allOptions": "എല്ലാ ഇൻസ്റ്റാൾ ഓപ്ഷനുകളും കാണുക"
+  },
+  "personalRequestLogs": {
+    "filters": "ഫിൽട്ടറുകൾ",
+    "filtersTitle": "അഭ്യർത്ഥന ലോഗുകൾ ഫിൽട്ടർ ചെയ്യുക",
+    "modelPrefix": "മോഡൽ പ്രിഫിക്സ്",
+    "projectId": "പ്രോജക്റ്റ് ഐഡി",
+    "autoModel": "ഓട്ടോ മോഡൽ",
+    "taskType": "ടാസ്ക് തരം",
+    "allTaskTypes": "എല്ലാ ടാസ്ക് തരങ്ങളും",
+    "allSubtasks": "എല്ലാ സബ്ടാസ്കുകളും",
+    "emptyFilteredTitle": "പൊരുത്തപ്പെടുന്ന അഭ്യർത്ഥനകളില്ല",
+    "emptyFilteredDescription": "വ്യത്യസ്ത ഫിൽട്ടറുകൾ പരീക്ഷിക്കുക അല്ലെങ്കിൽ മുൻ അഭ്യർത്ഥനകൾ കാണാൻ പഴയ മണിക്കൂർ ഉപയോഗിക്കുക."
   }
 }

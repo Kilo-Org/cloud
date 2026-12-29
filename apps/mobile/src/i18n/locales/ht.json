@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Token aksè pèsonèl",
       "rowSubtitle": "Louvri paj token aksè pèsonèl yo sou kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Demann pòtay ou yo andeyò nenpòt òganizasyon"
   },
   "preferences": {
     "general": "Jeneral",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtè",
+    "filtersTitle": "Filtre jounal demann yo",
+    "modelPrefix": "Prefiks modèl",
+    "projectId": "ID pwojè",
+    "autoModel": "Modèl otomatik",
+    "taskType": "Kalite tach",
+    "allTaskTypes": "Tout kalite tach yo",
+    "allSubtasks": "Tout sou-tach yo",
+    "emptyFilteredTitle": "Pa gen demann ki koresponn",
+    "emptyFilteredDescription": "Eseye lòt filtè oswa itilize Èdtan ki pi ansyen pou wè demann ki pi bonè."
   }
 }

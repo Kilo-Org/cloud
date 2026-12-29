@@ -578,7 +578,8 @@
     "personalAccessTokens": {
       "title": "Osobné prístupové tokeny",
       "rowSubtitle": "Otvorí stránku osobných prístupových tokenov na kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Tvoje požiadavky na bránu mimo akejkoľvek organizácie"
   },
   "preferences": {
     "general": "Všeobecné",
@@ -6011,5 +6012,17 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtre",
+    "filtersTitle": "Filtrovať záznamy požiadaviek",
+    "modelPrefix": "Predpona modelu",
+    "projectId": "ID projektu",
+    "autoModel": "Automatický model",
+    "taskType": "Typ úlohy",
+    "allTaskTypes": "Všetky typy úloh",
+    "allSubtasks": "Všetky podúlohy",
+    "emptyFilteredTitle": "Žiadne vyhovujúce požiadavky",
+    "emptyFilteredDescription": "Skús iné filtre alebo použi Staršiu hodinu na zobrazenie skorších požiadaviek."
   }
 }

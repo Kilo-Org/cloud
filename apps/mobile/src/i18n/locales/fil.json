@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Mga personal na access token",
       "rowSubtitle": "Binubuksan ang pahina ng mga personal na access token sa kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Ang iyong mga request sa gateway sa labas ng anumang organisasyon"
   },
   "preferences": {
     "general": "Pangkalahatan",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "personalRequestLogs": {
+    "filters": "Mga filter",
+    "filtersTitle": "I-filter ang mga log ng request",
+    "modelPrefix": "Prefix ng modelo",
+    "projectId": "ID ng proyekto",
+    "autoModel": "Awtomatikong modelo",
+    "taskType": "Uri ng gawain",
+    "allTaskTypes": "Lahat ng uri ng gawain",
+    "allSubtasks": "Lahat ng subtask",
+    "emptyFilteredTitle": "Walang tumutugmang mga request",
+    "emptyFilteredDescription": "Subukan ang ibang mga filter o gamitin ang Older hour upang makita ang mga naunang request."
   }
 }

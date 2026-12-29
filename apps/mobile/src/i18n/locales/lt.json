@@ -578,7 +578,8 @@
     "personalAccessTokens": {
       "title": "Asmeniniai prieigos žetonai",
       "rowSubtitle": "Atidaro asmeninių prieigos žetonų puslapį svetainėje kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Jūsų gateway užklausos, nepriklausančios jokiai organizacijai"
   },
   "preferences": {
     "general": "Bendra",
@@ -6011,5 +6012,17 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtrai",
+    "filtersTitle": "Filtruoti užklausų žurnalus",
+    "modelPrefix": "Modelio priešdėlis",
+    "projectId": "Projekto ID",
+    "autoModel": "Automatinis modelis",
+    "taskType": "Užduoties tipas",
+    "allTaskTypes": "Visi užduočių tipai",
+    "allSubtasks": "Visos subužduotys",
+    "emptyFilteredTitle": "Nėra atitinkančių užklausų",
+    "emptyFilteredDescription": "Išbandykite kitus filtrus arba pasirinkite „Ankstesnė valanda“, kad pamatytumėte ankstesnes užklausas."
   }
 }

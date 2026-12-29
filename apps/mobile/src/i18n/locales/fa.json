@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "توکن‌های دسترسی شخصی",
       "rowSubtitle": "صفحهٔ توکن‌های دسترسی شخصی را در kilo.ai باز می‌کند"
-    }
+    },
+    "requestLogsSubtitle": "درخواست‌های درگاه شما خارج از هر سازمان"
   },
   "preferences": {
     "general": "عمومی",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "افزونه Kilo Code را برای IDEهای JetBrains نصب کنید.",
     "cliSubtitle": "Kilo CLI را نصب کنید.",
     "allOptions": "مشاهده همه گزینه‌های نصب"
+  },
+  "personalRequestLogs": {
+    "filters": "فیلترها",
+    "filtersTitle": "فیلتر گزارش‌های درخواست",
+    "modelPrefix": "پیشوند مدل",
+    "projectId": "شناسه پروژه",
+    "autoModel": "مدل خودکار",
+    "taskType": "نوع وظیفه",
+    "allTaskTypes": "همهٔ انواع وظیفه",
+    "allSubtasks": "همهٔ زیروظیفه‌ها",
+    "emptyFilteredTitle": "درخواست مطابقی یافت نشد",
+    "emptyFilteredDescription": "فیلترهای دیگری را امتحان کنید یا از «ساعت قدیمی‌تر» استفاده کنید تا درخواست‌های قبلی را ببینید."
   }
 }

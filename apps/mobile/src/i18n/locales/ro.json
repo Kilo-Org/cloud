@@ -577,7 +577,8 @@
     "personalAccessTokens": {
       "title": "Tokenuri de acces personale",
       "rowSubtitle": "Deschide pagina tokenurilor de acces personale pe kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Cererile tale prin gateway în afara oricărei organizații"
   },
   "preferences": {
     "general": "General",
@@ -5915,5 +5916,17 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtre",
+    "filtersTitle": "Filtrează jurnalele de cereri",
+    "modelPrefix": "Prefix de model",
+    "projectId": "ID de proiect",
+    "autoModel": "Model automat",
+    "taskType": "Tip de sarcină",
+    "allTaskTypes": "Toate tipurile de sarcini",
+    "allSubtasks": "Toate subsarcinile",
+    "emptyFilteredTitle": "Nicio cerere potrivită",
+    "emptyFilteredDescription": "Încearcă filtre diferite sau folosește Ora anterioară pentru a vedea cererile mai vechi."
   }
 }

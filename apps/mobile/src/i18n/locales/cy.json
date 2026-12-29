@@ -580,7 +580,8 @@
     "personalAccessTokens": {
       "title": "Tocynnau mynediad personol",
       "rowSubtitle": "Yn agor y dudalen tocynnau mynediad personol ar kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Eich ceisiadau porth y tu allan i unrhyw sefydliad"
   },
   "preferences": {
     "general": "Cyffredinol",
@@ -6203,5 +6204,17 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "personalRequestLogs": {
+    "filters": "Hidlyddion",
+    "filtersTitle": "Hidlo logiau ceisiadau",
+    "modelPrefix": "Rhagddodiad model",
+    "projectId": "ID prosiect",
+    "autoModel": "Model awto",
+    "taskType": "Math tasg",
+    "allTaskTypes": "Pob math o dasg",
+    "allSubtasks": "Pob is-dasg",
+    "emptyFilteredTitle": "Dim ceisiadau sy'n cyfateb",
+    "emptyFilteredDescription": "Rhowch gynnig ar hidlyddion gwahanol neu defnyddiwch Awr hŷn i weld ceisiadau cynharach."
   }
 }

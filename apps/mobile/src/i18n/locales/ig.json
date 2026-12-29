@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "Token nnweta nkeonwe",
       "rowSubtitle": "Na-emeghe ibe token nnweta nkeonwe na kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Arịrịọ ọnụ ụzọ gị na mpụga òtù ọ bụla"
   },
   "preferences": {
     "general": "Izugbe",
@@ -5735,5 +5736,17 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "personalRequestLogs": {
+    "filters": "Nzacha",
+    "filtersTitle": "Nzacha ndekọ arịrịọ",
+    "modelPrefix": "Mmalite ụdị",
+    "projectId": "ID oru ngo",
+    "autoModel": "Ụdị akpaghị aka",
+    "taskType": "Ụdị ọrụ",
+    "allTaskTypes": "Ụdị ọrụ niile",
+    "allSubtasks": "Obere ọrụ niile",
+    "emptyFilteredTitle": "Enweghị arịrịọ dabara",
+    "emptyFilteredDescription": "Nwaa nzacha ndị ọzọ ma ọ bụ jiri Awa gara aga ịhụ arịrịọ ndị gara aga."
   }
 }

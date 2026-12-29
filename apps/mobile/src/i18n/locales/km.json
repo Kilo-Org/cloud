@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "ថូខឹនចូលប្រើផ្ទាល់ខ្លួន",
       "rowSubtitle": "បើកទំព័រថូខឹនចូលប្រើផ្ទាល់ខ្លួននៅលើ kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "សំណើច្រកផ្លូវរបស់អ្នកនៅក្រៅអង្គការណាមួយ"
   },
   "preferences": {
     "general": "ទូទៅ",
@@ -5730,5 +5731,17 @@
     "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
     "cliSubtitle": "ដំឡើង Kilo CLI។",
     "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
+  },
+  "personalRequestLogs": {
+    "filters": "តម្រង",
+    "filtersTitle": "តម្រងកំណត់ហេតុសំណើ",
+    "modelPrefix": "បុព្វបទម៉ូដែល",
+    "projectId": "អត្តសញ្ញាណគម្រោង",
+    "autoModel": "ម៉ូដែលស្វ័យប្រវត្តិ",
+    "taskType": "ប្រភេទការងារ",
+    "allTaskTypes": "ប្រភេទការងារទាំងអស់",
+    "allSubtasks": "ការងាររងទាំងអស់",
+    "emptyFilteredTitle": "គ្មានសំណើដែលត្រូវគ្នា",
+    "emptyFilteredDescription": "សាកល្បងតម្រងផ្សេង ឬប្រើម៉ោងចាស់ជាងដើម្បីមើលសំណើមុនៗ។"
   }
 }

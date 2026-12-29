@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "パーソナルアクセストークン",
       "rowSubtitle": "kilo.aiのパーソナルアクセストークンページを開きます"
-    }
+    },
+    "requestLogsSubtitle": "どの組織にも属さないゲートウェイリクエスト"
   },
   "preferences": {
     "general": "一般",
@@ -5730,5 +5731,17 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "personalRequestLogs": {
+    "filters": "フィルター",
+    "filtersTitle": "リクエストログをフィルター",
+    "modelPrefix": "モデルのプレフィックス",
+    "projectId": "プロジェクトID",
+    "autoModel": "自動モデル",
+    "taskType": "タスクの種類",
+    "allTaskTypes": "すべてのタスクの種類",
+    "allSubtasks": "すべてのサブタスク",
+    "emptyFilteredTitle": "一致するリクエストがありません",
+    "emptyFilteredDescription": "別のフィルターを試すか、1時間以上前を使って以前のリクエストを表示してください。"
   }
 }

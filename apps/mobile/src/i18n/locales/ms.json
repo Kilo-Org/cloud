@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "Token akses peribadi",
       "rowSubtitle": "Membuka halaman token akses peribadi di kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Permintaan gateway anda di luar mana-mana organisasi"
   },
   "preferences": {
     "general": "Umum",
@@ -5731,5 +5732,17 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "personalRequestLogs": {
+    "filters": "Penapis",
+    "filtersTitle": "Tapis log permintaan",
+    "modelPrefix": "Awalan model",
+    "projectId": "ID projek",
+    "autoModel": "Model automatik",
+    "taskType": "Jenis tugas",
+    "allTaskTypes": "Semua jenis tugas",
+    "allSubtasks": "Semua subtugas",
+    "emptyFilteredTitle": "Tiada permintaan sepadan",
+    "emptyFilteredDescription": "Cuba penapis berbeza atau gunakan Jam lebih lama untuk melihat permintaan terdahulu."
   }
 }

@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Marika fidirana manokana",
       "rowSubtitle": "Manokatra ny pejy marika fidirana manokana ao amin'ny kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Ny fangatahana avy amin'ny vavahadinao ivelan'ny fikambanana rehetra"
   },
   "preferences": {
     "general": "Ankapobeny",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "personalRequestLogs": {
+    "filters": "Sivana",
+    "filtersTitle": "Sivana ny rakitra fangatahana",
+    "modelPrefix": "Teny mialoha ny modely",
+    "projectId": "ID-n'ny tetikasa",
+    "autoModel": "Modely mandeha ho azy",
+    "taskType": "Karazana asa",
+    "allTaskTypes": "Karazana asa rehetra",
+    "allSubtasks": "Zana-asa rehetra",
+    "emptyFilteredTitle": "Tsy misy fangatahana mifanaraka",
+    "emptyFilteredDescription": "Andramo ny sivana hafa na ampiasao ny Ora taloha mba hahitana ny fangatahana teo aloha."
   }
 }

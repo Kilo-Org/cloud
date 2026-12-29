@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Ngā tohu uru whaiaro",
       "rowSubtitle": "Ka whakatuwhera i te whārangi tohu uru whaiaro i kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Ō tono kuwaha i waho atu o tētahi rōpū"
   },
   "preferences": {
     "general": "Whānui",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "personalRequestLogs": {
+    "filters": "Ngā tātari",
+    "filtersTitle": "Tātari i ngā rangitaki tono",
+    "modelPrefix": "Pūtuhi tauira",
+    "projectId": "ID kaupapa",
+    "autoModel": "Tauira aunoa",
+    "taskType": "Momo mahi",
+    "allTaskTypes": "Ngā momo mahi katoa",
+    "allSubtasks": "Ngā mahi iti katoa",
+    "emptyFilteredTitle": "Kāore he tono e ōrite ana",
+    "emptyFilteredDescription": "Whakamātauria ētahi atu tātari, whakamahia rānei te Hāora tawhito kia kite i ngā tono o mua."
   }
 }

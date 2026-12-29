@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Kişisel erişim belirteçleri",
       "rowSubtitle": "kilo.ai üzerindeki kişisel erişim belirteçleri sayfasını açar"
-    }
+    },
+    "requestLogsSubtitle": "Herhangi bir kuruluş dışındaki ağ geçidi istekleriniz"
   },
   "preferences": {
     "general": "Genel",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtreler",
+    "filtersTitle": "İstek günlüklerini filtrele",
+    "modelPrefix": "Model öneki",
+    "projectId": "Proje kimliği",
+    "autoModel": "Otomatik model",
+    "taskType": "Görev türü",
+    "allTaskTypes": "Tüm görev türleri",
+    "allSubtasks": "Tüm alt görevler",
+    "emptyFilteredTitle": "Eşleşen istek yok",
+    "emptyFilteredDescription": "Farklı filtreler deneyin veya daha eski istekleri görmek için Daha eski saat seçeneğini kullanın."
   }
 }

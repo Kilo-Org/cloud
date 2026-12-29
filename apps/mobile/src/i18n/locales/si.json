@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "පුද්ගලික ප්‍රවේශ ටෝකන",
       "rowSubtitle": "kilo.ai හි පුද්ගලික ප්‍රවේශ ටෝකන පිටුව විවෘත කරයි"
-    }
+    },
+    "requestLogsSubtitle": "ඕනෑම සංවිධානයකින් පිටත ඔබේ ගේට්වේ ඉල්ලීම්"
   },
   "preferences": {
     "general": "සාමාන්‍ය",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE සඳහා Kilo Code ප්ලගිනය ස්ථාපනය කරන්න.",
     "cliSubtitle": "Kilo CLI ස්ථාපනය කරන්න.",
     "allOptions": "සියලුම ස්ථාපන විකල්ප බලන්න"
+  },
+  "personalRequestLogs": {
+    "filters": "පෙරහන්",
+    "filtersTitle": "ඉල්ලීම් ලොග පෙරන්න",
+    "modelPrefix": "ආකෘති උපසර්ගය",
+    "projectId": "ව්‍යාපෘති ID",
+    "autoModel": "ස්වයංක්‍රීය ආකෘතිය",
+    "taskType": "කාර්ය වර්ගය",
+    "allTaskTypes": "සියලුම කාර්ය වර්ග",
+    "allSubtasks": "සියලුම උපකාර්යයන්",
+    "emptyFilteredTitle": "ගැළපෙන ඉල්ලීම් නැත",
+    "emptyFilteredDescription": "වෙනත් පෙරහන් උත්සාහ කරන්න හෝ පෙර ඉල්ලීම් බැලීමට පැරණි පැය භාවිත කරන්න."
   }
 }

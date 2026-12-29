@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Tokenat e aksesit personal",
       "rowSubtitle": "Hap faqen e tokenave të aksesit personal në kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Kërkesat e tua të gateway-it jashtë çdo organizate"
   },
   "preferences": {
     "general": "Të përgjithshme",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtrat",
+    "filtersTitle": "Filtro regjistrat e kërkesave",
+    "modelPrefix": "Parashtesa e modelit",
+    "projectId": "ID e projektit",
+    "autoModel": "Model automatik",
+    "taskType": "Lloji i detyrës",
+    "allTaskTypes": "Të gjitha llojet e detyrave",
+    "allSubtasks": "Të gjitha nëndetyrat",
+    "emptyFilteredTitle": "Nuk ka kërkesa që përputhen",
+    "emptyFilteredDescription": "Provo filtra të tjerë ose përdor \"Orë më e hershme\" për të parë kërkesat e mëparshme."
   }
 }

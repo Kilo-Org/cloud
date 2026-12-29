@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "वैयक्तिक प्रवेश टोकन",
       "rowSubtitle": "kilo.ai वर वैयक्तिक प्रवेश टोकन पृष्ठ उघडते"
-    }
+    },
+    "requestLogsSubtitle": "कोणत्याही संस्थेबाहेरील तुमच्या गेटवेच्या विनंत्या"
   },
   "preferences": {
     "general": "सामान्य",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "JetBrains IDE साठी Kilo Code प्लगइन इंस्टॉल करा.",
     "cliSubtitle": "Kilo CLI इंस्टॉल करा.",
     "allOptions": "सर्व इंस्टॉल पर्याय पहा"
+  },
+  "personalRequestLogs": {
+    "filters": "फिल्टर",
+    "filtersTitle": "विनंती लॉग फिल्टर करा",
+    "modelPrefix": "मॉडेल उपसर्ग",
+    "projectId": "प्रकल्प ID",
+    "autoModel": "स्वयंचलित मॉडेल",
+    "taskType": "कार्य प्रकार",
+    "allTaskTypes": "सर्व कार्य प्रकार",
+    "allSubtasks": "सर्व उपकार्ये",
+    "emptyFilteredTitle": "जुळणाऱ्या विनंत्या नाहीत",
+    "emptyFilteredDescription": "वेगळे फिल्टर वापरून पहा किंवा आधीच्या विनंत्या पाहण्यासाठी जुना तास वापरा."
   }
 }

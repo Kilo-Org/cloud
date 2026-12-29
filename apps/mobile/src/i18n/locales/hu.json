@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Személyes hozzáférési tokenek",
       "rowSubtitle": "Megnyitja a személyes hozzáférési tokenek oldalát a kilo.ai-n"
-    }
+    },
+    "requestLogsSubtitle": "Az átjárón keresztüli kéréseid szervezeteken kívül"
   },
   "preferences": {
     "general": "Általános",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "personalRequestLogs": {
+    "filters": "Szűrők",
+    "filtersTitle": "Kérésnaplók szűrése",
+    "modelPrefix": "Modell előtag",
+    "projectId": "Projektazonosító",
+    "autoModel": "Automatikus modell",
+    "taskType": "Feladattípus",
+    "allTaskTypes": "Minden feladattípus",
+    "allSubtasks": "Minden alfeladat",
+    "emptyFilteredTitle": "Nincsenek egyező kérések",
+    "emptyFilteredDescription": "Próbálj más szűrőket, vagy használd az Older hour lehetőséget a korábbi kérések megtekintéséhez."
   }
 }

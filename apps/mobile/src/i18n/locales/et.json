@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Isiklikud juurdepääsutokenid",
       "rowSubtitle": "Avab kilo.ai saidil isiklike juurdepääsutokenite lehekülje"
-    }
+    },
+    "requestLogsSubtitle": "Sinu lüüsi päringud väljaspool organisatsioone"
   },
   "preferences": {
     "general": "Üldine",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtrid",
+    "filtersTitle": "Filtreeri päringulogisid",
+    "modelPrefix": "Mudeli eesliide",
+    "projectId": "Projekti ID",
+    "autoModel": "Automaatne mudel",
+    "taskType": "Ülesande tüüp",
+    "allTaskTypes": "Kõik ülesannete tüübid",
+    "allSubtasks": "Kõik alamülesanded",
+    "emptyFilteredTitle": "Sobivaid päringuid ei leitud",
+    "emptyFilteredDescription": "Proovi erinevaid filtreid või kasuta valikut „Varasem tund“, et näha varasemaid päringuid."
   }
 }

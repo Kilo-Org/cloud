@@ -579,7 +579,8 @@
     "personalAccessTokens": {
       "title": "Tokens ta' aċċess personali",
       "rowSubtitle": "Tiftaħ il-paġna tat-tokens ta' aċċess personali fuq kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "It-talbiet tal-gateway tiegħek barra minn kwalunkwe organizzazzjoni"
   },
   "preferences": {
     "general": "Ġenerali",
@@ -6107,5 +6108,17 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtri",
+    "filtersTitle": "Iffiltra r-reġistri tat-talbiet",
+    "modelPrefix": "Prefiss tal-mudell",
+    "projectId": "ID tal-proġett",
+    "autoModel": "Mudell awtomatiku",
+    "taskType": "Tip ta' kompitu",
+    "allTaskTypes": "It-tipi kollha ta' kompiti",
+    "allSubtasks": "Is-subkompiti kollha",
+    "emptyFilteredTitle": "M'hemm l-ebda talbiet li jaqblu",
+    "emptyFilteredDescription": "Ipprova filtri differenti jew uża Siegħa eqdem biex tara talbiet preċedenti."
   }
 }

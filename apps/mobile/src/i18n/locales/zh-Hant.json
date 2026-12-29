@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "個人存取權杖",
       "rowSubtitle": "開啟 kilo.ai 上的個人存取權杖頁面"
-    }
+    },
+    "requestLogsSubtitle": "你在任何組織之外的閘道請求"
   },
   "preferences": {
     "general": "一般",
@@ -5730,5 +5731,17 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "personalRequestLogs": {
+    "filters": "篩選",
+    "filtersTitle": "篩選請求日誌",
+    "modelPrefix": "模型前綴",
+    "projectId": "專案 ID",
+    "autoModel": "自動模型",
+    "taskType": "任務類型",
+    "allTaskTypes": "所有任務類型",
+    "allSubtasks": "所有子任務",
+    "emptyFilteredTitle": "沒有符合的請求",
+    "emptyFilteredDescription": "試試不同的篩選條件，或使用「較早的一小時」查看更早的請求。"
   }
 }

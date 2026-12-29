@@ -575,7 +575,8 @@
     "personalAccessTokens": {
       "title": "개인 액세스 토큰",
       "rowSubtitle": "kilo.ai에서 개인 액세스 토큰 페이지를 엽니다"
-    }
+    },
+    "requestLogsSubtitle": "조직에 속하지 않은 게이트웨이 요청"
   },
   "preferences": {
     "general": "일반",
@@ -5728,5 +5729,17 @@
     "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
     "cliSubtitle": "Kilo CLI를 설치하세요.",
     "allOptions": "모든 설치 옵션 보기"
+  },
+  "personalRequestLogs": {
+    "filters": "필터",
+    "filtersTitle": "요청 로그 필터",
+    "modelPrefix": "모델 접두사",
+    "projectId": "프로젝트 ID",
+    "autoModel": "자동 모델",
+    "taskType": "작업 유형",
+    "allTaskTypes": "모든 작업 유형",
+    "allSubtasks": "모든 하위 작업",
+    "emptyFilteredTitle": "일치하는 요청 없음",
+    "emptyFilteredDescription": "다른 필터를 사용해 보거나 이전 시간을 사용해 더 이전 요청을 확인하세요."
   }
 }

@@ -578,7 +578,8 @@
     "personalAccessTokens": {
       "title": "Токены личного доступа",
       "rowSubtitle": "Открывает страницу токенов личного доступа на kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Ваши запросы к шлюзу вне какой-либо организации"
   },
   "preferences": {
     "general": "Общие",
@@ -6011,5 +6012,17 @@
     "jetbrainsSubtitle": "Установите плагин Kilo Code для IDE JetBrains.",
     "cliSubtitle": "Установите Kilo CLI.",
     "allOptions": "Посмотреть все варианты установки"
+  },
+  "personalRequestLogs": {
+    "filters": "Фильтры",
+    "filtersTitle": "Фильтровать журналы запросов",
+    "modelPrefix": "Префикс модели",
+    "projectId": "ID проекта",
+    "autoModel": "Автоматическая модель",
+    "taskType": "Тип задачи",
+    "allTaskTypes": "Все типы задач",
+    "allSubtasks": "Все подзадачи",
+    "emptyFilteredTitle": "Нет подходящих запросов",
+    "emptyFilteredDescription": "Попробуйте другие фильтры или используйте «Более ранний час», чтобы увидеть более ранние запросы."
   }
 }

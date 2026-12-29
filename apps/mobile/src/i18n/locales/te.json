@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "వ్యక్తిగత యాక్సెస్ టోకెన్‌లు",
       "rowSubtitle": "kilo.aiలో వ్యక్తిగత యాక్సెస్ టోకెన్‌ల పేజీని తెరుస్తుంది"
-    }
+    },
+    "requestLogsSubtitle": "ఏ సంస్థకూ వెలుపల ఉన్న మీ గేట్‌వే అభ్యర్థనలు"
   },
   "preferences": {
     "general": "సాధారణం",
@@ -5821,5 +5822,17 @@
     "jetbrainsSubtitle": "JetBrains IDEల కోసం Kilo Code ప్లగిన్‌ను ఇన్‌స్టాల్ చేయండి.",
     "cliSubtitle": "Kilo CLIని ఇన్‌స్టాల్ చేయండి.",
     "allOptions": "అన్ని ఇన్‌స్టాల్ ఎంపికలను చూడండి"
+  },
+  "personalRequestLogs": {
+    "filters": "ఫిల్టర్‌లు",
+    "filtersTitle": "అభ్యర్థన లాగ్‌లను ఫిల్టర్ చేయండి",
+    "modelPrefix": "మోడల్ ప్రిఫిక్స్",
+    "projectId": "ప్రాజెక్ట్ ID",
+    "autoModel": "ఆటో మోడల్",
+    "taskType": "టాస్క్ రకం",
+    "allTaskTypes": "అన్ని టాస్క్ రకాలు",
+    "allSubtasks": "అన్ని సబ్‌టాస్క్‌లు",
+    "emptyFilteredTitle": "సరిపోలే అభ్యర్థనలు లేవు",
+    "emptyFilteredDescription": "వేర్వేరు ఫిల్టర్‌లను ప్రయత్నించండి లేదా మునుపటి అభ్యర్థనలను చూడటానికి పాత గంటను ఉపయోగించండి."
   }
 }

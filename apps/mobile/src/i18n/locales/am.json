@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "የግል መዳረሻ ቶከኖች",
       "rowSubtitle": "በkilo.ai ላይ የግል መዳረሻ ቶከኖች ገጽን ይከፍታል"
-    }
+    },
+    "requestLogsSubtitle": "ከማንኛውም ድርጅት ውጭ ያሉ የጌትዌይ ጥያቄዎችዎ"
   },
   "preferences": {
     "general": "አጠቃላይ",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "personalRequestLogs": {
+    "filters": "ማጣሪያዎች",
+    "filtersTitle": "የጥያቄ መዝገቦችን ማጣራት",
+    "modelPrefix": "የሞዴል ቅድመ ቅጥያ",
+    "projectId": "የፕሮጀክት መታወቂያ",
+    "autoModel": "ራስ-ሰር ሞዴል",
+    "taskType": "የተግባር ዓይነት",
+    "allTaskTypes": "ሁሉም የተግባር ዓይነቶች",
+    "allSubtasks": "ሁሉም ንዑስ ተግባራት",
+    "emptyFilteredTitle": "ተዛማጅ ጥያቄዎች የሉም",
+    "emptyFilteredDescription": "ሌላ ማጣሪያ ይሞክሩ ወይም ቀደም ያሉ ጥያቄዎችን ለማየት የቀድሞ ሰዓትን ይጠቀሙ።"
   }
 }

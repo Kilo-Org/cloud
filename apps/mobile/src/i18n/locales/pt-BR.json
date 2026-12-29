@@ -578,7 +578,8 @@
     "personalAccessTokens": {
       "title": "Tokens de acesso pessoal",
       "rowSubtitle": "Abre a página de tokens de acesso pessoal no kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Suas solicitações do gateway fora de qualquer organização"
   },
   "notifications": {
     "channel": {
@@ -6011,5 +6012,17 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale a CLI do Kilo.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtros",
+    "filtersTitle": "Filtrar registros de solicitações",
+    "modelPrefix": "Prefixo do modelo",
+    "projectId": "ID do projeto",
+    "autoModel": "Modelo automático",
+    "taskType": "Tipo de tarefa",
+    "allTaskTypes": "Todos os tipos de tarefa",
+    "allSubtasks": "Todas as subtarefas",
+    "emptyFilteredTitle": "Nenhuma solicitação correspondente",
+    "emptyFilteredDescription": "Tente filtros diferentes ou use Hora anterior para ver solicitações mais antigas."
   }
 }

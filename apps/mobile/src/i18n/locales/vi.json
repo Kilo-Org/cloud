@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Mã truy cập cá nhân",
       "rowSubtitle": "Mở trang mã truy cập cá nhân trên kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Các yêu cầu cổng của bạn bên ngoài mọi tổ chức"
   },
   "preferences": {
     "general": "Chung",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "personalRequestLogs": {
+    "filters": "Bộ lọc",
+    "filtersTitle": "Lọc nhật ký yêu cầu",
+    "modelPrefix": "Tiền tố mô hình",
+    "projectId": "ID dự án",
+    "autoModel": "Mô hình tự động",
+    "taskType": "Loại tác vụ",
+    "allTaskTypes": "Tất cả loại tác vụ",
+    "allSubtasks": "Tất cả tác vụ con",
+    "emptyFilteredTitle": "Không có yêu cầu phù hợp",
+    "emptyFilteredDescription": "Hãy thử bộ lọc khác hoặc dùng Giờ cũ hơn để xem các yêu cầu trước đó."
   }
 }

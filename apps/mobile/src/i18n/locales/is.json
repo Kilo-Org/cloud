@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Persónulegir aðgangslyklar",
       "rowSubtitle": "Opnar síðuna fyrir persónulega aðgangslykla á kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Beiðnir þínar í gáttinni utan hvers félags"
   },
   "preferences": {
     "general": "Almennt",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "personalRequestLogs": {
+    "filters": "Síur",
+    "filtersTitle": "Sía beiðnaskrá",
+    "modelPrefix": "Forskeyti líkans",
+    "projectId": "Verkefnisauðkenni",
+    "autoModel": "Sjálfvirkt líkan",
+    "taskType": "Tegund verkefnis",
+    "allTaskTypes": "Allar tegundir verkefna",
+    "allSubtasks": "Öll undirverkefni",
+    "emptyFilteredTitle": "Engar samsvarandi beiðnir",
+    "emptyFilteredDescription": "Prófaðu aðrar síur eða notaðu Eldri klukkustund til að sjá fyrri beiðnir."
   }
 }

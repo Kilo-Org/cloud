@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Tookiniiwwan argannaa dhuunfaa",
       "rowSubtitle": "Fuula tookiniiwwan argannaa dhuunfaa kilo.ai irratti bana"
-    }
+    },
+    "requestLogsSubtitle": "Gaaffiiwwan gateway kee dhaabbata kamiyyuu keessaa ala jiran"
   },
   "preferences": {
     "general": "Waliigalaa",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "personalRequestLogs": {
+    "filters": "Filtaroota",
+    "filtersTitle": "Galmeewwan gaaffii filtari",
+    "modelPrefix": "Dursa moodela",
+    "projectId": "ID Pirojektii",
+    "autoModel": "Moodela otomaatikaa",
+    "taskType": "Gosa hojii",
+    "allTaskTypes": "Gosoota hojii hunda",
+    "allSubtasks": "Hojii xixiqqaa hunda",
+    "emptyFilteredTitle": "Gaaffiin walsimu hin jiru",
+    "emptyFilteredDescription": "Filtaroota biroo yaali yookaan Sa'aatii darbee fayyadamuun gaaffiiwwan duraa ilaali."
   }
 }

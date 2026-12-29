@@ -576,7 +576,8 @@
     "personalAccessTokens": {
       "title": "Προσωπικά διακριτικά πρόσβασης",
       "rowSubtitle": "Ανοίγει τη σελίδα προσωπικών διακριτικών πρόσβασης στο kilo.ai"
-    }
+    },
+    "requestLogsSubtitle": "Τα αιτήματά σου στην πύλη εκτός οποιουδήποτε οργανισμού"
   },
   "preferences": {
     "general": "Γενικά",
@@ -5819,5 +5820,17 @@
     "jetbrainsSubtitle": "Εγκαταστήστε το πρόσθετο Kilo Code για JetBrains IDEs.",
     "cliSubtitle": "Εγκαταστήστε το Kilo CLI.",
     "allOptions": "Προβολή όλων των επιλογών εγκατάστασης"
+  },
+  "personalRequestLogs": {
+    "filters": "Φίλτρα",
+    "filtersTitle": "Φιλτράρισμα αρχείων καταγραφής αιτημάτων",
+    "modelPrefix": "Πρόθεμα μοντέλου",
+    "projectId": "ID έργου",
+    "autoModel": "Αυτόματο μοντέλο",
+    "taskType": "Τύπος εργασίας",
+    "allTaskTypes": "Όλοι οι τύποι εργασίας",
+    "allSubtasks": "Όλες οι υποεργασίες",
+    "emptyFilteredTitle": "Δεν βρέθηκαν αντίστοιχα αιτήματα",
+    "emptyFilteredDescription": "Δοκίμασε διαφορετικά φίλτρα ή χρησιμοποίησε την επιλογή «Παλαιότερη ώρα» για να δεις παλαιότερα αιτήματα."
   }
 }

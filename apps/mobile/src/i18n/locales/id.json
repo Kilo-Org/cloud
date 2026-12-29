@@ -450,6 +450,25 @@
         "loadFailed": "Pengaturan ini tidak dapat dimuat.",
         "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan dilanjutkan melalui penyedia milik Kilo sendiri dan dikenakan biaya ke Kredit Kilo Anda.",
         "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK, koneksi ChatGPT, atau tautan Claude Anda (terkena pembatasan laju, kuota habis, atau gagal) akan gagal dengan error. Kredit Kilo Anda tidak pernah digunakan untuk permintaan tersebut."
+      },
+      "catalogMode": {
+        "title": "Gunakan ID model katalog Kilo",
+        "enableLabel": "Gunakan ID model katalog Kilo untuk kunci {{provider}}",
+        "descriptionOff": "Permintaan menggunakan ID model yang diawali dengan awalan penyedia. Aktifkan ini untuk melayani model katalog seperti moonshotai/kimi-k2.6 dengan kunci ini, termasuk untuk model Auto dan router kustom.",
+        "descriptionOffOrganization": "Permintaan menggunakan ID model yang diawali dengan awalan penyedia. Aktifkan ini untuk melayani model katalog seperti moonshotai/kimi-k2.6 dengan kunci ini, termasuk untuk model Auto dan router kustom. Pembatasan model dan penyedia organisasi kemudian berlaku untuk kunci ini.",
+        "descriptionOn": "Permintaan menggunakan ID model katalog Kilo seperti moonshotai/kimi-k2.6. ID model yang diawali dengan awalan penyedia tidak lagi berfungsi dengan kunci ini.",
+        "descriptionOnOrganization": "Permintaan menggunakan ID model katalog Kilo seperti moonshotai/kimi-k2.6. ID model yang diawali dengan awalan penyedia tidak lagi berfungsi dengan kunci ini. Pembatasan model dan penyedia organisasi berlaku untuk permintaan melalui kunci ini.",
+        "confirmEnableTitle": "Gunakan ID model katalog Kilo untuk kunci {{provider}}?",
+        "confirmEnableMessage": "Kunci akan melayani model katalog seperti moonshotai/kimi-k2.6, dan ID model yang diawali dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini. Untuk permintaan OpenAI yang memenuhi syarat, penagihan ChatGPT yang tertaut lebih diutamakan; fallback BYOK mengikuti urutan prioritas kunci biasa.",
+        "confirmEnableMessageOrganization": "Kunci akan melayani model katalog seperti moonshotai/kimi-k2.6, dan ID model yang diawali dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini. Untuk permintaan OpenAI yang memenuhi syarat, penagihan ChatGPT yang tertaut lebih diutamakan; fallback BYOK mengikuti urutan prioritas kunci biasa. Pembatasan model dan penyedia organisasi berlaku untuk setiap permintaan melalui kunci ini.",
+        "confirmEnableLabel": "Gunakan ID model katalog",
+        "confirmDisableTitle": "Gunakan ID model penyedia untuk kunci {{provider}}?",
+        "confirmDisableMessage": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya.",
+        "confirmDisableMessageOrganization": "Kunci akan berhenti melayani model katalog Kilo dan melayani ID model yang diawali dengan {{prefix}} sebagai gantinya. Pembatasan model dan penyedia organisasi tidak lagi berlaku untuk permintaan melalui kunci ini.",
+        "confirmDisableLabel": "Gunakan ID model penyedia",
+        "enabled": "Mode katalog diaktifkan untuk kunci {{provider}}.",
+        "disabled": "Mode katalog dinonaktifkan untuk kunci {{provider}}.",
+        "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah mode katalog."
       }
     },
     "dataExport": {

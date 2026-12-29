@@ -451,6 +451,25 @@
         "loadFailed": "Ezin izan da ezarpen hau kargatu.",
         "personalDescriptionEnabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerak (muga gaindituta, kuota agortuta edo hutsegitea) Kiloren hornitzaile propioekin jarraitzen dute eta zure Kilo kredituei kargatzen zaizkie.",
         "personalDescriptionDisabled": "Zure BYOK gakoek, ChatGPT konexioak edo Claude estekek zerbitzatu ezin dituzten eskaerek (muga gaindituta, kuota agortuta edo hutsegitea) errore batekin huts egiten dute horren ordez. Zure Kilo kredituak ez dira inoiz horietarako erabiltzen."
+      },
+      "catalogMode": {
+        "title": "Erabili Kilo katalogoko modelo IDak",
+        "enableLabel": "Erabili Kilo katalogoko modelo IDak {{provider}} gakoarentzat",
+        "descriptionOff": "Eskaerek hornitzailearen aurrizkiaz hasten diren modelo IDak erabiltzen dituzte. Aktibatu hau katalogoko modeloak, adibidez moonshotai/kimi-k2.6, gako honekin zerbitzatzeko, Auto modeloetarako eta bideratzaile pertsonalizatuetarako barne.",
+        "descriptionOffOrganization": "Eskaerek hornitzailearen aurrizkiaz hasten diren modelo IDak erabiltzen dituzte. Aktibatu hau katalogoko modeloak, adibidez moonshotai/kimi-k2.6, gako honekin zerbitzatzeko, Auto modeloetarako eta bideratzaile pertsonalizatuetarako barne. Orduan, erakundearen modelo- eta hornitzaile-murrizketak gako honi aplikatzen zaizkio.",
+        "descriptionOn": "Eskaerek Kilo katalogoko modelo IDak erabiltzen dituzte, adibidez moonshotai/kimi-k2.6. Hornitzailearen aurrizkiaz hasten diren modelo IDek gako honekin funtzionatzeari uzten diote.",
+        "descriptionOnOrganization": "Eskaerek Kilo katalogoko modelo IDak erabiltzen dituzte, adibidez moonshotai/kimi-k2.6. Hornitzailearen aurrizkiaz hasten diren modelo IDek gako honekin funtzionatzeari uzten diote. Erakundearen modelo- eta hornitzaile-murrizketak gako honen bidezko eskaerei aplikatzen zaizkie.",
+        "readOnly": "Erakundearen jabeek eta administratzaileek bakarrik aldatu dezakete katalogoko modua.",
+        "confirmEnableTitle": "Erabili Kilo katalogoko modelo IDak {{provider}} gakoarentzat?",
+        "confirmEnableMessage": "Gakoak katalogoko modeloak zerbitzatuko ditu, adibidez moonshotai/kimi-k2.6, eta {{prefix}}-z hasten diren modelo IDek funtzionatzeari utziko diote harekin. Katalogoko IDrik ez duten modeloak ez daude gehiago eskuragarri gako honen bidez. OpenAI eskaera hautagarrietarako, estekak lotutako ChatGPT fakturazioak lehentasuna du; BYOK-en ordezko aukerak gakoen lehentasun-ordena arrunta jarraitzen du.",
+        "confirmEnableMessageOrganization": "Gakoak katalogoko modeloak zerbitzatuko ditu, adibidez moonshotai/kimi-k2.6, eta {{prefix}}-z hasten diren modelo IDek funtzionatzeari utziko diote harekin. Katalogoko IDrik ez duten modeloak ez daude gehiago eskuragarri gako honen bidez. OpenAI eskaera hautagarrietarako, estekak lotutako ChatGPT fakturazioak lehentasuna du; BYOK-en ordezko aukerak gakoen lehentasun-ordena arrunta jarraitzen du. Erakundearen modelo- eta hornitzaile-murrizketak gako honen bidezko eskaera guztiei aplikatzen zaizkie.",
+        "confirmEnableLabel": "Erabili katalogoko modelo IDak",
+        "confirmDisableTitle": "Erabili hornitzailearen modelo IDak {{provider}} gakoarentzat?",
+        "confirmDisableMessage": "Gakoak Kilo katalogoko modeloak zerbitzatzeari utziko dio eta, horren ordez, {{prefix}}-z hasten diren modelo IDak zerbitzatuko ditu.",
+        "confirmDisableMessageOrganization": "Gakoak Kilo katalogoko modeloak zerbitzatzeari utziko dio eta, horren ordez, {{prefix}}-z hasten diren modelo IDak zerbitzatuko ditu. Erakundearen modelo- eta hornitzaile-murrizketak ez zaizkie gehiago aplikatuko gako honen bidezko eskaerei.",
+        "confirmDisableLabel": "Erabili hornitzailearen modelo IDak",
+        "enabled": "Katalogoko modua gaituta {{provider}} gakoarentzat.",
+        "disabled": "Katalogoko modua desgaituta {{provider}} gakoarentzat."
       }
     },
     "dataExport": {

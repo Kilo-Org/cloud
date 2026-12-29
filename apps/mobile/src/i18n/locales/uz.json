@@ -451,6 +451,25 @@
         "loadFailed": "Bu sozlamani yuklab bo‘lmadi.",
         "personalDescriptionEnabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) Kilo'ning o'z provayderlarida davom etadi va Kilo kreditlaringizdan yechiladi.",
         "personalDescriptionDisabled": "BYOK kalitlaringiz, ChatGPT ulanishi yoki Claude havolasi bajara olmaydigan so'rovlar (tezlik cheklangan, kvota tugagan yoki ishlamay qolgan) buning o'rniga xato bilan yakunlanadi. Ular uchun Kilo kreditlaringiz hech qachon ishlatilmaydi."
+      },
+      "catalogMode": {
+        "title": "Kilo katalog model IDlaridan foydalanish",
+        "enableLabel": "{{provider}} kaliti uchun Kilo katalog model IDlaridan foydalanish",
+        "descriptionOff": "So'rovlar provayder prefiksi bilan boshlanadigan model IDlaridan foydalanadi. Buni yoqing, shunda ushbu kalit orqali moonshotai/kimi-k2.6 kabi katalog modellari, jumladan Auto modellari va maxsus routerlar uchun ham xizmat ko'rsatiladi.",
+        "descriptionOffOrganization": "So'rovlar provayder prefiksi bilan boshlanadigan model IDlaridan foydalanadi. Buni yoqing, shunda ushbu kalit orqali moonshotai/kimi-k2.6 kabi katalog modellari, jumladan Auto modellari va maxsus routerlar uchun ham xizmat ko'rsatiladi. Keyin ushbu kalitga tashkilot modeli va provayder cheklovlari qo'llaniladi.",
+        "descriptionOn": "So'rovlar moonshotai/kimi-k2.6 kabi Kilo katalog model IDlaridan foydalanadi. Provayder prefiksi bilan boshlanadigan model IDlari ushbu kalit bilan ishlamay qoladi.",
+        "descriptionOnOrganization": "So'rovlar moonshotai/kimi-k2.6 kabi Kilo katalog model IDlaridan foydalanadi. Provayder prefiksi bilan boshlanadigan model IDlari ushbu kalit bilan ishlamay qoladi. Tashkilot modeli va provayder cheklovlari ushbu kalit orqali so'rovlarga qo'llaniladi.",
+        "readOnly": "Faqat tashkilot egalari va administratorlar katalog rejimini o'zgartira oladi.",
+        "confirmEnableTitle": "{{provider}} kaliti uchun Kilo katalog model IDlaridan foydalanilsinmi?",
+        "confirmEnableMessage": "Kalit moonshotai/kimi-k2.6 kabi katalog modellariga xizmat ko'rsatadi va {{prefix}} bilan boshlanadigan model IDlari u bilan ishlamay qoladi. Katalog IDsi bo'lmagan modellar endi bu kalit orqali mavjud emas. Mos keladigan OpenAI so'rovlari uchun bog'langan ChatGPT hisob-kitobi ustuvorlikka ega; BYOK zaxira varianti oddiy kalit ustuvorlik tartibiga amal qiladi.",
+        "confirmEnableMessageOrganization": "Kalit moonshotai/kimi-k2.6 kabi katalog modellariga xizmat ko'rsatadi va {{prefix}} bilan boshlanadigan model IDlari u bilan ishlamay qoladi. Katalog IDsi bo'lmagan modellar endi bu kalit orqali mavjud emas. Mos keladigan OpenAI so'rovlari uchun bog'langan ChatGPT hisob-kitobi ustuvorlikka ega; BYOK zaxira varianti oddiy kalit ustuvorlik tartibiga amal qiladi. Ushbu kalit orqali har bir so'rovga tashkilot modeli va provayder cheklovlari qo'llaniladi.",
+        "confirmEnableLabel": "Katalog model IDlaridan foydalanish",
+        "confirmDisableTitle": "{{provider}} kaliti uchun provayder model IDlaridan foydalanilsinmi?",
+        "confirmDisableMessage": "Kalit Kilo katalog modellariga xizmat ko'rsatishni to'xtatadi va o'rniga {{prefix}} bilan boshlanadigan model IDlariga xizmat ko'rsatadi.",
+        "confirmDisableMessageOrganization": "Kalit Kilo katalog modellariga xizmat ko'rsatishni to'xtatadi va o'rniga {{prefix}} bilan boshlanadigan model IDlariga xizmat ko'rsatadi. Ushbu kalit orqali so'rovlarga tashkilot modeli va provayder cheklovlari endi qo'llanilmaydi.",
+        "confirmDisableLabel": "Provayder model IDlaridan foydalanish",
+        "enabled": "{{provider}} kaliti uchun katalog rejimi yoqildi.",
+        "disabled": "{{provider}} kaliti uchun katalog rejimi o'chirildi."
       }
     },
     "dataExport": {

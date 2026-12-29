@@ -454,6 +454,25 @@
         "loadFailed": "Níorbh fhéidir an socrú seo a lódáil.",
         "personalDescriptionEnabled": "Leanann iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) ar aghaidh ar sholáthraithe Kilo féin agus gearrtar ar do chreidmheasanna Kilo iad.",
         "personalDescriptionDisabled": "Teipeann ar iarratais nach féidir le d'eochracha BYOK, le do nasc ChatGPT nó le do nasc Claude freastal orthu (teorainn ráta orthu, cuóta ídithe, nó ag teip) le hearráid ina ionad. Ní úsáidtear do chreidmheasanna Kilo riamh ina gcomhair."
+      },
+      "catalogMode": {
+        "title": "Úsáid aitheantóirí samhail ó chatalóg Kilo",
+        "enableLabel": "Úsáid aitheantóirí samhail ó chatalóg Kilo don eochair {{provider}}",
+        "descriptionOff": "Úsáideann iarratais aitheantóirí samhail a thosaíonn le réimír an tsoláthraí. Cas é seo air chun samhlacha catalóige ar nós moonshotai/kimi-k2.6 a sheirbheáil leis an eochair seo, lena n-áirítear samhlacha Auto agus ródairí saincheaptha.",
+        "descriptionOffOrganization": "Úsáideann iarratais aitheantóirí samhail a thosaíonn le réimír an tsoláthraí. Cas é seo air chun samhlacha catalóige ar nós moonshotai/kimi-k2.6 a sheirbheáil leis an eochair seo, lena n-áirítear samhlacha Auto agus ródairí saincheaptha. Beidh srianta samhail agus soláthraí na heagraíochta i bhfeidhm ansin maidir leis an eochair seo.",
+        "descriptionOn": "Úsáideann iarratais aitheantóirí samhail ó chatalóg Kilo ar nós moonshotai/kimi-k2.6. Ní oibreoidh aitheantóirí samhail a thosaíonn le réimír an tsoláthraí leis an eochair seo a thuilleadh.",
+        "descriptionOnOrganization": "Úsáideann iarratais aitheantóirí samhail ó chatalóg Kilo ar nós moonshotai/kimi-k2.6. Ní oibreoidh aitheantóirí samhail a thosaíonn le réimír an tsoláthraí leis an eochair seo a thuilleadh. Tá srianta samhail agus soláthraí na heagraíochta i bhfeidhm maidir le hiarratais tríd an eochair seo.",
+        "confirmEnableTitle": "Úsáid aitheantóirí samhail ó chatalóg Kilo don eochair {{provider}}?",
+        "confirmEnableMessage": "Seirbheálfaidh an eochair samhlacha catalóige ar nós moonshotai/kimi-k2.6, agus ní oibreoidh aitheantóirí samhail a thosaíonn le {{prefix}} léi a thuilleadh. Ní bheidh samhlacha gan aitheantóir catalóige ar fáil tríd an eochair seo a thuilleadh. I gcás iarratais incháilithe OpenAI, bíonn tosaíocht ag billeáil ChatGPT nasctha; leanann cúltaca BYOK gnáthord tosaíochta na n-eochracha.",
+        "confirmEnableMessageOrganization": "Seirbheálfaidh an eochair samhlacha catalóige ar nós moonshotai/kimi-k2.6, agus ní oibreoidh aitheantóirí samhail a thosaíonn le {{prefix}} léi a thuilleadh. Ní bheidh samhlacha gan aitheantóir catalóige ar fáil tríd an eochair seo a thuilleadh. I gcás iarratais incháilithe OpenAI, bíonn tosaíocht ag billeáil ChatGPT nasctha; leanann cúltaca BYOK gnáthord tosaíochta na n-eochracha. Tá srianta samhail agus soláthraí na heagraíochta i bhfeidhm maidir le gach iarraidh tríd an eochair seo.",
+        "confirmEnableLabel": "Úsáid aitheantóirí samhail ón gcatalóg",
+        "confirmDisableTitle": "Úsáid aitheantóirí samhail an tsoláthraí don eochair {{provider}}?",
+        "confirmDisableMessage": "Ní sheirbheálfaidh an eochair samhlacha ó chatalóg Kilo a thuilleadh agus seirbheálfaidh sí aitheantóirí samhail a thosaíonn le {{prefix}} ina ionad.",
+        "confirmDisableMessageOrganization": "Ní sheirbheálfaidh an eochair samhlacha ó chatalóg Kilo a thuilleadh agus seirbheálfaidh sí aitheantóirí samhail a thosaíonn le {{prefix}} ina ionad. Ní bheidh srianta samhail agus soláthraí na heagraíochta i bhfeidhm a thuilleadh maidir le hiarratais tríd an eochair seo.",
+        "confirmDisableLabel": "Úsáid aitheantóirí samhail an tsoláthraí",
+        "enabled": "Tá mód catalóige cumasaithe don eochair {{provider}}.",
+        "disabled": "Tá mód catalóige díchumasaithe don eochair {{provider}}.",
+        "readOnly": "Ní féidir ach le húinéirí agus riarthóirí na heagraíochta mód an chatalóige a athrú."
       }
     },
     "dataExport": {

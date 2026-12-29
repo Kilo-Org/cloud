@@ -452,6 +452,25 @@
         "loadFailed": "Nije moguće učitati ovu postavku.",
         "personalDescriptionEnabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) nastavljaju se preko vlastitih Kilo pružatelja i naplaćuju se na teret tvojih Kilo kredita.",
         "personalDescriptionDisabled": "Zahtjevi koje tvoji BYOK ključevi, veza s ChatGPT-om ili poveznica s Claudeom ne mogu obraditi (ograničena brzina, prekoračena kvota ili greška) umjesto toga završavaju greškom. Tvoji Kilo krediti nikad se ne koriste za njih."
+      },
+      "catalogMode": {
+        "title": "Koristi ID-ove modela iz Kilo kataloga",
+        "enableLabel": "Koristi ID-ove modela iz Kilo kataloga za ključ {{provider}}",
+        "descriptionOff": "Zahtjevi koriste ID-ove modela koji počinju prefiksom pružatelja. Uključi ovo kako bi ovaj ključ posluživao modele iz kataloga poput moonshotai/kimi-k2.6, uključujući Auto modele i prilagođene usmjerivače.",
+        "descriptionOffOrganization": "Zahtjevi koriste ID-ove modela koji počinju prefiksom pružatelja. Uključi ovo kako bi ovaj ključ posluživao modele iz kataloga poput moonshotai/kimi-k2.6, uključujući Auto modele i prilagođene usmjerivače. Ograničenja modela i pružatelja organizacije tada se primjenjuju na ovaj ključ.",
+        "descriptionOn": "Zahtjevi koriste ID-ove modela iz Kilo kataloga poput moonshotai/kimi-k2.6. ID-ovi modela koji počinju prefiksom pružatelja prestaju raditi s ovim ključem.",
+        "descriptionOnOrganization": "Zahtjevi koriste ID-ove modela iz Kilo kataloga poput moonshotai/kimi-k2.6. ID-ovi modela koji počinju prefiksom pružatelja prestaju raditi s ovim ključem. Ograničenja modela i pružatelja organizacije primjenjuju se na zahtjeve putem ovog ključa.",
+        "confirmEnableTitle": "Koristiti ID-ove modela iz Kilo kataloga za ključ {{provider}}?",
+        "confirmEnableMessage": "Ključ će posluživati modele iz kataloga poput moonshotai/kimi-k2.6, a ID-ovi modela koji počinju s {{prefix}} prestaju raditi s njim. Modeli bez ID-a iz kataloga više nisu dostupni putem ovog ključa. Za prihvatljive OpenAI zahtjeve prednost ima povezano ChatGPT naplaćivanje; BYOK rezervna opcija slijedi uobičajeni redoslijed prioriteta ključeva.",
+        "confirmEnableMessageOrganization": "Ključ će posluživati modele iz kataloga poput moonshotai/kimi-k2.6, a ID-ovi modela koji počinju s {{prefix}} prestaju raditi s njim. Modeli bez ID-a iz kataloga više nisu dostupni putem ovog ključa. Za prihvatljive OpenAI zahtjeve prednost ima povezano ChatGPT naplaćivanje; BYOK rezervna opcija slijedi uobičajeni redoslijed prioriteta ključeva. Ograničenja modela i pružatelja organizacije primjenjuju se na svaki zahtjev putem ovog ključa.",
+        "confirmEnableLabel": "Koristi ID-ove modela iz kataloga",
+        "confirmDisableTitle": "Koristiti ID-ove modela pružatelja za ključ {{provider}}?",
+        "confirmDisableMessage": "Ključ će prestati posluživati Kilo modele iz kataloga i umjesto toga posluživati ID-ove modela koji počinju s {{prefix}}.",
+        "confirmDisableMessageOrganization": "Ključ će prestati posluživati Kilo modele iz kataloga i umjesto toga posluživati ID-ove modela koji počinju s {{prefix}}. Ograničenja modela i pružatelja organizacije više se ne primjenjuju na zahtjeve putem ovog ključa.",
+        "confirmDisableLabel": "Koristi ID-ove modela pružatelja",
+        "enabled": "Način rada s katalogom omogućen je za ključ {{provider}}.",
+        "disabled": "Način rada s katalogom onemogućen je za ključ {{provider}}.",
+        "readOnly": "Samo vlasnici i administratori organizacije mogu promijeniti način kataloga."
       }
     },
     "dataExport": {

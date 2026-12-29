@@ -451,6 +451,25 @@
         "loadFailed": "Hierdie instelling kon nie gelaai word nie.",
         "personalDescriptionEnabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), gaan voort op Kilo se eie verskaffers en word teen jou Kilo-krediete gehef.",
         "personalDescriptionDisabled": "Versoeke wat jou BYOK-sleutels, ChatGPT-verbinding of Claude-skakel nie kan bedien nie (koersbeperk, kwota uitgeput of wat misluk), misluk eerder met 'n fout. Jou Kilo-krediete word nooit daarvoor gebruik nie."
+      },
+      "catalogMode": {
+        "title": "Gebruik Kilo-katalogusmodel-ID's",
+        "enableLabel": "Gebruik Kilo-katalogusmodel-ID's vir die {{provider}}-sleutel",
+        "descriptionOff": "Versoeke gebruik model-ID's wat met die verskaffervoorvoegsel begin. Skakel dit aan om katalogusmodelle soos moonshotai/kimi-k2.6 met hierdie sleutel te bedien, insluitend vir Auto-modelle en pasgemaakte routers.",
+        "descriptionOffOrganization": "Versoeke gebruik model-ID's wat met die verskaffervoorvoegsel begin. Skakel dit aan om katalogusmodelle soos moonshotai/kimi-k2.6 met hierdie sleutel te bedien, insluitend vir Auto-modelle en pasgemaakte routers. Organisasie- en verskafferbeperkings geld dan vir hierdie sleutel.",
+        "descriptionOn": "Versoeke gebruik Kilo-katalogusmodel-ID's soos moonshotai/kimi-k2.6. Model-ID's wat met die verskaffervoorvoegsel begin, werk nie meer met hierdie sleutel nie.",
+        "descriptionOnOrganization": "Versoeke gebruik Kilo-katalogusmodel-ID's soos moonshotai/kimi-k2.6. Model-ID's wat met die verskaffervoorvoegsel begin, werk nie meer met hierdie sleutel nie. Organisasie- en verskafferbeperkings geld vir versoeke deur hierdie sleutel.",
+        "readOnly": "Slegs organisasie-eienaars en -administrateurs kan katalogusmodus verander.",
+        "confirmEnableTitle": "Gebruik Kilo-katalogusmodel-ID's vir die {{provider}}-sleutel?",
+        "confirmEnableMessage": "Die sleutel sal katalogusmodelle soos moonshotai/kimi-k2.6 bedien, en model-ID's wat met {{prefix}} begin, werk nie meer daarmee nie. Modelle sonder 'n katalogus-ID is nie meer deur hierdie sleutel beskikbaar nie. Vir geskikte OpenAI-versoeke het gekoppelde ChatGPT-fakturering voorrang; BYOK-terugval volg die gewone sleutelprioriteitsorde.",
+        "confirmEnableMessageOrganization": "Die sleutel sal katalogusmodelle soos moonshotai/kimi-k2.6 bedien, en model-ID's wat met {{prefix}} begin, werk nie meer daarmee nie. Modelle sonder 'n katalogus-ID is nie meer deur hierdie sleutel beskikbaar nie. Vir geskikte OpenAI-versoeke het gekoppelde ChatGPT-fakturering voorrang; BYOK-terugval volg die gewone sleutelprioriteitsorde. Organisasie- en verskafferbeperkings geld vir elke versoek deur hierdie sleutel.",
+        "confirmEnableLabel": "Gebruik katalogusmodel-ID's",
+        "confirmDisableTitle": "Gebruik verskaffermodel-ID's vir die {{provider}}-sleutel?",
+        "confirmDisableMessage": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's bedien wat met {{prefix}} begin.",
+        "confirmDisableMessageOrganization": "Die sleutel sal ophou om Kilo-katalogusmodelle te bedien en eerder model-ID's bedien wat met {{prefix}} begin. Organisasie- en verskafferbeperkings geld nie meer vir versoeke deur hierdie sleutel nie.",
+        "confirmDisableLabel": "Gebruik verskaffermodel-ID's",
+        "enabled": "Katalogusmodus geaktiveer vir die {{provider}}-sleutel.",
+        "disabled": "Katalogusmodus gedeaktiveer vir die {{provider}}-sleutel."
       }
     },
     "dataExport": {

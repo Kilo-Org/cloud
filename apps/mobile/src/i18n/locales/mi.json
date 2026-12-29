@@ -451,6 +451,25 @@
         "loadFailed": "Kāore i taea te uta i tēnei tautuhinga.",
         "personalDescriptionEnabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka haere tonu mā ngā kaiwhakarato ake a Kilo, ā, ka utua ki ō moni tōmua Kilo.",
         "personalDescriptionDisabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka whakahokia he hapa kē. Kāore rawa ō moni tōmua Kilo e whakamahia mō ērā."
+      },
+      "catalogMode": {
+        "title": "Whakamahia ngā ID tauira o te pūranga Kilo",
+        "enableLabel": "Whakamahia ngā ID tauira o te pūranga Kilo mō te kī {{provider}}",
+        "descriptionOff": "Ka whakamahi ngā tono i ngā ID tauira ka tīmata ki te kuhimua kaiwhakarato. Whakahohe i tēnei kia tukuna ngā tauira pūranga pēnei i te moonshotai/kimi-k2.6 mā tēnei kī, tae atu ki ngā tauira Aunoa me ngā pouara ritenga.",
+        "descriptionOffOrganization": "Ka whakamahi ngā tono i ngā ID tauira ka tīmata ki te kuhimua kaiwhakarato. Whakahohe i tēnei kia tukuna ngā tauira pūranga pēnei i te moonshotai/kimi-k2.6 mā tēnei kī, tae atu ki ngā tauira Aunoa me ngā pouara ritenga. Kātahi ka pā ngā herenga tauira me te kaiwhakarato o te rōpū ki tēnei kī.",
+        "descriptionOn": "Ka whakamahi ngā tono i ngā ID tauira o te pūranga Kilo pēnei i te moonshotai/kimi-k2.6. Ka mutu te mahi a ngā ID tauira ka tīmata ki te kuhimua kaiwhakarato mā tēnei kī.",
+        "descriptionOnOrganization": "Ka whakamahi ngā tono i ngā ID tauira o te pūranga Kilo pēnei i te moonshotai/kimi-k2.6. Ka mutu te mahi a ngā ID tauira ka tīmata ki te kuhimua kaiwhakarato mā tēnei kī. Ka pā ngā herenga tauira me te kaiwhakarato o te rōpū ki ngā tono mā tēnei kī.",
+        "readOnly": "Ka taea anake e ngā rangatira me ngā kaiwhakahaere o te rōpū te whakarereke i te aratau pūranga.",
+        "confirmEnableTitle": "Whakamahia ngā ID tauira o te pūranga Kilo mō te kī {{provider}}?",
+        "confirmEnableMessage": "Ka tukuna e te kī ngā tauira pūranga pēnei i te moonshotai/kimi-k2.6, ā, ka mutu te mahi a ngā ID tauira ka tīmata ki {{prefix}} mā te kī nei. Kāore ngā tauira kāore he ID pūranga e wātea ana mā tēnei kī. Mō ngā tono OpenAI e tika ana, ka noho matua te pire ChatGPT hono; ka whai te hokinga BYOK i te raupapa matua o ngā kī noa.",
+        "confirmEnableMessageOrganization": "Ka tukuna e te kī ngā tauira pūranga pēnei i te moonshotai/kimi-k2.6, ā, ka mutu te mahi a ngā ID tauira ka tīmata ki {{prefix}} mā te kī nei. Kāore ngā tauira kāore he ID pūranga e wātea ana mā tēnei kī. Mō ngā tono OpenAI e tika ana, ka noho matua te pire ChatGPT hono; ka whai te hokinga BYOK i te raupapa matua o ngā kī noa. Ka pā ngā herenga tauira me te kaiwhakarato o te rōpū ki ia tono mā tēnei kī.",
+        "confirmEnableLabel": "Whakamahia ngā ID tauira pūranga",
+        "confirmDisableTitle": "Whakamahia ngā ID tauira kaiwhakarato mō te kī {{provider}}?",
+        "confirmDisableMessage": "Ka mutu te tuku a te kī i ngā tauira pūranga Kilo, ā, ka tuku kē i ngā ID tauira ka tīmata ki {{prefix}}.",
+        "confirmDisableMessageOrganization": "Ka mutu te tuku a te kī i ngā tauira pūranga Kilo, ā, ka tuku kē i ngā ID tauira ka tīmata ki {{prefix}}. Kāore e pā ngā herenga tauira me te kaiwhakarato o te rōpū ki ngā tono mā tēnei kī.",
+        "confirmDisableLabel": "Whakamahia ngā ID tauira kaiwhakarato",
+        "enabled": "Kua whakahohea te aratau pūranga mō te kī {{provider}}.",
+        "disabled": "Kua whakawetohia te aratau pūranga mō te kī {{provider}}."
       }
     },
     "dataExport": {

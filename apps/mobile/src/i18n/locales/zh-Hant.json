@@ -450,6 +450,25 @@
         "loadFailed": "無法載入此設定。",
         "personalDescriptionEnabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改由 Kilo 自家的供應商繼續處理，並計入你的 Kilo 點數。",
         "personalDescriptionDisabled": "你的 BYOK 金鑰、ChatGPT 連線或 Claude 連結無法處理的請求（受到速率限制、額度用盡或失敗）會改為回傳錯誤。你的 Kilo 點數永遠不會用於這些請求。"
+      },
+      "catalogMode": {
+        "title": "使用 Kilo 目錄模型 ID",
+        "enableLabel": "為 {{provider}} 金鑰使用 Kilo 目錄模型 ID",
+        "descriptionOff": "請求會使用以供應商前綴開頭的模型 ID。開啟此選項後，此金鑰將可提供目錄模型（例如 moonshotai/kimi-k2.6），包括 Auto 模型與自訂路由器。",
+        "descriptionOffOrganization": "請求會使用以供應商前綴開頭的模型 ID。開啟此選項後，此金鑰將可提供目錄模型（例如 moonshotai/kimi-k2.6），包括 Auto 模型與自訂路由器。組織模型與供應商限制接著會套用至此金鑰。",
+        "descriptionOn": "請求會使用 Kilo 目錄模型 ID，例如 moonshotai/kimi-k2.6。以供應商前綴開頭的模型 ID 將無法再搭配此金鑰使用。",
+        "descriptionOnOrganization": "請求會使用 Kilo 目錄模型 ID，例如 moonshotai/kimi-k2.6。以供應商前綴開頭的模型 ID 將無法再搭配此金鑰使用。組織模型與供應商限制會套用至透過此金鑰發出的請求。",
+        "readOnly": "僅組織擁有者與管理員可以變更目錄模式。",
+        "confirmEnableTitle": "為 {{provider}} 金鑰使用 Kilo 目錄模型 ID？",
+        "confirmEnableMessage": "此金鑰將提供目錄模型，例如 moonshotai/kimi-k2.6，而以 {{prefix}} 開頭的模型 ID 將無法再搭配此金鑰使用。沒有目錄 ID 的模型將無法再透過此金鑰使用。對於符合條件的 OpenAI 請求，已連結的 ChatGPT 計費會優先採用；BYOK 備援則遵循一般金鑰優先順序。",
+        "confirmEnableMessageOrganization": "此金鑰將提供目錄模型，例如 moonshotai/kimi-k2.6，而以 {{prefix}} 開頭的模型 ID 將無法再搭配此金鑰使用。沒有目錄 ID 的模型將無法再透過此金鑰使用。對於符合條件的 OpenAI 請求，已連結的 ChatGPT 計費會優先採用；BYOK 備援則遵循一般金鑰優先順序。組織模型與供應商限制會套用至透過此金鑰發出的每項請求。",
+        "confirmEnableLabel": "使用目錄模型 ID",
+        "confirmDisableTitle": "為 {{provider}} 金鑰使用供應商模型 ID？",
+        "confirmDisableMessage": "此金鑰將停止提供 Kilo 目錄模型，改為提供以 {{prefix}} 開頭的模型 ID。",
+        "confirmDisableMessageOrganization": "此金鑰將停止提供 Kilo 目錄模型，改為提供以 {{prefix}} 開頭的模型 ID。組織模型與供應商限制將不再套用至透過此金鑰發出的請求。",
+        "confirmDisableLabel": "使用供應商模型 ID",
+        "enabled": "已為 {{provider}} 金鑰啟用目錄模式。",
+        "disabled": "已為 {{provider}} 金鑰停用目錄模式。"
       }
     },
     "dataExport": {

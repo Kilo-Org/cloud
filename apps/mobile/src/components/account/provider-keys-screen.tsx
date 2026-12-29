@@ -67,6 +67,27 @@ const SKELETON_ROWS = [0, 1];
  */
 const BODY_BAND_CLASS = 'min-h-64 gap-3';
 
+function catalogModeConfirmation(serveCatalogModels: boolean, isOrganization: boolean) {
+  if (serveCatalogModels) {
+    return {
+      titleKey: 'profile.providerKeys.catalogMode.confirmEnableTitle',
+      messageKey: isOrganization
+        ? 'profile.providerKeys.catalogMode.confirmEnableMessageOrganization'
+        : 'profile.providerKeys.catalogMode.confirmEnableMessage',
+      confirmLabelKey: 'profile.providerKeys.catalogMode.confirmEnableLabel',
+    };
+  }
+  return {
+    titleKey: 'profile.providerKeys.catalogMode.confirmDisableTitle',
+    messageKey: isOrganization
+      ? 'profile.providerKeys.catalogMode.confirmDisableMessageOrganization'
+      : 'profile.providerKeys.catalogMode.confirmDisableMessage',
+    confirmLabelKey: 'profile.providerKeys.catalogMode.confirmDisableLabel',
+  };
+}
+
+type ToggleField = 'is_enabled' | 'serve_catalog_models';
+
 /** The row a generation wrote optimistically, tied to its cache snapshot. */
 type OptimisticToggle = {
   generation: number;
@@ -74,13 +95,14 @@ type OptimisticToggle = {
 };
 
 /**
- * Per-row toggle state shared by overlapping setEnabled requests. Each request
- * keeps its own generation, while the track retains the last confirmed row so
- * two failures do not roll back to an intermediate optimistic value.
+ * Per-row toggle state shared by overlapping requests for one field. Each
+ * request keeps its own generation, while the track retains the last confirmed
+ * row so two failures do not roll back to an intermediate optimistic value.
  */
 type ToggleTrack = {
   listHash: string;
   rowId: string;
+  field: ToggleField;
   baseline: ProviderKey | undefined;
   authEpoch: number;
   pending: Set<number>;
@@ -226,8 +248,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   const keys = useQuery(trpc.byok.list.queryOptions(scopeInput));
   const listHash = hashKey(listKey);
   const toggleTracks = toggleTracksFor(queryClient);
-  const rowMutationKey = (id: string) => `${listHash}:${id}`;
-  const toggleTrackKey = (id: string, authEpoch: number) => `${listHash}:${id}:${authEpoch}`;
+  const rowMutationKey = (id: string, field: ToggleField) => `${listHash}:${id}:${field}`;
+  const toggleTrackKey = (id: string, field: ToggleField, authEpoch: number) =>
+    `${listHash}:${id}:${field}:${authEpoch}`;
 
   /**
    * Cancel turns a paused retryer back to idle, after which the pause is
@@ -236,6 +259,75 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   const isListStale = () => {
     const queryState = queryClient.getQueryState(listKey);
     return queryState?.status === 'error' || queryState?.fetchStatus === 'paused';
+  };
+
+  /**
+   * Keep every pending track's optimistic snapshot pointing at the row this
+   * screen just wrote, so a later failure on one field still rolls back after
+   * another field of the same row changed concurrently. Rows written outside
+   * the screen's mutation handlers keep their old identity and are therefore
+   * never rolled back by a stale failure.
+   */
+  const adoptWrittenRow = (id: string, row: ProviderKey) => {
+    const tracks = toggleTracksByClient.get(queryClient);
+    if (!tracks) {
+      return;
+    }
+    for (const candidate of tracks.values()) {
+      if (
+        candidate.listHash === listHash &&
+        candidate.rowId === id &&
+        candidate.optimistic &&
+        candidate.optimistic.row[candidate.field] === row[candidate.field]
+      ) {
+        candidate.optimistic.row = row;
+      }
+    }
+  };
+
+  const writeRow = (id: string, build: (row: ProviderKey) => ProviderKey) => {
+    queryClient.setQueryData<ProviderKey[]>(listKey, rows => {
+      if (!rows) {
+        return rows;
+      }
+      const nextRows = rows.map(row => {
+        if (row.id !== id) {
+          return row;
+        }
+        const nextRow = build(row);
+        adoptWrittenRow(id, nextRow);
+        return nextRow;
+      });
+      return nextRows;
+    });
+  };
+
+  const pendingToggleValue = (id: string, field: ToggleField) => {
+    const tracks = toggleTracksByClient.get(queryClient);
+    if (!tracks) {
+      return undefined;
+    }
+    let value: boolean | undefined = undefined;
+    for (const candidate of tracks.values()) {
+      if (
+        candidate.listHash === listHash &&
+        candidate.rowId === id &&
+        candidate.field === field &&
+        candidate.optimistic
+      ) {
+        value = candidate.optimistic.row[field];
+      }
+    }
+    return value;
+  };
+
+  const withCurrentCatalogMode = (nextRow: ProviderKey, currentRow: ProviderKey) => {
+    const current =
+      pendingToggleValue(currentRow.id, 'serve_catalog_models') ?? currentRow.serve_catalog_models;
+    if (nextRow.serve_catalog_models === current) {
+      return nextRow;
+    }
+    return { ...nextRow, serve_catalog_models: current };
   };
 
   const cachedOptimisticRow = (track: ToggleTrack, id: string) => {
@@ -261,19 +353,27 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     const cachedOptimistic = cachedOptimisticRow(track, id);
     const baseline = track.baseline;
     if (cachedOptimistic && baseline) {
-      queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-        rows?.map(row => (row.id === id ? baseline : row))
+      writeRow(id, row =>
+        track.field === 'serve_catalog_models'
+          ? { ...row, serve_catalog_models: baseline.serve_catalog_models }
+          : withCurrentCatalogMode(baseline, row)
       );
     }
     track.optimistic = undefined;
   };
 
-  const applyConfirmedToggle = async (
-    updated: ProviderKey,
-    input: Readonly<{ id: string }>,
-    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>
-  ): Promise<boolean> => {
-    const trackKey = toggleTrackKey(input.id, context.authEpoch);
+  const applyConfirmedToggle = async ({
+    updated,
+    input,
+    context,
+    field,
+  }: {
+    updated: ProviderKey;
+    input: Readonly<{ id: string }>;
+    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>;
+    field: ToggleField;
+  }): Promise<boolean> => {
+    const trackKey = toggleTrackKey(input.id, field, context.authEpoch);
     const track = toggleTracks.get(trackKey);
     if (
       !track ||
@@ -312,18 +412,26 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       markListNeedsReconcile(queryClient, listHash);
       return true;
     }
-    queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-      rows?.map(row => (row.id === input.id ? updated : row))
-    );
+    writeRow(input.id, () => {
+      if (field === 'serve_catalog_models') {
+        const pendingEnabled = pendingToggleValue(input.id, 'is_enabled');
+        return pendingEnabled === undefined ? updated : { ...updated, is_enabled: pendingEnabled };
+      }
+      const pendingCatalogMode = pendingToggleValue(input.id, 'serve_catalog_models');
+      return pendingCatalogMode === undefined
+        ? updated
+        : { ...updated, serve_catalog_models: pendingCatalogMode };
+    });
     track.optimistic = undefined;
     return false;
   };
 
   const rollbackFailedToggle = async (
     input: Readonly<{ id: string }>,
-    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>
+    context: Readonly<{ authEpoch: number; generation: number; stale: boolean }>,
+    field: ToggleField
   ): Promise<boolean> => {
-    const trackKey = toggleTrackKey(input.id, context.authEpoch);
+    const trackKey = toggleTrackKey(input.id, field, context.authEpoch);
     const track = toggleTracks.get(trackKey);
     if (
       !track ||
@@ -338,7 +446,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     if ([...track.pending].some(pending => pending > context.generation)) {
       return false;
     }
-    const latest = isLatestMutationGeneration(rowMutationKey(input.id), context.generation);
+    const latest = isLatestMutationGeneration(rowMutationKey(input.id, field), context.generation);
     if (!latest && !cachedOptimisticRow(track, input.id)) {
       return false;
     }
@@ -353,7 +461,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
         track.authEpoch !== context.authEpoch ||
         !isCurrentMutationEpoch(context.authEpoch) ||
         [...track.pending].some(pending => pending > context.generation) ||
-        (latest && !isLatestMutationGeneration(rowMutationKey(input.id), context.generation))
+        (latest && !isLatestMutationGeneration(rowMutationKey(input.id, field), context.generation))
       ) {
         return false;
       }
@@ -368,70 +476,83 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     return false;
   };
 
-  const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
-    onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+  const beginToggleMutation = async (
+    input: Readonly<{ id: string }>,
+    field: ToggleField,
+    value: boolean
+  ) => {
+    const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
+    operationEpochs.set(input, authEpoch);
+    if (!isCurrentMutationEpoch(authEpoch)) {
+      return undefined;
+    }
+    const reconciling = isListReconciling(queryClient, listHash);
+    const stale = reconciling || isListStale();
+    if (stale) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    // Cancelling when another mutation owns a reconciliation read would abort
+    // it; this mutation is already on the reconciliation path.
+    if (!reconciling) {
+      await queryClient.cancelQueries({ queryKey: listKey });
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
-      const reconciling = isListReconciling(queryClient, listHash);
-      const stale = reconciling || isListStale();
-      if (stale) {
-        markListNeedsReconcile(queryClient, listHash);
+    }
+    const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+    if (staleAfter) {
+      markListNeedsReconcile(queryClient, listHash);
+    }
+    const generation = nextMutationGeneration(rowMutationKey(input.id, field));
+    const trackKey = toggleTrackKey(input.id, field, authEpoch);
+    const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
+    const existing = toggleTracks.get(trackKey);
+    const track: ToggleTrack = existing ?? {
+      listHash,
+      rowId: input.id,
+      field,
+      baseline: currentRows?.find(row => row.id === input.id),
+      authEpoch,
+      pending: new Set<number>(),
+      confirmedGeneration: 0,
+      optimistic: undefined,
+      successfulGenerations: new Set<number>(),
+    };
+    track.pending.add(generation);
+    toggleTracks.set(trackKey, track);
+    ensureTrackReadWatcher(queryClient);
+    // Writing the optimistic row would mark a failed or paused read as
+    // successful and clear its notice before any recovery; keep the cached
+    // rows untouched and reconcile once the request settles.
+    if (!staleAfter) {
+      const optimisticRow = currentRows?.find(row => row.id === input.id);
+      if (optimisticRow) {
+        const nextRow =
+          field === 'serve_catalog_models'
+            ? { ...optimisticRow, serve_catalog_models: value }
+            : { ...optimisticRow, is_enabled: value };
+        writeRow(input.id, () => nextRow);
+        track.optimistic = { generation, row: nextRow };
+      } else {
+        track.optimistic = undefined;
       }
-      // Cancelling when another mutation owns a reconciliation read would
-      // abort it; this mutation is already on the reconciliation path.
-      if (!reconciling) {
-        await queryClient.cancelQueries({ queryKey: listKey });
-        if (!isCurrentMutationEpoch(authEpoch)) {
-          return undefined;
-        }
-      }
-      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
-      if (staleAfter) {
-        markListNeedsReconcile(queryClient, listHash);
-      }
-      const generation = nextMutationGeneration(rowMutationKey(input.id));
-      const trackKey = toggleTrackKey(input.id, authEpoch);
-      const currentRows = queryClient.getQueryData<ProviderKey[]>(listKey);
-      const existing = toggleTracks.get(trackKey);
-      const track: ToggleTrack = existing ?? {
-        listHash,
-        rowId: input.id,
-        baseline: currentRows?.find(row => row.id === input.id),
-        authEpoch,
-        pending: new Set<number>(),
-        confirmedGeneration: 0,
-        optimistic: undefined,
-        successfulGenerations: new Set<number>(),
-      };
-      track.pending.add(generation);
-      toggleTracks.set(trackKey, track);
-      ensureTrackReadWatcher(queryClient);
-      // Writing the optimistic row would mark a failed or paused read as
-      // successful and clear its notice before any recovery; keep the cached
-      // rows untouched and reconcile once the request settles.
-      if (!staleAfter) {
-        const optimisticRow = currentRows?.find(row => row.id === input.id);
-        if (optimisticRow) {
-          const nextRow = { ...optimisticRow, is_enabled: input.is_enabled };
-          queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
-            rows?.map(row => (row.id === input.id ? nextRow : row))
-          );
-          track.optimistic = { generation, row: nextRow };
-        } else {
-          track.optimistic = undefined;
-        }
-      }
-      return { previousRow: track.baseline, generation, authEpoch, stale: staleAfter };
-    },
+    }
+    return { previousRow: track.baseline, generation, authEpoch, stale: staleAfter };
+  };
+
+  const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
+    onMutate: input => beginToggleMutation(input, 'is_enabled', input.is_enabled),
     onSuccess: async (updated, input, context) => {
       if (!context) {
         return;
       }
-      const trackKey = toggleTrackKey(input.id, context.authEpoch);
-      let reconcile = await applyConfirmedToggle(updated, input, context);
+      const trackKey = toggleTrackKey(input.id, 'is_enabled', context.authEpoch);
+      let reconcile = await applyConfirmedToggle({
+        updated,
+        input,
+        context,
+        field: 'is_enabled',
+      });
       const settled = dropPendingToggle(queryClient, toggleTracks, {
         trackKey,
         generation: context.generation,
@@ -449,8 +570,72 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     },
     onError: async (error, input, context) => {
       if (context) {
-        const trackKey = toggleTrackKey(input.id, context.authEpoch);
-        let reconcile = await rollbackFailedToggle(input, context);
+        const trackKey = toggleTrackKey(input.id, 'is_enabled', context.authEpoch);
+        let reconcile = await rollbackFailedToggle(input, context, 'is_enabled');
+        const settled = dropPendingToggle(queryClient, toggleTracks, {
+          trackKey,
+          generation: context.generation,
+        });
+        if (
+          settled?.pending.size === 0 &&
+          settled.successfulGenerations.size > 1 &&
+          isCurrentMutationEpoch(context.authEpoch)
+        ) {
+          reconcile = true;
+        }
+        if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
+          reconcileList(queryClient, listHash, listKey);
+        }
+      }
+      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+        toast.error(error.message);
+      }
+    },
+  });
+
+  const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
+    onMutate: input =>
+      beginToggleMutation(input, 'serve_catalog_models', input.serve_catalog_models),
+    onSuccess: async (updated, input, context) => {
+      if (!context) {
+        return;
+      }
+      const trackKey = toggleTrackKey(input.id, 'serve_catalog_models', context.authEpoch);
+      let reconcile = await applyConfirmedToggle({
+        updated,
+        input,
+        context,
+        field: 'serve_catalog_models',
+      });
+      const settled = dropPendingToggle(queryClient, toggleTracks, {
+        trackKey,
+        generation: context.generation,
+      });
+      if (
+        settled?.pending.size === 0 &&
+        settled.successfulGenerations.size > 1 &&
+        isCurrentMutationEpoch(context.authEpoch)
+      ) {
+        reconcile = true;
+      }
+      if (reconcile && isCurrentMutationEpoch(context.authEpoch)) {
+        reconcileList(queryClient, listHash, listKey);
+      }
+      if (isCurrentMutationEpoch(context.authEpoch)) {
+        announcingToast.success(
+          t(
+            updated.serve_catalog_models
+              ? 'profile.providerKeys.catalogMode.enabled'
+              : 'profile.providerKeys.catalogMode.disabled',
+            { provider: providerKeyName(updated.provider_id, updated.provider_name) }
+          )
+        );
+      }
+    },
+    onError: async (error, input, context) => {
+      if (context) {
+        const trackKey = toggleTrackKey(input.id, 'serve_catalog_models', context.authEpoch);
+        let reconcile = await rollbackFailedToggle(input, context, 'serve_catalog_models');
         const settled = dropPendingToggle(queryClient, toggleTracks, {
           trackKey,
           generation: context.generation,
@@ -483,6 +668,22 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       const result = await settleCurrentMutation(
         epoch,
         setEnabledOptions.mutationFn(input, context)
+      );
+      return result;
+    },
+  });
+
+  const setCatalogMode = useMutation({
+    ...setCatalogModeOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!setCatalogModeOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(
+        epoch,
+        setCatalogModeOptions.mutationFn(input, context)
       );
       return result;
     },
@@ -587,6 +788,26 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     });
   };
 
+  const confirmCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    const provider = providerKeyName(providerKey.provider_id, providerKey.provider_name);
+    const isOrganization = scope.kind === 'organization';
+    const confirmation = catalogModeConfirmation(serveCatalogModels, isOrganization);
+    confirm({
+      title: t(confirmation.titleKey, { provider }),
+      message: t(confirmation.messageKey, { prefix: `${providerKey.provider_id}/` }),
+      confirmLabel: t(confirmation.confirmLabelKey),
+      onConfirm: () => {
+        const input = {
+          ...scopeInput,
+          id: providerKey.id,
+          serve_catalog_models: serveCatalogModels,
+        };
+        operationEpochs.set(input, currentAuthEpoch());
+        setCatalogMode.mutate(input);
+      },
+    });
+  };
+
   if (scope.kind === 'organization' && (isResolving || org == null)) {
     // Not resolved, a failed organization list, or an id the viewer is not a
     // member of. The boundary owns all three, so a list that failed to load is
@@ -646,7 +867,11 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
             testing={testingId === providerKey.id}
             toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
             deleting={deletingId === providerKey.id}
+            catalogModePending={
+              setCatalogMode.isPending && setCatalogMode.variables.id === providerKey.id
+            }
             canEdit={permissions.canEdit}
+            isOrganization={scope.kind === 'organization'}
             onTest={() => {
               setTestingId(providerKey.id);
               test.mutate({ ...scopeInput, id: providerKey.id });
@@ -655,6 +880,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
               const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
               operationEpochs.set(input, currentAuthEpoch());
               setEnabled.mutate(input);
+            }}
+            onToggleCatalogMode={serveCatalogModels => {
+              confirmCatalogMode(providerKey, serveCatalogModels);
             }}
             onEdit={() => {
               router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));

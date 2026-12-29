@@ -451,6 +451,25 @@
         "loadFailed": "Asikwazanga ukulayisha lesi silungiselelo.",
         "personalDescriptionEnabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziqhubeka kubahlinzeki baka-Kilo uqobo futhi zikhokhelwa kumakhredithi akho e-Kilo.",
         "personalDescriptionDisabled": "Izicelo ezingakwazi ukufeziwa ngokhiye bakho be-BYOK, ukuxhumana kwe-ChatGPT noma isixhumanisi se-Claude (kukhawulelwe izinga, kuphele inquota, noma kwehluleka) ziyahluleka ziveze iphutha esikhundleni salokho. Amakhredithi akho e-Kilo awasetshenziswa neze kulezo zicelo."
+      },
+      "catalogMode": {
+        "title": "Sebenzisa ama-ID wemodeli ekhathalogi ye-Kilo",
+        "enableLabel": "Sebenzisa ama-ID wemodeli ekhathalogi ye-Kilo kukhiye we-{{provider}}",
+        "descriptionOff": "Izicelo zisebenzisa ama-ID wemodeli aqala ngesandulela somhlinzeki. Kuvula lokhu ukuze kukhonzwe amamodeli ekhathalogi njenge-moonshotai/kimi-k2.6 ngalo khiye, kufaka phakathi amamodeli e-Auto kanye namarutha angokwezifiso.",
+        "descriptionOffOrganization": "Izicelo zisebenzisa ama-ID wemodeli aqala ngesandulela somhlinzeki. Kuvula lokhu ukuze kukhonzwe amamodeli ekhathalogi njenge-moonshotai/kimi-k2.6 ngalo khiye, kufaka phakathi amamodeli e-Auto kanye namarutha angokwezifiso. Imikhawulo yamamodeli enhlangano kanye neyomhlinzeki bese isebenza kulo khiye.",
+        "descriptionOn": "Izicelo zisebenzisa ama-ID wemodeli ekhathalogi ye-Kilo njenge-moonshotai/kimi-k2.6. Ama-ID wemodeli aqala ngesandulela somhlinzeki ayeke ukusebenza ngalo khiye.",
+        "descriptionOnOrganization": "Izicelo zisebenzisa ama-ID wemodeli ekhathalogi ye-Kilo njenge-moonshotai/kimi-k2.6. Ama-ID wemodeli aqala ngesandulela somhlinzeki ayeke ukusebenza ngalo khiye. Imikhawulo yamamodeli enhlangano kanye neyomhlinzeki isebenza ezicelweni ezenziwa ngawo lo khiye.",
+        "readOnly": "Abanikazi benhlangano nabaphathi kuphela abangashintsha imodi yekhathalogi.",
+        "confirmEnableTitle": "Sebenzisa ama-ID wemodeli ekhathalogi ye-Kilo kukhiye we-{{provider}}?",
+        "confirmEnableMessage": "Ukhiye uzokhonza amamodeli ekhathalogi njenge-moonshotai/kimi-k2.6, futhi ama-ID wemodeli aqala ngo-{{prefix}} ayeke ukusebenza nawo. Amamodeli angenayo i-ID yekhathalogi awasatholakali ngawo lo khiye. Ezicelweni ze-OpenAI ezifanelekile, ukukhokha kwe-ChatGPT okuxhunyiwe kubekwa phambili; ukubuyela kwe-BYOK kulandela ukuhleleka okujwayelekile kokubaluleka kokhiye.",
+        "confirmEnableMessageOrganization": "Ukhiye uzokhonza amamodeli ekhathalogi njenge-moonshotai/kimi-k2.6, futhi ama-ID wemodeli aqala ngo-{{prefix}} ayeke ukusebenza nawo. Amamodeli angenayo i-ID yekhathalogi awasatholakali ngawo lo khiye. Ezicelweni ze-OpenAI ezifanelekile, ukukhokha kwe-ChatGPT okuxhunyiwe kubekwa phambili; ukubuyela kwe-BYOK kulandela ukuhleleka okujwayelekile kokubaluleka kokhiye. Imikhawulo yamamodeli enhlangano kanye neyomhlinzeki isebenza kuzo zonke izicelo ezenziwa ngawo lo khiye.",
+        "confirmEnableLabel": "Sebenzisa ama-ID wemodeli ekhathalogi",
+        "confirmDisableTitle": "Sebenzisa ama-ID wemodeli womhlinzeki kukhiye we-{{provider}}?",
+        "confirmDisableMessage": "Ukhiye uzoyeka ukukhonza amamodeli ekhathalogi ye-Kilo futhi ukhonze ama-ID wemodeli aqala ngo-{{prefix}} esikhundleni salokho.",
+        "confirmDisableMessageOrganization": "Ukhiye uzoyeka ukukhonza amamodeli ekhathalogi ye-Kilo futhi ukhonze ama-ID wemodeli aqala ngo-{{prefix}} esikhundleni salokho. Imikhawulo yamamodeli enhlangano kanye neyomhlinzeki ayisasebenzi ezicelweni ezenziwa ngawo lo khiye.",
+        "confirmDisableLabel": "Sebenzisa ama-ID wemodeli womhlinzeki",
+        "enabled": "Imodi yekhathalogi inikwe amandla kukhiye we-{{provider}}.",
+        "disabled": "Imodi yekhathalogi ikhutshwe amandla kukhiye we-{{provider}}."
       }
     },
     "dataExport": {

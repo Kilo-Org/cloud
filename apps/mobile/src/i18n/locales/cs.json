@@ -453,6 +453,25 @@
         "loadFailed": "Toto nastavení se nepodařilo načíst.",
         "personalDescriptionEnabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), pokračují u vlastních poskytovatelů Kilo a jsou účtovány na vaše kredity Kilo.",
         "personalDescriptionDisabled": "Požadavky, které vaše klíče BYOK, připojení ChatGPT nebo propojení Claude nedokážou obsloužit (omezení rychlosti, vyčerpaná kvóta nebo selhání), místo toho selžou s chybou. Vaše kredity Kilo se na ně nikdy nepoužijí."
+      },
+      "catalogMode": {
+        "title": "Používat ID modelů z katalogu Kilo",
+        "enableLabel": "Používat ID modelů z katalogu Kilo pro klíč {{provider}}",
+        "descriptionOff": "Požadavky používají ID modelů začínající předponou poskytovatele. Zapnutím necháte tímto klíčem obsluhovat modely z katalogu, jako je moonshotai/kimi-k2.6, včetně modelů Auto a vlastních routerů.",
+        "descriptionOffOrganization": "Požadavky používají ID modelů začínající předponou poskytovatele. Zapnutím necháte tímto klíčem obsluhovat modely z katalogu, jako je moonshotai/kimi-k2.6, včetně modelů Auto a vlastních routerů. Na tento klíč se pak vztahují omezení organizace pro modely a poskytovatele.",
+        "descriptionOn": "Požadavky používají ID modelů z katalogu Kilo, jako je moonshotai/kimi-k2.6. ID modelů začínající předponou poskytovatele s tímto klíčem přestanou fungovat.",
+        "descriptionOnOrganization": "Požadavky používají ID modelů z katalogu Kilo, jako je moonshotai/kimi-k2.6. ID modelů začínající předponou poskytovatele s tímto klíčem přestanou fungovat. Na požadavky prostřednictvím tohoto klíče se vztahují omezení organizace pro modely a poskytovatele.",
+        "confirmEnableTitle": "Používat ID modelů z katalogu Kilo pro klíč {{provider}}?",
+        "confirmEnableMessage": "Klíč bude obsluhovat modely z katalogu, jako je moonshotai/kimi-k2.6, a ID modelů začínající {{prefix}} s ním přestanou fungovat. Modely bez ID v katalogu již přes tento klíč nebudou dostupné. U způsobilých požadavků OpenAI má přednost propojené fakturování ChatGPT; záložní BYOK se řídí běžným pořadím priorit klíčů.",
+        "confirmEnableMessageOrganization": "Klíč bude obsluhovat modely z katalogu, jako je moonshotai/kimi-k2.6, a ID modelů začínající {{prefix}} s ním přestanou fungovat. Modely bez ID v katalogu již přes tento klíč nebudou dostupné. U způsobilých požadavků OpenAI má přednost propojené fakturování ChatGPT; záložní BYOK se řídí běžným pořadím priorit klíčů. Na každý požadavek prostřednictvím tohoto klíče se vztahují omezení organizace pro modely a poskytovatele.",
+        "confirmEnableLabel": "Používat ID modelů z katalogu",
+        "confirmDisableTitle": "Používat ID modelů poskytovatele pro klíč {{provider}}?",
+        "confirmDisableMessage": "Klíč přestane obsluhovat modely z katalogu Kilo a bude místo toho obsluhovat ID modelů začínající {{prefix}}.",
+        "confirmDisableMessageOrganization": "Klíč přestane obsluhovat modely z katalogu Kilo a bude místo toho obsluhovat ID modelů začínající {{prefix}}. Na požadavky prostřednictvím tohoto klíče se již nebudou vztahovat omezení organizace pro modely a poskytovatele.",
+        "confirmDisableLabel": "Používat ID modelů poskytovatele",
+        "enabled": "Režim katalogu zapnut pro klíč {{provider}}.",
+        "disabled": "Režim katalogu vypnut pro klíč {{provider}}.",
+        "readOnly": "Režim katalogu mohou měnit jen vlastníci a správci organizace."
       }
     },
     "dataExport": {

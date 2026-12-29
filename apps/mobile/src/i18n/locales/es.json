@@ -452,6 +452,25 @@
         "loadFailed": "No se pudo cargar este ajuste.",
         "personalDescriptionEnabled": "Las solicitudes que tus claves BYOK, la conexión con ChatGPT o el vínculo con Claude no puedan atender (límite de velocidad alcanzado, cuota agotada o error) continúan con los proveedores propios de Kilo y se cobran a tus créditos de Kilo.",
         "personalDescriptionDisabled": "Las solicitudes que tus claves BYOK, la conexión con ChatGPT o el vínculo con Claude no puedan atender (límite de velocidad alcanzado, cuota agotada o error) fallan con un error en su lugar. Tus créditos de Kilo nunca se usan para ellas."
+      },
+      "catalogMode": {
+        "title": "Usar IDs de modelo del catálogo de Kilo",
+        "enableLabel": "Usar IDs de modelo del catálogo de Kilo para la clave de {{provider}}",
+        "descriptionOff": "Las solicitudes usan IDs de modelo que comienzan con el prefijo del proveedor. Actívalo para servir modelos del catálogo como moonshotai/kimi-k2.6 con esta clave, incluidos los modelos Auto y los enrutadores personalizados.",
+        "descriptionOffOrganization": "Las solicitudes usan IDs de modelo que comienzan con el prefijo del proveedor. Actívalo para servir modelos del catálogo como moonshotai/kimi-k2.6 con esta clave, incluidos los modelos Auto y los enrutadores personalizados. A continuación, se aplican a esta clave las restricciones de modelo y proveedor de la organización.",
+        "descriptionOn": "Las solicitudes usan IDs de modelo del catálogo de Kilo, como moonshotai/kimi-k2.6. Los IDs de modelo que comienzan con el prefijo del proveedor dejan de funcionar con esta clave.",
+        "descriptionOnOrganization": "Las solicitudes usan IDs de modelo del catálogo de Kilo, como moonshotai/kimi-k2.6. Los IDs de modelo que comienzan con el prefijo del proveedor dejan de funcionar con esta clave. Las restricciones de modelo y proveedor de la organización se aplican a las solicitudes realizadas a través de esta clave.",
+        "readOnly": "Solo los propietarios y administradores de la organización pueden cambiar el modo de catálogo.",
+        "confirmEnableTitle": "¿Usar IDs de modelo del catálogo de Kilo para la clave de {{provider}}?",
+        "confirmEnableMessage": "La clave servirá modelos del catálogo como moonshotai/kimi-k2.6, y los IDs de modelo que comienzan con {{prefix}} dejarán de funcionar con ella. Los modelos sin un ID de catálogo ya no estarán disponibles a través de esta clave. Para las solicitudes de OpenAI elegibles, la facturación vinculada de ChatGPT tiene prioridad; el respaldo BYOK sigue el orden de prioridad normal de las claves.",
+        "confirmEnableMessageOrganization": "La clave servirá modelos del catálogo como moonshotai/kimi-k2.6, y los IDs de modelo que comienzan con {{prefix}} dejarán de funcionar con ella. Los modelos sin un ID de catálogo ya no estarán disponibles a través de esta clave. Para las solicitudes de OpenAI elegibles, la facturación vinculada de ChatGPT tiene prioridad; el respaldo BYOK sigue el orden de prioridad normal de las claves. Las restricciones de modelo y proveedor de la organización se aplican a todas las solicitudes realizadas a través de esta clave.",
+        "confirmEnableLabel": "Usar IDs de modelo del catálogo",
+        "confirmDisableTitle": "¿Usar IDs de modelo del proveedor para la clave de {{provider}}?",
+        "confirmDisableMessage": "La clave dejará de servir modelos del catálogo de Kilo y servirá en su lugar IDs de modelo que comienzan con {{prefix}}.",
+        "confirmDisableMessageOrganization": "La clave dejará de servir modelos del catálogo de Kilo y servirá en su lugar IDs de modelo que comienzan con {{prefix}}. Las restricciones de modelo y proveedor de la organización ya no se aplican a las solicitudes realizadas a través de esta clave.",
+        "confirmDisableLabel": "Usar IDs de modelo del proveedor",
+        "enabled": "Modo de catálogo activado para la clave de {{provider}}.",
+        "disabled": "Modo de catálogo desactivado para la clave de {{provider}}."
       }
     },
     "dataExport": {

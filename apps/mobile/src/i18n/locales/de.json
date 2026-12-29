@@ -451,6 +451,25 @@
         "loadFailed": "Diese Einstellung konnte nicht geladen werden.",
         "personalDescriptionEnabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), werden auf Kilos eigenen Anbietern fortgesetzt und von deinem Kilo-Guthaben abgebucht.",
         "personalDescriptionDisabled": "Anfragen, die deine BYOK-Schlüssel, deine ChatGPT-Verbindung oder deine Claude-Verknüpfung nicht bedienen können (wegen Rate-Limits, erschöpften Kontingents oder Fehlern), schlagen stattdessen mit einem Fehler fehl. Dein Kilo-Guthaben wird dafür nie verwendet."
+      },
+      "catalogMode": {
+        "title": "Kilo-Katalogmodell-IDs verwenden",
+        "enableLabel": "Kilo-Katalogmodell-IDs für den {{provider}}-Schlüssel verwenden",
+        "descriptionOff": "Anfragen verwenden Modell-IDs, die mit dem Anbieterpräfix beginnen. Aktiviere dies, um Katalogmodelle wie moonshotai/kimi-k2.6 mit diesem Schlüssel bereitzustellen, auch für Auto-Modelle und benutzerdefinierte Router.",
+        "descriptionOffOrganization": "Anfragen verwenden Modell-IDs, die mit dem Anbieterpräfix beginnen. Aktiviere dies, um Katalogmodelle wie moonshotai/kimi-k2.6 mit diesem Schlüssel bereitzustellen, auch für Auto-Modelle und benutzerdefinierte Router. Anschließend gelten die Modell- und Anbieterbeschränkungen der Organisation für diesen Schlüssel.",
+        "descriptionOn": "Anfragen verwenden Kilo-Katalogmodell-IDs wie moonshotai/kimi-k2.6. Modell-IDs, die mit dem Anbieterpräfix beginnen, funktionieren mit diesem Schlüssel nicht mehr.",
+        "descriptionOnOrganization": "Anfragen verwenden Kilo-Katalogmodell-IDs wie moonshotai/kimi-k2.6. Modell-IDs, die mit dem Anbieterpräfix beginnen, funktionieren mit diesem Schlüssel nicht mehr. Die Modell- und Anbieterbeschränkungen der Organisation gelten für Anfragen über diesen Schlüssel.",
+        "readOnly": "Nur Eigentümer und Administratoren der Organisation können den Katalogmodus ändern.",
+        "confirmEnableTitle": "Kilo-Katalogmodell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "confirmEnableMessage": "Der Schlüssel stellt Katalogmodelle wie moonshotai/kimi-k2.6 bereit, und Modell-IDs, die mit {{prefix}} beginnen, funktionieren damit nicht mehr. Modelle ohne Katalog-ID sind über diesen Schlüssel nicht mehr verfügbar. Bei geeigneten OpenAI-Anfragen hat die verknüpfte ChatGPT-Abrechnung Vorrang; BYOK-Fallback folgt der üblichen Schlüsselprioritätsreihenfolge.",
+        "confirmEnableMessageOrganization": "Der Schlüssel stellt Katalogmodelle wie moonshotai/kimi-k2.6 bereit, und Modell-IDs, die mit {{prefix}} beginnen, funktionieren damit nicht mehr. Modelle ohne Katalog-ID sind über diesen Schlüssel nicht mehr verfügbar. Bei geeigneten OpenAI-Anfragen hat die verknüpfte ChatGPT-Abrechnung Vorrang; BYOK-Fallback folgt der üblichen Schlüsselprioritätsreihenfolge. Die Modell- und Anbieterbeschränkungen der Organisation gelten für jede Anfrage über diesen Schlüssel.",
+        "confirmEnableLabel": "Katalogmodell-IDs verwenden",
+        "confirmDisableTitle": "Anbietermodell-IDs für den {{provider}}-Schlüssel verwenden?",
+        "confirmDisableMessage": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen.",
+        "confirmDisableMessageOrganization": "Der Schlüssel stellt keine Kilo-Katalogmodelle mehr bereit und verwendet stattdessen Modell-IDs, die mit {{prefix}} beginnen. Die Modell- und Anbieterbeschränkungen der Organisation gelten nicht mehr für Anfragen über diesen Schlüssel.",
+        "confirmDisableLabel": "Anbietermodell-IDs verwenden",
+        "enabled": "Katalogmodus für den {{provider}}-Schlüssel aktiviert.",
+        "disabled": "Katalogmodus für den {{provider}}-Schlüssel deaktiviert."
       }
     },
     "dataExport": {

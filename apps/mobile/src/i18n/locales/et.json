@@ -451,6 +451,25 @@
         "loadFailed": "Seda seadet ei õnnestunud laadida.",
         "personalDescriptionEnabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), suunatakse Kilo enda teenusepakkujatele ja need lähevad sinu Kilo krediidi arvelt.",
         "personalDescriptionDisabled": "Päringud, mida sinu BYOK-võtmed, ChatGPT-ühendus või Claude'i link ei suuda teenindada (kiiruspiirang, kvoot otsas või tõrge), ebaõnnestuvad veaga. Nende jaoks ei kasutata sinu Kilo krediiti kunagi."
+      },
+      "catalogMode": {
+        "title": "Kasuta Kilo kataloogi mudelite ID-sid",
+        "enableLabel": "Kasuta {{provider}} võtme jaoks Kilo kataloogi mudelite ID-sid",
+        "descriptionOff": "Päringud kasutavad mudelite ID-sid, mis algavad pakkuja eesliitega. Lülita see sisse, et seda võtit kasutades teenindada kataloogi mudeleid, näiteks moonshotai/kimi-k2.6, sealhulgas Auto mudelite ja kohandatud ruuterite puhul.",
+        "descriptionOffOrganization": "Päringud kasutavad mudelite ID-sid, mis algavad pakkuja eesliitega. Lülita see sisse, et seda võtit kasutades teenindada kataloogi mudeleid, näiteks moonshotai/kimi-k2.6, sealhulgas Auto mudelite ja kohandatud ruuterite puhul. Seejärel kehtivad sellele võtmele organisatsiooni mudelite ja pakkujate piirangud.",
+        "descriptionOn": "Päringud kasutavad Kilo kataloogi mudelite ID-sid, näiteks moonshotai/kimi-k2.6. Mudelite ID-d, mis algavad pakkuja eesliitega, lakkavad selle võtmega töötamast.",
+        "descriptionOnOrganization": "Päringud kasutavad Kilo kataloogi mudelite ID-sid, näiteks moonshotai/kimi-k2.6. Mudelite ID-d, mis algavad pakkuja eesliitega, lakkavad selle võtmega töötamast. Organisatsiooni mudelite ja pakkujate piirangud kehtivad selle võtme kaudu tehtavatele päringutele.",
+        "confirmEnableTitle": "Kas kasutada {{provider}} võtme jaoks Kilo kataloogi mudelite ID-sid?",
+        "confirmEnableMessage": "Võti hakkab teenindama kataloogi mudeleid, näiteks moonshotai/kimi-k2.6, ja mudelite ID-d, mille eesliide on {{prefix}}, lakkavad sellega töötamast. Mudelid, millel puudub kataloogi ID, ei ole selle võtme kaudu enam saadaval. Sobivate OpenAI päringute puhul eelistatakse seotud ChatGPT arveldust; BYOK-i varulahendus järgib tavapärast võtmete prioriteedijärjekorda.",
+        "confirmEnableMessageOrganization": "Võti hakkab teenindama kataloogi mudeleid, näiteks moonshotai/kimi-k2.6, ja mudelite ID-d, mille eesliide on {{prefix}}, lakkavad sellega töötamast. Mudelid, millel puudub kataloogi ID, ei ole selle võtme kaudu enam saadaval. Sobivate OpenAI päringute puhul eelistatakse seotud ChatGPT arveldust; BYOK-i varulahendus järgib tavapärast võtmete prioriteedijärjekorda. Organisatsiooni mudelite ja pakkujate piirangud kehtivad igale selle võtme kaudu tehtavale päringule.",
+        "confirmEnableLabel": "Kasuta kataloogi mudelite ID-sid",
+        "confirmDisableTitle": "Kas kasutada {{provider}} võtme jaoks pakkuja mudelite ID-sid?",
+        "confirmDisableMessage": "Võti lakkab teenindamast Kilo kataloogi mudeleid ja teenindab selle asemel mudelite ID-sid, mille eesliide on {{prefix}}.",
+        "confirmDisableMessageOrganization": "Võti lakkab teenindamast Kilo kataloogi mudeleid ja teenindab selle asemel mudelite ID-sid, mille eesliide on {{prefix}}. Organisatsiooni mudelite ja pakkujate piirangud ei kehti enam selle võtme kaudu tehtavatele päringutele.",
+        "confirmDisableLabel": "Kasuta pakkuja mudelite ID-sid",
+        "enabled": "Kataloogirežiim on {{provider}} võtme jaoks lubatud.",
+        "disabled": "Kataloogirežiim on {{provider}} võtme jaoks keelatud.",
+        "readOnly": "Ainult organisatsiooni omanikud ja administraatorid saavad kataloogirežiimi muuta."
       }
     },
     "dataExport": {

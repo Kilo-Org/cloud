@@ -452,6 +452,25 @@
         "loadFailed": "Această setare nu a putut fi încărcată.",
         "personalDescriptionEnabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) continuă pe furnizorii proprii ai Kilo și sunt debitate din creditele tale Kilo.",
         "personalDescriptionDisabled": "Cererile pe care cheile tale BYOK, conexiunea ChatGPT sau legătura Claude nu le pot deservi (limitate de rată, cotă epuizată sau eșuate) eșuează în schimb cu o eroare. Creditele tale Kilo nu sunt niciodată folosite pentru ele."
+      },
+      "catalogMode": {
+        "title": "Folosește ID-urile de modele din catalogul Kilo",
+        "enableLabel": "Folosește ID-urile de modele din catalogul Kilo pentru cheia {{provider}}",
+        "descriptionOff": "Cererile folosesc ID-uri de modele care încep cu prefixul furnizorului. Activează această opțiune pentru a furniza modele din catalog, cum ar fi moonshotai/kimi-k2.6, cu această cheie, inclusiv pentru modelele Auto și routerele personalizate.",
+        "descriptionOffOrganization": "Cererile folosesc ID-uri de modele care încep cu prefixul furnizorului. Activează această opțiune pentru a furniza modele din catalog, cum ar fi moonshotai/kimi-k2.6, cu această cheie, inclusiv pentru modelele Auto și routerele personalizate. Restricțiile de model și de furnizor ale organizației se aplică apoi acestei chei.",
+        "descriptionOn": "Cererile folosesc ID-uri de modele din catalogul Kilo, cum ar fi moonshotai/kimi-k2.6. ID-urile de modele care încep cu prefixul furnizorului nu mai funcționează cu această cheie.",
+        "descriptionOnOrganization": "Cererile folosesc ID-uri de modele din catalogul Kilo, cum ar fi moonshotai/kimi-k2.6. ID-urile de modele care încep cu prefixul furnizorului nu mai funcționează cu această cheie. Restricțiile de model și de furnizor ale organizației se aplică cererilor prin această cheie.",
+        "confirmEnableTitle": "Folosești ID-urile de modele din catalogul Kilo pentru cheia {{provider}}?",
+        "confirmEnableMessage": "Cheia va furniza modele din catalog, cum ar fi moonshotai/kimi-k2.6, iar ID-urile de modele care încep cu {{prefix}} nu vor mai funcționa cu ea. Modelele fără un ID de catalog nu mai sunt disponibile prin această cheie. Pentru cererile OpenAI eligibile, facturarea ChatGPT asociată are prioritate; alternativa BYOK urmează ordinea obișnuită de prioritate a cheilor.",
+        "confirmEnableMessageOrganization": "Cheia va furniza modele din catalog, cum ar fi moonshotai/kimi-k2.6, iar ID-urile de modele care încep cu {{prefix}} nu vor mai funcționa cu ea. Modelele fără un ID de catalog nu mai sunt disponibile prin această cheie. Pentru cererile OpenAI eligibile, facturarea ChatGPT asociată are prioritate; alternativa BYOK urmează ordinea obișnuită de prioritate a cheilor. Restricțiile de model și de furnizor ale organizației se aplică fiecărei cereri prin această cheie.",
+        "confirmEnableLabel": "Folosește ID-urile de modele din catalog",
+        "confirmDisableTitle": "Folosești ID-urile de modele ale furnizorului pentru cheia {{provider}}?",
+        "confirmDisableMessage": "Cheia nu va mai furniza modele din catalogul Kilo și va furniza în schimb ID-uri de modele care încep cu {{prefix}}.",
+        "confirmDisableMessageOrganization": "Cheia nu va mai furniza modele din catalogul Kilo și va furniza în schimb ID-uri de modele care încep cu {{prefix}}. Restricțiile de model și de furnizor ale organizației nu se mai aplică cererilor prin această cheie.",
+        "confirmDisableLabel": "Folosește ID-urile de modele ale furnizorului",
+        "enabled": "Modul catalog este activat pentru cheia {{provider}}.",
+        "disabled": "Modul catalog este dezactivat pentru cheia {{provider}}.",
+        "readOnly": "Doar proprietarii și administratorii organizației pot schimba modul catalogului."
       }
     },
     "dataExport": {

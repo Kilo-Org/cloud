@@ -450,6 +450,25 @@
         "loadFailed": "この設定を読み込めませんでした。",
         "personalDescriptionEnabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo自身のプロバイダーで続行され、Kiloクレジットに課金されます。",
         "personalDescriptionDisabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーになります。Kiloクレジットがこれらのリクエストに使用されることはありません。"
+      },
+      "catalogMode": {
+        "title": "KiloカタログのモデルIDを使用",
+        "enableLabel": "{{provider}}キーでKiloカタログのモデルIDを使用",
+        "descriptionOff": "リクエストにはプロバイダーのプレフィックスで始まるモデルIDが使用されます。これをオンにすると、Autoモデルやカスタムルーターを含め、moonshotai/kimi-k2.6などのカタログモデルをこのキーで利用できるようになります。",
+        "descriptionOffOrganization": "リクエストにはプロバイダーのプレフィックスで始まるモデルIDが使用されます。これをオンにすると、Autoモデルやカスタムルーターを含め、moonshotai/kimi-k2.6などのカタログモデルをこのキーで利用できるようになります。組織のモデルおよびプロバイダーの制限がこのキーに適用されます。",
+        "descriptionOn": "リクエストにはmoonshotai/kimi-k2.6などのKiloカタログのモデルIDが使用されます。プロバイダーのプレフィックスで始まるモデルIDは、このキーでは動作しなくなります。",
+        "descriptionOnOrganization": "リクエストにはmoonshotai/kimi-k2.6などのKiloカタログのモデルIDが使用されます。プロバイダーのプレフィックスで始まるモデルIDは、このキーでは動作しなくなります。このキーを経由するリクエストには、組織のモデルおよびプロバイダーの制限が適用されます。",
+        "confirmEnableTitle": "{{provider}}キーでKiloカタログのモデルIDを使用しますか？",
+        "confirmEnableMessage": "このキーではmoonshotai/kimi-k2.6などのカタログモデルが提供され、{{prefix}}で始まるモデルIDは動作しなくなります。カタログIDのないモデルは、このキーでは利用できなくなります。対象となるOpenAIリクエストでは、連携済みのChatGPT請求が優先され、BYOKフォールバックは通常のキーの優先順位に従います。",
+        "confirmEnableMessageOrganization": "このキーではmoonshotai/kimi-k2.6などのカタログモデルが提供され、{{prefix}}で始まるモデルIDは動作しなくなります。カタログIDのないモデルは、このキーでは利用できなくなります。対象となるOpenAIリクエストでは、連携済みのChatGPT請求が優先され、BYOKフォールバックは通常のキーの優先順位に従います。このキーを経由するすべてのリクエストに、組織のモデルおよびプロバイダーの制限が適用されます。",
+        "confirmEnableLabel": "カタログモデルIDを使用",
+        "confirmDisableTitle": "{{provider}}キーでプロバイダーのモデルIDを使用しますか？",
+        "confirmDisableMessage": "このキーではKiloカタログモデルの提供が停止され、代わりに{{prefix}}で始まるモデルIDが提供されます。",
+        "confirmDisableMessageOrganization": "このキーではKiloカタログモデルの提供が停止され、代わりに{{prefix}}で始まるモデルIDが提供されます。このキーを経由するリクエストには、組織のモデルおよびプロバイダーの制限が適用されなくなります。",
+        "confirmDisableLabel": "プロバイダーのモデルIDを使用",
+        "enabled": "{{provider}}キーのカタログモードが有効になりました。",
+        "disabled": "{{provider}}キーのカタログモードが無効になりました。",
+        "readOnly": "カタログモードは組織のオーナーと管理者のみが変更できます。"
       }
     },
     "dataExport": {

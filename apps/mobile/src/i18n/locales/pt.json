@@ -453,6 +453,25 @@
         "loadFailed": "Não foi possível carregar esta definição.",
         "personalDescriptionEnabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) continuam nos próprios provedores da Kilo e são cobrados aos seus créditos Kilo.",
         "personalDescriptionDisabled": "Os pedidos que as suas chaves BYOK, a ligação ao ChatGPT ou a ligação ao Claude não conseguem atender (limite de pedidos atingido, quota esgotada ou falha) falham com um erro. Os seus créditos Kilo nunca são usados para eles."
+      },
+      "catalogMode": {
+        "title": "Usar IDs de modelos do catálogo Kilo",
+        "enableLabel": "Usar IDs de modelos do catálogo Kilo para a chave {{provider}}",
+        "descriptionOff": "Os pedidos usam IDs de modelos que começam com o prefixo do fornecedor. Ative esta opção para servir modelos do catálogo como moonshotai/kimi-k2.6 com esta chave, incluindo para modelos Auto e routers personalizados.",
+        "descriptionOffOrganization": "Os pedidos usam IDs de modelos que começam com o prefixo do fornecedor. Ative esta opção para servir modelos do catálogo como moonshotai/kimi-k2.6 com esta chave, incluindo para modelos Auto e routers personalizados. As restrições de modelos e fornecedores da organização passam então a aplicar-se a esta chave.",
+        "descriptionOn": "Os pedidos usam IDs de modelos do catálogo Kilo como moonshotai/kimi-k2.6. Os IDs de modelos que começam com o prefixo do fornecedor deixam de funcionar com esta chave.",
+        "descriptionOnOrganization": "Os pedidos usam IDs de modelos do catálogo Kilo como moonshotai/kimi-k2.6. Os IDs de modelos que começam com o prefixo do fornecedor deixam de funcionar com esta chave. As restrições de modelos e fornecedores da organização aplicam-se aos pedidos feitos através desta chave.",
+        "confirmEnableTitle": "Usar IDs de modelos do catálogo Kilo para a chave {{provider}}?",
+        "confirmEnableMessage": "A chave vai servir modelos do catálogo como moonshotai/kimi-k2.6, e os IDs de modelos que começam com {{prefix}} deixam de funcionar com ela. Os modelos sem um ID de catálogo deixam de estar disponíveis através desta chave. Para pedidos OpenAI elegíveis, a faturação do ChatGPT associado tem precedência; a alternativa BYOK segue a ordem de prioridade normal das chaves.",
+        "confirmEnableMessageOrganization": "A chave vai servir modelos do catálogo como moonshotai/kimi-k2.6, e os IDs de modelos que começam com {{prefix}} deixam de funcionar com ela. Os modelos sem um ID de catálogo deixam de estar disponíveis através desta chave. Para pedidos OpenAI elegíveis, a faturação do ChatGPT associado tem precedência; a alternativa BYOK segue a ordem de prioridade normal das chaves. As restrições de modelos e fornecedores da organização aplicam-se a todos os pedidos feitos através desta chave.",
+        "confirmEnableLabel": "Usar IDs de modelos do catálogo",
+        "confirmDisableTitle": "Usar IDs de modelos do fornecedor para a chave {{provider}}?",
+        "confirmDisableMessage": "A chave deixa de servir modelos do catálogo Kilo e passa a servir IDs de modelos que começam com {{prefix}}.",
+        "confirmDisableMessageOrganization": "A chave deixa de servir modelos do catálogo Kilo e passa a servir IDs de modelos que começam com {{prefix}}. As restrições de modelos e fornecedores da organização deixam de se aplicar aos pedidos feitos através desta chave.",
+        "confirmDisableLabel": "Usar IDs de modelos do fornecedor",
+        "enabled": "Modo de catálogo ativado para a chave {{provider}}.",
+        "disabled": "Modo de catálogo desativado para a chave {{provider}}.",
+        "readOnly": "Apenas os proprietários e administradores da organização podem alterar o modo de catálogo."
       }
     },
     "dataExport": {

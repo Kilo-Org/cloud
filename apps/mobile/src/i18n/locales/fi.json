@@ -451,6 +451,25 @@
         "loadFailed": "Tätä asetusta ei voitu ladata.",
         "personalDescriptionEnabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), jatkuvat Kilon omien palveluntarjoajien kautta ja veloitetaan Kilo-krediiteistäsi.",
         "personalDescriptionDisabled": "Pyynnöt, joita BYOK-avaimesi, ChatGPT-yhteytesi tai Claude-linkkisi eivät voi palvella (nopeusrajoitus, kiintiön ylitys tai virhe), epäonnistuvat sen sijaan virheellä. Kilo-krediittejäsi ei koskaan käytetä niihin."
+      },
+      "catalogMode": {
+        "title": "Käytä Kilo-katalogin mallitunnuksia",
+        "enableLabel": "Käytä Kilo-katalogin mallitunnuksia {{provider}}-avaimelle",
+        "descriptionOff": "Pyynnöt käyttävät mallitunnuksia, jotka alkavat palveluntarjoajan etuliitteellä. Ota tämä käyttöön, jotta tämä avain voi tarjota katalogimalleja, kuten moonshotai/kimi-k2.6, myös Auto-malleja ja mukautettuja reitittimiä varten.",
+        "descriptionOffOrganization": "Pyynnöt käyttävät mallitunnuksia, jotka alkavat palveluntarjoajan etuliitteellä. Ota tämä käyttöön, jotta tämä avain voi tarjota katalogimalleja, kuten moonshotai/kimi-k2.6, myös Auto-malleja ja mukautettuja reitittimiä varten. Organisaation mallia ja palveluntarjoajaa koskevat rajoitukset koskevat tämän jälkeen tätä avainta.",
+        "descriptionOn": "Pyynnöt käyttävät Kilo-katalogin mallitunnuksia, kuten moonshotai/kimi-k2.6. Mallitunnukset, jotka alkavat palveluntarjoajan etuliitteellä, eivät enää toimi tällä avaimella.",
+        "descriptionOnOrganization": "Pyynnöt käyttävät Kilo-katalogin mallitunnuksia, kuten moonshotai/kimi-k2.6. Mallitunnukset, jotka alkavat palveluntarjoajan etuliitteellä, eivät enää toimi tällä avaimella. Organisaation mallia ja palveluntarjoajaa koskevat rajoitukset koskevat tämän avaimen kautta tehtyjä pyyntöjä.",
+        "confirmEnableTitle": "Käytetäänkö Kilo-katalogin mallitunnuksia {{provider}}-avaimelle?",
+        "confirmEnableMessage": "Avain tarjoaa katalogimalleja, kuten moonshotai/kimi-k2.6, ja mallitunnukset, jotka alkavat {{prefix}}-etuliitteellä, eivät enää toimi sillä. Mallit, joilla ei ole katalogitunnusta, eivät ole enää saatavilla tämän avaimen kautta. Kelvollisissa OpenAI-pyynnöissä linkitetty ChatGPT-laskutus on ensisijainen; BYOK-varamenetelmä noudattaa tavallista avainten prioriteettijärjestystä.",
+        "confirmEnableMessageOrganization": "Avain tarjoaa katalogimalleja, kuten moonshotai/kimi-k2.6, ja mallitunnukset, jotka alkavat {{prefix}}-etuliitteellä, eivät enää toimi sillä. Mallit, joilla ei ole katalogitunnusta, eivät ole enää saatavilla tämän avaimen kautta. Kelvollisissa OpenAI-pyynnöissä linkitetty ChatGPT-laskutus on ensisijainen; BYOK-varamenetelmä noudattaa tavallista avainten prioriteettijärjestystä. Organisaation mallia ja palveluntarjoajaa koskevat rajoitukset koskevat jokaista tämän avaimen kautta tehtyä pyyntöä.",
+        "confirmEnableLabel": "Käytä katalogin mallitunnuksia",
+        "confirmDisableTitle": "Käytetäänkö palveluntarjoajan mallitunnuksia {{provider}}-avaimelle?",
+        "confirmDisableMessage": "Avain ei enää tarjoa Kilo-katalogin malleja, vaan käyttää sen sijaan mallitunnuksia, jotka alkavat {{prefix}}-etuliitteellä.",
+        "confirmDisableMessageOrganization": "Avain ei enää tarjoa Kilo-katalogin malleja, vaan käyttää sen sijaan mallitunnuksia, jotka alkavat {{prefix}}-etuliitteellä. Organisaation mallia ja palveluntarjoajaa koskevat rajoitukset eivät enää koske tämän avaimen kautta tehtyjä pyyntöjä.",
+        "confirmDisableLabel": "Käytä palveluntarjoajan mallitunnuksia",
+        "enabled": "Katalogitila otettu käyttöön {{provider}}-avaimelle.",
+        "disabled": "Katalogitila poistettu käytöstä {{provider}}-avaimelle.",
+        "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa luettelotilaa."
       }
     },
     "dataExport": {

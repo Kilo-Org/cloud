@@ -450,6 +450,25 @@
         "loadFailed": "无法加载此设置。",
         "personalDescriptionEnabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）将继续由 Kilo 自有提供商处理，并从你的 Kilo 额度中扣费。",
         "personalDescriptionDisabled": "你的 BYOK 密钥、ChatGPT 连接或 Claude 关联无法处理的请求（受到速率限制、配额用尽或发生故障）则会报错失败。这些请求绝不会使用你的 Kilo 额度。"
+      },
+      "catalogMode": {
+        "title": "使用 Kilo 目录模型 ID",
+        "enableLabel": "为 {{provider}} 密钥使用 Kilo 目录模型 ID",
+        "descriptionOff": "请求使用以提供商前缀开头的模型 ID。开启后，此密钥将提供 moonshotai/kimi-k2.6 等目录模型，包括用于 Auto 模型和自定义路由器。",
+        "descriptionOffOrganization": "请求使用以提供商前缀开头的模型 ID。开启后，此密钥将提供 moonshotai/kimi-k2.6 等目录模型，包括用于 Auto 模型和自定义路由器。之后，组织模型和提供商限制将适用于此密钥。",
+        "descriptionOn": "请求使用 Kilo 目录模型 ID，例如 moonshotai/kimi-k2.6。以提供商前缀开头的模型 ID 将无法再通过此密钥使用。",
+        "descriptionOnOrganization": "请求使用 Kilo 目录模型 ID，例如 moonshotai/kimi-k2.6。以提供商前缀开头的模型 ID 将无法再通过此密钥使用。组织模型和提供商限制适用于通过此密钥发出的请求。",
+        "confirmEnableTitle": "让 {{provider}} 密钥使用 Kilo 目录模型 ID？",
+        "confirmEnableMessage": "此密钥将提供 moonshotai/kimi-k2.6 等目录模型，以 {{prefix}} 开头的模型 ID 将无法再通过此密钥使用。没有目录 ID 的模型将无法再通过此密钥使用。对于符合条件的 OpenAI 请求，已关联的 ChatGPT 计费优先；BYOK 回退遵循常规密钥优先级顺序。",
+        "confirmEnableMessageOrganization": "此密钥将提供 moonshotai/kimi-k2.6 等目录模型，以 {{prefix}} 开头的模型 ID 将无法再通过此密钥使用。没有目录 ID 的模型将无法再通过此密钥使用。对于符合条件的 OpenAI 请求，已关联的 ChatGPT 计费优先；BYOK 回退遵循常规密钥优先级顺序。组织模型和提供商限制适用于通过此密钥发出的每个请求。",
+        "confirmEnableLabel": "使用目录模型 ID",
+        "confirmDisableTitle": "让 {{provider}} 密钥使用提供商模型 ID？",
+        "confirmDisableMessage": "此密钥将停止提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。",
+        "confirmDisableMessageOrganization": "此密钥将停止提供 Kilo 目录模型，改为提供以 {{prefix}} 开头的模型 ID。组织模型和提供商限制将不再适用于通过此密钥发出的请求。",
+        "confirmDisableLabel": "使用提供商模型 ID",
+        "enabled": "已为 {{provider}} 密钥启用目录模式。",
+        "disabled": "已为 {{provider}} 密钥禁用目录模式。",
+        "readOnly": "只有组织所有者和管理员才能更改目录模式。"
       }
     },
     "dataExport": {

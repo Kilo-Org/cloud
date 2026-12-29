@@ -451,6 +451,25 @@
         "loadFailed": "Ekki tókst að hlaða þessari stillingu.",
         "personalDescriptionEnabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) halda áfram á eigin veitum Kilo og eru gjaldfærðar á Kilo-inneignina þína.",
         "personalDescriptionDisabled": "Beiðnir sem BYOK-lyklarnir þínir, ChatGPT-tengingin eða Claude-tengillinn geta ekki þjónað (þegar hraði er takmarkaður, kvóti uppurinn eða þjónustan bilar) mistakast með villu í staðinn. Kilo-inneignin þín er aldrei notuð fyrir þær."
+      },
+      "catalogMode": {
+        "title": "Nota líkanaauðkenni úr Kilo-skránni",
+        "enableLabel": "Nota líkanaauðkenni úr Kilo-skránni fyrir {{provider}}-lykilinn",
+        "descriptionOff": "Beiðnir nota líkanaauðkenni sem byrja á þjónustuaðilaforskeytinu. Kveiktu á þessu til að veita líkön úr skránni eins og moonshotai/kimi-k2.6 með þessum lykli, þar á meðal fyrir Auto-líkön og sérsniðna beina.",
+        "descriptionOffOrganization": "Beiðnir nota líkanaauðkenni sem byrja á þjónustuaðilaforskeytinu. Kveiktu á þessu til að veita líkön úr skránni eins og moonshotai/kimi-k2.6 með þessum lykli, þar á meðal fyrir Auto-líkön og sérsniðna beina. Takmarkanir félagsins á líkönum og þjónustuaðilum gilda þá um þennan lykil.",
+        "descriptionOn": "Beiðnir nota líkanaauðkenni úr Kilo-skránni eins og moonshotai/kimi-k2.6. Líkanaauðkenni sem byrja á þjónustuaðilaforskeytinu hætta að virka með þessum lykli.",
+        "descriptionOnOrganization": "Beiðnir nota líkanaauðkenni úr Kilo-skránni eins og moonshotai/kimi-k2.6. Líkanaauðkenni sem byrja á þjónustuaðilaforskeytinu hætta að virka með þessum lykli. Takmarkanir félagsins á líkönum og þjónustuaðilum gilda um beiðnir í gegnum þennan lykil.",
+        "confirmEnableTitle": "Nota líkanaauðkenni úr Kilo-skránni fyrir {{provider}}-lykilinn?",
+        "confirmEnableMessage": "Lykillinn mun veita líkön úr skránni eins og moonshotai/kimi-k2.6, og líkanaauðkenni sem byrja á {{prefix}} hætta að virka með honum. Líkön án skráarauðkennis eru ekki lengur í boði í gegnum þennan lykil. Fyrir hæfar OpenAI-beiðnir hefur tengd ChatGPT-innheimta forgang; BYOK-varaleið fylgir venjulegri forgangsröð lykla.",
+        "confirmEnableMessageOrganization": "Lykillinn mun veita líkön úr skránni eins og moonshotai/kimi-k2.6, og líkanaauðkenni sem byrja á {{prefix}} hætta að virka með honum. Líkön án skráarauðkennis eru ekki lengur í boði í gegnum þennan lykil. Fyrir hæfar OpenAI-beiðnir hefur tengd ChatGPT-innheimta forgang; BYOK-varaleið fylgir venjulegri forgangsröð lykla. Takmarkanir félagsins á líkönum og þjónustuaðilum gilda um hverja beiðni í gegnum þennan lykil.",
+        "confirmEnableLabel": "Nota líkanaauðkenni úr skránni",
+        "confirmDisableTitle": "Nota líkanaauðkenni þjónustuaðila fyrir {{provider}}-lykilinn?",
+        "confirmDisableMessage": "Lykillinn hættir að veita Kilo-skrárlíkön og veitir í staðinn líkanaauðkenni sem byrja á {{prefix}}.",
+        "confirmDisableMessageOrganization": "Lykillinn hættir að veita Kilo-skrárlíkön og veitir í staðinn líkanaauðkenni sem byrja á {{prefix}}. Takmarkanir félagsins á líkönum og þjónustuaðilum gilda ekki lengur um beiðnir í gegnum þennan lykil.",
+        "confirmDisableLabel": "Nota líkanaauðkenni þjónustuaðila",
+        "enabled": "Skráarhamur virkjaður fyrir {{provider}}-lykilinn.",
+        "disabled": "Skráarhamur óvirkjaður fyrir {{provider}}-lykilinn.",
+        "readOnly": "Aðeins eigendur og stjórnendur félaga geta breytt vörulistaham."
       }
     },
     "dataExport": {

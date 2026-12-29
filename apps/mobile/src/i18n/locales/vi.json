@@ -451,6 +451,25 @@
         "loadFailed": "Không thể tải cài đặt này.",
         "personalDescriptionEnabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ tiếp tục trên các nhà cung cấp riêng của Kilo và được tính vào tín dụng Kilo của bạn.",
         "personalDescriptionDisabled": "Các yêu cầu mà khóa BYOK, kết nối ChatGPT hoặc liên kết Claude của bạn không thể phục vụ (bị giới hạn tốc độ, hết hạn mức hoặc gặp lỗi) sẽ báo lỗi thay vì thế. Tín dụng Kilo của bạn không bao giờ được dùng cho các yêu cầu đó."
+      },
+      "catalogMode": {
+        "title": "Sử dụng ID mô hình trong danh mục Kilo",
+        "enableLabel": "Sử dụng ID mô hình trong danh mục Kilo cho khóa {{provider}}",
+        "descriptionOff": "Các yêu cầu sử dụng ID mô hình bắt đầu bằng tiền tố nhà cung cấp. Bật tùy chọn này để phục vụ các mô hình trong danh mục như moonshotai/kimi-k2.6 bằng khóa này, bao gồm cả mô hình Auto và bộ định tuyến tùy chỉnh.",
+        "descriptionOffOrganization": "Các yêu cầu sử dụng ID mô hình bắt đầu bằng tiền tố nhà cung cấp. Bật tùy chọn này để phục vụ các mô hình trong danh mục như moonshotai/kimi-k2.6 bằng khóa này, bao gồm cả mô hình Auto và bộ định tuyến tùy chỉnh. Các hạn chế về mô hình và nhà cung cấp của tổ chức sau đó sẽ áp dụng cho khóa này.",
+        "descriptionOn": "Các yêu cầu sử dụng ID mô hình trong danh mục Kilo như moonshotai/kimi-k2.6. Các ID mô hình bắt đầu bằng tiền tố nhà cung cấp sẽ không còn hoạt động với khóa này.",
+        "descriptionOnOrganization": "Các yêu cầu sử dụng ID mô hình trong danh mục Kilo như moonshotai/kimi-k2.6. Các ID mô hình bắt đầu bằng tiền tố nhà cung cấp sẽ không còn hoạt động với khóa này. Các hạn chế về mô hình và nhà cung cấp của tổ chức áp dụng cho các yêu cầu thông qua khóa này.",
+        "confirmEnableTitle": "Sử dụng ID mô hình trong danh mục Kilo cho khóa {{provider}}?",
+        "confirmEnableMessage": "Khóa sẽ phục vụ các mô hình trong danh mục như moonshotai/kimi-k2.6, và các ID mô hình bắt đầu bằng {{prefix}} sẽ không còn hoạt động với khóa này. Các mô hình không có ID trong danh mục sẽ không còn khả dụng thông qua khóa này. Đối với các yêu cầu OpenAI đủ điều kiện, tính phí ChatGPT được liên kết sẽ được ưu tiên; dự phòng BYOK tuân theo thứ tự ưu tiên khóa thông thường.",
+        "confirmEnableMessageOrganization": "Khóa sẽ phục vụ các mô hình trong danh mục như moonshotai/kimi-k2.6, và các ID mô hình bắt đầu bằng {{prefix}} sẽ không còn hoạt động với khóa này. Các mô hình không có ID trong danh mục sẽ không còn khả dụng thông qua khóa này. Đối với các yêu cầu OpenAI đủ điều kiện, tính phí ChatGPT được liên kết sẽ được ưu tiên; dự phòng BYOK tuân theo thứ tự ưu tiên khóa thông thường. Các hạn chế về mô hình và nhà cung cấp của tổ chức áp dụng cho mọi yêu cầu thông qua khóa này.",
+        "confirmEnableLabel": "Sử dụng ID mô hình trong danh mục",
+        "confirmDisableTitle": "Sử dụng ID mô hình của nhà cung cấp cho khóa {{provider}}?",
+        "confirmDisableMessage": "Khóa sẽ ngừng phục vụ các mô hình trong danh mục Kilo và thay vào đó phục vụ các ID mô hình bắt đầu bằng {{prefix}}.",
+        "confirmDisableMessageOrganization": "Khóa sẽ ngừng phục vụ các mô hình trong danh mục Kilo và thay vào đó phục vụ các ID mô hình bắt đầu bằng {{prefix}}. Các hạn chế về mô hình và nhà cung cấp của tổ chức sẽ không còn áp dụng cho các yêu cầu thông qua khóa này.",
+        "confirmDisableLabel": "Sử dụng ID mô hình của nhà cung cấp",
+        "enabled": "Đã bật chế độ danh mục cho khóa {{provider}}.",
+        "disabled": "Đã tắt chế độ danh mục cho khóa {{provider}}.",
+        "readOnly": "Chỉ chủ sở hữu và quản trị viên tổ chức mới có thể thay đổi chế độ danh mục."
       }
     },
     "dataExport": {

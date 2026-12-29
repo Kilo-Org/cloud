@@ -451,6 +451,25 @@
         "loadFailed": "Ky cilësim nuk u ngarkua.",
         "personalDescriptionEnabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) vazhdojnë te ofruesit e vetë Kilo-s dhe tarifohen në kreditet e tua të Kilo-s.",
         "personalDescriptionDisabled": "Kërkesat që çelësat e tu BYOK, lidhja ChatGPT ose lidhja Claude nuk mund t'i shërbejnë (të kufizuara nga shkalla, pa kuotë ose në dështim) në vend të kësaj dështojnë me një gabim. Kreditet e tua të Kilo-s nuk përdoren kurrë për to."
+      },
+      "catalogMode": {
+        "title": "Përdor ID-të e modeleve të katalogut Kilo",
+        "enableLabel": "Përdor ID-të e modeleve të katalogut Kilo për çelësin e {{provider}}",
+        "descriptionOff": "Kërkesat përdorin ID-të e modeleve që fillojnë me prefiksin e ofruesit. Aktivizo këtë për të shërbyer modele të katalogut si moonshotai/kimi-k2.6 me këtë çelës, përfshirë për modelet Auto dhe ruterat e personalizuar.",
+        "descriptionOffOrganization": "Kërkesat përdorin ID-të e modeleve që fillojnë me prefiksin e ofruesit. Aktivizo këtë për të shërbyer modele të katalogut si moonshotai/kimi-k2.6 me këtë çelës, përfshirë për modelet Auto dhe ruterat e personalizuar. Më pas kufizimet e organizatës për modelet dhe ofruesit zbatohen për këtë çelës.",
+        "descriptionOn": "Kërkesat përdorin ID-të e modeleve të katalogut Kilo si moonshotai/kimi-k2.6. ID-të e modeleve që fillojnë me prefiksin e ofruesit nuk funksionojnë më me këtë çelës.",
+        "descriptionOnOrganization": "Kërkesat përdorin ID-të e modeleve të katalogut Kilo si moonshotai/kimi-k2.6. ID-të e modeleve që fillojnë me prefiksin e ofruesit nuk funksionojnë më me këtë çelës. Kufizimet e organizatës për modelet dhe ofruesit zbatohen për kërkesat përmes këtij çelësi.",
+        "confirmEnableTitle": "Të përdoren ID-të e modeleve të katalogut Kilo për çelësin e {{provider}}?",
+        "confirmEnableMessage": "Çelësi do të shërbejë modele të katalogut si moonshotai/kimi-k2.6, dhe ID-të e modeleve që fillojnë me {{prefix}} nuk funksionojnë më me të. Modelet pa një ID katalogu nuk ofrohen më përmes këtij çelësi. Për kërkesat e kualifikuara të OpenAI, faturimi i lidhur i ChatGPT ka përparësi; mekanizmi rezervë BYOK ndjek rendin e zakonshëm të përparësisë së çelësave.",
+        "confirmEnableMessageOrganization": "Çelësi do të shërbejë modele të katalogut si moonshotai/kimi-k2.6, dhe ID-të e modeleve që fillojnë me {{prefix}} nuk funksionojnë më me të. Modelet pa një ID katalogu nuk ofrohen më përmes këtij çelësi. Për kërkesat e kualifikuara të OpenAI, faturimi i lidhur i ChatGPT ka përparësi; mekanizmi rezervë BYOK ndjek rendin e zakonshëm të përparësisë së çelësave. Kufizimet e organizatës për modelet dhe ofruesit zbatohen për çdo kërkesë përmes këtij çelësi.",
+        "confirmEnableLabel": "Përdor ID-të e modeleve të katalogut",
+        "confirmDisableTitle": "Të përdoren ID-të e modeleve të ofruesit për çelësin e {{provider}}?",
+        "confirmDisableMessage": "Çelësi do të ndalojë së shërbyeri modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}.",
+        "confirmDisableMessageOrganization": "Çelësi do të ndalojë së shërbyeri modelet e katalogut Kilo dhe në vend të tyre do të shërbejë ID-të e modeleve që fillojnë me {{prefix}}. Kufizimet e organizatës për modelet dhe ofruesit nuk zbatohen më për kërkesat përmes këtij çelësi.",
+        "confirmDisableLabel": "Përdor ID-të e modeleve të ofruesit",
+        "enabled": "Mënyra e katalogut u aktivizua për çelësin e {{provider}}.",
+        "disabled": "Mënyra e katalogut u çaktivizua për çelësin e {{provider}}.",
+        "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë mënyrën e katalogut."
       }
     },
     "dataExport": {

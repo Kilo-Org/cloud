@@ -454,6 +454,25 @@
         "loadFailed": "Dan is-setting ma setax jitgħabba.",
         "personalDescriptionEnabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) jkomplu fuq il-fornituri proprji ta' Kilo u jiġu ċċarġjati fuq il-Krediti Kilo tiegħek.",
         "personalDescriptionDisabled": "It-talbiet li ċ-ċwievet BYOK tiegħek, il-konnessjoni ChatGPT jew il-link Claude ma jistgħux jaqdu (rata limitata, kwota eżawrita, jew qed ifallu) ifallu b'żball minflok. Il-Krediti Kilo tiegħek qatt ma jintużaw għalihom."
+      },
+      "catalogMode": {
+        "title": "Uża l-IDs tal-mudell tal-katalgu ta' Kilo",
+        "enableLabel": "Uża l-IDs tal-mudell tal-katalgu ta' Kilo għall-ċavetta {{provider}}",
+        "descriptionOff": "It-talbiet jużaw IDs tal-mudell li jibdew bil-prefiss tal-fornitur. Attiva din l-għażla biex taqdi mudelli tal-katalgu bħal moonshotai/kimi-k2.6 b'din il-ċavetta, inkluż għall-mudelli Auto u routers personalizzati.",
+        "descriptionOffOrganization": "It-talbiet jużaw IDs tal-mudell li jibdew bil-prefiss tal-fornitur. Attiva din l-għażla biex taqdi mudelli tal-katalgu bħal moonshotai/kimi-k2.6 b'din il-ċavetta, inkluż għall-mudelli Auto u routers personalizzati. Ir-restrizzjonijiet tal-mudell u tal-fornitur tal-organizzazzjoni mbagħad japplikaw għal din il-ċavetta.",
+        "descriptionOn": "It-talbiet jużaw IDs tal-mudell tal-katalgu ta' Kilo bħal moonshotai/kimi-k2.6. L-IDs tal-mudell li jibdew bil-prefiss tal-fornitur ma jibqgħux jaħdmu b'din il-ċavetta.",
+        "descriptionOnOrganization": "It-talbiet jużaw IDs tal-mudell tal-katalgu ta' Kilo bħal moonshotai/kimi-k2.6. L-IDs tal-mudell li jibdew bil-prefiss tal-fornitur ma jibqgħux jaħdmu b'din il-ċavetta. Ir-restrizzjonijiet tal-mudell u tal-fornitur tal-organizzazzjoni japplikaw għat-talbiet permezz ta' din il-ċavetta.",
+        "readOnly": "Biss is-sidien u l-amministraturi tal-organizzazzjoni jistgħu jibdlu l-modalità tal-katalgu.",
+        "confirmEnableTitle": "Tuża l-IDs tal-mudell tal-katalgu ta' Kilo għall-ċavetta {{provider}}?",
+        "confirmEnableMessage": "Il-ċavetta se taqdi mudelli tal-katalgu bħal moonshotai/kimi-k2.6, u l-IDs tal-mudell li jibdew b'{{prefix}} ma jibqgħux jaħdmu magħha. Il-mudelli mingħajr ID tal-katalgu m'għadhomx disponibbli permezz ta' din il-ċavetta. Għat-talbiet eliġibbli ta' OpenAI, il-fatturazzjoni marbuta ma' ChatGPT tipprevali; il-fallback BYOK isegwi l-ordni ordinarju ta' prijorità tal-ċavetta.",
+        "confirmEnableMessageOrganization": "Il-ċavetta se taqdi mudelli tal-katalgu bħal moonshotai/kimi-k2.6, u l-IDs tal-mudell li jibdew b'{{prefix}} ma jibqgħux jaħdmu magħha. Il-mudelli mingħajr ID tal-katalgu m'għadhomx disponibbli permezz ta' din il-ċavetta. Għat-talbiet eliġibbli ta' OpenAI, il-fatturazzjoni marbuta ma' ChatGPT tipprevali; il-fallback BYOK isegwi l-ordni ordinarju ta' prijorità tal-ċavetta. Ir-restrizzjonijiet tal-mudell u tal-fornitur tal-organizzazzjoni japplikaw għal kull talba permezz ta' din il-ċavetta.",
+        "confirmEnableLabel": "Uża l-IDs tal-mudell tal-katalgu",
+        "confirmDisableTitle": "Tuża l-IDs tal-mudell tal-fornitur għall-ċavetta {{provider}}?",
+        "confirmDisableMessage": "Il-ċavetta ma tibqax taqdi mudelli tal-katalgu ta' Kilo u minflok se taqdi IDs tal-mudell li jibdew b'{{prefix}}.",
+        "confirmDisableMessageOrganization": "Il-ċavetta ma tibqax taqdi mudelli tal-katalgu ta' Kilo u minflok se taqdi IDs tal-mudell li jibdew b'{{prefix}}. Ir-restrizzjonijiet tal-mudell u tal-fornitur tal-organizzazzjoni m'għadhomx japplikaw għat-talbiet permezz ta' din il-ċavetta.",
+        "confirmDisableLabel": "Uża l-IDs tal-mudell tal-fornitur",
+        "enabled": "Il-modalità tal-katalgu hija attivata għall-ċavetta {{provider}}.",
+        "disabled": "Il-modalità tal-katalgu hija diżattivata għall-ċavetta {{provider}}."
       }
     },
     "dataExport": {

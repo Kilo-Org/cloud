@@ -450,6 +450,25 @@
         "loadFailed": "A kò lè gbé ètò yìí wọlé.",
         "personalDescriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olùpèsè ti Kilo fúnrarẹ̀, a sì máa ń gbà wọ́n lówó lórí kirẹ́dítì Kilo rẹ.",
         "personalDescriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) yóò kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo kirẹ́dítì Kilo rẹ fún wọn láé."
+      },
+      "catalogMode": {
+        "title": "Lo àwọn ID awoṣe kàtálọ́gì Kilo",
+        "enableLabel": "Lo àwọn ID awoṣe kàtálọ́gì Kilo fún kọ́kọ́rọ́ {{provider}}",
+        "descriptionOff": "Àwọn ìbéèrè ń lo àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú ìpilẹ̀ olupèsè. Tan èyí láti fi kọ́kọ́rọ́ yìí ṣe àwọn awoṣe kàtálọ́gì bíi moonshotai/kimi-k2.6, títí kan àwọn awoṣe Auto àti àwọn router àṣà.",
+        "descriptionOffOrganization": "Àwọn ìbéèrè ń lo àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú ìpilẹ̀ olupèsè. Tan èyí láti fi kọ́kọ́rọ́ yìí ṣe àwọn awoṣe kàtálọ́gì bíi moonshotai/kimi-k2.6, títí kan àwọn awoṣe Auto àti àwọn router àṣà. Àwọn ìdíwọ́ awoṣe àti olupèsè àjọ yóò wá kan kọ́kọ́rọ́ yìí.",
+        "descriptionOn": "Àwọn ìbéèrè ń lo àwọn ID awoṣe kàtálọ́gì Kilo bíi moonshotai/kimi-k2.6. Àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú ìpilẹ̀ olupèsè kò ní ṣiṣẹ́ pẹ̀lú kọ́kọ́rọ́ yìí mọ́.",
+        "descriptionOnOrganization": "Àwọn ìbéèrè ń lo àwọn ID awoṣe kàtálọ́gì Kilo bíi moonshotai/kimi-k2.6. Àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú ìpilẹ̀ olupèsè kò ní ṣiṣẹ́ pẹ̀lú kọ́kọ́rọ́ yìí mọ́. Àwọn ìdíwọ́ awoṣe àti olupèsè àjọ kan àwọn ìbéèrè nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "readOnly": "Àwọn oníní àjọ àti àwọn alákóso nìkan ló lè yí móòdù kàtálọ́gì.",
+        "confirmEnableTitle": "Lo àwọn ID awoṣe kàtálọ́gì Kilo fún kọ́kọ́rọ́ {{provider}}?",
+        "confirmEnableMessage": "Kọ́kọ́rọ́ náà yóò ṣe àwọn awoṣe kàtálọ́gì bíi moonshotai/kimi-k2.6, àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú {{prefix}} yóò sì má ṣiṣẹ́ pẹ̀lú rẹ̀ mọ́. Àwọn awoṣe tí kò ní ID kàtálọ́gì kò ní wà nípasẹ̀ kọ́kọ́rọ́ yìí mọ́. Fún àwọn ìbéèrè OpenAI tí ó yẹ, ìsanwó ChatGPT tí a sopọ̀ ló gbà ipò àkọ́kọ́; ìpadà BYOK máa ń tẹ̀lé ìtòlẹ́sẹẹsẹ ipò kọ́kọ́rọ́ deede.",
+        "confirmEnableMessageOrganization": "Kọ́kọ́rọ́ náà yóò ṣe àwọn awoṣe kàtálọ́gì bíi moonshotai/kimi-k2.6, àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú {{prefix}} yóò sì má ṣiṣẹ́ pẹ̀lú rẹ̀ mọ́. Àwọn awoṣe tí kò ní ID kàtálọ́gì kò ní wà nípasẹ̀ kọ́kọ́rọ́ yìí mọ́. Fún àwọn ìbéèrè OpenAI tí ó yẹ, ìsanwó ChatGPT tí a sopọ̀ ló gbà ipò àkọ́kọ́; ìpadà BYOK máa ń tẹ̀lé ìtòlẹ́sẹẹsẹ ipò kọ́kọ́rọ́ deede. Àwọn ìdíwọ́ awoṣe àti olupèsè àjọ kan gbogbo ìbéèrè nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "confirmEnableLabel": "Lo àwọn ID awoṣe kàtálọ́gì",
+        "confirmDisableTitle": "Lo àwọn ID awoṣe olupèsè fún kọ́kọ́rọ́ {{provider}}?",
+        "confirmDisableMessage": "Kọ́kọ́rọ́ náà yóò dẹ́kun ṣíṣe àwọn awoṣe kàtálọ́gì Kilo, yóò sì ṣe àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú {{prefix}} nípò rẹ̀.",
+        "confirmDisableMessageOrganization": "Kọ́kọ́rọ́ náà yóò dẹ́kun ṣíṣe àwọn awoṣe kàtálọ́gì Kilo, yóò sì ṣe àwọn ID awoṣe tí wọ́n bẹ̀rẹ̀ pẹ̀lú {{prefix}} nípò rẹ̀. Àwọn ìdíwọ́ awoṣe àti olupèsè àjọ kò ní kan àwọn ìbéèrè nípasẹ̀ kọ́kọ́rọ́ yìí mọ́.",
+        "confirmDisableLabel": "Lo àwọn ID awoṣe olupèsè",
+        "enabled": "A ti tan móòdù kàtálọ́gì fún kọ́kọ́rọ́ {{provider}}.",
+        "disabled": "A ti pa móòdù kàtálọ́gì fún kọ́kọ́rọ́ {{provider}}."
       }
     },
     "dataExport": {

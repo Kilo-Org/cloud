@@ -451,6 +451,25 @@
         "loadFailed": "Dejintan lama soo shubi karin.",
         "personalDescriptionEnabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) waxay ku sii socdaan bixiyeyaasha Kilo ee gaarka ah oo laga qaado kiredit-kaaga Kilo.",
         "personalDescriptionDisabled": "Codsiyada ay furayaashaada BYOK, xiriirka ChatGPT ama xiriirka Claude aan u adeegi karin (la xaddiday xawaaraha, qoontada ka baxay, ama fashilaya) halkii waxay ku fashilmaan iyagoo khalad soo saaraya. Kiredit-kaaga Kilo marnaba looma isticmaalo iyaga."
+      },
+      "catalogMode": {
+        "title": "Isticmaal IDs-ka moodelka kataalogga Kilo",
+        "enableLabel": "Isticmaal IDs-ka moodelka kataalogga Kilo ee furaha {{provider}}",
+        "descriptionOff": "Codsiyadu waxay isticmaalaan IDs-ka moodelka ee ku bilaabma horudhaca bixiyaha. Daar tan si aad ugu bixiso moodellada kataalogga sida moonshotai/kimi-k2.6 furahan, oo ay ku jiraan moodellada Auto iyo router-yada gaarka ah.",
+        "descriptionOffOrganization": "Codsiyadu waxay isticmaalaan IDs-ka moodelka ee ku bilaabma horudhaca bixiyaha. Daar tan si aad ugu bixiso moodellada kataalogga sida moonshotai/kimi-k2.6 furahan, oo ay ku jiraan moodellada Auto iyo router-yada gaarka ah. Xannibaadaha moodelka iyo bixiyaha ee ururka ayaa markaas khuseeya furahan.",
+        "descriptionOn": "Codsiyadu waxay isticmaalaan IDs-ka moodelka kataalogga Kilo sida moonshotai/kimi-k2.6. IDs-ka moodelka ee ku bilaabma horudhaca bixiyaha ma shaqeeyaan furahan.",
+        "descriptionOnOrganization": "Codsiyadu waxay isticmaalaan IDs-ka moodelka kataalogga Kilo sida moonshotai/kimi-k2.6. IDs-ka moodelka ee ku bilaabma horudhaca bixiyaha ma shaqeeyaan furahan. Xannibaadaha moodelka iyo bixiyaha ee ururka waxay khuseeyaan codsiyada la maro furahan.",
+        "confirmEnableTitle": "Ma isticmaalaysaa IDs-ka moodelka kataalogga Kilo ee furaha {{provider}}?",
+        "confirmEnableMessage": "Furahu wuxuu bixin doonaa moodellada kataalogga sida moonshotai/kimi-k2.6, IDs-ka moodelka ee ku bilaabma {{prefix}}na ma shaqeeyaan isaga. Moodellada aan lahayn aqoonsi kataalogga dib dambe lagama heli karo furahan. Codsiyada OpenAI ee u qalma, biilasha ChatGPT ee xiran ayaa mudnaanta leh; dib-u-dhaca BYOK wuxuu raacaa nidaamka mudnaanta caadiga ah ee furaha.",
+        "confirmEnableMessageOrganization": "Furahu wuxuu bixin doonaa moodellada kataalogga sida moonshotai/kimi-k2.6, IDs-ka moodelka ee ku bilaabma {{prefix}}na ma shaqeeyaan isaga. Moodellada aan lahayn aqoonsi kataalogga dib dambe lagama heli karo furahan. Codsiyada OpenAI ee u qalma, biilasha ChatGPT ee xiran ayaa mudnaanta leh; dib-u-dhaca BYOK wuxuu raacaa nidaamka mudnaanta caadiga ah ee furaha. Xannibaadaha moodelka iyo bixiyaha ee ururka waxay khuseeyaan codsi kasta oo la maro furahan.",
+        "confirmEnableLabel": "Isticmaal IDs-ka moodelka kataalogga",
+        "confirmDisableTitle": "Ma isticmaalaysaa IDs-ka moodelka bixiyaha ee furaha {{provider}}?",
+        "confirmDisableMessage": "Furahu wuxuu joojin doonaa bixinta moodellada kataalogga Kilo oo wuxuu bixin doonaa IDs-ka moodelka ee ku bilaabma {{prefix}} beddelkood.",
+        "confirmDisableMessageOrganization": "Furahu wuxuu joojin doonaa bixinta moodellada kataalogga Kilo oo wuxuu bixin doonaa IDs-ka moodelka ee ku bilaabma {{prefix}} beddelkood. Xannibaadaha moodelka iyo bixiyaha ee ururka dib dambe kuma dabaqaan codsiyada la maro furahan.",
+        "confirmDisableLabel": "Isticmaal IDs-ka moodelka bixiyaha",
+        "enabled": "Habka kataalogga waa la shiday furaha {{provider}}.",
+        "disabled": "Habka kataalogga waa la damiyay furaha {{provider}}.",
+        "readOnly": "Milkiilayaasha iyo maamulayaasha ururka oo keliya ayaa beddeli kara habka katalogga."
       }
     },
     "dataExport": {

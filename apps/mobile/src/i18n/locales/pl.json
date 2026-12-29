@@ -453,6 +453,25 @@
         "loadFailed": "Nie udało się wczytać tego ustawienia.",
         "personalDescriptionEnabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), są obsługiwane przez własnych dostawców Kilo i obciążają twoje środki Kilo.",
         "personalDescriptionDisabled": "Żądania, których nie mogą obsłużyć twoje klucze BYOK, połączenie z ChatGPT lub połączenie z Claude (z powodu limitu szybkości, wyczerpania limitu lub błędu), kończą się błędem. Twoje środki Kilo nigdy nie są na nie wykorzystywane."
+      },
+      "catalogMode": {
+        "title": "Używaj identyfikatorów modeli z katalogu Kilo",
+        "enableLabel": "Używaj identyfikatorów modeli z katalogu Kilo dla klucza {{provider}}",
+        "descriptionOff": "Żądania używają identyfikatorów modeli zaczynających się od prefiksu dostawcy. Włącz tę opcję, aby obsługiwać modele katalogowe, takie jak moonshotai/kimi-k2.6, za pomocą tego klucza, w tym dla modeli Auto i niestandardowych routerów.",
+        "descriptionOffOrganization": "Żądania używają identyfikatorów modeli zaczynających się od prefiksu dostawcy. Włącz tę opcję, aby obsługiwać modele katalogowe, takie jak moonshotai/kimi-k2.6, za pomocą tego klucza, w tym dla modeli Auto i niestandardowych routerów. Ograniczenia organizacji dotyczące modeli i dostawców będą wtedy miały zastosowanie do tego klucza.",
+        "descriptionOn": "Żądania używają identyfikatorów modeli z katalogu Kilo, takich jak moonshotai/kimi-k2.6. Identyfikatory modeli zaczynające się od prefiksu dostawcy przestają działać z tym kluczem.",
+        "descriptionOnOrganization": "Żądania używają identyfikatorów modeli z katalogu Kilo, takich jak moonshotai/kimi-k2.6. Identyfikatory modeli zaczynające się od prefiksu dostawcy przestają działać z tym kluczem. Ograniczenia organizacji dotyczące modeli i dostawców mają zastosowanie do żądań przez ten klucz.",
+        "confirmEnableTitle": "Użyć identyfikatorów modeli z katalogu Kilo dla klucza {{provider}}?",
+        "confirmEnableMessage": "Klucz będzie obsługiwać modele katalogowe, takie jak moonshotai/kimi-k2.6, a identyfikatory modeli zaczynające się od {{prefix}} przestaną z nim działać. Modele bez identyfikatora katalogowego nie będą już dostępne przez ten klucz. W przypadku kwalifikujących się żądań OpenAI pierwszeństwo ma powiązane rozliczanie ChatGPT; rezerwowe BYOK podlega zwykłej kolejności priorytetów kluczy.",
+        "confirmEnableMessageOrganization": "Klucz będzie obsługiwać modele katalogowe, takie jak moonshotai/kimi-k2.6, a identyfikatory modeli zaczynające się od {{prefix}} przestaną z nim działać. Modele bez identyfikatora katalogowego nie będą już dostępne przez ten klucz. W przypadku kwalifikujących się żądań OpenAI pierwszeństwo ma powiązane rozliczanie ChatGPT; rezerwowe BYOK podlega zwykłej kolejności priorytetów kluczy. Ograniczenia organizacji dotyczące modeli i dostawców mają zastosowanie do każdego żądania przez ten klucz.",
+        "confirmEnableLabel": "Użyj identyfikatorów modeli z katalogu",
+        "confirmDisableTitle": "Użyć identyfikatorów modeli dostawcy dla klucza {{provider}}?",
+        "confirmDisableMessage": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwać identyfikatory modeli zaczynające się od {{prefix}}.",
+        "confirmDisableMessageOrganization": "Klucz przestanie obsługiwać modele z katalogu Kilo i zamiast tego będzie obsługiwać identyfikatory modeli zaczynające się od {{prefix}}. Ograniczenia organizacji dotyczące modeli i dostawców nie będą już miały zastosowania do żądań przez ten klucz.",
+        "confirmDisableLabel": "Użyj identyfikatorów modeli dostawcy",
+        "enabled": "Tryb katalogu włączony dla klucza {{provider}}.",
+        "disabled": "Tryb katalogu wyłączony dla klucza {{provider}}.",
+        "readOnly": "Tylko właściciele organizacji i administratorzy mogą zmieniać tryb katalogu."
       }
     },
     "dataExport": {

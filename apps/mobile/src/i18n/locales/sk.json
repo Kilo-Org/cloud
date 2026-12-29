@@ -453,6 +453,25 @@
         "loadFailed": "Toto nastavenie sa nepodarilo načítať.",
         "personalDescriptionEnabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), budú pokračovať cez vlastných poskytovateľov Kilo a účtujú sa z tvojich kreditov Kilo.",
         "personalDescriptionDisabled": "Požiadavky, ktoré tvoje kľúče BYOK, pripojenie ChatGPT alebo prepojenie Claude nedokážu obslúžiť (prekročený limit, vyčerpaná kvóta alebo zlyhanie), zlyhajú s chybou. Tvoje kredity Kilo sa na ne nikdy nepoužijú."
+      },
+      "catalogMode": {
+        "title": "Používať ID modelov z katalógu Kilo",
+        "enableLabel": "Používať ID modelov z katalógu Kilo pre kľúč {{provider}}",
+        "descriptionOff": "Požiadavky používajú ID modelov, ktoré začínajú predponou poskytovateľa. Zapnutím bude tento kľúč obsluhovať modely z katalógu ako moonshotai/kimi-k2.6, vrátane automatických modelov a vlastných smerovačov.",
+        "descriptionOffOrganization": "Požiadavky používajú ID modelov, ktoré začínajú predponou poskytovateľa. Zapnutím bude tento kľúč obsluhovať modely z katalógu ako moonshotai/kimi-k2.6, vrátane automatických modelov a vlastných smerovačov. Potom sa na tento kľúč vzťahujú obmedzenia modelov a poskytovateľov organizácie.",
+        "descriptionOn": "Požiadavky používajú ID modelov z katalógu Kilo, napríklad moonshotai/kimi-k2.6. ID modelov, ktoré začínajú predponou poskytovateľa, prestanú s týmto kľúčom fungovať.",
+        "descriptionOnOrganization": "Požiadavky používajú ID modelov z katalógu Kilo, napríklad moonshotai/kimi-k2.6. ID modelov, ktoré začínajú predponou poskytovateľa, prestanú s týmto kľúčom fungovať. Na požiadavky cez tento kľúč sa vzťahujú obmedzenia modelov a poskytovateľov organizácie.",
+        "confirmEnableTitle": "Používať ID modelov z katalógu Kilo pre kľúč {{provider}}?",
+        "confirmEnableMessage": "Kľúč bude obsluhovať modely z katalógu ako moonshotai/kimi-k2.6 a ID modelov, ktoré začínajú {{prefix}}, s ním prestanú fungovať. Modely bez ID v katalógu už nebudú cez tento kľúč dostupné. Pri oprávnených požiadavkách OpenAI má prednosť prepojené fakturovanie ChatGPT; záložné BYOK sa riadi bežným poradím priorít kľúčov.",
+        "confirmEnableMessageOrganization": "Kľúč bude obsluhovať modely z katalógu ako moonshotai/kimi-k2.6 a ID modelov, ktoré začínajú {{prefix}}, s ním prestanú fungovať. Modely bez ID v katalógu už nebudú cez tento kľúč dostupné. Pri oprávnených požiadavkách OpenAI má prednosť prepojené fakturovanie ChatGPT; záložné BYOK sa riadi bežným poradím priorít kľúčov. Na každú požiadavku cez tento kľúč sa vzťahujú obmedzenia modelov a poskytovateľov organizácie.",
+        "confirmEnableLabel": "Používať ID modelov z katalógu",
+        "confirmDisableTitle": "Používať ID modelov poskytovateľa pre kľúč {{provider}}?",
+        "confirmDisableMessage": "Kľúč prestane obsluhovať modely z katalógu Kilo a namiesto toho bude obsluhovať ID modelov, ktoré začínajú {{prefix}}.",
+        "confirmDisableMessageOrganization": "Kľúč prestane obsluhovať modely z katalógu Kilo a namiesto toho bude obsluhovať ID modelov, ktoré začínajú {{prefix}}. Na požiadavky cez tento kľúč sa už nevzťahujú obmedzenia modelov a poskytovateľov organizácie.",
+        "confirmDisableLabel": "Používať ID modelov poskytovateľa",
+        "enabled": "Režim katalógu bol zapnutý pre kľúč {{provider}}.",
+        "disabled": "Režim katalógu bol vypnutý pre kľúč {{provider}}.",
+        "readOnly": "Režim katalógu môžu zmeniť len vlastníci a správcovia organizácie."
       }
     },
     "dataExport": {

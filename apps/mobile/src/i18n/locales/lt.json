@@ -453,6 +453,25 @@
         "loadFailed": "Nepavyko įkelti šio nustatymo.",
         "personalDescriptionEnabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), toliau vykdomos naudojant Kilo nuosavus teikėjus ir nurašomos iš jūsų Kilo kreditų.",
         "personalDescriptionDisabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), vietoj to užsibaigia klaida. Jūsų Kilo kreditai joms niekada nenaudojami."
+      },
+      "catalogMode": {
+        "title": "Naudoti Kilo katalogo modelių ID",
+        "enableLabel": "Naudoti Kilo katalogo modelių ID {{provider}} raktui",
+        "descriptionOff": "Užklausos naudoja modelių ID, prasidedančius tiekėjo priešdėliu. Įjunkite, kad šis raktas aptarnautų katalogo modelius, pvz., moonshotai/kimi-k2.6, įskaitant Auto modelius ir pasirinktinius maršrutizatorius.",
+        "descriptionOffOrganization": "Užklausos naudoja modelių ID, prasidedančius tiekėjo priešdėliu. Įjunkite, kad šis raktas aptarnautų katalogo modelius, pvz., moonshotai/kimi-k2.6, įskaitant Auto modelius ir pasirinktinius maršrutizatorius. Tada šiam raktui taikomi organizacijos modelių ir tiekėjų apribojimai.",
+        "descriptionOn": "Užklausos naudoja Kilo katalogo modelių ID, pvz., moonshotai/kimi-k2.6. Modelių ID, prasidedantys tiekėjo priešdėliu, su šiuo raktu nebeveiks.",
+        "descriptionOnOrganization": "Užklausos naudoja Kilo katalogo modelių ID, pvz., moonshotai/kimi-k2.6. Modelių ID, prasidedantys tiekėjo priešdėliu, su šiuo raktu nebeveiks. Šiuo raktu siunčiamoms užklausoms taikomi organizacijos modelių ir tiekėjų apribojimai.",
+        "readOnly": "Katalogo režimą gali keisti tik organizacijos savininkai ir administratoriai.",
+        "confirmEnableTitle": "Naudoti Kilo katalogo modelių ID {{provider}} raktui?",
+        "confirmEnableMessage": "Raktas aptarnaus katalogo modelius, pvz., moonshotai/kimi-k2.6, o modelių ID, prasidedantys {{prefix}}, su juo nebeveiks. Modeliai be katalogo ID nebebus pasiekiami šiuo raktu. Tinkamoms OpenAI užklausoms pirmenybė teikiama susietam ChatGPT atsiskaitymui; BYOK atsarginis variantas vadovaujasi įprasta raktų prioriteto tvarka.",
+        "confirmEnableMessageOrganization": "Raktas aptarnaus katalogo modelius, pvz., moonshotai/kimi-k2.6, o modelių ID, prasidedantys {{prefix}}, su juo nebeveiks. Modeliai be katalogo ID nebebus pasiekiami šiuo raktu. Tinkamoms OpenAI užklausoms pirmenybė teikiama susietam ChatGPT atsiskaitymui; BYOK atsarginis variantas vadovaujasi įprasta raktų prioriteto tvarka. Kiekvienai užklausai šiuo raktu taikomi organizacijos modelių ir tiekėjų apribojimai.",
+        "confirmEnableLabel": "Naudoti katalogo modelių ID",
+        "confirmDisableTitle": "Naudoti tiekėjo modelių ID {{provider}} raktui?",
+        "confirmDisableMessage": "Raktas nebebus naudojamas Kilo katalogo modeliams aptarnauti ir vietoj to aptarnaus modelių ID, prasidedančius {{prefix}}.",
+        "confirmDisableMessageOrganization": "Raktas nebebus naudojamas Kilo katalogo modeliams aptarnauti ir vietoj to aptarnaus modelių ID, prasidedančius {{prefix}}. Užklausoms, siunčiamoms šiuo raktu, organizacijos modelių ir tiekėjų apribojimai nebebus taikomi.",
+        "confirmDisableLabel": "Naudoti tiekėjo modelių ID",
+        "enabled": "Katalogo režimas įjungtas {{provider}} raktui.",
+        "disabled": "Katalogo režimas išjungtas {{provider}} raktui."
       }
     },
     "dataExport": {

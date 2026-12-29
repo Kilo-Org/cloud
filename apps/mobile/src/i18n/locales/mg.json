@@ -451,6 +451,25 @@
         "loadFailed": "Tsy voaray ity fandrindrana ity.",
         "personalDescriptionEnabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mitohy amin'ny mpamatsy manokana an'ny Kilo ary ampandoavina amin'ny Kireditra Kilo-nao.",
         "personalDescriptionDisabled": "Ny fangatahana izay tsy afaka manompo ny lakile BYOK-nao, ny fifandraisana ChatGPT na ny rohy Claude (voafetra ny tahan'ny, lany ny kota, na tsy mandeha) dia mifarana amin'ny fahadisoana kosa. Tsy ampiasaina mihitsy amin'izany ny Kireditra Kilo-nao."
+      },
+      "catalogMode": {
+        "title": "Ampiasao ny ID maodelin'ny katalaogin'i Kilo",
+        "enableLabel": "Ampiasao ny ID maodelin'ny katalaogin'i Kilo ho an'ny lakile {{provider}}",
+        "descriptionOff": "Mampiasa ID maodela manomboka amin'ny tandavan'ny mpanome ny fangatahana. Velaro ity mba hanompoana maodela katalaogy toy ny moonshotai/kimi-k2.6 amin'ity lakile ity, anisan'izany ny maodela Auto sy ny routeur manokana.",
+        "descriptionOffOrganization": "Mampiasa ID maodela manomboka amin'ny tandavan'ny mpanome ny fangatahana. Velaro ity mba hanompoana maodela katalaogy toy ny moonshotai/kimi-k2.6 amin'ity lakile ity, anisan'izany ny maodela Auto sy ny routeur manokana. Avy eo dia mihatra amin'ity lakile ity ny fameperana maodela sy mpanome an'ny fikambanana.",
+        "descriptionOn": "Mampiasa ID maodelin'ny katalaogin'i Kilo toy ny moonshotai/kimi-k2.6 ny fangatahana. Tsy miasa amin'ity lakile ity intsony ny ID maodela manomboka amin'ny tandavan'ny mpanome.",
+        "descriptionOnOrganization": "Mampiasa ID maodelin'ny katalaogin'i Kilo toy ny moonshotai/kimi-k2.6 ny fangatahana. Tsy miasa amin'ity lakile ity intsony ny ID maodela manomboka amin'ny tandavan'ny mpanome. Mihatra amin'ny fangatahana amin'ity lakile ity ny fameperana maodela sy mpanome an'ny fikambanana.",
+        "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fomba katalaogy.",
+        "confirmEnableTitle": "Ampiasaina ve ny ID maodelin'ny katalaogin'i Kilo ho an'ny lakile {{provider}}?",
+        "confirmEnableMessage": "Hanompo maodela katalaogy toy ny moonshotai/kimi-k2.6 ity lakile ity, ary tsy miasa aminy intsony ny ID maodela manomboka amin'ny {{prefix}}. Tsy azo amin'ity lakile ity intsony ny maodela tsy manana ID katalaogy. Ho an'ny fangatahana OpenAI azo ekena, ny faktioran'ny ChatGPT mifandray no manjaka; ny fallback BYOK dia manaraka ny filaharan'ny laharam-pahamehan'ny lakile mahazatra.",
+        "confirmEnableMessageOrganization": "Hanompo maodela katalaogy toy ny moonshotai/kimi-k2.6 ity lakile ity, ary tsy miasa aminy intsony ny ID maodela manomboka amin'ny {{prefix}}. Tsy azo amin'ity lakile ity intsony ny maodela tsy manana ID katalaogy. Ho an'ny fangatahana OpenAI azo ekena, ny faktioran'ny ChatGPT mifandray no manjaka; ny fallback BYOK dia manaraka ny filaharan'ny laharam-pahamehan'ny lakile mahazatra. Mihatra amin'ny fangatahana rehetra amin'ity lakile ity ny fameperana maodela sy mpanome an'ny fikambanana.",
+        "confirmEnableLabel": "Ampiasao ny ID maodelin'ny katalaogy",
+        "confirmDisableTitle": "Ampiasaina ve ny ID maodelin'ny mpanome ho an'ny lakile {{provider}}?",
+        "confirmDisableMessage": "Tsy hanompo maodela katalaogin'i Kilo intsony ity lakile ity fa hanompo ID maodela manomboka amin'ny {{prefix}} kosa.",
+        "confirmDisableMessageOrganization": "Tsy hanompo maodela katalaogin'i Kilo intsony ity lakile ity fa hanompo ID maodela manomboka amin'ny {{prefix}} kosa. Tsy mihatra amin'ny fangatahana amin'ity lakile ity intsony ny fameperana maodela sy mpanome an'ny fikambanana.",
+        "confirmDisableLabel": "Ampiasao ny ID maodelin'ny mpanome",
+        "enabled": "Voavelona ny fomba katalaogy ho an'ny lakile {{provider}}.",
+        "disabled": "Novonoina ny fomba katalaogy ho an'ny lakile {{provider}}."
       }
     },
     "dataExport": {

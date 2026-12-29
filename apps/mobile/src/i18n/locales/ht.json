@@ -451,6 +451,25 @@
         "loadFailed": "Nou pa t ka chaje paramèt sa a.",
         "personalDescriptionEnabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) kontinye sou founisè pwòp Kilo yo epi yo faktire sou kredi Kilo ou yo.",
         "personalDescriptionDisabled": "Demann ke kle BYOK ou yo, koneksyon ChatGPT ou oswa lyen Claude ou pa ka trete (yo gen limit vitès, yo pa gen kota ankò, oswa yo echwe) echwe ak yon erè olye de sa. Kredi Kilo ou yo pa janm itilize pou demann sa yo."
+      },
+      "catalogMode": {
+        "title": "Sèvi ak ID modèl katalog Kilo yo",
+        "enableLabel": "Sèvi ak ID modèl katalog Kilo yo pou kle {{provider}} a",
+        "descriptionOff": "Demann yo sèvi ak ID modèl ki kòmanse ak prefiks founisè a. Limen sa a pou sèvi modèl katalog tankou moonshotai/kimi-k2.6 ak kle sa a, ki gen ladan pou modèl Auto ak routeur pèsonalize yo.",
+        "descriptionOffOrganization": "Demann yo sèvi ak ID modèl ki kòmanse ak prefiks founisè a. Limen sa a pou sèvi modèl katalog tankou moonshotai/kimi-k2.6 ak kle sa a, ki gen ladan pou modèl Auto ak routeur pèsonalize yo. Restriksyon òganizasyon an sou modèl ak founisè yo ap aplik pou kle sa a.",
+        "descriptionOn": "Demann yo sèvi ak ID modèl katalog Kilo yo tankou moonshotai/kimi-k2.6. ID modèl ki kòmanse ak prefiks founisè a sispann fonksyone ak kle sa a.",
+        "descriptionOnOrganization": "Demann yo sèvi ak ID modèl katalog Kilo yo tankou moonshotai/kimi-k2.6. ID modèl ki kòmanse ak prefiks founisè a sispann fonksyone ak kle sa a. Restriksyon òganizasyon an sou modèl ak founisè yo aplik pou demann ki pase ak kle sa a.",
+        "readOnly": "Se sèlman pwopriyetè ak admin òganizasyon yo ki ka chanje mòd katalog la.",
+        "confirmEnableTitle": "Sèvi ak ID modèl katalog Kilo yo pou kle {{provider}} a?",
+        "confirmEnableMessage": "Kle a pral sèvi modèl katalog tankou moonshotai/kimi-k2.6, epi ID modèl ki kòmanse ak {{prefix}} sispann fonksyone ak li. Modèl ki pa gen ID katalog yo pa disponib ankò ak kle sa a. Pou demann OpenAI ki kalifye yo, faktirasyon ChatGPT ki lye a gen priyorite; repli BYOK swiv lòd priyorite òdinè kle yo.",
+        "confirmEnableMessageOrganization": "Kle a pral sèvi modèl katalog tankou moonshotai/kimi-k2.6, epi ID modèl ki kòmanse ak {{prefix}} sispann fonksyone ak li. Modèl ki pa gen ID katalog yo pa disponib ankò ak kle sa a. Pou demann OpenAI ki kalifye yo, faktirasyon ChatGPT ki lye a gen priyorite; repli BYOK swiv lòd priyorite òdinè kle yo. Restriksyon òganizasyon an sou modèl ak founisè yo aplik pou chak demann ki pase ak kle sa a.",
+        "confirmEnableLabel": "Sèvi ak ID modèl katalog",
+        "confirmDisableTitle": "Sèvi ak ID modèl founisè a pou kle {{provider}} a?",
+        "confirmDisableMessage": "Kle a pral sispann sèvi modèl katalog Kilo yo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito.",
+        "confirmDisableMessageOrganization": "Kle a pral sispann sèvi modèl katalog Kilo yo epi li pral sèvi ak ID modèl ki kòmanse ak {{prefix}} pito. Restriksyon òganizasyon an sou modèl ak founisè yo pa aplik ankò pou demann ki pase ak kle sa a.",
+        "confirmDisableLabel": "Sèvi ak ID modèl founisè a",
+        "enabled": "Mòd katalog aktive pou kle {{provider}} a.",
+        "disabled": "Mòd katalog dezaktive pou kle {{provider}} a."
       }
     },
     "dataExport": {

@@ -452,6 +452,25 @@
         "loadFailed": "Šo iestatījumu neizdevās ielādēt.",
         "personalDescriptionEnabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), turpinās ar Kilo paša nodrošinātājiem un tiks iekasēti no taviem Kilo kredītiem.",
         "personalDescriptionDisabled": "Pieprasījumi, kurus nevar apkalpot tavas BYOK atslēgas, ChatGPT savienojums vai Claude saite (pārsniegts pieprasījumu limits, izsmelta kvota vai kļūme), tā vietā beigsies ar kļūdu. Tiem nekad netiek izmantoti tavi Kilo kredīti."
+      },
+      "catalogMode": {
+        "title": "Izmantot Kilo kataloga modeļu ID",
+        "enableLabel": "Izmantot Kilo kataloga modeļu ID {{provider}} atslēgai",
+        "descriptionOff": "Pieprasījumi izmanto modeļu ID, kas sākas ar pakalpojumu sniedzēja prefiksu. Ieslēdz to, lai ar šo atslēgu apkalpotu kataloga modeļus, piemēram, moonshotai/kimi-k2.6, tostarp Auto modeļiem un pielāgotiem maršrutētājiem.",
+        "descriptionOffOrganization": "Pieprasījumi izmanto modeļu ID, kas sākas ar pakalpojumu sniedzēja prefiksu. Ieslēdz to, lai ar šo atslēgu apkalpotu kataloga modeļus, piemēram, moonshotai/kimi-k2.6, tostarp Auto modeļiem un pielāgotiem maršrutētājiem. Tad šai atslēgai tiek piemēroti organizācijas modeļu un pakalpojumu sniedzēju ierobežojumi.",
+        "descriptionOn": "Pieprasījumi izmanto Kilo kataloga modeļu ID, piemēram, moonshotai/kimi-k2.6. Modeļu ID, kas sākas ar pakalpojumu sniedzēja prefiksu, vairs nedarbosies ar šo atslēgu.",
+        "descriptionOnOrganization": "Pieprasījumi izmanto Kilo kataloga modeļu ID, piemēram, moonshotai/kimi-k2.6. Modeļu ID, kas sākas ar pakalpojumu sniedzēja prefiksu, vairs nedarbosies ar šo atslēgu. Organizācijas modeļu un pakalpojumu sniedzēju ierobežojumi attiecas uz pieprasījumiem ar šo atslēgu.",
+        "confirmEnableTitle": "Izmantot Kilo kataloga modeļu ID {{provider}} atslēgai?",
+        "confirmEnableMessage": "Atslēga apkalpos kataloga modeļus, piemēram, moonshotai/kimi-k2.6, un modeļu ID, kas sākas ar {{prefix}}, ar to vairs nedarbosies. Modeļi bez kataloga ID vairs nav pieejami ar šo atslēgu. Atbilstošiem OpenAI pieprasījumiem priekšroka ir saistītajai ChatGPT norēķinu sistēmai; BYOK rezerves variants seko parastajai atslēgu prioritātes secībai.",
+        "confirmEnableMessageOrganization": "Atslēga apkalpos kataloga modeļus, piemēram, moonshotai/kimi-k2.6, un modeļu ID, kas sākas ar {{prefix}}, ar to vairs nedarbosies. Modeļi bez kataloga ID vairs nav pieejami ar šo atslēgu. Atbilstošiem OpenAI pieprasījumiem priekšroka ir saistītajai ChatGPT norēķinu sistēmai; BYOK rezerves variants seko parastajai atslēgu prioritātes secībai. Organizācijas modeļu un pakalpojumu sniedzēju ierobežojumi attiecas uz katru pieprasījumu ar šo atslēgu.",
+        "confirmEnableLabel": "Izmantot kataloga modeļu ID",
+        "confirmDisableTitle": "Izmantot pakalpojumu sniedzēja modeļu ID {{provider}} atslēgai?",
+        "confirmDisableMessage": "Atslēga vairs neapkalpos Kilo kataloga modeļus, bet tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}.",
+        "confirmDisableMessageOrganization": "Atslēga vairs neapkalpos Kilo kataloga modeļus, bet tā vietā apkalpos modeļu ID, kas sākas ar {{prefix}}. Organizācijas modeļu un pakalpojumu sniedzēju ierobežojumi vairs neattiecas uz pieprasījumiem ar šo atslēgu.",
+        "confirmDisableLabel": "Izmantot pakalpojumu sniedzēja modeļu ID",
+        "enabled": "{{provider}} atslēgai ir iespējots kataloga režīms.",
+        "disabled": "{{provider}} atslēgai ir atspējots kataloga režīms.",
+        "readOnly": "Tikai organizācijas īpašnieki un administratori var mainīt kataloga režīmu."
       }
     },
     "dataExport": {

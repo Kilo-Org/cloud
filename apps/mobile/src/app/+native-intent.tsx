@@ -387,6 +387,14 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only BYOK catalog-mode states
+    // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
+    const byokCatalogModeFixture = /(?:^|\/)dev\/byok-catalog-mode-fixture\/([^/?#]+)\/?$/.exec(
+      path
+    );
+    if (byokCatalogModeFixture) {
+      return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
+    }
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

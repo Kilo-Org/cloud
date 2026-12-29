@@ -451,6 +451,25 @@
         "loadFailed": "Denne innstillingen kunne ikke lastes inn.",
         "personalDescriptionEnabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes Kilo-kredittene dine.",
         "personalDescriptionDisabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler med en feil i stedet. Kilo-kredittene dine brukes aldri på dem."
+      },
+      "catalogMode": {
+        "title": "Bruk modell-ID-er fra Kilo-katalogen",
+        "enableLabel": "Bruk modell-ID-er fra Kilo-katalogen for {{provider}}-nøkkelen",
+        "descriptionOff": "Forespørsler bruker modell-ID-er som starter med leverandørprefikset. Slå dette på for å betjene katalogmodeller som moonshotai/kimi-k2.6 med denne nøkkelen, også for Auto-modeller og egendefinerte rutere.",
+        "descriptionOffOrganization": "Forespørsler bruker modell-ID-er som starter med leverandørprefikset. Slå dette på for å betjene katalogmodeller som moonshotai/kimi-k2.6 med denne nøkkelen, også for Auto-modeller og egendefinerte rutere. Organisasjonens modell- og leverandørbegrensninger gjelder deretter for denne nøkkelen.",
+        "descriptionOn": "Forespørsler bruker modell-ID-er fra Kilo-katalogen, for eksempel moonshotai/kimi-k2.6. Modell-ID-er som starter med leverandørprefikset, slutter å fungere med denne nøkkelen.",
+        "descriptionOnOrganization": "Forespørsler bruker modell-ID-er fra Kilo-katalogen, for eksempel moonshotai/kimi-k2.6. Modell-ID-er som starter med leverandørprefikset, slutter å fungere med denne nøkkelen. Organisasjonens modell- og leverandørbegrensninger gjelder for forespørsler gjennom denne nøkkelen.",
+        "readOnly": "Bare eiere og administratorer av organisasjonen kan endre katalogmodus.",
+        "confirmEnableTitle": "Bruke modell-ID-er fra Kilo-katalogen for {{provider}}-nøkkelen?",
+        "confirmEnableMessage": "Nøkkelen vil betjene katalogmodeller som moonshotai/kimi-k2.6, og modell-ID-er som starter med {{prefix}}, slutter å fungere med den. Modeller uten en katalog-ID er ikke lenger tilgjengelige gjennom denne nøkkelen. For kvalifiserte OpenAI-forespørsler har tilknyttet ChatGPT-fakturering forrang; BYOK-reserve fölger den vanlige prioritetsrekkefølgen for nøkler.",
+        "confirmEnableMessageOrganization": "Nøkkelen vil betjene katalogmodeller som moonshotai/kimi-k2.6, og modell-ID-er som starter med {{prefix}}, slutter å fungere med den. Modeller uten en katalog-ID er ikke lenger tilgjengelige gjennom denne nøkkelen. For kvalifiserte OpenAI-forespørsler har tilknyttet ChatGPT-fakturering forrang; BYOK-reserve fölger den vanlige prioritetsrekkefølgen for nøkler. Organisasjonens modell- og leverandørbegrensninger gjelder for alle forespørsler gjennom denne nøkkelen.",
+        "confirmEnableLabel": "Bruk katalogmodell-ID-er",
+        "confirmDisableTitle": "Bruke leverandørmodell-ID-er for {{provider}}-nøkkelen?",
+        "confirmDisableMessage": "Nøkkelen slutter å betjene Kilo-katalogmodeller og betjener i stedet modell-ID-er som starter med {{prefix}}.",
+        "confirmDisableMessageOrganization": "Nøkkelen slutter å betjene Kilo-katalogmodeller og betjener i stedet modell-ID-er som starter med {{prefix}}. Organisasjonens modell- og leverandørbegrensninger gjelder ikke lenger for forespørsler gjennom denne nøkkelen.",
+        "confirmDisableLabel": "Bruk leverandørmodell-ID-er",
+        "enabled": "Katalogmodus er aktivert for {{provider}}-nøkkelen.",
+        "disabled": "Katalogmodus er deaktivert for {{provider}}-nøkkelen."
       }
     },
     "dataExport": {

@@ -452,6 +452,25 @@
         "loadFailed": "No s'ha pogut carregar aquesta configuració.",
         "personalDescriptionEnabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) continuen amb els proveïdors propis de Kilo i es carreguen als teus crèdits de Kilo.",
         "personalDescriptionDisabled": "Les sol·licituds que les teves claus BYOK, la connexió amb ChatGPT o l'enllaç amb Claude no poden atendre (per límit de freqüència, quota exhaurida o fallades) fallen amb un error. Els teus crèdits de Kilo no s'utilitzen mai per a aquestes sol·licituds."
+      },
+      "catalogMode": {
+        "title": "Utilitza els ID de model del catàleg de Kilo",
+        "enableLabel": "Utilitza els ID de model del catàleg de Kilo per a la clau {{provider}}",
+        "descriptionOff": "Les sol·licituds utilitzen ID de model que comencen amb el prefix del proveïdor. Activa-ho per servir models del catàleg com moonshotai/kimi-k2.6 amb aquesta clau, inclosos els models Auto i els encaminadors personalitzats.",
+        "descriptionOffOrganization": "Les sol·licituds utilitzen ID de model que comencen amb el prefix del proveïdor. Activa-ho per servir models del catàleg com moonshotai/kimi-k2.6 amb aquesta clau, inclosos els models Auto i els encaminadors personalitzats. Llavors s'apliquen a aquesta clau les restriccions de models i proveïdors de l'organització.",
+        "descriptionOn": "Les sol·licituds utilitzen ID de model del catàleg de Kilo com moonshotai/kimi-k2.6. Els ID de model que comencen amb el prefix del proveïdor deixen de funcionar amb aquesta clau.",
+        "descriptionOnOrganization": "Les sol·licituds utilitzen ID de model del catàleg de Kilo com moonshotai/kimi-k2.6. Els ID de model que comencen amb el prefix del proveïdor deixen de funcionar amb aquesta clau. Les restriccions de models i proveïdors de l'organització s'apliquen a les sol·licituds fetes amb aquesta clau.",
+        "confirmEnableTitle": "Vols utilitzar els ID de model del catàleg de Kilo per a la clau {{provider}}?",
+        "confirmEnableMessage": "La clau servirà models del catàleg com moonshotai/kimi-k2.6, i els ID de model que comencen amb {{prefix}} deixaran de funcionar amb ella. Els models sense ID de catàleg ja no estaran disponibles amb aquesta clau. Per a les sol·licituds d'OpenAI elegibles, la facturació de ChatGPT vinculada té prioritat; el replegament de BYOK segueix l'ordre de prioritat habitual de les claus.",
+        "confirmEnableMessageOrganization": "La clau servirà models del catàleg com moonshotai/kimi-k2.6, i els ID de model que comencen amb {{prefix}} deixaran de funcionar amb ella. Els models sense ID de catàleg ja no estaran disponibles amb aquesta clau. Per a les sol·licituds d'OpenAI elegibles, la facturació de ChatGPT vinculada té prioritat; el replegament de BYOK segueix l'ordre de prioritat habitual de les claus. Les restriccions de models i proveïdors de l'organització s'apliquen a totes les sol·licituds fetes amb aquesta clau.",
+        "confirmEnableLabel": "Utilitza els ID de model del catàleg",
+        "confirmDisableTitle": "Vols utilitzar els ID de model del proveïdor per a la clau {{provider}}?",
+        "confirmDisableMessage": "La clau deixarà de servir models del catàleg de Kilo i, en canvi, servirà ID de model que comencen amb {{prefix}}.",
+        "confirmDisableMessageOrganization": "La clau deixarà de servir models del catàleg de Kilo i, en canvi, servirà ID de model que comencen amb {{prefix}}. Les restriccions de models i proveïdors de l'organització ja no s'apliquen a les sol·licituds fetes amb aquesta clau.",
+        "confirmDisableLabel": "Utilitza els ID de model del proveïdor",
+        "enabled": "Mode catàleg activat per a la clau {{provider}}.",
+        "disabled": "Mode catàleg desactivat per a la clau {{provider}}.",
+        "readOnly": "Només els propietaris i administradors de l'organització poden canviar el mode de catàleg."
       }
     },
     "dataExport": {

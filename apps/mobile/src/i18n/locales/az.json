@@ -451,6 +451,25 @@
         "loadFailed": "Bu parametr yüklənə bilmədi.",
         "personalDescriptionEnabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) Kilo-nun öz provayderlərində davam edir və Kilo kreditlərinizdən tutulur.",
         "personalDescriptionDisabled": "BYOK açarlarınızın, ChatGPT bağlantınızın və ya Claude bağlantınızın xidmət edə bilmədiyi sorğular (sürət məhdudiyyəti, kvota bitməsi və ya uğursuzluq) əvəzində xəta ilə uğursuz olur. Kilo kreditləriniz onlar üçün heç vaxt istifadə olunmur."
+      },
+      "catalogMode": {
+        "title": "Kilo kataloq model ID-lərindən istifadə et",
+        "enableLabel": "{{provider}} açarı üçün Kilo kataloq model ID-lərindən istifadə et",
+        "descriptionOff": "Sorğularda provayder prefiksi ilə başlayan model ID-lərindən istifadə olunur. Bu açar ilə moonshotai/kimi-k2.6 kimi kataloq modellərinə, o cümlədən Auto modelləri və xüsusi router-lər üçün xidmət göstərmək üçün bunu aktivləşdirin.",
+        "descriptionOffOrganization": "Sorğularda provayder prefiksi ilə başlayan model ID-lərindən istifadə olunur. Bu açar ilə moonshotai/kimi-k2.6 kimi kataloq modellərinə, o cümlədən Auto modelləri və xüsusi router-lər üçün xidmət göstərmək üçün bunu aktivləşdirin. Bu halda təşkilatın model və provayder məhdudiyyətləri bu açar üçün tətbiq edilir.",
+        "descriptionOn": "Sorğularda moonshotai/kimi-k2.6 kimi Kilo kataloq model ID-lərindən istifadə olunur. Provayder prefiksi ilə başlayan model ID-ləri bu açar ilə işləməyi dayandırır.",
+        "descriptionOnOrganization": "Sorğularda moonshotai/kimi-k2.6 kimi Kilo kataloq model ID-lərindən istifadə olunur. Provayder prefiksi ilə başlayan model ID-ləri bu açar ilə işləməyi dayandırır. Təşkilatın model və provayder məhdudiyyətləri bu açar vasitəsilə edilən sorğulara tətbiq edilir.",
+        "readOnly": "Kataloq rejimini yalnız təşkilat sahibləri və administratorlar dəyişə bilər.",
+        "confirmEnableTitle": "{{provider}} açarı üçün Kilo kataloq model ID-lərindən istifadə edilsin?",
+        "confirmEnableMessage": "Açar moonshotai/kimi-k2.6 kimi kataloq modellərinə xidmət göstərəcək və {{prefix}} ilə başlayan model ID-ləri onunla işləməyi dayandıracaq. Kataloq ID-si olmayan modellər artıq bu açar vasitəsilə əlçatan deyil. Uyğun OpenAI sorğuları üçün əlaqəli ChatGPT hesablaşması üstünlük təşkil edir; BYOK ehtiyat variantı adi açar prioritet sırasını izləyir.",
+        "confirmEnableMessageOrganization": "Açar moonshotai/kimi-k2.6 kimi kataloq modellərinə xidmət göstərəcək və {{prefix}} ilə başlayan model ID-ləri onunla işləməyi dayandıracaq. Kataloq ID-si olmayan modellər artıq bu açar vasitəsilə əlçatan deyil. Uyğun OpenAI sorğuları üçün əlaqəli ChatGPT hesablaşması üstünlük təşkil edir; BYOK ehtiyat variantı adi açar prioritet sırasını izləyir. Təşkilatın model və provayder məhdudiyyətləri bu açar vasitəsilə edilən hər sorğuya tətbiq edilir.",
+        "confirmEnableLabel": "Kataloq model ID-lərindən istifadə et",
+        "confirmDisableTitle": "{{provider}} açarı üçün provayder model ID-lərindən istifadə edilsin?",
+        "confirmDisableMessage": "Açar Kilo kataloq modellərinə xidmət göstərməyi dayandıracaq və əvəzində {{prefix}} ilə başlayan model ID-lərinə xidmət göstərəcək.",
+        "confirmDisableMessageOrganization": "Açar Kilo kataloq modellərinə xidmət göstərməyi dayandıracaq və əvəzində {{prefix}} ilə başlayan model ID-lərinə xidmət göstərəcək. Təşkilatın model və provayder məhdudiyyətləri artıq bu açar vasitəsilə edilən sorğulara tətbiq edilmir.",
+        "confirmDisableLabel": "Provayder model ID-lərindən istifadə et",
+        "enabled": "{{provider}} açarı üçün kataloq rejimi aktivləşdirildi.",
+        "disabled": "{{provider}} açarı üçün kataloq rejimi deaktiv edildi."
       }
     },
     "dataExport": {

@@ -451,6 +451,25 @@
         "loadFailed": "Bu ayar yüklenemedi.",
         "personalDescriptionEnabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) Kilo'nun kendi sağlayıcılarında devam eder ve Kilo kredilerinizden ücretlendirilir.",
         "personalDescriptionDisabled": "BYOK anahtarlarınızın, ChatGPT bağlantınızın veya Claude bağlantınızın hizmet veremediği istekler (hız sınırı, kota aşımı veya hata durumunda) bunun yerine hatayla sonuçlanır. Bu istekler için Kilo kredileriniz hiçbir zaman kullanılmaz."
+      },
+      "catalogMode": {
+        "title": "Kilo katalog model kimliklerini kullan",
+        "enableLabel": "{{provider}} anahtarı için Kilo katalog model kimliklerini kullan",
+        "descriptionOff": "İstekler sağlayıcı önekiyle başlayan model kimliklerini kullanır. Bu anahtarla moonshotai/kimi-k2.6 gibi katalog modellerini sunmak için bunu açın; Auto modeller ve özel yönlendiriciler dahil.",
+        "descriptionOffOrganization": "İstekler sağlayıcı önekiyle başlayan model kimliklerini kullanır. Bu anahtarla moonshotai/kimi-k2.6 gibi katalog modellerini sunmak için bunu açın; Auto modeller ve özel yönlendiriciler dahil. Kuruluş model ve sağlayıcı kısıtlamaları daha sonra bu anahtara uygulanır.",
+        "descriptionOn": "İstekler moonshotai/kimi-k2.6 gibi Kilo katalog model kimliklerini kullanır. Sağlayıcı önekiyle başlayan model kimlikleri bu anahtarla çalışmayı durdurur.",
+        "descriptionOnOrganization": "İstekler moonshotai/kimi-k2.6 gibi Kilo katalog model kimliklerini kullanır. Sağlayıcı önekiyle başlayan model kimlikleri bu anahtarla çalışmayı durdurur. Kuruluş model ve sağlayıcı kısıtlamaları bu anahtar üzerinden yapılan isteklere uygulanır.",
+        "confirmEnableTitle": "{{provider}} anahtarı için Kilo katalog model kimlikleri kullanılsın mı?",
+        "confirmEnableMessage": "Anahtar, moonshotai/kimi-k2.6 gibi katalog modellerini sunacak ve {{prefix}} ile başlayan model kimlikleri bununla çalışmayı durduracak. Katalog kimliği olmayan modeller artık bu anahtar üzerinden kullanılamaz. Uygun OpenAI istekleri için bağlı ChatGPT faturalandırması önceliklidir; BYOK yedeklemesi normal anahtar öncelik sırasını izler.",
+        "confirmEnableMessageOrganization": "Anahtar, moonshotai/kimi-k2.6 gibi katalog modellerini sunacak ve {{prefix}} ile başlayan model kimlikleri bununla çalışmayı durduracak. Katalog kimliği olmayan modeller artık bu anahtar üzerinden kullanılamaz. Uygun OpenAI istekleri için bağlı ChatGPT faturalandırması önceliklidir; BYOK yedeklemesi normal anahtar öncelik sırasını izler. Kuruluş model ve sağlayıcı kısıtlamaları bu anahtar üzerinden yapılan her isteğe uygulanır.",
+        "confirmEnableLabel": "Katalog model kimliklerini kullan",
+        "confirmDisableTitle": "{{provider}} anahtarı için sağlayıcı model kimlikleri kullanılsın mı?",
+        "confirmDisableMessage": "Anahtar, Kilo katalog modellerini sunmayı durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerini sunacak.",
+        "confirmDisableMessageOrganization": "Anahtar, Kilo katalog modellerini sunmayı durduracak ve bunun yerine {{prefix}} ile başlayan model kimliklerini sunacak. Kuruluş model ve sağlayıcı kısıtlamaları bu anahtar üzerinden yapılan isteklere artık uygulanmaz.",
+        "confirmDisableLabel": "Sağlayıcı model kimliklerini kullan",
+        "enabled": "{{provider}} anahtarı için katalog modu etkinleştirildi.",
+        "disabled": "{{provider}} anahtarı için katalog modu devre dışı bırakıldı.",
+        "readOnly": "Katalog modunu yalnızca kuruluş sahipleri ve yöneticiler değiştirebilir."
       }
     },
     "dataExport": {

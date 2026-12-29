@@ -455,6 +455,25 @@
         "loadFailed": "Methu llwytho'r gosodiad hwn.",
         "personalDescriptionEnabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn parhau ar ddarparwyr Kilo ei hun ac yn cael eu codi ar eich credydau Kilo.",
         "personalDescriptionDisabled": "Mae ceisiadau na all eich allweddau BYOK, eich cysylltiad ChatGPT neu eich dolen Claude eu gwasanaethu (wedi cyfyngu ar gyfradd, allan o gwota, neu'n methu) yn methu gyda gwall yn lle hynny. Ni ddefnyddir eich credydau Kilo ar eu cyfer byth."
+      },
+      "catalogMode": {
+        "title": "Defnyddio IDau model catalog Kilo",
+        "enableLabel": "Defnyddio IDau model catalog Kilo ar gyfer allwedd {{provider}}",
+        "descriptionOff": "Mae ceisiadau'n defnyddio IDau model sy'n dechrau gyda rhagddodiad y darparwr. Trowch hwn ymlaen i wasanaethu modelau catalog fel moonshotai/kimi-k2.6 gyda'r allwedd hon, gan gynnwys ar gyfer modelau Auto a llwybryddion personol.",
+        "descriptionOffOrganization": "Mae ceisiadau'n defnyddio IDau model sy'n dechrau gyda rhagddodiad y darparwr. Trowch hwn ymlaen i wasanaethu modelau catalog fel moonshotai/kimi-k2.6 gyda'r allwedd hon, gan gynnwys ar gyfer modelau Auto a llwybryddion personol. Yna bydd cyfyngiadau modelau a darparwyr y sefydliad yn berthnasol i'r allwedd hon.",
+        "descriptionOn": "Mae ceisiadau'n defnyddio IDau model catalog Kilo fel moonshotai/kimi-k2.6. Bydd IDau model sy'n dechrau gyda rhagddodiad y darparwr yn peidio â gweithio gyda'r allwedd hon.",
+        "descriptionOnOrganization": "Mae ceisiadau'n defnyddio IDau model catalog Kilo fel moonshotai/kimi-k2.6. Bydd IDau model sy'n dechrau gyda rhagddodiad y darparwr yn peidio â gweithio gyda'r allwedd hon. Mae cyfyngiadau modelau a darparwyr y sefydliad yn berthnasol i geisiadau drwy'r allwedd hon.",
+        "confirmEnableTitle": "Defnyddio IDau model catalog Kilo ar gyfer allwedd {{provider}}?",
+        "confirmEnableMessage": "Bydd yr allwedd yn gwasanaethu modelau catalog fel moonshotai/kimi-k2.6, a bydd IDau model sy'n dechrau gyda {{prefix}} yn peidio â gweithio gyda hi. Nid yw modelau heb ID catalog ar gael mwyach drwy'r allwedd hon. Ar gyfer ceisiadau OpenAI cymwys, mae bilio ChatGPT cysylltiedig yn cymryd blaenoriaeth; mae ôl-gyfrif BYOK yn dilyn y drefn blaenoriaeth arferol ar gyfer allweddi.",
+        "confirmEnableMessageOrganization": "Bydd yr allwedd yn gwasanaethu modelau catalog fel moonshotai/kimi-k2.6, a bydd IDau model sy'n dechrau gyda {{prefix}} yn peidio â gweithio gyda hi. Nid yw modelau heb ID catalog ar gael mwyach drwy'r allwedd hon. Ar gyfer ceisiadau OpenAI cymwys, mae bilio ChatGPT cysylltiedig yn cymryd blaenoriaeth; mae ôl-gyfrif BYOK yn dilyn y drefn blaenoriaeth arferol ar gyfer allweddi. Mae cyfyngiadau modelau a darparwyr y sefydliad yn berthnasol i bob cais drwy'r allwedd hon.",
+        "confirmEnableLabel": "Defnyddio IDau model catalog",
+        "confirmDisableTitle": "Defnyddio IDau model y darparwr ar gyfer allwedd {{provider}}?",
+        "confirmDisableMessage": "Bydd yr allwedd yn peidio â gwasanaethu modelau catalog Kilo ac yn gwasanaethu IDau model sy'n dechrau gyda {{prefix}} yn lle hynny.",
+        "confirmDisableMessageOrganization": "Bydd yr allwedd yn peidio â gwasanaethu modelau catalog Kilo ac yn gwasanaethu IDau model sy'n dechrau gyda {{prefix}} yn lle hynny. Nid yw cyfyngiadau modelau a darparwyr y sefydliad yn berthnasol mwyach i geisiadau drwy'r allwedd hon.",
+        "confirmDisableLabel": "Defnyddio IDau model y darparwr",
+        "enabled": "Mae modd catalog wedi'i alluogi ar gyfer allwedd {{provider}}.",
+        "disabled": "Mae modd catalog wedi'i analluogi ar gyfer allwedd {{provider}}.",
+        "readOnly": "Dim ond perchnogion a gweinyddwyr y sefydliad sy'n gallu newid modd y catalog."
       }
     },
     "dataExport": {

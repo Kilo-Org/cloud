@@ -451,6 +451,25 @@
         "loadFailed": "Qindaa'inni kun fe'amuu hin danda'amne.",
         "personalDescriptionEnabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) tajaajiloota Kilo mataa isaatiin itti fufanii kiriiditii Kilo keetti kaffalamu.",
         "personalDescriptionDisabled": "Gaaffilee furtuuwwan BYOK kee, walqabsiisa ChatGPT ykn hidhaa Claude tajaajiluu hin danda'an (daangaa danda'inaan, kuutaa ala, ykn dogongoraan) dogongoraan ni kufu. Kiriiditii Kilo kee isaaniif gonkumaa hin oolchu."
+      },
+      "catalogMode": {
+        "title": "ID moodeelaa kataaloogii Kilo fayyadami",
+        "enableLabel": "Furdii {{provider}} irratti ID moodeelaa kataaloogii Kilo fayyadami",
+        "descriptionOff": "Gaaffiiwwan ID moodeelaa dur-tuqaa dhiyeessaa irraa jalqaban fayyadamu. Kana baniitii moodeelota kataaloogii akka moonshotai/kimi-k2.6 furdii kanaan tajaajili, moodeelota Auto fi raawwaroota adda addaas dabalatee.",
+        "descriptionOffOrganization": "Gaaffiiwwan ID moodeelaa dur-tuqaa dhiyeessaa irraa jalqaban fayyadamu. Kana baniitii moodeelota kataaloogii akka moonshotai/kimi-k2.6 furdii kanaan tajaajili, moodeelota Auto fi raawwaroota adda addaas dabalatee. Daangaan moodeelaa fi dhiyeessaa dhaabbataa furdii kana irratti raawwatama.",
+        "descriptionOn": "Gaaffiiwwan ID moodeelaa kataaloogii Kilo akka moonshotai/kimi-k2.6 fayyadamu. ID moodeelaa dur-tuqaa dhiyeessaa irraa jalqaban furdii kanaan hin hojjetan.",
+        "descriptionOnOrganization": "Gaaffiiwwan ID moodeelaa kataaloogii Kilo akka moonshotai/kimi-k2.6 fayyadamu. ID moodeelaa dur-tuqaa dhiyeessaa irraa jalqaban furdii kanaan hin hojjetan. Daangaan moodeelaa fi dhiyeessaa dhaabbataa gaaffiiwwan furdii kanaan darban irratti raawwatama.",
+        "readOnly": "Abbootii fi bulchitoota dhaabbataa qofa moodii kataaloogii jijjiiruu danda'u.",
+        "confirmEnableTitle": "Furdii {{provider}} irratti ID moodeelaa kataaloogii Kilo fayyadamnaa?",
+        "confirmEnableMessage": "Furdiin kun moodeelota kataaloogii akka moonshotai/kimi-k2.6 tajaajila, ID moodeelaa dur-tuqaa {{prefix}} irraa jalqabanis furdii kanaan hin hojjetan. Moodeelonni ID kataaloogii hin qabne furdii kanaan hin argaman. Gaaffiiwwan OpenAI mijataniif, kaffaltiin ChatGPT walqabate dursa argata; deebiin BYOK tartiiba dursa furdii idilee hordha.",
+        "confirmEnableMessageOrganization": "Furdiin kun moodeelota kataaloogii akka moonshotai/kimi-k2.6 tajaajila, ID moodeelaa dur-tuqaa {{prefix}} irraa jalqabanis furdii kanaan hin hojjetan. Moodeelonni ID kataaloogii hin qabne furdii kanaan hin argaman. Gaaffiiwwan OpenAI mijataniif, kaffaltiin ChatGPT walqabate dursa argata; deebiin BYOK tartiiba dursa furdii idilee hordha. Daangaan moodeelaa fi dhiyeessaa dhaabbataa gaaffiiwwan furdii kanaan darban hunda irratti raawwatama.",
+        "confirmEnableLabel": "ID moodeelaa kataaloogii fayyadami",
+        "confirmDisableTitle": "Furdii {{provider}} irratti ID moodeelaa dhiyeessaa fayyadamnaa?",
+        "confirmDisableMessage": "Furdiin kun moodeelota kataaloogii Kilo tajaajiluu dhiisee, bakka isaanii ID moodeelaa dur-tuqaa {{prefix}} irraa jalqaban tajaajila.",
+        "confirmDisableMessageOrganization": "Furdiin kun moodeelota kataaloogii Kilo tajaajiluu dhiisee, bakka isaanii ID moodeelaa dur-tuqaa {{prefix}} irraa jalqaban tajaajila. Daangaan moodeelaa fi dhiyeessaa dhaabbataa gaaffiiwwan furdii kanaan darban irratti hin raawwatamu.",
+        "confirmDisableLabel": "ID moodeelaa dhiyeessaa fayyadami",
+        "enabled": "Moodiin kataaloogii furdii {{provider}} irratti banameera.",
+        "disabled": "Moodiin kataaloogii furdii {{provider}} irratti cufameera."
       }
     },
     "dataExport": {

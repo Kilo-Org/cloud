@@ -451,6 +451,25 @@
         "loadFailed": "Ezt a beállítást nem sikerült betölteni.",
         "personalDescriptionEnabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), a Kilo saját szolgáltatóin folytatódnak, és a Kilo-kreditjeidet terhelik.",
         "personalDescriptionDisabled": "Azok a kérések, amelyeket a BYOK-kulcsaid, a ChatGPT-kapcsolatod vagy a Claude-hivatkozásod nem tud kiszolgálni (sebességkorlátozás, elfogyott kvóta vagy hiba miatt), ehelyett hibával elbuknak. Ezekhez soha nem használjuk a Kilo-kreditjeidet."
+      },
+      "catalogMode": {
+        "title": "Kilo katalógus modellazonosítók használata",
+        "enableLabel": "Kilo katalógus modellazonosítók használata a(z) {{provider}} kulcshoz",
+        "descriptionOff": "A kérések a szolgáltatói előtaggal kezdődő modellazonosítókat használnak. Kapcsold be, hogy ezzel a kulccsal katalógusmodelleket, például a moonshotai/kimi-k2.6 modellt szolgálj ki, beleértve az Auto modelleket és az egyéni routereket is.",
+        "descriptionOffOrganization": "A kérések a szolgáltatói előtaggal kezdődő modellazonosítókat használnak. Kapcsold be, hogy ezzel a kulccsal katalógusmodelleket, például a moonshotai/kimi-k2.6 modellt szolgálj ki, beleértve az Auto modelleket és az egyéni routereket is. A szervezeti modell- és szolgáltatókorlátozások ezután erre a kulcsra is vonatkoznak.",
+        "descriptionOn": "A kérések Kilo katalógus modellazonosítókat, például a moonshotai/kimi-k2.6 modellt használnak. A szolgáltatói előtaggal kezdődő modellazonosítók többé nem működnek ezzel a kulccsal.",
+        "descriptionOnOrganization": "A kérések Kilo katalógus modellazonosítókat, például a moonshotai/kimi-k2.6 modellt használnak. A szolgáltatói előtaggal kezdődő modellazonosítók többé nem működnek ezzel a kulccsal. A szervezeti modell- és szolgáltatókorlátozások az ezen a kulcson keresztüli kérésekre vonatkoznak.",
+        "readOnly": "Csak a szervezet tulajdonosai és adminisztrátorai módosíthatják a katalógusmódot.",
+        "confirmEnableTitle": "Kilo katalógus modellazonosítókat használsz a(z) {{provider}} kulcshoz?",
+        "confirmEnableMessage": "A kulcs katalógusmodelleket, például a moonshotai/kimi-k2.6 modellt fog kiszolgálni, és a(z) {{prefix}} előtaggal kezdődő modellazonosítók többé nem működnek vele. A katalógusazonosító nélküli modellek már nem érhetők el ezen a kulcson keresztül. A jogosult OpenAI-kérések esetében az összekapcsolt ChatGPT-számlázás élvez elsőbbséget; a BYOK-tartalék a szokásos kulcsprioritási sorrendet követi.",
+        "confirmEnableMessageOrganization": "A kulcs katalógusmodelleket, például a moonshotai/kimi-k2.6 modellt fog kiszolgálni, és a(z) {{prefix}} előtaggal kezdődő modellazonosítók többé nem működnek vele. A katalógusazonosító nélküli modellek már nem érhetők el ezen a kulcson keresztül. A jogosult OpenAI-kérések esetében az összekapcsolt ChatGPT-számlázás élvez elsőbbséget; a BYOK-tartalék a szokásos kulcsprioritási sorrendet követi. A szervezeti modell- és szolgáltatókorlátozások az ezen a kulcson keresztüli minden kérésre vonatkoznak.",
+        "confirmEnableLabel": "Katalógus modellazonosítók használata",
+        "confirmDisableTitle": "Szolgáltatói modellazonosítókat használsz a(z) {{provider}} kulcshoz?",
+        "confirmDisableMessage": "A kulcs többé nem szolgál ki Kilo katalógusmodelleket, helyette a(z) {{prefix}} előtaggal kezdődő modellazonosítókat szolgál ki.",
+        "confirmDisableMessageOrganization": "A kulcs többé nem szolgál ki Kilo katalógusmodelleket, helyette a(z) {{prefix}} előtaggal kezdődő modellazonosítókat szolgál ki. A szervezeti modell- és szolgáltatókorlátozások már nem vonatkoznak az ezen a kulcson keresztüli kérésekre.",
+        "confirmDisableLabel": "Szolgáltatói modellazonosítók használata",
+        "enabled": "A katalógusmód bekapcsolva a(z) {{provider}} kulcshoz.",
+        "disabled": "A katalógusmód kikapcsolva a(z) {{provider}} kulcshoz."
       }
     },
     "dataExport": {

@@ -450,6 +450,25 @@
         "loadFailed": "Enweghị ike ibudata ntọala a.",
         "personalDescriptionEnabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo n'onwe ha, a na-ebo ha ụgwọ na ego ojiji Kilo gị.",
         "personalDescriptionDisabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo gị eme ihe maka ha."
+      },
+      "catalogMode": {
+        "title": "Jiri ID ụdị katalọgụ Kilo",
+        "enableLabel": "Jiri ID ụdị katalọgụ Kilo maka igodo {{provider}}",
+        "descriptionOff": "Arịrịọ na-eji ID ụdị ndị na-amalite site na prefix nke onye na-enye. Gbanyere nke a ka igodo a wee nye ụdị katalọgụ dịka moonshotai/kimi-k2.6, gụnyere maka ụdị Auto na routers ahaziri ahazi.",
+        "descriptionOffOrganization": "Arịrịọ na-eji ID ụdị ndị na-amalite site na prefix nke onye na-enye. Gbanyere nke a ka igodo a wee nye ụdị katalọgụ dịka moonshotai/kimi-k2.6, gụnyere maka ụdị Auto na routers ahaziri ahazi. Mgbe ahụ, mmachi ụdị na onye na-enye nke òtù na-emetụta igodo a.",
+        "descriptionOn": "Arịrịọ na-eji ID ụdị katalọgụ Kilo dịka moonshotai/kimi-k2.6. ID ụdị ndị na-amalite site na prefix nke onye na-enye agaghịzi arụ ọrụ na igodo a.",
+        "descriptionOnOrganization": "Arịrịọ na-eji ID ụdị katalọgụ Kilo dịka moonshotai/kimi-k2.6. ID ụdị ndị na-amalite site na prefix nke onye na-enye agaghịzi arụ ọrụ na igodo a. Mmachi ụdị na onye na-enye nke òtù na-emetụta arịrịọ site na igodo a.",
+        "confirmEnableTitle": "Jiri ID ụdị katalọgụ Kilo maka igodo {{provider}}?",
+        "confirmEnableMessage": "Igodo ahụ ga-enye ụdị katalọgụ dịka moonshotai/kimi-k2.6, ID ụdị ndị na-amalite site na {{prefix}} agaghịzi arụ ọrụ na ya. Ụdị ndị na-enweghị ID katalọgụ adịkwaghị site na igodo a. Maka arịrịọ OpenAI tozuru oke, ụgwọ ChatGPT ejikọrọ na-ebute ụzọ; nlọghachi BYOK na-agbaso usoro dị mkpa nke igodo nkịtị.",
+        "confirmEnableMessageOrganization": "Igodo ahụ ga-enye ụdị katalọgụ dịka moonshotai/kimi-k2.6, ID ụdị ndị na-amalite site na {{prefix}} agaghịzi arụ ọrụ na ya. Ụdị ndị na-enweghị ID katalọgụ adịkwaghị site na igodo a. Maka arịrịọ OpenAI tozuru oke, ụgwọ ChatGPT ejikọrọ na-ebute ụzọ; nlọghachi BYOK na-agbaso usoro dị mkpa nke igodo nkịtị. Mmachi ụdị na onye na-enye nke òtù na-emetụta arịrịọ ọ bụla site na igodo a.",
+        "confirmEnableLabel": "Jiri ID ụdị katalọgụ",
+        "confirmDisableTitle": "Jiri ID ụdị onye na-enye maka igodo {{provider}}?",
+        "confirmDisableMessage": "Igodo ahụ agaghịzi enye ụdị katalọgụ Kilo, kama ọ ga-enye ID ụdị ndị na-amalite site na {{prefix}}.",
+        "confirmDisableMessageOrganization": "Igodo ahụ agaghịzi enye ụdị katalọgụ Kilo, kama ọ ga-enye ID ụdị ndị na-amalite site na {{prefix}}. Mmachi ụdị na onye na-enye nke òtù agaghịzi emetụta arịrịọ site na igodo a.",
+        "confirmDisableLabel": "Jiri ID ụdị onye na-enye",
+        "enabled": "Agbanyela ọnọdụ katalọgụ maka igodo {{provider}}.",
+        "disabled": "Agbanyụọla ọnọdụ katalọgụ maka igodo {{provider}}.",
+        "readOnly": "Naanị ndị nwe ụlọ ọrụ na ndị nchịkwa nwere ike ịgbanwe ọnọdụ katalọgụ."
       }
     },
     "dataExport": {

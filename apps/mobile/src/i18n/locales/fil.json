@@ -451,6 +451,25 @@
         "loadFailed": "Hindi ma-load ang setting na ito.",
         "personalDescriptionEnabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa iyong Kilo credits.",
         "personalDescriptionDisabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magbabigo na may error sa halip. Hindi kailanman gagamitin ang iyong Kilo credits para sa mga ito."
+      },
+      "catalogMode": {
+        "title": "Gamitin ang mga model ID ng Kilo catalog",
+        "enableLabel": "Gamitin ang mga model ID ng Kilo catalog para sa {{provider}} key",
+        "descriptionOff": "Gumagamit ang mga request ng mga model ID na nagsisimula sa prefix ng provider. I-on ito para maghatid ng mga catalog model tulad ng moonshotai/kimi-k2.6 gamit ang key na ito, kabilang ang mga Auto model at custom router.",
+        "descriptionOffOrganization": "Gumagamit ang mga request ng mga model ID na nagsisimula sa prefix ng provider. I-on ito para maghatid ng mga catalog model tulad ng moonshotai/kimi-k2.6 gamit ang key na ito, kabilang ang mga Auto model at custom router. Pagkatapos, ilalapat sa key na ito ang mga paghihigpit sa model at provider ng organisasyon.",
+        "descriptionOn": "Gumagamit ang mga request ng mga model ID ng Kilo catalog tulad ng moonshotai/kimi-k2.6. Hindi na gagana sa key na ito ang mga model ID na nagsisimula sa prefix ng provider.",
+        "descriptionOnOrganization": "Gumagamit ang mga request ng mga model ID ng Kilo catalog tulad ng moonshotai/kimi-k2.6. Hindi na gagana sa key na ito ang mga model ID na nagsisimula sa prefix ng provider. Ilalapat ang mga paghihigpit sa model at provider ng organisasyon sa mga request na dumadaan sa key na ito.",
+        "readOnly": "Tanging mga owner at admin ng organisasyon lang ang makakapagbago ng catalog mode.",
+        "confirmEnableTitle": "Gamitin ang mga model ID ng Kilo catalog para sa {{provider}} key?",
+        "confirmEnableMessage": "Maghahatid ang key ng mga catalog model tulad ng moonshotai/kimi-k2.6, at hindi na gagana dito ang mga model ID na nagsisimula sa {{prefix}}. Hindi na available ang mga model na walang catalog ID sa key na ito. Para sa mga karapat-dapat na OpenAI request, mangingibabaw ang naka-link na ChatGPT billing; ang BYOK fallback ay sumusunod sa karaniwang order ng priyoridad ng key.",
+        "confirmEnableMessageOrganization": "Maghahatid ang key ng mga catalog model tulad ng moonshotai/kimi-k2.6, at hindi na gagana dito ang mga model ID na nagsisimula sa {{prefix}}. Hindi na available ang mga model na walang catalog ID sa key na ito. Para sa mga karapat-dapat na OpenAI request, mangingibabaw ang naka-link na ChatGPT billing; ang BYOK fallback ay sumusunod sa karaniwang order ng priyoridad ng key. Ilalapat ang mga paghihigpit sa model at provider ng organisasyon sa bawat request sa pamamagitan ng key na ito.",
+        "confirmEnableLabel": "Gamitin ang mga catalog model ID",
+        "confirmDisableTitle": "Gamitin ang mga model ID ng provider para sa {{provider}} key?",
+        "confirmDisableMessage": "Titigil na ang key sa paghahatid ng mga Kilo catalog model at sa halip ay maghahatid ng mga model ID na nagsisimula sa {{prefix}}.",
+        "confirmDisableMessageOrganization": "Titigil na ang key sa paghahatid ng mga Kilo catalog model at sa halip ay maghahatid ng mga model ID na nagsisimula sa {{prefix}}. Hindi na ilalapat ang mga paghihigpit sa model at provider ng organisasyon sa mga request sa pamamagitan ng key na ito.",
+        "confirmDisableLabel": "Gamitin ang mga model ID ng provider",
+        "enabled": "Naka-enable ang catalog mode para sa {{provider}} key.",
+        "disabled": "Naka-disable ang catalog mode para sa {{provider}} key."
       }
     },
     "dataExport": {

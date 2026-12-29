@@ -3897,7 +3897,13 @@
         "mcp": "Utilitza MCP",
         "read": "Llegeix fitxers"
       },
-      "whenToUseLabel": "Quan utilitzar aquest mode"
+      "whenToUseLabel": "Quan utilitzar aquest mode",
+      "builtInSection": "Modes integrats",
+      "overridden": "Sobreescrit",
+      "revertAction": "Torna al predeterminat",
+      "revertMessage": "La configuració predeterminada del mode integrat es restaura per a tothom d'aquesta organització.",
+      "revertTitle": "Tornar al predeterminat?",
+      "customSection": "Modes personalitzats de l'organització"
     },
     "groups": {
       "create": "Grup nou",

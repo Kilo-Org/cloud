@@ -3772,7 +3772,13 @@
         "mcp": "MCP を使用",
         "read": "ファイルを読み取る"
       },
-      "whenToUseLabel": "このモードを使用するタイミング"
+      "whenToUseLabel": "このモードを使用するタイミング",
+      "builtInSection": "組み込みモード",
+      "overridden": "上書き済み",
+      "revertAction": "デフォルトに戻す",
+      "revertMessage": "組み込みモードのデフォルト設定が、この組織の全員に対して復元されます。",
+      "revertTitle": "デフォルトに戻しますか？",
+      "customSection": "組織のカスタムモード"
     },
     "groups": {
       "create": "グループを作成",

@@ -3833,7 +3833,13 @@
         "mcp": "MCP verwenden",
         "read": "Dateien lesen"
       },
-      "whenToUseLabel": "Wann dieser Modus verwendet wird"
+      "whenToUseLabel": "Wann dieser Modus verwendet wird",
+      "builtInSection": "Integrierte Modi",
+      "overridden": "Überschrieben",
+      "revertAction": "Auf Standard zurücksetzen",
+      "revertMessage": "Die Standardeinstellungen des integrierten Modus werden für alle in dieser Organisation wiederhergestellt.",
+      "revertTitle": "Auf Standard zurücksetzen?",
+      "customSection": "Benutzerdefinierte Modi der Organisation"
     },
     "groups": {
       "create": "Neue Gruppe",

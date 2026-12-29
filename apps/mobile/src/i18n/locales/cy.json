@@ -4101,7 +4101,13 @@
         "mcp": "Defnyddio MCP",
         "read": "Darllen ffeiliau"
       },
-      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn"
+      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn",
+      "builtInSection": "Moddau adeiledig",
+      "customSection": "Moddau personol y sefydliad",
+      "overridden": "Wedi'i ddiystyru",
+      "revertAction": "Dychwelyd i'r rhagosodiad",
+      "revertMessage": "Mae gosodiadau rhagosodedig y modd adeiledig yn cael eu hadfer i bawb yn y sefydliad hwn.",
+      "revertTitle": "Dychwelyd i'r rhagosodiad?"
     },
     "groups": {
       "create": "Grŵp newydd",

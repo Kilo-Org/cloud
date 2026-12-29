@@ -3897,7 +3897,13 @@
         "mcp": "Izmantot MCP",
         "read": "Lasīt failus"
       },
-      "whenToUseLabel": "Kad izmantot šo režīmu"
+      "whenToUseLabel": "Kad izmantot šo režīmu",
+      "builtInSection": "Iebūvētie režīmi",
+      "customSection": "Organizācijas pielāgotie režīmi",
+      "overridden": "Pārrakstīts",
+      "revertAction": "Atgriezt noklusējuma iestatījumus",
+      "revertMessage": "Iebūvētā režīma noklusējuma iestatījumi tiek atjaunoti visiem šīs organizācijas lietotājiem.",
+      "revertTitle": "Atgriezt noklusējuma iestatījumus?"
     },
     "groups": {
       "create": "Jauna grupa",

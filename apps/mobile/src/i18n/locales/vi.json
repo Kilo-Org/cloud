@@ -3833,7 +3833,13 @@
         "mcp": "Dùng MCP",
         "read": "Đọc tệp"
       },
-      "whenToUseLabel": "Khi nào dùng chế độ này"
+      "whenToUseLabel": "Khi nào dùng chế độ này",
+      "builtInSection": "Chế độ tích hợp",
+      "overridden": "Đã ghi đè",
+      "revertAction": "Khôi phục về mặc định",
+      "revertMessage": "Cài đặt mặc định của chế độ tích hợp được khôi phục cho mọi người trong tổ chức này.",
+      "revertTitle": "Khôi phục về mặc định?",
+      "customSection": "Chế độ tùy chỉnh của tổ chức"
     },
     "groups": {
       "create": "Nhóm mới",

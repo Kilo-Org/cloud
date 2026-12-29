@@ -3969,7 +3969,13 @@
         "mcp": "Używaj MCP",
         "read": "Czytaj pliki"
       },
-      "whenToUseLabel": "Kiedy używać tego trybu"
+      "whenToUseLabel": "Kiedy używać tego trybu",
+      "builtInSection": "Wbudowane tryby",
+      "overridden": "Nadpisany",
+      "revertAction": "Przywróć domyślne",
+      "revertMessage": "Domyślne ustawienia wbudowanego trybu zostaną przywrócone dla wszystkich w tej organizacji.",
+      "revertTitle": "Przywrócić ustawienia domyślne?",
+      "customSection": "Niestandardowe tryby organizacji"
     },
     "groups": {
       "create": "Nowa grupa",

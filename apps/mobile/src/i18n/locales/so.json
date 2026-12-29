@@ -3829,7 +3829,13 @@
         "mcp": "Isticmaal MCP",
         "read": "Akhri faylasha"
       },
-      "whenToUseLabel": "Goorta la isticmaalo qaabkan"
+      "whenToUseLabel": "Goorta la isticmaalo qaabkan",
+      "builtInSection": "Qaababka gudaha ku jira",
+      "customSection": "Qaababka gaarka ah ee ururka",
+      "overridden": "La beddelay",
+      "revertAction": "Ku celi asalka",
+      "revertMessage": "Dejinta caadiga ah ee qaabka gudaha ku jira dib ayaa loo soo celiyaa qof kasta oo ka tirsan ururkan.",
+      "revertTitle": "Ku celi asalka?"
     },
     "groups": {
       "create": "Koox cusub",

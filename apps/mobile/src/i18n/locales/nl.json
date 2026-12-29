@@ -3833,7 +3833,13 @@
         "mcp": "MCP gebruiken",
         "read": "Bestanden lezen"
       },
-      "whenToUseLabel": "Wanneer je deze modus gebruikt"
+      "whenToUseLabel": "Wanneer je deze modus gebruikt",
+      "builtInSection": "Ingebouwde modi",
+      "overridden": "Overschreven",
+      "revertAction": "Terugzetten naar standaard",
+      "revertMessage": "De standaardinstellingen van de ingebouwde modus worden voor iedereen in deze organisatie hersteld.",
+      "revertTitle": "Terugzetten naar standaard?",
+      "customSection": "Aangepaste organisatiemodi"
     },
     "groups": {
       "create": "Nieuwe groep",

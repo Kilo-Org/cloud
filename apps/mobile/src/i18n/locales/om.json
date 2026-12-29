@@ -3829,7 +3829,13 @@
         "mcp": "MCP fayyadami",
         "read": "Faayiloota dubbisi"
       },
-      "whenToUseLabel": "Yeroo haala kana fayyadamuu"
+      "whenToUseLabel": "Yeroo haala kana fayyadamuu",
+      "builtInSection": "Haalota dhaabbataa",
+      "customSection": "Haalota addaa dhaabbataa",
+      "overridden": "Irraa jijjiirame",
+      "revertAction": "Gara durtii deebi'i",
+      "revertMessage": "Qindaa'innoonni durtii haala dhaabbataa dhaabbata kana keessa jiran hundaaf deebi'u.",
+      "revertTitle": "Gara durtii deebisuu?"
     },
     "groups": {
       "create": "Garee haaraa",

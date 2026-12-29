@@ -12,6 +12,8 @@ type OrgRecordRowProps = Readonly<{
   description?: string;
   /** The full accessible name when the visible text does not say what a press does. */
   accessibilityLabel?: string;
+  /** A short status pill beside the title (for example, an overridden default). */
+  badge?: string;
   onPress?: () => void;
 }>;
 
@@ -27,6 +29,7 @@ export function OrgRecordRow({
   meta,
   description,
   accessibilityLabel,
+  badge,
   onPress,
 }: OrgRecordRowProps) {
   return (
@@ -45,6 +48,15 @@ export function OrgRecordRow({
           {meta === undefined ? null : (
             <Text variant="caption" className="shrink" numberOfLines={1}>
               {meta}
+            </Text>
+          )}
+          {badge === undefined ? null : (
+            <Text
+              variant="caption"
+              className="shrink-0 rounded-full border border-border bg-card px-2 py-0.5"
+              numberOfLines={1}
+            >
+              {badge}
             </Text>
           )}
         </View>

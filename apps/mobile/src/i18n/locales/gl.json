@@ -3829,7 +3829,13 @@
         "mcp": "Usar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Cando usar este modo"
+      "whenToUseLabel": "Cando usar este modo",
+      "builtInSection": "Modos integrados",
+      "overridden": "Substituído",
+      "revertAction": "Reverter ao predeterminado",
+      "revertMessage": "Restáurase a configuración predeterminada do modo integrado para todas as persoas desta organización.",
+      "revertTitle": "Reverter ao predeterminado?",
+      "customSection": "Modos personalizados da organización"
     },
     "groups": {
       "create": "Novo grupo",

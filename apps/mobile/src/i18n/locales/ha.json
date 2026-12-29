@@ -3829,7 +3829,13 @@
         "mcp": "Yi amfani da MCP",
         "read": "Karanta fayiloli"
       },
-      "whenToUseLabel": "Lokacin amfani da wannan yanayi"
+      "whenToUseLabel": "Lokacin amfani da wannan yanayi",
+      "builtInSection": "Yanayin da aka gina a ciki",
+      "customSection": "Yanayin al'ada na ƙungiya",
+      "overridden": "An maye gurbinsa",
+      "revertAction": "Mayar zuwa na asali",
+      "revertMessage": "Ana mayar da saitunan asali na yanayin da aka gina a ciki ga kowa a cikin wannan ƙungiyar.",
+      "revertTitle": "Mayar zuwa na asali?"
     },
     "groups": {
       "create": "Sabon rukuni",

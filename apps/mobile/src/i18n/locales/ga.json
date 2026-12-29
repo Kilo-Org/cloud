@@ -4033,7 +4033,13 @@
         "mcp": "Úsáid MCP",
         "read": "Léigh comhaid"
       },
-      "whenToUseLabel": "Cathain an mód seo a úsáid"
+      "whenToUseLabel": "Cathain an mód seo a úsáid",
+      "builtInSection": "Móid ionsuite",
+      "customSection": "Móid shaincheaptha na heagraíochta",
+      "overridden": "Sáraithe",
+      "revertAction": "Fill ar an réamhshocrú",
+      "revertMessage": "Athchóirítear socruithe réamhshocraithe an mhóid ionsuite do gach duine san eagraíocht seo.",
+      "revertTitle": "Fill ar an réamhshocrú?"
     },
     "groups": {
       "create": "Grúpa nua",

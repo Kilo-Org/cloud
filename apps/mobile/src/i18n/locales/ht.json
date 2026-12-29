@@ -3829,7 +3829,13 @@
         "mcp": "Sèvi ak MCP",
         "read": "Li fichye"
       },
-      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a"
+      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a",
+      "builtInSection": "Mòd entegre",
+      "overridden": "Ranplase",
+      "revertAction": "Retounen nan default",
+      "revertMessage": "Paramèt default mòd entegre a retabli pou tout moun nan òganizasyon sa a.",
+      "revertTitle": "Retounen nan default?",
+      "customSection": "Mode pèsonalize òganizasyon an"
     },
     "groups": {
       "create": "Nouvo gwoup",

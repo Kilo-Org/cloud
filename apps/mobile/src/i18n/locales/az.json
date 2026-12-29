@@ -3829,7 +3829,13 @@
         "mcp": "MCP-dən istifadə et",
         "read": "Faylları oxu"
       },
-      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir"
+      "whenToUseLabel": "Bu rejim nə vaxt istifadə edilməlidir",
+      "builtInSection": "Daxili rejimlər",
+      "overridden": "Dəyişdirilmiş",
+      "revertAction": "Standart ayarlara qaytar",
+      "revertMessage": "Daxili rejimin standart ayarları bu təşkilatdakı hər kəs üçün bərpa olunur.",
+      "revertTitle": "Standart ayarlara qaytarılsın?",
+      "customSection": "Təşkilatın xüsusi rejimləri"
     },
     "groups": {
       "create": "Yeni qrup",

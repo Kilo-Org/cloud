@@ -2,6 +2,7 @@ import { type Href, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { findBuiltInOrganizationMode } from '@/components/organization/default-modes';
 import { ModeForm } from '@/components/organization/mode-form';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
@@ -18,13 +19,19 @@ const MODES_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/modes';
  * The organization mode route: it resolves the mode the request names and hands a
  * record that already exists to the form, so the fields seed once and a list
  * refetch cannot overwrite typed text. A create request resolves no mode and
- * mounts the form empty.
+ * mounts the form empty, or prefilled when `defaultSlug` names a built-in mode
+ * the organization has not overridden yet.
  */
 export function OrganizationModeFormScreen() {
-  const { modeId: rawModeId } = useLocalSearchParams<{ modeId?: string }>();
+  const { modeId: rawModeId, defaultSlug: rawDefaultSlug } = useLocalSearchParams<{
+    modeId?: string;
+    defaultSlug?: string;
+  }>();
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const modeId = parseParam(rawModeId);
+  const defaultSlug = parseParam(rawDefaultSlug);
+  const defaultMode = defaultSlug === null ? undefined : findBuiltInOrganizationMode(defaultSlug);
   const modesQuery = useOrgModes(organizationId);
 
   if (isResolving || organizationId == null || org == null) {
@@ -66,10 +73,11 @@ export function OrganizationModeFormScreen() {
 
   return (
     <ModeForm
-      key={mode?.id ?? 'new'}
+      key={mode?.id ?? defaultMode?.slug ?? 'new'}
       organizationId={organizationId}
       canManageBilling={isMoneyRole(role)}
       mode={mode}
+      defaultMode={defaultMode}
       existingModes={modesQuery.data?.modes ?? []}
     />
   );

@@ -3829,7 +3829,13 @@
         "mcp": "Gebruik MCP",
         "read": "Lees lêers"
       },
-      "whenToUseLabel": "Wanneer om hierdie modus te gebruik"
+      "whenToUseLabel": "Wanneer om hierdie modus te gebruik",
+      "builtInSection": "Ingeboude modusse",
+      "overridden": "Oorskryf",
+      "revertAction": "Stel terug na verstek",
+      "revertMessage": "Die ingeboude modus se verstekinstellings word vir almal in hierdie organisasie herstel.",
+      "revertTitle": "Na verstek terugstel?",
+      "customSection": "Organisasie se aangepaste modusse"
     },
     "groups": {
       "create": "Nuwe groep",

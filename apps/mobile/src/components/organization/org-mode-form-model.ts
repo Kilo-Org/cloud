@@ -226,7 +226,9 @@ function editRestrictionOf(groups: NonNullable<OrgModeOutput['config']['groups']
 }
 
 /** The mode's stored config as the form's own values. */
-export function orgModeFormValues(mode: OrgMode): OrgModeFormValues {
+export function orgModeFormValues(
+  mode: Pick<OrgMode, 'name' | 'slug' | 'config'>
+): OrgModeFormValues {
   const groups = mode.config.groups ?? [];
   return {
     name: mode.name,

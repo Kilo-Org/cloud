@@ -3897,7 +3897,13 @@
         "mcp": "Folosește MCP",
         "read": "Citește fișiere"
       },
-      "whenToUseLabel": "Când se folosește acest mod"
+      "whenToUseLabel": "Când se folosește acest mod",
+      "builtInSection": "Moduri integrate",
+      "overridden": "Suprascris",
+      "revertAction": "Revino la implicit",
+      "revertMessage": "Setările implicite ale modului integrat sunt restaurate pentru toți utilizatorii din această organizație.",
+      "revertTitle": "Revino la implicit?",
+      "customSection": "Moduri personalizate ale organizației"
     },
     "groups": {
       "create": "Grup nou",

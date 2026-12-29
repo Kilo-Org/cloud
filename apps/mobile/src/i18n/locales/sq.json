@@ -3829,7 +3829,13 @@
         "mcp": "Përdor MCP",
         "read": "Lexo skedarët"
       },
-      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë"
+      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë",
+      "builtInSection": "Mënyrat e integruara",
+      "overridden": "E tejkaluar",
+      "revertAction": "Rikthe te parazgjedhur",
+      "revertMessage": "Cilësimet e parazgjedhura të mënyrës së integruar rikthehen për të gjithë në këtë organizatë.",
+      "revertTitle": "Të rikthehet te parazgjedhur?",
+      "customSection": "Mënyrat e personalizuara të organizatës"
     },
     "groups": {
       "create": "Grup i ri",

@@ -3829,7 +3829,13 @@
         "mcp": "MCP használata",
         "read": "Fájlok olvasása"
       },
-      "whenToUseLabel": "Mikor használja ezt a módot"
+      "whenToUseLabel": "Mikor használja ezt a módot",
+      "builtInSection": "Beépített módok",
+      "overridden": "Felülbírálva",
+      "revertAction": "Visszaállítás alapértelmezettre",
+      "revertMessage": "A beépített mód alapértelmezett beállításai a szervezet minden tagja számára visszaállnak.",
+      "revertTitle": "Visszaállítás alapértelmezettre?",
+      "customSection": "Szervezet egyéni módjai"
     },
     "groups": {
       "create": "Új csoport",

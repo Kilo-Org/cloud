@@ -3829,7 +3829,13 @@
         "mcp": "Whakamahi MCP",
         "read": "Pānui kōnae"
       },
-      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau"
+      "whenToUseLabel": "Te wā e whakamahia ai tēnei aratau",
+      "builtInSection": "Ngā aratau whakauru",
+      "overridden": "Kua takahia",
+      "revertAction": "Whakahokia ki te taunoa",
+      "revertMessage": "Ka whakahokia ngā tautuhinga taunoa o te aratau whakauru mā te katoa i tēnei rōpū.",
+      "revertTitle": "Whakahokia ki te taunoa?",
+      "customSection": "Ngā aratau ritenga o te rōpū"
     },
     "groups": {
       "create": "Kāhui hou",

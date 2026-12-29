@@ -12,6 +12,10 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import {
+  type BuiltInOrganizationMode,
+  isBuiltInOrganizationModeSlug,
+} from '@/components/organization/default-modes';
+import {
   isOrgModeFormDirty,
   isOrgModeFormDraft,
   type OrgMode,
@@ -84,6 +88,11 @@ export type ModeFormProps = Readonly<{
   canManageBilling?: boolean;
   /** The mode being edited, or undefined to create one. */
   mode: OrgMode | undefined;
+  /**
+   * The built-in default a create form opens prefilled from when the person
+   * chooses an unoverridden built-in mode instead of a blank New mode.
+   */
+  defaultMode?: BuiltInOrganizationMode;
   /** Every mode in the organization, so the form can refuse a taken identifier. */
   existingModes: readonly OrgMode[];
 }>;
@@ -101,13 +110,18 @@ export function ModeForm({
   organizationId,
   canManageBilling = false,
   mode,
+  defaultMode,
   existingModes,
 }: ModeFormProps) {
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
+  // A built-in default create has its own draft key so its prefilled text never
+  // collides with a blank New mode draft.
+  const draftEntityId =
+    mode?.id ?? (defaultMode === undefined ? null : `default-${defaultMode.slug}`);
   const draft = useFormDraft<OrgModeFormDraft>({
     userId,
     isIdentityLoading,
-    entityKey: orgModeFormDraftKey(organizationId, mode?.id ?? null),
+    entityKey: orgModeFormDraftKey(organizationId, draftEntityId),
     validate: isOrgModeFormDraft,
   });
   // A create gated on the draft and an edit does not: a create has nothing to
@@ -124,6 +138,7 @@ export function ModeForm({
       organizationId={organizationId}
       canManageBilling={canManageBilling}
       mode={mode}
+      defaultMode={defaultMode}
       existingModes={existingModes}
       draft={{
         kind: 'ready',
@@ -160,6 +175,7 @@ type ModeFormBodyProps = Readonly<{
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling: boolean;
   mode: OrgMode | undefined;
+  defaultMode: BuiltInOrganizationMode | undefined;
   existingModes: readonly OrgMode[];
   draft: FormDraft<OrgModeFormDraft>;
 }>;
@@ -183,6 +199,7 @@ function ModeFormBody({
   organizationId,
   canManageBilling,
   mode,
+  defaultMode,
   existingModes,
   draft,
 }: ModeFormBodyProps) {
@@ -192,9 +209,11 @@ function ModeFormBody({
   const { t } = useTranslation();
   const mutations = useOrgModeMutations(organizationId, canManageBilling);
   const initial = mode === undefined ? null : orgModeFormValues(mode);
+  const defaultValues = defaultMode === undefined ? null : orgModeFormValues(defaultMode);
   // The best content this body already has: the restored draft, else the mode it
-  // edits, else an empty create form.
-  const seed = draft.value ?? initial ?? EMPTY_VALUES;
+  // edits, else the built-in default it creates an override from, else an
+  // empty create form.
+  const seed = draft.value ?? initial ?? defaultValues ?? EMPTY_VALUES;
   const values = useRef<MutableModeValues>({ ...seed }).current;
   const [groups, setGroups] = useState<readonly ModeToolGroup[]>(seed.groups);
   const [errors, setErrors] = useState<OrgModeFormErrors>({});
@@ -336,14 +355,25 @@ function ModeFormBody({
     );
   };
 
+  // A stored row whose slug replaces a built-in mode is reverted to that
+  // built-in's defaults by the same delete mutation; the copy says so.
+  const revertingBuiltIn = mode !== undefined && isBuiltInOrganizationModeSlug(mode.slug);
+  const removeLabel = revertingBuiltIn
+    ? t('organization.modes.revertAction')
+    : t('organization.modes.deleteAction');
+
   const remove = () => {
     if (mode === undefined) {
       return;
     }
     confirm({
-      title: t('organization.modes.deleteTitle'),
-      message: t('organization.modes.deleteMessage'),
-      confirmLabel: t('organization.modes.deleteAction'),
+      title: revertingBuiltIn
+        ? t('organization.modes.revertTitle')
+        : t('organization.modes.deleteTitle'),
+      message: revertingBuiltIn
+        ? t('organization.modes.revertMessage')
+        : t('organization.modes.deleteMessage'),
+      confirmLabel: removeLabel,
       onConfirm: () => {
         mutations.remove.mutate({ modeId: mode.id }, { onSuccess: leaveAfterSave });
       },
@@ -471,7 +501,7 @@ function ModeFormBody({
           saving={saving}
           removing={removing}
           disabled={busy || !dirty}
-          deleteLabel={mode === undefined ? undefined : t('organization.modes.deleteAction')}
+          deleteLabel={mode === undefined ? undefined : removeLabel}
           onSave={save}
           onDelete={remove}
         />

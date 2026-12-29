@@ -3829,7 +3829,13 @@
         "mcp": "MCP erabili",
         "read": "Fitxategiak irakurri"
       },
-      "whenToUseLabel": "Noiz erabili modu hau"
+      "whenToUseLabel": "Noiz erabili modu hau",
+      "builtInSection": "Modu integratuak",
+      "overridden": "Gainidatzita",
+      "revertAction": "Lehenetsira itzuli",
+      "revertMessage": "Modu integratuaren ezarpen lehenetsiak erakunde honetako guztiontzat berrezarriko dira.",
+      "revertTitle": "Lehenetsira itzuli?",
+      "customSection": "Erakundearen modu pertsonalizatuak"
     },
     "groups": {
       "create": "Talde berria",

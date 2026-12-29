@@ -3829,7 +3829,13 @@
         "mcp": "Tumia MCP",
         "read": "Soma faili"
       },
-      "whenToUseLabel": "Wakati wa kutumia hali hii"
+      "whenToUseLabel": "Wakati wa kutumia hali hii",
+      "builtInSection": "Hali zilizojengwa ndani",
+      "overridden": "Imebadilishwa",
+      "revertAction": "Rudisha kwenye chaguo-msingi",
+      "revertMessage": "Mipangilio ya chaguo-msingi ya hali iliyojengwa ndani hurejeshwa kwa kila mtu katika shirika hili.",
+      "revertTitle": "Rudisha kwenye chaguo-msingi?",
+      "customSection": "Hali maalum za shirika"
     },
     "groups": {
       "create": "Kikundi kipya",

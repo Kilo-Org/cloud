@@ -3922,7 +3922,9 @@
       "requests": "Requests"
     },
     "modes": {
+      "builtInSection": "Built-in modes",
       "create": "New mode",
+      "customSection": "Organization custom modes",
       "deleteAction": "Delete mode",
       "deleteMessage": "The mode is removed for everyone in this organization. A mode that replaces a built-in one goes back to the built-in settings.",
       "deleteTitle": "Delete this mode?",
@@ -3938,10 +3940,14 @@
       "nameLabel": "Mode name",
       "nameRequired": "Enter a mode name.",
       "notFound": "This mode no longer exists.",
+      "overridden": "Overridden",
       "restrictionHint": "A regular expression selects the files this mode may edit, for example `\\.md$` for markdown files only. Leave it empty to allow every file.",
       "restrictionInvalid": "Enter a valid regular expression.",
       "restrictionLabel": "Restriction label",
       "restrictionPattern": "File restriction",
+      "revertAction": "Revert to default",
+      "revertMessage": "The built-in mode's default settings are restored for everyone in this organization.",
+      "revertTitle": "Revert to default?",
       "roleLabel": "Role definition",
       "roleRequired": "Describe what this mode does.",
       "tool": {

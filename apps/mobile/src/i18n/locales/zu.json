@@ -3829,7 +3829,13 @@
         "mcp": "Sebenzisa i-MCP",
         "read": "Funda amafayela"
       },
-      "whenToUseLabel": "Nini usebenzisa le modi"
+      "whenToUseLabel": "Nini usebenzisa le modi",
+      "builtInSection": "Ama-modi akhelwe ngaphakathi",
+      "customSection": "Ama-modi enhlangano enziwe ngokwezifiso",
+      "overridden": "Kweqisiwe",
+      "revertAction": "Buyisela kokumisiwe",
+      "revertMessage": "Izilungiselelo ezimisiwe zemodi akhelwe ngaphakathi zibuyiselwa kubo bonke kule nhlangano.",
+      "revertTitle": "Buyisela kokumisiwe?"
     },
     "groups": {
       "create": "Iqembu elisha",

@@ -3769,7 +3769,13 @@
         "mcp": "MCP 사용",
         "read": "파일 읽기"
       },
-      "whenToUseLabel": "이 모드를 사용할 때"
+      "whenToUseLabel": "이 모드를 사용할 때",
+      "builtInSection": "기본 제공 모드",
+      "overridden": "재정의됨",
+      "revertAction": "기본값으로 되돌리기",
+      "revertMessage": "기본 제공 모드의 기본 설정이 이 조직의 모든 사용자에게 복원됩니다.",
+      "revertTitle": "기본값으로 되돌릴까요?",
+      "customSection": "조직 사용자 지정 모드"
     },
     "groups": {
       "create": "새 그룹",

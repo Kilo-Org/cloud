@@ -3773,7 +3773,13 @@
         "mcp": "Lo MCP",
         "read": "Ka àwọn fáìlì"
       },
-      "whenToUseLabel": "Ìgbà tó yẹ kí a lo ipò yìí"
+      "whenToUseLabel": "Ìgbà tó yẹ kí a lo ipò yìí",
+      "builtInSection": "Àwọn Ipò àbínibí",
+      "overridden": "A ti bò ó mọ́lẹ̀",
+      "revertAction": "Padà sí àyínìbí",
+      "revertMessage": "A ti dá àwọn ìṣètò àyínìbí ti Ipò àbínibí padà fún gbogbo ènìyàn nínú àjọ yìí.",
+      "revertTitle": "Padà sí àyínìbí?",
+      "customSection": "Àwọn ipò àkànṣe àjọ"
     },
     "groups": {
       "create": "Ẹgbẹ́ tuntun",

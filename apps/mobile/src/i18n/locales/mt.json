@@ -4033,7 +4033,13 @@
         "mcp": "Uża MCP",
         "read": "Aqra fajls"
       },
-      "whenToUseLabel": "Meta tuża dan il-mod"
+      "whenToUseLabel": "Meta tuża dan il-mod",
+      "builtInSection": "Modi integrati",
+      "overridden": "Sostitwit",
+      "revertAction": "Erġa' lura għall-default",
+      "revertMessage": "Is-settings default tal-mod integrat jiġu restawrati għal kulħadd f'din l-organizzazzjoni.",
+      "revertTitle": "Erġa' lura għall-default?",
+      "customSection": "Modi personalizzati tal-organizzazzjoni"
     },
     "groups": {
       "create": "Grupp ġdid",

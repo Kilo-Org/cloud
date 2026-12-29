@@ -3901,7 +3901,13 @@
         "mcp": "שימוש ב-MCP",
         "read": "קריאת קבצים"
       },
-      "whenToUseLabel": "מתי להשתמש במצב הזה"
+      "whenToUseLabel": "מתי להשתמש במצב הזה",
+      "builtInSection": "מצבים מובנים",
+      "customSection": "מצבים מותאמים של הארגון",
+      "overridden": "נדרס",
+      "revertAction": "החזר לברירת מחדל",
+      "revertMessage": "ההגדרות המובנות של המצב יוחזרו לברירת המחדל עבור כולם בארגון הזה.",
+      "revertTitle": "להחזיר לברירת מחדל?"
     },
     "groups": {
       "create": "קבוצה חדשה",

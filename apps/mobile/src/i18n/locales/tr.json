@@ -3833,7 +3833,13 @@
         "mcp": "MCP kullan",
         "read": "Dosyaları oku"
       },
-      "whenToUseLabel": "Bu mod ne zaman kullanılmalı"
+      "whenToUseLabel": "Bu mod ne zaman kullanılmalı",
+      "builtInSection": "Yerleşik modlar",
+      "overridden": "Geçersiz kılındı",
+      "revertAction": "Varsayılana döndür",
+      "revertMessage": "Yerleşik modun varsayılan ayarları bu kuruluştaki herkes için geri yüklenir.",
+      "revertTitle": "Varsayılana döndürülsün mü?",
+      "customSection": "Kuruluş özel modları"
     },
     "groups": {
       "create": "Yeni grup",

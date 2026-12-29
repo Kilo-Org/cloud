@@ -3829,7 +3829,13 @@
         "mcp": "Ampiasao ny MCP",
         "read": "Vakio ny rakitra"
       },
-      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity"
+      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity",
+      "builtInSection": "Fomba fiasa tafiditra",
+      "overridden": "Voasolo",
+      "revertAction": "Averina amin'ny mahazatra",
+      "revertMessage": "Averina amin'ny mahazatra ny safidin'ny fomba fiasa tafiditra ho an'ny rehetra ao amin'ity fikambanana ity.",
+      "revertTitle": "Averina amin'ny mahazatra?",
+      "customSection": "Fomba fiasa manokana an'ny fikambanana"
     },
     "groups": {
       "create": "Vondrona vaovao",

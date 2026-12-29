@@ -3897,7 +3897,13 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj način rada"
+      "whenToUseLabel": "Kada koristiti ovaj način rada",
+      "builtInSection": "Ugrađeni načini rada",
+      "overridden": "Nadjačano",
+      "revertAction": "Vrati na zadano",
+      "revertMessage": "Zadane postavke ugrađenog načina rada vraćaju se svima u ovoj organizaciji.",
+      "revertTitle": "Vratiti na zadano?",
+      "customSection": "Prilagođeni načini rada organizacije"
     },
     "groups": {
       "create": "Nova grupa",

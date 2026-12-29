@@ -3829,7 +3829,13 @@
         "mcp": "MCP ተጠቀም",
         "read": "ፋይሎችን አንብብ"
       },
-      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት"
+      "whenToUseLabel": "ይህን ሁነታ መቼ መጠቀም እንዳለበት",
+      "builtInSection": "አብሮ የተሰሩ ሁነታዎች",
+      "overridden": "ተሻርቷል",
+      "revertAction": "ወደ ነባሪ መመለስ",
+      "revertMessage": "የአብሮ የተሰራው ሁነታ ነባሪ ቅንብሮች በዚህ ድርጅት ውስጥ ላሉ ሁሉ ይመለሳሉ።",
+      "revertTitle": "ወደ ነባሪ መመለስ?",
+      "customSection": "የድርጅት ብጁ ሁነታዎች"
     },
     "groups": {
       "create": "አዲስ ቡድን",

@@ -3829,7 +3829,13 @@
         "mcp": "Nota MCP",
         "read": "Lesa skrár"
       },
-      "whenToUseLabel": "Hvenær á að nota þennan ham"
+      "whenToUseLabel": "Hvenær á að nota þennan ham",
+      "builtInSection": "Innbyggðir hamir",
+      "overridden": "Yfirskrifað",
+      "revertAction": "Endurstilla í sjálfgefið",
+      "revertMessage": "Sjálfgefnar stillingar innbyggða hamsins eru endurstilltar fyrir alla í þessu félagi.",
+      "revertTitle": "Endurstilla í sjálfgefið?",
+      "customSection": "Sérsniðnir hamir félagsins"
     },
     "groups": {
       "create": "Nýr hópur",

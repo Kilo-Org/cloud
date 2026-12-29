@@ -3768,7 +3768,13 @@
         "mcp": "Gunakan MCP",
         "read": "Baca fail"
       },
-      "whenToUseLabel": "Bila hendak menggunakan mod ini"
+      "whenToUseLabel": "Bila hendak menggunakan mod ini",
+      "builtInSection": "Mod terbina dalam",
+      "overridden": "Ditindih",
+      "revertAction": "Kembalikan kepada lalai",
+      "revertMessage": "Tetapan lalai mod terbina dalam dipulihkan untuk semua orang dalam organisasi ini.",
+      "revertTitle": "Kembalikan kepada lalai?",
+      "customSection": "Mod tersuai organisasi"
     },
     "groups": {
       "create": "Kumpulan baharu",

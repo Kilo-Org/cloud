@@ -5,6 +5,10 @@ import { View } from 'react-native';
 import { Plus, SlidersHorizontal } from '@/components/ui/icons';
 
 import { EmptyState } from '@/components/empty-state';
+import {
+  type BuiltInOrganizationModeRow,
+  partitionOrganizationModes,
+} from '@/components/organization/default-modes';
 import { type OrgMode } from '@/components/organization/org-mode-form-model';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
@@ -15,6 +19,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { Card } from '@/components/ui/card';
 import { IconButton } from '@/components/ui/icon-button';
 import { RowGroup } from '@/components/ui/row-group';
+import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useOrgModes } from '@/lib/hooks/use-org-modes-queries';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
@@ -24,6 +29,11 @@ import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 const MODE_FORM_PATH = '/(app)/(tabs)/(3_profile)/organization/mode-form' as const;
 
+type OrganizationModesFormTarget = Readonly<{
+  modeId?: string;
+  defaultSlug?: string;
+}>;
+
 function sortModes(modes: readonly OrgMode[], language: string): readonly OrgMode[] {
   // eslint-disable-next-line unicorn/no-array-sort -- toSorted() is not available in Hermes
   return [...modes].sort((a, b) =>
@@ -31,7 +41,8 @@ function sortModes(modes: readonly OrgMode[], language: string): readonly OrgMod
   );
 }
 
-function ModesSkeleton() {
+/** The loaded geometry the modes list paints while its query settles. */
+export function OrganizationModesSkeleton() {
   return (
     <Card>
       <Skeleton className="h-4 w-40 rounded bg-muted-soft" />
@@ -40,14 +51,100 @@ function ModesSkeleton() {
   );
 }
 
+type OrganizationModesSectionsProps = Readonly<{
+  builtInModes: readonly BuiltInOrganizationModeRow[];
+  customModes: readonly OrgMode[];
+  language: string;
+  onOpenMode: (target: OrganizationModesFormTarget) => void;
+}>;
+
+/**
+ * The modes list's two sections: the built-in modes (with stored overrides
+ * merged in and marked) above any custom modes. Built-ins always paint; the
+ * empty state belongs only to the Custom modes section.
+ */
+export function OrganizationModesSections({
+  builtInModes,
+  customModes,
+  language,
+  onOpenMode,
+}: OrganizationModesSectionsProps) {
+  const { t } = useTranslation();
+  const overriddenLabel = t('organization.modes.overridden');
+  const sortedCustom = sortModes(customModes, language);
+
+  return (
+    <>
+      <Section label={t('organization.modes.builtInSection')}>
+        <RowGroup>
+          {builtInModes.map(mode => {
+            const label = [mode.name, mode.slug].join(', ');
+            return (
+              <OrgRecordRow
+                key={`default-${mode.slug}`}
+                title={mode.name}
+                meta={mode.slug}
+                description={mode.description}
+                badge={mode.override === undefined ? undefined : overriddenLabel}
+                // The slug is the row's unique fact; an overridden built-in
+                // also announces its status so a reader hears it before opening.
+                accessibilityLabel={
+                  mode.override === undefined ? label : [label, overriddenLabel].join(', ')
+                }
+                onPress={() => {
+                  if (mode.override === undefined) {
+                    onOpenMode({ defaultSlug: mode.slug });
+                    return;
+                  }
+                  onOpenMode({ modeId: mode.override.id });
+                }}
+              />
+            );
+          })}
+        </RowGroup>
+      </Section>
+      <Section label={t('organization.modes.customSection')}>
+        {sortedCustom.length === 0 ? (
+          <EmptyState
+            align="start"
+            placement="top"
+            icon={SlidersHorizontal}
+            title={t('organization.modes.emptyTitle')}
+            description={t('organization.modes.emptyDescription')}
+          />
+        ) : (
+          <RowGroup>
+            {sortedCustom.map(mode => (
+              <OrgRecordRow
+                key={mode.id}
+                title={mode.name}
+                meta={mode.slug}
+                description={mode.config.description}
+                // Names can repeat; the slug is the row's unique fact, so a
+                // reader hears it too instead of two identical rows.
+                accessibilityLabel={[mode.name, mode.slug].join(', ')}
+                onPress={() => {
+                  onOpenMode({ modeId: mode.id });
+                }}
+              />
+            ))}
+          </RowGroup>
+        )}
+      </Section>
+    </>
+  );
+}
+
 /**
  * The organization's custom modes.
  *
  * The web page lists the built-in modes with the organization's overrides beside
- * them and opens one form per mode. This screen lists the modes the organization
- * stores — a stored mode whose slug matches a built-in one replaces that built-in
- * mode — and opens that same form. The list carries no role gate because the page
- * has none: every member reads it, and the server decides whether a write lands.
+ * them and opens one form per mode. This screen renders the same built-in modes
+ * merged with the organization's stored overrides — a stored mode whose slug
+ * matches a built-in one replaces that built-in entry and is marked Overridden
+ * — and keeps every other stored mode under Custom modes. The list carries no
+ * role gate because the page has none: every member reads it, and the server
+ * decides whether a write lands.
  */
 export function OrganizationModesScreen() {
   const router = useRouter();
@@ -56,10 +153,10 @@ export function OrganizationModesScreen() {
   const { organizationId, org, isResolving } = useOrgBoundary();
   const modesQuery = useOrgModes(organizationId);
 
-  const openModeForm = (modeId?: string) => {
+  const openModeForm = (target: OrganizationModesFormTarget = {}) => {
     router.push({
       pathname: MODE_FORM_PATH,
-      params: modeId === undefined ? {} : { modeId },
+      params: target,
     });
   };
 
@@ -69,13 +166,13 @@ export function OrganizationModesScreen() {
 
   const modes = modesQuery.data?.modes ?? [];
   const errorView = modesQuery.isError ? selectOrgListErrorView(modesQuery.error) : null;
-  // An empty or failed list is the whole surface; the header's "+" is its one
-  // create control, so the state carries no button of its own.
-  const wholeSurface = errorView !== null || (!modesQuery.isPending && modes.length === 0);
+  // Error is the whole surface; the loading skeleton, the built-in rows and the
+  // custom section keep the scroller because built-in modes always render.
+  const wholeSurface = errorView !== null;
 
   let body: ReactNode = null;
   if (modesQuery.isPending) {
-    body = <ModesSkeleton />;
+    body = <OrganizationModesSkeleton />;
   } else if (errorView) {
     body = (
       <QueryError
@@ -84,33 +181,15 @@ export function OrganizationModesScreen() {
         isRetrying={modesQuery.isFetching}
       />
     );
-  } else if (modes.length === 0) {
-    body = (
-      <EmptyState
-        icon={SlidersHorizontal}
-        title={t('organization.modes.emptyTitle')}
-        description={t('organization.modes.emptyDescription')}
-      />
-    );
   } else {
-    const sorted = sortModes(modes, i18n.language);
+    const { builtInModes, customModes } = partitionOrganizationModes(modes);
     body = (
-      <RowGroup>
-        {sorted.map(mode => (
-          <OrgRecordRow
-            key={mode.id}
-            title={mode.name}
-            meta={mode.slug}
-            description={mode.config.description}
-            // Names can repeat; the slug is the row's unique fact, so a reader
-            // hears it too instead of two identical rows.
-            accessibilityLabel={[mode.name, mode.slug].join(', ')}
-            onPress={() => {
-              openModeForm(mode.id);
-            }}
-          />
-        ))}
-      </RowGroup>
+      <OrganizationModesSections
+        builtInModes={builtInModes}
+        customModes={customModes}
+        language={i18n.language}
+        onOpenMode={openModeForm}
+      />
     );
   }
 

@@ -3774,7 +3774,13 @@
         "mcp": "Gunakan MCP",
         "read": "Baca file"
       },
-      "whenToUseLabel": "Kapan menggunakan mode ini"
+      "whenToUseLabel": "Kapan menggunakan mode ini",
+      "builtInSection": "Mode bawaan",
+      "overridden": "Ditimpa",
+      "revertAction": "Kembalikan ke default",
+      "revertMessage": "Pengaturan default mode bawaan akan dipulihkan untuk semua orang di organisasi ini.",
+      "revertTitle": "Kembalikan ke default?",
+      "customSection": "Mode khusus organisasi"
     },
     "groups": {
       "create": "Grup baru",

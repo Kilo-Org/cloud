@@ -3770,7 +3770,13 @@
         "mcp": "使用 MCP",
         "read": "读取文件"
       },
-      "whenToUseLabel": "何时使用此模式"
+      "whenToUseLabel": "何时使用此模式",
+      "builtInSection": "内置模式",
+      "overridden": "已覆盖",
+      "revertAction": "恢复默认",
+      "revertMessage": "该内置模式的默认设置将为此组织中的所有成员恢复。",
+      "revertTitle": "恢复默认？",
+      "customSection": "组织自定义模式"
     },
     "groups": {
       "create": "新建群组",

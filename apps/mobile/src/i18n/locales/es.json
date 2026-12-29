@@ -3901,7 +3901,13 @@
         "mcp": "Usar MCP",
         "read": "Leer archivos"
       },
-      "whenToUseLabel": "Cuándo usar este modo"
+      "whenToUseLabel": "Cuándo usar este modo",
+      "builtInSection": "Modos integrados",
+      "overridden": "Sobrescrito",
+      "revertAction": "Volver al predeterminado",
+      "revertMessage": "Los ajustes predeterminados del modo integrado se restablecen para todos en esta organización.",
+      "revertTitle": "¿Volver al predeterminado?",
+      "customSection": "Modos personalizados de la organización"
     },
     "groups": {
       "create": "Nuevo grupo",

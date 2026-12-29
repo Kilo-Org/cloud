@@ -3965,7 +3965,13 @@
         "mcp": "Používat MCP",
         "read": "Číst soubory"
       },
-      "whenToUseLabel": "Kdy tento režim použít"
+      "whenToUseLabel": "Kdy tento režim použít",
+      "builtInSection": "Vestavěné režimy",
+      "overridden": "Přepsáno",
+      "revertAction": "Obnovit výchozí",
+      "revertMessage": "Výchozí nastavení vestavěného režimu jsou obnovena pro všechny v této organizaci.",
+      "revertTitle": "Obnovit výchozí?",
+      "customSection": "Vlastní režimy organizace"
     },
     "groups": {
       "create": "Nová skupina",

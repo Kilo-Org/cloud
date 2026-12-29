@@ -3829,7 +3829,13 @@
         "mcp": "Brug MCP",
         "read": "Læs filer"
       },
-      "whenToUseLabel": "Hvornår skal denne tilstand bruges"
+      "whenToUseLabel": "Hvornår skal denne tilstand bruges",
+      "builtInSection": "Indbyggede tilstande",
+      "overridden": "Tilsidesat",
+      "revertAction": "Gendan standard",
+      "revertMessage": "Den indbyggede tilstands standardindstillinger gendannes for alle i denne organisation.",
+      "revertTitle": "Gendan standard?",
+      "customSection": "Organisationens brugerdefinerede tilstande"
     },
     "groups": {
       "create": "Ny gruppe",

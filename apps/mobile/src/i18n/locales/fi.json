@@ -3829,7 +3829,13 @@
         "mcp": "Käytä MCP:tä",
         "read": "Lue tiedostoja"
       },
-      "whenToUseLabel": "Milloin tätä tilaa käytetään"
+      "whenToUseLabel": "Milloin tätä tilaa käytetään",
+      "builtInSection": "Sisäänrakennetut tilat",
+      "overridden": "Ohitettu",
+      "revertAction": "Palauta oletus",
+      "revertMessage": "Sisäänrakennetun tilan oletusasetukset palautetaan kaikille tämän organisaation käyttäjille.",
+      "revertTitle": "Palautetaanko oletus?",
+      "customSection": "Organisaation mukautetut tilat"
     },
     "groups": {
       "create": "Uusi ryhmä",

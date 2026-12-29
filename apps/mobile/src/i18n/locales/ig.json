@@ -3772,7 +3772,13 @@
         "mcp": "Jiri MCP",
         "read": "Gụọ faịlụ"
       },
-      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a"
+      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a",
+      "builtInSection": "Ọnọdụ ndị arụnyere n'ime",
+      "customSection": "Ọnọdụ ahaziri ahazi nke òtù",
+      "overridden": "Edochiewo ya",
+      "revertAction": "Weghachite na ndabara",
+      "revertMessage": "A na-eweghachite ntọala ndabara nke ọnọdụ arụnyere n'ime maka onye ọ bụla nọ n'òtù a.",
+      "revertTitle": "Weghachite na ndabara?"
     },
     "groups": {
       "create": "Ìgwè ọhụrụ",

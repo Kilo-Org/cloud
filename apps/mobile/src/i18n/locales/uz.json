@@ -3829,7 +3829,13 @@
         "mcp": "MCPdan foydalanish",
         "read": "Fayllarni o‘qish"
       },
-      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak"
+      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak",
+      "builtInSection": "O'rnatilgan rejimlar",
+      "overridden": "O'zgartirilgan",
+      "revertAction": "Standart holatga qaytarish",
+      "revertMessage": "Ushbu tashkilotdagi barcha foydalanuvchilar uchun o'rnatilgan rejimning standart sozlamalari tiklanadi.",
+      "revertTitle": "Standart holatga qaytarilsinmi?",
+      "customSection": "Tashkilot maxsus rejimlari"
     },
     "groups": {
       "create": "Yangi guruh",

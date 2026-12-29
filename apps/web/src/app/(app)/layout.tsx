@@ -6,7 +6,7 @@ import { Sidebar, SidebarProvider, SidebarInset } from '@/components/ui/sidebar'
 import { RoleTestingProvider } from '@/contexts/RoleTestingContext';
 import { PageTitleProvider } from '@/contexts/PageTitleContext';
 import { EventServiceProvider } from '@/contexts/EventServiceContext';
-import { AdminOmnibox } from '@/components/admin-omnibox';
+import { AdminOmnibox } from '@/components/admin-omnibox/AdminOmnibox';
 import { AppShellSkipLink } from '@/components/AppShellSkipLink';
 import { PrefetchedOrganizations } from './components/PrefetchedOrganizations';
 import { PlatformPresenceMount } from './components/PlatformPresenceMount';

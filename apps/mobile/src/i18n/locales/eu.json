@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Eskatu erakundearen jabe edo administratzaile bati aldatu ezin duzun konexio bat alda dezan.",
     "managedByOwnerOrBilling": "Eskatu erakundearen jabe edo fakturazio-kudeatzaile bati aldatu ezin duzun konexio bat alda dezan.",
     "managedByOwnerAdminOrBilling": "Eskatu erakundearen jabe, administratzaile edo fakturazio-kudeatzaile bati aldatu ezin duzun konexio bat alda dezan.",
-    "connectFailed": "Ezin izan da konexio-orria ireki"
+    "connectFailed": "Ezin izan da konexio-orria ireki",
+    "githubIdentityConnectedTitle": "Identitatea konektatuta",
+    "githubIdentityConnectedDescription": "Zure GitHub identitatea konektatuta dago. Biltegietarako sarbidea bereizita kudeatzen da.",
+    "githubIdentityReconnectTitle": "Konektatu identitatea berriro",
+    "githubIdentityReconnectDescription": "Konektatu berriro zure GitHub identitatea Cloud Agent-ek zure izenean jardun dezan. Biltegietarako sarbidea bereizita kudeatzen da.",
+    "githubIdentityReconnectAction": "Konektatu berriro",
+    "githubIdentityErrorTitle": "Ezin izan da GitHub identitatea kargatu",
+    "githubIdentityErrorDescription": "Egiaztatu zure konexioa eta saiatu berriro GitHub identitatea kargatzen."
   },
   "invoices": {
     "personalEmptyDescription": "Zure erosketen fakturak hemen agertzen dira fakturatzen zaizunean. App Store-ko eta Google Play-ko ordainagiriak Kredituen historian daude.",

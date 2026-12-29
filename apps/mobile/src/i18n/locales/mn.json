@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Өөрчилж чадахгүй байгаа холболтоо өөрчлөхийг байгууллагын эзэмшигч эсвэл админаас хүснэ үү.",
     "managedByOwnerOrBilling": "Өөрчилж чадахгүй байгаа холболтоо өөрчлөхийг байгууллагын эзэмшигч эсвэл төлбөрийн менежерээс хүснэ үү.",
     "managedByOwnerAdminOrBilling": "Өөрчилж чадахгүй байгаа холболтоо өөрчлөхийг байгууллагын эзэмшигч, админ эсвэл төлбөрийн менежерээс хүснэ үү.",
-    "connectFailed": "Холболтын хуудсыг нээж чадсангүй"
+    "connectFailed": "Холболтын хуудсыг нээж чадсангүй",
+    "githubIdentityConnectedTitle": "Таних мэдээлэл холбогдсон",
+    "githubIdentityConnectedDescription": "Таны GitHub таних мэдээлэл холбогдсон байна. Репозиторийн хандалтыг тусад нь удирддаг.",
+    "githubIdentityReconnectTitle": "Таних мэдээллийг дахин холбох",
+    "githubIdentityReconnectDescription": "Cloud Agent таны нэрийн өмнөөс ажиллахын тулд GitHub таних мэдээллээ дахин холбоно уу. Репозиторийн хандалтыг тусад нь удирддаг.",
+    "githubIdentityReconnectAction": "Дахин холбох",
+    "githubIdentityErrorTitle": "GitHub таних мэдээллийг ачаалж чадсангүй",
+    "githubIdentityErrorDescription": "Холболтоо шалгаад GitHub-ийн таних мэдээллийг дахин ачаалж үзнэ үү."
   },
   "invoices": {
     "personalEmptyDescription": "Төлбөр нэхэмжлэгдсэний дараа өөрийн худалдан авалтын нэхэмжлэхүүд энд харагдана. App Store-ын болон Google Play-н баримт Кредитийн түүхэд байна.",

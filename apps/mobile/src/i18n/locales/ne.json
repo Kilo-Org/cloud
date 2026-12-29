@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "तपाईंले परिवर्तन गर्न नसक्ने जडान परिवर्तन गर्न संस्थाका मालिक वा प्रशासकलाई अनुरोध गर्नुहोस्।",
     "managedByOwnerOrBilling": "तपाईंले परिवर्तन गर्न नसक्ने जडान परिवर्तन गर्न संस्थाका मालिक वा बिलिङ व्यवस्थापकलाई अनुरोध गर्नुहोस्।",
     "managedByOwnerAdminOrBilling": "तपाईंले परिवर्तन गर्न नसक्ने जडान परिवर्तन गर्न संस्थाका मालिक, प्रशासक वा बिलिङ व्यवस्थापकलाई अनुरोध गर्नुहोस्।",
-    "connectFailed": "जडान पृष्ठ खोल्न सकिएन"
+    "connectFailed": "जडान पृष्ठ खोल्न सकिएन",
+    "githubIdentityConnectedTitle": "पहिचान जोडियो",
+    "githubIdentityConnectedDescription": "तपाईंको GitHub पहिचान जोडिएको छ। रिपोजिटरी पहुँच छुट्टै व्यवस्थापन गरिन्छ।",
+    "githubIdentityReconnectTitle": "पहिचान पुनः जोड्नुहोस्",
+    "githubIdentityReconnectDescription": "Cloud Agent लाई तपाईंको रूपमा काम गर्न दिन आफ्नो GitHub पहिचान पुनः जोड्नुहोस्। रिपोजिटरी पहुँच छुट्टै व्यवस्थापन गरिन्छ।",
+    "githubIdentityReconnectAction": "पुनः जोड्नुहोस्",
+    "githubIdentityErrorTitle": "GitHub पहिचान लोड गर्न सकिएन",
+    "githubIdentityErrorDescription": "आफ्नो जडान जाँच गर्नुहोस् र आफ्नो GitHub पहिचान पुनः लोड गर्न प्रयास गर्नुहोस्।"
   },
   "invoices": {
     "personalEmptyDescription": "तपाईंलाई बिल गरिएपछि तपाईंका आफ्नै खरिदहरूका इनभ्वाइस यहाँ देखिन्छन्। App Store र Google Play बाट रसिदहरू क्रेडिट इतिहासमा छन्।",

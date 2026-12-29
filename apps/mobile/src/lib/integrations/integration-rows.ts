@@ -12,6 +12,45 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type IntegrationSetupStatus =
   RouterOutputs['platformIntegrations']['listSetupStatus'][number];
 export type IntegrationGitHubConnection = RouterOutputs['githubApps']['listIntegrations'][number];
+type IntegrationGitHubAuthorization = RouterOutputs['githubApps']['getUserAuthorization'];
+
+export type GitHubIdentityStatus = 'connected' | 'revoked';
+
+/**
+ * The personal GitHub identity state the hub shows. The server reports a
+ * connected identity separately from the GitHub App installation; a revoked
+ * credential, a refused grant, or a pre-generation connection all require the
+ * reader to reconnect before the identity can act again.
+ */
+export function resolveGitHubIdentityStatus(
+  authorization:
+    | Pick<
+        IntegrationGitHubAuthorization,
+        'connected' | 'revoked' | 'grantReconnectRequired' | 'reconnectRequired'
+      >
+    | null
+    | undefined
+): GitHubIdentityStatus | undefined {
+  if (!authorization) {
+    return undefined;
+  }
+  if (
+    authorization.connected &&
+    !authorization.revoked &&
+    !authorization.grantReconnectRequired &&
+    !authorization.reconnectRequired
+  ) {
+    return 'connected';
+  }
+  if (
+    authorization.revoked ||
+    (authorization.connected &&
+      (authorization.grantReconnectRequired || authorization.reconnectRequired))
+  ) {
+    return 'revoked';
+  }
+  return undefined;
+}
 
 export type IntegrationRow = {
   provider: IntegrationProvider;

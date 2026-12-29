@@ -5013,7 +5013,14 @@
     "managedByOwnerOrAdmin": "変更できない接続については、組織のオーナー、または管理者に変更を依頼してください。",
     "managedByOwnerOrBilling": "変更できない接続については、組織のオーナー、または請求管理者に変更を依頼してください。",
     "managedByOwnerAdminOrBilling": "変更できない接続については、組織のオーナー、管理者、または請求管理者に変更を依頼してください。",
-    "connectFailed": "接続ページを開けませんでした"
+    "connectFailed": "接続ページを開けませんでした",
+    "githubIdentityConnectedTitle": "ID が接続済みです",
+    "githubIdentityConnectedDescription": "GitHub ID が接続されています。リポジトリへのアクセスは別途管理されます。",
+    "githubIdentityReconnectTitle": "ID を再接続",
+    "githubIdentityReconnectDescription": "GitHub ID を再接続して、Cloud Agent があなたとして操作できるようにします。リポジトリへのアクセスは別途管理されます。",
+    "githubIdentityReconnectAction": "再接続",
+    "githubIdentityErrorTitle": "GitHub ID を読み込めませんでした",
+    "githubIdentityErrorDescription": "接続を確認して、GitHub ID の読み込みを再試行してください。"
   },
   "invoices": {
     "personalEmptyDescription": "ご自身の購入に対する請求書は、請求が発生するとここに表示されます。App Store と Google Play の領収書はクレジット履歴にあります。",

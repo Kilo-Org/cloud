@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "ଆପଣ ଯେଉଁ ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିପାରିବେ ନାହିଁ, ସେହି ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିବାକୁ ଜଣେ ସଂସ୍ଥା ମାଲିକ କିମ୍ବା ପ୍ରଶାସକଙ୍କୁ କୁହନ୍ତୁ।",
     "managedByOwnerOrBilling": "ଆପଣ ଯେଉଁ ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିପାରିବେ ନାହିଁ, ସେହି ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିବାକୁ ଜଣେ ସଂସ୍ଥା ମାଲିକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକଙ୍କୁ କୁହନ୍ତୁ।",
     "managedByOwnerAdminOrBilling": "ଆପଣ ଯେଉଁ ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିପାରିବେ ନାହିଁ, ସେହି ସଂଯୋଗ ପରିବର୍ତ୍ତନ କରିବାକୁ ଜଣେ ସଂସ୍ଥା ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକଙ୍କୁ କୁହନ୍ତୁ।",
-    "connectFailed": "ସଂଯୋଗ ପୃଷ୍ଠା ଖୋଲିହେଲା ନାହିଁ"
+    "connectFailed": "ସଂଯୋଗ ପୃଷ୍ଠା ଖୋଲିହେଲା ନାହିଁ",
+    "githubIdentityConnectedTitle": "ପରିଚୟ ସଂଯୁକ୍ତ",
+    "githubIdentityConnectedDescription": "ଆପଣଙ୍କ GitHub ପରିଚୟ ସଂଯୁକ୍ତ ଅଛି। ରେପୋଜିଟୋରୀ ପ୍ରବେଶ ଅଲଗା ଭାବରେ ପରିଚାଳିତ ହୋଇଥାଏ।",
+    "githubIdentityReconnectTitle": "ପରିଚୟ ପୁଣି ସଂଯୋଗ କରନ୍ତୁ",
+    "githubIdentityReconnectDescription": "Cloud Agent ଆପଣଙ୍କ ଭାବରେ କାର୍ଯ୍ୟ କରିପାରିବା ପାଇଁ ଆପଣଙ୍କ GitHub ପରିଚୟ ପୁଣି ସଂଯୋଗ କରନ୍ତୁ। ରେପୋଜିଟୋରୀ ପ୍ରବେଶ ଅଲଗା ଭାବରେ ପରିଚାଳିତ ହୋଇଥାଏ।",
+    "githubIdentityReconnectAction": "ପୁଣି ସଂଯୋଗ କରନ୍ତୁ",
+    "githubIdentityErrorTitle": "GitHub ପରିଚୟ ଲୋଡ୍ କରିହେଲା ନାହିଁ",
+    "githubIdentityErrorDescription": "ଆପଣଙ୍କ ସଂଯୋଗ ଯାଞ୍ଚ କରନ୍ତୁ ଏବଂ ଆପଣଙ୍କ GitHub ପରିଚୟ ଲୋଡ୍ କରିବାକୁ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
   },
   "invoices": {
     "personalEmptyDescription": "ଆପଣଙ୍କୁ ବିଲ୍ କରାଗଲା ପରେ ଆପଣଙ୍କ ନିଜ କ୍ରୟର ଇନଭଏସ୍ ଏଠାରେ ଦେଖାଯାଏ। App Storeରୁ ରସିଦ ଏବଂ Google Playରୁ ରସିଦ କ୍ରେଡିଟ୍ ଇତିହାସରେ ଅଛି।",

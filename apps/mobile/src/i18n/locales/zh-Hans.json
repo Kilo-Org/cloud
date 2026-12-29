@@ -5012,7 +5012,14 @@
     "managedByOwnerOrAdmin": "请让组织所有者或管理员更改你无法更改的连接。",
     "managedByOwnerOrBilling": "请让组织所有者或账单管理员更改你无法更改的连接。",
     "managedByOwnerAdminOrBilling": "请让组织所有者、管理员或账单管理员更改你无法更改的连接。",
-    "connectFailed": "无法打开连接页面"
+    "connectFailed": "无法打开连接页面",
+    "githubIdentityConnectedTitle": "身份已连接",
+    "githubIdentityConnectedDescription": "你的 GitHub 身份已连接。仓库访问权限单独管理。",
+    "githubIdentityReconnectTitle": "重新连接身份",
+    "githubIdentityReconnectDescription": "重新连接你的 GitHub 身份，以便 Cloud Agent 代表你执行操作。仓库访问权限单独管理。",
+    "githubIdentityReconnectAction": "重新连接",
+    "githubIdentityErrorTitle": "无法加载 GitHub 身份",
+    "githubIdentityErrorDescription": "请检查你的连接并重试加载你的 GitHub 身份。"
   },
   "invoices": {
     "personalEmptyDescription": "产生扣费后，你个人购买的发票显示在这里。App Store 和 Google Play 的收据位于积分记录。",

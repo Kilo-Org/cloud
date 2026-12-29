@@ -38,6 +38,19 @@ const state = vi.hoisted(() => ({
   },
   githubConnections: { data: [] as unknown[] | undefined, isPending: false },
   bitbucket: { data: undefined as { integrationId: string | null } | undefined, isPending: false },
+  githubIdentity: {
+    data: undefined as
+      | {
+          connected: boolean;
+          revoked: boolean;
+          grantReconnectRequired: boolean;
+          reconnectRequired: boolean;
+        }
+      | undefined,
+    isError: false,
+    isFetching: false,
+  },
+  reconnectPending: false,
   role: undefined as string | undefined,
   orgResolved: true,
   orgs: [] as { organizationId: string; organizationName?: string; role?: string }[],
@@ -52,6 +65,13 @@ const calls = vi.hoisted(() => ({
   handoff: vi.fn<(target: unknown) => void>(),
   push: vi.fn<(href: unknown) => void>(),
   bitbucketRefetch: vi.fn<() => void>(),
+  identityRefetch: vi.fn<() => void>(),
+  reconnect: vi.fn<() => void>(),
+}));
+
+const hookParams = vi.hoisted(() => ({
+  connectReturned: undefined as (() => Promise<void>) | undefined,
+  reconnectReturned: undefined as (() => Promise<void>) | undefined,
 }));
 
 function statusState(overrides: Partial<typeof state.statuses> = {}): typeof state.statuses {
@@ -68,12 +88,23 @@ function statusState(overrides: Partial<typeof state.statuses> = {}): typeof sta
 vi.mock('@/lib/hooks/use-integrations', () => ({
   useIntegrationStatuses: () => ({ ...state.statuses, refetch: calls.refetch }),
   useGitHubConnections: () => ({ ...state.githubConnections, refetch: calls.refetch }),
+  useGitHubIdentityAuthorization: () => ({
+    ...state.githubIdentity,
+    refetch: calls.identityRefetch,
+  }),
   useDisconnectIntegration: () => ({
     mutate: calls.disconnect,
     isPending: false,
     variables: undefined,
   }),
-  useIntegrationConnect: () => ({ pendingProvider: null, connect: calls.connect }),
+  useIntegrationConnect: (params: { onReturned: () => Promise<void> }) => {
+    hookParams.connectReturned = params.onReturned;
+    return { pendingProvider: null, connect: calls.connect };
+  },
+  useReconnectGitHubIdentity: (params: { onReturned: () => Promise<void> }) => {
+    hookParams.reconnectReturned = params.onReturned;
+    return { reconnecting: state.reconnectPending, reconnect: calls.reconnect };
+  },
 }));
 
 vi.mock('@/lib/hooks/use-bitbucket', () => ({
@@ -222,6 +253,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitCommit: 'GitCommit',
   GitMerge: 'GitMerge',
   MessageSquare: 'MessageSquare',
+  UserRound: 'UserRound',
 }));
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('react-native', () => ({
@@ -320,9 +352,13 @@ beforeEach(() => {
   state.statuses = statusState();
   state.githubConnections = { data: [], isPending: false };
   state.bitbucket = { data: undefined, isPending: false };
+  state.githubIdentity = { data: undefined, isError: false, isFetching: false };
+  state.reconnectPending = false;
   state.role = undefined;
   state.orgResolved = true;
   state.permissionDenied = false;
+  hookParams.connectReturned = undefined;
+  hookParams.reconnectReturned = undefined;
   for (const spy of Object.values(calls)) {
     spy.mockClear();
   }
@@ -724,6 +760,117 @@ describe('IntegrationsScreen', () => {
     const renderer = mount('org-unresolved');
     expect(findOne(renderer.root, 'OrganizationBoundaryMock')[0]?.props.title).toBe('Integrations');
     expect(findOne(renderer.root, 'RowMock')).toHaveLength(0);
+  });
+
+  it('shows a connected personal GitHub identity beside the installation row', () => {
+    state.githubIdentity.data = {
+      connected: true,
+      revoked: false,
+      grantReconnectRequired: false,
+      reconnectRequired: false,
+    };
+    const root = mount().root;
+
+    const identity = rowTitled(root, 'Identity connected');
+    expect(identity.props.subtitle).toBe(i18n.t('integrations.githubIdentityConnectedDescription'));
+    expect(actionOf(identity)).toBeNull();
+    expect(rowTitled(root, 'GitHub')).toBeDefined();
+  });
+
+  it('offers the reconnect action for a revoked personal GitHub identity', async () => {
+    state.githubIdentity.data = {
+      connected: true,
+      revoked: true,
+      grantReconnectRequired: false,
+      reconnectRequired: false,
+    };
+    const root = mount().root;
+
+    const identity = rowTitled(root, 'Reconnect identity');
+    const reconnect = actionOf(identity);
+    expect(reconnect?.props.accessibilityLabel).toBe('GitHub, Reconnect identity');
+    press(reconnect);
+    expect(calls.reconnect).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      await hookParams.reconnectReturned?.();
+    });
+    expect(calls.identityRefetch).toHaveBeenCalledOnce();
+    expect(calls.refetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the integration list usable when the identity read fails and retries it', () => {
+    state.githubIdentity = { data: undefined, isError: true, isFetching: false };
+    const root = mount().root;
+
+    const identity = rowTitled(root, 'Could not load GitHub identity');
+    const retry = actionOf(identity);
+    expect(retry?.props.accessibilityLabel).toBe('GitHub, Retry');
+    press(retry);
+    expect(calls.identityRefetch).toHaveBeenCalledOnce();
+    expect(rowTitled(root, 'GitHub')).toBeDefined();
+    expect(rowTitled(root, 'Slack')).toBeDefined();
+  });
+
+  it('renders no identity row for a never-connected personal account', () => {
+    state.githubIdentity.data = {
+      connected: false,
+      revoked: false,
+      grantReconnectRequired: false,
+      reconnectRequired: false,
+    };
+    const root = mount().root;
+
+    expect(findOne(root, 'RowMock').some(row => row.props.title === 'Identity connected')).toBe(
+      false
+    );
+    expect(findOne(root, 'RowMock').some(row => row.props.title === 'Reconnect identity')).toBe(
+      false
+    );
+  });
+
+  it.each([
+    {
+      data: {
+        connected: true,
+        revoked: false,
+        grantReconnectRequired: false,
+        reconnectRequired: false,
+      },
+      isError: false,
+    },
+    {
+      data: {
+        connected: true,
+        revoked: true,
+        grantReconnectRequired: false,
+        reconnectRequired: false,
+      },
+      isError: false,
+    },
+    { data: undefined, isError: true },
+  ])(
+    'does not render the personal GitHub identity row in an organization scope',
+    githubIdentity => {
+      state.role = 'owner';
+      state.githubIdentity = { ...githubIdentity, isFetching: false };
+      const root = mount('org-1').root;
+
+      const titles = findOne(root, 'RowMock').map(row => row.props.title);
+      expect(titles).not.toContain('Identity connected');
+      expect(titles).not.toContain('Reconnect identity');
+      expect(titles).not.toContain('Could not load GitHub identity');
+    }
+  );
+
+  it('refreshes the personal identity read when a provider connect returns', async () => {
+    mount();
+
+    await act(async () => {
+      await hookParams.connectReturned?.();
+    });
+    expect(calls.identityRefetch).toHaveBeenCalledOnce();
+    expect(calls.refetch).toHaveBeenCalledTimes(2);
   });
 });
 

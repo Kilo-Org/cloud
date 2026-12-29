@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Biddu eiganda eða stjórnanda stofnunarinnar um að breyta tengingu sem þú getur ekki breytt.",
     "managedByOwnerOrBilling": "Biddu eiganda eða innheimtustjóra stofnunarinnar um að breyta tengingu sem þú getur ekki breytt.",
     "managedByOwnerAdminOrBilling": "Biddu eiganda, stjórnanda eða innheimtustjóra stofnunarinnar um að breyta tengingu sem þú getur ekki breytt.",
-    "connectFailed": "Ekki tókst að opna tengingarsíðuna"
+    "connectFailed": "Ekki tókst að opna tengingarsíðuna",
+    "githubIdentityConnectedTitle": "Auðkenni tengt",
+    "githubIdentityConnectedDescription": "GitHub-auðkennið þitt er tengt. Aðgangur að geymslum er stjórnað sérstaklega.",
+    "githubIdentityReconnectTitle": "Endurtengja auðkenni",
+    "githubIdentityReconnectDescription": "Endurtengdu GitHub-auðkennið þitt svo Cloud Agent geti starfað í þínu nafni. Aðgangur að geymslum er stjórnað sérstaklega.",
+    "githubIdentityReconnectAction": "Endurtengja",
+    "githubIdentityErrorTitle": "Ekki tókst að hlaða inn GitHub-auðkenni",
+    "githubIdentityErrorDescription": "Athugaðu tenginguna þína og reyndu aftur að hlaða inn GitHub-auðkenninu þínu."
   },
   "invoices": {
     "personalEmptyDescription": "Reikningar fyrir þín eigin kaup birtast hér eftir fyrstu greiðslu. Kvittanir frá App Store og Google Play eru í Inneignarferli.",

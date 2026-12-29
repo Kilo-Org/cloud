@@ -5018,7 +5018,14 @@
     "managedByOwnerOrAdmin": "Gwa onye nwe nzukọ ma ọ bụ onye nchịkwa ka ha gbanwee njikọ ị na-enweghị ike ịgbanwe.",
     "managedByOwnerOrBilling": "Gwa onye nwe nzukọ ma ọ bụ onye njikwa ịgba ụgwọ ka ha gbanwee njikọ ị na-enweghị ike ịgbanwe.",
     "managedByOwnerAdminOrBilling": "Gwa onye nwe nzukọ, onye nchịkwa, ma ọ bụ onye njikwa ịgba ụgwọ ka ha gbanwee njikọ ị na-enweghị ike ịgbanwe.",
-    "connectFailed": "Enweghị ike imepe ibe njikọ"
+    "connectFailed": "Enweghị ike imepe ibe njikọ",
+    "githubIdentityConnectedTitle": "Njirimara ejikọrọ",
+    "githubIdentityConnectedDescription": "Ejikọrọ njirimara GitHub gị. A na-ejikwa ohere ịnweta ebe nchekwa iche iche.",
+    "githubIdentityReconnectTitle": "Jikọọ njirimara ọzọ",
+    "githubIdentityReconnectDescription": "Jikọọ njirimara GitHub gị ọzọ ka Cloud Agent nwee ike rụọ ọrụ n'aha gị. A na-ejikwa ohere ịnweta ebe nchekwa iche iche.",
+    "githubIdentityReconnectAction": "Jikọọ ọzọ",
+    "githubIdentityErrorTitle": "Enweghị ike ibudata njirimara GitHub",
+    "githubIdentityErrorDescription": "Lelee njikọ gị ma nwaa ibudata njirimara GitHub gị ọzọ."
   },
   "invoices": {
     "personalEmptyDescription": "Akwụkwọ ụgwọ maka ihe gị onwe gị zụrụ na-apụta ebe a ozugbo a nara gị ụgwọ. Rịsịt sitere na App Store na Rịsịt sitere na Google Play dị na Akụkọ kredit.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "ನೀವು ಬದಲಾಯಿಸಲಾಗದ ಸಂಪರ್ಕವನ್ನು ಬದಲಾಯಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಅಥವಾ ನಿರ್ವಾಹಕರನ್ನು ಕೇಳಿ.",
     "managedByOwnerOrBilling": "ನೀವು ಬದಲಾಯಿಸಲಾಗದ ಸಂಪರ್ಕವನ್ನು ಬದಲಾಯಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರನ್ನು ಕೇಳಿ.",
     "managedByOwnerAdminOrBilling": "ನೀವು ಬದಲಾಯಿಸಲಾಗದ ಸಂಪರ್ಕವನ್ನು ಬದಲಾಯಿಸಲು ಸಂಸ್ಥೆಯ ಮಾಲೀಕರು, ನಿರ್ವಾಹಕರು ಅಥವಾ ಬಿಲ್ಲಿಂಗ್ ವ್ಯವಸ್ಥಾಪಕರನ್ನು ಕೇಳಿ.",
-    "connectFailed": "ಸಂಪರ್ಕ ಪುಟವನ್ನು ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ"
+    "connectFailed": "ಸಂಪರ್ಕ ಪುಟವನ್ನು ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "githubIdentityConnectedTitle": "ಗುರುತು ಸಂಪರ್ಕಿಸಲಾಗಿದೆ",
+    "githubIdentityConnectedDescription": "ನಿಮ್ಮ GitHub ಗುರುತು ಸಂಪರ್ಕಿಸಲಾಗಿದೆ. ರೆಪೊಸಿಟರಿ ಪ್ರವೇಶವನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
+    "githubIdentityReconnectTitle": "ಗುರುತನ್ನು ಮರುಸಂಪರ್ಕಿಸಿ",
+    "githubIdentityReconnectDescription": "Cloud Agent ನಿಮ್ಮಂತೆಯೇ ಕಾರ್ಯನಿರ್ವಹಿಸಲು ನಿಮ್ಮ GitHub ಗುರುತನ್ನು ಮರುಸಂಪರ್ಕಿಸಿ. ರೆಪೊಸಿಟರಿ ಪ್ರವೇಶವನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ನಿರ್ವಹಿಸಲಾಗುತ್ತದೆ.",
+    "githubIdentityReconnectAction": "ಮರುಸಂಪರ್ಕಿಸಿ",
+    "githubIdentityErrorTitle": "GitHub ಗುರುತನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+    "githubIdentityErrorDescription": "ನಿಮ್ಮ ಸಂಪರ್ಕವನ್ನು ಪರಿಶೀಲಿಸಿ ಮತ್ತು ನಿಮ್ಮ GitHub ಗುರುತನ್ನು ಮರುಲೋಡ್ ಮಾಡಲು ಪ್ರಯತ್ನಿಸಿ."
   },
   "invoices": {
     "personalEmptyDescription": "ನಿಮಗೆ ಬಿಲ್ ಮಾಡಿದ ನಂತರ ನಿಮ್ಮ ಸ್ವಂತ ಖರೀದಿಗಳ ಇನ್‌ವಾಯ್ಸ್‌ಗಳು ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತವೆ. App Store ಮತ್ತು Google Play ನಿಂದ ರಸೀದಿಗಳು ಕ್ರೆಡಿಟ್ ಇತಿಹಾಸದಲ್ಲಿವೆ.",

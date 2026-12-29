@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "آپ جو کنکشن تبدیل نہیں کر سکتے، اسے تبدیل کرنے کے لیے تنظیم کے کسی مالک یا منتظم سے کہیں۔",
     "managedByOwnerOrBilling": "آپ جو کنکشن تبدیل نہیں کر سکتے، اسے تبدیل کرنے کے لیے تنظیم کے کسی مالک یا بلنگ مینیجر سے کہیں۔",
     "managedByOwnerAdminOrBilling": "آپ جو کنکشن تبدیل نہیں کر سکتے، اسے تبدیل کرنے کے لیے تنظیم کے کسی مالک، منتظم، یا بلنگ مینیجر سے کہیں۔",
-    "connectFailed": "کنکشن کا صفحہ نہیں کھل سکا"
+    "connectFailed": "کنکشن کا صفحہ نہیں کھل سکا",
+    "githubIdentityConnectedTitle": "شناخت منسلک ہے",
+    "githubIdentityConnectedDescription": "آپ کی GitHub شناخت منسلک ہے۔ ریپوزٹری تک رسائی الگ سے منظم کی جاتی ہے۔",
+    "githubIdentityReconnectTitle": "شناخت دوبارہ منسلک کریں",
+    "githubIdentityReconnectDescription": "اپنی GitHub شناخت دوبارہ منسلک کریں تاکہ Cloud Agent آپ کے طور پر کام کر سکے۔ ریپوزٹری تک رسائی الگ سے منظم کی جاتی ہے۔",
+    "githubIdentityReconnectAction": "دوبارہ منسلک کریں",
+    "githubIdentityErrorTitle": "GitHub شناخت لوڈ نہیں ہو سکی",
+    "githubIdentityErrorDescription": "اپنا کنکشن چیک کریں اور اپنی GitHub شناخت دوبارہ لوڈ کرنے کی کوشش کریں۔"
   },
   "invoices": {
     "personalEmptyDescription": "بل بننے کے بعد آپ کی اپنی خریداریوں کے انوائسز یہاں نظر آتے ہیں۔ App Store اور Google Play کی رسیدیں کریڈٹ کی تاریخچہ میں ہیں۔",

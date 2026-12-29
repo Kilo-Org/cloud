@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Be en ägare eller administratör att ändra en anslutning som du inte kan ändra.",
     "managedByOwnerOrBilling": "Be en ägare eller faktureringsansvarig att ändra en anslutning som du inte kan ändra.",
     "managedByOwnerAdminOrBilling": "Be en ägare, administratör eller faktureringsansvarig att ändra en anslutning som du inte kan ändra.",
-    "connectFailed": "Det gick inte att öppna anslutningssidan"
+    "connectFailed": "Det gick inte att öppna anslutningssidan",
+    "githubIdentityConnectedTitle": "Identiteten är ansluten",
+    "githubIdentityConnectedDescription": "Din GitHub-identitet är ansluten. Åtkomst till repositoryn hanteras separat.",
+    "githubIdentityReconnectTitle": "Återanslut identiteten",
+    "githubIdentityReconnectDescription": "Återanslut din GitHub-identitet så att Cloud Agent kan agera i ditt namn. Åtkomst till repositoryn hanteras separat.",
+    "githubIdentityReconnectAction": "Återanslut",
+    "githubIdentityErrorTitle": "Det gick inte att läsa in GitHub-identiteten",
+    "githubIdentityErrorDescription": "Kontrollera din anslutning och försök läsa in GitHub-identiteten igen."
   },
   "invoices": {
     "personalEmptyDescription": "Fakturor för dina egna köp visas här när du har fakturerats. Kvitton från App Store och Google Play finns i Kredithistorik.",

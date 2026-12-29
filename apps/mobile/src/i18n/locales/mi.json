@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Tonoa tētahi Rangatira, Kaiwhakahaere rānei o te rōpū kia whakarerekē i tētahi hononga kāore e taea e koe te whakarerekē.",
     "managedByOwnerOrBilling": "Tonoa tētahi Rangatira, Kaiwhakahaere utu rānei o te rōpū kia whakarerekē i tētahi hononga kāore e taea e koe te whakarerekē.",
     "managedByOwnerAdminOrBilling": "Tonoa tētahi Rangatira, Kaiwhakahaere, Kaiwhakahaere utu rānei o te rōpū kia whakarerekē i tētahi hononga kāore e taea e koe te whakarerekē.",
-    "connectFailed": "Kāore i taea te huaki i te whārangi hononga"
+    "connectFailed": "Kāore i taea te huaki i te whārangi hononga",
+    "githubIdentityConnectedTitle": "Kua honoa te tuakiri",
+    "githubIdentityConnectedDescription": "Kua honoa tō tuakiri GitHub. Ka whakahaeretia motuhake te urunga ki te pātaka.",
+    "githubIdentityReconnectTitle": "Hono anō i te tuakiri",
+    "githubIdentityReconnectDescription": "Hono anō i tō tuakiri GitHub kia taea ai e Cloud Agent te mahi hei koe. Ka whakahaeretia motuhake te urunga ki te pātaka.",
+    "githubIdentityReconnectAction": "Hono anō",
+    "githubIdentityErrorTitle": "Kāore i taea te uta i te tuakiri GitHub",
+    "githubIdentityErrorDescription": "Tirohia tō hononga ka whakamātau anō ki te uta i tō tuakiri GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "E puta mai ana ki konei ngā pire mō āu ake hoko ina tukuna he pire ki a koe. Kei roto i te Hītori whiwhinga ngā rihīti mai i te App Store me te Rihīti mai i Google Play.",

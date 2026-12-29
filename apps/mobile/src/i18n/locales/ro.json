@@ -5196,7 +5196,14 @@
     "managedByOwnerOrAdmin": "Cere unui proprietar al organizației sau unui administrator să modifice o conexiune pe care nu o poți modifica.",
     "managedByOwnerOrBilling": "Cere unui proprietar al organizației sau unui manager de facturare să modifice o conexiune pe care nu o poți modifica.",
     "managedByOwnerAdminOrBilling": "Cere unui proprietar al organizației, unui administrator sau unui manager de facturare să modifice o conexiune pe care nu o poți modifica.",
-    "connectFailed": "Pagina de conectare nu a putut fi deschisă"
+    "connectFailed": "Pagina de conectare nu a putut fi deschisă",
+    "githubIdentityConnectedTitle": "Identitate conectată",
+    "githubIdentityConnectedDescription": "Identitatea ta GitHub este conectată. Accesul la repository-uri este gestionat separat.",
+    "githubIdentityReconnectTitle": "Reconectează identitatea",
+    "githubIdentityReconnectDescription": "Reconectează-ți identitatea GitHub pentru a permite Cloud Agent să acționeze în numele tău. Accesul la repository-uri este gestionat separat.",
+    "githubIdentityReconnectAction": "Reconectează",
+    "githubIdentityErrorTitle": "Identitatea GitHub nu a putut fi încărcată",
+    "githubIdentityErrorDescription": "Verifică-ți conexiunea și încearcă din nou să încarci identitatea GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Facturile pentru achizițiile tale personale apar aici după prima facturare. Chitanțele din App Store și din Google Play sunt în Istoric credite.",

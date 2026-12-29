@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Dəyişə bilmədiyiniz bir bağlantını dəyişmək üçün təşkilatın sahibinə və ya inzibatçıya müraciət edin.",
     "managedByOwnerOrBilling": "Dəyişə bilmədiyiniz bir bağlantını dəyişmək üçün təşkilatın sahibinə və ya ödəniş menecerinə müraciət edin.",
     "managedByOwnerAdminOrBilling": "Dəyişə bilmədiyiniz bir bağlantını dəyişmək üçün təşkilatın sahibinə, inzibatçıya və ya ödəniş menecerinə müraciət edin.",
-    "connectFailed": "Qoşulma səhifəsini açmaq mümkün olmadı"
+    "connectFailed": "Qoşulma səhifəsini açmaq mümkün olmadı",
+    "githubIdentityConnectedTitle": "Kimlik qoşulub",
+    "githubIdentityConnectedDescription": "GitHub kimliyiniz qoşulub. Repozitoriyalara giriş ayrıca idarə olunur.",
+    "githubIdentityReconnectTitle": "Kimliyi yenidən qoşun",
+    "githubIdentityReconnectDescription": "Cloud Agent-ın sizin adınızdan fəaliyyət göstərməsinə imkan vermək üçün GitHub kimliyinizi yenidən qoşun. Repozitoriyalara giriş ayrıca idarə olunur.",
+    "githubIdentityReconnectAction": "Yenidən qoşul",
+    "githubIdentityErrorTitle": "GitHub kimliyini yükləmək mümkün olmadı",
+    "githubIdentityErrorDescription": "Bağlantınızı yoxlayın və GitHub kimliyinizi yükləməyə yenidən cəhd edin."
   },
   "invoices": {
     "personalEmptyDescription": "Ödəniş tutulduqdan sonra şəxsi alışlarınızın fakturaları burada görünür. App Store və Google Play qəbzləri Kredit tarixçəsindədir.",

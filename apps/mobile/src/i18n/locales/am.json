@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "መቀየር የማይችሉትን ግንኙነት ለመቀየር የድርጅቱን ባለቤት ወይም አስተዳዳሪ ይጠይቁ።",
     "managedByOwnerOrBilling": "መቀየር የማይችሉትን ግንኙነት ለመቀየር የድርጅቱን ባለቤት ወይም የክፍያ አስተዳዳሪ ይጠይቁ።",
     "managedByOwnerAdminOrBilling": "መቀየር የማይችሉትን ግንኙነት ለመቀየር የድርጅቱን ባለቤት፣ አስተዳዳሪ ወይም የክፍያ አስተዳዳሪ ይጠይቁ።",
-    "connectFailed": "የግንኙነት ገጹን መክፈት አልተቻለም"
+    "connectFailed": "የግንኙነት ገጹን መክፈት አልተቻለም",
+    "githubIdentityConnectedTitle": "ማንነት ተገናኝቷል",
+    "githubIdentityConnectedDescription": "የእርስዎ GitHub ማንነት ተገናኝቷል። የማከማቻ መዳረሻ በተናጠል ይተዳደራል።",
+    "githubIdentityReconnectTitle": "ማንነትን እንደገና አገናኝ",
+    "githubIdentityReconnectDescription": "Cloud Agent በእርስዎ ስም እንዲሠራ የእርስዎን GitHub ማንነት እንደገና ያገናኙ። የማከማቻ መዳረሻ በተናጠል ይተዳደራል።",
+    "githubIdentityReconnectAction": "እንደገና አገናኝ",
+    "githubIdentityErrorTitle": "የGitHub ማንነት መጫን አልተቻለም",
+    "githubIdentityErrorDescription": "ግንኙነትዎን ያረጋግጡ እና የGitHub ማንነትዎን በድጋሚ ለመጫን ይሞክሩ።"
   },
   "invoices": {
     "personalEmptyDescription": "ክፍያ ከተጠየቀብዎ በኋላ ለራስዎ ግዢዎች የሚወጡ የክፍያ መጠየቂያዎች እዚህ ይታያሉ። ደረሰኝ ከApp Store እና ደረሰኝ ከGoogle Play በክሬዲት ታሪክ ውስጥ ይገኛሉ።",

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import Animated, { FadeOut } from 'react-native-reanimated';
 
+import { PersonalGitHubIdentityRow } from '@/components/integrations/github-identity-row';
 import { IntegrationProviderRow } from '@/components/integrations/integration-provider-row';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { PermissionDenied } from '@/components/organization/permission-denied';
@@ -23,8 +24,10 @@ import { openAppShellHandoff } from '@/lib/app-shell-handoff';
 import {
   useDisconnectIntegration,
   useGitHubConnections,
+  useGitHubIdentityAuthorization,
   useIntegrationConnect,
   useIntegrationStatuses,
+  useReconnectGitHubIdentity,
 } from '@/lib/hooks/use-integrations';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
 import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
@@ -33,7 +36,11 @@ import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
-import { buildIntegrationRows, type IntegrationRow } from '@/lib/integrations/integration-rows';
+import {
+  buildIntegrationRows,
+  type IntegrationRow,
+  resolveGitHubIdentityStatus,
+} from '@/lib/integrations/integration-rows';
 import {
   blockedConnectionRoles,
   type IntegrationProvider,
@@ -104,6 +111,7 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
   useRouteForegroundRefresh([
     [['platformIntegrations']],
     [['githubApps', 'listIntegrations']],
+    [['githubApps', 'getUserAuthorization']],
     // The Bitbucket status read names the connection its row disconnects, so a
     // read that failed here recovers when the route regains foreground.
     [['organizations', 'bitbucket', 'getStatus']],
@@ -111,6 +119,7 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
 
   const statuses = useIntegrationStatuses(organizationId, scopeResolved);
   const githubConnections = useGitHubConnections(organizationId, scopeResolved);
+  const githubIdentity = useGitHubIdentityAuthorization(scope === 'personal' && scopeResolved);
   // The setup-status read reports whether a Bitbucket workspace is installed but
   // never the integration row, which is the only id a native disconnect names.
   const bitbucket = useBitbucketIntegrationStatus(organizationId, scopeResolved);
@@ -119,7 +128,20 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
   const { pendingProvider, connect } = useIntegrationConnect({
     organizationId,
     onReturned: async () => {
-      await Promise.all([statuses.refetch(), githubConnections.refetch()]);
+      await Promise.all([
+        statuses.refetch(),
+        githubConnections.refetch(),
+        ...(scope === 'personal' ? [githubIdentity.refetch()] : []),
+      ]);
+    },
+  });
+  const identityReconnect = useReconnectGitHubIdentity({
+    onReturned: async () => {
+      await Promise.all([
+        githubIdentity.refetch(),
+        statuses.refetch(),
+        githubConnections.refetch(),
+      ]);
     },
   });
 
@@ -247,6 +269,15 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
         <Section>
           <Text variant="muted">{t('integrations.subtitle')}</Text>
           {noteKey ? <Text variant="caption">{t(noteKey)}</Text> : null}
+          {scope === 'personal' ? (
+            <PersonalGitHubIdentityRow
+              status={resolveGitHubIdentityStatus(githubIdentity.data)}
+              failed={githubIdentity.isError}
+              pending={identityReconnect.reconnecting}
+              onReconnect={() => void identityReconnect.reconnect()}
+              onRetry={() => void githubIdentity.refetch()}
+            />
+          ) : null}
           {rows.length > 0 ? (
             <RowGroup leadingTile>
               {rows.map(row => (

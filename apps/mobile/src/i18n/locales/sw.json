@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Mwombe mmiliki wa shirika au msimamizi abadilishe muunganisho ambao huwezi kubadilisha.",
     "managedByOwnerOrBilling": "Mwombe mmiliki wa shirika au msimamizi wa bili abadilishe muunganisho ambao huwezi kubadilisha.",
     "managedByOwnerAdminOrBilling": "Mwombe mmiliki wa shirika, msimamizi, au msimamizi wa bili abadilishe muunganisho ambao huwezi kubadilisha.",
-    "connectFailed": "Imeshindwa kufungua ukurasa wa kuunganisha"
+    "connectFailed": "Imeshindwa kufungua ukurasa wa kuunganisha",
+    "githubIdentityConnectedTitle": "Utambulisho umeunganishwa",
+    "githubIdentityConnectedDescription": "Utambulisho wako wa GitHub umeunganishwa. Ufikiaji wa hifadhi husimamiwa kando.",
+    "githubIdentityReconnectTitle": "Unganisha tena utambulisho",
+    "githubIdentityReconnectDescription": "Unganisha tena utambulisho wako wa GitHub ili Cloud Agent ifanye kazi kama wewe. Ufikiaji wa hifadhi husimamiwa kando.",
+    "githubIdentityReconnectAction": "Unganisha tena",
+    "githubIdentityErrorTitle": "Imeshindwa kupakia utambulisho wa GitHub",
+    "githubIdentityErrorDescription": "Angalia muunganisho wako na ujaribu tena kupakia utambulisho wako wa GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Ankara za ununuzi wako binafsi zinaonekana hapa baada ya kutozwa. Risiti kutoka App Store na Google Play ziko katika Historia ya salio.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "जे कनेक्शन तुम्ही बदलू शकत नाही ते बदलण्यासाठी संस्थेच्या मालक किंवा प्रशासकाला विचारा.",
     "managedByOwnerOrBilling": "जे कनेक्शन तुम्ही बदलू शकत नाही ते बदलण्यासाठी संस्थेच्या मालक किंवा बिलिंग व्यवस्थापकाला विचारा.",
     "managedByOwnerAdminOrBilling": "जे कनेक्शन तुम्ही बदलू शकत नाही ते बदलण्यासाठी संस्थेच्या मालक, प्रशासक किंवा बिलिंग व्यवस्थापकाला विचारा.",
-    "connectFailed": "कनेक्शन पेज उघडता आले नाही"
+    "connectFailed": "कनेक्शन पेज उघडता आले नाही",
+    "githubIdentityConnectedTitle": "आयडेंटिटी कनेक्ट झाली",
+    "githubIdentityConnectedDescription": "तुमची GitHub आयडेंटिटी कनेक्ट झाली आहे. रेपॉझिटरी प्रवेश स्वतंत्रपणे व्यवस्थापित केला जातो.",
+    "githubIdentityReconnectTitle": "आयडेंटिटी पुन्हा कनेक्ट करा",
+    "githubIdentityReconnectDescription": "Cloud Agent तुमच्यासारखे कार्य करू शकेल यासाठी तुमची GitHub आयडेंटिटी पुन्हा कनेक्ट करा. रेपॉझिटरी प्रवेश स्वतंत्रपणे व्यवस्थापित केला जातो.",
+    "githubIdentityReconnectAction": "पुन्हा कनेक्ट करा",
+    "githubIdentityErrorTitle": "GitHub आयडेंटिटी लोड करता आली नाही",
+    "githubIdentityErrorDescription": "तुमचे कनेक्शन तपासा आणि तुमची GitHub आयडेंटिटी पुन्हा लोड करण्याचा प्रयत्न करा."
   },
   "invoices": {
     "personalEmptyDescription": "तुम्हाला बिल आकारले गेल्यावर तुमच्या स्वतःच्या खरेदीचे इनव्हॉइस येथे दिसतात. App Store कडून पावती आणि Google Play कडून पावती क्रेडिट इतिहासात आहेत.",

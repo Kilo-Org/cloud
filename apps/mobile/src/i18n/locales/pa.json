@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "ਜੋ ਕਨੈਕਸ਼ਨ ਤੁਸੀਂ ਨਹੀਂ ਬਦਲ ਸਕਦੇ, ਉਸ ਨੂੰ ਬਦਲਣ ਲਈ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਜਾਂ ਐਡਮਿਨ ਨੂੰ ਕਹੋ।",
     "managedByOwnerOrBilling": "ਜੋ ਕਨੈਕਸ਼ਨ ਤੁਸੀਂ ਨਹੀਂ ਬਦਲ ਸਕਦੇ, ਉਸ ਨੂੰ ਬਦਲਣ ਲਈ ਸੰਸਥਾ ਦੇ ਮਾਲਕ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ ਕਹੋ।",
     "managedByOwnerAdminOrBilling": "ਜੋ ਕਨੈਕਸ਼ਨ ਤੁਸੀਂ ਨਹੀਂ ਬਦਲ ਸਕਦੇ, ਉਸ ਨੂੰ ਬਦਲਣ ਲਈ ਸੰਸਥਾ ਦੇ ਮਾਲਕ, ਐਡਮਿਨ ਜਾਂ ਬਿਲਿੰਗ ਮੈਨੇਜਰ ਨੂੰ ਕਹੋ।",
-    "connectFailed": "ਕਨੈਕਸ਼ਨ ਪੰਨਾ ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ"
+    "connectFailed": "ਕਨੈਕਸ਼ਨ ਪੰਨਾ ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ",
+    "githubIdentityConnectedTitle": "ਪਛਾਣ ਕਨੈਕਟ ਹੋ ਗਈ",
+    "githubIdentityConnectedDescription": "ਤੁਹਾਡੀ GitHub ਪਛਾਣ ਕਨੈਕਟ ਹੋ ਗਈ ਹੈ। ਰਿਪੋਜ਼ਟਰੀ ਪਹੁੰਚ ਦਾ ਪ੍ਰਬੰਧਨ ਵੱਖਰੇ ਤੌਰ 'ਤੇ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
+    "githubIdentityReconnectTitle": "ਪਛਾਣ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ",
+    "githubIdentityReconnectDescription": "Cloud Agent ਨੂੰ ਤੁਹਾਡੇ ਵਜੋਂ ਕੰਮ ਕਰਨ ਦੇਣ ਲਈ ਆਪਣੀ GitHub ਪਛਾਣ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ। ਰਿਪੋਜ਼ਟਰੀ ਪਹੁੰਚ ਦਾ ਪ੍ਰਬੰਧਨ ਵੱਖਰੇ ਤੌਰ 'ਤੇ ਕੀਤਾ ਜਾਂਦਾ ਹੈ।",
+    "githubIdentityReconnectAction": "ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰੋ",
+    "githubIdentityErrorTitle": "GitHub ਪਛਾਣ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕੀ",
+    "githubIdentityErrorDescription": "ਆਪਣਾ ਕਨੈਕਸ਼ਨ ਜਾਂਚੋ ਅਤੇ ਆਪਣੀ GitHub ਪਛਾਣ ਦੁਬਾਰਾ ਲੋਡ ਕਰਨ ਦੀ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
   },
   "invoices": {
     "personalEmptyDescription": "ਤੁਹਾਡੇ ਤੋਂ ਬਿੱਲ ਲਏ ਜਾਣ ਤੋਂ ਬਾਅਦ ਤੁਹਾਡੀਆਂ ਆਪਣੀਆਂ ਖਰੀਦਾਂ ਦੇ ਇਨਵੌਇਸ ਇੱਥੇ ਦਿਖਾਈ ਦਿੰਦੇ ਹਨ। App Store ਅਤੇ Google Play ਤੋਂ ਰਸੀਦਾਂ ਕ੍ਰੈਡਿਟ ਇਤਿਹਾਸ ਵਿੱਚ ਹਨ।",

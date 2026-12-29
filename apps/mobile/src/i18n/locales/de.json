@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Bitte einen Inhaber der Organisation oder Admin, eine Verbindung zu ändern, die du nicht ändern kannst.",
     "managedByOwnerOrBilling": "Bitte einen Inhaber der Organisation oder Abrechnungsmanager, eine Verbindung zu ändern, die du nicht ändern kannst.",
     "managedByOwnerAdminOrBilling": "Bitte einen Inhaber der Organisation, Admin oder Abrechnungsmanager, eine Verbindung zu ändern, die du nicht ändern kannst.",
-    "connectFailed": "Die Verbindungsseite konnte nicht geöffnet werden"
+    "connectFailed": "Die Verbindungsseite konnte nicht geöffnet werden",
+    "githubIdentityConnectedTitle": "Identität verbunden",
+    "githubIdentityConnectedDescription": "Deine GitHub-Identität ist verbunden. Der Repository-Zugriff wird separat verwaltet.",
+    "githubIdentityReconnectTitle": "Identität erneut verbinden",
+    "githubIdentityReconnectDescription": "Verbinde deine GitHub-Identität erneut, damit Cloud Agent als du agieren kann. Der Repository-Zugriff wird separat verwaltet.",
+    "githubIdentityReconnectAction": "Erneut verbinden",
+    "githubIdentityErrorTitle": "GitHub-Identität konnte nicht geladen werden",
+    "githubIdentityErrorDescription": "Prüfe deine Verbindung und versuche, deine GitHub-Identität erneut zu laden."
   },
   "invoices": {
     "personalEmptyDescription": "Rechnungen für deine eigenen Käufe werden hier angezeigt, sobald dir etwas in Rechnung gestellt wurde. Belege im App Store und bei Google Play findest du im Credit-Verlauf.",

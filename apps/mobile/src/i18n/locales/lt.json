@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Paprašykite organizacijos savininko ar administratoriaus pakeisti jungtį, kurios negalite pakeisti.",
     "managedByOwnerOrBilling": "Paprašykite organizacijos savininko ar atsiskaitymų administratoriaus pakeisti jungtį, kurios negalite pakeisti.",
     "managedByOwnerAdminOrBilling": "Paprašykite organizacijos savininko, administratoriaus ar atsiskaitymų administratoriaus pakeisti jungtį, kurios negalite pakeisti.",
-    "connectFailed": "Nepavyko atidaryti prijungimo puslapio"
+    "connectFailed": "Nepavyko atidaryti prijungimo puslapio",
+    "githubIdentityConnectedTitle": "Tapatybė prijungta",
+    "githubIdentityConnectedDescription": "Jūsų GitHub tapatybė prijungta. Prieiga prie saugyklų tvarkoma atskirai.",
+    "githubIdentityReconnectTitle": "Iš naujo prijungti tapatybę",
+    "githubIdentityReconnectDescription": "Iš naujo prijunkite savo GitHub tapatybę, kad Cloud Agent galėtų veikti jūsų vardu. Prieiga prie saugyklų tvarkoma atskirai.",
+    "githubIdentityReconnectAction": "Prijungti iš naujo",
+    "githubIdentityErrorTitle": "Nepavyko įkelti GitHub tapatybės",
+    "githubIdentityErrorDescription": "Patikrinkite ryšį ir bandykite dar kartą įkelti savo GitHub tapatybę."
   },
   "invoices": {
     "personalEmptyDescription": "Jūsų asmeninių pirkimų sąskaitos faktūros rodomos čia, kai jums bus išrašyta sąskaita. Kvitai iš App Store ir Google Play yra Kreditų istorijoje.",

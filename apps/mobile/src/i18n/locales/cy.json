@@ -5481,7 +5481,14 @@
     "managedByOwnerOrAdmin": "Gofynnwch i berchennog y sefydliad neu weinyddwr newid cysylltiad na allwch ei newid.",
     "managedByOwnerOrBilling": "Gofynnwch i berchennog y sefydliad neu reolwr bilio newid cysylltiad na allwch ei newid.",
     "managedByOwnerAdminOrBilling": "Gofynnwch i berchennog y sefydliad, gweinyddwr neu reolwr bilio newid cysylltiad na allwch ei newid.",
-    "connectFailed": "Methu agor y dudalen gysylltu"
+    "connectFailed": "Methu agor y dudalen gysylltu",
+    "githubIdentityConnectedTitle": "Hunaniaeth wedi'i chysylltu",
+    "githubIdentityConnectedDescription": "Mae eich hunaniaeth GitHub wedi'i chysylltu. Rheolir mynediad i'r storfa ar wahân.",
+    "githubIdentityReconnectTitle": "Ailgysylltu hunaniaeth",
+    "githubIdentityReconnectDescription": "Ailgysylltwch eich hunaniaeth GitHub i adael i Cloud Agent weithredu fel chi. Rheolir mynediad i'r storfa ar wahân.",
+    "githubIdentityReconnectAction": "Ailgysylltu",
+    "githubIdentityErrorTitle": "Methu llwytho hunaniaeth GitHub",
+    "githubIdentityErrorDescription": "Gwiriwch eich cysylltiad a cheisiwch lwytho eich hunaniaeth GitHub eto."
   },
   "invoices": {
     "personalEmptyDescription": "Mae anfonebau ar gyfer eich pryniannau eich hun yn ymddangos yma unwaith y cewch eich bilio. Mae derbynneb gan yr App Store a derbynneb gan Google Play yn Hanes credydau.",

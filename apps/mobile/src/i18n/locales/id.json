@@ -5016,7 +5016,14 @@
     "managedByOwnerOrAdmin": "Minta pemilik atau admin organisasi untuk mengubah koneksi yang tidak dapat Anda ubah.",
     "managedByOwnerOrBilling": "Minta pemilik atau manajer penagihan organisasi untuk mengubah koneksi yang tidak dapat Anda ubah.",
     "managedByOwnerAdminOrBilling": "Minta pemilik, admin, atau manajer penagihan organisasi untuk mengubah koneksi yang tidak dapat Anda ubah.",
-    "connectFailed": "Tidak dapat membuka halaman koneksi"
+    "connectFailed": "Tidak dapat membuka halaman koneksi",
+    "githubIdentityConnectedTitle": "Identitas terhubung",
+    "githubIdentityConnectedDescription": "Identitas GitHub Anda sudah terhubung. Akses repositori dikelola secara terpisah.",
+    "githubIdentityReconnectTitle": "Hubungkan ulang identitas",
+    "githubIdentityReconnectDescription": "Hubungkan ulang identitas GitHub Anda agar Cloud Agent dapat bertindak sebagai Anda. Akses repositori dikelola secara terpisah.",
+    "githubIdentityReconnectAction": "Hubungkan ulang",
+    "githubIdentityErrorTitle": "Tidak dapat memuat identitas GitHub",
+    "githubIdentityErrorDescription": "Periksa koneksi Anda dan coba muat ulang identitas GitHub Anda."
   },
   "invoices": {
     "personalEmptyDescription": "Faktur untuk pembelian pribadi Anda muncul di sini setelah Anda ditagih. Tanda terima dari App Store dan Google Play ada di Riwayat kredit.",

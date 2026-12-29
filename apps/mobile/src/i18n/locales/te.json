@@ -5103,7 +5103,14 @@
     "managedByOwnerOrAdmin": "మీరు మార్చలేని కనెక్షన్‌ను మార్చడానికి సంస్థ యజమాని లేదా నిర్వాహకుడిని అడగండి.",
     "managedByOwnerOrBilling": "మీరు మార్చలేని కనెక్షన్‌ను మార్చడానికి సంస్థ యజమాని లేదా బిల్లింగ్ మేనేజర్‌ను అడగండి.",
     "managedByOwnerAdminOrBilling": "మీరు మార్చలేని కనెక్షన్‌ను మార్చడానికి సంస్థ యజమాని, నిర్వాహకుడు లేదా బిల్లింగ్ మేనేజర్‌ను అడగండి.",
-    "connectFailed": "కనెక్షన్ పేజీని తెరవడం సాధ్యపడలేదు"
+    "connectFailed": "కనెక్షన్ పేజీని తెరవడం సాధ్యపడలేదు",
+    "githubIdentityConnectedTitle": "ఐడెంటిటీ కనెక్ట్ అయింది",
+    "githubIdentityConnectedDescription": "మీ GitHub ఐడెంటిటీ కనెక్ట్ అయింది. రిపాజిటరీ యాక్సెస్ విడిగా నిర్వహించబడుతుంది.",
+    "githubIdentityReconnectTitle": "ఐడెంటిటీని మళ్లీ కనెక్ట్ చేయండి",
+    "githubIdentityReconnectDescription": "Cloud Agent మీ తరఫున పని చేయడానికి మీ GitHub ఐడెంటిటీని మళ్లీ కనెక్ట్ చేయండి. రిపాజిటరీ యాక్సెస్ విడిగా నిర్వహించబడుతుంది.",
+    "githubIdentityReconnectAction": "మళ్లీ కనెక్ట్ చేయండి",
+    "githubIdentityErrorTitle": "GitHub ఐడెంటిటీని లోడ్ చేయడం సాధ్యపడలేదు",
+    "githubIdentityErrorDescription": "మీ కనెక్షన్‌ను తనిఖీ చేసి, మీ GitHub ఐడెంటిటీని లోడ్ చేయడానికి మళ్లీ ప్రయత్నించండి."
   },
   "invoices": {
     "personalEmptyDescription": "మీకు బిల్ చేయబడిన తర్వాత, మీ స్వంత కొనుగోళ్ల ఇన్‌వాయిస్‌లు ఇక్కడ కనిపిస్తాయి. App Store మరియు Google Play నుండి రసీదులు క్రెడిట్ చరిత్రలో ఉన్నాయి.",

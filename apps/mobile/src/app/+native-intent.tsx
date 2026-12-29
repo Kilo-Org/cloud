@@ -126,6 +126,15 @@ export function redirectSystemPath({
     if (githubManageFixture) {
       return `/(auth)/integrations-github-manage-fixture${githubManageFixture[1] ?? ''}`;
     }
+    // Dev-only personal GitHub identity states
+    // (`kiloapp:///dev/integrations-github-identity-fixture/<state>`).
+    const githubIdentityFixture =
+      /(?:^|\/)dev\/integrations-github-identity-fixture\/(connected|revoked|error)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (githubIdentityFixture) {
+      return `/(auth)/integrations-github-identity-fixture?state=${githubIdentityFixture[1]}`;
+    }
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {

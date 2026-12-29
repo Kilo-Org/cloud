@@ -5120,7 +5120,14 @@
     "managedByOwnerOrAdmin": "Ask an organization owner or admin to change connections you can't edit.",
     "managedByOwnerOrBilling": "Ask an organization owner or billing manager to change connections you can't edit.",
     "managedByOwnerAdminOrBilling": "Ask an organization owner, admin, or billing manager to change connections you can't edit.",
-    "connectFailed": "Could not open the connection page"
+    "connectFailed": "Could not open the connection page",
+    "githubIdentityConnectedTitle": "Identity connected",
+    "githubIdentityConnectedDescription": "Your GitHub identity is connected. Repository access is managed separately.",
+    "githubIdentityReconnectTitle": "Reconnect identity",
+    "githubIdentityReconnectDescription": "Reconnect your GitHub identity to let Cloud Agent act as you. Repository access is managed separately.",
+    "githubIdentityReconnectAction": "Reconnect",
+    "githubIdentityErrorTitle": "Could not load GitHub identity",
+    "githubIdentityErrorDescription": "Check your connection and retry loading your GitHub identity."
   },
   "invoices": {
     "personalPeriod": "Last 12 months",

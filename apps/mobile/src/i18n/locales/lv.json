@@ -5196,7 +5196,14 @@
     "managedByOwnerOrAdmin": "Lūdziet organizācijas īpašniekam vai administratoram mainīt savienojumu, kuru nevarat mainīt.",
     "managedByOwnerOrBilling": "Lūdziet organizācijas īpašniekam vai norēķinu pārvaldniekam mainīt savienojumu, kuru nevarat mainīt.",
     "managedByOwnerAdminOrBilling": "Lūdziet organizācijas īpašniekam, administratoram vai norēķinu pārvaldniekam mainīt savienojumu, kuru nevarat mainīt.",
-    "connectFailed": "Neizdevās atvērt savienojuma lapu"
+    "connectFailed": "Neizdevās atvērt savienojuma lapu",
+    "githubIdentityConnectedTitle": "Identitāte ir savienota",
+    "githubIdentityConnectedDescription": "Jūsu GitHub identitāte ir savienota. Piekļuve repozitorijiem tiek pārvaldīta atsevišķi.",
+    "githubIdentityReconnectTitle": "Atjaunot identitātes savienojumu",
+    "githubIdentityReconnectDescription": "Atjaunojiet savu GitHub identitāti, lai Cloud Agent varētu darboties jūsu vārdā. Piekļuve repozitorijiem tiek pārvaldīta atsevišķi.",
+    "githubIdentityReconnectAction": "Atjaunot savienojumu",
+    "githubIdentityErrorTitle": "Neizdevās ielādēt GitHub identitāti",
+    "githubIdentityErrorDescription": "Pārbaudiet savienojumu un mēģiniet vēlreiz ielādēt savu GitHub identitāti."
   },
   "invoices": {
     "personalEmptyDescription": "Rēķini par jūsu pirkumiem šeit parādās, kad jums tiks izrakstīts rēķins. Kvīti veikalā App Store un pakalpojumā Google Play atrodas sadaļā Kredītu vēsture.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "برای تغییر اتصالی که نمی‌توانید تغییر دهید، از مالک یا مدیر سازمان درخواست کنید.",
     "managedByOwnerOrBilling": "برای تغییر اتصالی که نمی‌توانید تغییر دهید، از مالک یا مدیر صورتحساب سازمان درخواست کنید.",
     "managedByOwnerAdminOrBilling": "برای تغییر اتصالی که نمی‌توانید تغییر دهید، از مالک، مدیر یا مدیر صورتحساب سازمان درخواست کنید.",
-    "connectFailed": "باز کردن صفحهٔ اتصال ممکن نشد"
+    "connectFailed": "باز کردن صفحهٔ اتصال ممکن نشد",
+    "githubIdentityConnectedTitle": "هویت متصل است",
+    "githubIdentityConnectedDescription": "هویت GitHub شما متصل است. دسترسی به مخزن جداگانه مدیریت می‌شود.",
+    "githubIdentityReconnectTitle": "اتصال دوبارهٔ هویت",
+    "githubIdentityReconnectDescription": "هویت GitHub خود را دوباره متصل کنید تا Cloud Agent بتواند به‌جای شما عمل کند. دسترسی به مخزن جداگانه مدیریت می‌شود.",
+    "githubIdentityReconnectAction": "اتصال دوباره",
+    "githubIdentityErrorTitle": "بارگیری هویت GitHub ممکن نشد",
+    "githubIdentityErrorDescription": "اتصال خود را بررسی کنید و دوباره برای بارگیری هویت GitHub خود تلاش کنید."
   },
   "invoices": {
     "personalEmptyDescription": "فاکتورهای خریدهای شخصی‌تان پس از صدور صورتحساب در اینجا نمایش داده می‌شوند. رسید از App Store و رسید از Google Play در تاریخچهٔ اعتبار هستند.",

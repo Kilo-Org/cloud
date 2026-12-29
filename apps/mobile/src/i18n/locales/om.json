@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Walitti hidhamiinsa ati jijjiiruu hin dandeenye jijjiiruuf abbaa dhaabbataa ykn bulchaa gaafadhu.",
     "managedByOwnerOrBilling": "Walitti hidhamiinsa ati jijjiiruu hin dandeenye jijjiiruuf abbaa dhaabbataa ykn bulchaa kaffaltii gaafadhu.",
     "managedByOwnerAdminOrBilling": "Walitti hidhamiinsa ati jijjiiruu hin dandeenye jijjiiruuf abbaa dhaabbataa, bulchaa, ykn bulchaa kaffaltii gaafadhu.",
-    "connectFailed": "Fuula walitti hidhamiinsaa banuun hin danda'amne"
+    "connectFailed": "Fuula walitti hidhamiinsaa banuun hin danda'amne",
+    "githubIdentityConnectedTitle": "Eenyummaan walitti hidhameera",
+    "githubIdentityConnectedDescription": "Eenyummaan GitHub kee walitti hidhameera. Dhaqqabummaan repoozitoorii addaan bulfameera.",
+    "githubIdentityReconnectTitle": "Eenyummaa irra deebi'ii walitti hidhuu",
+    "githubIdentityReconnectDescription": "Eenyummaa GitHub kee irra deebi'ii walitti hidhi, Cloud Agent akka si bakka bu'ee hojjechuuf. Dhaqqabummaan repoozitoorii addaan bulfameera.",
+    "githubIdentityReconnectAction": "Irra deebi'ii walitti hidhi",
+    "githubIdentityErrorTitle": "Eenyummaa GitHub fe'uun hin danda'amne",
+    "githubIdentityErrorDescription": "Walitti hidhamiinsa kee ilaaliitii eenyummaa GitHub kee fe'uun irra deebi'ii yaali."
   },
   "invoices": {
     "personalEmptyDescription": "Beeksisni kaffaltii bittaa mataa keetii erga kaffaltiin siif herregamee booda asitti mul'ata. Nagaheewwan App Store irraa fi Google Play irraa Seenaa kireeditii keessa jiru.",

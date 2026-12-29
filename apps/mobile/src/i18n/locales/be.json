@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Папрасіце ўладальніка арганізацыі або адміністратара змяніць падключэнне, якое вы не можаце змяніць.",
     "managedByOwnerOrBilling": "Папрасіце ўладальніка арганізацыі або кіраўніка плацяжоў змяніць падключэнне, якое вы не можаце змяніць.",
     "managedByOwnerAdminOrBilling": "Папрасіце ўладальніка арганізацыі, адміністратара або кіраўніка плацяжоў змяніць падключэнне, якое вы не можаце змяніць.",
-    "connectFailed": "Не ўдалося адкрыць старонку падключэння"
+    "connectFailed": "Не ўдалося адкрыць старонку падключэння",
+    "githubIdentityConnectedTitle": "Ідэнтычнасць падключана",
+    "githubIdentityConnectedDescription": "Ваша ідэнтычнасць GitHub падключана. Доступ да рэпазіторыяў кіруецца асобна.",
+    "githubIdentityReconnectTitle": "Падключыць ідэнтычнасць зноў",
+    "githubIdentityReconnectDescription": "Падключыце сваю ідэнтычнасць GitHub зноў, каб Cloud Agent мог дзейнічаць ад вашага імя. Доступ да рэпазіторыяў кіруецца асобна.",
+    "githubIdentityReconnectAction": "Падключыць зноў",
+    "githubIdentityErrorTitle": "Не ўдалося загрузіць ідэнтычнасць GitHub",
+    "githubIdentityErrorDescription": "Праверце падключэнне і паспрабуйце яшчэ раз загрузіць вашу ідэнтычнасць GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Рахункі за вашы асабістыя пакупкі з'яўляюцца тут пасля першага спісання аплаты. Чэкі з App Store і Google Play знаходзяцца ў Гісторыі крэдытаў.",

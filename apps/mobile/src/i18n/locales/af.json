@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Vra 'n organisasie-eienaar of administrateur om 'n koppeling te verander wat jy nie kan verander nie.",
     "managedByOwnerOrBilling": "Vra 'n organisasie-eienaar of faktureringsbestuurder om 'n koppeling te verander wat jy nie kan verander nie.",
     "managedByOwnerAdminOrBilling": "Vra 'n organisasie-eienaar, administrateur of faktureringsbestuurder om 'n koppeling te verander wat jy nie kan verander nie.",
-    "connectFailed": "Kon nie die koppelbladsy oopmaak nie"
+    "connectFailed": "Kon nie die koppelbladsy oopmaak nie",
+    "githubIdentityConnectedTitle": "Identiteit gekoppel",
+    "githubIdentityConnectedDescription": "Jou GitHub-identiteit is gekoppel. Toegang tot bewaarplekke word afsonderlik bestuur.",
+    "githubIdentityReconnectTitle": "Herkoppel identiteit",
+    "githubIdentityReconnectDescription": "Herkoppel jou GitHub-identiteit sodat Cloud Agent namens jou kan optree. Toegang tot bewaarplekke word afsonderlik bestuur.",
+    "githubIdentityReconnectAction": "Herkoppel",
+    "githubIdentityErrorTitle": "Kon nie GitHub-identiteit laai nie",
+    "githubIdentityErrorDescription": "Kontroleer jou verbinding en probeer om jou GitHub-identiteit weer te laai."
   },
   "invoices": {
     "personalEmptyDescription": "Fakture vir jou eie aankope verskyn hier sodra jy gefaktureer is. Kwitansies van die App Store en Google Play is in Kredietgeskiedenis.",

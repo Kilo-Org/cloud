@@ -5196,7 +5196,14 @@
     "managedByOwnerOrAdmin": "Zamolite vlasnika organizacije ili administratora da promeni vezu koju ne možete da promenite.",
     "managedByOwnerOrBilling": "Zamolite vlasnika organizacije ili menadžera za naplatu da promeni vezu koju ne možete da promenite.",
     "managedByOwnerAdminOrBilling": "Zamolite vlasnika organizacije, administratora ili menadžera za naplatu da promeni vezu koju ne možete da promenite.",
-    "connectFailed": "Otvaranje stranice za povezivanje nije uspelo"
+    "connectFailed": "Otvaranje stranice za povezivanje nije uspelo",
+    "githubIdentityConnectedTitle": "Identitet je povezan",
+    "githubIdentityConnectedDescription": "Vaš GitHub identitet je povezan. Pristupom repozitorijumima se upravlja odvojeno.",
+    "githubIdentityReconnectTitle": "Ponovo poveži identitet",
+    "githubIdentityReconnectDescription": "Ponovo povežite svoj GitHub identitet kako bi Cloud Agent mogao da postupa u vaše ime. Pristupom repozitorijumima se upravlja odvojeno.",
+    "githubIdentityReconnectAction": "Ponovo poveži",
+    "githubIdentityErrorTitle": "Učitavanje GitHub identiteta nije uspelo",
+    "githubIdentityErrorDescription": "Proverite vezu i pokušajte ponovo da učitate svoj GitHub identitet."
   },
   "invoices": {
     "personalEmptyDescription": "Fakture za vaše lične kupovine pojavljuju se ovde nakon prve naplate. Računi iz prodavnice App Store i Google Play nalaze se u Istoriji kredita.",

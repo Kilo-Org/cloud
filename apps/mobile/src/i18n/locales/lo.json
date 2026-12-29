@@ -5017,7 +5017,14 @@
     "managedByOwnerOrAdmin": "ກະລຸນາຂໍໃຫ້ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ດູແລລະບົບປ່ຽນການເຊື່ອມຕໍ່ທີ່ທ່ານບໍ່ສາມາດປ່ຽນໄດ້.",
     "managedByOwnerOrBilling": "ກະລຸນາຂໍໃຫ້ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນປ່ຽນການເຊື່ອມຕໍ່ທີ່ທ່ານບໍ່ສາມາດປ່ຽນໄດ້.",
     "managedByOwnerAdminOrBilling": "ກະລຸນາຂໍໃຫ້ເຈົ້າຂອງອົງກອນ, ຜູ້ດູແລລະບົບ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນປ່ຽນການເຊື່ອມຕໍ່ທີ່ທ່ານບໍ່ສາມາດປ່ຽນໄດ້.",
-    "connectFailed": "ບໍ່ສາມາດເປີດໜ້າການເຊື່ອມຕໍ່ໄດ້"
+    "connectFailed": "ບໍ່ສາມາດເປີດໜ້າການເຊື່ອມຕໍ່ໄດ້",
+    "githubIdentityConnectedTitle": "ເຊື່ອມຕໍ່ຕົວຕົນແລ້ວ",
+    "githubIdentityConnectedDescription": "ຕົວຕົນ GitHub ຂອງທ່ານເຊື່ອມຕໍ່ແລ້ວ. ການເຂົ້າເຖິງບ່ອນເກັບຂໍ້ມູນຖືກຈັດການແຍກຕ່າງຫາກ.",
+    "githubIdentityReconnectTitle": "ເຊື່ອມຕໍ່ຕົວຕົນຄືນໃໝ່",
+    "githubIdentityReconnectDescription": "ເຊື່ອມຕໍ່ຕົວຕົນ GitHub ຂອງທ່ານຄືນໃໝ່ ເພື່ອໃຫ້ Cloud Agent ເຮັດວຽກແທນທ່ານ. ການເຂົ້າເຖິງບ່ອນເກັບຂໍ້ມູນຖືກຈັດການແຍກຕ່າງຫາກ.",
+    "githubIdentityReconnectAction": "ເຊື່ອມຕໍ່ຄືນໃໝ່",
+    "githubIdentityErrorTitle": "ບໍ່ສາມາດໂຫຼດຕົວຕົນ GitHub ໄດ້",
+    "githubIdentityErrorDescription": "ກວດສອບການເຊື່ອມຕໍ່ຂອງທ່ານ ແລະ ລອງໂຫຼດຕົວຕົນ GitHub ຂອງທ່ານຄືນໃໝ່."
   },
   "invoices": {
     "personalEmptyDescription": "ໃບແຈ້ງໜີ້ສຳລັບການຊື້ຂອງທ່ານເອງສະແດງຢູ່ບ່ອນນີ້ເມື່ອມີການຮຽກເກັບເງິນ. ໃບຮັບເງິນຈາກ App Store ແລະ Google Play ຢູ່ໃນປະຫວັດເຄຣດິດ.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Mande yon pwopriyetè òganizasyon oswa yon administratè pou chanje yon koneksyon ou pa ka chanje.",
     "managedByOwnerOrBilling": "Mande yon pwopriyetè òganizasyon oswa yon responsab faktirasyon pou chanje yon koneksyon ou pa ka chanje.",
     "managedByOwnerAdminOrBilling": "Mande yon pwopriyetè òganizasyon, yon administratè, oswa yon responsab faktirasyon pou chanje yon koneksyon ou pa ka chanje.",
-    "connectFailed": "Pa t ka louvri paj koneksyon an"
+    "connectFailed": "Pa t ka louvri paj koneksyon an",
+    "githubIdentityConnectedTitle": "Idantite konekte",
+    "githubIdentityConnectedDescription": "Idantite GitHub ou a konekte. Aksè nan depo a jere separeman.",
+    "githubIdentityReconnectTitle": "Rekonekte idantite",
+    "githubIdentityReconnectDescription": "Rekonekte idantite GitHub ou a pou pèmèt Cloud Agent aji tankou ou. Aksè nan depo a jere separeman.",
+    "githubIdentityReconnectAction": "Rekonekte",
+    "githubIdentityErrorTitle": "Pa t ka chaje idantite GitHub",
+    "githubIdentityErrorDescription": "Verifye koneksyon ou epi eseye chaje idantite GitHub ou ankò."
   },
   "invoices": {
     "personalEmptyDescription": "Fakti pou pwòp acha ou yo ap parèt isit la yon fwa yo faktire w. Resi ki nan App Store ak Resi ki nan Google Play yo nan Istorik kredi.",

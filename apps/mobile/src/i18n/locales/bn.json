@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "আপনি যে সংযোগটি পরিবর্তন করতে পারবেন না, সেটি পরিবর্তন করার জন্য আপনার প্রতিষ্ঠানের একজন মালিক বা অ্যাডমিনকে বলুন।",
     "managedByOwnerOrBilling": "আপনি যে সংযোগটি পরিবর্তন করতে পারবেন না, সেটি পরিবর্তন করার জন্য আপনার প্রতিষ্ঠানের একজন মালিক বা বিলিং ম্যানেজারকে বলুন।",
     "managedByOwnerAdminOrBilling": "আপনি যে সংযোগটি পরিবর্তন করতে পারবেন না, সেটি পরিবর্তন করার জন্য আপনার প্রতিষ্ঠানের একজন মালিক, অ্যাডমিন বা বিলিং ম্যানেজারকে বলুন।",
-    "connectFailed": "সংযোগের পেজটি খোলা যায়নি"
+    "connectFailed": "সংযোগের পেজটি খোলা যায়নি",
+    "githubIdentityConnectedTitle": "পরিচয় সংযুক্ত হয়েছে",
+    "githubIdentityConnectedDescription": "আপনার GitHub পরিচয় সংযুক্ত আছে। রিপোজিটরি অ্যাক্সেস আলাদাভাবে পরিচালিত হয়।",
+    "githubIdentityReconnectTitle": "পরিচয় পুনরায় সংযুক্ত করুন",
+    "githubIdentityReconnectDescription": "Cloud Agent যাতে আপনার হয়ে কাজ করতে পারে, সেজন্য আপনার GitHub পরিচয় পুনরায় সংযুক্ত করুন। রিপোজিটরি অ্যাক্সেস আলাদাভাবে পরিচালিত হয়।",
+    "githubIdentityReconnectAction": "পুনরায় সংযুক্ত করুন",
+    "githubIdentityErrorTitle": "GitHub পরিচয় লোড করা যায়নি",
+    "githubIdentityErrorDescription": "আপনার সংযোগ যাচাই করুন এবং আপনার GitHub পরিচয় লোড করতে আবার চেষ্টা করুন।"
   },
   "invoices": {
     "personalEmptyDescription": "আপনার কাছ থেকে বিল নেওয়া হলে আপনার নিজের কেনাকাটার ইনভয়েস এখানে দেখা যায়। App Store-এর রসিদ এবং Google Play-এর রসিদ ক্রেডিট ইতিহাসে আছে।",

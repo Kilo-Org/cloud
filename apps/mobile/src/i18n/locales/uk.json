@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Попросіть власника організації або адміністратора змінити підключення, яке ви не можете змінити.",
     "managedByOwnerOrBilling": "Попросіть власника організації або менеджера з оплати змінити підключення, яке ви не можете змінити.",
     "managedByOwnerAdminOrBilling": "Попросіть власника організації, адміністратора або менеджера з оплати змінити підключення, яке ви не можете змінити.",
-    "connectFailed": "Не вдалося відкрити сторінку підключення"
+    "connectFailed": "Не вдалося відкрити сторінку підключення",
+    "githubIdentityConnectedTitle": "Ідентичність підключена",
+    "githubIdentityConnectedDescription": "Вашу ідентичність GitHub підключено. Доступ до репозиторіїв керується окремо.",
+    "githubIdentityReconnectTitle": "Повторно підключити ідентичність",
+    "githubIdentityReconnectDescription": "Підключіть ідентичність GitHub знову, щоб Cloud Agent міг діяти від вашого імені. Доступ до репозиторіїв керується окремо.",
+    "githubIdentityReconnectAction": "Підключити знову",
+    "githubIdentityErrorTitle": "Не вдалося завантажити ідентичність GitHub",
+    "githubIdentityErrorDescription": "Перевірте з’єднання та спробуйте ще раз завантажити ідентичність GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Рахунки за ваші власні покупки з’являються тут після першого списання оплати. Квитанції в App Store та Google Play знаходяться в Історії кредитів.",

@@ -5013,7 +5013,14 @@
     "managedByOwnerOrAdmin": "សូមស្នើម្ចាស់ ឬអ្នកគ្រប់គ្រង ដើម្បីផ្លាស់ប្ដូរការភ្ជាប់ដែលអ្នកមិនអាចផ្លាស់ប្ដូរបាន។",
     "managedByOwnerOrBilling": "សូមស្នើម្ចាស់ ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ ដើម្បីផ្លាស់ប្ដូរការភ្ជាប់ដែលអ្នកមិនអាចផ្លាស់ប្ដូរបាន។",
     "managedByOwnerAdminOrBilling": "សូមស្នើម្ចាស់ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ ដើម្បីផ្លាស់ប្ដូរការភ្ជាប់ដែលអ្នកមិនអាចផ្លាស់ប្ដូរបាន។",
-    "connectFailed": "មិនអាចបើកទំព័រភ្ជាប់បានទេ"
+    "connectFailed": "មិនអាចបើកទំព័រភ្ជាប់បានទេ",
+    "githubIdentityConnectedTitle": "អត្តសញ្ញាណបានភ្ជាប់",
+    "githubIdentityConnectedDescription": "អត្តសញ្ញាណ GitHub របស់អ្នកបានភ្ជាប់។ ការចូលប្រើឃ្លាំងត្រូវបានគ្រប់គ្រងដោយឡែក។",
+    "githubIdentityReconnectTitle": "ភ្ជាប់អត្តសញ្ញាណឡើងវិញ",
+    "githubIdentityReconnectDescription": "ភ្ជាប់អត្តសញ្ញាណ GitHub របស់អ្នកឡើងវិញ ដើម្បីឱ្យ Cloud Agent ធ្វើសកម្មភាពជំនួសអ្នក។ ការចូលប្រើឃ្លាំងត្រូវបានគ្រប់គ្រងដោយឡែក។",
+    "githubIdentityReconnectAction": "ភ្ជាប់ឡើងវិញ",
+    "githubIdentityErrorTitle": "មិនអាចផ្ទុកអត្តសញ្ញាណ GitHub បានទេ",
+    "githubIdentityErrorDescription": "ពិនិត្យការតភ្ជាប់របស់អ្នក ហើយព្យាយាមផ្ទុកអត្តសញ្ញាណ GitHub របស់អ្នកម្ដងទៀត។"
   },
   "invoices": {
     "personalEmptyDescription": "វិក្កយបត្រសម្រាប់ការទិញផ្ទាល់ខ្លួនរបស់អ្នកបង្ហាញនៅទីនេះ បន្ទាប់ពីអ្នកត្រូវបានគិតប្រាក់។ បង្កាន់ដៃពី App Store និង Google Play ស្ថិតនៅក្នុងប្រវត្តិក្រេឌីត។",

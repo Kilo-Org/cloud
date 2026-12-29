@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Hãy yêu cầu chủ sở hữu hoặc quản trị viên của tổ chức thay đổi kết nối mà bạn không thể thay đổi.",
     "managedByOwnerOrBilling": "Hãy yêu cầu chủ sở hữu hoặc người quản lý thanh toán của tổ chức thay đổi kết nối mà bạn không thể thay đổi.",
     "managedByOwnerAdminOrBilling": "Hãy yêu cầu chủ sở hữu, quản trị viên hoặc người quản lý thanh toán của tổ chức thay đổi kết nối mà bạn không thể thay đổi.",
-    "connectFailed": "Không thể mở trang kết nối"
+    "connectFailed": "Không thể mở trang kết nối",
+    "githubIdentityConnectedTitle": "Danh tính đã kết nối",
+    "githubIdentityConnectedDescription": "Danh tính GitHub của bạn đã được kết nối. Quyền truy cập kho lưu trữ được quản lý riêng.",
+    "githubIdentityReconnectTitle": "Kết nối lại danh tính",
+    "githubIdentityReconnectDescription": "Kết nối lại danh tính GitHub của bạn để cho phép Cloud Agent hành động thay mặt bạn. Quyền truy cập kho lưu trữ được quản lý riêng.",
+    "githubIdentityReconnectAction": "Kết nối lại",
+    "githubIdentityErrorTitle": "Không thể tải danh tính GitHub",
+    "githubIdentityErrorDescription": "Hãy kiểm tra kết nối của bạn và thử lại việc tải danh tính GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Hóa đơn cho các giao dịch mua của riêng bạn hiển thị tại đây sau khi bạn được tính phí. Biên lai từ App Store và Google Play có trong Lịch sử tín dụng.",

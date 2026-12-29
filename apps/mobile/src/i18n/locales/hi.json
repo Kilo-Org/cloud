@@ -5102,7 +5102,14 @@
     "managedByOwnerOrAdmin": "जिस कनेक्शन को आप नहीं बदल सकते, उसे बदलने के लिए संगठन के मालिक या एडमिन से कहें।",
     "managedByOwnerOrBilling": "जिस कनेक्शन को आप नहीं बदल सकते, उसे बदलने के लिए संगठन के मालिक या बिलिंग प्रबंधक से कहें।",
     "managedByOwnerAdminOrBilling": "जिस कनेक्शन को आप नहीं बदल सकते, उसे बदलने के लिए संगठन के मालिक, एडमिन या बिलिंग प्रबंधक से कहें।",
-    "connectFailed": "कनेक्शन पेज नहीं खोला जा सका"
+    "connectFailed": "कनेक्शन पेज नहीं खोला जा सका",
+    "githubIdentityConnectedTitle": "पहचान कनेक्ट है",
+    "githubIdentityConnectedDescription": "आपकी GitHub पहचान कनेक्ट है। रिपॉज़िटरी एक्सेस को अलग से प्रबंधित किया जाता है।",
+    "githubIdentityReconnectTitle": "पहचान फिर से कनेक्ट करें",
+    "githubIdentityReconnectDescription": "Cloud Agent को आपके रूप में कार्य करने देने के लिए अपनी GitHub पहचान फिर से कनेक्ट करें। रिपॉज़िटरी एक्सेस को अलग से प्रबंधित किया जाता है।",
+    "githubIdentityReconnectAction": "फिर से कनेक्ट करें",
+    "githubIdentityErrorTitle": "GitHub पहचान लोड नहीं की जा सकी",
+    "githubIdentityErrorDescription": "अपना कनेक्शन जाँचें और अपनी GitHub पहचान लोड करने का फिर से प्रयास करें।"
   },
   "invoices": {
     "personalEmptyDescription": "आपसे बिलिंग होने के बाद, आपकी अपनी खरीदारी के इनवॉइस यहाँ दिखते हैं। App Store और Google Play की रसीदें क्रेडिट इतिहास में हैं।",

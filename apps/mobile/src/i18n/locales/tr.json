@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Değiştiremediğiniz bir bağlantıyı değiştirmesi için bir kuruluş sahibi veya yöneticiye başvurun.",
     "managedByOwnerOrBilling": "Değiştiremediğiniz bir bağlantıyı değiştirmesi için bir kuruluş sahibi veya faturalandırma yöneticisine başvurun.",
     "managedByOwnerAdminOrBilling": "Değiştiremediğiniz bir bağlantıyı değiştirmesi için bir kuruluş sahibi, yönetici veya faturalandırma yöneticisine başvurun.",
-    "connectFailed": "Bağlantı sayfası açılamadı"
+    "connectFailed": "Bağlantı sayfası açılamadı",
+    "githubIdentityConnectedTitle": "Kimlik bağlandı",
+    "githubIdentityConnectedDescription": "GitHub kimliğiniz bağlandı. Depo erişimi ayrı olarak yönetilir.",
+    "githubIdentityReconnectTitle": "Kimliği yeniden bağla",
+    "githubIdentityReconnectDescription": "Cloud Agent'ın sizin adınıza işlem yapmasına izin vermek için GitHub kimliğinizi yeniden bağlayın. Depo erişimi ayrı olarak yönetilir.",
+    "githubIdentityReconnectAction": "Yeniden bağlan",
+    "githubIdentityErrorTitle": "GitHub kimliği yüklenemedi",
+    "githubIdentityErrorDescription": "Bağlantınızı kontrol edin ve GitHub kimliğinizi yüklemeyi tekrar deneyin."
   },
   "invoices": {
     "personalEmptyDescription": "Kendi satın alımlarınıza ait faturalar, faturalandırıldığınızda burada görünür. Makbuz App Store'da ve Makbuz Google Play'de ise Kredi geçmişi'nde bulunur.",

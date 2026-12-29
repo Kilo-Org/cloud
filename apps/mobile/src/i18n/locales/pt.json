@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Peça a um proprietário ou administrador da organização para alterar uma conexão que não consegue alterar.",
     "managedByOwnerOrBilling": "Peça a um proprietário ou gestor de faturação da organização para alterar uma conexão que não consegue alterar.",
     "managedByOwnerAdminOrBilling": "Peça a um proprietário, administrador ou gestor de faturação da organização para alterar uma conexão que não consegue alterar.",
-    "connectFailed": "Não foi possível abrir a página de conexão"
+    "connectFailed": "Não foi possível abrir a página de conexão",
+    "githubIdentityConnectedTitle": "Identidade conectada",
+    "githubIdentityConnectedDescription": "Sua identidade do GitHub está conectada. O acesso ao repositório é gerenciado separadamente.",
+    "githubIdentityReconnectTitle": "Reconectar identidade",
+    "githubIdentityReconnectDescription": "Reconecte sua identidade do GitHub para permitir que o Cloud Agent atue como você. O acesso ao repositório é gerenciado separadamente.",
+    "githubIdentityReconnectAction": "Reconectar",
+    "githubIdentityErrorTitle": "Não foi possível carregar a identidade do GitHub",
+    "githubIdentityErrorDescription": "Verifique sua conexão e tente carregar sua identidade do GitHub novamente."
   },
   "invoices": {
     "personalEmptyDescription": "As faturas das suas compras pessoais aparecem aqui assim que você for cobrado. Os recibos da App Store e do Google Play estão no Histórico de créditos.",

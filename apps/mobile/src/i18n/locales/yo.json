@@ -5020,7 +5020,14 @@
     "managedByOwnerOrAdmin": "Bèèrè lọ́wọ́ ẹni tó ni àjọ tàbí alákòóso láti yí ìsopọ̀ kan tí o kò lè yí padà.",
     "managedByOwnerOrBilling": "Bèèrè lọ́wọ́ ẹni tó ni àjọ tàbí olùṣàkóso ìsanwó láti yí ìsopọ̀ kan tí o kò lè yí padà.",
     "managedByOwnerAdminOrBilling": "Bèèrè lọ́wọ́ ẹni tó ni àjọ, alákòóso, tàbí olùṣàkóso ìsanwó láti yí ìsopọ̀ kan tí o kò lè yí padà.",
-    "connectFailed": "Kò ṣeé ṣe láti ṣí ojú-ìwé ìsopọ̀"
+    "connectFailed": "Kò ṣeé ṣe láti ṣí ojú-ìwé ìsopọ̀",
+    "githubIdentityConnectedTitle": "Ìdánimọ̀ ti so pọ̀",
+    "githubIdentityConnectedDescription": "Ìdánimọ̀ GitHub rẹ ti so pọ̀. A ń ṣàkóso àǹfààní sí ibi-ìpamọ́ lọ́tọ̀ọ̀tọ̀.",
+    "githubIdentityReconnectTitle": "Tún ìdánimọ̀ so pọ̀",
+    "githubIdentityReconnectDescription": "Tún ìdánimọ̀ GitHub rẹ so pọ̀ láti jẹ́ kí Cloud Agent ṣe bí ìwọ. A ń ṣàkóso àǹfààní sí ibi-ìpamọ́ lọ́tọ̀ọ̀tọ̀.",
+    "githubIdentityReconnectAction": "Tún so pọ̀",
+    "githubIdentityErrorTitle": "Kò ṣeé ṣe láti gbé ìdánimọ̀ GitHub wá",
+    "githubIdentityErrorDescription": "Ṣàyẹ̀wẹ̀ ìsopọ̀ rẹ kí o sì gbìyànjú láti gbé ìdánimọ̀ GitHub rẹ wá lẹ́ẹ̀kan sí i."
   },
   "invoices": {
     "personalEmptyDescription": "Àwọn ìwé owó fún àwọn ìrajà tìrẹ yóò hàn níbí nígbà tí a bá ti gba owó lọ́wọ́ rẹ. Ìwé ẹ̀rí ìsanwó láti App Store àti ìwé ẹ̀rí ìsanwó láti Google Play wà nínú Ìtàn kírẹ́dítì.",

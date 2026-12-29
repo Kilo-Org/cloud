@@ -5014,7 +5014,14 @@
     "managedByOwnerOrAdmin": "Minta pemilik organisasi atau pentadbir untuk menukar sambungan yang anda tidak boleh tukar.",
     "managedByOwnerOrBilling": "Minta pemilik organisasi atau pengurus pengebilan untuk menukar sambungan yang anda tidak boleh tukar.",
     "managedByOwnerAdminOrBilling": "Minta pemilik organisasi, pentadbir atau pengurus pengebilan untuk menukar sambungan yang anda tidak boleh tukar.",
-    "connectFailed": "Tidak dapat membuka halaman sambungan"
+    "connectFailed": "Tidak dapat membuka halaman sambungan",
+    "githubIdentityConnectedTitle": "Identiti disambungkan",
+    "githubIdentityConnectedDescription": "Identiti GitHub anda telah disambungkan. Akses repositori diuruskan secara berasingan.",
+    "githubIdentityReconnectTitle": "Sambungkan semula identiti",
+    "githubIdentityReconnectDescription": "Sambungkan semula identiti GitHub anda supaya Cloud Agent boleh bertindak sebagai anda. Akses repositori diuruskan secara berasingan.",
+    "githubIdentityReconnectAction": "Sambung semula",
+    "githubIdentityErrorTitle": "Tidak dapat memuatkan identiti GitHub",
+    "githubIdentityErrorDescription": "Semak sambungan anda dan cuba lagi memuatkan identiti GitHub anda."
   },
   "invoices": {
     "personalEmptyDescription": "Invois untuk pembelian anda sendiri dipaparkan di sini setelah anda dibilkan. Resit daripada App Store dan Google Play terdapat dalam Sejarah kredit.",

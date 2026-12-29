@@ -4,6 +4,7 @@ import {
   buildIntegrationRows,
   type IntegrationGitHubConnection,
   type IntegrationSetupStatus,
+  resolveGitHubIdentityStatus,
 } from './integration-rows';
 
 function setupStatus(
@@ -218,5 +219,53 @@ describe('buildIntegrationRows', () => {
       githubConnections: NO_CONNECTIONS,
     });
     expect(rows.map(row => row.provider)).not.toContain('bitbucket');
+  });
+});
+
+function identity(
+  overrides: Partial<{
+    connected: boolean;
+    revoked: boolean;
+    grantReconnectRequired: boolean;
+    reconnectRequired: boolean;
+  }> = {}
+) {
+  return {
+    connected: true,
+    revoked: false,
+    grantReconnectRequired: false,
+    reconnectRequired: false,
+    ...overrides,
+  };
+}
+
+describe('resolveGitHubIdentityStatus', () => {
+  it('reports a connected identity only when the connection is usable', () => {
+    expect(resolveGitHubIdentityStatus(identity())).toBe('connected');
+  });
+
+  it('reports a revoked identity when the credential was revoked', () => {
+    expect(resolveGitHubIdentityStatus(identity({ connected: false, revoked: true }))).toBe(
+      'revoked'
+    );
+    expect(resolveGitHubIdentityStatus(identity({ revoked: true }))).toBe('revoked');
+  });
+
+  it('reports a revoked identity when a connected grant or generation needs reconnect', () => {
+    expect(resolveGitHubIdentityStatus(identity({ grantReconnectRequired: true }))).toBe('revoked');
+    expect(resolveGitHubIdentityStatus(identity({ reconnectRequired: true }))).toBe('revoked');
+  });
+
+  it('reports no identity for a never-connected account or a missing read', () => {
+    expect(
+      resolveGitHubIdentityStatus(
+        identity({ connected: false, revoked: false, grantReconnectRequired: true })
+      )
+    ).toBeUndefined();
+    expect(
+      resolveGitHubIdentityStatus(identity({ connected: false, revoked: false }))
+    ).toBeUndefined();
+    expect(resolveGitHubIdentityStatus(undefined)).toBeUndefined();
+    expect(resolveGitHubIdentityStatus(null)).toBeUndefined();
   });
 });

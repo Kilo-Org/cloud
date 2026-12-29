@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Weydii mulkiile ama maamule ururka si ay u beddelaan isku-xidhka aadan beddeli karin.",
     "managedByOwnerOrBilling": "Weydii mulkiile ama maareeyaha biilasha ururka si ay u beddelaan isku-xidhka aadan beddeli karin.",
     "managedByOwnerAdminOrBilling": "Weydii mulkiile, maamule ama maareeyaha biilasha ururka si ay u beddelaan isku-xidhka aadan beddeli karin.",
-    "connectFailed": "Bogga isku-xidhka lama furi karo"
+    "connectFailed": "Bogga isku-xidhka lama furi karo",
+    "githubIdentityConnectedTitle": "Aqoonsiga waa ku xidhan",
+    "githubIdentityConnectedDescription": "Aqoonsigaaga GitHub waa ku xidhan. Gelitaanka kaydka waxaa lagu maareeyaa si gooni ah.",
+    "githubIdentityReconnectTitle": "Dib u xidhi aqoonsiga",
+    "githubIdentityReconnectDescription": "Dib u xidhi aqoonsigaaga GitHub si Cloud Agent ugu matalo adiga. Gelitaanka kaydka waxaa lagu maareeyaa si gooni ah.",
+    "githubIdentityReconnectAction": "Dib u xidhi",
+    "githubIdentityErrorTitle": "Lama soo gelin karo aqoonsiga GitHub",
+    "githubIdentityErrorDescription": "Hubi xidhiidhkaaga oo mar kale isku day soo gelinta aqoonsigaaga GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Qaansheegyada iibsiyadaada gaarka ah halkan ayay ka muuqdaan marka lacag lagaa qaado. Rasiidada ka yimid App Store iyo Google Play waxay ku jiraan Taariikhda kiredit-ka.",

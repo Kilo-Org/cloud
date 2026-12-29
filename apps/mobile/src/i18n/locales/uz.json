@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Siz oʻzgartira olmaydigan ulanishni oʻzgartirish uchun tashkilot egasi yoki administratordan so'rang.",
     "managedByOwnerOrBilling": "Siz oʻzgartira olmaydigan ulanishni oʻzgartirish uchun tashkilot egasi yoki to'lov menejeridan so'rang.",
     "managedByOwnerAdminOrBilling": "Siz oʻzgartira olmaydigan ulanishni oʻzgartirish uchun tashkilot egasi, administrator yoki to'lov menejeridan so'rang.",
-    "connectFailed": "Ulanish sahifasini ochib boʻlmadi"
+    "connectFailed": "Ulanish sahifasini ochib boʻlmadi",
+    "githubIdentityConnectedTitle": "Identifikatsiya ulangan",
+    "githubIdentityConnectedDescription": "GitHub identifikatsiyangiz ulangan. Repozitoriyga kirish alohida boshqariladi.",
+    "githubIdentityReconnectTitle": "Identifikatsiyani qayta ulash",
+    "githubIdentityReconnectDescription": "Cloud Agent siz nomingizdan harakat qilishi uchun GitHub identifikatsiyangizni qayta ulang. Repozitoriyga kirish alohida boshqariladi.",
+    "githubIdentityReconnectAction": "Qayta ulash",
+    "githubIdentityErrorTitle": "GitHub identifikatsiyasini yuklab boʻlmadi",
+    "githubIdentityErrorDescription": "Ulanishni tekshirib, GitHub identifikatsiyangizni qayta yuklab ko'ring."
   },
   "invoices": {
     "personalEmptyDescription": "To‘lov amalga oshirilgach, shaxsiy xaridlaringiz uchun hisob-fakturalar shu yerda ko‘rinadi. App Store va Google Play cheklari Kreditlar tarixida.",

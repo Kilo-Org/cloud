@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Bed en ejer eller administrator i organisationen om at ændre en forbindelse, du ikke kan ændre.",
     "managedByOwnerOrBilling": "Bed en ejer eller faktureringsansvarlig i organisationen om at ændre en forbindelse, du ikke kan ændre.",
     "managedByOwnerAdminOrBilling": "Bed en ejer, administrator eller faktureringsansvarlig i organisationen om at ændre en forbindelse, du ikke kan ændre.",
-    "connectFailed": "Siden til oprettelse af forbindelse kunne ikke åbnes"
+    "connectFailed": "Siden til oprettelse af forbindelse kunne ikke åbnes",
+    "githubIdentityConnectedTitle": "Identitet forbundet",
+    "githubIdentityConnectedDescription": "Din GitHub-identitet er forbundet. Adgang til repositorier administreres separat.",
+    "githubIdentityReconnectTitle": "Forbind identitet igen",
+    "githubIdentityReconnectDescription": "Forbind din GitHub-identitet igen, så Cloud Agent kan handle på dine vegne. Adgang til repositorier administreres separat.",
+    "githubIdentityReconnectAction": "Forbind igen",
+    "githubIdentityErrorTitle": "GitHub-identiteten kunne ikke indlæses",
+    "githubIdentityErrorDescription": "Kontrollér din forbindelse, og prøv igen med indlæsning af din GitHub-identitet."
   },
   "invoices": {
     "personalEmptyDescription": "Fakturaer for dine egne køb vises her, når du er blevet faktureret. Kvitteringer fra App Store og Google Play findes i Kredithistorik.",

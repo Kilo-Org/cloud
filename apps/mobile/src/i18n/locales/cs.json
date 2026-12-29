@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Požádejte vlastníka organizace nebo správce o změnu připojení, které nemůžete změnit.",
     "managedByOwnerOrBilling": "Požádejte vlastníka organizace nebo správce fakturace o změnu připojení, které nemůžete změnit.",
     "managedByOwnerAdminOrBilling": "Požádejte vlastníka organizace, správce nebo správce fakturace o změnu připojení, které nemůžete změnit.",
-    "connectFailed": "Stránku pro připojení se nepodařilo otevřít"
+    "connectFailed": "Stránku pro připojení se nepodařilo otevřít",
+    "githubIdentityConnectedTitle": "Identita připojena",
+    "githubIdentityConnectedDescription": "Vaše identita GitHubu je připojena. Přístup k repozitářům se spravuje samostatně.",
+    "githubIdentityReconnectTitle": "Znovu připojit identitu",
+    "githubIdentityReconnectDescription": "Znovu připojte svou identitu GitHubu, aby Cloud Agent mohl jednat vaším jménem. Přístup k repozitářům se spravuje samostatně.",
+    "githubIdentityReconnectAction": "Znovu připojit",
+    "githubIdentityErrorTitle": "Nepodařilo se načíst identitu GitHubu",
+    "githubIdentityErrorDescription": "Zkontrolujte připojení a zkuste znovu načíst svou identitu GitHubu."
   },
   "invoices": {
     "personalEmptyDescription": "Faktury za vaše vlastní nákupy se zde zobrazí po vyúčtování. Účtenky z App Store a Google Play jsou v Historii kreditů.",

@@ -5291,7 +5291,14 @@
     "managedByOwnerOrAdmin": "Poproś właściciela organizacji lub administratora o zmianę połączenia, którego nie możesz zmienić.",
     "managedByOwnerOrBilling": "Poproś właściciela organizacji lub osobę zarządzającą rozliczeniami o zmianę połączenia, którego nie możesz zmienić.",
     "managedByOwnerAdminOrBilling": "Poproś właściciela organizacji, administratora lub osobę zarządzającą rozliczeniami o zmianę połączenia, którego nie możesz zmienić.",
-    "connectFailed": "Nie udało się otworzyć strony połączenia"
+    "connectFailed": "Nie udało się otworzyć strony połączenia",
+    "githubIdentityConnectedTitle": "Tożsamość połączona",
+    "githubIdentityConnectedDescription": "Twoja tożsamość GitHub jest połączona. Dostęp do repozytoriów jest zarządzany osobno.",
+    "githubIdentityReconnectTitle": "Połącz ponownie tożsamość",
+    "githubIdentityReconnectDescription": "Połącz ponownie swoją tożsamość GitHub, aby Cloud Agent mógł działać w Twoim imieniu. Dostęp do repozytoriów jest zarządzany osobno.",
+    "githubIdentityReconnectAction": "Połącz ponownie",
+    "githubIdentityErrorTitle": "Nie udało się wczytać tożsamości GitHub",
+    "githubIdentityErrorDescription": "Sprawdź połączenie i spróbuj ponownie wczytać tożsamość GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Faktury za Twoje zakupy pojawiają się tutaj po pierwszym obciążeniu. Potwierdzenia w App Store i Google Play znajdują się w sekcji Historia kredytów.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Kérd meg egy szervezet tulajdonosát vagy adminisztrátorát, hogy módosítsa a kapcsolatot, amelyet te nem tudsz módosítani.",
     "managedByOwnerOrBilling": "Kérd meg egy szervezet tulajdonosát vagy számlázási felelősét, hogy módosítsa a kapcsolatot, amelyet te nem tudsz módosítani.",
     "managedByOwnerAdminOrBilling": "Kérd meg egy szervezet tulajdonosát, adminisztrátorát vagy számlázási felelősét, hogy módosítsa a kapcsolatot, amelyet te nem tudsz módosítani.",
-    "connectFailed": "Nem sikerült megnyitni a csatlakozási oldalt"
+    "connectFailed": "Nem sikerült megnyitni a csatlakozási oldalt",
+    "githubIdentityConnectedTitle": "Identitás csatlakoztatva",
+    "githubIdentityConnectedDescription": "A GitHub-identitásod csatlakoztatva van. A tárolóhozzáférés külön kezelve van.",
+    "githubIdentityReconnectTitle": "Identitás újracsatlakoztatása",
+    "githubIdentityReconnectDescription": "Csatlakoztasd újra a GitHub-identitásodat, hogy a Cloud Agent a nevedben cselekedhessen. A tárolóhozzáférés külön kezelve van.",
+    "githubIdentityReconnectAction": "Újracsatlakozás",
+    "githubIdentityErrorTitle": "Nem sikerült betölteni a GitHub-identitást",
+    "githubIdentityErrorDescription": "Ellenőrizd a kapcsolatodat, és próbáld újra betölteni a GitHub-identitásodat."
   },
   "invoices": {
     "personalEmptyDescription": "A saját vásárlásaid számlái itt jelennek meg, amint kiállítjuk őket. Az App Store és a Google Play nyugtái a Kreditelőzményekben érhetők el.",

@@ -5196,7 +5196,14 @@
     "managedByOwnerOrAdmin": "Demana a un propietari o administrador de l'organització que canviï una connexió que no pots canviar.",
     "managedByOwnerOrBilling": "Demana a un propietari o gestor de facturació de l'organització que canviï una connexió que no pots canviar.",
     "managedByOwnerAdminOrBilling": "Demana a un propietari, administrador o gestor de facturació de l'organització que canviï una connexió que no pots canviar.",
-    "connectFailed": "No s'ha pogut obrir la pàgina de connexió"
+    "connectFailed": "No s'ha pogut obrir la pàgina de connexió",
+    "githubIdentityConnectedTitle": "Identitat connectada",
+    "githubIdentityConnectedDescription": "La teva identitat de GitHub està connectada. L'accés als repositoris es gestiona per separat.",
+    "githubIdentityReconnectTitle": "Torna a connectar la identitat",
+    "githubIdentityReconnectDescription": "Torna a connectar la teva identitat de GitHub perquè Cloud Agent pugui actuar com tu. L'accés als repositoris es gestiona per separat.",
+    "githubIdentityReconnectAction": "Torna a connectar",
+    "githubIdentityErrorTitle": "No s'ha pogut carregar la identitat de GitHub",
+    "githubIdentityErrorDescription": "Comprova la connexió i torna a provar de carregar la teva identitat de GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Les factures de les teves compres apareixen aquí quan se't facturi. Els rebuts de l'App Store i de Google Play són a l'Historial de crèdits.",

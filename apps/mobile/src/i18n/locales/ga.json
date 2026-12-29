@@ -5386,7 +5386,14 @@
     "managedByOwnerOrAdmin": "Iarr ar úinéir eagraíochta nó riarthóir athrú a dhéanamh ar cheangail nach féidir leat a chur in eagar.",
     "managedByOwnerOrBilling": "Iarr ar úinéir eagraíochta nó bainisteoir billeála athrú a dhéanamh ar cheangail nach féidir leat a chur in eagar.",
     "managedByOwnerAdminOrBilling": "Iarr ar úinéir eagraíochta, riarthóir nó bainisteoir billeála athrú a dhéanamh ar cheangail nach féidir leat a chur in eagar.",
-    "connectFailed": "Níorbh fhéidir an leathanach ceangail a oscailt"
+    "connectFailed": "Níorbh fhéidir an leathanach ceangail a oscailt",
+    "githubIdentityConnectedTitle": "Aitheantas ceangailte",
+    "githubIdentityConnectedDescription": "Tá d'aitheantas GitHub ceangailte. Bainistítear rochtain ar stórtha ar leithligh.",
+    "githubIdentityReconnectTitle": "Athcheangail aitheantas",
+    "githubIdentityReconnectDescription": "Athcheangail d'aitheantas GitHub chun ligean do Cloud Agent gníomhú mar thú. Bainistítear rochtain ar stórtha ar leithligh.",
+    "githubIdentityReconnectAction": "Athcheangail",
+    "githubIdentityErrorTitle": "Níorbh fhéidir aitheantas GitHub a lódáil",
+    "githubIdentityErrorDescription": "Seiceáil do nasc agus bain triail as d'aitheantas GitHub a lódáil arís."
   },
   "invoices": {
     "personalEmptyDescription": "Taispeántar sonraisc do do cheannacháin féin anseo nuair a bheidh bille curtha chugat. Tá admhálacha ón App Store agus ó Google Play i Stair chreidmheasa.",

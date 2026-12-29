@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Kui sa ei saa ühendust muuta, pöördu selle muutmiseks organisatsiooni omaniku või administraatori poole.",
     "managedByOwnerOrBilling": "Kui sa ei saa ühendust muuta, pöördu selle muutmiseks organisatsiooni omaniku või arveldushalduri poole.",
     "managedByOwnerAdminOrBilling": "Kui sa ei saa ühendust muuta, pöördu selle muutmiseks organisatsiooni omaniku, administraatori või arveldushalduri poole.",
-    "connectFailed": "Ühendamise lehte ei õnnestunud avada"
+    "connectFailed": "Ühendamise lehte ei õnnestunud avada",
+    "githubIdentityConnectedTitle": "Identiteet on ühendatud",
+    "githubIdentityConnectedDescription": "Sinu GitHubi identiteet on ühendatud. Hoidla juurdepääsu hallatakse eraldi.",
+    "githubIdentityReconnectTitle": "Ühenda identiteet uuesti",
+    "githubIdentityReconnectDescription": "Ühenda oma GitHubi identiteet uuesti, et Cloud Agent saaks tegutseda sinuna. Hoidla juurdepääsu hallatakse eraldi.",
+    "githubIdentityReconnectAction": "Ühenda uuesti",
+    "githubIdentityErrorTitle": "GitHubi identiteeti ei õnnestunud laadida",
+    "githubIdentityErrorDescription": "Kontrolli ühendust ja proovi GitHubi identiteedi laadimist uuesti."
   },
   "invoices": {
     "personalEmptyDescription": "Sinu enda ostude arved kuvatakse siin pärast arve esitamist. Kviitungid App Store'ist ja Google Playst on Krediitide ajaloos.",

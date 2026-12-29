@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Angataho amin'ny tompon'ny fikambanana na mpitantana hanova fifandraisana izay tsy azonao ovaina.",
     "managedByOwnerOrBilling": "Angataho amin'ny tompon'ny fikambanana na mpitantana faktiora hanova fifandraisana izay tsy azonao ovaina.",
     "managedByOwnerAdminOrBilling": "Angataho amin'ny tompon'ny fikambanana, mpitantana, na mpitantana faktiora hanova fifandraisana izay tsy azonao ovaina.",
-    "connectFailed": "Tsy afaka nanokatra ny pejy fampifandraisana"
+    "connectFailed": "Tsy afaka nanokatra ny pejy fampifandraisana",
+    "githubIdentityConnectedTitle": "Mifandray ny mombamomba",
+    "githubIdentityConnectedDescription": "Mifandray ny mombamomba GitHub anao. Tantanan'ny tenany ny fidirana amin'ny fitahirizana.",
+    "githubIdentityReconnectTitle": "Ampifandraiso indray ny mombamomba",
+    "githubIdentityReconnectDescription": "Ampifandraiso indray ny mombamomba GitHub anao mba hahafahan'ny Cloud Agent miasa amin'ny anaranao. Tantanan'ny tenany ny fidirana amin'ny fitahirizana.",
+    "githubIdentityReconnectAction": "Ampifandraiso indray",
+    "githubIdentityErrorTitle": "Tsy afaka nampiditra ny mombamomba GitHub",
+    "githubIdentityErrorDescription": "Hamarino ny fifandraisanao ary andramo indray ny fampidirana ny mombamomba anao ao amin'ny GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Miseho eto ny faktioran'ny fividiananao manokana rehefa voaloa ianao. Ny rosia avy amin'ny App Store sy Google Play dia ao amin'ny Tantaran'ny kredita.",

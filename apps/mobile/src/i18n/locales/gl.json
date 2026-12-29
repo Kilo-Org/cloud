@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Pídelle ao propietario ou ao administrador da organización que cambie unha conexión que non poidas cambiar.",
     "managedByOwnerOrBilling": "Pídelle ao propietario ou ao xestor de facturación da organización que cambie unha conexión que non poidas cambiar.",
     "managedByOwnerAdminOrBilling": "Pídelle ao propietario, ao administrador ou ao xestor de facturación da organización que cambie unha conexión que non poidas cambiar.",
-    "connectFailed": "Non se puido abrir a páxina de conexión"
+    "connectFailed": "Non se puido abrir a páxina de conexión",
+    "githubIdentityConnectedTitle": "Identidade conectada",
+    "githubIdentityConnectedDescription": "A túa identidade de GitHub está conectada. O acceso aos repositorios xestiónase por separado.",
+    "githubIdentityReconnectTitle": "Reconectar identidade",
+    "githubIdentityReconnectDescription": "Reconecta a túa identidade de GitHub para que Cloud Agent actúe no teu nome. O acceso aos repositorios xestiónase por separado.",
+    "githubIdentityReconnectAction": "Reconectar",
+    "githubIdentityErrorTitle": "Non se puido cargar a identidade de GitHub",
+    "githubIdentityErrorDescription": "Comproba a túa conexión e tenta cargar de novo a túa identidade de GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "As facturas das túas propias compras aparecen aquí cando se che facture. Os recibos da App Store e de Google Play están no Historial de créditos.",

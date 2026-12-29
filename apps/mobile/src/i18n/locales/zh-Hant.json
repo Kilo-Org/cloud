@@ -5013,7 +5013,14 @@
     "managedByOwnerOrAdmin": "請洽詢組織擁有者或管理員來變更您無法變更的連結。",
     "managedByOwnerOrBilling": "請洽詢組織擁有者或帳單管理員來變更您無法變更的連結。",
     "managedByOwnerAdminOrBilling": "請洽詢組織擁有者、管理員或帳單管理員來變更您無法變更的連結。",
-    "connectFailed": "無法開啟連結頁面"
+    "connectFailed": "無法開啟連結頁面",
+    "githubIdentityConnectedTitle": "身分已連結",
+    "githubIdentityConnectedDescription": "您的 GitHub 身分已連結。儲存庫存取權限分開管理。",
+    "githubIdentityReconnectTitle": "重新連結身分",
+    "githubIdentityReconnectDescription": "重新連結您的 GitHub 身分，讓 Cloud Agent 能以您的身分行動。儲存庫存取權限分開管理。",
+    "githubIdentityReconnectAction": "重新連結",
+    "githubIdentityErrorTitle": "無法載入 GitHub 身分",
+    "githubIdentityErrorDescription": "請檢查您的連線，然後重試載入您的 GitHub 身分。"
   },
   "invoices": {
     "personalEmptyDescription": "你個人購買的發票會在計費後顯示在這裡。App Store 收據與 Google Play 收據都在點數紀錄中。",

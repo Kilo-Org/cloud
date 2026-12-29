@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Hilingin sa isang may-ari ng organisasyon o admin na baguhin ang isang koneksyong hindi mo mababago.",
     "managedByOwnerOrBilling": "Hilingin sa isang may-ari ng organisasyon o tagapamahala ng pagsingil na baguhin ang isang koneksyong hindi mo mababago.",
     "managedByOwnerAdminOrBilling": "Hilingin sa isang may-ari ng organisasyon, admin, o tagapamahala ng pagsingil na baguhin ang isang koneksyong hindi mo mababago.",
-    "connectFailed": "Hindi mabuksan ang pahina ng koneksyon"
+    "connectFailed": "Hindi mabuksan ang pahina ng koneksyon",
+    "githubIdentityConnectedTitle": "Nakakonekta ang pagkakakilanlan",
+    "githubIdentityConnectedDescription": "Nakakonekta na ang iyong pagkakakilanlan sa GitHub. Hiwalay na pinamamahalaan ang akses sa repository.",
+    "githubIdentityReconnectTitle": "Ikonekta muli ang pagkakakilanlan",
+    "githubIdentityReconnectDescription": "Ikonekta muli ang iyong pagkakakilanlan sa GitHub para makakilos ang Cloud Agent bilang ikaw. Hiwalay na pinamamahalaan ang akses sa repository.",
+    "githubIdentityReconnectAction": "Ikonekta muli",
+    "githubIdentityErrorTitle": "Hindi ma-load ang pagkakakilanlan sa GitHub",
+    "githubIdentityErrorDescription": "Suriin ang iyong koneksyon at subukang muli ang pag-load ng iyong pagkakakilanlan sa GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Lalabas dito ang mga invoice ng sarili mong mga binili kapag nasingil ka na. Ang mga resibo mula sa App Store at Google Play ay nasa Kasaysayan ng credit.",

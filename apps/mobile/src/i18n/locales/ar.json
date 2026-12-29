@@ -5481,7 +5481,14 @@
     "managedByOwnerOrAdmin": "اطلب من مالك المؤسسة أو مشرف تغيير اتصال لا يمكنك تغييره.",
     "managedByOwnerOrBilling": "اطلب من مالك المؤسسة أو مدير الفوترة تغيير اتصال لا يمكنك تغييره.",
     "managedByOwnerAdminOrBilling": "اطلب من مالك المؤسسة أو مشرف أو مدير الفوترة تغيير اتصال لا يمكنك تغييره.",
-    "connectFailed": "تعذّر فتح صفحة الاتصال"
+    "connectFailed": "تعذّر فتح صفحة الاتصال",
+    "githubIdentityConnectedTitle": "تم توصيل الهوية",
+    "githubIdentityConnectedDescription": "هوية GitHub الخاصة بك متصلة. تتم إدارة الوصول إلى المستودعات بشكل منفصل.",
+    "githubIdentityReconnectTitle": "إعادة توصيل الهوية",
+    "githubIdentityReconnectDescription": "أعد توصيل هوية GitHub الخاصة بك للسماح لـ Cloud Agent بالعمل نيابةً عنك. تتم إدارة الوصول إلى المستودعات بشكل منفصل.",
+    "githubIdentityReconnectAction": "إعادة الاتصال",
+    "githubIdentityErrorTitle": "تعذّر تحميل هوية GitHub",
+    "githubIdentityErrorDescription": "تحقق من اتصالك وأعد محاولة تحميل هوية GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "تظهر هنا فواتير مشترياتك الشخصية بعد إصدار أول فاتورة لك. الإيصالات من App Store وGoogle Play موجودة في سجل الرصيد.",

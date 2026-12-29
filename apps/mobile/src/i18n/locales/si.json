@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "ඔබට වෙනස් කළ නොහැකි සම්බන්ධතාවක් වෙනස් කිරීමට සංවිධානයේ හිමිකරු හෝ පරිපාලකයෙකුගෙන් ඉල්ලා සිටින්න.",
     "managedByOwnerOrBilling": "ඔබට වෙනස් කළ නොහැකි සම්බන්ධතාවක් වෙනස් කිරීමට සංවිධානයේ හිමිකරු හෝ බිල්පත් කළමනාකරුවෙකුගෙන් ඉල්ලා සිටින්න.",
     "managedByOwnerAdminOrBilling": "ඔබට වෙනස් කළ නොහැකි සම්බන්ධතාවක් වෙනස් කිරීමට සංවිධානයේ හිමිකරු, පරිපාලක හෝ බිල්පත් කළමනාකරුවෙකුගෙන් ඉල්ලා සිටින්න.",
-    "connectFailed": "සම්බන්ධතා පිටුව විවෘත කළ නොහැකි විය"
+    "connectFailed": "සම්බන්ධතා පිටුව විවෘත කළ නොහැකි විය",
+    "githubIdentityConnectedTitle": "අනන්‍යතාව සම්බන්ධයි",
+    "githubIdentityConnectedDescription": "ඔබේ GitHub අනන්‍යතාව සම්බන්ධ කර ඇත. රෙපොසිටරි ප්‍රවේශය වෙන වශයෙන් කළමනාකරණය කෙරේ.",
+    "githubIdentityReconnectTitle": "අනන්‍යතාව නැවත සම්බන්ධ කරන්න",
+    "githubIdentityReconnectDescription": "Cloud Agent ඔබ ලෙස ක්‍රියා කිරීමට ඉඩ දීම සඳහා ඔබේ GitHub අනන්‍යතාව නැවත සම්බන්ධ කරන්න. රෙපොසිටරි ප්‍රවේශය වෙන වශයෙන් කළමනාකරණය කෙරේ.",
+    "githubIdentityReconnectAction": "නැවත සම්බන්ධ කරන්න",
+    "githubIdentityErrorTitle": "GitHub අනන්‍යතාව පූරණය කළ නොහැකි විය",
+    "githubIdentityErrorDescription": "ඔබේ සම්බන්ධතාව පරීක්ෂා කර ඔබේ GitHub අනන්‍යතාව නැවත පූරණය කිරීමට උත්සාහ කරන්න."
   },
   "invoices": {
     "personalEmptyDescription": "ඔබෙන් බිල්පත් අය කළ පසු, ඔබේම මිලදී ගැනීම් සඳහා ඉන්වොයිස් මෙහි දිස් වේ. App Store සහ Google Play වෙතින් ලැබුණු රිසිට්පත් ක්‍රෙඩිට් ඉතිහාසයේ ඇත.",

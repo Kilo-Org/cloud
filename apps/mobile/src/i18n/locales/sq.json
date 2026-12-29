@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Kërkoji një pronari ose administratori të organizatës të ndryshojë një lidhje që nuk mund ta ndryshosh.",
     "managedByOwnerOrBilling": "Kërkoji një pronari ose menaxheri faturimi të organizatës të ndryshojë një lidhje që nuk mund ta ndryshosh.",
     "managedByOwnerAdminOrBilling": "Kërkoji një pronari, administratori ose menaxheri faturimi të organizatës të ndryshojë një lidhje që nuk mund ta ndryshosh.",
-    "connectFailed": "Faqja e lidhjes nuk mund të hapej"
+    "connectFailed": "Faqja e lidhjes nuk mund të hapej",
+    "githubIdentityConnectedTitle": "Identiteti u lidh",
+    "githubIdentityConnectedDescription": "Identiteti yt i GitHub është i lidhur. Aksesi në depo menaxhohet veçmas.",
+    "githubIdentityReconnectTitle": "Lidh sërish identitetin",
+    "githubIdentityReconnectDescription": "Lidh sërish identitetin tënd të GitHub që Cloud Agent të veprojë si ti. Aksesi në depo menaxhohet veçmas.",
+    "githubIdentityReconnectAction": "Lidh sërish",
+    "githubIdentityErrorTitle": "Identiteti i GitHub nuk mund të ngarkohej",
+    "githubIdentityErrorDescription": "Kontrollo lidhjen tënde dhe provo përsëri të ngarkosh identitetin tënd të GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Faturat për blerjet e tua personale shfaqen këtu pasi të faturohesh. Dëftesat nga App Store dhe Google Play janë në Historikun e kredive.",

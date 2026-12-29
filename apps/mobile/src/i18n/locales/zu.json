@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Cela umnikazi noma umlawuli wenhlangano ukuthi ashintshe ukuxhumana ongakwazi ukukushintsha.",
     "managedByOwnerOrBilling": "Cela umnikazi noma umphathi wokukhokha wenhlangano ukuthi ashintshe ukuxhumana ongakwazi ukukushintsha.",
     "managedByOwnerAdminOrBilling": "Cela umnikazi, umlawuli, noma umphathi wokukhokha wenhlangano ukuthi ashintshe ukuxhumana ongakwazi ukukushintsha.",
-    "connectFailed": "Akukwazekanga ukuvula ikhasi lokuxhuma"
+    "connectFailed": "Akukwazekanga ukuvula ikhasi lokuxhuma",
+    "githubIdentityConnectedTitle": "Ubunikazi buxhunyiwe",
+    "githubIdentityConnectedDescription": "Ubunikazi bakho be-GitHub buxhunyiwe. Ukufinyelela esiphalweni kusingathwa ngokwehlukene.",
+    "githubIdentityReconnectTitle": "Xhuma kabusha ubunikazi",
+    "githubIdentityReconnectDescription": "Xhuma kabusha ubunikazi bakho be-GitHub ukuze i-Cloud Agent isebenze njengawe. Ukufinyelela esiphalweni kusingathwa ngokwehlukene.",
+    "githubIdentityReconnectAction": "Xhuma kabusha",
+    "githubIdentityErrorTitle": "Akukwazekanga ukulayisha ubunikazi be-GitHub",
+    "githubIdentityErrorDescription": "Hlola uxhumano lwakho bese uzama futhi ukulayisha ubunikazi bakho be-GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "Ama-invoyisi okuthenga kwakho avela lapha uma usukhokhisiwe. Ama-irisidi avela ku-App Store naku-Google Play atholakala kuMlando wamakhredithi.",

@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Խնդրեք կազմակերպության սեփականատիրոջը կամ ադմինիստրատորին փոխել միացումները, որոնք չեք կարող խմբագրել։",
     "managedByOwnerOrBilling": "Խնդրեք կազմակերպության սեփականատիրոջը կամ վճարումների կառավարչին փոխել միացումները, որոնք չեք կարող խմբագրել։",
     "managedByOwnerAdminOrBilling": "Խնդրեք կազմակերպության սեփականատիրոջը, ադմինիստրատորին կամ վճարումների կառավարչին փոխել միացումները, որոնք չեք կարող խմբագրել։",
-    "connectFailed": "Չհաջողվեց բացել միացման էջը"
+    "connectFailed": "Չհաջողվեց բացել միացման էջը",
+    "githubIdentityConnectedTitle": "Ինքնությունը միացված է",
+    "githubIdentityConnectedDescription": "Ձեր GitHub ինքնությունը միացված է։ Պահոցների հասանելիությունը կառավարվում է առանձին։",
+    "githubIdentityReconnectTitle": "Կրկին միացնել ինքնությունը",
+    "githubIdentityReconnectDescription": "Կրկին միացրեք ձեր GitHub ինքնությունը, որպեսզի Cloud Agent-ը գործի ձեր անունից։ Պահոցների հասանելիությունը կառավարվում է առանձին։",
+    "githubIdentityReconnectAction": "Կրկին միացնել",
+    "githubIdentityErrorTitle": "Չհաջողվեց բեռնել GitHub ինքնությունը",
+    "githubIdentityErrorDescription": "Ստուգեք ձեր կապը և կրկին փորձեք բեռնել ձեր GitHub ինքնությունը։"
   },
   "invoices": {
     "personalEmptyDescription": "Ձեր անձնական գնումների հաշիվ-ապրանքագրերը հայտնվում են այստեղ, երբ ձեզնից գումար գանձվի։ App Store-ից և Google Play-ից անդորրագրերը գտնվում են Կրեդիտների պատմությունում։",

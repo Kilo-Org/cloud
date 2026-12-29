@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Vraag een eigenaar of beheerder van de organisatie om een koppeling te wijzigen die je zelf niet kunt wijzigen.",
     "managedByOwnerOrBilling": "Vraag een eigenaar of factuurbeheerder van de organisatie om een koppeling te wijzigen die je zelf niet kunt wijzigen.",
     "managedByOwnerAdminOrBilling": "Vraag een eigenaar, beheerder of factuurbeheerder van de organisatie om een koppeling te wijzigen die je zelf niet kunt wijzigen.",
-    "connectFailed": "Kan de koppelingspagina niet openen"
+    "connectFailed": "Kan de koppelingspagina niet openen",
+    "githubIdentityConnectedTitle": "Identiteit gekoppeld",
+    "githubIdentityConnectedDescription": "Je GitHub-identiteit is gekoppeld. Toegang tot repositories wordt afzonderlijk beheerd.",
+    "githubIdentityReconnectTitle": "Identiteit opnieuw koppelen",
+    "githubIdentityReconnectDescription": "Koppel je GitHub-identiteit opnieuw zodat Cloud Agent namens jou kan handelen. Toegang tot repositories wordt afzonderlijk beheerd.",
+    "githubIdentityReconnectAction": "Opnieuw koppelen",
+    "githubIdentityErrorTitle": "Kan GitHub-identiteit niet laden",
+    "githubIdentityErrorDescription": "Controleer je verbinding en probeer je GitHub-identiteit opnieuw te laden."
   },
   "invoices": {
     "personalEmptyDescription": "Facturen voor je eigen aankopen verschijnen hier zodra je wordt gefactureerd. Bonnen in de App Store en Google Play staan in Tegoedgeschiedenis.",

@@ -41,6 +41,76 @@ export function useGitHubConnections(organizationId: string | undefined, enabled
   });
 }
 
+/**
+ * The viewer's personal GitHub identity authorization. It is a distinct
+ * connection from a GitHub App installation, so the personal hub reads it only
+ * for its own scope and leaves organization hubs untouched.
+ */
+export function useGitHubIdentityAuthorization(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery({
+    ...trpc.githubApps.getUserAuthorization.queryOptions(),
+    enabled,
+  });
+}
+
+type GitHubIdentityReconnect = {
+  reconnecting: boolean;
+  reconnect: () => Promise<void>;
+};
+
+/**
+ * Reconnects the viewer's personal GitHub identity through the existing
+ * browser authorization flow, then refreshes the caller's reads when the
+ * browser returns. A failed launch or mutation reports through the same trial
+ * refusal path as the other integration taps.
+ */
+export function useReconnectGitHubIdentity(params: {
+  onReturned: () => Promise<void>;
+}): GitHubIdentityReconnect {
+  const trpc = useTRPC();
+  const canManageBilling = useCanManageBilling(undefined);
+  const billingAction = useBillingAction(undefined);
+
+  function reportFailure(error: unknown) {
+    announceTrialRefusal(
+      knownServerErrorMessage(error, canManageBilling) ?? i18n.t('integrations.connectFailed'),
+      billingAction,
+      isTrialExpiredRefusal(error)
+    );
+  }
+
+  const launch = useMutation(
+    trpc.githubApps.connectUserAuthorization.mutationOptions({
+      onSuccess: async ({ authorizationUrl }) => {
+        try {
+          const wait = await openAuthorizationAndWaitForReturn(authorizationUrl);
+          reportLateLaunchFailure(wait, {
+            onFailure: () => {
+              announcingToast.error(i18n.t('integrations.connectFailed'));
+            },
+          });
+          await params.onReturned();
+        } catch (error) {
+          reportFailure(error);
+        }
+      },
+      onError: reportFailure,
+    })
+  );
+
+  return {
+    reconnecting: launch.isPending,
+    reconnect: async () => {
+      try {
+        await launch.mutateAsync();
+      } catch {
+        // `onError` already reported the failure.
+      }
+    },
+  };
+}
+
 type DisconnectVariables = {
   provider: IntegrationProvider;
   /** The connection the provider's disconnect procedure removes. */

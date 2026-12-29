@@ -5196,7 +5196,14 @@
     "managedByOwnerOrAdmin": "כדי לשנות חיבור שאין באפשרותך לשנות, יש לפנות לבעלים של הארגון או מנהל.",
     "managedByOwnerOrBilling": "כדי לשנות חיבור שאין באפשרותך לשנות, יש לפנות לבעלים של הארגון או מנהל חיובים.",
     "managedByOwnerAdminOrBilling": "כדי לשנות חיבור שאין באפשרותך לשנות, יש לפנות לבעלים של הארגון, מנהל או מנהל חיובים.",
-    "connectFailed": "לא ניתן לפתוח את דף החיבור"
+    "connectFailed": "לא ניתן לפתוח את דף החיבור",
+    "githubIdentityConnectedTitle": "הזהות מחוברת",
+    "githubIdentityConnectedDescription": "זהות ה-GitHub שלך מחוברת. הגישה למאגרים מנוהלת בנפרד.",
+    "githubIdentityReconnectTitle": "חיבור מחדש של הזהות",
+    "githubIdentityReconnectDescription": "חבר מחדש את זהות ה-GitHub שלך כדי לאפשר ל-Cloud Agent לפעול בשמך. הגישה למאגרים מנוהלת בנפרד.",
+    "githubIdentityReconnectAction": "חיבור מחדש",
+    "githubIdentityErrorTitle": "לא ניתן לטעון את זהות ה-GitHub",
+    "githubIdentityErrorDescription": "בדוק את החיבור שלך ונסה שוב לטעון את זהות ה-GitHub."
   },
   "invoices": {
     "personalEmptyDescription": "חשבוניות על הרכישות האישיות שלך יופיעו כאן לאחר החיוב. קבלות מ-App Store ומ-Google Play נמצאות בהיסטוריית קרדיטים.",

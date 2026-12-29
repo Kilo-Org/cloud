@@ -5101,7 +5101,14 @@
     "managedByOwnerOrAdmin": "Ka roƙi Mai ƙungiya ko Mai gudanarwa ya canza haɗin da ba za ka iya canza ba.",
     "managedByOwnerOrBilling": "Ka roƙi Mai ƙungiya ko Manajan biyan kuɗi ya canza haɗin da ba za ka iya canza ba.",
     "managedByOwnerAdminOrBilling": "Ka roƙi Mai ƙungiya, Mai gudanarwa, ko Manajan biyan kuɗi ya canza haɗin da ba za ka iya canza ba.",
-    "connectFailed": "Ba a iya buɗe shafin haɗi ba"
+    "connectFailed": "Ba a iya buɗe shafin haɗi ba",
+    "githubIdentityConnectedTitle": "An haɗa ainihi",
+    "githubIdentityConnectedDescription": "An haɗa ainihin GitHub ɗinka. Ana sarrafa damar ma'ajiya daban.",
+    "githubIdentityReconnectTitle": "Sake haɗa ainihi",
+    "githubIdentityReconnectDescription": "Sake haɗa ainihin GitHub ɗinka don barin Cloud Agent ya yi aiki a matsayinka. Ana sarrafa damar ma'ajiya daban.",
+    "githubIdentityReconnectAction": "Sake haɗawa",
+    "githubIdentityErrorTitle": "Ba a iya loda ainihin GitHub ba",
+    "githubIdentityErrorDescription": "Duba haɗinka sannan sake gwada loda ainihin GitHub ɗinka."
   },
   "invoices": {
     "personalEmptyDescription": "Takardun kuɗi na sayayyarka suna bayyana a nan da zarar an caje ka. Rasiti daga App Store da Google Play suna cikin Tarihin kiredit.",

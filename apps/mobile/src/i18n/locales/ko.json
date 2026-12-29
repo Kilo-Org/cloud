@@ -5011,7 +5011,14 @@
     "managedByOwnerOrAdmin": "변경할 수 없는 연결은 조직 소유자 또는 관리자에게 변경을 요청하세요.",
     "managedByOwnerOrBilling": "변경할 수 없는 연결은 조직 소유자 또는 결제 관리자에게 변경을 요청하세요.",
     "managedByOwnerAdminOrBilling": "변경할 수 없는 연결은 조직 소유자, 관리자 또는 결제 관리자에게 변경을 요청하세요.",
-    "connectFailed": "연결 페이지를 열지 못했습니다"
+    "connectFailed": "연결 페이지를 열지 못했습니다",
+    "githubIdentityConnectedTitle": "ID 연결됨",
+    "githubIdentityConnectedDescription": "GitHub ID가 연결되었습니다. 저장소 액세스는 별도로 관리됩니다.",
+    "githubIdentityReconnectTitle": "ID 다시 연결",
+    "githubIdentityReconnectDescription": "Cloud Agent가 사용자 대신 작동하도록 GitHub ID를 다시 연결하세요. 저장소 액세스는 별도로 관리됩니다.",
+    "githubIdentityReconnectAction": "다시 연결",
+    "githubIdentityErrorTitle": "GitHub ID를 불러오지 못했습니다",
+    "githubIdentityErrorDescription": "연결 상태를 확인한 후 GitHub ID를 다시 불러오세요."
   },
   "invoices": {
     "personalEmptyDescription": "결제가 청구되면 본인 구매에 대한 인보이스가 여기에 표시됩니다. App Store 및 Google Play 영수증은 크레딧 내역에서 확인할 수 있습니다.",

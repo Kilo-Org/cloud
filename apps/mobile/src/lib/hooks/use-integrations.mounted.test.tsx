@@ -15,6 +15,7 @@ import {
   type IntegrationConnect,
   useDisconnectIntegration,
   useIntegrationConnect,
+  useReconnectGitHubIdentity,
 } from './use-integrations';
 
 const HANDOFF_URL = 'https://app.example.com/app-shell/handoff?token=handoff-token';
@@ -69,7 +70,7 @@ const queryClientMock = vi.hoisted(() => ({
 vi.mock('@tanstack/react-query', () => ({
   useMutation: (options: unknown) => {
     mocks.mutation = options as typeof mocks.mutation;
-    return { mutate: vi.fn() };
+    return { mutate: vi.fn(), mutateAsync: vi.fn(), isPending: false };
   },
   useQueryClient: () => queryClientMock,
 }));
@@ -101,7 +102,11 @@ vi.mock('@/lib/trpc', () => ({
     platformIntegrations: {
       listSetupStatus: { queryKey: (input: unknown) => [['platformIntegrations'], input] },
     },
-    githubApps: { listIntegrations: { queryKey: (input: unknown) => [['githubApps'], input] } },
+    githubApps: {
+      listIntegrations: { queryKey: (input: unknown) => [['githubApps'], input] },
+      getUserAuthorization: { queryKey: () => [['githubApps', 'getUserAuthorization']] },
+      connectUserAuthorization: { mutationOptions: (options: unknown) => options },
+    },
     organizations: {
       bitbucket: {
         getStatus: { queryKey: (input: unknown) => [['organizations', 'bitbucket'], input] },
@@ -284,6 +289,47 @@ describe('useIntegrationConnect', () => {
 
     expect(mocks.toastError).toHaveBeenCalledWith('common.organizationTrialEnded');
     expect(mocks.toastError.mock.calls.at(-1)).toHaveLength(1);
+  });
+});
+
+type ReconnectMutationOptions = {
+  onSuccess?: (result: { authorizationUrl: string }) => Promise<void> | void;
+  onError?: (error: unknown) => void;
+};
+
+function mountReconnect(onReturned: () => Promise<void>) {
+  function ReconnectHarness() {
+    useReconnectGitHubIdentity({ onReturned });
+    return null;
+  }
+  act(() => {
+    TestRenderer.create(React.createElement(ReconnectHarness));
+  });
+  const options = mocks.mutation as unknown as ReconnectMutationOptions | null;
+  if (!options) {
+    throw new Error('useReconnectGitHubIdentity did not register a mutation');
+  }
+  return options;
+}
+
+describe('useReconnectGitHubIdentity', () => {
+  it('opens the returned authorization URL and refreshes on return', async () => {
+    const onReturned = vi.fn(() => Promise.resolve());
+    const mutation = mountReconnect(onReturned);
+
+    await mutation.onSuccess?.({ authorizationUrl: 'https://github.com/login/oauth/authorize' });
+
+    expect(mocks.launch).toHaveBeenCalledWith('https://github.com/login/oauth/authorize');
+    expect(onReturned).toHaveBeenCalledOnce();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('reports a failed start through the connect failure copy', () => {
+    const mutation = mountReconnect(() => Promise.resolve());
+
+    mutation.onError?.(new Error('network failed'));
+
+    expect(mocks.toastError).toHaveBeenCalledWith('integrations.connectFailed');
   });
 });
 

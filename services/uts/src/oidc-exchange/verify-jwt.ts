@@ -163,7 +163,6 @@ export async function verifyExternalOidcJwtDetailed(
           event: 'uts.oidc.legacy_alg_used',
           direction: 'inbound',
           alg: protectedHeader.alg,
-          issuer: normalizedExpectedIssuer,
         })
       );
     }

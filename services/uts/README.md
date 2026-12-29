@@ -2780,8 +2780,8 @@ grants, each verified under the policy issuer's JWKS:
   `repo:owner@ownerId/name@repoId:`; IDs in the subject must equal the pinned `repository_owner_id`
   and `repository_id` claims.
 - **Algorithms.** `ML-DSA-87` and the RSA, ECDSA and EdDSA algorithms verify. An algorithm outside
-  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm and
-  issuer.
+  CNSA (such as `RS256`, `ES256` or `EdDSA`) logs `uts.oidc.legacy_alg_used` with the algorithm
+  only.
 - **Audit.** `ai.kilo.uts.token.issued` is written after the signer returned the token and before
   the answer; if the row cannot be written, no token leaves UTS. A token whose signature verified but
   that policy, scope, revocation or replay refused writes `ai.kilo.uts.token.denied`, at most once

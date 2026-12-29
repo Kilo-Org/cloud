@@ -39,6 +39,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    reviewGuidelineSourceRepositories: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -91,6 +92,35 @@ describe('buildOverviewRows excluded branches row', () => {
 
   it('names the screen with its own title', () => {
     expect(excludedBranchesRow(makeConfig()).title).toBe('Skipped base branches');
+  });
+});
+
+describe('buildOverviewRows guideline source repositories row', () => {
+  const onOpenGuidelineSources = () => undefined;
+  const overview = (data: ReviewConfigData, wire = true) =>
+    buildOverviewRows({
+      data,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      ...(wire ? { onOpenGuidelineSources } : {}),
+    });
+  const findRow = (data: ReviewConfigData, wire = true) =>
+    overview(data, wire).find(candidate => candidate.field === 'guideline-sources');
+
+  it('is absent unless wired, and otherwise shows title, count, and handler', () => {
+    expect(findRow(makeConfig(), false)).toBeUndefined();
+    const empty = findRow(makeConfig());
+    expect(empty?.title).toBe('Guideline source repositories');
+    expect(empty?.subtitle).toBe('Not set');
+    expect(empty?.onPress).toBe(onOpenGuidelineSources);
+    const one = findRow(makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] }));
+    expect(one?.subtitle).toBe('1 repository');
+    const two = findRow(
+      makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines', 'acme/policies'] })
+    );
+    expect(two?.subtitle).toBe('2 repositories');
   });
 });
 

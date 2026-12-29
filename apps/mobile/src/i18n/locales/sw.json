@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "guidelineSources": {
+      "title": "Hazina za vyanzo vya miongozo",
+      "hint": "Vyanzo vilivyoruhusiwa huruhusu REVIEW.md extends kuingiza kutoka kwenye hazina hizi za GitHub. Kila chanzo lazima kiwe cha akaunti ileile ya GitHub kama hazina inayokaguliwa, na usakinishaji wa programu ya GitHub lazima uwe na ufikiaji wake. Orodha tupu inazuia uingizaji wote.",
+      "fieldLabel": "Hazina (mmiliki/hazina)",
+      "placeholder": "mmiliki/hazina",
+      "listLabel": "Hazina zilizoruhusiwa",
+      "remove": "Ondoa {{repository}}",
+      "emptyTitle": "Hakuna hazina zilizoruhusiwa",
+      "invalid": "Tumia jina la mmiliki/hazina lenye hadi herufi 140 ukitumia herufi, nambari, vistari fupi, nukta, na mistari ya chini.",
+      "limit": "Unaweza kuruhusu hazina hadi {{max}}.",
+      "count_one": "{{displayCount}} hazina",
+      "count_other": "{{displayCount}} hazina",
+      "add": "Ongeza hazina"
     }
   },
   "securityAgent": {

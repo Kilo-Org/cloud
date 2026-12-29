@@ -1096,6 +1096,21 @@
       "disconnectTitle": "Déconnecter Bitbucket ?",
       "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
       "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
+    },
+    "guidelineSources": {
+      "title": "Dépôts sources de consignes",
+      "hint": "Les sources autorisées permettent les imports extends de REVIEW.md depuis ces dépôts GitHub. Chaque source doit appartenir au même compte GitHub que le dépôt examiné, et l'installation de l'application GitHub doit y avoir accès. Une liste vide bloque tous les imports.",
+      "fieldLabel": "Dépôt (propriétaire/dépôt)",
+      "placeholder": "propriétaire/dépôt",
+      "listLabel": "Dépôts autorisés",
+      "remove": "Supprimer {{repository}}",
+      "emptyTitle": "Aucun dépôt autorisé",
+      "invalid": "Utilisez un nom propriétaire/dépôt de 140 caractères maximum, composé de lettres, de chiffres, de tirets, de points et de tirets bas.",
+      "limit": "Vous pouvez autoriser jusqu'à {{max}} dépôts.",
+      "count_one": "{{displayCount}} dépôt",
+      "count_many": "{{displayCount}} dépôts",
+      "count_other": "{{displayCount}} dépôts",
+      "add": "Ajouter un dépôt"
     }
   },
   "securityAgent": {

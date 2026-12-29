@@ -1718,6 +1718,21 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "guidelineSources": {
+      "title": "Repozitorijumi izvora smernica",
+      "hint": "Dozvoljeni izvori omogućavaju da REVIEW.md uvozi preko extends-a iz ovih GitHub repozitorijuma. Svaki izvor mora da pripada istom GitHub nalogu kao i repozitorijum koji se pregleda, a instalacija GitHub aplikacije mora da ima pristup njemu. Prazna lista blokira sve uvoze.",
+      "fieldLabel": "Repozitorijum (vlasnik/repo)",
+      "placeholder": "vlasnik/repo",
+      "listLabel": "Dozvoljeni repozitorijumi",
+      "remove": "Ukloni {{repository}}",
+      "emptyTitle": "Nema dozvoljenih repozitorijuma",
+      "invalid": "Koristi naziv vlasnik/repo od najviše 140 znakova, sa slovima, brojevima, crticama, tačkama i donjim crtama.",
+      "limit": "Možeš da dozvoliš najviše {{max}} repozitorijuma.",
+      "count_one": "{{displayCount}} repozitorijum",
+      "count_few": "{{displayCount}} repozitorijuma",
+      "count_other": "{{displayCount}} repozitorijuma",
+      "add": "Dodaj repozitorijum"
     }
   },
   "securityAgent": {

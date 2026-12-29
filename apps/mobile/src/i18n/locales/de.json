@@ -1125,6 +1125,20 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "guidelineSources": {
+      "title": "Repositories für Richtlinienquellen",
+      "hint": "Zulässige Quellen ermöglichen REVIEW.md-Extends-Importe aus diesen GitHub-Repositories. Jede Quelle muss zum selben GitHub-Konto gehören wie das geprüfte Repository, und die GitHub-App-Installation muss darauf Zugriff haben. Eine leere Liste blockiert alle Importe.",
+      "fieldLabel": "Repository (Besitzer/Repo)",
+      "placeholder": "Besitzer/Repo",
+      "listLabel": "Zulässige Repositories",
+      "remove": "{{repository}} entfernen",
+      "emptyTitle": "Keine zulässigen Repositories",
+      "invalid": "Verwende einen Besitzer/Repo-Namen mit bis zu 140 Zeichen aus Buchstaben, Zahlen, Bindestrichen, Punkten und Unterstrichen.",
+      "limit": "Du kannst bis zu {{max}} Repositories zulassen.",
+      "count_one": "{{displayCount}} Repository",
+      "count_other": "{{displayCount}} Repositories",
+      "add": "Repository hinzufügen"
     }
   },
   "securityAgent": {

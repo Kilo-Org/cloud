@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "guidelineSources": {
+      "title": "Repositorios de orixe das pautas",
+      "hint": "As fontes permitidas permiten que REVIEW.md amplíe as súas importacións desde estes repositorios de GitHub. Cada fonte debe pertencer á mesma conta de GitHub que o repositorio revisado e a instalación da aplicación de GitHub debe ter acceso a ela. Unha lista baleira bloquea todas as importacións.",
+      "fieldLabel": "Repositorio (propietario/repositorio)",
+      "placeholder": "propietario/repositorio",
+      "listLabel": "Repositorios permitidos",
+      "remove": "Quitar {{repository}}",
+      "emptyTitle": "Non hai repositorios permitidos",
+      "invalid": "Usa un nome con formato propietario/repositorio de ata 140 caracteres formado por letras, números, guións, puntos e guións baixos.",
+      "limit": "Podes permitir ata {{max}} repositorios.",
+      "count_one": "{{displayCount}} repositorio",
+      "count_other": "{{displayCount}} repositorios",
+      "add": "Engadir repositorio"
     }
   },
   "securityAgent": {

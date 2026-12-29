@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Aftengja Bitbucket?",
       "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
       "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
+    },
+    "guidelineSources": {
+      "title": "Upprunageymslur leiðbeininga",
+      "hint": "Leyfðar heimildir leyfa REVIEW.md extends-innflutning frá þessum GitHub-geymslum. Hver heimild verður að tilheyra sama GitHub-reikningi og geymslan sem verið er að yfirfara, og uppsetning GitHub-forritsins verður að hafa aðgang að henni. Tómur listi lokar fyrir allan innflutning.",
+      "fieldLabel": "Geymsla (eigandi/geymsla)",
+      "placeholder": "eigandi/geymsla",
+      "listLabel": "Leyfðar geymslur",
+      "remove": "Fjarlægja {{repository}}",
+      "emptyTitle": "Engar leyfðar geymslur",
+      "invalid": "Notaðu nafn í forminu eigandi/geymsla með allt að 140 stöfum úr bókstöfum, tölum, bandstrikum, punktum og undirstrikum.",
+      "limit": "Þú getur leyft allt að {{max}} geymslum.",
+      "count_one": "{{displayCount}} geymsla",
+      "count_other": "{{displayCount}} geymslur",
+      "add": "Bæta við geymslu"
     }
   },
   "securityAgent": {

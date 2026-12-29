@@ -1718,6 +1718,21 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "guidelineSources": {
+      "title": "Repositoris de fonts de pautes",
+      "hint": "Les fonts permeses permeten les importacions d'extends de REVIEW.md des d'aquests repositoris de GitHub. Cada font ha de pertànyer al mateix compte de GitHub que el repositori revisat i la instal·lació de l'aplicació de GitHub hi ha de tenir accés. Una llista buida bloqueja totes les importacions.",
+      "fieldLabel": "Repositori (propietari/repo)",
+      "placeholder": "propietari/repo",
+      "listLabel": "Repositoris permesos",
+      "remove": "Elimina {{repository}}",
+      "emptyTitle": "No hi ha repositoris permesos",
+      "invalid": "Fes servir un nom propietari/repo de fins a 140 caràcters amb lletres, números, guions, punts i guions baixos.",
+      "limit": "Pots permetre fins a {{max}} repositoris.",
+      "count_one": "{{displayCount}} repositori",
+      "count_many": "{{displayCount}} repositoris",
+      "count_other": "{{displayCount}} repositoris",
+      "add": "Afegeix un repositori"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "guidelineSources": {
+      "title": "Tahirin-kaody loharanon'ny toromarika",
+      "hint": "Ny loharano avela avy amin'ireto tahirin-kaody GitHub ireto dia mamela ny fanafarana extends avy amin'ny REVIEW.md. Tsy maintsy an'ny kaonty GitHub iray ihany amin'ilay tahirin-kaody hamarinina ny loharano tsirairay, ary tsy maintsy manana alalana hidirana amin'izany ny fametrahana ny rindranasa GitHub. Manakana ny fanafarana rehetra ny lisitra foana.",
+      "fieldLabel": "Tahirin-kaody (tompona/tahirin-kaody)",
+      "placeholder": "tompona/tahirin-kaody",
+      "listLabel": "Tahirin-kaody avela",
+      "add": "Ampio tahirin-kaody",
+      "remove": "Esory ny {{repository}}",
+      "emptyTitle": "Tsy misy tahirin-kaody avela",
+      "invalid": "Ampiasao anarana tompona/tahirin-kaody hatramin'ny tarehy 140 mampiasa litera, isa, tsipika, teboka, ary tsipika ambany.",
+      "limit": "Afaka mamela tahirin-kaody hatramin'ny {{max}} ianao.",
+      "count_one": "{{displayCount}} tahirin-kaody",
+      "count_other": "{{displayCount}} tahirin-kaody"
     }
   },
   "securityAgent": {

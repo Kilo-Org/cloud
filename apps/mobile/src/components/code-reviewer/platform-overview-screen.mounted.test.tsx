@@ -293,6 +293,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     excludedBaseBranches: [],
+    reviewGuidelineSourceRepositories: [],
     repositoryModelOverrides: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
@@ -921,6 +922,53 @@ describe('PlatformOverviewScreen GitLab webhook warning', () => {
 
     expect(collectText(renderer.toJSON())).toContain('Webhook setup incomplete');
     expect(retry?.props.disabled).toBe(true);
+  });
+});
+
+describe('PlatformOverviewScreen guideline source repositories row', () => {
+  function guidelineRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.guidelineSources.title'));
+  }
+
+  it('opens the editor from the GitHub overview with the allowed repository count', async () => {
+    config.data = makeConfig({
+      reviewGuidelineSourceRepositories: ['acme/guidelines', 'acme/policies'],
+    });
+    const renderer = await render('personal', 'github');
+
+    const row = guidelineRow();
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe('2 repositories');
+    act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith(
+      '/(app)/code-reviewer/personal/github/guideline-sources'
+    );
+    renderer.unmount();
+  });
+
+  it('is hidden on GitLab and Bitbucket', async () => {
+    config.data = makeConfig();
+    const gitlab = await render('personal', 'gitlab');
+    expect(guidelineRow()).toBeUndefined();
+    gitlab.unmount();
+
+    configureRows.length = 0;
+    const bitbucket = await render('org-1', 'bitbucket');
+    expect(guidelineRow()).toBeUndefined();
+    bitbucket.unmount();
+  });
+
+  it('does not navigate for a read-only viewer', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig();
+    const renderer = await render('org-1', 'github');
+
+    const row = guidelineRow();
+    expect(row).toBeDefined();
+    expect(row?.onPress).toBeUndefined();
+    renderer.unmount();
   });
 });
 

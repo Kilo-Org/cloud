@@ -1687,6 +1687,20 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "guidelineSources": {
+      "title": "Kaydadka ilaha tilmaamaha",
+      "hint": "Ilaha la oggol yahay waxay oggolaanayaan in REVIEW.md uu ka soo dejiyo extends imports kaydadka GitHub-ka ee kuwan. Il kastaa waa inuu ka tirsanaado isla akoontada GitHub ee kaydka dib loo eegayo, rakibitaanka GitHub App-na waa inuu heli karo gelitaanka ilahaas. Liis madhan ayaa xannibaya dhammaan soo-dejinta.",
+      "fieldLabel": "Kayd (milkiile/kayd)",
+      "placeholder": "milkiile/kayd",
+      "listLabel": "Kaydadka la oggol yahay",
+      "remove": "Ka saar {{repository}}",
+      "emptyTitle": "Ma jiraan kaydad la oggol yahay",
+      "invalid": "Isticmaal magac milkiile/kayd oo ilaa 140 xaraf ah, adoo isticmaalaya xarfo, lambarro, xariijiyeyaal, dhibco, iyo hoos-xariiqyo.",
+      "limit": "Waxaad oggolaan kartaa ilaa {{max}} kaydad.",
+      "count_one": "{{displayCount}} kayd",
+      "count_other": "{{displayCount}} kaydad",
+      "add": "Ku dar kayd"
     }
   },
   "securityAgent": {

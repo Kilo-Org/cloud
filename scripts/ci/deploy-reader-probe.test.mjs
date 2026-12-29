@@ -383,6 +383,26 @@ test('an exact pending read is reported as measured at its candidate', async () 
     graph: async (query, variables, record, signal) => {
       assert.ok(signal instanceof AbortSignal);
       const repository = { ref: { target: { oid: chain[0] } } };
+      if (query.includes('on WorkflowRun')) {
+        return {
+          repository,
+          rateLimit: { cost: 1 },
+          nodes: variables.ids.map(id => {
+            const found = rows.find(row => row.node_id === id);
+            return found
+              ? {
+                  id: found.node_id,
+                  runAttempt: found.run_attempt,
+                  status: 'QUEUED',
+                  conclusion: null,
+                  event: 'push',
+                  headSha: found.head_sha,
+                  workflow: { id: 'W4242' },
+                }
+              : null;
+          }),
+        };
+      }
       const oids = [...query.matchAll(/object\(oid:"([0-9a-f]{40})"\)/g)].map(m => m[1]);
       for (const [index, oid] of oids.entries()) {
         const matching = rows.filter(row => row.head_sha === oid);

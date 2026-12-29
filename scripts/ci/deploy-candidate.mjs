@@ -526,7 +526,7 @@ async function zeroCheckRunIds(post, candidates) {
   return zero;
 }
 
-function compareSuites(sha, nodes, workflow, groupedWindow) {
+function compareSuites(sha, nodes, workflow, groupedWindow, activeNodeIds) {
   const expected = new Map();
   for (const run of groupedWindow.get(sha) ?? []) {
     if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
@@ -562,6 +562,7 @@ function compareSuites(sha, nodes, workflow, groupedWindow) {
     }
     const restVerdict = verdictOf(rest.status, rest.conclusion);
     const graphVerdict = verdictOf(suite.status, suite.conclusion);
+    if (graphVerdict.status !== 'COMPLETED') activeNodeIds?.add(run.id);
     const restCompleted = restVerdict.status === 'COMPLETED';
     const graphCompleted = graphVerdict.status === 'COMPLETED';
     if (restCompleted !== graphCompleted) throw new WindowChanged('github-api-run-window-changed');
@@ -632,13 +633,55 @@ export async function collectSuiteNodes(post, sha, commit, chainTip) {
   return nodes;
 }
 
-async function comparePage(post, data, page, chainTip, workflow, groupedWindow) {
+async function comparePage(post, data, page, chainTip, workflow, groupedWindow, activeNodeIds) {
   checkRef(data?.repository, chainTip);
   for (const [index, sha] of page.entries()) {
     const commit = data.repository['c' + index];
     if (commit?.oid !== sha) throw new Error('github-graphql-commit-invalid');
     const nodes = await collectSuiteNodes(post, sha, commit, chainTip);
-    compareSuites(sha, nodes, workflow, groupedWindow);
+    compareSuites(sha, nodes, workflow, groupedWindow, activeNodeIds);
+  }
+}
+
+const RECHECK_QUERY = `query($ids:[ID!]!){rateLimit{cost} repository(owner:"Kilo-Org",name:"cloud"){
+  ref(qualifiedName:"refs/heads/main"){target{oid}}} nodes(ids:$ids){
+  ... on WorkflowRun{id runAttempt status conclusion event headSha workflow{id}}}}`;
+
+async function recheckRuns(post, expected, workflow, chainTip) {
+  const ids = [...expected.keys()];
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const chunk = ids.slice(offset, offset + 100);
+    const data = await post(RECHECK_QUERY, { ids: chunk });
+    checkRef(data?.repository, chainTip);
+    if (!Array.isArray(data?.nodes)) throw new Error('github-graphql-recheck-invalid');
+    const byId = new Map();
+    for (const node of data.nodes) {
+      if (!isRecord(node) || !isNodeId(node?.id) || byId.has(node.id)) {
+        throw new Error('github-graphql-recheck-invalid');
+      }
+      byId.set(node.id, node);
+    }
+    for (const id of chunk) {
+      const run = expected.get(id);
+      const node = byId.get(id);
+      if (!node) throw new Error('github-graphql-recheck-invalid');
+      if (
+        node.headSha !== run.head_sha ||
+        node.event !== 'push' ||
+        node.workflow?.id !== workflow.node_id ||
+        node.runAttempt !== run.run_attempt
+      ) {
+        throw new WindowChanged('github-api-run-window-changed');
+      }
+      const restVerdict = verdictOf(run.status, run.conclusion);
+      const nodeVerdict = verdictOf(node.status, node.conclusion);
+      const restCompleted = restVerdict.status === 'COMPLETED';
+      const nodeCompleted = nodeVerdict.status === 'COMPLETED';
+      if (restCompleted !== nodeCompleted) throw new WindowChanged('github-api-run-window-changed');
+      if (restCompleted && restVerdict.conclusion !== nodeVerdict.conclusion) {
+        throw new WindowChanged('github-api-run-window-changed');
+      }
+    }
   }
 }
 
@@ -696,16 +739,35 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
   for (let offset = 0; offset < windowShas.length; offset += GRAPHQL_PAGE_SIZE) {
     pages.push(windowShas.slice(offset, offset + GRAPHQL_PAGE_SIZE));
   }
+  const closingActive = new Set();
   for (let offset = 0; offset < pages.length; offset += GRAPHQL_CONCURRENCY) {
     const settled = await Promise.allSettled(
       pages.slice(offset, offset + GRAPHQL_CONCURRENCY).map(async page => {
         const data = await post(closingQuery(page), {});
-        await comparePage(post, data, page, chain[0], workflow, groupedWindow);
+        await comparePage(post, data, page, chain[0], workflow, groupedWindow, closingActive);
       })
     );
     const failed = settled.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
   }
+  const recheck = new Map();
+  const addRecheck = run => {
+    if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
+      throw new Error('missing-run-node-identity');
+    }
+    recheck.set(run.node_id, run);
+  };
+  for (const group of groupedWindow.values()) {
+    for (const run of group) {
+      if (ACTIVE.has(run.status) || closingActive.has(run.node_id)) addRecheck(run);
+    }
+  }
+  if (decision?.kind === 'admitted') {
+    const candidate = runs.find(run => run.id === decision.runId);
+    if (candidate) addRecheck(candidate);
+  }
+  if (sha !== null) for (const run of groupedWindow.get(sha) ?? []) addRecheck(run);
+  if (recheck.size) await recheckRuns(post, recheck, workflow, chain[0]);
   const tipData = await post(TIP_QUERY, {});
   const tip = tipData?.repository?.ref?.target?.oid;
   if (!isSha(tip)) throw new Error('github-graphql-ref-invalid');

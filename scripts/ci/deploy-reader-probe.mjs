@@ -55,10 +55,10 @@ export function client(token, report, control, fetchFn = fetch, now = performanc
         body: query && JSON.stringify(query),
       });
       if(record) record.http = response.status;
+      check(response.status===200,'http-'+response.status);
       const snapshot = rate(response.headers,key);
       const rates = report.rates[key] ??= {first:snapshot};
       rates.last=snapshot;
-      check(response.status===200,'http-'+response.status);
       const body=await response.json();
       if(!query) return body;
       if (Number.isSafeInteger(body?.data?.rateLimit?.cost)) record.cost = body.data.rateLimit.cost;
@@ -150,6 +150,7 @@ async function latest(http,report,back,chain,ordinary) {
     if(row.result==='error'){
       const previous=report.latest.findLast(r=>r!==row && r.result!=='error');
       if(previous) row.linearProjection=Math.ceil(previous.rest*(back+1)/(previous.back+1));
+      row.projectedWithOneActiveAndRestSuperseded=4+2*(back+1)+9+(back-1);
     }
   }
 }
@@ -274,12 +275,15 @@ async function permissions(http,sample){
 
 async function cancellations(http,report,discovery){
   const body=await http.rest(discovery.path+'&status=cancelled','cancelledRuns');
-  const candidates=list(body,'workflow_runs',100).filter(r=>r.run_attempt===1).slice(0,12);
+  const candidates=list(body,'workflow_runs',100).filter(r=>r.run_attempt===1).slice(0,50);
   for(const run of candidates){validateRun(run,discovery.workflow);check(run.conclusion==='cancelled','unexpected-cancellation');}
   check(candidates.length,'missing-cancellation-samples');
   const counts=checkCounts(await http.graph(checkQuery,{ids:candidates.map(r=>r.check_suite_node_id)},report.cancellations),candidates);
   const samples=report.cancellations.samples=[];
-  for(const [i,run] of candidates.entries()){
+  const selected=new Set([counts.indexOf(0),counts.findIndex(n=>n>0),...counts.keys()]);
+  for(const i of selected){
+    if(i<0)continue;
+    const run=candidates[i];
     const path=`/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=30&page=`;
     const ids=new Set();let started=false,total;
     for(let page=1; ;page++){
@@ -295,10 +299,11 @@ async function cancellations(http,report,discovery){
       if(ids.size===total)break;
     }
     samples.push({jobs:total,checks:counts[i],started});
-    check(counts[i]===total,'cancelled-job-count-mismatch');
-    if(samples.some(s=>s.started) && samples.some(s=>!s.started))return {};
+    if(samples.length===12 || (samples.some(s=>s.started) && samples.some(s=>!s.started)))break;
   }
-  throw new ProbeError('missing-started-or-unstarted-cancellation');
+  check(samples.every(s=>s.jobs===s.checks),'cancelled-job-count-mismatch');
+  check(samples.some(s=>s.started) && samples.some(s=>!s.started),'missing-started-or-unstarted-cancellation');
+  return {};
 }
 
 async function runMain(http,report){
@@ -308,6 +313,8 @@ async function runMain(http,report){
   check(chain.length>=301,'short-main-history');
   const found=await discovery(http,chain);
   const ordinary=new Set(found.runs.filter(r=>r.conclusion==='success').map(r=>r.head_sha));
+  const newest=chain.findIndex(sha=>ordinary.has(sha));
+  report.newestOrdinarySuccessAtDiscovery=newest<0?null:newest;
   const sample=[];
   for(const run of found.runs){
     if(sample.some(s=>s.head_sha===run.head_sha))continue;
@@ -341,8 +348,11 @@ async function runControl(http,report){
   check(typeof access==='boolean' && Array.isArray(sample) && sample.length===3 && sample.every(r=>isSha(r.head_sha)&&nodeId(r.node_id)&&nodeId(r.check_suite_node_id)&&positive(r.run_attempt)),'invalid-permission-sample');
   report.access=await permissions(http,sample);
   const failed=Object.values(report.access).filter(row=>!row.complete);
-  report.permission=failed.length===0?'works without checks: read':access?'needs checks: read':'fails with both';
-  check(failed.length===0 || (access && failed.every(row=>[401,403].includes(row.http)||row.errors?.some(e=>['FORBIDDEN','INSUFFICIENT_SCOPES'].includes(e)))),'permission-test-inconclusive');
+  if(!failed.length) report.permission='works without checks: read';
+  else if(!access) report.permission='fails with both';
+  else if(failed.every(row=>[401,403].includes(row.http)||row.errors?.some(e=>['FORBIDDEN','INSUFFICIENT_SCOPES'].includes(e)))) report.permission='needs checks: read';
+  else throw new ProbeError('permission-test-inconclusive');
+  check(access,'measurement-job-checks-access-failed');
 }
 
 async function main(){
@@ -362,7 +372,7 @@ async function main(){
   report.seconds=elapsed(start);
   const name=control?'control':'measurements';
   writeFileSync(join(process.env.RUNNER_TEMP,`deploy-reader-${name}.json`),JSON.stringify(report,null,2)+'\n');
-  const {timings,...summary}=report;
+  const {timings:_timings,...summary}=report;
   const message=control ? report.permission : 'Shadow: no enforcing green exists yet. Holds or errors are expected. This measures the cost of answering, not admission. The 48 calls are a static production fanout, not a deployment.';
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,`## Reader ${name}\n\n${message??'Sample unavailable'}\n\n\`\`\`json\n${JSON.stringify(summary,null,2)}\n\`\`\`\n`);
   if(report.error)console.error('Reader probe failed: '+report.error);

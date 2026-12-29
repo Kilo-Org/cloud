@@ -30,6 +30,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - name: Measure live reader and closing queries
+        timeout-minutes: 5
         id: probe
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -61,6 +62,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: scripts/ci
       - name: Repeat the same queries without checks access
+        timeout-minutes: 1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PROBE_SAMPLE: ${{ needs.measure.outputs.sample }}

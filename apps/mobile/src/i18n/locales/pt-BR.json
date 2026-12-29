@@ -4011,6 +4011,12 @@
       "permissionDenied": "Somente proprietários, administradores ou gerentes de cobrança de uma organização podem gerenciar equipes filhas.",
       "roleInChildTeam": "{{role}} na equipe filha",
       "title": "Equipes filhas"
+    },
+    "companyDomain": {
+      "label": "Domínio da empresa",
+      "placeholder": "ex.: acme.com",
+      "invalidDomain": "Insira um domínio válido (ex.: acme.com)",
+      "clear": "Limpar domínio"
     }
   },
   "feedback": {

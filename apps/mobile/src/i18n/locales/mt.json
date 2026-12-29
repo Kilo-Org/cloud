@@ -4089,6 +4089,12 @@
       "permissionDenied": "Sid tal-organizzazzjoni, amministratur jew maniġer tal-ħlasijiet biss jistgħu jamministraw timijiet sekondarji.",
       "roleInChildTeam": "{{role}} f'tim sekondarju",
       "title": "Timijiet sekondarji"
+    },
+    "companyDomain": {
+      "label": "Dominju tal-kumpanija",
+      "placeholder": "eż. acme.com",
+      "invalidDomain": "Jekk jogħġbok daħħal dominju validu (eż. acme.com)",
+      "clear": "Ħassar id-dominju"
     }
   },
   "authErrors": {

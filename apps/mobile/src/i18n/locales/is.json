@@ -3879,6 +3879,12 @@
       "permissionDenied": "Aðeins eigandi, stjórnandi eða innheimtustjóri félags getur stýrt undirteymum.",
       "roleInChildTeam": "{{role}} í undirteymi",
       "title": "Undirteymi"
+    },
+    "companyDomain": {
+      "label": "Fyrirtækjalén",
+      "placeholder": "t.d. acme.com",
+      "invalidDomain": "Vinsamlegast sláðu inn gilt lén (t.d. acme.com)",
+      "clear": "Hreinsa lén"
     }
   },
   "authErrors": {

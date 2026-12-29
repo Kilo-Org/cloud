@@ -3879,6 +3879,12 @@
       "permissionDenied": "Kun en ejer, administrator eller faktureringsansvarlig i en organisation kan administrere underteams.",
       "roleInChildTeam": "{{role}} i underteam",
       "title": "Underteams"
+    },
+    "companyDomain": {
+      "label": "Firmadomæne",
+      "placeholder": "f.eks. acme.com",
+      "invalidDomain": "Indtast venligst et gyldigt domæne (f.eks. acme.com)",
+      "clear": "Ryd domæne"
     }
   },
   "authErrors": {

@@ -3879,6 +3879,12 @@
       "permissionDenied": "Sèlman yon pwopriyetè òganizasyon, yon administratè oswa yon responsab faktirasyon ki ka jere ekip pitit yo.",
       "roleInChildTeam": "{{role}} nan ekip pitit",
       "title": "Ekip pitit"
+    },
+    "companyDomain": {
+      "label": "Domèn konpayi",
+      "placeholder": "pa egzanp acme.com",
+      "invalidDomain": "Tanpri antre yon domèn ki valid (pa egzanp acme.com)",
+      "clear": "Efase domèn"
     }
   },
   "authErrors": {

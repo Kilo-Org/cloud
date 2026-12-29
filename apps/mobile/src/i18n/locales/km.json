@@ -3816,6 +3816,12 @@
       "permissionDenied": "មានតែម្ចាស់អង្គការ អ្នកគ្រប់គ្រង ឬអ្នកគ្រប់គ្រងការគិតប្រាក់ប៉ុណ្ណោះ ដែលអាចគ្រប់គ្រងក្រុមកូនបាន។",
       "roleInChildTeam": "{{role}} ក្នុងក្រុមកូន",
       "title": "ក្រុមកូន"
+    },
+    "companyDomain": {
+      "label": "ដែនក្រុមហ៊ុន",
+      "placeholder": "ឧ. acme.com",
+      "invalidDomain": "សូមបញ្ចូលដែនដែលត្រឹមត្រូវ (ឧ. acme.com)",
+      "clear": "សម្អាតដែន"
     }
   },
   "authErrors": {

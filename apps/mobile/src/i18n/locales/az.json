@@ -3879,6 +3879,12 @@
       "permissionDenied": "Alt komandaları yalnız təşkilatın sahibi, inzibatçısı və ya ödəniş meneceri idarə edə bilər.",
       "roleInChildTeam": "alt komandada {{role}}",
       "title": "Alt komandalar"
+    },
+    "companyDomain": {
+      "label": "Şirkət domeni",
+      "placeholder": "məs. acme.com",
+      "invalidDomain": "Zəhmət olmasa etibarlı domen daxil edin (məs. acme.com)",
+      "clear": "Domeni təmizlə"
     }
   },
   "authErrors": {

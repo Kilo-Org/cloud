@@ -4019,6 +4019,12 @@
       "permissionDenied": "Só um proprietário, administrador ou gestor de faturação de uma organização pode gerir equipas subordinadas.",
       "roleInChildTeam": "{{role}} na equipa subordinada",
       "title": "Equipas subordinadas"
+    },
+    "companyDomain": {
+      "label": "Domínio da empresa",
+      "placeholder": "p. ex. acme.com",
+      "invalidDomain": "Introduza um domínio válido (p. ex. acme.com)",
+      "clear": "Limpar domínio"
     }
   },
   "authErrors": {

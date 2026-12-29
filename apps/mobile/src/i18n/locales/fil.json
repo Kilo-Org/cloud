@@ -3879,6 +3879,12 @@
       "permissionDenied": "Ang may-ari, admin o tagapamahala ng pagsingil lang ng organisasyon ang puwedeng pamahalaan ang mga child team.",
       "roleInChildTeam": "{{role}} sa child team",
       "title": "Mga child team"
+    },
+    "companyDomain": {
+      "label": "Domain ng kumpanya",
+      "placeholder": "hal. acme.com",
+      "invalidDomain": "Pakilagay ang valid na domain (hal. acme.com)",
+      "clear": "I-clear ang domain"
     }
   },
   "authErrors": {

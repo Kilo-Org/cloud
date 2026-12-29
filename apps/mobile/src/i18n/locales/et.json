@@ -3879,6 +3879,12 @@
       "permissionDenied": "Alammeeskondi saavad hallata ainult organisatsiooni omanik, administraator või arveldushaldur.",
       "roleInChildTeam": "{{role}} alammeeskonnas",
       "title": "Alammeeskonnad"
+    },
+    "companyDomain": {
+      "label": "Ettevõtte domeen",
+      "placeholder": "nt acme.com",
+      "invalidDomain": "Palun sisestage kehtiv domeen (nt acme.com)",
+      "clear": "Tühjenda domeen"
     }
   },
   "authErrors": {

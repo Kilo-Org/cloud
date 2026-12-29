@@ -3879,6 +3879,12 @@
       "permissionDenied": "संस्थाको मालिक, प्रशासक वा बिलिङ व्यवस्थापकले मात्र बाल टिमहरू व्यवस्थापन गर्न सक्नुहुन्छ।",
       "roleInChildTeam": "बाल टिममा {{role}}",
       "title": "बाल टिमहरू"
+    },
+    "companyDomain": {
+      "label": "कम्पनी डोमेन",
+      "placeholder": "जस्तै: acme.com",
+      "invalidDomain": "कृपया मान्य डोमेन प्रविष्ट गर्नुहोस् (जस्तै: acme.com)",
+      "clear": "डोमेन खाली गर्नुहोस्"
     }
   },
   "authErrors": {

@@ -427,6 +427,16 @@ export function redirectSystemPath({
     }
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (/(?:^|\/)dev\/support-fixture\/?(?:[?#].*)?$/.test(path)) return '/(auth)/support-fixture';
+    // Dev-only company-domain row and sheet states
+    // (`kiloapp:///dev/company-domain-fixture/<state>`).
+    const companyDomainFixture =
+      /(?:^|\/)dev\/company-domain-fixture\/(happy|empty|loading|error|validation-error|readonly)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (companyDomainFixture) {
+      return `/(auth)/company-domain-fixture?state=${companyDomainFixture[1]}`;
+    }
   }
   if (handleAppActionPath({ path, initial })) {
     return null;

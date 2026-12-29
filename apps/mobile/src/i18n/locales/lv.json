@@ -3949,6 +3949,12 @@
       "permissionDenied": "Apakškomandas var pārvaldīt tikai organizācijas īpašnieks, administrators vai norēķinu pārvaldnieks.",
       "roleInChildTeam": "{{role}} apakškomandā",
       "title": "Apakškomandas"
+    },
+    "companyDomain": {
+      "label": "Uzņēmuma domēns",
+      "placeholder": "piem., acme.com",
+      "invalidDomain": "Lūdzu, ievadiet derīgu domēnu (piem., acme.com)",
+      "clear": "Notīrīt domēnu"
     }
   },
   "authErrors": {

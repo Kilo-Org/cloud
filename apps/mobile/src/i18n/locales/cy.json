@@ -4159,6 +4159,12 @@
       "permissionDenied": "Dim ond perchennog, gweinyddwr neu reolwr bilio sefydliad all reoli timau plant.",
       "roleInChildTeam": "{{role}} mewn tîm plant",
       "title": "Timau plant"
+    },
+    "companyDomain": {
+      "label": "Parth cwmni",
+      "placeholder": "e.e. acme.com",
+      "invalidDomain": "Rhowch barth dilys (e.e. acme.com)",
+      "clear": "Clirio'r parth"
     }
   },
   "authErrors": {

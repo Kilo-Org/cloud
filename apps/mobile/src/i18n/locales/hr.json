@@ -3949,6 +3949,12 @@
       "permissionDenied": "Samo vlasnik organizacije, administrator ili upravitelj naplate mogu upravljati podređenim timovima.",
       "roleInChildTeam": "{{role}} u podređenom timu",
       "title": "Podređeni timovi"
+    },
+    "companyDomain": {
+      "label": "Domena tvrtke",
+      "placeholder": "npr. acme.com",
+      "invalidDomain": "Unesite valjanu domenu (npr. acme.com)",
+      "clear": "Očisti domenu"
     }
   },
   "authErrors": {

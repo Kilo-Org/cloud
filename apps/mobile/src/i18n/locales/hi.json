@@ -3871,6 +3871,12 @@
       "permissionDenied": "सिर्फ़ संगठन का मालिक, एडमिन या बिलिंग प्रबंधक ही चाइल्ड टीमों को प्रबंधित कर सकता है।",
       "roleInChildTeam": "चाइल्ड टीम में {{role}}",
       "title": "चाइल्ड टीमें"
+    },
+    "companyDomain": {
+      "label": "कंपनी डोमेन",
+      "placeholder": "जैसे acme.com",
+      "invalidDomain": "कृपया एक मान्य डोमेन दर्ज करें (जैसे acme.com)",
+      "clear": "डोमेन साफ़ करें"
     }
   },
   "feedback": {

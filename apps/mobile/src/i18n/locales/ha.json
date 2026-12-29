@@ -3879,6 +3879,12 @@
       "permissionDenied": "Mai ƙungiya, mai gudanarwa ko manajan biyan kuɗi ne kaɗai zai iya sarrafa tawagogin yara.",
       "roleInChildTeam": "{{role}} a cikin tawagar yara",
       "title": "Tawagogin yara"
+    },
+    "companyDomain": {
+      "label": "Yankin kamfani",
+      "placeholder": "misali acme.com",
+      "invalidDomain": "Da fatan za a shigar da ingantaccen yanki (misali acme.com)",
+      "clear": "Share yankin"
     }
   },
   "authErrors": {

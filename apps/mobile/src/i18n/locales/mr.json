@@ -3879,6 +3879,12 @@
       "permissionDenied": "संस्थेचा मालक, प्रशासक किंवा बिलिंग व्यवस्थापकच चाइल्ड टीम्स व्यवस्थापित करू शकतो.",
       "roleInChildTeam": "चाइल्ड टीममधील {{role}}",
       "title": "चाइल्ड टीम्स"
+    },
+    "companyDomain": {
+      "label": "कंपनी डोमेन",
+      "placeholder": "उदा. acme.com",
+      "invalidDomain": "कृपया वैध डोमेन टाका (उदा. acme.com)",
+      "clear": "डोमेन साफ करा"
     }
   },
   "authErrors": {

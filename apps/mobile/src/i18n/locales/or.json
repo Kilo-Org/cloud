@@ -3879,6 +3879,12 @@
       "permissionDenied": "କେବଳ ଏକ ସଂଗଠନର ମାଲିକ, ପ୍ରଶାସକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଚାଇଲ୍ଡ ଟିମ୍ ପରିଚାଳନା କରିପାରିବେ।",
       "roleInChildTeam": "ଚାଇଲ୍ଡ ଟିମ୍‌ରେ {{role}}",
       "title": "ଚାଇଲ୍ଡ ଟିମ୍"
+    },
+    "companyDomain": {
+      "label": "କମ୍ପାନୀ ଡୋମେନ୍",
+      "placeholder": "ଯଥା acme.com",
+      "invalidDomain": "ଦୟାକରି ଏକ ବୈଧ ଡୋମେନ୍ ଦିଅନ୍ତୁ (ଯଥା acme.com)",
+      "clear": "ଡୋମେନ୍ ସଫା କରନ୍ତୁ"
     }
   },
   "authErrors": {

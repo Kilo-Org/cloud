@@ -3879,6 +3879,12 @@
       "permissionDenied": "Еншілес топтарды тек ұйымның иесі, әкімшісі немесе төлем менеджері басқара алады.",
       "roleInChildTeam": "Еншілес топтағы {{role}}",
       "title": "Еншілес топтар"
+    },
+    "companyDomain": {
+      "label": "Компания домені",
+      "placeholder": "мысалы, acme.com",
+      "invalidDomain": "Жарамды домен енгізіңіз (мысалы, acme.com)",
+      "clear": "Доменді тазарту"
     }
   },
   "authErrors": {

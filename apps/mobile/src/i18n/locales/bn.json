@@ -3879,6 +3879,12 @@
       "permissionDenied": "শুধুমাত্র সংস্থার মালিক, অ্যাডমিন বা বিলিং ম্যানেজার চাইল্ড টিম পরিচালনা করতে পারেন।",
       "roleInChildTeam": "চাইল্ড টিমে {{role}}",
       "title": "চাইল্ড টিম"
+    },
+    "companyDomain": {
+      "label": "কোম্পানির ডোমেইন",
+      "placeholder": "যেমন: acme.com",
+      "invalidDomain": "একটি বৈধ ডোমেইন লিখুন (যেমন: acme.com)",
+      "clear": "ডোমেইন মুছুন"
     }
   },
   "authErrors": {

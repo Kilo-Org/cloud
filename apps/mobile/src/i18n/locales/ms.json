@@ -3817,6 +3817,12 @@
       "permissionDenied": "Hanya pemilik, pentadbir atau pengurus pengebilan organisasi boleh mengurus pasukan anak.",
       "roleInChildTeam": "{{role}} dalam pasukan anak",
       "title": "Pasukan anak"
+    },
+    "companyDomain": {
+      "label": "Domain syarikat",
+      "placeholder": "cth. acme.com",
+      "invalidDomain": "Sila masukkan domain yang sah (cth. acme.com)",
+      "clear": "Kosongkan domain"
     }
   },
   "authErrors": {

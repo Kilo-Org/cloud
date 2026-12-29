@@ -3879,6 +3879,12 @@
       "permissionDenied": "Endast en ägare, administratör eller faktureringsansvarig i en organisation kan hantera barnteam.",
       "roleInChildTeam": "{{role}} i barnteam",
       "title": "Barnteam"
+    },
+    "companyDomain": {
+      "label": "Företagsdomän",
+      "placeholder": "t.ex. acme.com",
+      "invalidDomain": "Ange en giltig domän (t.ex. acme.com)",
+      "clear": "Rensa domän"
     }
   },
   "authErrors": {

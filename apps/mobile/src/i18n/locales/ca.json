@@ -3949,6 +3949,12 @@
       "permissionDenied": "Només un propietari, administrador o gestor de facturació d'una organització pot gestionar els equips filials.",
       "roleInChildTeam": "{{role}} a l'equip filial",
       "title": "Equips filials"
+    },
+    "companyDomain": {
+      "label": "Domini de l'empresa",
+      "placeholder": "p. ex. acme.com",
+      "invalidDomain": "Introdueix un domini vàlid (p. ex. acme.com)",
+      "clear": "Esborra el domini"
     }
   },
   "authErrors": {

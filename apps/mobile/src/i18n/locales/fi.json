@@ -3879,6 +3879,12 @@
       "permissionDenied": "Vain organisaation omistaja, ylläpitäjä tai laskutusvastaava voi hallita alatiimejä.",
       "roleInChildTeam": "{{role}} alatiimissä",
       "title": "Alatiimit"
+    },
+    "companyDomain": {
+      "label": "Yrityksen verkkotunnus",
+      "placeholder": "esim. acme.com",
+      "invalidDomain": "Anna kelvollinen verkkotunnus (esim. acme.com)",
+      "clear": "Tyhjennä verkkotunnus"
     }
   },
   "authErrors": {

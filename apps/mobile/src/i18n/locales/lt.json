@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",
@@ -2598,7 +2600,9 @@
       "updatedFileCount": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_other": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_few": "Atnaujinti {{displayCount}} failai",
-      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo"
+      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo",
+      "subtask": "Subužduotis",
+      "subtaskPrompt": "Užklausa: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Įrankis „{{label}}“, {{status}}",

@@ -370,7 +370,9 @@
       "linkAnother": "আরেকটি প্রোভাইডার লিংক করুন",
       "linkAnotherSubtitle": "kilo.ai-তে সংযুক্ত অ্যাকাউন্টের পেজ খোলে",
       "emptyTitle": "কোনো সাইন-ইন পদ্ধতি নেই",
-      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।"
+      "emptyDescription": "সাইন ইন করতে একটি প্রোভাইডার লিংক করুন।",
+      "manageConnectedApps": "সংযুক্ত অ্যাপগুলো পরিচালনা করুন",
+      "manageConnectedAppsSubtitle": "আপনার অ্যাকাউন্টের সাথে সংযুক্ত তৃতীয় পক্ষের অ্যাপগুলো পর্যালোচনা করুন"
     },
     "providerKeys": {
       "title": "প্রোভাইডার কী",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
       "updatedFileCount": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
-      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।"
+      "updatedFileCount_other": "{{displayCount}}টি ফাইল আপডেট হয়েছে।",
+      "subtask": "উপকাজ",
+      "subtaskPrompt": "প্রম্পট: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} টুল, {{status}}",

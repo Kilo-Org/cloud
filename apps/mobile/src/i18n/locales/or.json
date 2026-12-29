@@ -370,7 +370,9 @@
       "linkAnother": "ଅନ୍ୟ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ",
       "linkAnotherSubtitle": "kilo.ai ରେ ସଂଯୋଜିତ ଆକାଉଣ୍ଟ ପୃଷ୍ଠା ଖୋଲେ",
       "emptyTitle": "କୌଣସି ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି ନାହିଁ",
-      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।"
+      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।",
+      "manageConnectedApps": "ସଂଯୋଜିତ ଆପ୍ ପରିଚାଳନା କରନ୍ତୁ",
+      "manageConnectedAppsSubtitle": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସଂଯୋଜିତ ତୃତୀୟ ପକ୍ଷ ଆପ୍ ସମୀକ୍ଷା କରନ୍ତୁ"
     },
     "providerKeys": {
       "title": "ପ୍ରଦାନକାରୀ କୀ",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
       "updatedFileCount": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
-      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।"
+      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
+      "subtask": "ଉପକାର୍ଯ୍ୟ",
+      "subtaskPrompt": "ପ୍ରମ୍ପ୍ଟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ଟୁଲ୍, {{status}}",

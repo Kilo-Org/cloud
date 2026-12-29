@@ -370,7 +370,9 @@
       "linkAnother": "بەستنەوەی دابینکەرێکی تر",
       "linkAnotherSubtitle": "پەڕەی هەژمارە بەستراوەکان لە kilo.ai دەکاتەوە",
       "emptyTitle": "هیچ ڕێگایەکی چوونەژوورەوە نییە",
-      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە."
+      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە.",
+      "manageConnectedApps": "بەڕێوەبردنی ئەپە بەستراوەکان",
+      "manageConnectedAppsSubtitle": "پێداچوونەوە بە ئەپەکانی لایەنی سێیەم کە بە هەژمارەکەت بەستراوەن"
     },
     "providerKeys": {
       "title": "کلیلەکانی دابینکەر",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",
       "updatedFileCount": "{{displayCount}} پەڕگە نوێکرانەوە.",
-      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە."
+      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە.",
+      "subtask": "ئەرکی لاوەکی",
+      "subtaskPrompt": "پرۆمپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ئامرازی {{label}}، {{status}}",

@@ -370,7 +370,9 @@
       "linkAnother": "Weiteren Anbieter verknüpfen",
       "linkAnotherSubtitle": "Öffnet die Seite mit verknüpften Konten auf kilo.ai",
       "emptyTitle": "Keine Anmeldemethoden",
-      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden."
+      "emptyDescription": "Verknüpfe einen Anbieter, um dich damit anzumelden.",
+      "manageConnectedApps": "Verbundene Apps verwalten",
+      "manageConnectedAppsSubtitle": "Mit deinem Konto verbundene Apps von Drittanbietern prüfen"
     },
     "providerKeys": {
       "title": "Anbieterschlüssel",
@@ -1936,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",
       "updatedFileCount": "{{displayCount}} Dateien wurden aktualisiert.",
-      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert."
+      "updatedFileCount_other": "{{displayCount}} Dateien wurden aktualisiert.",
+      "subtask": "Teilaufgabe",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}-Tool, {{status}}",

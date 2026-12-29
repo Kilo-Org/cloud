@@ -370,7 +370,9 @@
       "linkAnother": "Nog een provider koppelen",
       "linkAnotherSubtitle": "Opent de pagina met gekoppelde accounts op kilo.ai",
       "emptyTitle": "Geen aanmeldmethoden",
-      "emptyDescription": "Koppel een provider om je ermee aan te melden."
+      "emptyDescription": "Koppel een provider om je ermee aan te melden.",
+      "manageConnectedApps": "Gekoppelde apps beheren",
+      "manageConnectedAppsSubtitle": "Bekijk apps van derden die aan je account zijn gekoppeld"
     },
     "providerKeys": {
       "title": "Providersleutels",
@@ -1936,7 +1938,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",
       "updatedFileCount": "{{displayCount}} bestanden zijn bijgewerkt.",
-      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt."
+      "updatedFileCount_other": "{{displayCount}} bestanden zijn bijgewerkt.",
+      "subtask": "Subtaak",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Tool {{label}}, {{status}}",

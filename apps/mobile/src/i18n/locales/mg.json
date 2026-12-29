@@ -370,7 +370,9 @@
       "linkAnother": "Ampifandraiso mpamatsy hafa",
       "linkAnotherSubtitle": "Manokatra ny pejin'ny kaonty mifandray ao amin'ny kilo.ai",
       "emptyTitle": "Tsy misy fomba fidirana",
-      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany."
+      "emptyDescription": "Ampifandraiso mpamatsy iray mba hidirana amin'ny alalany.",
+      "manageConnectedApps": "Tantano ny rindranasa mifandray",
+      "manageConnectedAppsSubtitle": "Diniho ny rindranasa avy amin'ny antoko fahatelo mifandray amin'ny kaontinao"
     },
     "providerKeys": {
       "title": "Lakilen'ny mpamatsy",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",
       "updatedFileCount": "Nohavaozina ny rakitra {{displayCount}}.",
-      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}."
+      "updatedFileCount_other": "Nohavaozina ny rakitra {{displayCount}}.",
+      "subtask": "Asa kely",
+      "subtaskPrompt": "Toromarika: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Fitaovana {{label}}, {{status}}",

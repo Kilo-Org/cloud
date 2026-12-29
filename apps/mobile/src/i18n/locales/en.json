@@ -471,6 +471,8 @@
       "title": "Sign-in methods",
       "linkAnother": "Link another provider",
       "linkAnotherSubtitle": "Opens the connected accounts page on kilo.ai",
+      "manageConnectedApps": "Manage connected apps",
+      "manageConnectedAppsSubtitle": "Review third-party apps connected to your account",
       "emptyTitle": "No sign-in methods",
       "emptyDescription": "Link a provider to sign in with it."
     },
@@ -2600,7 +2602,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",
       "updatedFileCount": "Updated {{displayCount}} files",
-      "updatedFileCount_other": "Updated {{displayCount}} files"
+      "updatedFileCount_other": "Updated {{displayCount}} files",
+      "subtask": "Subtask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tool, {{status}}",

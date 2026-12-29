@@ -369,7 +369,9 @@
       "linkAnother": "အခြားဝန်ဆောင်မှုပေးသူကို ချိတ်ဆက်ရန်",
       "linkAnotherSubtitle": "kilo.ai ရှိ ချိတ်ဆက်ထားသော အကောင့်များ စာမျက်နှာကို ဖွင့်ပါမည်",
       "emptyTitle": "အကောင့်ဝင်နည်းလမ်း မရှိပါ",
-      "emptyDescription": "ဝန်ဆောင်မှုပေးသူတစ်ခုကို ချိတ်ဆက်ပြီး ၎င်းဖြင့် အကောင့်ဝင်ပါ။"
+      "emptyDescription": "ဝန်ဆောင်မှုပေးသူတစ်ခုကို ချိတ်ဆက်ပြီး ၎င်းဖြင့် အကောင့်ဝင်ပါ။",
+      "manageConnectedApps": "ချိတ်ဆက်ထားသော အက်ပ်များကို စီမံပါ",
+      "manageConnectedAppsSubtitle": "သင့်အကောင့်နှင့် ချိတ်ဆက်ထားသော ပြင်ပအက်ပ်များကို ပြန်လည်သုံးသပ်ပါ"
     },
     "providerKeys": {
       "title": "ဝန်ဆောင်မှုပေးသူ ကီးများ",
@@ -2457,7 +2459,9 @@
     "partRenderer": {
       "updatedFileCount": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
       "updatedFileCount_other": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
-      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။"
+      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။",
+      "subtask": "လုပ်ငန်းခွဲ",
+      "subtaskPrompt": "ပရောမ့်: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ကိရိယာ၊ {{status}}",

@@ -370,7 +370,9 @@
       "linkAnother": "Өөр үйлчилгээ үзүүлэгч холбох",
       "linkAnotherSubtitle": "kilo.ai дээрх холбогдсон бүртгэлүүдийн хуудсыг нээнэ",
       "emptyTitle": "Нэвтрэх арга алга",
-      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу."
+      "emptyDescription": "Үйлчилгээ үзүүлэгчээр нэвтрэхийн тулд түүнийг холбоно уу.",
+      "manageConnectedApps": "Холбогдсон аппуудыг удирдах",
+      "manageConnectedAppsSubtitle": "Бүртгэлд тань холбогдсон гуравдагч этгээдийн аппуудыг хянах"
     },
     "providerKeys": {
       "title": "Үйлчилгээ үзүүлэгчийн түлхүүрүүд",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",
       "updatedFileCount": "{{displayCount}} файлыг шинэчиллээ.",
-      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ."
+      "updatedFileCount_other": "{{displayCount}} файлыг шинэчиллээ.",
+      "subtask": "Дэд даалгавар",
+      "subtaskPrompt": "Заавар: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} хэрэгсэл, {{status}}",

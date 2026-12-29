@@ -149,18 +149,25 @@ export async function readSentryResponse(
         const refusal = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
         return { ok: false as const, refusal };
       }
-      const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
+      const read = await readBoundedResponse(
+        response,
+        maxUpstreamBytes,
+        startedAt + timeoutMs,
+        signal
+      );
+      if (outerSignal?.aborted) {
+        return { ok: false as const, refusal: UPSTREAM_UNAVAILABLE };
+      }
+      if (signal.aborted) {
+        return { ok: false as const, refusal: { status: 'timeout' } };
+      }
       if (!read.ok) {
-        if (read.kind === 'unavailable') {
-          const refusal: InternalReadProxyServiceError = outerSignal?.aborted
-            ? UPSTREAM_UNAVAILABLE
-            : signal.aborted
-              ? { status: 'timeout' }
-              : UPSTREAM_UNAVAILABLE;
-          return { ok: false as const, refusal };
-        }
         const refusal: InternalReadProxyServiceError =
-          read.kind === 'timeout' ? { status: 'timeout' } : { status: 'response_too_large' };
+          read.kind === 'timeout'
+            ? { status: 'timeout' }
+            : read.kind === 'unavailable'
+              ? UPSTREAM_UNAVAILABLE
+              : { status: 'response_too_large' };
         return { ok: false as const, refusal };
       }
       return { ok: true as const, bytes: read.bytes, response, startedAt };

@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -1913,7 +1915,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",

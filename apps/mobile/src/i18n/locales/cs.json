@@ -372,7 +372,9 @@
       "linkAnother": "Propojit dalšího poskytovatele",
       "linkAnotherSubtitle": "Otevře stránku propojených účtů na kilo.ai",
       "emptyTitle": "Žádné způsoby přihlášení",
-      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat."
+      "emptyDescription": "Propojte poskytovatele, abyste se přes něj mohli přihlašovat.",
+      "manageConnectedApps": "Spravovat propojené aplikace",
+      "manageConnectedAppsSubtitle": "Zkontrolovat aplikace třetích stran propojené s vaším účtem"
     },
     "providerKeys": {
       "title": "Klíče poskytovatelů",
@@ -2598,7 +2600,9 @@
       "updatedFileCount": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_other": "Bylo aktualizováno {{displayCount}} souborů.",
       "updatedFileCount_few": "Byly aktualizovány {{displayCount}} soubory.",
-      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru."
+      "updatedFileCount_many": "Bylo aktualizováno {{displayCount}} souboru.",
+      "subtask": "Podúkol",
+      "subtaskPrompt": "Zadání: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",

@@ -463,7 +463,7 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
-  it('starts the issue allowlist lookup before the events fetch and overlaps them', async () => {
+  it('fetches events only after the issue allowlist lookup succeeds', async () => {
     const calls: string[] = [];
     let eventsStartedBeforeIssueResolved = false;
     const fetchMock = vi.fn<typeof fetch>(async input => {
@@ -483,7 +483,7 @@ describe('Sentry internal read proxy', () => {
       status: 'ok',
       events: [{ eventID: EVENT_ID, title: 'boom' }],
     });
-    expect(eventsStartedBeforeIssueResolved).toBe(true);
+    expect(eventsStartedBeforeIssueResolved).toBe(false);
     expect(calls).toHaveLength(2);
     expect(calls[0]).toContain('/organizations/anaconda-nq/issues/32/');
     expect(calls[0]).not.toContain('/events/');
@@ -523,26 +523,14 @@ describe('Sentry internal read proxy', () => {
       expectedBody: { status: 'unavailable', retryAfterSeconds: 10 },
     },
   ])(
-    'aborts the in-flight events request and fails closed on $name',
+    'fails closed without fetching events on $name',
     async ({ issue, expectedStatus, expectedBody }) => {
-      let eventsAborted = false;
-      let eventsSignal: AbortSignal | undefined;
-      const fetchMock = vi.fn<typeof fetch>((input, init) => {
+      let eventsRequested = false;
+      const fetchMock = vi.fn<typeof fetch>(input => {
         const url = urlOf(input);
         if (url.includes('/events/')) {
-          const signal = init?.signal ?? undefined;
-          eventsSignal = signal;
-          return new Promise<Response>((_, reject) => {
-            const abort = () => {
-              eventsAborted = true;
-              reject(new DOMException('aborted', 'AbortError'));
-            };
-            if (signal?.aborted) {
-              abort();
-              return;
-            }
-            signal?.addEventListener('abort', abort, { once: true });
-          });
+          eventsRequested = true;
+          return Promise.resolve(Response.json([]));
         }
         return Promise.resolve(issue());
       });
@@ -550,11 +538,47 @@ describe('Sentry internal read proxy', () => {
       const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
       expect(result.status).toBe(expectedStatus);
       expect(result.body).toEqual(expectedBody);
-      expect(eventsSignal).toBeDefined();
-      expect(eventsSignal?.aborted).toBe(true);
-      expect(eventsAborted).toBe(true);
+      expect(eventsRequested).toBe(false);
     }
   );
+
+  it('aborts a streaming response body and fails closed when the request is cancelled', async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        pulls += 1;
+        if (pulls === 1) {
+          streamController.enqueue(new TextEncoder().encode('['));
+          return;
+        }
+        return new Promise(() => {});
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const pending = readSentryResponse(
+      {
+        fetchImpl: (async () => new Response(body)) as typeof fetch,
+        url: new URL('https://upstream.test/issues/32/events/'),
+        token: 'synthetic-token',
+      },
+      1024,
+      Date.now() + 5000,
+      controller.signal
+    );
+    await vi.waitFor(() => expect(pulls).toBeGreaterThanOrEqual(1));
+    controller.abort();
+    const raw = await pending;
+    expect(raw.ok).toBe(false);
+    expect(cancelled).toBe(true);
+    expect(raw).toEqual({
+      ok: false,
+      refusal: { status: 'unavailable', retryAfterSeconds: 10 },
+    });
+  });
 
   it('cancels an already-aborted response body without reading it', async () => {
     const controller = new AbortController();

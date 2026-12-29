@@ -370,7 +370,9 @@
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",
-      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा."
+      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा.",
+      "manageConnectedApps": "जोडलेली अॅप्स व्यवस्थापित करा",
+      "manageConnectedAppsSubtitle": "तुमच्या खात्याशी जोडलेली तृतीय-पक्ष अॅप्स तपासा"
     },
     "providerKeys": {
       "title": "प्रदाता की",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",

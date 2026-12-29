@@ -370,7 +370,9 @@
       "linkAnother": "Tengja aðra þjónustuveitu",
       "linkAnotherSubtitle": "Opnar síðu tengdra reikninga á kilo.ai",
       "emptyTitle": "Engar innskráningarleiðir",
-      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni."
+      "emptyDescription": "Tengdu þjónustuveitu til að skrá þig inn með henni.",
+      "manageConnectedApps": "Stjórna tengdum forritum",
+      "manageConnectedAppsSubtitle": "Skoðaðu forrit frá þriðja aðila sem tengd eru reikningnum þínum"
     },
     "providerKeys": {
       "title": "Lyklar þjónustuveitna",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",
       "updatedFileCount": "{{displayCount}} skrár voru uppfærðar.",
-      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar."
+      "updatedFileCount_other": "{{displayCount}} skrár voru uppfærðar.",
+      "subtask": "Undirverkefni",
+      "subtaskPrompt": "Beiðni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "tól: {{label}}, {{status}}",

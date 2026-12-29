@@ -374,7 +374,9 @@
       "linkAnother": "Cysylltu darparwr arall",
       "linkAnotherSubtitle": "Yn agor y dudalen cyfrifon cysylltiedig ar kilo.ai",
       "emptyTitle": "Dim dulliau mewngofnodi",
-      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef."
+      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef.",
+      "manageConnectedApps": "Rheoli apiau cysylltiedig",
+      "manageConnectedAppsSubtitle": "Adolygu apiau trydydd parti sydd wedi'u cysylltu â'ch cyfrif"
     },
     "providerKeys": {
       "title": "Allweddi darparwr",
@@ -2698,7 +2700,9 @@
       "updatedFileCount_zero": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_two": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_few": "Diweddarwyd {{displayCount}} ffeil.",
-      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil."
+      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil.",
+      "subtask": "Is-dasg",
+      "subtaskPrompt": "Anogiad: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Offeryn {{label}}, {{status}}",

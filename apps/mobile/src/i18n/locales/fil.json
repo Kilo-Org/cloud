@@ -370,7 +370,9 @@
       "linkAnother": "Mag-link ng ibang provider",
       "linkAnotherSubtitle": "Bubuksan ang page ng mga nakakonektang akawnt sa kilo.ai",
       "emptyTitle": "Walang paraan ng pag-sign in",
-      "emptyDescription": "Mag-link ng provider para makapag-sign in gamit ito."
+      "emptyDescription": "Mag-link ng provider para makapag-sign in gamit ito.",
+      "manageConnectedApps": "Pamahalaan ang mga nakakonektang app",
+      "manageConnectedAppsSubtitle": "Suriin ang mga third-party na app na nakakonekta sa iyong akawnt"
     },
     "providerKeys": {
       "title": "Mga key ng provider",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",
       "updatedFileCount": "Na-update ang {{displayCount}} na payl.",
-      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl."
+      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl.",
+      "subtask": "Subgawain",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kagamitang {{label}}, {{status}}",

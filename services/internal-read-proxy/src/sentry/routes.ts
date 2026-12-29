@@ -344,8 +344,8 @@ export function sentryRoutes(
         SentryIssuesEventsRequestSchema,
         async (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) => {
           const projections = createSentryProjections();
-          // Events carry no project slug, so resolve the issue and fetch events concurrently,
-          // disclosing only once the issue's own project is server-allowlisted.
+          // Events carry no project slug, so resolve the issue first and only fetch events once
+          // the issue's own project is server-allowlisted.
           const prepared = await prepareSentryRequests(env, deps, waitUntil, [
             {
               segments: [...ORGANIZATION, 'issues', issueId],
@@ -370,37 +370,18 @@ export function sentryRoutes(
           }
           const eventsMaxBytes = full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : SENTRY_MAX_BYTES;
           return async ({ hardDeadlineMs }) => {
-            const controller = new AbortController();
-            const issuePromise = (async () => {
-              const raw = await readSentryResponse(issuePrepared, SENTRY_MAX_BYTES, hardDeadlineMs);
-              if (!raw.ok) return encodeRouteOutput(raw.refusal, SENTRY_MAX_BYTES);
-              const parsed = parseSentryJson(raw.bytes, projections.Issue);
-              if (!parsed.ok) return encodeRouteOutput(parsed.refusal, SENTRY_MAX_BYTES);
-              if (!acceptAllowedIssue(parsed.data)) {
-                return encodeRouteOutput({ status: 'not_found' }, SENTRY_MAX_BYTES);
-              }
-              return encodeRouteOutput(
-                issueResult(parsed.data, {
-                  status: 'ok',
-                  durationMs: Date.now() - raw.startedAt,
-                  nextCursor: null,
-                }),
-                SENTRY_MAX_BYTES
-              );
-            })();
-            const eventsPromise = readSentryResponse(
-              eventsPrepared,
-              eventsMaxBytes,
-              hardDeadlineMs,
-              controller.signal
+            const issueRaw = await readSentryResponse(
+              issuePrepared,
+              SENTRY_MAX_BYTES,
+              hardDeadlineMs
             );
-            void eventsPromise.catch(() => undefined);
-            const issueOutput = await issuePromise;
-            if (issueOutput.status !== 'ok') {
-              controller.abort();
-              return issueOutput;
+            if (!issueRaw.ok) return encodeRouteOutput(issueRaw.refusal, SENTRY_MAX_BYTES);
+            const parsed = parseSentryJson(issueRaw.bytes, projections.Issue);
+            if (!parsed.ok) return encodeRouteOutput(parsed.refusal, SENTRY_MAX_BYTES);
+            if (!acceptAllowedIssue(parsed.data)) {
+              return encodeRouteOutput({ status: 'not_found' }, SENTRY_MAX_BYTES);
             }
-            const raw = await eventsPromise;
+            const raw = await readSentryResponse(eventsPrepared, eventsMaxBytes, hardDeadlineMs);
             if (!raw.ok) return encodeRouteOutput(raw.refusal, SENTRY_MAX_BYTES);
             return encodeSentryArrayResponse(
               raw.bytes,

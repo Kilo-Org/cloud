@@ -370,7 +370,9 @@
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a páxina de contas conectadas en kilo.ai",
       "emptyTitle": "Non hai métodos de inicio de sesión",
-      "emptyDescription": "Vincula un provedor para iniciar sesión con el."
+      "emptyDescription": "Vincula un provedor para iniciar sesión con el.",
+      "manageConnectedApps": "Xestionar aplicacións conectadas",
+      "manageConnectedAppsSubtitle": "Revisa as aplicacións de terceiros conectadas á túa conta"
     },
     "providerKeys": {
       "title": "Claves de provedor",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",
       "updatedFileCount": "Actualizáronse {{displayCount}} ficheiros.",
-      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros."
+      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Indicación: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",

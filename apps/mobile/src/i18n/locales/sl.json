@@ -372,7 +372,9 @@
       "linkAnother": "Poveži drugega ponudnika",
       "linkAnotherSubtitle": "Odpre stran povezanih računov na kilo.ai",
       "emptyTitle": "Ni načinov prijave",
-      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim."
+      "emptyDescription": "Poveži ponudnika, da se lahko prijaviš z njim.",
+      "manageConnectedApps": "Upravljaj povezane aplikacije",
+      "manageConnectedAppsSubtitle": "Preglej aplikacije tretjih oseb, povezane s tvojim računom"
     },
     "providerKeys": {
       "title": "Ključi ponudnikov",
@@ -2598,7 +2600,9 @@
       "updatedFileCount": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_other": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_two": "Posodobljeni sta {{displayCount}} datoteki.",
-      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke."
+      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke.",
+      "subtask": "Podnaloga",
+      "subtaskPrompt": "Poziv: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Orodje {{label}}, {{status}}",

@@ -370,7 +370,9 @@
       "linkAnother": "Estekatu beste hornitzaile bat",
       "linkAnotherSubtitle": "kilo.ai-ko konektatutako kontuen orria irekitzen du",
       "emptyTitle": "Ez dago saioa hasteko metodorik",
-      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko."
+      "emptyDescription": "Estekatu hornitzaile bat harekin saioa hasteko.",
+      "manageConnectedApps": "Kudeatu konektatutako aplikazioak",
+      "manageConnectedAppsSubtitle": "Berrikusi zure kontura konektatutako hirugarrenen aplikazioak"
     },
     "providerKeys": {
       "title": "Hornitzaileen gakoak",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",
       "updatedFileCount": "{{displayCount}} fitxategi eguneratu dira.",
-      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira."
+      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira.",
+      "subtask": "Azpizeregina",
+      "subtaskPrompt": "Gonbita: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tresna, {{status}}",

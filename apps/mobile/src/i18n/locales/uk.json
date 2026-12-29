@@ -372,7 +372,9 @@
       "linkAnother": "Підключити іншого постачальника",
       "linkAnotherSubtitle": "Відкриває сторінку підключених облікових записів на kilo.ai",
       "emptyTitle": "Немає способів входу",
-      "emptyDescription": "Підключіть постачальника, щоб входити через нього."
+      "emptyDescription": "Підключіть постачальника, щоб входити через нього.",
+      "manageConnectedApps": "Керувати підключеними застосунками",
+      "manageConnectedAppsSubtitle": "Перегляд сторонніх застосунків, підключених до вашого облікового запису"
     },
     "providerKeys": {
       "title": "Ключі постачальників",
@@ -1984,7 +1986,9 @@
       "updatedFileCount": "Оновлено файлів: {{displayCount}}.",
       "updatedFileCount_other": "Оновлено файлів: {{displayCount}}.",
       "updatedFileCount_few": "Оновлено {{displayCount}} файли.",
-      "updatedFileCount_many": "Оновлено {{displayCount}} файлів."
+      "updatedFileCount_many": "Оновлено {{displayCount}} файлів.",
+      "subtask": "Підзавдання",
+      "subtaskPrompt": "Запит: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Інструмент {{label}}, {{status}}",

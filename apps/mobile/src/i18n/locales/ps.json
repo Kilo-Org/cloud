@@ -370,7 +370,9 @@
       "linkAnother": "بل چمتو کوونکی ونښلوئ",
       "linkAnotherSubtitle": "په kilo.ai کې د نښلول شویو حسابونو پاڼه پرانیزي",
       "emptyTitle": "د ننوتلو هېڅ لاره نشته",
-      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ."
+      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ.",
+      "manageConnectedApps": "نښلول شوي اپلیکیشنونه اداره کړئ",
+      "manageConnectedAppsSubtitle": "ستاسو له حسابه سره نښلول شوي د دریمې خوا اپلیکیشنونه بیاکتنه کړئ"
     },
     "providerKeys": {
       "title": "د چمتو کوونکي کیلي",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",
       "updatedFileCount": "{{displayCount}} فایلونه تازه شول.",
-      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول."
+      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول.",
+      "subtask": "فرعي دنده",
+      "subtaskPrompt": "پرامپټ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} وسیله، {{status}}",

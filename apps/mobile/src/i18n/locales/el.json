@@ -370,7 +370,9 @@
       "linkAnother": "Σύνδεση άλλου παρόχου",
       "linkAnotherSubtitle": "Ανοίγει τη σελίδα συνδεδεμένων λογαριασμών στο kilo.ai",
       "emptyTitle": "Δεν υπάρχουν μέθοδοι σύνδεσης",
-      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού."
+      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού.",
+      "manageConnectedApps": "Διαχείριση συνδεδεμένων εφαρμογών",
+      "manageConnectedAppsSubtitle": "Έλεγχος εφαρμογών τρίτων που είναι συνδεδεμένες με τον λογαριασμό σου"
     },
     "providerKeys": {
       "title": "Κλειδιά παρόχων",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ενημερώθηκε {{displayCount}} αρχείο.",
       "updatedFileCount": "Ενημερώθηκαν {{displayCount}} αρχεία.",
-      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία."
+      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία.",
+      "subtask": "Υποεργασία",
+      "subtaskPrompt": "Προτροπή: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Εργαλείο {{label}}, {{status}}",

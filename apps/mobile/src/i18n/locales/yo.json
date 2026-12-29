@@ -369,7 +369,9 @@
       "linkAnother": "So olùpèsè mìíràn pọ̀",
       "linkAnotherSubtitle": "Ó ń ṣí ojú-ìwé àwọn àkọọ́lẹ̀ tí a sopọ̀ lórí kilo.ai",
       "emptyTitle": "Kò sí ọ̀nà ìwọlé",
-      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀."
+      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀.",
+      "manageConnectedApps": "Ṣàkóso àwọn ohun èlò tí a sopọ̀",
+      "manageConnectedAppsSubtitle": "Ṣe àyẹ̀wò àwọn ohun èlò ẹlẹ́kẹta tí a sopọ̀ mọ́ àkọọ́lẹ̀ rẹ"
     },
     "providerKeys": {
       "title": "Àwọn kọ́kọ́rọ́ olùpèsè",
@@ -2458,7 +2460,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
-      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}."
+      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
+      "subtask": "Ìpín iṣẹ́",
+      "subtaskPrompt": "Ọ̀rọ̀ ìtọ́ni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ohun èlò {{label}}, {{status}}",

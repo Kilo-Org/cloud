@@ -370,7 +370,9 @@
       "linkAnother": "Басқа провайдерді байланыстыру",
       "linkAnotherSubtitle": "kilo.ai сайтындағы байланыстырылған тіркелгілер бетін ашады",
       "emptyTitle": "Кіру тәсілдері жоқ",
-      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз."
+      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз.",
+      "manageConnectedApps": "Байланыстырылған қолданбаларды басқару",
+      "manageConnectedAppsSubtitle": "Тіркелгіңізге байланыстырылған үшінші тарап қолданбаларын тексеріңіз"
     },
     "providerKeys": {
       "title": "Провайдер кілттері",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",

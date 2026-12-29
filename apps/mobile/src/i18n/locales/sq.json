@@ -370,7 +370,9 @@
       "linkAnother": "Lidh një ofrues tjetër",
       "linkAnotherSubtitle": "Hap faqen e llogarive të lidhura në kilo.ai",
       "emptyTitle": "Asnjë metodë hyrjeje",
-      "emptyDescription": "Lidh një ofrues për të hyrë me të."
+      "emptyDescription": "Lidh një ofrues për të hyrë me të.",
+      "manageConnectedApps": "Menaxho aplikacionet e lidhura",
+      "manageConnectedAppsSubtitle": "Rishiko aplikacionet e palëve të treta të lidhura me llogarinë tënde"
     },
     "providerKeys": {
       "title": "Çelësat e ofruesve",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",
       "updatedFileCount": "U përditësuan {{displayCount}} skedarë.",
-      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë."
+      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë.",
+      "subtask": "Nëndetyrë",
+      "subtaskPrompt": "Udhëzim: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Mjeti {{label}}, {{status}}",

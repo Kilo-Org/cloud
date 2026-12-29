@@ -370,7 +370,9 @@
       "linkAnother": "Xhuma omunye umhlinzeki",
       "linkAnotherSubtitle": "Ivula ikhasi lama-akhawunti axhunyiwe ku-kilo.ai",
       "emptyTitle": "Azikho izindlela zokungena",
-      "emptyDescription": "Xhuma umhlinzeki ukuze ungene ngawo."
+      "emptyDescription": "Xhuma umhlinzeki ukuze ungene ngawo.",
+      "manageConnectedApps": "Phatha izinhlelo ezixhunyiwe",
+      "manageConnectedAppsSubtitle": "Hlola izinhlelo zezinkampani zangaphandle ezixhumiwe ku-akhawunti yakho"
     },
     "providerKeys": {
       "title": "Okhiye babahlinzeki",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",
       "updatedFileCount": "Kubuyekezwe amafayela angu-{{displayCount}}.",
-      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}."
+      "updatedFileCount_other": "Kubuyekezwe amafayela angu-{{displayCount}}.",
+      "subtask": "Umsebenzi ongaphansi",
+      "subtaskPrompt": "Isikhuthazo: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ithuluzi le-{{label}}, {{status}}",

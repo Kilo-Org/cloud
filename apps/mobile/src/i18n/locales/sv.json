@@ -370,7 +370,9 @@
       "linkAnother": "Länka en annan leverantör",
       "linkAnotherSubtitle": "Öppnar sidan för anslutna konton på kilo.ai",
       "emptyTitle": "Inga inloggningsmetoder",
-      "emptyDescription": "Länka en leverantör för att logga in med den."
+      "emptyDescription": "Länka en leverantör för att logga in med den.",
+      "manageConnectedApps": "Hantera anslutna appar",
+      "manageConnectedAppsSubtitle": "Granska tredjepartsappar som är anslutna till ditt konto"
     },
     "providerKeys": {
       "title": "Leverantörsnycklar",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil har uppdaterats.",
       "updatedFileCount": "{{displayCount}} filer har uppdaterats.",
-      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats."
+      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats.",
+      "subtask": "Deluppgift",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktyget {{label}}, {{status}}",

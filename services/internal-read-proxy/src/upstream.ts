@@ -258,8 +258,13 @@ export type BoundedRead =
 export async function readBoundedBody(
   message: Request | Response,
   maxBytes: number,
-  deadlineMs: number
+  deadlineMs: number,
+  signal?: AbortSignal
 ): Promise<BoundedRead> {
+  if (signal?.aborted) {
+    void message.body?.cancel().catch(() => undefined);
+    return { ok: false, kind: 'timeout' };
+  }
   const contentLength = message.headers.get('content-length');
   if (contentLength !== null && Number(contentLength) > maxBytes) {
     void message.body?.cancel().catch(() => undefined);
@@ -271,10 +276,17 @@ export async function readBoundedBody(
     void message.body.cancel().catch(() => undefined);
     return { ok: false, kind: 'timeout' };
   }
-  const read = await readSharedBoundedBody(message.body, maxBytes, { deadlineMs: remainingMs });
+  const read = await readSharedBoundedBody(message.body, maxBytes, {
+    deadlineMs: remainingMs,
+    signal,
+  });
   if (read.ok) return read;
   const kind =
-    read.reason === 'timeout' ? 'timeout' : read.reason === 'too_large' ? 'too_large' : 'failed';
+    read.reason === 'timeout' || read.reason === 'aborted'
+      ? 'timeout'
+      : read.reason === 'too_large'
+        ? 'too_large'
+        : 'failed';
   return { ok: false, kind };
 }
 
@@ -288,12 +300,13 @@ const RESPONSE_READ_FAILURES = {
 export async function readBoundedResponse(
   res: Response,
   maxBytes: number,
-  deadlineMs: number
+  deadlineMs: number,
+  signal?: AbortSignal
 ): Promise<
   | { ok: true; bytes: Uint8Array }
   | { ok: false; kind: 'response_too_large' | 'timeout' | 'unavailable' }
 > {
-  const read = await readBoundedBody(res, maxBytes, deadlineMs);
+  const read = await readBoundedBody(res, maxBytes, deadlineMs, signal);
   return read.ok ? read : { ok: false, kind: RESPONSE_READ_FAILURES[read.kind] };
 }
 

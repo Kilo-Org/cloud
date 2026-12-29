@@ -371,7 +371,9 @@
       "linkAnother": "קישור ספק נוסף",
       "linkAnotherSubtitle": "פותח את דף החשבונות המקושרים ב-kilo.ai",
       "emptyTitle": "אין שיטות התחברות",
-      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו."
+      "emptyDescription": "קשר ספק כדי להתחבר באמצעותו.",
+      "manageConnectedApps": "ניהול אפליקציות מחוברות",
+      "manageConnectedAppsSubtitle": "סקירת אפליקציות של צד שלישי המחוברות לחשבון שלך"
     },
     "providerKeys": {
       "title": "מפתחות ספקים",
@@ -1960,7 +1962,9 @@
       "updatedFileCount_one": "מספר הקבצים שעודכנו הוא {{displayCount}}.",
       "updatedFileCount": "עודכנו {{displayCount}} קבצים.",
       "updatedFileCount_other": "עודכנו {{displayCount}} קבצים.",
-      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים."
+      "updatedFileCount_two": "עודכנו {{displayCount}} קבצים.",
+      "subtask": "תת-משימה",
+      "subtaskPrompt": "הנחיה: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "הכלי {{label}}, {{status}}",

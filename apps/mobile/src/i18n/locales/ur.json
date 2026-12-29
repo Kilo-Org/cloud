@@ -370,7 +370,9 @@
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
-      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔"
+      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔",
+      "manageConnectedApps": "منسلک ایپس کا انتظام کریں",
+      "manageConnectedAppsSubtitle": "اپنے اکاؤنٹ سے منسلک فریقِ ثالث ایپس کا جائزہ لیں"
     },
     "providerKeys": {
       "title": "فراہم کنندہ کی کلیدیں",
@@ -2498,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",

@@ -2,7 +2,9 @@ import { type Href, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { type BuiltInOrgMode, builtInOrgMode } from '@/components/organization/default-modes';
 import { ModeForm } from '@/components/organization/mode-form';
+import { type OrgMode } from '@/components/organization/org-mode-form-model';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { selectOrgListErrorView } from '@/components/organization/org-list-error-view';
 import { QueryError } from '@/components/query-error';
@@ -21,17 +23,23 @@ const MODES_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/modes';
  * mounts the form empty.
  */
 export function OrganizationModeFormScreen() {
-  const { modeId: rawModeId } = useLocalSearchParams<{ modeId?: string }>();
+  const { modeId: rawModeId, defaultMode: rawDefaultMode } = useLocalSearchParams<{
+    modeId?: string[] | string;
+    defaultMode?: string[] | string;
+  }>();
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
   const modeId = parseParam(rawModeId);
+  const defaultModeSlug = parseParam(rawDefaultMode);
+  const defaultModeDefinition =
+    defaultModeSlug === null ? undefined : builtInOrgMode(defaultModeSlug);
   const modesQuery = useOrgModes(organizationId);
 
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('agentChat.modePicker.customModes')} />;
   }
 
-  if (modeId !== null && modesQuery.isPending) {
+  if ((modeId !== null || defaultModeSlug !== null) && modesQuery.isPending) {
     return (
       <View className="flex-1 bg-background">
         <ScreenHeader title={t('agentChat.modePicker.customModes')} />
@@ -59,18 +67,30 @@ export function OrganizationModeFormScreen() {
     );
   }
 
-  const mode = modeId === null ? undefined : modesQuery.data?.modes.find(m => m.id === modeId);
-  if (modeId !== null && mode === undefined) {
+  const storedModes = modesQuery.data?.modes ?? [];
+  let mode: OrgMode | undefined = undefined;
+  let builtInMode: BuiltInOrgMode | undefined = undefined;
+  if (defaultModeDefinition !== undefined) {
+    builtInMode = defaultModeDefinition;
+    mode = storedModes.find(candidate => candidate.slug === defaultModeDefinition.slug);
+  } else if (defaultModeSlug !== null && modeId === null) {
     return <ModeNotFound />;
+  } else if (modeId !== null) {
+    mode = storedModes.find(candidate => candidate.id === modeId);
+    if (mode === undefined) {
+      return <ModeNotFound />;
+    }
+    builtInMode = builtInOrgMode(mode.slug);
   }
 
   return (
     <ModeForm
-      key={mode?.id ?? 'new'}
+      key={mode?.id ?? (builtInMode === undefined ? 'new' : `default-${builtInMode.slug}`)}
       organizationId={organizationId}
       canManageBilling={isMoneyRole(role)}
       mode={mode}
-      existingModes={modesQuery.data?.modes ?? []}
+      builtInMode={builtInMode}
+      existingModes={storedModes}
     />
   );
 }

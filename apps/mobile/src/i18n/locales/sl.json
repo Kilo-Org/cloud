@@ -3965,7 +3965,14 @@
         "mcp": "Uporabi MCP",
         "read": "Beri datoteke"
       },
-      "whenToUseLabel": "Kdaj uporabiti ta način"
+      "whenToUseLabel": "Kdaj uporabiti ta način",
+      "builtInStatusDefault": "Vgrajeno privzeto",
+      "builtInStatusOverridden": "Prepisano",
+      "builtInTitle": "Vgrajeni načini",
+      "overrideTitle": "Prepiši {{name}}",
+      "revertAction": "Vrni na privzeto",
+      "revertMessage": "Način se vrne na vgrajene nastavitve. Morebitna pot Organization Auto na tem načinu ostane na mestu.",
+      "revertTitle": "Vrniti ta način?"
     },
     "groups": {
       "create": "Nova skupina",

@@ -3833,7 +3833,14 @@
         "mcp": "Dùng MCP",
         "read": "Đọc tệp"
       },
-      "whenToUseLabel": "Khi nào dùng chế độ này"
+      "whenToUseLabel": "Khi nào dùng chế độ này",
+      "builtInStatusDefault": "Mặc định tích hợp sẵn",
+      "builtInStatusOverridden": "Đã ghi đè",
+      "builtInTitle": "Chế độ tích hợp sẵn",
+      "overrideTitle": "Ghi đè {{name}}",
+      "revertAction": "Hoàn nguyên về mặc định",
+      "revertMessage": "Chế độ sẽ quay về cài đặt tích hợp sẵn. Mọi tuyến Tự động của Tổ chức trên chế độ này vẫn được giữ nguyên.",
+      "revertTitle": "Hoàn nguyên chế độ này?"
     },
     "groups": {
       "create": "Nhóm mới",

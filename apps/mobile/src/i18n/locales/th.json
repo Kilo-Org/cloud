@@ -3768,7 +3768,14 @@
         "mcp": "ใช้ MCP",
         "read": "อ่านไฟล์"
       },
-      "whenToUseLabel": "เมื่อใดควรใช้โหมดนี้"
+      "whenToUseLabel": "เมื่อใดควรใช้โหมดนี้",
+      "builtInStatusDefault": "ค่าเริ่มต้นในตัว",
+      "builtInStatusOverridden": "ถูกเขียนทับ",
+      "builtInTitle": "โหมดในตัว",
+      "overrideTitle": "แทนที่ {{name}}",
+      "revertAction": "กลับเป็นค่าเริ่มต้น",
+      "revertMessage": "โหมดจะกลับไปใช้การตั้งค่าในตัว เส้นทางอัตโนมัติขององค์กรใดๆ ในโหมดนี้จะยังคงอยู่เหมือนเดิม",
+      "revertTitle": "ย้อนกลับโหมดนี้หรือไม่"
     },
     "groups": {
       "create": "กลุ่มใหม่",

@@ -3774,7 +3774,14 @@
         "mcp": "Gunakan MCP",
         "read": "Baca file"
       },
-      "whenToUseLabel": "Kapan menggunakan mode ini"
+      "whenToUseLabel": "Kapan menggunakan mode ini",
+      "builtInStatusDefault": "Default bawaan",
+      "builtInStatusOverridden": "Ditimpa",
+      "builtInTitle": "Mode bawaan",
+      "overrideTitle": "Timpa {{name}}",
+      "revertAction": "Kembalikan ke default",
+      "revertMessage": "Mode kembali ke pengaturan bawaannya. Rute Otomatis Organisasi apa pun pada mode ini tetap dipertahankan.",
+      "revertTitle": "Kembalikan mode ini?"
     },
     "groups": {
       "create": "Grup baru",

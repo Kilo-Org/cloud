@@ -3829,7 +3829,14 @@
         "mcp": "MCP ਵਰਤੋ",
         "read": "ਫ਼ਾਈਲਾਂ ਪੜ੍ਹੋ"
       },
-      "whenToUseLabel": "ਇਹ ਮੋਡ ਕਦੋਂ ਵਰਤਣਾ ਹੈ"
+      "whenToUseLabel": "ਇਹ ਮੋਡ ਕਦੋਂ ਵਰਤਣਾ ਹੈ",
+      "builtInStatusDefault": "ਬਿਲਟ-ਇਨ ਡਿਫਾਲਟ",
+      "builtInStatusOverridden": "ਓਵਰਰਾਈਡ ਕੀਤਾ ਗਿਆ",
+      "builtInTitle": "ਬਿਲਟ-ਇਨ ਮੋਡ",
+      "overrideTitle": "{{name}} ਨੂੰ ਓਵਰਰਾਈਡ ਕਰੋ",
+      "revertAction": "ਡਿਫਾਲਟ 'ਤੇ ਵਾਪਸ ਕਰੋ",
+      "revertMessage": "ਮੋਡ ਆਪਣੀਆਂ ਬਿਲਟ-ਇਨ ਸੈਟਿੰਗਾਂ 'ਤੇ ਵਾਪਸ ਆ ਜਾਂਦਾ ਹੈ। ਇਸ ਮੋਡ 'ਤੇ ਕੋਈ ਵੀ ਸੰਸਥਾ ਆਟੋ ਰੂਟ ਆਪਣੀ ਥਾਂ 'ਤੇ ਰਹਿੰਦਾ ਹੈ।",
+      "revertTitle": "ਇਸ ਮੋਡ ਨੂੰ ਵਾਪਸ ਲਿਆਉਣਾ ਹੈ?"
     },
     "groups": {
       "create": "ਨਵਾਂ ਗਰੁੱਪ",

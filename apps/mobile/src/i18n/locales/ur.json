@@ -3829,7 +3829,14 @@
         "mcp": "MCP استعمال کریں",
         "read": "فائلیں پڑھیں"
       },
-      "whenToUseLabel": "یہ موڈ کب استعمال کریں"
+      "whenToUseLabel": "یہ موڈ کب استعمال کریں",
+      "builtInStatusDefault": "بلٹ اِن ڈیفالٹ",
+      "builtInStatusOverridden": "اوور رائیڈ شدہ",
+      "builtInTitle": "بلٹ اِن موڈز",
+      "overrideTitle": "{{name}} کو اوور رائیڈ کریں",
+      "revertAction": "ڈیفالٹ پر واپس کریں",
+      "revertMessage": "موڈ اپنی بلٹ اِن ترتیبات پر واپس آ جاتا ہے۔ اس موڈ پر کوئی بھی تنظیم آٹو روٹ اپنی جگہ برقرار رہتا ہے۔",
+      "revertTitle": "اس موڈ کو واپس کریں؟"
     },
     "groups": {
       "create": "نیا گروپ",

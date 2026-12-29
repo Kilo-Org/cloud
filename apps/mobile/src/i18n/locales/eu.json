@@ -3829,7 +3829,14 @@
         "mcp": "MCP erabili",
         "read": "Fitxategiak irakurri"
       },
-      "whenToUseLabel": "Noiz erabili modu hau"
+      "whenToUseLabel": "Noiz erabili modu hau",
+      "builtInStatusDefault": "Barneko lehenetsia",
+      "builtInStatusOverridden": "Gainidatzita",
+      "builtInTitle": "Barneko moduak",
+      "overrideTitle": "Gainidatzi {{name}}",
+      "revertAction": "Itzuli lehenetsira",
+      "revertMessage": "Modua bere barneko ezarpenetara itzultzen da. Modu honetako edozein Erakundearen Auto-bidebide bere horretan mantentzen da.",
+      "revertTitle": "Modu hau lehenetsira itzuli?"
     },
     "groups": {
       "create": "Talde berria",

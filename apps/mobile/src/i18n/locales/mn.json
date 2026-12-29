@@ -3829,7 +3829,14 @@
         "mcp": "MCP ашиглах",
         "read": "Файл унших"
       },
-      "whenToUseLabel": "Энэ горимыг хэзээ ашиглах"
+      "whenToUseLabel": "Энэ горимыг хэзээ ашиглах",
+      "builtInStatusDefault": "Суурилагдсан анхдагч",
+      "builtInStatusOverridden": "Дарж бичсэн",
+      "builtInTitle": "Суурилагдсан горимууд",
+      "overrideTitle": "{{name}}-г дарж бичих",
+      "revertAction": "Анхдагч руу буцаах",
+      "revertMessage": "Горим нь суурилагдсан тохиргоо руугаа буцна. Энэ горим дээрх Байгууллагын Авто чиглүүлэлт хэвээр үлдэнэ.",
+      "revertTitle": "Энэ горимыг буцаах уу?"
     },
     "groups": {
       "create": "Шинэ бүлэг",

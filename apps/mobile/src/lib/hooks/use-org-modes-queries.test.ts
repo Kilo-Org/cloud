@@ -6,6 +6,7 @@ import { useOrgModeMutations } from './use-org-modes-queries';
 
 type MutationOptions = {
   onSuccess?: (result: unknown, vars: unknown) => void;
+  mutationFn?: (input: { modeId: string; preserveRoute?: boolean }) => Promise<unknown>;
 };
 
 // `useOrgModeMutations` registers its mutations in this order:
@@ -13,6 +14,7 @@ type MutationOptions = {
 const capturedMutations: MutationOptions[] = [];
 const invalidateQueriesMock = vi.fn(() => Promise.resolve());
 const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+const deleteMutateMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
@@ -51,7 +53,7 @@ vi.mock('@/lib/trpc', () => ({
       modes: {
         create: { mutate: vi.fn() },
         update: { mutate: vi.fn() },
-        delete: { mutate: vi.fn() },
+        delete: { mutate: deleteMutateMock },
       },
     },
   },
@@ -72,6 +74,7 @@ describe('useOrgModeMutations audit log refresh', () => {
     capturedMutations.length = 0;
     invalidateQueriesMock.mockClear();
     reconcileFirstPageMock.mockClear();
+    deleteMutateMock.mockClear();
   });
 
   it('create refreshes the audit log page one beside the modes invalidation', () => {
@@ -111,6 +114,27 @@ describe('useOrgModeMutations audit log refresh', () => {
     ]);
     expect(invalidateQueriesMock).toHaveBeenCalledExactlyOnceWith({
       queryKey: ['organizations', 'modes'],
+    });
+  });
+
+  it('keeps the route when reverting an overridden built-in mode', async () => {
+    useOrgModeMutations(ORG_ID);
+    await modeMutation(2).mutationFn?.({ modeId: 'mode-1', preserveRoute: true });
+
+    expect(deleteMutateMock).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      modeId: 'mode-1',
+      preserve_route: true,
+    });
+  });
+
+  it('omits preserve_route when deleting a custom mode', async () => {
+    useOrgModeMutations(ORG_ID);
+    await modeMutation(2).mutationFn?.({ modeId: 'mode-1' });
+
+    expect(deleteMutateMock).toHaveBeenCalledExactlyOnceWith({
+      organizationId: ORG_ID,
+      modeId: 'mode-1',
     });
   });
 });

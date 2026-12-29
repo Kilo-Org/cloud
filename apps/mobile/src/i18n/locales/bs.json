@@ -3897,7 +3897,14 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj način rada"
+      "whenToUseLabel": "Kada koristiti ovaj način rada",
+      "builtInStatusDefault": "Ugrađeno zadano",
+      "builtInStatusOverridden": "Nadjačano",
+      "builtInTitle": "Ugrađeni načini rada",
+      "overrideTitle": "Nadjačaj {{name}}",
+      "revertAction": "Vrati na zadano",
+      "revertMessage": "Način rada se vraća na ugrađene postavke. Svaka Organization Auto ruta na ovom načinu rada ostaje na mjestu.",
+      "revertTitle": "Vratiti ovaj način rada?"
     },
     "groups": {
       "create": "Nova grupa",

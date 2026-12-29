@@ -3833,7 +3833,14 @@
         "mcp": "MCP इस्तेमाल करें",
         "read": "फ़ाइलें पढ़ें"
       },
-      "whenToUseLabel": "यह मोड कब इस्तेमाल करें"
+      "whenToUseLabel": "यह मोड कब इस्तेमाल करें",
+      "builtInStatusDefault": "बिल्ट-इन डिफ़ॉल्ट",
+      "builtInStatusOverridden": "ओवरराइड किया गया",
+      "builtInTitle": "बिल्ट-इन मोड",
+      "overrideTitle": "{{name}} को ओवरराइड करें",
+      "revertAction": "डिफ़ॉल्ट पर वापस लाएँ",
+      "revertMessage": "यह मोड अपनी बिल्ट-इन सेटिंग्स पर वापस आ जाता है। इस मोड पर कोई भी Organization Auto रूट यथावत रहता है।",
+      "revertTitle": "इस मोड को वापस लाएँ?"
     },
     "groups": {
       "create": "नया ग्रुप",

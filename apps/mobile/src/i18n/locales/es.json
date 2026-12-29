@@ -3901,7 +3901,14 @@
         "mcp": "Usar MCP",
         "read": "Leer archivos"
       },
-      "whenToUseLabel": "Cuándo usar este modo"
+      "whenToUseLabel": "Cuándo usar este modo",
+      "builtInStatusDefault": "Predeterminado integrado",
+      "builtInStatusOverridden": "Sobrescrito",
+      "builtInTitle": "Modos integrados",
+      "overrideTitle": "Anular {{name}}",
+      "revertAction": "Revertir al predeterminado",
+      "revertMessage": "El modo vuelve a sus ajustes integrados. Cualquier ruta Auto de la organización en este modo permanece en su lugar.",
+      "revertTitle": "¿Revertir este modo?"
     },
     "groups": {
       "create": "Nuevo grupo",

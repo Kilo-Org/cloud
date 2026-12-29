@@ -3829,7 +3829,14 @@
         "mcp": "Isticmaal MCP",
         "read": "Akhri faylasha"
       },
-      "whenToUseLabel": "Goorta la isticmaalo qaabkan"
+      "whenToUseLabel": "Goorta la isticmaalo qaabkan",
+      "builtInStatusDefault": "Dejinta gudaha ee caadiga ah",
+      "builtInStatusOverridden": "La beddelay",
+      "builtInTitle": "Qaababka gudaha",
+      "overrideTitle": "Ka sarreeyso {{name}}",
+      "revertAction": "Ku celi caadiga",
+      "revertMessage": "Qaabku wuxuu ku noqonayaa dejintiisa gudaha. Wado kasta oo Otomaatiga Ururka ah ee qaabkan ku jira meesheeda ayuu ku sii nagaanayaa.",
+      "revertTitle": "Ma celin qaabkan?"
     },
     "groups": {
       "create": "Koox cusub",

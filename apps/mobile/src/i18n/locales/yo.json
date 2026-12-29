@@ -3773,7 +3773,14 @@
         "mcp": "Lo MCP",
         "read": "Ka àwọn fáìlì"
       },
-      "whenToUseLabel": "Ìgbà tó yẹ kí a lo ipò yìí"
+      "whenToUseLabel": "Ìgbà tó yẹ kí a lo ipò yìí",
+      "builtInStatusDefault": "Aiyipada tó wà nínú",
+      "builtInStatusOverridden": "A ti yí padà",
+      "builtInTitle": "Àwọn Ipò tó wà nínú",
+      "overrideTitle": "Fagilé {{name}}",
+      "revertAction": "Padà sí aiyipada",
+      "revertMessage": "Ipò náà yóò padà sí àwọn ìṣètò rẹ̀ tó wà nínú. Ọ̀nà Auto àjọ èyíkéyìí lórí Ipò yìí yóò dúró ní ipò rẹ̀.",
+      "revertTitle": "Ṣé kí a yí Ipò yìí padà?"
     },
     "groups": {
       "create": "Ẹgbẹ́ tuntun",

@@ -3829,7 +3829,14 @@
         "mcp": "Օգտագործել MCP",
         "read": "Կարդալ ֆայլեր"
       },
-      "whenToUseLabel": "Երբ օգտագործել այս ռեժիմը"
+      "whenToUseLabel": "Երբ օգտագործել այս ռեժիմը",
+      "builtInStatusDefault": "Ներկառուցված լռելյայն",
+      "builtInStatusOverridden": "Վերասահմանված",
+      "builtInTitle": "Ներկառուցված ռեժիմներ",
+      "overrideTitle": "Փոխարինել {{name}}-ը",
+      "revertAction": "Վերականգնել լռելյայնը",
+      "revertMessage": "Ռեժիմը վերադառնում է իր ներկառուցված կարգավորումներին։ Այս ռեժիմի ցանկացած Organization Auto երթուղի մնում է անփոփոխ։",
+      "revertTitle": "Վերադարձնե՞լ այս ռեժիմը"
     },
     "groups": {
       "create": "Նոր խումբ",

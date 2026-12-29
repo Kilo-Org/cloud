@@ -1,14 +1,20 @@
-// The modes list renders one row per stored mode, and mode names can repeat:
-// the slug is the row's unique fact. This suite mounts the screen and reads
-// the rows' accessible names, which must be `${name}, ${slug}` so two rows
-// with the same name stay distinct for a screen reader.
+// The modes list renders the five built-in modes beside the stored custom
+// modes, and mode names can repeat: the slug is the row's unique fact. This
+// suite mounts the screen and reads the rows' accessible names, which must be
+// `${name}, ${slug}` so two rows with the same name stay distinct for a
+// screen reader.
 import { createElement } from 'react';
-import { act, type ReactTestRenderer } from '@/test/renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { renderWithProviders, type RenderWithProvidersResult } from '@/test/render-with-providers';
 import { OrganizationModesScreen } from './modes-screen';
+
+const CUSTOM_MODES = [
+  { id: 'mode-1', name: 'مراجعة الكود', slug: 'review', config: { description: '' } },
+  { id: 'mode-2', name: 'مراجعة الكود', slug: 'code-review', config: { description: '' } },
+];
 
 const harness = vi.hoisted(() => ({
   push: vi.fn(),
@@ -53,6 +59,7 @@ vi.mock('@/components/empty-state', () => ({
 }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icon-button', () => ({ IconButton: 'IconButton' }));
+vi.mock('@/components/ui/section', () => ({ Section: 'Section' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 // The row's chevron and the header icons come from the icon barrel; the real
@@ -85,6 +92,26 @@ function rowLabels(renderer: ReactTestRenderer): string[] {
     .map(node => node.props.accessibilityLabel as string);
 }
 
+function rowButton(renderer: ReactTestRenderer, label: string): ReactTestInstance {
+  const button = renderer.root
+    .findAllByType('Pressable')
+    .find(
+      node => node.props.accessibilityRole === 'button' && node.props.accessibilityLabel === label
+    );
+  if (button === undefined) {
+    throw new Error(`row ${label} was not rendered`);
+  }
+  return button;
+}
+
+beforeEach(() => {
+  harness.push.mockClear();
+  harness.modesQuery.data = { modes: CUSTOM_MODES };
+  harness.modesQuery.isPending = false;
+  harness.modesQuery.isError = false;
+  harness.modesQuery.error = null;
+});
+
 afterEach(() => {
   for (const view of mounted.splice(0)) {
     act(() => {
@@ -101,14 +128,76 @@ describe('OrganizationModesScreen accessible names', () => {
     expect(renderer.root.findByType('ScreenHeader').props.title).toBe(
       i18n.t('agentChat.modePicker.customModes')
     );
-    expect(rowLabels(renderer)).toEqual(['مراجعة الكود, review', 'مراجعة الكود, code-review']);
+    const labels = rowLabels(renderer);
+    expect(labels).toContain('مراجعة الكود, review');
+    expect(labels).toContain('مراجعة الكود, code-review');
+    expect(labels).toContain('Ask, ask');
+    expect(labels).toContain('Architect, architect');
   });
 
   it('keeps two rows with the same name distinct', async () => {
     const renderer = await renderScreen();
 
     const labels = rowLabels(renderer);
-    expect(labels).toHaveLength(2);
-    expect(new Set(labels).size).toBe(2);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it('shows the built-in modes when the organization stores no modes', async () => {
+    harness.modesQuery.data = { modes: [] };
+    const renderer = await renderScreen();
+
+    const labels = rowLabels(renderer);
+    expect(labels).toHaveLength(5);
+    expect(labels).toContain('Architect, architect');
+    expect(labels).toContain('Code, code');
+    expect(labels).toContain('Ask, ask');
+    expect(labels).toContain('Debug, debug');
+    expect(labels).toContain('Orchestrator, orchestrator');
+  });
+
+  it('replaces a built-in entry with its stored override without duplicating it', async () => {
+    harness.modesQuery.data = {
+      modes: [
+        {
+          id: 'mode-override',
+          name: 'Architect Custom',
+          slug: 'architect',
+          config: { description: 'Custom architecture' },
+        },
+        { id: 'mode-3', name: 'Reviewer', slug: 'reviewer', config: { description: '' } },
+      ],
+    };
+    const renderer = await renderScreen();
+
+    const labels = rowLabels(renderer);
+    expect(labels).toHaveLength(6);
+    expect(labels).toContain('Architect Custom, architect');
+    expect(labels).toContain('Reviewer, reviewer');
+    expect(labels.filter(label => label.endsWith(', architect'))).toHaveLength(1);
+  });
+
+  it('opens an un-overridden built-in by defaultMode and an override by modeId', async () => {
+    harness.modesQuery.data = {
+      modes: [
+        { id: 'mode-override', name: 'Architect', slug: 'architect', config: { description: '' } },
+      ],
+    };
+    const renderer = await renderScreen();
+
+    act(() => {
+      (rowButton(renderer, 'Code, code').props.onPress as () => void)();
+    });
+    expect(harness.push).toHaveBeenLastCalledWith({
+      pathname: '/(app)/(tabs)/(3_profile)/organization/mode-form',
+      params: { defaultMode: 'code' },
+    });
+
+    act(() => {
+      (rowButton(renderer, 'Architect, architect').props.onPress as () => void)();
+    });
+    expect(harness.push).toHaveBeenLastCalledWith({
+      pathname: '/(app)/(tabs)/(3_profile)/organization/mode-form',
+      params: { modeId: 'mode-override' },
+    });
   });
 });

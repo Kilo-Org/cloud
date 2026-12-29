@@ -3829,7 +3829,14 @@
         "mcp": "MCP વાપરો",
         "read": "ફાઇલો વાંચો"
       },
-      "whenToUseLabel": "આ મોડ ક્યારે વાપરવો"
+      "whenToUseLabel": "આ મોડ ક્યારે વાપરવો",
+      "builtInStatusDefault": "બિલ્ટ-ઇન ડિફૉલ્ટ",
+      "builtInStatusOverridden": "ઓવરરાઇડ",
+      "builtInTitle": "બિલ્ટ-ઇન મોડ્સ",
+      "overrideTitle": "{{name}} ઓવરરાઇડ કરો",
+      "revertAction": "ડિફૉલ્ટ પર પાછા ફરો",
+      "revertMessage": "મોડ તેની બિલ્ટ-ઇન સેટિંગ્સ પર પાછો ફરે છે. આ મોડ પરનું કોઈપણ સંસ્થા ઑટો રૂટ યથાવત્ રહે છે.",
+      "revertTitle": "આ મોડ રિવર્ટ કરવો?"
     },
     "groups": {
       "create": "નવું ગ્રુપ",

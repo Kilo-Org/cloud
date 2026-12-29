@@ -3829,7 +3829,14 @@
         "mcp": "MCPdan foydalanish",
         "read": "Fayllarni o‘qish"
       },
-      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak"
+      "whenToUseLabel": "Bu rejimdan qachon foydalanish kerak",
+      "builtInStatusDefault": "O'rnatilgan standart",
+      "builtInStatusOverridden": "O'zgartirilgan",
+      "builtInTitle": "O'rnatilgan rejimlar",
+      "overrideTitle": "{{name}}ni almashtirish",
+      "revertAction": "Standart holatga qaytarish",
+      "revertMessage": "Rejim o'rnatilgan sozlamalariga qaytadi. Bu rejimdagi har qanday Tashkilot avtomatik yo'nalishi joyida qoladi.",
+      "revertTitle": "Bu rejim qaytarilsinmi?"
     },
     "groups": {
       "create": "Yangi guruh",

@@ -3897,7 +3897,14 @@
         "mcp": "Izmantot MCP",
         "read": "Lasīt failus"
       },
-      "whenToUseLabel": "Kad izmantot šo režīmu"
+      "whenToUseLabel": "Kad izmantot šo režīmu",
+      "builtInStatusDefault": "Iebūvētais noklusējums",
+      "builtInStatusOverridden": "Aizstāts",
+      "builtInTitle": "Iebūvētie režīmi",
+      "overrideTitle": "Pārrakstīt {{name}}",
+      "revertAction": "Atjaunot noklusējumu",
+      "revertMessage": "Režīms atgriežas pie iebūvētajiem iestatījumiem. Jebkurš šī režīma organizācijas Auto maršruts paliek spēkā.",
+      "revertTitle": "Atjaunot šo režīmu?"
     },
     "groups": {
       "create": "Jauna grupa",

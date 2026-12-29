@@ -3829,7 +3829,14 @@
         "mcp": "Nota MCP",
         "read": "Lesa skrár"
       },
-      "whenToUseLabel": "Hvenær á að nota þennan ham"
+      "whenToUseLabel": "Hvenær á að nota þennan ham",
+      "builtInStatusDefault": "Innbyggt sjálfgefið",
+      "builtInStatusOverridden": "Yfirskrifað",
+      "builtInTitle": "Innbyggðir hamir",
+      "overrideTitle": "Hnekkja {{name}}",
+      "revertAction": "Endurstilla í sjálfgefið",
+      "revertMessage": "Hamurinn fer aftur í innbyggðar stillingar sínar. Öll Organization Auto-leið á þessum ham helst óbreytt.",
+      "revertTitle": "Endurstilla þennan ham?"
     },
     "groups": {
       "create": "Nýr hópur",

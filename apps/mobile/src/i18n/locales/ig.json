@@ -3772,7 +3772,14 @@
         "mcp": "Jiri MCP",
         "read": "Gụọ faịlụ"
       },
-      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a"
+      "whenToUseLabel": "Mgbe a ga-eji ụdị ọrụ a",
+      "builtInStatusDefault": "Ndabara arụnyere n'ime",
+      "builtInStatusOverridden": "Ejirila ya dochie",
+      "builtInTitle": "Ọnọdụ arụnyere n'ime",
+      "overrideTitle": "Kpachie {{name}}",
+      "revertAction": "Laghee na ndabara",
+      "revertMessage": "Ọnọdụ ahụ na-alaghachi na ntọala arụnyere n'ime ya. Ụzọ Òtù Akpaghị Aka ọ bụla dị n'ọnọdụ a ga-anọgide ebe ọ dị.",
+      "revertTitle": "Laghee ọnọdụ a?"
     },
     "groups": {
       "create": "Ìgwè ọhụrụ",

@@ -11,6 +11,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { type BuiltInOrgMode } from '@/components/organization/default-modes';
 import {
   isOrgModeFormDirty,
   isOrgModeFormDraft,
@@ -84,6 +85,8 @@ export type ModeFormProps = Readonly<{
   canManageBilling?: boolean;
   /** The mode being edited, or undefined to create one. */
   mode: OrgMode | undefined;
+  /** The built-in definition when creating or editing an override. */
+  builtInMode?: BuiltInOrgMode;
   /** Every mode in the organization, so the form can refuse a taken identifier. */
   existingModes: readonly OrgMode[];
 }>;
@@ -101,13 +104,18 @@ export function ModeForm({
   organizationId,
   canManageBilling = false,
   mode,
+  builtInMode,
   existingModes,
 }: ModeFormProps) {
+  const { t } = useTranslation();
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
   const draft = useFormDraft<OrgModeFormDraft>({
     userId,
     isIdentityLoading,
-    entityKey: orgModeFormDraftKey(organizationId, mode?.id ?? null),
+    entityKey: orgModeFormDraftKey(
+      organizationId,
+      mode?.id ?? (builtInMode === undefined ? null : `default-${builtInMode.slug}`)
+    ),
     validate: isOrgModeFormDraft,
   });
   // A create gated on the draft and an edit does not: a create has nothing to
@@ -116,7 +124,11 @@ export function ModeForm({
   // twice; an edit already has the server row, so it shows that at once and the
   // body applies a restored draft only while the person has not typed.
   if (mode === undefined && draft.kind === 'loading') {
-    return <ModeFormSkeleton />;
+    const title =
+      builtInMode === undefined
+        ? t('organization.modes.create')
+        : t('organization.modes.overrideTitle', { name: builtInMode.name });
+    return <ModeFormSkeleton title={title} />;
   }
 
   return (
@@ -124,6 +136,7 @@ export function ModeForm({
       organizationId={organizationId}
       canManageBilling={canManageBilling}
       mode={mode}
+      builtInMode={builtInMode}
       existingModes={existingModes}
       draft={{
         kind: 'ready',
@@ -139,11 +152,10 @@ export function ModeForm({
  * The create form's shape while its stored draft loads: the blocks the body
  * paints — the name and identifier rows, the role block, then the tool section.
  */
-function ModeFormSkeleton() {
-  const { t } = useTranslation();
+function ModeFormSkeleton({ title }: Readonly<{ title: string }>) {
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('organization.modes.create')} />
+      <ScreenHeader title={title} />
       <View className={SCREEN_BODY_CLASS}>
         <Skeleton className="h-11 rounded-lg" />
         <Skeleton className="h-11 rounded-lg" />
@@ -160,6 +172,7 @@ type ModeFormBodyProps = Readonly<{
   /** Whether the reader may change the plan; it picks the refusal's sentence. */
   canManageBilling: boolean;
   mode: OrgMode | undefined;
+  builtInMode?: BuiltInOrgMode;
   existingModes: readonly OrgMode[];
   draft: FormDraft<OrgModeFormDraft>;
 }>;
@@ -183,6 +196,7 @@ function ModeFormBody({
   organizationId,
   canManageBilling,
   mode,
+  builtInMode,
   existingModes,
   draft,
 }: ModeFormBodyProps) {
@@ -191,10 +205,18 @@ function ModeFormBody({
   const stackSafeReplace = useStackSafeReplace();
   const { t } = useTranslation();
   const mutations = useOrgModeMutations(organizationId, canManageBilling);
+  const isBuiltIn = builtInMode !== undefined;
+  let deleteLabel: string | undefined = undefined;
+  if (mode !== undefined) {
+    deleteLabel = isBuiltIn
+      ? t('organization.modes.revertAction')
+      : t('organization.modes.deleteAction');
+  }
   const initial = mode === undefined ? null : orgModeFormValues(mode);
+  const builtInInitial = builtInMode === undefined ? null : orgModeFormValues(builtInMode);
   // The best content this body already has: the restored draft, else the mode it
-  // edits, else an empty create form.
-  const seed = draft.value ?? initial ?? EMPTY_VALUES;
+  // edits, else the built-in definition it overrides, else an empty create form.
+  const seed = draft.value ?? initial ?? builtInInitial ?? EMPTY_VALUES;
   const values = useRef<MutableModeValues>({ ...seed }).current;
   const [groups, setGroups] = useState<readonly ModeToolGroup[]>(seed.groups);
   const [errors, setErrors] = useState<OrgModeFormErrors>({});
@@ -237,7 +259,7 @@ function ModeFormBody({
   // Offered as the identifier field's placeholder rather than as typed text, so
   // an empty field never looks filled.
   const suggestion =
-    mode === undefined && hintInputs.slug.length === 0
+    mode === undefined && !isBuiltIn && hintInputs.slug.length === 0
       ? modeSlugFromName(hintInputs.name, takenSlugs)
       : '';
 
@@ -341,18 +363,32 @@ function ModeFormBody({
       return;
     }
     confirm({
-      title: t('organization.modes.deleteTitle'),
-      message: t('organization.modes.deleteMessage'),
-      confirmLabel: t('organization.modes.deleteAction'),
+      title: t(isBuiltIn ? 'organization.modes.revertTitle' : 'organization.modes.deleteTitle'),
+      message: t(
+        isBuiltIn ? 'organization.modes.revertMessage' : 'organization.modes.deleteMessage'
+      ),
+      confirmLabel: t(
+        isBuiltIn ? 'organization.modes.revertAction' : 'organization.modes.deleteAction'
+      ),
       onConfirm: () => {
-        mutations.remove.mutate({ modeId: mode.id }, { onSuccess: leaveAfterSave });
+        mutations.remove.mutate(
+          { modeId: mode.id, ...(isBuiltIn ? { preserveRoute: true } : {}) },
+          { onSuccess: leaveAfterSave }
+        );
       },
     });
   };
 
+  let title = t('organization.modes.create');
+  if (mode !== undefined) {
+    title = mode.name;
+  } else if (builtInMode !== undefined) {
+    title = t('organization.modes.overrideTitle', { name: builtInMode.name });
+  }
+
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={mode === undefined ? t('organization.modes.create') : mode.name} />
+      <ScreenHeader title={title} />
       <TabScreenScrollView
         ref={scrollRef}
         className="flex-1"
@@ -370,7 +406,8 @@ function ModeFormBody({
               required
               defaultValue={values.name}
               maxLength={MODE_NAME_MAX_LENGTH}
-              disabled={busy}
+              disabled={busy || isBuiltIn}
+              className={isBuiltIn ? 'dark:opacity-80' : undefined}
               error={errorFor('name')}
               onChangeText={value => {
                 values.name = value;
@@ -387,13 +424,14 @@ function ModeFormBody({
           <View className="gap-1.5" onLayout={fieldLayout('slug')}>
             <FormField
               label={t('organization.modes.identifierLabel')}
-              required={mode !== undefined}
+              required={mode !== undefined || isBuiltIn}
               defaultValue={values.slug}
               placeholder={suggestion.length > 0 ? suggestion : undefined}
               maxLength={MODE_SLUG_MAX_LENGTH}
               autoCapitalize="none"
               autoCorrect={false}
-              disabled={busy}
+              disabled={busy || isBuiltIn}
+              className={isBuiltIn ? 'dark:opacity-80' : undefined}
               error={errorFor('slug')}
               onChangeText={value => {
                 values.slug = value;
@@ -471,7 +509,7 @@ function ModeFormBody({
           saving={saving}
           removing={removing}
           disabled={busy || !dirty}
-          deleteLabel={mode === undefined ? undefined : t('organization.modes.deleteAction')}
+          deleteLabel={deleteLabel}
           onSave={save}
           onDelete={remove}
         />

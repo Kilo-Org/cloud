@@ -3897,7 +3897,14 @@
         "mcp": "Folosește MCP",
         "read": "Citește fișiere"
       },
-      "whenToUseLabel": "Când se folosește acest mod"
+      "whenToUseLabel": "Când se folosește acest mod",
+      "builtInStatusDefault": "Implicit integrat",
+      "builtInStatusOverridden": "Suprascris",
+      "builtInTitle": "Moduri integrate",
+      "overrideTitle": "Suprascrie {{name}}",
+      "revertAction": "Revenire la implicit",
+      "revertMessage": "Modul revine la setările sale integrate. Orice rută Auto a organizației pe acest mod rămâne în vigoare.",
+      "revertTitle": "Reveniți la setările implicite pentru acest mod?"
     },
     "groups": {
       "create": "Grup nou",

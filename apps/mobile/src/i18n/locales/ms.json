@@ -3768,7 +3768,14 @@
         "mcp": "Gunakan MCP",
         "read": "Baca fail"
       },
-      "whenToUseLabel": "Bila hendak menggunakan mod ini"
+      "whenToUseLabel": "Bila hendak menggunakan mod ini",
+      "builtInStatusDefault": "Lalai terbina dalam",
+      "builtInStatusOverridden": "Ditindih",
+      "builtInTitle": "Mod terbina dalam",
+      "overrideTitle": "Tindih {{name}}",
+      "revertAction": "Kembalikan kepada lalai",
+      "revertMessage": "Mod ini kembali kepada tetapan terbina dalamnya. Sebarang laluan Auto Organisasi pada mod ini kekal di tempatnya.",
+      "revertTitle": "Kembalikan mod ini?"
     },
     "groups": {
       "create": "Kumpulan baharu",

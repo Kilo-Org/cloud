@@ -3829,7 +3829,14 @@
         "mcp": "Använd MCP",
         "read": "Läs filer"
       },
-      "whenToUseLabel": "När läget ska användas"
+      "whenToUseLabel": "När läget ska användas",
+      "builtInStatusDefault": "Inbyggd standard",
+      "builtInStatusOverridden": "Åsidosatt",
+      "builtInTitle": "Inbyggda lägen",
+      "overrideTitle": "Åsidosätt {{name}}",
+      "revertAction": "Återställ till standard",
+      "revertMessage": "Läget återgår till sina inbyggda inställningar. Eventuella Organisation Auto-rutter för det här läget ligger kvar.",
+      "revertTitle": "Återställa det här läget?"
     },
     "groups": {
       "create": "Ny grupp",

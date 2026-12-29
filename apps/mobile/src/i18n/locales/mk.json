@@ -3829,7 +3829,14 @@
         "mcp": "Користи MCP",
         "read": "Читај датотеки"
       },
-      "whenToUseLabel": "Кога да се користи овој режим"
+      "whenToUseLabel": "Кога да се користи овој режим",
+      "builtInStatusDefault": "Вградено стандардно",
+      "builtInStatusOverridden": "Изменето",
+      "builtInTitle": "Вградени режими",
+      "overrideTitle": "Замени {{name}}",
+      "revertAction": "Врати на стандардно",
+      "revertMessage": "Режимот се враќа на вградените поставки. Секоја Organization Auto рута на овој режим останува на место.",
+      "revertTitle": "Да се врати овој режим?"
     },
     "groups": {
       "create": "Нова група",

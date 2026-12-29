@@ -3969,7 +3969,14 @@
         "mcp": "Usar MCP",
         "read": "Ler arquivos"
       },
-      "whenToUseLabel": "Quando usar este modo"
+      "whenToUseLabel": "Quando usar este modo",
+      "builtInStatusDefault": "Padrão integrado",
+      "builtInStatusOverridden": "Substituído",
+      "builtInTitle": "Modos integrados",
+      "overrideTitle": "Substituir {{name}}",
+      "revertAction": "Reverter para o padrão",
+      "revertMessage": "O modo volta às configurações integradas. Qualquer rota do Organization Auto neste modo permanece ativa.",
+      "revertTitle": "Reverter este modo?"
     },
     "groups": {
       "create": "Novo grupo",

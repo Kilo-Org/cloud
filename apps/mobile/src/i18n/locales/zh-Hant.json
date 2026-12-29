@@ -3772,7 +3772,14 @@
         "mcp": "使用 MCP",
         "read": "讀取檔案"
       },
-      "whenToUseLabel": "何時使用此模式"
+      "whenToUseLabel": "何時使用此模式",
+      "builtInStatusDefault": "內建預設",
+      "builtInStatusOverridden": "已覆寫",
+      "builtInTitle": "內建模式",
+      "overrideTitle": "覆寫 {{name}}",
+      "revertAction": "還原為預設",
+      "revertMessage": "此模式會還原為其內建設定。此模式上的任何組織自動路由都會保留在原位。",
+      "revertTitle": "要還原此模式嗎？"
     },
     "groups": {
       "create": "新增群組",

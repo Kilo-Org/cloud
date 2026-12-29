@@ -3,6 +3,7 @@ import { createElement, useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { MODE_SLUG_MAX_LENGTH, modeSlugFromName } from '@kilocode/app-shared/organizations';
+import { builtInOrgMode } from '@/components/organization/default-modes';
 import { ModeForm } from '@/components/organization/mode-form';
 import { type OrgMode, type OrgModeFormDraft } from '@/components/organization/org-mode-form-model';
 import { FormField } from '@/components/ui/form-field';
@@ -30,6 +31,7 @@ const draft = vi.hoisted(
     state: { kind: 'loading', save: () => undefined, clear: () => undefined },
   })
 );
+const draftRequest = vi.hoisted((): { entityKey: string } => ({ entityKey: '' }));
 
 // The guard's props, so the suite reads the `onDiscard` the form handed it.
 const leaveGuard = vi.hoisted((): { props: Record<string, unknown> } => ({ props: {} }));
@@ -94,7 +96,12 @@ vi.mock('@/components/profiles/use-metadata-leave-guard', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
   useCurrentUserId: () => ({ userId: 'user-1', isLoading: false }),
 }));
-vi.mock('@/lib/persist/use-form-draft', () => ({ useFormDraft: () => draft.state }));
+vi.mock('@/lib/persist/use-form-draft', () => ({
+  useFormDraft: (input: { entityKey: string }) => {
+    draftRequest.entityKey = input.entityKey;
+    return draft.state;
+  },
+}));
 // The real module opens the encrypted SQLite store, which this Node project
 // cannot import; the form reads only its key helper.
 vi.mock('@/lib/persist/drafts', () => ({
@@ -289,7 +296,17 @@ type DraftBox = { settle: (value: OrgModeFormDraft | null) => void };
  * A form whose draft state the test can settle: the mocked store is a plain
  * object, so swapping it needs a render of the same form instance.
  */
-function DraftHarness({ box, mode }: Readonly<{ box: DraftBox; mode: OrgMode | undefined }>) {
+function DraftHarness({
+  box,
+  mode,
+  builtInMode,
+  existingModes: formModes,
+}: Readonly<{
+  box: DraftBox;
+  mode: OrgMode | undefined;
+  builtInMode?: ReturnType<typeof builtInOrgMode>;
+  existingModes: readonly OrgMode[];
+}>) {
   const [, setVersion] = useState(0);
   box.settle = value => {
     draft.state = { kind: 'ready', value, save: draft.save, clear: draft.clear };
@@ -297,17 +314,35 @@ function DraftHarness({ box, mode }: Readonly<{ box: DraftBox; mode: OrgMode | u
       setVersion(version => version + 1);
     });
   };
-  return createElement(ModeForm, { organizationId: 'org-1', mode, existingModes });
+  return createElement(ModeForm, {
+    organizationId: 'org-1',
+    mode,
+    builtInMode,
+    existingModes: formModes,
+  });
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
-function mountGatedForm(mode: OrgMode | undefined) {
+function mountGatedForm(
+  mode: OrgMode | undefined,
+  options: Readonly<{
+    builtInMode?: ReturnType<typeof builtInOrgMode>;
+    existingModes?: readonly OrgMode[];
+  }> = {}
+) {
   const box: DraftBox = {
     // Overwritten by the harness on mount; typed as a real body so the lint
     // rule for empty functions stays quiet.
     settle: () => undefined,
   };
-  return renderWithProviders(createElement(DraftHarness, { box, mode })).then(result => ({
+  return renderWithProviders(
+    createElement(DraftHarness, {
+      box,
+      mode,
+      builtInMode: options.builtInMode,
+      existingModes: options.existingModes ?? existingModes,
+    })
+  ).then(result => ({
     ...result,
     box,
   }));
@@ -385,6 +420,7 @@ function restoredDraft(overrides: Partial<OrgModeFormDraft> = {}): OrgModeFormDr
 
 beforeEach(() => {
   vi.clearAllMocks();
+  draftRequest.entityKey = '';
   // Every case starts with the store answering no draft, so the form renders
   // its fields at once; a case that needs the loading phase sets it first.
   draft.state = { kind: 'ready', value: null, save: draft.save, clear: draft.clear };
@@ -732,6 +768,91 @@ describe('ModeForm durable draft', () => {
     const { unmount } = await mountGatedForm(undefined);
 
     expect(leaveGuard.props.onDiscard).toBe(draft.clear);
+
+    unmount();
+  });
+});
+
+describe('ModeForm built-in overrides', () => {
+  it('seeds an un-overridden built-in, locks identity, and keys its draft per built-in', async () => {
+    const builtIn = builtInOrgMode('architect');
+    if (builtIn === undefined) {
+      throw new Error('architect built-in definition is missing');
+    }
+    const { renderer, unmount } = await mountGatedForm(undefined, {
+      builtInMode: builtIn,
+      existingModes: [],
+    });
+
+    expect(fieldProps(renderer.root, nameLabel).defaultValue).toBe('Architect');
+    expect(fieldProps(renderer.root, identifierLabel).defaultValue).toBe('architect');
+    expect(fieldProps(renderer.root, nameLabel).disabled).toBe(true);
+    expect(fieldProps(renderer.root, identifierLabel).disabled).toBe(true);
+    expect(draftRequest.entityKey).toBe('org-mode-form:org-1:default-architect');
+
+    pressSave(renderer.root);
+
+    expect(mutations.create.mutate).toHaveBeenCalledOnce();
+    expect(mutations.create.mutate).toHaveBeenCalledWith(
+      {
+        name: 'Architect',
+        slug: 'architect',
+        config: expect.objectContaining({
+          roleDefinition: builtIn.config.roleDefinition,
+        }),
+      },
+      expect.anything()
+    );
+
+    unmount();
+  });
+
+  it('labels an overridden built-in delete as revert and preserves the route', async () => {
+    const builtIn = builtInOrgMode('architect');
+    if (builtIn === undefined) {
+      throw new Error('architect built-in definition is missing');
+    }
+    const override = storedMode('mode-1', 'Architect', 'architect');
+    const { renderer, unmount } = await mountGatedForm(override, {
+      builtInMode: builtIn,
+      existingModes: [override],
+    });
+
+    expect(fieldProps(renderer.root, nameLabel).disabled).toBe(true);
+    expect(fieldProps(renderer.root, identifierLabel).disabled).toBe(true);
+
+    pressDelete(renderer.root);
+
+    const request: unknown = confirmMock.mock.calls.at(-1)?.[0];
+    expect(request).toMatchObject({
+      title: i18n.t('organization.modes.revertTitle'),
+      message: i18n.t('organization.modes.revertMessage'),
+      confirmLabel: i18n.t('organization.modes.revertAction'),
+    });
+    expect(mutations.remove.mutate).toHaveBeenCalledOnce();
+    expect(mutations.remove.mutate).toHaveBeenCalledWith(
+      { modeId: 'mode-1', preserveRoute: true },
+      expect.anything()
+    );
+
+    unmount();
+  });
+
+  it('keeps custom mode identity editable and deletes without preserving a route', async () => {
+    const custom = storedMode('mode-2', 'Reviewer', 'reviewer');
+    const { renderer, unmount } = await mountGatedForm(custom, { existingModes: [custom] });
+
+    expect(fieldProps(renderer.root, nameLabel).disabled).toBe(false);
+    expect(fieldProps(renderer.root, identifierLabel).disabled).toBe(false);
+
+    pressDelete(renderer.root);
+
+    const request: unknown = confirmMock.mock.calls.at(-1)?.[0];
+    expect(request).toMatchObject({
+      title: i18n.t('organization.modes.deleteTitle'),
+      confirmLabel: i18n.t('organization.modes.deleteAction'),
+    });
+    expect(mutations.remove.mutate).toHaveBeenCalledWith({ modeId: 'mode-2' }, expect.anything());
 
     unmount();
   });

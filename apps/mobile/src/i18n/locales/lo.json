@@ -3771,7 +3771,14 @@
         "mcp": "ໃຊ້ MCP",
         "read": "ອ່ານໄຟລ໌"
       },
-      "whenToUseLabel": "ເມື່ອໃດຄວນໃຊ້ໂໝດນີ້"
+      "whenToUseLabel": "ເມື່ອໃດຄວນໃຊ້ໂໝດນີ້",
+      "builtInStatusDefault": "ຄ່າເລີ່ມຕົ້ນພາຍໃນ",
+      "builtInStatusOverridden": "ຖືກຂຽນທັບ",
+      "builtInTitle": "ໂໝດພາຍໃນ",
+      "overrideTitle": "ຂຽນທັບ {{name}}",
+      "revertAction": "ກັບໄປຄ່າເລີ່ມຕົ້ນ",
+      "revertMessage": "ໂໝດຈະກັບໄປສູ່ການຕັ້ງຄ່າພາຍໃນຂອງມັນ. ເສັ້ນທາງ Organization Auto ໃດໆ ທີ່ຢູ່ໃນໂໝດນີ້ຈະຍັງຄົງຢູ່ຄືເດີມ.",
+      "revertTitle": "ກັບໄປຄ່າເລີ່ມຕົ້ນຂອງໂໝດນີ້ບໍ?"
     },
     "groups": {
       "create": "ກຸ່ມໃໝ່",

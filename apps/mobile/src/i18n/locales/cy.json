@@ -4101,7 +4101,14 @@
         "mcp": "Defnyddio MCP",
         "read": "Darllen ffeiliau"
       },
-      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn"
+      "whenToUseLabel": "Pryd i ddefnyddio'r modd hwn",
+      "builtInStatusDefault": "Diofyn adeiledig",
+      "builtInStatusOverridden": "Wedi'i ddiystyru",
+      "builtInTitle": "Moddau adeiledig",
+      "overrideTitle": "Diystyru {{name}}",
+      "revertAction": "Dychwelyd i'r diofyn",
+      "revertMessage": "Mae'r modd yn dychwelyd i'w osodiadau adeiledig. Mae unrhyw lwybr Awtomatig Sefydliad ar y modd hwn yn aros yn ei le.",
+      "revertTitle": "Adfer y modd hwn?"
     },
     "groups": {
       "create": "Grŵp newydd",

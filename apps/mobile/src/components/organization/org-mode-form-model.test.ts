@@ -1,6 +1,12 @@
+/* eslint-disable max-lines -- covers built-in mode partitioning alongside the form model contract. */
 import { MODE_SLUG_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import { describe, expect, it } from 'vitest';
 
+import {
+  BUILT_IN_ORG_MODES,
+  builtInOrgMode,
+  partitionOrgModes,
+} from '@/components/organization/default-modes';
 import {
   isOrgModeFormDirty,
   isOrgModeFormDraft,
@@ -331,5 +337,63 @@ describe('isOrgModeFormDraft', () => {
     expect(isOrgModeFormDraft({ ...values(), extra: 'x' })).toBe(false);
     expect(isOrgModeFormDraft({ ...values(), groups: undefined })).toBe(false);
     expect(isOrgModeFormDraft(null)).toBe(false);
+  });
+});
+
+describe('built-in organization modes', () => {
+  it('defines the five built-in slugs and names from web parity', () => {
+    expect(BUILT_IN_ORG_MODES.map(mode => mode.slug)).toEqual([
+      'architect',
+      'code',
+      'ask',
+      'debug',
+      'orchestrator',
+    ]);
+    expect(BUILT_IN_ORG_MODES.map(mode => mode.name)).toEqual([
+      'Architect',
+      'Code',
+      'Ask',
+      'Debug',
+      'Orchestrator',
+    ]);
+    expect(builtInOrgMode('code')?.config.description).toBe('Write, modify, and refactor code');
+    expect(builtInOrgMode('reviewer')).toBeUndefined();
+  });
+
+  it('shows all five built-ins with an empty stored list', () => {
+    const { builtInModes, customModes } = partitionOrgModes([]);
+    expect(builtInModes).toHaveLength(5);
+    expect(builtInModes.every(entry => !entry.isOverridden && entry.override === undefined)).toBe(
+      true
+    );
+    expect(customModes).toEqual([]);
+  });
+
+  it('attaches a stored built-in override and keeps it out of custom modes', () => {
+    const override = storedMode();
+    const custom = { ...storedMode(), id: 'mode-custom', name: 'Reviewer', slug: 'reviewer' };
+    const { builtInModes, customModes } = partitionOrgModes([override, custom]);
+    const architect = builtInModes.find(entry => entry.definition.slug === 'architect');
+    expect(architect?.isOverridden).toBe(true);
+    expect(architect?.override?.id).toBe(override.id);
+    expect(builtInModes).toHaveLength(5);
+    expect(customModes).toEqual([custom]);
+  });
+
+  it('seeds the form from a built-in definition', () => {
+    const definition = builtInOrgMode('architect');
+    expect(definition).toBeDefined();
+    if (definition === undefined) {
+      return;
+    }
+    expect(orgModeFormValues(definition)).toMatchObject({
+      name: 'Architect',
+      slug: 'architect',
+      roleDefinition: definition.config.roleDefinition,
+      description: 'Plan and design before implementation',
+      groups: ['read', 'edit', 'browser', 'mcp'],
+      editFileRegex: '\\.md$',
+      editRestrictionLabel: 'Markdown files only',
+    });
   });
 });

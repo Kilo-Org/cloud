@@ -3901,7 +3901,14 @@
         "mcp": "Usa MCP",
         "read": "Leggi file"
       },
-      "whenToUseLabel": "Quando usare questa modalità"
+      "whenToUseLabel": "Quando usare questa modalità",
+      "builtInStatusDefault": "Predefinito integrato",
+      "builtInStatusOverridden": "Sovrascritto",
+      "builtInTitle": "Modalità integrate",
+      "overrideTitle": "Sovrascrivi {{name}}",
+      "revertAction": "Ripristina predefinito",
+      "revertMessage": "La modalità torna alle impostazioni integrate. Qualsiasi route Auto dell'organizzazione su questa modalità rimane in vigore.",
+      "revertTitle": "Ripristinare questa modalità?"
     },
     "groups": {
       "create": "Nuovo gruppo",

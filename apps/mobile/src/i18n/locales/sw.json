@@ -3829,7 +3829,14 @@
         "mcp": "Tumia MCP",
         "read": "Soma faili"
       },
-      "whenToUseLabel": "Wakati wa kutumia hali hii"
+      "whenToUseLabel": "Wakati wa kutumia hali hii",
+      "builtInStatusDefault": "Chaguo-msingi kilichojengwa ndani",
+      "builtInStatusOverridden": "Imebadilishwa",
+      "builtInTitle": "Hali zilizojengwa ndani",
+      "overrideTitle": "Badilisha {{name}}",
+      "revertAction": "Rejesha kwa chaguo-msingi",
+      "revertMessage": "Hali inarejea kwenye mipangilio yake iliyojengwa ndani. Njia yoyote ya Auto ya Shirika kwenye hali hii inabaki kama ilivyo.",
+      "revertTitle": "Rejesha hali hii?"
     },
     "groups": {
       "create": "Kikundi kipya",

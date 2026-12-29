@@ -3829,7 +3829,14 @@
         "mcp": "Използване на MCP",
         "read": "Четене на файлове"
       },
-      "whenToUseLabel": "Кога да използваш този режим"
+      "whenToUseLabel": "Кога да използваш този режим",
+      "builtInStatusDefault": "Вградено по подразбиране",
+      "builtInStatusOverridden": "Променено",
+      "builtInTitle": "Вградени режими",
+      "overrideTitle": "Замяна на {{name}}",
+      "revertAction": "Връщане към стойността по подразбиране",
+      "revertMessage": "Режимът се връща към вградените си настройки. Всички маршрути Organization Auto за този режим остават непроменени.",
+      "revertTitle": "Да се върне ли този режим?"
     },
     "groups": {
       "create": "Нова група",

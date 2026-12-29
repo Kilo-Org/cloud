@@ -3829,7 +3829,14 @@
         "mcp": "Sebenzisa i-MCP",
         "read": "Funda amafayela"
       },
-      "whenToUseLabel": "Nini usebenzisa le modi"
+      "whenToUseLabel": "Nini usebenzisa le modi",
+      "builtInStatusDefault": "Okuzenzakalelayo okwakhelwe ngaphakathi",
+      "builtInStatusOverridden": "Kugqithisiwe",
+      "builtInTitle": "Izimodi ezakhelwe ngaphakathi",
+      "overrideTitle": "Ukweqa {{name}}",
+      "revertAction": "Buyisela kokuzenzakalelayo",
+      "revertMessage": "Imodi ibuyela kuzilungiselelo zayo ezakhelwe ngaphakathi. Noma yimuphi umzila we-Organization Auto kule modi uhlala ukhona.",
+      "revertTitle": "Buyisela le modi?"
     },
     "groups": {
       "create": "Iqembu elisha",

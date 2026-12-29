@@ -3829,7 +3829,14 @@
         "mcp": "Gamitin ang MCP",
         "read": "Basahin ang mga file"
       },
-      "whenToUseLabel": "Kailan gagamitin ang modong ito"
+      "whenToUseLabel": "Kailan gagamitin ang modong ito",
+      "builtInStatusDefault": "Built-in na default",
+      "builtInStatusOverridden": "Na-override",
+      "builtInTitle": "Mga built-in na mode",
+      "overrideTitle": "I-override ang {{name}}",
+      "revertAction": "Ibalik sa default",
+      "revertMessage": "Babalik ang mode sa mga built-in na setting nito. Mananatili ang anumang Organization Auto route sa mode na ito.",
+      "revertTitle": "Ibalik ang mode na ito?"
     },
     "groups": {
       "create": "Bagong grupo",

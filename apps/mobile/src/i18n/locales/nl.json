@@ -3833,7 +3833,14 @@
         "mcp": "MCP gebruiken",
         "read": "Bestanden lezen"
       },
-      "whenToUseLabel": "Wanneer je deze modus gebruikt"
+      "whenToUseLabel": "Wanneer je deze modus gebruikt",
+      "builtInStatusDefault": "Ingebouwde standaard",
+      "builtInStatusOverridden": "Overschreven",
+      "builtInTitle": "Ingebouwde modi",
+      "overrideTitle": "{{name}} overschrijven",
+      "revertAction": "Terugzetten naar standaard",
+      "revertMessage": "De modus keert terug naar de ingebouwde instellingen. Een Organization Auto-route op deze modus blijft behouden.",
+      "revertTitle": "Deze modus terugzetten?"
     },
     "groups": {
       "create": "Nieuwe groep",

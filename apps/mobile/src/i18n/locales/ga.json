@@ -4033,7 +4033,14 @@
         "mcp": "Úsáid MCP",
         "read": "Léigh comhaid"
       },
-      "whenToUseLabel": "Cathain an mód seo a úsáid"
+      "whenToUseLabel": "Cathain an mód seo a úsáid",
+      "builtInStatusDefault": "Réamhshocrú tógtha isteach",
+      "builtInStatusOverridden": "Sáraithe",
+      "builtInTitle": "Móid thógtha isteach",
+      "overrideTitle": "Sáraigh {{name}}",
+      "revertAction": "Fill ar an réamhshocrú",
+      "revertMessage": "Filleann an mód ar a shocruithe tógtha isteach. Fanann aon bhealach Eagraíochta Uathoibríoch ar an mód seo ina áit.",
+      "revertTitle": "An mód seo a chur ar ais?"
     },
     "groups": {
       "create": "Grúpa nua",

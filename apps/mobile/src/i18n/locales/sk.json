@@ -3965,7 +3965,14 @@
         "mcp": "Používať MCP",
         "read": "Čítať súbory"
       },
-      "whenToUseLabel": "Kedy použiť tento režim"
+      "whenToUseLabel": "Kedy použiť tento režim",
+      "builtInStatusDefault": "Vstavané predvolené",
+      "builtInStatusOverridden": "Prepísané",
+      "builtInTitle": "Vstavané režimy",
+      "overrideTitle": "Prepísať {{name}}",
+      "revertAction": "Obnoviť predvolené",
+      "revertMessage": "Režim sa vráti na svoje vstavané nastavenia. Akákoľvek trasa Organization Auto v tomto režime zostane zachovaná.",
+      "revertTitle": "Obnoviť tento režim?"
     },
     "groups": {
       "create": "Nová skupina",

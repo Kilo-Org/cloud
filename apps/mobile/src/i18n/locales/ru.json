@@ -3969,7 +3969,14 @@
         "mcp": "Использовать MCP",
         "read": "Читать файлы"
       },
-      "whenToUseLabel": "Когда использовать этот режим"
+      "whenToUseLabel": "Когда использовать этот режим",
+      "builtInStatusDefault": "Встроенное значение по умолчанию",
+      "builtInStatusOverridden": "Переопределено",
+      "builtInTitle": "Встроенные режимы",
+      "overrideTitle": "Переопределить {{name}}",
+      "revertAction": "Вернуть значение по умолчанию",
+      "revertMessage": "Режим вернётся к встроенным настройкам. Любой маршрут Organization Auto для этого режима останется на месте.",
+      "revertTitle": "Вернуть этот режим?"
     },
     "groups": {
       "create": "Новая группа",

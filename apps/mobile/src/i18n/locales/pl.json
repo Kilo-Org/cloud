@@ -3969,7 +3969,14 @@
         "mcp": "Używaj MCP",
         "read": "Czytaj pliki"
       },
-      "whenToUseLabel": "Kiedy używać tego trybu"
+      "whenToUseLabel": "Kiedy używać tego trybu",
+      "builtInStatusDefault": "Wbudowane domyślne",
+      "builtInStatusOverridden": "Nadpisane",
+      "builtInTitle": "Wbudowane tryby",
+      "overrideTitle": "Nadpisz {{name}}",
+      "revertAction": "Przywróć domyślne",
+      "revertMessage": "Tryb powraca do swoich ustawień wbudowanych. Wszelkie trasy Organization Auto dla tego trybu pozostają bez zmian.",
+      "revertTitle": "Przywrócić ten tryb?"
     },
     "groups": {
       "create": "Nowa grupa",

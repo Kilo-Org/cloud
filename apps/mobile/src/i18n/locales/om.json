@@ -3829,7 +3829,14 @@
         "mcp": "MCP fayyadami",
         "read": "Faayiloota dubbisi"
       },
-      "whenToUseLabel": "Yeroo haala kana fayyadamuu"
+      "whenToUseLabel": "Yeroo haala kana fayyadamuu",
+      "builtInStatusDefault": "Durtii keessatti ijaarame",
+      "builtInStatusOverridden": "Jijjiirame",
+      "builtInTitle": "Haalota keessatti ijaaraman",
+      "overrideTitle": "{{name}} darbuu",
+      "revertAction": "Gara durtii deebisi",
+      "revertMessage": "Haalli kun gara qindaa'ina isaa keessatti ijaarameetti deebi'a. Karaan Ofumaa Dhaabbataa haala kana irra jiru kamiyyuu bakka isaa eega.",
+      "revertTitle": "Haala kana deebisuu?"
     },
     "groups": {
       "create": "Garee haaraa",

@@ -3829,7 +3829,14 @@
         "mcp": "Bruk MCP",
         "read": "Les filer"
       },
-      "whenToUseLabel": "Når du skal bruke denne modusen"
+      "whenToUseLabel": "Når du skal bruke denne modusen",
+      "builtInStatusDefault": "Innebygd standard",
+      "builtInStatusOverridden": "Overstyrt",
+      "builtInTitle": "Innebygde moduser",
+      "overrideTitle": "Overstyr {{name}}",
+      "revertAction": "Tilbakestill til standard",
+      "revertMessage": "Modusen går tilbake til de innebygde innstillingene. Eventuelle Organisasjon Auto-ruter for denne modusen forblir uendret.",
+      "revertTitle": "Tilbakestille denne modusen?"
     },
     "groups": {
       "create": "Ny gruppe",

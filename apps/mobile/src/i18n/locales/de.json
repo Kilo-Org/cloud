@@ -3833,7 +3833,14 @@
         "mcp": "MCP verwenden",
         "read": "Dateien lesen"
       },
-      "whenToUseLabel": "Wann dieser Modus verwendet wird"
+      "whenToUseLabel": "Wann dieser Modus verwendet wird",
+      "builtInStatusDefault": "Integrierter Standard",
+      "builtInStatusOverridden": "Angepasst",
+      "builtInTitle": "Integrierte Modi",
+      "overrideTitle": "{{name}} überschreiben",
+      "revertAction": "Auf Standard zurücksetzen",
+      "revertMessage": "Der Modus kehrt zu seinen integrierten Einstellungen zurück. Jede Organization-Auto-Route für diesen Modus bleibt bestehen.",
+      "revertTitle": "Diesen Modus zurücksetzen?"
     },
     "groups": {
       "create": "Neue Gruppe",

@@ -3829,7 +3829,14 @@
         "mcp": "Yi amfani da MCP",
         "read": "Karanta fayiloli"
       },
-      "whenToUseLabel": "Lokacin amfani da wannan yanayi"
+      "whenToUseLabel": "Lokacin amfani da wannan yanayi",
+      "builtInStatusDefault": "Tsoho na cikin gida",
+      "builtInStatusOverridden": "An canza shi",
+      "builtInTitle": "Yanayoyin cikin gida",
+      "overrideTitle": "Maye gurbin {{name}}",
+      "revertAction": "Mayar zuwa tsoho",
+      "revertMessage": "Yanayin yana komawa zuwa saitunansa na cikin gida. Duk wata hanyar Atomati ta Ƙungiya a kan wannan yanayi tana nan a wurinta.",
+      "revertTitle": "A mayar da wannan yanayin?"
     },
     "groups": {
       "create": "Sabon rukuni",

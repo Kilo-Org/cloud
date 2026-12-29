@@ -3901,7 +3901,14 @@
         "mcp": "Utiliser MCP",
         "read": "Lire des fichiers"
       },
-      "whenToUseLabel": "Quand utiliser ce mode"
+      "whenToUseLabel": "Quand utiliser ce mode",
+      "builtInStatusDefault": "Valeur par défaut intégrée",
+      "builtInStatusOverridden": "Remplacé",
+      "builtInTitle": "Modes intégrés",
+      "overrideTitle": "Remplacer {{name}}",
+      "revertAction": "Revenir aux paramètres par défaut",
+      "revertMessage": "Le mode revient à ses paramètres intégrés. Tout routage automatique de l'organisation sur ce mode reste en place.",
+      "revertTitle": "Rétablir ce mode ?"
     },
     "groups": {
       "create": "Nouveau groupe",

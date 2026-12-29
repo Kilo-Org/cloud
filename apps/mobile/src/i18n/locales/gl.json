@@ -3829,7 +3829,14 @@
         "mcp": "Usar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Cando usar este modo"
+      "whenToUseLabel": "Cando usar este modo",
+      "builtInStatusDefault": "Predeterminado integrado",
+      "builtInStatusOverridden": "Substituído",
+      "builtInTitle": "Modos integrados",
+      "overrideTitle": "Anular {{name}}",
+      "revertAction": "Reverter ao predeterminado",
+      "revertMessage": "O modo volve á súa configuración integrada. Calquera ruta automática da organización neste modo permanece no seu sitio.",
+      "revertTitle": "Reverter este modo?"
     },
     "groups": {
       "create": "Novo grupo",

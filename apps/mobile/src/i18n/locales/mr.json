@@ -3829,7 +3829,14 @@
         "mcp": "MCP वापरा",
         "read": "फाइल्स वाचा"
       },
-      "whenToUseLabel": "हा मोड कधी वापरायचा"
+      "whenToUseLabel": "हा मोड कधी वापरायचा",
+      "builtInStatusDefault": "अंगभूत डीफॉल्ट",
+      "builtInStatusOverridden": "ओव्हरराइड केलेले",
+      "builtInTitle": "अंगभूत मोड",
+      "overrideTitle": "{{name}} ओव्हरराइड करा",
+      "revertAction": "डीफॉल्टवर परत आणा",
+      "revertMessage": "मोड त्याच्या अंगभूत सेटिंग्जवर परत येतो. या मोडवरील कोणताही संस्था ऑटो मार्ग तसाच राहतो.",
+      "revertTitle": "हा मोड परत आणायचा?"
     },
     "groups": {
       "create": "नवीन गट",

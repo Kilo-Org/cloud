@@ -3829,7 +3829,14 @@
         "mcp": "Brug MCP",
         "read": "Læs filer"
       },
-      "whenToUseLabel": "Hvornår skal denne tilstand bruges"
+      "whenToUseLabel": "Hvornår skal denne tilstand bruges",
+      "builtInStatusDefault": "Indbygget standard",
+      "builtInStatusOverridden": "Tilsidesat",
+      "builtInTitle": "Indbyggede tilstande",
+      "overrideTitle": "Tilsidesæt {{name}}",
+      "revertAction": "Gendan standard",
+      "revertMessage": "Tilstanden vender tilbage til sine indbyggede indstillinger. Eventuelle Organisation Auto-ruter på denne tilstand forbliver uændrede.",
+      "revertTitle": "Vil du gendanne denne tilstand?"
     },
     "groups": {
       "create": "Ny gruppe",

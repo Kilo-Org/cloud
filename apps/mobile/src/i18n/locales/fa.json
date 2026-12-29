@@ -3829,7 +3829,14 @@
         "mcp": "استفاده از MCP",
         "read": "خواندن فایل‌ها"
       },
-      "whenToUseLabel": "زمان استفاده از این حالت"
+      "whenToUseLabel": "زمان استفاده از این حالت",
+      "builtInStatusDefault": "پیش‌فرض داخلی",
+      "builtInStatusOverridden": "بازنویسی‌شده",
+      "builtInTitle": "حالت‌های داخلی",
+      "overrideTitle": "بازنویسی {{name}}",
+      "revertAction": "بازگشت به پیش‌فرض",
+      "revertMessage": "حالت به تنظیمات داخلی خود بازمی‌گردد. هر مسیر خودکار سازمانی روی این حالت سر جای خود باقی می‌ماند.",
+      "revertTitle": "این حالت بازگردانی شود؟"
     },
     "groups": {
       "create": "گروه جدید",

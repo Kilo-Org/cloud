@@ -3829,7 +3829,14 @@
         "mcp": "Gebruik MCP",
         "read": "Lees lêers"
       },
-      "whenToUseLabel": "Wanneer om hierdie modus te gebruik"
+      "whenToUseLabel": "Wanneer om hierdie modus te gebruik",
+      "builtInStatusDefault": "Ingeboude verstek",
+      "builtInStatusOverridden": "Oorskryf",
+      "builtInTitle": "Ingeboude modusse",
+      "overrideTitle": "Oorskryf {{name}}",
+      "revertAction": "Herstel na verstek",
+      "revertMessage": "Die modus keer terug na sy ingeboude instellings. Enige Organisasie-outo-roete op hierdie modus bly in plek.",
+      "revertTitle": "Herstel hierdie modus?"
     },
     "groups": {
       "create": "Nuwe groep",

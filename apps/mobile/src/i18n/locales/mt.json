@@ -4033,7 +4033,14 @@
         "mcp": "Uża MCP",
         "read": "Aqra fajls"
       },
-      "whenToUseLabel": "Meta tuża dan il-mod"
+      "whenToUseLabel": "Meta tuża dan il-mod",
+      "builtInStatusDefault": "Default integrat",
+      "builtInStatusOverridden": "Mibdil",
+      "builtInTitle": "Modi integrati",
+      "overrideTitle": "Issostitwixxi {{name}}",
+      "revertAction": "Irreverti għad-default",
+      "revertMessage": "Il-mod jerġa' lura għas-settings integrati tiegħu. Kwalunkwe rotta tal-Organization Auto fuq dan il-mod tibqa' f'postha.",
+      "revertTitle": "Irreverti dan il-mod?"
     },
     "groups": {
       "create": "Grupp ġdid",

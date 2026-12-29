@@ -3901,7 +3901,14 @@
         "mcp": "שימוש ב-MCP",
         "read": "קריאת קבצים"
       },
-      "whenToUseLabel": "מתי להשתמש במצב הזה"
+      "whenToUseLabel": "מתי להשתמש במצב הזה",
+      "builtInStatusDefault": "ברירת מחדל מובנית",
+      "builtInStatusOverridden": "שונה",
+      "builtInTitle": "מצבים מובנים",
+      "overrideTitle": "דריסת {{name}}",
+      "revertAction": "שחזר לברירת מחדל",
+      "revertMessage": "המצב חוזר להגדרות המובנות שלו. כל ניתוב אוטומטי של הארגון במצב הזה נשאר במקומו.",
+      "revertTitle": "לשחזר את המצב הזה?"
     },
     "groups": {
       "create": "קבוצה חדשה",

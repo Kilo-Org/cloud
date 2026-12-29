@@ -3829,7 +3829,14 @@
         "mcp": "Përdor MCP",
         "read": "Lexo skedarët"
       },
-      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë"
+      "whenToUseLabel": "Kur ta përdorësh këtë mënyrë",
+      "builtInStatusDefault": "Parazgjedhja e integruar",
+      "builtInStatusOverridden": "E mbivendosur",
+      "builtInTitle": "Mënyrat e integruara",
+      "overrideTitle": "Mbishkruaj {{name}}",
+      "revertAction": "Rikthe në parazgjedhje",
+      "revertMessage": "Mënyra rikthehet te cilësimet e saj të integruara. Çdo rrugë Organization Auto në këtë mënyrë mbetet në vend.",
+      "revertTitle": "Të rikthehet kjo mënyrë?"
     },
     "groups": {
       "create": "Grup i ri",

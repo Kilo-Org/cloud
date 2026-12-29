@@ -3829,7 +3829,14 @@
         "mcp": "Ampiasao ny MCP",
         "read": "Vakio ny rakitra"
       },
-      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity"
+      "whenToUseLabel": "Rahoviana no hampiasaina ity fomba fiasa ity",
+      "builtInStatusDefault": "Voarindra ao anatiny",
+      "builtInStatusOverridden": "Nosoloina",
+      "builtInTitle": "Ireo fomba fiasa voarindra ao anatiny",
+      "overrideTitle": "Hanolo an'i {{name}}",
+      "revertAction": "Miverina amin'ny default",
+      "revertMessage": "Miverina amin'ny fomba fiasa voarindra ao anatiny ny fomba fiasa. Ny lalana Auto an'ny fikambanana rehetra amin'ity fomba fiasa ity dia mijanona eo.",
+      "revertTitle": "Averina ity fomba fiasa ity ve?"
     },
     "groups": {
       "create": "Vondrona vaovao",

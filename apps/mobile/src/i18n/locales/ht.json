@@ -3829,7 +3829,14 @@
         "mcp": "Sèvi ak MCP",
         "read": "Li fichye"
       },
-      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a"
+      "whenToUseLabel": "Ki lè pou sèvi ak mòd sa a",
+      "builtInStatusDefault": "Default entegre",
+      "builtInStatusOverridden": "Ranplase",
+      "builtInTitle": "Mode entegre",
+      "overrideTitle": "Ranplase {{name}}",
+      "revertAction": "Retounen nan default",
+      "revertMessage": "Mode a retounen nan paramèt entegre li. Nenpòt wout Organization Auto sou mode sa a rete nan plas li.",
+      "revertTitle": "Retounen mode sa a?"
     },
     "groups": {
       "create": "Nouvo gwoup",

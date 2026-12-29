@@ -3829,7 +3829,14 @@
         "mcp": "MCP प्रयोग गर्नुहोस्",
         "read": "फाइलहरू पढ्नुहोस्"
       },
-      "whenToUseLabel": "यो मोड कहिले प्रयोग गर्ने"
+      "whenToUseLabel": "यो मोड कहिले प्रयोग गर्ने",
+      "builtInStatusDefault": "अन्तर्निहित पूर्वनिर्धारित",
+      "builtInStatusOverridden": "अधिलेखित",
+      "builtInTitle": "अन्तर्निहित मोडहरू",
+      "overrideTitle": "{{name}} ओभरराइड गर्नुहोस्",
+      "revertAction": "पूर्वनिर्धारितमा फर्काउनुहोस्",
+      "revertMessage": "मोड यसको अन्तर्निहित सेटिङहरूमा फर्किन्छ। यस मोडमा रहेको कुनै पनि Organization Auto रुट यथावत् रहन्छ।",
+      "revertTitle": "यो मोड फर्काउने हो?"
     },
     "groups": {
       "create": "नयाँ समूह",

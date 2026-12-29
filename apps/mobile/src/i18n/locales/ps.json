@@ -3829,7 +3829,14 @@
         "mcp": "MCP وکاروئ",
         "read": "فایلونه ولولئ"
       },
-      "whenToUseLabel": "دا حالت کله وکاروئ"
+      "whenToUseLabel": "دا حالت کله وکاروئ",
+      "builtInStatusDefault": "داخلي اصلي",
+      "builtInStatusOverridden": "بدل شوی",
+      "builtInTitle": "داخلي حالتونه",
+      "overrideTitle": "{{name}} باندې لیکل",
+      "revertAction": "اصلي ته بېرته راګرځول",
+      "revertMessage": "حالت خپلو داخلي تنظیماتو ته بېرته راګرځي. پر دې حالت باندې هر د سازمان اتومات لار په خپل ځای پاتې کېږي.",
+      "revertTitle": "دا حالت بېرته راګرځول شي؟"
     },
     "groups": {
       "create": "نوې ډله",

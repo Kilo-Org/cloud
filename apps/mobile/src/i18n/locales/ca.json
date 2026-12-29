@@ -3897,7 +3897,14 @@
         "mcp": "Utilitza MCP",
         "read": "Llegeix fitxers"
       },
-      "whenToUseLabel": "Quan utilitzar aquest mode"
+      "whenToUseLabel": "Quan utilitzar aquest mode",
+      "builtInStatusDefault": "Predeterminat integrat",
+      "builtInStatusOverridden": "Sobreescrit",
+      "builtInTitle": "Modes integrats",
+      "overrideTitle": "Sobreescriu {{name}}",
+      "revertAction": "Torna al predeterminat",
+      "revertMessage": "El mode torna a la seva configuració integrada. Qualsevol ruta Auto de l'organització en aquest mode es manté.",
+      "revertTitle": "Tornar aquest mode?"
     },
     "groups": {
       "create": "Grup nou",

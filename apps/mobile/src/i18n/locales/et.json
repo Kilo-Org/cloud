@@ -3829,7 +3829,14 @@
         "mcp": "Kasuta MCP-d",
         "read": "Loe faile"
       },
-      "whenToUseLabel": "Millal seda režiimi kasutada"
+      "whenToUseLabel": "Millal seda režiimi kasutada",
+      "builtInStatusDefault": "Sisseehitatud vaikeväärtus",
+      "builtInStatusOverridden": "Muudetud",
+      "builtInTitle": "Sisseehitatud režiimid",
+      "overrideTitle": "Alista {{name}}",
+      "revertAction": "Taasta vaikimisi",
+      "revertMessage": "Režiim naaseb sisseehitatud seadete juurde. Iga selle režiimi organisatsiooni automaatne marsruut jääb alles.",
+      "revertTitle": "Kas taastada see režiim?"
     },
     "groups": {
       "create": "Uus grupp",

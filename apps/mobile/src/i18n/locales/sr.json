@@ -3897,7 +3897,14 @@
         "mcp": "Koristi MCP",
         "read": "Čitaj datoteke"
       },
-      "whenToUseLabel": "Kada koristiti ovaj režim"
+      "whenToUseLabel": "Kada koristiti ovaj režim",
+      "builtInStatusDefault": "Ugrađeno podrazumevano",
+      "builtInStatusOverridden": "Nadjačano",
+      "builtInTitle": "Ugrađeni režimi",
+      "overrideTitle": "Nadjačaj {{name}}",
+      "revertAction": "Vrati na podrazumevano",
+      "revertMessage": "Režim se vraća na svoja ugrađena podešavanja. Bilo koja Organization Auto ruta na ovom režimu ostaje na mestu.",
+      "revertTitle": "Vratiti ovaj režim?"
     },
     "groups": {
       "create": "Nova grupa",

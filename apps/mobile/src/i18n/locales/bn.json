@@ -3829,7 +3829,14 @@
         "mcp": "MCP ব্যবহার করুন",
         "read": "ফাইল পড়ুন"
       },
-      "whenToUseLabel": "এই মোড কখন ব্যবহার করবেন"
+      "whenToUseLabel": "এই মোড কখন ব্যবহার করবেন",
+      "builtInStatusDefault": "বিল্ট-ইন ডিফল্ট",
+      "builtInStatusOverridden": "ওভাররাইড করা হয়েছে",
+      "builtInTitle": "বিল্ট-ইন মোডগুলো",
+      "overrideTitle": "{{name}} ওভাররাইড করুন",
+      "revertAction": "ডিফল্টে ফিরিয়ে আনুন",
+      "revertMessage": "মোডটি তার বিল্ট-ইন সেটিংসে ফিরে যাবে। এই মোডের যেকোনো সংস্থা অটো রুট অপরিবর্তিত থাকবে।",
+      "revertTitle": "এই মোডটি ফিরিয়ে আনবেন?"
     },
     "groups": {
       "create": "নতুন গ্রুপ",

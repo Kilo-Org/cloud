@@ -3769,7 +3769,14 @@
         "mcp": "MCP 사용",
         "read": "파일 읽기"
       },
-      "whenToUseLabel": "이 모드를 사용할 때"
+      "whenToUseLabel": "이 모드를 사용할 때",
+      "builtInStatusDefault": "기본 제공 기본값",
+      "builtInStatusOverridden": "재정의됨",
+      "builtInTitle": "기본 제공 모드",
+      "overrideTitle": "{{name}} 재정의",
+      "revertAction": "기본값으로 되돌리기",
+      "revertMessage": "모드가 기본 제공 설정으로 돌아갑니다. 이 모드의 모든 조직 자동 라우트는 그대로 유지됩니다.",
+      "revertTitle": "이 모드를 되돌릴까요?"
     },
     "groups": {
       "create": "새 그룹",

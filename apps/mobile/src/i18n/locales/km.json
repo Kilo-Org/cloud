@@ -3768,7 +3768,14 @@
         "mcp": "ប្រើ MCP",
         "read": "អានឯកសារ"
       },
-      "whenToUseLabel": "ពេលណាត្រូវប្រើរបៀបនេះ"
+      "whenToUseLabel": "ពេលណាត្រូវប្រើរបៀបនេះ",
+      "builtInStatusDefault": "លំនាំដើមស្រាប់",
+      "builtInStatusOverridden": "បានជាន់លើ",
+      "builtInTitle": "របៀបស្រាប់",
+      "overrideTitle": "ជំនួស {{name}}",
+      "revertAction": "ត្រឡប់ទៅលំនាំដើមវិញ",
+      "revertMessage": "របៀបនេះនឹងត្រឡប់ទៅការកំណត់ស្រាប់របស់វាវិញ។ រាល់ផ្លូវស្វ័យប្រវត្តិរបស់អង្គការនៅលើរបៀបនេះនឹងនៅដដែល។",
+      "revertTitle": "ត្រឡប់របៀបនេះវិញឬ?"
     },
     "groups": {
       "create": "ក្រុមថ្មី",

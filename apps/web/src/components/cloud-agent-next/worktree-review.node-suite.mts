@@ -926,6 +926,146 @@ describe('worktree review rebase', () => {
   });
 });
 
+describe('worktree review diff cache', () => {
+  const selection = { side: 'additions' as const, start: 21, end: 22 };
+
+  function countNumericLineReads(lines: string[]) {
+    let reads = 0;
+    const proxy = new Proxy(lines, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) reads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    return { proxy, reads: () => reads };
+  }
+
+  it('reuses derived rows for repeated anchors on the same diff object', () => {
+    const source = fixture();
+    const counted = countNumericLineReads(source.diff.additionLines);
+    const diff = { ...source.diff, additionLines: counted.proxy };
+    const first = value(createWorktreeReviewAnchor({ capture, ...source, diff, selection }));
+    assert.ok(counted.reads() > 0);
+    const readsAfterFirst = counted.reads();
+    const second = value(createWorktreeReviewAnchor({ capture, ...source, diff, selection }));
+    assert.deepEqual(second, first);
+    assert.equal(counted.reads(), readsAfterFirst);
+  });
+
+  it('keeps derived rows separate for distinct diff objects with equal content', () => {
+    const source = fixture();
+    const firstCounted = countNumericLineReads(source.diff.additionLines);
+    const secondCounted = countNumericLineReads(source.diff.additionLines);
+    const firstDiff = { ...source.diff, additionLines: firstCounted.proxy };
+    const secondDiff = { ...source.diff, additionLines: secondCounted.proxy };
+    const first = value(
+      createWorktreeReviewAnchor({ capture, ...source, diff: firstDiff, selection })
+    );
+    const second = value(
+      createWorktreeReviewAnchor({ capture, ...source, diff: secondDiff, selection })
+    );
+    assert.deepEqual(second.quote, first.quote);
+    assert.ok(firstCounted.reads() > 0);
+    assert.ok(secondCounted.reads() > 0);
+  });
+
+  it('does not cache failed row extraction', () => {
+    const source = fixture();
+    let reads = 0;
+    const additionLines = new Proxy(source.diff.additionLines, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) {
+          reads += 1;
+          throw new Error('unreadable line');
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const diff = { ...source.diff, additionLines };
+    const first = createWorktreeReviewAnchor({ capture, ...source, diff, selection });
+    const second = createWorktreeReviewAnchor({ capture, ...source, diff, selection });
+    assert.equal(first.ok, false);
+    assert.deepEqual(second, first);
+    assert.equal(reads, 2);
+  });
+
+  it('reuses lazily normalized rows for repeated single-comment rebases', () => {
+    const rowCount = 80;
+    const patch = `${patchHeader}@@ -1,${rowCount} +1,${rowCount} @@\n${' same\n'.repeat(rowCount)}`;
+    const source = fixture(patch);
+    const reviewed = comment('repeated', {
+      anchor: anchor({ side: 'additions', startLine: 1, endLine: 2 }, source),
+    });
+    let replacements = 0;
+    const countingLines = source.diff.additionLines.map(text => ({
+      replace: (pattern: RegExp, replacement: string) => {
+        replacements += 1;
+        return text.replace(pattern, replacement);
+      },
+    })) as unknown as string[];
+    const diff = { ...source.diff, additionLines: countingLines };
+    const nextCapture = { ...capture, revision: 4, capturedAt: '2026-09-01T11:00:00Z' };
+    const nextFile = { ...source.file, revision: 4 };
+    assert.equal(rebaseWorktreeReviewComment(reviewed, nextCapture, nextFile, diff), null);
+    assert.equal(replacements, 3);
+    const laterCapture = { ...nextCapture, revision: 5, capturedAt: '2026-09-01T12:00:00Z' };
+    assert.equal(
+      rebaseWorktreeReviewComment(reviewed, laterCapture, { ...nextFile, revision: 5 }, diff),
+      null
+    );
+    assert.equal(replacements, 3);
+  });
+
+  it('builds the normalized row index at most once per diff object', () => {
+    const rowCount = 24;
+    const patchRows = Array.from({ length: rowCount }, (_, index) => ` line-${index}\n`).join('');
+    const patch = `${patchHeader}@@ -1,${rowCount} +1,${rowCount} @@\n${patchRows}`;
+    const source = fixture(patch);
+    const comments = Array.from({ length: rowCount }, (_, index) =>
+      comment(`batch-${index}`, {
+        anchor: anchor({ side: 'additions', startLine: index + 1, endLine: index + 1 }, source),
+      })
+    );
+    let lineReads = 0;
+    let normalizations = 0;
+    const countingLines = new Proxy(
+      source.diff.additionLines.map(text => ({
+        replace: (pattern: RegExp, replacement: string) => {
+          normalizations += 1;
+          return text.replace(pattern, replacement);
+        },
+      })) as unknown as string[],
+      {
+        get(target, property, receiver) {
+          if (typeof property === 'string' && /^\d+$/.test(property)) lineReads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }
+    );
+    const diff = { ...source.diff, additionLines: countingLines };
+    const nextCapture = { ...capture, revision: 4, capturedAt: '2026-09-01T11:00:00Z' };
+    const nextFile = { ...source.file, revision: 4 };
+    const first = rebaseWorktreeReviewCommentsForFile(comments, nextCapture, nextFile, diff);
+    assert.equal(first.length, rowCount);
+    assert.ok(first.every(item => item.anchor.capture.revision === 4));
+    const readsAfterFirst = lineReads;
+    const normalizationsAfterFirst = normalizations;
+    assert.ok(readsAfterFirst > 0);
+    assert.equal(normalizationsAfterFirst, rowCount);
+    const laterCapture = { ...nextCapture, revision: 5, capturedAt: '2026-09-01T12:00:00Z' };
+    const second = rebaseWorktreeReviewCommentsForFile(
+      comments,
+      laterCapture,
+      { ...nextFile, revision: 5 },
+      diff
+    );
+    assert.equal(second.length, rowCount);
+    assert.ok(second.every(item => item.anchor.capture.revision === 5));
+    assert.equal(lineReads, readsAfterFirst);
+    assert.equal(normalizations, normalizationsAfterFirst);
+  });
+});
+
 describe('worktree review verification', () => {
   const reviewScope = {
     userId: capture.userId,

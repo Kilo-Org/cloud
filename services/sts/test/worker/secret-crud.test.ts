@@ -4225,6 +4225,9 @@ describe('secret-crud serve flow', () => {
       ['bearer\tworkload-token', 'Bearer staff-token'],
       ['Bearer workload-token', 'Bearer\tstaff-token'],
       ['Bearer \tworkload-token', 'Bearer staff-token'],
+      ['Bearer workload!token', 'Bearer staff-token'],
+      ['Bearer workload-token', 'Bearer staff:token'],
+      ['Bearer =', 'Bearer staff-token'],
     ];
     for (const [authorization, staffAuthorization] of malformed) {
       let loads = 0;

@@ -478,6 +478,10 @@
       "title": "Personal access tokens",
       "rowSubtitle": "Opens the personal access tokens page on kilo.ai"
     },
+    "signedInDevices": {
+      "title": "Signed-in apps and devices",
+      "rowSubtitle": "Opens the signed-in apps and devices page on kilo.ai"
+    },
     "providerKeys": {
       "title": "Provider keys",
       "rowSubtitle": "Use your own provider billing",

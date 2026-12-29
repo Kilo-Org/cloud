@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Tokenat e aksesit personal",
       "rowSubtitle": "Hap faqen e tokenave të aksesit personal në kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aplikacionet dhe pajisjet ku ke hyrë",
+      "rowSubtitle": "Hap faqen e aplikacioneve dhe pajisjeve ku ke hyrë në kilo.ai"
     }
   },
   "preferences": {

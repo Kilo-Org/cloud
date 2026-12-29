@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "ذاتی رسائی ٹوکنز",
       "rowSubtitle": "kilo.ai پر ذاتی رسائی ٹوکنز کا صفحہ کھولتا ہے"
+    },
+    "signedInDevices": {
+      "title": "سائن ان شدہ ایپس اور ڈیوائسز",
+      "rowSubtitle": "kilo.ai پر سائن ان شدہ ایپس اور ڈیوائسز کا صفحہ کھولتا ہے"
     }
   },
   "preferences": {

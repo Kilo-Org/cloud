@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "Àwọn tọ́kẹ̀nì ìwọlé ti ẹni",
       "rowSubtitle": "Ṣí ojú-ìwé àwọn tọ́kẹ̀nì ìwọlé ti ẹni lórí kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Àwọn ohun èlò àti ẹ̀rọ tí a ti wọlé sínú",
+      "rowSubtitle": "Ṣí ojú-ìwé àwọn ohun èlò àti ẹ̀rọ tí a ti wọlé sínú lórí kilo.ai"
     }
   },
   "preferences": {

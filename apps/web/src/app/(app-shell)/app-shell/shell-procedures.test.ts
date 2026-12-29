@@ -39,6 +39,7 @@ const SHELL_ROOT = __dirname;
  */
 const RENDERED_COMPONENT_FILES = [
   'components/auth/AccountCredentialsCard.tsx',
+  'components/auth/SignedInDevicesCard.tsx',
   'components/integrations/GitHubIntegrationDetails.tsx',
   'components/integrations/GitLabIntegrationDetails.tsx',
   'components/integrations/SlackIntegrationDetails.tsx',

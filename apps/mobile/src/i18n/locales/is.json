@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Persónulegir aðgangslyklar",
       "rowSubtitle": "Opnar síðuna fyrir persónulega aðgangslykla á kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Innskráð forrit og tæki",
+      "rowSubtitle": "Opnar síðuna fyrir innskráð forrit og tæki á kilo.ai"
     }
   },
   "preferences": {

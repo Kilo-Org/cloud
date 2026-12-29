@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "個人存取權杖",
       "rowSubtitle": "開啟 kilo.ai 上的個人存取權杖頁面"
+    },
+    "signedInDevices": {
+      "title": "已登入的應用程式與裝置",
+      "rowSubtitle": "在 kilo.ai 上開啟已登入的應用程式與裝置頁面"
     }
   },
   "preferences": {

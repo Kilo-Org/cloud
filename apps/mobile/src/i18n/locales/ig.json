@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "Token nnweta nkeonwe",
       "rowSubtitle": "Na-emeghe ibe token nnweta nkeonwe na kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Ngwa na ngwaọrụ abanyela",
+      "rowSubtitle": "Na-emepe ibe ngwa na ngwaọrụ abanyela na kilo.ai"
     }
   },
   "preferences": {

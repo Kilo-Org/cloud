@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "Token akses pribadi",
       "rowSubtitle": "Membuka halaman token akses pribadi di kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aplikasi dan perangkat yang masuk",
+      "rowSubtitle": "Membuka halaman aplikasi dan perangkat yang masuk di kilo.ai"
     }
   },
   "preferences": {

@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "ব্যক্তিগত অ্যাক্সেস টোকেন",
       "rowSubtitle": "kilo.ai-তে ব্যক্তিগত অ্যাক্সেস টোকেনের পৃষ্ঠা খোলে"
+    },
+    "signedInDevices": {
+      "title": "সাইন-ইন করা অ্যাপ ও ডিভাইস",
+      "rowSubtitle": "kilo.ai-তে সাইন-ইন করা অ্যাপ ও ডিভাইসের পেজ খোলে"
     }
   },
   "preferences": {

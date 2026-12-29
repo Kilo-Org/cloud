@@ -571,6 +571,10 @@
     "personalAccessTokens": {
       "title": "Osobni pristupni tokeni",
       "rowSubtitle": "Otvara stranicu osobnih pristupnih tokena na kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Prijavljene aplikacije i uređaji",
+      "rowSubtitle": "Otvara stranicu prijavljenih aplikacija i uređaja na kilo.ai"
     }
   },
   "preferences": {

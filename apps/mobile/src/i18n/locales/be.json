@@ -572,6 +572,10 @@
     "personalAccessTokens": {
       "title": "Асабістыя токены доступу",
       "rowSubtitle": "Адкрывае старонку асабістых токенаў доступу на kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Праграмы і прылады, у якіх вы ўвайшлі",
+      "rowSubtitle": "Адкрывае старонку праграм і прылад, у якіх вы ўвайшлі, на kilo.ai"
     }
   },
   "preferences": {

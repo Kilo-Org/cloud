@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "ໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວ",
       "rowSubtitle": "ເປີດໜ້າໂທເຄັນການເຂົ້າເຖິງສ່ວນຕົວໃນ kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "ແອັບ ແລະ ອຸປະກອນທີ່ເຂົ້າສູ່ລະບົບ",
+      "rowSubtitle": "ເປີດໜ້າແອັບ ແລະ ອຸປະກອນທີ່ເຂົ້າສູ່ລະບົບໃນ kilo.ai"
     }
   },
   "preferences": {

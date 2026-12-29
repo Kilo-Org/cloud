@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "تۆکنەکانی دەستگەیشتنی کەسی",
       "rowSubtitle": "پەڕەی تۆکنەکانی دەستگەیشتنی کەسی لە kilo.ai دەکاتەوە"
+    },
+    "signedInDevices": {
+      "title": "ئەپ و ئامێرەکان کە چوونەتە ژوورەوە",
+      "rowSubtitle": "پەڕەی ئەپ و ئامێرەکان کە چوونەتە ژوورەوە لە kilo.ai دەکاتەوە"
     }
   },
   "preferences": {

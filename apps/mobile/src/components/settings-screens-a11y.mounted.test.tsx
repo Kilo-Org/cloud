@@ -85,6 +85,7 @@ vi.mock('@/components/ui/icons', () => ({
   KeyRound: 'KeyRound',
   Lock: 'Lock',
   Mic: 'Mic',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   SlidersHorizontal: 'SlidersHorizontal',
   Smartphone: 'Smartphone',
@@ -257,6 +258,7 @@ describe('settings screens announce every control', () => {
       i18n.t('profile.passkeysTitle'),
       i18n.t('profile.personalAccessTokens.title'),
       i18n.t('common.deviceSessions'),
+      i18n.t('profile.signedInDevices.title'),
     ]);
   });
 

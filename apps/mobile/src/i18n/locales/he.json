@@ -571,6 +571,10 @@
     "personalAccessTokens": {
       "title": "אסימוני גישה אישיים",
       "rowSubtitle": "פותח את עמוד אסימוני הגישה האישיים ב-kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "אפליקציות ומכשירים מחוברים",
+      "rowSubtitle": "פותח את הדף של אפליקציות ומכשירים מחוברים ב-kilo.ai"
     }
   },
   "preferences": {

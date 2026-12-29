@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Sarbide-token pertsonalak",
       "rowSubtitle": "kilo.ai-ko sarbide-token pertsonalen orria irekitzen du"
+    },
+    "signedInDevices": {
+      "title": "Saioa hasitako aplikazioak eta gailuak",
+      "rowSubtitle": "Saioa hasitako aplikazioen eta gailuen orria irekitzen du kilo.ai-n"
     }
   },
   "preferences": {

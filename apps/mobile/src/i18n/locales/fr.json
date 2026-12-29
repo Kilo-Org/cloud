@@ -571,6 +571,10 @@
     "personalAccessTokens": {
       "title": "Jetons d'accès personnels",
       "rowSubtitle": "Ouvre la page des jetons d'accès personnels sur kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Applications et appareils connectés",
+      "rowSubtitle": "Ouvre la page des applications et appareils connectés sur kilo.ai"
     }
   },
   "notifications": {

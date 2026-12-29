@@ -573,6 +573,10 @@
     "personalAccessTokens": {
       "title": "Tokens ta' aċċess personali",
       "rowSubtitle": "Tiftaħ il-paġna tat-tokens ta' aċċess personali fuq kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Applikazzjonijiet u apparati illoggjati",
+      "rowSubtitle": "Iftaħ il-paġna tal-applikazzjonijiet u l-apparati illoggjati fuq kilo.ai"
     }
   },
   "preferences": {

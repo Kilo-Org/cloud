@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Amathokheni okufinyelela komuntu siqu",
       "rowSubtitle": "Ivula ikhasi lamathokheni okufinyelela komuntu siqu ku-kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Izinhlelo zokusebenza namadivayisi angene ngemvume",
+      "rowSubtitle": "Ivula ikhasi lezinhlelo zokusebenza namadivayisi angene ngemvume ku-kilo.ai"
     }
   },
   "preferences": {

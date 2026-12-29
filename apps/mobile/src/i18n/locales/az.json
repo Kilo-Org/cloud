@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Şəxsi giriş tokenləri",
       "rowSubtitle": "kilo.ai saytında şəxsi giriş tokenləri səhifəsini açır"
+    },
+    "signedInDevices": {
+      "title": "Daxil olunmuş tətbiqlər və cihazlar",
+      "rowSubtitle": "kilo.ai saytında daxil olunmuş tətbiqlər və cihazlar səhifəsini açır"
     }
   },
   "preferences": {

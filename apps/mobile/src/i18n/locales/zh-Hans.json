@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "个人访问令牌",
       "rowSubtitle": "打开 kilo.ai 上的个人访问令牌页面"
+    },
+    "signedInDevices": {
+      "title": "已登录的应用和设备",
+      "rowSubtitle": "打开 kilo.ai 上的已登录应用和设备页面"
     }
   },
   "preferences": {

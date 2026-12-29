@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Token aksè pèsonèl",
       "rowSubtitle": "Louvri paj token aksè pèsonèl yo sou kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aplikasyon ak aparèy ki konekte yo",
+      "rowSubtitle": "Louvri paj aplikasyon ak aparèy ki konekte yo sou kilo.ai"
     }
   },
   "preferences": {

@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Marika fidirana manokana",
       "rowSubtitle": "Manokatra ny pejy marika fidirana manokana ao amin'ny kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Rindranasa sy fitaovana niditra",
+      "rowSubtitle": "Manokatra ny pejy rindranasa sy fitaovana niditra ao amin'ny kilo.ai"
     }
   },
   "preferences": {

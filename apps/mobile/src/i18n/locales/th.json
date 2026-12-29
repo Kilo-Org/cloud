@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "โทเค็นการเข้าถึงส่วนบุคคล",
       "rowSubtitle": "เปิดหน้าโทเค็นการเข้าถึงส่วนบุคคลบน kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "แอปและอุปกรณ์ที่ลงชื่อเข้าใช้",
+      "rowSubtitle": "เปิดหน้าแอปและอุปกรณ์ที่ลงชื่อเข้าใช้บน kilo.ai"
     }
   },
   "preferences": {

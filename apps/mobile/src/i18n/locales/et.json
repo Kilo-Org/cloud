@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Isiklikud juurdepääsutokenid",
       "rowSubtitle": "Avab kilo.ai saidil isiklike juurdepääsutokenite lehekülje"
+    },
+    "signedInDevices": {
+      "title": "Sisse logitud rakendused ja seadmed",
+      "rowSubtitle": "Avab kilo.ai-s sisse logitud rakenduste ja seadmete lehe"
     }
   },
   "preferences": {

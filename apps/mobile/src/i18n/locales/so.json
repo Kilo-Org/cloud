@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Calaamadaha gelitaanka gaarka ah",
       "rowSubtitle": "Waxay furtaa bogga calamadaha gelitaanka gaarka ah ee kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Barnaamijyada iyo aaladaha la soo galay",
+      "rowSubtitle": "Fura bogga barnaamijyada iyo aaladaha la soo galay ee kilo.ai"
     }
   },
   "preferences": {

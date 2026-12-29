@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "ថូខឹនចូលប្រើផ្ទាល់ខ្លួន",
       "rowSubtitle": "បើកទំព័រថូខឹនចូលប្រើផ្ទាល់ខ្លួននៅលើ kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "កម្មវិធី និងឧបករណ៍ដែលបានចូលគណនី",
+      "rowSubtitle": "បើកទំព័រកម្មវិធី និងឧបករណ៍ដែលបានចូលគណនីនៅលើ kilo.ai"
     }
   },
   "preferences": {

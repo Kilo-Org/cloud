@@ -9,6 +9,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  Monitor,
   Shield,
   Smartphone,
   Terminal,
@@ -219,6 +220,23 @@ export function AccountSettingsScreen({ settingsTarget }: Readonly<{ settingsTar
             subtitle={t('profile.deviceSessionsSubtitle')}
             onPress={() => {
               router.push('/(app)/(tabs)/(3_profile)/device-sessions' as Href);
+            }}
+          />
+        </SettingsTarget>
+        <SettingsTarget item={ACCOUNT_SETTINGS.signedInDevices}>
+          <ConfigureRow
+            icon={Monitor}
+            title={t(ACCOUNT_SETTINGS.signedInDevices.label)}
+            subtitle={t('profile.signedInDevices.rowSubtitle')}
+            subtitleNumberOfLines={2}
+            onPress={() => {
+              void openAppShellHandoff(
+                { page: 'signed-in-devices' },
+                {
+                  label: t(ACCOUNT_SETTINGS.signedInDevices.label),
+                  retryOnError: true,
+                }
+              );
             }}
           />
         </SettingsTarget>

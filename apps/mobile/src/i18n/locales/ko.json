@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "개인 액세스 토큰",
       "rowSubtitle": "kilo.ai에서 개인 액세스 토큰 페이지를 엽니다"
+    },
+    "signedInDevices": {
+      "title": "로그인한 앱 및 기기",
+      "rowSubtitle": "kilo.ai에서 로그인한 앱 및 기기 페이지를 엽니다"
     }
   },
   "preferences": {

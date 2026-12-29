@@ -573,6 +573,10 @@
     "personalAccessTokens": {
       "title": "Comharthaí rochtana pearsanta",
       "rowSubtitle": "Osclaíonn sé leathanach na gcomharthaí rochtana pearsanta ar kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aipeanna agus gléasanna sínithe isteach",
+      "rowSubtitle": "Osclaíonn sé leathanach na n-aipeanna agus na ngléasanna sínithe isteach ar kilo.ai"
     }
   },
   "preferences": {

@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Хувийн хандалтын токенууд",
       "rowSubtitle": "kilo.ai дээр хувийн хандалтын токенуудын хуудсыг нээнэ"
+    },
+    "signedInDevices": {
+      "title": "Нэвтэрсэн апп болон төхөөрөмжүүд",
+      "rowSubtitle": "kilo.ai дээрх нэвтэрсэн апп болон төхөөрөмжүүдийн хуудсыг нээнэ"
     }
   },
   "preferences": {

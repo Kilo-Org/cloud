@@ -433,6 +433,8 @@ file	screen	source	platform	loading	empty	happy	retryable-error	non-retryable-er
 (auth)/session-row-fixture.tsx	(auth)/session-row-fixture	dev-fixture	ios	n/a	n/a	T2-auth01b kiloapp:///(auth)/session-row-fixture?lang=hi ; F:dev/session-row-fixture?lang=hi	n/a	n/a	n/a	n/a	B:T2-auth01b
 (auth)/settings-confirm-fixture.tsx	(auth)/settings-confirm-fixture	dev-fixture	android	n/a	n/a	F:dev/settings-confirm-fixture	n/a	n/a	n/a	n/a	n/a
 (auth)/settings-confirm-fixture.tsx	(auth)/settings-confirm-fixture	dev-fixture	ios	n/a	n/a	F:dev/settings-confirm-fixture	n/a	n/a	n/a	n/a	n/a
+(auth)/signed-in-devices-fixture.tsx	(auth)/signed-in-devices-fixture	dev-fixture	android	n/a	n/a	F:dev/signed-in-devices-fixture	n/a	n/a	n/a	n/a	none
+(auth)/signed-in-devices-fixture.tsx	(auth)/signed-in-devices-fixture	dev-fixture	ios	n/a	n/a	F:dev/signed-in-devices-fixture	n/a	n/a	n/a	n/a	none
 (auth)/support-fixture.tsx	(auth)/support-fixture	dev-fixture	android	n/a	n/a	F:dev/support-fixture	n/a	n/a	n/a	n/a	none
 (auth)/support-fixture.tsx	(auth)/support-fixture	dev-fixture	ios	n/a	n/a	F:dev/support-fixture	n/a	n/a	n/a	n/a	none
 (auth)/transcript-style-fixture.tsx	(auth)/transcript-style-fixture	dev-fixture	android	n/a	n/a	T2-auth01a kiloapp:///(auth)/transcript-style-fixture	n/a	n/a	n/a	n/a	B:T2-auth01a

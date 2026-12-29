@@ -571,6 +571,10 @@
     "personalAccessTokens": {
       "title": "Tokens de acceso personal",
       "rowSubtitle": "Abre la página de tokens de acceso personal en kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aplicaciones y dispositivos con sesión iniciada",
+      "rowSubtitle": "Abre la página de aplicaciones y dispositivos con sesión iniciada en kilo.ai"
     }
   },
   "preferences": {

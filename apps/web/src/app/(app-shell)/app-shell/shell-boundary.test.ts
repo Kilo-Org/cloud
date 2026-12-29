@@ -201,6 +201,12 @@ const REUSED_COMPONENTS: {
     reason:
       'The shell passes `canSignIn={false}`, so the card renders no sign-in, reauth, or SSO action that could leave the shell.',
   },
+  {
+    file: join(WEB_SRC, 'components/auth/SignedInDevicesCard.tsx'),
+    allowedNonShellPaths: [],
+    reason:
+      'The shell passes `canSignIn={false}`, so the card renders no sign-in or reauth action that could leave the shell.',
+  },
 ];
 
 const KILO_PATHS = [
@@ -252,6 +258,12 @@ describe('app shell reused components', () => {
       'utf8'
     );
     expect(personalAccessTokens).toContain('canSignIn={false}');
+
+    const signedInDevices = readFileSync(
+      join(SHELL_PAGES_ROOT, 'signed-in-devices', 'page.tsx'),
+      'utf8'
+    );
+    expect(signedInDevices).toContain('canSignIn={false}');
   });
 
   test.each([

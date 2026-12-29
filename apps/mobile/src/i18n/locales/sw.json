@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Tokeni za ufikiaji za kibinafsi",
       "rowSubtitle": "Hufungua ukurasa wa tokeni za ufikiaji za kibinafsi kwenye kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Programu na vifaa vilivyoingia",
+      "rowSubtitle": "Hufungua ukurasa wa programu na vifaa vilivyoingia kwenye kilo.ai"
     }
   },
   "preferences": {

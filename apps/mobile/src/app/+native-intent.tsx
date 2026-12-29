@@ -425,6 +425,11 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/kilo-pass-fixture\/(active|ended|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (kiloPassFixture) return `/(auth)/kilo-pass-fixture?state=${kiloPassFixture[1]}`;
+    const signedInDevicesFixture = /(?:^|\/)dev\/signed-in-devices-fixture\/?(?:[?#].*)?$/.test(
+      path
+    );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (signedInDevicesFixture) return '/(auth)/signed-in-devices-fixture';
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';

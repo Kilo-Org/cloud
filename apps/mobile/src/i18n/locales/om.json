@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Tookiniiwwan argannaa dhuunfaa",
       "rowSubtitle": "Fuula tookiniiwwan argannaa dhuunfaa kilo.ai irratti bana"
+    },
+    "signedInDevices": {
+      "title": "Appilikeeshinii fi meeshaalee seenan",
+      "rowSubtitle": "Fuula appilikeeshinii fi meeshaalee seenan kilo.ai irratti bana"
     }
   },
   "preferences": {

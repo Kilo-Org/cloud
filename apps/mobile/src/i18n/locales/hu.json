@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Személyes hozzáférési tokenek",
       "rowSubtitle": "Megnyitja a személyes hozzáférési tokenek oldalát a kilo.ai-n"
+    },
+    "signedInDevices": {
+      "title": "Bejelentkezett alkalmazások és eszközök",
+      "rowSubtitle": "Megnyitja a bejelentkezett alkalmazások és eszközök oldalát a kilo.ai webhelyen"
     }
   },
   "preferences": {

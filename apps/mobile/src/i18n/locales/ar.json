@@ -574,6 +574,10 @@
     "personalAccessTokens": {
       "title": "رموز الوصول الشخصية",
       "rowSubtitle": "فتح صفحة رموز الوصول الشخصية على kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "التطبيقات والأجهزة التي تم تسجيل الدخول إليها",
+      "rowSubtitle": "يفتح صفحة التطبيقات والأجهزة التي تم تسجيل الدخول إليها على kilo.ai"
     }
   },
   "preferences": {

@@ -574,6 +574,10 @@
     "personalAccessTokens": {
       "title": "Tocynnau mynediad personol",
       "rowSubtitle": "Yn agor y dudalen tocynnau mynediad personol ar kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Apiau a dyfeisiau sydd wedi mewngofnodi",
+      "rowSubtitle": "Yn agor y dudalen apiau a dyfeisiau sydd wedi mewngofnodi ar kilo.ai"
     }
   },
   "preferences": {

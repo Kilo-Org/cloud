@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Ngā tohu uru whaiaro",
       "rowSubtitle": "Ka whakatuwhera i te whārangi tohu uru whaiaro i kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Ngā taupānga me ngā pūrere kua takiuru",
+      "rowSubtitle": "Ka whakatuwhera i te whārangi taupānga me ngā pūrere kua takiuru i kilo.ai"
     }
   },
   "preferences": {

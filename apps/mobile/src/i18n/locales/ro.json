@@ -571,6 +571,10 @@
     "personalAccessTokens": {
       "title": "Tokenuri de acces personale",
       "rowSubtitle": "Deschide pagina tokenurilor de acces personale pe kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Aplicații și dispozitive conectate",
+      "rowSubtitle": "Deschide pagina Aplicații și dispozitive conectate pe kilo.ai"
     }
   },
   "preferences": {

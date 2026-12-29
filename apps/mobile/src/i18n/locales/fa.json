@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "توکن‌های دسترسی شخصی",
       "rowSubtitle": "صفحهٔ توکن‌های دسترسی شخصی را در kilo.ai باز می‌کند"
+    },
+    "signedInDevices": {
+      "title": "برنامه‌ها و دستگاه‌های واردشده",
+      "rowSubtitle": "صفحهٔ برنامه‌ها و دستگاه‌های واردشده در kilo.ai را باز می‌کند"
     }
   },
   "preferences": {

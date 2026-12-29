@@ -16,9 +16,7 @@ const openAppShellHandoff = vi.hoisted(() => vi.fn());
 // exercises, and the default is the resolved account every other case sees.
 const currentUser = vi.hoisted(() => ({ isLoading: false, isFetchError: false, refetch: vi.fn() }));
 
-vi.mock('react-native', () => ({
-  View: 'View',
-}));
+vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('expo-crypto', () => {
   let n = 0;
   return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
@@ -35,6 +33,7 @@ vi.mock('@/components/ui/icons', () => ({
   Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
   Terminal: 'Terminal',
@@ -96,9 +95,7 @@ async function mountAccount(settingsTarget?: string): Promise<ReactTestRenderer>
   return view.renderer;
 }
 function findConfigureRows(renderer: ReactTestRenderer) {
-  return renderer.root.findAll(
-    node => typeof node.type === 'string' && (node.type as string) === 'ConfigureRow'
-  );
+  return renderer.root.findAll(node => String(node.type) === 'ConfigureRow');
 }
 function findConfigureRow(renderer: ReactTestRenderer, title: string) {
   const row = findConfigureRows(renderer).find(item => item.props.title === title);
@@ -154,9 +151,7 @@ describe('AccountSettingsScreen', () => {
 
     expect(push).toHaveBeenCalledWith('/(app)/language-picker');
     expect(setLanguagePickerBridge).toHaveBeenCalledTimes(1);
-    expect(setLanguagePickerBridge).toHaveBeenCalledWith({
-      onApplied: expect.any(Function),
-    });
+    expect(setLanguagePickerBridge).toHaveBeenCalledWith({ onApplied: expect.any(Function) });
   });
 
   it('opens trusted hosts, passkeys, and device sessions from their rows', async () => {
@@ -205,6 +200,24 @@ describe('AccountSettingsScreen', () => {
     expect(openAppShellHandoff).toHaveBeenCalledWith(
       { page: 'personal-access-tokens' },
       { label: 'Personal access tokens', retryOnError: true }
+    );
+  });
+
+  it('opens the signed-in apps and devices handoff from its row', async () => {
+    const renderer = await mountAccount();
+    const row = findConfigureRow(renderer, 'Signed-in apps and devices');
+    expect(row.props).toMatchObject({
+      icon: 'Monitor',
+      subtitle: 'Opens the signed-in apps and devices page on kilo.ai',
+      subtitleNumberOfLines: 2,
+    });
+
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(openAppShellHandoff).toHaveBeenCalledWith(
+      { page: 'signed-in-devices' },
+      { label: 'Signed-in apps and devices', retryOnError: true }
     );
   });
 
@@ -280,20 +293,12 @@ describe('AccountSettingsScreen', () => {
   it('renders the rows and neither state once the account read resolves', async () => {
     const renderer = await mountAccount();
 
-    expect(findConfigureRows(renderer).map(row => row.props.title)).toEqual([
-      'Edit profile',
-      'Sign-in methods',
-      'Language',
-      'Trusted hosts',
-      'Passkeys',
-      'Personal access tokens',
-      'Provider keys',
-      'Your data',
-      'Blocked and muted people',
-      'Reports',
-      'Device sessions',
-      'Sign out of all web sessions',
-    ]);
+    const titles = findConfigureRows(renderer)
+      .map(row => row.props.title)
+      .join('|');
+    expect(titles).toBe(
+      'Edit profile|Sign-in methods|Language|Trusted hosts|Passkeys|Personal access tokens|Provider keys|Your data|Blocked and muted people|Reports|Device sessions|Signed-in apps and devices|Sign out of all web sessions'
+    );
     expect(findStateNodes(renderer, 'QueryError')).toEqual([]);
     expect(findStateNodes(renderer, 'RowSkeleton')).toEqual([]);
   });

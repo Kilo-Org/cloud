@@ -569,6 +569,10 @@
     "personalAccessTokens": {
       "title": "パーソナルアクセストークン",
       "rowSubtitle": "kilo.aiのパーソナルアクセストークンページを開きます"
+    },
+    "signedInDevices": {
+      "title": "サインイン中のアプリとデバイス",
+      "rowSubtitle": "kilo.aiのサインイン中のアプリとデバイスのページを開く"
     }
   },
   "preferences": {

@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "شخصي لاسرسي ټوکنونه",
       "rowSubtitle": "په kilo.ai کې د شخصي لاسرسي ټوکنونو پاڼه پرانیزي"
+    },
+    "signedInDevices": {
+      "title": "ننوتلي اپلیکیشنونه او وسیلې",
+      "rowSubtitle": "په kilo.ai کې د ننوتلي اپلیکیشنونو او وسیلو پاڼه پرانیزي"
     }
   },
   "preferences": {

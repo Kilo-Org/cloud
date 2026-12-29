@@ -51,7 +51,9 @@ function createFixtureClient() {
  * Development-only renderer for the Account settings screen against a fixed
  * signed-in account, so the design gate can verify every row without a backend.
  */
-export function AccountSettingsFixture() {
+export function AccountSettingsFixture({
+  settingsTarget = 'account.personal-access-tokens',
+}: Readonly<{ settingsTarget?: string }>) {
   const [queryClient] = useState(
     () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
   );
@@ -59,7 +61,7 @@ export function AccountSettingsFixture() {
   return (
     <QueryClientProvider client={queryClient}>
       <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
-        <AccountSettingsScreen settingsTarget="account.personal-access-tokens" />
+        <AccountSettingsScreen settingsTarget={settingsTarget} />
       </TRPCProvider>
     </QueryClientProvider>
   );

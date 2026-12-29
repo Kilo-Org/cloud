@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Henkilökohtaiset käyttöoikeustunnukset",
       "rowSubtitle": "Avaa henkilökohtaisten käyttöoikeustunnusten sivun osoitteessa kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Sisäänkirjautuneet sovellukset ja laitteet",
+      "rowSubtitle": "Avaa kilo.ai:n Sisäänkirjautuneet sovellukset ja laitteet -sivun"
     }
   },
   "preferences": {

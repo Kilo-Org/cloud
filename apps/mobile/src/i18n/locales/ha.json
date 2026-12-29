@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Alamun shiga na sirri",
       "rowSubtitle": "Yana buɗe shafin alamun shiga na sirri a kan kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Manhajoji da na'urorin da aka shiga",
+      "rowSubtitle": "Yana buɗe shafin manhajoji da na'urorin da aka shiga a kilo.ai"
     }
   },
   "preferences": {

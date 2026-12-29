@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Personlige adgangstokener",
       "rowSubtitle": "Åbner siden for personlige adgangstokener på kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Apps og enheder, du er logget ind på",
+      "rowSubtitle": "Åbner siden med apps og enheder, du er logget ind på, på kilo.ai"
     }
   },
   "preferences": {

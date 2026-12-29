@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "የግል መዳረሻ ቶከኖች",
       "rowSubtitle": "በkilo.ai ላይ የግል መዳረሻ ቶከኖች ገጽን ይከፍታል"
+    },
+    "signedInDevices": {
+      "title": "የገቡ መተግበሪያዎችና መሣሪያዎች",
+      "rowSubtitle": "በkilo.ai ላይ ያለውን የገቡ መተግበሪያዎችና መሣሪያዎች ገጽ ይከፍታል"
     }
   },
   "preferences": {

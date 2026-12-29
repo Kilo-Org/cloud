@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "Mã truy cập cá nhân",
       "rowSubtitle": "Mở trang mã truy cập cá nhân trên kilo.ai"
+    },
+    "signedInDevices": {
+      "title": "Ứng dụng và thiết bị đã đăng nhập",
+      "rowSubtitle": "Mở trang ứng dụng và thiết bị đã đăng nhập trên kilo.ai"
     }
   },
   "preferences": {

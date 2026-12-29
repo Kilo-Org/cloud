@@ -570,6 +570,10 @@
     "personalAccessTokens": {
       "title": "პერსონალური წვდომის ტოკენები",
       "rowSubtitle": "ხსნის პერსონალური წვდომის ტოკენების გვერდს kilo.ai-ზე"
+    },
+    "signedInDevices": {
+      "title": "შესული აპები და მოწყობილობები",
+      "rowSubtitle": "ხსნის შესული აპებისა და მოწყობილობების გვერდს kilo.ai-ზე"
     }
   },
   "preferences": {

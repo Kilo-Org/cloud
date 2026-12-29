@@ -39,6 +39,7 @@ vi.mock('@/components/ui/icons', () => ({
   Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
+  Monitor: 'Monitor',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
   Terminal: 'Terminal',

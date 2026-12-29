@@ -3,7 +3,12 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import { organization_audit_logs, type User } from '@kilocode/db/schema';
+import {
+  external_side_effect_outbox,
+  organization_audit_logs,
+  type User,
+} from '@kilocode/db/schema';
+import { webhookTriggerErasureOutboxId } from '@kilocode/db/external-side-effect-outbox';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
@@ -84,6 +89,8 @@ const mockListWorkerRequestSummaries = jest.fn<typeof listWorkerRequestSummaries
 const mockGetWorkerRequestDetails = jest.fn<typeof getWorkerRequestDetailsType>();
 const mockIsWebhookAgentConfigured = jest.fn(() => true);
 const mockDbInsert = jest.fn();
+const mockDbInsertValues = jest.fn();
+const mockDbInsertOnConflictDoUpdate = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbUpdateSet = jest.fn();
 const mockDbDelete = jest.fn();
@@ -145,15 +152,22 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
       }),
     }),
     insert: mockDbInsert.mockImplementation(() => ({
-      values: () => ({
-        returning: () =>
-          Promise.resolve([
-            {
-              id: '00000000-0000-4000-8000-000000000002',
-              created_at: '2026-01-01T00:00:00.000Z',
-            },
-          ]),
-      }),
+      values: (values: unknown) => {
+        mockDbInsertValues(values);
+        return {
+          returning: () =>
+            Promise.resolve([
+              {
+                id: '00000000-0000-4000-8000-000000000002',
+                created_at: '2026-01-01T00:00:00.000Z',
+              },
+            ]),
+          onConflictDoUpdate: (config: unknown) => {
+            mockDbInsertOnConflictDoUpdate(config);
+            return Promise.resolve();
+          },
+        };
+      },
     })),
     update: mockDbUpdate.mockImplementation(() => ({
       set: (values: unknown) => {
@@ -867,7 +881,100 @@ describe('webhook trigger variant inputs', () => {
       createInput.triggerId,
       { registryRowId: '00000000-0000-4000-8000-000000000002' }
     );
+    expect(mockDbInsert).not.toHaveBeenCalledWith(external_side_effect_outbox);
+    expect(mockDbInsertOnConflictDoUpdate).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['returns a failure', () => mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false })],
+    ['throws', () => mockDeleteWorkerTrigger.mockRejectedValueOnce(new Error('worker down'))],
+  ])(
+    'enqueues durable erasure for a personal trigger when worker removal %s during a sign-in reset',
+    async (_label, configureDelete) => {
+      const rowId = '00000000-0000-4000-8000-000000000002';
+      mockSelectKilocodeUser
+        .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])
+        .mockResolvedValueOnce([
+          { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+        ]);
+      configureDelete();
+
+      await expect(createCaller({ user }).create(createInput)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'Sign-in credentials changed during trigger creation',
+      });
+
+      expect(mockDbDelete).toHaveBeenCalledTimes(1);
+      expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+        user.id,
+        undefined,
+        createInput.triggerId,
+        { registryRowId: rowId }
+      );
+      expect(mockDbInsert).toHaveBeenCalledWith(external_side_effect_outbox);
+      expect(mockDbInsertValues).toHaveBeenCalledWith({
+        operation: 'purge_webhook_triggers',
+        invitation_id: webhookTriggerErasureOutboxId(user.id),
+        payload: {
+          userId: user.id,
+          personalTriggerIds: [createInput.triggerId],
+          personalTriggerRowIds: { [createInput.triggerId]: rowId },
+          organizationTriggers: [],
+        },
+      });
+      expect(mockDbInsertOnConflictDoUpdate).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it.each([
+    ['returns a failure', () => mockDeleteWorkerTrigger.mockResolvedValueOnce({ success: false })],
+    ['throws', () => mockDeleteWorkerTrigger.mockRejectedValueOnce(new Error('worker down'))],
+  ])(
+    'enqueues durable erasure for an organization trigger when worker removal %s during a sign-in reset',
+    async (_label, configureDelete) => {
+      const organizationId = '00000000-0000-4000-8000-000000000001';
+      const rowId = '00000000-0000-4000-8000-000000000002';
+      mockSelectKilocodeUser
+        .mockResolvedValueOnce([{ web_session_pepper: null, api_token_pepper: 'api-token-pepper' }])
+        .mockResolvedValueOnce([
+          { web_session_pepper: 'rotated-web', api_token_pepper: 'rotated-api' },
+        ]);
+      configureDelete();
+
+      await expect(
+        createCaller({ user }).create({ ...createInput, organizationId })
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'Sign-in credentials changed during trigger creation',
+      });
+
+      expect(mockDbDelete).toHaveBeenCalledTimes(1);
+      expect(mockDeleteWorkerTrigger).toHaveBeenCalledWith(
+        undefined,
+        organizationId,
+        createInput.triggerId,
+        { registryRowId: rowId }
+      );
+      expect(mockDbInsert).toHaveBeenCalledWith(external_side_effect_outbox);
+      expect(mockDbInsertValues).toHaveBeenCalledWith({
+        operation: 'purge_webhook_triggers',
+        invitation_id: webhookTriggerErasureOutboxId(user.id),
+        payload: {
+          userId: user.id,
+          personalTriggerIds: [],
+          organizationTriggers: [
+            {
+              triggerId: createInput.triggerId,
+              organizationId,
+              rowId,
+              deleteTrigger: true,
+            },
+          ],
+        },
+      });
+      expect(mockDbInsertOnConflictDoUpdate).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('invokes nothing when the webhook agent worker is not configured', async () => {
     mockIsWebhookAgentConfigured.mockReturnValueOnce(false);

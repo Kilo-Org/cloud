@@ -211,7 +211,11 @@ test('paged closure follows suite pagination past 100 suites on one commit', asy
   });
   const http = client('fixture', {}, false, async (_, options) => {
     const { query, variables } = JSON.parse(options.body);
-    if (query.includes('checkSuites')) assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
     const repository = { ref: { target: { oid: tip } } };
     if (query.includes('$cursor')) {
       assert.equal(variables.cursor, 'cursor:100');
@@ -253,7 +257,11 @@ test('paged closure completes past 100 suites when the tip moved during follow-u
   });
   const http = client('fixture', {}, false, async (_, options) => {
     const { query } = JSON.parse(options.body);
-    if (query.includes('checkSuites')) assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
     const moved = query.includes('$cursor');
     const repository = { ref: { target: { oid: moved ? gap : tip } } };
     if (moved) {
@@ -307,7 +315,11 @@ test('failed suite follow-ups are counted in closure requests and cost', async (
   });
   const http = client('fixture', {}, false, async (_, options) => {
     const { query } = JSON.parse(options.body);
-    if (query.includes('checkSuites')) assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+    if (query.includes('checkSuites')) {
+      assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+      assert.ok(query.includes('totalCount'));
+      assert.match(query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
+    }
     const repository = { ref: { target: { oid: tip } } };
     let body;
     if (query.includes('$cursor')) {
@@ -368,7 +380,8 @@ test('an exact pending read is reported as measured at its candidate', async () 
       if (path.includes('/runs?')) return { total_count: rows.length, workflow_runs: rows };
       throw new Error('unexpected rest ' + path);
     },
-    graph: async query => {
+    graph: async (query, variables, record, signal) => {
+      assert.ok(signal instanceof AbortSignal);
       const repository = { ref: { target: { oid: chain[0] } } };
       const oids = [...query.matchAll(/object\(oid:"([0-9a-f]{40})"\)/g)].map(m => m[1]);
       for (const [index, oid] of oids.entries()) {

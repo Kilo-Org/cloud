@@ -506,12 +506,14 @@ async function zeroCheckRunIds(post, candidates) {
     }
     for (const [index, run] of sample.entries()) {
       const suite = data.nodes[index];
-      if (
-        suite?.id !== run.check_suite_node_id ||
-        suite?.commit?.oid !== run.head_sha ||
-        suite?.workflowRun?.id !== run.node_id ||
-        suite?.workflowRun?.runAttempt !== run.run_attempt
-      ) {
+      const identityMatches =
+        suite?.id === run.check_suite_node_id &&
+        suite?.commit?.oid === run.head_sha &&
+        suite?.workflowRun?.id === run.node_id;
+      if (identityMatches && suite?.workflowRun?.runAttempt !== run.run_attempt) {
+        throw new WindowChanged('github-api-run-window-changed');
+      }
+      if (!identityMatches || suite?.workflowRun?.runAttempt !== run.run_attempt) {
         throw new Error('github-graphql-check-counts-mismatch');
       }
       const count = suite?.checkRuns?.totalCount;
@@ -649,6 +651,8 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
   const wanted = requested.length ? Math.min(...requested) : Number.POSITIVE_INFINITY;
   const bound = Math.min(wanted, MAX_POSITIONS - 1, chain.length - 1);
   const groups = await discoverRuns(get, workflow, positions, bound);
+  const zeroChecks = new Set();
+  let checkedThrough = -1;
   const runs = [];
   const groupedWindow = new Map();
   let decision;
@@ -662,10 +666,20 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
       runs.push(red);
       decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
     } else {
-      const cancelled = group.filter(
-        run => run.conclusion === 'cancelled' && run.run_attempt === 1
-      );
-      const zeroChecks = cancelled.length ? await zeroCheckRunIds(post, cancelled) : new Set();
+      const firstCancelled = run => run.conclusion === 'cancelled' && run.run_attempt === 1;
+      if (i > checkedThrough && group.some(firstCancelled)) {
+        const batch = [...group];
+        for (checkedThrough = i; checkedThrough < bound; checkedThrough++) {
+          const next = groups.get(chain[checkedThrough + 1]) ?? [];
+          const canSettle = run =>
+            BLOCKING_CONCLUSIONS.has(run.conclusion) ||
+            (sha === null && run.conclusion === 'success');
+          if (next.some(canSettle)) break;
+          batch.push(...next);
+        }
+        for (const id of await zeroCheckRunIds(post, batch.filter(firstCancelled)))
+          zeroChecks.add(id);
+      }
       for (const run of group) await hydrateRun(get, run, candidate, zeroChecks);
       runs.push(...group);
       decision = decidePosition(group, candidate);

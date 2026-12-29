@@ -461,6 +461,7 @@ function adapter(rows, respond, options = {}) {
       if (body.query.includes('checkSuites')) {
         assert.match(body.query, /pageInfo\{hasNextPage endCursor\}/);
         assert.ok(body.query.includes('totalCount'));
+        assert.match(body.query, /workflowRun\{id event runAttempt workflow\{id\}\}/);
       }
       options.beforeGraphql?.(body);
       if (options.graphqlStatus)
@@ -1408,7 +1409,7 @@ test('zero-check counts must bind suite, commit, run and attempt', async () => {
     {
       checkCount: () => 0,
       onGraphql(data, query) {
-        if (query.includes('checkRuns')) data.nodes[0].workflowRun.runAttempt = 99;
+        if (query.includes('checkRuns')) data.nodes[0].id = 'wrong-suite';
       },
     }
   );
@@ -2168,6 +2169,105 @@ test('seeded static worlds agree with the pure decision oracle', async () => {
       : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
     assert.equal(key(decision), key(oracle), `case ${i} sha=${sha}`);
   }
+});
+
+test('an attempt-only zero-check mismatch restarts and converges', async () => {
+  const green = run(B, 'success');
+  const rows = [run(D, null, { status: 'queued' }), run(C, 'cancelled', { jobs: [] }), green];
+  let checkCalls = 0;
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      checkCount: () => 0,
+      onGraphql(data, query) {
+        if (query.includes('checkRuns') && ++checkCalls === 1)
+          data.nodes[0].workflowRun.runAttempt = 99;
+      },
+    }
+  );
+  const evidence = await api.collect();
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, B);
+  assert.equal(evidence.counts.restarts, 1);
+});
+
+test('request counts stay exact across depths and window shapes', async () => {
+  const depths = [20, 60, 140, 300];
+  const deepRest = [3, 3, 4, 5];
+  const deepGraphql = [3, 4, 6, 10];
+  const redRest = [2, 2, 3, 4];
+  for (const [index, depth] of depths.entries()) {
+    const chain = deepChain(depth);
+    {
+      const green = run(chain[0], 'success');
+      const api = adapter([green], path => {
+        assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+        return { total_count: 2, jobs: green.jobs };
+      });
+      const evidence = await api.collect({ firstParentChain: chain, sha: chain[0] });
+      assert.equal(admit(chain[0], [], { evidence }).kind, 'admitted', `tip ${depth}`);
+      assert.equal(evidence.counts.restRequests, 3, `tip rest ${depth}`);
+      assert.equal(evidence.counts.graphqlRequests, 2, `tip gql ${depth}`);
+    }
+    for (const sha of [chain.at(-1), null]) {
+      const green = run(chain.at(-1), 'success');
+      const rows = [...chain.slice(0, -1).map(head => run(head, 'cancelled', { jobs: [] })), green];
+      const api = adapter(rows, path => {
+        assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+        return { total_count: 2, jobs: green.jobs };
+      });
+      const evidence = await api.collect({ firstParentChain: chain, sha });
+      const decision = sha
+        ? admit(sha, [], { evidence })
+        : decideLatestAdmitted({ mode: 'enforce', evidence });
+      assert.equal(decision.kind, 'admitted', `deep ${depth} sha=${sha !== null}`);
+      assert.equal(evidence.counts.restRequests, deepRest[index], `deep rest ${depth}`);
+      assert.equal(evidence.counts.graphqlRequests, deepGraphql[index], `deep gql ${depth}`);
+    }
+    {
+      const rows = [
+        ...chain.slice(0, -1).map(head => run(head, null, { status: 'queued' })),
+        run(chain.at(-1), 'failure'),
+      ];
+      const api = adapter(rows, () => assert.fail('red settles without jobs'));
+      const evidence = await api.collect({ firstParentChain: chain });
+      const decision = decideLatestAdmitted({ mode: 'enforce', evidence });
+      assert.equal(decision.reason, 'newer-or-equal-main-run-is-red', `red ${depth}`);
+      assert.equal(evidence.counts.restRequests, redRest[index], `red rest ${depth}`);
+      assert.equal(evidence.counts.graphqlRequests, 0, `red gql ${depth}`);
+    }
+  }
+});
+
+test('superseded cancelled runs above a green stay in budget after one restart', async () => {
+  const chain = deepChain(20);
+  const green = run(chain.at(-1), 'success');
+  const rows = [...chain.slice(0, -1).map(head => run(head, 'cancelled', { jobs: [] })), green];
+  let closings = 0;
+  const api = adapter(
+    rows,
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      onGraphql(data, query) {
+        if (!query.includes('checkSuites') || query.includes('after:$cursor')) return;
+        if (++closings === 1) {
+          const suite = data.repository.c0.checkSuites.nodes[0];
+          suite.status = 'COMPLETED';
+          suite.conclusion = 'FAILURE';
+        }
+      },
+    }
+  );
+  const evidence = await api.collect({ firstParentChain: chain, sha: chain.at(-1) });
+  assert.equal(admit(chain.at(-1), [], { evidence }).kind, 'admitted');
+  assert.equal(evidence.counts.restarts, 1);
+  assert.equal(evidence.counts.graphqlRequests, 5);
 });
 
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {

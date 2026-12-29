@@ -191,7 +191,8 @@ export function redirectSystemPath({
       return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
     }
     // Dev-only tool output fixture: the optional query selects the tool card
-    // state (`?open=bash|generic|bash-error|generic-empty`), so it is forwarded.
+    // state (`?open=bash|generic|bash-error|bash-escape-error|generic-empty`),
+    // so it is forwarded.
     const toolOutputFixture = /(?:^|\/)dev\/tool-output-fixture\/?(\?.*)?$/.exec(path);
     if (toolOutputFixture) {
       return `/(auth)/tool-output-fixture${toolOutputFixture[1] ?? ''}`;

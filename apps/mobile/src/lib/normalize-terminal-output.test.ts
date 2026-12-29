@@ -43,6 +43,29 @@ describe('normalizeTerminalOutput', () => {
     expect(normalizeTerminalOutput('你好\r世界')).toBe('世界');
   });
 
+  it('does not rescan from each line start when locating the first carriage return', () => {
+    const plainLines = Array.from({ length: 2000 }, (_, index) => `build step ${index}`).join('\n');
+    const input = `${plainLines}\nprogress\rfinal`;
+
+    const indexOfSpy = vi.spyOn(String.prototype, 'indexOf');
+    const lastIndexOfSpy = vi.spyOn(String.prototype, 'lastIndexOf');
+    let result = '';
+    let forwardCrSearches = 0;
+    let backwardCrSearches = 0;
+    try {
+      result = normalizeTerminalOutput(input);
+      forwardCrSearches = indexOfSpy.mock.calls.filter(([search]) => search === '\r').length;
+      backwardCrSearches = lastIndexOfSpy.mock.calls.filter(([search]) => search === '\r').length;
+    } finally {
+      indexOfSpy.mockRestore();
+      lastIndexOfSpy.mockRestore();
+    }
+
+    expect(result).toBe(`${plainLines}\nfinal`);
+    expect(forwardCrSearches).toBeLessThanOrEqual(8);
+    expect(backwardCrSearches).toBeLessThanOrEqual(8);
+  });
+
   it('does not use String.prototype.split', () => {
     const splitSpy = vi.spyOn(String.prototype, 'split').mockImplementation(() => {
       throw new Error('split must not be used');

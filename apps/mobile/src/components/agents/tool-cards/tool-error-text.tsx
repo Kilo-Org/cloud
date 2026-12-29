@@ -13,15 +13,14 @@ import {
  * limit of its own, so it gets the display budget every tool output has.
  */
 export function ToolErrorText({ error }: Readonly<{ error: string | undefined }>) {
-  if (!error) {
+  if (error === undefined) {
     return null;
   }
   const normalizedError = normalizeTerminalOutput(error);
-  if (normalizedError.length === 0) {
-    return null;
-  }
+  const failureText =
+    normalizedError.trim().length === 0 ? i18n.t('common.failed') : normalizedError;
   const { displayText, isTruncated } = prepareMonoScrollContent(
-    normalizedError,
+    failureText,
     DEFAULT_MONO_SCROLL_MAX_LENGTH
   );
   return (

@@ -311,6 +311,22 @@ describe('tool-card output caps removed', () => {
     expect(inputs.some(el => (el.props as { value?: unknown }).value === '$ echo hi')).toBe(true);
   });
 
+  it('BashToolCardBody keeps a failure line when the error is ANSI-only', () => {
+    const part: ToolPart = {
+      ...makeCompletedPart('bash', { command: 'npm test' }),
+      state: {
+        status: 'error',
+        input: { command: 'npm test' },
+        error: '\u001B[31m\u001B[0m',
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = BashToolCardBody({ part }) as unknown as React.ReactElement;
+    const inputs = findByType(root, 'TextInput');
+    expect(inputs.some(el => (el.props as { value?: unknown }).value === 'Failed')).toBe(true);
+  });
+
   it('renders generic argument rows beside the single uncapped output block', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
     const root = GenericToolCardBody({

@@ -12,8 +12,13 @@ function collapseCarriageReturns(text: string): string {
   const length = text.length;
   const parts: string[] = [];
   let lineStart = 0;
+  let nextCr = text.indexOf('\r');
 
   while (lineStart <= length) {
+    if (nextCr !== -1 && nextCr < lineStart) {
+      nextCr = text.indexOf('\r', lineStart);
+    }
+
     const newline = text.indexOf('\n', lineStart);
     const lineEnd = newline === -1 ? length : newline;
     let effectiveEnd = lineEnd;
@@ -21,19 +26,24 @@ function collapseCarriageReturns(text: string): string {
       effectiveEnd -= 1;
     }
 
-    let frameEnd = effectiveEnd;
-    while (frameEnd > lineStart) {
-      const previousCr = text.lastIndexOf('\r', frameEnd - 1);
-      if (previousCr < lineStart) {
-        parts.push(text.slice(lineStart, frameEnd));
-        break;
+    if (nextCr === -1 || nextCr >= effectiveEnd) {
+      if (effectiveEnd > lineStart) {
+        parts.push(text.slice(lineStart, effectiveEnd));
       }
-      const frameStart = previousCr + 1;
-      if (frameEnd > frameStart) {
-        parts.push(text.slice(frameStart, frameEnd));
-        break;
+    } else {
+      let frameEnd = effectiveEnd;
+      while (frameEnd > lineStart) {
+        const previousCr = text.lastIndexOf('\r', frameEnd - 1);
+        const frameStart = previousCr >= lineStart ? previousCr + 1 : lineStart;
+        if (frameEnd > frameStart) {
+          parts.push(text.slice(frameStart, frameEnd));
+          break;
+        }
+        if (previousCr < lineStart) {
+          break;
+        }
+        frameEnd = previousCr;
       }
-      frameEnd = previousCr;
     }
 
     if (newline === -1) {

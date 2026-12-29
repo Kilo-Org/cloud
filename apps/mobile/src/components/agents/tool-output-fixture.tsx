@@ -8,7 +8,12 @@ import { ScreenHeader } from '@/components/screen-header';
 import { useOpenPartDetail } from './open-part-detail-context';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 
-type ToolOutputFixtureOpen = 'bash' | 'generic' | 'bash-error' | 'generic-empty';
+type ToolOutputFixtureOpen =
+  | 'bash'
+  | 'generic'
+  | 'bash-error'
+  | 'bash-escape-error'
+  | 'generic-empty';
 
 const SESSION = 'tool-output-fixture';
 
@@ -66,6 +71,21 @@ const bashErrorPart: ToolPart = {
   },
 };
 
+const bashEscapeErrorPart: ToolPart = {
+  id: 'tool-output-bash-escape-error',
+  sessionID: SESSION,
+  messageID: 'tool-output-answer',
+  type: 'tool',
+  callID: 'tool-output-bash-escape-error-call',
+  tool: 'bash',
+  state: {
+    status: 'error',
+    input: { command: 'npm test' },
+    error: '\u001B[31m\u001B[0m',
+    time: { start: 0, end: 1 },
+  },
+};
+
 const genericEmptyPart: ToolPart = {
   id: 'tool-output-generic-empty',
   sessionID: SESSION,
@@ -109,6 +129,7 @@ const messagesByOpen = {
   bash: buildMessages(bashPart),
   generic: buildMessages(genericPart),
   'bash-error': buildMessages(bashErrorPart),
+  'bash-escape-error': buildMessages(bashEscapeErrorPart),
   'generic-empty': buildMessages(genericEmptyPart),
 } satisfies Record<ToolOutputFixtureOpen, StoredMessage[]>;
 
@@ -122,8 +143,9 @@ function OpenInitialPart({ partId }: Readonly<{ partId: string }>) {
 
 /**
  * Development fixture for terminal output cleanup in tool detail cards. Opens
- * the real sheet on a bash result, a generic result, a bash error and a generic
- * result whose output is empty after normalization.
+ * the real sheet on a bash result, a generic result, a bash error, a bash error
+ * that is empty after normalization, and a generic result whose output is empty
+ * after normalization.
  */
 export function ToolOutputFixture({ open = 'bash' }: Readonly<{ open?: ToolOutputFixtureOpen }>) {
   const { t } = useTranslation();
@@ -131,6 +153,7 @@ export function ToolOutputFixture({ open = 'bash' }: Readonly<{ open?: ToolOutpu
     bash: bashPart,
     generic: genericPart,
     'bash-error': bashErrorPart,
+    'bash-escape-error': bashEscapeErrorPart,
     'generic-empty': genericEmptyPart,
   }[open];
 

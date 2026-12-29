@@ -16,6 +16,7 @@ import {
   SentryProjectIdCache,
 } from '../../src/perf-profile/client';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
+import { projectText } from '../../src/sentry/project';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -1517,6 +1518,80 @@ describe('projectSentrySpans redaction memoization', () => {
     const result = projectSentrySpans([payload], allowed, redact);
     expect(result).not.toBeNull();
     expect(counts.get(longName)).toBe(1);
+  });
+
+  it('normalizes URL paths and strips query/hash in span file paths', () => {
+    const withUserinfo = (scheme: string, userinfo: string, rest: string) =>
+      [scheme, '://', userinfo, '@', rest].join('');
+    const userinfo = ['sample', 'value'].join(':');
+    const payload = {
+      data: [
+        row({
+          span_id: 'span-1',
+          'code.filepath': `${withUserinfo('https', userinfo, 'localhost/src/file.ts')}?x=1#frag`,
+        }),
+        row({
+          span_id: 'span-2',
+          'code.filepath': 'apps/example/src/route.ts?x=1#frag',
+        }),
+        row({
+          span_id: 'span-3',
+          'code.filepath': 'apps/example/src/a@example.com/route.ts',
+        }),
+        row({
+          span_id: 'span-4',
+          'code.filepath': withUserinfo('https', '0000', 'example.test/42/src/app.ts'),
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, projectText);
+    expect(result).not.toBeNull();
+    const spans = result?.traces[0]?.spans ?? [];
+    const files = new Map(spans.map(span => [span.spanId, span.file] as const));
+    expect(files.get('span-1')).toBe('https://[secret]@localhost/src/file.ts');
+    expect(files.get('span-2')).toBe('apps/example/src/route.ts');
+    expect(files.get('span-3')).toBe('apps/example/src/[email]/route.ts');
+    expect(files.get('span-4')).toBe('[secret]/src/app.ts');
+  });
+
+  it('caps oversized span fields and omits oversized identifiers', () => {
+    const oversized = 'x'.repeat(4_097);
+    const payload = {
+      data: [
+        row({
+          trace: 'trace-1',
+          span_id: 'span-1',
+          description: oversized,
+          project: oversized,
+          parent_span: oversized,
+          'code.filepath': `apps/${oversized}`,
+        }),
+        row({ trace: oversized, span_id: 'span-2' }),
+        row({ trace: 'trace-3', span_id: oversized }),
+      ],
+    };
+    const result = projectSentrySpans([payload], new Set([...allowed, oversized]), projectText);
+    expect(result).not.toBeNull();
+    expect(result?.traces).toHaveLength(1);
+    const span = result?.traces[0]?.spans[0];
+    expect(span).toMatchObject({
+      name: '[truncated]',
+      service: '[truncated]',
+      file: '[truncated]',
+      spanId: 'span-1',
+    });
+    expect(span?.parentSpanId).toBeUndefined();
+  });
+
+  it('returns null when every span row has an oversized trace or span id', () => {
+    const oversized = 'y'.repeat(4_097);
+    const payload = {
+      data: [
+        row({ trace: oversized, span_id: 'span-1' }),
+        row({ trace: 'trace-2', span_id: oversized }),
+      ],
+    };
+    expect(projectSentrySpans([payload], allowed, projectText)).toBeNull();
   });
 
   it('does not retain memoized redactions across calls', () => {

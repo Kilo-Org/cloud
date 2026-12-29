@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodePprofProfile } from '../../src/perf-profile/pprof';
+import { redactSensitive } from '../../src/upstream';
 
 const ENCODER = new TextEncoder();
 const BIG_ID = 9_007_199_254_740_993n;
@@ -315,6 +316,45 @@ describe('pprof decoder frame caching', () => {
     // hugePath capped at 4,096 chars has ~1,024 "seg" segments + 2 prefix segments + 1 symbol + 1 service;
     // without memoization + raw cap, 200 functions * 5,003 segments would exceed 1,000,000 calls.
     expect(redact.mock.calls.length).toBeLessThan(1_500);
+  });
+
+  it('normalizes URL paths before splitting path segments', async () => {
+    const withUserinfo = (scheme: string, userinfo: string, rest: string) =>
+      [scheme, '://', userinfo, '@', rest].join('');
+    const userinfo = ['sample', 'value'].join(':');
+    const oddUserinfo = `${userinfo}/a?b#c`;
+    const host = 'localhost';
+    const files = [
+      withUserinfo('https', userinfo, `${host}/src/file.ts`),
+      withUserinfo('https', oddUserinfo, `${host}/src/other.ts`),
+      withUserinfo('file', userinfo, `${host}/src/third.ts`),
+      withUserinfo('https', '0000', 'example.test/42/src/app.ts'),
+    ];
+    const raw = profile({
+      strings: ['', 'cpu', 'nanoseconds', 'symbol', ...files],
+      functions: [fn(1n, 3, 4), fn(2n, 3, 5), fn(3n, 3, 6), fn(4n, 3, 7)],
+      locations: [
+        location(1n, 1n, 1n),
+        location(2n, 2n, 2n),
+        location(3n, 3n, 3n),
+        location(4n, 4n, 4n),
+      ],
+      samples: [sample([1n], 1n), sample([2n], 1n), sample([3n], 1n), sample([4n], 1n)],
+    });
+
+    const outcome = await decodePprofProfile(raw, 'cpu', 'service', redactSensitive);
+    expect(outcome.kind).toBe('ok');
+    if (outcome.kind !== 'ok') return;
+    const emitted = outcome.profile.frames.map(frame => frame.file ?? '');
+    expect(emitted).toContain(`https://[secret]@${host}/src/file.ts`);
+    expect(emitted).toContain(`https://[secret]@${host}/src/other.ts`);
+    expect(emitted).toContain(`[secret]@${host}/src/third.ts`);
+    expect(emitted).toContain('[secret]/src/app.ts');
+    for (const file of emitted) {
+      expect(file).not.toContain(userinfo);
+      expect(file).not.toContain(oddUserinfo);
+      expect(file).not.toContain(['0000', 'example.test'].join('@'));
+    }
   });
 
   it('fails closed with [truncated] on oversized raw strings instead of emitting unredacted prefixes', async () => {

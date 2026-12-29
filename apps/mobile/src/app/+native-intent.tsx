@@ -394,6 +394,21 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only environment build recovery states
+    // (`kiloapp:///dev/environment-build-recovery-fixture?state=...` or
+    // `.../environment-build-recovery-fixture/<state>`).
+    const environmentBuildRecoveryFixture =
+      /(?:^|\/)dev\/environment-build-recovery-fixture(?:\/([^/?#]+))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (environmentBuildRecoveryFixture) {
+      const state = environmentBuildRecoveryFixture[1];
+      const query = environmentBuildRecoveryFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/environment-build-recovery-fixture?state=${state}`;
+      }
+      return `/(auth)/environment-build-recovery-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =

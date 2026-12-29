@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Dette kasserer det gemte snapshot af arbejdsområdet, som ikke kunne læses. Ikke-committede ændringer fra det arbejdsområde går tabt.",
       "startFreshDone": "Snapshot af arbejdsområdet fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne snapshottet af arbejdsområdet.",
-      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}"
+      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}",
+      "viewBuild": "Vis miljøbuild",
+      "buildTitle": "Miljøbuild",
+      "recoveryHint": "Sessioner i dette miljø starter kun fra dets snapshot. Send en besked for at prøve igen, når snapshotet er klar."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",

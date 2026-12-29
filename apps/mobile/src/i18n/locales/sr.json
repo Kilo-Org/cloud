@@ -2538,7 +2538,10 @@
       "startFreshMessageUnknown": "Ovim se odbacuje sačuvani snapshot radnog prostora, koji nije mogao da se pročita. Izmene iz tog radnog prostora koje nisu commit-ovane biće izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Uklanjanje snapshot-a radnog prostora nije uspelo.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "viewBuild": "Prikaži izgradnju okruženja",
+      "buildTitle": "Izgradnja okruženja",
+      "recoveryHint": "Sesije u ovom okruženju počinju samo od njegovog snimka. Pošalji poruku da pokušaš ponovo kada snimak bude spreman."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažuriran je {{displayCount}} fajl.",

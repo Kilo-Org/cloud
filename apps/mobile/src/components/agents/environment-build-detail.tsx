@@ -58,7 +58,7 @@ function failureToast(message: string, fallback: string): string {
 }
 
 type EnvironmentBuildDetailProps = {
-  environment: EnvironmentSummaryRow;
+  environment: Pick<EnvironmentSummaryRow, 'id' | 'name'>;
   status: EnvironmentBuildStatusRow | undefined;
   buildStatusFailed: boolean;
   organizationId: string | undefined;
@@ -69,6 +69,10 @@ type EnvironmentBuildDetailProps = {
    * choosing it, so only a press on the list row commits the environment.
    */
   onClose: () => void;
+  /** A sentence under the sheet header, when the caller supplies one. */
+  description?: string;
+  /** Renders the detail's own sheet header; false when the caller owns it. */
+  showHeader?: boolean;
 };
 
 /**
@@ -85,6 +89,8 @@ export function EnvironmentBuildDetail({
   onRetryBuildStatus,
   onBack,
   onClose,
+  description,
+  showHeader = true,
 }: Readonly<EnvironmentBuildDetailProps>) {
   const { t, i18n } = useTranslation();
   const trpc = useTRPC();
@@ -192,17 +198,22 @@ export function EnvironmentBuildDetail({
       {/* Same surface rule as the list view this replaces: no status-bar
           clearance on a content-sized sheet, and the sheet's card surface
           behind the header so header and body read as one. */}
-      <SheetHeader
-        title={environment.name}
-        onCancel={onBack}
-        cancelLabel={t('common.back')}
-        onDone={onClose}
-        doneDisabled={isSubmitting}
-        topInset="never"
-        underHandle
-        surfaceClassName="bg-card"
-      />
+      {showHeader ? (
+        <SheetHeader
+          title={environment.name}
+          onCancel={onBack}
+          cancelLabel={t('common.back')}
+          onDone={onClose}
+          doneDisabled={isSubmitting}
+          topInset="never"
+          underHandle
+          surfaceClassName="bg-card"
+        />
+      ) : null}
       <View className="gap-3 px-4 pb-4 pt-2">
+        {description === undefined ? null : (
+          <Text className="text-sm text-muted-foreground">{description}</Text>
+        )}
         {status === undefined ? (
           <BuildStatusPending failed={buildStatusFailed} onRetry={onRetryBuildStatus} />
         ) : (

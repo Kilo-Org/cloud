@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "viewBuild": "Buka ukwakhiwa kwemvelo",
+      "buildTitle": "Ukwakhiwa kwemvelo",
+      "recoveryHint": "Amaseshini kule mvelo aqala kuphela kusithombe sawo sesimo. Thumela umlayezo ukuze uzame futhi uma isithombe sesimo sesilungile."
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

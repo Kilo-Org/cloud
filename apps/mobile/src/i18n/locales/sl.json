@@ -2587,7 +2587,10 @@
       "startFreshMessageUnknown": "S tem zavržete shranjeni posnetek delovnega prostora, ki ga ni bilo mogoče prebrati. Neuveljavljene spremembe iz tega delovnega prostora bodo izgubljene.",
       "startFreshDone": "Posnetek delovnega prostora je odstranjen.",
       "couldNotRemoveSnapshot": "Posnetka delovnega prostora ni bilo mogoče odstraniti.",
-      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}"
+      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}",
+      "viewBuild": "Poglej gradnjo okolja",
+      "buildTitle": "Gradnja okolja",
+      "recoveryHint": "Seje v tem okolju se začnejo le iz njegovega posnetka. Pošlji sporočilo, da poskusiš znova, ko bo posnetek pripravljen."
     },
     "partRenderer": {
       "updatedFileCount_one": "Posodobljena je {{displayCount}} datoteka.",

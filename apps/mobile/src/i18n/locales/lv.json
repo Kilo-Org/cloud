@@ -2538,7 +2538,10 @@
       "startFreshMessageUnknown": "Tiks atmests saglabātais darbvietas momentuzņēmums, kuru neizdevās nolasīt. Nekomitētās izmaiņas no šīs darbvietas tiks zaudētas.",
       "startFreshDone": "Darbvietas momentuzņēmums noņemts.",
       "couldNotRemoveSnapshot": "Neizdevās noņemt darbvietas momentuzņēmumu.",
-      "snapshotCaptured": "Darbvietas momentuzņēmums uzņemts {{when}}"
+      "snapshotCaptured": "Darbvietas momentuzņēmums uzņemts {{when}}",
+      "viewBuild": "Skatīt vides būvējumu",
+      "buildTitle": "Vides būvējums",
+      "recoveryHint": "Sesijas šajā vidē sākas tikai no tās momentuzņēmuma. Nosūti ziņojumu, lai mēģinātu vēlreiz, kad momentuzņēmums būs gatavs."
     },
     "partRenderer": {
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",

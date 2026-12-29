@@ -122,6 +122,8 @@ import { useSessionManager } from '@/components/agents/session-provider';
 import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
 import { SessionStatusIndicator } from '@/components/agents/session-status-indicator';
 import { PreparationGroup } from '@/components/agents/preparation-group';
+import { EnvironmentBuildRecoveryAction } from '@/components/agents/environment-build-recovery-sheet';
+import { environmentBuildRecoveryOffered } from '@/lib/cloud-environments/environment-build-recovery';
 import {
   resolveSessionFooterRowItem,
   SEND_REASON_MAX_FONT_SCALE,
@@ -726,6 +728,11 @@ export function SessionDetailContent({
   // own row is available the scope is unresolved: the org-scoped reads wait for
   // it, and the create, restart, Continue and fork actions stay unavailable.
   const organizationId = sessionDataLoaded ? (fetchedData.organizationId ?? undefined) : undefined;
+  const environmentBuildRecoveryId = environmentBuildRecoveryOffered({
+    cloudStatus,
+    attempts: preparationAttempts,
+    environmentId: sessionDataLoaded ? fetchedData.environmentId : null,
+  });
 
   // Compute cost is part of the session's total wherever the screen paints one:
   // the header pill and the context sheet. One read serves both, and a session
@@ -3370,6 +3377,17 @@ export function SessionDetailContent({
           </Animated.View>
         ) : null}
 
+        {environmentBuildRecoveryId !== null && transcriptView === 'list' ? (
+          <View className="bg-background" style={sideInsetStyle}>
+            <View className="px-4 py-2">
+              <EnvironmentBuildRecoveryAction
+                environmentId={environmentBuildRecoveryId}
+                organizationId={organizationId}
+              />
+            </View>
+          </View>
+        ) : null}
+
         {/* The blocking cards sit beside the side insets the transcript and
             the composer clear. */}
         <View className="shrink" style={sideInsetStyle}>
@@ -3631,8 +3649,14 @@ export function SessionDetailContent({
       if (transcriptView === 'status' && statusIndicator !== null) {
         return (
           <CenteredState>
-            <View className="items-center px-4">
+            <View className="items-center gap-3 px-4">
               <SessionStatusIndicator indicator={statusIndicator} />
+              {environmentBuildRecoveryId !== null ? (
+                <EnvironmentBuildRecoveryAction
+                  environmentId={environmentBuildRecoveryId}
+                  organizationId={organizationId}
+                />
+              ) : null}
             </View>
           </CenteredState>
         );

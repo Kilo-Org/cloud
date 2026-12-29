@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Wannan zai watsar da snapshot na wurin aiki da aka adana, wanda ba a iya karanta shi ba. Canje-canjen da ba a commit ba daga wannan wurin aiki za su ɓace.",
       "startFreshDone": "An cire snapshot na wurin aiki.",
       "couldNotRemoveSnapshot": "An kasa cire snapshot na wurin aiki.",
-      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}"
+      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}",
+      "viewBuild": "Duba ginin muhalli",
+      "buildTitle": "Ginin muhalli",
+      "recoveryHint": "Zamanni a cikin wannan muhalli suna farawa ne kawai daga hoton ajiyarsa. Aika saƙo don sake gwadawa da zarar hoton ajiyar ya shirya."
     },
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",

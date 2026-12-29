@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Tani waxay tuuraysaa snapshot-ka goobta shaqada ee la kaydiyay, kaas oo aan la akhrin karin. Isbeddellada aan la commit-gareyn ee goobtaas shaqo way lumayaan.",
       "startFreshDone": "Snapshot-ka goobta shaqada waa la saaray.",
       "couldNotRemoveSnapshot": "Snapshot-ka goobta shaqada lama saari karin.",
-      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}"
+      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}",
+      "viewBuild": "Eeg nooca deegaanka ee la dhisay",
+      "buildTitle": "Nooca deegaanka ee la dhisay",
+      "recoveryHint": "Kalfadhiyada deegaankan waxay ka bilaabmaan oo keliya snapshot-ka deegaanka. Dir farriin si aad dib u isku daydo marka snapshot-ku diyaar noqdo."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",

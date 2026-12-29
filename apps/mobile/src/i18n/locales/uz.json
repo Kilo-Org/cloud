@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Bu o‘qib bo‘lmagan saqlangan ish maydoni snapshotini o‘chirib tashlaydi. Ushbu ish maydonidagi commit qilinmagan o‘zgarishlar yo‘qoladi.",
       "startFreshDone": "Ish maydoni snapshoti o‘chirildi.",
       "couldNotRemoveSnapshot": "Ish maydoni snapshotini o‘chirib bo‘lmadi.",
-      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}"
+      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}",
+      "viewBuild": "Muhit buildini ko'rish",
+      "buildTitle": "Muhit buildi",
+      "recoveryHint": "Bu muhitdagi sessiyalar faqat uning snapshotidan boshlanadi. Snapshot tayyor bo'lgach, qayta urinish uchun xabar yuboring."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",

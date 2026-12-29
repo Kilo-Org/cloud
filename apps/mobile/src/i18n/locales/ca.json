@@ -2538,7 +2538,10 @@
       "startFreshMessageUnknown": "Això descarta la instantània desada de l'espai de treball, que no s'ha pogut llegir. Es perdran els canvis no confirmats d'aquest espai de treball.",
       "startFreshDone": "S'ha eliminat la instantània de l'espai de treball.",
       "couldNotRemoveSnapshot": "No s'ha pogut eliminar la instantània de l'espai de treball.",
-      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}"
+      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}",
+      "viewBuild": "Mostra la compilació de l'entorn",
+      "buildTitle": "Compilació de l'entorn",
+      "recoveryHint": "Les sessions d'aquest entorn només s'inicien a partir de la seva instantània. Envia un missatge per tornar-ho a provar quan la instantània estigui llesta."
     },
     "partRenderer": {
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",

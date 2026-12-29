@@ -194,6 +194,9 @@ vi.mock('@/components/todos/session-todo-link', () => ({
 vi.mock('@/components/agents/message-text-select-sheet', () => ({
   MessageTextSelectSheet: 'MessageTextSelectSheet',
 }));
+vi.mock('@/components/agents/environment-build-recovery-sheet', () => ({
+  EnvironmentBuildRecoveryAction: 'EnvironmentBuildRecoveryAction',
+}));
 // The root container ref `session-detail-content` reads for navigation
 // readiness. expo-router exposes it as one module-level singleton, so the mock
 // hands back the same object on every render; these screens render with the

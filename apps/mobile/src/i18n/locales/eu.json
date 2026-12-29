@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Honek gordetako lan-eremuaren snapshot-a baztertzen du, ezin izan baita irakurri. Lan-eremu horretako commit egin gabeko aldaketak galdu egingo dira.",
       "startFreshDone": "Lan-eremuaren snapshot-a kendu da.",
       "couldNotRemoveSnapshot": "Ezin izan da lan-eremuaren snapshot-a kendu.",
-      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}"
+      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}",
+      "viewBuild": "Ikusi ingurunearen builda",
+      "buildTitle": "Ingurunearen builda",
+      "recoveryHint": "Ingurune honetako saioak bere snapshot-etik soilik abiatzen dira. Bidali mezu bat berriro saiatzeko snapshot-a prest dagoenean."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",

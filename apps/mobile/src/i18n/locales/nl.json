@@ -1927,7 +1927,10 @@
       "startFreshMessageUnknown": "Hiermee wordt de opgeslagen werkruimte-snapshot verwijderd, die niet kon worden gelezen. Niet-gecommitte wijzigingen uit die werkruimte gaan verloren.",
       "startFreshDone": "Werkruimte-snapshot verwijderd.",
       "couldNotRemoveSnapshot": "Kan de werkruimte-snapshot niet verwijderen.",
-      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}",
+      "viewBuild": "Build van omgeving bekijken",
+      "buildTitle": "Build van omgeving",
+      "recoveryHint": "Sessies in deze omgeving starten alleen vanuit de snapshot. Stuur een bericht om het opnieuw te proberen zodra de snapshot gereed is."
     },
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",

@@ -2685,7 +2685,10 @@
       "startFreshMessageUnknown": "Bydd hyn yn dileu ciplun y gweithle a gadwyd, nad oedd modd ei ddarllen. Bydd newidiadau heb eu cyflwyno yn y gweithle hwnnw'n cael eu colli.",
       "startFreshDone": "Tynnwyd ciplun y gweithle.",
       "couldNotRemoveSnapshot": "Methu tynnu ciplun y gweithle.",
-      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}"
+      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}",
+      "viewBuild": "Gweld adeiladwaith yr amgylchedd",
+      "buildTitle": "Adeiladwaith yr amgylchedd",
+      "recoveryHint": "Mae sesiynau yn yr amgylchedd hwn yn dechrau o'i giplun yn unig. Anfonwch neges i geisio eto pan fydd y ciplun yn barod."
     },
     "partRenderer": {
       "updatedFileCount_one": "Diweddarwyd {{displayCount}} ffeil.",

@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Isto descarta o snapshot gardado do espazo de traballo, que non se puido ler. Perderanse os cambios sen confirmar dese espazo de traballo.",
       "startFreshDone": "Eliminouse o snapshot do espazo de traballo.",
       "couldNotRemoveSnapshot": "Non se puido eliminar o snapshot do espazo de traballo.",
-      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}",
+      "viewBuild": "Ver a compilación do contorno",
+      "buildTitle": "Compilación do contorno",
+      "recoveryHint": "As sesións neste contorno só comezan desde a súa instantánea. Envía unha mensaxe para tentalo de novo cando a instantánea estea lista."
     },
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",

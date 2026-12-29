@@ -2636,7 +2636,10 @@
       "startFreshMessageUnknown": "Scriosann sé seo an snapshot sábháilte den spás oibre, nárbh fhéidir a léamh. Caillfear athruithe neamhthiomnaithe ón spás oibre sin.",
       "startFreshDone": "Baineadh snapshot an spáis oibre.",
       "couldNotRemoveSnapshot": "Níorbh fhéidir snapshot an spáis oibre a bhaint.",
-      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}"
+      "snapshotCaptured": "Gabhadh snapshot an spáis oibre {{when}}",
+      "viewBuild": "Féach ar thógáil na timpeallachta",
+      "buildTitle": "Tógáil na timpeallachta",
+      "recoveryHint": "Ní thosaíonn seisiúin sa timpeallacht seo ach óna seatheadamh. Seol teachtaireacht chun triail eile a bhaint as nuair a bheidh an seatheadamh réidh."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nuashonraíodh {{displayCount}} chomhad.",

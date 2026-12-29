@@ -1905,7 +1905,10 @@
       "startFreshMessageUnknown": "読み取れなかった保存済みのワークスペースのスナップショットを破棄します。そのワークスペースのコミットされていない変更は失われます。",
       "startFreshDone": "ワークスペースのスナップショットを削除しました。",
       "couldNotRemoveSnapshot": "ワークスペースのスナップショットを削除できませんでした。",
-      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得"
+      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得",
+      "viewBuild": "環境ビルドを表示",
+      "buildTitle": "環境ビルド",
+      "recoveryHint": "この環境のセッションは、このスナップショットからのみ開始されます。スナップショットの準備ができたら、メッセージを送信して再試行してください。"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",

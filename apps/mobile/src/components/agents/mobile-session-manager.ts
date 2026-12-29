@@ -117,6 +117,7 @@ function toFetchedSessionData(
     cloudAgentSessionId,
     title: sessionResult.title,
     organizationId: parseOrganizationScope(sessionResult.organization_id) ?? null,
+    environmentId: rs?.environmentId ?? null,
     profileId: sessionResult.profile_id ?? rs?.profileId ?? null,
     gitUrl: sessionResult.git_url,
     gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,

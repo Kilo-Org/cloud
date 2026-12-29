@@ -1842,7 +1842,10 @@
       "startFreshMessageUnknown": "Cette action supprime le snapshot enregistré de l'espace de travail, qui n'a pas pu être lu. Les modifications non commitées de cet espace de travail seront perdues.",
       "startFreshDone": "Snapshot de l'espace de travail supprimé.",
       "couldNotRemoveSnapshot": "Impossible de supprimer le snapshot de l'espace de travail.",
-      "snapshotCaptured": "Snapshot de l'espace de travail capturé {{when}}"
+      "snapshotCaptured": "Snapshot de l'espace de travail capturé {{when}}",
+      "viewBuild": "Voir le build de l'environnement",
+      "buildTitle": "Build de l'environnement",
+      "recoveryHint": "Les sessions de cet environnement démarrent uniquement à partir de son instantané. Envoyez un message pour réessayer une fois l'instantané prêt."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fichier mis à jour",

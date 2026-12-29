@@ -2489,7 +2489,10 @@
       "startFreshMessageUnknown": "Kun sanaapshotii bakka hojii olkaa'ame, kan dubbifamuu hin dandeenye, ni balleessa. Jijjiiramoonni bakka hojii sanaa kan hin galmeeffamne ni badu.",
       "startFreshDone": "Sanaapshotiin bakka hojii haqameera.",
       "couldNotRemoveSnapshot": "Sanaapshotii bakka hojii haquu hin dandeenye.",
-      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera"
+      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera",
+      "viewBuild": "Ijaarsa naannoo ilaali",
+      "buildTitle": "Ijaarsa naannoo",
+      "recoveryHint": "Turtiiwwan naannoo kana keessa jiran suuraa isaa irraa qofa jalqabu. Suuraan yeroo qophaa'e ergaa ergiitii deebi'ii yaali."
     },
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",

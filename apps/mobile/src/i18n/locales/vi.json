@@ -1927,7 +1927,10 @@
       "startFreshMessageUnknown": "Thao tác này sẽ loại bỏ snapshot không gian làm việc đã lưu, vốn không thể đọc được. Các thay đổi chưa commit trong không gian làm việc đó sẽ bị mất.",
       "startFreshDone": "Đã xóa snapshot không gian làm việc.",
       "couldNotRemoveSnapshot": "Không thể xóa snapshot không gian làm việc.",
-      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}"
+      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}",
+      "viewBuild": "Xem bản dựng môi trường",
+      "buildTitle": "Bản dựng môi trường",
+      "recoveryHint": "Các phiên trong môi trường này chỉ bắt đầu từ bản chụp của môi trường. Gửi tin nhắn để thử lại khi bản chụp sẵn sàng."
     },
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",

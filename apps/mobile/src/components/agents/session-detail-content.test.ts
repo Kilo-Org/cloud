@@ -456,6 +456,9 @@ vi.mock('@/components/agents/session-tasks-indicator', () => ({
   SessionTasksChip: 'SessionTasksChip',
   SessionTasksRow: 'SessionTasksRow',
 }));
+vi.mock('@/components/agents/environment-build-recovery-sheet', () => ({
+  EnvironmentBuildRecoveryAction: 'EnvironmentBuildRecoveryAction',
+}));
 vi.mock('@/components/agents/session-status-indicator', () => ({
   SessionStatusIndicator: 'SessionStatusIndicator',
 }));

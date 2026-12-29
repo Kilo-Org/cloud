@@ -53,6 +53,31 @@ it('skips deleted and deleting accounts but still normalizes other blocked users
   expect(await countMissingNormalizedEmails()).toBe(0);
 });
 
+it('rewrites a legacy U-label normalized email to its canonical A-label form', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user@bücher.example.com',
+    normalized_email: 'user@bücher.example.com',
+  });
+  expect(await countMissingNormalizedEmails()).toBe(1);
+
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
+
+  expect((await selectUser(user.id)).normalized_email).toBe('user@xn--bcher-kva.example.com');
+  expect(await countMissingNormalizedEmails()).toBe(0);
+});
+
+it('rewrites a legacy lowercased Greek domain from the original address casing', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user@ΟΣ.example.com',
+    normalized_email: 'user@οσ.example.com',
+  });
+
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
+
+  expect((await selectUser(user.id)).normalized_email).toBe('user@xn--0xai.example.com');
+  expect(await countMissingNormalizedEmails()).toBe(0);
+});
+
 it('does not write the old email onto a row soft-deleted after the select', async () => {
   const user = await insertTestUser({
     google_user_email: 'someone@example.com',

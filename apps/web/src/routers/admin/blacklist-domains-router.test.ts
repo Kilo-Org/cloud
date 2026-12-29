@@ -309,6 +309,20 @@ describe('computeBlacklistStats', () => {
     expect(stats.totalBlockedUsers).toBe(9);
   });
 
+  it('matches IDN blacklist entries and email hosts across domain spellings', () => {
+    const stats = computeBlacklistStats(
+      ['bücher.example.com'],
+      [
+        { email_host: 'mail.xn--bcher-kva.example.com', has_local_part: true, count: 3 },
+        { email_host: 'mail.bücher.example.com', has_local_part: true, count: 2 },
+        { email_host: 'example.com', has_local_part: true, count: 10 },
+      ]
+    );
+
+    expect(stats.domains).toEqual([{ domain: 'bücher.example.com', blockedCount: 5 }]);
+    expect(stats.totalBlockedUsers).toBe(5);
+  });
+
   it('orders result by blockedCount descending', () => {
     const stats = computeBlacklistStats(
       ['first.com', 'second.com', 'third.com'],

@@ -20,6 +20,11 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('münchen.de')).toBe(normalizeSsoDomain(punycode));
   });
 
+  it('applies UTS #46 case folding before lowercasing a trailing capital sigma', () => {
+    expect(normalizeSsoDomain('example.ΟΣ')).toBe('example.xn--0xai');
+    expect(normalizeSsoDomain('example.ος')).toBe('example.xn--0xag');
+  });
+
   it('rejects malformed Punycode labels', () => {
     expect(normalizeSsoDomain('xn--a.com')).toBeNull();
     expect(normalizeSsoDomain('xn--9999999999.com')).toBeNull();

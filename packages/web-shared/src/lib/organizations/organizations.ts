@@ -64,9 +64,10 @@ import { and, asc, eq, inArray, isNull, gt, or } from 'drizzle-orm';
 import { TRIAL_DURATION_DAYS } from '@kilocode/web-shared/lib/constants';
 import { randomUUID, createHash } from 'crypto';
 import {
-  getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizeEmail,
+  normalizeEmailVariants,
+  rawEmailSpellings,
 } from '@kilocode/web-shared/lib/email-address';
 import { AUTHORITY_HOLD_CHUNK_SIZE, isGmailEmailDomain } from '@kilocode/uts-contracts';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
@@ -878,8 +879,8 @@ export async function hasPendingWorkosRestorationInvite(
 
   const targetNormalized = [
     ...new Set([
-      normalizeEmail(user.email),
-      ...(user.normalizedEmail ? [user.normalizedEmail] : []),
+      ...normalizeEmailVariants(user.email),
+      ...(user.normalizedEmail ? normalizeEmailVariants(user.normalizedEmail) : []),
     ]),
   ];
   const isGmail = isGmailEmailDomain(userDomain);
@@ -1559,7 +1560,8 @@ function invitationAddressesAccount(
 ): boolean {
   return (
     isSameInvitationAddress(invitationEmail, account.email) ||
-    account.normalizedEmail === normalizeEmail(invitationEmail)
+    (account.normalizedEmail !== null &&
+      normalizeEmail(account.normalizedEmail) === normalizeEmail(invitationEmail))
   );
 }
 
@@ -1589,9 +1591,9 @@ async function organizationMembersMatchingEmail(
       and(
         eq(organization_memberships.organization_id, organizationId),
         or(
-          eq(kilocode_users.normalized_email, normalizeEmail(email)),
+          inArray(kilocode_users.normalized_email, normalizeEmailVariants(email)),
           isNull(kilocode_users.normalized_email),
-          sql`lower(${kilocode_users.google_user_email}) = ${getDeliveredEmailAddress(email)}`
+          inArray(sql`lower(${kilocode_users.google_user_email})`, rawEmailSpellings(email))
         )
       )
     );

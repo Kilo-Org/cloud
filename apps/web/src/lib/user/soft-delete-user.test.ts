@@ -203,7 +203,10 @@ import {
   linkAuthProviderToUser,
 } from '@/lib/user';
 import type * as impactReferral from '@/lib/impact/referral';
-import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import {
+  deletionTombstoneHashesForEmail,
+  hashNormalizedEmailForDeletionTombstone,
+} from '@/lib/impact/referral';
 import { prepareOpenAiIdentityHasher } from './blocked-openai-identities';
 import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
 import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
@@ -3120,6 +3123,26 @@ describe('User', () => {
       expect(await db.select().from(deleted_user_email_tombstones)).toEqual([tombstone]);
     });
 
+    it('tombstones an IDN address so either domain spelling finds it', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'user@xn--bcher-kva.example.com',
+        normalized_email: 'user@bücher.example.com',
+      });
+
+      await softDeleteUser(user.id);
+
+      const rows = await db
+        .select({ hash: deleted_user_email_tombstones.normalized_email_hash })
+        .from(deleted_user_email_tombstones)
+        .where(
+          inArray(
+            deleted_user_email_tombstones.normalized_email_hash,
+            deletionTombstoneHashesForEmail('user@xn--bcher-kva.example.com')
+          )
+        );
+      expect(rows).toHaveLength(1);
+    });
+
     it('deletes auth providers and their stored and staged import proof', async () => {
       const user = await insertTestUser();
       const proof = {
@@ -3917,6 +3940,75 @@ describe('User', () => {
         .map(row => row.invitation_id)
         .sort();
       expect(remainingOutboxInvitationIds).toEqual([nearMissExample.id, nearMissGmail.id].sort());
+    });
+
+    it('deletes invitations and outbox rows for IDN address spellings', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'User@xn--bcher-kva.example.com',
+        normalized_email: 'user@bücher.example.com',
+      });
+      const other = await insertTestUser();
+      const orgId = randomUUID();
+      await db.insert(organizations).values({
+        id: orgId,
+        name: 'IDN Org',
+        stripe_customer_id: `stripe-org-${orgId}`,
+        plan: 'teams',
+      });
+      const futureDate = new Date(Date.now() + 1000 * 60 * 60 * 24).toISOString();
+      const invite = async (email: string, token: string) => {
+        const [row] = await db
+          .insert(organization_invitations)
+          .values({
+            organization_id: orgId,
+            email,
+            role: 'member',
+            invited_by: other.id,
+            token,
+            expires_at: futureDate,
+          })
+          .returning();
+        return row;
+      };
+      const uLabelAlias = await invite('User+invite@bücher.example.com', 'idn-token-u');
+      const aLabelAlias = await invite('user+invite@xn--bcher-kva.example.com', 'idn-token-a');
+      const nearMiss = await invite('not-user@example.com', 'idn-token-near-miss');
+
+      const payload = (invitationId: string, to: string) => ({
+        invitationId,
+        to,
+        organizationName: 'IDN Org',
+        inviterName: 'Inviter',
+        acceptInviteUrl: 'https://example.com/accept',
+      });
+      await db.insert(external_side_effect_outbox).values([
+        {
+          invitation_id: uLabelAlias.id,
+          payload: payload(uLabelAlias.id, uLabelAlias.email),
+          status: 'delivered',
+        },
+        {
+          invitation_id: aLabelAlias.id,
+          payload: payload(aLabelAlias.id, aLabelAlias.email),
+          status: 'pending',
+        },
+        {
+          invitation_id: nearMiss.id,
+          payload: payload(nearMiss.id, nearMiss.email),
+          status: 'failed',
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const remainingInvitations = await db
+        .select({ id: organization_invitations.id })
+        .from(organization_invitations);
+      expect(remainingInvitations.map(row => row.id)).toEqual([nearMiss.id]);
+      const remainingOutbox = await db
+        .select({ invitation_id: external_side_effect_outbox.invitation_id })
+        .from(external_side_effect_outbox);
+      expect(remainingOutbox.map(row => row.invitation_id)).toEqual([nearMiss.id]);
     });
 
     it("deletes the user's partitioned webhook events, which no foreign key cascades into", async () => {

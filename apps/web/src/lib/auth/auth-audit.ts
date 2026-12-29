@@ -17,7 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail, normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { networkIdentity } from '@kilocode/worker-utils/client-geo';
@@ -175,6 +175,22 @@ function networkHash(secret: string, network: string): string {
 export async function authAuditEmailHash(email: string): Promise<string | null> {
   const secret = await readAuditHashSecret();
   return secret === null ? null : keyedHash(secret, `${EMAIL_HASH_DOMAIN}${normalizeEmail(email)}`);
+}
+
+/**
+ * Every keyed hash a stored audit row for this address may carry, including spellings written
+ * before canonical IDN domains. Empty when the signer is unavailable.
+ */
+export async function authAuditEmailHashes(email: string): Promise<string[]> {
+  const secret = await readAuditHashSecret();
+  if (secret === null) return [];
+  return [
+    ...new Set(
+      normalizeEmailVariants(email).map(variant =>
+        keyedHash(secret, `${EMAIL_HASH_DOMAIN}${variant}`)
+      )
+    ),
+  ];
 }
 
 /**

@@ -2,6 +2,7 @@ import 'server-only';
 
 import { createHash } from 'crypto';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeEmailVariants } from '@kilocode/web-shared/lib/email-address';
 import {
   buildImpactAdvocateRegisterParticipantPayload,
   extractAdvocateReferralCodeFromUpsertResponse,
@@ -96,6 +97,15 @@ function isImpactAdvocateRegisterParticipantPayload(
 
 export function hashNormalizedEmailForDeletionTombstone(normalizedEmail: string): string {
   return createHash('sha256').update(normalizedEmail.trim().toLowerCase(), 'utf8').digest('hex');
+}
+
+/** Hashes for every spelling a deleted address may have been stored under. */
+export function deletionTombstoneHashesForEmail(email: string): string[] {
+  return [
+    ...new Set(
+      [email, ...normalizeEmailVariants(email)].map(hashNormalizedEmailForDeletionTombstone)
+    ),
+  ];
 }
 
 export async function recordImpactAffiliateTouch(params: {

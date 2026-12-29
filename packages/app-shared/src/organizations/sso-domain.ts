@@ -117,15 +117,22 @@ function isValidPunycodeLabel(label: string): boolean {
  * a bare domain (e.g. "acme.com"), and "https://acme.com" is rejected.
  */
 export function normalizeSsoDomain(domain: string): string | null {
-  const lowered = domain.trim().toLowerCase();
+  const trimmed = domain.trim();
+  const lowered = trimmed.toLowerCase();
   if (!isValidDomain(lowered)) return null;
   if (ASCII_SSO_DOMAIN.test(lowered) && !lowered.includes('xn--')) return lowered;
 
   let hostname: string;
   try {
-    hostname = new URL(`https://${lowered}`).hostname.toLowerCase();
+    // Parse the original casing so UTS #46 applies its own case folding: JavaScript
+    // lowercasing turns a trailing capital sigma into final sigma before the URL parser sees it.
+    hostname = new URL(`https://${trimmed}`).hostname.toLowerCase();
   } catch {
-    return null;
+    try {
+      hostname = new URL(`https://${lowered}`).hostname.toLowerCase();
+    } catch {
+      return null;
+    }
   }
   if (!isValidDomain(hostname)) return null;
   if (!hostname.split('.').every(isValidPunycodeLabel)) return null;

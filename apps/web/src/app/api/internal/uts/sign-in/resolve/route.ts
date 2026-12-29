@@ -68,7 +68,8 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
-  normalizeEmail,
+  normalizeEmailVariants,
+  rawEmailSpellings,
 } from '@kilocode/web-shared/lib/email-address';
 import {
   addSsoUserToOrganization,
@@ -186,8 +187,8 @@ const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
 
 function primaryMailboxIndex(email: string) {
   return or(
-    eq(sql`lower(${users.google_user_email})`, email),
-    eq(users.normalized_email, normalizeEmail(email))
+    inArray(sql`lower(${users.google_user_email})`, rawEmailSpellings(email)),
+    inArray(users.normalized_email, normalizeEmailVariants(email))
   );
 }
 

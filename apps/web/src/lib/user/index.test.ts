@@ -4359,6 +4359,23 @@ describe('User', () => {
       ).resolves.toEqual({ id: existing.id, google_user_email: email });
     });
 
+    it('resolves a legacy U-label normalized email from either IDN spelling', async () => {
+      const email = 'user@bücher.example.com';
+      const existing = await insertUserWithProviders(email, []);
+      await db
+        .update(kilocode_users)
+        .set({ normalized_email: email })
+        .where(eq(kilocode_users.id, existing.id));
+
+      await expect(
+        findUserIdentityByNormalizedEmail('user@xn--bcher-kva.example.com')
+      ).resolves.toEqual({ id: existing.id, google_user_email: email });
+      await expect(findUserIdentityByNormalizedEmail(email)).resolves.toEqual({
+        id: existing.id,
+        google_user_email: email,
+      });
+    });
+
     it('refuses a conflicting signup at the fresh pre-Bouncer fence without creating a Stripe customer', async () => {
       const email = 'signup-conflict-after-preflight@example.com';
       const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);

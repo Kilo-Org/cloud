@@ -288,7 +288,7 @@ import { revokeOpenSupportGrants } from '@/lib/admin/support-access-revocation';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { recordSignInMethodChange } from '@/lib/auth/sign-in-method-change';
 import {
-  authAuditEmailHash,
+  authAuditEmailHashes,
   authAuditRequestFromCurrentRequest,
   recordAuthEvent,
 } from '@/lib/auth/auth-audit';
@@ -311,6 +311,8 @@ import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
   normalizeEmail,
+  normalizeEmailVariants,
+  rawEmailSpellings,
 } from '@kilocode/web-shared/lib/email-address';
 import { NORMALIZED_EMAIL_CODE_PURPOSES } from '@kilocode/web-shared/lib/auth/email-code-policy';
 import {
@@ -771,7 +773,7 @@ export async function findUserBySignInCodeEmail(email: string): Promise<User | u
   const [caseVariant] = await db
     .select()
     .from(kilocode_users)
-    .where(eq(sql`lower(${kilocode_users.google_user_email})`, deliveredEmail))
+    .where(inArray(sql`lower(${kilocode_users.google_user_email})`, rawEmailSpellings(email)))
     .orderBy(kilocode_users.created_at, kilocode_users.id)
     .limit(1);
   return caseVariant;
@@ -2303,16 +2305,18 @@ const normalizeEmailTrimChars =
 function buildNormalizedEmailTargets(emails: readonly (string | null | undefined)[]) {
   const addresses = new Set<string>();
   for (const email of emails) {
-    if (typeof email === 'string') addresses.add(normalizeEmail(email));
+    if (typeof email === 'string') {
+      for (const variant of normalizeEmailVariants(email)) addresses.add(variant);
+    }
   }
   return [...addresses];
 }
 
 /**
- * The SQL equivalent of `normalizeEmail`. Account erasure compares against it
- * in the DELETE predicates themselves, so rows committed before the delete
- * statement are matched at delete-statement time instead of against an earlier
- * snapshot of candidate ids.
+ * The SQL counterpart of the ASCII/legacy `normalizeEmail` rules. Account
+ * erasure compares it against every canonical and legacy address spelling, so
+ * rows committed before the delete statement are matched at delete-statement
+ * time instead of against an earlier snapshot of candidate ids.
  */
 function normalizedEmailSql(address: SQLWrapper): SQL {
   const trimmed = sql`lower(btrim(${address}, ${normalizeEmailTrimChars}))`;
@@ -2739,7 +2743,11 @@ export async function anonymizeCloudUserData(
       )
     );
   await tx.delete(referral_codes).where(eq(referral_codes.kilo_user_id, userId));
-  await tx.delete(magic_link_tokens).where(eq(magic_link_tokens.email, originalEmail));
+  await tx
+    .delete(magic_link_tokens)
+    .where(
+      inArray(sql<string>`lower(${magic_link_tokens.email})`, rawEmailSpellings(originalEmail))
+    );
   // Sign-in method change and data export download codes are stored under the
   // normalized address. Only those purposes go: another account can own a
   // different address with the same normalized form.
@@ -2747,7 +2755,7 @@ export async function anonymizeCloudUserData(
     .delete(magic_link_tokens)
     .where(
       and(
-        eq(magic_link_tokens.email, normalizeEmail(originalEmail)),
+        inArray(magic_link_tokens.email, normalizeEmailVariants(originalEmail)),
         inArray(magic_link_tokens.purpose, [...NORMALIZED_EMAIL_CODE_PURPOSES])
       )
     );
@@ -3620,10 +3628,10 @@ export async function anonymizeCloudUserData(
       (
         await Promise.all(
           [originalEmail, ...providerEmails.map(row => row.email)].map(email =>
-            authAuditEmailHash(email)
+            authAuditEmailHashes(email)
           )
         )
-      ).flatMap(hash => hash ?? [])
+      ).flat()
     ),
   ];
   if (emailHashes.length > 0) {
@@ -3990,7 +3998,6 @@ const emailAccountCandidateColumns = {
 };
 
 async function getEmailAccountCandidates(email: string) {
-  const lowerEmail = email.toLowerCase().trim();
   // Keep the legacy null-column fallback used by findUserByNormalizedEmail,
   // but always resolve it alongside the exact linked-provider source. Looking
   // at two candidates from each source is enough to identify ambiguity.
@@ -3998,7 +4005,7 @@ async function getEmailAccountCandidates(email: string) {
     db
       .selectDistinct({ kilo_user_id: user_auth_provider.kilo_user_id })
       .from(user_auth_provider)
-      .where(eq(sql`lower(${user_auth_provider.email})`, lowerEmail))
+      .where(inArray(sql`lower(${user_auth_provider.email})`, rawEmailSpellings(email)))
       .limit(2),
     db
       .select(emailAccountCandidateColumns)
@@ -4022,14 +4029,16 @@ export async function getCrossAccountEmailConflicts(
   const uniqueEmails = [...new Set(emails)];
   if (uniqueEmails.length === 0) return new Map();
 
-  const lowerEmails = [...new Set(uniqueEmails.map(email => email.toLowerCase().trim()))];
+  const linkedProviderEmails = [
+    ...new Set(uniqueEmails.flatMap(email => rawEmailSpellings(email))),
+  ];
   const [linkedProviderMatches, primaryEmailMatches] = await Promise.all([
     database
       .select({ email: user_auth_provider.email })
       .from(user_auth_provider)
       .where(
         and(
-          inArray(sql`lower(${user_auth_provider.email})`, lowerEmails),
+          inArray(sql`lower(${user_auth_provider.email})`, linkedProviderEmails),
           ne(user_auth_provider.kilo_user_id, currentUserId)
         )
       ),
@@ -4044,14 +4053,14 @@ export async function getCrossAccountEmailConflicts(
 
   return new Map(
     uniqueEmails.map(email => {
-      const lowerEmail = email.toLowerCase().trim();
+      const rawEmails = rawEmailSpellings(email);
       const normalizedEmail = normalizeEmail(email);
       const hasConflict =
-        linkedProviderMatches.some(match => match.email.toLowerCase() === lowerEmail) ||
+        linkedProviderMatches.some(match => rawEmails.includes(match.email.toLowerCase())) ||
         primaryEmailMatches.some(match =>
           match.normalizedEmail
-            ? match.normalizedEmail === normalizedEmail
-            : match.primaryEmail.toLowerCase() === lowerEmail
+            ? normalizeEmail(match.normalizedEmail) === normalizedEmail
+            : rawEmails.includes(match.primaryEmail.toLowerCase())
         );
       return [email, hasConflict];
     })

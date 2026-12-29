@@ -8,6 +8,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
 import { and, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { emailHostSql, hasLocalPartSql } from '@/lib/abuse/blacklist-domain-stats';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import {
   ACCOUNT_BLOCK_BATCH_SIZE,
   blockUsersAndCloseSockets,
@@ -35,7 +36,7 @@ export function emailDomainMatchesBlacklist(
   domain: string,
   blacklistedDomains: ReadonlySet<string>
 ): boolean {
-  const labels = domain.toLowerCase().split('.');
+  const labels = canonicalizeEmailDomain(domain).split('.');
   for (let i = 0; i < labels.length; i++) {
     if (blacklistedDomains.has(labels.slice(i).join('.'))) return true;
   }
@@ -59,7 +60,9 @@ export async function findBlacklistedEmailHosts(
   domains: string[],
   fromDb: Pick<typeof db, 'select'> = db
 ): Promise<BlacklistedEmailHost[]> {
-  const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
+  const blacklist = new Set(
+    domains.map(domain => canonicalizeEmailDomain(domain.trim())).filter(Boolean)
+  );
   if (blacklist.size === 0) return [];
 
   const rows = await fromDb

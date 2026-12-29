@@ -498,12 +498,10 @@ describe('email domain blacklist lookups', () => {
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, 'dev@Mail.Example.com')).toBe(true);
-    expect(lookups).toEqual([
-      {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
-        domains: ['mail.example.com', 'example.com', 'com'],
-      },
-    ]);
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining(['mail.example.com', 'example.com', 'com'])
+    );
   });
 
   it('admits an address whose suffixes are not listed', async () => {
@@ -528,21 +526,60 @@ describe('email domain blacklist lookups', () => {
     const cache = createEmailDomainBlacklistCache();
 
     expect(await cache.isBlacklisted(db, 'dev@mail.BÜCHER.example.com')).toBe(true);
-    expect(lookups).toEqual([
-      {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3, $4, $5, $6)',
-        domains: [
-          'mail.xn--bcher-kva.example.com',
-          'xn--bcher-kva.example.com',
-          'example.com',
-          'com',
-          'mail.bücher.example.com',
-          'bücher.example.com',
-        ],
-      },
-    ]);
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining([
+        'mail.xn--bcher-kva.example.com',
+        'xn--bcher-kva.example.com',
+        'example.com',
+        'com',
+        'mail.bücher.example.com',
+        'bücher.example.com',
+      ])
+    );
     expect(await cache.isBlacklisted(db, 'other@mail.xn--bcher-kva.example.com')).toBe(true);
     expect(lookups).toHaveLength(1);
+  });
+
+  it('matches a legacy U-label row from an A-label lookup in either order', async () => {
+    const { db } = blacklistDb(['bücher.example.com']);
+    const first = createEmailDomainBlacklistCache();
+    expect(await first.isBlacklisted(db, 'dev@mail.xn--bcher-kva.example.com')).toBe(true);
+
+    const second = createEmailDomainBlacklistCache();
+    expect(await second.isBlacklisted(db, 'dev@mail.bücher.example.com')).toBe(true);
+    expect(await second.isBlacklisted(db, 'dev@mail.xn--bcher-kva.example.com')).toBe(true);
+  });
+
+  it('matches an A-label row from an uppercase U-label with a trailing capital sigma', async () => {
+    const { db } = blacklistDb(['xn--0xai.example.com']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, 'dev@ΟΣ.example.com')).toBe(true);
+    expect(await cache.isBlacklisted(db, 'dev@xn--0xai.example.com')).toBe(true);
+  });
+
+  it('matches a stored fullwidth row from an ASCII lookup and a compatibility lookup', async () => {
+    const { db, lookups } = blacklistDb(['ｅｘａｍｐｌｅ.com']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, 'dev@example.com')).toBe(true);
+    expect(await cache.isBlacklisted(db, 'dev@ｅｘａｍｐｌｅ.com')).toBe(true);
+    expect(lookups).toHaveLength(2);
+  });
+
+  it('matches stored fullwidth IDN spellings from canonical lookups', async () => {
+    const { db } = blacklistDb(['ｂüｃｈｅｒ.example.com']);
+    const cache = createEmailDomainBlacklistCache();
+
+    expect(await cache.isBlacklisted(db, 'dev@mail.xn--bcher-kva.example.com')).toBe(true);
+  });
+
+  it('returns the queried domain when a stored legacy spelling matches', async () => {
+    const { db } = blacklistDb(['bücher.example.com']);
+    expect(await findBlacklistedDomains(db, ['xn--bcher-kva.example.com', 'example.com'])).toEqual(
+      new Set(['xn--bcher-kva.example.com'])
+    );
   });
 
   it('finds which of several domains are listed in one lookup', async () => {
@@ -552,7 +589,9 @@ describe('email domain blacklist lookups', () => {
       new Set(['spam.com', 'junk.org'])
     );
     expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+    expect(lookups[0]?.domains).toEqual(
+      expect.arrayContaining(['spam.com', 'legit.org', 'junk.org'])
+    );
   });
 });
 

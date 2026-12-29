@@ -6,7 +6,10 @@ import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { randomBytes, randomInt, randomUUID, createHash, createHmac } from 'crypto';
-import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  rawEmailSpellings,
+} from '@kilocode/web-shared/lib/email-address';
 import { EMAIL_VERIFICATION_CODE_LENGTH } from '@kilocode/app-shared/auth';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -249,7 +252,9 @@ export async function verifyAndConsumeMagicLinkToken(
       .select({ web_session_pepper: kilocode_users.web_session_pepper })
       .from(kilocode_users)
       .for('update')
-      .where(eq(sql`lower(${kilocode_users.google_user_email})`, candidate.email.toLowerCase()))
+      .where(
+        inArray(sql`lower(${kilocode_users.google_user_email})`, rawEmailSpellings(candidate.email))
+      )
       .limit(1);
 
     const result = await tx

@@ -13,7 +13,11 @@ import {
   platform_bot_grants,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  getDeliveredEmailAddress,
+  normalizeEmailVariants,
+  rawEmailSpellings,
+} from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -317,13 +321,13 @@ export async function resetAccountToMagicLink(
     // `+tag`/Gmail-dot spellings of the same mailbox. Match the indexed
     // normalized-email expression directly, then preserve alias tokens owned
     // by a different account.
-    const normalizedAccountEmail = normalizeEmail(user.email);
+    const normalizedAccountEmails = normalizeEmailVariants(user.email);
     const matchingTokens = await tx
       .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
       .from(magic_link_tokens)
       .where(
         and(
-          eq(normalizedEmailSql(magic_link_tokens.email), normalizedAccountEmail),
+          inArray(normalizedEmailSql(magic_link_tokens.email), normalizedAccountEmails),
           isNull(magic_link_tokens.consumed_at)
         )
       );
@@ -336,11 +340,14 @@ export async function resetAccountToMagicLink(
     const ownedAliases = new Set<string>();
     if (aliases.size > 0) {
       const lowerUserEmail = sql<string>`lower(${kilocode_users.google_user_email})`;
+      const aliasSpellings = [...new Set([...aliases].flatMap(alias => rawEmailSpellings(alias)))];
       const otherUsers = await tx
         .select({ email: lowerUserEmail })
         .from(kilocode_users)
-        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, [...aliases])));
-      for (const { email } of otherUsers) ownedAliases.add(email);
+        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, aliasSpellings)));
+      for (const { email } of otherUsers) {
+        for (const spelling of rawEmailSpellings(email)) ownedAliases.add(spelling);
+      }
     }
     const retireHashes = matchingTokens
       .filter(row => !ownedAliases.has(row.email.toLowerCase()))

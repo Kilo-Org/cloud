@@ -13,9 +13,8 @@ import {
   UserDeletionStepKey,
 } from '@kilocode/db/schema-types';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
-import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { deletionTombstoneHashesForEmail } from '@/lib/impact/referral';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { catalogForVersion } from '@/lib/user/deletion-queue/deletion-catalog';
 import { USER_DELETION_CATALOG_VERSION } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 import {
@@ -290,8 +289,7 @@ export async function enqueueUserDeletionTargets(params: {
         if ((usersByEmail.get(item.email)?.length ?? 0) !== 0) continue;
         const writeHmac = requiredHmac(emailHmacs, item.email);
         completedHmacs.add(writeHmac);
-        tombstoneHashes.add(hashNormalizedEmailForDeletionTombstone(item.email));
-        tombstoneHashes.add(hashNormalizedEmailForDeletionTombstone(normalizeEmail(item.email)));
+        for (const hash of deletionTombstoneHashesForEmail(item.email)) tombstoneHashes.add(hash);
       }
       const tombstoneSet = new Set<string>();
       if (tombstoneHashes.size > 0) {
@@ -480,9 +478,9 @@ export async function enqueueUserDeletionTargets(params: {
           };
         } else {
           const completedId = completedByHmac.get(writeHmac);
-          const hasTombstone =
-            tombstoneSet.has(hashNormalizedEmailForDeletionTombstone(item.email)) ||
-            tombstoneSet.has(hashNormalizedEmailForDeletionTombstone(normalizeEmail(item.email)));
+          const hasTombstone = deletionTombstoneHashesForEmail(item.email).some(hash =>
+            tombstoneSet.has(hash)
+          );
           if (completedId) {
             subject = {
               resolution: UserDeletionCloudSubjectResolution.PriorQueueCleanup,
@@ -675,10 +673,7 @@ export async function classifyCloudSubject(
     };
   }
 
-  const tombstoneHashes = [
-    hashNormalizedEmailForDeletionTombstone(params.email),
-    hashNormalizedEmailForDeletionTombstone(normalizeEmail(params.email)),
-  ];
+  const tombstoneHashes = deletionTombstoneHashesForEmail(params.email);
   const [tombstone] = await tx
     .select({ hash: deleted_user_email_tombstones.normalized_email_hash })
     .from(deleted_user_email_tombstones)

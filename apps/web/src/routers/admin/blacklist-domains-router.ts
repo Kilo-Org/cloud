@@ -25,6 +25,7 @@ import { sql, asc, count, isNotNull, desc, min, max, eq, inArray } from 'drizzle
 import * as z from 'zod';
 import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { backfillBlockBlacklistedDomainsBatch } from '@/lib/abuse/block-blacklisted-domains';
+import { canonicalizeEmailDomain } from '@kilocode/web-shared/lib/email-address';
 import { isBlockableDomain } from '@/lib/abuse/blacklist-domain-input';
 import {
   BLACKLIST_STATS_ROW_LIMIT,
@@ -87,7 +88,9 @@ async function readConfig(tx: Transaction, domainMatches = sql`true`) {
 }
 
 function normalizeDomains(domains: string[]) {
-  return [...new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean))];
+  return [
+    ...new Set(domains.map(domain => canonicalizeEmailDomain(domain.trim())).filter(Boolean)),
+  ];
 }
 
 function normalizeDomainChanges(input: z.output<typeof AdminBlacklistDomainsInputSchema>) {
@@ -320,7 +323,9 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
   }),
 
   suspicious: adminProcedure.input(SuspiciousDomainsInputSchema).query(async ({ input }) => {
-    const normalizedBlacklist = await listBlacklistedDomains(readDb);
+    const normalizedBlacklist = (await listBlacklistedDomains(readDb)).map(domain =>
+      canonicalizeEmailDomain(domain.trim())
+    );
     const hideLegitimateProviders = input?.hideLegitimateProviders ?? true;
 
     const blockedCountExpr = sql<number>`count(*) FILTER (WHERE ${kilocode_users.blocked_reason} IS NOT NULL)`;
@@ -367,6 +372,6 @@ export const adminBlacklistDomainsRouter = createTRPCRouter({
 // blacklist entry matches a domain when the domain equals it or is a
 // subdomain of it.
 export function isDomainOnBlacklist(domain: string, normalizedBlacklist: string[]): boolean {
-  const lower = domain.toLowerCase();
-  return normalizedBlacklist.some(entry => lower === entry || lower.endsWith('.' + entry));
+  const canonical = canonicalizeEmailDomain(domain);
+  return normalizedBlacklist.some(entry => canonical === entry || canonical.endsWith('.' + entry));
 }

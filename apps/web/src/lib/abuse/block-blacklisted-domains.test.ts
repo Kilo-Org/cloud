@@ -145,6 +145,24 @@ describe('findBlacklistedEmailHosts', () => {
     expect(matches).toContain(user.id);
   });
 
+  it('matches IDN hosts and blacklist entries across domain spellings', async () => {
+    const user = await insertTestUser({
+      google_user_email: 'a@mail.bücher.example.com',
+      email_domain: 'xn--bcher-kva.example.com',
+    });
+
+    const rows = await findBlacklistedEmailHosts(['xn--bcher-kva.example.com']);
+
+    expect(rows).toEqual([
+      {
+        email_host: 'mail.bücher.example.com',
+        email_domain: 'xn--bcher-kva.example.com',
+        count: 1,
+      },
+    ]);
+    expect(await unblockedMatches(['xn--bcher-kva.example.com'])).toContain(user.id);
+  });
+
   it('excludes users that already have a blocked_reason set', async () => {
     const alreadyBlocked = await insertTestUser({
       google_user_email: 'a@mailinator.com',

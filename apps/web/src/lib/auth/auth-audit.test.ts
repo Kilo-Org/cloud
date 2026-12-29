@@ -15,6 +15,7 @@ import {
   auditAuthProcedure,
   auditAuthRoute,
   authAuditEmailHash,
+  authAuditEmailHashes,
   authAuditIpHash,
   markAuthAuditLockout,
   recordAuthEvent,
@@ -49,6 +50,15 @@ describe('authAuditEmailHash', () => {
       .digest('base64url');
 
     expect(await authAuditEmailHash('  Someone+tag@Example.com ')).toBe(expected);
+  });
+
+  test('includes the legacy U-label spelling hash for an IDN address', async () => {
+    const legacy = createHmac('sha256', 'test-only-non-secret')
+      .update('auth-audit-email:v1:someone@bücher.example.com')
+      .digest('base64url');
+
+    expect(await authAuditEmailHashes('someone@xn--bcher-kva.example.com')).toContain(legacy);
+    expect(await authAuditEmailHashes('someone@bücher.example.com')).toContain(legacy);
   });
 
   test('makes no hash, and stores none, when the key is empty, reporting that once', async () => {

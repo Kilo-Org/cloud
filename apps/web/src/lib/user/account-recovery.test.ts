@@ -496,6 +496,30 @@ it('retires mixed-case and unowned +tag tokens but preserves a token for a disti
   ]);
 });
 
+it('retires IDN alias tokens stored under the legacy U-label spelling', async () => {
+  const user = await insertTestUser({
+    google_user_email: 'user@xn--bcher-kva.example.com',
+  });
+  const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+  await db.insert(magic_link_tokens).values([
+    {
+      token_hash: 'legacy-u-label-alias',
+      email: 'User+promo@bücher.example.com',
+      expires_at: futureDate,
+      purpose: 'sign_in_code',
+      challenge_id: crypto.randomUUID(),
+    },
+  ]);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ token_hash: magic_link_tokens.token_hash })
+    .from(magic_link_tokens)
+    .where(eq(magic_link_tokens.token_hash, 'legacy-u-label-alias'));
+  expect(remaining).toEqual([]);
+});
+
 it('deletes claimed pending links so a pre-reset claim cannot reattach a provider', async () => {
   const user = await insertTestUser();
   const { pendingLink } = await createPendingLink({

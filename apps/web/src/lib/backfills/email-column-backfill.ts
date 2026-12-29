@@ -10,7 +10,10 @@ import {
 type EmailColumnBackfillOptions = {
   candidates: SQL | undefined;
   targetColumn: typeof kilocode_users.normalized_email | typeof kilocode_users.email_domain;
-  deriveValue: (email: string) => string | null;
+  deriveValue: (row: {
+    google_user_email: string;
+    normalized_email: string | null;
+  }) => string | null;
   deadlineAt?: number;
 };
 
@@ -32,7 +35,11 @@ export async function backfillEmailColumnBatch({
     if (Date.now() >= deadlineAt) break;
 
     const rows = await db
-      .select({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email })
+      .select({
+        id: kilocode_users.id,
+        google_user_email: kilocode_users.google_user_email,
+        normalized_email: kilocode_users.normalized_email,
+      })
       .from(kilocode_users)
       .where(candidates)
       .limit(BACKFILL_BATCH_SIZE);
@@ -45,7 +52,7 @@ export async function backfillEmailColumnBatch({
     if (Date.now() >= deadlineAt) break;
 
     const updates = rows.flatMap(row => {
-      const value = deriveValue(row.google_user_email);
+      const value = deriveValue(row);
       return value === null
         ? []
         : [{ id: row.id, google_user_email: row.google_user_email, value }];

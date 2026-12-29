@@ -1,6 +1,6 @@
 import { kilocode_users } from '@kilocode/db';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
-import { and, isNull, not, or } from 'drizzle-orm';
+import { and, isNull, not, or, sql } from 'drizzle-orm';
 
 // Deletion clears both fields. Don't race it or populate them from an anonymized address.
 const notGoneOrDeleting = or(
@@ -8,8 +8,13 @@ const notGoneOrDeleting = or(
   not(goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason))
 );
 
+const normalizedEmailDomain = sql`split_part(${kilocode_users.normalized_email}, '@', -1)`;
+
 export const normalizedEmailBackfillCandidates = and(
-  isNull(kilocode_users.normalized_email),
+  or(
+    isNull(kilocode_users.normalized_email),
+    sql`octet_length(${normalizedEmailDomain}) > char_length(${normalizedEmailDomain})`
+  ),
   notGoneOrDeleting
 );
 

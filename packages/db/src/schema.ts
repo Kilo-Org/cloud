@@ -3222,10 +3222,12 @@ export type AutoTopUpConfig = typeof auto_top_up_configs.$inferSelect;
 
 /**
  * Canonicalizes an email address inside PostgreSQL using only immutable built-in
- * expressions, mirroring `normalizeEmail` for ASCII addresses: trims ASCII
- * whitespace, lowercases, splits at the last `@`, strips a `+tag` only after a
- * non-empty local prefix, removes dots from Gmail local parts without collapsing
- * a dot-only local part, and maps `googlemail.com` to `gmail.com`.
+ * expressions, mirroring `normalizeEmail` for ASCII and legacy domain spellings:
+ * trims ASCII whitespace, lowercases, splits at the last `@`, strips a `+tag`
+ * only after a non-empty local prefix, removes dots from Gmail local parts
+ * without collapsing a dot-only local part, and maps `googlemail.com` to
+ * `gmail.com`. Callers comparing against IDN-canonical addresses include the
+ * legacy spellings in their comparison set.
  *
  * Each intermediate is referenced through a shallow expression tree: a deeply
  * nested `sql` fragment set expands into a parse tree that exceeds PostgreSQL's

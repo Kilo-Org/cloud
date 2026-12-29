@@ -1,7 +1,19 @@
 import {
   canonicalizeEmailDomain,
+  emailDomainCompatibilitySpellings,
+  emailDomainSpellings,
   normalizeEmail as normalizeCanonicalEmail,
+  normalizeEmailVariants,
+  rawEmailSpellings,
 } from '@kilocode/uts-contracts';
+
+export {
+  canonicalizeEmailDomain,
+  emailDomainCompatibilitySpellings,
+  emailDomainSpellings,
+  normalizeEmailVariants,
+  rawEmailSpellings,
+};
 
 /**
  * Splits an address at its last `@` into the local part and the domain. An
@@ -14,10 +26,9 @@ function splitAtLastAt(email: string): { local: string; domain: string } | null 
 }
 
 /**
- * The domain of an address, lowercased. Unlike `getDeliveredEmailAddress`, it
- * does not trim the input: the address is passed through as stored, so an
- * address carrying surrounding whitespace yields a domain with that
- * whitespace.
+ * The canonical domain of an address. Unlike `getDeliveredEmailAddress`, it does
+ * not trim the input: the address is passed through as stored, so an address
+ * carrying surrounding whitespace yields a domain with that whitespace.
  */
 export function getLowerDomainFromEmail(email: string): string | null {
   const split = splitAtLastAt(email);

@@ -20,7 +20,11 @@ import {
   PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES,
 } from '@kilocode/organization-entitlement';
 import { and, eq, inArray, isNotNull, isNull, notInArray, sql, type SQL } from 'drizzle-orm';
-import { canonicalizeEmailDomain } from '../../uts-contracts/src/email-address';
+import {
+  canonicalizeEmailDomain,
+  emailDomainCompatibilitySpellings,
+  emailDomainSpellings,
+} from '../../uts-contracts/src/email-address';
 import { alias, type AnyPgColumn, type PgSelect } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
@@ -616,9 +620,9 @@ function domainSuffixes(host: string, allowExactHost: boolean): string[] {
 
 /** The label-boundary suffixes of the lowercased but otherwise uncanonicalized host. */
 function rawEmailDomainSuffixes(email: string): string[] {
-  const lowered = email.toLowerCase();
-  const at = lowered.lastIndexOf('@');
-  return domainSuffixes(lowered.slice(at + 1), at !== -1);
+  const at = email.lastIndexOf('@');
+  const host = email.slice(at + 1).toLowerCase();
+  return domainSuffixes(host, at !== -1);
 }
 
 /**
@@ -627,22 +631,35 @@ function rawEmailDomainSuffixes(email: string): string[] {
  * match.
  */
 export function emailDomainSuffixes(email: string): string[] {
-  const lowered = email.toLowerCase();
-  const at = lowered.lastIndexOf('@');
-  return domainSuffixes(canonicalizeEmailDomain(lowered.slice(at + 1)), at !== -1);
+  const at = email.lastIndexOf('@');
+  const host = email.slice(at + 1);
+  return domainSuffixes(canonicalizeEmailDomain(host), at !== -1);
 }
 
-/** The given domains that are blocked, in one primary-key lookup. */
+/**
+ * The given domains that are blocked, in one primary-key lookup. Canonical and legacy domain
+ * spellings are queried together, and the result names the input domains whose canonical form
+ * matched a stored row.
+ */
 export async function findBlacklistedDomains(
   db: AccountDb,
   domains: readonly string[]
 ): Promise<Set<string>> {
   if (domains.length === 0) return new Set();
+  const queryDomains = new Set(domains.map(domain => canonicalizeEmailDomain(domain)));
+  for (const domain of domains) {
+    for (const spelling of emailDomainSpellings(domain)) queryDomains.add(spelling);
+  }
+  for (const domain of domains) {
+    for (const spelling of emailDomainCompatibilitySpellings(domain)) queryDomains.add(spelling);
+  }
   const rows = await db
     .select({ domain: blacklisted_domains.domain })
     .from(blacklisted_domains)
-    .where(inArray(blacklisted_domains.domain, [...domains]));
-  return new Set(rows.map(row => row.domain));
+    .where(inArray(blacklisted_domains.domain, [...queryDomains]));
+  if (rows.length === 0) return new Set();
+  const matched = new Set(rows.map(row => canonicalizeEmailDomain(row.domain)));
+  return new Set(domains.filter(domain => matched.has(canonicalizeEmailDomain(domain))));
 }
 
 // Access checks may lag an admin change by this long, as they did when every process cached
@@ -662,11 +679,15 @@ export function createEmailDomainBlacklistCache({ now = () => Date.now() } = {})
     async isBlacklisted(db: AccountDb, email: string): Promise<boolean> {
       const suffixes = emailDomainSuffixes(email);
       if (suffixes.length === 0) return false;
-      const key = suffixes[0];
+      const rawSuffixes = rawEmailDomainSuffixes(email);
+      const rawLongest = rawSuffixes[0];
+      const key =
+        rawLongest === undefined || emailDomainSpellings(suffixes[0]).includes(rawLongest)
+          ? suffixes[0]
+          : `${suffixes[0]}\u0000${rawLongest}`;
       const hit = cache.get(key);
       if (hit && hit.expiresAt > now()) return hit.blocked;
 
-      const rawSuffixes = rawEmailDomainSuffixes(email);
       const lookupDomains = rawSuffixes.every(suffix => suffixes.includes(suffix))
         ? suffixes
         : [...new Set([...suffixes, ...rawSuffixes])];

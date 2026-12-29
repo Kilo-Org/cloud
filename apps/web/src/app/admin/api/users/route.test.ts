@@ -46,12 +46,15 @@ describe('GET /admin/api/users', () => {
       is_admin: true,
     });
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
-    await db.insert(blacklisted_domains).values([{ domain: 'spam.org' }, { domain: 'unused.io' }]);
+    await db
+      .insert(blacklisted_domains)
+      .values([{ domain: 'spam.org' }, { domain: 'unused.io' }, { domain: 'bücher.example.com' }]);
     const exact = await insertTestUser({ google_user_email: 'exact@spam.org' });
     const subdomain = await insertTestUser({ google_user_email: 'sub@Mail.Spam.org' });
+    const idn = await insertTestUser({ google_user_email: 'idn@mail.xn--bcher-kva.example.com' });
     const lookalike = await insertTestUser({ google_user_email: 'lookalike@notspam.org' });
 
-    const response = await GET(new NextRequest('http://localhost:3000/admin/api/users?limit=100'));
+    const response = await GET(new NextRequest('https://example.test/admin/api/users?limit=100'));
     const body = (await response.json()) as UsersApiResponse;
 
     expect(response.status).toBe(200);
@@ -61,6 +64,7 @@ describe('GET /admin/api/users', () => {
       [admin.id]: false,
       [exact.id]: true,
       [subdomain.id]: true,
+      [idn.id]: true,
       [lookalike.id]: false,
     });
   });

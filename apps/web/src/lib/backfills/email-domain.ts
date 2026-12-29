@@ -17,7 +17,7 @@ export async function backfillEmailDomainBatch(
   return backfillEmailColumnBatch({
     candidates: emailDomainBackfillCandidates,
     targetColumn: kilocode_users.email_domain,
-    deriveValue: extractEmailDomain,
+    deriveValue: row => extractEmailDomain(row.google_user_email),
     deadlineAt,
   });
 }

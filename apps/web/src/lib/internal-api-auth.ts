@@ -392,7 +392,9 @@ function grantsFor(
   scope: string,
   callerLabels: Readonly<Record<string, string>> = {}
 ): ServiceGrant[] {
-  return STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS].map(workload => ({
+  const workloads: readonly string[] =
+    STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+  return workloads.map(workload => ({
     scope,
     workload,
     caller: callerLabels[workload] ?? workload,

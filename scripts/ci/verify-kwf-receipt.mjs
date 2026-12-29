@@ -214,7 +214,8 @@ function canSkipCloudAgentNextTestOnly(affected, changedFiles, fileEntries) {
   if (!changedFiles.every(file => file.startsWith('apps/web/src/'))) return false;
   for (const entry of fileEntries) {
     if (entry.status === 'removed') return false;
-    if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => (entry.patch ?? '').includes(marker))) {
+    if (typeof entry.patch !== 'string') return false;
+    if (CLOUD_AGENT_NEXT_SHARED_MARKERS.some(marker => entry.patch.includes(marker))) {
       return false;
     }
     let content;

@@ -167,7 +167,6 @@ test('reuses a verified KWF receipt for web (including diverged main) and self-c
       'services/gmail-push',
       'services/code-review-infra',
       'services/latency-ingest',
-      'services/uts-feed',
     ].map(dir => [
       dir,
       `${dir}/src/index.ts`,
@@ -437,12 +436,13 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
   assert.deepEqual(affectedA.test_only_files, [
     'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
   ]);
+  const benignPatch = '@@ -1 +1 @@\n+export const ok = 1;\n';
   const outA = await verifyKwfReceipt(
     baseEnv,
     makeDeps({
       detectAffected: () => affectedA,
       fetchOverrides: {
-        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        filesPages: [[{ filename: nonImporting, status: 'modified', patch: benignPatch }]],
         commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
       },
     })
@@ -463,7 +463,7 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
         },
       }),
       fetchOverrides: {
-        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        filesPages: [[{ filename: nonImporting, status: 'modified', patch: benignPatch }]],
         commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
       },
     })
@@ -485,7 +485,7 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
     makeDeps({
       detectAffected: () => mixedAffected,
       fetchOverrides: {
-        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        filesPages: [[{ filename: nonImporting, status: 'modified', patch: benignPatch }]],
         commits: [
           makeCommit(
             HEAD_SHA,
@@ -504,12 +504,25 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
     makeDeps({
       detectAffected: () => mixedAffected,
       fetchOverrides: {
-        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        filesPages: [[{ filename: nonImporting, status: 'modified', patch: benignPatch }]],
         commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
       },
     })
   );
   assert.equal(outMixedMissingOther.reason, 'missing-required-scope');
+
+  const outMissingPatch = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedA,
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'modified', patch: undefined }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outMissingPatch.reused, false);
+  assert.equal(outMissingPatch.reason, 'missing-required-scope');
 
   const outRemoved = await verifyKwfReceipt(
     baseEnv,
@@ -553,7 +566,7 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
     makeDeps({
       detectAffected: () => affectedB,
       fetchOverrides: {
-        filesPages: [[{ filename: importing, status: 'modified' }]],
+        filesPages: [[{ filename: importing, status: 'modified', patch: benignPatch }]],
         commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
       },
     })
@@ -566,7 +579,7 @@ test('reuses real apps/web receipts only when the cloud-agent-next test-only sca
     makeDeps({
       detectAffected: () => affectedB,
       fetchOverrides: {
-        filesPages: [[{ filename: importing, status: 'modified' }]],
+        filesPages: [[{ filename: importing, status: 'modified', patch: benignPatch }]],
         commits: [
           makeCommit(
             HEAD_SHA,
@@ -676,6 +689,11 @@ test('fails closed on sensitive paths even with a valid GPG-signed receipt and f
     ['services/kilo-mcp/src/otp/totp.ts', 'sensitive-path'],
     ['apps/web/src/lib/user/deletion-queue/substack-totp.ts', 'sensitive-path'],
     ['apps/mobile/src/lib/byok/private-key.ts', 'sensitive-path'],
+    ['services/o11y/src/admin-middleware.ts', 'sensitive-path'],
+    ['services/kiloclaw/src/gateway/env.ts', 'sensitive-path'],
+    ['services/kilo-mcp/src/uts/bearer.ts', 'sensitive-path'],
+    ['apps/mobile/src/lib/persist/encrypted-kv.ts', 'sensitive-path'],
+    ['services/uts-feed/src/index.ts', 'sensitive-path'],
     ['services/kilo-chat/src/db/conversation-schema.ts', 'sensitive-path'],
     ['services/kilo-chat/src/db/membership-schema.ts', 'sensitive-path'],
     ['services/kilo-chat/src/db/sandbox-status-schema.ts', 'sensitive-path'],

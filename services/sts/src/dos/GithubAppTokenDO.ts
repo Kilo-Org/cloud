@@ -166,18 +166,17 @@ const SealedPayloadSchema = z.strictObject({
   iv: z.string().min(1),
   ciphertext: z.string().min(1),
 });
+const RepositoriesSchema = z.array(GithubRepositoryNameSchema).max(32);
 const SealedRevocationSchema = z.strictObject({
   sealed: SealedPayloadSchema,
   workload: z.string().min(1),
   policyIdentityDigest: z.string().length(43).optional(),
   installation: z.string().min(1),
-  repositories: z.array(z.string()),
-  permissions: z.record(z.string(), z.enum(['read', 'write'])),
+  repositories: RepositoriesSchema,
+  permissions: GithubAppPermissionMapSchema,
   expiresAt: z.number().int().positive(),
 });
 type SealedRevocation = z.infer<typeof SealedRevocationSchema>;
-const RepositoriesSchema = z.array(z.string());
-const PermissionsSchema = z.record(z.string(), z.enum(['read', 'write']));
 type VerifiedRevocation = {
   workload: string;
   policyIdentityDigest: string | null;
@@ -1327,7 +1326,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
           let metadataValid = true;
           try {
             repositories = RepositoriesSchema.parse(JSON.parse(row.repositories));
-            permissions = PermissionsSchema.parse(JSON.parse(row.permissions));
+            permissions = GithubAppPermissionMapSchema.parse(JSON.parse(row.permissions));
           } catch {
             metadataValid = false;
           }

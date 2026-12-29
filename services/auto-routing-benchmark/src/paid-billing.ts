@@ -45,6 +45,7 @@ import {
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
+import { currentTraceContext, withTraceHeaders } from './trace';
 
 const DELIVERY_TIMEOUT_MS = 10_000;
 
@@ -89,7 +90,10 @@ async function deliverPaidPoolPins(
     response = await fetchImpl(url, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/json', [credential.header]: credential.value },
+      headers: withTraceHeaders(
+        { 'content-type': 'application/json', [credential.header]: credential.value },
+        currentTraceContext()
+      ),
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });

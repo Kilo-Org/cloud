@@ -1,11 +1,21 @@
-import { KILO_API_PROFILE_READ_SCOPE, KILO_CLI_CLIENT_ID } from '@kilocode/uts-contracts';
+import {
+  KILO_API_PROFILE_READ_SCOPE,
+  KILO_API_UTS_SCOPES,
+  KILO_CLI_CLIENT_ID,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_MOBILE_CLIENT_ID,
+  SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+} from '@kilocode/uts-contracts';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
 import type { IdentityStore, UtsDb } from '../../src/db/client';
 import { deviceSessions, dpopProofs, refreshGrants } from '../../src/db/schema';
 import { refreshFirstParty } from '../../src/grants/first-party-refresh';
-import { REFRESH_GRANT_LOCK_TIMEOUT_MS } from '../../src/grants/refresh-queries';
+import {
+  REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  type RefreshInvalidScopeReason,
+} from '../../src/grants/refresh-queries';
 import { identityStoreGrants, type FirstPartyRefreshInput } from '../../src/grants/store';
 import type { OrgAuthorityAnswer } from '../../src/sso-authority/ports';
 
@@ -46,6 +56,8 @@ function fakeDb(
     accountActive?: boolean;
     hold?: 'active' | 'other' | null;
     versionFenced?: boolean;
+    scopes?: readonly string[];
+    clientId?: string;
   } = {}
 ) {
   const statements: Statement[] = [];
@@ -53,12 +65,12 @@ function fakeDb(
     id: GRANT_ID,
     accountId: ACCOUNT_ID,
     deviceSessionId: DEVICE_SESSION_ID,
-    clientId: KILO_CLI_CLIENT_ID,
+    clientId: options.clientId ?? KILO_CLI_CLIENT_ID,
     clientClass: 'desktop',
     parentId: null,
     idleExpiresAt: '2026-02-01T00:00:00.000Z',
     jkt: JKT,
-    scopes: [KILO_API_PROFILE_READ_SCOPE],
+    scopes: options.scopes ? [...options.scopes] : [KILO_API_PROFILE_READ_SCOPE],
     orgId: null,
     selectedSsoConnection: null,
     selectedSsoOrganization: null,
@@ -415,5 +427,111 @@ describe('first-party refresh row locks', () => {
     expect(updates(statements)).toEqual([]);
     expect(hasAuditWrite(statements)).toBe(true);
     expect(statements.some(statement => statement.kind === 'insert')).toBe(false);
+  });
+});
+
+describe('first-party refresh invalid-scope observer forwarding', () => {
+  it('forwards selectTokenScopes refusal reasons on the normal refresh path', async () => {
+    const refresh = async (scopes: string[] | null) => {
+      const reasons: RefreshInvalidScopeReason[] = [];
+      const { tx } = fakeDb();
+      const result = await refreshFirstParty(
+        tx,
+        input(JKT, { scopes, onInvalidScope: reason => reasons.push(reason) }),
+        null
+      );
+      return { result, reasons };
+    };
+
+    await expect(refresh([KILO_GATEWAY_INFERENCE_SCOPE])).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['scope_not_granted'],
+    });
+    await expect(
+      refresh([KILO_API_PROFILE_READ_SCOPE, KILO_API_PROFILE_READ_SCOPE])
+    ).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['scope_duplicate'],
+    });
+    await expect(refresh([])).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['scope_empty'],
+    });
+
+    const reasons: RefreshInvalidScopeReason[] = [];
+    const { tx } = fakeDb();
+    await expect(
+      refreshFirstParty(
+        tx,
+        input(JKT, { scopes: null, onInvalidScope: reason => reasons.push(reason) }),
+        null
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+    expect(reasons).toEqual([]);
+  });
+
+  it('forwards CLI silent-org refusal reasons and selectTokenScopes reasons', async () => {
+    const silentRefresh = async (grantScopes: readonly string[], scopes: string[] | null) => {
+      const reasons: RefreshInvalidScopeReason[] = [];
+      const { tx } = fakeDb({ scopes: grantScopes });
+      const result = await refreshFirstParty(
+        tx,
+        input(JKT, {
+          requestedOrgId: 'org-1',
+          scopes,
+          onInvalidScope: reason => reasons.push(reason),
+        }),
+        orgAuthority(1)
+      );
+      return { result, reasons };
+    };
+
+    await expect(silentRefresh([KILO_API_PROFILE_READ_SCOPE], null)).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['silent_org_grant_missing_prereq'],
+    });
+
+    const cliPrereqScopes = [KILO_API_PROFILE_READ_SCOPE, KILO_GATEWAY_INFERENCE_SCOPE];
+    await expect(silentRefresh(cliPrereqScopes, null)).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['silent_org_scope_required'],
+    });
+    await expect(silentRefresh(cliPrereqScopes, ['unlisted:scope'])).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['silent_org_scope_not_allowed'],
+    });
+    await expect(
+      silentRefresh(cliPrereqScopes, [SESSION_SYNC_GRANTS_EXCHANGE_SCOPE])
+    ).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['silent_org_scope_not_granted'],
+    });
+    await expect(
+      silentRefresh(cliPrereqScopes, [KILO_API_PROFILE_READ_SCOPE, KILO_API_PROFILE_READ_SCOPE])
+    ).resolves.toEqual({
+      result: { outcome: 'invalid_scope' },
+      reasons: ['scope_duplicate'],
+    });
+  });
+
+  it('forwards mobile silent-org selectTokenScopes refusal reasons', async () => {
+    const reasons: RefreshInvalidScopeReason[] = [];
+    const { tx } = fakeDb({
+      clientId: KILO_MOBILE_CLIENT_ID,
+      scopes: [KILO_API_PROFILE_READ_SCOPE, KILO_API_UTS_SCOPES.cloudAgentSessionsRead],
+    });
+    const selectedScope = KILO_API_UTS_SCOPES.cloudAgentSessionsRead;
+    const result = await refreshFirstParty(
+      tx,
+      input(JKT, {
+        clientId: KILO_MOBILE_CLIENT_ID,
+        requestedOrgId: 'org-1',
+        scopes: [selectedScope, selectedScope],
+        onInvalidScope: reason => reasons.push(reason),
+      }),
+      orgAuthority(1)
+    );
+    expect(result).toEqual({ outcome: 'invalid_scope' });
+    expect(reasons).toEqual(['scope_duplicate']);
   });
 });

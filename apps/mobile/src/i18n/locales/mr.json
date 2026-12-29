@@ -370,7 +370,9 @@
       "linkAnother": "आणखी एक प्रदाता लिंक करा",
       "linkAnotherSubtitle": "kilo.ai वर जोडलेल्या खात्यांचे पेज उघडते",
       "emptyTitle": "साइन-इन पद्धती नाहीत",
-      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा."
+      "emptyDescription": "साइन इन करण्यासाठी प्रदाता लिंक करा.",
+      "manageConnectedApps": "जोडलेली अॅप्स व्यवस्थापित करा",
+      "manageConnectedAppsSubtitle": "तुमच्या खात्याशी जोडलेली तृतीय-पक्ष अॅप्स तपासा"
     },
     "providerKeys": {
       "title": "प्रदाता की",
@@ -451,6 +453,18 @@
         "loadFailed": "हे सेटिंग लोड करता आले नाही.",
         "personalDescriptionEnabled": "तुमच्या BYOK की, ChatGPT कनेक्शन किंवा Claude लिंक ज्या विनंत्या पूर्ण करू शकत नाहीत (रेट-मर्यादित, कोटा संपलेला किंवा अयशस्वी), त्या Kilo च्या स्वतःच्या प्रदात्यांवर सुरू राहतात आणि त्यांचे शुल्क तुमच्या Kilo क्रेडिटमधून आकारले जाते.",
         "personalDescriptionDisabled": "तुमच्या BYOK की, ChatGPT कनेक्शन किंवा Claude लिंक ज्या विनंत्या पूर्ण करू शकत नाहीत (रेट-मर्यादित, कोटा संपलेला किंवा अयशस्वी), त्या त्याऐवजी त्रुटीसह अयशस्वी होतात. त्यांच्यासाठी तुमचे Kilo क्रेडिट कधीही वापरले जात नाहीत."
+      },
+      "catalogMode": {
+        "title": "Kilo कॅटलॉग मॉडेल ID वापरा",
+        "enableTitle": "{{provider}} की साठी Kilo कॅटलॉग मॉडेल ID वापरायचे?",
+        "enableMessage": "ही की moonshotai/kimi-k2.6 सारखी Kilo कॅटलॉग मॉडेल्स देईल, आणि {{prefix}} ने सुरू होणाऱ्या मॉडेल ID या कीसह काम करणे थांबवतील. कॅटलॉग ID नसलेली मॉडेल्स या कीद्वारे यापुढे उपलब्ध नाहीत.",
+        "enableConfirm": "कॅटलॉग मॉडेल ID वापरा",
+        "disableTitle": "{{provider}} की साठी प्रदात्याची मॉडेल ID वापरायची?",
+        "disableMessage": "ही की Kilo कॅटलॉग मॉडेल्स देणे थांबवेल आणि त्याऐवजी {{prefix}} ने सुरू होणाऱ्या मॉडेल ID देईल.",
+        "disableOrgMessage": "ही की Kilo कॅटलॉग मॉडेल्स देणे थांबवेल आणि त्याऐवजी {{prefix}} ने सुरू होणाऱ्या मॉडेल ID देईल. संस्थेचे मॉडेल आणि प्रदाता निर्बंध या कीद्वारे येणाऱ्या विनंत्यांना यापुढे लागू होणार नाहीत.",
+        "disableConfirm": "प्रदात्याची मॉडेल ID वापरा",
+        "enabled": "की आता Kilo कॅटलॉग मॉडेल ID देते",
+        "disabled": "की आता प्रदात्याची मॉडेल ID देते"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "मॅन्युअल अधिलिखित",
       "openSettingsToReview": "पुनरावलोकन करण्यासाठी सेटिंग्ज उघडा",
       "profileSelection": "प्रोफाइल निवड",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "मोफत मॉडेल उपलब्ध आहेत",
+      "eligibilityLimitedDescription": "तुमची शिल्लक {{balance}} आहे. सर्व मॉडेल वापरण्यासाठी Cloud Agent ला किमान {{minimum}} आवश्यक आहे; मोफत आणि BYOK मॉडेल उपलब्ध राहतील.",
+      "limitedAccessModelBlocked": "निवडलेल्या मॉडेलला क्रेडिट आवश्यक आहेत. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल निवडा.",
+      "limitedAccessPinnedModelBlocked": "हा एजंट सशुल्क मॉडेल वापरतो. सुरू करण्यासाठी मोफत किंवा BYOK मॉडेल किंवा दुसरा एजंट निवडा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "पर्याय"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटी"
     },
     "messageErrorBoundary": {
       "failedToRender": "मजकूर किंवा इतर सामग्री दाखवता आली नाही."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "आघाडीचे प्रकल्प",
     "topUsers": "आघाडीचे वापरकर्ते",
-    "unattributed": "श्रेय न दिलेले"
+    "unattributed": "श्रेय न दिलेले",
+    "activeUsers": "सक्रिय वापरकर्ते",
+    "activeBots": "सक्रिय बॉट",
+    "activeBotsCount_one": "+ {{displayCount}} बॉट",
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

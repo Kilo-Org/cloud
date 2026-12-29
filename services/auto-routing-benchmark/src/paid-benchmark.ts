@@ -117,6 +117,7 @@ import {
 } from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
 import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
+import { currentTraceContext, withTraceHeaders } from './trace';
 
 /** How long a displayed quote stays confirmable. */
 export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
@@ -1606,7 +1607,10 @@ async function readUsageReceipts(
     response = await fetchImpl(url, {
       method: 'POST',
       redirect: 'manual',
-      headers: { 'content-type': 'application/json', [credential.header]: credential.value },
+      headers: withTraceHeaders(
+        { 'content-type': 'application/json', [credential.header]: credential.value },
+        currentTraceContext()
+      ),
       body: JSON.stringify({ usageIds }),
       signal,
     });

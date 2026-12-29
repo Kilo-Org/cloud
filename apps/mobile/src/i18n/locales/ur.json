@@ -370,7 +370,9 @@
       "linkAnother": "کوئی اور فراہم کنندہ منسلک کریں",
       "linkAnotherSubtitle": "kilo.ai پر منسلک اکاؤنٹس کا صفحہ کھولتا ہے",
       "emptyTitle": "سائن ان کا کوئی طریقہ نہیں",
-      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔"
+      "emptyDescription": "کسی فراہم کنندہ کے ذریعے سائن ان کرنے کے لیے اسے منسلک کریں۔",
+      "manageConnectedApps": "منسلک ایپس کا انتظام کریں",
+      "manageConnectedAppsSubtitle": "اپنے اکاؤنٹ سے منسلک فریقِ ثالث ایپس کا جائزہ لیں"
     },
     "providerKeys": {
       "title": "فراہم کنندہ کی کلیدیں",
@@ -451,6 +453,18 @@
         "loadFailed": "یہ ترتیب لوڈ نہیں ہو سکی۔",
         "personalDescriptionEnabled": "وہ درخواستیں جو آپ کی BYOK کیز، ChatGPT کنکشن یا Claude لنک پوری نہیں کر سکتے (ریٹ لمٹ ہونے، کوٹہ ختم ہونے، یا ناکام ہونے پر) Kilo کے اپنے پرووائیڈرز پر جاری رہتی ہیں اور آپ کے Kilo کریڈٹس سے چارج کی جاتی ہیں۔",
         "personalDescriptionDisabled": "وہ درخواستیں جو آپ کی BYOK کیز، ChatGPT کنکشن یا Claude لنک پوری نہیں کر سکتے (ریٹ لمٹ ہونے، کوٹہ ختم ہونے، یا ناکام ہونے پر) اس کے بجائے خرابی کے ساتھ ناکام ہو جاتی ہیں۔ ان کے لیے آپ کے Kilo کریڈٹس کبھی استعمال نہیں ہوتے۔"
+      },
+      "catalogMode": {
+        "title": "Kilo کیٹلاگ ماڈل IDs استعمال کریں",
+        "enableTitle": "{{provider}} کلید کے لیے Kilo کیٹلاگ ماڈل IDs استعمال کریں؟",
+        "enableMessage": "یہ کلید moonshotai/kimi-k2.6 جیسے Kilo کیٹلاگ ماڈلز پیش کرے گی، اور جو ماڈل IDs {{prefix}} سے شروع ہوتے ہیں وہ اس کے ساتھ کام کرنا بند کر دیں گے۔ جن ماڈلز کا کیٹلاگ ID نہیں ہے وہ اب اس کلید کے ذریعے دستیاب نہیں ہیں۔",
+        "enableConfirm": "کیٹلاگ ماڈل IDs استعمال کریں",
+        "disableTitle": "{{provider}} کلید کے لیے پرووائیڈر ماڈل IDs استعمال کریں؟",
+        "disableMessage": "یہ کلید Kilo کیٹلاگ ماڈلز پیش کرنا بند کر دے گی اور اس کے بجائے {{prefix}} سے شروع ہونے والے ماڈل IDs پیش کرے گی۔",
+        "disableOrgMessage": "یہ کلید Kilo کیٹلاگ ماڈلز پیش کرنا بند کر دے گی اور اس کے بجائے {{prefix}} سے شروع ہونے والے ماڈل IDs پیش کرے گی۔ تنظیم کے ماڈل اور پرووائیڈر کی پابندیاں اس کلید کے ذریعے کی درخواستوں پر لاگو نہیں رہیں گی۔",
+        "disableConfirm": "پرووائیڈر ماڈل IDs استعمال کریں",
+        "enabled": "کلید اب Kilo کیٹلاگ ماڈل IDs پیش کرتی ہے",
+        "disabled": "کلید اب پرووائیڈر ماڈل IDs پیش کرتی ہے"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "دستی اوور رائیڈز",
       "openSettingsToReview": "جائزہ لینے کے لیے ترتیبات کھولیں۔",
       "profileSelection": "پروفائل کا انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
+      "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
+      "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فائل اپ ڈیٹ ہو گئی ہے۔",
       "updatedFileCount": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
-      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔"
+      "updatedFileCount_other": "{{displayCount}} فائلیں اپ ڈیٹ ہو گئیں۔",
+      "subtask": "ذیلی کام",
+      "subtaskPrompt": "پرامپٹ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ٹول، {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "سرخی",
         "question": "سوال",
         "options": "اختیارات"
-      }
+      },
+      "fileDiagnostics": "فائل کی تشخیص",
+      "diagnosticError": "خرابی"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "سرفہرست پروجیکٹس",
     "topUsers": "سرفہرست صارفین",
-    "unattributed": "غیر منسوب"
+    "unattributed": "غیر منسوب",
+    "activeUsers": "فعال صارفین",
+    "activeBots": "فعال بوٹس",
+    "activeBotsCount_one": "+ {{displayCount}} بوٹ",
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
   },
   "integrations": {
     "title": "انٹیگریشنز",

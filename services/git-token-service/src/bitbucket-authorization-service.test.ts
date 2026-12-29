@@ -112,6 +112,7 @@ import {
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   BitbucketAuthorizationService,
   buildBitbucketAuthorizationQuery,
+  buildBitbucketOAuthCredentialUpdateCondition,
   buildLiveBitbucketOAuthParentCondition,
 } from './bitbucket-authorization-service.js';
 
@@ -168,7 +169,7 @@ function credential(
     credential_version: 1,
     revoked_at: null,
     revocation_reason: null,
-    last_used_at: null,
+    last_used_at: null as string | null,
     created_at: now,
     updated_at: now,
   };
@@ -339,6 +340,110 @@ describe('BitbucketAuthorizationService', () => {
 
     await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
       status: 'reconnect_required',
+    });
+  });
+
+  it('skips the last_used_at write when the credential timestamp is fresh', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = new Date().toISOString();
+    database.row = row;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+    });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('performs one conditional last_used_at update when the timestamp is stale', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = null;
+    database.row = row;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+    });
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toEqual({ last_used_at: expect.any(String) });
+  });
+
+  it('guards the stale last_used_at update with the staleness predicate and full live fence', () => {
+    const db = getWorkerDb('postgres://query-builder');
+    const staleBefore = '2026-07-13T12:00:00.000Z';
+    const query = db
+      .update(platform_oauth_credentials)
+      .set({ last_used_at: '2026-07-13T12:05:00.000Z' })
+      .where(
+        buildBitbucketOAuthCredentialUpdateCondition(
+          db,
+          { userId: 'user-1' },
+          'integration-1',
+          'credential-1',
+          1,
+          staleBefore
+        )
+      )
+      .toSQL();
+
+    expect(query.sql).toContain('"platform_oauth_credentials"."id" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."platform_integration_id" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."credential_version" =');
+    expect(query.sql).toContain('"platform_oauth_credentials"."revoked_at" is null');
+    expect(query.sql).toContain(
+      '("platform_oauth_credentials"."last_used_at" is null or "platform_oauth_credentials"."last_used_at" <='
+    );
+    expect(query.sql).toContain('exists (select');
+    expect(query.params).toContain(staleBefore);
+  });
+
+  it('refuses fresh token release when the read-only live fence matches zero rows', async () => {
+    const row = activeRow();
+    row.credential.last_used_at = new Date().toISOString();
+    database.rows = [row, undefined, row];
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
+    });
+    expect(database.updates).toEqual([]);
+
+    database.rows = [row, undefined, undefined];
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'not_connected',
+    });
+    expect(database.updates).toEqual([]);
+  });
+
+  it('allows release when a concurrent read refreshed last_used_at for the same credential version', async () => {
+    const stale = activeRow();
+    stale.credential.last_used_at = null;
+    const refreshed = activeRow();
+    refreshed.credential.last_used_at = new Date().toISOString();
+    database.rows = [stale, refreshed];
+    database.lastUsedDenied = true;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toMatchObject({
+      status: 'available',
+      token: 'access-token',
+      credentialId: 'credential-1',
+    });
+    expect(database.updates).toHaveLength(1);
+  });
+
+  it('refuses release when a zero-row update reloads a different credential version', async () => {
+    const stale = activeRow();
+    stale.credential.last_used_at = null;
+    const refreshed = activeRow();
+    refreshed.credential = {
+      ...refreshed.credential,
+      credential_version: 2,
+      last_used_at: new Date().toISOString(),
+    };
+    database.rows = [stale, refreshed];
+    database.lastUsedDenied = true;
+
+    await expect(service().getAuthorization({ userId: 'user-1' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
     });
   });
 

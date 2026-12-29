@@ -370,7 +370,9 @@
       "linkAnother": "ଅନ୍ୟ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ",
       "linkAnotherSubtitle": "kilo.ai ରେ ସଂଯୋଜିତ ଆକାଉଣ୍ଟ ପୃଷ୍ଠା ଖୋଲେ",
       "emptyTitle": "କୌଣସି ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି ନାହିଁ",
-      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।"
+      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।",
+      "manageConnectedApps": "ସଂଯୋଜିତ ଆପ୍ ପରିଚାଳନା କରନ୍ତୁ",
+      "manageConnectedAppsSubtitle": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସଂଯୋଜିତ ତୃତୀୟ ପକ୍ଷ ଆପ୍ ସମୀକ୍ଷା କରନ୍ତୁ"
     },
     "providerKeys": {
       "title": "ପ୍ରଦାନକାରୀ କୀ",
@@ -451,6 +453,18 @@
         "loadFailed": "ଏହି ସେଟିଂ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ।",
         "personalDescriptionEnabled": "ଯେଉଁ ଅନୁରୋଧଗୁଡ଼ିକ ଆପଣଙ୍କ BYOK କୀ, ChatGPT ସଂଯୋଗ କିମ୍ବା Claude ଲିଙ୍କ୍ ସେବା କରିପାରିବ ନାହିଁ (ରେଟ୍ ସୀମିତ, କୋଟା ସରିଯାଇଛି, କିମ୍ବା ବିଫଳ ହେଉଛି), ସେଗୁଡ଼ିକ Kilo ର ନିଜସ୍ୱ ପ୍ରଦାନକାରୀରେ ଜାରି ରହିବ ଏବଂ ଆପଣଙ୍କ Kilo କ୍ରେଡିଟ୍‌ରୁ ଚାର୍ଜ କରାଯିବ।",
         "personalDescriptionDisabled": "ଯେଉଁ ଅନୁରୋଧଗୁଡ଼ିକ ଆପଣଙ୍କ BYOK କୀ, ChatGPT ସଂଯୋଗ କିମ୍ବା Claude ଲିଙ୍କ୍ ସେବା କରିପାରିବ ନାହିଁ (ରେଟ୍ ସୀମିତ, କୋଟା ସରିଯାଇଛି, କିମ୍ବା ବିଫଳ ହେଉଛି), ସେଗୁଡ଼ିକ ବଦଳରେ ତ୍ରୁଟି ସହ ବିଫଳ ହେବ। ସେଗୁଡ଼ିକ ପାଇଁ ଆପଣଙ୍କ Kilo କ୍ରେଡିଟ୍ କେବେ ବି ବ୍ୟବହୃତ ହେବ ନାହିଁ।"
+      },
+      "catalogMode": {
+        "title": "Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "enableTitle": "{{provider}} କୀ ପାଇଁ Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରିବେ?",
+        "enableMessage": "କୀଟି moonshotai/kimi-k2.6 ଭଳି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବ, ଏବଂ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ଏହା ସହିତ କାମ କରିବା ବନ୍ଦ କରିବ। କାଟାଲଗ୍ ID ବିନା ମଡେଲ୍ ଏହି କୀ ମାଧ୍ୟମରେ ଆଉ ଉପଲବ୍ଧ ନାହିଁ।",
+        "enableConfirm": "କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "disableTitle": "{{provider}} କୀ ପାଇଁ ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରିବେ?",
+        "disableMessage": "କୀଟି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବା ବନ୍ଦ କରିବ ଏବଂ ଏହାବଦଳେ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ସେବା କରିବ।",
+        "disableOrgMessage": "କୀଟି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବା ବନ୍ଦ କରିବ ଏବଂ ଏହାବଦଳେ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ସେବା କରିବ। ସଂଗଠନ ମଡେଲ୍ ଓ ପ୍ରୋଭାଇଡର୍ ପ୍ରତିବନ୍ଧକ ଏହି କୀ ମାଧ୍ୟମରେ ପଠାଯାଉଥିବା ଅନୁରୋଧ ଉପରେ ଆଉ ଲାଗୁ ହେବ ନାହିଁ।",
+        "disableConfirm": "ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "enabled": "କୀ ବର୍ତ୍ତମାନ Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ସେବା କରୁଛି",
+        "disabled": "କୀ ବର୍ତ୍ତମାନ ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ସେବା କରୁଛି"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "ମାନୁଆଲ୍ ଓଭରବ୍ରିଡ୍।",
       "openSettingsToReview": "ସମୀକ୍ଷା କରିବାକୁ ସେଟିଂସମୂହ ଖୋଲନ୍ତୁ।",
       "profileSelection": "ପ୍ରୋଫାଇଲ୍ ଚୟନ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ମାଗଣା ମଡେଲ୍ ଉପଲବ୍ଧ",
+      "eligibilityLimitedDescription": "ଆପଣଙ୍କ ବାଲାନ୍ସ {{balance}}। ସମସ୍ତ ମଡେଲ୍ ବ୍ୟବହାର କରିବାକୁ Cloud Agent କୁ ଅତିକମରେ {{minimum}} ଆବଶ୍ୟକ; ମାଗଣା ଏବଂ BYOK ମଡେଲ୍ ଉପଲବ୍ଧ ରହିବ।",
+      "limitedAccessModelBlocked": "ମନୋନୀତ ମଡେଲ୍ ପାଇଁ କ୍ରେଡିଟ୍ ଆବଶ୍ୟକ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ ବାଛନ୍ତୁ।",
+      "limitedAccessPinnedModelBlocked": "ଏହି ଏଜେଣ୍ଟ ଏକ ଦେୟ ମଡେଲ୍ ବ୍ୟବହାର କରେ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ କିମ୍ବା ଅନ୍ୟ ଏଜେଣ୍ଟ ବାଛନ୍ତୁ।"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
       "updatedFileCount": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
-      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।"
+      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
+      "subtask": "ଉପକାର୍ଯ୍ୟ",
+      "subtaskPrompt": "ପ୍ରମ୍ପ୍ଟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ଟୁଲ୍, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "ଶୀର୍ଷକ",
         "question": "ପ୍ରଶ୍ନ",
         "options": "ବିକଳ୍ପ"
-      }
+      },
+      "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
+      "diagnosticError": "ତ୍ରୁଟି"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
+    "activeBots": "ସକ୍ରିୟ ବଟ୍",
+    "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍"
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",

@@ -83,201 +83,145 @@ dynamic:
       - usage-ingest
       # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy.
       - user-data-export
-    # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
-    # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its
-    # Worker gets a token scoped to that one tag (`Individual Workers Editor`) instead of the
-    # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
-    # is refused rather than minted account-wide.
-    scriptTags:
-      auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
-      auto-routing-benchmark: '0f8732bb28094ecd8b00b54b852c230a'
-      cloudflare-gmail-push: '502b983a765b4819ab604b52fd330c2e'
-      cloudflare-scim-sync: '1132f25eee5c4623809d1232b736323d'
-      cloudflare-security-sync: 'db2f8664b27b4f9aa53b0a7720a20848'
-      cloudflare-webhook-agent-ingest: '3db47d729bda418584f8f2f51c6e0df7'
-      container-usage-meter: '0d1e121a25154bffba58853f1bbf0fe7'
-      event-service: 'd6285142e8ca400e9de7b4768de616dc'
-      git-token-service: '1d7d9dc2e643450588d4f449446cb6ee'
-      kilo-ai-attribution: '0d16175d7d81442f9502882ce4374f28'
-      kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
-      kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
-      kilo-mcp: 'd29b6d8ba9dd4798b935305683b55e25'
-      kiloclaw: '9889c4fa567048e3801f182a4f0f8972'
-      kiloclaw-billing: '1d33a6700dce437da1d2babe7d53f739'
-      kiloclaw-inbound-email: '5d290745bebf41d387336b573956aa97'
-      latency-ingest: '8c6033e858144f09ae5de7b12bab0b3c'
-      model-eval-ingest: '9abd5f98253a49dcad6422d43933d630'
-      models-health-check: '4154bc6c9b014dbca6d75be9df574849'
-      notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
-      nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
-      o11y: 'fa9a63ef34fa44b0b1864607e03bcb56'
-      pages: '92b431229e964e6e9bd61f069f83b43d'
-      pages-dev: '7ea4c926712940f7b876f0696958075e'
-      security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
-      session-ingest: '091660b37a55478bb50d404ae783bdee'
-      session-sync: '1182b07e50c141a58735fb31ec200541'
-      usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
-      user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
-      web-health-check: 'e4bb9d4283c04cc081136dda49232229'
-    # Each script keeps only the groups and zones its production wrangler.jsonc needs.
-    permissionGroupsByScript:
+    # Each production Worker's deploy metadata in one place: its Cloudflare script tag from
+    # `GET /accounts/<account>/workers/scripts` on 2026-12-08 (non-secret resource ids, like the
+    # zone ids above), the permission groups its production wrangler.jsonc needs, and the zones
+    # and route patterns it deploys to. A deploy job that names its Worker gets a token scoped to
+    # that one tag (`Individual Workers Editor`) instead of the account-wide Workers Scripts
+    # Write; a name outside this mapping is refused rather than minted account-wide. Omitting tag
+    # or permissionGroups is rejected instead of falling back to the base grant.
+    scripts:
       auto-routing:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       auto-routing-benchmark:
-        - workersScriptsWrite
-        - workersContainersWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
-        - d1Write
+        tag: '0f8732bb28094ecd8b00b54b852c230a'
+        permissionGroups:
+          [
+            workersScriptsWrite,
+            workersContainersWrite,
+            workersRoutesWrite,
+            zoneRead,
+            queuesWrite,
+            d1Write,
+          ]
+        zones: [kiloapps.io]
       cloudflare-gmail-push:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
-      cloudflare-scim-sync: [workersScriptsWrite]
+        tag: '502b983a765b4819ab604b52fd330c2e'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kiloapps.io]
+      cloudflare-scim-sync:
+        tag: '1132f25eee5c4623809d1232b736323d'
+        permissionGroups: [workersScriptsWrite]
       cloudflare-security-sync:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
+        tag: 'db2f8664b27b4f9aa53b0a7720a20848'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kilosessions.ai]
       cloudflare-webhook-agent-ingest:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
-      container-usage-meter: [workersScriptsWrite]
+        tag: '3db47d729bda418584f8f2f51c6e0df7'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kilosessions.ai]
+      container-usage-meter:
+        tag: '0d1e121a25154bffba58853f1bbf0fe7'
+        permissionGroups: [workersScriptsWrite]
       event-service:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: 'd6285142e8ca400e9de7b4768de616dc'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       git-token-service:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: '1d7d9dc2e643450588d4f449446cb6ee'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kilosessions.ai]
       kilo-ai-attribution:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: '0d16175d7d81442f9502882ce4374f28'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
+        routes: ['ai-attribution.kiloapps.io/*']
       kilo-chat:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - workersR2StorageWrite
+        tag: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, workersR2StorageWrite]
+        zones: [kiloapps.io]
       kilo-code-review-worker:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: 'b7585ace2e1145db97e2f411241dc4ea'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       kilo-mcp:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: 'd29b6d8ba9dd4798b935305683b55e25'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       kiloclaw:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
+        tag: '9889c4fa567048e3801f182a4f0f8972'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kiloclaw.ai, kilosessions.ai]
+        routes: ['*.kiloclaw.ai/*']
       kiloclaw-billing:
-        - workersScriptsWrite
-        - queuesWrite
+        tag: '1d33a6700dce437da1d2babe7d53f739'
+        permissionGroups: [workersScriptsWrite, queuesWrite]
       kiloclaw-inbound-email:
-        - workersScriptsWrite
-        - queuesWrite
+        tag: '5d290745bebf41d387336b573956aa97'
+        permissionGroups: [workersScriptsWrite, queuesWrite]
       latency-ingest:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: '8c6033e858144f09ae5de7b12bab0b3c'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       model-eval-ingest:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-      models-health-check: [workersScriptsWrite]
+        tag: '9abd5f98253a49dcad6422d43933d630'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
+      models-health-check:
+        tag: '4154bc6c9b014dbca6d75be9df574849'
+        permissionGroups: [workersScriptsWrite]
       notifications:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
+        tag: 'fa80d7059fe04d2cba772ef978f4fd4a'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kiloapps.io]
       nteract-pages-outputs:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: '6047c7e689be4dd189485ea30e53a8a4'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kilousercontent.com]
       o11y:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
+        tag: 'fa9a63ef34fa44b0b1864607e03bcb56'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
       pages:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - d1Write
-        - workersR2StorageWrite
+        tag: '92b431229e964e6e9bd61f069f83b43d'
+        permissionGroups:
+          [workersScriptsWrite, workersRoutesWrite, zoneRead, d1Write, workersR2StorageWrite]
+        zones: [kiloapps.io]
       pages-dev:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - d1Write
-        - workersR2StorageWrite
+        tag: '7ea4c926712940f7b876f0696958075e'
+        permissionGroups:
+          [workersScriptsWrite, workersRoutesWrite, zoneRead, d1Write, workersR2StorageWrite]
+        zones: [kiloapps.io]
       security-auto-analysis:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
+        tag: '526d83d6de6f4c3399040eb22cae456f'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kilosessions.ai]
       session-ingest:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
-        - workersR2StorageWrite
+        tag: '091660b37a55478bb50d404ae783bdee'
+        permissionGroups:
+          [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite, workersR2StorageWrite]
+        zones: [kilosessions.ai]
       session-sync:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - workersR2StorageWrite
+        tag: '1182b07e50c141a58735fb31ec200541'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, workersR2StorageWrite]
+        zones: [kiloapps.io]
       usage-ingest:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
+        tag: 'd55976fa42504a22ae2342b35136dff2'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite]
+        zones: [kiloapps.io]
       user-data-export:
-        - workersScriptsWrite
-        - workersRoutesWrite
-        - zoneRead
-        - queuesWrite
-        - workersR2StorageWrite
-      web-health-check: [workersScriptsWrite]
-    zonesByScript:
-      auto-routing: [kiloapps.io]
-      auto-routing-benchmark: [kiloapps.io]
-      cloudflare-gmail-push: [kiloapps.io]
-      cloudflare-security-sync: [kilosessions.ai]
-      cloudflare-webhook-agent-ingest: [kilosessions.ai]
-      event-service: [kiloapps.io]
-      git-token-service: [kilosessions.ai]
-      kilo-ai-attribution: [kiloapps.io]
-      kilo-chat: [kiloapps.io]
-      kilo-code-review-worker: [kiloapps.io]
-      kilo-mcp: [kiloapps.io]
-      kiloclaw: [kiloclaw.ai, kilosessions.ai]
-      latency-ingest: [kiloapps.io]
-      model-eval-ingest: [kiloapps.io]
-      notifications: [kiloapps.io]
-      nteract-pages-outputs: [kilousercontent.com]
-      o11y: [kiloapps.io]
-      pages: [kiloapps.io]
-      pages-dev: [kiloapps.io]
-      security-auto-analysis: [kilosessions.ai]
-      session-ingest: [kilosessions.ai]
-      session-sync: [kiloapps.io]
-      usage-ingest: [kiloapps.io]
-      user-data-export: [kilosessions.ai]
+        tag: '1e0c3d78e3504347a8b9a493c6598266'
+        permissionGroups:
+          [workersScriptsWrite, workersRoutesWrite, zoneRead, queuesWrite, workersR2StorageWrite]
+        zones: [kilosessions.ai]
+      web-health-check:
+        tag: 'e4bb9d4283c04cc081136dda49232229'
+        permissionGroups: [workersScriptsWrite]
     intendedRoutes:
       - 'ai-attribution.kiloapps.io/*'
       - '*.kiloclaw.ai/*'
-    intendedRoutesByScript:
-      kilo-ai-attribution: ['ai-attribution.kiloapps.io/*']
-      kiloclaw: ['*.kiloclaw.ai/*']
     # 1 hour: the mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
     # but auto-routing-benchmark legitimately holds this token longer: it drains up to 20 minutes
     # and rolls out up to 15. A shorter TTL would fail those deploys; a token whose revoke never

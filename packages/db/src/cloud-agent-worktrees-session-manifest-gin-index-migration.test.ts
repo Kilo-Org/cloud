@@ -64,63 +64,6 @@ function readSnapshot(idx: number): {
   );
 }
 
-function hasSessionManifestGin(): boolean {
-  const index = declaredGinIndex();
-  return (
-    index !== undefined &&
-    index.concurrently === true &&
-    index.method === 'gin' &&
-    index.isUnique === false &&
-    index.where === MANIFEST_WHERE &&
-    Array.isArray(index.columns) &&
-    index.columns.length === 1 &&
-    (index.columns[0] as { expression?: unknown; opclass?: unknown }).expression ===
-      'session_manifest' &&
-    (index.columns[0] as { expression?: unknown; opclass?: unknown }).opclass === 'jsonb_path_ops'
-  );
-}
-
-type ManifestRow = {
-  worktree_id: string;
-  kilo_user_id: string;
-  deletion_started_at: string | null;
-  session_manifest: unknown;
-};
-
-function manifestContains(row: ManifestRow, field: string, value: string): boolean {
-  if (!Array.isArray(row.session_manifest)) return false;
-  return row.session_manifest.some(
-    entry =>
-      typeof entry === 'object' &&
-      entry !== null &&
-      (entry as Record<string, unknown>)[field] === value
-  );
-}
-
-/**
- * Deterministic structural model for a hosted-session manifest lookup. Without
- * the partial GIN index every row is visited and its manifest is unnested; with
- * the index only non-deleting matching workspaces are probed.
- */
-function manifestLookupWork(
-  indexed: boolean,
-  rows: ManifestRow[],
-  probe: { field: string; value: string }
-): number {
-  if (indexed) {
-    const matches = rows.filter(
-      row => row.deletion_started_at === null && manifestContains(row, probe.field, probe.value)
-    );
-    return matches.length + 1;
-  }
-  let work = rows.length;
-  for (const row of rows) {
-    work += Array.isArray(row.session_manifest) ? row.session_manifest.length : 0;
-    manifestContains(row, probe.field, probe.value);
-  }
-  return work;
-}
-
 describe('cloud_agent_worktrees session manifest GIN index migration', () => {
   it('declares the concurrent partial GIN index on cloud_agent_worktrees', () => {
     expect(declaredGinIndex()).toEqual(DECLARED_INDEX);
@@ -195,46 +138,5 @@ describe('cloud_agent_worktrees session manifest GIN index migration', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('reduces structural manifest lookup work and handles non-array manifests', () => {
-    const rows: ManifestRow[] = [];
-    for (let index = 0; index < 10000; index++) {
-      rows.push({
-        worktree_id: `live-${index}`,
-        kilo_user_id: 'user-a',
-        deletion_started_at: null,
-        session_manifest: [
-          { sessionId: `ses_${index}_a`, cloudAgentSessionId: `agent_${index}_a` },
-          { sessionId: `ses_${index}_b`, cloudAgentSessionId: `agent_${index}_b` },
-        ],
-      });
-      rows.push({
-        worktree_id: `deleting-${index}`,
-        kilo_user_id: 'user-a',
-        deletion_started_at: '2026-01-01',
-        session_manifest: [{ sessionId: 'ses_target', cloudAgentSessionId: 'agent_target' }],
-      });
-    }
-    rows.push({
-      worktree_id: 'target',
-      kilo_user_id: 'user-a',
-      deletion_started_at: null,
-      session_manifest: [{ sessionId: 'ses_target', cloudAgentSessionId: 'agent_target' }],
-    });
-    rows.push({
-      worktree_id: 'non-array',
-      kilo_user_id: 'user-a',
-      deletion_started_at: null,
-      session_manifest: { not: 'an array' },
-    });
-
-    const indexed = hasSessionManifestGin();
-    expect(indexed).toBe(true);
-    const probe = { field: 'sessionId', value: 'ses_target' };
-    expect(() => manifestLookupWork(false, rows, probe)).not.toThrow();
-    expect(manifestLookupWork(indexed, rows, probe)).toBeLessThan(
-      manifestLookupWork(false, rows, probe) / 1000
-    );
   });
 });

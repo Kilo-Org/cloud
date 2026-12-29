@@ -1600,6 +1600,7 @@ export const byokRouter = createTRPCRouter({
     }),
 
   setCatalogMode: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(SetBYOKKeyCatalogModeInputSchema)
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {

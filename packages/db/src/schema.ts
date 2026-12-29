@@ -84,7 +84,9 @@ import {
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
+import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
 import type {
+  EgressMode,
   RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
@@ -583,6 +585,20 @@ export const credit_transactions = pgTable(
     index('IDX_credit_transactions_category_free_created')
       .on(table.credit_category, table.created_at.desc().nullsFirst())
       .where(sql`${table.is_free} = true`)
+      .concurrently(),
+    index('IDX_credit_transactions_org_created_id_desc')
+      .on(table.organization_id, table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_credit_transactions_user_paid_positive_summary')
+      .on(table.kilo_user_id, table.id, table.amount_microdollars, table.stripe_payment_id)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_user_personal_created_id')
+      .on(table.kilo_user_id, table.created_at, table.id)
+      .where(sql`${table.organization_id} IS NULL`)
       .concurrently(),
   ]
 );
@@ -1737,6 +1753,13 @@ export const stripe_early_fraud_warning_cases = pgTable(
       table.status,
       table.created_at
     ),
+    index('IDX_stripe_early_fraud_warning_cases_warning_created_order')
+      .on(
+        table.warning_created_at.desc().nullsLast(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_early_fraud_warning_cases_owner_classification_check',
       table.owner_classification,
@@ -1893,6 +1916,15 @@ export const stripe_dispute_cases = pgTable(
       table.evidence_due_by,
       table.stripe_created_at
     ),
+    index('IDX_stripe_dispute_cases_status_due_order')
+      .on(
+        table.status,
+        table.evidence_due_by,
+        table.stripe_created_at.desc().nullsFirst(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_dispute_cases_owner_classification_check',
       table.owner_classification,
@@ -8985,6 +9017,22 @@ export const cli_sessions_v2 = pgTable(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL AND ${table.git_url} IS NOT NULL`
       )
       .concurrently(),
+    // Supports verified PR stack-linking lookups by worktree
+    // (`readVerifiedSessionsByWorktrees`), which filter by worktree and tenant
+    // and order by `updated_at DESC`. Leading with `cloud_agent_worktree_id`
+    // serves organization and personal tenants, while the partial predicate
+    // keeps PR-less and unverified sessions out of the B-tree. Built
+    // concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_worktree_org_verified_pr_updated')
+      .on(
+        table.cloud_agent_worktree_id,
+        table.organization_id,
+        table.updated_at.desc().nullsFirst()
+      )
+      .where(
+        sql`${table.cloud_agent_worktree_id} IS NOT NULL AND ${table.pr_url} IS NOT NULL AND ${table.pr_number} IS NOT NULL AND ${table.pr_link_verified_at} IS NOT NULL`
+      )
+      .concurrently(),
   ]
 );
 
@@ -10067,6 +10115,10 @@ export const byok_api_keys = pgTable(
     index('IDX_byok_api_keys_organization_id').on(table.organization_id),
     index('IDX_byok_api_keys_kilo_user_id').on(table.kilo_user_id),
     index('IDX_byok_api_keys_provider_id').on(table.provider_id),
+    index('IDX_byok_api_keys_user_provider_created_at')
+      .on(table.provider_id, table.created_at)
+      .concurrently()
+      .where(sql`${table.management_source} = 'user'`),
     enumCheck(
       'byok_api_keys_management_source_check',
       table.management_source,
@@ -11386,6 +11438,8 @@ export type AgentEnvironmentProfileCommand = typeof agent_environment_profile_co
 // lowercased repo path, GitLab the canonical credential-free clone URL, and
 // Bitbucket the workspace/repository UUID pair.
 
+const EGRESS_MODE_SQL = sql.raw(EGRESS_MODES.map(mode => `'${mode}'`).join(', '));
+
 export const cloud_agent_environments = pgTable(
   'cloud_agent_environments',
   {
@@ -11427,7 +11481,7 @@ export const cloud_agent_environments = pgTable(
     // Saved network egress policy. Both null keeps the legacy unrestricted
     // behavior. `unrestricted` also has no list. `allowlist` always has a list,
     // where an empty list permits only the server-owned Kilo/Git baseline.
-    egress_mode: text({ enum: ['unrestricted', 'allowlist'] }),
+    egress_mode: text().$type<EgressMode>(),
     egress_allowlist: text().array(),
     // Draft rows are written by an environment setup run and are invisible to
     // session matching, lists and builds until they are published.
@@ -11534,7 +11588,7 @@ export const cloud_agent_environments = pgTable(
       sql`(
         (
           (${table.egress_mode} IS NULL AND ${table.egress_allowlist} IS NULL) OR
-          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN ('unrestricted', 'allowlist'))
+          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN (${EGRESS_MODE_SQL}))
         ) AND
         (${table.egress_mode} IS DISTINCT FROM 'unrestricted' OR ${table.egress_allowlist} IS NULL) AND
         (${table.egress_mode} IS DISTINCT FROM 'allowlist' OR ${table.egress_allowlist} IS NOT NULL)

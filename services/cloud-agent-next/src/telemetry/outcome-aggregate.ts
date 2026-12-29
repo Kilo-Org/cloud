@@ -10,6 +10,10 @@ import { RUNTIME_HARNESSES } from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CloudAgentFailureCodeSchema,
+  CloudAgentFailureReasonSchema,
+  CloudAgentFailureStageSchema,
+  CloudAgentSessionFailureCodeSchema,
+  CloudAgentSessionFailureStageSchema,
   classifyCloudAgentFailure,
   type CloudAgentFailureReason,
   type CloudAgentFailureResponsibility,
@@ -154,6 +158,34 @@ const runFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent
 const runFailureReasonExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_session_runs.failure_reason}, 'unclassified')`;
 const sessionFailureStageExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_stage}, 'unknown')`;
 const sessionFailureCodeExpression: SQL<string> = sql<string>`coalesce(${cloud_agent_sessions.failure_code}, 'unclassified')`;
+
+function parseKnownLabel<T extends string>(
+  schema: { safeParse(value: unknown): { success: true; data: T } | { success: false } },
+  value: string
+): T | undefined {
+  const parsed = schema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function normalizeFailureStage(value: string): string {
+  return parseKnownLabel(CloudAgentFailureStageSchema, value) ?? 'unknown';
+}
+
+function normalizeFailureCode(value: string): string {
+  return parseKnownLabel(CloudAgentFailureCodeSchema, value) ?? 'unclassified';
+}
+
+function normalizeFailureReason(value: string): string {
+  return parseKnownLabel(CloudAgentFailureReasonSchema, value) ?? 'unclassified';
+}
+
+function normalizeSessionFailureStage(value: string): string {
+  return parseKnownLabel(CloudAgentSessionFailureStageSchema, value) ?? 'unknown';
+}
+
+function normalizeSessionFailureCode(value: string): string {
+  return parseKnownLabel(CloudAgentSessionFailureCodeSchema, value) ?? 'unclassified';
+}
 
 function retainedWindow(
   timeColumn: AnyColumn,
@@ -331,26 +363,41 @@ function compareBreakdownCell(left: BreakdownCell, right: BreakdownCell): number
 }
 
 export function assembleFailureRows(runCounts: RunCountRow[]): AgentFailureRow[] {
-  return runCounts
-    .filter(row => row.status === 'failed' && row.runCount > 0)
-    .map(row => ({
-      generation: row.generation,
-      role: row.role,
-      productOrigin: row.origin,
-      runtimeHarness: row.runtimeHarness,
-      responsibility: row.responsibility,
-      stage: row.failureStage,
-      code: row.failureCode,
-      reason: row.failureReason,
-      count: row.runCount,
-    }))
-    .sort((left, right) => {
-      const byCell = compareBreakdownCell(left, right);
-      if (byCell !== 0) return byCell;
-      if (left.stage !== right.stage) return left.stage < right.stage ? -1 : 1;
-      if (left.code !== right.code) return left.code < right.code ? -1 : 1;
-      return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
-    });
+  const rows = new Map<string, AgentFailureRow>();
+  for (const runCount of runCounts) {
+    if (runCount.status !== 'failed' || runCount.runCount <= 0) continue;
+    const row: AgentFailureRow = {
+      generation: runCount.generation,
+      role: runCount.role,
+      productOrigin: runCount.origin,
+      runtimeHarness: runCount.runtimeHarness,
+      responsibility: runCount.responsibility,
+      stage: normalizeFailureStage(runCount.failureStage),
+      code: normalizeFailureCode(runCount.failureCode),
+      reason: normalizeFailureReason(runCount.failureReason),
+      count: runCount.runCount,
+    };
+    const key = JSON.stringify([
+      row.generation,
+      row.role,
+      row.productOrigin,
+      row.runtimeHarness,
+      row.responsibility,
+      row.stage,
+      row.code,
+      row.reason,
+    ]);
+    const existing = rows.get(key);
+    if (existing === undefined) rows.set(key, row);
+    else existing.count += row.count;
+  }
+  return [...rows.values()].sort((left, right) => {
+    const byCell = compareBreakdownCell(left, right);
+    if (byCell !== 0) return byCell;
+    if (left.stage !== right.stage) return left.stage < right.stage ? -1 : 1;
+    if (left.code !== right.code) return left.code < right.code ? -1 : 1;
+    return left.reason < right.reason ? -1 : left.reason > right.reason ? 1 : 0;
+  });
 }
 
 /**
@@ -392,7 +439,8 @@ export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterru
   const rows = new Map<string, AgentInterruptionRow>();
   for (const runCount of runCounts) {
     if (runCount.status !== 'interrupted' || runCount.runCount <= 0) continue;
-    const classified = classifyInterruption(runCount.failureCode);
+    const code = normalizeFailureCode(runCount.failureCode);
+    const classified = classifyInterruption(code);
     const row: AgentInterruptionRow = {
       generation: runCount.generation,
       role: runCount.role,
@@ -400,7 +448,7 @@ export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterru
       runtimeHarness: runCount.runtimeHarness,
       status: 'interrupted',
       responsibility: classified.responsibility,
-      code: runCount.failureCode,
+      code,
       reason: classified.reason,
       count: runCount.runCount,
     };
@@ -420,21 +468,34 @@ export function assembleInterruptionRows(runCounts: RunCountRow[]): AgentInterru
 export function assembleSetupFailureRows(
   rows: SessionSetupFailureRow[]
 ): AgentSetupFailureRecord[] {
-  return rows
-    .filter(row => row.failureCount > 0)
-    .map(row => ({
+  const assembled = new Map<string, AgentSetupFailureRecord>();
+  for (const row of rows) {
+    if (row.failureCount <= 0) continue;
+    const failureStage = normalizeSessionFailureStage(row.failureStage);
+    const failureCode = normalizeSessionFailureCode(row.failureCode);
+    const record: AgentSetupFailureRecord = {
       generation: row.generation,
       productOrigin: row.origin,
-      stage: row.failureStage,
-      code: row.failureCode,
+      stage: failureStage,
+      code: failureCode,
       count: row.failureCount,
-    }))
-    .sort((left, right) => {
-      const byOrigin = compareByOrigin(left, right);
-      if (byOrigin !== 0) return byOrigin;
-      if (left.stage !== right.stage) return left.stage < right.stage ? -1 : 1;
-      return left.code < right.code ? -1 : left.code > right.code ? 1 : 0;
-    });
+    };
+    const key = JSON.stringify([
+      record.generation,
+      record.productOrigin,
+      failureStage,
+      failureCode,
+    ]);
+    const existing = assembled.get(key);
+    if (existing === undefined) assembled.set(key, record);
+    else existing.count += record.count;
+  }
+  return [...assembled.values()].sort((left, right) => {
+    const byOrigin = compareByOrigin(left, right);
+    if (byOrigin !== 0) return byOrigin;
+    if (left.stage !== right.stage) return left.stage < right.stage ? -1 : 1;
+    return left.code < right.code ? -1 : left.code > right.code ? 1 : 0;
+  });
 }
 
 export function readOutcomeAggregate(

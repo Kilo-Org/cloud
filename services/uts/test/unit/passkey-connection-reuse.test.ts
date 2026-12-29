@@ -536,13 +536,14 @@ function resolverOverStub(
 ): SignInResolver {
   return async input => {
     try {
+      const signal =
+        (input.provider === 'passkey' ? options.signalFor?.(input) : undefined) ??
+        (options.timeoutMs === undefined ? undefined : AbortSignal.timeout(options.timeoutMs));
       const response = await fetch(`${url}/resolve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(input),
-        signal:
-          (input.provider === 'passkey' ? options.signalFor?.(input) : undefined) ??
-          AbortSignal.timeout(options.timeoutMs ?? 300),
+        ...(signal === undefined ? {} : { signal }),
       });
       if (!response.ok) {
         await response.body?.cancel().catch(() => undefined);

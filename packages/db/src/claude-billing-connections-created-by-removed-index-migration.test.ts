@@ -13,7 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0614_claude_billing_connections_created_by_removed_index';
+const MIGRATION_TAG = '0619_claude_billing_connections_created_by_removed_index';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
 const INDEX_NAME = 'IDX_claude_billing_connections_created_by_removed';
 
@@ -121,16 +121,16 @@ describe('claude_billing_connections created_by removed index', () => {
   it('links the generated snapshot and journal entry to the prevId chain', () => {
     const journal = readJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
-    expect(entry?.idx).toBe(614);
+    expect(entry?.idx).toBe(619);
     for (const prior of journal.entries.slice(0, entry?.idx ?? 0)) {
       expect(entry?.when).toBeGreaterThan(prior.when);
     }
 
     const previousSnapshot = JSON.parse(
-      fs.readFileSync(path.join(__dirname, 'migrations', 'meta', '0613_snapshot.json'), 'utf-8')
+      fs.readFileSync(path.join(__dirname, 'migrations', 'meta', '0618_snapshot.json'), 'utf-8')
     ) as { id: string };
     const snapshot = JSON.parse(
-      fs.readFileSync(path.join(__dirname, 'migrations', 'meta', '0614_snapshot.json'), 'utf-8')
+      fs.readFileSync(path.join(__dirname, 'migrations', 'meta', '0619_snapshot.json'), 'utf-8')
     ) as { prevId: string; tables: Record<string, { indexes: Record<string, unknown> }> };
     expect(snapshot.prevId).toBe(previousSnapshot.id);
 

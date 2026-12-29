@@ -369,7 +369,9 @@
       "linkAnother": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການອື່ນ",
       "linkAnotherSubtitle": "ເປີດໜ້າບັນຊີທີ່ເຊື່ອມຕໍ່ຢູ່ kilo.ai",
       "emptyTitle": "ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບ",
-      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ."
+      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ.",
+      "manageConnectedApps": "ຈັດການແອັບທີ່ເຊື່ອມໂຍງ",
+      "manageConnectedAppsSubtitle": "ກວດສອບແອັບຂອງບຸກຄົນທີສາມທີ່ເຊື່ອມໂຍງກັບບັນຊີຂອງທ່ານ"
     },
     "providerKeys": {
       "title": "ຄີຂອງຜູ້ໃຫ້ບໍລິການ",
@@ -450,6 +452,18 @@
         "loadFailed": "ບໍ່ສາມາດໂຫຼດການຕັ້ງຄ່ານີ້ໄດ້",
         "personalDescriptionEnabled": "ຄຳຂໍທີ່ຄີ BYOK ຂອງທ່ານ, ການເຊື່ອມຕໍ່ ChatGPT ຫຼື ລິ້ງ Claude ບໍ່ສາມາດບໍລິການໄດ້ (ຖືກຈຳກັດອັດຕາ, ໂຄຕ້າໝົດ ຫຼື ລົ້ມເຫຼວ) ຈະສືບຕໍ່ດ້ວຍຜູ້ໃຫ້ບໍລິການຂອງ Kilo ເອງ ແລະ ຖືກຄິດໄລ່ຈາກເຄຣດິດ Kilo ຂອງທ່ານ.",
         "personalDescriptionDisabled": "ຄຳຂໍທີ່ຄີ BYOK ຂອງທ່ານ, ການເຊື່ອມຕໍ່ ChatGPT ຫຼື ລິ້ງ Claude ບໍ່ສາມາດບໍລິການໄດ້ (ຖືກຈຳກັດອັດຕາ, ໂຄຕ້າໝົດ ຫຼື ລົ້ມເຫຼວ) ຈະລົ້ມເຫຼວດ້ວຍຂໍ້ຜິດພາດແທນ. ເຄຣດິດ Kilo ຂອງທ່ານຈະບໍ່ຖືກໃຊ້ສຳລັບສິ່ງເຫຼົ່ານີ້ເລີຍ."
+      },
+      "catalogMode": {
+        "title": "ໃຊ້ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
+        "enableTitle": "ໃຊ້ ID ໂມເດວແຄຕາລັອກຂອງ Kilo ສຳລັບກະແຈ {{provider}} ບໍ?",
+        "enableMessage": "ກະແຈນີ້ຈະໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ເຊັ່ນ moonshotai/kimi-k2.6, ແລະ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ຈະເຮັດວຽກກັບມັນບໍ່ໄດ້ອີກຕໍ່ໄປ. ໂມເດວທີ່ບໍ່ມີ ID ແຄຕາລັອກຈະບໍ່ສາມາດໃຊ້ຜ່ານກະແຈນີ້ໄດ້ອີກ.",
+        "enableConfirm": "ໃຊ້ ID ໂມເດວແຄຕາລັອກ",
+        "disableTitle": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການສຳລັບກະແຈ {{provider}} ບໍ?",
+        "disableMessage": "ກະແຈນີ້ຈະຢຸດໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ແລະ ຈະໃຫ້ບໍລິການ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ແທນ.",
+        "disableOrgMessage": "ກະແຈນີ້ຈະຢຸດໃຫ້ບໍລິການໂມເດວແຄຕາລັອກຂອງ Kilo ແລະ ຈະໃຫ້ບໍລິການ ID ໂມເດວທີ່ເລີ່ມດ້ວຍ {{prefix}} ແທນ. ຂໍ້ຈຳກັດດ້ານໂມເດວ ແລະ ຜູ້ໃຫ້ບໍລິການຂອງອົງກອນຈະບໍ່ນຳໃຊ້ກັບຄຳຂໍຜ່ານກະແຈນີ້ອີກຕໍ່ໄປ.",
+        "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
+        "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
+        "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
       }
     },
     "dataExport": {
@@ -2353,7 +2367,11 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
+      "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
+      "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",
@@ -2441,7 +2459,9 @@
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
       "updatedFileCount_other": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
-      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌."
+      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌.",
+      "subtask": "ໜ້າວຽກຍ່ອຍ",
+      "subtaskPrompt": "ຄຳສັ່ງ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ເຄື່ອງມື {{label}}, {{status}}",
@@ -2585,7 +2605,9 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -4971,7 +4993,10 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

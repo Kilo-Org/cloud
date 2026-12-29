@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -450,6 +452,18 @@
         "loadFailed": "この設定を読み込めませんでした。",
         "personalDescriptionEnabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、Kilo自身のプロバイダーで続行され、Kiloクレジットに課金されます。",
         "personalDescriptionDisabled": "BYOKキー、ChatGPT接続、またはClaude連携で処理できないリクエスト（レート制限、クォータ超過、または失敗）は、代わりにエラーになります。Kiloクレジットがこれらのリクエストに使用されることはありません。"
+      },
+      "catalogMode": {
+        "title": "KiloカタログのモデルIDを使用",
+        "enableTitle": "{{provider}}キーでKiloカタログのモデルIDを使用しますか？",
+        "enableMessage": "このキーはmoonshotai/kimi-k2.6などのKiloカタログモデルを提供するようになり、{{prefix}}で始まるモデルIDはこのキーで動作しなくなります。カタログIDのないモデルは、このキーでは利用できなくなります。",
+        "enableConfirm": "カタログのモデルIDを使用",
+        "disableTitle": "{{provider}}キーでプロバイダーのモデルIDを使用しますか？",
+        "disableMessage": "このキーはKiloカタログモデルの提供を停止し、代わりに{{prefix}}で始まるモデルIDを提供するようになります。",
+        "disableOrgMessage": "このキーはKiloカタログモデルの提供を停止し、代わりに{{prefix}}で始まるモデルIDを提供するようになります。組織のモデルおよびプロバイダーの制限は、このキー経由のリクエストには適用されなくなります。",
+        "disableConfirm": "プロバイダーのモデルIDを使用",
+        "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
+        "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
       }
     },
     "dataExport": {
@@ -1810,7 +1824,11 @@
       "manualOverrides": "手動オーバーライド",
       "openSettingsToReview": "設定を開いて確認してください",
       "profileSelection": "プロフィールの選択",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "無料モデルが利用可能",
+      "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
+      "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",
@@ -1897,7 +1915,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",
@@ -2041,7 +2061,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -4967,7 +4989,10 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット"
   },
   "integrations": {
     "title": "連携",

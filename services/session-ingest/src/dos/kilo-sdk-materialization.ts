@@ -2,6 +2,7 @@ import { and, desc, eq, gt, gte, isNotNull, lt, or, sql, type SQL } from 'drizzl
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { sha256Hex } from '@kilocode/worker-utils';
+import { SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES } from '@kilocode/sts-contracts';
 
 import {
   decodeKiloSdkMessagesCursor,
@@ -77,7 +78,6 @@ export const R2_HYDRATION_PREFETCH_CONCURRENCY = 8;
 export const KILO_SDK_HISTORY_BOUNDED_MESSAGE_SCAN_ROW_WORK_CAP =
   2 * KILO_SDK_HISTORY_ENUMERATION_BATCH_SIZE;
 
-const RESULT_MAX_TEXT_BYTES = 256 * 1024;
 const RESULT_MAX_SOURCE_BYTES = 1024 * 1024;
 const RESULT_MAX_MESSAGES = 32;
 const RESULT_MAX_PARTS = 128;
@@ -430,7 +430,7 @@ export async function readLatestAssistantResult(
       const text = item.value.text;
       if (item.value.type !== 'text' || typeof text !== 'string' || text.length === 0) continue;
       textBytes += encoder.encode(text).byteLength;
-      if (textBytes > RESULT_MAX_TEXT_BYTES) return { kind: 'too_large' };
+      if (textBytes > SECURITY_ANALYSIS_RESULT_MAX_TEXT_BYTES) return { kind: 'too_large' };
       textParts.push({ id: row.id, ingested_at: row.ingested_at, text });
     }
     if (textParts.length > 0) {

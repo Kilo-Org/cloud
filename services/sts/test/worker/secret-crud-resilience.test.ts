@@ -294,8 +294,8 @@ async function makeHttpContext() {
     sub: 'requester-serve',
     client_id: 'kilo-web',
     scope: STS_SECRET_CRUD.scope,
-    sid: 'resilience-http-session-1',
-    jti: 'resilience-http-staff-1',
+    sid: '00000000-0000-4000-8000-000000000007',
+    jti: '00000000-0000-4000-8000-000000000008',
     iat: nowSeconds,
     exp: nowSeconds + 300,
     env: config.environment,
@@ -2533,6 +2533,459 @@ describe('secret-crud distributed resilience', () => {
           row.attributes.refusalReason === 'unavailable'
       )
     ).toBe(true);
+  });
+
+  it('logs a structured route failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-route-transport-detail';
+    d.ledger = ledgerWith(real, {
+      submit: async () => {
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'ROUTE_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9001',
+          },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud route failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs a structured primary audit failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-primary-audit-detail';
+    d.ledger = ledgerWith(real, {
+      recordAudit: async () => {
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'PRIMARY_AUDIT_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9002',
+          },
+          staff('requester-delete', 'wrong-scope'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud audit failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+        outcome: 'refused',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs a structured denial audit failure without the raw error message', async () => {
+    const real = getSecretCrudStub(env, config);
+    const d = deps();
+    const sentinel = 'sensitive-denial-audit-detail';
+    let recordCalls = 0;
+    d.ledger = ledgerWith(real, {
+      recordAudit: async () => {
+        recordCalls += 1;
+        if (recordCalls === 1) return { reason: 'not_staff' as const };
+        throw new Error(sentinel);
+      },
+    });
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'delete',
+            folder: '/workloads/fly-app',
+            key: 'DENIAL_AUDIT_FAILURE_KEY',
+            reasonCode: 'decommission',
+            ticketRef: 'PR#9003',
+          },
+          staff('requester-delete', 'wrong-scope'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(spy).toHaveBeenCalledWith('sts: secret-crud denial audit failed', {
+        action: 'submit_request',
+        targetEnvironment: 'production',
+        reason: 'Error',
+        refusalReason: 'not_staff',
+      });
+      expect(JSON.stringify(spy.mock.calls)).not.toContain(sentinel);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('logs structured warnings and exhaustion errors when executed settlement fails', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const d = deps();
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'SETTLE_LOG_KEY');
+    const namedError = (name: string, message: string): Error => {
+      const error = new Error(message);
+      error.name = name;
+      return error;
+    };
+    const makeLedger = () =>
+      ledgerWith(real, {
+        markExecuted: async () => {
+          throw namedError('MarkTransportError', 'raw-mark-executed-message');
+        },
+        target: async () => {
+          throw namedError('ReadbackTransportError', 'raw-target-readback-message');
+        },
+      });
+    d.ledger = makeLedger();
+    d.freshLedger = makeLedger;
+    d.sleep = async () => {};
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+
+      const warnings = warnSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      const markWarnings = warnings.filter(warning => warning.fields.stage === 'mark_executed');
+      const readbackWarnings = warnings.filter(
+        warning => warning.fields.stage === 'target_readback'
+      );
+      expect(markWarnings).toHaveLength(3);
+      expect(readbackWarnings).toHaveLength(3);
+      for (const warning of markWarnings) {
+        expect(warning.fields).toEqual({
+          requestId,
+          stage: 'mark_executed',
+          attempt: expect.any(Number),
+          reason: 'MarkTransportError',
+        });
+      }
+      for (const warning of readbackWarnings) {
+        expect(warning.fields).toEqual({
+          requestId,
+          stage: 'target_readback',
+          attempt: expect.any(Number),
+          reason: 'ReadbackTransportError',
+        });
+      }
+      const errors = errorSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(errors).toContainEqual({
+        message: 'sts: secret-crud executed settlement unavailable',
+        fields: { requestId, outcome: 'attempts_exhausted' },
+      });
+      const serialized = JSON.stringify([warnSpy.mock.calls, errorSpy.mock.calls]);
+      expect(serialized).not.toContain('raw-mark-executed-message');
+      expect(serialized).not.toContain('raw-target-readback-message');
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('logs structured warnings and exhaustion errors when failed settlement cleanup exhausts retries', async () => {
+    SecretCrudDO.policyIndexOverride = WRITE_POLICIES_INDEX;
+    const real = getSecretCrudStub(env, config);
+    const base = Date.now();
+    const d = deps({
+      now: () => base,
+      policies: WRITE_POLICIES_INDEX.forEnvironment('production'),
+    });
+    const requestId = crypto.randomUUID();
+    await submitRequest(real, {
+      id: requestId,
+      operation: 'update',
+      folder: WRITE_FOLDER,
+      key: WRITE_KEY,
+      requesterSub: 'requester-serve',
+      now: base,
+    });
+    await approveRequest(real, requestId);
+    const namedError = (name: string, message: string): Error => {
+      const error = new Error(message);
+      error.name = name;
+      return error;
+    };
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async () => {
+        throw namedError('StillEntitledTransportError', 'raw-still-entitled-message');
+      },
+      markFailed: async () => {
+        throw namedError('MarkFailedTransportError', 'raw-mark-failed-message');
+      },
+    });
+    d.freshLedger = () => {
+      throw namedError('FreshStubProvisionError', 'raw-fresh-stub-message');
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId,
+            value: 'cleanup-logging-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          await executeWriteStaff('requester-serve', requestId, 'cleanup-logging-value'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+
+      const warnings = warnSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(
+        warnings.filter(warning => warning.fields.stage === 'settle_failed_fresh')
+      ).toHaveLength(2);
+      expect(warnings.filter(warning => warning.fields.stage === 'mark_failed')).toHaveLength(2);
+      expect(
+        warnings
+          .filter(warning => warning.fields.stage === 'settle_failed_fresh')
+          .every(warning => warning.fields.reason === 'FreshStubProvisionError')
+      ).toBe(true);
+      expect(
+        warnings
+          .filter(warning => warning.fields.stage === 'mark_failed')
+          .every(warning => warning.fields.reason === 'MarkFailedTransportError')
+      ).toBe(true);
+      const errors = errorSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(errors).toContainEqual({
+        message: 'sts: secret-crud failed settlement exhausted',
+        fields: { requestId, outcome: 'cleanup_exhausted', mutationOutcome: 'not_applied' },
+      });
+      const serialized = JSON.stringify([warnSpy.mock.calls, errorSpy.mock.calls]);
+      expect(serialized).not.toContain('raw-still-entitled-message');
+      expect(serialized).not.toContain('raw-mark-failed-message');
+      expect(serialized).not.toContain('raw-fresh-stub-message');
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('logs structured warnings and exhaustion errors when delete-release cleanup exhausts retries', async () => {
+    const real = getSecretCrudStub(env, config);
+    stubAxiomOk();
+    const base = Date.now();
+    let clock = base;
+    const d = deps({ now: () => clock });
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'RELEASE_CLEANUP_LOG_KEY');
+    const namedError = (name: string, message: string): Error => {
+      const error = new Error(message);
+      error.name = name;
+      return error;
+    };
+    d.ledger = ledgerWith(real, {
+      stillEntitled: async () => {
+        clock = base + 23_000;
+        throw namedError('StillEntitledDeadlineError', 'raw-still-entitled-deadline-message');
+      },
+      releaseExecution: async () => {
+        throw namedError('ReleaseTransportError', 'raw-release-execution-message');
+      },
+    });
+    d.freshLedger = () => {
+      throw namedError('ReleaseFreshStubError', 'raw-release-fresh-stub-message');
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+
+      const warnings = warnSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(
+        warnings.filter(warning => warning.fields.stage === 'release_failed_fresh')
+      ).toHaveLength(2);
+      expect(warnings.filter(warning => warning.fields.stage === 'release_execution')).toHaveLength(
+        2
+      );
+      expect(
+        warnings
+          .filter(warning => warning.fields.stage === 'release_failed_fresh')
+          .every(warning => warning.fields.reason === 'ReleaseFreshStubError')
+      ).toBe(true);
+      expect(
+        warnings
+          .filter(warning => warning.fields.stage === 'release_execution')
+          .every(warning => warning.fields.reason === 'ReleaseTransportError')
+      ).toBe(true);
+      const errors = errorSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(errors).toContainEqual({
+        message: 'sts: secret-crud release cleanup exhausted',
+        fields: { requestId, outcome: 'cleanup_exhausted' },
+      });
+      const serialized = JSON.stringify([warnSpy.mock.calls, errorSpy.mock.calls]);
+      expect(serialized).not.toContain('raw-still-entitled-deadline-message');
+      expect(serialized).not.toContain('raw-release-execution-message');
+      expect(serialized).not.toContain('raw-release-fresh-stub-message');
+    } finally {
+      warnSpy.mockRestore();
+      errorSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('logs structured warnings when claim-timeout cleanup fails for writes and deletes', async () => {
+    const real = getSecretCrudStub(env, config);
+    const namedError = (name: string, message: string): Error => {
+      const error = new Error(message);
+      error.name = name;
+      return error;
+    };
+    const writeRequestId = crypto.randomUUID();
+    const writeDeps = deps();
+    writeDeps.ledger = ledgerWith(real, {
+      consumeSlot: async () => {
+        throw namedError('ConsumeSlotTransportError', 'raw-consume-slot-message');
+      },
+      markFailed: async () => {
+        throw namedError('ConsumeCleanupError', 'raw-consume-cleanup-message');
+      },
+    });
+    const deleteRequestId = crypto.randomUUID();
+    const deleteDeps = deps();
+    deleteDeps.ledger = ledgerWith(real, {
+      claimDelete: async () => {
+        throw namedError('ClaimDeleteTransportError', 'raw-claim-delete-message');
+      },
+      releaseDeleteClaim: async () => {
+        throw namedError('ClaimCleanupError', 'raw-claim-cleanup-message');
+      },
+    });
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+          {
+            requestId: writeRequestId,
+            value: 'claim-timeout-logging-value',
+            acknowledgeDuplicateOfShared: false,
+          },
+          await executeWriteStaff('requester-serve', writeRequestId, 'claim-timeout-logging-value'),
+          writeDeps
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId: deleteRequestId },
+          staff('requester-delete'),
+          deleteDeps
+        )
+      ).resolves.toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+
+      const warnings = warnSpy.mock.calls.map(([message, fields]) => ({
+        message,
+        fields: fields as Record<string, unknown>,
+      }));
+      expect(warnings).toContainEqual({
+        message: 'sts: secret-crud consumeSlot failed; attempting cleanup',
+        fields: {
+          requestId: writeRequestId,
+          stage: 'consume_slot',
+          reason: 'ConsumeSlotTransportError',
+        },
+      });
+      expect(warnings).toContainEqual({
+        message: 'sts: secret-crud claim timeout cleanup failed',
+        fields: {
+          requestId: writeRequestId,
+          stage: 'consume_slot_mark_failed',
+          reason: 'ConsumeCleanupError',
+        },
+      });
+      expect(warnings).toContainEqual({
+        message: 'sts: secret-crud claimDelete failed; attempting cleanup',
+        fields: {
+          requestId: deleteRequestId,
+          stage: 'claim_delete',
+          reason: 'ClaimDeleteTransportError',
+        },
+      });
+      expect(warnings).toContainEqual({
+        message: 'sts: secret-crud claim timeout cleanup failed',
+        fields: {
+          requestId: deleteRequestId,
+          stage: 'claim_delete_release',
+          reason: 'ClaimCleanupError',
+        },
+      });
+      const serialized = JSON.stringify(warnSpy.mock.calls);
+      expect(serialized).not.toContain('raw-consume-slot-message');
+      expect(serialized).not.toContain('raw-consume-cleanup-message');
+      expect(serialized).not.toContain('raw-claim-delete-message');
+      expect(serialized).not.toContain('raw-claim-cleanup-message');
+    } finally {
+      warnSpy.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   const metadataRoutes = [

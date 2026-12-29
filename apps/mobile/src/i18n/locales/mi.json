@@ -370,7 +370,9 @@
       "linkAnother": "Honoa tētahi atu kaiwhakarato",
       "linkAnotherSubtitle": "Ka whakatuwhera i te whārangi pūkete hono i kilo.ai",
       "emptyTitle": "Kāore he tikanga takiuru",
-      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira."
+      "emptyDescription": "Honoa tētahi kaiwhakarato hei takiuru mā reira.",
+      "manageConnectedApps": "Whakahaere i ngā taupānga hono",
+      "manageConnectedAppsSubtitle": "Arotakengia ngā taupānga tūwaho kua honoa ki tō pūkete"
     },
     "providerKeys": {
       "title": "Ngā kī kaiwhakarato",
@@ -451,6 +453,18 @@
         "loadFailed": "Kāore i taea te uta i tēnei tautuhinga.",
         "personalDescriptionEnabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka haere tonu mā ngā kaiwhakarato ake a Kilo, ā, ka utua ki ō moni tōmua Kilo.",
         "personalDescriptionDisabled": "Ko ngā tono kāore e taea e ō kī BYOK, te hononga ChatGPT, te hono Claude rānei te whakahaere (kua whakataua te reiti, kua pau te tohu, kua hapa rānei) ka whakahokia he hapa kē. Kāore rawa ō moni tōmua Kilo e whakamahia mō ērā."
+      },
+      "catalogMode": {
+        "title": "Whakamahia ngā ID tauira o te rārangi Kilo",
+        "enableTitle": "Whakamahia ngā ID tauira o te rārangi Kilo mō te kī {{provider}}?",
+        "enableMessage": "Ka mahi te kī ki ngā tauira o te rārangi Kilo pēnei i a moonshotai/kimi-k2.6, ā, ka mutu te mahi a ngā ID tauira ka tīmata ki {{prefix}} mā tēnei kī. Kāore ngā tauira kāore he ID rārangi e wātea ana mā tēnei kī.",
+        "enableConfirm": "Whakamahia ngā ID tauira o te rārangi",
+        "disableTitle": "Whakamahia ngā ID tauira o te kaiwhakarato mō te kī {{provider}}?",
+        "disableMessage": "Ka mutu te mahi a te kī ki ngā tauira o te rārangi Kilo, ā, ka mahi kē ki ngā ID tauira ka tīmata ki {{prefix}}.",
+        "disableOrgMessage": "Ka mutu te mahi a te kī ki ngā tauira o te rārangi Kilo, ā, ka mahi kē ki ngā ID tauira ka tīmata ki {{prefix}}. Kāore ngā here tauira me ngā here kaiwhakarato o te rōpū e whai wāhi ana ki ngā tono mā tēnei kī.",
+        "disableConfirm": "Whakamahia ngā ID tauira o te kaiwhakarato",
+        "enabled": "Ka mahi te kī ki ngā ID tauira o te rārangi Kilo ināianei",
+        "disabled": "Ka mahi te kī ki ngā ID tauira o te kaiwhakarato ināianei"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "Whakakore a-ringa",
       "openSettingsToReview": "Whakatuwherahia nga Tautuhinga hei arotake",
       "profileSelection": "Kōwhiringa kōtaha",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ngā tauira kore utu e wātea ana",
+      "eligibilityLimitedDescription": "Ko tō toenga {{balance}}. Me whai a Cloud Agent i te mōkito {{minimum}} hei whakamahi i ngā tauira katoa; ka wātea tonu ngā tauira kore utu me ngā tauira kawea mai tō ake kī.",
+      "limitedAccessModelBlocked": "Me whai moni tōmua te tauira kua tīpakohia. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei hei tīmata.",
+      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata."
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",
       "updatedFileCount": "Ngā kōnae kua whakahoutia: {{displayCount}}",
-      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}"
+      "updatedFileCount_other": "Ngā kōnae kua whakahoutia: {{displayCount}}",
+      "subtask": "Mahi iti",
+      "subtaskPrompt": "Tohutohu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Te taputapu {{label}}, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "Upoko",
         "question": "Pātai",
         "options": "Kōwhiringa"
-      }
+      },
+      "fileDiagnostics": "Ngā tātaritanga kōnae",
+      "diagnosticError": "Hapa"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kāore i taea te whakaatu i ngā ihirangi"
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "Ngā kaupapa matua",
     "topUsers": "Ngā kaiwhakamahi matua",
-    "unattributed": "Kāore i whakatauhia"
+    "unattributed": "Kāore i whakatauhia",
+    "activeUsers": "Ngā kaiwhakamahi hohe",
+    "activeBots": "Ngā karetao hohe",
+    "activeBotsCount_one": "+ {{displayCount}} karetao",
+    "activeBotsCount_other": "+ {{displayCount}} karetao"
   },
   "integrations": {
     "title": "Ngā Tūhononga",

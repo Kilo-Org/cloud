@@ -18,6 +18,11 @@ import {
   serviceSenderHeaders,
 } from '@kilocode/web-shared/lib/service-sender-auth';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import {
+  traceHeaders,
+  traceLogFields,
+  type TraceContext,
+} from '@kilocode/web-shared/lib/observability/trace-context';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { TRPCError } from '@trpc/server';
 import pLimit from 'p-limit';
@@ -41,6 +46,8 @@ export type WorkerRequestOptions = {
    * Only for routes whose absence an older worker reports as plain text.
    */
   tolerateNonJsonNotFound?: boolean;
+  /** Validated incoming trace context to propagate to the worker and correlate failure logs. */
+  traceContext?: TraceContext;
 };
 
 function parseTriggerConfigResponse(value: unknown): TriggerConfigResponse | null {
@@ -241,6 +248,7 @@ async function workerFetch<T>(
       signal,
       headers: {
         'Content-Type': 'application/json',
+        ...traceHeaders(requestOptions.traceContext),
         ...(await workerHeaders(budgetMs, signal)),
         ...options.headers,
       },
@@ -278,6 +286,7 @@ async function workerFetch<T>(
       path,
       status: response.status,
       body,
+      ...traceLogFields(requestOptions.traceContext),
     });
     return {
       success: false,
@@ -366,7 +375,10 @@ export async function getWorkerTrigger(
 
   const config = parseTriggerConfigResponse(result.data);
   if (!config) {
-    console.error('Webhook agent worker returned an invalid trigger configuration', { path });
+    console.error('Webhook agent worker returned an invalid trigger configuration', {
+      path,
+      ...traceLogFields(options?.traceContext),
+    });
     return { found: 'error', error: 'Invalid trigger configuration response', status: 502 };
   }
 

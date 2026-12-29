@@ -971,6 +971,11 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       [[active(live, 1), active(pinned, 119)], 'verdict-pending', 1],
       [[active(live, 1), active(pinned, 121)], 'verdict-pending-too-long', 2],
       [[run(live, null, { status: 'waiting' })], 'invalid-pending-run-age', 2],
+      [
+        [run(live, null, { status: 'waiting', run_started_at: null })],
+        'invalid-pending-run-age',
+        2,
+      ],
       [[active(live, 1), active(live, 2), green], 'entry-run-missing-or-ambiguous', 2],
       [[green], 'no-new-admitted-commit', 1],
     ]) {

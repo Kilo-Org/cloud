@@ -102,7 +102,10 @@ runs:
           status=0
           result=$("$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}") || status=$?
           if [[ "$status" == 0 ]]; then
-            [[ "$result" == "$INPUT_SHA" ]]
+            if [[ "$result" != "$INPUT_SHA" ]]; then
+              echo "::error::Deploy gate reader did not return the requested SHA" >&2
+              exit 1
+            fi
             if [[ "$SCHEDULED_ENTRY" == true ]]; then
               echo 'admitted=true' >> "$GITHUB_OUTPUT"
             fi

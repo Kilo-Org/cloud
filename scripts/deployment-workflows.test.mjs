@@ -1304,6 +1304,7 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
         for (const answer of [
           ...cases,
           'unknown-reason',
+          'multiline-sha',
           'recover',
           'crash',
           'error',
@@ -1334,6 +1335,7 @@ test('scheduled entry skips only explicit holds; manual and reader failures are 
             crash) echo 'held: main-run-pending' >&2;return 1;;
             error) echo 'error: github-api-status-502' >&2;return 2;;
             wrong-exit) echo '{"kind":"held","reason":"verdict-pending","sha":"${sha}"}';return 2;;
+            multiline-sha) echo '{"kind":"held","reason":"verdict-pending","sha":"\\n${sha}"}';return 1;;
             invalid) echo '{"kind":"error"}';return 1;;
             unexpected) return 127;;
             *) printf '{"kind":"held","reason":"%s","sha":"%s"}' "$ANSWER" "$SHA";return 1;;
@@ -1793,8 +1795,14 @@ test('nested checkout replay retries only evidence errors and restores a clean r
           allow
         );
     }
-    for (const RETURN_SHA of ['', 'f'.repeat(40)])
-      assert.equal(execute('0', { RETURN_SHA }).result.status, 1);
+    for (const RETURN_SHA of ['', 'f'.repeat(40)]) {
+      const { result } = execute('0', { RETURN_SHA });
+      assert.equal(result.status, 1);
+      assert.match(
+        result.stderr,
+        /^::error::Deploy gate reader did not return the requested SHA$/m
+      );
+    }
     const runnerPath = `${cwd}/./.deploy-gate-trusted/.github/actions/require-deploy-gate`;
     const replay = execute('0', { GITHUB_ACTION_PATH: runnerPath });
     assert.equal(replay.result.status, 0, replay.result.stderr);

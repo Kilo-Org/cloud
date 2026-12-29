@@ -3,7 +3,13 @@ import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { TriggerFormData, TriggerFormProps } from '@/components/webhook-triggers/TriggerForm';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 import type { EditWebhookTriggerContent as EditWebhookTriggerContentComponent } from './EditWebhookTriggerContent';
+
+const MODEL_CATALOG_CACHE_OPTIONS = {
+  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+};
 
 let formProps: TriggerFormProps | undefined;
 let targetType = 'cloud_agent';
@@ -434,7 +440,8 @@ describe('EditWebhookTriggerContent query gating', () => {
       expect(mockUseModelSelectorList).toHaveBeenCalledWith(
         routeOrganizationId ?? undefined,
         true,
-        'shared_services'
+        'shared_services',
+        MODEL_CATALOG_CACHE_OPTIONS
       );
       expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
       expect(formProps).toBeUndefined();
@@ -459,7 +466,12 @@ describe('EditWebhookTriggerContent query gating', () => {
 
     triggerQuery = { data: undefined, isLoading: true };
     await renderWith();
-    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith('org-1', true, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(
+      'org-1',
+      true,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
 
     const resolvedStates: Array<typeof triggerQuery> = [
       { data: { ...defaultTriggerData(), canEdit: false, canEditReason: 'role' } },
@@ -469,7 +481,12 @@ describe('EditWebhookTriggerContent query gating', () => {
     for (const state of resolvedStates) {
       triggerQuery = state;
       await renderWith();
-      expect(mockUseModelSelectorList).toHaveBeenLastCalledWith('org-1', false, 'shared_services');
+      expect(mockUseModelSelectorList).toHaveBeenLastCalledWith(
+        'org-1',
+        false,
+        'shared_services',
+        MODEL_CATALOG_CACHE_OPTIONS
+      );
       expect(queryCalls.filter(call => call.kind === 'capabilities').at(-1)?.enabled).toBe(false);
     }
   });
@@ -482,7 +499,12 @@ describe('EditWebhookTriggerContent query gating', () => {
     await renderContent();
 
     expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+      'org-1',
+      false,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
     expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
     expect(formProps).toBeUndefined();
   });
@@ -492,7 +514,12 @@ describe('EditWebhookTriggerContent query gating', () => {
     await renderContent();
 
     expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+      'org-1',
+      false,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
     expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
     expect(formProps).toBeUndefined();
   });
@@ -508,7 +535,12 @@ describe('EditWebhookTriggerContent query gating', () => {
     };
     await renderContent();
 
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+      'org-1',
+      false,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
     expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
     expect(formProps).toBeUndefined();
   });
@@ -518,7 +550,12 @@ describe('EditWebhookTriggerContent query gating', () => {
     await renderContent();
 
     expect(queryCalls.some(call => call.kind === 'repos')).toBe(false);
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', false, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+      'org-1',
+      false,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
     expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
     expect(formProps).toBeUndefined();
   });
@@ -547,7 +584,12 @@ describe('EditWebhookTriggerContent query gating', () => {
       includeCapabilities: true,
     });
     expect(queryCalls.find(call => call.kind === 'capabilities')?.enabled).toBe(false);
-    expect(mockUseModelSelectorList).toHaveBeenCalledWith('org-1', true, 'shared_services');
+    expect(mockUseModelSelectorList).toHaveBeenCalledWith(
+      'org-1',
+      true,
+      'shared_services',
+      MODEL_CATALOG_CACHE_OPTIONS
+    );
     expect(formProps?.canSetSandboxAllocation).toBe(true);
     expect(formProps?.sandboxSelection).toEqual({ enabled: true, options: [] });
     expect(formProps?.hasCapabilitiesError).toBe(false);

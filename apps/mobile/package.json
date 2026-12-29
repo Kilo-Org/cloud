@@ -16,6 +16,7 @@
     "assert:names": "node scripts/assert-language-search-names.mjs",
     "assert:resolution": "node scripts/assert-react-native-resolution.mjs",
     "assert:config": "node scripts/assert-expo-config.mjs",
+    "assert:all": "pnpm assert:colors && pnpm assert:names && pnpm assert:resolution && pnpm assert:config",
     "eas-build-pre-install": "bash modules/kilo-ssh/scripts/ensure-rust.sh && bash modules/kilo-ssh/scripts/build-native.sh",
     "eas-build-post-install": "pnpm --filter @kilocode/harness-sdk run build",
     "typecheck": "tsrs --noEmit",
@@ -27,7 +28,8 @@
     "check:i18n": "pnpm -w exec oxlint --config apps/mobile/.oxlintrc.i18n.json apps/mobile/src packages/app-shared/src && node ../../tools/i18n/check-catalogs.mjs",
     "check:plurals": "node ../../tools/i18n/check-plurals.mjs --source-only",
     "check:classes": "node ../../tools/nativewind/check-classes.mjs",
-    "test": "pnpm assert:colors && pnpm assert:names && pnpm assert:resolution && pnpm assert:config && vitest run",
+    "test:vitest": "vitest run",
+    "test": "pnpm assert:all && vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {

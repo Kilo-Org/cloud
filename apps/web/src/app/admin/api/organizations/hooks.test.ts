@@ -469,9 +469,13 @@ describe('admin organization mutation cache invalidation', () => {
     }
   );
 
-  it('invalidates hierarchy, membership, trial, Kilo Pass, and list queries after setting the parent organization', () => {
+  it('invalidates hierarchy, membership, trial, Kilo Pass, details, and list queries after setting the parent organization', () => {
     const parentHierarchyQueryKey = [
       ['organizations', 'admin', 'getHierarchy'],
+      { input: { organizationId: 'org-parent' }, type: 'query' },
+    ];
+    const parentMembersQueryKey = [
+      ['organizations', 'withMembers'],
       { input: { organizationId: 'org-parent' }, type: 'query' },
     ];
     const seededKeys = [
@@ -479,6 +483,7 @@ describe('admin organization mutation cache invalidation', () => {
       parentHierarchyQueryKey,
       otherOrganizationHierarchyQueryKey,
       organizationMembersQueryKey,
+      parentMembersQueryKey,
       otherOrganizationMembersQueryKey,
       organizationTrialStatusQueryKey,
       otherOrganizationTrialStatusQueryKey,
@@ -490,7 +495,7 @@ describe('admin organization mutation cache invalidation', () => {
       usageAnalyticsQueryKey,
     ];
     for (const key of seededKeys) seedQuery(key);
-    const mutation = readMutationOptions(() => adminHooks.useSetParentOrganization('org-1'));
+    const mutation = readMutationOptions(() => adminHooks.useSetParentOrganization('org-parent'));
 
     mutation.onSuccess?.(undefined, {
       organizationId: 'org-1',
@@ -501,8 +506,10 @@ describe('admin organization mutation cache invalidation', () => {
       organizationHierarchyQueryKey,
       parentHierarchyQueryKey,
       organizationMembersQueryKey,
+      parentMembersQueryKey,
       organizationTrialStatusQueryKey,
       organizationKiloPassSummaryQueryKey,
+      organizationDetailsQueryKey,
       adminListQueryKey,
     ]) {
       expectQueryInvalidated(key);
@@ -511,7 +518,6 @@ describe('admin organization mutation cache invalidation', () => {
       otherOrganizationHierarchyQueryKey,
       otherOrganizationMembersQueryKey,
       otherOrganizationTrialStatusQueryKey,
-      organizationDetailsQueryKey,
       organizationScopedQueryKey,
       organizationUsageStatsQueryKey,
       usageAnalyticsQueryKey,
@@ -522,10 +528,15 @@ describe('admin organization mutation cache invalidation', () => {
     expectNoLegacyOrganizationKeys();
   });
 
-  it('invalidates only the parent hierarchy and admin list after creating an admin organization', () => {
+  it('invalidates the parent hierarchy, parent membership, and admin list after creating an admin organization', () => {
+    const parentMembersQueryKey = [
+      ['organizations', 'withMembers'],
+      { input: { organizationId: 'org-1' }, type: 'query' },
+    ];
     const seededKeys = [
       organizationHierarchyQueryKey,
-      organizationMembersQueryKey,
+      parentMembersQueryKey,
+      otherOrganizationMembersQueryKey,
       organizationScopedQueryKey,
       adminListQueryKey,
       usageAnalyticsQueryKey,
@@ -536,9 +547,10 @@ describe('admin organization mutation cache invalidation', () => {
     mutation.onSuccess?.(undefined, { organizationId: 'new-org' });
 
     expectQueryInvalidated(organizationHierarchyQueryKey);
+    expectQueryInvalidated(parentMembersQueryKey);
     expectQueryInvalidated(adminListQueryKey);
     for (const key of [
-      organizationMembersQueryKey,
+      otherOrganizationMembersQueryKey,
       organizationScopedQueryKey,
       usageAnalyticsQueryKey,
     ]) {
@@ -599,10 +611,6 @@ describe('admin organization mutation cache invalidation', () => {
 
   it.each([
     {
-      name: 'updating the plan',
-      useHook: () => organizationHooks.useUpdateOrganizationPlan(),
-    },
-    {
       name: 'updating Kilo Encrypt',
       useHook: () => organizationHooks.useUpdateKiloEncrypt(),
     },
@@ -649,6 +657,10 @@ describe('admin organization mutation cache invalidation', () => {
   });
 
   it.each([
+    {
+      name: 'updating the plan',
+      useHook: () => organizationHooks.useUpdateOrganizationPlan(),
+    },
     {
       name: 'updating seats required',
       useHook: () => organizationHooks.useUpdateOrganizationSeatsRequired(),

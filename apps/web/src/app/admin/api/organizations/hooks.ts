@@ -254,9 +254,12 @@ export function useSetParentOrganization(organizationId: string) {
           void queryClient.invalidateQueries({
             queryKey: trpc.organizations.admin.getHierarchy.queryKey({ organizationId: id }),
           });
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId: id }),
+          });
         }
         void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.withMembers.queryKey({
+          queryKey: trpc.organizations.admin.getDetails.queryKey({
             organizationId: variables.organizationId,
           }),
         });
@@ -333,6 +336,11 @@ export function useCreateAdminOrganization(parentOrganizationId?: string) {
         if (parentOrganizationId) {
           void queryClient.invalidateQueries({
             queryKey: trpc.organizations.admin.getHierarchy.queryKey({
+              organizationId: parentOrganizationId,
+            }),
+          });
+          void queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({
               organizationId: parentOrganizationId,
             }),
           });

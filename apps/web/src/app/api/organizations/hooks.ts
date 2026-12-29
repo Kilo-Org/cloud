@@ -403,7 +403,7 @@ export function useUpdateOrganizationPlan() {
   return useMutation(
     trpc.organizations.updatePlan.mutationOptions({
       onSuccess: (_, { organizationId }) => {
-        invalidate({ organizationId });
+        invalidate({ organizationId, invalidateTrialStatus: true });
       },
     })
   );

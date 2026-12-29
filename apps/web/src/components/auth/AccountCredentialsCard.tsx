@@ -1,6 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
@@ -166,6 +175,7 @@ export function AccountCredentialsCard({
   canSignIn,
   sandboxAccess,
   personalAccountDisabled = false,
+  footerAction,
   initialKeys,
   initialKeysFetchedAt,
 }: {
@@ -174,6 +184,7 @@ export function AccountCredentialsCard({
   canSignIn: boolean;
   sandboxAccess?: SandboxCredentialAccess;
   personalAccountDisabled?: boolean;
+  footerAction?: ReactNode;
   initialKeys?: CredentialRow[];
   initialKeysFetchedAt?: number;
 }) {
@@ -773,7 +784,9 @@ export function AccountCredentialsCard({
                           ? 'Organization tokens act only on the selected organization.'
                           : 'Personal tokens act only on your personal account. Organization tokens act only on the selected organization.'
                         : personalAccountDisabled
-                          ? 'No organization is available for creating a token.'
+                          ? memberOrganizations.length === 0
+                            ? 'No organization is available for creating a token.'
+                            : 'Your selected organization is no longer available. Select an organization to continue.'
                           : 'Your selected organization is no longer available. Select an account or organization to continue.'}
                     </p>
                   </div>
@@ -1016,6 +1029,11 @@ export function AccountCredentialsCard({
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
+        {footerAction && (
+          <div className="border-muted-foreground/20 flex justify-end border-t pt-4">
+            {footerAction}
+          </div>
+        )}
       </CardContent>
     </Card>
   );

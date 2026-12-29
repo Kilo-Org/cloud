@@ -130,6 +130,7 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
+jest.mock('@/components/profile/ResetAPITokenDialog', () => ({ ResetAPITokenDialog: () => null }));
 jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames }));
 jest.mock('@/lib/organizations/server-component-organizations', () => ({
   getRequestUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
@@ -930,12 +931,12 @@ describe('ProfilePage', () => {
         },
       ]);
       expect(credentialCards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
           personalAccountDisabled: undefined,
           sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
-        },
+        }),
       ]);
       expect(customRoutersCards).toBe(1);
     }
@@ -974,7 +975,7 @@ describe('ProfilePage', () => {
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
           personalAccountDisabled: undefined,
           sandboxAccess: {
@@ -982,7 +983,7 @@ describe('ProfilePage', () => {
             organizations: [{ id: 'org-1', name: 'Example organization' }],
           },
           sessionRef: 'render-session-reference',
-        },
+        }),
       ]);
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(legacyLinks).toEqual([]);
@@ -1126,7 +1127,7 @@ describe('ProfilePage', () => {
     });
 
     expect(collectPropsByType(page, mockAccountCredentialsCard)).toEqual([
-      {
+      expect.objectContaining({
         sessionRef: null,
         canSignIn: true,
         personalAccountDisabled: false,
@@ -1134,7 +1135,7 @@ describe('ProfilePage', () => {
           personal: false,
           organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],
         },
-      },
+      }),
     ]);
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
       { isFirstPurchase: true, showOrganizationWarning: false, purchaseActionVariant: 'secondary' },

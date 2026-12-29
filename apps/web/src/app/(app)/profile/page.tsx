@@ -34,6 +34,7 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 import { DeleteAccountDialog } from '@/components/profile/DeleteAccountDialog';
+import { ResetAPITokenDialog } from '@/components/profile/ResetAPITokenDialog';
 import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard';
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
@@ -256,6 +257,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
           canSignIn={servesUtsBrowserSignIn()}
           sandboxAccess={sandboxAccess}
           personalAccountDisabled={user.personal_account_disabled}
+          footerAction={<ResetAPITokenDialog />}
           initialKeys={initialKeys?.keys}
           initialKeysFetchedAt={initialKeys?.fetchedAt}
         />

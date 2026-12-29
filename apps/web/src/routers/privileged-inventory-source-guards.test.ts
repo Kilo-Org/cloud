@@ -86,6 +86,14 @@ describe('privileged inventory covers every staff role reference', () => {
     ).not.toEqual(snippet(compact));
   });
 
+  test('the sidebar prefetch staff check is classified as a refusing prefilter', () => {
+    const site = internalElevationSites.find(
+      entry => entry.file === 'apps/web/src/routers/sidebar-prefetch-access.ts'
+    );
+
+    expect(site?.reads).toEqual([{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }]);
+  });
+
   test('every staff role reference is classified by its reviewed snippet', () => {
     const sitesByFile = new Map<string, StaffRoleRead[]>();
     const problems: string[] = [];

@@ -128,6 +128,7 @@ import {
   personalUtsBearerSsoContext,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { resolveAccessibleOrganizationIds, tenantCondition } from './accessible-organizations';
+import { resolveSidebarPrefetchOrganizationAccess } from './sidebar-prefetch-access';
 import {
   MAX_SEARCH_OFFSET,
   PAGE_SIZE,
@@ -767,7 +768,11 @@ async function assertCliSessionTenant(
 
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
-  if (organizationId !== null) await ensureOrganizationAccess(ctx, organizationId);
+  if (organizationId !== null) {
+    await resolveSidebarPrefetchOrganizationAccess(ctx, organizationId, () =>
+      ensureOrganizationAccess(ctx, organizationId)
+    );
+  }
 }
 
 async function assertWorktreeSignedScopeAndSso(
@@ -1581,7 +1586,9 @@ async function resolveSessionTenants(
     return [null];
   }
 
-  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
+  await resolveSidebarPrefetchOrganizationAccess(ctx, scopedOrganizationId, () =>
+    ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId)
+  );
   return [scopedOrganizationId];
 }
 

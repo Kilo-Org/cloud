@@ -375,7 +375,13 @@ app.notFound(c => {
 });
 
 app.onError((err, c) => {
+  const code = (err as Error & { code?: unknown }).code;
   logger.error('Unhandled error', {
+    route: c.req.routePath,
+    method: c.req.method,
+    status: 500,
+    errorClass: err instanceof Error ? err.name : typeof err,
+    ...(typeof code === 'string' ? { errorCode: code } : {}),
     error: err.message,
     stack: err.stack,
   });

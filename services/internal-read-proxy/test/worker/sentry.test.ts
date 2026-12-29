@@ -13,6 +13,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it, vi } from 'vitest';
 import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { readSentryResponse } from '../../src/sentry/client';
 import { createSentryProjections, projectText } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { queryAuditEvents } from './audit-events';
@@ -460,6 +461,125 @@ describe('Sentry internal read proxy', () => {
     expect(urlOf(fetchUpstream.mock.calls[1]?.[0])).toBe(
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3'
     );
+  });
+
+  it('starts the issue allowlist lookup before the events fetch and overlaps them', async () => {
+    const calls: string[] = [];
+    let eventsStartedBeforeIssueResolved = false;
+    const fetchMock = vi.fn<typeof fetch>(async input => {
+      const url = urlOf(input);
+      calls.push(url);
+      if (url.includes('/events/')) {
+        return Response.json([{ eventID: EVENT_ID, title: 'boom' }]);
+      }
+      await Promise.resolve();
+      eventsStartedBeforeIssueResolved = calls.some(call => call.includes('/events/'));
+      return Response.json(ISSUE);
+    });
+    const proxy = await setup(fetchMock);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [{ eventID: EVENT_ID, title: 'boom' }],
+    });
+    expect(eventsStartedBeforeIssueResolved).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain('/organizations/anaconda-nq/issues/32/');
+    expect(calls[0]).not.toContain('/events/');
+    expect(calls[1]).toContain('/organizations/anaconda-nq/issues/32/events/');
+  });
+
+  it.each([
+    {
+      name: 'an upstream 404',
+      issue: () => new Response('{}', { status: 404 }),
+      expectedStatus: 404,
+      expectedBody: { status: 'not_found' },
+    },
+    {
+      name: 'an out-of-allowlist issue project',
+      issue: () => Response.json({ ...ISSUE, project: { ...ISSUE.project, slug: 'other' } }),
+      expectedStatus: 404,
+      expectedBody: { status: 'not_found' },
+    },
+    {
+      name: 'an upstream server error',
+      issue: () => new Response('{}', { status: 500 }),
+      expectedStatus: 503,
+      expectedBody: { status: 'unavailable', retryAfterSeconds: 10 },
+    },
+    {
+      name: 'malformed issue JSON',
+      issue: () => new Response('{', { status: 200 }),
+      expectedStatus: 503,
+      expectedBody: { status: 'unavailable', retryAfterSeconds: 10 },
+    },
+    {
+      name: 'an issue schema mismatch',
+      issue: () =>
+        Response.json({ id: 32, project: { id: '5', slug: 'kilocode-web', name: 'Web' } }),
+      expectedStatus: 503,
+      expectedBody: { status: 'unavailable', retryAfterSeconds: 10 },
+    },
+  ])(
+    'aborts the in-flight events request and fails closed on $name',
+    async ({ issue, expectedStatus, expectedBody }) => {
+      let eventsAborted = false;
+      let eventsSignal: AbortSignal | undefined;
+      const fetchMock = vi.fn<typeof fetch>((input, init) => {
+        const url = urlOf(input);
+        if (url.includes('/events/')) {
+          const signal = init?.signal ?? undefined;
+          eventsSignal = signal;
+          return new Promise<Response>((_, reject) => {
+            const abort = () => {
+              eventsAborted = true;
+              reject(new DOMException('aborted', 'AbortError'));
+            };
+            if (signal?.aborted) {
+              abort();
+              return;
+            }
+            signal?.addEventListener('abort', abort, { once: true });
+          });
+        }
+        return Promise.resolve(issue());
+      });
+      const proxy = await setup(fetchMock);
+      const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+      expect(result.status).toBe(expectedStatus);
+      expect(result.body).toEqual(expectedBody);
+      expect(eventsSignal).toBeDefined();
+      expect(eventsSignal?.aborted).toBe(true);
+      expect(eventsAborted).toBe(true);
+    }
+  );
+
+  it('cancels an already-aborted response body without reading it', async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const raw = await readSentryResponse(
+      {
+        fetchImpl: (async () => {
+          controller.abort();
+          return new Response(body);
+        }) as typeof fetch,
+        url: new URL('https://upstream.test/issues/32/'),
+        token: 'synthetic-token',
+      },
+      1024,
+      Date.now() + 1000,
+      controller.signal
+    );
+    await Promise.resolve();
+    expect(raw.ok).toBe(false);
+    expect(cancelled).toBe(true);
   });
 
   it('gets an event without releasing request, user, or arbitrary data and redacts retained strings', async () => {

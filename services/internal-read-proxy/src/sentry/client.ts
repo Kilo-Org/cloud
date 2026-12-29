@@ -23,7 +23,7 @@ import {
 
 export const SENTRY_ORG = 'anaconda-nq';
 export const SENTRY_API_BASE = 'https://sentry.io/api/0';
-const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
+export const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
 /** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
 export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 const SENTRY_TIMEOUT_MS = 15_000;
@@ -104,53 +104,69 @@ type SentryRawResponse =
   | { ok: true; bytes: Uint8Array; response: Response; startedAt: number }
   | { ok: false; refusal: InternalReadProxyServiceError };
 
-async function readSentryResponse(
+export async function readSentryResponse(
   prepared: PreparedSentry,
   maxUpstreamBytes: number,
-  hardDeadlineMs: number
+  hardDeadlineMs: number,
+  outerSignal?: AbortSignal
 ): Promise<SentryRawResponse> {
   const startedAt = Date.now();
   const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
   if (timeoutMs <= 0) return { ok: false, refusal: { status: 'timeout' } };
-  return await withTimeoutSignal(timeoutMs, async signal => {
-    const { fetchImpl, url, token } = prepared;
-    let response: Response;
-    try {
-      response = await fetchImpl(url, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'User-Agent': 'kilo-internal-read-proxy/1.0',
-          Accept: 'application/json',
-        },
-        signal,
-      });
-    } catch {
-      const refusal: InternalReadProxyServiceError = signal.aborted
-        ? { status: 'timeout' }
-        : UPSTREAM_UNAVAILABLE;
-      return { ok: false as const, refusal };
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      const refusal = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
-      return { ok: false as const, refusal };
-    }
-    const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
-    if (!read.ok) {
-      if (read.kind === 'unavailable') {
-        const refusal: InternalReadProxyServiceError = signal.aborted
-          ? { status: 'timeout' }
-          : UPSTREAM_UNAVAILABLE;
+  return await withTimeoutSignal(
+    timeoutMs,
+    async signal => {
+      const { fetchImpl, url, token } = prepared;
+      let response: Response;
+      try {
+        response = await fetchImpl(url, {
+          method: 'GET',
+          redirect: 'manual',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'User-Agent': 'kilo-internal-read-proxy/1.0',
+            Accept: 'application/json',
+          },
+          signal,
+        });
+      } catch {
+        const refusal: InternalReadProxyServiceError = outerSignal?.aborted
+          ? UPSTREAM_UNAVAILABLE
+          : signal.aborted
+            ? { status: 'timeout' }
+            : UPSTREAM_UNAVAILABLE;
         return { ok: false as const, refusal };
       }
-      const refusal: InternalReadProxyServiceError =
-        read.kind === 'timeout' ? { status: 'timeout' } : { status: 'response_too_large' };
-      return { ok: false as const, refusal };
-    }
-    return { ok: true as const, bytes: read.bytes, response, startedAt };
-  });
+      if (signal.aborted) {
+        void response.body?.cancel().catch(() => undefined);
+        const refusal: InternalReadProxyServiceError = outerSignal?.aborted
+          ? UPSTREAM_UNAVAILABLE
+          : { status: 'timeout' };
+        return { ok: false as const, refusal };
+      }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        const refusal = mapUpstreamStatus(response.status, response.headers.get('Retry-After'));
+        return { ok: false as const, refusal };
+      }
+      const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
+      if (!read.ok) {
+        if (read.kind === 'unavailable') {
+          const refusal: InternalReadProxyServiceError = outerSignal?.aborted
+            ? UPSTREAM_UNAVAILABLE
+            : signal.aborted
+              ? { status: 'timeout' }
+              : UPSTREAM_UNAVAILABLE;
+          return { ok: false as const, refusal };
+        }
+        const refusal: InternalReadProxyServiceError =
+          read.kind === 'timeout' ? { status: 'timeout' } : { status: 'response_too_large' };
+        return { ok: false as const, refusal };
+      }
+      return { ok: true as const, bytes: read.bytes, response, startedAt };
+    },
+    outerSignal
+  );
 }
 
 function sentryExecutor(
@@ -169,6 +185,21 @@ export type SentryJsonLookupResult<Payload> =
   | { ok: true; data: Payload; durationMs: number }
   | { ok: false; refusal: InternalReadProxyServiceError };
 
+export function parseSentryJson<Payload>(
+  bytes: Uint8Array,
+  projection: z.ZodType<Payload>
+): { ok: true; data: Payload } | { ok: false; refusal: InternalReadProxyServiceError } {
+  let value: unknown;
+  try {
+    value = JSON.parse(decoder.decode(bytes));
+  } catch {
+    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  }
+  const parsed = projection.safeParse(value);
+  if (!parsed.success) return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  return { ok: true, data: parsed.data };
+}
+
 /**
  * Resolves one typed JSON Sentry document directly, without serializing it through a route
  * response envelope. Callers map `not_found` and other refusals to their own policy.
@@ -180,14 +211,8 @@ export async function lookupSentryJson<Payload>(
 ): Promise<SentryJsonLookupResult<Payload>> {
   const raw = await readSentryResponse(prepared, SENTRY_MAX_BYTES, hardDeadlineMs);
   if (!raw.ok) return raw;
-  let value: unknown;
-  try {
-    value = JSON.parse(decoder.decode(raw.bytes));
-  } catch {
-    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
-  }
-  const parsed = projection.safeParse(value);
-  if (!parsed.success) return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  const parsed = parseSentryJson(raw.bytes, projection);
+  if (!parsed.ok) return parsed;
   return { ok: true, data: parsed.data, durationMs: Date.now() - raw.startedAt };
 }
 
@@ -206,14 +231,8 @@ export async function connectSentry<Payload>(
   const prepared = await prepareSentry(env, deps, waitUntil, request);
   if (!('url' in prepared)) return prepared;
   return sentryExecutor(prepared, maxUpstreamBytes, (bytes, response, startedAt) => {
-    let value: unknown;
-    try {
-      value = JSON.parse(decoder.decode(bytes));
-    } catch {
-      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
-    }
-    const parsed = projection.safeParse(value);
-    if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+    const parsed = parseSentryJson(bytes, projection);
+    if (!parsed.ok) return encodeRouteOutput(parsed.refusal, SENTRY_MAX_BYTES);
     if (options?.accept !== undefined && !options.accept(parsed.data)) {
       return encodeRouteOutput({ status: 'not_found' }, SENTRY_MAX_BYTES);
     }
@@ -231,13 +250,82 @@ export async function connectSentry<Payload>(
 }
 
 /**
- * Array route executor with element-wise bounded projection: each raw element is filtered (on
- * the raw value), projected, stringified, and charged against the exact byte length of the
- * final JSON envelope (`status`/`durationMs`/`nextCursor`/`rowCount`/`<key>` in `pageMetadata`
- * order) as it is added. The first element that would push the envelope past `SENTRY_MAX_BYTES`
- * stops the loop immediately with `response_too_large`; the remaining upstream elements are
- * never projected or redacted. Within budget, the pre-encoded envelope bytes are returned so
- * `encodeRouteOutput` does not re-stringify the result.
+ * Encodes one already-fetched Sentry array response with element-wise bounded projection: each
+ * raw element is filtered (on the raw value), projected, stringified, and charged against the
+ * exact byte length of the final JSON envelope (`status`/`durationMs`/`nextCursor`/`rowCount`/
+ * `<key>` in `pageMetadata` order) as it is added. The first element that would push the
+ * envelope past `SENTRY_MAX_BYTES` stops the loop immediately with `response_too_large`; the
+ * remaining upstream elements are never projected or redacted. Within budget, the pre-encoded
+ * envelope bytes are returned so `encodeRouteOutput` does not re-stringify the result.
+ */
+export function encodeSentryArrayResponse<Payload>(
+  bytes: Uint8Array,
+  response: Response,
+  startedAt: number,
+  elementProjection: z.ZodType<Payload>,
+  key: SentryArrayKey,
+  options?: { filter?: (raw: unknown) => boolean }
+): RouteExecutionOutput {
+  const filter = options?.filter;
+  let value: unknown;
+  try {
+    value = JSON.parse(decoder.decode(bytes));
+  } catch {
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+  }
+  if (!Array.isArray(value)) {
+    return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+  }
+  const cursor = nextSentryCursor(response.headers.get('Link'));
+  const prefixHead = '{"status":"ok","durationMs":';
+  const prefixTail = `,"nextCursor":${JSON.stringify(cursor)},"rowCount":`;
+  const mid = `,"${key}":[`;
+  // Lower bound for the final envelope (at least 1 digit for `durationMs`) so oversized
+  // responses abort early without projecting later elements; final byte length is checked
+  // again once `durationMs` is measured after projection completes.
+  const minBaseBytes =
+    utf8ByteLength(prefixHead) + 1 + utf8ByteLength(prefixTail) + utf8ByteLength(mid) + 2;
+  const elementStrs: string[] = [];
+  let rowCount = 0;
+  let arrayBytes = 0;
+  for (const raw of value) {
+    if (filter !== undefined && !filter(raw)) continue;
+    const parsed = elementProjection.safeParse(raw);
+    if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+    const elementStr = JSON.stringify(parsed.data);
+    if (elementStr === undefined) {
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+    }
+    const nextArrayBytes = arrayBytes + (rowCount === 0 ? 0 : 1) + utf8ByteLength(elementStr);
+    const envelopeBytes = minBaseBytes + String(rowCount + 1).length + nextArrayBytes;
+    if (envelopeBytes > SENTRY_MAX_BYTES) {
+      return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
+    }
+    rowCount += 1;
+    elementStrs.push(elementStr);
+    arrayBytes = nextArrayBytes;
+  }
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const effectiveTail =
+    filter !== undefined && rowCount === 0 ? ',"nextCursor":null,"rowCount":' : prefixTail;
+  const encodedBody = encoder.encode(
+    prefixHead +
+      String(durationMs) +
+      effectiveTail +
+      String(rowCount) +
+      mid +
+      elementStrs.join(',') +
+      ']}'
+  );
+  if (encodedBody.byteLength > SENTRY_MAX_BYTES) {
+    return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
+  }
+  return compactRouteOutput({ status: 'ok', durationMs, rowCount }, encodedBody);
+}
+
+/**
+ * Array route executor with element-wise bounded projection; see
+ * {@link encodeSentryArrayResponse} for the projection and byte-budget contract.
  */
 export async function connectSentryArray<Payload>(
   env: Env,
@@ -253,65 +341,17 @@ export async function connectSentryArray<Payload>(
 ): Promise<RouteExecutor | InternalReadProxyServiceError> {
   const prepared = await prepareSentry(env, deps, waitUntil, request);
   if (!('url' in prepared)) return prepared;
-  const filter = options?.filter;
   return sentryExecutor(
     prepared,
     options?.maxUpstreamBytes ?? SENTRY_MAX_BYTES,
-    (bytes, response, startedAt) => {
-      let value: unknown;
-      try {
-        value = JSON.parse(decoder.decode(bytes));
-      } catch {
-        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
-      }
-      if (!Array.isArray(value)) {
-        return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
-      }
-      const cursor = nextSentryCursor(response.headers.get('Link'));
-      const prefixHead = '{"status":"ok","durationMs":';
-      const prefixTail = `,"nextCursor":${JSON.stringify(cursor)},"rowCount":`;
-      const mid = `,"${key}":[`;
-      // Lower bound for the final envelope (at least 1 digit for `durationMs`) so oversized
-      // responses abort early without projecting later elements; final byte length is checked
-      // again once `durationMs` is measured after projection completes.
-      const minBaseBytes =
-        utf8ByteLength(prefixHead) + 1 + utf8ByteLength(prefixTail) + utf8ByteLength(mid) + 2;
-      const elementStrs: string[] = [];
-      let rowCount = 0;
-      let arrayBytes = 0;
-      for (const raw of value) {
-        if (filter !== undefined && !filter(raw)) continue;
-        const parsed = elementProjection.safeParse(raw);
-        if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
-        const elementStr = JSON.stringify(parsed.data);
-        if (elementStr === undefined) {
-          return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
-        }
-        const nextArrayBytes = arrayBytes + (rowCount === 0 ? 0 : 1) + utf8ByteLength(elementStr);
-        const envelopeBytes = minBaseBytes + String(rowCount + 1).length + nextArrayBytes;
-        if (envelopeBytes > SENTRY_MAX_BYTES) {
-          return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
-        }
-        rowCount += 1;
-        elementStrs.push(elementStr);
-        arrayBytes = nextArrayBytes;
-      }
-      const durationMs = Math.max(0, Date.now() - startedAt);
-      const effectiveTail =
-        filter !== undefined && rowCount === 0 ? ',"nextCursor":null,"rowCount":' : prefixTail;
-      const encodedBody = encoder.encode(
-        prefixHead +
-          String(durationMs) +
-          effectiveTail +
-          String(rowCount) +
-          mid +
-          elementStrs.join(',') +
-          ']}'
-      );
-      if (encodedBody.byteLength > SENTRY_MAX_BYTES) {
-        return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
-      }
-      return compactRouteOutput({ status: 'ok', durationMs, rowCount }, encodedBody);
-    }
+    (bytes, response, startedAt) =>
+      encodeSentryArrayResponse(
+        bytes,
+        response,
+        startedAt,
+        elementProjection,
+        key,
+        options?.filter === undefined ? undefined : { filter: options.filter }
+      )
   );
 }

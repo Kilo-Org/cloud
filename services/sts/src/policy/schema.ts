@@ -9,6 +9,7 @@ import {
   DbOperatorStatementTimeoutMsSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
+  STS_LOCAL_SCOPE_WORKLOADS,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SCOPE_WORKLOADS,
@@ -27,7 +28,13 @@ import {
   scopeAudience,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { UTS_BOT_TOKEN_MINT_SCOPE, UTS_BOT_TOKEN_MINT_WORKLOADS } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  utsExchangeRules,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
@@ -2502,8 +2509,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
     if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
-      const allowedWorkloads: readonly string[] =
+      const baseWorkloads: readonly string[] =
         STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      const localWorkloads =
+        policy.environments.length === 1 &&
+        policy.environments[0] === 'development' &&
+        Object.hasOwn(STS_LOCAL_SCOPE_WORKLOADS, scope)
+          ? STS_LOCAL_SCOPE_WORKLOADS[scope as keyof typeof STS_LOCAL_SCOPE_WORKLOADS]
+          : [];
+      const allowedWorkloads = [...baseWorkloads, ...localWorkloads];
       if (!allowedWorkloads.includes(policy.workload)) {
         problems.push(
           `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
@@ -2517,6 +2531,30 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(
         `scope ${scope} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`
       );
+    }
+    if (scope === UTS_TOKEN_EXCHANGE_STS_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (!rules.some(rule => rule.environments.includes(environment))) {
+          problems.push(
+            `scope ${scope} requires a UTS exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
+    }
+    if (scope === UTS_WORK_GRANT_REVOKE_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (
+          !rules.some(
+            rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+          )
+        ) {
+          problems.push(
+            `scope ${scope} requires a UTS work-grant exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
     }
   }
   for (const audience of policy.audiences) {

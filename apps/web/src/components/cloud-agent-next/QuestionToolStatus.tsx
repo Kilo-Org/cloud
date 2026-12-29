@@ -147,19 +147,8 @@ function QuestionToolStatusLive({
   manager: SessionManager;
 }) {
   const { status } = toolPart.state;
-  const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
-  const isStreaming = useAtomValue(manager.atoms.isStreaming);
-  const unreadableQuestions = useAtomValue(manager.atoms.unreadableQuestions);
   if (status === 'pending' || status === 'running') {
-    // Only treat as interrupted when the session is idle — during streaming the
-    // question.asked event may not have propagated to activeQuestionAtom yet.
-    // A request the app could not read leaves no active question, and the notice
-    // in the dock names the wait, so an error card would deny the state the
-    // notice reports.
-    if (!activeQuestion && !isStreaming && unreadableQuestions.length === 0) {
-      return <QuestionInterruptedStatus toolPart={toolPart} />;
-    }
-    return <QuestionWaitingStatus />;
+    return <QuestionToolStatusActive toolPart={toolPart} manager={manager} />;
   }
 
   if (status === 'error') {
@@ -176,6 +165,28 @@ function QuestionToolStatusLive({
       status="completed"
     />
   );
+}
+
+function QuestionToolStatusActive({
+  toolPart,
+  manager,
+}: {
+  toolPart: ToolPart;
+  manager: SessionManager;
+}) {
+  const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
+  const isStreaming = useAtomValue(manager.atoms.isStreaming);
+  const unreadableQuestions = useAtomValue(manager.atoms.unreadableQuestions);
+
+  // Only treat as interrupted when the session is idle — during streaming the
+  // question.asked event may not have propagated to activeQuestionAtom yet.
+  // A request the app could not read leaves no active question, and the notice
+  // in the dock names the wait, so an error card would deny the state the
+  // notice reports.
+  if (!activeQuestion && !isStreaming && unreadableQuestions.length === 0) {
+    return <QuestionInterruptedStatus toolPart={toolPart} />;
+  }
+  return <QuestionWaitingStatus />;
 }
 
 function QuestionWaitingStatus() {

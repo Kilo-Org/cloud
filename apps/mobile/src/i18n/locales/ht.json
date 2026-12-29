@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezilta a koupe."
+    },
+    "stackedWorkspace": {
+      "title": "Espas travay anpile",
+      "startNew": "Anpile yon nouvo sesyon",
+      "stackOn": "Anpile sou {{branch}}",
+      "loading": "N ap chaje branch espas travay la…",
+      "remove": "Retire espas travay anpile a",
+      "refusedFallback": "Espas travay sa a pa disponib ankò pou anpile sou li.",
+      "ipAllowListFallback": "GitHub refize aksè akoz lis IP otorize òganizasyon an. Retire espas travay anpile a epi kòmanse yon sesyon nòmal.",
+      "errorFallback": "Nou pa t ka chaje branch espas travay la. Eseye ankò.",
+      "blockedLoading": "N ap chaje branch espas travay la anvan nou kòmanse."
     }
   },
   "bootstrap": {

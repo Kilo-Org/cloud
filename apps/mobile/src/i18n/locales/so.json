@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natiijada waa la gaabiyay."
+    },
+    "stackedWorkspace": {
+      "title": "Goobta shaqada ee la dul saaray",
+      "startNew": "Dul saar kalfadhi cusub",
+      "stackOn": "Waxaa lagu dul saaray {{branch}}",
+      "loading": "Laanta goobta shaqada waa la soo shubayaa…",
+      "remove": "Ka saar goobta shaqada ee la dul saaray",
+      "refusedFallback": "Goobtaas shaqo mar dambe lama dul saari karo.",
+      "ipAllowListFallback": "GitHub wuu diiday gelitaanka sababtoo ah liiska IP-ga ee ururka ee la ogol yahay. Ka saar goobta shaqada ee la dul saaray oo bilow kalfadhi caadi ah.",
+      "errorFallback": "Laanta goobta shaqada lama soo shubi karin. Mar kale isku day.",
+      "blockedLoading": "Laanta goobta shaqada waa la soo shubayaa ka hor inta aan la bilaabin."
     }
   },
   "bootstrap": {

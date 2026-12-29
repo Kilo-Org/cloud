@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "stackedWorkspace": {
+      "title": "Bakka hojii tuulame",
+      "startNew": "Turtii haaraa tuuli",
+      "stackOn": "{{branch}} irratti tuulame",
+      "loading": "Damee bakka hojii fe'aa jira…",
+      "remove": "Bakka hojii tuulame haqi",
+      "refusedFallback": "Bakki hojii sun amma irratti tuuluuf hin argamu.",
+      "ipAllowListFallback": "GitHub sababa tarree eeyyama IP dhaabbataa tiin argannaa didde. Bakka hojii tuulame haqiitii turtii idilee jalqabi.",
+      "errorFallback": "Damee bakka hojii fe'uu hin danda'amne. Deebi'ii yaali.",
+      "blockedLoading": "Jalqabuun dura damee bakka hojii fe'aa jira."
     }
   },
   "bootstrap": {

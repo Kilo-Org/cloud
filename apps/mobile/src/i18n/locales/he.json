@@ -2581,6 +2581,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "stackedWorkspace": {
+      "title": "סביבת עבודה מוערמת",
+      "startNew": "הערמת סשן חדש",
+      "stackOn": "מוערם על {{branch}}",
+      "loading": "טוען את ענף סביבת העבודה…",
+      "remove": "הסרת סביבת העבודה המוערמת",
+      "refusedFallback": "סביבת העבודה הזו כבר אינה זמינה להערים עליה.",
+      "ipAllowListFallback": "GitHub סירב לאפשר גישה בגלל רשימת ה-IP המותרים של הארגון. הסר את סביבת העבודה המוערמת והתחל סשן רגיל.",
+      "errorFallback": "לא ניתן היה לטעון את ענף סביבת העבודה. נסה שוב.",
+      "blockedLoading": "טוען את ענף סביבת העבודה לפני ההתחלה."
     }
   },
   "bootstrap": {

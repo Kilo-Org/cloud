@@ -3230,6 +3230,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "stackedWorkspace": {
+      "title": "Área de trabalho empilhada",
+      "startNew": "Empilhar nova sessão",
+      "stackOn": "Empilhada sobre {{branch}}",
+      "loading": "A carregar o ramo da área de trabalho…",
+      "remove": "Remover área de trabalho empilhada",
+      "refusedFallback": "Essa área de trabalho já não está disponível para empilhar.",
+      "ipAllowListFallback": "O GitHub recusou o acesso devido à lista de permissões de IP da organização. Remova a área de trabalho empilhada e inicie uma sessão normal.",
+      "errorFallback": "Não foi possível carregar o ramo da área de trabalho. Tente novamente.",
+      "blockedLoading": "A carregar o ramo da área de trabalho antes de iniciar."
     }
   },
   "bootstrap": {

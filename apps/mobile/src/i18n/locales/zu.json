@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Umphumela unqanyuliwe."
+    },
+    "stackedWorkspace": {
+      "title": "Indawo yokusebenza enqwabelene",
+      "startNew": "Nqwabelanisa iseshini entsha",
+      "stackOn": "Inqwabelene ku-{{branch}}",
+      "loading": "Kulayishwa igatsha lendawo yokusebenza…",
+      "remove": "Susa indawo yokusebenza enqwabelene",
+      "refusedFallback": "Leyo ndawo yokusebenza ayisatholakali ukuba kunqwabelaniswe kuyo.",
+      "ipAllowListFallback": "I-GitHub yenqabile ukufinyelela ngenxa yohlu lwe-IP oluvunyelwe lwenhlangano. Susa indawo yokusebenza enqwabelene bese uqala iseshini evamile.",
+      "errorFallback": "Asikwazanga ukulayisha igatsha lendawo yokusebenza. Zama futhi.",
+      "blockedLoading": "Kulayishwa igatsha lendawo yokusebenza ngaphambi kokuqala."
     }
   },
   "bootstrap": {

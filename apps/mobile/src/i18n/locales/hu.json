@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "stackedWorkspace": {
+      "title": "Halmozott munkaterület",
+      "startNew": "Új munkamenet halmozása",
+      "stackOn": "{{branch}} ágra építve",
+      "loading": "Munkaterület ágának betöltése…",
+      "remove": "Halmozott munkaterület eltávolítása",
+      "refusedFallback": "Erre a munkaterületre már nem lehet halmozni.",
+      "ipAllowListFallback": "A GitHub megtagadta a hozzáférést a szervezet IP-engedélyezési listája miatt. Távolítsd el a halmozott munkaterületet, és indíts egy normál munkamenetet.",
+      "errorFallback": "Nem sikerült betölteni a munkaterület ágát. Próbáld újra.",
+      "blockedLoading": "A munkaterület ágának betöltése a kezdés előtt."
     }
   },
   "bootstrap": {

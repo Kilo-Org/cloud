@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "stackedWorkspace": {
+      "title": "Wurin aiki da aka tara",
+      "startNew": "Tara sabon zama",
+      "stackOn": "An tara a kan {{branch}}",
+      "loading": "Ana loda reshen wurin aiki…",
+      "remove": "Cire wurin aikin da aka tara",
+      "refusedFallback": "Wannan wurin aikin ba ya samuwa don a tara a kansa.",
+      "ipAllowListFallback": "GitHub ya ƙi izini saboda jerin sunayen IP da ƙungiyar ta yarda da su. Cire wurin aikin da aka tara ka fara zama na yau da kullum.",
+      "errorFallback": "An kasa loda reshen wurin aiki. Sake gwadawa.",
+      "blockedLoading": "Ana loda reshen wurin aiki kafin farawa."
     }
   },
   "bootstrap": {

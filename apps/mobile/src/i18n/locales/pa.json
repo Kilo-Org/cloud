@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ਨਤੀਜਾ ਛੋਟਾ ਕੀਤਾ ਗਿਆ।"
+    },
+    "stackedWorkspace": {
+      "title": "ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ",
+      "startNew": "ਨਵਾਂ ਸੈਸ਼ਨ ਸਟੈਕ ਕਰੋ",
+      "stackOn": "{{branch}} 'ਤੇ ਸਟੈਕ ਕੀਤਾ",
+      "loading": "ਵਰਕਸਪੇਸ ਬ੍ਰਾਂਚ ਲੋਡ ਕੀਤੀ ਜਾ ਰਹੀ ਹੈ…",
+      "remove": "ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਹਟਾਓ",
+      "refusedFallback": "ਉਹ ਵਰਕਸਪੇਸ ਹੁਣ ਸਟੈਕ ਕਰਨ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "ipAllowListFallback": "GitHub ਨੇ ਸੰਸਥਾ ਦੀ IP allow list ਕਾਰਨ ਪਹੁੰਚ ਤੋਂ ਇਨਕਾਰ ਕੀਤਾ। ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਹਟਾਓ ਅਤੇ ਆਮ ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।",
+      "errorFallback": "ਵਰਕਸਪੇਸ ਬ੍ਰਾਂਚ ਲੋਡ ਨਹੀਂ ਕੀਤੀ ਜਾ ਸਕੀ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+      "blockedLoading": "ਸ਼ੁਰੂ ਕਰਨ ਤੋਂ ਪਹਿਲਾਂ ਵਰਕਸਪੇਸ ਬ੍ਰਾਂਚ ਲੋਡ ਕੀਤੀ ਜਾ ਰਹੀ ਹੈ।"
     }
   },
   "bootstrap": {

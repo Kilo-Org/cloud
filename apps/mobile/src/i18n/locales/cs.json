@@ -3230,6 +3230,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledek byl zkrácen."
+    },
+    "stackedWorkspace": {
+      "title": "Vrstvený pracovní prostor",
+      "startNew": "Spustit novou vrstvenou relaci",
+      "stackOn": "Vrstvený na {{branch}}",
+      "loading": "Načítání větve pracovního prostoru…",
+      "remove": "Odebrat vrstvený pracovní prostor",
+      "refusedFallback": "Na tento pracovní prostor už nelze navázat.",
+      "ipAllowListFallback": "GitHub odepřel přístup kvůli seznamu povolených IP adres organizace. Odeberte vrstvený pracovní prostor a spusťte běžnou relaci.",
+      "errorFallback": "Větev pracovního prostoru se nepodařilo načíst. Zkuste to znovu.",
+      "blockedLoading": "Před spuštěním se načítá větev pracovního prostoru."
     }
   },
   "bootstrap": {

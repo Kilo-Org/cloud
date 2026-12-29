@@ -3054,6 +3054,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "stackedWorkspace": {
+      "title": "Ruang kerja bertindan",
+      "startNew": "Tindan sesi baharu",
+      "stackOn": "Ditindan pada {{branch}}",
+      "loading": "Memuatkan cabang ruang kerja…",
+      "remove": "Alih keluar ruang kerja bertindan",
+      "refusedFallback": "Ruang kerja itu tidak lagi tersedia untuk ditindan.",
+      "ipAllowListFallback": "GitHub menolak akses kerana senarai benarkan IP organisasi. Alih keluar ruang kerja bertindan dan mulakan sesi biasa.",
+      "errorFallback": "Tidak dapat memuatkan cabang ruang kerja. Cuba semula.",
+      "blockedLoading": "Memuatkan cabang ruang kerja sebelum bermula."
     }
   },
   "bootstrap": {

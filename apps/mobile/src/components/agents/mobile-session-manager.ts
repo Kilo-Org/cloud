@@ -120,6 +120,7 @@ function toFetchedSessionData(
     profileId: sessionResult.profile_id ?? rs?.profileId ?? null,
     gitUrl: sessionResult.git_url,
     gitBranch: rs?.upstreamBranch ?? sessionResult.git_branch,
+    worktreeId: sessionResult.cloud_agent_worktree_id,
     mode: rs?.mode ?? null,
     model: rs?.model ?? null,
     variant: rs?.variant ?? null,

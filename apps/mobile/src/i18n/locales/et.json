@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "stackedWorkspace": {
+      "title": "Kuhjatud tööruum",
+      "startNew": "Kuhja uus seanss",
+      "stackOn": "Kuhjatud harule {{branch}}",
+      "loading": "Tööruumi haru laadimine…",
+      "remove": "Eemalda kuhjatud tööruum",
+      "refusedFallback": "See tööruum pole enam kuhjamiseks saadaval.",
+      "ipAllowListFallback": "GitHub keeldus juurdepääsust organisatsiooni IP-lubatute loendi tõttu. Eemalda kuhjatud tööruum ja alusta tavalist seanssi.",
+      "errorFallback": "Tööruumi haru ei õnnestunud laadida. Proovi uuesti.",
+      "blockedLoading": "Tööruumi haru laadimine enne alustamist."
     }
   },
   "bootstrap": {

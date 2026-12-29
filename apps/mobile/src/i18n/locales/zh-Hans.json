@@ -2513,6 +2513,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "stackedWorkspace": {
+      "title": "堆叠工作区",
+      "startNew": "堆叠新会话",
+      "stackOn": "基于 {{branch}} 堆叠",
+      "loading": "正在加载工作区分支…",
+      "remove": "移除堆叠工作区",
+      "refusedFallback": "该工作区已不再可用于堆叠。",
+      "ipAllowListFallback": "GitHub 因组织的 IP 允许列表而拒绝访问。请移除堆叠工作区并启动普通会话。",
+      "errorFallback": "无法加载工作区分支。请重试。",
+      "blockedLoading": "启动前正在加载工作区分支。"
     }
   },
   "bootstrap": {

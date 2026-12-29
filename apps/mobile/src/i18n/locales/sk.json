@@ -3230,6 +3230,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "stackedWorkspace": {
+      "title": "Navrstvený pracovný priestor",
+      "startNew": "Navrstviť novú reláciu",
+      "stackOn": "Navrstvený na {{branch}}",
+      "loading": "Načítava sa vetva pracovného priestoru…",
+      "remove": "Odstrániť navrstvený pracovný priestor",
+      "refusedFallback": "Tento pracovný priestor už nie je dostupný na navrstvenie.",
+      "ipAllowListFallback": "GitHub zamietol prístup z dôvodu zoznamu povolených IP adries organizácie. Odstráň navrstvený pracovný priestor a začni bežnú reláciu.",
+      "errorFallback": "Vetvu pracovného priestoru sa nepodarilo načítať. Skús to znova.",
+      "blockedLoading": "Pred začatím sa načítava vetva pracovného priestoru."
     }
   },
   "bootstrap": {

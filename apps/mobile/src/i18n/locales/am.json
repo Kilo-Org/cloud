@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ውጤቱ ተቆርጧል።"
+    },
+    "stackedWorkspace": {
+      "title": "የተደራረበ የሥራ ቦታ",
+      "startNew": "አዲስ ክፍለ ጊዜ ደራርብ",
+      "stackOn": "በ{{branch}} ላይ ተደራርቧል",
+      "loading": "የሥራ ቦታ ቅርንጫፍ በመጫን ላይ…",
+      "remove": "የተደራረበውን የሥራ ቦታ ያስወግዱ",
+      "refusedFallback": "ያ የሥራ ቦታ በእሱ ላይ ለመደራረብ ከእንግዲህ አይገኝም።",
+      "ipAllowListFallback": "GitHub በድርጅቱ የIP የፈቃድ ዝርዝር ምክንያት መዳረሻ ከልክሏል። የተደራረበውን የሥራ ቦታ ያስወግዱና መደበኛ ክፍለ ጊዜ ይጀምሩ።",
+      "errorFallback": "የሥራ ቦታውን ቅርንጫፍ መጫን አልተቻለም። እንደገና ይሞክሩ።",
+      "blockedLoading": "ከመጀመር በፊት የሥራ ቦታውን ቅርንጫፍ በመጫን ላይ።"
     }
   },
   "bootstrap": {

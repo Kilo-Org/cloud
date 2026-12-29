@@ -2582,6 +2582,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "stackedWorkspace": {
+      "title": "Workspace empilhado",
+      "startNew": "Empilhar nova sessão",
+      "stackOn": "Empilhado sobre {{branch}}",
+      "loading": "Carregando branch do workspace…",
+      "remove": "Remover workspace empilhado",
+      "refusedFallback": "Esse workspace não está mais disponível para empilhar.",
+      "ipAllowListFallback": "O GitHub recusou o acesso devido à lista de permissões de IP da organização. Remova o workspace empilhado e inicie uma sessão normal.",
+      "errorFallback": "Não foi possível carregar o branch do workspace. Tente novamente.",
+      "blockedLoading": "Carregando o branch do workspace antes de iniciar."
     }
   },
   "bootstrap": {

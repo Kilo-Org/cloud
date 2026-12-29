@@ -1,6 +1,10 @@
 /* eslint-disable require-await, @typescript-eslint/require-await, max-lines -- the fake deps settle immediately; the environment, key-resolution, and auth-fencing suites share one harness */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 
+import {
+  resetSelectedBranchOverrides,
+  setSelectedBranchOverride,
+} from '@/components/agents/new-session-repository-state';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
@@ -91,8 +95,65 @@ function createDeps(): PrepareAgentSessionDeps & CleanupSpies {
 beforeEach(() => {
   vi.clearAllMocks();
   setSignOutActive(false);
+  resetSelectedBranchOverrides();
   prepareSessionMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
   prepareSessionOrganizationMutate.mockResolvedValue({ kiloSessionId: SESSION_ID });
+});
+
+describe('prepareAgentSession stacked workspace', () => {
+  const WORKTREE_ID = 'worktree_00000000-0000-4000-8000-000000000001';
+  const REPOSITORY = { platform: 'github' as const, fullName: 'acme/widgets', isPrivate: false };
+
+  it('sends stackOnWorktreeId and baseBranch while omitting repository fields and upstreamBranch', async () => {
+    const deps = createDeps();
+    setSelectedBranchOverride(REPOSITORY, 'feature/override');
+
+    await prepareAgentSession(
+      {
+        ...INTENT,
+        repository: REPOSITORY,
+        stackOnWorktreeId: WORKTREE_ID,
+        baseBranch: 'feature/stacked',
+      },
+      deps
+    );
+
+    const body = prepareSessionMutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body.stackOnWorktreeId).toBe(WORKTREE_ID);
+    expect(body.baseBranch).toBe('feature/stacked');
+    expect(body).not.toHaveProperty('githubRepo');
+    expect(body).not.toHaveProperty('gitlabProject');
+    expect(body).not.toHaveProperty('bitbucketRepo');
+    expect(body).not.toHaveProperty('upstreamBranch');
+  });
+
+  it('keeps the stacked intent fields in the retry fingerprint only when stacking', async () => {
+    const plain = createDeps();
+    await prepareAgentSession(INTENT, plain);
+    const stacked = createDeps();
+    await prepareAgentSession(
+      { ...INTENT, stackOnWorktreeId: WORKTREE_ID, baseBranch: 'feature/stacked' },
+      stacked
+    );
+    const sameStacked = createDeps();
+    await prepareAgentSession(
+      { ...INTENT, stackOnWorktreeId: WORKTREE_ID, baseBranch: 'feature/stacked' },
+      sameStacked
+    );
+    const otherBase = createDeps();
+    await prepareAgentSession(
+      { ...INTENT, stackOnWorktreeId: WORKTREE_ID, baseBranch: 'feature/other' },
+      otherBase
+    );
+
+    const plainFingerprint = plain.getKey.mock.calls[0]?.[0] ?? '';
+    const stackedFingerprint = stacked.getKey.mock.calls[0]?.[0] ?? '';
+    expect(plainFingerprint).not.toContain('stackOnWorktreeId');
+    expect(stackedFingerprint).toContain(WORKTREE_ID);
+    expect(stackedFingerprint).toContain('feature/stacked');
+    expect(sameStacked.getKey.mock.calls[0]?.[0]).toBe(stackedFingerprint);
+    expect(otherBase.getKey.mock.calls[0]?.[0]).not.toBe(stackedFingerprint);
+  });
 });
 
 describe('prepareAgentSession post-create cleanup', () => {

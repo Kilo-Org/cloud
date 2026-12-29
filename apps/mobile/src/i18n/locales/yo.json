@@ -3059,6 +3059,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "A ti gé àbájáde náà kúrú."
+    },
+    "stackedWorkspace": {
+      "title": "Ààyè iṣẹ́ tí a kó pọ̀",
+      "startNew": "Kó ìgbà iṣẹ́ tuntun pọ̀",
+      "stackOn": "A kó pọ̀ lórí {{branch}}",
+      "loading": "Ń gbé ẹ̀ka ààyè iṣẹ́ wọlé…",
+      "remove": "Yọ ààyè iṣẹ́ tí a kó pọ̀ kúrò",
+      "refusedFallback": "Ààyè iṣẹ́ yẹn kò ṣeé kó lórí mọ́.",
+      "ipAllowListFallback": "GitHub kọ̀ ìwọlé nítorí àtòjọ́ IP tí àjọ fàyè gbà. Yọ ààyè iṣẹ́ tí a kó pọ̀ kúrò kí o sì bẹ̀rẹ̀ ìgbà iṣẹ́ deede.",
+      "errorFallback": "A kò lè gbé ẹ̀ka ààyè iṣẹ́ wọlé. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "blockedLoading": "Ń gbé ẹ̀ka ààyè iṣẹ́ wọlé kí a tó bẹ̀rẹ̀."
     }
   },
   "bootstrap": {

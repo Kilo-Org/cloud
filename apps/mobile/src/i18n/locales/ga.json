@@ -3291,6 +3291,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Toradh giorraithe."
+    },
+    "stackedWorkspace": {
+      "title": "Spás oibre cruachta",
+      "startNew": "Cruach seisiún nua",
+      "stackOn": "Cruachta ar {{branch}}",
+      "loading": "Ag lódáil brainse an spáis oibre…",
+      "remove": "Bain an spás oibre cruachta",
+      "refusedFallback": "Ní féidir cruachadh ar an spás oibre sin a thuilleadh.",
+      "ipAllowListFallback": "Dhiúltaigh GitHub do rochtain mar gheall ar liosta ceadaithe IP na heagraíochta. Bain an spás oibre cruachta agus tosaigh gnáthsheisiún.",
+      "errorFallback": "Níorbh fhéidir brainse an spáis oibre a lódáil. Bain triail as arís.",
+      "blockedLoading": "Ag lódáil brainse an spáis oibre roimh thosú."
     }
   },
   "bootstrap": {

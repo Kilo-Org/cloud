@@ -11,6 +11,8 @@ import { createRemoteModelOverride } from '@kilocode/cloud-agent-sdk/session-mod
 import { EnvironmentSheet } from '@/components/agents/environment-sheet';
 import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
+import { readStackedWorkspaceTarget } from '@/components/agents/stacked-workspace-state';
+import { useStackedWorkspaceSource } from '@/components/agents/use-stacked-workspace-source';
 import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
@@ -179,8 +181,29 @@ export function NewSessionScreenBody() {
     forkPrefillText?: string;
     forkSourceIsCloudAgent?: string;
     preselectRunOn?: string;
+    stackOnWorktreeId?: string;
+    stackBranch?: string;
+    stackRepository?: string;
+    stackPrNumber?: string;
   }>();
   const { organizationId, isCloneEntry } = useNewSessionOrganization();
+  const routeStackedTarget = useMemo(
+    () => readStackedWorkspaceTarget(searchParams),
+    [searchParams]
+  );
+  const [dismissedStackedWorktreeId, setDismissedStackedWorktreeId] = useState<string | null>(null);
+  const stackedTarget =
+    organizationId === undefined &&
+    !isCloneEntry &&
+    routeStackedTarget !== null &&
+    dismissedStackedWorktreeId !== routeStackedTarget.worktreeId
+      ? routeStackedTarget
+      : null;
+  const handleRemoveStackedTarget = useCallback(() => {
+    if (routeStackedTarget !== null) {
+      setDismissedStackedWorktreeId(routeStackedTarget.worktreeId);
+    }
+  }, [routeStackedTarget]);
   const shareId = parseParam(searchParams.shareId) ?? undefined;
   const cloneFromKiloSessionId = readCloneFromKiloSessionId(searchParams);
   const cloneSourceTitle = readCloneSourceTitle(searchParams);
@@ -392,6 +415,18 @@ export function NewSessionScreenBody() {
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
   const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const stackedWorkspace = useStackedWorkspaceSource({
+    target: stackedTarget,
+    organizationId,
+    enabled: isCloudTarget && stackedTarget !== null && !isCloneEntry,
+  });
+  const stackedReady = stackedTarget !== null && stackedWorkspace.state.kind === 'ready';
+  const stackedSource =
+    stackedWorkspace.state.kind === 'ready' ? stackedWorkspace.state.source : null;
+  const stackedState = stackedWorkspace.state;
+  const stackedStartBlocked =
+    isCloudTarget && stackedTarget !== null && stackedState.kind !== 'ready';
+  const handleRetryStackedWorkspace = stackedWorkspace.retry;
 
   const {
     profile,
@@ -543,17 +578,20 @@ export function NewSessionScreenBody() {
   // remote target never creates a cloud session, so neither blocks on one.
   const sessionEnvironment = useSessionEnvironment({
     organizationId,
-    repository: isCloneEntry ? null : selectedRepository,
+    repository: isCloneEntry || stackedTarget !== null ? null : selectedRepository,
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const environmentSelection = sessionEnvironment.selection;
   const selectedEnvironmentId = sessionEnvironment.environment?.id ?? null;
   const environmentBlocked =
-    !isCloneEntry && isCloudTarget && environmentBlocksStart(environmentSelection);
+    !isCloneEntry &&
+    stackedTarget === null &&
+    isCloudTarget &&
+    environmentBlocksStart(environmentSelection);
   // `idle` is a form with no repository yet: the row would have nothing to say
   // and no picker to open, so it appears with the repository it describes.
   const environmentSection =
-    isCloneEntry || environmentSelection.status === 'idle' ? undefined : (
+    isCloneEntry || stackedTarget !== null || environmentSelection.status === 'idle' ? undefined : (
       <NewSessionCloudEnvironmentRow
         selection={environmentSelection}
         isError={sessionEnvironment.isError}
@@ -842,15 +880,25 @@ export function NewSessionScreenBody() {
     organizationId,
     onCreated: handleCreated,
     onCreateError: handleCloudCreateError,
-    selectedRepository,
+    selectedRepository: stackedReady ? null : selectedRepository,
+    stackOnWorktreeId:
+      stackedTarget !== null && stackedReady ? stackedTarget.worktreeId : undefined,
+    baseBranch:
+      stackedTarget !== null && stackedReady && stackedSource !== null
+        ? stackedSource.branch || stackedTarget.branch
+        : undefined,
     setIsCreating,
     variant: displayVariant,
     autoCommit,
     profileId,
-    requestedEnvironment: requestedEnvironmentForSelection(sessionEnvironment.selection),
-    requireEnvironmentChoice: requiresEnvironmentChoice(sessionEnvironment.selection)
-      ? true
-      : undefined,
+    requestedEnvironment:
+      stackedTarget === null
+        ? requestedEnvironmentForSelection(sessionEnvironment.selection)
+        : undefined,
+    requireEnvironmentChoice:
+      stackedTarget === null && requiresEnvironmentChoice(sessionEnvironment.selection)
+        ? true
+        : undefined,
     manualEnvVars,
     setupCommands,
     todoId,
@@ -1195,6 +1243,10 @@ export function NewSessionScreenBody() {
   // the source syncs in a moment, so a retry can succeed.
   const blockingCloneImportFailureKey =
     cloneImportFailureKey === FORK_CUT_NOT_SYNCED_KEY ? null : cloneImportFailureKey;
+  // Once the parent source resolves, the stacked workspace itself satisfies the
+  // repository requirement without replacing the stored repository draft.
+  const gateSelectedRepo = stackedReady ? 'stacked:workspace' : selectedRepo;
+  const gateSelectedRepositoryResolved = stackedReady || selectedRepository !== null;
 
   function resolveStartDisabled(): boolean {
     if (isCloneEntry) {
@@ -1236,18 +1288,21 @@ export function NewSessionScreenBody() {
         instanceCatalog.isLoading
       );
     }
-    return resolveNewSessionStartDisabled({
-      attachmentsHasFailed: attachments.hasFailedAttachments,
-      attachmentsIsUploading: attachments.isUploading,
-      hasPrompt,
-      isCreating,
-      isRemoteTargetSelected,
-      isSubmitting,
-      model: displayModel,
-      selectedRepo,
-      selectedRepositoryResolved: selectedRepository !== null,
-      profileGate,
-    });
+    return (
+      stackedStartBlocked ||
+      resolveNewSessionStartDisabled({
+        attachmentsHasFailed: attachments.hasFailedAttachments,
+        attachmentsIsUploading: attachments.isUploading,
+        hasPrompt,
+        isCreating,
+        isRemoteTargetSelected,
+        isSubmitting,
+        model: displayModel,
+        selectedRepo: gateSelectedRepo,
+        selectedRepositoryResolved: gateSelectedRepositoryResolved,
+        profileGate,
+      })
+    );
   }
 
   // A lapsed organization plan blocks Start exactly like a missing
@@ -1292,9 +1347,9 @@ export function NewSessionScreenBody() {
           hasConnectableProvider,
           isLoadingRepositories,
           isRemoteTargetSelected,
-          selectedRepo,
+          selectedRepo: gateSelectedRepo,
           hasAttachments: attachments.attachments.length > 0,
-          selectedRepositoryResolved: selectedRepository !== null,
+          selectedRepositoryResolved: gateSelectedRepositoryResolved,
           gate: {
             attachmentsHasFailed: attachments.hasFailedAttachments,
             attachmentsIsUploading: attachments.isUploading,
@@ -1321,7 +1376,34 @@ export function NewSessionScreenBody() {
   // `connect-provider` is not mapped here: the repository section's connect card
   // already names that step and carries its own button, so the footer leaves
   // the reason empty instead of repeating the prompt.
-  if (environmentBlocked) {
+  if (stackedStartBlocked) {
+    switch (stackedState.kind) {
+      case 'loading': {
+        startBlockedReason = t('agentChat.stackedWorkspace.blockedLoading');
+        break;
+      }
+      case 'refused': {
+        startBlockedReason =
+          stackedState.message || t('agentChat.stackedWorkspace.refusedFallback');
+        break;
+      }
+      case 'ip-allow-list': {
+        startBlockedReason =
+          stackedState.message || t('agentChat.stackedWorkspace.ipAllowListFallback');
+        break;
+      }
+      case 'error': {
+        startBlockedReason = t('agentChat.stackedWorkspace.errorFallback');
+        break;
+      }
+      case 'idle': {
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+  } else if (environmentBlocked) {
     // The environment picker is part of the form, so an unchosen repository
     // environment blocks the start the same way the web's picker does. Its own
     // row states it too; the footer names the action the person must take.
@@ -1447,6 +1529,9 @@ export function NewSessionScreenBody() {
       });
       return;
     }
+    if (stackedStartBlocked) {
+      return;
+    }
     // A fresh attempt replaces the previous failure with either the new
     // session or the new inline error.
     setCloudCreateError(null);
@@ -1468,6 +1553,7 @@ export function NewSessionScreenBody() {
     remoteSpawn,
     createSessionFromDraft,
     submitWithVoiceSettled,
+    stackedStartBlocked,
   ]);
 
   return (
@@ -1557,6 +1643,9 @@ export function NewSessionScreenBody() {
         recents={recents}
         selectedRepo={selectedRepo}
         organizationId={organizationId}
+        stackedWorkspace={stackedTarget === null ? null : stackedWorkspace.state}
+        onRetryStackedWorkspace={handleRetryStackedWorkspace}
+        onRemoveStackedWorkspace={handleRemoveStackedTarget}
         profile={profile}
         isProfileLoading={isProfileLoading}
         isProfileError={isProfileError}

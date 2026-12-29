@@ -2510,6 +2510,17 @@
       "profileSelection": "Profile selection",
       "profileLayerAccessibility": "{{label}}: {{detail}}"
     },
+    "stackedWorkspace": {
+      "title": "Stacked workspace",
+      "startNew": "Stack new session",
+      "stackOn": "Stacked on {{branch}}",
+      "loading": "Loading workspace branch…",
+      "remove": "Remove stacked workspace",
+      "refusedFallback": "That workspace is no longer available to stack on.",
+      "ipAllowListFallback": "GitHub refused access because of the organization IP allow list. Remove the stacked workspace and start a normal session.",
+      "errorFallback": "Couldn't load the workspace branch. Try again.",
+      "blockedLoading": "Loading the workspace branch before starting."
+    },
     "environment": {
       "loadingEnvironments": "Loading environments",
       "couldNotLoadEnvironments": "Couldn't load environments",

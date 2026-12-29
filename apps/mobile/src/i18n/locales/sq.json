@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultati u shkurtua."
+    },
+    "stackedWorkspace": {
+      "title": "Hapësira e punës e grumbulluar",
+      "startNew": "Grumbullo seancë të re",
+      "stackOn": "E grumbulluar mbi {{branch}}",
+      "loading": "Duke ngarkuar degën e hapësirës së punës…",
+      "remove": "Hiq hapësirën e punës të grumbulluar",
+      "refusedFallback": "Ajo hapësirë pune nuk është më e disponueshme për t'u grumbulluar mbi të.",
+      "ipAllowListFallback": "GitHub refuzoi hyrjen për shkak të listës së lejuar të IP-ve të organizatës. Hiq hapësirën e punës të grumbulluar dhe nis një seancë normale.",
+      "errorFallback": "Nuk u ngarkua dega e hapësirës së punës. Provo përsëri.",
+      "blockedLoading": "Duke ngarkuar degën e hapësirës së punës para fillimit."
     }
   },
   "bootstrap": {

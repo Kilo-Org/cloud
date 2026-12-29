@@ -5,6 +5,7 @@ import {
   type RepositoryGroup,
   type RepositoryPlatform,
 } from '@/components/agents/new-session-repository-state';
+import { type StackedWorkspaceState } from '@/components/agents/stacked-workspace-state';
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
 import { type RemoteSpawnFailure } from '@/components/agents/use-remote-spawn-dispatch';
 import { type AgentMode } from '@/components/agents/mode-selector';
@@ -113,6 +114,10 @@ export type NewSessionConfigureFormProps = {
   selectedRepo: string;
   /** The route's organization scope; `undefined` is a personal session. */
   organizationId: string | undefined;
+  /** The locked parent workspace when the new session stacks on one. */
+  stackedWorkspace?: StackedWorkspaceState | null;
+  onRetryStackedWorkspace?: () => void;
+  onRemoveStackedWorkspace?: () => void;
   // Environment profile (Cloud Agent only).
   profile: EffectiveAgentProfile | null;
   isProfileLoading: boolean;

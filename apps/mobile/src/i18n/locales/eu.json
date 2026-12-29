@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "stackedWorkspace": {
+      "title": "Pilatutako lan-eremua",
+      "startNew": "Pilatu saio berria",
+      "stackOn": "{{branch}} adarrean pilatuta",
+      "loading": "Lan-eremuko adarra kargatzen…",
+      "remove": "Kendu pilatutako lan-eremua",
+      "refusedFallback": "Lan-eremu hori ez dago jada erabilgarri pilatzeko.",
+      "ipAllowListFallback": "GitHubek sarbidea ukatu zuen erakundearen IP baimenduen zerrendagatik. Kendu pilatutako lan-eremua eta hasi saio arrunt bat.",
+      "errorFallback": "Ezin izan da lan-eremuaren adarra kargatu. Saiatu berriro.",
+      "blockedLoading": "Hasi aurretik lan-eremuaren adarra kargatzen."
     }
   },
   "bootstrap": {

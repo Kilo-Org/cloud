@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "stackedWorkspace": {
+      "title": "Espazo de traballo apilado",
+      "startNew": "Apilar unha sesión nova",
+      "stackOn": "Apilado sobre {{branch}}",
+      "loading": "Cargando a rama do espazo de traballo…",
+      "remove": "Quitar o espazo de traballo apilado",
+      "refusedFallback": "Ese espazo de traballo xa non está dispoñible para apilar sobre el.",
+      "ipAllowListFallback": "GitHub denegou o acceso debido á lista de IP permitidas da organización. Quita o espazo de traballo apilado e inicia unha sesión normal.",
+      "errorFallback": "Non se puido cargar a rama do espazo de traballo. Téntao de novo.",
+      "blockedLoading": "Cargando a rama do espazo de traballo antes de comezar."
     }
   },
   "bootstrap": {

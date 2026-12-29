@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "stackedWorkspace": {
+      "title": "Pinottu työtila",
+      "startNew": "Pinoa uusi istunto",
+      "stackOn": "Pinottu haaraan {{branch}}",
+      "loading": "Ladataan työtilan haaraa…",
+      "remove": "Poista pinottu työtila",
+      "refusedFallback": "Tämä työtila ei ole enää käytettävissä pinottavaksi.",
+      "ipAllowListFallback": "GitHub esti käytön organisaation IP-sallintaluettelon vuoksi. Poista pinottu työtila ja aloita tavallinen istunto.",
+      "errorFallback": "Työtilan haaraa ei voitu ladata. Yritä uudelleen.",
+      "blockedLoading": "Ladataan työtilan haaraa ennen aloittamista."
     }
   },
   "bootstrap": {

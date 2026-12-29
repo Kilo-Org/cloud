@@ -3352,6 +3352,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "stackedWorkspace": {
+      "title": "Gweithle wedi'i bentyrru",
+      "startNew": "Pentyrru sesiwn newydd",
+      "stackOn": "Wedi'i bentyrru ar {{branch}}",
+      "loading": "Yn llwytho cangen y gweithle…",
+      "remove": "Tynnu'r gweithle wedi'i bentyrru",
+      "refusedFallback": "Nid yw'r gweithle hwnnw ar gael mwyach i bentyrru arno.",
+      "ipAllowListFallback": "Gwrthododd GitHub fynediad oherwydd rhestr caniatáu IP y sefydliad. Tynnwch y gweithle wedi'i bentyrru a dechrau sesiwn arferol.",
+      "errorFallback": "Methu llwytho cangen y gweithle. Ceisiwch eto.",
+      "blockedLoading": "Yn llwytho cangen y gweithle cyn dechrau."
     }
   },
   "bootstrap": {

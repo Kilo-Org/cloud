@@ -2546,6 +2546,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "stackedWorkspace": {
+      "title": "Gestapelde werkruimte",
+      "startNew": "Nieuwe sessie stapelen",
+      "stackOn": "Gestapeld op {{branch}}",
+      "loading": "Branch van de werkruimte laden…",
+      "remove": "Gestapelde werkruimte verwijderen",
+      "refusedFallback": "Die werkruimte is niet meer beschikbaar om op te stapelen.",
+      "ipAllowListFallback": "GitHub heeft de toegang geweigerd vanwege de IP-allowlist van de organisatie. Verwijder de gestapelde werkruimte en start een normale sessie.",
+      "errorFallback": "De branch van de werkruimte kon niet worden geladen. Probeer het opnieuw.",
+      "blockedLoading": "De branch van de werkruimte wordt geladen voordat je begint."
     }
   },
   "bootstrap": {

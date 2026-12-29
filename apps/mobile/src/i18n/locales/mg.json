@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Voafetra ny valiny."
+    },
+    "stackedWorkspace": {
+      "title": "Toeram-piasana voatambatra",
+      "startNew": "Manambatra fotoam-piasana vaovao",
+      "stackOn": "Voatambatra amin'ny {{branch}}",
+      "loading": "Mampiditra ny sampan'ny toeram-piasana…",
+      "remove": "Esory ny toeram-piasana voatambatra",
+      "refusedFallback": "Tsy azo atambatra intsony ilay toeram-piasana.",
+      "ipAllowListFallback": "Nandà ny fidirana i GitHub noho ny lisitry ny IP azo eken'ny fikambanana. Esory ny toeram-piasana voatambatra ary manomboha fotoam-piasana mahazatra.",
+      "errorFallback": "Tsy voaray ny sampan'ny toeram-piasana. Andramo indray.",
+      "blockedLoading": "Mampiditra ny sampan'ny toeram-piasana alohan'ny hanombohana."
     }
   },
   "bootstrap": {

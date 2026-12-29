@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "stackedWorkspace": {
+      "title": "Nakapatong na workspace",
+      "startNew": "Mag-stack ng bagong sesyon",
+      "stackOn": "Naka-stack sa {{branch}}",
+      "loading": "Nilo-load ang branch ng workspace…",
+      "remove": "Alisin ang nakapatong na workspace",
+      "refusedFallback": "Hindi na magamit ang workspace na iyon para pag-stack-an.",
+      "ipAllowListFallback": "Tinanggihan ng GitHub ang access dahil sa IP allow list ng organisasyon. Alisin ang nakapatong na workspace at magsimula ng normal na sesyon.",
+      "errorFallback": "Hindi ma-load ang branch ng workspace. Subukang muli.",
+      "blockedLoading": "Nilo-load ang branch ng workspace bago magsimula."
     }
   },
   "bootstrap": {

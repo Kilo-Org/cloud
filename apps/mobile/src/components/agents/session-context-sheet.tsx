@@ -6,11 +6,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { sessionResumeUrl } from '@kilocode/app-shared/universal-links';
 import { type ResolvedSession, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type Href } from 'expo-router';
 
 import { SheetHeader } from '@/components/sheet-header';
 import { Card } from '@/components/ui/card';
 import { ConfigureRow } from '@/components/ui/configure-row';
-import { Bot, ChevronDown, ChevronUp, Copy, FileDiff, History } from '@/components/ui/icons';
+import {
+  Bot,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  FileDiff,
+  GitBranch,
+  History,
+} from '@/components/ui/icons';
 import { RowChevron } from '@/components/ui/row-chevron';
 import { KvRow } from '@/components/ui/kv-row';
 import { RowGroup } from '@/components/ui/row-group';
@@ -65,6 +74,7 @@ import { sshSandboxPath } from '@/lib/ssh/routes';
 import { type SessionConnectionDisplay } from './session-connection-indicator-state';
 import { SessionTodoLinkRow } from '@/components/todos/session-todo-link';
 import { SessionShareSection } from './session-share-section';
+import { buildStackedNewSessionHref, type StackedWorkspaceTarget } from './stacked-workspace-state';
 
 type SessionContextSheetProps = {
   visible: boolean;
@@ -93,6 +103,8 @@ type SessionContextSheetProps = {
   cloudStatusType: string | null;
   /** Settled read-only fact for the session; hides sandbox snapshot removal. */
   isReadOnly: boolean;
+  /** Personal Cloud Agent session that can start a stacked session. */
+  stackedWorkspaceTarget?: StackedWorkspaceTarget | null;
 };
 
 const SHEET_RING_SIZE = 96;
@@ -210,6 +222,7 @@ export function SessionContextSheet({
   onRetryConnection,
   cloudStatusType,
   isReadOnly,
+  stackedWorkspaceTarget = null,
 }: Readonly<SessionContextSheetProps>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
@@ -426,6 +439,10 @@ export function SessionContextSheet({
             organizationId={organizationId}
             onClose={onClose}
           />
+
+          {stackedWorkspaceTarget === null ? null : (
+            <StackNewSessionRow target={stackedWorkspaceTarget} onClose={onClose} />
+          )}
 
           {cloudAgentSessionId === null ? null : (
             <SandboxTerminalRow
@@ -721,6 +738,39 @@ function SessionChangesRow({
               ...(organizationId === undefined ? {} : { organizationId }),
             },
           });
+        })();
+      }}
+    />
+  );
+}
+
+/**
+ * Opens the new-session form prefilled with the personal session's workspace
+ * branch. Like the changes row, the router is imported at press time because
+ * the mounted sheet test cannot load expo-router.
+ */
+function StackNewSessionRow({
+  target,
+  onClose,
+}: Readonly<{
+  target: StackedWorkspaceTarget;
+  onClose: () => void;
+}>) {
+  const { t } = useTranslation();
+  const label = t('agentChat.stackedWorkspace.startNew');
+  return (
+    <ConfigureRow
+      testID="session-context-sheet-stack-new-session"
+      icon={GitBranch}
+      title={label}
+      subtitle={t('agentChat.stackedWorkspace.stackOn', { branch: target.branch })}
+      variant="action"
+      accessibilityLabel={label}
+      onPress={() => {
+        onClose();
+        void (async () => {
+          const { router } = await import('expo-router');
+          router.push(buildStackedNewSessionHref(target) as Href);
         })();
       }}
     />

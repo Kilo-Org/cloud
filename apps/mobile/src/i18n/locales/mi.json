@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kua tapahia te hua."
+    },
+    "stackedWorkspace": {
+      "title": "Wāhi mahi tāpae",
+      "startNew": "Tāpae i tētahi wātū hou",
+      "stackOn": "Kua tāpae ki runga i {{branch}}",
+      "loading": "Kei te uta i te peka o te wāhi mahi…",
+      "remove": "Tangohia te wāhi mahi tāpae",
+      "refusedFallback": "Kāore taua wāhi mahi e wātea ana hei tāpae ki runga.",
+      "ipAllowListFallback": "I whakakahore a GitHub i te urunga nā te rārangi whakaae IP o te whakahaere. Tangohia te wāhi mahi tāpae, kātahi ka tīmata i tētahi wātū noa.",
+      "errorFallback": "Kāore i taea te uta i te peka o te wāhi mahi. Whakamātau anō.",
+      "blockedLoading": "Kei te uta i te peka o te wāhi mahi i mua i te tīmata."
     }
   },
   "bootstrap": {

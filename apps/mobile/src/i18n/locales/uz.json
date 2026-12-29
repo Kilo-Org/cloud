@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "stackedWorkspace": {
+      "title": "Ustma-ust ish maydoni",
+      "startNew": "Yangi sessiyani ustma-ust qo'shish",
+      "stackOn": "{{branch}} ustiga qo'shilgan",
+      "loading": "Ish maydoni tarmog'i yuklanmoqda…",
+      "remove": "Ustma-ust ish maydonini olib tashlash",
+      "refusedFallback": "Bu ish maydoni endi ustiga qo'shish uchun mavjud emas.",
+      "ipAllowListFallback": "GitHub tashkilotning IP ruxsat ro'yxati tufayli kirishni rad etdi. Ustma-ust ish maydonini olib tashlang va oddiy sessiya boshlang.",
+      "errorFallback": "Ish maydoni tarmog'ini yuklab bo'lmadi. Qayta urinib ko'ring.",
+      "blockedLoading": "Boshlashdan oldin ish maydoni tarmog'i yuklanmoqda."
     }
   },
   "bootstrap": {

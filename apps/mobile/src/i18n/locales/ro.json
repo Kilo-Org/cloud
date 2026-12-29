@@ -3169,6 +3169,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "stackedWorkspace": {
+      "title": "Spațiu de lucru suprapus",
+      "startNew": "Începe o sesiune nouă suprapusă",
+      "stackOn": "Suprapus pe {{branch}}",
+      "loading": "Se încarcă ramura spațiului de lucru…",
+      "remove": "Elimină spațiul de lucru suprapus",
+      "refusedFallback": "Acel spațiu de lucru nu mai este disponibil pentru suprapunere.",
+      "ipAllowListFallback": "GitHub a refuzat accesul din cauza listei de IP-uri permise a organizației. Elimină spațiul de lucru suprapus și începe o sesiune normală.",
+      "errorFallback": "Nu s-a putut încărca ramura spațiului de lucru. Încearcă din nou.",
+      "blockedLoading": "Se încarcă ramura spațiului de lucru înainte de pornire."
     }
   },
   "bootstrap": {

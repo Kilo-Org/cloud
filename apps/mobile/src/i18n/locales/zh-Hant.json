@@ -2514,6 +2514,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "stackedWorkspace": {
+      "title": "堆疊工作區",
+      "startNew": "堆疊新工作階段",
+      "stackOn": "堆疊於 {{branch}}",
+      "loading": "正在載入工作區分支…",
+      "remove": "移除堆疊工作區",
+      "refusedFallback": "該工作區已無法用於堆疊。",
+      "ipAllowListFallback": "GitHub 因組織的 IP 允許清單而拒絕存取。請移除堆疊工作區並啟動一般工作階段。",
+      "errorFallback": "無法載入工作區分支。請再試一次。",
+      "blockedLoading": "開始前正在載入工作區分支。"
     }
   },
   "bootstrap": {

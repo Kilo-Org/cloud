@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { toast } from 'sonner-native';
@@ -45,6 +46,10 @@ type UseNewSessionCreatorInput = {
    */
   onCreateError?: (failure: CloudCreateFailure) => void;
   selectedRepository: NewSessionRepository | null;
+  /** Create on top of an existing workspace branch; repository fields are omitted. */
+  stackOnWorktreeId?: CloudAgentWorktreeId;
+  /** The parent workspace branch the stacked session starts from. */
+  baseBranch?: string;
   setIsCreating: (value: boolean) => void;
   variant: string;
   /** Commit and push the agent's changes (true) or leave them uncommitted (false). */
@@ -100,6 +105,8 @@ export function useNewSessionCreator({
   onCreated,
   onCreateError,
   selectedRepository,
+  stackOnWorktreeId,
+  baseBranch,
   setIsCreating,
   variant,
   autoCommit,
@@ -225,6 +232,8 @@ export function useNewSessionCreator({
           kind: 'new',
           prompt,
           repository: selectedRepository,
+          stackOnWorktreeId,
+          baseBranch,
           mode,
           model,
           variant,
@@ -331,6 +340,8 @@ export function useNewSessionCreator({
     }
   }, [
     selectedRepository,
+    stackOnWorktreeId,
+    baseBranch,
     model,
     mode,
     variant,

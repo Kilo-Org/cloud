@@ -147,6 +147,9 @@ export function NewSessionConfigureForm({
   recents,
   selectedRepo,
   organizationId,
+  stackedWorkspace = null,
+  onRetryStackedWorkspace,
+  onRemoveStackedWorkspace,
   profile,
   isProfileLoading,
   isProfileError,
@@ -379,6 +382,9 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          stackedWorkspace={stackedWorkspace}
+          onRetryStackedWorkspace={onRetryStackedWorkspace}
+          onRemoveStackedWorkspace={onRemoveStackedWorkspace}
         />
       ) : null}
 

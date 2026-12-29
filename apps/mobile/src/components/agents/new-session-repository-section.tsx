@@ -9,6 +9,7 @@ import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { QueryError } from '@/components/query-error';
 import { RepoSelector } from '@/components/agents/repo-selector';
 import { RepositoryBranchSelector } from '@/components/agents/repository-branch-selector';
+import { StackedWorkspaceChip } from '@/components/agents/stacked-workspace-chip';
 import { CollapsibleSection } from '@/components/security-agent/collapsible-section';
 import {
   setConnectCtaCollapsed,
@@ -28,6 +29,7 @@ import {
   type RepositoryGroup,
   type RepositoryPlatform,
 } from './new-session-repository-state';
+import { type StackedWorkspaceState } from './stacked-workspace-state';
 
 type NewSessionRepositorySectionProps = {
   disabled: boolean;
@@ -69,6 +71,13 @@ type NewSessionRepositorySectionProps = {
    * the form had settled.
    */
   settled: boolean;
+  /**
+   * The locked parent workspace when creating a stacked session. It replaces
+   * the picker with a removable chip naming the parent branch and repository.
+   */
+  stackedWorkspace?: StackedWorkspaceState | null;
+  onRetryStackedWorkspace?: () => void;
+  onRemoveStackedWorkspace?: () => void;
 };
 
 function resolveSelectedRepository({
@@ -127,6 +136,9 @@ export function NewSessionRepositorySection({
   organizationId,
   isCloneEntry,
   settled,
+  stackedWorkspace = null,
+  onRetryStackedWorkspace,
+  onRemoveStackedWorkspace,
 }: Readonly<NewSessionRepositorySectionProps>) {
   const { t } = useTranslation();
   const { collapsedCtas } = useCollapsedConnectCtas();
@@ -149,6 +161,20 @@ export function NewSessionRepositorySection({
     settled,
     organizationId,
   });
+  const stackedActive = stackedWorkspace !== null && stackedWorkspace.kind !== 'idle';
+
+  if (stackedActive) {
+    return (
+      <View className="gap-2">
+        <FormFieldLabel label={t('common.repository')} />
+        <StackedWorkspaceChip
+          state={stackedWorkspace}
+          onRetry={onRetryStackedWorkspace}
+          onRemove={onRemoveStackedWorkspace ?? (() => undefined)}
+        />
+      </View>
+    );
+  }
 
   return (
     <View className="gap-2">

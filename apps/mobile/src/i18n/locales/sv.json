@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet avkortades."
+    },
+    "stackedWorkspace": {
+      "title": "Staplad arbetsyta",
+      "startNew": "Stapla ny session",
+      "stackOn": "Staplad på {{branch}}",
+      "loading": "Läser in arbetsytans gren…",
+      "remove": "Ta bort staplad arbetsyta",
+      "refusedFallback": "Den arbetsytan är inte längre tillgänglig att stapla på.",
+      "ipAllowListFallback": "GitHub nekade åtkomst på grund av organisationens IP-tillåtelselista. Ta bort den staplade arbetsytan och starta en vanlig session.",
+      "errorFallback": "Det gick inte att läsa in arbetsytans gren. Försök igen.",
+      "blockedLoading": "Läser in arbetsytans gren innan du börjar."
     }
   },
   "bootstrap": {

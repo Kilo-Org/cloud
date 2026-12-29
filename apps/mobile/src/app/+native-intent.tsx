@@ -403,6 +403,15 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only stacked workspace fixture states
+    // (`kiloapp:///dev/stacked-workspace-fixture/<state>`).
+    const stackedWorkspaceFixture = /(?:^|\/)dev\/stacked-workspace-fixture\/([^/?#]+)\/?$/.exec(
+      path
+    );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (stackedWorkspaceFixture) {
+      return `/(auth)/stacked-workspace-fixture?state=${stackedWorkspaceFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

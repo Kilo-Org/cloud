@@ -2616,6 +2616,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "stackedWorkspace": {
+      "title": "Obszar roboczy stosu",
+      "startNew": "Utwórz nową sesję na stosie",
+      "stackOn": "Nałożony na {{branch}}",
+      "loading": "Wczytywanie gałęzi obszaru roboczego…",
+      "remove": "Usuń obszar roboczy stosu",
+      "refusedFallback": "Nie można już nałożyć na ten obszar roboczy.",
+      "ipAllowListFallback": "GitHub odmówił dostępu z powodu listy dozwolonych adresów IP organizacji. Usuń obszar roboczy stosu i rozpocznij zwykłą sesję.",
+      "errorFallback": "Nie udało się wczytać gałęzi obszaru roboczego. Spróbuj ponownie.",
+      "blockedLoading": "Wczytywanie gałęzi obszaru roboczego przed rozpoczęciem."
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "stackedWorkspace": {
+      "title": "Nafasi ya kazi iliyorundikwa",
+      "startNew": "Rundika kikao kipya",
+      "stackOn": "Imerundikwa kwenye {{branch}}",
+      "loading": "Inapakia tawi la nafasi ya kazi…",
+      "remove": "Ondoa nafasi ya kazi iliyorundikwa",
+      "refusedFallback": "Nafasi hiyo ya kazi haipatikani tena ili kurundikiwa.",
+      "ipAllowListFallback": "GitHub ilikataa ufikiaji kwa sababu ya orodha ya ruhusa ya IP ya shirika. Ondoa nafasi ya kazi iliyorundikwa na uanze kikao cha kawaida.",
+      "errorFallback": "Imeshindikana kupakia tawi la nafasi ya kazi. Jaribu tena.",
+      "blockedLoading": "Inapakia tawi la nafasi ya kazi kabla ya kuanza."
     }
   },
   "bootstrap": {

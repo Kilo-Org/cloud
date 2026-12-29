@@ -3230,6 +3230,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "stackedWorkspace": {
+      "title": "Složeni delovni prostor",
+      "startNew": "Složi novo sejo",
+      "stackOn": "Složeno na {{branch}}",
+      "loading": "Nalaganje veje delovnega prostora…",
+      "remove": "Odstrani složeni delovni prostor",
+      "refusedFallback": "Ta delovni prostor ni več na voljo za skladanje.",
+      "ipAllowListFallback": "GitHub je zavrnil dostop zaradi seznama dovoljenih IP-jev organizacije. Odstrani složeni delovni prostor in začni običajno sejo.",
+      "errorFallback": "Veje delovnega prostora ni bilo mogoče naložiti. Poskusi znova.",
+      "blockedLoading": "Nalaganje veje delovnega prostora pred začetkom."
     }
   },
   "bootstrap": {

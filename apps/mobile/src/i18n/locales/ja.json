@@ -2513,6 +2513,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "stackedWorkspace": {
+      "title": "スタックしたワークスペース",
+      "startNew": "新しいセッションをスタック",
+      "stackOn": "{{branch}} にスタック",
+      "loading": "ワークスペースのブランチを読み込み中…",
+      "remove": "スタックしたワークスペースを削除",
+      "refusedFallback": "そのワークスペースはスタック元として利用できなくなりました。",
+      "ipAllowListFallback": "組織の IP 許可リストにより GitHub がアクセスを拒否しました。スタックしたワークスペースを削除し、通常のセッションを開始してください。",
+      "errorFallback": "ワークスペースのブランチを読み込めませんでした。もう一度お試しください。",
+      "blockedLoading": "開始する前にワークスペースのブランチを読み込んでいます。"
     }
   },
   "bootstrap": {

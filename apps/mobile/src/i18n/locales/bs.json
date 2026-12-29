@@ -3169,6 +3169,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "stackedWorkspace": {
+      "title": "Naslagani radni prostor",
+      "startNew": "Naslaži novu sesiju",
+      "stackOn": "Naslagano na {{branch}}",
+      "loading": "Učitavanje grane radnog prostora…",
+      "remove": "Ukloni naslagani radni prostor",
+      "refusedFallback": "Taj radni prostor više nije dostupan za naslagivanje.",
+      "ipAllowListFallback": "GitHub je odbio pristup zbog organizacijske IP liste dozvoljenih adresa. Ukloni naslagani radni prostor i započni normalnu sesiju.",
+      "errorFallback": "Nije moguće učitati granu radnog prostora. Pokušaj ponovo.",
+      "blockedLoading": "Učitavanje grane radnog prostora prije početka."
     }
   },
   "bootstrap": {

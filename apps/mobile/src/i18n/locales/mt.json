@@ -3291,6 +3291,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "stackedWorkspace": {
+      "title": "Spazju tax-xogħol f'saffi",
+      "startNew": "Ibda sessjoni ġdida f'saffi",
+      "stackOn": "F'saffi fuq {{branch}}",
+      "loading": "Qed titgħabba l-fergħa tal-ispazju tax-xogħol…",
+      "remove": "Neħħi l-ispazju tax-xogħol f'saffi",
+      "refusedFallback": "Dan l-ispazju tax-xogħol m'għadux disponibbli biex isir f'saffi fuqu.",
+      "ipAllowListFallback": "GitHub irrifjuta l-aċċess minħabba l-lista tal-IPs permessi tal-organizzazzjoni. Neħħi l-ispazju tax-xogħol f'saffi u ibda sessjoni normali.",
+      "errorFallback": "Ma setgħetx titgħabba l-fergħa tal-ispazju tax-xogħol. Erġa' pprova.",
+      "blockedLoading": "Qed titgħabba l-fergħa tal-ispazju tax-xogħol qabel ma tibda."
     }
   },
   "bootstrap": {

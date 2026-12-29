@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultatet er afkortet."
+    },
+    "stackedWorkspace": {
+      "title": "Stablet arbejdsområde",
+      "startNew": "Stabl ny session",
+      "stackOn": "Stablet på {{branch}}",
+      "loading": "Indlæser arbejdsområdets gren…",
+      "remove": "Fjern stablet arbejdsområde",
+      "refusedFallback": "Det arbejdsområde er ikke længere tilgængeligt at stable oven på.",
+      "ipAllowListFallback": "GitHub nægtede adgang på grund af organisationens IP-tilladelsesliste. Fjern det stablede arbejdsområde og start en normal session.",
+      "errorFallback": "Kunne ikke indlæse arbejdsområdets gren. Prøv igen.",
+      "blockedLoading": "Indlæser arbejdsområdets gren før start."
     }
   },
   "bootstrap": {

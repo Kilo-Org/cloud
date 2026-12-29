@@ -3169,6 +3169,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultāts saīsināts."
+    },
+    "stackedWorkspace": {
+      "title": "Sakrautā darbvieta",
+      "startNew": "Sakraut jaunu sesiju",
+      "stackOn": "Sakrauta uz {{branch}}",
+      "loading": "Notiek darbvietas zara ielāde…",
+      "remove": "Noņemt sakrauto darbvietu",
+      "refusedFallback": "Šī darbvieta vairs nav pieejama, lai uz tās sakrautu.",
+      "ipAllowListFallback": "GitHub atteica piekļuvi organizācijas IP atļauto saraksta dēļ. Noņem sakrauto darbvietu un sāc parastu sesiju.",
+      "errorFallback": "Neizdevās ielādēt darbvietas zaru. Mēģini vēlreiz.",
+      "blockedLoading": "Notiek darbvietas zara ielāde pirms sākšanas."
     }
   },
   "bootstrap": {

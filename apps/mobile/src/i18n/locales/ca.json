@@ -3169,6 +3169,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "stackedWorkspace": {
+      "title": "Espai de treball apilat",
+      "startNew": "Apila una sessió nova",
+      "stackOn": "Apilat sobre {{branch}}",
+      "loading": "S'està carregant la branca de l'espai de treball…",
+      "remove": "Elimina l'espai de treball apilat",
+      "refusedFallback": "Aquest espai de treball ja no està disponible per apilar-hi.",
+      "ipAllowListFallback": "GitHub ha denegat l'accés a causa de la llista d'adreces IP permeses de l'organització. Elimina l'espai de treball apilat i inicia una sessió normal.",
+      "errorFallback": "No s'ha pogut carregar la branca de l'espai de treball. Torna-ho a provar.",
+      "blockedLoading": "S'està carregant la branca de l'espai de treball abans de començar."
     }
   },
   "bootstrap": {

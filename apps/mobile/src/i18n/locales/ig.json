@@ -3056,6 +3056,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "stackedWorkspace": {
+      "title": "Oghere ọrụ a kwakọbara",
+      "startNew": "Kwakọba nnọkọ ọhụrụ",
+      "stackOn": "A kwakọbara n'elu {{branch}}",
+      "loading": "Na-ebudata alaka oghere ọrụ…",
+      "remove": "Wepụ oghere ọrụ a kwakọbara",
+      "refusedFallback": "Oghere ọrụ ahụ adịghịzi maka ịkwakọba na ya.",
+      "ipAllowListFallback": "GitHub jụrụ ohere n'ihi ndepụta IP nke nzukọ na-enye ohere. Wepụ oghere ọrụ a kwakọbara ma bido nnọkọ nkịtị.",
+      "errorFallback": "Enweghị ike ibudata alaka oghere ọrụ. Nwaa ọzọ.",
+      "blockedLoading": "Na-ebudata alaka oghere ọrụ tupu ịmalite."
     }
   },
   "bootstrap": {

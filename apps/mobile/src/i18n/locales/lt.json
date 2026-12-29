@@ -3230,6 +3230,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "stackedWorkspace": {
+      "title": "Sukrauta darbo sritis",
+      "startNew": "Sukrauti naują sesiją",
+      "stackOn": "Sukrauta ant {{branch}}",
+      "loading": "Įkeliama darbo srities šaka…",
+      "remove": "Pašalinti sukrautą darbo sritį",
+      "refusedFallback": "Ant šios darbo srities nebegalima sukrauti.",
+      "ipAllowListFallback": "GitHub uždraudė prieigą dėl organizacijos IP leidžiamųjų sąrašo. Pašalinkite sukrautą darbo sritį ir pradėkite įprastą sesiją.",
+      "errorFallback": "Nepavyko įkelti darbo srities šakos. Bandykite dar kartą.",
+      "blockedLoading": "Prieš pradedant įkeliama darbo srities šaka."
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "stackedWorkspace": {
+      "title": "Yığılmış iş sahəsi",
+      "startNew": "Yeni sessiya yığ",
+      "stackOn": "{{branch}} üzərində yığılmış",
+      "loading": "İş sahəsinin budağı yüklənir…",
+      "remove": "Yığılmış iş sahəsini sil",
+      "refusedFallback": "Həmin iş sahəsi artıq yığmaq üçün əlçatan deyil.",
+      "ipAllowListFallback": "GitHub təşkilatın IP icazə siyahısına görə girişi rədd etdi. Yığılmış iş sahəsini sil və normal sessiya başlat.",
+      "errorFallback": "İş sahəsinin budağını yükləmək mümkün olmadı. Yenidən cəhd et.",
+      "blockedLoading": "Başlamazdan əvvəl iş sahəsinin budağı yüklənir."
     }
   },
   "bootstrap": {

@@ -2546,6 +2546,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Kết quả đã bị cắt ngắn."
+    },
+    "stackedWorkspace": {
+      "title": "Không gian làm việc xếp chồng",
+      "startNew": "Tạo phiên mới xếp chồng",
+      "stackOn": "Xếp chồng trên {{branch}}",
+      "loading": "Đang tải nhánh không gian làm việc…",
+      "remove": "Xóa không gian làm việc xếp chồng",
+      "refusedFallback": "Không gian làm việc đó không còn khả dụng để xếp chồng lên.",
+      "ipAllowListFallback": "GitHub từ chối quyền truy cập do danh sách cho phép IP của tổ chức. Hãy xóa không gian làm việc xếp chồng và bắt đầu một phiên thông thường.",
+      "errorFallback": "Không thể tải nhánh không gian làm việc. Hãy thử lại.",
+      "blockedLoading": "Đang tải nhánh không gian làm việc trước khi bắt đầu."
     }
   },
   "bootstrap": {

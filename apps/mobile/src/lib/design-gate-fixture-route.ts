@@ -5,6 +5,7 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
+const STACKED_WORKSPACE_FIXTURE = /(?:^|\/)dev\/stacked-workspace-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -31,6 +32,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerAutoResolve = CODE_REVIEWER_AUTO_RESOLVE_FIXTURE.exec(path);
   if (codeReviewerAutoResolve) {
     return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolve[1]}`;
+  }
+  const stackedWorkspace = STACKED_WORKSPACE_FIXTURE.exec(path);
+  if (stackedWorkspace) {
+    return `/(auth)/stacked-workspace-fixture?state=${stackedWorkspace[1]}`;
   }
   return null;
 }

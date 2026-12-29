@@ -2546,6 +2546,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Sonuç kısaltıldı."
+    },
+    "stackedWorkspace": {
+      "title": "Yığılmış çalışma alanı",
+      "startNew": "Yeni oturumu yığ",
+      "stackOn": "{{branch}} üzerine yığıldı",
+      "loading": "Çalışma alanı dalı yükleniyor…",
+      "remove": "Yığılmış çalışma alanını kaldır",
+      "refusedFallback": "Bu çalışma alanı artık üzerine yığmak için kullanılamıyor.",
+      "ipAllowListFallback": "GitHub, kuruluş IP izin listesi nedeniyle erişimi reddetti. Yığılmış çalışma alanını kaldır ve normal bir oturum başlat.",
+      "errorFallback": "Çalışma alanı dalı yüklenemedi. Tekrar dene.",
+      "blockedLoading": "Başlamadan önce çalışma alanı dalı yükleniyor."
     }
   },
   "bootstrap": {

@@ -11,6 +11,7 @@
 // session an action starts is the same session the form would start.
 
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode } from '@/components/agents/mode-normalize';
 import { cloudPrepareFailureMessage } from '@/components/agents/cloud-prepare-error-display';
@@ -43,6 +44,14 @@ export type PrepareAgentSessionInput =
       /** Omitted, a fresh message id is generated for the create body. */
       initialMessageId?: string;
       repository?: NewSessionRepository | null;
+      /**
+       * Create the session on top of an existing workspace branch. The server
+       * derives the repository and platform from the parent, so repository
+       * fields and `upstreamBranch` are omitted when this is set.
+       */
+      stackOnWorktreeId?: CloudAgentWorktreeId;
+      /** The parent workspace branch the stacked session starts from. */
+      baseBranch?: string;
       mode: AgentMode;
       model: string;
       variant?: string;
@@ -377,6 +386,8 @@ type PrepareSessionSharedFields = PrepareSessionRepositoryFields & {
   autoInitiate: true;
   operationKey: string;
   upstreamBranch?: string;
+  stackOnWorktreeId?: CloudAgentWorktreeId;
+  baseBranch?: string;
   profileId?: string;
   requestedEnvironment?: { id: string };
   requireEnvironmentChoice?: true;
@@ -454,6 +465,17 @@ function newIntentFingerprint(
     input.requestedEnvironment !== undefined
       ? { environmentId: input.requestedEnvironment.id }
       : {};
+  // Stacking is a distinct intent: appended only when stacking so a
+  // non-stacked fingerprint stays byte-identical to the deployed shape.
+  const stacked =
+    input.stackOnWorktreeId !== undefined
+      ? {
+          stackOnWorktreeId: input.stackOnWorktreeId,
+          ...(input.baseBranch !== undefined && input.baseBranch.length > 0
+            ? { baseBranch: input.baseBranch }
+            : {}),
+        }
+      : {};
   return JSON.stringify({
     prompt: input.prompt,
     mode: input.mode,
@@ -467,6 +489,7 @@ function newIntentFingerprint(
     ...inlineOverrides,
     ...setupCommands,
     ...environment,
+    ...stacked,
   });
 }
 
@@ -511,9 +534,16 @@ function prepareSessionBody(
     autoInitiate: true,
     operationKey,
   };
-  // Carry the branch only when the shared writer actually wrote a repository
-  // field, so a Bitbucket row missing its uuids sends neither field nor branch.
-  if (setRepositoryField(body, input.repository ?? null)) {
+  if (input.stackOnWorktreeId !== undefined) {
+    // A stacked create omits every repository field and upstreamBranch: the
+    // server derives the parent repository/platform and refuses upstreamBranch.
+    body.stackOnWorktreeId = input.stackOnWorktreeId;
+    if (input.baseBranch !== undefined && input.baseBranch.length > 0) {
+      body.baseBranch = input.baseBranch;
+    }
+  } else if (setRepositoryField(body, input.repository ?? null)) {
+    // Carry the branch only when the shared writer actually wrote a repository
+    // field, so a Bitbucket row missing its uuids sends neither field nor branch.
     setUpstreamBranch(body, input.repository ?? null);
   }
   if (input.profileId) {

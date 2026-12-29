@@ -2515,6 +2515,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "stackedWorkspace": {
+      "title": "Ruang kerja bertumpuk",
+      "startNew": "Tumpuk sesi baru",
+      "stackOn": "Ditumpuk pada {{branch}}",
+      "loading": "Memuat cabang ruang kerja…",
+      "remove": "Hapus ruang kerja bertumpuk",
+      "refusedFallback": "Ruang kerja tersebut sudah tidak tersedia untuk ditumpuk.",
+      "ipAllowListFallback": "GitHub menolak akses karena daftar izin IP organisasi. Hapus ruang kerja bertumpuk dan mulai sesi biasa.",
+      "errorFallback": "Tidak dapat memuat cabang ruang kerja. Coba lagi.",
+      "blockedLoading": "Memuat cabang ruang kerja sebelum memulai."
     }
   },
   "bootstrap": {

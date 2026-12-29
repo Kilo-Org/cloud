@@ -2473,6 +2473,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Résultat tronqué."
+    },
+    "stackedWorkspace": {
+      "title": "Espace de travail empilé",
+      "startNew": "Empiler une nouvelle session",
+      "stackOn": "Empilé sur {{branch}}",
+      "loading": "Chargement de la branche de l'espace de travail…",
+      "remove": "Supprimer l'espace de travail empilé",
+      "refusedFallback": "Cet espace de travail n'est plus disponible pour empiler une session.",
+      "ipAllowListFallback": "GitHub a refusé l'accès en raison de la liste d'autorisation IP de l'organisation. Supprimez l'espace de travail empilé et démarrez une session normale.",
+      "errorFallback": "Impossible de charger la branche de l'espace de travail. Réessayez.",
+      "blockedLoading": "Chargement de la branche de l'espace de travail avant le démarrage."
     }
   },
   "bootstrap": {

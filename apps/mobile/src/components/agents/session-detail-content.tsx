@@ -90,6 +90,7 @@ import {
 } from '@/components/agents/session-goal-collapse';
 import { SessionContextMetrics } from '@/components/agents/session-context-metrics';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
+import { resolveSessionStackedWorkspaceTarget } from '@/components/agents/stacked-workspace-state';
 import {
   resolveModelDisplay,
   resolveSelectionModelDisplay,
@@ -737,6 +738,17 @@ export function SessionDetailContent({
   // surface refreshes on its own turn instead of asking every interval from the
   // background.
   const cloudAgentSessionId = sessionDataLoaded ? (fetchedData.cloudAgentSessionId ?? null) : null;
+  const stackedWorkspaceTarget = useMemo(
+    () =>
+      resolveSessionStackedWorkspaceTarget({
+        organizationId,
+        cloudAgentSessionId,
+        worktreeId: sessionDataLoaded ? fetchedData.worktreeId : null,
+        branch: sessionDataLoaded ? fetchedData.gitBranch : null,
+        repository: sessionDataLoaded ? (fetchedData.repository ?? fetchedData.gitUrl) : null,
+      }),
+    [cloudAgentSessionId, fetchedData, organizationId, sessionDataLoaded]
+  );
   const computePolling = useAppActiveAndFocused();
   const computeCharges = useSessionComputeCharges({
     cloudAgentSessionId,
@@ -3190,6 +3202,7 @@ export function SessionDetailContent({
               onRetryConnection={retrySessionConnection}
               cloudStatusType={cloudStatus?.type ?? null}
               isReadOnly={isReadOnly}
+              stackedWorkspaceTarget={stackedWorkspaceTarget}
               autoApproveState={autoApproveState}
               onAutoApproveChange={enabled => {
                 setSessionAutoApproveEnabled(sessionId, enabled);

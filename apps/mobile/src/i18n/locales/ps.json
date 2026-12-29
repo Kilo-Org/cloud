@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "stackedWorkspace": {
+      "title": "پرتې شوی کاري ځای",
+      "startNew": "نوې ناسته پرتې کړئ",
+      "stackOn": "پر {{branch}} پرتې شوی",
+      "loading": "د کاري ځای څانګه بارېږي…",
+      "remove": "پرتې شوی کاري ځای لرې کړئ",
+      "refusedFallback": "هغه کاري ځای نور د پرتې کولو لپاره شتون نه لري.",
+      "ipAllowListFallback": "GitHub د سازمان د IP د اجازې لیست له امله لاسرسی رد کړ. پرتې شوی کاري ځای لرې کړئ او یوه عادي ناسته پیل کړئ.",
+      "errorFallback": "د کاري ځای څانګه بار نه شوه. بیا هڅه وکړئ.",
+      "blockedLoading": "د پیل کولو دمخه د کاري ځای څانګه بارېږي."
     }
   },
   "bootstrap": {

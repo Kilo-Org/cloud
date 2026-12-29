@@ -2546,6 +2546,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "stackedWorkspace": {
+      "title": "Gestapelter Arbeitsbereich",
+      "startNew": "Neue Sitzung stapeln",
+      "stackOn": "Gestapelt auf {{branch}}",
+      "loading": "Arbeitsbereichs-Branch wird geladen…",
+      "remove": "Gestapelten Arbeitsbereich entfernen",
+      "refusedFallback": "Dieser Arbeitsbereich ist nicht mehr zum Stapeln verfügbar.",
+      "ipAllowListFallback": "GitHub hat den Zugriff aufgrund der IP-Zulassungsliste der Organisation verweigert. Entferne den gestapelten Arbeitsbereich und starte eine normale Sitzung.",
+      "errorFallback": "Der Arbeitsbereichs-Branch konnte nicht geladen werden. Versuche es erneut.",
+      "blockedLoading": "Der Arbeitsbereichs-Branch wird vor dem Start geladen."
     }
   },
   "bootstrap": {

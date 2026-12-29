@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "stackedWorkspace": {
+      "title": "Staflað vinnusvæði",
+      "startNew": "Stafla nýrri lotu",
+      "stackOn": "Staflað ofan á {{branch}}",
+      "loading": "Hleður vinnusvæðisgrein…",
+      "remove": "Fjarlægja staflað vinnusvæði",
+      "refusedFallback": "Það vinnusvæði er ekki lengur tiltækt til að stafla á.",
+      "ipAllowListFallback": "GitHub neitaði aðgangi vegna IP-leyfislista stofnunarinnar. Fjarlægðu staflaða vinnusvæðið og byrjaðu venjulega lotu.",
+      "errorFallback": "Ekki tókst að hlaða vinnusvæðisgreininni. Reyndu aftur.",
+      "blockedLoading": "Hleður vinnusvæðisgreininni áður en byrjað er."
     }
   },
   "bootstrap": {

@@ -3108,6 +3108,17 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "stackedWorkspace": {
+      "title": "Gestapelde werkruimte",
+      "startNew": "Stapel nuwe sessie",
+      "stackOn": "Gestapel op {{branch}}",
+      "loading": "Werkruimte-tak word gelaai…",
+      "remove": "Verwyder gestapelde werkruimte",
+      "refusedFallback": "Daardie werkruimte is nie meer beskikbaar om op te stapel nie.",
+      "ipAllowListFallback": "GitHub het toegang geweier weens die organisasie se IP-toelaatlys. Verwyder die gestapelde werkruimte en begin 'n normale sessie.",
+      "errorFallback": "Die werkruimte-tak kon nie gelaai word nie. Probeer weer.",
+      "blockedLoading": "Die werkruimte-tak word gelaai voordat begin word."
     }
   },
   "bootstrap": {

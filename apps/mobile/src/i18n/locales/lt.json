@@ -5631,7 +5631,14 @@
     "billingDateRenewsAt": "Atsinaujins",
     "attentionPastDue": "Būtina atkurti mokėjimą iki {{date}}.",
     "attentionPendingCancellation": "Prieiga išlieka aktyvi iki {{date}}.",
-    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų."
+    "staleRefresh": "Nepavyko atnaujinti jūsų kodavimo planų.",
+    "cancelDialogMessage": "Jūsų {{plan}} prenumerata lieka aktyvi iki {{date}}. Tuo metu atsiskaitymas sustabdomas, Kilo ištrina įdiegtą {{provider}} raktą, jei jo nepakeitėte, ir panaikina šiai prenumeratai išduotą kredencialą.",
+    "cancelAtPeriodEnd": "Atšaukti laikotarpio pabaigoje",
+    "keepSubscription": "Palikti prenumeratą",
+    "cancelled": "Kodavimo plano prenumerata bus atšaukta laikotarpio pabaigoje",
+    "detailEmptyTitle": "Prenumerata nerasta",
+    "detailEmptyDescription": "Ši kodavimo plano prenumerata nebepasiekiama.",
+    "cancelDialogTitle": "Atšaukti {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

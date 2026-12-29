@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Se renueva el",
     "attentionPastDue": "Se requiere regularizar el pago antes del {{date}}.",
     "attentionPendingCancellation": "El acceso permanece activo hasta el {{date}}.",
-    "staleRefresh": "No se pudieron actualizar tus planes de programación."
+    "staleRefresh": "No se pudieron actualizar tus planes de programación.",
+    "cancelDialogMessage": "Tu suscripción a {{plan}} permanece activa hasta el {{date}}. En ese momento, se detiene la facturación, Kilo elimina la clave de {{provider}} instalada si no la has reemplazado y revoca la credencial emitida para esta suscripción.",
+    "cancelAtPeriodEnd": "Cancelar al final del periodo",
+    "keepSubscription": "Mantener suscripción",
+    "cancelled": "La suscripción al plan de programación se cancelará al final del periodo",
+    "detailEmptyTitle": "Suscripción no encontrada",
+    "detailEmptyDescription": "Esta suscripción al plan de programación ya no está disponible.",
+    "cancelDialogTitle": "¿Cancelar {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

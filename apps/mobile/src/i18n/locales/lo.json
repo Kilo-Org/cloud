@@ -5354,7 +5354,14 @@
     "billingDateRenewsAt": "ຕໍ່ອາຍຸເມື່ອ",
     "attentionPastDue": "ຕ້ອງຟື້ນຟູການຊຳລະກ່ອນ {{date}}.",
     "attentionPendingCancellation": "ການເຂົ້າເຖິງຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}.",
-    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້."
+    "staleRefresh": "ບໍ່ສາມາດຣີເຟຣຊແຜນຂຽນໂຄດຂອງທ່ານໄດ້.",
+    "cancelDialogMessage": "ການສະໝັກ {{plan}} ຂອງທ່ານຍັງໃຊ້ງານໄດ້ຈົນເຖິງ {{date}}. ເມື່ອເຖິງເວລານັ້ນ, ການຊຳລະຈະຢຸດ, Kilo ຈະລຶບຄີ {{provider}} ທີ່ຕິດຕັ້ງໄວ້ ຖ້າທ່ານບໍ່ໄດ້ປ່ຽນມັນ, ແລະ ຖອນຄືນຂໍ້ມູນຢັ້ງຢືນທີ່ອອກໃຫ້ສຳລັບການສະໝັກນີ້.",
+    "cancelAtPeriodEnd": "ຍົກເລີກເມື່ອສິ້ນສຸດຮອບບິນ",
+    "keepSubscription": "ຮັກສາການສະໝັກໄວ້",
+    "cancelled": "ການສະໝັກແຜນຂຽນໂຄດຈະຍົກເລີກເມື່ອສິ້ນສຸດຮອບບິນ",
+    "detailEmptyTitle": "ບໍ່ພົບການສະໝັກ",
+    "detailEmptyDescription": "ການສະໝັກແຜນຂຽນໂຄດນີ້ບໍ່ມີໃຫ້ອີກແລ້ວ.",
+    "cancelDialogTitle": "ຍົກເລີກ {{plan}} ບໍ?"
   },
   "ssh": {
     "title": "SSH",

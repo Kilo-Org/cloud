@@ -5353,7 +5353,14 @@
     "billingDateRenewsAt": "Diperpanjang pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses tetap aktif hingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda."
+    "staleRefresh": "Tidak dapat menyegarkan Paket Coding Anda.",
+    "cancelDialogMessage": "Langganan {{plan}} Anda tetap aktif hingga {{date}}. Pada saat itu, penagihan berhenti, Kilo menghapus kunci {{provider}} yang terpasang jika Anda belum menggantinya, dan mencabut kredensial yang diterbitkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir periode",
+    "keepSubscription": "Pertahankan langganan",
+    "cancelled": "Langganan Paket Coding akan dibatalkan pada akhir periode",
+    "detailEmptyTitle": "Langganan tidak ditemukan",
+    "detailEmptyDescription": "Langganan Paket Coding ini sudah tidak tersedia.",
+    "cancelDialogTitle": "Batalkan {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

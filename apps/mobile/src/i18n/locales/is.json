@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Endurnýjast",
     "attentionPastDue": "Greiðslu þarf að bæta úr fyrir {{date}}.",
     "attentionPendingCancellation": "Aðgangur er áfram virkur til og með {{date}}.",
-    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar."
+    "staleRefresh": "Ekki tókst að uppfæra kóðunaráætlanirnar þínar.",
+    "cancelDialogMessage": "{{plan}} áskriftin þín verður virk til og með {{date}}. Þá stöðvast innheimta, Kilo eyðir uppsetta {{provider}}-lyklinum ef þú hefur ekki skipt honum út, og afturkallar skírteinið sem var gefið út fyrir þessa áskrift.",
+    "cancelAtPeriodEnd": "Aflýsa í lok tímabils",
+    "keepSubscription": "Halda áskriftinni",
+    "cancelled": "Áskrift að Kóðunaráætlun verður aflýst í lok tímabils",
+    "detailEmptyTitle": "Áskrift fannst ekki",
+    "detailEmptyDescription": "Þessi áskrift að kóðunaráætlun er ekki lengur tiltæk.",
+    "cancelDialogTitle": "Hætta við {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

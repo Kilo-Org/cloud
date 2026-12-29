@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Yangilanadi",
     "attentionPastDue": "{{date}} gacha to'lovni tiklash kerak.",
     "attentionPendingCancellation": "Kirish {{date}} gacha faol bo'lib qoladi.",
-    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi."
+    "staleRefresh": "Kodlash rejalaringizni yangilab bo'lmadi.",
+    "cancelDialogMessage": "{{plan}} obunangiz {{date}} gacha faol bo'lib qoladi. Shundan so'ng to'lov to'xtaydi, agar siz uni almashtirmagan bo'lsangiz, Kilo o'rnatilgan {{provider}} kalitini o'chiradi va ushbu obuna uchun berilgan kirish ma'lumotlarini bekor qiladi.",
+    "cancelAtPeriodEnd": "Davr oxirida bekor qilish",
+    "keepSubscription": "Obunani saqlab qolish",
+    "cancelled": "Kodlash rejasi obunasi davr oxirida bekor qilinadi",
+    "detailEmptyTitle": "Obuna topilmadi",
+    "detailEmptyDescription": "Ushbu Kodlash rejasi obunasi endi mavjud emas.",
+    "cancelDialogTitle": "{{plan}} bekor qilinsinmi?"
   },
   "ssh": {
     "title": "SSH",

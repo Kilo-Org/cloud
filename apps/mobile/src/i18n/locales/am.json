@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "የሚታደስበት ቀን",
     "attentionPastDue": "ክፍያ መልሶ ማግኘት ከ{{date}} በፊት ያስፈልጋል።",
     "attentionPendingCancellation": "መዳረሻ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል።",
-    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።"
+    "staleRefresh": "የእርስዎን የኮድ እቅዶች ማደስ አልተቻለም።",
+    "cancelDialogMessage": "የ{{plan}} ምዝገባዎ እስከ {{date}} ድረስ ንቁ ሆኖ ይቆያል። በዚያን ጊዜ ክፍያ ይቆማል፣ ኪሎ የተጫነውን የ{{provider}} ቁልፍ ካልተተኩት ይሰርዘዋል፣ እና ለዚህ ምዝገባ የተሰጠውን ምስክር ወረቀት ይሽራል።",
+    "cancelAtPeriodEnd": "በወቅቱ መጨረሻ ላይ ይሰርዙ",
+    "keepSubscription": "ምዝገባውን ይያዙ",
+    "cancelled": "የኮድ እቅድ ምዝገባ በወቅቱ መጨረሻ ይሰረዛል",
+    "detailEmptyTitle": "ምዝገባ አልተገኘም",
+    "detailEmptyDescription": "ይህ የኮድ እቅድ ምዝገባ ከእንግዲህ አይገኝም።",
+    "cancelDialogTitle": "{{plan}} ይሰረዝ?"
   },
   "ssh": {
     "title": "SSH",

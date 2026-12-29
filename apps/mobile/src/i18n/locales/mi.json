@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Ka whakahou i",
     "attentionPastDue": "Me whakaora te utu i mua i te {{date}}.",
     "attentionPendingCancellation": "Ka hohe tonu te uru tae atu ki te {{date}}.",
-    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere."
+    "staleRefresh": "Kāore i taea te whakahou i ō Mahere Waehere.",
+    "cancelDialogMessage": "Ka hohe tonu tō ohaurunga {{plan}} tae atu ki te {{date}}. I taua wā, ka mutu te utu, ka mukua e Kilo te kī {{provider}} kua whakauruhia mēnā kāore koe i whakakapi i a ia, ā, ka whakakorea e Kilo te tohu whakamana i tukuna mō tēnei ohaurunga.",
+    "cancelAtPeriodEnd": "Whakakore i te mutunga o te wā",
+    "keepSubscription": "Pupuri i te ohaurunga",
+    "cancelled": "Ka whakakorea te ohaurunga Mahere Waehere i te mutunga o te wā",
+    "detailEmptyTitle": "Kāore i kitea te ohaurunga",
+    "detailEmptyDescription": "Kua kore tēnei ohaurunga Mahere Waehere e wātea ana.",
+    "cancelDialogTitle": "Whakakore {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

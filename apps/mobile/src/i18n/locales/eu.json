@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Berritzen da",
     "attentionPastDue": "Ordainketa berreskuratu behar da {{date}} baino lehen.",
     "attentionPendingCancellation": "Sarbidea aktibo mantenduko da {{date}} arte.",
-    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu."
+    "staleRefresh": "Ezin izan dira zure Kodeketa-planak freskatu.",
+    "cancelDialogMessage": "Zure {{plan}} harpidetza aktibo mantenduko da {{date}} arte. Orduan, fakturazioa gelditu egingo da, Kilok instalatutako {{provider}} gakoa ezabatu egingo du ez baduzu ordezkatu, eta harpidetza honetarako emandako kredentziala baliogabetuko du.",
+    "cancelAtPeriodEnd": "Ezeztatu epearen amaieran",
+    "keepSubscription": "Mantendu harpidetza",
+    "cancelled": "Kodeketa-planaren harpidetza epearen amaieran ezeztatuko da",
+    "detailEmptyTitle": "Ez da harpidetza aurkitu",
+    "detailEmptyDescription": "Kodeketa-planaren harpidetza hau jada ez dago erabilgarri.",
+    "cancelDialogTitle": "{{plan}} ezeztatu?"
   },
   "ssh": {
     "title": "SSH",

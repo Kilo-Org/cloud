@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Se reînnoiește pe",
     "attentionPastDue": "Este necesară recuperarea plății înainte de {{date}}.",
     "attentionPendingCancellation": "Accesul rămâne activ până la {{date}}.",
-    "staleRefresh": "Nu am putut actualiza planurile de codare."
+    "staleRefresh": "Nu am putut actualiza planurile de codare.",
+    "cancelDialogMessage": "Abonamentul dumneavoastră {{plan}} rămâne activ până la {{date}}. În acel moment, facturarea se oprește, Kilo șterge cheia {{provider}} instalată dacă nu ați înlocuit-o și revocă credențiala emisă pentru acest abonament.",
+    "cancelAtPeriodEnd": "Anulați la sfârșitul perioadei",
+    "keepSubscription": "Păstrați abonamentul",
+    "cancelled": "Abonamentul la planul de codare se va anula la sfârșitul perioadei",
+    "detailEmptyTitle": "Abonamentul nu a fost găsit",
+    "detailEmptyDescription": "Acest abonament la planul de codare nu mai este disponibil.",
+    "cancelDialogTitle": "Anulați {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

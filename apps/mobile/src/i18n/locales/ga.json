@@ -5727,7 +5727,14 @@
     "billingDateRenewsAt": "Athnuaitear ar",
     "attentionPastDue": "Teastaíonn aisghabháil íocaíochta roimh {{date}}.",
     "attentionPendingCancellation": "Fanfaidh an rochtain ghníomhach go dtí {{date}}.",
-    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan."
+    "staleRefresh": "Níorbh fhéidir do Phleananna Códaithe a athnuachan.",
+    "cancelDialogMessage": "Fanfaidh do shíntiús {{plan}} gníomhach go dtí {{date}}. Ag an bpointe sin, stopann billeáil, scriosann Kilo an eochair {{provider}} atá suiteáilte mura bhfuil tú tar éis í a ionadú, agus aisghairtear an dintiúr a eisíodh don síntiús seo.",
+    "cancelAtPeriodEnd": "Cealaigh ag deireadh na tréimhse",
+    "keepSubscription": "Coinnigh an síntiús",
+    "cancelled": "Cealófar síntiús Plean Códaithe ag deireadh na tréimhse",
+    "detailEmptyTitle": "Níor aimsíodh an síntiús",
+    "detailEmptyDescription": "Níl an síntiús Plean Códaithe seo ar fáil a thuilleadh.",
+    "cancelDialogTitle": "Cealaigh {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

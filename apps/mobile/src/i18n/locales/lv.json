@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Atjaunojas",
     "attentionPastDue": "Maksājums jāatjauno pirms {{date}}.",
     "attentionPendingCancellation": "Piekļuve paliek aktīva līdz {{date}}.",
-    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus."
+    "staleRefresh": "Nevarēja atjaunināt jūsu kodēšanas plānus.",
+    "cancelDialogMessage": "Jūsu {{plan}} abonements paliek aktīvs līdz {{date}}. Pēc tam norēķini tiek pārtraukti, Kilo dzēš instalēto {{provider}} atslēgu, ja neesat to nomainījis, un atsauc šim abonementam izsniegtos akreditācijas datus.",
+    "cancelAtPeriodEnd": "Atcelt perioda beigās",
+    "keepSubscription": "Saglabāt abonementu",
+    "cancelled": "Kodēšanas plāna abonements tiks atcelts perioda beigās",
+    "detailEmptyTitle": "Abonements nav atrasts",
+    "detailEmptyDescription": "Šis kodēšanas plāna abonements vairs nav pieejams.",
+    "cancelDialogTitle": "Atcelt {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

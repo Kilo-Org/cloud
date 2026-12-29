@@ -5823,7 +5823,14 @@
     "billingDateRenewsAt": "يتجدد في",
     "attentionPastDue": "يلزم استرداد الدفع قبل {{date}}.",
     "attentionPendingCancellation": "يظل الوصول نشطًا حتى {{date}}.",
-    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك."
+    "staleRefresh": "تعذّر تحديث خطط البرمجة الخاصة بك.",
+    "cancelDialogMessage": "يظل اشتراكك في {{plan}} نشطًا حتى {{date}}. عند هذه النقطة، تتوقف الفوترة، وتحذف Kilo مفتاح {{provider}} المثبّت إذا لم تستبدله، وتلغي بيانات الاعتماد الصادرة لهذا الاشتراك.",
+    "cancelAtPeriodEnd": "إلغاء في نهاية الفترة",
+    "keepSubscription": "الاحتفاظ بالاشتراك",
+    "cancelled": "سيُلغى اشتراك خطة البرمجة في نهاية الفترة",
+    "detailEmptyTitle": "الاشتراك غير موجود",
+    "detailEmptyDescription": "لم يعد هذا الاشتراك في خطة البرمجة متاحًا.",
+    "cancelDialogTitle": "إلغاء {{plan}}؟"
   },
   "ssh": {
     "title": "SSH",

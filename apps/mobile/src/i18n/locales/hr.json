@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Obnavlja se",
     "attentionPastDue": "Potrebno je podmiriti plaćanje prije {{date}}.",
     "attentionPendingCancellation": "Pristup ostaje aktivan do {{date}}.",
-    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja."
+    "staleRefresh": "Nije moguće osvježiti vaše planove kodiranja.",
+    "cancelDialogMessage": "Vaša pretplata na {{plan}} ostaje aktivna do {{date}}. Tada se zaustavlja naplata, Kilo briše instalirani ključ {{provider}} ako ga niste zamijenili i opoziva vjerodajnicu izdanu za ovu pretplatu.",
+    "cancelAtPeriodEnd": "Otkaži na kraju razdoblja",
+    "keepSubscription": "Zadrži pretplatu",
+    "cancelled": "Pretplata na Plan kodiranja otkazat će se na kraju razdoblja",
+    "detailEmptyTitle": "Pretplata nije pronađena",
+    "detailEmptyDescription": "Ova pretplata na Plan kodiranja više nije dostupna.",
+    "cancelDialogTitle": "Otkazati {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

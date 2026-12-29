@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Renouvellement le",
     "attentionPastDue": "Un paiement de régularisation est requis avant le {{date}}.",
     "attentionPendingCancellation": "L'accès reste actif jusqu'au {{date}}.",
-    "staleRefresh": "Impossible d'actualiser vos forfaits de codage."
+    "staleRefresh": "Impossible d'actualiser vos forfaits de codage.",
+    "cancelDialogMessage": "Votre abonnement {{plan}} reste actif jusqu'au {{date}}. À ce moment-là, la facturation s'arrête, Kilo supprime la clé {{provider}} installée si vous ne l'avez pas remplacée, et révoque l'identifiant émis pour cet abonnement.",
+    "cancelAtPeriodEnd": "Annuler à la fin de la période",
+    "keepSubscription": "Conserver l'abonnement",
+    "cancelled": "L'abonnement au forfait de codage sera annulé à la fin de la période",
+    "detailEmptyTitle": "Abonnement introuvable",
+    "detailEmptyDescription": "Cet abonnement au forfait de codage n'est plus disponible.",
+    "cancelDialogTitle": "Annuler {{plan}} ?"
   },
   "ssh": {
     "title": "SSH",

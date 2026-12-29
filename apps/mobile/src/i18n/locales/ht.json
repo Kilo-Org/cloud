@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Renouvle sou",
     "attentionPastDue": "Rekiperasyon peman obligatwa anvan {{date}}.",
     "attentionPendingCancellation": "Aksè a rete aktif jiska {{date}}.",
-    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo."
+    "staleRefresh": "Pa t kapab rafrechi Plan Kodaj ou yo.",
+    "cancelDialogMessage": "Abònman ou nan {{plan}} a rete aktif jiska {{date}}. Lè sa a, faktirasyon an sispann, Kilo efase kle {{provider}} ki enstale a si ou pa ranplase l, epi li revoke kredansyèl ki te emèt pou abònman sa a.",
+    "cancelAtPeriodEnd": "Anile nan fen peryòd la",
+    "keepSubscription": "Kenbe abònman an",
+    "cancelled": "Abònman Plan Kodaj la ap anile nan fen peryòd la",
+    "detailEmptyTitle": "Yo pa jwenn abònman an",
+    "detailEmptyDescription": "Abònman Plan Kodaj sa a pa disponib ankò.",
+    "cancelDialogTitle": "Anile {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

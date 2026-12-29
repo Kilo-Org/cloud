@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Haaromsama",
     "attentionPastDue": "Kaffaltiin deebi'ee dhiyaachuun {{date}} dura barbaachisa.",
     "attentionPendingCancellation": "Arganni hanga {{date}}tti hojiirra jiraata.",
-    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye."
+    "staleRefresh": "Karoorawwan Koodingii kee haaromsuu hin dandeenye.",
+    "cancelDialogMessage": "Galmeen {{plan}} kee hanga {{date}}tti hojiirra jira. Yeroo sanaatti kaffaltiin dhaabata, Kilo furtuu {{provider}} dhaabbate yoo ati hin bakka buune ni haqa, akkasumas ragaa galmee kanaaf kenname ni haqa.",
+    "cancelAtPeriodEnd": "Yeroo xumuraa irratti haqu",
+    "keepSubscription": "Galmee eegu",
+    "cancelled": "Galmeen Karoora Koodingii yeroo xumuraa irratti ni haqama",
+    "detailEmptyTitle": "Galmeen Hin Argamne",
+    "detailEmptyDescription": "Galmeen Karoora Koodingii kun hin argamu.",
+    "cancelDialogTitle": "{{plan}} haquu?"
   },
   "ssh": {
     "title": "SSH",

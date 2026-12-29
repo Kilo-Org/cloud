@@ -5351,7 +5351,14 @@
     "billingDateRenewsAt": "Diperbaharui pada",
     "attentionPastDue": "Pemulihan pembayaran diperlukan sebelum {{date}}.",
     "attentionPendingCancellation": "Akses kekal aktif sehingga {{date}}.",
-    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda."
+    "staleRefresh": "Tidak dapat menyegarkan Pelan Pengekodan anda.",
+    "cancelDialogMessage": "Langganan {{plan}} anda kekal aktif sehingga {{date}}. Pada ketika itu, pengebilan berhenti, Kilo memadam kunci {{provider}} yang dipasang jika anda belum menggantikannya, dan membatalkan kredensial yang dikeluarkan untuk langganan ini.",
+    "cancelAtPeriodEnd": "Batalkan pada akhir tempoh",
+    "keepSubscription": "Kekalkan langganan",
+    "cancelled": "Langganan Pelan Pengekodan akan dibatalkan pada akhir tempoh",
+    "detailEmptyTitle": "Langganan tidak ditemui",
+    "detailEmptyDescription": "Langganan Pelan Pengekodan ini tidak lagi tersedia.",
+    "cancelDialogTitle": "Batalkan {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

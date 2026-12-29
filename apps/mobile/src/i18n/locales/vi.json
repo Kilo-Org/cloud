@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Gia hạn vào",
     "attentionPastDue": "Cần khôi phục thanh toán trước {{date}}.",
     "attentionPendingCancellation": "Quyền truy cập vẫn hoạt động đến hết {{date}}.",
-    "staleRefresh": "Không thể làm mới các gói lập trình của bạn."
+    "staleRefresh": "Không thể làm mới các gói lập trình của bạn.",
+    "cancelDialogMessage": "Gói đăng ký {{plan}} của bạn vẫn hoạt động đến hết {{date}}. Khi đó, việc thanh toán sẽ dừng lại, Kilo sẽ xóa khóa {{provider}} đã cài đặt nếu bạn chưa thay thế nó, và thu hồi thông tin xác thực được cấp cho gói đăng ký này.",
+    "cancelAtPeriodEnd": "Hủy vào cuối kỳ",
+    "keepSubscription": "Giữ gói đăng ký",
+    "cancelled": "Gói lập trình sẽ được hủy vào cuối kỳ",
+    "detailEmptyTitle": "Không tìm thấy gói đăng ký",
+    "detailEmptyDescription": "Gói đăng ký Gói lập trình này không còn khả dụng.",
+    "cancelDialogTitle": "Hủy {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

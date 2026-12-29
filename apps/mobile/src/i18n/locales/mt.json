@@ -5727,7 +5727,14 @@
     "billingDateRenewsAt": "Jiġġedded fi",
     "attentionPastDue": "Ir-rkupru tal-pagament huwa meħtieġ qabel {{date}}.",
     "attentionPendingCancellation": "L-aċċess jibqa' attiv sa {{date}}.",
-    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek."
+    "staleRefresh": "Ma stajtx naġġorna l-Pjanijiet ta' Kodifikazzjoni tiegħek.",
+    "cancelDialogMessage": "L-abbonament tiegħek {{plan}} jibqa' attiv sa {{date}}. Dakinhar, l-iffatturar jieqaf, Kilo tħassar iċ-ċavetta {{provider}} installata jekk ma tkunx bdiltiha, u tirrevoka l-kredenzjali maħruġa għal dan l-abbonament.",
+    "cancelAtPeriodEnd": "Ikkanċella fl-aħħar tal-perjodu",
+    "keepSubscription": "Żomm l-abbonament",
+    "cancelled": "L-abbonament tal-Pjan ta' Kodifikazzjoni se jiġi kkanċellat fl-aħħar tal-perjodu",
+    "detailEmptyTitle": "Abbonament ma nstabx",
+    "detailEmptyDescription": "Dan l-abbonament tal-Pjan ta' Kodifikazzjoni m'għadux disponibbli.",
+    "cancelDialogTitle": "Tikkanċella {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

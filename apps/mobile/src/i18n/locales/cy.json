@@ -5823,7 +5823,14 @@
     "billingDateRenewsAt": "Adnewyddir ar",
     "attentionPastDue": "Mae angen adfer y taliad cyn {{date}}.",
     "attentionPendingCancellation": "Bydd mynediad yn parhau'n weithredol hyd at {{date}}.",
-    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio."
+    "staleRefresh": "Ni ellid adnewyddu eich Cynlluniau Codio.",
+    "cancelDialogMessage": "Bydd eich tanysgrifiad {{plan}} yn parhau'n weithredol hyd at {{date}}. Bryd hynny, daw bilio i ben, bydd Kilo yn dileu'r allwedd {{provider}} a osodwyd os nad ydych wedi'i disodli, ac yn dirymu'r dystysgrif a gyhoeddwyd ar gyfer y tanysgrifiad hwn.",
+    "cancelAtPeriodEnd": "Canslo ar ddiwedd y cyfnod",
+    "keepSubscription": "Cadw'r tanysgrifiad",
+    "cancelled": "Bydd tanysgrifiad Cynllun Codio yn cael ei ganslo ar ddiwedd y cyfnod",
+    "detailEmptyTitle": "Ni chanfuwyd y tanysgrifiad",
+    "detailEmptyDescription": "Nid yw'r tanysgrifiad Cynllun Codio hwn ar gael mwyach.",
+    "cancelDialogTitle": "Canslo {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

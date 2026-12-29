@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Kuvuselelwa ngo",
     "attentionPastDue": "Kudingeka ukubuyiselwa kwenkokhelo ngaphambi kwe-{{date}}.",
     "attentionPendingCancellation": "Ukufinyelela kuhlala kusebenza kuze kube {{date}}.",
-    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi."
+    "staleRefresh": "Asikwazanga ukuvuselela izinhlelo zakho zokubhala amakhodi.",
+    "cancelDialogMessage": "Ibhaliso lakho le-{{plan}} lihlala lisebenza kuze kube {{date}}. Ngaleso sikhathi, ukukhokhiswa kuyama, i-Kilo isusa ukhiye we-{{provider}} ofakiwe uma ungakafaki okunye esikhundleni sakho, futhi ihoxisa imvume ekhishwe yile bhaliso.",
+    "cancelAtPeriodEnd": "Khansela ekupheleni kwenkathi",
+    "keepSubscription": "Gcina ibhaliso",
+    "cancelled": "Ibhaliso lohlelo lokubhala amakhodi lizokhanselwa ekupheleni kwenkathi",
+    "detailEmptyTitle": "Ibhaliso alitholakalanga",
+    "detailEmptyDescription": "Leli bhaliso lohlelo lokubhala amakhodi alisatholakali.",
+    "cancelDialogTitle": "Khansela {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

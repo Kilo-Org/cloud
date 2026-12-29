@@ -5355,7 +5355,14 @@
     "billingDateRenewsAt": "A na-emelite na",
     "attentionPastDue": "Achọrọ ka e mezie ịkwụ ụgwọ tupu {{date}}.",
     "attentionPendingCancellation": "Ohere ịnweta ga-anọgide na-arụ ọrụ ruo {{date}}.",
-    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị."
+    "staleRefresh": "Enweghị ike ịmegharị Atụmatụ Koodu gị.",
+    "cancelDialogMessage": "Ndebanye aha {{plan}} gị ga-anọgide na-arụ ọrụ ruo {{date}}. N'oge ahụ, ịkwụ ụgwọ na-akwụsị, Kilo na-ehichapụ igodo {{provider}} arụnyere ma ọ bụrụ na ị dochieghị ya, ma na-akagbu nzere enyere maka ndebanye aha a.",
+    "cancelAtPeriodEnd": "Kagbuo na njedebe oge",
+    "keepSubscription": "Debe ndebanye aha",
+    "cancelled": "Ndebanye aha Atụmatụ Koodu ga-akagbu na njedebe oge",
+    "detailEmptyTitle": "Ahụghị ndebanye aha",
+    "detailEmptyDescription": "Ndebanye aha Atụmatụ Koodu a adịghịzi.",
+    "cancelDialogTitle": "Kagbuo {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

@@ -5350,7 +5350,14 @@
     "billingDateRenewsAt": "續訂於",
     "attentionPastDue": "必須在 {{date}} 前恢復付款。",
     "attentionPendingCancellation": "使用權限會持續有效至 {{date}}。",
-    "staleRefresh": "無法重新整理你的 Coding 方案。"
+    "staleRefresh": "無法重新整理你的 Coding 方案。",
+    "cancelDialogMessage": "你的 {{plan}} 訂閱會持續有效至 {{date}}。屆時會停止計費，若你尚未更換已安裝的 {{provider}} 金鑰，Kilo 會將其刪除，並撤銷為此訂閱發行的憑證。",
+    "cancelAtPeriodEnd": "在週期結束時取消",
+    "keepSubscription": "保留訂閱",
+    "cancelled": "Coding 方案訂閱將於週期結束時取消",
+    "detailEmptyTitle": "找不到訂閱",
+    "detailEmptyDescription": "此 Coding 方案訂閱已無法使用。",
+    "cancelDialogTitle": "取消 {{plan}}？"
   },
   "ssh": {
     "title": "SSH",

@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "تجدید کی تاریخ",
     "attentionPastDue": "{{date}} سے پہلے ادائیگی کی بحالی درکار ہے۔",
     "attentionPendingCancellation": "رسائی {{date}} تک فعال رہے گی۔",
-    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔"
+    "staleRefresh": "آپ کے کوڈنگ پلانز ریفریش نہیں ہو سکے۔",
+    "cancelDialogMessage": "آپ کی {{plan}} سبسکرپشن {{date}} تک فعال رہے گی۔ اس وقت بلنگ بند ہو جائے گی، اگر آپ نے انسٹال شدہ {{provider}} کی کو تبدیل نہیں کیا تو Kilo اسے حذف کر دے گا، اور اس سبسکرپشن کے لیے جاری کردہ کریڈینشل منسوخ کر دے گا۔",
+    "cancelAtPeriodEnd": "مدت کے اختتام پر منسوخ کریں",
+    "keepSubscription": "سبسکرپشن برقرار رکھیں",
+    "cancelled": "کوڈنگ پلان سبسکرپشن مدت کے اختتام پر منسوخ ہو جائے گی",
+    "detailEmptyTitle": "سبسکرپشن نہیں ملی",
+    "detailEmptyDescription": "یہ کوڈنگ پلان سبسکرپشن اب دستیاب نہیں ہے۔",
+    "cancelDialogTitle": "{{plan}} منسوخ کریں؟"
   },
   "ssh": {
     "title": "SSH",

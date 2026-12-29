@@ -5535,7 +5535,14 @@
     "billingDateRenewsAt": "Rinnovo il",
     "attentionPastDue": "È necessario ripristinare il pagamento entro il {{date}}.",
     "attentionPendingCancellation": "L'accesso rimane attivo fino al {{date}}.",
-    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding."
+    "staleRefresh": "Impossibile aggiornare i tuoi Piani Coding.",
+    "cancelDialogMessage": "Il tuo abbonamento {{plan}} rimane attivo fino al {{date}}. A quel punto la fatturazione si interrompe, Kilo elimina la chiave {{provider}} installata se non l'hai sostituita e revoca la credenziale emessa per questo abbonamento.",
+    "cancelAtPeriodEnd": "Annulla alla fine del periodo",
+    "keepSubscription": "Mantieni abbonamento",
+    "cancelled": "L'abbonamento al Piano Coding verrà annullato alla fine del periodo",
+    "detailEmptyTitle": "Abbonamento non trovato",
+    "detailEmptyDescription": "Questo abbonamento al Piano Coding non è più disponibile.",
+    "cancelDialogTitle": "Annullare {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

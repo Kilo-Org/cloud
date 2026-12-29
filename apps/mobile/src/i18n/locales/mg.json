@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Havaozina amin'ny",
     "attentionPastDue": "Ilaina ny famerenana ny fandoavana alohan'ny {{date}}.",
     "attentionPendingCancellation": "Mbola mavitrika ny fidirana hatramin'ny {{date}}.",
-    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao."
+    "staleRefresh": "Tsy afaka nanavao ny Drafitra Fandaharana anao.",
+    "cancelDialogMessage": "Mbola mavitrika ny famandrihana {{plan}} anao hatramin'ny {{date}}. Amin'izay fotoana izay dia mijanona ny fandefasana faktiora, mamafa i Kilo ny fanalahidin'ny {{provider}} napetraka raha tsy nosoloinao izy, ary manafoana ny fahazoan-dalana navoaka ho an'ity famandrihana ity.",
+    "cancelAtPeriodEnd": "Foano amin'ny fiafaran'ny fe-potoana",
+    "keepSubscription": "Tehirizo ny famandrihana",
+    "cancelled": "Hofoanana amin'ny fiafaran'ny fe-potoana ny famandrihana Drafitra Fandaharana",
+    "detailEmptyTitle": "Tsy hita ny famandrihana",
+    "detailEmptyDescription": "Tsy misy intsony ity famandrihana Drafitra Fandaharana ity.",
+    "cancelDialogTitle": "Hanafoana ny {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

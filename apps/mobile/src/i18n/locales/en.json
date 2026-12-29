@@ -4879,7 +4879,14 @@
     "billingDateRenewsAt": "Renews on",
     "attentionPastDue": "Payment recovery required before {{date}}.",
     "attentionPendingCancellation": "Access remains active through {{date}}.",
-    "staleRefresh": "Couldn't refresh your Coding Plans."
+    "staleRefresh": "Couldn't refresh your Coding Plans.",
+    "cancelDialogTitle": "Cancel {{plan}}?",
+    "cancelDialogMessage": "Your {{plan}} subscription remains active through {{date}}. At that point, billing stops, Kilo deletes the installed {{provider}} key if you have not replaced it, and revokes the credential issued for this subscription.",
+    "cancelAtPeriodEnd": "Cancel at period end",
+    "keepSubscription": "Keep subscription",
+    "cancelled": "Coding Plan subscription will cancel at period end",
+    "detailEmptyTitle": "Subscription not found",
+    "detailEmptyDescription": "This Coding Plan subscription is no longer available."
   },
   "credits": {
     "history": {

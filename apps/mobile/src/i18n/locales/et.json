@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Uueneb",
     "attentionPastDue": "Makse tuleb taastada enne {{date}}.",
     "attentionPendingCancellation": "Juurdepääs jääb aktiivseks kuni {{date}}.",
-    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada."
+    "staleRefresh": "Koodimisplaane ei õnnestunud värskendada.",
+    "cancelDialogMessage": "Teie {{plan}} tellimus jääb aktiivseks kuni {{date}}. Sellest hetkest lõpeb arveldamine, Kilo kustutab paigaldatud {{provider}} võtme, kui te pole seda asendanud, ja tühistab selle tellimuse jaoks väljastatud mandaadi.",
+    "cancelAtPeriodEnd": "Tühista perioodi lõpus",
+    "keepSubscription": "Jäta tellimus",
+    "cancelled": "Koodimisplaani tellimus tühistatakse perioodi lõpus",
+    "detailEmptyTitle": "Tellimust ei leitud",
+    "detailEmptyDescription": "See koodimisplaani tellimus ei ole enam saadaval.",
+    "cancelDialogTitle": "Kas tühistada {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

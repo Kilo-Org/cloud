@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "تمدید در",
     "attentionPastDue": "بازیابی پرداخت پیش از {{date}} لازم است.",
     "attentionPendingCancellation": "دسترسی تا {{date}} فعال باقی می‌ماند.",
-    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد."
+    "staleRefresh": "به‌روزرسانی طرح‌های کدنویسی شما ممکن نشد.",
+    "cancelDialogMessage": "اشتراک {{plan}} شما تا {{date}} فعال باقی می‌ماند. در آن زمان، صورت‌حساب متوقف می‌شود، اگر آن را جایگزین نکرده باشید Kilo کلید نصب‌شدهٔ {{provider}} را حذف می‌کند، و اعتبارنامهٔ صادرشده برای این اشتراک را باطل می‌کند.",
+    "cancelAtPeriodEnd": "لغو در پایان دوره",
+    "keepSubscription": "نگه‌داشتن اشتراک",
+    "cancelled": "اشتراک طرح کدنویسی در پایان دوره لغو می‌شود",
+    "detailEmptyTitle": "اشتراک یافت نشد",
+    "detailEmptyDescription": "این اشتراک طرح کدنویسی دیگر در دسترس نیست.",
+    "cancelDialogTitle": "{{plan}} لغو شود؟"
   },
   "ssh": {
     "title": "SSH",

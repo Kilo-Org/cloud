@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Yenilənir",
     "attentionPastDue": "{{date}} tarixindən əvvəl ödənişin bərpası tələb olunur.",
     "attentionPendingCancellation": "Giriş {{date}} tarixinə qədər aktiv qalır.",
-    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı."
+    "staleRefresh": "Kodlaşdırma Planlarınızı yeniləmək mümkün olmadı.",
+    "cancelDialogMessage": "{{plan}} abunəliyiniz {{date}} tarixinə qədər aktiv qalır. Həmin vaxt ödəniş dayanır, Kilo əvəzləməsəniz quraşdırılmış {{provider}} açarını silir və bu abunəlik üçün verilmiş etimadnaməni ləğv edir.",
+    "cancelAtPeriodEnd": "Dövrün sonunda ləğv et",
+    "keepSubscription": "Abunəliyi saxla",
+    "cancelled": "Kodlaşdırma Planı abunəliyi dövrün sonunda ləğv ediləcək",
+    "detailEmptyTitle": "Abunəlik tapılmadı",
+    "detailEmptyDescription": "Bu Kodlaşdırma Planı abunəliyi artıq əlçatan deyil.",
+    "cancelDialogTitle": "{{plan}} ləğv edilsin?"
   },
   "ssh": {
     "title": "SSH",

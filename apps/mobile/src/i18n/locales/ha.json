@@ -5439,7 +5439,14 @@
     "billingDateRenewsAt": "Ana sabunta shi a",
     "attentionPastDue": "Ana buƙatar sake biyan kuɗi kafin {{date}}.",
     "attentionPendingCancellation": "Damar shiga za ta kasance tana aiki har zuwa {{date}}.",
-    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba."
+    "staleRefresh": "Ba a iya sabunta Tsare-tsaren Coding ɗinku ba.",
+    "cancelDialogMessage": "Rajistar ku ta {{plan}} za ta kasance tana aiki har zuwa {{date}}. A wannan lokacin, za a daina biyan kuɗi, Kilo zai share maɓallin {{provider}} da aka shigar idan ba ku maye gurbinsa ba, kuma zai soke takardar shaidar da aka bayar don wannan rajista.",
+    "cancelAtPeriodEnd": "Soke a ƙarshen lokaci",
+    "keepSubscription": "Riƙe rajista",
+    "cancelled": "Za a soke rajistan Tsare-tsaren Coding a ƙarshen lokaci",
+    "detailEmptyTitle": "Ba a sami rajista ba",
+    "detailEmptyDescription": "Wannan rajistan Tsare-tsaren Coding ba ta samuwa kuma.",
+    "cancelDialogTitle": "A soke {{plan}}?"
   },
   "ssh": {
     "title": "SSH",

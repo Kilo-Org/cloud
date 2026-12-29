@@ -1,3 +1,4 @@
+import { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
@@ -596,7 +597,9 @@ export class RefresherDO extends DurableObject<Env> {
     const readsCi = this.#policies
       .forEnvironment(this.#config.environment)
       .some(policy => bundleFolder(policy).root === '/ci');
-    return readsCi ? ['/shared', '/workloads', '/ci'] : ['/shared', '/workloads'];
+    return readsCi
+      ? [SHARED_SECRET_FOLDER_PATH, '/workloads', '/ci']
+      : [SHARED_SECRET_FOLDER_PATH, '/workloads'];
   }
 
   #aliasGrants(): Map<string, SecretAliases> {
@@ -653,7 +656,7 @@ export class RefresherDO extends DurableObject<Env> {
         previous?.retainedSince ?? {}
       );
       copies.set(folder, copy);
-      if (folder === '/shared') targets = sharedReferenceTargets(copy);
+      if (folder === SHARED_SECRET_FOLDER_PATH) targets = sharedReferenceTargets(copy);
       for (const reference of newlyRefused) refusals.push(reference);
       pendingWrites.push({
         folder,
@@ -679,7 +682,7 @@ export class RefresherDO extends DurableObject<Env> {
             this.#stream,
             refusals.map(reference => managerReferenceRefusedEvent({ environment, ...reference }))
           );
-    const shared = copies.get('/shared') ?? EMPTY_FOLDER;
+    const shared = copies.get(SHARED_SECRET_FOLDER_PATH) ?? EMPTY_FOLDER;
     const ciCopy = copies.get('/ci');
     // A fill opening stored copies must see the canonical and dependent rows from the same pass.
     const generation = this.ctx.storage.transactionSync(() => {
@@ -772,7 +775,10 @@ export class RefresherDO extends DurableObject<Env> {
             shared,
             fetchedAt: startedAt,
             stale: false,
-            retainedSince: { ...retainedOf('/ci'), ...retainedOf('/shared') },
+            retainedSince: {
+              ...retainedOf('/ci'),
+              ...retainedOf(SHARED_SECRET_FOLDER_PATH),
+            },
           };
     if (ciFailure !== null) {
       // The next regular refresh retries it; a backoff would also hold back the other folders.
@@ -808,7 +814,10 @@ export class RefresherDO extends DurableObject<Env> {
         fetchedAt: startedAt,
         generation,
         stale: false,
-        retainedSince: { ...retainedOf('/workloads'), ...retainedOf('/shared') },
+        retainedSince: {
+          ...retainedOf('/workloads'),
+          ...retainedOf(SHARED_SECRET_FOLDER_PATH),
+        },
         ci,
       },
     };
@@ -820,10 +829,11 @@ export class RefresherDO extends DurableObject<Env> {
       .exec(
         `INSERT INTO manager_folder (folder, etag, fetched_at, iv, ciphertext)
          SELECT ?, NULL, fetched_at, iv, ciphertext FROM manager_folder
-         WHERE folder = '/shared' AND fetched_at = (SELECT fetched_at FROM manager_folder WHERE folder = '/ci')
+         WHERE folder = ? AND fetched_at = (SELECT fetched_at FROM manager_folder WHERE folder = '/ci')
          ON CONFLICT (folder) DO UPDATE SET fetched_at = excluded.fetched_at,
            iv = excluded.iv, ciphertext = excluded.ciphertext WHERE ? RETURNING folder`,
         schema.CI_SHARED_SNAPSHOT,
+        SHARED_SECRET_FOLDER_PATH,
         replace ? 1 : 0
       )
       .toArray();
@@ -1213,7 +1223,7 @@ export class RefresherDO extends DurableObject<Env> {
     const folders = new Map<schema.SnapshotFolder, StoredFolder>();
     if (rows.length === 0) return folders;
 
-    const sharedRow = rows.find(row => row.folder === '/shared');
+    const sharedRow = rows.find(row => row.folder === SHARED_SECRET_FOLDER_PATH);
     const sharedPair = rows.find(
       row =>
         row.folder === schema.CI_SHARED_SNAPSHOT &&
@@ -1336,7 +1346,7 @@ export class RefresherDO extends DurableObject<Env> {
     }
 
     // Reuse the current decrypted copy, including for a coherent pre-upgrade CI generation.
-    const shared = folders.get('/shared');
+    const shared = folders.get(SHARED_SECRET_FOLDER_PATH);
     if (shared !== undefined && !folders.has(schema.CI_SHARED_SNAPSHOT)) {
       folders.set(schema.CI_SHARED_SNAPSHOT, shared);
     }
@@ -1400,7 +1410,7 @@ export class RefresherDO extends DurableObject<Env> {
     const state = this.#state(Date.now());
     const stored = await this.#storedFolders();
     const workloads = stored.get('/workloads');
-    const shared = stored.get('/shared');
+    const shared = stored.get(SHARED_SECRET_FOLDER_PATH);
     if (!workloads?.copy || !shared?.copy) return null;
     const ci = includeCi ? storedCi(stored, state.ciFailedAt !== null) : null;
     return {

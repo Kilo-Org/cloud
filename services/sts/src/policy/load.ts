@@ -341,11 +341,16 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
     resolveGrantPresets(document, grantPresets, file);
-    resolveCloudflareCatalogReferences(document, {
-      permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
-      productionZones: CLOUDFLARE_PRODUCTION_ZONES,
-      reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
-    });
+    try {
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
     documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);

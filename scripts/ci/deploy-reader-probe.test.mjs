@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+  assess,
   cancellations,
   checkCounts,
   client,
@@ -9,6 +10,7 @@ import {
   closure,
   compare,
   discoverMain,
+  projectRequests,
   walkExtent,
 } from './deploy-reader-probe.mjs';
 
@@ -117,8 +119,52 @@ test('a red at 27 cannot be reported as a measured 60 or 140 commit walk', () =>
   });
   assert.equal(full.stoppedAt, 20);
   assert.equal(full.reachedBaseline, true);
-  assert.equal(full.measurement, 'MEASURED at 20');
+  assert.equal(full.measurement, 'MEASURED at 20 (requested 20)');
   assert.equal(full.projectedWithOneActiveAndRestSuperseded, undefined);
+});
+
+test('a moved baseline contributes its actual measured distance to later projections', () => {
+  const moved = walkExtent(20, [tip, ...positions], positions[20], {
+    kind: 'held',
+    reason: 'no-admitted-sha-on-main-first-parent-chain',
+  });
+  assert.equal(moved.measurement, 'MEASURED at 21 (requested 20)');
+  assert.equal(moved.projectedWithOneActiveAndRestSuperseded, undefined);
+  const rows = [
+    { ...moved, rest: 64 },
+    { reachedBaseline: false, rest: 80 },
+  ];
+  assert.equal(projectRequests(rows, 60), 178);
+});
+
+test('single-query timeouts do not hide other failures or invalidate complete paged data', () => {
+  const timeout = { complete: false, error: 'http-502' };
+  const paged = { form: 'paged', size: 301, seconds: 31, complete: true, gaps: 1 };
+  const report = {
+    rates: { core: {}, graphql: {} },
+    access: { checks: { complete: true }, suites: { complete: true } },
+    closures: [{ form: 'single', size: 301, complete: false, calls: [timeout] }, paged],
+    cancellations: { complete: false, error: 'cancelled-job-count-mismatch' },
+    latest: [{ back: 140, result: 'error', reason: 'probe-deadline' }],
+  };
+  const result = assess(report);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(result.diagnostics, [
+    'single 301: http-502',
+    'cancellations: cancelled-job-count-mismatch',
+    'reader 140: probe-deadline',
+  ]);
+  assert.match(result.pagedTiming, /301: 31 s \(14\.00 s remaining\)/);
+  report.closures.push({ ...paged, seconds: 47, size: 141 });
+  assert.match(assess(report).pagedTiming, /141: 47 s \(2\.00 s over\)/);
+  report.closures.push({ ...paged, complete: false, calls: [timeout] });
+  report.access.suites = { complete: false, error: 'graphql-FORBIDDEN' };
+  delete report.rates.core;
+  const failed = assess(report);
+  assert.match(failed.error, /missing-core-limits/);
+  assert.match(failed.error, /suites: graphql-FORBIDDEN/);
+  assert.match(failed.error, /paged 301: http-502/);
+  assert.deepEqual(failed.diagnostics, result.diagnostics);
 });
 
 test('a 54-suite commit includes the last CI receipt and tolerates in-flight movement', async () => {
@@ -272,6 +318,27 @@ test('the 15-second per-request deadline aborts a hung fetch', async t => {
   );
   await assert.rejects(http.graph('query', {}, {}), /request-timeout/);
   assert.equal(requested, 15_000);
+});
+
+test('a timer capped by the remaining probe budget reports probe-deadline', async t => {
+  let now = 0;
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    assert.equal(ms, 500);
+    return timeout(1);
+  });
+  const http = client(
+    'fixture',
+    {},
+    false,
+    async (_, options) => {
+      now = 260_000;
+      await delay(1000, null, { signal: options.signal });
+    },
+    () => now
+  );
+  now = 259_500;
+  await assert.rejects(http.graph('query', {}, {}), /probe-deadline/);
 });
 
 test('a zero check count requires the exact linked attempt, not a missing suite or field', () => {

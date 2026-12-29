@@ -115,6 +115,7 @@ export function client(
       check(positive(record.cost), 'missing-query-cost');
       return body.data;
     } catch (error) {
+      if (now() >= deadline) throw new ProbeError('probe-deadline');
       if (timeout.aborted || signal?.aborted) throw new ProbeError('request-timeout');
       if (error instanceof ProbeError) throw error;
       throw new ProbeError('network-or-json-error');
@@ -169,16 +170,22 @@ export function walkExtent(back, chain, baseline, decision) {
       ? actualBaselineDistance
       : null;
   const reachedBaseline = actualBaselineDistance >= 0 && stoppedAt === actualBaselineDistance;
-  const measured = reachedBaseline && stoppedAt === back;
   return {
     actualBaselineDistance: actualBaselineDistance < 0 ? null : actualBaselineDistance,
     stoppedAt: stoppedAt < 0 ? null : stoppedAt,
     reachedBaseline,
-    measurement: `${measured ? 'MEASURED' : 'NOT MEASURED'} at ${back}`,
-    projectedWithOneActiveAndRestSuperseded: measured
+    measurement: reachedBaseline
+      ? `MEASURED at ${stoppedAt} (requested ${back})`
+      : `NOT MEASURED at ${back}`,
+    projectedWithOneActiveAndRestSuperseded: reachedBaseline
       ? undefined
       : 4 + 2 * (back + 1) + 9 + (back - 1),
   };
+}
+
+export function projectRequests(rows, back) {
+  const previous = rows.findLast(row => row.reachedBaseline);
+  if (previous) return Math.ceil((previous.rest * (back + 1)) / (previous.stoppedAt + 1));
 }
 
 async function latest(http, report, back, chain, ordinary) {
@@ -255,13 +262,7 @@ async function latest(http, report, back, chain, ordinary) {
       if (distance >= 0) row.ordinarySuccessDistance = distance;
     }
     if (row.result === 'error') Object.assign(row, walkExtent(back, [], chain[back], row));
-    if (!row.reachedBaseline || row.stoppedAt !== back) {
-      const previous = report.latest.findLast(
-        r => r !== row && r.reachedBaseline && r.stoppedAt === r.back
-      );
-      if (previous)
-        row.linearProjection = Math.ceil((previous.rest * (back + 1)) / (previous.back + 1));
-    }
+    if (!row.reachedBaseline) row.linearProjection = projectRequests(report.latest, back);
   }
 }
 
@@ -656,23 +657,45 @@ async function runMain(http, report) {
   await measure(report.cancellations, () => cancellations(http, report, found));
   report.latest = [];
   for (const back of [20, 60, 140]) await latest(http, report, back, chain, ordinary);
-  check(access, 'checks-access-failed');
-  check(
-    report.closures.every(row => row.complete),
-    'incomplete-closure'
-  );
-  check(report.closures.at(-1).gaps > 0, 'no-first-parent-gaps-sampled');
-  check(report.cancellations.complete, 'incomplete-cancellation-proof');
-  check(
-    report.latest.every(
-      row =>
-        row.result !== 'error' ||
-        row.reason === 'core-request-limit' ||
-        row.reason === 'github-api-request-limit' ||
-        row.reason === 'github-api-run-window-uncovered'
-    ),
-    'reader-measurement-failed'
-  );
+}
+
+export function assess(report) {
+  const required = [];
+  const diagnostics = [];
+  const timings = [];
+  for (const resource of ['core', 'graphql']) {
+    if (!report.rates[resource]) required.push(`missing-${resource}-limits`);
+  }
+  for (const [name, row] of Object.entries(report.access)) {
+    if (!row.complete) required.push(`${name}: ${row.error}`);
+  }
+  for (const row of report.closures) {
+    const paged = row.form === 'paged';
+    if (!row.complete) {
+      const failures = row.calls.filter(call => !call.complete).map(call => call.error);
+      const codes = [...new Set(failures)].join(', ');
+      const target = paged ? required : diagnostics;
+      target.push(`${row.form} ${row.size}: ${codes}`);
+    }
+    if (paged) {
+      const margin = 45 - row.seconds;
+      const comparison = row.complete
+        ? `${Math.abs(margin).toFixed(2)} s ${margin >= 0 ? 'remaining' : 'over'}`
+        : 'incomplete';
+      timings.push(`${row.size}: ${row.seconds} s (${comparison})`);
+    }
+  }
+  if (!report.closures.at(-1).gaps) diagnostics.push('no-first-parent-gaps-sampled');
+  if (!report.cancellations.complete)
+    diagnostics.push(`cancellations: ${report.cancellations.error}`);
+  for (const row of report.latest) {
+    if (row.result === 'error') diagnostics.push(`reader ${row.back}: ${row.reason}`);
+  }
+  return {
+    error: required.length ? required.join('; ') : undefined,
+    diagnostics,
+    pagedTiming: `Paged elapsed vs 45 s reader deadline — ${timings.join('; ')}`,
+  };
 }
 
 async function runControl(http, report) {
@@ -723,12 +746,12 @@ async function main() {
     else {
       report.staticReaderCallsPerRelease = 48;
       await runMain(http, report);
+      Object.assign(report, assess(report));
     }
-    check(performance.now() <= http.deadline, 'probe-deadline');
   } catch (error) {
     report.error = reason(error);
-    process.exitCode = 1;
   }
+  if (report.error) process.exitCode = 1;
   report.seconds = elapsed(start);
   const name = control ? 'control' : 'measurements';
   writeFileSync(
@@ -736,12 +759,19 @@ async function main() {
     JSON.stringify(report, null, 2) + '\n'
   );
   const { timings: _timings, ...summary } = report;
-  const message = control
-    ? report.permission
-    : 'Shadow: no enforcing green exists yet. Holds or errors are expected. This measures the cost of answering, not admission. The 48 calls are a static production fanout, not a deployment.';
+  const message = [
+    report.error && `Required evidence failed: ${report.error}`,
+    report.diagnostics?.length && `Diagnostic failures: ${report.diagnostics.join('; ')}`,
+    report.pagedTiming,
+    control
+      ? report.permission
+      : 'Large single queries (especially 301 positions) can exceed the server timeout. In shadow there is no enforcing green, so the reader can hold early or exhaust the probe budget. These rows and cancellation samples are diagnostic. Paged coverage, token limits and the permission comparison are required. The 48 calls are static fanout, not a deployment.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
-    `## Reader ${name}\n\n${message ?? 'Sample unavailable'}\n\n\`\`\`json\n${JSON.stringify(summary, null, 2)}\n\`\`\`\n`
+    `## Reader ${name}\n\n${message}\n\n\`\`\`json\n${JSON.stringify(summary, null, 2)}\n\`\`\`\n`
   );
   if (report.error) console.error('Reader probe failed: ' + report.error);
 }

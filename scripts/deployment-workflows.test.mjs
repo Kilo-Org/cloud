@@ -2754,8 +2754,6 @@ const releaseOrigins = {
   'deploy-github-egress': 'build',
   'kilo-app-release': 'check-changes',
   'extension-store-release': 'build-artifacts',
-  'infra-apply': 'apply',
-  'infra-self-serve-apply': 'create',
 };
 
 test('release origin issuers exist and every selecting or issuing job can read Actions', () => {
@@ -3071,126 +3069,6 @@ test('identical inputs gate admission on the trusted comparison before emitting 
   });
 });
 
-const infraInputs = [
-  'infra/',
-  'scripts/ci/',
-  '.nvmrc',
-  '.github/actions/require-deploy-gate/',
-  '.github/actions/vercel-oidc-token/',
-  '.github/workflows/infra-apply.yml',
-  'services/sts/policy/ci-infra-cloud-apply.yaml',
-];
-const selfServeInputs = readFileSync(
-  new URL('../infra/scripts/plan-self-serve.sh', import.meta.url),
-  'utf8'
-)
-  .match(/git diff --quiet "\$GITHUB_SHA" FETCH_HEAD -- ([^;]+);/)[1]
-  .split(/\s+(?:\\\s+)?/);
-
-function configurationCases(file, roots, prerequisite, inputs) {
-  const job = workflow(file).jobs[releaseOrigins[file]];
-  const [entry, continuation] = gatePairs(job);
-  const files = roots.map(root => (root.endsWith('/') ? `${root}fixture` : root));
-  const context = {
-    inputs,
-    github: { event_name: 'workflow_dispatch', run_attempt: '2' },
-    vars: { CI_DEPLOY_GATE: 'enforce' },
-    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
-    needs: { [prerequisite]: { outputs: { attempt: '2' } } },
-  };
-  const enabled = step => evaluateExpression(step.if.slice(3, -2), context);
-  const run = async options => {
-    await withGateCheckout(fixture => {
-      const replay = releaseReplay(fixture);
-      const dispatch = options.plan ? { ...context, inputs: { mode: 'plan' } } : context;
-      for (const step of [entry.checkout, entry.require])
-        assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), true);
-      const { select, paths, 'no-baseline': policy } = entry.require.with;
-      const result = replay({
-        workflow: file,
-        inputs: { select, paths, 'no-baseline': policy },
-        tree: { files, changed: options.changed },
-        verdicts: options.verdicts,
-        env: { READER_REASON: options.reason },
-      });
-      assert.deepEqual(result.calls, Array(options.verdicts?.length ?? 1).fill(['latest']));
-      if (options.reason) {
-        assert.notEqual(result.status, 0);
-        assert.ok(result.stderr.includes(options.reason));
-      } else if (options.changed) {
-        assert.equal(result.status, 1, result.stderr);
-        for (const text of [result.head, result.parent, ...options.changed])
-          assert.ok(result.stderr.includes(text), text);
-      } else {
-        assert.equal(result.status, 0, result.stderr);
-        assert.ok(result.summary.includes(result.head) && result.summary.includes(result.parent));
-        assert.deepEqual(paths.trim().split('\n'), roots);
-        if (options.plan) {
-          for (const step of [continuation.checkout, continuation.require])
-            assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), false);
-          assert.equal(job.steps[stepIndex(job, 'Plan and report')].if, undefined);
-          const apply = job.steps[stepIndex(job, 'Apply plan')];
-          assert.equal(evaluateExpression(apply.if, dispatch), false);
-          return;
-        }
-        if (!continuation) return;
-        const values = { steps: { [entry.require.id]: { outputs: result.outputs } } };
-        const args = { select: continuation.require.with.select };
-        for (const name of ['sha', 'bound-sha', 'admission'])
-          args[name] = evaluateExpression(continuation.require.with[name].slice(3, -2), values);
-        const next = replay({ workflow: file, inputs: args, tree: { files }, verdicts: '1' });
-        assert.equal(next.status, 0, next.stderr);
-        assert.deepEqual(next.calls, []);
-        const stale = replay({
-          workflow: file,
-          inputs: args,
-          tree: { files },
-          env: { GITHUB_RUN_ATTEMPT: '3' },
-        });
-        assert.notEqual(stale.status, 0);
-        assert.deepEqual(stale.calls, []);
-      }
-    });
-  };
-  if (file === 'infra-apply') {
-    test('infra-apply plan proceeds on identical inputs without applying', () =>
-      run({ plan: true }));
-    test('infra-apply plan refuses changed plan code before credentials', async () => {
-      const firstCredential = job.steps.findIndex(
-        step => step.uses?.includes('/auth@') || step.id === 'sts' || step.id === 'vercel_oidc'
-      );
-      assert.ok(entry.requireIndex < firstCredential);
-      await run({ plan: true, changed: ['infra/scripts/plan-report.mjs'] });
-    });
-  }
-  test(`${file} identical inputs allow outside changes and report both commits`, () => run({}));
-  test(`${file} refuses changed inputs before credentials`, async () => {
-    const credential = job.steps.findIndex(
-      step => step.uses?.includes('/auth@') || step.uses?.endsWith('/sts-db-lease')
-    );
-    assert.ok(entry.requireIndex < credential);
-    for (const path of files) await run({ changed: [path] });
-  });
-  test(`${file} refuses an exhausted admission window`, () =>
-    run({ verdicts: '222', reason: 'deploy-window-exhausted' }));
-  test(`${file} refuses reader timeout`, () => run({ verdicts: '222', reason: 'reader-timeout' }));
-  if (!prerequisite) return;
-  test(`${file} refuses inherited attempts before reading`, () => {
-    const index = stepIndex(job, 'Require this apply attempt');
-    assert.ok(index >= 0 && index < entry.checkoutIndex);
-    const guard = job.steps[index];
-    assert.equal(enabled(guard), false);
-    for (const attempt of ['1', '']) {
-      const stale = { ...context, needs: { [prerequisite]: { outputs: { attempt } } } };
-      assert.equal(evaluateExpression(guard.if.slice(3, -2), stale), true);
-    }
-    assert.equal(spawnSync('bash', ['-c', guard.run]).status, 1);
-  });
-}
-
-configurationCases('infra-apply', infraInputs, null, { mode: 'apply' });
-configurationCases('infra-self-serve-apply', selfServeInputs, 'plan', { action: 'create' });
-
 // Remaining production consumers of the deploy gate. Each row pins one gate
 // pair (trusted side checkout + require) ahead of the first credential mint or
 // mutation in its job, admitting the same SHA expression the deploy then uses.
@@ -3305,7 +3183,7 @@ function stepIndex(job, name) {
 const exemptions = {
   'cancel-destroyed-merge-group/cancel': 'Cancels obsolete merge queue runs',
   'codeql/analyze': 'Uploads security analysis results',
-  'infra-apply/notify': 'Reports drift without applying changes',
+
   'kilo-mcp-catalog-publish/comment-on-fork': 'Comments on a fork pull request',
   'notify-main-failure/notify': 'Sends main failure notifications',
   'notify-production-deploy-failure/notify': 'Sends deployment failure notifications',
@@ -3361,8 +3239,7 @@ const exemptions = {
   'extension-store-release/bump-version': 'Post-release branch, PR or annotation only',
   'extension-store-release/open-pr': 'Post-release branch, PR or annotation only',
   'extension-store-release/annotate-release': 'Post-release branch, PR or annotation only',
-  'infra-apply/drift': 'Read-only drift detection',
-  'infra-self-serve-apply/plan': 'Produces a plan only',
+
   'kilo-app-changelog-history/rewrite': 'Changelog PR only',
   'kilo-app-changelog-history/open-pr': 'Changelog PR only',
   'kilo-app-release/changelog': 'Post-release changelog, PR or annotation only',
@@ -3662,15 +3539,9 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.equal(pair.require.with['scheduled-entry'], undefined, key);
           assertGatePair(
             pair,
-            ['infra-apply/apply', 'infra-self-serve-apply/create'].includes(key) && index === 1
-              ? {
-                  ...row,
-                  sha: '${{ steps.entry.outputs.source-sha }}',
-                  extraIf: key === 'infra-apply/apply' ? " && inputs.mode == 'apply'" : '',
-                }
-              : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
-                ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
-                : row
+            key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
+              ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
+              : row
           );
         }
         const exception = {
@@ -3689,7 +3560,6 @@ test('every privileged workflow job admits its source or has a current exemption
             assert.ok(
               [
                 'Classify deploy gate mode',
-                ...(key === 'infra-self-serve-apply/create' ? ['Require this apply attempt'] : []),
                 ...([
                   'deploy-production/db-gate',
                   'deploy-production/deploy-github-app-relay',
@@ -3833,13 +3703,7 @@ function admissionRows() {
       " && github.ref == 'refs/heads/main'",
     ],
     ['extension-store-release', 'release', '${{ github.sha }}', 'Mint the release tag token', ''],
-    [
-      'infra-self-serve-apply',
-      'create',
-      '${{ github.sha }}',
-      'Mint 15-minute Cloudflare token from STS',
-      '',
-    ],
+
     [
       'byoc-proxy-release',
       'release',
@@ -3886,13 +3750,6 @@ function admissionRows() {
     '${{ inputs.source_sha || github.sha }}',
     'Get a runtime token from STS',
     " && inputs.pinned_version_id == ''",
-  ]);
-  rows.push([
-    'infra-apply',
-    'apply',
-    '${{ github.sha }}',
-    'Authenticate to Google Cloud (GCS state)',
-    '',
   ]);
 
   rows.push(
@@ -4267,7 +4124,7 @@ test('pinned Worker recovery is independent of main health', () => {
   assert.equal(evaluateExpression(expr, { ...on, inputs: { pinned_version_id: '' } }), true);
 });
 
-test('app release re-admits before submission; privileged plans require entry admission', () => {
+test('app release re-admits before submission', () => {
   const submit = workflow('kilo-app-release').jobs['build-and-submit'];
   const pairs = gatePairs(submit);
   assert.equal(pairs.length, 2);
@@ -4277,32 +4134,6 @@ test('app release re-admits before submission; privileged plans require entry ad
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Submit iOS'));
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Submit Android'));
   assert.ok(pairs[1].requireIndex < stepIndex(submit, 'Tag release'));
-  const infra = workflow('infra-apply');
-  assert.equal(gatePairs(infra.jobs.drift).length, 0);
-  assert.equal(classifySteps(infra.jobs.drift).length, 0);
-  for (const job of [infra.jobs.apply, workflow('infra-self-serve-apply').jobs.create]) {
-    const [initial, fresh] = gatePairs(job);
-    assertGatePair(fresh, {
-      sha: '${{ steps.entry.outputs.source-sha }}',
-      extraIf: job === infra.jobs.apply ? " && inputs.mode == 'apply'" : '',
-    });
-    assert.ok(fresh.checkoutIndex > initial.requireIndex);
-    const [exchange, apply] =
-      job === infra.jobs.apply
-        ? ['Exchange the GitHub OIDC token for a Vercel apply token', 'Apply plan']
-        : ['Mint 15-minute Cloudflare token from STS', 'Apply the checked plan'];
-    assert.equal(stepIndex(job, exchange), fresh.requireIndex + 1);
-    assert.equal(stepIndex(job, apply), fresh.requireIndex + 2);
-  }
-  const applyExpr = gatePairs(infra.jobs.apply)[0].require.if.replace(/^\$\{\{|\}\}$/g, '');
-  const ctx = gate => ({
-    steps: { deploy_gate_mode: { outputs: { gate } } },
-    inputs: { mode: 'apply' },
-  });
-  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), true);
-  assert.equal(evaluateExpression(applyExpr, ctx('on')), true);
-  assert.equal(evaluateExpression(applyExpr, ctx('legacy')), false);
-  assert.equal(gatePairs(workflow('infra-self-serve-apply').jobs.plan).length, 0);
 });
 
 // A skipped transitive dependency suppresses a job without a status function,
@@ -4590,7 +4421,7 @@ test('legacy differential: execute each consumer classifier and evaluate both st
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-  assert.equal(evaluated, 460);
+  assert.equal(evaluated, 420);
 });
 
 test('web promotion waits for a completed or deliberately skipped gateway rollout', () => {

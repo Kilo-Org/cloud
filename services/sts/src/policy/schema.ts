@@ -696,18 +696,7 @@ export const INFRA_PLAN_POLICIES = [
     maxActive: 1,
     maxPerHour: 6,
   },
-  {
-    workload: 'ci-infra-cloud-legacy-drift',
-    ...KILO_ORG_CLOUD_REPOSITORY,
-    workflowRef: 'Kilo-Org/cloud/.github/workflows/infra-apply.yml@refs/heads/main',
-    environment: 'production',
-    events: ['schedule'],
-    secrets: [],
-    localOnlySecrets: [],
-    ttlSeconds: 900,
-    maxActive: 1,
-    maxPerHour: 6,
-  },
+
   {
     workload: 'ci-infra-cloud-drift',
     ...INFRA_DRIFT_IDENTITY,
@@ -733,15 +722,6 @@ export const INFRA_PLAN_POLICIES = [
     ttlSeconds: 900,
     maxActive: 1,
     maxPerHour: 6,
-  },
-  {
-    workload: INFRA_DRIFT_OVERLAP.owner,
-    ...PRIVATE_DRIFT_GRANTS,
-    repository: 'Kilo-Org/bouncer',
-    repositoryId: '1395255492',
-    repositoryOwnerId: '201822503',
-    workflowRef: 'Kilo-Org/bouncer/.github/workflows/infra-drift.yml@refs/heads/main',
-    events: ['schedule'],
   },
 ] as const;
 

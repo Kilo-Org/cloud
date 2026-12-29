@@ -327,3 +327,121 @@ describe('reasoning presentation cache', () => {
     expect(longestTrimmed).toBeLessThan(text.length);
   });
 });
+
+describe('incremental reasoning presentation parsing', () => {
+  beforeEach(() => {
+    clearReasoningPresentationCache();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearReasoningPresentationCache();
+  });
+
+  it('scans only appended suffixes for growing reasoning summaries', () => {
+    const chunks = Array.from(
+      { length: 200 },
+      (_, index) => `reasoning segment ${index} ` + 'x'.repeat(24) + (index % 23 === 0 ? '\n' : '')
+    );
+    const indexOf = jest.spyOn(String.prototype, 'indexOf');
+    let text = '';
+    let allHaveBody = true;
+    let inspected = 0;
+    try {
+      for (const chunk of chunks) {
+        text += chunk;
+        if (!getReasoningSummary(text).hasBody) allHaveBody = false;
+      }
+    } finally {
+      inspected = indexOf.mock.contexts.reduce<number>(
+        (total, context) => total + (typeof context === 'string' ? context.length : 0),
+        0
+      );
+      indexOf.mockRestore();
+    }
+    expect(allHaveBody).toBe(true);
+    expect(inspected).toBeLessThanOrEqual(text.length * 8 + chunks.length * 64);
+    const finalSummary = getReasoningSummary(text);
+    expect(finalSummary).toEqual({ title: undefined, hasBody: true });
+  });
+
+  it.each([
+    '# ATX heading\n\nBody with **bold** text.',
+    '## Check `parse` [calls](https://example.com) ##\n\n- Read the tests',
+    '**Inspect the parser**\n\nRead the implementation.',
+    'Review the changes\r\n------------------\r\n\r\nCheck the result.',
+    '<h3>Check <em>provider</em> status</h3>\n\nContinue.',
+    'Plain body with [REDACTED] marker and <!-- unclosed comment',
+    'Keep [REDACTED] this readable text.',
+    '<!---><!-- -->',
+    '**Review**\n\n<!--\nKeep reading.',
+    'Title\r[REDACTED]\n---\nBody',
+    '\ufeff## Title\f',
+    '**Review**\n\n<!-- -->   ',
+  ])('matches full parsing when growing one character at a time for %j', text => {
+    let prefix = '';
+    const streamed: Array<{
+      summary: ReturnType<typeof getReasoningSummary>;
+      presentation: ReturnType<typeof getReasoningPresentation>;
+    }> = [];
+    for (const character of text) {
+      prefix += character;
+      if (prefix.length % 2 === 0) {
+        streamed.push({
+          summary: getReasoningSummary(prefix),
+          presentation: getReasoningPresentation(prefix),
+        });
+      } else {
+        const presentation = getReasoningPresentation(prefix);
+        streamed.push({ summary: getReasoningSummary(prefix), presentation });
+      }
+    }
+
+    const fresh: typeof streamed = [];
+    for (let length = 1; length <= text.length; length++) {
+      const current = text.slice(0, length);
+      clearReasoningPresentationCache();
+      if (length % 2 === 0) {
+        fresh.push({
+          summary: getReasoningSummary(current),
+          presentation: getReasoningPresentation(current),
+        });
+      } else {
+        const presentation = getReasoningPresentation(current);
+        fresh.push({ summary: getReasoningSummary(current), presentation });
+      }
+    }
+    expect(streamed).toEqual(fresh);
+  });
+
+  it('updates growing stream entries in place without retaining historical prefixes', () => {
+    let text = '';
+    let firstPrefix = '';
+    let firstPrefixPresentation: ReturnType<typeof getReasoningPresentation> | undefined;
+    for (let index = 0; index < 20; index++) {
+      text += `streaming chunk ${index} ` + 'z'.repeat(8);
+      const presentation = getReasoningPresentation(text);
+      if (index === 0) {
+        firstPrefix = text;
+        firstPrefixPresentation = presentation;
+      }
+    }
+    expect(getReasoningPresentation(firstPrefix)).not.toBe(firstPrefixPresentation);
+  });
+
+  it('does not evict unrelated completed entries while one stream grows', () => {
+    const completed = Array.from(
+      { length: REASONING_CACHE_MAX_ENTRIES - 1 },
+      (_, index) => `completed reasoning ${index}`
+    );
+    const cachedPresentations = completed.map(text => getReasoningPresentation(text));
+    let streaming = '';
+    for (let index = 0; index < 20; index++) {
+      streaming += `streaming reasoning ${index}!`;
+      expect(getReasoningPresentation(streaming).body).toBe(streaming);
+    }
+    completed.forEach((text, index) => {
+      expect(getReasoningPresentation(text)).toBe(cachedPresentations[index]);
+    });
+  });
+});

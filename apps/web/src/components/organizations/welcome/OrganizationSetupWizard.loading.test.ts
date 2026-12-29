@@ -28,6 +28,7 @@ const checklistData: ChecklistData = {
 const mockReplace = jest.fn<(href: string, options?: { scroll?: boolean }) => void>();
 const mockPush = jest.fn<(href: string, options?: { scroll?: boolean }) => void>();
 const mockFetchChecklist = jest.fn<(organizationId: string) => Promise<ChecklistData>>();
+let mockSearchParams = new URLSearchParams();
 
 type MockElementProps = Record<string, unknown> & { children?: React.ReactNode };
 
@@ -36,7 +37,7 @@ const mockElement = (tag: string, props: Record<string, unknown>, children?: Rea
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => mockSearchParams,
 }));
 jest.mock('next/dynamic', () => ({
   __esModule: true,
@@ -53,19 +54,14 @@ jest.mock('next/image', () => ({
 }));
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
-jest.mock('motion/react', () => ({
-  AnimatePresence: ({ children }: { children?: React.ReactNode }) => children ?? null,
-  motion: new Proxy(
-    {},
-    {
-      get:
-        () =>
-        ({ children }: { children?: React.ReactNode }) =>
-          children ?? null,
-    }
-  ),
-  useReducedMotion: () => false,
-}));
+jest.mock('motion/react', () => {
+  const MotionSection = ({ children }: { children?: React.ReactNode }) => children ?? null;
+  return {
+    AnimatePresence: ({ children }: { children?: React.ReactNode }) => children ?? null,
+    motion: { section: MotionSection },
+    useReducedMotion: () => false,
+  };
+});
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
@@ -96,7 +92,9 @@ jest.mock('@/components/ui/alert', () => ({
     mockElement('div', props, children),
 }));
 jest.mock('@/components/ui/button', () => ({
-  Button: ({ children, ...props }: MockElementProps) => mockElement('button', props, children),
+  Button: ({ children, asChild: _asChild, ...props }: MockElementProps) =>
+    mockElement('button', props, children),
+  buttonVariants: () => '',
 }));
 jest.mock('@/components/ui/card', () => ({
   Card: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
@@ -210,9 +208,11 @@ describe('OrganizationSetupWizard initial checklist loading', () => {
     mockReplace.mockReset();
     mockPush.mockReset();
     mockFetchChecklist.mockReset();
+    mockSearchParams = new URLSearchParams();
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     if (root) act(() => root?.unmount());
     root = undefined;
     cleanup?.();
@@ -280,6 +280,27 @@ describe('OrganizationSetupWizard initial checklist loading', () => {
     expect(renderRoot().querySelector('[role="progressbar"]')?.getAttribute('aria-label')).toBe(
       '0 of 3 complete'
     );
+  });
+
+  it('focuses a deep-linked step heading once the checklist finishes loading', async () => {
+    mockSearchParams = new URLSearchParams('step=code-reviewer');
+    const pending = deferred<ChecklistData>();
+    mockFetchChecklist.mockReturnValue(pending.promise);
+    await renderWizard();
+
+    expect(renderRoot().querySelector('#setup-code-reviewer-title')).toBeNull();
+    const focus = jest.spyOn(domWindow.HTMLElement.prototype, 'focus');
+
+    await act(async () => {
+      pending.resolve(checklistData);
+      await pending.promise;
+    });
+    await flush();
+
+    const heading = renderRoot().querySelector('#setup-code-reviewer-title');
+    expect(heading?.textContent).toBe('Turn on Code Reviewer');
+    expect(focus).toHaveBeenCalledTimes(1);
+    expect(focus.mock.contexts[0]).toBe(heading);
   });
 
   it('shows an error and retries the checklist request on demand', async () => {

@@ -346,6 +346,30 @@ const EXT_OUTPUT_EXPRS = {
   extension_e2e: extractNamedExpr(EXT_TEXT, 'extension_e2e'),
 };
 const TTSC_OUTPUT_EXPR = extractNamedExpr(CI_TEXT, 'ttsc_plugin_missing');
+const CI_CHANGES_BLOCK = jobBlock(CI_TEXT, 'changes');
+const MAIN_REUSED_OUTPUT_EXPR = extractNamedExpr(CI_CHANGES_BLOCK, 'main_reused');
+const FORCE_FULL_OUTPUT_EXPR = extractNamedExpr(CI_CHANGES_BLOCK, 'force_full');
+const KWF_SCOPES_OUTPUT_EXPR = extractNamedExpr(CI_CHANGES_BLOCK, 'kwf_verified_scopes');
+const MOB_CHANGES_BLOCK = jobBlock(MOB_TEXT, 'mobile-changes');
+const MOB_OUTPUT_EXPRS = {
+  mobile: extractNamedExpr(MOB_CHANGES_BLOCK, 'mobile'),
+  lint_only: extractNamedExpr(MOB_CHANGES_BLOCK, 'lint_only'),
+  catalogs: extractNamedExpr(MOB_CHANGES_BLOCK, 'catalogs'),
+  trpc_only: extractNamedExpr(MOB_CHANGES_BLOCK, 'trpc_only'),
+};
+
+function workflowJobNames(text) {
+  const lines = text.split('\n');
+  const jobsIdx = lines.findIndex(line => line === 'jobs:');
+  assert.notEqual(jobsIdx, -1, 'jobs section not found');
+  const names = [];
+  for (let i = jobsIdx + 1; i < lines.length; i++) {
+    if (/^[^ ]/.test(lines[i]) && lines[i].trim() !== '') break;
+    const match = lines[i].match(/^ {2}([a-z0-9-]+):$/);
+    if (match) names.push(match[1]);
+  }
+  return names;
+}
 const WORKSPACES_STEP_BLOCK = jobBlock(CI_TEXT, 'changes');
 const HARNESS_SDK_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'HARNESS_SDK');
 const DATA_SESSION_INGEST_ENV_EXPR = extractEnvExpr(WORKSPACES_STEP_BLOCK, 'DATA_SESSION_INGEST');
@@ -470,7 +494,12 @@ const REVIEWED_RULES = [
   {
     rule: 'the workspace step jq marks only cloudflare-latency-ingest fast',
     check: () => {
-      assert.ok(CI_TEXT.includes('$n == "cloudflare-latency-ingest"'));
+      assert.ok(
+        CI_TEXT.split('\n').some(
+          line => line.trim() === 'elif $n == "cloudflare-latency-ingest" then'
+        ),
+        'the fast elif line changed'
+      );
       assert.ok(CI_TEXT.includes('(. + {runner:$default, fast:true})'));
       assert.equal(
         CI_TEXT.match(/fast:true/g)?.length ?? 0,
@@ -542,15 +571,7 @@ const EXCLUDED_CI_JOBS = {
 };
 
 test('every ci.yml job is covered by the oracle or explicitly excluded', () => {
-  const lines = CI_TEXT.split('\n');
-  const jobsIdx = lines.findIndex(line => line === 'jobs:');
-  assert.notEqual(jobsIdx, -1, 'jobs section not found in ci.yml');
-  const names = [];
-  for (let i = jobsIdx + 1; i < lines.length; i++) {
-    if (/^[^ ]/.test(lines[i]) && lines[i].trim() !== '') break;
-    const match = lines[i].match(/^ {2}([a-z0-9-]+):$/);
-    if (match) names.push(match[1]);
-  }
+  const names = workflowJobNames(CI_TEXT);
   assert.ok(names.length > 20, 'ci.yml job list looks truncated');
   for (const name of names) {
     assert.ok(
@@ -560,6 +581,45 @@ test('every ci.yml job is covered by the oracle or explicitly excluded', () => {
   }
   for (const name of ORACLE_COVERED_CI_JOBS) {
     assert.ok(names.includes(name), `covered job ${name} no longer exists in ci.yml`);
+  }
+});
+
+test('every companion workflow job is covered by the oracle or explicitly excluded', () => {
+  const expectations = [
+    {
+      text: MOB_TEXT,
+      covered: new Set([
+        'prepare-harness-sdk',
+        'prepare-trpc',
+        'mobile-typecheck',
+        'mobile-lint',
+        'i18n-leftover',
+        'i18n-catalogs',
+        'check-unused',
+        'mobile-test',
+      ]),
+      excluded: new Set(['mobile-changes', 'mobile-test-result']),
+      label: 'kilo-app-ci.yml',
+    },
+    {
+      text: EXT_TEXT,
+      covered: new Set(['verify', 'e2e-chrome-shard']),
+      excluded: new Set(['changes', 'e2e-chrome']),
+      label: 'extension-ci.yml',
+    },
+  ];
+  for (const { text, covered, excluded, label } of expectations) {
+    const names = workflowJobNames(text);
+    assert.ok(names.length > 2, `${label} job list looks truncated`);
+    for (const name of names) {
+      assert.ok(
+        covered.has(name) || excluded.has(name),
+        `${label} job ${name} is neither oracle-covered nor excluded; classify it in this test`
+      );
+    }
+    for (const name of covered) {
+      assert.ok(names.includes(name), `covered job ${name} no longer exists in ${label}`);
+    }
   }
 });
 
@@ -1054,7 +1114,39 @@ function runCase(fixture, scratchDir, caseDef) {
     forceFull: opts.full,
   };
 
-  // Oracle contexts.
+  // Oracle contexts. The remaining `changes` outputs are the workflows'
+  // own output expressions, evaluated over the step outputs above.
+  const mainReusedOut = String(
+    evaluateExpression(MAIN_REUSED_OUTPUT_EXPR, {
+      steps: {
+        main_reuse: {
+          outputs: { reused: opts.mainReused && !opts.full ? 'true' : '' },
+        },
+      },
+    })
+  );
+  const forceFullOut = String(
+    evaluateExpression(FORCE_FULL_OUTPUT_EXPR, {
+      env: { FORCE_FULL: opts.full ? 'true' : '' },
+    }) ?? ''
+  );
+  const kwfScopesOut = String(
+    evaluateExpression(KWF_SCOPES_OUTPUT_EXPR, {
+      steps: {
+        kwf_verified: {
+          outputs: {
+            scopes: event === 'pull_request' ? JSON.stringify(opts.scopes) : '',
+          },
+        },
+      },
+    })
+  );
+  const mobOutput = key =>
+    String(
+      evaluateExpression(MOB_OUTPUT_EXPRS[key], {
+        steps: { detect: { outputs: mobileDetectOut } },
+      })
+    );
   const changesOutputs = {
     ...filters,
     affected: affectedJson,
@@ -1064,9 +1156,9 @@ function runCase(fixture, scratchDir, caseDef) {
     lint_groups: affectedOut.lint_groups,
     lint_groups_non_trpc: affectedOut.lint_groups_non_trpc,
     test_scripts_db_suites: affectedOut.test_scripts_db_suites,
-    kwf_verified_scopes: JSON.stringify(opts.scopes),
-    main_reused: opts.mainReused && !opts.full ? 'true' : 'false',
-    force_full: opts.full ? 'true' : 'false',
+    kwf_verified_scopes: kwfScopesOut,
+    main_reused: mainReusedOut,
+    force_full: forceFullOut,
     ttsc_plugin_missing: ttscValue,
     workspace_matrix: workspacesOut.matrix,
     cloud_agent_next_rows: agentOut.rows,
@@ -1092,10 +1184,10 @@ function runCase(fixture, scratchDir, caseDef) {
     needs: {
       'mobile-changes': {
         outputs: {
-          mobile: mobileDetectOut.mobile ?? '',
-          lint_only: mobileDetectOut.lint_only ?? '',
-          trpc_only: mobileDetectOut.trpc_only ?? '',
-          catalogs: mobileDetectOut.catalogs ?? '',
+          mobile: mobOutput('mobile'),
+          lint_only: mobOutput('lint_only'),
+          trpc_only: mobOutput('trpc_only'),
+          catalogs: mobOutput('catalogs'),
         },
       },
       'prepare-trpc': { outputs: { types_changed: String(opts.typesChanged) } },
@@ -2073,7 +2165,89 @@ const malformedInputs = [
   [
     'full mode with empty workspaceRows',
     baseInput({ full: true, workspaceRows: [] }),
-    /workspaceRows must not be empty in full mode/,
+    /workspaceRows must not be empty/,
+  ],
+  [
+    'invalid base with empty workspaceRows',
+    baseInput({ baseValid: false, workspaceRows: [] }),
+    /workspaceRows must not be empty/,
+  ],
+  [
+    'affected full with empty workspaceRows',
+    baseInput({ affected: emptyAffected({ full: true }), workspaceRows: [] }),
+    /workspaceRows must not be empty/,
+  ],
+  [
+    'partial web shard list in full web mode',
+    baseInput({
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      filters: {
+        ...evaluateFilters({
+          changedFiles: ['apps/web/src/main.ts'],
+          baseValid: true,
+          eventName: 'pull_request',
+        }),
+        web_test_mode: 'full',
+        web_test_shards: '[1]',
+      },
+    }),
+    /36 known shards/,
+  ],
+  [
+    'empty web file list when web is selected',
+    baseInput({
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      filters: {
+        ...evaluateFilters({
+          changedFiles: ['apps/web/src/main.ts'],
+          baseValid: true,
+          eventName: 'pull_request',
+        }),
+        web_test_mode: 'related',
+        web_test_files: '[]',
+      },
+    }),
+    /web_test_files must not be empty/,
+  ],
+  [
+    'empty web shard list when web is selected',
+    baseInput({
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      filters: {
+        ...evaluateFilters({
+          changedFiles: ['apps/web/src/main.ts'],
+          baseValid: true,
+          eventName: 'pull_request',
+        }),
+        web_test_mode: 'full',
+        web_test_shards: '[]',
+      },
+    }),
+    /web_test_shards must not be empty/,
+  ],
+  [
+    'unknown UTS suite name',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        uts_postgres_suites: '["bogus"]',
+      },
+    }),
+    /uts_postgres_suites/,
+  ],
+  [
+    'UTS suites disagree with the uts gate',
+    baseInput({
+      filters: {
+        ...evaluateFilters({ changedFiles: [], baseValid: true, eventName: 'pull_request' }),
+        uts: 'true',
+        uts_postgres_suites: '[]',
+      },
+    }),
+    /uts_postgres_suites/,
   ],
 ];
 
@@ -2085,7 +2259,10 @@ for (const [name, input, pattern] of malformedInputs) {
 
 test('strict inputs: affected.base_valid false widens even when baseValid is true', () => {
   const doc = buildSelectedObligations(
-    baseInput({ affected: emptyAffected({ base_valid: false }) })
+    baseInput({
+      affected: emptyAffected({ base_valid: false }),
+      workspaceRows: [{ name: 'leaf', dir: 'services/leaf' }],
+    })
   );
   assert.equal(doc.event.baseValid, false);
   assert.equal(rowsByFamily(doc, 'web-test').length, 36);
@@ -2416,6 +2593,139 @@ test('KWF cycle-check scope clears the cycle row on pull requests only', () => {
   assert.ok(rowsByFamily(mg, 'dedicated').includes('dedicated/dependency-cycle-check'));
 });
 
+test('union keeps workspace rows that list only the reader test while its cause still differs', () => {
+  const first = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['packages/trpc/src/other-data.json'],
+      affected: emptyAffected({
+        test_only_dirs: ['services/uts'],
+        test_only_files: ['services/uts/src/data-reader.test.ts'],
+      }),
+      workspaceRows: [{ name: 'cloudflare-uts', dir: 'services/uts' }],
+    })
+  );
+  const firstRows = rowsByFamily(first, 'workspace-tests');
+  assert.ok(firstRows.length > 1, 'entry 1 selects the full UTS suite set');
+  const second = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['packages/trpc/src/other-data.json', 'wrangler.jsonc'],
+      workspaceRows: [],
+      priorObligations: first,
+    })
+  );
+  const survived = rowsByFamily(second, 'workspace-tests').filter(id =>
+    id.startsWith('workspace-tests/cloudflare-uts')
+  );
+  assert.ok(
+    survived.includes('workspace-tests/cloudflare-uts#shard-1'),
+    'UTS shards survive while the data file they read still differs'
+  );
+});
+
+test('union drops web file rows when all 36 shards survive and targeted rows when all parts survive', () => {
+  const first = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/AGENTS.md'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+    })
+  );
+  const second = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/AGENTS.md', 'apps/web/src/main.ts'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      priorObligations: first,
+    })
+  );
+  const web = rowsByFamily(second, 'web-test');
+  assert.ok(web.includes('web-test/shard-1'), 'earlier shards survive');
+  assert.ok(
+    !web.some(id => id.startsWith('web-test/file:')),
+    'file rows drop when all 36 shards are present'
+  );
+
+  const agentFirst = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['services/cloud-agent-next/src/index.ts'],
+      cloudAgentPlan: undefined,
+      filters: undefined,
+      affected: emptyAffected({ dirs: ['services/cloud-agent-next'] }),
+    })
+  );
+  const agentSecond = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: [
+        'services/cloud-agent-next/src/index.ts',
+        'services/cloud-agent-next/src/a.test.ts',
+      ],
+      cloudAgentPlan: {
+        parts: ['unit-targeted'],
+        targetedFiles: ['services/cloud-agent-next/src/a.test.ts'],
+      },
+      priorObligations: agentFirst,
+    })
+  );
+  const agent = rowsByFamily(agentSecond, 'cloud-agent-next');
+  assert.ok(agent.includes('cloud-agent-next/unit-1'), 'earlier full parts survive');
+  assert.ok(
+    !agent.includes('cloud-agent-next/unit-targeted'),
+    'targeted rows drop when all 69 parts are present'
+  );
+});
+
+test('union drops a web file row whose file no longer differs', () => {
+  const first = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/src/main.ts', 'apps/web/AGENTS.md'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+    })
+  );
+  assert.ok(rowsByFamily(first, 'web-test').some(id => id.startsWith('web-test/file:')));
+  const second = buildSelectedObligations(
+    baseInput({
+      eventName: 'merge_group',
+      changedFiles: ['apps/web/src/other.ts', 'apps/web/AGENTS.md'],
+      affected: emptyAffected({ dirs: ['apps/web'], packages: ['web'] }),
+      priorObligations: first,
+    })
+  );
+  assert.ok(
+    !rowsByFamily(second, 'web-test').includes('web-test/file:apps/web/src/main.ts'),
+    'reverted web file row drops even though another prior file still differs'
+  );
+});
+
+test('merged targeted file lists keep only files that still differ', () => {
+  const plan = files => ({ parts: ['unit-targeted'], targetedFiles: files });
+  const first = buildSelectedObligations(
+    baseInput({
+      changedFiles: [
+        'services/cloud-agent-next/src/a.test.ts',
+        'services/cloud-agent-next/src/b.test.ts',
+      ],
+      cloudAgentPlan: plan([
+        'services/cloud-agent-next/src/a.test.ts',
+        'services/cloud-agent-next/src/b.test.ts',
+      ]),
+    })
+  );
+  const second = buildSelectedObligations(
+    baseInput({
+      changedFiles: ['services/cloud-agent-next/src/b.test.ts'],
+      cloudAgentPlan: plan(['services/cloud-agent-next/src/b.test.ts']),
+      priorObligations: first,
+    })
+  );
+  const merged = second.obligations.find(row => row.id === 'cloud-agent-next/unit-targeted');
+  assert.deepEqual(merged.files, ['services/cloud-agent-next/src/b.test.ts']);
+});
+
 test('targeted Cloud Agent rows carry their files and unions merge file lists', () => {
   const plan = file => ({
     parts: ['unit-targeted'],
@@ -2467,6 +2777,11 @@ test('union drops earlier rows whose files no longer differ from the base', () =
     })
   );
   assert.equal(rowsByFamily(reverted, 'workspace-tests').length, 0);
+  assert.equal(
+    rowsByFamily(reverted, 'typecheck').length,
+    0,
+    'file-less rows drop when no prior changed file still differs'
+  );
   // The file still differs: the row survives as an earlier-entry obligation.
   const survived = buildSelectedObligations(
     baseInput({

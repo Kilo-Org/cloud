@@ -38,8 +38,10 @@ import {
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
 import {
+  FULL_WEB_SHARDS,
   WEB_SOURCE_GUARD_TESTS,
   evaluateFilters,
+  utsPostgresSuites,
   webTestFromTestOnly,
 } from './match-path-filters.mjs';
 import { SPECIAL_SUITES, isPackable } from './pack-selected-tests.mjs';
@@ -118,6 +120,8 @@ const REQUIRED_FILTER_KEYS = [
   'test_scripts',
   'test_scripts_db',
   'uts_postgres_suites',
+  'uts',
+  'uts_migration_gate',
   'browser_acl',
   'vercel_firewall_rules',
   'wiring',
@@ -710,8 +714,8 @@ export function buildSelectedObligations(input = {}) {
   }
   const suppliedWorkspaceRows =
     input.workspaceRows === undefined ? [] : validateWorkspaceRows(input.workspaceRows);
-  if (full && suppliedWorkspaceRows.length === 0) {
-    fail('workspaceRows must not be empty in full mode');
+  if (!reuse && (broad || suppliedAffected.full === true) && suppliedWorkspaceRows.length === 0) {
+    fail('workspaceRows must not be empty for a broad or full selection');
   }
 
   let affected = suppliedAffected;
@@ -810,6 +814,13 @@ export function buildSelectedObligations(input = {}) {
       const shards = parseJsonListStrict(filters.web_test_shards, 'filters.web_test_shards');
       if (shards.length === 0)
         fail('filters.web_test_shards must not be empty when web is selected');
+      if (
+        mode === 'full' &&
+        (shards.length !== FULL_WEB_SHARDS.length ||
+          shards.some((shard, index) => shard !== FULL_WEB_SHARDS[index]))
+      ) {
+        fail('filters.web_test_shards must be the 36 known shards in full web mode');
+      }
       for (const shard of shards) {
         add(makeRow('web-test', `web-test/shard-${shard}`, 'broad-fallback'));
       }
@@ -883,10 +894,18 @@ export function buildSelectedObligations(input = {}) {
   for (const suite of dbSuites) {
     add(makeRow('test-scripts-db', `test-scripts-db/${suite}`, 'dedicated-filter'));
   }
-  for (const suite of parseJsonListStrict(
-    filters.uts_postgres_suites,
-    'filters.uts_postgres_suites'
-  )) {
+  const utsSuites = parseJsonListStrict(filters.uts_postgres_suites, 'filters.uts_postgres_suites');
+  const expectedUtsSuites = JSON.parse(
+    utsPostgresSuites({
+      uts: truthy(filters.uts),
+      gate: truthy(filters.uts_migration_gate),
+      eventName,
+    })
+  );
+  if (JSON.stringify(utsSuites) !== JSON.stringify(expectedUtsSuites)) {
+    fail('filters.uts_postgres_suites does not agree with the uts and uts_migration_gate filters');
+  }
+  for (const suite of utsSuites) {
     if (typeof suite !== 'string') fail('filters.uts_postgres_suites must contain strings');
     add(makeRow('uts-postgres', `uts-postgres/${suite}`, 'dedicated-filter'));
   }
@@ -976,15 +995,31 @@ export function buildSelectedObligations(input = {}) {
     }
     if (broad) continue;
     if (fullWeb && prior.family === 'web-test' && prior.id.startsWith('web-test/file:')) continue;
-    const survives = Array.isArray(prior.files)
-      ? prior.files.some(file => changedSet.has(file))
-      : priorStillDiffers;
+    // Workspace and targeted Agent rows list the reader test to run, which
+    // is usually not itself a changed file; the file that selected them is
+    // in the prior document's changed files. Only web file rows are
+    // chosen by their own file list alone.
+    const isWebFileRow = prior.family === 'web-test' && prior.id.startsWith('web-test/file:');
+    const fileSurvives =
+      Array.isArray(prior.files) && prior.files.some(file => changedSet.has(file));
+    const survives = isWebFileRow ? fileSurvives : fileSurvives || priorStillDiffers;
     if (!survives) continue;
     byId.set(prior.id, {
       ...prior,
       reason: 'earlier-queue-entry',
       survivedFromEarlierEntry: true,
     });
+  }
+  // Redundant rows after a union: full web shards subsume related file
+  // rows, and the full Agent part set subsumes targeted rows.
+  const present = new Set(byId.keys());
+  if (FULL_WEB_SHARDS.every(shard => present.has(`web-test/shard-${shard}`))) {
+    for (const id of [...present]) {
+      if (id.startsWith('web-test/file:')) byId.delete(id);
+    }
+  }
+  if (CLOUD_AGENT_FULL_PARTS.every(part => present.has(`cloud-agent-next/${part}`))) {
+    for (const part of CLOUD_AGENT_TARGETED_PARTS) byId.delete(`cloud-agent-next/${part}`);
   }
   const merged = [...byId.values()].sort((a, b) =>
     a.family === b.family

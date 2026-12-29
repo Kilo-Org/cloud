@@ -61,6 +61,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getRepositoryCount: { queryKey: makeKeyer('personal:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('personal:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('personal:getConfig') },
+      getAuditReport: { queryKey: makeKeyer('personal:getAuditReport') },
     };
     const organization = {
       listFindings: { queryKey: makeKeyer('org:listFindings') },
@@ -73,6 +74,7 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
       getRepositoryCount: { queryKey: makeKeyer('org:getRepositoryCount') },
       getPermissionStatus: { queryKey: makeKeyer('org:getPermissionStatus') },
       getConfig: { queryKey: makeKeyer('org:getConfig') },
+      getAuditReport: { queryKey: makeKeyer('org:getAuditReport') },
     };
     return {
       securityAgent: personal,
@@ -181,6 +183,27 @@ describe('invalidateSecurityQueryScopes (shared scope invalidation)', () => {
 
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: listKey });
       expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: countKey });
+    }
+  );
+
+  it.each([
+    { scope: 'personal', expectedKey: ['personal:getAuditReport'] },
+    { scope: 'org_1', expectedKey: ['org:getAuditReport', { organizationId: 'org_1' }] },
+  ])(
+    'invalidates the audit report when the auditReport scope is requested for $scope',
+    async ({ scope, expectedKey }) => {
+      const invalidateQueries = vi.fn(() => Promise.resolve(undefined));
+      await invalidateSecurityQueryScopes(
+        {
+          trpc: asTrpcStub(makeScopeTrpcStub()),
+          queryClient: asQueryClient({ invalidateQueries }),
+        },
+        scope,
+        ['auditReport']
+      );
+
+      expect(invalidateQueries).toHaveBeenCalledTimes(1);
+      expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: expectedKey });
     }
   );
 

@@ -132,6 +132,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('repositories', () => agent.getRepositoryCount.queryKey());
     invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey());
     invalidate('config', () => agent.getConfig.queryKey());
+    invalidate('auditReport', () => agent.getAuditReport.queryKey());
   } else {
     const agent = trpc.organizations.securityAgent;
     const ownerInput = { organizationId: scope };
@@ -159,6 +160,7 @@ export async function invalidateSecurityQueryScopes(
     invalidate('repositories', () => agent.getRepositoryCount.queryKey(ownerInput));
     invalidate('permissionStatus', () => agent.getPermissionStatus.queryKey(ownerInput));
     invalidate('config', () => agent.getConfig.queryKey(ownerInput));
+    invalidate('auditReport', () => agent.getAuditReport.queryKey(ownerInput));
   }
 
   await Promise.all(pending);

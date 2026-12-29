@@ -32,6 +32,7 @@ class InvError extends Error {
 const need = (c, code = 'malformed_response') => {
   if (!c) throw new InvError(code);
 };
+const codeOf = e => (e instanceof InvError ? e.code : 'malformed_response');
 const BASE = 'https://api.cloudflare.com/client/v4';
 let TOKEN = '';
 function readJson(path, missing, malformed) {
@@ -130,8 +131,8 @@ async function fetchResult(path, headers = {}, allow404 = false, attempt = 0) {
   need(isObj(body) && body.success === true && body.result !== undefined);
   return body;
 }
-async function listItems(type, a) {
-  const key = type[0],
+async function listItems([key, , suffix, idField, nameField], a) {
+  const isR2 = key === 'r2',
     items = [],
     seen = new Set();
   const add = (id, name) => {
@@ -139,32 +140,27 @@ async function listItems(type, a) {
     seen.add(id);
     items.push({ id, name });
   };
-  for (const jur of key === 'r2' ? JURISDICTIONS : [null]) {
-    let next = key === 'r2' ? '' : 1,
-      lastTotal = null;
+  for (const jur of isR2 ? JURISDICTIONS : [null]) {
+    const before = items.length;
+    let next = isR2 ? '' : 1,
+      total = 0;
     for (let n = 0; next !== null; n++) {
       need(n <= 10000);
-      if (key === 'r2') {
-        const q = next ? `&cursor=${encodeURIComponent(next)}` : '';
-        const body = await fetchResult(`/accounts/${a}/r2/buckets?per_page=100${q}`, {
-          'cf-r2-jurisdiction': jur,
-        });
-        need(Array.isArray(body.result?.buckets));
-        for (const b of body.result.buckets) add(`${jur}:${b?.name}`, b?.name);
-        next = isStr(body.result_info?.cursor) ? body.result_info.cursor : null;
-      } else {
-        const body = await fetchResult(`/accounts/${a}/${type[2]}?page=${next}&per_page=100`);
-        need(Array.isArray(body.result));
-        if (isInt(body.result_info?.total_count)) lastTotal = body.result_info.total_count;
-        for (const item of body.result) add(item?.[type[3]], item?.[type[4]]);
-        const per =
-          isInt(body.result_info?.per_page) && body.result_info.per_page
-            ? body.result_info.per_page
-            : 100;
-        next = body.result.length >= per ? next + 1 : null;
-      }
+      const query = isR2
+        ? `r2/buckets?per_page=100${next && `&cursor=${encodeURIComponent(next)}`}`
+        : `${suffix}?page=${next}&per_page=100`;
+      const headers = isR2 ? { 'cf-r2-jurisdiction': jur } : {};
+      const body = await fetchResult(`/accounts/${a}/${query}`, headers);
+      const found = isR2 ? body.result?.buckets : body.result;
+      need(Array.isArray(found) && isInt(body.result_info?.total_count));
+      total = body.result_info.total_count;
+      for (const x of found)
+        if (isR2) add(`${jur}:${x?.name}`, x?.name);
+        else add(x?.[idField], x?.[nameField]);
+      if (isR2) next = isStr(body.result_info.cursor) ? body.result_info.cursor : null;
+      else next = found.length && items.length < total ? next + 1 : null;
     }
-    if (key !== 'r2' && lastTotal !== null) need(items.length === lastTotal);
+    need(items.length - before === total); // a cut list must never look complete
   }
   return items;
 }
@@ -202,7 +198,7 @@ async function checkType(type, ctx) {
       detail: `undeclared=${undeclared.length}`,
     };
   } catch (e) {
-    return { key, state: 'unchecked', detail: `error=${e.code || 'malformed_response'}` };
+    return { key, state: 'unchecked', detail: `error=${codeOf(e)}` };
   }
 }
 async function main() {
@@ -218,7 +214,7 @@ async function main() {
     else if (!o.names) throw new InvError('missing_plan');
     requested = loadSelfServe(o['self-serve']);
   } catch (e) {
-    globalCode = e.code || 'malformed_plan';
+    globalCode = codeOf(e);
   }
   account = process.env.CLOUDFLARE_ACCOUNT_ID || account;
   if (!globalCode && !account) globalCode = 'missing_account';
@@ -240,8 +236,7 @@ async function main() {
   else if (results.some(r => r.state === 'drift')) process.exitCode = 2;
 }
 main().catch(e => {
-  const code = /^[a-z_]+$/.test(e?.code || '') ? e.code : 'malformed_response';
   for (const k of [...KEYS, 'r2-retention'])
-    process.stdout.write(`inventory ${k} unchecked error=${code}\n`);
+    process.stdout.write(`inventory ${k} unchecked error=${codeOf(e)}\n`);
   process.exitCode = 1;
 });

@@ -68,9 +68,10 @@ function handler(db, seen) {
     const failKey = Object.keys(db.fail).find(k => url.pathname.includes(k));
     if (failKey)
       return reply(db.fail[failKey], { success: false, errors: [{ code: 1, message: 'x' }] });
-    const ok = (result, info) =>
-      reply(200, { success: true, result, ...(info ? { result_info: info } : {}) });
-    const seg = url.pathname.split('/');
+    const ok = (result, info) => {
+      if (info && db.total) info.total_count = db.total(info.total_count);
+      return reply(200, { success: true, result, ...(info ? { result_info: info } : {}) });
+    };
     if (url.pathname.endsWith('/d1/database')) {
       const { slice, info } = page(url, db.d1, db.pageSize, true);
       return ok(slice, info);
@@ -241,6 +242,17 @@ test('r2 cursor page two: undeclared bucket behind a cursor is drift', async () 
   db.r2.default.push({ name: 'r2-canary' });
   const r = await runInventory({ db });
   assert.equal(line(r.text, 'r2'), 'inventory r2 drift undeclared=1');
+});
+
+test('a list shorter than its total, or without a total, is unchecked', async () => {
+  for (const total of [n => n + 1, () => undefined]) {
+    const db = baseDb();
+    db.total = total;
+    const r = await runInventory({ db });
+    assert.equal(r.status, 1, r.text);
+    for (const k of ['d1', 'kv', 'r2', 'queues', 'hyperdrive'])
+      assert.equal(line(r.text, k), `inventory ${k} unchecked error=malformed_response`);
+  }
 });
 
 test('403 is unchecked denied, never an empty clean list', async () => {

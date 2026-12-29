@@ -2011,7 +2011,7 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+To stop scheduled imports, stop the Web `uts-account-import` cron dispatch; stopping the drain
 does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
 grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
 access). Stopping imports does not undo an import already committed or revoke already-issued
@@ -2128,7 +2128,7 @@ included, to the bulk writer: it requires the provider list to parse and a fresh
 both before and after reconciliation regardless of outcome, including `already_imported` replays.
 If readiness expires after reconciliation, it rolls back and returns `not_ready`. Unsetting the
 receiver alone therefore does not pause a running Web drain: stop Web dispatch
-(`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+(the `uts-account-import` cron) first, which stops the
 scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
 does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.

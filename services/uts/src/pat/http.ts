@@ -10,6 +10,7 @@ import {
   type UtsEnvironment,
   type UtsPatLookupResult,
 } from '@kilocode/uts-contracts';
+import { IdentityStoreError } from '../db/client';
 import type { PatLookupTarget } from '../db/lookups';
 import { readBoundedText } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -52,6 +53,7 @@ type LookupAnswer =
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 type LookupDeps = {
+  event: 'pat_lookup' | 'bot_key_lookup';
   environment: UtsEnvironment;
   callers: ServiceTokenVerifier;
   /** The one STS scope a caller's service token must carry. */
@@ -174,12 +176,31 @@ async function handleLookup(request: Request, deps: LookupDeps): Promise<Respons
 
   const controller = new AbortController();
   const timeout = Promise.withResolvers<Response>();
+  let timedOut = false;
   const timer = setTimeout(() => {
+    timedOut = true;
+    console.error(
+      JSON.stringify({
+        event: `uts.${deps.event}.timed_out`,
+        stage: 'http_deadline',
+        deadlineMs: DEADLINE_MS,
+      })
+    );
     timeout.resolve(lookupResponse({ status: 'unavailable', retryAfterSeconds: 2 }));
     controller.abort();
   }, DEADLINE_MS);
   const work = serve(request, authorization, deps, controller.signal);
-  void work.catch(() => undefined);
+  void work.catch((error: unknown) => {
+    if (!timedOut || (controller.signal.aborted && error === controller.signal.reason)) return;
+    console.error(
+      JSON.stringify({
+        event: `uts.${deps.event}.late_rejection`,
+        failure: error instanceof IdentityStoreError ? error.failure : 'unexpected',
+        sqlState: error instanceof IdentityStoreError ? error.sqlState : undefined,
+        systemCode: error instanceof IdentityStoreError ? error.systemCode : undefined,
+      })
+    );
+  });
   try {
     return await Promise.race([timeout.promise, work]);
   } finally {
@@ -209,6 +230,7 @@ async function patLookup(
   }
 ): Promise<Response> {
   return await handleLookup(request, {
+    event: 'pat_lookup',
     environment: deps.environment,
     callers: deps.callers,
     scope: route.scope,
@@ -258,6 +280,7 @@ export async function handleBotKeyLookup(
   }
 ): Promise<Response> {
   return await handleLookup(request, {
+    event: 'bot_key_lookup',
     environment: deps.environment,
     callers: deps.callers,
     scope: STS_UTS_BOT_KEY_LOOKUP.scope,

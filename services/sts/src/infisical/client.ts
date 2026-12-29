@@ -8,6 +8,7 @@ import {
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import { parseRetryAfterMs } from '../retry-after';
 import type { ManagerConfig } from '../env';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import { hasSecretReferenceSyntax } from './reference';
 
 /**
@@ -308,7 +309,7 @@ async function managerFetch(
     return await fetchWithTimeout(
       fetch,
       input,
-      { ...init, redirect: 'manual' },
+      withTraceRequestInit({ ...init, redirect: 'manual' }, currentTraceContext()),
       Math.min(MANAGER_FETCH_TIMEOUT_MS, remainingMs)
     );
   } catch (error) {

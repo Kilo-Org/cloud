@@ -56,6 +56,7 @@ import {
 } from '../lib/dispatch-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
+import { sanitizeTraceContext, type TraceContext } from '../trace';
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
@@ -324,7 +325,9 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
     userId: string;
     organizationId: string | null;
     approvalChanged?: boolean;
+    traceContext?: TraceContext;
   }): Promise<void> {
+    const traceContext = sanitizeTraceContext(params.traceContext);
     await this.withLegacyAdmission(
       async () => {
         await this.ensureMigratedFromLegacy(params.userId);
@@ -335,13 +338,21 @@ export class NotificationChannelDO extends DurableObject<ChannelEnv> {
           refreshGlanceableSnapshot(
             { userId, organizationId },
             this.ctx.storage,
-            glanceableDeliveryDeps(this.env, this.ctx),
+            glanceableDeliveryDeps(this.env, this.ctx, { traceContext }),
             Date.now,
             { approvalChanged }
           )
         );
       },
-      (destination, userId) => destination.getByName(userId).refreshGlanceableSnapshot(params),
+      (destination, userId) =>
+        destination.getByName(userId).refreshGlanceableSnapshot({
+          userId: params.userId,
+          organizationId: params.organizationId,
+          ...(params.approvalChanged === undefined
+            ? {}
+            : { approvalChanged: params.approvalChanged }),
+          ...(traceContext === undefined ? {} : { traceContext }),
+        }),
       params.userId
     );
   }

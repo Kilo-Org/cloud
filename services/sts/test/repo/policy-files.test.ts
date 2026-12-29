@@ -17,6 +17,7 @@ import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { CLOUDFLARE_DEPLOY_PINS } from '../../src/constants';
 import { resolveWorkloadSecrets, type FolderCopy } from '../../src/bundle/resolve';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
@@ -220,6 +221,47 @@ describe('policy files', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
+    const sources = shippedPolicySources();
+    const documents = parsePolicySources(sources);
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+      'ci-deploy-internal-read-proxy',
+      'ci-deploy-cloud-agent-next',
+    ]) {
+      const source = sources[`${workload}.yaml`];
+      if (source === undefined) throw new Error(`missing ${workload}.yaml`);
+      expect(source).toContain('scriptTags: reserved');
+      const document = documents[`${workload}.yaml`] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const resolved = document.dynamic[0]?.scriptTags as Record<string, string> | undefined;
+      const reserved = Object.entries(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).find(
+        ([, entry]) => entry.ownerWorkload === workload
+      );
+      if (reserved === undefined) throw new Error(`missing reserved tag for ${workload}`);
+      expect(resolved).toEqual({ [reserved[1].script]: reserved[0] });
+    }
+    const sts = documents['ci-deploy-sts.yaml'] as {
+      dynamic: Array<Record<string, unknown>>;
+    };
+    expect(sts.dynamic[0]?.scriptTags).toEqual({
+      sts: '1c85818c62ee49379f27b2592db9330a',
+    });
+    const rogueSource = sources['ci-deploy-sts.yaml']!.replace(
+      'workload: ci-deploy-sts',
+      'workload: rogue'
+    );
+    const rogue = parsePolicySources({ 'rogue.yaml': rogueSource });
+    expect(
+      (rogue['rogue.yaml'] as { dynamic: Array<Record<string, unknown>> }).dynamic[0]?.scriptTags
+    ).toBe('reserved');
+    expect(() => loadPolicies({ 'rogue.yaml': rogueSource })).toThrow();
   });
 
   it('derives the bouncer plan script tags from the deploy policy in place', () => {

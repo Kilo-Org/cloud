@@ -38,6 +38,7 @@ const FAKE_ENCODED_CODE_TOKEN = ['4', '%2F0A', 'fake'.repeat(5)].join('');
 const FAKE_GOOGLE_AUTH_KEY = ['A', 'Q.', 'fake0123'.repeat(5)].join('');
 const FAKE_NPM_TOKEN = ['np', 'm_', 'fake0123'.repeat(4), 'AbC4'].join('');
 const FAKE_SENTRY_USER_TOKEN = ['sntry', 'u_', 'abcd0123'.repeat(8)].join('');
+const FAKE_AWS_ACCESS_KEY_ID = ['AB', 'IA', 'ABCDEFGHIJKLMNOP'].join('');
 const FAKE_SENTRY_ORG_TOKEN_PREFIX = [
   'sntry',
   's_',
@@ -92,6 +93,7 @@ describe('redactSecretValues', () => {
     ['a Google authorization key', FAKE_GOOGLE_AUTH_KEY, '[Filtered]'],
     ['an npm access token', FAKE_NPM_TOKEN, '[Filtered]'],
     ['a Sentry user token', FAKE_SENTRY_USER_TOKEN, '[Filtered]'],
+    ['an AWS access key id', FAKE_AWS_ACCESS_KEY_ID, '[Filtered]'],
     ['a Sentry organization token', `(${FAKE_SENTRY_ORG_TOKEN})`, '([Filtered])'],
     [
       'a Sentry organization token with a slash segment',

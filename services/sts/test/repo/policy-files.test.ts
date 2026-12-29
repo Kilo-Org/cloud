@@ -242,6 +242,22 @@ describe('policy files', () => {
       },
     ],
     [
+      'array owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+      },
+    ],
+    [
+      'string owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n',
+      },
+    ],
+    [
       'combined scriptTags',
       {
         'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
@@ -260,6 +276,18 @@ describe('policy files', () => {
     ],
   ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
     expect(() => parsePolicySources(sources)).toThrow();
+  });
+
+  it.each([
+    [
+      'array',
+      'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+    ],
+    ['string', 'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n'],
+  ])('rejects non-object owner scriptTags (%s) with a scriptTags error', (_, owner) => {
+    expect(() =>
+      parsePolicySources({ 'plan.yaml': derivedPlan('owner'), 'owner.yaml': owner })
+    ).toThrow(/has no valid scriptTags/);
   });
 
   it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {

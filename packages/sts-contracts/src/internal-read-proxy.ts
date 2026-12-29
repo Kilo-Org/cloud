@@ -16,6 +16,7 @@ import {
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2Grant,
 } from './internal-read-proxy-r2-buckets';
+import { INTERNAL_READ_PROXY_MINT_ACTION } from './service-names';
 
 /**
  * Shared contracts for `services/internal-read-proxy`: a standalone Cloudflare Worker that issues
@@ -26,6 +27,7 @@ import {
 
 export {
   INTERNAL_READ_PROXY_AUDIENCE,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_BILLING_READ,
@@ -207,7 +209,7 @@ export type InternalReadProxyMintBindingTarget = z.infer<
 
 /** Signed `decision_binding` claim for an `internal-read-proxy:staff.manage` mint token. */
 export const InternalReadProxyMintDecisionBindingSchema = z.strictObject({
-  action: z.literal('read_proxy_mint'),
+  action: z.literal(INTERNAL_READ_PROXY_MINT_ACTION),
   service: InternalReadProxyKnownServiceSchema,
   ttl_days: InternalReadProxyTtlDaysSchema,
   params_hash: InternalReadProxyMintParamsHashSchema,

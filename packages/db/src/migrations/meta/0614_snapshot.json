@@ -5856,6 +5856,28 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_byok_api_keys_user_provider_created_at": {
+          "name": "IDX_byok_api_keys_user_provider_created_at",
+          "columns": [
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"byok_api_keys\".\"management_source\" = 'user'",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -34655,34 +34677,6 @@
           "isUnique": false,
           "where": "\"organization_service_accounts\".\"deleted_at\" IS NULL",
           "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_organization_service_accounts_org_active_name_user": {
-          "name": "IDX_organization_service_accounts_org_active_name_user",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "kilo_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"organization_service_accounts\".\"status\" = 'active' AND \"organization_service_accounts\".\"deleted_at\" IS NULL",
-          "concurrently": true,
           "method": "btree",
           "with": {}
         }

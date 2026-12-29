@@ -2185,7 +2185,11 @@
         "options": "Opcje"
       },
       "fileDiagnostics": "Diagnostyka pliku",
-      "diagnosticError": "Błąd"
+      "diagnosticError": "Błąd",
+      "loadingFullOutput": "Wyświetlany jest podgląd. Wczytywanie pełnego wyniku…",
+      "fullOutputUnavailable": "Pełny wynik nie jest już dostępny. Wyświetlany jest podgląd.",
+      "fullOutputTooLarge": "Pełny wynik jest zbyt duży, aby go tutaj wyświetlić. Wyświetlany jest podgląd.",
+      "fullOutputFailed": "Nie udało się wczytać pełnego wyniku. Wyświetlany jest podgląd."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."
@@ -2668,6 +2672,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Wynik został obcięty."
+    },
+    "runtimeContinuation": {
+      "title": "Kontynuowano automatycznie",
+      "interrupted": "Poprzednia odpowiedź została przerwana.",
+      "restarted": "Serwer został ponownie uruchomiony, gdy agent pracował.",
+      "output-limit": "Odpowiedź osiągnęła limit tokenów wyjściowych."
     }
   },
   "bootstrap": {
@@ -5356,7 +5366,24 @@
     "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
     "activeBotsCount_few": "+ {{displayCount}} boty",
     "activeBotsCount_many": "+ {{displayCount}} botów",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Wdrażanie funkcji",
+      "description": "Zobacz, które funkcje organizacji są skonfigurowane lub zostały użyte.",
+      "featuresAdopted": "wdrożone funkcje",
+      "progressA11y": "{{percent}}% wdrożonych funkcji",
+      "emptyTitle": "Jeszcze brak danych o wdrażaniu funkcji",
+      "emptyDescription": "Szczegóły wdrażania pojawią się, gdy organizacja skonfiguruje lub zacznie używać funkcji Enterprise.",
+      "notEnabled": "Nie włączono",
+      "notUsed": "Nie użyto",
+      "sourceControlTitle": "Kontrola źródła",
+      "sourceControlDescription": "Połącz GitHub lub GitLab, aby przenieść repozytoria i przepływy pracy programistycznej do Kilo.",
+      "codeReviewerDescription": "Uruchamiaj przeglądy wspierane przez AI dla żądań pull lub żądań scalania.",
+      "securityAgentDescription": "Monitoruj repozytoria pod kątem ustaleń bezpieczeństwa i możliwości naprawy.",
+      "teamWorkflowTitle": "Przepływ pracy zespołu",
+      "teamWorkflowDescription": "Połącz Slack, Discord lub Linear, aby wprowadzić Kilo do przepływu pracy zespołu.",
+      "cloudAgentDescription": "Rozpocznij sesję Cloud Agent na potrzeby prac programistycznych organizacji."
+    }
   },
   "integrations": {
     "title": "Integracje",
@@ -5489,7 +5516,10 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
+      "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia."
     }
   },
   "sessionShare": {

@@ -2691,7 +2691,11 @@
         "options": "اختیارونه"
       },
       "fileDiagnostics": "د فایل تشخیص",
-      "diagnosticError": "تېروتنه"
+      "diagnosticError": "تېروتنه",
+      "loadingFullOutput": "یوه مخکتنه ښودل کېږي. بشپړه پایله بار کېږي…",
+      "fullOutputUnavailable": "بشپړه پایله نوره د لاسرسي وړ نه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputTooLarge": "بشپړه پایله دلته د ښودلو لپاره ډېره لویه ده. یوه مخکتنه ښودل کېږي.",
+      "fullOutputFailed": "بشپړه پایله بار نه شوه. یوه مخکتنه ښودل کېږي."
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "پایله لنډه شوه."
+    },
+    "runtimeContinuation": {
+      "title": "په اتومات ډول دوام شو",
+      "interrupted": "مخکینی ځواب پرې شو.",
+      "restarted": "کله چې ایجینټ کار کاوه، سرور بیا پیل شو.",
+      "output-limit": "ځواب د وتلو ټوکنونو حد ته ورسېد."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "featureAdoption": {
+      "title": "د ځانګړنو منل",
+      "description": "وګورئ کومې د سازمان ځانګړنې تنظیم شوې یا کارول شوې دي.",
+      "featuresAdopted": "منل شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې منل شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د منلو معلومات نشته",
+      "emptyDescription": "د منلو جزئیات هغه وخت ښکاري چې سازمان یوه Enterprise ځانګړنه تنظیم کړي یا کاروي.",
+      "notEnabled": "نه فعال شوی",
+      "notUsed": "نه کارول شوی",
+      "sourceControlTitle": "د سرچینې کنټرول",
+      "sourceControlDescription": "GitHub یا GitLab سره وصل کړئ ترڅو د کوډ زېرمې او د پراختیا کاري بهیرونه Kilo ته راوړئ.",
+      "codeReviewerDescription": "د AI په مرسته د pull request یا merge request بیاکتنې چل کړئ.",
+      "securityAgentDescription": "د کوډ زېرمو څارنه وکړئ ترڅو امنیتي موندنې او د سمون فرصتونه ومومئ.",
+      "teamWorkflowTitle": "د ټیم کاري بهیر",
+      "teamWorkflowDescription": "Slack، Discord یا Linear سره وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
+      "cloudAgentDescription": "د سازمان د پراختیا کار لپاره د Cloud Agent سېشن پیل کړئ."
+    }
   },
   "integrations": {
     "title": "ادغامونه",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "د سرلیک نوم ولیکئ.",
         "authSecretRequired": "ګډ راز ولیکئ.",
         "authSecretTooShort": "لږ تر لږه 16 توري وکاروئ."
-      }
+      },
+      "skipIfRunning": "که پخوانی چل لا هم روان وي، پرېږدئ",
+      "skipIfRunningDescriptionWebhook": "د ویب‌هوک غوښتنې د یو چل په جریان کې تاییدېږي او پرېښودل کېږي.",
+      "skipIfRunningDescriptionScheduled": "مهالویز چلونه تر هغه وخته پرېښودل کېږي چې اوسنی چل پای ته ورسېږي."
     }
   },
   "sessionShare": {

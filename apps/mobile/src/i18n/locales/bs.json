@@ -2745,7 +2745,11 @@
         "options": "Opcije"
       },
       "fileDiagnostics": "Dijagnostika datoteke",
-      "diagnosticError": "Greška"
+      "diagnosticError": "Greška",
+      "loadingFullOutput": "Prikazuje se pregled. Učitava se cijeli izlaz…",
+      "fullOutputUnavailable": "Cijeli izlaz više nije dostupan. Prikazuje se pregled.",
+      "fullOutputTooLarge": "Cijeli izlaz je prevelik za prikaz ovdje. Prikazuje se pregled.",
+      "fullOutputFailed": "Nije moguće učitati cijeli izlaz. Prikazuje se pregled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nije moguće prikazati sadržaj."
@@ -3220,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skraćen."
+    },
+    "runtimeContinuation": {
+      "title": "Automatski nastavljeno",
+      "interrupted": "Prethodni odgovor je prekinut.",
+      "restarted": "Server se ponovo pokrenuo dok je agent radio.",
+      "output-limit": "Odgovor je dostigao ograničenje izlaznih tokena."
     }
   },
   "bootstrap": {
@@ -5260,7 +5270,24 @@
     "activeBots": "Aktivni botovi",
     "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
     "activeBotsCount_few": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botova"
+    "activeBotsCount_other": "+ {{displayCount}} botova",
+    "featureAdoption": {
+      "title": "Usvajanje funkcija",
+      "description": "Pogledajte koje su funkcije organizacije konfigurisane ili korištene.",
+      "featuresAdopted": "usvojene funkcije",
+      "progressA11y": "{{percent}}% usvojenih funkcija",
+      "emptyTitle": "Još nema podataka o usvajanju funkcija",
+      "emptyDescription": "Detalji usvajanja pojavljuju se kada organizacija konfiguriše ili koristi Enterprise funkciju.",
+      "notEnabled": "Nije omogućeno",
+      "notUsed": "Nije korišteno",
+      "sourceControlTitle": "Kontrola izvornog koda",
+      "sourceControlDescription": "Povežite GitHub ili GitLab da biste u Kilo uveli repozitorije i razvojne tokove rada.",
+      "codeReviewerDescription": "Pokrenite preglede uz pomoć AI-a na pull requestovima ili merge requestovima.",
+      "securityAgentDescription": "Nadzirite repozitorije radi sigurnosnih nalaza i mogućnosti otklanjanja.",
+      "teamWorkflowTitle": "Timski tok rada",
+      "teamWorkflowDescription": "Povežite Slack, Discord ili Linear da biste Kilo uveli u tok rada svog tima.",
+      "cloudAgentDescription": "Pokrenite sesiju Cloud Agent za razvojni rad organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5393,7 +5420,10 @@
         "authHeaderRequired": "Unesite naziv zaglavlja.",
         "authSecretRequired": "Unesite dijeljenu tajnu.",
         "authSecretTooShort": "Koristite najmanje 16 znakova."
-      }
+      },
+      "skipIfRunning": "Preskoči ako je prethodno pokretanje još u toku",
+      "skipIfRunningDescriptionWebhook": "Webhook zahtjevi se potvrđuju i preskaču dok je pokretanje u toku.",
+      "skipIfRunningDescriptionScheduled": "Zakazana pokretanja se preskaču dok se trenutno pokretanje ne završi."
     }
   },
   "sessionShare": {

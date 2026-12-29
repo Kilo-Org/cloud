@@ -2691,7 +2691,11 @@
         "options": "اختیارات"
       },
       "fileDiagnostics": "فائل کی تشخیص",
-      "diagnosticError": "خرابی"
+      "diagnosticError": "خرابی",
+      "loadingFullOutput": "پیش نظارہ دکھایا جا رہا ہے۔ مکمل آؤٹ پٹ لوڈ ہو رہا ہے…",
+      "fullOutputUnavailable": "مکمل آؤٹ پٹ اب دستیاب نہیں ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputTooLarge": "مکمل آؤٹ پٹ یہاں دکھانے کے لیے بہت بڑا ہے۔ پیش نظارہ دکھایا جا رہا ہے۔",
+      "fullOutputFailed": "مکمل آؤٹ پٹ لوڈ نہیں ہو سکا۔ پیش نظارہ دکھایا جا رہا ہے۔"
     },
     "messageErrorBoundary": {
       "failedToRender": "مواد دکھایا نہیں جا سکا۔"
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجہ کاٹ دیا گیا۔"
+    },
+    "runtimeContinuation": {
+      "title": "خودکار طور پر جاری رکھا گیا",
+      "interrupted": "پچھلا جواب منقطع ہو گیا تھا۔",
+      "restarted": "ایجنٹ کے کام کرتے ہوئے سرور دوبارہ شروع ہو گیا۔",
+      "output-limit": "جواب آؤٹ پٹ ٹوکن کی حد تک پہنچ گیا۔"
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "featureAdoption": {
+      "title": "فیچر اپنائش",
+      "description": "دیکھیں کون سے تنظیمی فیچرز کنفیگر ہیں یا استعمال ہو چکے ہیں۔",
+      "featuresAdopted": "اپنائے گئے فیچرز",
+      "progressA11y": "{{percent}}% فیچرز اپنائے گئے",
+      "emptyTitle": "ابھی فیچر اپنائش کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "تنظیم کے کسی انٹرپرائز فیچر کو کنفیگر کرنے یا استعمال کرنے کے بعد اپنائش کی تفصیلات ظاہر ہوں گی۔",
+      "notEnabled": "فعال نہیں",
+      "notUsed": "استعمال نہیں ہوا",
+      "sourceControlTitle": "سورس کنٹرول",
+      "sourceControlDescription": "ریپوزٹریز اور ڈیولپمنٹ ورک فلو کو Kilo میں لانے کے لیے GitHub یا GitLab کو جوڑیں۔",
+      "codeReviewerDescription": "پل ریکویسٹ یا مرج ریکویسٹ پر AI کی مدد سے ریویو چلائیں۔",
+      "securityAgentDescription": "سیکیورٹی فائنڈنگز اور تدارک کے مواقع کے لیے ریپوزٹریز کی نگرانی کریں۔",
+      "teamWorkflowTitle": "ٹیم ورک فلو",
+      "teamWorkflowDescription": "Kilo کو اپنی ٹیم کے ورک فلو میں لانے کے لیے Slack، Discord یا Linear کو جوڑیں۔",
+      "cloudAgentDescription": "تنظیم کے ڈیولپمنٹ کام کے لیے Cloud Agent سیشن شروع کریں۔"
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "ہیڈر کا نام درج کریں۔",
         "authSecretRequired": "مشترکہ سیکرٹ درج کریں۔",
         "authSecretTooShort": "کم از کم 16 حروف استعمال کریں۔"
-      }
+      },
+      "skipIfRunning": "اگر پچھلا رن ابھی جاری ہو تو نظر انداز کریں",
+      "skipIfRunningDescriptionWebhook": "رن جاری ہونے کے دوران ویب ہک درخواستوں کی تصدیق کر کے انہیں نظر انداز کر دیا جاتا ہے۔",
+      "skipIfRunningDescriptionScheduled": "موجودہ رن مکمل ہونے تک شیڈول شدہ رنز نظر انداز کیے جاتے ہیں۔"
     }
   },
   "sessionShare": {

@@ -2804,7 +2804,11 @@
         "options": "Options"
       },
       "fileDiagnostics": "File diagnostics",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Showing a preview. Loading the full output…",
+      "fullOutputUnavailable": "The full output is no longer available. Showing a preview.",
+      "fullOutputTooLarge": "The full output is too large to show here. Showing a preview.",
+      "fullOutputFailed": "Couldn’t load the full output. Showing a preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Failed to render content"
@@ -2997,6 +3001,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Result truncated."
+    },
+    "runtimeContinuation": {
+      "title": "Continued automatically",
+      "interrupted": "The previous response was interrupted.",
+      "restarted": "The server restarted while the agent was working.",
+      "output-limit": "The response reached the output token limit."
     },
     "childSessionSheet": {
       "couldNotLoad": "Could not load subagent session",
@@ -5100,6 +5110,23 @@
     "personalTitle": "Personal usage",
     "orgTitle": "Organization usage",
     "entrySubtitle": "Spend, requests, and tokens",
+    "featureAdoption": {
+      "title": "Feature adoption",
+      "description": "See which organization features are configured or have been used.",
+      "featuresAdopted": "features adopted",
+      "progressA11y": "{{percent}}% of features adopted",
+      "emptyTitle": "No feature adoption data yet",
+      "emptyDescription": "Adoption details appear once the organization configures or uses an Enterprise feature.",
+      "notEnabled": "Not enabled",
+      "notUsed": "Not used",
+      "sourceControlTitle": "Source control",
+      "sourceControlDescription": "Connect GitHub or GitLab to bring repositories and development workflows into Kilo.",
+      "codeReviewerDescription": "Run AI assisted reviews on pull requests or merge requests.",
+      "securityAgentDescription": "Monitor repositories for Security Findings and remediation opportunities.",
+      "teamWorkflowTitle": "Team workflow",
+      "teamWorkflowDescription": "Connect Slack, Discord, or Linear to bring Kilo into your team workflow.",
+      "cloudAgentDescription": "Start a Cloud Agent session for organization development work."
+    },
     "rangePicker": "Time range",
     "range90d": "90 days",
     "viewPicker": "Usage view",
@@ -5280,6 +5307,9 @@
       "authSecretCreator": "Use at least 16 characters when the trigger runs as its creator.",
       "autoCommit": "Commit changes when the run finishes",
       "condenseOnComplete": "Condense the context when the run finishes",
+      "skipIfRunning": "Skip if a previous run is still in progress",
+      "skipIfRunningDescriptionWebhook": "Webhook requests are acknowledged and skipped while a run is in progress.",
+      "skipIfRunningDescriptionScheduled": "Scheduled runs are skipped until the current run finishes.",
       "activeTitle": "Trigger active",
       "activeSwitchA11y": "Trigger active: {{name}}",
       "copyLinkA11y": "Copy link for {{name}}",

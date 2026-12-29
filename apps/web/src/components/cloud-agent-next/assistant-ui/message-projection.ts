@@ -22,7 +22,6 @@ import {
 import {
   groupAssistantParts,
   groupConsecutiveAssistantMessages,
-  summarizeAgentWork,
 } from '../shared-transcript-presentation';
 import { getToolActivity } from '../toolCardUtils';
 import { reconcileGroupIdentities, type TranscriptGroupIdentity } from './group-identity';
@@ -368,7 +367,7 @@ export function createCloudMessageProjector(options?: {
       const visible =
         first.info.role === 'assistant' ? getVisibleAssistantParts(sourceParts) : sourceParts;
       const visiblePartIndices = new Map(visible.map((part, index) => [part, index]));
-      const segments = groupAssistantParts(visible, segmentMode);
+      const segments = groupAssistantParts(visible, segmentMode, streaming);
       const segmentIds = reconcileGroupIdentities(
         segments.map(segment => segment.parts.map(part => part.id)),
         (modeChanged ? [] : old?.segments)?.map(segment => ({
@@ -397,14 +396,12 @@ export function createCloudMessageProjector(options?: {
               ? segment.parts.findLast(isPartStreaming)
               : undefined;
           const working = activePart !== undefined;
-          const summary = working ? summarizeAgentWork(segment.parts, true) : segment.summary;
           return {
             ...segment,
             id,
             partIndices,
             scrollAnchorIds: segment.parts.map(part => part.id),
             working,
-            summary,
             activity: activePart
               ? activePart.type === 'tool'
                 ? getToolActivity(activePart)

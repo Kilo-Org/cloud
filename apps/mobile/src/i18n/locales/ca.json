@@ -2745,7 +2745,11 @@
         "options": "Opcions"
       },
       "fileDiagnostics": "Diagnòstics del fitxer",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "S'està mostrant una previsualització. S'està carregant la sortida completa…",
+      "fullOutputUnavailable": "La sortida completa ja no està disponible. S'està mostrant una previsualització.",
+      "fullOutputTooLarge": "La sortida completa és massa gran per mostrar-la aquí. S'està mostrant una previsualització.",
+      "fullOutputFailed": "No s'ha pogut carregar la sortida completa. S'està mostrant una previsualització."
     },
     "messageErrorBoundary": {
       "failedToRender": "No s'ha pogut mostrar el contingut."
@@ -3220,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultat truncat."
+    },
+    "runtimeContinuation": {
+      "title": "S'ha continuat automàticament",
+      "interrupted": "La resposta anterior es va interrompre.",
+      "restarted": "El servidor es va reiniciar mentre l'agent estava treballant.",
+      "output-limit": "La resposta ha arribat al límit de tokens de sortida."
     }
   },
   "bootstrap": {
@@ -5260,7 +5270,24 @@
     "activeBots": "Bots actius",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adopció de funcions",
+      "description": "Consulta quines funcions de l'organització estan configurades o s'han utilitzat.",
+      "featuresAdopted": "funcions adoptades",
+      "progressA11y": "{{percent}}% de funcions adoptades",
+      "emptyTitle": "Encara no hi ha dades d'adopció de funcions",
+      "emptyDescription": "Els detalls d'adopció apareixen quan l'organització configura o utilitza una funció Enterprise.",
+      "notEnabled": "No habilitada",
+      "notUsed": "No utilitzada",
+      "sourceControlTitle": "Control de codi font",
+      "sourceControlDescription": "Connecta GitHub o GitLab per portar repositoris i fluxos de treball de desenvolupament a Kilo.",
+      "codeReviewerDescription": "Executa revisions assistides per IA a les sol·licituds d'extracció o sol·licituds de fusió.",
+      "securityAgentDescription": "Supervisa els repositoris per detectar troballes de seguretat i oportunitats de remediació.",
+      "teamWorkflowTitle": "Flux de treball de l'equip",
+      "teamWorkflowDescription": "Connecta Slack, Discord o Linear per portar Kilo al flux de treball del teu equip.",
+      "cloudAgentDescription": "Inicia una sessió de Cloud Agent per al treball de desenvolupament de l'organització."
+    }
   },
   "integrations": {
     "title": "Integracions",
@@ -5393,7 +5420,10 @@
         "authHeaderRequired": "Introdueix el nom de la capçalera.",
         "authSecretRequired": "Introdueix el secret compartit.",
         "authSecretTooShort": "Utilitza almenys 16 caràcters."
-      }
+      },
+      "skipIfRunning": "Omet si una execució anterior encara està en curs",
+      "skipIfRunningDescriptionWebhook": "Les sol·licituds de ganxo web es confirmen i s'ometen mentre una execució està en curs.",
+      "skipIfRunningDescriptionScheduled": "Les execucions programades s'ometen fins que finalitzi l'execució actual."
     }
   },
   "sessionShare": {

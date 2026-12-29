@@ -2185,7 +2185,11 @@
         "options": "Варіанти"
       },
       "fileDiagnostics": "Діагностика файлу",
-      "diagnosticError": "Помилка"
+      "diagnosticError": "Помилка",
+      "loadingFullOutput": "Показано попередній перегляд. Завантажуємо повний вивід…",
+      "fullOutputUnavailable": "Повний вивід більше недоступний. Показано попередній перегляд.",
+      "fullOutputTooLarge": "Повний вивід завеликий для показу тут. Показано попередній перегляд.",
+      "fullOutputFailed": "Не вдалося завантажити повний вивід. Показано попередній перегляд."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не вдалося відобразити вміст."
@@ -2668,6 +2672,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрізано."
+    },
+    "runtimeContinuation": {
+      "title": "Продовжено автоматично",
+      "interrupted": "Попередню відповідь було перервано.",
+      "restarted": "Сервер перезапустився, поки агент працював.",
+      "output-limit": "Відповідь досягла ліміту токенів виводу."
     }
   },
   "bootstrap": {
@@ -5356,7 +5366,24 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боти",
     "activeBotsCount_many": "+ {{displayCount}} ботів",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "featureAdoption": {
+      "title": "Використання функцій",
+      "description": "Перегляньте, які функції організації налаштовано або вже використано.",
+      "featuresAdopted": "функцій використано",
+      "progressA11y": "{{percent}}% функцій використано",
+      "emptyTitle": "Даних про використання функцій ще немає",
+      "emptyDescription": "Деталі використання з’являться, коли організація налаштує або почне використовувати функцію Enterprise.",
+      "notEnabled": "Не ввімкнено",
+      "notUsed": "Не використовується",
+      "sourceControlTitle": "Контроль версій",
+      "sourceControlDescription": "Підключіть GitHub або GitLab, щоб додати репозиторії та робочі процеси розробки до Kilo.",
+      "codeReviewerDescription": "Запускайте перевірки з допомогою ШІ для pull request або merge request.",
+      "securityAgentDescription": "Відстежуйте репозиторії на предмет Security Findings і можливостей виправлення.",
+      "teamWorkflowTitle": "Робочий процес команди",
+      "teamWorkflowDescription": "Підключіть Slack, Discord або Linear, щоб додати Kilo до робочого процесу команди.",
+      "cloudAgentDescription": "Запустіть сеанс Cloud Agent для завдань розробки організації."
+    }
   },
   "integrations": {
     "title": "Інтеграції",
@@ -5489,7 +5516,10 @@
         "authHeaderRequired": "Введіть назву заголовка.",
         "authSecretRequired": "Введіть спільний секрет.",
         "authSecretTooShort": "Використовуйте щонайменше 16 символів."
-      }
+      },
+      "skipIfRunning": "Пропускати, якщо попередній запуск ще виконується",
+      "skipIfRunningDescriptionWebhook": "Запити вебхука підтверджуються й пропускаються, поки виконується запуск.",
+      "skipIfRunningDescriptionScheduled": "Запуски за розкладом пропускаються, доки поточний запуск не завершиться."
     }
   },
   "sessionShare": {

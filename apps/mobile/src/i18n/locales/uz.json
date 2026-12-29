@@ -2691,7 +2691,11 @@
         "options": "Variantlar"
       },
       "fileDiagnostics": "Fayl diagnostikasi",
-      "diagnosticError": "Xato"
+      "diagnosticError": "Xato",
+      "loadingFullOutput": "Oldindan ko'rish ko'rsatilmoqda. To'liq chiqish yuklanmoqda…",
+      "fullOutputUnavailable": "To'liq chiqish endi mavjud emas. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputTooLarge": "To'liq chiqish bu yerda ko'rsatish uchun juda katta. Oldindan ko'rish ko'rsatilmoqda.",
+      "fullOutputFailed": "To'liq chiqishni yuklab bo'lmadi. Oldindan ko'rish ko'rsatilmoqda."
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Natija qisqartirildi."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davom ettirildi",
+      "interrupted": "Oldingi javob to'xtatildi.",
+      "restarted": "Agent ishlayotgan paytda server qayta ishga tushdi.",
+      "output-limit": "Javob chiqish tokenlari chegarasiga yetdi."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "featureAdoption": {
+      "title": "Funksiyalarning qo'llanishi",
+      "description": "Tashkilot funksiyalaridan qaysilari sozlangan yoki foydalanilganini ko'ring.",
+      "featuresAdopted": "qo'llangan funksiyalar",
+      "progressA11y": "{{percent}}% funksiyalar qo'llangan",
+      "emptyTitle": "Hozircha funksiyalarning qo'llanishi bo'yicha ma'lumot yo'q",
+      "emptyDescription": "Tashkilot Enterprise funksiyasini sozlagan yoki ishlatganida qo'llanish tafsilotlari paydo bo'ladi.",
+      "notEnabled": "Yoqilmagan",
+      "notUsed": "Ishlatilmagan",
+      "sourceControlTitle": "Manba nazorati",
+      "sourceControlDescription": "Repozitoriylar va ishlab chiqish ish oqimlarini Kilo'ga olib kirish uchun GitHub yoki GitLab'ni ulang.",
+      "codeReviewerDescription": "Pull request yoki merge requestlarda AI yordamidagi ko'rib chiqishlarni ishga tushiring.",
+      "securityAgentDescription": "Repozitoriylarni Xavfsizlik topilmalari va bartaraf etish imkoniyatlari uchun kuzatib boring.",
+      "teamWorkflowTitle": "Jamoa ish oqimi",
+      "teamWorkflowDescription": "Kilo'ni jamoa ish oqimingizga olib kirish uchun Slack, Discord yoki Linear'ni ulang.",
+      "cloudAgentDescription": "Tashkilot ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "skipIfRunning": "Oldingi ishga tushirish hali davom etayotgan boʻlsa, oʻtkazib yuborish",
+      "skipIfRunningDescriptionWebhook": "Ishga tushirish davom etayotganda vebhook soʻrovlari qabul qilinadi va oʻtkazib yuboriladi.",
+      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi."
     }
   },
   "sessionShare": {

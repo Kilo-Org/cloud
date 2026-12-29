@@ -4,10 +4,22 @@ import { createRequire } from 'node:module';
 import { useAuiState } from '@assistant-ui/react';
 import { CloudChatRuntimeProvider } from './CloudChatRuntimeProvider';
 import { fixtureAssistant, fixtureText } from './__fixtures__/transcript';
+import type * as AssistantUi from '@assistant-ui/react';
 import type * as MessageProjection from './message-projection';
 import type { CloudProjectionInput } from './presentation-types';
 
 const mockProject = jest.fn();
+const mockUseExternalStoreRuntime = jest.fn();
+jest.mock('@assistant-ui/react', () => {
+  const actual = jest.requireActual<typeof AssistantUi>('@assistant-ui/react');
+  return {
+    ...actual,
+    useExternalStoreRuntime: (options: Parameters<typeof actual.useExternalStoreRuntime>[0]) => {
+      mockUseExternalStoreRuntime(options);
+      return actual.useExternalStoreRuntime(options);
+    },
+  };
+});
 jest.mock('./message-projection', () => {
   const actual = jest.requireActual<typeof MessageProjection>('./message-projection');
   return {
@@ -55,6 +67,13 @@ function installDom() {
     container,
     cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
   };
+}
+
+function runtimeMessages() {
+  const lastCall = mockUseExternalStoreRuntime.mock.calls.at(-1);
+  if (!lastCall) throw new Error('CloudChatRuntimeProvider did not construct a runtime');
+  const options = lastCall[0] as { messages: readonly unknown[] };
+  return options.messages;
 }
 
 function TranscriptProbe() {
@@ -111,6 +130,58 @@ it('pauses hidden projection, keeps other children live, and catches up when act
     await render(true, 'latest', 'chat');
     expect(mockProject).toHaveBeenCalledTimes(1);
     expect(dom.container.querySelector('#transcript')?.textContent).toBe('latest');
+  } finally {
+    await act(async () => root.unmount());
+    dom.cleanup();
+  }
+});
+
+it('reuses the messages array and constructs one runtime when projected rows are unchanged', async () => {
+  const dom = installDom();
+  const root = createRoot(dom.container);
+  const onNew = async () => {};
+  const state = {
+    isLoading: false,
+    isRunning: true,
+    isReadOnly: false,
+    isSendDisabled: false,
+    canInterrupt: true,
+  };
+  const message = fixtureAssistant('message', [fixtureText('part', 'stable')]);
+  const render = async (source: ReturnType<typeof fixtureAssistant>) => {
+    mockProject.mockClear();
+    mockUseExternalStoreRuntime.mockClear();
+    await act(async () =>
+      root.render(
+        createElement(CloudChatRuntimeProvider, {
+          projection: { messages: [source], isStreaming: true },
+          state,
+          onNew,
+          children: createElement(TranscriptProbe),
+        })
+      )
+    );
+  };
+  try {
+    await render(message);
+    expect(mockProject).toHaveBeenCalledTimes(1);
+    expect(mockUseExternalStoreRuntime).toHaveBeenCalledTimes(1);
+    const firstMessages = runtimeMessages();
+
+    // A fresh projection container with the same cached row must keep both the
+    // committed messages array identity and a single runtime construction.
+    await render(message);
+    expect(mockProject).toHaveBeenCalledTimes(1);
+    expect(mockUseExternalStoreRuntime).toHaveBeenCalledTimes(1);
+    expect(runtimeMessages()).toBe(firstMessages);
+    expect(dom.container.querySelector('#transcript')?.textContent).toBe('stable');
+
+    const updated = fixtureAssistant('message', [fixtureText('part', 'updated')]);
+    await render(updated);
+    expect(mockProject).toHaveBeenCalledTimes(1);
+    expect(mockUseExternalStoreRuntime).toHaveBeenCalledTimes(1);
+    expect(runtimeMessages()).not.toBe(firstMessages);
+    expect(dom.container.querySelector('#transcript')?.textContent).toBe('updated');
   } finally {
     await act(async () => root.unmount());
     dom.cleanup();

@@ -2157,7 +2157,11 @@
         "options": "Opciones"
       },
       "fileDiagnostics": "Diagnóstico de archivos",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Mostrando una vista previa. Cargando la salida completa…",
+      "fullOutputUnavailable": "La salida completa ya no está disponible. Mostrando una vista previa.",
+      "fullOutputTooLarge": "La salida completa es demasiado grande para mostrarla aquí. Mostrando una vista previa.",
+      "fullOutputFailed": "No se pudo cargar la salida completa. Mostrando una vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "No se pudo mostrar el contenido."
@@ -2632,6 +2636,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuado automáticamente",
+      "interrupted": "La respuesta anterior se interrumpió.",
+      "restarted": "El servidor se reinició mientras el agente estaba trabajando.",
+      "output-limit": "La respuesta alcanzó el límite de tokens de salida."
     }
   },
   "bootstrap": {
@@ -5260,7 +5270,24 @@
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
     "activeBotsCount_many": "+ {{displayCount}} bots activos",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funciones",
+      "description": "Consulta qué funciones de la organización están configuradas o se han usado.",
+      "featuresAdopted": "funciones adoptadas",
+      "progressA11y": "{{percent}} % de funciones adoptadas",
+      "emptyTitle": "Aún no hay datos de adopción de funciones",
+      "emptyDescription": "Los detalles de adopción aparecen cuando la organización configura o usa una función Enterprise.",
+      "notEnabled": "No habilitada",
+      "notUsed": "No usada",
+      "sourceControlTitle": "Control de código fuente",
+      "sourceControlDescription": "Conecta GitHub o GitLab para incorporar repositorios y flujos de trabajo de desarrollo a Kilo.",
+      "codeReviewerDescription": "Ejecuta revisiones asistidas por IA en solicitudes de extracción o de fusión.",
+      "securityAgentDescription": "Supervisa repositorios en busca de hallazgos de seguridad y oportunidades de remediación.",
+      "teamWorkflowTitle": "Flujo de trabajo del equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord o Linear para integrar Kilo en el flujo de trabajo de tu equipo.",
+      "cloudAgentDescription": "Inicia una sesión de Cloud Agent para tareas de desarrollo de la organización."
+    }
   },
   "integrations": {
     "title": "Integraciones",
@@ -5393,7 +5420,10 @@
         "authHeaderRequired": "Introduce el nombre de la cabecera.",
         "authSecretRequired": "Introduce el secreto compartido.",
         "authSecretTooShort": "Usa al menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir si una ejecución anterior sigue en curso",
+      "skipIfRunningDescriptionWebhook": "Las solicitudes de webhook se confirman y se omiten mientras hay una ejecución en curso.",
+      "skipIfRunningDescriptionScheduled": "Las ejecuciones programadas se omiten hasta que finalice la ejecución actual."
     }
   },
   "sessionShare": {

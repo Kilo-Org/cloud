@@ -209,6 +209,7 @@ export async function autoRoutingPolicyForMember(
 export type ClassifierBlock =
   | { reason: 'inference_region' }
   | { reason: 'openrouter_disabled' }
+  | { reason: 'classifier_unavailable'; model: string }
   | { reason: 'model_access'; model: string };
 
 /**
@@ -230,7 +231,12 @@ export async function getOrganizationClassifierBlock(
   const { allowed, conclusive } = await evaluateClassifiers(input);
   if (!allowed || Object.hasOwn(allowed, classifier.model)) return null;
   if (!conclusive) throw new Error('Classifier catalog unavailable');
-  return { reason: 'model_access', model: classifier.model };
+  // The policies only cover listed models, so one that OpenRouter dropped is missing as well.
+  const listed = await getOpenRouterSystemOneModelIdsFromDatabase();
+  return {
+    reason: listed.has(classifier.model) ? 'model_access' : 'classifier_unavailable',
+    model: classifier.model,
+  };
 }
 
 async function regionalClassifierBlock(

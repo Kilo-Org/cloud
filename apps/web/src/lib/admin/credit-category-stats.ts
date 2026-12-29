@@ -1,6 +1,11 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import type { GuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
+import {
+  toGuiCreditCategory,
+  type GuiCreditCategory,
+  type GuiCreditCategoryStatistics,
+  type PromoCreditCategoryConfig,
+} from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { sql, eq, isNull } from 'drizzle-orm';
 
 // Virtual category sentinel for paid credits (credit_transactions.credit_category IS NULL).
@@ -25,6 +30,33 @@ export type CreditCategoryAggregateStats = {
   last_used_at: string | null;
   blocked_user_count: number;
 };
+
+export function toGuiCreditCategoryStatistics(
+  stats: CreditCategoryAggregateStats,
+  config: PromoCreditCategoryConfig | undefined
+): GuiCreditCategoryStatistics {
+  // Shared sentinel for paid credits (credit_transactions.credit_category IS NULL), which
+  // have no promo category config.
+  const credit_category = stats.credit_category ?? PAID_CREDIT_CATEGORY_KEY;
+
+  return {
+    customer_requirement_name: undefined,
+    organization_requirement_name: undefined,
+    ...(stats.credit_category === null
+      ? PAID_CREDIT_CATEGORY_METADATA
+      : config && toGuiCreditCategory(config)),
+    credit_category,
+    user_count: stats.user_count,
+    credit_count: stats.credit_count,
+    total_dollars: stats.total_dollars,
+    user_count_last_week: stats.user_count_last_week,
+    credit_count_last_week: stats.credit_count_last_week,
+    total_dollars_last_week: stats.total_dollars_last_week,
+    first_used_at: stats.first_used_at ? new Date(stats.first_used_at) : null,
+    last_used_at: stats.last_used_at ? new Date(stats.last_used_at) : null,
+    blocked_user_count: stats.blocked_user_count,
+  };
+}
 
 export const CREDIT_CATEGORY_STATS_CACHE_TTL_MS = 60_000;
 export const CREDIT_CATEGORY_STATS_CACHE_MAX_ENTRIES = 100;
@@ -86,7 +118,7 @@ async function queryCreditCategoryStats(
 
 export async function getCachedCreditCategoryStats(
   key: string | null,
-  loader: () => Promise<CreditCategoryAggregateStats[]> = () => queryCreditCategoryStats(key)
+  loader?: () => Promise<CreditCategoryAggregateStats[]>
 ): Promise<CreditCategoryAggregateStats[]> {
   const cacheKey = cacheKeyFor(key);
   const now = Date.now();
@@ -107,9 +139,23 @@ export async function getCachedCreditCategoryStats(
     return pending.promise;
   }
 
+  // Reuse a fresh all-categories entry for default keyed reads instead of paying for a
+  // second aggregation query. Custom loaders keep their existing keyed-cache semantics.
+  if (loader === undefined && key !== null) {
+    const allCached = cache.get(ALL_CATEGORIES_CACHE_KEY);
+    if (allCached) {
+      if (allCached.expiresAt > now) {
+        const targetCategory = key === PAID_CREDIT_CATEGORY_KEY ? null : key;
+        return allCached.value.filter(stats => stats.credit_category === targetCategory);
+      }
+      cache.delete(ALL_CATEGORIES_CACHE_KEY);
+    }
+  }
+
+  const resolvedLoader = loader ?? (() => queryCreditCategoryStats(key));
   const startGeneration = cacheGeneration;
   const promise = Promise.resolve()
-    .then(loader)
+    .then(resolvedLoader)
     .then(value => {
       if (startGeneration === cacheGeneration) {
         cache.delete(cacheKey);

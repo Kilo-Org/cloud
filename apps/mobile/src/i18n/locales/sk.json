@@ -2799,7 +2799,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika súboru",
-      "diagnosticError": "Chyba"
+      "diagnosticError": "Chyba",
+      "loadingFullOutput": "Zobrazuje sa náhľad. Načítava sa celý výstup…",
+      "fullOutputUnavailable": "Celý výstup už nie je dostupný. Zobrazuje sa náhľad.",
+      "fullOutputTooLarge": "Celý výstup je príliš veľký, aby sa tu zobrazil. Zobrazuje sa náhľad.",
+      "fullOutputFailed": "Celý výstup sa nepodarilo načítať. Zobrazuje sa náhľad."
     },
     "messageErrorBoundary": {
       "failedToRender": "Obsah sa nepodarilo zobraziť."
@@ -3282,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Výsledok bol skrátený."
+    },
+    "runtimeContinuation": {
+      "title": "Automatické pokračovanie",
+      "interrupted": "Predchádzajúca odpoveď bola prerušená.",
+      "restarted": "Server sa reštartoval počas práce agenta.",
+      "output-limit": "Odpoveď dosiahla limit výstupných tokenov."
     }
   },
   "bootstrap": {
@@ -5356,7 +5366,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
     "activeBotsCount_many": "+ {{displayCount}} robota",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Osvojenie funkcií",
+      "description": "Zistite, ktoré funkcie organizácie sú nakonfigurované alebo sa používali.",
+      "featuresAdopted": "osvojené funkcie",
+      "progressA11y": "{{percent}} % osvojených funkcií",
+      "emptyTitle": "Zatiaľ žiadne údaje o osvojení funkcií",
+      "emptyDescription": "Podrobnosti o osvojení sa zobrazia, keď organizácia nakonfiguruje alebo použije funkciu Enterprise.",
+      "notEnabled": "Nie je povolené",
+      "notUsed": "Nepoužíva sa",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Pripojte GitHub alebo GitLab, čím do Kilo vnesiete repozitáre a vývojové postupy.",
+      "codeReviewerDescription": "Spúšťajte recenzie s podporou AI na pull requestoch alebo merge requestoch.",
+      "securityAgentDescription": "Monitorujte repozitáre z hľadiska bezpečnostných nálezov a príležitostí na nápravu.",
+      "teamWorkflowTitle": "Tímový pracovný postup",
+      "teamWorkflowDescription": "Pripojte Slack, Discord alebo Linear, aby ste Kilo vniesli do pracovného postupu tímu.",
+      "cloudAgentDescription": "Spustite reláciu Cloud Agent pre vývojovú prácu organizácie."
+    }
   },
   "integrations": {
     "title": "Integrácie",
@@ -5489,7 +5516,10 @@
         "authHeaderRequired": "Zadajte názov hlavičky.",
         "authSecretRequired": "Zadajte zdieľané tajomstvo.",
         "authSecretTooShort": "Použite aspoň 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
+      "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
     }
   },
   "sessionShare": {

@@ -2907,7 +2907,11 @@
         "options": "Opsiynau"
       },
       "fileDiagnostics": "Diagnosteg ffeil",
-      "diagnosticError": "Gwall"
+      "diagnosticError": "Gwall",
+      "loadingFullOutput": "Yn dangos rhagolwg. Yn llwytho'r allbwn llawn…",
+      "fullOutputUnavailable": "Nid yw'r allbwn llawn ar gael mwyach. Yn dangos rhagolwg.",
+      "fullOutputTooLarge": "Mae'r allbwn llawn yn rhy fawr i'w ddangos yma. Yn dangos rhagolwg.",
+      "fullOutputFailed": "Methu llwytho'r allbwn llawn. Yn dangos rhagolwg."
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."
@@ -3406,6 +3410,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Canlyniad wedi'i dorri."
+    },
+    "runtimeContinuation": {
+      "title": "Parhawyd yn awtomatig",
+      "interrupted": "Cafodd yr ymateb blaenorol ei dorri.",
+      "restarted": "Ailgychwynnodd y gweinydd tra oedd yr asiant yn gweithio.",
+      "output-limit": "Cyrhaeddodd yr ymateb y terfyn tocynnau allbwn."
     }
   },
   "bootstrap": {
@@ -5548,7 +5558,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "featureAdoption": {
+      "title": "Mabwysiadu nodweddion",
+      "description": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
+      "featuresAdopted": "nodweddion wedi'u mabwysiadu",
+      "progressA11y": "{{percent}}% o nodweddion wedi'u mabwysiadu",
+      "emptyTitle": "Dim data mabwysiadu nodweddion eto",
+      "emptyDescription": "Bydd manylion mabwysiadu yn ymddangos unwaith y bydd y sefydliad yn ffurfweddu neu'n defnyddio nodwedd Enterprise.",
+      "notEnabled": "Heb ei alluogi",
+      "notUsed": "Heb ei defnyddio",
+      "sourceControlTitle": "Rheoli ffynonellau",
+      "sourceControlDescription": "Cysylltwch GitHub neu GitLab i ddod ag ystorfeydd a llifau gwaith datblygu i Kilo.",
+      "codeReviewerDescription": "Cynnal adolygiadau â chymorth AI ar geisiadau tynnu neu geisiadau uno.",
+      "securityAgentDescription": "Monitro ystorfeydd am Ganfyddiadau Diogelwch a chyfleoedd i unioni.",
+      "teamWorkflowTitle": "Llif gwaith tîm",
+      "teamWorkflowDescription": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i'ch llif gwaith tîm.",
+      "cloudAgentDescription": "Dechreuwch sesiwn Asiant Cloud ar gyfer gwaith datblygu'r sefydliad."
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",
@@ -5681,7 +5708,10 @@
         "authHeaderRequired": "Rhowch enw’r pennawd.",
         "authSecretRequired": "Rhowch y gyfrinach a rennir.",
         "authSecretTooShort": "Defnyddiwch o leiaf 16 nod."
-      }
+      },
+      "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
+      "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
     }
   },
   "sessionShare": {

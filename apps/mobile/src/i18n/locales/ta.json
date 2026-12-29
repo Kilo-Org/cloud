@@ -2691,7 +2691,11 @@
         "options": "விருப்பங்கள்"
       },
       "fileDiagnostics": "கோப்பு நோயறிதல்",
-      "diagnosticError": "பிழை"
+      "diagnosticError": "பிழை",
+      "loadingFullOutput": "முன்னோட்டம் காட்டப்படுகிறது. முழு வெளியீடு ஏற்றப்படுகிறது…",
+      "fullOutputUnavailable": "முழு வெளியீடு இனி கிடைக்கவில்லை. முன்னோட்டம் காட்டப்படுகிறது.",
+      "fullOutputTooLarge": "இங்கே காட்ட முழு வெளியீடு மிகப் பெரியது. முன்னோட்டம் காட்டப்படுகிறது.",
+      "fullOutputFailed": "முழு வெளியீட்டை ஏற்ற முடியவில்லை. முன்னோட்டம் காட்டப்படுகிறது."
     },
     "messageErrorBoundary": {
       "failedToRender": "உள்ளடக்கத்தைக் காட்ட முடியவில்லை."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "முடிவு துண்டிக்கப்பட்டது."
+    },
+    "runtimeContinuation": {
+      "title": "தானாகத் தொடரப்பட்டது",
+      "interrupted": "முந்தைய பதில் குறுக்கிடப்பட்டது.",
+      "restarted": "முகவர் பணியாற்றிக்கொண்டிருந்தபோது சேவையகம் மறுதொடக்கம் செய்யப்பட்டது.",
+      "output-limit": "பதில் வெளியீட்டு டோக்கன் வரம்பை எட்டியது."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "செயலில் உள்ள பயனர்கள்",
     "activeBots": "செயலில் உள்ள போட்கள்",
     "activeBotsCount_one": "+ {{displayCount}} போட்",
-    "activeBotsCount_other": "+ {{displayCount}} போட்கள்"
+    "activeBotsCount_other": "+ {{displayCount}} போட்கள்",
+    "featureAdoption": {
+      "title": "அம்ச ஏற்பு",
+      "description": "நிறுவனத்தின் எந்த அம்சங்கள் கட்டமைக்கப்பட்டுள்ளன அல்லது பயன்படுத்தப்பட்டுள்ளன என்பதைப் பார்க்கவும்.",
+      "featuresAdopted": "ஏற்கப்பட்ட அம்சங்கள்",
+      "progressA11y": "அம்சங்களில் {{percent}}% ஏற்கப்பட்டுள்ளன",
+      "emptyTitle": "அம்ச ஏற்புத் தரவு இன்னும் இல்லை",
+      "emptyDescription": "நிறுவனம் ஒரு எண்டர்பிரைஸ் அம்சத்தைக் கட்டமைத்தாலோ பயன்படுத்தினாலோ ஏற்பு விவரங்கள் தோன்றும்.",
+      "notEnabled": "இயக்கப்படவில்லை",
+      "notUsed": "பயன்படுத்தப்படவில்லை",
+      "sourceControlTitle": "மூலக் கட்டுப்பாடு",
+      "sourceControlDescription": "களஞ்சியங்களையும் மேம்பாட்டுப் பணிப்பாய்வுகளையும் Kilo-வுக்குள் கொண்டுவர GitHub அல்லது GitLab-ஐ இணைக்கவும்.",
+      "codeReviewerDescription": "இழு கோரிக்கைகள் அல்லது இணைப்புக் கோரிக்கைகளில் AI உதவியுடன் மதிப்பாய்வுகளை இயக்கவும்.",
+      "securityAgentDescription": "பாதுகாப்புக் கண்டுபிடிப்புகள் மற்றும் தீர்வு வாய்ப்புகளுக்காகக் களஞ்சியங்களைக் கண்காணிக்கவும்.",
+      "teamWorkflowTitle": "குழுப் பணிப்பாய்வு",
+      "teamWorkflowDescription": "Kilo-வை உங்கள் குழுப் பணிப்பாய்வுக்குள் கொண்டுவர Slack, Discord அல்லது Linear-ஐ இணைக்கவும்.",
+      "cloudAgentDescription": "நிறுவன மேம்பாட்டுப் பணிகளுக்காக Cloud Agent அமர்வைத் தொடங்கவும்."
+    }
   },
   "integrations": {
     "title": "ஒருங்கிணைப்புகள்",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "தலைப்பின் பெயரை உள்ளிடவும்.",
         "authSecretRequired": "பகிரப்பட்ட ரகசியத்தை உள்ளிடவும்.",
         "authSecretTooShort": "குறைந்தது 16 எழுத்துகளைப் பயன்படுத்தவும்."
-      }
+      },
+      "skipIfRunning": "முந்தைய இயக்கம் இன்னும் நடந்துகொண்டிருந்தால் தவிர்க்கவும்",
+      "skipIfRunningDescriptionWebhook": "இயக்கம் நடந்துகொண்டிருக்கும்போது வெப்ஹூக் கோரிக்கைகள் ஏற்கப்பட்டு தவிர்க்கப்படும்.",
+      "skipIfRunningDescriptionScheduled": "தற்போதைய இயக்கம் முடியும் வரை அட்டவணை இயக்கங்கள் தவிர்க்கப்படும்."
     }
   },
   "sessionShare": {

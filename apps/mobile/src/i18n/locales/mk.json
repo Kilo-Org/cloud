@@ -2691,7 +2691,11 @@
         "options": "Опции"
       },
       "fileDiagnostics": "Дијагностика на датотеката",
-      "diagnosticError": "Грешка"
+      "diagnosticError": "Грешка",
+      "loadingFullOutput": "Се прикажува преглед. Се вчитува целосниот излез…",
+      "fullOutputUnavailable": "Целосниот излез повеќе не е достапен. Се прикажува преглед.",
+      "fullOutputTooLarge": "Целосниот излез е премногу голем за да се прикаже тука. Се прикажува преглед.",
+      "fullOutputFailed": "Не успеа вчитувањето на целосниот излез. Се прикажува преглед."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успеа прикажувањето на содржината."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатот е скратен."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматски продолжено",
+      "interrupted": "Претходниот одговор беше прекинат.",
+      "restarted": "Серверот се рестартираше додека агентот работеше.",
+      "output-limit": "Одговорот го достигна ограничувањето на излезните токени."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Активни корисници",
     "activeBots": "Активни ботови",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботови"
+    "activeBotsCount_other": "+ {{displayCount}} ботови",
+    "featureAdoption": {
+      "title": "Усвојување на функции",
+      "description": "Видете кои функции на организацијата се конфигурирани или се користени.",
+      "featuresAdopted": "усвоени функции",
+      "progressA11y": "{{percent}}% од функциите се усвоени",
+      "emptyTitle": "Сè уште нема податоци за усвојување на функции",
+      "emptyDescription": "Деталите за усвојување се појавуваат откако организацијата ќе конфигурира или користи Enterprise функција.",
+      "notEnabled": "Не е овозможено",
+      "notUsed": "Не се користи",
+      "sourceControlTitle": "Контрола на изворниот код",
+      "sourceControlDescription": "Поврзете GitHub или GitLab за да внесете репозитории и развојни работни текови во Kilo.",
+      "codeReviewerDescription": "Извршувајте прегледи поддржани од вештачка интелигенција на барања за повлекување или барања за спојување.",
+      "securityAgentDescription": "Надгледувајте ги репозиториите за безбедносни наоди и можности за санирање.",
+      "teamWorkflowTitle": "Тимски работен тек",
+      "teamWorkflowDescription": "Поврзете Slack, Discord или Linear за да го внесете Kilo во работниот тек на вашиот тим.",
+      "cloudAgentDescription": "Започнете сесија на Cloud Agent за развојна работа на организацијата."
+    }
   },
   "integrations": {
     "title": "Интеграции",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Внесете име на заглавјето.",
         "authSecretRequired": "Внесете ја заедничката тајна.",
         "authSecretTooShort": "Користете најмалку 16 знаци."
-      }
+      },
+      "skipIfRunning": "Прескокни ако претходното извршување е сè уште во тек",
+      "skipIfRunningDescriptionWebhook": "Барањата на вебхук се потврдуваат и прескокнуваат додека извршувањето е во тек.",
+      "skipIfRunningDescriptionScheduled": "Закажаните извршувања се прескокнуваат додека не заврши тековното извршување."
     }
   },
   "sessionShare": {

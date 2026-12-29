@@ -714,17 +714,19 @@ async function runMain(http, report) {
   const access = report.access.suites.complete && report.access.checks.complete;
   appendFileSync(process.env.GITHUB_OUTPUT, `sample=${JSON.stringify({ sample, access })}\n`);
   report.closures = [];
-  for (const size of [31, 61, 141, 301])
+  for (const size of [141, 301])
     report.closures.push(await closure(http, chain.slice(0, size), found, true));
   report.closuresWithMovedTip = report.closures.filter(row => row.tipMoved).length;
   report.closuresWithActiveChanges = report.closures.filter(row => row.activeChanges > 0).length;
   report.cancellations = {};
   await measure(report.cancellations, () => cancellations(http, report, found));
   report.exact = [];
-  for (const back of [20, 60, 140, 300])
+  for (const back of [20, 60, 140])
     await integrated(http, report.exact, back, chain, ordinary, true);
   report.latest = [];
-  for (const back of [20, 60]) await integrated(http, report.latest, back, chain, ordinary, false);
+  for (const back of [20, 60, 140])
+    await integrated(http, report.latest, back, chain, ordinary, false);
+  await integrated(http, report.exact, 300, chain, ordinary, true);
 }
 
 export function assess(report) {

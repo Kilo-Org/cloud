@@ -2691,7 +2691,11 @@
         "options": "ବିକଳ୍ପ"
       },
       "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
-      "diagnosticError": "ତ୍ରୁଟି"
+      "diagnosticError": "ତ୍ରୁଟି",
+      "loadingFullOutput": "ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି। ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହେଉଛି…",
+      "fullOutputUnavailable": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଆଉ ଉପଲବ୍ଧ ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputTooLarge": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଏଠାରେ ଦେଖାଇବା ପାଇଁ ବହୁତ ବଡ଼। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputFailed": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ଫଳାଫଳ ଛୋଟ କରାଯାଇଛି।"
+    },
+    "runtimeContinuation": {
+      "title": "ସ୍ୱୟଂଚାଳିତ ଭାବରେ ଜାରି ରଖାଗଲା",
+      "interrupted": "ପୂର୍ବ ପ୍ରତିକ୍ରିୟା ବାଧାପ୍ରାପ୍ତ ହୋଇଥିଲା।",
+      "restarted": "ଏଜେଣ୍ଟ କାମ କରୁଥିବା ସମୟରେ ସର୍ଭର ପୁନଃ ଆରମ୍ଭ ହୋଇଥିଲା।",
+      "output-limit": "ପ୍ରତିକ୍ରିୟା ଆଉଟପୁଟ୍ ଟୋକେନ୍ ସୀମାରେ ପହଞ୍ଚିଗଲା।"
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
     "activeBots": "ସକ୍ରିୟ ବଟ୍",
     "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
-    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍"
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍",
+    "featureAdoption": {
+      "title": "ଫିଚର୍ ଗ୍ରହଣ",
+      "description": "କେଉଁ ସଂସ୍ଥା ଫିଚର୍ଗୁଡ଼ିକ ବିନ୍ୟାସିତ ହୋଇଛି କିମ୍ବା ବ୍ୟବହୃତ ହୋଇଛି ଦେଖନ୍ତୁ।",
+      "featuresAdopted": "ଫିଚର୍ ଗ୍ରହଣ",
+      "progressA11y": "{{percent}}% ଫିଚର୍ ଗ୍ରହଣ ହୋଇଛି",
+      "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଫିଚର୍ ଗ୍ରହଣ ତଥ୍ୟ ନାହିଁ",
+      "emptyDescription": "ସଂସ୍ଥା ଏକ ଏଣ୍ଟରପ୍ରାଇଜ୍ ଫିଚର୍ ବିନ୍ୟାସ କିମ୍ବା ବ୍ୟବହାର କଲେ ଗ୍ରହଣ ବିବରଣୀ ଦେଖାଯିବ।",
+      "notEnabled": "ସକ୍ଷମ ନାହିଁ",
+      "notUsed": "ବ୍ୟବହୃତ ନାହିଁ",
+      "sourceControlTitle": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍",
+      "sourceControlDescription": "ରେପୋଜିଟୋରୀ ଓ ବିକାଶ ୱାର୍କଫ୍ଲୋକୁ Kilo କୁ ଆଣିବା ପାଇଁ GitHub କିମ୍ବା GitLab ସଂଯୋଗ କରନ୍ତୁ।",
+      "codeReviewerDescription": "ପୁଲ୍ ରିକ୍ୱେସ୍ଟ କିମ୍ବା ମର୍ଜ୍ ରିକ୍ୱେସ୍ଟରେ AI ସହାୟିତ ସମୀକ୍ଷା ଚଲାନ୍ତୁ।",
+      "securityAgentDescription": "ସୁରକ୍ଷା ଫାଇଣ୍ଡିଂ ଓ ପ୍ରତିକାର ସୁଯୋଗ ପାଇଁ ରେପୋଜିଟୋରୀ ମନିଟର୍ କରନ୍ତୁ।",
+      "teamWorkflowTitle": "ଟିମ୍ ୱାର୍କଫ୍ଲୋ",
+      "teamWorkflowDescription": "Kilo କୁ ଆପଣଙ୍କ ଟିମ୍ ୱାର୍କଫ୍ଲୋରେ ଆଣିବା ପାଇଁ Slack, Discord, କିମ୍ବା Linear ସଂଯୋଗ କରନ୍ତୁ।",
+      "cloudAgentDescription": "ସଂସ୍ଥା ବିକାଶ କାର୍ଯ୍ୟ ପାଇଁ ଏକ Cloud Agent ସେସନ୍ ଆରମ୍ଭ କରନ୍ତୁ।"
+    }
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
         "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+      },
+      "skipIfRunning": "ପୂର୍ବ ରନ୍ ଏବେ ବି ଚାଲୁ ଥିଲେ ଛାଡ଼ନ୍ତୁ",
+      "skipIfRunningDescriptionWebhook": "ରନ୍ ଚାଲୁ ଥିବା ସମୟରେ ୱେବହୁକ୍ ଅନୁରୋଧଗୁଡ଼ିକ ସ୍ୱୀକୃତ ହୋଇ ଛାଡ଼ି ଦିଆଯାଏ।",
+      "skipIfRunningDescriptionScheduled": "ବର୍ତ୍ତମାନର ରନ୍ ସମାପ୍ତ ହେବା ପର୍ଯ୍ୟନ୍ତ ନିର୍ଧାରିତ ରନ୍‌ଗୁଡ଼ିକ ଛାଡ଼ି ଦିଆଯାଏ।"
     }
   },
   "sessionShare": {

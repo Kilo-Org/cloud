@@ -2691,7 +2691,11 @@
         "options": "Сонголтууд"
       },
       "fileDiagnostics": "Файлын оношилгоо",
-      "diagnosticError": "Алдаа"
+      "diagnosticError": "Алдаа",
+      "loadingFullOutput": "Урьдчилсан харагдацыг харуулж байна. Бүрэн гаралтыг ачаалж байна…",
+      "fullOutputUnavailable": "Бүрэн гаралт цаашид боломжгүй байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputTooLarge": "Бүрэн гаралт энд харуулахад хэт том байна. Урьдчилсан харагдацыг харуулж байна.",
+      "fullOutputFailed": "Бүрэн гаралтыг ачаалж чадсангүй. Урьдчилсан харагдацыг харуулж байна."
     },
     "messageErrorBoundary": {
       "failedToRender": "Агуулгыг харуулж чадсангүй."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Үр дүн таслагдсан."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматаар үргэлжилсэн",
+      "interrupted": "Өмнөх хариу тасалдсан.",
+      "restarted": "Агент ажиллаж байх үед сервер дахин ачаалсан.",
+      "output-limit": "Хариу гаралтын токены хязгаарт хүрсэн."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Боломжийн нэвтрүүлэлт",
+      "description": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харах.",
+      "featuresAdopted": "нэвтрүүлсэн боломж",
+      "progressA11y": "Боломжийн {{percent}}% нь нэвтрүүлсэн",
+      "emptyTitle": "Боломжийн нэвтрүүлэлтийн мэдээлэл хараахан байхгүй",
+      "emptyDescription": "Байгууллага Enterprise боломж тохируулах эсвэл ашигласны дараа нэвтрүүлэлтийн дэлгэрэнгүй мэдээлэл харагдана.",
+      "notEnabled": "Идэвхжүүлээгүй",
+      "notUsed": "Ашиглаагүй",
+      "sourceControlTitle": "Эх кодын удирдлага",
+      "sourceControlDescription": "GitHub эсвэл GitLab-ыг холбож, репозиторууд болон хөгжүүлэлтийн ажлын урсгалыг Kilo-д оруулах.",
+      "codeReviewerDescription": "Pull request эсвэл merge request дээр AI туслалцаатай хяналт ажиллуулах.",
+      "securityAgentDescription": "Репозиторуудыг Аюулгүй байдлын илрүүлэлт болон засварын боломжуудын талаар хянах.",
+      "teamWorkflowTitle": "Багийн ажлын урсгал",
+      "teamWorkflowDescription": "Slack, Discord эсвэл Linear-ыг холбож, Kilo-г багийн ажлын урсгалд оруулах.",
+      "cloudAgentDescription": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Cloud Agent сесс эхлүүлэх."
+    }
   },
   "integrations": {
     "title": "Интеграцууд",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Толгойн нэрийг оруулна уу.",
         "authSecretRequired": "Хуваалцсан нууцыг оруулна уу.",
         "authSecretTooShort": "Дор хаяж 16 тэмдэгт ашиглана уу."
-      }
+      },
+      "skipIfRunning": "Өмнөх ажиллуулалт үргэлжилж байвал алгасах",
+      "skipIfRunningDescriptionWebhook": "Ажиллуулалт үргэлжилж байх үед вебхук хүсэлтүүдийг хүлээн авч, алгасна.",
+      "skipIfRunningDescriptionScheduled": "Одоогийн ажиллуулалт дуустал хуваарьт ажиллуулалтууд алгасагдана."
     }
   },
   "sessionShare": {

@@ -2691,7 +2691,11 @@
         "options": "Επιλογές"
       },
       "fileDiagnostics": "Διαγνωστικά αρχείου",
-      "diagnosticError": "Σφάλμα"
+      "diagnosticError": "Σφάλμα",
+      "loadingFullOutput": "Εμφάνιση προεπισκόπησης. Φόρτωση της πλήρους εξόδου…",
+      "fullOutputUnavailable": "Η πλήρης έξοδος δεν είναι πλέον διαθέσιμη. Εμφάνιση προεπισκόπησης.",
+      "fullOutputTooLarge": "Η πλήρης έξοδος είναι πολύ μεγάλη για εμφάνιση εδώ. Εμφάνιση προεπισκόπησης.",
+      "fullOutputFailed": "Δεν ήταν δυνατή η φόρτωση της πλήρους εξόδου. Εμφάνιση προεπισκόπησης."
     },
     "messageErrorBoundary": {
       "failedToRender": "Δεν ήταν δυνατή η εμφάνιση του περιεχομένου."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "runtimeContinuation": {
+      "title": "Συνεχίστηκε αυτόματα",
+      "interrupted": "Η προηγούμενη απάντηση διακόπηκε.",
+      "restarted": "Ο διακομιστής επανεκκινήθηκε όσο εργαζόταν ο agent.",
+      "output-limit": "Η απάντηση έφτασε το όριο token εξόδου."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "featureAdoption": {
+      "title": "Υιοθέτηση λειτουργιών",
+      "description": "Δείτε ποιες λειτουργίες του οργανισμού έχουν ρυθμιστεί ή έχουν χρησιμοποιηθεί.",
+      "featuresAdopted": "υιοθετημένες λειτουργίες",
+      "progressA11y": "{{percent}}% των λειτουργιών έχουν υιοθετηθεί",
+      "emptyTitle": "Δεν υπάρχουν ακόμη δεδομένα υιοθέτησης λειτουργιών",
+      "emptyDescription": "Οι λεπτομέρειες υιοθέτησης εμφανίζονται μόλις ο οργανισμός ρυθμίσει ή χρησιμοποιήσει μια λειτουργία Enterprise.",
+      "notEnabled": "Δεν έχει ενεργοποιηθεί",
+      "notUsed": "Δεν έχει χρησιμοποιηθεί",
+      "sourceControlTitle": "Έλεγχος πηγαίου κώδικα",
+      "sourceControlDescription": "Συνδέστε το GitHub ή το GitLab για να φέρετε αποθετήρια και ροές εργασίας ανάπτυξης στο Kilo.",
+      "codeReviewerDescription": "Εκτελέστε κριτικές με υποστήριξη AI σε αιτήματα έλξης ή αιτήματα συγχώνευσης.",
+      "securityAgentDescription": "Παρακολουθήστε αποθετήρια για ευρήματα ασφαλείας και ευκαιρίες αποκατάστασης.",
+      "teamWorkflowTitle": "Ροή εργασίας ομάδας",
+      "teamWorkflowDescription": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας.",
+      "cloudAgentDescription": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Εισαγάγετε το όνομα κεφαλίδας.",
         "authSecretRequired": "Εισαγάγετε το κοινόχρηστο μυστικό.",
         "authSecretTooShort": "Χρησιμοποιήστε τουλάχιστον 16 χαρακτήρες."
-      }
+      },
+      "skipIfRunning": "Παράλειψη εάν μια προηγούμενη εκτέλεση είναι ακόμα σε εξέλιξη",
+      "skipIfRunningDescriptionWebhook": "Τα αιτήματα διαδικτυακού αγκίστρου επιβεβαιώνονται και παραλείπονται όσο μια εκτέλεση βρίσκεται σε εξέλιξη.",
+      "skipIfRunningDescriptionScheduled": "Οι προγραμματισμένες εκτελέσεις παραλείπονται μέχρι να ολοκληρωθεί η τρέχουσα εκτέλεση."
     }
   },
   "sessionShare": {

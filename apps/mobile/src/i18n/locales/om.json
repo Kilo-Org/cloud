@@ -2691,7 +2691,11 @@
         "options": "Filannoo"
       },
       "fileDiagnostics": "Qorannoo faayilii",
-      "diagnosticError": "Dogoggora"
+      "diagnosticError": "Dogoggora",
+      "loadingFullOutput": "Dur'argii agarsiisaa jira. Bu'aa guutuu fe'aa jira…",
+      "fullOutputUnavailable": "Bu'aan guutuun amma hin argamu. Dur'argii agarsiisaa jira.",
+      "fullOutputTooLarge": "Bu'aan guutuun asitti agarsiisuuf baay'ee guddaa dha. Dur'argii agarsiisaa jira.",
+      "fullOutputFailed": "Bu'aa guutuu fe'uu hin danda'amne. Dur'argii agarsiisaa jira."
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Bu'aan gabaabfame."
+    },
+    "runtimeContinuation": {
+      "title": "Ofumaan itti fufame",
+      "interrupted": "Deebiin duraanii addaan citeera.",
+      "restarted": "Sarvariin agjentiin hojii irra jiraa ta'ee irra deebi'ee jalqabe.",
+      "output-limit": "Deebiin daangaa tokenii bahaa gahate."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "featureAdoption": {
+      "title": "Fudhatama amalootaa",
+      "description": "Amaloota dhaabbataa kam qindeeffame yookaan itti fayyadame ilaali.",
+      "featuresAdopted": "amaloota fudhataman",
+      "progressA11y": "{{percent}}% amalootaa fudhataman",
+      "emptyTitle": "Ragaan fudhatama amalootaa ammaaf hin jiru",
+      "emptyDescription": "Dhaabbatni amala Enterprise tokko qindeeffate yookaan itti fayyadame booda bal'inni fudhatamaa ni mul'ata.",
+      "notEnabled": "Hin dandeessifamne",
+      "notUsed": "Itti hin fayyadamne",
+      "sourceControlTitle": "To'annoo maddaa",
+      "sourceControlDescription": "Repositooriiwwan fi adeemsa hojii guddinaa Kilo keessatti fiduuf GitHub yookaan GitLab walitti hidhi.",
+      "codeReviewerDescription": "Gaaffii dhiyeessii yookaan gaaffii walitti makuu irratti gamaaggama AI gargaarame geggeessi.",
+      "securityAgentDescription": "Argoowwan nageenyaa fi carraa sirreeffamaa ilaaluuf repositooriiwwan hordofi.",
+      "teamWorkflowTitle": "Adeemsa hojii garee",
+      "teamWorkflowDescription": "Slack, Discord, yookaan Linear walitti hidhi, Kilo adeemsa hojii garee keessan keessatti fiduuf.",
+      "cloudAgentDescription": "Hojii guddinaa dhaabbataatiif seeshinii Cloud Agent jalqabi."
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
+      "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu."
     }
   },
   "sessionShare": {

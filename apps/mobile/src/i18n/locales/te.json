@@ -2693,7 +2693,11 @@
         "options": "ఎంపికలు"
       },
       "fileDiagnostics": "ఫైల్ డయాగ్నస్టిక్స్",
-      "diagnosticError": "లోపం"
+      "diagnosticError": "లోపం",
+      "loadingFullOutput": "ప్రివ్యూ చూపిస్తోంది. పూర్తి అవుట్‌పుట్ లోడ్ చేస్తోంది…",
+      "fullOutputUnavailable": "పూర్తి అవుట్‌పుట్ ఇకపై అందుబాటులో లేదు. ప్రివ్యూ చూపిస్తోంది.",
+      "fullOutputTooLarge": "పూర్తి అవుట్‌పుట్ ఇక్కడ చూపడానికి చాలా పెద్దది. ప్రివ్యూ చూపిస్తోంది.",
+      "fullOutputFailed": "పూర్తి అవుట్‌పుట్‌ను లోడ్ చేయలేకపోయాము. ప్రివ్యూ చూపిస్తోంది."
     },
     "messageErrorBoundary": {
       "failedToRender": "విషయాన్ని చూపలేకపోయాము."
@@ -3160,6 +3164,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ఫలితం కత్తిరించబడింది."
+    },
+    "runtimeContinuation": {
+      "title": "స్వయంచాలకంగా కొనసాగింది",
+      "interrupted": "మునుపటి ప్రతిస్పందనకు అంతరాయం కలిగింది.",
+      "restarted": "ఏజెంట్ పని చేస్తున్న సమయంలో సర్వర్ పునఃప్రారంభమైంది.",
+      "output-limit": "ప్రతిస్పందన అవుట్‌పుట్ టోకెన్ పరిమితిని చేరుకుంది."
     }
   },
   "bootstrap": {
@@ -5166,7 +5176,24 @@
     "activeUsers": "క్రియాశీల వినియోగదారులు",
     "activeBots": "క్రియాశీల బాట్‌లు",
     "activeBotsCount_one": "+ {{displayCount}} బాట్",
-    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు",
+    "featureAdoption": {
+      "title": "ఫీచర్ స్వీకరణ",
+      "description": "ఏ సంస్థ ఫీచర్‌లు కాన్ఫిగర్ చేయబడ్డాయి లేదా ఉపయోగించబడ్డాయి చూడండి.",
+      "featuresAdopted": "స్వీకరించిన ఫీచర్‌లు",
+      "progressA11y": "{{percent}}% ఫీచర్‌లు స్వీకరించబడ్డాయి",
+      "emptyTitle": "ఇంకా ఫీచర్ స్వీకరణ డేటా లేదు",
+      "emptyDescription": "సంస్థ ఎంటర్‌ప్రైజ్ ఫీచర్‌ను కాన్ఫిగర్ చేసినప్పుడు లేదా ఉపయోగించినప్పుడు స్వీకరణ వివరాలు కనిపిస్తాయి.",
+      "notEnabled": "ప్రారంభించబడలేదు",
+      "notUsed": "ఉపయోగించబడలేదు",
+      "sourceControlTitle": "సోర్స్ కంట్రోల్",
+      "sourceControlDescription": "రిపోజిటరీలు మరియు డెవలప్‌మెంట్ వర్క్‌ఫ్లోలను Kiloలోకి తీసుకురావడానికి GitHub లేదా GitLabను కనెక్ట్ చేయండి.",
+      "codeReviewerDescription": "పుల్ రిక్వెస్ట్‌లు లేదా మెర్జ్ రిక్వెస్ట్‌లపై AI సహాయంతో సమీక్షలు నిర్వహించండి.",
+      "securityAgentDescription": "భద్రతా ఫైండింగ్‌లు మరియు పరిష్కార అవకాశాల కోసం రిపోజిటరీలను పర్యవేక్షించండి.",
+      "teamWorkflowTitle": "బృందం వర్క్‌ఫ్లో",
+      "teamWorkflowDescription": "Kiloను మీ బృందం వర్క్‌ఫ్లోలోకి తీసుకురావడానికి Slack, Discord లేదా Linearను కనెక్ట్ చేయండి.",
+      "cloudAgentDescription": "సంస్థ డెవలప్‌మెంట్ పని కోసం Cloud Agent సెషన్‌ను ప్రారంభించండి."
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",
@@ -5299,7 +5326,10 @@
         "authHeaderRequired": "హెడర్ పేరు నమోదు చేయండి.",
         "authSecretRequired": "షేర్డ్ సీక్రెట్ నమోదు చేయండి.",
         "authSecretTooShort": "కనీసం 16 అక్షరాలు ఉపయోగించండి."
-      }
+      },
+      "skipIfRunning": "మునుపటి రన్ ఇంకా జరుగుతున్నట్లయితే దాటవేయండి",
+      "skipIfRunningDescriptionWebhook": "రన్ జరుగుతున్నప్పుడు వెబ్హుక్ అభ్యర్థనలు స్వీకరించినట్లు నిర్ధారించి, దాటవేయబడతాయి.",
+      "skipIfRunningDescriptionScheduled": "ప్రస్తుత రన్ పూర్తయ్యే వరకు షెడ్యూల్ చేసిన రన్లు దాటవేయబడతాయి."
     }
   },
   "sessionShare": {

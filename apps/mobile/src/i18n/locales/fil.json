@@ -2691,7 +2691,11 @@
         "options": "Pagpipilian"
       },
       "fileDiagnostics": "Mga diagnostic ng file",
-      "diagnosticError": "Error"
+      "diagnosticError": "Error",
+      "loadingFullOutput": "Nagpapakita ng preview. Naglo-load ng buong output…",
+      "fullOutputUnavailable": "Hindi na available ang buong output. Nagpapakita ng preview.",
+      "fullOutputTooLarge": "Sobrang laki ng buong output para ipakita dito. Nagpapakita ng preview.",
+      "fullOutputFailed": "Hindi ma-load ang buong output. Nagpapakita ng preview."
     },
     "messageErrorBoundary": {
       "failedToRender": "Hindi maipakita ang nilalaman."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Pinaikli ang resulta."
+    },
+    "runtimeContinuation": {
+      "title": "Awtomatikong nagpatuloy",
+      "interrupted": "Naputol ang naunang tugon.",
+      "restarted": "Nag-restart ang server habang nagtatrabaho ang agent.",
+      "output-limit": "Naabot ng tugon ang limitasyon ng output token."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "featureAdoption": {
+      "title": "Pag-ampon ng feature",
+      "description": "Tingnan kung aling mga feature ng organisasyon ang na-configure o nagamit na.",
+      "featuresAdopted": "mga feature na inampon",
+      "progressA11y": "{{percent}}% ng mga feature na inampon",
+      "emptyTitle": "Wala pang data sa pag-ampon ng feature",
+      "emptyDescription": "Lalabas ang mga detalye ng pag-ampon kapag nag-configure o gumamit ang organisasyon ng isang Enterprise feature.",
+      "notEnabled": "Hindi pinagana",
+      "notUsed": "Hindi ginamit",
+      "sourceControlTitle": "Kontrol ng source",
+      "sourceControlDescription": "Ikonekta ang GitHub o GitLab upang dalhin ang mga repository at mga development workflow sa Kilo.",
+      "codeReviewerDescription": "Patakbuhin ang mga review na tinutulungan ng AI sa mga pull request o merge request.",
+      "securityAgentDescription": "Subaybayan ang mga repository para sa Security Findings at mga oportunidad sa remediation.",
+      "teamWorkflowTitle": "Daloy ng trabaho ng team",
+      "teamWorkflowDescription": "Ikonekta ang Slack, Discord, o Linear upang dalhin ang Kilo sa daloy ng trabaho ng team mo.",
+      "cloudAgentDescription": "Simulan ang isang session ng Cloud Agent para sa trabaho sa development ng organisasyon."
+    }
   },
   "integrations": {
     "title": "Mga Integration",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Ilagay ang pangalan ng header.",
         "authSecretRequired": "Ilagay ang pinagsasaluhang sekreto.",
         "authSecretTooShort": "Gumamit ng hindi bababa sa 16 na karakter."
-      }
+      },
+      "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
+      "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
     }
   },
   "sessionShare": {

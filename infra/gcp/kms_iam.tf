@@ -1,7 +1,30 @@
-# Service account grants on KMS keys; kilo-envelopes IAM is managed by
-# scripts/security/setup-gcp-kms-envelopes.sh.
+# Service account grants on KMS keys.
 locals {
-  unowned_kms_iam_members = {
+  encrypt = "roles/cloudkms.cryptoKeyEncrypter"
+  decrypt = "roles/cloudkms.cryptoKeyDecrypter"
+  envelope_grants = {
+    web_scm_encrypt      = { key = "scm-oauth", role = local.encrypt, account = "kilo_kms_web" }
+    web_slack_encrypt    = { key = "slack-oauth", role = local.encrypt, account = "kilo_kms_web" }
+    web_byoc_encrypt     = { key = "byoc-credentials", role = local.encrypt, account = "kilo_kms_web" }
+    web_agent_encrypt    = { key = "cloud-agent-env", role = local.encrypt, account = "kilo_kms_web" }
+    web_kiloclaw_encrypt = { key = "kiloclaw-env", role = local.encrypt, account = "kilo_kms_web" }
+    web_slack_decrypt    = { key = "slack-oauth", role = local.decrypt, account = "kilo_kms_web" }
+    git_scm_encrypt      = { key = "scm-oauth", role = local.encrypt, account = "kilo_kms_git_token_service" }
+    git_scm_decrypt      = { key = "scm-oauth", role = local.decrypt, account = "kilo_kms_git_token_service" }
+    agent_byoc_decrypt   = { key = "byoc-credentials", role = local.decrypt, account = "kilo_kms_cloud_agent_next" }
+    agent_env_decrypt    = { key = "cloud-agent-env", role = local.decrypt, account = "kilo_kms_cloud_agent_next" }
+    agent_env_encrypt    = { key = "cloud-agent-env", role = local.encrypt, account = "kilo_kms_cloud_agent_next" }
+    kiloclaw_env_decrypt = { key = "kiloclaw-env", role = local.decrypt, account = "kilo_kms_kiloclaw" }
+  }
+  envelope_iam_members = {
+    for name, grant in local.envelope_grants : name => {
+      crypto_key_id = local.envelope_key_ids[grant.key]
+      role          = grant.role
+      member        = "serviceAccount:${local.unowned_service_accounts[grant.account].account_id}@kilocode.iam.gserviceaccount.com"
+    }
+  }
+
+  unowned_kms_iam_members = merge(local.envelope_iam_members, {
     opentofu_state = {
       crypto_key_id = "projects/kilocode/locations/us-central1/keyRings/opentofu-iac/cryptoKeys/state"
       role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
@@ -27,7 +50,7 @@ locals {
       role          = "roles/cloudkms.signerVerifier"
       member        = "serviceAccount:pqc-sbom-signer@kilocode.iam.gserviceaccount.com"
     }
-  }
+  })
 }
 
 import {

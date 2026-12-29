@@ -2799,7 +2799,11 @@
         "options": "Parinktys"
       },
       "fileDiagnostics": "Failo diagnostika",
-      "diagnosticError": "Klaida"
+      "diagnosticError": "Klaida",
+      "loadingFullOutput": "Rodoma peržiūra. Įkeliama visa išvestis…",
+      "fullOutputUnavailable": "Visa išvestis nebepasiekiama. Rodoma peržiūra.",
+      "fullOutputTooLarge": "Visa išvestis per didelė, kad būtų rodoma čia. Rodoma peržiūra.",
+      "fullOutputFailed": "Nepavyko įkelti visos išvesties. Rodoma peržiūra."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -3282,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "runtimeContinuation": {
+      "title": "Tęsiama automatiškai",
+      "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
+      "restarted": "Agentui dirbant, serveris buvo paleistas iš naujo.",
+      "output-limit": "Atsakymas pasiekė išvesties žetonų limitą."
     }
   },
   "bootstrap": {
@@ -5356,7 +5366,24 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "featureAdoption": {
+      "title": "Funkcijų įsisavinimas",
+      "description": "Peržiūrėkite, kurios organizacijos funkcijos sukonfigūruotos arba jau naudotos.",
+      "featuresAdopted": "įsisavintos funkcijos",
+      "progressA11y": "Įsisavinta {{percent}}% funkcijų",
+      "emptyTitle": "Dar nėra funkcijų įsisavinimo duomenų",
+      "emptyDescription": "Įsisavinimo informacija atsiras, kai organizacija sukonfigūruos arba naudos Enterprise funkciją.",
+      "notEnabled": "Neįjungta",
+      "notUsed": "Nenaudojama",
+      "sourceControlTitle": "Šaltinio valdymas",
+      "sourceControlDescription": "Prijunkite GitHub arba GitLab, kad saugyklos ir kūrimo darbo eigos būtų prieinamos Kilo.",
+      "codeReviewerDescription": "Atlikite AI palaikomas peržiūras ištraukimo arba suliejimo užklausoms.",
+      "securityAgentDescription": "Stebėkite saugyklas, kad nustatytumėte saugumo radinius ir taisymo galimybes.",
+      "teamWorkflowTitle": "Komandos darbo eiga",
+      "teamWorkflowDescription": "Prijunkite Slack, Discord arba Linear, kad Kilo taptų jūsų komandos darbo eigos dalimi.",
+      "cloudAgentDescription": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+    }
   },
   "integrations": {
     "title": "Integracijos",
@@ -5489,7 +5516,10 @@
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+      },
+      "skipIfRunning": "Praleisti, jei ankstesnis paleidimas vis dar vykdomas",
+      "skipIfRunningDescriptionWebhook": "Žiniatinklio kabliuko užklausos patvirtinamos ir praleidžiamos, kol vykdomas paleidimas.",
+      "skipIfRunningDescriptionScheduled": "Suplanuoti paleidimai praleidžiami, kol baigsis dabartinis paleidimas."
     }
   },
   "sessionShare": {

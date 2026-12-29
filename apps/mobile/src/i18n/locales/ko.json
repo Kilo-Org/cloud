@@ -2102,7 +2102,11 @@
         "options": "선택지"
       },
       "fileDiagnostics": "파일 진단",
-      "diagnosticError": "오류"
+      "diagnosticError": "오류",
+      "loadingFullOutput": "미리보기를 표시 중입니다. 전체 출력을 불러오는 중…",
+      "fullOutputUnavailable": "전체 출력을 더 이상 사용할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputTooLarge": "전체 출력이 너무 커서 여기에 표시할 수 없습니다. 미리보기를 표시 중입니다.",
+      "fullOutputFailed": "전체 출력을 불러오지 못했습니다. 미리보기를 표시 중입니다."
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."
@@ -2562,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "runtimeContinuation": {
+      "title": "자동으로 계속됨",
+      "interrupted": "이전 응답이 중단되었습니다.",
+      "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
+      "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
     }
   },
   "bootstrap": {
@@ -5073,7 +5083,24 @@
     "unattributed": "귀속되지 않음",
     "activeUsers": "활성 사용자",
     "activeBots": "활성 봇",
-    "activeBotsCount_other": "+ {{displayCount}}개 봇"
+    "activeBotsCount_other": "+ {{displayCount}}개 봇",
+    "featureAdoption": {
+      "title": "기능 도입",
+      "description": "조직 기능 중 구성되었거나 사용된 기능을 확인하세요.",
+      "featuresAdopted": "도입한 기능",
+      "progressA11y": "기능 도입률 {{percent}}%",
+      "emptyTitle": "아직 기능 도입 데이터가 없습니다",
+      "emptyDescription": "조직에서 엔터프라이즈 기능을 구성하거나 사용하면 도입 세부 정보가 표시됩니다.",
+      "notEnabled": "사용 설정되지 않음",
+      "notUsed": "사용되지 않음",
+      "sourceControlTitle": "소스 제어",
+      "sourceControlDescription": "GitHub 또는 GitLab을 연결하여 리포지토리와 개발 워크플로를 Kilo로 가져오세요.",
+      "codeReviewerDescription": "풀 리퀘스트 또는 머지 리퀘스트에 대해 AI 지원 리뷰를 실행합니다.",
+      "securityAgentDescription": "리포지토리에서 보안 발견 사항 및 해결 기회를 모니터링합니다.",
+      "teamWorkflowTitle": "팀 워크플로",
+      "teamWorkflowDescription": "Slack, Discord 또는 Linear를 연결하여 Kilo를 팀 워크플로에 통합하세요.",
+      "cloudAgentDescription": "조직 개발 작업을 위한 클라우드 에이전트 세션을 시작합니다."
+    }
   },
   "integrations": {
     "title": "연동",
@@ -5206,7 +5233,10 @@
         "authHeaderRequired": "헤더 이름을 입력하세요.",
         "authSecretRequired": "공유 시크릿을 입력하세요.",
         "authSecretTooShort": "16자 이상 사용하세요."
-      }
+      },
+      "skipIfRunning": "이전 실행이 진행 중이면 건너뛰기",
+      "skipIfRunningDescriptionWebhook": "실행이 진행 중인 동안 웹훅 요청은 접수된 후 건너뜁니다.",
+      "skipIfRunningDescriptionScheduled": "현재 실행이 끝날 때까지 예약 실행은 건너뜁니다."
     }
   },
   "sessionShare": {

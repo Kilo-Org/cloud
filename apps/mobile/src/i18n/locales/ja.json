@@ -2102,7 +2102,11 @@
         "options": "選択肢"
       },
       "fileDiagnostics": "ファイル診断",
-      "diagnosticError": "エラー"
+      "diagnosticError": "エラー",
+      "loadingFullOutput": "プレビューを表示しています。出力全体を読み込み中…",
+      "fullOutputUnavailable": "出力全体は利用できなくなりました。プレビューを表示しています。",
+      "fullOutputTooLarge": "出力全体が大きすぎるため、ここには表示できません。プレビューを表示しています。",
+      "fullOutputFailed": "出力全体を読み込めませんでした。プレビューを表示しています。"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -2562,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果は切り捨てられました。"
+    },
+    "runtimeContinuation": {
+      "title": "自動的に続行されました",
+      "interrupted": "前回の応答は中断されました。",
+      "restarted": "エージェントの処理中にサーバーが再起動しました。",
+      "output-limit": "応答が出力トークンの上限に達しました。"
     }
   },
   "bootstrap": {
@@ -5075,7 +5085,24 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "featureAdoption": {
+      "title": "機能の採用状況",
+      "description": "組織のどの機能が設定されているか、または使用されているかを確認します。",
+      "featuresAdopted": "採用済みの機能",
+      "progressA11y": "機能の{{percent}}%が採用済み",
+      "emptyTitle": "機能の採用データはまだありません",
+      "emptyDescription": "組織がEnterprise機能を設定または使用すると、採用の詳細が表示されます。",
+      "notEnabled": "有効になっていません",
+      "notUsed": "未使用",
+      "sourceControlTitle": "ソース管理",
+      "sourceControlDescription": "GitHubまたはGitLabを接続して、リポジトリと開発ワークフローをKiloに取り込みます。",
+      "codeReviewerDescription": "プルリクエストまたはマージリクエストでAI支援レビューを実行します。",
+      "securityAgentDescription": "リポジトリを監視して、Security Findingsと修復の機会を検出します。",
+      "teamWorkflowTitle": "チームワークフロー",
+      "teamWorkflowDescription": "Slack、Discord、またはLinearを接続して、Kiloをチームのワークフローに組み込みます。",
+      "cloudAgentDescription": "組織の開発作業のためにCloud Agentセッションを開始します。"
+    }
   },
   "integrations": {
     "title": "連携",
@@ -5208,7 +5235,10 @@
         "authHeaderRequired": "ヘッダー名を入力してください。",
         "authSecretRequired": "共有シークレットを入力してください。",
         "authSecretTooShort": "16文字以上使用してください。"
-      }
+      },
+      "skipIfRunning": "前の実行がまだ進行中の場合はスキップ",
+      "skipIfRunningDescriptionWebhook": "実行が進行中の間、ウェブフックリクエストは確認応答され、スキップされます。",
+      "skipIfRunningDescriptionScheduled": "スケジュール実行は、現在の実行が完了するまでスキップされます。"
     }
   },
   "sessionShare": {

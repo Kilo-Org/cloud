@@ -32,6 +32,8 @@ const mockUserGetCreditSummary = jest.fn();
 const mockUserGetCreditSummaryQueryOptions = jest.fn();
 const mockUserGetPaidCreditPolicy = jest.fn();
 const mockUserGetPaidCreditPolicyQueryOptions = jest.fn();
+const mockUserGetAutoTopUpPaymentMethod = jest.fn();
+const mockUserGetAutoTopUpPaymentMethodQueryOptions = jest.fn();
 
 function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[] = []): unknown[] {
   if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return out;
@@ -173,6 +175,11 @@ describe('ProfilePage', () => {
       creditExpiryPolicy: 'one_year',
       passExpiryPolicy: 'one_year',
     });
+    mockUserGetAutoTopUpPaymentMethod.mockResolvedValue({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
     mockCreateTRPCOptionsProxy.mockImplementation(() => ({
       kiloPass: {
         getState: {
@@ -210,6 +217,15 @@ describe('ProfilePage', () => {
             return {
               queryKey: ['user', 'getPaidCreditPolicy'],
               queryFn: mockUserGetPaidCreditPolicy,
+            };
+          },
+        },
+        getAutoTopUpPaymentMethod: {
+          queryOptions: () => {
+            mockUserGetAutoTopUpPaymentMethodQueryOptions();
+            return {
+              queryKey: ['user', 'getAutoTopUpPaymentMethod'],
+              queryFn: mockUserGetAutoTopUpPaymentMethod,
             };
           },
         },
@@ -521,7 +537,7 @@ describe('ProfilePage', () => {
     }
   });
 
-  it('prefetches credit summary and credit policy alongside Kilo Pass state', async () => {
+  it('prefetches credit summary, credit policy, and auto top-up alongside Kilo Pass state', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -538,6 +554,8 @@ describe('ProfilePage', () => {
     expect(mockUserGetCreditSummaryQueryOptions).toHaveBeenCalledWith({});
     expect(mockUserGetPaidCreditPolicy).toHaveBeenCalledTimes(1);
     expect(mockUserGetPaidCreditPolicyQueryOptions).toHaveBeenCalledTimes(1);
+    expect(mockUserGetAutoTopUpPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(mockUserGetAutoTopUpPaymentMethodQueryOptions).toHaveBeenCalledTimes(1);
     const boundary = collectPropsByType(page, HydrationBoundary)[0] as
       | { state: Parameters<typeof hydrate>[1] }
       | undefined;
@@ -552,6 +570,41 @@ describe('ProfilePage', () => {
       creditExpiryPolicy: 'one_year',
       passExpiryPolicy: 'one_year',
     });
+    expect(client.getQueryData(['user', 'getAutoTopUpPaymentMethod'])).toEqual({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
+  });
+
+  it('renders other hydrated prefetches when the auto top-up payment method query fails', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    const failure = new Error('stripe unavailable');
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockUserGetAutoTopUpPaymentMethod.mockRejectedValue(failure);
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    const boundary = collectPropsByType(page, HydrationBoundary)[0] as
+      | { state: Parameters<typeof hydrate>[1] }
+      | undefined;
+    if (!boundary) throw new Error('missing HydrationBoundary');
+    const client = new QueryClient();
+    hydrate(client, boundary.state);
+    expect(client.getQueryData(['user', 'getAutoTopUpPaymentMethod'])).toBeUndefined();
+    expect(client.getQueryData(['user', 'getCreditSummary', {}])).toEqual({
+      totalBalance_mUsd: 1_234_567,
+      expiringCreditGroups: [],
+    });
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
   });
 
   it('prefetches state and recommendation in one query for a non-subscriber', async () => {

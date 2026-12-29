@@ -492,6 +492,7 @@ describe('PermissionPatternRulesTable', () => {
     act(() => {
       view.dispatchEvent(new Event('scroll'));
     });
+    dom.flushFrames();
     expect(overlay.style.transform).toBe('translate3d(100px, 90px, 0)');
 
     dom.rerender();
@@ -533,6 +534,7 @@ describe('PermissionPatternRulesTable', () => {
     act(() => {
       view.dispatchEvent(new Event('resize'));
     });
+    dom.flushFrames();
     expect(overlay.style.width).toBe('500px');
     expect(overlay.style.height).toBe('50px');
     expect(overlay.style.gridTemplateColumns).not.toBe(initialColumns);
@@ -544,6 +546,124 @@ describe('PermissionPatternRulesTable', () => {
     expect(rerendered.style.width).toBe('500px');
     expect(rerendered.style.height).toBe('50px');
     expect(rerendered.style.gridTemplateColumns).toContain('125px');
+  });
+
+  it('coalesces a scroll and resize burst into one layout scan and frame', () => {
+    const renderSecondary = jest.fn(({ rule }: { rule: TestRule }) =>
+      createElement('span', null, rule.pattern)
+    );
+    const secondaryField: PermissionRuleSecondaryField<TestRule> = {
+      label: 'Note',
+      placeholder: '',
+      value: () => '',
+      update: rule => rule,
+      render: renderSecondary,
+    };
+    const dom = mountTable(secondaryField);
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+    }>(handle);
+    renderSecondary.mockClear();
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    dom.resetLayoutReads();
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+      view.dispatchEvent(new Event('resize'));
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+      view.dispatchEvent(new Event('scroll'));
+      view.dispatchEvent(new Event('resize'));
+    });
+    expect(dom.frames).toHaveLength(1);
+    expect(dom.layoutReads()).toBe(0);
+    expect(dom.elementFromPointCalls()).toBe(0);
+
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+    dom.flushFrames();
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+    expect(renderSecondary.mock.calls.map(([options]) => options.rule.pattern)).toEqual([
+      'second',
+      'first',
+    ]);
+  });
+
+  it('reuses the row rect measured during the row-bounds scan', () => {
+    const dom = mountTable();
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+    }>(handle);
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+
+    dom.resetLayoutReads();
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+  });
+
+  it('refreshes dirty bounds once when dropping before the scheduled frame flushes', () => {
+    const orderChanges: TestRule[][] = [];
+    const dom = mountTable(undefined, order => orderChanges.push(order));
+    const handle = byLabel<HTMLButtonElement>(dom.container, 'Reorder pattern 1 for Test');
+    prepareHandle(handle);
+    const handleProps = reactProps<{
+      onPointerDown: (event: unknown) => void;
+      onPointerMove: (event: unknown) => void;
+      onPointerUp: (event: unknown) => void;
+    }>(handle);
+
+    act(() => {
+      handleProps.onPointerDown({
+        isPrimary: true,
+        button: 0,
+        pointerId: 1,
+        clientX: 300,
+        clientY: 70,
+        currentTarget: handle,
+      });
+    });
+    dom.setLayoutOffsetY(-40);
+    const view = dom.container.ownerDocument.defaultView ?? window;
+    act(() => {
+      view.dispatchEvent(new Event('scroll'));
+      handleProps.onPointerMove({ pointerId: 1, clientX: 300, clientY: 110 });
+    });
+    expect(dom.frames).toHaveLength(1);
+
+    const rows = dom.container.querySelectorAll('tr[data-rule-position]');
+    const cells = rows[0]?.children.length ?? 0;
+    dom.resetLayoutReads();
+    act(() => {
+      handleProps.onPointerUp({ pointerId: 1, clientX: 300, clientY: 110, currentTarget: handle });
+    });
+    expect(dom.layoutReads()).toBe(2 + cells + rows.length);
+    expect(dom.frames).toHaveLength(1);
+    expect(() => dom.flushFrames()).not.toThrow();
+    expect(orderChanges.at(-1)?.map(rule => rule.pattern)).toEqual(['second', 'third', 'first']);
   });
 
   it('refreshes a queued drag frame destination when the viewport scrolls before it flushes', () => {

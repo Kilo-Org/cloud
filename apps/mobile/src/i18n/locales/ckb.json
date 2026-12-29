@@ -2691,7 +2691,11 @@
         "options": "بژاردەکان"
       },
       "fileDiagnostics": "پشکنینەکانی فایل",
-      "diagnosticError": "هەڵە"
+      "diagnosticError": "هەڵە",
+      "loadingFullOutput": "پێشبینین پیشان دەدرێت. دەرچووی تەواو بار دەکرێت…",
+      "fullOutputUnavailable": "دەرچووی تەواو چیتر بەردەست نییە. پێشبینین پیشان دەدرێت.",
+      "fullOutputTooLarge": "دەرچووی تەواو زۆر گەورەیە بۆ ئەوەی لێرە پیشان بدرێت. پێشبینین پیشان دەدرێت.",
+      "fullOutputFailed": "نەتوانرا دەرچووی تەواو بار بکرێت. پێشبینین پیشان دەدرێت."
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ئەنجامەکە کورتکرایەوە."
+    },
+    "runtimeContinuation": {
+      "title": "بە شێوەیەکی خۆکار بەردەوامبوو",
+      "interrupted": "وەڵامی پێشوو پچڕا.",
+      "restarted": "سێرڤەرەکە لە کاتی کارکردنی ئەجێنتەکەدا دووبارە دەستپێکرایەوە.",
+      "output-limit": "وەڵامەکە گەیشتە سنووری تۆکنی دەرچوون."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "featureAdoption": {
+      "title": "وەرگرتنی تایبەتمەندی",
+      "description": "ببینە کام لە تایبەتمەندییەکانی ڕێکخراو ڕێکخراون یان بەکارهاتوون.",
+      "featuresAdopted": "تایبەتمەندی وەرگیراو",
+      "progressA11y": "{{percent}}٪ لە تایبەتمەندییەکان وەرگیراون",
+      "emptyTitle": "هێشتا هیچ داتای وەرگرتنی تایبەتمەندی نییە",
+      "emptyDescription": "وردەکارییەکانی وەرگرتن دەردەکەون کاتێک ڕێکخراو تایبەتمەندییەکی Enterprise ڕێکدەخات یان بەکاری دەهێنێت.",
+      "notEnabled": "چالاک نەکراوە",
+      "notUsed": "بەکارنەهاتووە",
+      "sourceControlTitle": "کۆنترۆڵی سەرچاوە",
+      "sourceControlDescription": "GitHub یان GitLab ببەستە بۆ ئەوەی کۆگاکان و ڕەوتی کارەکانی گەشەپێدان بێنە ناو Kilo.",
+      "codeReviewerDescription": "پێداچوونەوەی یارمەتیدراو بە AI لەسەر داواکارییەکانی pull یان داواکارییەکانی merge ئەنجام بدە.",
+      "securityAgentDescription": "چاودێری کۆگاکان بکە بۆ دۆزینەوەکانی ئاسایش و هەلەکانی چارەسەرکردن.",
+      "teamWorkflowTitle": "ڕەوتی کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بێنە ناو ڕەوتی کاری تیمەکەت.",
+      "cloudAgentDescription": "دانیشتنێکی Cloud Agent دەست پێبکە بۆ کاری گەشەپێدانی ڕێکخراو."
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "ناوی هێدەر بنووسە۔",
         "authSecretRequired": "نهێنیی هاوبەش بنووسە۔",
         "authSecretTooShort": "کەمترین 16 پیت بەکاربهێنە۔"
-      }
+      },
+      "skipIfRunning": "پەڕاندن ئەگەر ڕاکردنێکی پێشوو هێشتا بەڕێوەدەچێت",
+      "skipIfRunningDescriptionWebhook": "کاتێک ڕاکردنێک بەڕێوەدەچێت، داواکارییەکانی وێبهووک وەڵام دەدرێنەوە و پەڕێنرێنەوە.",
+      "skipIfRunningDescriptionScheduled": "ڕاکردنە خشتەییەکان پەڕێنرێنەوە تا ڕاکردنی ئێستا تەواو دەبێت."
     }
   },
   "sessionShare": {

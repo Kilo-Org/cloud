@@ -2691,7 +2691,11 @@
         "options": "Aukerak"
       },
       "fileDiagnostics": "Fitxategi-diagnostikoak",
-      "diagnosticError": "Errorea"
+      "diagnosticError": "Errorea",
+      "loadingFullOutput": "Aurrebista bat erakusten. Irteera osoa kargatzen…",
+      "fullOutputUnavailable": "Irteera osoa jada ez dago erabilgarri. Aurrebista bat erakusten.",
+      "fullOutputTooLarge": "Irteera osoa handiegia da hemen erakusteko. Aurrebista bat erakusten.",
+      "fullOutputFailed": "Ezin izan da irteera osoa kargatu. Aurrebista bat erakusten."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ezin izan da edukia bistaratu."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Emaitza moztu da."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikoki jarraitu da",
+      "interrupted": "Aurreko erantzuna eten egin zen.",
+      "restarted": "Zerbitzaria berrabiarazi zen agentea lanean ari zen bitartean.",
+      "output-limit": "Erantzunak irteerako token-mugara iritsi da."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "featureAdoption": {
+      "title": "Funtzioen adopzioa",
+      "description": "Ikusi erakundearen zein funtzio konfiguratu diren edo erabili diren.",
+      "featuresAdopted": "adoptatutako funtzioak",
+      "progressA11y": "Funtzioen {{percent}}% adoptatuta",
+      "emptyTitle": "Oraindik ez dago funtzioen adopzio-daturik",
+      "emptyDescription": "Adopzioaren xehetasunak erakundeak Enterprise funtzio bat konfiguratu edo erabiltzen duenean agertzen dira.",
+      "notEnabled": "Ez dago gaituta",
+      "notUsed": "Erabili gabea",
+      "sourceControlTitle": "Iturburu-kontrola",
+      "sourceControlDescription": "Konektatu GitHub edo GitLab biltegiak eta garapen-fluxuak Kilora ekartzeko.",
+      "codeReviewerDescription": "Egin IAk lagundutako berrikuspenak pull request edo merge requestetan.",
+      "securityAgentDescription": "Monitorizatu biltegiak Segurtasun-aurkikuntzen eta konponketa-aukeren bila.",
+      "teamWorkflowTitle": "Taldearen lan-fluxua",
+      "teamWorkflowDescription": "Konektatu Slack, Discord edo Linear Kilo zure taldearen lan-fluxura ekartzeko.",
+      "cloudAgentDescription": "Hasi Cloud Agent saio bat erakundearen garapen-lanetarako."
+    }
   },
   "integrations": {
     "title": "Integrazioak",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Sartu goiburuaren izena.",
         "authSecretRequired": "Sartu sekretu partekatua.",
         "authSecretTooShort": "Erabili gutxienez 16 karaktere."
-      }
+      },
+      "skipIfRunning": "Saltatu aurreko exekuzio bat oraindik abian bada",
+      "skipIfRunningDescriptionWebhook": "Webhook eskaerak jasotzat ematen dira eta saltatzen dira exekuzio bat abian den bitartean.",
+      "skipIfRunningDescriptionScheduled": "Programatutako exekuzioak saltatzen dira uneko exekuzioa amaitu arte."
     }
   },
   "sessionShare": {

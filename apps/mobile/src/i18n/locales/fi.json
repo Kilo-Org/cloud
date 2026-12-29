@@ -2691,7 +2691,11 @@
         "options": "Vaihtoehdot"
       },
       "fileDiagnostics": "Tiedoston diagnostiikka",
-      "diagnosticError": "Virhe"
+      "diagnosticError": "Virhe",
+      "loadingFullOutput": "Näytetään esikatselu. Ladataan koko tulostetta…",
+      "fullOutputUnavailable": "Koko tuloste ei ole enää saatavilla. Näytetään esikatselu.",
+      "fullOutputTooLarge": "Koko tuloste on liian suuri näytettäväksi tässä. Näytetään esikatselu.",
+      "fullOutputFailed": "Koko tulostetta ei voitu ladata. Näytetään esikatselu."
     },
     "messageErrorBoundary": {
       "failedToRender": "Sisällön näyttäminen epäonnistui."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulos katkaistu."
+    },
+    "runtimeContinuation": {
+      "title": "Jatkettiin automaattisesti",
+      "interrupted": "Edellinen vastaus keskeytettiin.",
+      "restarted": "Palvelin käynnistyi uudelleen agentin työskennellessä.",
+      "output-limit": "Vastaus saavutti tulostustokenien rajan."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Aktiiviset käyttäjät",
     "activeBots": "Aktiiviset botit",
     "activeBotsCount_one": "+ {{displayCount}} botti",
-    "activeBotsCount_other": "+ {{displayCount}} bottia"
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "featureAdoption": {
+      "title": "Ominaisuuksien käyttöönotto",
+      "description": "Katso, mitkä organisaation ominaisuudet on määritetty tai joita on käytetty.",
+      "featuresAdopted": "ominaisuutta käyttöönotettu",
+      "progressA11y": "{{percent}}% ominaisuuksista käyttöönotettu",
+      "emptyTitle": "Ei vielä ominaisuuksien käyttöönottotietoja",
+      "emptyDescription": "Käyttöönottotiedot näkyvät, kun organisaatio määrittää tai käyttää Enterprise-ominaisuutta.",
+      "notEnabled": "Ei otettu käyttöön",
+      "notUsed": "Ei käytetty",
+      "sourceControlTitle": "Lähdekoodin hallinta",
+      "sourceControlDescription": "Yhdistä GitHub tai GitLab tuodaksesi tietovarastot ja kehitystyönkulut Kiloon.",
+      "codeReviewerDescription": "Suorita tekoälyn avustamia katselmointeja pull- tai merge-pyyntöihin.",
+      "securityAgentDescription": "Seuraa tietovarastoja tietoturvalöydösten ja korjausmahdollisuuksien varalta.",
+      "teamWorkflowTitle": "Tiimin työnkulku",
+      "teamWorkflowDescription": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilon tiimisi työnkulkuun.",
+      "cloudAgentDescription": "Aloita Cloud Agent -istunto organisaation kehitystyötä varten."
+    }
   },
   "integrations": {
     "title": "Integraatiot",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Anna otsakkeen nimi.",
         "authSecretRequired": "Anna jaettu salaisuus.",
         "authSecretTooShort": "Käytä vähintään 16 merkkiä."
-      }
+      },
+      "skipIfRunning": "Ohita, jos edellinen ajo on vielä käynnissä",
+      "skipIfRunningDescriptionWebhook": "Verkkokoukkupyynnöt kuitataan ja ohitetaan, kun ajo on käynnissä.",
+      "skipIfRunningDescriptionScheduled": "Ajastetut ajot ohitetaan, kunnes nykyinen ajo päättyy."
     }
   },
   "sessionShare": {

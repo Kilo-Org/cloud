@@ -25,7 +25,7 @@ function namedType(type) {
 
 const types = {};
 for (const name of TYPES) {
-  const query = `query { t: __type(name:"${name}") { kind fields { name type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }`;
+  const query = `query { t: __type(name:"${name}") { kind fields { name args { name } type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }`;
   const output = execFileSync('gh', ['api', 'graphql', '-f', `query=${query}`], {
     encoding: 'utf8',
   });
@@ -34,13 +34,19 @@ for (const name of TYPES) {
   if (!found?.fields) throw new Error(`introspection failed for ${name}: ${output.slice(0, 200)}`);
   types[name] = {
     kind: found.kind,
-    fields: found.fields.map(field => ({ name: field.name, type: namedType(field.type) })),
+    fields: found.fields.map(field => {
+      const type = namedType(field.type);
+      return TYPES.includes(type) && field.args.length
+        ? { name: field.name, type, args: field.args.map(arg => arg.name) }
+        : { name: field.name, type };
+    }),
   };
 }
 
 const fixture = {
   _generated: {
-    method: 'gh api graphql introspection (__type fields with named return types)',
+    method:
+      'gh api graphql introspection (__type fields, named return types and arguments of selectable fields)',
     date: new Date().toISOString().slice(0, 10),
     command: 'node scripts/ci/fixtures/introspect-graphql-fields.mjs',
     types: TYPES,

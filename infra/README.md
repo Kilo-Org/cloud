@@ -25,6 +25,14 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 | Database schema & RLS | Drizzle migrations (`packages/db/src/migrations/`) | Never manage tables, schemas, or RLS in OpenTofu |
 | Worker deploys & bindings | `services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml` | OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads |
 
+## Envelope encryption (`infra/gcp`)
+
+`kms.tf` declares the `kilo-envelopes` ring and its five keys. `kms_iam.tf` declares
+individual grants, not whole policies. Daily drift checks cover these resources,
+but do not detect additional grants or inherited access. Use the
+[read-only permission check](../docs/security/gcp-cloud-kms-migration.md#3-verification)
+to test what each service account can actually do.
+
 ## Vercel root (`infra/vercel`)
 
 The root declares five projects with their crons, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.
@@ -54,19 +62,31 @@ The daily run and a manual `infra` run share one STS policy, which allows one ac
 
 The schedule deliberately has no deduplication: while any root is not clean or the drift job did not succeed, the separate `notify` job posts one Slack message to the repository secret `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL`; a clean run posts nothing. The message has the repo label, the workflow run link, and one line per configured root; it contains no addresses and no artifacts are uploaded or downloaded. The notify job has no cloud credentials and only `contents: read`, and sharing `drift-notify.mjs` across repos uses `--label` and `--webhook-env`; `byok_lambda` obtains its webhook through the shared `.github/actions/sts-bundle` action. Pull requests, forks and manual runs never post or read the summary.
 
+### Unmanaged-resource inventory
+
+For the `infra` root only, the same scheduled run compares the live Cloudflare account with the saved plan (`tfplan.json`, before the plan folder is deleted) and the self-serve requests in `infra/self-serve/resources.auto.tfvars.json`. It covers D1, KV, R2 buckets (default, EU and US jurisdictions; Cloudflare refuses the fedramp jurisdictions for this account, so buckets there are not reported), Queues and Hyperdrive, plus the two R2 retention rules (`webhook-events`: 30 days, `ai-gateway-provider-metadata`: 360 days). The Slack message gains one fixed line per type with only a state and a count; an unreadable, denied, incomplete or malformed check is `unchecked` and fails the job, never clean. No resource name or ID enters the log, job output or Slack message.
+
+To find the name behind a count, run locally with your own read login (never in CI logs):
+
+```
+CLOUDFLARE_API_TOKEN=<own-read-token> CLOUDFLARE_ACCOUNT_ID=<account id from infra/variables.tf> node infra/scripts/inventory.mjs --names --self-serve infra/self-serve/resources.auto.tfvars.json
+```
+
+Without `--plan`, `--names` drops every name declared in `infra/*.tf`, so only extras remain; this local mode matches by name. Self-serve requests also match by name (their IDs live in a separate state this job does not read), so a hand-made resource reusing a requested name would not be flagged.
+
 ## Change a Cloudflare setting
 
-**Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
+A settings run uses the same 15-minute token and the same approval as a creation run. To switch settings off, set `SETTINGS_ENABLED` to `'false'` in `.github/workflows/infra-self-serve-apply.yml`; creation is not affected.
 
 Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queues.tf` are covered. For changes to resources created through `infra/self-serve`, ask an infrastructure owner.
 
-1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Set D1 replication to `auto` or `disabled`. For a queue, increase `message_retention_period` (60–1,209,600 seconds), change `delivery_delay` (0–43,200 seconds), or both. Use whole seconds. Queues starting with `kilo-audit` must keep a zero delay.
+1. Edit `infra/cloudflare_settings.auto.tfvars.json`. Set D1 replication to `auto` or `disabled` (`auto` affects reads only for Workers using the D1 Sessions API; switching off can take up to 24 hours in Cloudflare). For a queue, increase `message_retention_period` (60–1,209,600 seconds; retention cannot be shortened again through this path), change `delivery_delay` (0–43,200 seconds), or both. Use whole seconds. Queues starting with `kilo-audit` must keep a zero delay.
 2. Open a pull request changing only this file.
 3. Get a code owner to review the final values, then merge.
-4. On `main`, run `infra-self-serve-apply.yml` with **settings** (the default, **create**, still creates resources).
-5. A different reviewer checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
+4. Directly after the merge, run `infra-self-serve-apply.yml` on `main` with **settings** (the default, **create**, still creates resources). Until the run succeeds, the daily check reports `infra` as drift; if more than three resources are waiting, no settings run can proceed until some changes are reverted.
+5. A member of `@Kilo-Org/cloud-codeowners` who did not start the run (the reviewer from step 3 can approve) checks the full list of pending changes and approves `production-infra-apply`. The list compares declarations with state; the workflow checks Cloudflare after approval.
 
-One run can update up to three databases and queues combined. It refuses changes to paused queues or queues with unknown pause status, shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
+One run can update up to three databases and queues combined. It refuses changes to paused queues (checked in state and live in Cloudflare before writing), shorter retention, other settings, newer infrastructure on `main`, retries and live settings that differ from state. Cancel or reject any settings run waiting for approval before starting a new one.
 
 If a write is unconfirmed or Cloudflare differs from state:
 

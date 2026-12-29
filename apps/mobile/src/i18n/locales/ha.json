@@ -2691,7 +2691,11 @@
         "options": "Zaɓuɓɓuka"
       },
       "fileDiagnostics": "Binciken fayil",
-      "diagnosticError": "Kuskure"
+      "diagnosticError": "Kuskure",
+      "loadingFullOutput": "Ana nuna samfoti. Ana loda cikakken fitarwa…",
+      "fullOutputUnavailable": "Cikakken fitarwa ba ya samuwa kuma. Ana nuna samfoti.",
+      "fullOutputTooLarge": "Cikakken fitarwa ya yi girma don a nuna shi a nan. Ana nuna samfoti.",
+      "fullOutputFailed": "An kasa loda cikakken fitarwa. Ana nuna samfoti."
     },
     "messageErrorBoundary": {
       "failedToRender": "An kasa nuna abubuwan da ke ciki."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "An yanke sakamakon."
+    },
+    "runtimeContinuation": {
+      "title": "An ci gaba ta atomatik",
+      "interrupted": "An katse amsar da ta gabata.",
+      "restarted": "Sabar ta sake farawa yayin da wakilin ke aiki.",
+      "output-limit": "Amsar ta kai iyakar token ɗin fitarwa."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Karɓar fasaloli",
+      "description": "Duba waɗanne fasalolin ƙungiya aka saita ko aka yi amfani da su.",
+      "featuresAdopted": "fasalolin da aka karɓa",
+      "progressA11y": "{{percent}}% na fasalolin da aka karɓa",
+      "emptyTitle": "Babu bayanan karɓar fasali tukuna",
+      "emptyDescription": "Bayanan karɓuwa suna bayyana da zarar ƙungiyar ta saita ko ta yi amfani da fasalin Enterprise.",
+      "notEnabled": "Ba a kunna ba",
+      "notUsed": "Ba a yi amfani da shi ba",
+      "sourceControlTitle": "Sarrafa masomi",
+      "sourceControlDescription": "Haɗa GitHub ko GitLab don kawo wuraren ajiya da tsarin haɓakawa cikin Kilo.",
+      "codeReviewerDescription": "Gudanar da bita da AI ke taimakawa a kan buƙatun ja ko buƙatun haɗawa.",
+      "securityAgentDescription": "Saka idanu kan wuraren ajiya don Abubuwan Gano Tsaro da damar gyara.",
+      "teamWorkflowTitle": "Tsarin aikin ƙungiya",
+      "teamWorkflowDescription": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin tsarin aikin ƙungiyarku.",
+      "cloudAgentDescription": "Fara zaman Wakilin Girgije don aikin haɓakawa na ƙungiya."
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Shigar da sunan kanun.",
         "authSecretRequired": "Shigar da sirrin da aka raba.",
         "authSecretTooShort": "Yi amfani da aƙalla haruffa 16."
-      }
+      },
+      "skipIfRunning": "Tsallake idan gudanarwar baya tana kan aiwatarwa",
+      "skipIfRunningDescriptionWebhook": "Ana karɓar buƙatun kiran yanar gizo kuma ana tsallake su yayin da gudanarwa take kan aiwatarwa.",
+      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare."
     }
   },
   "sessionShare": {

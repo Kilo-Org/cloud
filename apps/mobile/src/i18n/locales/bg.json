@@ -2691,7 +2691,11 @@
         "options": "Опции"
       },
       "fileDiagnostics": "Диагностика на файла",
-      "diagnosticError": "Грешка"
+      "diagnosticError": "Грешка",
+      "loadingFullOutput": "Показва се преглед. Зарежда се пълният изход…",
+      "fullOutputUnavailable": "Пълният изход вече не е наличен. Показва се преглед.",
+      "fullOutputTooLarge": "Пълният изход е твърде голям, за да бъде показан тук. Показва се преглед.",
+      "fullOutputFailed": "Не успяхме да заредим пълния изход. Показва се преглед."
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Резултатът е съкратен."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматично продължение",
+      "interrupted": "Предишният отговор беше прекъснат.",
+      "restarted": "Сървърът се рестартира, докато агентът работеше.",
+      "output-limit": "Отговорът достигна ограничението за изходни токени."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Активни потребители",
     "activeBots": "Активни ботове",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботове"
+    "activeBotsCount_other": "+ {{displayCount}} ботове",
+    "featureAdoption": {
+      "title": "Възприемане на функции",
+      "description": "Вижте кои функции на организацията са конфигурирани или са били използвани.",
+      "featuresAdopted": "възприети функции",
+      "progressA11y": "{{percent}}% от функциите са възприети",
+      "emptyTitle": "Още няма данни за възприемането на функции",
+      "emptyDescription": "Подробностите за възприемането се появяват, след като организацията конфигурира или използва функция на Enterprise.",
+      "notEnabled": "Не е активирана",
+      "notUsed": "Не е използвана",
+      "sourceControlTitle": "Контрол на версиите",
+      "sourceControlDescription": "Свържете GitHub или GitLab, за да внесете хранилища и работни процеси за разработка в Kilo.",
+      "codeReviewerDescription": "Извършвайте ревюта с помощта на AI на pull заявки или merge заявки.",
+      "securityAgentDescription": "Наблюдавайте хранилищата за открития за сигурността и възможности за отстраняване.",
+      "teamWorkflowTitle": "Работен процес на екипа",
+      "teamWorkflowDescription": "Свържете Slack, Discord или Linear, за да внесете Kilo в работния процес на екипа си.",
+      "cloudAgentDescription": "Стартирайте сесия на Cloud Agent за работа по разработка в организацията."
+    }
   },
   "integrations": {
     "title": "Интеграции",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Въведете името на заглавката.",
         "authSecretRequired": "Въведете споделената тайна.",
         "authSecretTooShort": "Използвайте поне 16 знака."
-      }
+      },
+      "skipIfRunning": "Пропускане, ако предишно изпълнение все още е в ход",
+      "skipIfRunningDescriptionWebhook": "Уебхук заявките се потвърждават и пропускат, докато има изпълнение в ход.",
+      "skipIfRunningDescriptionScheduled": "Планираните изпълнения се пропускат, докато текущото изпълнение не приключи."
     }
   },
   "sessionShare": {

@@ -2691,7 +2691,11 @@
         "options": "Opcións"
       },
       "fileDiagnostics": "Diagnósticos do ficheiro",
-      "diagnosticError": "Erro"
+      "diagnosticError": "Erro",
+      "loadingFullOutput": "Mostrando unha vista previa. Cargando a saída completa…",
+      "fullOutputUnavailable": "A saída completa xa non está dispoñible. Mostrando unha vista previa.",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para mostrala aquí. Mostrando unha vista previa.",
+      "fullOutputFailed": "Non se puido cargar a saída completa. Mostrando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuada automaticamente",
+      "interrupted": "A resposta anterior foi interrompida.",
+      "restarted": "O servidor reiniciouse mentres o agente estaba a traballar.",
+      "output-limit": "A resposta acadou o límite de tokens de saída."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Usuarios activos",
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funcións",
+      "description": "Vexa que funcións da organización están configuradas ou se usaron.",
+      "featuresAdopted": "funcións adoptadas",
+      "progressA11y": "{{percent}}% das funcións adoptadas",
+      "emptyTitle": "Aínda non hai datos de adopción de funcións",
+      "emptyDescription": "Os detalles da adopción aparecen cando a organización configura ou usa unha función Enterprise.",
+      "notEnabled": "Non activada",
+      "notUsed": "Non usada",
+      "sourceControlTitle": "Control de código fonte",
+      "sourceControlDescription": "Conecta GitHub ou GitLab para incorporar repositorios e fluxos de traballo de desenvolvemento a Kilo.",
+      "codeReviewerDescription": "Executa revisións asistidas por IA nas solicitudes de extracción ou de fusión.",
+      "securityAgentDescription": "Supervisa os repositorios para detectar achados de seguridade e oportunidades de remediación.",
+      "teamWorkflowTitle": "Fluxo de traballo do equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord ou Linear para incorporar Kilo ao fluxo de traballo do teu equipo.",
+      "cloudAgentDescription": "Inicia unha sesión do Axente na nube para o traballo de desenvolvemento da organización."
+    }
   },
   "integrations": {
     "title": "Integracións",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
+      "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual."
     }
   },
   "sessionShare": {

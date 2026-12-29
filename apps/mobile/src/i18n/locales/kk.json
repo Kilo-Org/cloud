@@ -2691,7 +2691,11 @@
         "options": "Нұсқалар"
       },
       "fileDiagnostics": "Файл диагностикасы",
-      "diagnosticError": "Қате"
+      "diagnosticError": "Қате",
+      "loadingFullOutput": "Алдын ала қарау көрсетілуде. Толық шығыс жүктелуде…",
+      "fullOutputUnavailable": "Толық шығыс енді қолжетімсіз. Алдын ала қарау көрсетілуде.",
+      "fullOutputTooLarge": "Толық шығыс мұнда көрсету үшін тым үлкен. Алдын ала қарау көрсетілуде.",
+      "fullOutputFailed": "Толық шығысты жүктеу мүмкін болмады. Алдын ала қарау көрсетілуде."
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Нәтиже қысқартылды."
+    },
+    "runtimeContinuation": {
+      "title": "Автоматты түрде жалғастырылды",
+      "interrupted": "Алдыңғы жауап үзілді.",
+      "restarted": "Агент жұмыс істеп жатқанда сервер қайта іске қосылды.",
+      "output-limit": "Жауап шығыс токендерінің шегіне жетті."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Функцияларды қолданысқа енгізу",
+      "description": "Ұйым функцияларының қайсысы бапталғанын немесе пайдаланылғанын көріңіз.",
+      "featuresAdopted": "Қолданысқа енгізілген функциялар",
+      "progressA11y": "Функциялардың {{percent}}% енгізілді",
+      "emptyTitle": "Функцияларды енгізу туралы деректер әлі жоқ",
+      "emptyDescription": "Енгізу мәліметтері ұйым Enterprise функциясын баптаған немесе пайдаланғаннан кейін көрсетіледі.",
+      "notEnabled": "Қосылмаған",
+      "notUsed": "Пайдаланылмаған",
+      "sourceControlTitle": "Бастапқы кодты басқару",
+      "sourceControlDescription": "Репозиторийлер мен әзірлеу жұмыс ағындарын Kilo-ға әкелу үшін GitHub немесе GitLab байланыстырыңыз.",
+      "codeReviewerDescription": "Pull request немесе merge request бойынша AI көмегімен шолу жасаңыз.",
+      "securityAgentDescription": "Security Findings және түзету мүмкіндіктері үшін репозиторийлерді бақылаңыз.",
+      "teamWorkflowTitle": "Командалық жұмыс ағыны",
+      "teamWorkflowDescription": "Slack, Discord немесе Linear қызметтерін қосып, Kilo-ны командалық жұмыс ағыныңызға енгізіңіз.",
+      "cloudAgentDescription": "Ұйымның әзірлеу жұмыстары үшін Cloud Agent сессиясын бастаңыз."
+    }
   },
   "integrations": {
     "title": "Интеграциялар",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Тақырыпша атауын енгізіңіз.",
         "authSecretRequired": "Ортақ құпияны енгізіңіз.",
         "authSecretTooShort": "Кемінде 16 таңба пайдаланыңыз."
-      }
+      },
+      "skipIfRunning": "Алдыңғы іске қосу әлі жүріп жатса, өткізіп жіберу",
+      "skipIfRunningDescriptionWebhook": "Іске қосу жүріп жатқанда вебхук сұраулары расталып, өткізіп жіберіледі.",
+      "skipIfRunningDescriptionScheduled": "Ағымдағы іске қосу аяқталғанша кесте бойынша іске қосулар өткізіп жіберіледі."
     }
   },
   "sessionShare": {

@@ -47,17 +47,6 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
   }
 
   const organizationId = readSearchParam(search, 'organizationId');
-  const organization = organizationId ? await loadAppShellOrganization(user, organizationId) : null;
-  if (organizationId && !organization) {
-    return (
-      <ShellOutcome
-        kind="failure"
-        title="No access to this organization"
-        description="You are not a member of this organization. Close this window and start again from the Kilo App."
-      />
-    );
-  }
-
   const outcome = parseGitHubAppReturnOutcome(search);
   const { success, pendingApproval, error } = outcome;
 
@@ -74,6 +63,17 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
         kind={OUTCOME_KIND[view.kind]}
         title={view.title}
         description={view.description}
+      />
+    );
+  }
+
+  const organization = organizationId ? await loadAppShellOrganization(user, organizationId) : null;
+  if (organizationId && !organization) {
+    return (
+      <ShellOutcome
+        kind="failure"
+        title="No access to this organization"
+        description="You are not a member of this organization. Close this window and start again from the Kilo App."
       />
     );
   }

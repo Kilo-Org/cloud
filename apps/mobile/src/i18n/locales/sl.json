@@ -2799,7 +2799,11 @@
         "options": "Možnosti"
       },
       "fileDiagnostics": "Diagnostika datotek",
-      "diagnosticError": "Napaka"
+      "diagnosticError": "Napaka",
+      "loadingFullOutput": "Prikazan je predogled. Nalaganje celotnega izhoda…",
+      "fullOutputUnavailable": "Celotni izhod ni več na voljo. Prikazan je predogled.",
+      "fullOutputTooLarge": "Celotni izhod je prevelik za prikaz tukaj. Prikazan je predogled.",
+      "fullOutputFailed": "Celotnega izhoda ni bilo mogoče naložiti. Prikazan je predogled."
     },
     "messageErrorBoundary": {
       "failedToRender": "Vsebine ni bilo mogoče prikazati."
@@ -3282,6 +3286,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat je skrajšan."
+    },
+    "runtimeContinuation": {
+      "title": "Samodejno nadaljevano",
+      "interrupted": "Prejšnji odziv je bil prekinjen.",
+      "restarted": "Strežnik se je znova zagnal, medtem ko je agent deloval.",
+      "output-limit": "Odziv je dosegel omejitev izhodnih žetonov."
     }
   },
   "bootstrap": {
@@ -5356,7 +5366,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Uvajanje funkcij",
+      "description": "Poglejte, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
+      "featuresAdopted": "uvedene funkcije",
+      "progressA11y": "{{percent}} % funkcij je uvedenih",
+      "emptyTitle": "Podatkov o uvajanju funkcij še ni",
+      "emptyDescription": "Podrobnosti o uvajanju se prikažejo, ko organizacija konfigurira ali uporabi funkcijo Enterprise.",
+      "notEnabled": "Ni omogočeno",
+      "notUsed": "Ni uporabljeno",
+      "sourceControlTitle": "Nadzor različic",
+      "sourceControlDescription": "Povežite GitHub ali GitLab, da v Kilo vključite repozitorije in razvojne poteke dela.",
+      "codeReviewerDescription": "Izvajajte preglede s pomočjo umetne inteligence za zahteve za povlek ali zahteve za združitev.",
+      "securityAgentDescription": "Spremljajte repozitorije za varnostne ugotovitve in priložnosti za odpravo.",
+      "teamWorkflowTitle": "Ekipni potek dela",
+      "teamWorkflowDescription": "Povežite Slack, Discord ali Linear, da Kilo vključite v potek dela svoje ekipe.",
+      "cloudAgentDescription": "Začnite sejo Cloud Agent za razvojno delo organizacije."
+    }
   },
   "integrations": {
     "title": "Integracije",
@@ -5489,7 +5516,10 @@
         "authHeaderRequired": "Vnesite ime zaglavja.",
         "authSecretRequired": "Vnesite skupno skrivnost.",
         "authSecretTooShort": "Uporabite vsaj 16 znakov."
-      }
+      },
+      "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
+      "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
     }
   },
   "sessionShare": {

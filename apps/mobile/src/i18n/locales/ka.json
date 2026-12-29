@@ -2691,7 +2691,11 @@
         "options": "ვარიანტები"
       },
       "fileDiagnostics": "ფაილის დიაგნოსტიკა",
-      "diagnosticError": "შეცდომა"
+      "diagnosticError": "შეცდომა",
+      "loadingFullOutput": "ნაჩვენებია გადახედვა. სრული გამოტანა იტვირთება…",
+      "fullOutputUnavailable": "სრული გამოტანა აღარ არის ხელმისაწვდომი. ნაჩვენებია გადახედვა.",
+      "fullOutputTooLarge": "სრული გამოტანა აქ საჩვენებლად ზედმეტად დიდია. ნაჩვენებია გადახედვა.",
+      "fullOutputFailed": "სრული გამოტანის ჩატვირთვა ვერ მოხერხდა. ნაჩვენებია გადახედვა."
     },
     "messageErrorBoundary": {
       "failedToRender": "შიგთავსის ჩვენება ვერ მოხერხდა."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "შედეგი შეკვეცილია."
+    },
+    "runtimeContinuation": {
+      "title": "ავტომატურად გაგრძელდა",
+      "interrupted": "წინა პასუხი შეწყდა.",
+      "restarted": "აგენტის მუშაობისას სერვერი გადატვირთა.",
+      "output-limit": "პასუხმა გამოტანის ტოკენების ლიმიტს მიაღწია."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "featureAdoption": {
+      "title": "ფუნქციების დანერგვა",
+      "description": "ნახეთ, რომელი ორგანიზაციის ფუნქციებია კონფიგურირებული ან გამოყენებული.",
+      "featuresAdopted": "დანერგილი ფუნქცია",
+      "progressA11y": "დანერგილია ფუნქციების {{percent}}%",
+      "emptyTitle": "ფუნქციების დანერგვის მონაცემები ჯერ არ არის",
+      "emptyDescription": "დანერგვის დეტალები გამოჩნდება მას შემდეგ, რაც ორგანიზაცია კონფიგურირებს ან გამოიყენებს Enterprise ფუნქციას.",
+      "notEnabled": "ჩართული არ არის",
+      "notUsed": "არ გამოიყენება",
+      "sourceControlTitle": "წყაროს კონტროლი",
+      "sourceControlDescription": "დააკავშირეთ GitHub ან GitLab, რათა რეპოზიტორიები და დეველოპმენტის სამუშაო ნაკადები Kilo-ში შემოიტანოთ.",
+      "codeReviewerDescription": "გაუშვით AI-ის მხარდაჭერილი მიმოხილვები pull request-ებზე ან merge request-ებზე.",
+      "securityAgentDescription": "თვალყური ადევნეთ რეპოზიტორიებს უსაფრთხოების აღმოჩენებისა და გამოსწორების შესაძლებლობებისთვის.",
+      "teamWorkflowTitle": "გუნდის სამუშაო ნაკადი",
+      "teamWorkflowDescription": "დააკავშირეთ Slack, Discord ან Linear, რათა Kilo თქვენს გუნდის სამუშაო ნაკადში ჩართოთ.",
+      "cloudAgentDescription": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის დეველოპმენტის სამუშაოსთვის."
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+      },
+      "skipIfRunning": "გამოტოვება, თუ წინა გაშვება ჯერ კიდევ მიმდინარეობს",
+      "skipIfRunningDescriptionWebhook": "ვებჰუკის მოთხოვნები დადასტურდება და გამოტოვდება გაშვების მიმდინარეობისას.",
+      "skipIfRunningDescriptionScheduled": "დაგეგმილი გაშვებები გამოტოვდება, სანამ მიმდინარე გაშვება დასრულდება."
     }
   },
   "sessionShare": {

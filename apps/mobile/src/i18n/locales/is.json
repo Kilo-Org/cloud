@@ -2691,7 +2691,11 @@
         "options": "Valkostir"
       },
       "fileDiagnostics": "Villugreining skráar",
-      "diagnosticError": "Villa"
+      "diagnosticError": "Villa",
+      "loadingFullOutput": "Sýnir forskoðun. Hleður fullu úttaki…",
+      "fullOutputUnavailable": "Fullt úttak er ekki lengur tiltækt. Sýnir forskoðun.",
+      "fullOutputTooLarge": "Fullt úttak er of stórt til að sýna hér. Sýnir forskoðun.",
+      "fullOutputFailed": "Ekki tókst að hlaða fullu úttaki. Sýnir forskoðun."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ekki tókst að birta efnið."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrri svörun var rofin.",
+      "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
+      "output-limit": "Svörunin náði úttakstáknmörkum."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Virkir notendur",
     "activeBots": "Virkir bótar",
     "activeBotsCount_one": "+ {{displayCount}} bót",
-    "activeBotsCount_other": "+ {{displayCount}} bótar"
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "description": "Sjáðu hvaða eiginleikar fyrirtækisins eru stilltir eða hafa verið notaðir.",
+      "featuresAdopted": "eiginleikar innleiddir",
+      "progressA11y": "{{percent}}% af eiginleikum innleiddir",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Upplýsingar um innleiðingu birtast þegar fyrirtækið stillir eða notar Enterprise-eiginleika.",
+      "notEnabled": "Ekki virkjaður",
+      "notUsed": "Ekki notaður",
+      "sourceControlTitle": "Stjórnun frumkóða",
+      "sourceControlDescription": "Tengdu GitHub eða GitLab til að færa geymslur og þróunarflæði inn í Kilo.",
+      "codeReviewerDescription": "Keyrðu kóðarýni með aðstoð gervigreindar á pull-beiðnum eða merge-beiðnum.",
+      "securityAgentDescription": "Fylgstu með geymslum fyrir öryggisvandamálum og tækifærum til úrbóta.",
+      "teamWorkflowTitle": "Teymisvinnuflæði",
+      "teamWorkflowDescription": "Tengdu Slack, Discord eða Linear til að færa Kilo inn í vinnuflæði teymisins þíns.",
+      "cloudAgentDescription": "Byrjaðu lotu Cloud Agent fyrir þróunarvinnu fyrirtækisins."
+    }
   },
   "integrations": {
     "title": "Samþættingar",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Sláðu inn heiti hauss.",
         "authSecretRequired": "Sláðu inn sameiginlega leyndarmálið.",
         "authSecretTooShort": "Notaðu að minnsta kosti 16 stafi."
-      }
+      },
+      "skipIfRunning": "Sleppa ef fyrri keyrsla er enn í gangi",
+      "skipIfRunningDescriptionWebhook": "Vefkrókarbéðnum er svarað og þeim sleppt á meðan keyrsla er í gangi.",
+      "skipIfRunningDescriptionScheduled": "Tímasettum keyrslum er sleppt þar til núverandi keyrslu lýkur."
     }
   },
   "sessionShare": {

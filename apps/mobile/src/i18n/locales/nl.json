@@ -2129,7 +2129,11 @@
         "options": "Opties"
       },
       "fileDiagnostics": "Bestandsdiagnose",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorvertoning wordt weergegeven. Volledige uitvoer laden…",
+      "fullOutputUnavailable": "De volledige uitvoer is niet meer beschikbaar. Voorvertoning wordt weergegeven.",
+      "fullOutputTooLarge": "De volledige uitvoer is te groot om hier weer te geven. Voorvertoning wordt weergegeven.",
+      "fullOutputFailed": "De volledige uitvoer kon niet worden geladen. Voorvertoning wordt weergegeven."
     },
     "messageErrorBoundary": {
       "failedToRender": "De inhoud kon niet worden weergegeven."
@@ -2596,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat afgekapt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch voortgezet",
+      "interrupted": "Het vorige antwoord is onderbroken.",
+      "restarted": "De server is opnieuw opgestart terwijl de agent bezig was.",
+      "output-limit": "Het antwoord heeft de limiet voor uitvoertokens bereikt."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Actieve gebruikers",
     "activeBots": "Actieve bots",
     "activeBotsCount_one": "+ {{displayCount}} actieve bot",
-    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen functieadoptiegegevens",
+      "emptyDescription": "Adoptiedetails verschijnen zodra de organisatie een Enterprisefunctie configureert of gebruikt.",
+      "notEnabled": "Niet ingeschakeld",
+      "notUsed": "Niet gebruikt",
+      "sourceControlTitle": "Broncodebeheer",
+      "sourceControlDescription": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows in Kilo te brengen.",
+      "codeReviewerDescription": "Voer AI-ondersteunde reviews uit op pull requests of merge requests.",
+      "securityAgentDescription": "Bewaak repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Verbind Slack, Discord of Linear om Kilo in je teamworkflow te brengen.",
+      "cloudAgentDescription": "Start een Cloud Agent-sessie voor ontwikkelingstaken van de organisatie."
+    }
   },
   "integrations": {
     "title": "Integraties",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Voer de headernaam in.",
         "authSecretRequired": "Voer het gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 tekens."
-      }
+      },
+      "skipIfRunning": "Overslaan als een vorige uitvoering nog bezig is",
+      "skipIfRunningDescriptionWebhook": "Webhookverzoeken worden bevestigd en overgeslagen terwijl een uitvoering bezig is.",
+      "skipIfRunningDescriptionScheduled": "Geplande uitvoeringen worden overgeslagen totdat de huidige uitvoering is afgerond."
     }
   },
   "sessionShare": {

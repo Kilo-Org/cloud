@@ -2642,7 +2642,11 @@
         "options": "ជម្រើស"
       },
       "fileDiagnostics": "ការធ្វើរោគវិនិច្ឆ័យឯកសារ",
-      "diagnosticError": "កំហុស"
+      "diagnosticError": "កំហុស",
+      "loadingFullOutput": "កំពុងបង្ហាញការមើលជាមុន។ កំពុងផ្ទុកលទ្ធផលពេញលេញ…",
+      "fullOutputUnavailable": "លទ្ធផលពេញលេញលែងមានទៀតហើយ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputTooLarge": "លទ្ធផលពេញលេញធំពេកមិនអាចបង្ហាញនៅទីនេះបានទេ។ កំពុងបង្ហាញការមើលជាមុន។",
+      "fullOutputFailed": "មិនអាចផ្ទុកលទ្ធផលពេញលេញបានទេ។ កំពុងបង្ហាញការមើលជាមុន។"
     },
     "messageErrorBoundary": {
       "failedToRender": "មិនអាចបង្ហាញមាតិកាបានទេ។"
@@ -3103,6 +3107,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "លទ្ធផលត្រូវបានកាត់ខ្លី។"
+    },
+    "runtimeContinuation": {
+      "title": "បន្តដោយស្វ័យប្រវត្តិ",
+      "interrupted": "ការឆ្លើយតបមុនត្រូវបានរំខាន។",
+      "restarted": "ម៉ាស៊ីនមេបានចាប់ផ្តើមឡើងវិញ ខណៈពេលដែលភ្នាក់ងារកំពុងធ្វើការ។",
+      "output-limit": "ការឆ្លើយតបបានឈានដល់ដែនកំណត់ថូខេននៃលទ្ធផល។"
     }
   },
   "bootstrap": {
@@ -5075,7 +5085,24 @@
     "unattributed": "មិនបានកំណត់ប្រភព",
     "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
     "activeBots": "បុតសកម្ម",
-    "activeBotsCount_other": "+ {{displayCount}} បុត"
+    "activeBotsCount_other": "+ {{displayCount}} បុត",
+    "featureAdoption": {
+      "title": "ការទទួលយកមុខងារ",
+      "description": "មើលមុខងារណារបស់ស្ថាប័នដែលបានកំណត់រចនាសម្ព័ន្ធ ឬបានប្រើប្រាស់។",
+      "featuresAdopted": "មុខងារដែលបានទទួលយក",
+      "progressA11y": "{{percent}}% នៃមុខងារដែលបានទទួលយក",
+      "emptyTitle": "មិនទាន់មានទិន្នន័យអំពីការទទួលយកមុខងារនៅឡើយទេ",
+      "emptyDescription": "ព័ត៌មានលម្អិតអំពីការទទួលយកនឹងបង្ហាញ នៅពេលស្ថាប័នកំណត់រចនាសម្ព័ន្ធ ឬប្រើប្រាស់មុខងារ Enterprise។",
+      "notEnabled": "មិនបានបើក",
+      "notUsed": "មិនបានប្រើប្រាស់",
+      "sourceControlTitle": "ការគ្រប់គ្រងប្រភព",
+      "sourceControlDescription": "ភ្ជាប់ GitHub ឬ GitLab ដើម្បីនាំយកឃ្លាំងកូដ និងលំហូរការងារអភិវឌ្ឍន៍មកក្នុង Kilo។",
+      "codeReviewerDescription": "ដំណើរការការពិនិត្យដោយជំនួយ AI លើសំណើទាញ ឬសំណើបញ្ចូល។",
+      "securityAgentDescription": "តាមដានឃ្លាំងកូដសម្រាប់រកឃើញបញ្ហាសុវត្ថិភាព និងឱកាសដោះស្រាយ។",
+      "teamWorkflowTitle": "លំហូរការងារក្រុម",
+      "teamWorkflowDescription": "ភ្ជាប់ Slack, Discord ឬ Linear ដើម្បីនាំយក Kilo ចូលទៅក្នុងលំហូរការងារក្រុមរបស់អ្នក។",
+      "cloudAgentDescription": "ចាប់ផ្តើមសេសសិន Cloud Agent សម្រាប់ការងារអភិវឌ្ឍន៍របស់ស្ថាប័ន។"
+    }
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",
@@ -5208,7 +5235,10 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+      },
+      "skipIfRunning": "រំលងប្រសិនបើការដំណើរការមុននៅតែកំពុងដំណើរការ",
+      "skipIfRunningDescriptionWebhook": "សំណើវេបហុកត្រូវបានទទួលស្គាល់ ហើយរំលង ខណៈពេលដែលការដំណើរការមួយកំពុងដំណើរការ។",
+      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។"
     }
   },
   "sessionShare": {

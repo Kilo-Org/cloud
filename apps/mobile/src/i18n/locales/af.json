@@ -2691,7 +2691,11 @@
         "options": "Keuses"
       },
       "fileDiagnostics": "Lêerdiagnostiek",
-      "diagnosticError": "Fout"
+      "diagnosticError": "Fout",
+      "loadingFullOutput": "Voorskou word gewys. Die volle uitset word gelaai…",
+      "fullOutputUnavailable": "Die volle uitset is nie meer beskikbaar nie. Voorskou word gewys.",
+      "fullOutputTooLarge": "Die volle uitset is te groot om hier te wys. Voorskou word gewys.",
+      "fullOutputFailed": "Die volle uitset kon nie gelaai word nie. Voorskou word gewys."
     },
     "messageErrorBoundary": {
       "failedToRender": "Die inhoud kon nie vertoon word nie."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultaat is afgekap."
+    },
+    "runtimeContinuation": {
+      "title": "Outomaties voortgesit",
+      "interrupted": "Die vorige antwoord is onderbreek.",
+      "restarted": "Die bediener het herbegin terwyl die agent besig was.",
+      "output-limit": "Die antwoord het die uitset-tokenlimiet bereik."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Aktiewe gebruikers",
     "activeBots": "Aktiewe botte",
     "activeBotsCount_one": "+ nog {{displayCount}} bot",
-    "activeBotsCount_other": "+ nog {{displayCount}} botte"
+    "activeBotsCount_other": "+ nog {{displayCount}} botte",
+    "featureAdoption": {
+      "title": "Funksie-adoptie",
+      "description": "Sien watter organisasiefunksies gekonfigureer is of gebruik is.",
+      "featuresAdopted": "funksies aangeneem",
+      "progressA11y": "{{percent}}% van funksies aangeneem",
+      "emptyTitle": "Nog geen funksie-adoptiedata nie",
+      "emptyDescription": "Adoptiebesonderhede verskyn sodra die organisasie 'n Enterprise-funksie konfigureer of gebruik.",
+      "notEnabled": "Nie geaktiveer nie",
+      "notUsed": "Nie gebruik nie",
+      "sourceControlTitle": "Bronbeheer",
+      "sourceControlDescription": "Koppel GitHub of GitLab om repositoriums en ontwikkelingswerksvloeie in Kilo te bring.",
+      "codeReviewerDescription": "Voer AI-ondersteunde hersienings uit op trekversoeke of saamsmeltversoeke.",
+      "securityAgentDescription": "Monitor repositoriums vir Sekuriteitsbevindings en herstelgeleenthede.",
+      "teamWorkflowTitle": "Spanwerkvloei",
+      "teamWorkflowDescription": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring.",
+      "cloudAgentDescription": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+    }
   },
   "integrations": {
     "title": "Integrasies",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
+      "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
     }
   },
   "sessionShare": {

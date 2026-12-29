@@ -2691,7 +2691,11 @@
         "options": "Chaguo"
       },
       "fileDiagnostics": "Uchunguzi wa faili",
-      "diagnosticError": "Hitilafu"
+      "diagnosticError": "Hitilafu",
+      "loadingFullOutput": "Inaonyesha onyesho la awali. Inapakia matokeo kamili…",
+      "fullOutputUnavailable": "Matokeo kamili hayapatikani tena. Inaonyesha onyesho la awali.",
+      "fullOutputTooLarge": "Matokeo kamili ni makubwa mno kuonyeshwa hapa. Inaonyesha onyesho la awali.",
+      "fullOutputFailed": "Imeshindikana kupakia matokeo kamili. Inaonyesha onyesho la awali."
     },
     "messageErrorBoundary": {
       "failedToRender": "Imeshindikana kuonyesha maudhui."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Matokeo yamekatwa."
+    },
+    "runtimeContinuation": {
+      "title": "Imeendelea kiotomatiki",
+      "interrupted": "Jibu lililotangulia lilikatika.",
+      "restarted": "Seva ilianzishwa upya wakati wakala alikuwa akifanya kazi.",
+      "output-limit": "Jibu limefikia kikomo cha tokeni za matokeo."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Kupitishwa kwa vipengele",
+      "description": "Tazama ni vipengele gani vya shirika vilivyowekwa au vilivyotumika.",
+      "featuresAdopted": "vipengele vilivyopitishwa",
+      "progressA11y": "{{percent}}% ya vipengele vimepitishwa",
+      "emptyTitle": "Hakuna data ya kupitishwa kwa vipengele bado",
+      "emptyDescription": "Maelezo ya kupitishwa yanaonekana mara shirika linapoweka au kutumia kipengele cha Enterprise.",
+      "notEnabled": "Hakijawashwa",
+      "notUsed": "Hakijatumika",
+      "sourceControlTitle": "Udhibiti wa vyanzo",
+      "sourceControlDescription": "Unganisha GitHub au GitLab ili kuleta repositori na mitiririko ya kazi ya uendelezaji ndani ya Kilo.",
+      "codeReviewerDescription": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta au maombi ya kuunganisha.",
+      "securityAgentDescription": "Fuatilia repositori kwa Ugunduzi wa Usalama na fursa za kurekebisha.",
+      "teamWorkflowTitle": "Mtiririko wa kazi wa timu",
+      "teamWorkflowDescription": "Unganisha Slack, Discord, au Linear ili kuleta Kilo katika mtiririko wa kazi wa timu yako.",
+      "cloudAgentDescription": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya uendelezaji ya shirika."
+    }
   },
   "integrations": {
     "title": "Miunganisho",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
     }
   },
   "sessionShare": {

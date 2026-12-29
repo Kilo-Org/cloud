@@ -2129,7 +2129,11 @@
         "options": "Optionen"
       },
       "fileDiagnostics": "Dateidiagnose",
-      "diagnosticError": "Fehler"
+      "diagnosticError": "Fehler",
+      "loadingFullOutput": "Vorschau wird angezeigt. Vollständige Ausgabe wird geladen…",
+      "fullOutputUnavailable": "Die vollständige Ausgabe ist nicht mehr verfügbar. Vorschau wird angezeigt.",
+      "fullOutputTooLarge": "Die vollständige Ausgabe ist zu groß, um sie hier anzuzeigen. Vorschau wird angezeigt.",
+      "fullOutputFailed": "Die vollständige Ausgabe konnte nicht geladen werden. Vorschau wird angezeigt."
     },
     "messageErrorBoundary": {
       "failedToRender": "Der Inhalt konnte nicht angezeigt werden."
@@ -2596,6 +2600,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ergebnis gekürzt."
+    },
+    "runtimeContinuation": {
+      "title": "Automatisch fortgesetzt",
+      "interrupted": "Die vorherige Antwort wurde unterbrochen.",
+      "restarted": "Der Server wurde neu gestartet, während der Agent arbeitete.",
+      "output-limit": "Die Antwort hat das Ausgabe-Token-Limit erreicht."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Aktive Nutzer",
     "activeBots": "Aktive Bots",
     "activeBotsCount_one": "+ {{displayCount}} Bot",
-    "activeBotsCount_other": "+ {{displayCount}} Bots"
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "featureAdoption": {
+      "title": "Funktionsadoption",
+      "description": "Sieh dir an, welche Organisationsfunktionen konfiguriert sind oder verwendet wurden.",
+      "featuresAdopted": "übernommene Funktionen",
+      "progressA11y": "{{percent}} % der Funktionen übernommen",
+      "emptyTitle": "Noch keine Daten zur Funktionsadoption",
+      "emptyDescription": "Adoptionsdetails erscheinen, sobald die Organisation eine Enterprise-Funktion konfiguriert oder verwendet.",
+      "notEnabled": "Nicht aktiviert",
+      "notUsed": "Nicht verwendet",
+      "sourceControlTitle": "Quellcodeverwaltung",
+      "sourceControlDescription": "Verbinde GitHub oder GitLab, um Repositorys und Entwicklungsworkflows in Kilo zu integrieren.",
+      "codeReviewerDescription": "Führe KI-gestützte Reviews für Pull Requests oder Merge Requests durch.",
+      "securityAgentDescription": "Überwache Repositorys auf Sicherheitsbefunde und Behebungsmöglichkeiten.",
+      "teamWorkflowTitle": "Team-Workflow",
+      "teamWorkflowDescription": "Verbinde Slack, Discord oder Linear, um Kilo in deinen Team-Workflow einzubinden.",
+      "cloudAgentDescription": "Starte eine Cloud-Agent-Sitzung für Entwicklungsarbeiten in der Organisation."
+    }
   },
   "integrations": {
     "title": "Integrationen",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Gib den Header-Namen ein.",
         "authSecretRequired": "Gib das gemeinsame Geheimnis ein.",
         "authSecretTooShort": "Verwende mindestens 16 Zeichen."
-      }
+      },
+      "skipIfRunning": "Überspringen, wenn ein vorheriger Lauf noch läuft",
+      "skipIfRunningDescriptionWebhook": "Webhook-Anfragen werden bestätigt und übersprungen, solange ein Lauf läuft.",
+      "skipIfRunningDescriptionScheduled": "Geplante Läufe werden übersprungen, bis der aktuelle Lauf abgeschlossen ist."
     }
   },
   "sessionShare": {

@@ -2103,7 +2103,11 @@
         "options": "選項"
       },
       "fileDiagnostics": "檔案診斷",
-      "diagnosticError": "錯誤"
+      "diagnosticError": "錯誤",
+      "loadingFullOutput": "目前顯示預覽。正在載入完整輸出…",
+      "fullOutputUnavailable": "完整輸出已無法取得。目前顯示預覽。",
+      "fullOutputTooLarge": "完整輸出過大，無法在此顯示。目前顯示預覽。",
+      "fullOutputFailed": "無法載入完整輸出。目前顯示預覽。"
     },
     "messageErrorBoundary": {
       "failedToRender": "無法顯示內容。"
@@ -2563,6 +2567,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "結果已截斷。"
+    },
+    "runtimeContinuation": {
+      "title": "已自動繼續",
+      "interrupted": "先前的回應已中斷。",
+      "restarted": "代理程式運作期間伺服器已重新啟動。",
+      "output-limit": "回應已達到輸出 token 上限。"
     }
   },
   "bootstrap": {
@@ -5075,7 +5085,24 @@
     "unattributed": "未歸屬",
     "activeUsers": "活躍使用者",
     "activeBots": "活躍機器人",
-    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "featureAdoption": {
+      "title": "功能採用",
+      "description": "查看哪些組織功能已設定或曾使用。",
+      "featuresAdopted": "已採用功能",
+      "progressA11y": "{{percent}}% 的功能已採用",
+      "emptyTitle": "尚無功能採用資料",
+      "emptyDescription": "組織設定或使用 Enterprise 功能後，就會顯示採用詳情。",
+      "notEnabled": "未啟用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "原始碼控制",
+      "sourceControlDescription": "連結 GitHub 或 GitLab，將儲存庫與開發工作流程帶入 Kilo。",
+      "codeReviewerDescription": "對提取要求或合併要求執行 AI 輔助審查。",
+      "securityAgentDescription": "監控儲存庫以找出安全性發現項目與修復機會。",
+      "teamWorkflowTitle": "團隊工作流程",
+      "teamWorkflowDescription": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。",
+      "cloudAgentDescription": "為組織開發工作啟動 Cloud Agent 工作階段。"
+    }
   },
   "integrations": {
     "title": "整合",
@@ -5208,7 +5235,10 @@
         "authHeaderRequired": "請輸入標頭名稱。",
         "authSecretRequired": "請輸入共用密鑰。",
         "authSecretTooShort": "請使用至少 16 個字元。"
-      }
+      },
+      "skipIfRunning": "若先前的執行仍在進行中，則跳過",
+      "skipIfRunningDescriptionWebhook": "執行進行期間，網路鉤子請求會收到確認回應並被跳過。",
+      "skipIfRunningDescriptionScheduled": "排程執行會被跳過，直到目前的執行完成。"
     }
   },
   "sessionShare": {

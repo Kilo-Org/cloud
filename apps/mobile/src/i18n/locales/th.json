@@ -2642,7 +2642,11 @@
         "options": "ตัวเลือก"
       },
       "fileDiagnostics": "การวินิจฉัยไฟล์",
-      "diagnosticError": "ข้อผิดพลาด"
+      "diagnosticError": "ข้อผิดพลาด",
+      "loadingFullOutput": "กำลังแสดงตัวอย่าง กำลังโหลดเอาต์พุตทั้งหมด…",
+      "fullOutputUnavailable": "เอาต์พุตทั้งหมดไม่พร้อมใช้งานแล้ว กำลังแสดงตัวอย่าง",
+      "fullOutputTooLarge": "เอาต์พุตทั้งหมดมีขนาดใหญ่เกินกว่าจะแสดงที่นี่ กำลังแสดงตัวอย่าง",
+      "fullOutputFailed": "ไม่สามารถโหลดเอาต์พุตทั้งหมดได้ กำลังแสดงตัวอย่าง"
     },
     "messageErrorBoundary": {
       "failedToRender": "ไม่สามารถแสดงเนื้อหาได้"
@@ -3103,6 +3107,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "runtimeContinuation": {
+      "title": "ดำเนินการต่อโดยอัตโนมัติ",
+      "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+      "restarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
+      "output-limit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต"
     }
   },
   "bootstrap": {
@@ -5076,7 +5086,24 @@
     "unattributed": "ไม่ได้ระบุ",
     "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
     "activeBots": "บอทที่ใช้งานอยู่",
-    "activeBotsCount_other": "+ {{displayCount}} บอท"
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "featureAdoption": {
+      "title": "การนำฟีเจอร์ไปใช้",
+      "description": "ดูว่าฟีเจอร์ขององค์กรใดบ้างที่ได้รับการกำหนดค่าหรือถูกใช้งานแล้ว",
+      "featuresAdopted": "ฟีเจอร์ที่นำไปใช้",
+      "progressA11y": "{{percent}}% ของฟีเจอร์ที่นำไปใช้",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำฟีเจอร์ไปใช้",
+      "emptyDescription": "รายละเอียดการนำไปใช้จะแสดงเมื่อองค์กรกำหนดค่าหรือใช้ฟีเจอร์ Enterprise",
+      "notEnabled": "ไม่ได้เปิดใช้งาน",
+      "notUsed": "ไม่ได้ใช้งาน",
+      "sourceControlTitle": "การควบคุมซอร์สโค้ด",
+      "sourceControlDescription": "เชื่อมต่อ GitHub หรือ GitLab เพื่อนำที่เก็บโค้ดและเวิร์กโฟลว์การพัฒนามาไว้ใน Kilo",
+      "codeReviewerDescription": "ใช้ AI ช่วยรีวิว pull request หรือ merge request",
+      "securityAgentDescription": "ตรวจสอบที่เก็บโค้ดสำหรับ Security Findings และโอกาสในการแก้ไข",
+      "teamWorkflowTitle": "เวิร์กโฟลว์ของทีม",
+      "teamWorkflowDescription": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
+      "cloudAgentDescription": "เริ่มเซสชัน Cloud Agent สำหรับงานพัฒนาขององค์กร"
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",
@@ -5209,7 +5236,10 @@
         "authHeaderRequired": "กรอกชื่อเฮดเดอร์",
         "authSecretRequired": "กรอกความลับที่ใช้ร่วมกัน",
         "authSecretTooShort": "ใช้อักขระอย่างน้อย 16 ตัว"
-      }
+      },
+      "skipIfRunning": "ข้ามหากการรันก่อนหน้ายังดำเนินอยู่",
+      "skipIfRunningDescriptionWebhook": "คำขอเว็บฮุคจะถูกตอบรับและข้ามในขณะที่การรันกำลังดำเนินอยู่.",
+      "skipIfRunningDescriptionScheduled": "การรันตามกำหนดเวลาจะถูกข้ามจนกว่าการรันปัจจุบันจะเสร็จสิ้น."
     }
   },
   "sessionShare": {

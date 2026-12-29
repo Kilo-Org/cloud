@@ -47,6 +47,7 @@ const SHARED_ROOT_FILES = [
   'patches',
   'tsconfig.json',
   'tsconfig.base.json',
+  '.github/actions/ci-tools',
   '.github/actions/trpc-declarations',
   '.github/actions/harness-sdk-build',
   '.github/actions/ttsc-plugin-cache',

@@ -2103,7 +2103,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik file",
-      "diagnosticError": "Kesalahan"
+      "diagnosticError": "Kesalahan",
+      "loadingFullOutput": "Menampilkan pratinjau. Memuat output lengkap…",
+      "fullOutputUnavailable": "Output lengkap tidak lagi tersedia. Menampilkan pratinjau.",
+      "fullOutputTooLarge": "Output lengkap terlalu besar untuk ditampilkan di sini. Menampilkan pratinjau.",
+      "fullOutputFailed": "Tidak dapat memuat output lengkap. Menampilkan pratinjau."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal menampilkan konten."
@@ -2564,6 +2568,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Dilanjutkan otomatis",
+      "interrupted": "Respons sebelumnya terputus.",
+      "restarted": "Server dimulai ulang saat agen sedang bekerja.",
+      "output-limit": "Respons mencapai batas token keluaran."
     }
   },
   "bootstrap": {
@@ -5078,7 +5088,24 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adopsi fitur",
+      "description": "Lihat fitur organisasi yang telah dikonfigurasi atau digunakan.",
+      "featuresAdopted": "fitur diadopsi",
+      "progressA11y": "{{percent}}% fitur diadopsi",
+      "emptyTitle": "Belum ada data adopsi fitur",
+      "emptyDescription": "Detail adopsi muncul setelah organisasi mengonfigurasi atau menggunakan fitur Enterprise.",
+      "notEnabled": "Tidak diaktifkan",
+      "notUsed": "Tidak digunakan",
+      "sourceControlTitle": "Kontrol sumber",
+      "sourceControlDescription": "Hubungkan GitHub atau GitLab untuk membawa repositori dan alur kerja pengembangan ke Kilo.",
+      "codeReviewerDescription": "Jalankan tinjauan berbantuan AI pada pull request atau merge request.",
+      "securityAgentDescription": "Pantau repositori untuk Temuan Keamanan dan peluang remediasi.",
+      "teamWorkflowTitle": "Alur kerja tim",
+      "teamWorkflowDescription": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda.",
+      "cloudAgentDescription": "Mulai sesi Cloud Agent untuk pekerjaan pengembangan organisasi."
+    }
   },
   "integrations": {
     "title": "Integrasi",
@@ -5211,7 +5238,10 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai."
     }
   },
   "sessionShare": {

@@ -2853,7 +2853,11 @@
         "options": "Għażliet"
       },
       "fileDiagnostics": "Dijanjostika tal-fajl",
-      "diagnosticError": "Żball"
+      "diagnosticError": "Żball",
+      "loadingFullOutput": "Qed tintwera dehra preliminari. Qed jitgħabba r-riżultat sħiħ…",
+      "fullOutputUnavailable": "Ir-riżultat sħiħ m'għadux disponibbli. Qed tintwera dehra preliminari.",
+      "fullOutputTooLarge": "Ir-riżultat sħiħ huwa kbir wisq biex jintwera hawn. Qed tintwera dehra preliminari.",
+      "fullOutputFailed": "Ma setax jitgħabba r-riżultat sħiħ. Qed tintwera dehra preliminari."
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -3344,6 +3348,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ir-riżultat imqassar."
+    },
+    "runtimeContinuation": {
+      "title": "Kontinwat awtomatikament",
+      "interrupted": "Ir-risposta ta' qabel ġiet interrotta.",
+      "restarted": "Is-server reġa' tela' waqt li l-aġent kien qed jaħdem.",
+      "output-limit": "Ir-risposta laħqet il-limitu ta' tokens tal-output."
     }
   },
   "bootstrap": {
@@ -5452,7 +5462,24 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adozzjoni tal-funzjonijiet",
+      "description": "Ara liema funzjonijiet tal-organizzazzjoni huma kkonfigurati jew ġew użati.",
+      "featuresAdopted": "funzjonijiet adottati",
+      "progressA11y": "{{percent}}% tal-funzjonijiet adottati",
+      "emptyTitle": "Għad m'hemm l-ebda data dwar l-adozzjoni tal-funzjonijiet",
+      "emptyDescription": "Id-dettalji tal-adozzjoni jidhru ladarba l-organizzazzjoni tikkonfigura jew tuża funzjoni Enterprise.",
+      "notEnabled": "Mhux attivat",
+      "notUsed": "Mhux użat",
+      "sourceControlTitle": "Kontroll tas-sors",
+      "sourceControlDescription": "Qabbad GitHub jew GitLab biex iġġib repożitorji u flussi tax-xogħol tal-iżvilupp f'Kilo.",
+      "codeReviewerDescription": "Mexxi reviżjonijiet assistiti mill-AI fuq pull requests jew merge requests.",
+      "securityAgentDescription": "Monitera r-repożitorji għal Security Findings u opportunitajiet ta' rimedju.",
+      "teamWorkflowTitle": "Fluss tax-xogħol tat-tim",
+      "teamWorkflowDescription": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
+      "cloudAgentDescription": "Ibda sessjoni ta' Cloud Agent għax-xogħol ta' żvilupp tal-organizzazzjoni."
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",
@@ -5585,7 +5612,10 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
+      "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
     }
   },
   "sessionShare": {

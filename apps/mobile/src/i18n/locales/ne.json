@@ -2691,7 +2691,11 @@
         "options": "विकल्पहरू"
       },
       "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
-      "diagnosticError": "त्रुटि"
+      "diagnosticError": "त्रुटि",
+      "loadingFullOutput": "पूर्वावलोकन देखाइँदै छ। पूर्ण आउटपुट लोड हुँदै छ…",
+      "fullOutputUnavailable": "पूर्ण आउटपुट अब उपलब्ध छैन। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputTooLarge": "पूर्ण आउटपुट यहाँ देखाउन धेरै ठूलो छ। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputFailed": "पूर्ण आउटपुट लोड गर्न सकिएन। पूर्वावलोकन देखाइँदै छ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री देखाउन सकिएन।"
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "runtimeContinuation": {
+      "title": "स्वचालित रूपमा जारी राखियो",
+      "interrupted": "अघिल्लो प्रतिक्रिया बीचमै रोकियो।",
+      "restarted": "एजेन्टले काम गर्दा सर्भर पुनः सुरु भयो।",
+      "output-limit": "प्रतिक्रिया आउटपुट टोकन सीमासम्म पुग्यो।"
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
     "activeBots": "सक्रिय बोटहरू",
     "activeBotsCount_one": "+ {{displayCount}} बोट",
-    "activeBotsCount_other": "+ {{displayCount}} बोटहरू"
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "featureAdoption": {
+      "title": "सुविधा अवलम्बन",
+      "description": "संगठनका कुन सुविधाहरू कन्फिगर गरिएका छन् वा प्रयोग गरिएका छन् हेर्नुहोस्।",
+      "featuresAdopted": "अवलम्बन गरिएका सुविधाहरू",
+      "progressA11y": "सुविधाहरूको {{percent}}% अवलम्बन गरिएको",
+      "emptyTitle": "अहिलेसम्म सुविधा अवलम्बन डेटा छैन",
+      "emptyDescription": "संगठनले Enterprise सुविधा कन्फिगर गरेपछि वा प्रयोग गरेपछि अवलम्बन विवरणहरू देखा पर्नेछन्।",
+      "notEnabled": "सक्षम गरिएको छैन",
+      "notUsed": "प्रयोग गरिएको छैन",
+      "sourceControlTitle": "स्रोत नियन्त्रण",
+      "sourceControlDescription": "रेपोजिटरीहरू र विकास कार्यप्रवाहहरूलाई Kilo मा ल्याउन GitHub वा GitLab जडान गर्नुहोस्।",
+      "codeReviewerDescription": "पुल अनुरोध वा मर्ज अनुरोधहरूमा AI सहायता प्राप्त समीक्षाहरू सञ्चालन गर्नुहोस्।",
+      "securityAgentDescription": "सुरक्षा फाइन्डिङहरू र समाधानका अवसरहरूका लागि रेपोजिटरीहरूको निगरानी गर्नुहोस्।",
+      "teamWorkflowTitle": "टिम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
+      "cloudAgentDescription": "संगठन विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "हेडरको नाम प्रविष्ट गर्नुहोस्।",
         "authSecretRequired": "साझा गोप्य प्रविष्ट गर्नुहोस्।",
         "authSecretTooShort": "कम्तीमा 16 वर्ण प्रयोग गर्नुहोस्।"
-      }
+      },
+      "skipIfRunning": "अघिल्लो रन अझै जारी छ भने छुटाउनुहोस्",
+      "skipIfRunningDescriptionWebhook": "रन जारी हुँदा वेबहुक अनुरोधहरू स्वीकार गरी छुटाइन्छ।",
+      "skipIfRunningDescriptionScheduled": "हालको रन सकिएसम्म अनुसूचित रनहरू छुटाइन्छन्।"
     }
   },
   "sessionShare": {

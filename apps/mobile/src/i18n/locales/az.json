@@ -2691,7 +2691,11 @@
         "options": "Seçimlər"
       },
       "fileDiagnostics": "Fayl diaqnostikası",
-      "diagnosticError": "Xəta"
+      "diagnosticError": "Xəta",
+      "loadingFullOutput": "Önizləmə göstərilir. Tam çıxış yüklənir…",
+      "fullOutputUnavailable": "Tam çıxış artıq əlçatan deyil. Önizləmə göstərilir.",
+      "fullOutputTooLarge": "Tam çıxışı burada göstərmək üçün çox böyükdür. Önizləmə göstərilir.",
+      "fullOutputFailed": "Tam çıxışı yükləmək mümkün olmadı. Önizləmə göstərilir."
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Nəticə qısaldıldı."
+    },
+    "runtimeContinuation": {
+      "title": "Avtomatik davam etdirildi",
+      "interrupted": "Əvvəlki cavab yarıda kəsildi.",
+      "restarted": "Agent işləyərkən server yenidən işə salındı.",
+      "output-limit": "Cavab çıxış token limitinə çatdı."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funksiya mənimsənilməsi",
+      "description": "Təşkilat funksiyalarından hansılarının konfiqurasiya edildiyini və ya istifadə olunduğunu görün.",
+      "featuresAdopted": "mənimsənilmiş funksiyalar",
+      "progressA11y": "Funksiyaların {{percent}}%-i mənimsənilib",
+      "emptyTitle": "Hələ funksiya mənimsənilməsi məlumatı yoxdur",
+      "emptyDescription": "Mənimsənilmə təfərrüatları təşkilat Enterprise funksiyasını konfiqurasiya etdikdə və ya istifadə etdikdə görünür.",
+      "notEnabled": "Aktiv deyil",
+      "notUsed": "İstifadə olunmayıb",
+      "sourceControlTitle": "Mənbə nəzarəti",
+      "sourceControlDescription": "Repozitoriyaları və inkişaf iş axınlarını Kilo-ya gətirmək üçün GitHub və ya GitLab-ı qoşun.",
+      "codeReviewerDescription": "Pull request və ya merge request-lər üzərində AI dəstəkli baxışlar aparın.",
+      "securityAgentDescription": "Repozitoriyaları Təhlükəsizlik tapıntıları və aradan qaldırma imkanları üçün izləyin.",
+      "teamWorkflowTitle": "Komanda iş axını",
+      "teamWorkflowDescription": "Kilo-nu komanda iş axınınıza gətirmək üçün Slack, Discord və ya Linear-ı qoşun.",
+      "cloudAgentDescription": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
+      "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
     }
   },
   "sessionShare": {

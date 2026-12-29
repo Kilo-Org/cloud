@@ -2102,7 +2102,11 @@
         "options": "选项"
       },
       "fileDiagnostics": "文件诊断",
-      "diagnosticError": "错误"
+      "diagnosticError": "错误",
+      "loadingFullOutput": "当前显示预览。正在加载完整输出…",
+      "fullOutputUnavailable": "完整输出已不可用。当前显示预览。",
+      "fullOutputTooLarge": "完整输出过大，无法在此显示。当前显示预览。",
+      "fullOutputFailed": "无法加载完整输出。当前显示预览。"
     },
     "messageErrorBoundary": {
       "failedToRender": "无法显示内容。"
@@ -2562,6 +2566,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {
@@ -5074,7 +5084,24 @@
     "unattributed": "未归属",
     "activeUsers": "活跃用户",
     "activeBots": "活跃机器人",
-    "activeBotsCount_other": "+ {{displayCount}} 个机器人"
+    "activeBotsCount_other": "+ {{displayCount}} 个机器人",
+    "featureAdoption": {
+      "title": "功能采用情况",
+      "description": "查看哪些组织功能已配置或已使用。",
+      "featuresAdopted": "项功能已采用",
+      "progressA11y": "已采用 {{percent}}% 的功能",
+      "emptyTitle": "尚无功能采用数据",
+      "emptyDescription": "组织配置或使用企业版功能后，将显示采用详情。",
+      "notEnabled": "未启用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "源代码管理",
+      "sourceControlDescription": "连接 GitHub 或 GitLab，将仓库和开发工作流引入 Kilo。",
+      "codeReviewerDescription": "对拉取请求或合并请求运行 AI 辅助审查。",
+      "securityAgentDescription": "监控仓库中的安全发现和修复机会。",
+      "teamWorkflowTitle": "团队工作流",
+      "teamWorkflowDescription": "连接 Slack、Discord 或 Linear，将 Kilo 融入你的团队工作流。",
+      "cloudAgentDescription": "为组织开发工作启动 Cloud Agent 会话。"
+    }
   },
   "integrations": {
     "title": "集成",
@@ -5207,7 +5234,10 @@
         "authHeaderRequired": "请输入请求头名称。",
         "authSecretRequired": "请输入共享密钥。",
         "authSecretTooShort": "请使用至少 16 个字符。"
-      }
+      },
+      "skipIfRunning": "如果上一次运行仍在进行，则跳过",
+      "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
     }
   },
   "sessionShare": {

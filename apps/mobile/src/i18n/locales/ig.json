@@ -2645,7 +2645,11 @@
         "options": "Nhọrọ"
       },
       "fileDiagnostics": "Nnyocha faịlụ",
-      "diagnosticError": "Njehie"
+      "diagnosticError": "Njehie",
+      "loadingFullOutput": "Na-egosi nlele. Na-ebudata mmepụta zuru oke…",
+      "fullOutputUnavailable": "Mmepụta zuru oke adịkwaghị. Na-egosi nlele.",
+      "fullOutputTooLarge": "Mmepụta zuru oke buru ibu karịa ka a ga-egosi ya ebe a. Na-egosi nlele.",
+      "fullOutputFailed": "Enweghị ike ibudata mmepụta zuru oke. Na-egosi nlele."
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."
@@ -3105,6 +3109,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "runtimeContinuation": {
+      "title": "Ọ gara n'ihu na-akpaghị aka",
+      "interrupted": "Akwụsịrị nzaghachi gara aga.",
+      "restarted": "Sava ahụ maliteghachiri mgbe onye nnọchite ahụ na-arụ ọrụ.",
+      "output-limit": "Nzaghachi ahụ ruru oke token mmepụta."
     }
   },
   "bootstrap": {
@@ -5080,7 +5090,24 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "featureAdoption": {
+      "title": "Nnabata njirimara",
+      "description": "Lelee njirimara nzukọ ndị ahaziri ma ọ bụ ejirila mee ihe.",
+      "featuresAdopted": "njirimara enabatara",
+      "progressA11y": "{{percent}}% nke njirimara enabatara",
+      "emptyTitle": "Enweghị data nnabata njirimara ka",
+      "emptyDescription": "Nkọwa nnabata na-apụta ozugbo nzukọ ahụ haziri ma ọ bụ jiri njirimara Enterprise mee ihe.",
+      "notEnabled": "Agbanyebeghị",
+      "notUsed": "Ejiribeghị ya",
+      "sourceControlTitle": "Njikwa isi mmalite",
+      "sourceControlDescription": "Jikọọ GitHub ma ọ bụ GitLab iji webata ebe nchekwa na usoro ọrụ mmepe n'ime Kilo.",
+      "codeReviewerDescription": "Mee nyocha nke AI na-enyere aka na arịrịọ ndọpụta ma ọ bụ arịrịọ njikọta.",
+      "securityAgentDescription": "Nyochaa ebe nchekwa maka Nchọpụta Nchekwa na ohere ndozi.",
+      "teamWorkflowTitle": "Usoro ọrụ otu",
+      "teamWorkflowDescription": "Jikọọ Slack, Discord, ma ọ bụ Linear iji weta Kilo n'ime usoro ọrụ otu gị.",
+      "cloudAgentDescription": "Malite nnọkọ Cloud Agent maka ọrụ mmepe nke nzukọ."
+    }
   },
   "integrations": {
     "title": "Njikọ",
@@ -5213,7 +5240,10 @@
         "authHeaderRequired": "Tinye aha isi.",
         "authSecretRequired": "Tinye nzuzo nkekọrịta.",
         "authSecretTooShort": "Jiri opekata mpe mkpụrụedemede 16."
-      }
+      },
+      "skipIfRunning": "Wụpụ ma ọ bụrụ na ọsọ gara aga ka na-aga n'ihu",
+      "skipIfRunningDescriptionWebhook": "A na-anabata ma na-ewepụ arịrịọ webhook mgbe ọsọ na-aga n'ihu.",
+      "skipIfRunningDescriptionScheduled": "A na-ewepụ ọsọ ndị a haziri ruo mgbe ọsọ ugbu a gwụchara."
     }
   },
   "sessionShare": {

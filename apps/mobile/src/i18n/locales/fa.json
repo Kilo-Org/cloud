@@ -2691,7 +2691,11 @@
         "options": "گزینه‌ها"
       },
       "fileDiagnostics": "تشخیص‌های فایل",
-      "diagnosticError": "خطا"
+      "diagnosticError": "خطا",
+      "loadingFullOutput": "در حال نمایش پیش‌نمایش. در حال بارگذاری خروجی کامل…",
+      "fullOutputUnavailable": "خروجی کامل دیگر در دسترس نیست. در حال نمایش پیش‌نمایش.",
+      "fullOutputTooLarge": "خروجی کامل برای نمایش در اینجا بیش از حد بزرگ است. در حال نمایش پیش‌نمایش.",
+      "fullOutputFailed": "بارگذاری خروجی کامل ممکن نشد. در حال نمایش پیش‌نمایش."
     },
     "messageErrorBoundary": {
       "failedToRender": "نمایش محتوا ممکن نشد."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "نتیجه کوتاه شد."
+    },
+    "runtimeContinuation": {
+      "title": "به‌صورت خودکار ادامه یافت",
+      "interrupted": "پاسخ قبلی قطع شد.",
+      "restarted": "سرور هنگام کار ایجنت راه‌اندازی مجدد شد.",
+      "output-limit": "پاسخ به محدودیت توکن خروجی رسید."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "ببینید کدام قابلیت‌های سازمان پیکربندی شده یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده‌اند",
+      "emptyTitle": "هنوز داده‌ای از پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "جزئیات پذیرش زمانی نمایش داده می‌شود که سازمان یک قابلیت Enterprise را پیکربندی یا استفاده کند.",
+      "notEnabled": "فعال نشده",
+      "notUsed": "استفاده نشده",
+      "sourceControlTitle": "کنترل منبع",
+      "sourceControlDescription": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo بیاورید.",
+      "codeReviewerDescription": "بازبینی‌های کمک‌شده با هوش مصنوعی را روی pull requestها یا merge requestها اجرا کنید.",
+      "securityAgentDescription": "مخازن را برای یافته‌های امنیتی و فرصت‌های رفع مشکل پایش کنید.",
+      "teamWorkflowTitle": "جریان کاری تیم",
+      "teamWorkflowDescription": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم خود بیاورید.",
+      "cloudAgentDescription": "یک نشست Cloud Agent را برای کارهای توسعه سازمان شروع کنید."
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند."
     }
   },
   "sessionShare": {

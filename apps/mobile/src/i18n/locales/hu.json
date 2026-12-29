@@ -2691,7 +2691,11 @@
         "options": "Lehetőségek"
       },
       "fileDiagnostics": "Fájldiagnosztika",
-      "diagnosticError": "Hiba"
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -3158,6 +3162,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikus folytatás",
+      "interrupted": "Az előző válasz megszakadt.",
+      "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
+      "output-limit": "A válasz elérte a kimeneti tokenkorlátot."
     }
   },
   "bootstrap": {
@@ -5164,7 +5174,24 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak konfigurálva, vagy melyeket használtak már.",
+      "featuresAdopted": "bevezetett funkció",
+      "progressA11y": "{{percent}}% funkció bevezetve",
+      "emptyTitle": "Még nincs adat a funkciók bevezetéséről",
+      "emptyDescription": "A bevezetési részletek akkor jelennek meg, ha a szervezet konfigurál vagy használ egy Enterprise-funkciót.",
+      "notEnabled": "Nincs engedélyezve",
+      "notUsed": "Nincs használatban",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilo alkalmazásba.",
+      "codeReviewerDescription": "Futtass AI-támogatott átvizsgálásokat pull requesteken vagy merge requesteken.",
+      "securityAgentDescription": "Figyeld a tárolókat biztonsági találatok és javítási lehetőségek szempontjából.",
+      "teamWorkflowTitle": "Csapatmunkafolyamat",
+      "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
+      "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    }
   },
   "integrations": {
     "title": "Integrációk",
@@ -5297,7 +5324,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

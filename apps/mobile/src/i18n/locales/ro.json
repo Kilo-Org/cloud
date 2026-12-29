@@ -2745,7 +2745,11 @@
         "options": "Opțiuni"
       },
       "fileDiagnostics": "Diagnostice fișiere",
-      "diagnosticError": "Eroare"
+      "diagnosticError": "Eroare",
+      "loadingFullOutput": "Se afișează o previzualizare. Se încarcă rezultatul complet…",
+      "fullOutputUnavailable": "Rezultatul complet nu mai este disponibil. Se afișează o previzualizare.",
+      "fullOutputTooLarge": "Rezultatul complet este prea mare pentru a fi afișat aici. Se afișează o previzualizare.",
+      "fullOutputFailed": "Nu s-a putut încărca rezultatul complet. Se afișează o previzualizare."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nu s-a putut afișa conținutul."
@@ -3220,6 +3224,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultat trunchiat."
+    },
+    "runtimeContinuation": {
+      "title": "Continuat automat",
+      "interrupted": "Răspunsul anterior a fost întrerupt.",
+      "restarted": "Serverul a repornit în timp ce agentul lucra.",
+      "output-limit": "Răspunsul a atins limita de tokeni de ieșire."
     }
   },
   "bootstrap": {
@@ -5260,7 +5270,24 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "featureAdoption": {
+      "title": "Adoptarea funcțiilor",
+      "description": "Vezi ce funcții ale organizației sunt configurate sau au fost utilizate.",
+      "featuresAdopted": "funcții adoptate",
+      "progressA11y": "{{percent}}% din funcții adoptate",
+      "emptyTitle": "Încă nu există date despre adoptarea funcțiilor",
+      "emptyDescription": "Detaliile adopției apar odată ce organizația configurează sau utilizează o funcție Enterprise.",
+      "notEnabled": "Neactivată",
+      "notUsed": "Neutilizată",
+      "sourceControlTitle": "Controlul codului sursă",
+      "sourceControlDescription": "Conectează GitHub sau GitLab pentru a aduce depozitele și fluxurile de lucru de dezvoltare în Kilo.",
+      "codeReviewerDescription": "Rulează recenzii asistate de AI pe pull request-uri sau merge request-uri.",
+      "securityAgentDescription": "Monitorizează depozitele pentru Constatări de securitate și oportunități de remediere.",
+      "teamWorkflowTitle": "Fluxul de lucru al echipei",
+      "teamWorkflowDescription": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
+      "cloudAgentDescription": "Pornește o sesiune Cloud Agent pentru lucrul de dezvoltare al organizației."
+    }
   },
   "integrations": {
     "title": "Integrări",
@@ -5393,7 +5420,10 @@
         "authHeaderRequired": "Introdu numele antetului.",
         "authSecretRequired": "Introdu secretul partajat.",
         "authSecretTooShort": "Folosește cel puțin 16 caractere."
-      }
+      },
+      "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
+      "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie."
     }
   },
   "sessionShare": {

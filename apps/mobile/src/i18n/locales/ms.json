@@ -2642,7 +2642,11 @@
         "options": "Pilihan"
       },
       "fileDiagnostics": "Diagnostik fail",
-      "diagnosticError": "Ralat"
+      "diagnosticError": "Ralat",
+      "loadingFullOutput": "Menunjukkan pratonton. Memuatkan output penuh…",
+      "fullOutputUnavailable": "Output penuh tidak lagi tersedia. Menunjukkan pratonton.",
+      "fullOutputTooLarge": "Output penuh terlalu besar untuk dipaparkan di sini. Menunjukkan pratonton.",
+      "fullOutputFailed": "Tidak dapat memuatkan output penuh. Menunjukkan pratonton."
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -3103,6 +3107,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Diteruskan secara automatik",
+      "interrupted": "Respons sebelumnya telah terganggu.",
+      "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "output-limit": "Respons telah mencapai had token output."
     }
   },
   "bootstrap": {
@@ -5076,7 +5086,24 @@
     "unattributed": "Tidak dikaitkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Penggunaan ciri",
+      "description": "Lihat ciri organisasi yang telah dikonfigurasikan atau digunakan.",
+      "featuresAdopted": "ciri digunakan",
+      "progressA11y": "{{percent}}% ciri digunakan",
+      "emptyTitle": "Tiada data penggunaan ciri lagi",
+      "emptyDescription": "Butiran penggunaan muncul sebaik sahaja organisasi mengkonfigurasi atau menggunakan ciri Enterprise.",
+      "notEnabled": "Tidak diaktifkan",
+      "notUsed": "Tidak digunakan",
+      "sourceControlTitle": "Kawalan sumber",
+      "sourceControlDescription": "Sambungkan GitHub atau GitLab untuk membawa repositori dan aliran kerja pembangunan ke dalam Kilo.",
+      "codeReviewerDescription": "Jalankan semakan dibantu AI pada permintaan tarik atau permintaan gabung.",
+      "securityAgentDescription": "Pantau repositori untuk Penemuan Keselamatan dan peluang pembaikan.",
+      "teamWorkflowTitle": "Aliran kerja pasukan",
+      "teamWorkflowDescription": "Sambungkan Slack, Discord atau Linear untuk membawa Kilo ke dalam aliran kerja pasukan anda.",
+      "cloudAgentDescription": "Mulakan sesi Cloud Agent untuk kerja pembangunan organisasi."
+    }
   },
   "integrations": {
     "title": "Integrasi",
@@ -5209,7 +5236,10 @@
         "authHeaderRequired": "Masukkan nama pengepala.",
         "authSecretRequired": "Masukkan rahsia dikongsi.",
         "authSecretTooShort": "Gunakan sekurang-kurangnya 16 aksara."
-      }
+      },
+      "skipIfRunning": "Langkau jika larian sebelumnya masih berjalan",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook diakui dan dilangkau semasa larian sedang berjalan.",
+      "skipIfRunningDescriptionScheduled": "Larian berjadual dilangkau sehingga larian semasa selesai."
     }
   },
   "sessionShare": {

@@ -17,6 +17,8 @@ import {
   describePaymentMethods,
 } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import { toClientUser } from '@/lib/user/client-user';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 
 jest.mock('@/components/ui/card', () => ({
   Card: () => null,
@@ -97,18 +99,27 @@ jest.mock('@kilocode/web-shared/lib/email-address', () => ({
   getLowerDomainFromEmail: jest.fn(),
   normalizeEmail: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/promoCreditCategories', () => ({
+  getPromoCreditCategories: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/PromoCreditCategoryConfig', () => ({
+  toGuiCreditCategory: jest.fn(),
+}));
 
 type Deferred<T> = {
   promise: Promise<T>;
   resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
 };
 
 function createDeferred<T>(): Deferred<T> {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>(res => {
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function chainWithTerminal(terminal: () => Promise<unknown>) {
@@ -167,6 +178,8 @@ function configureDefaultMocks() {
   jest.mocked(isUserBlacklistedByDomain).mockResolvedValue(false);
   jest.mocked(utsRecoveryState).mockResolvedValue(null as never);
   jest.mocked(toClientUser).mockReturnValue({ id: 'user-1' } as never);
+  jest.mocked(getPromoCreditCategories).mockResolvedValue([]);
+  jest.mocked(toGuiCreditCategory).mockImplementation(category => category as never);
 }
 
 describe('UserDetailPage', () => {
@@ -252,6 +265,60 @@ describe('UserDetailPage', () => {
     expect(element.type).toBe(AdminStepUpGate);
     expect(findUserById).not.toHaveBeenCalled();
     expect(getBalanceForUser).not.toHaveBeenCalled();
+    expect(getPromoCreditCategories).not.toHaveBeenCalled();
+  });
+
+  it('starts promo credit category loading concurrently with user detail loading', async () => {
+    const userDeferred = createDeferred<unknown>();
+    const promoDeferred = createDeferred<{ key: string }[]>();
+    jest.mocked(findUserById).mockImplementation(() => userDeferred.promise as never);
+    jest.mocked(getPromoCreditCategories).mockImplementation(() => promoDeferred.promise as never);
+
+    const pagePromise = UserDetailPage({ params: Promise.resolve({ id: 'user-1' }) });
+    await flushMicrotasks();
+
+    expect(getPromoCreditCategories).toHaveBeenCalledTimes(1);
+    expect(findUserById).toHaveBeenCalledWith('user-1');
+
+    const mapped = { key: 'promo', label: 'Promo' };
+    jest.mocked(toGuiCreditCategory).mockReturnValue(mapped as never);
+    promoDeferred.resolve([{ key: 'promo' }]);
+    userDeferred.resolve(user);
+
+    const element = await pagePromise;
+    expect(element.props.promoCreditCategories).toEqual([mapped]);
+  });
+
+  it('returns not-found without waiting for pending promo credit categories', async () => {
+    const promoDeferred = createDeferred<{ key: string }[]>();
+    jest.mocked(findUserById).mockResolvedValue(null as never);
+    jest.mocked(getPromoCreditCategories).mockImplementation(() => promoDeferred.promise as never);
+
+    const element = await UserDetailPage({ params: Promise.resolve({ id: 'missing' }) });
+
+    expect(isValidElement(element)).toBe(true);
+    expect(element.type).toBe(Card);
+    promoDeferred.reject(new Error('late promo failure'));
+    await flushMicrotasks();
+  });
+
+  it('propagates getUserData errors without unhandled promo rejections', async () => {
+    jest.mocked(getBalanceForUser).mockRejectedValue(new Error('user data failed'));
+    jest.mocked(getPromoCreditCategories).mockRejectedValue(new Error('promo failed'));
+
+    await expect(UserDetailPage({ params: Promise.resolve({ id: 'user-1' }) })).rejects.toThrow(
+      'user data failed'
+    );
+    await flushMicrotasks();
+  });
+
+  it('propagates promo credit category errors for existing users', async () => {
+    const promoError = new Error('promo unavailable');
+    jest.mocked(getPromoCreditCategories).mockRejectedValue(promoError);
+
+    await expect(UserDetailPage({ params: Promise.resolve({ id: 'user-1' }) })).rejects.toBe(
+      promoError
+    );
   });
 
   it('returns not-found without running downstream queries when user is missing', async () => {

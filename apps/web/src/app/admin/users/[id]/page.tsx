@@ -27,6 +27,8 @@ import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { hasReceivedAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { getPromoCreditCategories } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { toGuiCreditCategory } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 
 async function getUserData(userId: string): Promise<UserDetailProps | null> {
   const user = await findUserById(userId);
@@ -163,6 +165,12 @@ export default async function UserDetailPage({ params }: { params: Promise<{ id:
     return <AdminStepUpGate requirement={adminAccess.stepUp} />;
   }
 
+  // Start promo credit category loading immediately; it does not depend on the user.
+  const promoCreditCategoriesPromise = (async () =>
+    (await getPromoCreditCategories()).map(toGuiCreditCategory))();
+  // Prevent an unhandled rejection when we return early (not found / data error).
+  void promoCreditCategoriesPromise.catch(() => undefined);
+
   const { id } = await params;
   const userId = decodeURIComponent(id);
 
@@ -185,5 +193,7 @@ export default async function UserDetailPage({ params }: { params: Promise<{ id:
     );
   }
 
-  return <UserAdminDashboard {...user} />;
+  const promoCreditCategories = await promoCreditCategoriesPromise;
+
+  return <UserAdminDashboard {...user} promoCreditCategories={promoCreditCategories} />;
 }

@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import { VALID_USAGE_VIEWS, type UsageView } from './types';
 import {
   parseDashboardStateFromParams,
@@ -22,7 +22,6 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
   state: DashboardState;
   setState: (updates: Partial<DashboardState>) => void;
 } {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const defaultPeriod = defaultState?.period;
   const defaultGranularity = defaultState?.granularity;
@@ -39,7 +38,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
   const isInitialized = useRef(false);
   const prevState = useRef<DashboardState | null>(null);
   const syncDirection = useRef<'push' | 'ignore'>('push');
-  // Query strings this hook asked the router for and that have not all landed.
+  // Query strings this hook wrote to the URL and that have not all landed.
   const requestedQueries = useRef(new Set<string>());
   const lastRequestedQuery = useRef<string | null>(null);
 
@@ -67,9 +66,8 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
   }, []);
 
   // Detect browser back/forward navigation and re-sync state from URL.
-  // `router.replace` triggers `popstate` on the same page; we use
-  // `syncDirection` to avoid bouncing — only apply URL changes that came
-  // from genuine navigation, not from our own `router.replace`.
+  // `syncDirection` avoids bouncing — only apply URL changes that came from
+  // genuine navigation, not from our own `history.replaceState` writes.
   useEffect(() => {
     const callerDefaults: Partial<DashboardState> = {
       period: defaultPeriod,
@@ -168,12 +166,12 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
     const url = new URL(window.location.origin + window.location.pathname);
     if (queryString) url.search = queryString;
 
-    router.replace(url.toString(), { scroll: false });
+    window.history.replaceState(window.history.state, '', url.toString());
     // searchParams intentionally excluded: the effect overwrites every relevant
     // key from `state` anyway, so stale searchParams never produces incorrect
-    // output and including it would cause spurious re-runs after router.replace.
+    // output and including it would cause spurious re-runs after replaceState.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [router, state]);
+  }, [state]);
 
   const setState = useCallback((updates: Partial<DashboardState>) => {
     setStateInternal(prev => ({ ...prev, ...updates }));

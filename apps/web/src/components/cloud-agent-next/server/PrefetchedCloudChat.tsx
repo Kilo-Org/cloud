@@ -194,7 +194,14 @@ async function readFirstPage(
       seenCursors.add(cursor);
       pageReads += 1;
       const remaining = CACHED_MESSAGE_LIMIT - messages.length;
-      const older = await readCloudPage(remaining, cursor);
+      let older: CloudSessionSnapshotPage | null;
+      try {
+        older = await readCloudPage(remaining, cursor);
+      } catch (error) {
+        if (signal.aborted || isAbortError(error)) throw error;
+        // The tail already read is still useful; the live page owns pagination.
+        break;
+      }
       if (!older) break;
       cursor = older.nextCursor;
       if (older.messages.length > 0) {

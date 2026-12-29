@@ -111,6 +111,7 @@ async function seededPage(
     messages: unknown[];
     nextCursor?: string | null;
     omittedItemCount?: number;
+    sessionConfig?: unknown;
   }>(transcriptCacheKey(transcriptCacheScope('oauth/test', organization), kiloSessionId));
   client.clear();
   return page;
@@ -352,6 +353,24 @@ describe('chat server prefetch', () => {
 
     expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
     expect(messagesInPage?.map(item => item.info.id)).toEqual(['msg_1']);
+  });
+
+  it('keeps the partial cache tail when an older page read rejects', async () => {
+    mockReadRuntimeState.mockResolvedValue({ environmentId: 'env_1' });
+    mockReadPersonalPage
+      .mockResolvedValueOnce({
+        ...previewPage(),
+        nextCursor: 'older',
+      })
+      .mockRejectedValueOnce(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }));
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage).toHaveBeenCalledTimes(2);
+    expect(messagesInPage?.map(item => item.info.id)).toEqual(['msg_1']);
+    expect(page?.sessionConfig).toBeDefined();
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('reuses the page-loaded session row without another session lookup', async () => {

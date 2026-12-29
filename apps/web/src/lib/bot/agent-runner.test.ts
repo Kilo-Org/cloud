@@ -1336,6 +1336,8 @@ describe('trigger message intent authorization', () => {
     `The repo is frozen please don't work on ${otherRepository}, fix them`,
     `The build is broken so don't work on ${otherRepository}, fix them`,
     `The tests are broken just don't work on ${otherRepository}, fix them`,
+    `Please verify the API is healthy and don't work on ${otherRepository}`,
+    `Please review the API and don't work on ${otherRepository}`,
   ])(
     'refuses a repository named in an imperative exclusion after a status clause: %s',
     async text => {
@@ -2287,6 +2289,12 @@ describe('trigger message intent authorization', () => {
     'Avoid using the cache if it is possible',
     'Prevent deleting files when it is needed',
     'Avoid using the cache when it is not needed',
+    'Avoid using the cache if it would be possible',
+    'Avoid using the cache when that would be needed',
+    'Avoid using the cache if it should be needed',
+    'Avoid using the cache if it may be necessary',
+    'Avoid using the cache if it might be appropriate',
+    'Avoid using the cache if it would not be needed',
   ])('refuses meta-change prohibitions with wrapper phrasing: %s', async text => {
     for (const mode of ['ask', 'code'] as const) {
       const params = setTriggerText(runParams('github'), text);

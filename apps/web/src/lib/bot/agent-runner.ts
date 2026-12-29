@@ -286,7 +286,7 @@ const META_CHANGE_STRUCTURAL_VERB_PATTERN =
   /^(?:making|changing|modifying|editing|updating|refactoring|migrating|rewriting|renaming|moving|altering|affecting|applying|touching|changes?|updates?|edits?|modifications?|refactors?|migrations?|renames?|rewrites?)$/;
 
 const META_CHANGE_HEDGE_PATTERN =
-  /\b(?:if|when|whenever|where)\s+(?:(?:it|this|that|they|we|you|he|she)\s+)?(?:(?:is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would)\s+)?(?:not\s+)?(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
+  /\b(?:if|when|whenever|where)\s+(?:(?:it|this|that|they|we|you|he|she)\s+)?(?:(?:is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|should|shall|may|might|must)\s+)?(?:(?:not\s+)?be\s+)?(?:not\s+)?(?:possible|needed|necessary|appropriate|convenient|applicable|you\s+can|we\s+can)\b/;
 
 const CONDITIONAL_CODE_TASK_PATTERN =
   /\b(?:when|whenever|while|after|before|if)\s+(?:(?:the|a|an|this|that|these|those|our|your|its|their|my|we|you|they|it|he|she)\s+)?[a-z][a-z0-9_-]*\s+(?:fails?|failed|throws?|threw|errors?|errored|crashes?|crashed|breaks?|broke|exists?|returns?|returned|succeeds?|succeeded|loads?|runs?|completes?|starts?|stops?|is|are|was|were|has|have|had|does|do|did|can|cannot|could|will|would|gets?|got|receives?|sends?|happens?|occurs?|changes?|appears?|shows?|renders?)\b/;
@@ -955,9 +955,11 @@ function hasDeclarativeSubjectBeforeNegation(prefix: string): boolean {
     .trim();
   if (!clauseBeforeConjunction || clauseBeforeConjunction === trimmed) return false;
   if (/[,;:!?\n]$/.test(clauseBeforeConjunction)) return false;
+  const normalizedClause = normalizeTriggerClause(clauseBeforeConjunction);
   if (
-    CODE_VERB_PATTERN.test(clauseBeforeConjunction) ||
-    CONDITIONAL_CODE_VERB_PATTERN.test(clauseBeforeConjunction)
+    CODE_VERB_PATTERN.test(normalizedClause) ||
+    CONDITIONAL_CODE_VERB_PATTERN.test(normalizedClause) ||
+    ASK_VERB_PATTERN.test(normalizedClause)
   ) {
     return false;
   }

@@ -266,10 +266,14 @@ describe('inbound W3C trace context on ai-attribution logs', () => {
 
     expect(traced.result.status).toBe(500);
     expect(untraced.result.status).toBe(500);
-    for (const entry of failureLogs(traced.logs)) {
+    const tracedFailures = failureLogs(traced.logs);
+    const untracedFailures = failureLogs(untraced.logs);
+    expect(tracedFailures.length).toBeGreaterThan(0);
+    expect(untracedFailures.length).toBeGreaterThan(0);
+    for (const entry of tracedFailures) {
       expect(traceIdOf(entry)).toBe(TRACE_ID_A);
     }
-    for (const entry of failureLogs(untraced.logs)) {
+    for (const entry of untracedFailures) {
       expect(traceIdOf(entry)).toBeUndefined();
     }
   });

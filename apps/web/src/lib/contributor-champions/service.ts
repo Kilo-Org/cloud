@@ -62,7 +62,6 @@ const REPO_FULL_NAME = `${REPO_OWNER}/${REPO_NAME}`;
 
 import { ContributorChampionTier } from '@kilocode/db/schema-types';
 import { parseContributorTier, TIER_CREDIT_USD, type DrillInWindow } from './constants';
-import { isEnrolledContributorRow, isReviewQueueContributorRow } from './leaderboard';
 
 const CREDIT_EXPIRY_HOURS = 30 * 24; // 30 days
 
@@ -324,6 +323,63 @@ type LeaderboardRow = {
   linkedKiloUserId: string | null;
   hasGithubIntegration: boolean;
 };
+
+type LeaderboardSqlRow = {
+  contributor_id: string;
+  github_login: string;
+  github_profile_url: string;
+  email: string | null;
+  linked_user_id: string | null;
+  linked_user_name: string | null;
+  linked_user_image_url: string | null;
+  contributions_all_time: number;
+  contributions_30d: number;
+  contributions_90d: number;
+  selected_tier: string | null;
+  enrolled_tier: string | null;
+  enrolled_at: string | null;
+  credit_amount_microdollars: number | null;
+  credits_last_granted_at: string | null;
+  membership_linked_kilo_user_id: string | null;
+  has_github_integration: boolean;
+};
+
+function mapLeaderboardRows(
+  rows: LeaderboardSqlRow[],
+  teamEmails: ReadonlySet<string>
+): LeaderboardRow[] {
+  return rows
+    .filter(row => !isTeamEmail(row.email, teamEmails))
+    .map(row => {
+      const suggestedTier = getContributorTierSuggestion({
+        contributionsAllTime: row.contributions_all_time,
+        contributions90d: row.contributions_90d,
+      });
+
+      const creditMicrodollars = Number(row.credit_amount_microdollars ?? 0);
+
+      return {
+        contributorId: row.contributor_id,
+        githubLogin: row.github_login,
+        githubProfileUrl: row.github_profile_url,
+        email: row.email,
+        linkedUserId: row.linked_user_id,
+        linkedUserName: row.linked_user_name,
+        linkedUserImageUrl: row.linked_user_image_url,
+        contributionsAllTime: row.contributions_all_time,
+        contributions30d: row.contributions_30d,
+        contributions90d: row.contributions_90d,
+        suggestedTier,
+        selectedTier: parseContributorTier(row.selected_tier),
+        enrolledTier: parseContributorTier(row.enrolled_tier),
+        enrolledAt: row.enrolled_at,
+        creditAmountUsd: creditMicrodollars > 0 ? fromMicrodollars(creditMicrodollars) : null,
+        creditsLastGrantedAt: row.credits_last_granted_at,
+        linkedKiloUserId: row.membership_linked_kilo_user_id,
+        hasGithubIntegration: row.has_github_integration,
+      };
+    });
+}
 
 type ContributionDrillInRow = {
   eventId: string;
@@ -894,26 +950,33 @@ export async function syncContributorChampionData(): Promise<SyncSummary> {
   };
 }
 
+const LEADERBOARD_SELECT_COLUMNS = sql`
+  c.id AS contributor_id,
+  c.github_login,
+  c.github_profile_url,
+  COALESCE(le.github_author_email, c.manual_email) AS email,
+  COALESCE(u.id, mu.id) AS linked_user_id,
+  COALESCE(u.google_user_name, mu.google_user_name) AS linked_user_name,
+  COALESCE(u.google_user_image_url, mu.google_user_image_url) AS linked_user_image_url,
+  c.all_time_contributions AS contributions_all_time,
+  COALESCE(counts.contributions_30d, 0) AS contributions_30d,
+  COALESCE(counts.contributions_90d, 0) AS contributions_90d,
+  m.selected_tier,
+  m.enrolled_tier,
+  m.enrolled_at,
+  m.credit_amount_microdollars,
+  m.credits_last_granted_at,
+  m.linked_kilo_user_id AS membership_linked_kilo_user_id,
+  EXISTS (
+    SELECT 1 FROM platform_integrations pi
+    WHERE pi.owned_by_user_id = COALESCE(u.id, mu.id)
+      AND pi.platform = 'github'
+      AND pi.integration_status = 'active'
+  ) AS has_github_integration
+`;
+
 export async function getContributorChampionLeaderboard(): Promise<LeaderboardRow[]> {
-  const rows = await db.execute<{
-    contributor_id: string;
-    github_login: string;
-    github_profile_url: string;
-    email: string | null;
-    linked_user_id: string | null;
-    linked_user_name: string | null;
-    linked_user_image_url: string | null;
-    contributions_all_time: number;
-    contributions_30d: number;
-    contributions_90d: number;
-    selected_tier: string | null;
-    enrolled_tier: string | null;
-    enrolled_at: string | null;
-    credit_amount_microdollars: number | null;
-    credits_last_granted_at: string | null;
-    membership_linked_kilo_user_id: string | null;
-    has_github_integration: boolean;
-  }>(sql`
+  const rows = await db.execute<LeaderboardSqlRow>(sql`
     WITH last_email AS (
       SELECT DISTINCT ON (contributor_id)
         contributor_id,
@@ -922,86 +985,65 @@ export async function getContributorChampionLeaderboard(): Promise<LeaderboardRo
       WHERE github_author_email IS NOT NULL
       ORDER BY contributor_id, merged_at DESC
     ),
-    counts_30d AS (
-      SELECT contributor_id, count(*)::int AS contribution_count
-      FROM contributor_champion_events
-      WHERE merged_at >= now() - interval '30 days'
-      GROUP BY contributor_id
-    ),
-    counts_90d AS (
-      SELECT contributor_id, count(*)::int AS contribution_count
+    counts_window AS (
+      SELECT
+        contributor_id,
+        count(*) FILTER (WHERE merged_at >= now() - interval '30 days')::int AS contributions_30d,
+        count(*)::int AS contributions_90d
       FROM contributor_champion_events
       WHERE merged_at >= now() - interval '90 days'
       GROUP BY contributor_id
     )
     SELECT
-      c.id AS contributor_id,
-      c.github_login,
-      c.github_profile_url,
-      COALESCE(le.github_author_email, c.manual_email) AS email,
-      COALESCE(u.id, mu.id) AS linked_user_id,
-      COALESCE(u.google_user_name, mu.google_user_name) AS linked_user_name,
-      COALESCE(u.google_user_image_url, mu.google_user_image_url) AS linked_user_image_url,
-      c.all_time_contributions AS contributions_all_time,
-      COALESCE(c30.contribution_count, 0) AS contributions_30d,
-      COALESCE(c90.contribution_count, 0) AS contributions_90d,
-      m.selected_tier,
-      m.enrolled_tier,
-      m.enrolled_at,
-      m.credit_amount_microdollars,
-      m.credits_last_granted_at,
-      m.linked_kilo_user_id AS membership_linked_kilo_user_id,
-      EXISTS (
-        SELECT 1 FROM platform_integrations pi
-        WHERE pi.owned_by_user_id = COALESCE(u.id, mu.id)
-          AND pi.platform = 'github'
-          AND pi.integration_status = 'active'
-      ) AS has_github_integration
+      ${LEADERBOARD_SELECT_COLUMNS}
     FROM contributor_champion_contributors c
     LEFT JOIN last_email le ON le.contributor_id = c.id
     LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
-    LEFT JOIN counts_30d c30 ON c30.contributor_id = c.id
-    LEFT JOIN counts_90d c90 ON c90.contributor_id = c.id
+    LEFT JOIN counts_window counts ON counts.contributor_id = c.id
     LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
     LEFT JOIN kilocode_users mu ON mu.id = m.linked_kilo_user_id
     ORDER BY
-      COALESCE(c30.contribution_count, 0) DESC,
+      COALESCE(counts.contributions_30d, 0) DESC,
       c.all_time_contributions DESC,
       c.github_login ASC
   `);
 
   const teamEmails = await readTeamEmails();
-  return rows.rows
-    .filter(row => !isTeamEmail(row.email, teamEmails))
-    .map(row => {
-      const suggestedTier = getContributorTierSuggestion({
-        contributionsAllTime: row.contributions_all_time,
-        contributions90d: row.contributions_90d,
-      });
+  return mapLeaderboardRows(rows.rows, teamEmails);
+}
 
-      const creditMicrodollars = Number(row.credit_amount_microdollars ?? 0);
+async function getContributorChampionLeaderboardRow(
+  contributorId: string
+): Promise<LeaderboardRow | null> {
+  const rows = await db.execute<LeaderboardSqlRow>(sql`
+    SELECT
+      ${LEADERBOARD_SELECT_COLUMNS}
+    FROM contributor_champion_contributors c
+    LEFT JOIN LATERAL (
+      SELECT e.github_author_email
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.github_author_email IS NOT NULL
+      ORDER BY e.merged_at DESC
+      LIMIT 1
+    ) le ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        count(*) FILTER (WHERE e.merged_at >= now() - interval '30 days')::int AS contributions_30d,
+        count(*)::int AS contributions_90d
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.merged_at >= now() - interval '90 days'
+    ) counts ON true
+    LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
+    LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
+    LEFT JOIN kilocode_users mu ON mu.id = m.linked_kilo_user_id
+    WHERE c.id = ${contributorId}
+  `);
 
-      return {
-        contributorId: row.contributor_id,
-        githubLogin: row.github_login,
-        githubProfileUrl: row.github_profile_url,
-        email: row.email,
-        linkedUserId: row.linked_user_id,
-        linkedUserName: row.linked_user_name,
-        linkedUserImageUrl: row.linked_user_image_url,
-        contributionsAllTime: row.contributions_all_time,
-        contributions30d: row.contributions_30d,
-        contributions90d: row.contributions_90d,
-        suggestedTier,
-        selectedTier: parseContributorTier(row.selected_tier),
-        enrolledTier: parseContributorTier(row.enrolled_tier),
-        enrolledAt: row.enrolled_at,
-        creditAmountUsd: creditMicrodollars > 0 ? fromMicrodollars(creditMicrodollars) : null,
-        creditsLastGrantedAt: row.credits_last_granted_at,
-        linkedKiloUserId: row.membership_linked_kilo_user_id,
-        hasGithubIntegration: row.has_github_integration,
-      };
-    });
+  if (rows.rows.length === 0) return null;
+  const teamEmails = await readTeamEmails();
+  return mapLeaderboardRows(rows.rows, teamEmails)[0] ?? null;
 }
 
 export async function getContributorContributionDrillIn(input: {
@@ -1064,16 +1106,49 @@ export async function upsertContributorSelectedTier(input: {
 }
 
 export async function getContributorChampionReviewQueue(): Promise<LeaderboardRow[]> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(isReviewQueueContributorRow);
+  const rows = await db.execute<LeaderboardSqlRow>(sql`
+    WITH counts_window AS (
+      SELECT
+        contributor_id,
+        count(*) FILTER (WHERE merged_at >= now() - interval '30 days')::int AS contributions_30d,
+        count(*)::int AS contributions_90d
+      FROM contributor_champion_events
+      WHERE merged_at >= now() - interval '90 days'
+      GROUP BY contributor_id
+    )
+    SELECT
+      ${LEADERBOARD_SELECT_COLUMNS}
+    FROM counts_window counts
+    JOIN contributor_champion_contributors c ON c.id = counts.contributor_id
+    LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
+    LEFT JOIN LATERAL (
+      SELECT e.github_author_email
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.github_author_email IS NOT NULL
+      ORDER BY e.merged_at DESC
+      LIMIT 1
+    ) le ON true
+    LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
+    LEFT JOIN kilocode_users mu ON mu.id = m.linked_kilo_user_id
+    WHERE m.enrolled_tier IS NULL
+      AND m.enrolled_at IS NULL
+      AND counts.contributions_90d > 0
+    ORDER BY
+      counts.contributions_30d DESC,
+      c.all_time_contributions DESC,
+      c.github_login ASC
+  `);
+
+  const teamEmails = await readTeamEmails();
+  return mapLeaderboardRows(rows.rows, teamEmails);
 }
 
 export async function enrollContributorChampion(input: {
   contributorId: string;
   tier: ContributorChampionTier | null;
 }): Promise<EnrollResult> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  const row = leaderboard.find(value => value.contributorId === input.contributorId);
+  const row = await getContributorChampionLeaderboardRow(input.contributorId);
   if (!row) {
     throw new Error('Contributor not found');
   }
@@ -1118,8 +1193,7 @@ export async function upgradeContributorChampionTier(input: {
   contributorId: string;
   newTier: ContributorChampionTier;
 }): Promise<UpgradeResult> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  const row = leaderboard.find(value => value.contributorId === input.contributorId);
+  const row = await getContributorChampionLeaderboardRow(input.contributorId);
   if (!row) throw new Error('Contributor not found');
   if (!row.enrolledTier) throw new Error('Contributor is not enrolled');
 
@@ -1205,8 +1279,39 @@ export async function upgradeContributorChampionTier(input: {
 }
 
 export async function getEnrolledContributorChampions(): Promise<LeaderboardRow[]> {
-  const leaderboard = await getContributorChampionLeaderboard();
-  return leaderboard.filter(isEnrolledContributorRow);
+  const rows = await db.execute<LeaderboardSqlRow>(sql`
+    SELECT
+      ${LEADERBOARD_SELECT_COLUMNS}
+    FROM contributor_champion_memberships m
+    JOIN contributor_champion_contributors c ON c.id = m.contributor_id
+    LEFT JOIN LATERAL (
+      SELECT e.github_author_email
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.github_author_email IS NOT NULL
+      ORDER BY e.merged_at DESC
+      LIMIT 1
+    ) le ON true
+    LEFT JOIN LATERAL (
+      SELECT
+        count(*) FILTER (WHERE e.merged_at >= now() - interval '30 days')::int AS contributions_30d,
+        count(*)::int AS contributions_90d
+      FROM contributor_champion_events e
+      WHERE e.contributor_id = c.id
+        AND e.merged_at >= now() - interval '90 days'
+    ) counts ON true
+    LEFT JOIN kilocode_users u ON lower(u.google_user_email) = lower(le.github_author_email)
+    LEFT JOIN kilocode_users mu ON mu.id = m.linked_kilo_user_id
+    WHERE m.enrolled_tier IS NOT NULL
+      OR m.enrolled_at IS NOT NULL
+    ORDER BY
+      COALESCE(counts.contributions_30d, 0) DESC,
+      c.all_time_contributions DESC,
+      c.github_login ASC
+  `);
+
+  const teamEmails = await readTeamEmails();
+  return mapLeaderboardRows(rows.rows, teamEmails);
 }
 
 export async function refreshContributorChampionCredits(): Promise<CreditRefreshSummary> {

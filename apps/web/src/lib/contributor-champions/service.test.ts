@@ -441,6 +441,178 @@ describe('contributor champions service', () => {
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
   });
 
+  it('pushes champion membership filters into SQL with one 90-day aggregate pass', async () => {
+    const reviewId = await insertContributor({
+      login: 'sql-review',
+      allTimeContributions: 3,
+    });
+    await insertEvent({
+      contributorId: reviewId,
+      prNumber: 11_001,
+      mergedAt: daysAgo(10),
+      login: 'sql-review',
+    });
+    await insertEvent({
+      contributorId: reviewId,
+      prNumber: 11_002,
+      mergedAt: daysAgo(45),
+      login: 'sql-review',
+    });
+
+    const enrolledId = await insertContributor({
+      login: 'sql-enrolled',
+      allTimeContributions: 20,
+    });
+    await insertEvent({
+      contributorId: enrolledId,
+      prNumber: 11_003,
+      mergedAt: daysAgo(5),
+      login: 'sql-enrolled',
+    });
+    await db.insert(contributor_champion_memberships).values({
+      contributor_id: enrolledId,
+      enrolled_tier: 'ambassador',
+      enrolled_at: daysAgo(5),
+    });
+
+    const idleId = await insertContributor({ login: 'sql-idle', allTimeContributions: 0 });
+
+    const leaderboardSpy = jest.spyOn(db, 'execute');
+    try {
+      const leaderboard = await getContributorChampionLeaderboard();
+      expect(leaderboard.map(row => row.contributorId).sort()).toEqual(
+        [reviewId, enrolledId, idleId].sort()
+      );
+      const queryText = leaderboardSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(queryText).toMatch(/counts_window AS/);
+      expect(queryText).toMatch(/FILTER \(WHERE merged_at >= now\(\) - interval '30 days'\)/);
+      expect(queryText).not.toMatch(/counts_30d AS/);
+      expect(queryText).not.toMatch(/counts_90d AS/);
+    } finally {
+      leaderboardSpy.mockRestore();
+    }
+
+    const reviewQueueSpy = jest.spyOn(db, 'execute');
+    try {
+      const queue = await getContributorChampionReviewQueue();
+      expect(queue.map(row => row.contributorId)).toEqual([reviewId]);
+      expect(queue[0]?.contributions30d).toBe(1);
+      expect(queue[0]?.contributions90d).toBe(2);
+      expect(queue[0]?.suggestedTier).toBe('contributor');
+      const queryText = reviewQueueSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(queryText).toMatch(/m\.enrolled_tier IS NULL/);
+      expect(queryText).toMatch(/m\.enrolled_at IS NULL/);
+      expect(queryText).toMatch(/counts\.contributions_90d > 0/);
+      expect(queryText).toMatch(/LEFT JOIN LATERAL/);
+      expect(queryText).not.toMatch(/DISTINCT ON/);
+    } finally {
+      reviewQueueSpy.mockRestore();
+    }
+
+    const enrolledSpy = jest.spyOn(db, 'execute');
+    try {
+      const enrolled = await getEnrolledContributorChampions();
+      expect(enrolled.map(row => row.contributorId)).toEqual([enrolledId]);
+      expect(enrolled[0]?.contributions30d).toBe(1);
+      expect(enrolled[0]?.contributions90d).toBe(1);
+      const queryText = enrolledSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(queryText).toMatch(/m\.enrolled_tier IS NOT NULL/);
+      expect(queryText).toMatch(/OR m\.enrolled_at IS NOT NULL/);
+      expect(queryText).toMatch(/LEFT JOIN LATERAL/);
+      expect(queryText).not.toMatch(/DISTINCT ON/);
+    } finally {
+      enrolledSpy.mockRestore();
+    }
+  });
+
+  it('looks up only the target contributor during enrollment and tier changes', async () => {
+    const nonEnrolledId = await insertContributor({
+      login: 'single-non-enrolled',
+      allTimeContributions: 2,
+    });
+    await insertEvent({
+      contributorId: nonEnrolledId,
+      prNumber: 11_101,
+      mergedAt: daysAgo(5),
+      login: 'single-non-enrolled',
+      email: 'single-non-enrolled@example.com',
+    });
+
+    const teamId = await insertContributor({
+      login: 'single-team',
+      allTimeContributions: 2,
+    });
+    process.env.CONTRIBUTOR_CHAMPION_TEAM_EMAILS = 'single-team-member@example.com';
+    await insertEvent({
+      contributorId: teamId,
+      prNumber: 11_102,
+      mergedAt: daysAgo(5),
+      login: 'single-team',
+      email: 'single-team-member@example.com',
+    });
+
+    const executeSpy = jest.spyOn(db, 'execute');
+    try {
+      await expect(
+        enrollContributorChampion({ contributorId: teamId, tier: 'ambassador' })
+      ).rejects.toThrow('Contributor not found');
+      await expect(
+        upgradeContributorChampionTier({
+          contributorId: nonEnrolledId,
+          newTier: 'ambassador',
+        })
+      ).rejects.toThrow('Contributor is not enrolled');
+
+      const queryText = executeSpy.mock.calls.map(call => sqlTemplateText(call[0])).join('\n');
+      expect(queryText).toMatch(/WHERE c\.id =/);
+      expect(queryText).not.toMatch(/DISTINCT ON/);
+      expect(queryText).not.toContain('single-team-member@example.com');
+    } finally {
+      executeSpy.mockRestore();
+    }
+
+    const enrollment = await enrollContributorChampion({
+      contributorId: nonEnrolledId,
+      tier: 'contributor',
+    });
+    expect(enrollment.enrolledTier).toBe('contributor');
+    expect((await readMembership(nonEnrolledId))?.enrolled_tier).toBe('contributor');
+  });
+
+  it('searchKiloUsersByEmail escapes wildcard characters and orders results with a limit', async () => {
+    await insertTestUser({ google_user_email: 'trgm-literal-50%off@example.com' });
+    await insertTestUser({ google_user_email: 'trgm-literal-500off@example.com' });
+    await insertTestUser({ google_user_email: 'trgm-literal-a_b@example.com' });
+    await insertTestUser({ google_user_email: 'trgm-literal-axb@example.com' });
+    await insertTestUser({ google_user_email: 'trgm-literal-back\\slash@example.com' });
+    await insertTestUser({ google_user_email: 'trgm-literal-backslash@example.com' });
+
+    expect((await searchKiloUsersByEmail('50%')).map(row => row.email)).toEqual([
+      'trgm-literal-50%off@example.com',
+    ]);
+    expect((await searchKiloUsersByEmail('A_B')).map(row => row.email)).toEqual([
+      'trgm-literal-a_b@example.com',
+    ]);
+    expect((await searchKiloUsersByEmail('back\\slash')).map(row => row.email)).toEqual([
+      'trgm-literal-back\\slash@example.com',
+    ]);
+
+    for (let index = 0; index < 12; index += 1) {
+      await insertTestUser({
+        google_user_email: `trgm-limit-${index.toString().padStart(2, '0')}@example.com`,
+      });
+    }
+    const limited = await searchKiloUsersByEmail('trgm-limit-');
+    expect(limited.map(row => row.email)).toEqual(
+      Array.from(
+        { length: 10 },
+        (_, index) => `trgm-limit-${index.toString().padStart(2, '0')}@example.com`
+      )
+    );
+    expect(await searchKiloUsersByEmail('')).toEqual([]);
+    expect(await searchKiloUsersByEmail('a')).toEqual([]);
+  });
+
   it.each([
     [
       'HTTP search failure',

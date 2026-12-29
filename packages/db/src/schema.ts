@@ -840,6 +840,9 @@ export const kilocode_users = pgTable(
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
+    index('IDX_kilocode_users_lower_google_user_email_trgm')
+      .using('gin', sql`lower(${table.google_user_email}) gin_trgm_ops`)
+      .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')

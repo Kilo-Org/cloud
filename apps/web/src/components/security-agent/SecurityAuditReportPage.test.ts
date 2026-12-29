@@ -1,4 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { TRPCClientError } from '@trpc/client';
 import type {
@@ -7,13 +9,19 @@ import type {
   SecurityFindingAuditSection,
 } from '@/lib/security-agent/db/security-audit-report';
 import {
+  AUDIT_REPORT_EVENTS_PAGE_SIZE,
+  AUDIT_REPORT_FINDINGS_PAGE_SIZE,
+  AUDIT_REPORT_QUERY_STALE_TIME,
   auditReportControlsReducer,
   buildAuditReportQueryInput,
   buildAuditReportSearchParams,
   createAuditReportControlsState,
   filterSecurityAgentAuditReport,
+  FindingDetails,
+  FindingTimelineList,
   formatAuditEventTime,
   getAuditEventDetails,
+  getAuditReportQueryOptions,
   getDefaultAuditReportDateRange,
   getAuditReportRepositoryHref,
   getAuditReportRepositoryOptions,
@@ -21,6 +29,7 @@ import {
   hasSecurityAgentAuditReportOwnerContext,
   isAuditReportPermissionError,
   normalizeAuditReportRepositoryFilter,
+  paginateAuditReportItems,
   parseAuditReportFilters,
   shouldRefetchAuditReportOnSubmit,
   shouldRetryAuditReportQuery,
@@ -706,5 +715,193 @@ describe('audit report server query input and refetch gating', () => {
         nextFilters: filters,
       })
     ).toBe(false);
+  });
+});
+
+describe('audit report query caching', () => {
+  it('keeps cached report data across refocus and remounts while preserving retry behavior', () => {
+    const queryKey = ['securityAgent', 'getAuditReport', { startDate: '2026-06-01' }];
+    const options = getAuditReportQueryOptions({
+      queryKey,
+      enabled: true,
+    });
+
+    expect(options.queryKey).toEqual(queryKey);
+    expect(options.enabled).toBe(true);
+    expect(options.staleTime).toBe(5 * 60 * 1000);
+    expect(options.staleTime).toBe(AUDIT_REPORT_QUERY_STALE_TIME);
+    expect(options.refetchOnWindowFocus).toBe(false);
+    expect(options.retry).toBe(shouldRetryAuditReportQuery);
+
+    expect(getAuditReportQueryOptions().staleTime).toBeGreaterThan(0);
+    expect(getAuditReportQueryOptions().refetchOnWindowFocus).toBe(false);
+  });
+});
+
+describe('audit report pagination', () => {
+  it('handles empty and undersized lists cleanly', () => {
+    expect(paginateAuditReportItems([], 1, 25)).toEqual({
+      items: [],
+      page: 1,
+      pageSize: 25,
+      totalItems: 0,
+      totalPages: 1,
+      startIndex: 0,
+      endIndex: 0,
+    });
+
+    const three = ['a', 'b', 'c'];
+    expect(paginateAuditReportItems(three, 4, 25)).toEqual({
+      items: three,
+      page: 1,
+      pageSize: 25,
+      totalItems: 3,
+      totalPages: 1,
+      startIndex: 1,
+      endIndex: 3,
+    });
+  });
+
+  it('slices exact page boundaries and clamps out-of-range page numbers', () => {
+    const items = Array.from({ length: 60 }, (_, index) => index);
+    const secondPage = paginateAuditReportItems(items, 2, 25);
+    expect(secondPage.items).toHaveLength(25);
+    expect(secondPage.items[0]).toBe(25);
+    expect(secondPage.items[24]).toBe(49);
+    expect(secondPage.page).toBe(2);
+    expect(secondPage.totalPages).toBe(3);
+    expect(secondPage.startIndex).toBe(26);
+    expect(secondPage.endIndex).toBe(50);
+
+    const lastPage = paginateAuditReportItems(items, 99, 25);
+    expect(lastPage.page).toBe(3);
+    expect(lastPage.items).toHaveLength(10);
+    expect(lastPage.items[0]).toBe(50);
+    expect(lastPage.endIndex).toBe(60);
+
+    expect(paginateAuditReportItems(items, 0, 25).page).toBe(1);
+    expect(paginateAuditReportItems(items, -5, 25).page).toBe(1);
+    expect(paginateAuditReportItems(items, Number.NaN, 25).page).toBe(1);
+  });
+
+  it('bounds rendered work for very large finding and event payloads', () => {
+    const events = Array.from({ length: 10_000 }, (_, index) =>
+      event({ id: `event-${index}`, action: SecurityAuditLogAction.FindingStatusChange })
+    );
+    const findings = Array.from({ length: 500 }, (_, index) =>
+      finding({
+        findingId: `finding-${index}`,
+        severity: 'high',
+        status: 'open',
+        events,
+      })
+    );
+
+    const findingPage = paginateAuditReportItems(findings, 1, AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(findingPage.items).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(findingPage.totalPages).toBe(20);
+
+    const eventPage = paginateAuditReportItems(events, 1, AUDIT_REPORT_EVENTS_PAGE_SIZE);
+    expect(eventPage.items).toHaveLength(AUDIT_REPORT_EVENTS_PAGE_SIZE);
+    expect(eventPage.totalPages).toBe(200);
+  });
+});
+
+// Jest's SWC transform compiles JSX with the classic runtime for files without a React import.
+(globalThis as { React?: typeof React }).React = React;
+
+function textContent(html: string): string {
+  return html
+    .replace(/<!-- -->/g, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+describe('audit report rendered work bounds', () => {
+  it('caps findings per page, paginates only beyond one page, and preserves total counts', () => {
+    const findings = Array.from({ length: 60 }, (_, index) =>
+      finding({
+        findingId: `finding-${index}`,
+        severity: 'high',
+        status: 'open',
+      })
+    );
+
+    const html = renderToStaticMarkup(
+      React.createElement(FindingTimelineList, {
+        findings,
+        totalFindingCount: 100,
+      })
+    );
+
+    expect(html.match(/data-slot="accordion-item"/g)).toHaveLength(AUDIT_REPORT_FINDINGS_PAGE_SIZE);
+    expect(textContent(html)).toContain('Showing 1–25 of 100');
+    expect(textContent(html)).toContain('Previous');
+    expect(textContent(html)).toContain('Next');
+    expect(textContent(html)).toContain('Page 1 of 3');
+  });
+
+  it('hides pagination controls when findings fit on one page', () => {
+    const findings = Array.from({ length: 3 }, (_, index) =>
+      finding({
+        findingId: `finding-${index}`,
+        severity: 'low',
+        status: 'fixed',
+      })
+    );
+
+    const html = renderToStaticMarkup(
+      React.createElement(FindingTimelineList, {
+        findings,
+        totalFindingCount: 3,
+      })
+    );
+
+    expect(html.match(/data-slot="accordion-item"/g)).toHaveLength(3);
+    expect(textContent(html)).not.toContain('Previous');
+    expect(textContent(html)).not.toContain('Next');
+  });
+
+  it('caps event rows per page and ends the connector on the last visible row', () => {
+    const events = Array.from({ length: 120 }, (_, index) =>
+      event({
+        id: `event-${index}`,
+        action: SecurityAuditLogAction.FindingStatusChange,
+      })
+    );
+    const target = finding({
+      findingId: 'finding-large',
+      severity: 'high',
+      status: 'open',
+      events,
+    });
+
+    const html = renderToStaticMarkup(React.createElement(FindingDetails, { finding: target }));
+
+    expect(html.match(/<li /g)).toHaveLength(AUDIT_REPORT_EVENTS_PAGE_SIZE);
+    expect(html.match(/bg-border absolute top-7 -bottom-7 w-px/g)).toHaveLength(
+      AUDIT_REPORT_EVENTS_PAGE_SIZE - 1
+    );
+    expect(textContent(html)).toContain('1–50 of 120');
+    expect(textContent(html)).toContain('Page 1 of 3');
+  });
+
+  it('hides event pagination controls when events fit on one page', () => {
+    const target = finding({
+      findingId: 'finding-small',
+      severity: 'low',
+      status: 'fixed',
+      events: [
+        event({ id: 'event-1', action: SecurityAuditLogAction.FindingStatusChange }),
+        event({ id: 'event-2', action: SecurityAuditLogAction.FindingStatusChange }),
+      ],
+    });
+
+    const html = renderToStaticMarkup(React.createElement(FindingDetails, { finding: target }));
+
+    expect(html.match(/<li /g)).toHaveLength(2);
+    expect(html.match(/bg-border absolute top-7 -bottom-7 w-px/g)).toHaveLength(1);
+    expect(textContent(html)).not.toContain('Page ');
   });
 });

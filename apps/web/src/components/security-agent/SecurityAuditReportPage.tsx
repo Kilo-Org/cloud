@@ -1,7 +1,14 @@
 'use client';
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import React, { type FormEvent, type ReactNode, useEffect, useReducer, useRef } from 'react';
+import React, {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { isTRPCClientError } from '@trpc/client';
 import { differenceInCalendarDays, format as formatCalendarDateLabel } from 'date-fns';
@@ -129,6 +136,9 @@ const SEVERITY_ORDER = SECURITY_SEVERITIES;
 const FINDING_SUPERSEDED_ACTION = SecurityAuditLogAction.FindingSuperseded;
 const MAX_AUDIT_REPORT_DAYS = 90;
 const MAX_AUDIT_REPORT_RANGE_NIGHTS = MAX_AUDIT_REPORT_DAYS - 1;
+export const AUDIT_REPORT_QUERY_STALE_TIME = 5 * 60 * 1000;
+export const AUDIT_REPORT_FINDINGS_PAGE_SIZE = 25;
+export const AUDIT_REPORT_EVENTS_PAGE_SIZE = 50;
 const ALL_AUDIT_REPORT_FILTERS: AuditReportFilters = {
   severity: 'all',
   state: 'all',
@@ -214,6 +224,54 @@ export function isAuditReportPermissionError(error: unknown): boolean {
 
 export function shouldRetryAuditReportQuery(failureCount: number, error: unknown): boolean {
   return isRetryableQueryError(error) && failureCount < 3;
+}
+
+export function getAuditReportQueryOptions<T extends object>(
+  queryOptions?: T
+): T & {
+  retry: typeof shouldRetryAuditReportQuery;
+  staleTime: number;
+  refetchOnWindowFocus: false;
+} {
+  return {
+    ...(queryOptions ?? ({} as T)),
+    retry: shouldRetryAuditReportQuery,
+    staleTime: AUDIT_REPORT_QUERY_STALE_TIME,
+    refetchOnWindowFocus: false,
+  };
+}
+
+export type PaginatedAuditReportItems<T> = {
+  items: T[];
+  page: number;
+  pageSize: number;
+  totalItems: number;
+  totalPages: number;
+  startIndex: number;
+  endIndex: number;
+};
+
+export function paginateAuditReportItems<T>(
+  items: readonly T[],
+  requestedPage: number,
+  pageSize: number
+): PaginatedAuditReportItems<T> {
+  const normalizedPageSize = Number.isFinite(pageSize) && pageSize >= 1 ? Math.floor(pageSize) : 1;
+  const totalItems = items.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / normalizedPageSize));
+  const normalizedRequestedPage = Number.isFinite(requestedPage) ? Math.floor(requestedPage) : 1;
+  const page = Math.min(Math.max(1, normalizedRequestedPage), totalPages);
+  const start = (page - 1) * normalizedPageSize;
+  const pageItems = items.slice(start, start + normalizedPageSize);
+  return {
+    items: pageItems,
+    page,
+    pageSize: normalizedPageSize,
+    totalItems,
+    totalPages,
+    startIndex: totalItems === 0 ? 0 : start + 1,
+    endIndex: start + pageItems.length,
+  };
 }
 
 export function createAuditReportControlsState({
@@ -374,10 +432,8 @@ export function SecurityAuditReportPage() {
     error: reportError,
     refetch: refetchReport,
   } = useQuery({
-    ...queryOptions,
+    ...getAuditReportQueryOptions(queryOptions),
     enabled: canLoadReport,
-    retry: shouldRetryAuditReportQuery,
-    staleTime: 0,
   });
   const isPermissionError = isReportError && isAuditReportPermissionError(reportError);
   const showPermissionNotice = !canViewAuditReport || isPermissionError;
@@ -805,13 +861,21 @@ function AuditReportEmptyState({
   );
 }
 
-function FindingTimelineList({
+export function FindingTimelineList({
   findings,
   totalFindingCount,
 }: {
   findings: SecurityFindingAuditSection[];
   totalFindingCount: number;
 }) {
+  const [findingPage, setFindingPage] = useState(1);
+  const paginatedFindings = paginateAuditReportItems(
+    findings,
+    findingPage,
+    AUDIT_REPORT_FINDINGS_PAGE_SIZE
+  );
+  const displayedFindingCount = Math.max(totalFindingCount, findings.length);
+
   return (
     <section className="space-y-3" aria-label="Finding activity">
       <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
@@ -819,7 +883,7 @@ function FindingTimelineList({
           Expand a Security Finding to review its complete in-period timeline.
         </p>
         <p className="text-muted-foreground type-code tabular-nums">
-          Showing {findings.length.toLocaleString()} of {totalFindingCount.toLocaleString()}
+          {`Showing ${paginatedFindings.startIndex.toLocaleString()}–${paginatedFindings.endIndex.toLocaleString()} of ${displayedFindingCount.toLocaleString()}`}
         </p>
       </div>
 
@@ -833,7 +897,7 @@ function FindingTimelineList({
           <span>Latest activity</span>
         </div>
         <Accordion type="multiple">
-          {findings.map(finding => (
+          {paginatedFindings.items.map(finding => (
             <AccordionItem
               key={finding.findingId}
               value={finding.findingId}
@@ -849,11 +913,62 @@ function FindingTimelineList({
           ))}
         </Accordion>
       </div>
+
+      <AuditReportPagination
+        page={paginatedFindings.page}
+        totalPages={paginatedFindings.totalPages}
+        onPageChange={setFindingPage}
+        itemLabel="findings"
+      />
     </section>
   );
 }
 
-function FindingSummary({ finding }: { finding: SecurityFindingAuditSection }) {
+function AuditReportPagination({
+  page,
+  totalPages,
+  onPageChange,
+  itemLabel,
+}: {
+  page: number;
+  totalPages: number;
+  onPageChange: (page: number) => void;
+  itemLabel: string;
+}) {
+  if (totalPages <= 1) return null;
+
+  return (
+    <nav className="flex items-center justify-end gap-2" aria-label={`${itemLabel} pagination`}>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={page <= 1}
+        onClick={() => onPageChange(page - 1)}
+      >
+        Previous
+      </Button>
+      <span className="text-muted-foreground type-label tabular-nums">
+        Page {page.toLocaleString()} of {totalPages.toLocaleString()}
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={page >= totalPages}
+        onClick={() => onPageChange(page + 1)}
+      >
+        Next
+      </Button>
+    </nav>
+  );
+}
+
+const FindingSummary = React.memo(function FindingSummary({
+  finding,
+}: {
+  finding: SecurityFindingAuditSection;
+}) {
   const latestEvent = finding.events[finding.events.length - 1];
   const eventCountLabel = `${finding.events.length.toLocaleString()} ${finding.events.length === 1 ? 'event' : 'events'}`;
 
@@ -894,7 +1009,7 @@ function FindingSummary({ finding }: { finding: SecurityFindingAuditSection }) {
       </div>
     </div>
   );
-}
+});
 
 function FindingStateBadge({ finding }: { finding: SecurityFindingAuditSection }) {
   const state = getFindingDisplayState(finding);
@@ -914,30 +1029,55 @@ function FindingStateBadge({ finding }: { finding: SecurityFindingAuditSection }
   );
 }
 
-function FindingDetails({ finding }: { finding: SecurityFindingAuditSection }) {
+export const FindingDetails = React.memo(function FindingDetails({
+  finding,
+}: {
+  finding: SecurityFindingAuditSection;
+}) {
+  const [eventPage, setEventPage] = useState(1);
+  const paginatedEvents = paginateAuditReportItems(
+    finding.events,
+    eventPage,
+    AUDIT_REPORT_EVENTS_PAGE_SIZE
+  );
+
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_17rem] lg:gap-8">
       <div className="min-w-0">
         <div className="mb-5 flex items-center justify-between gap-4">
           <h3 className="type-body font-medium">Chronological activity</h3>
-          <span className="text-muted-foreground type-label">UTC</span>
+          <span className="text-muted-foreground type-label">
+            {paginatedEvents.totalItems > 0
+              ? `${paginatedEvents.startIndex.toLocaleString()}–${paginatedEvents.endIndex.toLocaleString()} of ${paginatedEvents.totalItems.toLocaleString()} · UTC`
+              : 'UTC'}
+          </span>
         </div>
         <ol>
-          {finding.events.map((event, index) => (
+          {paginatedEvents.items.map((event, index) => (
             <AuditEventRow
               key={event.id}
               event={event}
-              isLast={index === finding.events.length - 1}
+              isLast={index === paginatedEvents.items.length - 1}
             />
           ))}
         </ol>
+        <AuditReportPagination
+          page={paginatedEvents.page}
+          totalPages={paginatedEvents.totalPages}
+          onPageChange={setEventPage}
+          itemLabel="events"
+        />
       </div>
       <FindingMetadata finding={finding} />
     </div>
   );
-}
+});
 
-function FindingMetadata({ finding }: { finding: SecurityFindingAuditSection }) {
+const FindingMetadata = React.memo(function FindingMetadata({
+  finding,
+}: {
+  finding: SecurityFindingAuditSection;
+}) {
   const advisoryReferences = [finding.cveId, finding.ghsaId].filter((value): value is string =>
     Boolean(value)
   );
@@ -1001,9 +1141,9 @@ function FindingMetadata({ finding }: { finding: SecurityFindingAuditSection }) 
       </dl>
     </aside>
   );
-}
+});
 
-function AuditEventRow({
+const AuditEventRow = React.memo(function AuditEventRow({
   event,
   isLast,
 }: {
@@ -1069,7 +1209,7 @@ function AuditEventRow({
       </div>
     </li>
   );
-}
+});
 
 function getFindingDisplayState(finding: SecurityFindingAuditSection): FindingDisplayState {
   if (finding.deleted) return 'deleted';

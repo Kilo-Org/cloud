@@ -197,7 +197,7 @@ function activeRow(expiresInMs?: number, owner: TestOwner = { type: 'user', id: 
   };
 }
 
-function service() {
+function service(extra: Record<string, unknown> = {}) {
   return new BitbucketAuthorizationService({
     STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -206,6 +206,7 @@ function service() {
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKeyPem).toString('base64'),
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
     BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKeyPem).toString('base64'),
+    ...extra,
   } as unknown as CloudflareEnv);
 }
 
@@ -301,6 +302,8 @@ describe('BitbucketAuthorizationService', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseClaims = 0;
+    database.leaseReleases = 0;
     database.lastUsedDenied = false;
     database.integrationUpdateDenied = false;
     vi.restoreAllMocks();
@@ -645,6 +648,73 @@ describe('BitbucketAuthorizationService', () => {
       'https://bitbucket.org/site/oauth2/access_token',
       expect.objectContaining({ redirect: 'manual' })
     );
+  });
+
+  it('resolves the STS client secret before opening the refresh transaction and before claiming a lease', async () => {
+    database.row = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
+    const sts = testSts({ BITBUCKET_CLIENT_SECRET: 'client-secret' });
+    const reads: Array<{ depth: number; leaseClaims: number }> = [];
+    const trackedSts = {
+      ...sts,
+      getBundle: async (...args: Parameters<typeof sts.getBundle>) => {
+        reads.push({ depth: database.depth, leaseClaims: database.leaseClaims });
+        return sts.getBundle(...args);
+      },
+    };
+    database.returnedCredential = {
+      ...credential(2 * 60 * 60 * 1000),
+      credential_version: 2,
+      access_token_encrypted: encryptKeyedEnvelope(
+        'next-access-token',
+        scheme,
+        { keyId: 'active', publicKeyPem },
+        aad('access')
+      ),
+      refresh_token_encrypted: encryptKeyedEnvelope(
+        'next-refresh-token',
+        scheme,
+        { keyId: 'active', publicKeyPem },
+        aad('refresh')
+      ),
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          access_token: 'next-access-token',
+          refresh_token: 'next-refresh-token',
+          token_type: 'bearer',
+          expires_in: 7200,
+          scope: 'account repository repository:write pullrequest webhook',
+        })
+      )
+    );
+
+    await expect(
+      service({ STS: trackedSts }).getAuthorization(
+        { userId: 'user-1' },
+        BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS
+      )
+    ).resolves.toMatchObject({ status: 'available', token: 'next-access-token' });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(read => read.depth === 0)).toBe(true);
+    expect(reads.every(read => read.leaseClaims === 0)).toBe(true);
+    expect(database.leaseClaims).toBe(1);
+  });
+
+  it('does not claim a refresh lease when Bitbucket client credentials are missing', async () => {
+    database.row = activeRow(BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS - 1);
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      service({ BITBUCKET_CLIENT_ID: undefined }).getAuthorization(
+        { userId: 'user-1' },
+        BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS
+      )
+    ).resolves.toEqual({ status: 'temporarily_unavailable' });
+    expect(database.leaseClaims).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('normalizes Atlassian legacy scope aliases during credential refresh', async () => {

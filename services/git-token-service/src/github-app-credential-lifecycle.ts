@@ -566,9 +566,12 @@ export class GitHubAppCredentialLifecycle {
     }
     const writer = prepared.writer;
     try {
+      // Resolve the STS client secret before opening the refresh transaction so
+      // database connections and transactions are not held across STS RPC latency.
+      const appCredentials = await this.readGitHubAppCredentials();
       const attemptId = newRefreshLeaseAttemptId();
       const decision = await db.transaction(tx =>
-        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken)
+        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken, appCredentials)
       );
       if (typeof decision !== 'object') return decision;
       if (decision.status !== 'refresh') return decision;
@@ -590,19 +593,15 @@ export class GitHubAppCredentialLifecycle {
     candidate: AuthorizationRow,
     attemptId: string,
     options: { force?: boolean },
-    refreshToken: PreopenedGitHubCredential
+    refreshToken: PreopenedGitHubCredential,
+    appCredentials: GitHubAppCredentials | null
   ): Promise<{ status: 'refresh'; inputs: AuthorizationRefreshInputs } | RefreshResult> {
     const lease = { kind: 'user-github-app-token' as const, credentialId: candidate.id };
     const initial = await this.selectAuthorizationForRefresh(tx, candidate, options);
     if (typeof initial !== 'object') return initial;
 
-    const clientId = this.env.GITHUB_APP_CLIENT_ID;
-    const clientSecret = await readGitTokenServiceSecret(
-      this.env,
-      'GITHUB_APP_CLIENT_SECRET',
-      this.ctx
-    );
-    if (!clientId || !clientSecret) return 'transient_failure';
+    if (!appCredentials) return 'transient_failure';
+    const { clientId, clientSecret } = appCredentials;
     // Only the attempt that holds the exchange lease may use the refresh token:
     // a second concurrent exchange would make one of the two attempts look like
     // a rejected credential.

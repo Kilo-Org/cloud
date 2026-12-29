@@ -1740,6 +1740,8 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.selectSequence = undefined;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.leaseClaims = 0;
+    database.leaseReleases = 0;
     database.leaseDurations = [];
     database.leases.clear();
     database.accountBlocked = false;
@@ -2100,6 +2102,68 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
       expect.objectContaining({ method: 'POST' })
     );
     expect(database.lockExecutions).toBe(1);
+  });
+
+  it('resolves the STS client secret before opening the refresh transaction', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    database.rows = [row];
+    database.updatedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    const sts = testSts({ GITHUB_APP_CLIENT_SECRET: 'client-secret' });
+    const reads: Array<{ depth: number; leaseClaims: number }> = [];
+    const trackedSts = {
+      ...sts,
+      getBundle: async (...args: Parameters<typeof sts.getBundle>) => {
+        reads.push({ depth: database.depth, leaseClaims: database.leaseClaims });
+        return sts.getBundle(...args);
+      },
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        })
+      )
+    );
+
+    await expect(
+      makeService({ STS: trackedSts }).getUserAccessToken('user_1', { op: 'fetch' })
+    ).resolves.toMatchObject({ connected: true, token: 'refreshed-access' });
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every(read => read.depth === 0)).toBe(true);
+    expect(reads.every(read => read.leaseClaims === 0)).toBe(true);
+    expect(database.leaseClaims).toBe(1);
+  });
+
+  it('preserves revoked outcomes without claiming a lease when GitHub app credentials are missing', async () => {
+    const row = {
+      ...makeRow(),
+      access_token_expires_at: new Date(Date.now() - 1000).toISOString(),
+      revoked_at: new Date().toISOString(),
+    };
+    database.rows = [row];
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      makeService({ GITHUB_APP_CLIENT_ID: undefined }).getUserAccessToken('user_1', {
+        op: 'fetch',
+      })
+    ).resolves.toEqual({ connected: false, reason: 'revoked' });
+    expect(database.leaseClaims).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('persists a refreshed authorization after a single bounded token request', async () => {

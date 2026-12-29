@@ -11,6 +11,7 @@
 // session an action starts is the same session the form would start.
 
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode } from '@/components/agents/mode-normalize';
 import { cloudPrepareFailureMessage } from '@/components/agents/cloud-prepare-error-display';
@@ -67,6 +68,8 @@ export type PrepareAgentSessionInput =
       autoCommit?: boolean;
       attachments?: AgentAttachmentWire;
       organizationId?: string;
+      /** Stack the new session on an existing personal workspace branch. */
+      stackedWorkspace?: { worktreeId: CloudAgentWorktreeId; baseBranch: string };
     }
   | {
       kind: 'continue';
@@ -377,6 +380,8 @@ type PrepareSessionSharedFields = PrepareSessionRepositoryFields & {
   autoInitiate: true;
   operationKey: string;
   upstreamBranch?: string;
+  stackOnWorktreeId?: CloudAgentWorktreeId;
+  baseBranch?: string;
   profileId?: string;
   requestedEnvironment?: { id: string };
   requireEnvironmentChoice?: true;
@@ -413,7 +418,10 @@ function intentFingerprint(input: PrepareAgentSessionInput): string {
       ...(input.cloneUpToMessageId ? { cloneUpToMessageId: input.cloneUpToMessageId } : {}),
     });
   }
-  return newIntentFingerprint(input, resolveRepoFingerprint(input.repository ?? null));
+  // A stacked session derives its repository from the parent workspace, so a
+  // leftover picker selection cannot fork the retry key.
+  const repo = input.stackedWorkspace ? null : resolveRepoFingerprint(input.repository ?? null);
+  return newIntentFingerprint(input, repo);
 }
 
 /**
@@ -425,7 +433,7 @@ function legacyIntentFingerprint(
   input: Extract<PrepareAgentSessionInput, { kind: 'new' }>
 ): string | null {
   const repository = input.repository ?? null;
-  if (repository?.platform !== 'github') {
+  if (input.stackedWorkspace || repository?.platform !== 'github') {
     return null;
   }
   return newIntentFingerprint(input, repository.fullName);
@@ -454,6 +462,15 @@ function newIntentFingerprint(
     input.requestedEnvironment !== undefined
       ? { environmentId: input.requestedEnvironment.id }
       : {};
+  // A stacked target is part of the intent, while non-stacked intents keep
+  // the exact shape the deployed app persisted.
+  const stackedWorkspace =
+    input.stackedWorkspace === undefined
+      ? {}
+      : {
+          stackOnWorktreeId: input.stackedWorkspace.worktreeId,
+          baseBranch: input.stackedWorkspace.baseBranch,
+        };
   return JSON.stringify({
     prompt: input.prompt,
     mode: input.mode,
@@ -467,6 +484,7 @@ function newIntentFingerprint(
     ...inlineOverrides,
     ...setupCommands,
     ...environment,
+    ...stackedWorkspace,
   });
 }
 
@@ -511,9 +529,14 @@ function prepareSessionBody(
     autoInitiate: true,
     operationKey,
   };
-  // Carry the branch only when the shared writer actually wrote a repository
-  // field, so a Bitbucket row missing its uuids sends neither field nor branch.
-  if (setRepositoryField(body, input.repository ?? null)) {
+  if (input.stackedWorkspace) {
+    // The server derives the repository and platform from the parent
+    // workspace, so repository source fields and upstreamBranch stay omitted.
+    body.stackOnWorktreeId = input.stackedWorkspace.worktreeId;
+    body.baseBranch = input.stackedWorkspace.baseBranch;
+  } else if (setRepositoryField(body, input.repository ?? null)) {
+    // Carry the branch only when the shared writer actually wrote a repository
+    // field, so a Bitbucket row missing its uuids sends neither field nor branch.
     setUpstreamBranch(body, input.repository ?? null);
   }
   if (input.profileId) {

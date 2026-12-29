@@ -1880,7 +1880,16 @@
       "eligibilityLimitedTitle": "Modelli gratuiti disponibili",
       "eligibilityLimitedDescription": "Il tuo saldo è {{balance}}. Cloud Agent richiede un minimo di {{minimum}} per usare tutti i modelli; i modelli gratuiti e BYOK restano disponibili.",
       "limitedAccessModelBlocked": "Il modello selezionato richiede crediti. Scegli un modello gratuito o BYOK per iniziare.",
-      "limitedAccessPinnedModelBlocked": "Questo agente usa un modello a pagamento. Scegli un modello gratuito o BYOK o un altro agente per iniziare."
+      "limitedAccessPinnedModelBlocked": "Questo agente usa un modello a pagamento. Scegli un modello gratuito o BYOK o un altro agente per iniziare.",
+      "startStackedSession": "Avvia sessione in stack",
+      "startStackedSessionSubtitle": "Crea uno stack su {{branch}} in {{repository}}",
+      "stackedOn": "In stack su",
+      "stackedPreflightError": "Impossibile controllare il workspace su cui stai creando lo stack.",
+      "stackedPreflightLoading": "Controllo del workspace su cui stai creando lo stack…",
+      "stackedPreflightUnpushed": "Esegui prima il push di {{branch}}; la nuova sessione parte da quel branch.",
+      "stackedRepositoryAccessibility": "Repository bloccato sul workspace in stack: {{repository}}",
+      "stackedRepositoryLocked": "Impostato dal workspace su cui crei lo stack",
+      "removeStackedWorkspace": "Rimuovi workspace in stack"
     },
     "environment": {
       "loadingEnvironments": "Caricamento degli ambienti",

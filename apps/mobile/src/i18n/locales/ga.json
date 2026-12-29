@@ -2602,7 +2602,16 @@
       "eligibilityLimitedTitle": "Tá samhlacha saor in aisce ar fáil",
       "eligibilityLimitedDescription": "Is é {{balance}} d'iarmhéid. Teastaíonn {{minimum}} ar a laghad ó Cloud Agent chun gach samhail a úsáid; fanann samhlacha saor in aisce agus samhlacha BYOK ar fáil.",
       "limitedAccessModelBlocked": "Teastaíonn creidmheasanna ón tsamhail roghnaithe. Roghnaigh samhail saor in aisce nó BYOK chun tosú.",
-      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú."
+      "limitedAccessPinnedModelBlocked": "Úsáideann an gníomhaire seo samhail íoctha. Roghnaigh samhail saor in aisce nó BYOK nó gníomhaire eile chun tosú.",
+      "startStackedSession": "Tosaigh seisiún cruachta",
+      "startStackedSessionSubtitle": "Cruach ar {{branch}} i {{repository}}",
+      "stackedOn": "Cruachta ar",
+      "stackedPreflightError": "Níorbh fhéidir an spás oibre a bhfuil tú ag cruachadh air a sheiceáil.",
+      "stackedPreflightLoading": "Ag seiceáil an spáis oibre a bhfuil tú ag cruachadh air…",
+      "stackedPreflightUnpushed": "Brúigh {{branch}} ar dtús; tosaíonn an seisiún nua ón mbrainse sin.",
+      "stackedRepositoryAccessibility": "Stóras faoi ghlas don spás oibre cruachta: {{repository}}",
+      "stackedRepositoryLocked": "Socraithe ag an spás oibre a bhfuil tú ag cruachadh air",
+      "removeStackedWorkspace": "Bain an spás oibre cruachta"
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",

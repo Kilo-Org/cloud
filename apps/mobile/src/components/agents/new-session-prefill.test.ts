@@ -1,15 +1,18 @@
 /* eslint-disable max-lines -- the prefill resolver suite covers build/append/read/resolve/describe plus the platform-qualified selection resolver */
 import { describe, expect, it, vi } from 'vitest';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
 import { i18n } from '@/i18n';
 
 import {
   appendNewSessionPrefill,
   buildContinuePrefillParams,
+  buildStackedSessionHref,
   describePrefillFallback,
   isRepoSeedPending,
   type NewSessionPrefill,
   readNewSessionPrefill,
+  readStackedSessionTarget,
   resolvePrefillModel,
   resolvePrefillRepoSelection,
   resolveStoredRepoSelection,
@@ -223,6 +226,86 @@ describe('readNewSessionPrefill', () => {
 // ════════════════════════════════════════════════════════════════
 // resolvePrefillModel
 // ════════════════════════════════════════════════════════════════
+
+describe('stacked session target params', () => {
+  const WORKTREE_ID = cloudAgentWorktreeIdSchema.parse(
+    'worktree_11111111-1111-4111-8111-111111111111'
+  );
+
+  it('builds a personal new-session href carrying the stack target', () => {
+    expect(
+      buildStackedSessionHref({
+        worktreeId: WORKTREE_ID,
+        branch: 'feat/parent',
+        repository: 'owner/repo',
+        prNumber: 42,
+      })
+    ).toBe(
+      '/(app)/agent-chat/new?stackOnWorktreeId=worktree_11111111-1111-4111-8111-111111111111&stackBranch=feat%2Fparent&stackRepository=owner%2Frepo&stackPrNumber=42'
+    );
+  });
+
+  it('omits the pull request number when the parent has none', () => {
+    expect(
+      buildStackedSessionHref({
+        worktreeId: WORKTREE_ID,
+        branch: 'feat/parent',
+        repository: 'owner/repo',
+        prNumber: null,
+      })
+    ).toBe(
+      '/(app)/agent-chat/new?stackOnWorktreeId=worktree_11111111-1111-4111-8111-111111111111&stackBranch=feat%2Fparent&stackRepository=owner%2Frepo'
+    );
+  });
+
+  it('reads and validates the stacked target from route params', () => {
+    expect(
+      readStackedSessionTarget({
+        stackOnWorktreeId: WORKTREE_ID,
+        stackBranch: 'feat/parent',
+        stackRepository: 'owner/repo',
+        stackPrNumber: '42',
+      })
+    ).toEqual({
+      worktreeId: WORKTREE_ID,
+      branch: 'feat/parent',
+      repository: 'owner/repo',
+      prNumber: 42,
+    });
+  });
+
+  it('ignores an invalid PR number and rejects an invalid or partial target', () => {
+    expect(
+      readStackedSessionTarget({
+        stackOnWorktreeId: WORKTREE_ID,
+        stackBranch: 'feat/parent',
+        stackRepository: 'owner/repo',
+        stackPrNumber: '12abc',
+      })?.prNumber
+    ).toBeNull();
+    expect(
+      readStackedSessionTarget({
+        stackOnWorktreeId: 'workspace_11111111-1111-4111-8111-111111111111',
+        stackBranch: 'feat/parent',
+        stackRepository: 'owner/repo',
+      })
+    ).toBeNull();
+    expect(
+      readStackedSessionTarget({
+        stackOnWorktreeId: WORKTREE_ID,
+        stackBranch: '',
+        stackRepository: 'owner/repo',
+      })
+    ).toBeNull();
+    expect(
+      readStackedSessionTarget({
+        stackOnWorktreeId: WORKTREE_ID,
+        stackBranch: 'feat/parent',
+        stackRepository: '',
+      })
+    ).toBeNull();
+  });
+});
 
 describe('resolvePrefillModel', () => {
   const catalog = [

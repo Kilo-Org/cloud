@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Doako modeloak erabilgarri",
       "eligibilityLimitedDescription": "Zure saldoa {{balance}} da. Cloud Agent-ek gutxienez {{minimum}} behar du modelo guztiak erabiltzeko; doako modeloak eta BYOK modeloak erabilgarri izaten jarraitzen dute.",
       "limitedAccessModelBlocked": "Aukeratutako modeloak kredituak behar ditu. Hasteko, aukeratu doako modelo bat edo BYOK modelo bat.",
-      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat."
+      "limitedAccessPinnedModelBlocked": "Agente honek ordainpeko modelo bat erabiltzen du. Hasteko, aukeratu doako modelo bat, BYOK modelo bat edo beste agente bat.",
+      "startStackedSession": "Hasi saio pilatua",
+      "startStackedSessionSubtitle": "Pilatu {{repository}} biltegiko {{branch}} adarrean",
+      "stackedOn": "Pilatuta",
+      "stackedPreflightError": "Ezin izan da egiaztatu pilatzen ari zaren laneremua.",
+      "stackedPreflightLoading": "Pilatzen ari zaren laneremua egiaztatzen…",
+      "stackedPreflightUnpushed": "Bultzatu {{branch}} lehenengo; saio berria adar horretatik abiatzen da.",
+      "stackedRepositoryAccessibility": "Biltegia pilatutako laneremura finkatuta: {{repository}}",
+      "stackedRepositoryLocked": "Pilatzen duzun laneremuak ezarrita",
+      "removeStackedWorkspace": "Kendu pilatutako laneremua"
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

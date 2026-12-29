@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "مۆدێلە خۆڕاییەکان بەردەستن",
       "eligibilityLimitedDescription": "باڵانسی تۆ {{balance}} یە. Cloud Agent بۆ بەکارهێنانی هەموو مۆدێلەکان پێویستی بە لانیکەم {{minimum}} هەیە؛ مۆدێلە خۆڕاییەکان و BYOK بەردەست دەمێننەوە.",
       "limitedAccessModelBlocked": "مۆدێلی هەڵبژێردراو پێویستی بە کرێدیت هەیە. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK هەڵبژێرە.",
-      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە."
+      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە.",
+      "startStackedSession": "دەستپێکردنی سێشنی ستاککراو",
+      "startStackedSessionSubtitle": "ستاک لەسەر {{branch}} لە {{repository}}",
+      "stackedOn": "ستاککراوە لەسەر",
+      "stackedPreflightError": "نەتوانرا شوێنی کارەکە بپشکنرێت کە لەسەری ستاک دەکەیت.",
+      "stackedPreflightLoading": "پشکنینی شوێنی کارەکە کە لەسەری ستاک دەکەیت…",
+      "stackedPreflightUnpushed": "سەرەتا {{branch}} پاڵ بنێ؛ سێشنی نوێ لەو لقەوە دەست پێدەکات.",
+      "stackedRepositoryAccessibility": "ڕێپۆزیتۆری بە شوێنی کاری ستاککراو گرێدراوە: {{repository}}",
+      "stackedRepositoryLocked": "لەلایەن شوێنی کارەکەوە دیاریکراوە کە لەسەری ستاک دەکەیت",
+      "removeStackedWorkspace": "لابردنی شوێنی کاری ستاککراو"
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",

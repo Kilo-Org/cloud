@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Modèl gratis disponib",
       "eligibilityLimitedDescription": "Balans ou se {{balance}}. Cloud Agent bezwen omwen {{minimum}} pou itilize tout modèl yo; modèl gratis ak modèl BYOK (pote kle pa ou) rete disponib.",
       "limitedAccessModelBlocked": "Modèl ou chwazi a bezwen kredi. Chwazi yon modèl gratis oswa yon modèl BYOK pou kòmanse.",
-      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse."
+      "limitedAccessPinnedModelBlocked": "Ajan sa a itilize yon modèl peye. Chwazi yon modèl gratis oswa yon modèl BYOK, oswa yon lòt ajan pou kòmanse.",
+      "startStackedSession": "Kòmanse yon sesyon anpile",
+      "startStackedSessionSubtitle": "Anpile sou {{branch}} nan {{repository}}",
+      "stackedOn": "Anpile sou",
+      "stackedPreflightError": "Nou pa t ka verifye espas travay ou ap anpile sou li a.",
+      "stackedPreflightLoading": "N ap verifye espas travay ou ap anpile sou li a…",
+      "stackedPreflightUnpushed": "Pouse {{branch}} an premye; nouvo sesyon an ap kòmanse apati branch sa a.",
+      "stackedRepositoryAccessibility": "Depo a fikse sou espas travay anpile a: {{repository}}",
+      "stackedRepositoryLocked": "Fikse pa espas travay ou ap anpile sou li a",
+      "removeStackedWorkspace": "Retire espas travay anpile a"
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",

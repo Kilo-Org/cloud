@@ -2407,7 +2407,16 @@
       "eligibilityLimitedTitle": "Model percuma tersedia",
       "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
       "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
-      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula."
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula.",
+      "startStackedSession": "Mulakan sesi bertindan",
+      "startStackedSessionSubtitle": "Tindan pada {{branch}} dalam {{repository}}",
+      "stackedOn": "Ditindan pada",
+      "stackedPreflightError": "Tidak dapat menyemak ruang kerja yang anda tindan.",
+      "stackedPreflightLoading": "Menyemak ruang kerja yang anda tindan…",
+      "stackedPreflightUnpushed": "Push {{branch}} dahulu; sesi baharu bermula daripada cabang itu.",
+      "stackedRepositoryAccessibility": "Repositori dikunci kepada ruang kerja bertindan: {{repository}}",
+      "stackedRepositoryLocked": "Ditetapkan oleh ruang kerja yang anda tindan",
+      "removeStackedWorkspace": "Buang ruang kerja bertindan"
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",

@@ -2552,7 +2552,16 @@
       "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
       "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
       "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
-      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą.",
+      "startStackedSession": "Pradėti sukrautą sesiją",
+      "startStackedSessionSubtitle": "Sukrauti ant {{branch}} saugykloje {{repository}}",
+      "stackedOn": "Sukrauta ant",
+      "stackedPreflightError": "Nepavyko patikrinti darbo srities, ant kurios kraunate.",
+      "stackedPreflightLoading": "Tikrinama darbo sritis, ant kurios kraunate…",
+      "stackedPreflightUnpushed": "Pirmiausia išsiųskite {{branch}}; nauja sesija prasidės nuo tos šakos.",
+      "stackedRepositoryAccessibility": "Saugykla pririšta prie sukrautos darbo srities: {{repository}}",
+      "stackedRepositoryLocked": "Nustatyta pagal darbo sritį, ant kurios kraunate",
+      "removeStackedWorkspace": "Pašalinti sukrautą darbo sritį"
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

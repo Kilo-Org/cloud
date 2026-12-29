@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "უფასო მოდელები ხელმისაწვდომია",
       "eligibilityLimitedDescription": "თქვენი ბალანსია {{balance}}. ყველა მოდელის გამოსაყენებლად Cloud Agent-ს მინიმუმ {{minimum}} სჭირდება; უფასო და საკუთარი გასაღების მქონე მოდელები ხელმისაწვდომი რჩება.",
       "limitedAccessModelBlocked": "არჩეულ მოდელს კრედიტები სჭირდება. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი.",
-      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი."
+      "limitedAccessPinnedModelBlocked": "ეს აგენტი ფასიან მოდელს იყენებს. დასაწყებად აირჩიეთ უფასო ან BYOK მოდელი, ან სხვა აგენტი.",
+      "startStackedSession": "დაწყობილი სესიის დაწყება",
+      "startStackedSessionSubtitle": "დაეყრდნოთ ტოტს {{branch}} {{repository}}-ში",
+      "stackedOn": "დაყრდნობილია",
+      "stackedPreflightError": "სამუშაო სივრცის შემოწმება ვერ მოხერხდა, რომელზეც აწყობთ.",
+      "stackedPreflightLoading": "მოწმდება სამუშაო სივრცე, რომელზეც აწყობთ…",
+      "stackedPreflightUnpushed": "ჯერ გაგზავნეთ ტოტი {{branch}}; ახალი სესია ამ ტოტიდან დაიწყება.",
+      "stackedRepositoryAccessibility": "რეპოზიტორია მიმაგრებულია დაწყობილ სამუშაო სივრცეზე: {{repository}}",
+      "stackedRepositoryLocked": "განსაზღვრულია სამუშაო სივრცით, რომელზეც აწყობთ",
+      "removeStackedWorkspace": "დაწყობილი სამუშაო სივრცის წაშლა"
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",

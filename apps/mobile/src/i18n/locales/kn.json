@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "ಉಚಿತ ಮಾದರಿಗಳು ಲಭ್ಯವಿವೆ",
       "eligibilityLimitedDescription": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ {{balance}}. ಎಲ್ಲಾ ಮಾದರಿಗಳನ್ನು ಬಳಸಲು Cloud Agent ಗೆ ಕನಿಷ್ಠ {{minimum}} ಅಗತ್ಯವಿದೆ; ಉಚಿತ ಮತ್ತು BYOK ಮಾದರಿಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.",
       "limitedAccessModelBlocked": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗೆ ಕ್ರೆಡಿಟ್‌ಗಳ ಅಗತ್ಯವಿದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
-      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ."
+      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+      "startStackedSession": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ಸೆಶನ್ ಪ್ರಾರಂಭಿಸಿ",
+      "startStackedSessionSubtitle": "{{repository}} ನಲ್ಲಿ {{branch}} ಮೇಲೆ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿ",
+      "stackedOn": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಲಾಗಿದೆ",
+      "stackedPreflightError": "ನೀವು ಸ್ಟ್ಯಾಕ್ ಮಾಡುತ್ತಿರುವ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಅನ್ನು ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ.",
+      "stackedPreflightLoading": "ನೀವು ಸ್ಟ್ಯಾಕ್ ಮಾಡುತ್ತಿರುವ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಅನ್ನು ಪರಿಶೀಲಿಸಲಾಗುತ್ತಿದೆ…",
+      "stackedPreflightUnpushed": "ಮೊದಲು {{branch}} ಅನ್ನು ಪುಶ್ ಮಾಡಿ; ಹೊಸ ಸೆಶನ್ ಆ ಬ್ರಾಂಚ್‌ನಿಂದ ಪ್ರಾರಂಭವಾಗುತ್ತದೆ.",
+      "stackedRepositoryAccessibility": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ಗೆ ರೆಪೊಸಿಟರಿ ಲಾಕ್ ಆಗಿದೆ: {{repository}}",
+      "stackedRepositoryLocked": "ನೀವು ಸ್ಟ್ಯಾಕ್ ಮಾಡುವ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಇದನ್ನು ಸೆಟ್ ಮಾಡಿದೆ",
+      "removeStackedWorkspace": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ತೆಗೆದುಹಾಕಿ"
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",

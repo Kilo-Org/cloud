@@ -148,6 +148,7 @@ export function NewSessionConfigureForm({
   recents,
   selectedRepo,
   organizationId,
+  stackedRepository = null,
   profile,
   isProfileLoading,
   isProfileError,
@@ -227,7 +228,8 @@ export function NewSessionConfigureForm({
   // The remote surface (launch folder, remote hint, no repository section)
   // covers both a bound computer and the tour's computer target with none
   // connected yet — the target is the computer either way.
-  const isRemote = runOnInstance !== null || pendingComputer === true;
+  const isRemote =
+    stackedRepository === null && (runOnInstance !== null || pendingComputer === true);
   const isStarting = runOnInstance !== null ? isSpawningRemote : isCreating;
   // The composer keeps its three-line floor wherever the form's first screenful
   // still holds the repository picker under it, and takes one line where it
@@ -333,7 +335,7 @@ export function NewSessionConfigureForm({
         ) : null}
         {accountSection}
         <NewSessionRunTarget
-          showRunOnSelector={showRunOnSelector}
+          showRunOnSelector={showRunOnSelector && stackedRepository === null}
           runOnInstance={runOnInstance}
           instanceList={instanceList}
           isLoadingInstances={isLoadingInstances}
@@ -384,6 +386,7 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          stacked={stackedRepository}
         />
       ) : null}
 
@@ -460,7 +463,7 @@ export function NewSessionConfigureForm({
         setFooterHeight(event.nativeEvent.layout.height);
       }}
     >
-      <ScreenFooter keyboard="host" className="bg-secondary">
+      <ScreenFooter keyboard="host" className="bg-secondary shadow-sm shadow-[#0000001A]">
         {/* One gap between the bar's blocks, and none above the first: the
             bar's own top pad is the space under its hairline, so a short
             window keeps that height for the form above it. */}

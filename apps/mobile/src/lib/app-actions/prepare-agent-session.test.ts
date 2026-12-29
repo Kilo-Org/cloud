@@ -1,5 +1,6 @@
 /* eslint-disable require-await, @typescript-eslint/require-await, max-lines -- the fake deps settle immediately; the environment, key-resolution, and auth-fencing suites share one harness */
 import { beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { setSignOutActive } from '@/lib/auth/sign-out-state';
@@ -214,6 +215,71 @@ describe('prepareAgentSession environment', () => {
       withoutEnvironment.getKey.mock.calls[0]?.[0],
     ];
     expect(new Set(fingerprints).size).toBe(3);
+  });
+});
+
+describe('prepareAgentSession stacked workspace payload', () => {
+  const WORKTREE_ID = cloudAgentWorktreeIdSchema.parse(
+    'worktree_11111111-1111-4111-8111-111111111111'
+  );
+
+  it('carries stackOnWorktreeId and baseBranch without repository or upstream fields', async () => {
+    const deps = createDeps();
+
+    await prepareAgentSession(
+      {
+        ...INTENT,
+        repository: {
+          platform: 'github',
+          fullName: 'owner/repo',
+          isPrivate: false,
+        },
+        stackedWorkspace: { worktreeId: WORKTREE_ID, baseBranch: 'feat/parent' },
+      },
+      deps
+    );
+
+    const body = prepareSessionMutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body.stackOnWorktreeId).toBe(WORKTREE_ID);
+    expect(body.baseBranch).toBe('feat/parent');
+    expect(body).not.toHaveProperty('githubRepo');
+    expect(body).not.toHaveProperty('gitlabProject');
+    expect(body).not.toHaveProperty('bitbucketRepo');
+    expect(body).not.toHaveProperty('publicRepoUrl');
+    expect(body).not.toHaveProperty('upstreamBranch');
+  });
+
+  it('keeps non-stacked payloads and retry fingerprints unchanged', async () => {
+    const first = createDeps();
+    await prepareAgentSession(INTENT, first);
+    const second = createDeps();
+    await prepareAgentSession(
+      {
+        ...INTENT,
+        repository: { platform: 'github', fullName: 'owner/repo', isPrivate: false },
+        stackedWorkspace: { worktreeId: WORKTREE_ID, baseBranch: 'feat/parent' },
+      },
+      second
+    );
+    const stackedDeps = createDeps();
+    await prepareAgentSession(
+      {
+        ...INTENT,
+        stackedWorkspace: { worktreeId: WORKTREE_ID, baseBranch: 'feat/parent' },
+      },
+      stackedDeps
+    );
+
+    const nonStackedFingerprint = first.getKey.mock.calls[0]?.[0];
+    const stackedFingerprint = second.getKey.mock.calls[0]?.[0];
+    const sameStackedFingerprint = stackedDeps.getKey.mock.calls[0]?.[0];
+    expect(nonStackedFingerprint).not.toContain('stackOnWorktreeId');
+    expect(stackedFingerprint).toContain('stackOnWorktreeId');
+    expect(stackedFingerprint).toBe(sameStackedFingerprint);
+
+    const nonStackedBody = prepareSessionMutate.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(nonStackedBody).not.toHaveProperty('stackOnWorktreeId');
+    expect(nonStackedBody).not.toHaveProperty('baseBranch');
   });
 });
 

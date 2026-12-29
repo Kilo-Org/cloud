@@ -2552,7 +2552,16 @@
       "eligibilityLimitedTitle": "Даступныя бясплатныя мадэлі",
       "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Cloud Agent патрабуе мінімум {{minimum}}, каб выкарыстоўваць усе мадэлі; бясплатныя мадэлі і мадэлі BYOK застаюцца даступнымі.",
       "limitedAccessModelBlocked": "Выбраная мадэль патрабуе крэдытаў. Выберыце бясплатную мадэль або мадэль BYOK, каб пачаць.",
-      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць."
+      "limitedAccessPinnedModelBlocked": "Гэты агент выкарыстоўвае платную мадэль. Выберыце бясплатную мадэль або мадэль BYOK ці іншага агента, каб пачаць.",
+      "startStackedSession": "Пачаць стэкаваны сеанс",
+      "startStackedSessionSubtitle": "Стэкаваць на {{branch}} у {{repository}}",
+      "stackedOn": "Стэкавана на",
+      "stackedPreflightError": "Не ўдалося праверыць працоўную прастору, на якую вы стэкаваеце.",
+      "stackedPreflightLoading": "Праверка працоўнай прасторы, на якую вы стэкаваеце…",
+      "stackedPreflightUnpushed": "Спачатку адпраўце {{branch}}; новы сеанс пачнецца з гэтай галіны.",
+      "stackedRepositoryAccessibility": "Рэпазіторый прывязаны да стэкаванай працоўнай прасторы: {{repository}}",
+      "stackedRepositoryLocked": "Зададзена працоўнай прасторай, на якую вы стэкаваеце",
+      "removeStackedWorkspace": "Выдаліць стэкаваную працоўную прастору"
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",

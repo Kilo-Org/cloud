@@ -2410,7 +2410,16 @@
       "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
       "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
       "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
-      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ.",
+      "startStackedSession": "ເລີ່ມເຊດຊັນແບບຊ້ອນ",
+      "startStackedSessionSubtitle": "ຊ້ອນເທິງ {{branch}} ໃນ {{repository}}",
+      "stackedOn": "ຊ້ອນຢູ່ເທິງ",
+      "stackedPreflightError": "ບໍ່ສາມາດກວດສອບພື້ນທີ່ເຮັດວຽກທີ່ທ່ານຊ້ອນຢູ່ໄດ້.",
+      "stackedPreflightLoading": "ກຳລັງກວດສອບພື້ນທີ່ເຮັດວຽກທີ່ທ່ານຊ້ອນຢູ່…",
+      "stackedPreflightUnpushed": "ດັນ {{branch}} ກ່ອນ; ເຊດຊັນໃໝ່ຈະເລີ່ມຈາກສາຂານັ້ນ.",
+      "stackedRepositoryAccessibility": "ບ່ອນເກັບໂຄດຖືກລັອກໄວ້ກັບພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນຢູ່: {{repository}}",
+      "stackedRepositoryLocked": "ຕັ້ງໂດຍພື້ນທີ່ເຮັດວຽກທີ່ທ່ານຊ້ອນຢູ່",
+      "removeStackedWorkspace": "ລຶບພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນອອກ"
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",

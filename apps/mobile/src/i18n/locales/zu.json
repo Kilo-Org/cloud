@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Amamodeli amahhala ayatholakala",
       "eligibilityLimitedDescription": "Ibhalansi yakho ingu-{{balance}}. I-Cloud Agent idinga okungenani u-{{minimum}} ukuze isebenzise wonke amamodeli; amamodeli amahhala kanye namamodeli okuletha owakho ukhiye ahlala etholakala.",
       "limitedAccessModelBlocked": "Imodeli ekhethiwe idinga amakhredithi. Khetha imodeli yamahhala noma ye-BYOK ukuze uqale.",
-      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale."
+      "limitedAccessPinnedModelBlocked": "Le agent isebenzisa imodeli ekhokhelwayo. Khetha imodeli yamahhala noma ye-BYOK noma enye i-agent ukuze uqale.",
+      "startStackedSession": "Qala iseshini efakwe phezulu",
+      "startStackedSessionSubtitle": "Faka phezu kwe-{{branch}} ku-{{repository}}",
+      "stackedOn": "Kufakwe phezu kwe",
+      "stackedPreflightError": "Asikwazanga ukuhlola indawo yokusebenza oyifaka phezu kwayo.",
+      "stackedPreflightLoading": "Kuhlolwa indawo yokusebenza oyifaka phezu kwayo…",
+      "stackedPreflightUnpushed": "Thumela {{branch}} kuqala; iseshini entsha iqala kulelo gatsha.",
+      "stackedRepositoryAccessibility": "Irephozithri ikhiyelwe endaweni yokusebenza efakwe phezulu: {{repository}}",
+      "stackedRepositoryLocked": "Kusethwe yindawo yokusebenza oyifaka phezu kwayo",
+      "removeStackedWorkspace": "Susa indawo yokusebenza efakwe phezulu"
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",

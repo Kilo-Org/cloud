@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "મફત મોડેલ ઉપલબ્ધ છે",
       "eligibilityLimitedDescription": "તમારું બેલેન્સ {{balance}} છે. બધા મોડેલનો ઉપયોગ કરવા માટે Cloud Agentને ઓછામાં ઓછું {{minimum}} જરૂરી છે; મફત અને તમારી પોતાની કીવાળાં મોડેલ ઉપલબ્ધ રહેશે.",
       "limitedAccessModelBlocked": "પસંદ કરેલા મોડેલને ક્રેડિટ જરૂરી છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ પસંદ કરો.",
-      "limitedAccessPinnedModelBlocked": "આ એજન્ટ પેઇડ મોડેલનો ઉપયોગ કરે છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ અથવા બીજો એજન્ટ પસંદ કરો."
+      "limitedAccessPinnedModelBlocked": "આ એજન્ટ પેઇડ મોડેલનો ઉપયોગ કરે છે. શરૂ કરવા માટે મફત અથવા BYOK મોડેલ અથવા બીજો એજન્ટ પસંદ કરો.",
+      "startStackedSession": "સ્ટેક કરેલું સત્ર શરૂ કરો",
+      "startStackedSessionSubtitle": "{{repository}}માં {{branch}} પર સ્ટેક કરો",
+      "stackedOn": "જેના પર સ્ટેક કરેલું",
+      "stackedPreflightError": "તમે જે વર્કસ્પેસ પર સ્ટેક કરી રહ્યા છો તે ચકાસી શકાયું નહીં.",
+      "stackedPreflightLoading": "તમે જે વર્કસ્પેસ પર સ્ટેક કરી રહ્યા છો તે ચકાસી રહ્યા છીએ…",
+      "stackedPreflightUnpushed": "પહેલાં {{branch}} પુશ કરો; નવું સત્ર તે બ્રાન્ચથી શરૂ થાય છે.",
+      "stackedRepositoryAccessibility": "રિપોઝિટરી સ્ટેક કરેલા વર્કસ્પેસ સાથે લૉક થયેલી છે: {{repository}}",
+      "stackedRepositoryLocked": "તમે જે વર્કસ્પેસ પર સ્ટેક કરો છો તેના દ્વારા સેટ કરેલું",
+      "removeStackedWorkspace": "સ્ટેક કરેલું વર્કસ્પેસ દૂર કરો"
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",

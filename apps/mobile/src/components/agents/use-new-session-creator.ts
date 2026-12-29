@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { toast } from 'sonner-native';
@@ -63,6 +64,8 @@ type UseNewSessionCreatorInput = {
   todoId?: string;
   /** That to-do's title; the new session is named after it. */
   todoTitle?: string;
+  /** Stack the new session on an existing personal workspace branch. */
+  stackedWorkspace?: { worktreeId: CloudAgentWorktreeId; baseBranch: string };
 };
 
 type UseNewSessionCreatorResult = {
@@ -110,6 +113,7 @@ export function useNewSessionCreator({
   setupCommands,
   todoId,
   todoTitle,
+  stackedWorkspace,
 }: UseNewSessionCreatorInput): UseNewSessionCreatorResult {
   const router = useStackSafeReplace();
   const queryClient = useQueryClient();
@@ -236,6 +240,7 @@ export function useNewSessionCreator({
           autoCommit,
           attachments: uploaded.wire,
           organizationId,
+          stackedWorkspace,
         },
         {
           getKey,
@@ -343,6 +348,7 @@ export function useNewSessionCreator({
     setupCommands,
     todoId,
     todoTitle,
+    stackedWorkspace,
     queryClient,
     trpc,
     router,

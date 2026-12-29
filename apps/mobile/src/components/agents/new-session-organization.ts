@@ -3,8 +3,8 @@ import { parseOrganizationScope } from '@/lib/cloud-agent-scope';
 export type NewSessionOrganization = {
   organizationId: string | undefined;
   isResolved: boolean;
-  /** The entry that decided the scope: the route, a clone entry, or the active account. */
-  accountSource: 'route' | 'clone' | 'active';
+  /** The entry that decided the scope: the route, a clone entry, a stack, or the active account. */
+  accountSource: 'route' | 'clone' | 'stacked' | 'active';
 };
 
 /**
@@ -31,7 +31,12 @@ export function resolveNewSessionOrganization(input: {
   isCloneEntry: boolean;
   activeOrganizationId: string | null;
   isActiveResolved: boolean;
+  /** A stacked session target is always a personal Cloud Agent session. */
+  hasStackedTarget?: boolean;
 }): NewSessionOrganization {
+  if (input.hasStackedTarget === true) {
+    return { organizationId: undefined, isResolved: true, accountSource: 'stacked' };
+  }
   // An empty or non-UUID query value is an absent one, never a personal selection.
   const routeOrganizationId = parseOrganizationScope(input.routeOrganizationId);
   if (routeOrganizationId) {

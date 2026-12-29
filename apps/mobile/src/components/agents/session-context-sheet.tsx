@@ -72,6 +72,8 @@ type SessionContextSheetProps = {
   sessionId: string;
   /** The runtime id that addresses this session's sandbox, or null when it has none. */
   cloudAgentSessionId: string | null;
+  /** The session's workspace id; personal Cloud Agent sessions can stack on it. */
+  worktreeId?: string | null;
   organizationId: string | undefined;
   /** Message the copied link resumes at; null copies the session link without a position. */
   anchorMessageId: string | null;
@@ -115,6 +117,14 @@ const LazySessionContextPrRow = lazy(async () => {
 const LazySessionPreviewRow = lazy(async () => {
   const { SessionPreviewRow } = await import('./session-preview-row');
   return { default: SessionPreviewRow };
+});
+
+// The stacked-session entry owns the personal preflight query and the router
+// hand-off, so lazy-loading it keeps those modules out of the sheet's graph
+// until a personal workspace session actually renders the row.
+const LazyStartStackedSessionRow = lazy(async () => {
+  const { StartStackedSessionRow } = await import('./start-stacked-session-row');
+  return { default: StartStackedSessionRow };
 });
 
 const TONE_TEXT_CLASS = {
@@ -192,6 +202,7 @@ export function SessionContextSheet({
   info,
   sessionId,
   cloudAgentSessionId,
+  worktreeId,
   organizationId,
   anchorMessageId,
   sessionTitle,
@@ -410,6 +421,15 @@ export function SessionContextSheet({
         <SessionTodoLinkRow sessionId={sessionId} />
 
         <RowGroup>
+          {worktreeId != null && organizationId === undefined && cloudAgentSessionId !== null ? (
+            <Suspense fallback={null}>
+              <LazyStartStackedSessionRow
+                worktreeId={worktreeId}
+                organizationId={organizationId}
+                onClose={onClose}
+              />
+            </Suspense>
+          ) : null}
           {/* The pill is independent of goal and PR status: the sheet shows the
               associated PR in every state (open/draft/merged/closed) whenever
               the session has one, unlike the session page which gates on an

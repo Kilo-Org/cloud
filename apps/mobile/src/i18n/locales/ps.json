@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "وړیا ماډلونه شتون لري",
       "eligibilityLimitedDescription": "ستاسو بیلانس {{balance}} دی. Cloud Agent د ټولو ماډلونو کارولو لپاره لږ تر لږه {{minimum}} غواړي؛ وړیا او BYOK ماډلونه لاهم شتون لري.",
       "limitedAccessModelBlocked": "ټاکل شوی ماډل کریډیټ غواړي. د پیل لپاره وړیا یا BYOK ماډل وټاکئ.",
-      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ."
+      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ.",
+      "startStackedSession": "پوړیزه ناسته پیل کړئ",
+      "startStackedSessionSubtitle": "په {{repository}} کې پر {{branch}} پوړیزه کړئ",
+      "stackedOn": "پوړیز شوی پر",
+      "stackedPreflightError": "هغه کاري ځای ونه څېړل شو چې تاسو پرې پوړیز کوئ.",
+      "stackedPreflightLoading": "هغه کاري ځای څېړل کېږي چې تاسو پرې پوړیز کوئ…",
+      "stackedPreflightUnpushed": "لومړی {{branch}} پوش کړئ؛ نوې ناسته له همغې څانګې پیلېږي.",
+      "stackedRepositoryAccessibility": "مخزن د پوړیز کاري ځای سره تړلی دی: {{repository}}",
+      "stackedRepositoryLocked": "د هغه کاري ځای له خوا ټاکل شوی چې تاسو پرې پوړیز کوئ",
+      "removeStackedWorkspace": "پوړیز کاري ځای لرې کړئ"
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",

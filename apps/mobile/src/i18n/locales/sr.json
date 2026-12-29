@@ -2502,7 +2502,16 @@
       "eligibilityLimitedTitle": "Besplatni modeli su dostupni",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent zahteva minimum od {{minimum}} da bi koristio sve modele; besplatni i BYOK modeli ostaju dostupni.",
       "limitedAccessModelBlocked": "Izabrani model zahteva kredite. Izaberi besplatan ili BYOK model da započneš.",
-      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš."
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Izaberi besplatan ili BYOK model ili drugog agenta da započneš.",
+      "startStackedSession": "Pokreni naslaganu sesiju",
+      "startStackedSessionSubtitle": "Naslagano na {{branch}} u {{repository}}",
+      "stackedOn": "Naslagano na",
+      "stackedPreflightError": "Nije bilo moguće proveriti radni prostor na koji se naslanjaš.",
+      "stackedPreflightLoading": "Provera radnog prostora na koji se naslanjaš…",
+      "stackedPreflightUnpushed": "Prvo uradi push za {{branch}}; nova sesija počinje od te grane.",
+      "stackedRepositoryAccessibility": "Repozitorijum je zaključan na naslagani radni prostor: {{repository}}",
+      "stackedRepositoryLocked": "Postavlja ga radni prostor na koji se naslanjaš",
+      "removeStackedWorkspace": "Ukloni naslagani radni prostor"
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

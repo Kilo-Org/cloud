@@ -2410,7 +2410,16 @@
       "eligibilityLimitedTitle": "အခမဲ့ မော်ဒယ်များ ရနိုင်ပါသည်",
       "eligibilityLimitedDescription": "သင့်လက်ကျန်ငွေမှာ {{balance}} ဖြစ်ပါသည်။ မော်ဒယ်အားလုံးကို အသုံးပြုရန် Cloud Agent အတွက် အနည်းဆုံး {{minimum}} လိုအပ်ပါသည်။ အခမဲ့နှင့် ကိုယ်ပိုင်သော့ဖြင့် အသုံးပြုသော မော်ဒယ်များကို ဆက်လက်အသုံးပြုနိုင်ပါသည်။",
       "limitedAccessModelBlocked": "ရွေးချယ်ထားသော မော်ဒယ်သည် ခရက်ဒစ်လိုအပ်ပါသည်။ စတင်ရန် အခမဲ့ သို့မဟုတ် BYOK မော်ဒယ်ကို ရွေးပါ။",
-      "limitedAccessPinnedModelBlocked": "ဤအေးဂျင့်သည် အခပေးမော်ဒယ်ကို အသုံးပြုပါသည်။ စတင်ရန် အခမဲ့ သို့မဟုတ် BYOK မော်ဒယ် သို့မဟုတ် အခြားအေးဂျင့်ကို ရွေးပါ။"
+      "limitedAccessPinnedModelBlocked": "ဤအေးဂျင့်သည် အခပေးမော်ဒယ်ကို အသုံးပြုပါသည်။ စတင်ရန် အခမဲ့ သို့မဟုတ် BYOK မော်ဒယ် သို့မဟုတ် အခြားအေးဂျင့်ကို ရွေးပါ။",
+      "startStackedSession": "ထပ်ဆင့်ထားသော စက်ရှင်ကို စတင်ပါ",
+      "startStackedSessionSubtitle": "{{repository}} ရှိ {{branch}} ပေါ်တွင် ထပ်ဆင့်ပါ",
+      "stackedOn": "ထပ်ဆင့်ထားသည်",
+      "stackedPreflightError": "သင်ထပ်ဆင့်နေသော အလုပ်နေရာကို စစ်ဆေး၍မရပါ။",
+      "stackedPreflightLoading": "သင်ထပ်ဆင့်နေသော အလုပ်နေရာကို စစ်ဆေးနေသည်…",
+      "stackedPreflightUnpushed": "{{branch}} ကို ဦးစွာ push လုပ်ပါ။ စက်ရှင်အသစ်သည် ထို branch မှ စတင်ပါမည်။",
+      "stackedRepositoryAccessibility": "Repository ကို ထပ်ဆင့်ထားသော အလုပ်နေရာတွင် သော့ခတ်ထားသည်- {{repository}}",
+      "stackedRepositoryLocked": "သင်ထပ်ဆင့်သော အလုပ်နေရာက သတ်မှတ်ထားသည်",
+      "removeStackedWorkspace": "ထပ်ဆင့်ထားသော အလုပ်နေရာကို ဖယ်ရှားပါ"
     },
     "environment": {
       "loadingEnvironments": "လုပ်ဆောင်မှုပတ်ဝန်းကျင်များကို ဖွင့်နေသည်",

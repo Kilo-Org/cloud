@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Moodelawwan bilisaa argamu",
       "eligibilityLimitedDescription": "Baalansii keessan {{balance}} dha. Moodelawwan hunda fayyadamuuf Cloud Agent yoo xiqqaate {{minimum}} barbaachisa; moodelawwan bilisaa fi BYOK argamuu itti fufu.",
       "limitedAccessModelBlocked": "Moodelli filatame kiriiditii barbaachisa. Jalqabuuf moodela bilisaa yookaan BYOK filadhu.",
-      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu."
+      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu.",
+      "startStackedSession": "Turtii irra tuulame jalqabi",
+      "startStackedSessionSubtitle": "{{repository}} keessatti {{branch}} irra tuuli",
+      "stackedOn": "Irra tuulame",
+      "stackedPreflightError": "Iddoo hojii irra tuulamuu jirtu mirkaneessuu hin dandeenye.",
+      "stackedPreflightLoading": "Iddoo hojii irra tuulamuu jirtu mirkaneessaa jira…",
+      "stackedPreflightUnpushed": "Dura {{branch}} dhiibi; turtiin haaraan damee sana irraa jalqaba.",
+      "stackedRepositoryAccessibility": "Kuusaan iddoo hojii irra tuulameef cufameera: {{repository}}",
+      "stackedRepositoryLocked": "Iddoo hojii irra tuultuun kaa'e",
+      "removeStackedWorkspace": "Iddoo hojii irra tuulame haqi"
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

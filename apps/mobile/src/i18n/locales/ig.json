@@ -2410,7 +2410,16 @@
       "eligibilityLimitedTitle": "Ihe nlereanya n'efu dị",
       "eligibilityLimitedDescription": "Ego fọdụrụ gị bụ {{balance}}. Cloud Agent chọrọ opeaka mpe {{minimum}} iji ihe nlereanya niile; ihe nlereanya n'efu na nke ị na-eweta igodo gị ka ga-adị.",
       "limitedAccessModelBlocked": "Ihe nlereanya ahọpụtara chọrọ ego ojiji. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK iji bido.",
-      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido."
+      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido.",
+      "startStackedSession": "Malite nnọkọ a kwakọbara n'elu",
+      "startStackedSessionSubtitle": "Kwakọba n'elu {{branch}} n'ime {{repository}}",
+      "stackedOn": "Ekwakọbara n'elu",
+      "stackedPreflightError": "Enweghị ike ịlele ebe ọrụ ị na-akwakọba n'elu.",
+      "stackedPreflightLoading": "Na-elele ebe ọrụ ị na-akwakọba n'elu…",
+      "stackedPreflightUnpushed": "Zipu {{branch}} nke mbụ; nnọkọ ọhụrụ ahụ ga-amalite site na alaka ahụ.",
+      "stackedRepositoryAccessibility": "Ebe nchekwa akpọchiri na ebe ọrụ a kwakọbara n'elu: {{repository}}",
+      "stackedRepositoryLocked": "Ọ bụ ebe ọrụ ị na-akwakọba n'elu kwadoro ya",
+      "removeStackedWorkspace": "Wepụ ebe ọrụ a kwakọbara n'elu"
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",

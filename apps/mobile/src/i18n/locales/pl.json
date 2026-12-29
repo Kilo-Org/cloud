@@ -1938,7 +1938,16 @@
       "eligibilityLimitedTitle": "Dostępne darmowe modele",
       "eligibilityLimitedDescription": "Twoje saldo wynosi {{balance}}. Cloud Agent wymaga co najmniej {{minimum}}, aby używać wszystkich modeli; modele darmowe i BYOK pozostają dostępne.",
       "limitedAccessModelBlocked": "Wybrany model wymaga kredytów. Wybierz darmowy model lub model BYOK, aby rozpocząć.",
-      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć."
+      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć.",
+      "startStackedSession": "Rozpocznij sesję w stosie",
+      "startStackedSessionSubtitle": "Utwórz stos na {{branch}} w {{repository}}",
+      "stackedOn": "Ułożona na",
+      "stackedPreflightError": "Nie udało się sprawdzić obszaru roboczego, na którym tworzysz stos.",
+      "stackedPreflightLoading": "Sprawdzanie obszaru roboczego, na którym tworzysz stos…",
+      "stackedPreflightUnpushed": "Najpierw wypchnij {{branch}}; nowa sesja rozpocznie się od tej gałęzi.",
+      "stackedRepositoryAccessibility": "Repozytorium przypisane do obszaru roboczego stosu: {{repository}}",
+      "stackedRepositoryLocked": "Ustawione przez obszar roboczy, na którym tworzysz stos",
+      "removeStackedWorkspace": "Usuń obszar roboczy stosu"
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",

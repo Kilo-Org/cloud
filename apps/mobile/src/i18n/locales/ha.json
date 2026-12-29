@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Akwai samfuran kyauta",
       "eligibilityLimitedDescription": "Ma'auninka shine {{balance}}. Cloud Agent yana buƙatar aƙalla {{minimum}} don amfani da dukkan samfuran; samfuran kyauta da na maɓallin kanka suna samuwa.",
       "limitedAccessModelBlocked": "Samfurin da aka zaɓa yana buƙatar kuɗin amfani. Zaɓi samfurin kyauta ko na BYOK don farawa.",
-      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa."
+      "limitedAccessPinnedModelBlocked": "Wannan wakilin yana amfani da samfurin biyan kuɗi. Zaɓi samfurin kyauta ko na BYOK ko wani wakili don farawa.",
+      "startStackedSession": "Fara zaman da aka tara",
+      "startStackedSessionSubtitle": "Tara a kan {{branch}} a cikin {{repository}}",
+      "stackedOn": "An tara a kan",
+      "stackedPreflightError": "An kasa duba wurin aikin da kake tarawa a kansa.",
+      "stackedPreflightLoading": "Ana duba wurin aikin da kake tarawa a kansa…",
+      "stackedPreflightUnpushed": "Tura {{branch}} da farko; sabon zaman zai fara daga wannan reshe.",
+      "stackedRepositoryAccessibility": "An kulle ma'ajiyar zuwa wurin aikin da aka tara: {{repository}}",
+      "stackedRepositoryLocked": "An saita shi ta wurin aikin da kake tarawa a kansa",
+      "removeStackedWorkspace": "Cire wurin aikin da aka tara"
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

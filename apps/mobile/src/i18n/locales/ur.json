@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "مفت ماڈلز دستیاب ہیں",
       "eligibilityLimitedDescription": "آپ کا بیلنس {{balance}} ہے۔ تمام ماڈلز استعمال کرنے کے لیے Cloud Agent کو کم از کم {{minimum}} درکار ہے؛ مفت اور اپنی کلید لانے والے ماڈلز دستیاب رہیں گے۔",
       "limitedAccessModelBlocked": "منتخب کردہ ماڈل کو کریڈٹس درکار ہیں۔ شروع کرنے کے لیے مفت یا BYOK ماڈل منتخب کریں۔",
-      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔"
+      "limitedAccessPinnedModelBlocked": "یہ ایجنٹ ایک بامعاوضہ ماڈل استعمال کرتا ہے۔ شروع کرنے کے لیے مفت یا BYOK ماڈل یا کوئی دوسرا ایجنٹ منتخب کریں۔",
+      "startStackedSession": "اسٹیک شدہ سیشن شروع کریں",
+      "startStackedSessionSubtitle": "{{repository}} میں {{branch}} پر اسٹیک کریں",
+      "stackedOn": "پر اسٹیک شدہ",
+      "stackedPreflightError": "جس ورک اسپیس پر آپ اسٹیک کر رہے ہیں اسے چیک نہیں کیا جا سکا۔",
+      "stackedPreflightLoading": "جس ورک اسپیس پر آپ اسٹیک کر رہے ہیں اسے چیک کیا جا رہا ہے…",
+      "stackedPreflightUnpushed": "پہلے {{branch}} پش کریں؛ نیا سیشن اسی برانچ سے شروع ہوگا۔",
+      "stackedRepositoryAccessibility": "ریپوزٹری اسٹیک شدہ ورک اسپیس پر لاک ہے: {{repository}}",
+      "stackedRepositoryLocked": "جس ورک اسپیس پر آپ اسٹیک کرتے ہیں اس کی طرف سے سیٹ کیا گیا",
+      "removeStackedWorkspace": "اسٹیک شدہ ورک اسپیس ہٹائیں"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",

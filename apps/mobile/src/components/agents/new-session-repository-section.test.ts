@@ -32,9 +32,16 @@ vi.mock('@/components/ui/text', async () => {
 });
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
   ChevronDown: 'ChevronDown',
   ExternalLink: 'ExternalLink',
+  FolderGit2: 'FolderGit2',
+  GitBranch: 'GitBranch',
+  GitPullRequest: 'GitPullRequest',
+  Loader2: 'Loader2',
+  Lock: 'Lock',
   RefreshCw: 'RefreshCw',
+  X: 'X',
 }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
@@ -43,7 +50,12 @@ vi.mock('@/components/agents/repository-branch-selector', () => ({
   RepositoryBranchSelector: 'RepositoryBranchSelector',
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ foreground: '#000000', mutedForeground: '#777777' }),
+  useThemeColors: () => ({
+    destructive: '#B0483A',
+    foreground: '#000000',
+    mutedForeground: '#777777',
+    warn: '#956011',
+  }),
 }));
 vi.mock('@/lib/a11y/motion', () => ({
   useMotionPolicy: () => ({ reducedMotion: false, scrollAnimated: true }),
@@ -55,6 +67,9 @@ vi.mock('react-native-reanimated', () => ({
   useSharedValue: (value: unknown) => ({ value }),
   useAnimatedStyle: () => ({}),
   withTiming: (value: number, config: unknown) => ({ value, config }),
+  withRepeat: (value: unknown) => value,
+  cancelAnimation: () => undefined,
+  Easing: { linear: () => undefined },
   FadeIn: { duration: (ms: number) => ({ __fadeIn: ms }) },
   LinearTransition: { duration: (ms: number) => ({ __linearTransition: ms }) },
 }));
@@ -890,5 +905,85 @@ describe('NewSessionRepositorySection partial list', () => {
     expect(renderedText(renderer)).not.toContain(
       i18n.t('agentChat.newSession.partialRepositories')
     );
+  });
+});
+
+describe('NewSessionRepositorySection stacked target', () => {
+  const stacked = {
+    repository: 'parent-owner/parent-repo',
+    branch: 'feat/parent',
+    prNumber: 42,
+    status: 'ready' as const,
+    onRemove: vi.fn(() => undefined),
+    onRetry: vi.fn(() => undefined),
+  };
+
+  it('locks the repository and replaces the picker, branch row and connect cards', () => {
+    const onRemove = vi.fn(() => undefined);
+    const renderer = mountSection({
+      groups: [group('github', 'connect')],
+      stacked: { ...stacked, onRemove },
+    });
+
+    expect(renderedText(renderer)).toContain('parent-owner/parent-repo');
+    expect(renderedText(renderer)).toContain('feat/parent');
+    expect(renderedText(renderer)).toContain(i18n.t('agentChat.newSession.stackedOn'));
+    expect(renderer.root.findAllByType('RepoSelector' as never)).toHaveLength(0);
+    expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
+    expect(renderedText(renderer)).not.toContain(i18n.t('common.connectGithub'));
+
+    const remove = renderer.root.findByProps({
+      accessibilityLabel: i18n.t('agentChat.newSession.removeStackedWorkspace'),
+    });
+    act(() => {
+      (remove.props.onPress as () => void)();
+    });
+    expect(onRemove).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['loading', 'loading', i18n.t('agentChat.newSession.stackedPreflightLoading')],
+    [
+      'unpushed',
+      'unpushed',
+      i18n.t('agentChat.newSession.stackedPreflightUnpushed', { branch: 'feat/parent' }),
+    ],
+  ] as const)('renders the %s preflight state', (_label, status, expectedCopy) => {
+    const renderer = mountSection({ stacked: { ...stacked, status } });
+
+    expect(renderedText(renderer)).toContain(expectedCopy);
+  });
+
+  it('offers Retry and Remove exits when the preflight fails', () => {
+    const onRetry = vi.fn(() => undefined);
+    const onRemove = vi.fn(() => undefined);
+    const renderer = mountSection({
+      stacked: {
+        ...stacked,
+        status: 'error',
+        errorMessage: 'That workspace is no longer available to stack on.',
+        onRetry,
+        onRemove,
+      },
+    });
+
+    expect(renderedText(renderer)).toContain('That workspace is no longer available to stack on.');
+    const retry = renderer.root
+      .findAllByType('Button' as never)
+      .find(node => node.props.accessibilityLabel === i18n.t('common.retry'));
+    expect(retry).toBeDefined();
+    const retryOnPress = retry?.props.onPress as (() => void) | undefined;
+    expect(retryOnPress).toBeDefined();
+    act(() => {
+      retryOnPress?.();
+    });
+    expect(onRetry).toHaveBeenCalledOnce();
+    const remove = renderer.root.findByProps({
+      accessibilityLabel: i18n.t('agentChat.newSession.removeStackedWorkspace'),
+    });
+    act(() => {
+      (remove.props.onPress as () => void)();
+    });
+    expect(onRemove).toHaveBeenCalledOnce();
   });
 });

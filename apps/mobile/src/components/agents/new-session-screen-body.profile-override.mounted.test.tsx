@@ -264,6 +264,7 @@ vi.mock('@/components/agents/new-session-prefill', () => ({
   readCloneUpToMessageId: () => '',
   readForkPrefillText: () => '',
   readForkSourceIsCloudAgent: () => false,
+  readStackedSessionTarget: () => null,
 }));
 
 vi.mock('@/components/agents/use-new-session-arrival-focus', () => ({

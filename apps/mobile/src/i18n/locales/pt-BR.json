@@ -1904,7 +1904,16 @@
       "eligibilityLimitedTitle": "Modelos gratuitos disponíveis",
       "eligibilityLimitedDescription": "Seu saldo é {{balance}}. O Cloud Agent precisa de um mínimo de {{minimum}} para usar todos os modelos; modelos gratuitos e BYOK continuam disponíveis.",
       "limitedAccessModelBlocked": "O modelo selecionado precisa de créditos. Escolha um modelo gratuito ou BYOK para começar.",
-      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente para começar."
+      "limitedAccessPinnedModelBlocked": "Este agente usa um modelo pago. Escolha um modelo gratuito ou BYOK, ou outro agente para começar.",
+      "startStackedSession": "Iniciar sessão empilhada",
+      "startStackedSessionSubtitle": "Empilhar sobre {{branch}} em {{repository}}",
+      "stackedOn": "Empilhada sobre",
+      "stackedPreflightError": "Não foi possível verificar o workspace em que você está empilhando.",
+      "stackedPreflightLoading": "Verificando o workspace em que você está empilhando…",
+      "stackedPreflightUnpushed": "Faça push de {{branch}} primeiro; a nova sessão começa a partir dessa branch.",
+      "stackedRepositoryAccessibility": "Repositório bloqueado para o workspace empilhado: {{repository}}",
+      "stackedRepositoryLocked": "Definido pelo workspace em que você empilha",
+      "removeStackedWorkspace": "Remover workspace empilhado"
     },
     "environment": {
       "loadingEnvironments": "Carregando ambientes",

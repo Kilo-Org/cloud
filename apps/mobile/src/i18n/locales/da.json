@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
       "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
       "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
-      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte.",
+      "startStackedSession": "Start en stablet session",
+      "startStackedSessionSubtitle": "Stabl oven på {{branch}} i {{repository}}",
+      "stackedOn": "Stablet oven på",
+      "stackedPreflightError": "Kunne ikke kontrollere arbejdsområdet, du stabler oven på.",
+      "stackedPreflightLoading": "Kontrollerer arbejdsområdet, du stabler oven på…",
+      "stackedPreflightUnpushed": "Push {{branch}} først; den nye session starter fra den gren.",
+      "stackedRepositoryAccessibility": "Repository låst til det stablede arbejdsområde: {{repository}}",
+      "stackedRepositoryLocked": "Angivet af det arbejdsområde, du stabler oven på",
+      "removeStackedWorkspace": "Fjern det stablede arbejdsområde"
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",

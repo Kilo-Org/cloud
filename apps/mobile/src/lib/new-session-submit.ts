@@ -1,3 +1,8 @@
+/* eslint-disable max-lines -- The submit, start, and blocked-reason gates share one module so each field flip stays pinned in one matrix. */
+import { type StackedWorkspaceStatus } from '@/components/agents/new-session-prefill';
+
+type NewSessionStackedWorkspaceGate = { readonly status: StackedWorkspaceStatus };
+
 /**
  * Pure boolean predicate for whether the "Start session" button on the
  * new-agent screen may submit right now. Lives in `lib/` (not next to
@@ -23,6 +28,7 @@ export function resolveNewSessionSubmitEnabled({
   isSubmitting,
   model,
   selectedRepo,
+  stackedWorkspace,
 }: {
   attachmentsHasFailed: boolean;
   attachmentsIsUploading: boolean;
@@ -32,12 +38,18 @@ export function resolveNewSessionSubmitEnabled({
   isSubmitting: boolean;
   model: string;
   selectedRepo: string;
+  stackedWorkspace?: NewSessionStackedWorkspaceGate;
 }): boolean {
+  // A stacked session derives its repository from the pushed parent workspace,
+  // so its preflight replaces the picker selection in the gate.
+  const hasRepository = stackedWorkspace
+    ? stackedWorkspace.status === 'ready'
+    : Boolean(selectedRepo);
   // `attachmentsIsUploading` means "an upload is in flight". Attached-but-not-
   // uploaded chips no longer block Start: they upload during the create call.
   const canCreate =
     hasPrompt &&
-    Boolean(selectedRepo) &&
+    hasRepository &&
     Boolean(model) &&
     !attachmentsIsUploading &&
     !attachmentsHasFailed;
@@ -66,6 +78,7 @@ export function resolveNewSessionSubmitDisabled(input: {
   isSubmitting: boolean;
   model: string;
   selectedRepo: string;
+  stackedWorkspace?: NewSessionStackedWorkspaceGate;
 }): boolean {
   return !resolveNewSessionSubmitEnabled(input);
 }
@@ -131,11 +144,16 @@ export function resolveNewSessionStartDisabled(input: {
   /** True when the selected repo key still resolves to a picker row. */
   selectedRepositoryResolved: boolean;
   profileGate: NewSessionProfileGate;
+  stackedWorkspace?: NewSessionStackedWorkspaceGate;
 }): boolean {
   // A selected key that no longer resolves to a row (after a refresh or a
   // provider change) must not submit: the create body would carry no
-  // repository field and the server would reject it.
-  const staleSelection = input.selectedRepo !== '' && !input.selectedRepositoryResolved;
+  // repository field and the server would reject it. A stacked session has no
+  // picker selection to validate; its preflight owns repository readiness.
+  const staleSelection =
+    input.stackedWorkspace === undefined &&
+    input.selectedRepo !== '' &&
+    !input.selectedRepositoryResolved;
   return (
     staleSelection ||
     resolveNewSessionSubmitDisabled({
@@ -147,6 +165,7 @@ export function resolveNewSessionStartDisabled(input: {
       isSubmitting: input.isSubmitting,
       model: input.model,
       selectedRepo: input.selectedRepo,
+      ...(input.stackedWorkspace === undefined ? {} : { stackedWorkspace: input.stackedWorkspace }),
     }) ||
     input.profileGate.kind !== 'ready'
   );
@@ -204,7 +223,13 @@ export type NewSessionStartBlockedReason =
   /** Cloud Agent needs a model; an empty or unavailable one disables Start. */
   | 'model-missing'
   /** A selected repository that no longer resolves to a picker row blocks Start. */
-  | 'stale-selection';
+  | 'stale-selection'
+  /** The parent workspace preflight is still loading. */
+  | 'stacked-loading'
+  /** The parent workspace branch has not been pushed yet. */
+  | 'stacked-unpushed'
+  /** The parent workspace preflight failed. */
+  | 'stacked-error';
 
 /**
  * The inputs for `resolveNewSessionStartBlockedReason`. `gate` is the entry's
@@ -331,6 +356,32 @@ export function resolveNewSessionStartBlockedReason(
       return null;
     }
     return 'enter-prompt-or-file';
+  }
+  // A stacked session has no picker selection: its preflight owns repository
+  // readiness, and the composer preconditions own the rest.
+  if (input.entry === 'new-session' && input.gate.stackedWorkspace) {
+    const status = input.gate.stackedWorkspace.status;
+    if (status !== 'ready') {
+      if (status === 'loading') {
+        return 'stacked-loading';
+      }
+      if (status === 'unpushed') {
+        return 'stacked-unpushed';
+      }
+      return 'stacked-error';
+    }
+    if (
+      !input.gate.hasPrompt &&
+      !resolveNewSessionStartDisabled({
+        ...input.gate,
+        hasPrompt: true,
+        selectedRepo: input.selectedRepo,
+        selectedRepositoryResolved: input.selectedRepositoryResolved,
+      })
+    ) {
+      return 'enter-prompt';
+    }
+    return resolveComposerBlockedReason(input);
   }
   // A selected repository means the picker was completed. When the empty
   // composer is all that still keeps Start disabled, name it: a prompt is the

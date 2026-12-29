@@ -1890,7 +1890,16 @@
       "eligibilityLimitedTitle": "Có sẵn mô hình miễn phí",
       "eligibilityLimitedDescription": "Số dư của bạn là {{balance}}. Cloud Agent cần tối thiểu {{minimum}} để sử dụng tất cả mô hình; mô hình miễn phí và mô hình dùng khóa của riêng bạn vẫn khả dụng.",
       "limitedAccessModelBlocked": "Mô hình đã chọn cần tín dụng. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng để bắt đầu.",
-      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu."
+      "limitedAccessPinnedModelBlocked": "Tác nhân này sử dụng mô hình trả phí. Hãy chọn mô hình miễn phí hoặc mô hình dùng khóa riêng, hoặc chọn tác nhân khác để bắt đầu.",
+      "startStackedSession": "Bắt đầu phiên xếp chồng",
+      "startStackedSessionSubtitle": "Xếp chồng lên {{branch}} trong {{repository}}",
+      "stackedOn": "Xếp chồng lên",
+      "stackedPreflightError": "Không thể kiểm tra không gian làm việc bạn đang xếp chồng lên.",
+      "stackedPreflightLoading": "Đang kiểm tra không gian làm việc bạn đang xếp chồng lên…",
+      "stackedPreflightUnpushed": "Hãy đẩy {{branch}} trước; phiên mới sẽ bắt đầu từ nhánh đó.",
+      "stackedRepositoryAccessibility": "Kho lưu trữ được khóa theo không gian làm việc xếp chồng: {{repository}}",
+      "stackedRepositoryLocked": "Do không gian làm việc bạn xếp chồng lên đặt",
+      "removeStackedWorkspace": "Xóa không gian làm việc xếp chồng"
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

@@ -2407,7 +2407,16 @@
       "eligibilityLimitedTitle": "มีโมเดลฟรีให้ใช้งาน",
       "eligibilityLimitedDescription": "ยอดคงเหลือของคุณคือ {{balance}} Cloud Agent ต้องมียอดขั้นต่ำ {{minimum}} เพื่อใช้โมเดลทั้งหมด; โมเดลฟรีและโมเดลแบบ BYOK ยังคงใช้งานได้",
       "limitedAccessModelBlocked": "โมเดลที่เลือกต้องใช้เครดิต เลือกโมเดลฟรีหรือ BYOK เพื่อเริ่มต้น",
-      "limitedAccessPinnedModelBlocked": "เอเจนต์นี้ใช้โมเดลแบบชำระเงิน เลือกโมเดลฟรีหรือ BYOK หรือเอเจนต์อื่นเพื่อเริ่มต้น"
+      "limitedAccessPinnedModelBlocked": "เอเจนต์นี้ใช้โมเดลแบบชำระเงิน เลือกโมเดลฟรีหรือ BYOK หรือเอเจนต์อื่นเพื่อเริ่มต้น",
+      "startStackedSession": "เริ่มเซสชันแบบซ้อนทับ",
+      "startStackedSessionSubtitle": "ซ้อนทับบน {{branch}} ใน {{repository}}",
+      "stackedOn": "ซ้อนทับบน",
+      "stackedPreflightError": "ไม่สามารถตรวจสอบพื้นที่ทำงานที่คุณกำลังซ้อนทับได้",
+      "stackedPreflightLoading": "กำลังตรวจสอบพื้นที่ทำงานที่คุณกำลังซ้อนทับ…",
+      "stackedPreflightUnpushed": "พุช {{branch}} ก่อน; เซสชันใหม่จะเริ่มจากสาขานั้น",
+      "stackedRepositoryAccessibility": "รีโพซิทอรีถูกล็อกไว้กับพื้นที่ทำงานที่ซ้อนทับ: {{repository}}",
+      "stackedRepositoryLocked": "กำหนดโดยพื้นที่ทำงานที่คุณซ้อนทับ",
+      "removeStackedWorkspace": "นำพื้นที่ทำงานที่ซ้อนทับออก"
     },
     "environment": {
       "loadingEnvironments": "กำลังโหลดสภาพแวดล้อม",

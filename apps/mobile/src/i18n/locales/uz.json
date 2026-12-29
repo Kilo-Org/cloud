@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Bepul modellar mavjud",
       "eligibilityLimitedDescription": "Balansingiz {{balance}}. Barcha modellardan foydalanish uchun Cloud Agent kamida {{minimum}} talab qiladi; bepul va o'z kalitingiz bilan ishlatiladigan modellar mavjud bo'lib qoladi.",
       "limitedAccessModelBlocked": "Tanlangan modelga kreditlar kerak. Boshlash uchun bepul yoki BYOK modelini tanlang.",
-      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang."
+      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang.",
+      "startStackedSession": "Stacklangan sessiyani boshlash",
+      "startStackedSessionSubtitle": "{{repository}} ichida {{branch}} ustiga stack qilish",
+      "stackedOn": "Ustiga stacklangan",
+      "stackedPreflightError": "Stack qilayotgan ish maydoningizni tekshirib bo'lmadi.",
+      "stackedPreflightLoading": "Stack qilayotgan ish maydoningiz tekshirilmoqda…",
+      "stackedPreflightUnpushed": "Avval {{branch}} tarmog'ini push qiling; yangi sessiya shu tarmoqdan boshlanadi.",
+      "stackedRepositoryAccessibility": "Stacklangan ish maydoniga qulflangan repozitoriy: {{repository}}",
+      "stackedRepositoryLocked": "Stack qilayotgan ish maydoningiz tomonidan belgilangan",
+      "removeStackedWorkspace": "Stacklangan ish maydonini olib tashlash"
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",

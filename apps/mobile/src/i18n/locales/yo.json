@@ -2412,7 +2412,16 @@
       "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
       "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
       "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
-      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀.",
+      "startStackedSession": "Bẹ̀rẹ̀ ìgbà iṣẹ́ tí a kó lé orí",
+      "startStackedSessionSubtitle": "Kó lé orí {{branch}} nínú ibùdó kóòdù {{repository}}",
+      "stackedOn": "A kó lé orí",
+      "stackedPreflightError": "A kò lè ṣàyẹ̀wò ààyè iṣẹ́ tí o ń kó lé orí.",
+      "stackedPreflightLoading": "Ń ṣàyẹ̀wò ààyè iṣẹ́ tí o ń kó lé orí…",
+      "stackedPreflightUnpushed": "Tẹ̀ {{branch}} jáde kí o tó bẹ̀rẹ̀; ìgbà iṣẹ́ tuntun yóò bẹ̀rẹ̀ láti ẹ̀ka náà.",
+      "stackedRepositoryAccessibility": "Ibùdó kóòdù ti dí mọ́ ààyè iṣẹ́ tí a kó lé orí: {{repository}}",
+      "stackedRepositoryLocked": "Ààyè iṣẹ́ tí o kó lé orí ló yàn án",
+      "removeStackedWorkspace": "Yọ ààyè iṣẹ́ tí a kó lé orí kúrò"
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",

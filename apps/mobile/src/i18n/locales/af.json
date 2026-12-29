@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Gratis modelle beskikbaar",
       "eligibilityLimitedDescription": "Jou saldo is {{balance}}. Cloud Agent benodig 'n minimum van {{minimum}} om alle modelle te gebruik; gratis en bring-jou-eie-sleutelmodelle bly beskikbaar.",
       "limitedAccessModelBlocked": "Die gekose model benodig krediete. Kies 'n gratis of BYOK-model om te begin.",
-      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin."
+      "limitedAccessPinnedModelBlocked": "Hierdie agent gebruik 'n betaalde model. Kies 'n gratis of BYOK-model of 'n ander agent om te begin.",
+      "startStackedSession": "Begin gestapelde sessie",
+      "startStackedSessionSubtitle": "Stapel op {{branch}} in {{repository}}",
+      "stackedOn": "Gestapel op",
+      "stackedPreflightError": "Kon nie die werkruimte nagaan waarop jy stapel nie.",
+      "stackedPreflightLoading": "Besig om die werkruimte na te gaan waarop jy stapel…",
+      "stackedPreflightUnpushed": "Stoot {{branch}} eers; die nuwe sessie begin vanaf daardie tak.",
+      "stackedRepositoryAccessibility": "Bewaarplek is vasgestel op die gestapelde werkruimte: {{repository}}",
+      "stackedRepositoryLocked": "Gestel deur die werkruimte waarop jy stapel",
+      "removeStackedWorkspace": "Verwyder gestapelde werkruimte"
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

@@ -989,3 +989,93 @@ describe('resolveGatewayModelsReadFailed', () => {
     expect(resolveGatewayModelsReadFailed({ ...failed, isRemoteTargetSelected: true })).toBe(false);
   });
 });
+
+describe('stacked workspace gate', () => {
+  const readyGate = { kind: 'ready' } as const;
+
+  function startInput(
+    overrides: Partial<Parameters<typeof resolveNewSessionStartDisabled>[0]> = {}
+  ): Parameters<typeof resolveNewSessionStartDisabled>[0] {
+    return {
+      ...validInput(),
+      selectedRepositoryResolved: true,
+      profileGate: readyGate,
+      ...overrides,
+    };
+  }
+
+  function reasonInput(
+    status: 'loading' | 'ready' | 'unpushed' | 'error',
+    overrides: { hasPrompt?: boolean } = {}
+  ): Parameters<typeof resolveNewSessionStartBlockedReason>[0] {
+    return {
+      entry: 'new-session',
+      hasRepositories: false,
+      hasConnectableProvider: false,
+      isLoadingRepositories: false,
+      isRemoteTargetSelected: false,
+      selectedRepo: '',
+      hasAttachments: false,
+      selectedRepositoryResolved: false,
+      gate: {
+        attachmentsHasFailed: false,
+        attachmentsIsUploading: false,
+        hasPrompt: overrides.hasPrompt ?? true,
+        isCreating: false,
+        isRemoteTargetSelected: false,
+        isSubmitting: false,
+        model: 'claude-opus-4-7',
+        profileGate: readyGate,
+        stackedWorkspace: { status },
+      },
+    };
+  }
+
+  it('requires a ready preflight instead of a picker selection', () => {
+    expect(
+      resolveNewSessionSubmitEnabled(
+        validInput({ selectedRepo: '', stackedWorkspace: { status: 'ready' } })
+      )
+    ).toBe(true);
+    for (const status of ['loading', 'unpushed', 'error'] as const) {
+      expect(
+        resolveNewSessionSubmitEnabled(
+          validInput({ selectedRepo: 'owner/repo', stackedWorkspace: { status } })
+        ),
+        status
+      ).toBe(false);
+    }
+  });
+
+  it('does not treat an empty selectedRepo as stale while stacked', () => {
+    expect(
+      resolveNewSessionStartDisabled(
+        startInput({
+          selectedRepo: '',
+          selectedRepositoryResolved: false,
+          stackedWorkspace: { status: 'ready' },
+        })
+      )
+    ).toBe(false);
+    expect(
+      resolveNewSessionStartDisabled(
+        startInput({
+          selectedRepo: '',
+          selectedRepositoryResolved: false,
+          stackedWorkspace: { status: 'loading' },
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('names each preflight blocker and never asks for a repository pick', () => {
+    expect(resolveNewSessionStartBlockedReason(reasonInput('loading'))).toBe('stacked-loading');
+    expect(resolveNewSessionStartBlockedReason(reasonInput('unpushed'))).toBe('stacked-unpushed');
+    expect(resolveNewSessionStartBlockedReason(reasonInput('error'))).toBe('stacked-error');
+
+    expect(resolveNewSessionStartBlockedReason(reasonInput('ready'))).toBeNull();
+    expect(resolveNewSessionStartBlockedReason(reasonInput('ready', { hasPrompt: false }))).toBe(
+      'enter-prompt'
+    );
+  });
+});

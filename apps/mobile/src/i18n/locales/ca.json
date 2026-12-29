@@ -2502,7 +2502,16 @@
       "eligibilityLimitedTitle": "Models gratuïts disponibles",
       "eligibilityLimitedDescription": "El teu saldo és {{balance}}. Cloud Agent necessita com a mínim {{minimum}} per utilitzar tots els models; els models gratuïts i BYOK continuen disponibles.",
       "limitedAccessModelBlocked": "El model seleccionat necessita crèdits. Tria un model gratuït o BYOK per començar.",
-      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar."
+      "limitedAccessPinnedModelBlocked": "Aquest agent utilitza un model de pagament. Tria un model gratuït o BYOK o un altre agent per començar.",
+      "startStackedSession": "Inicia una sessió apilada",
+      "startStackedSessionSubtitle": "Apila sobre {{branch}} a {{repository}}",
+      "stackedOn": "Apilada sobre",
+      "stackedPreflightError": "No s'ha pogut comprovar l'espai de treball sobre el qual t'apiles.",
+      "stackedPreflightLoading": "S'està comprovant l'espai de treball sobre el qual t'apiles…",
+      "stackedPreflightUnpushed": "Primer fes push de {{branch}}; la sessió nova comença des d'aquesta branca.",
+      "stackedRepositoryAccessibility": "Repositori bloquejat a l'espai de treball apilat: {{repository}}",
+      "stackedRepositoryLocked": "Definit per l'espai de treball sobre el qual t'apiles",
+      "removeStackedWorkspace": "Elimina l'espai de treball apilat"
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",

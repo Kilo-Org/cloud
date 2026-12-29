@@ -1890,7 +1890,16 @@
       "eligibilityLimitedTitle": "Ücretsiz modeller kullanılabilir",
       "eligibilityLimitedDescription": "Bakiyeniz {{balance}}. Tüm modelleri kullanmak için Cloud Agent en az {{minimum}} gerektirir; ücretsiz ve kendi anahtarınızı getirdiğiniz modeller kullanılabilir olmaya devam eder.",
       "limitedAccessModelBlocked": "Seçilen model kredi gerektiriyor. Başlamak için ücretsiz veya BYOK model seçin.",
-      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin."
+      "limitedAccessPinnedModelBlocked": "Bu agent ücretli bir model kullanıyor. Başlamak için ücretsiz veya BYOK bir model ya da başka bir agent seçin.",
+      "startStackedSession": "Yığılmış oturumu başlat",
+      "startStackedSessionSubtitle": "{{repository}} içinde {{branch}} üzerine yığ",
+      "stackedOn": "Üzerine yığıldı",
+      "stackedPreflightError": "Üzerine yığdığın çalışma alanı kontrol edilemedi.",
+      "stackedPreflightLoading": "Üzerine yığdığın çalışma alanı kontrol ediliyor…",
+      "stackedPreflightUnpushed": "Önce {{branch}} dalını gönder; yeni oturum o daldan başlar.",
+      "stackedRepositoryAccessibility": "Depo yığılmış çalışma alanına kilitli: {{repository}}",
+      "stackedRepositoryLocked": "Üzerine yığdığın çalışma alanı tarafından belirlendi",
+      "removeStackedWorkspace": "Yığılmış çalışma alanını kaldır"
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",

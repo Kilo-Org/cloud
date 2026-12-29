@@ -1890,7 +1890,16 @@
       "eligibilityLimitedTitle": "Kostenlose Modelle verfügbar",
       "eligibilityLimitedDescription": "Dein Guthaben beträgt {{balance}}. Cloud Agent benötigt mindestens {{minimum}}, um alle Modelle zu nutzen; kostenlose und BYOK-Modelle bleiben verfügbar.",
       "limitedAccessModelBlocked": "Das ausgewählte Modell benötigt Guthaben. Wähle ein kostenloses oder BYOK-Modell, um zu starten.",
-      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten."
+      "limitedAccessPinnedModelBlocked": "Dieser Agent verwendet ein kostenpflichtiges Modell. Wähle ein kostenloses oder BYOK-Modell oder einen anderen Agenten, um zu starten.",
+      "startStackedSession": "Gestapelte Sitzung starten",
+      "startStackedSessionSubtitle": "Auf {{branch}} in {{repository}} aufsetzen",
+      "stackedOn": "Gestapelt auf",
+      "stackedPreflightError": "Der Workspace, auf dem du aufsetzt, konnte nicht geprüft werden.",
+      "stackedPreflightLoading": "Der Workspace, auf dem du aufsetzt, wird geprüft…",
+      "stackedPreflightUnpushed": "Pushe zuerst {{branch}}; die neue Sitzung startet von diesem Branch.",
+      "stackedRepositoryAccessibility": "Repository an den gestapelten Workspace gebunden: {{repository}}",
+      "stackedRepositoryLocked": "Durch den Workspace festgelegt, auf dem du aufsetzt",
+      "removeStackedWorkspace": "Gestapelten Workspace entfernen"
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",

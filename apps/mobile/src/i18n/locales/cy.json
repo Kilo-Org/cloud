@@ -2652,7 +2652,16 @@
       "eligibilityLimitedTitle": "Modelau am ddim ar gael",
       "eligibilityLimitedDescription": "Eich balans yw {{balance}}. Mae angen o leiaf {{minimum}} ar Cloud Agent i ddefnyddio'r holl fodelau; bydd modelau am ddim a modelau dod â'ch allwedd eich hun yn parhau ar gael.",
       "limitedAccessModelBlocked": "Mae angen credydau ar y model a ddewiswyd. Dewiswch fodel am ddim neu fodel BYOK i ddechrau.",
-      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau."
+      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau.",
+      "startStackedSession": "Dechrau sesiwn bentyrredig",
+      "startStackedSessionSubtitle": "Pentyrru ar {{branch}} yn {{repository}}",
+      "stackedOn": "Wedi'i phetyrru ar",
+      "stackedPreflightError": "Methu gwirio'r gweithle rydych yn pentyrru arno.",
+      "stackedPreflightLoading": "Yn gwirio'r gweithle rydych yn pentyrru arno…",
+      "stackedPreflightUnpushed": "Gwthiwch {{branch}} yn gyntaf; bydd y sesiwn newydd yn dechrau o'r gangen honno.",
+      "stackedRepositoryAccessibility": "Ystorfa wedi'i chloi i'r gweithle pentyrredig: {{repository}}",
+      "stackedRepositoryLocked": "Wedi'i osod gan y gweithle rydych yn pentyrru arno",
+      "removeStackedWorkspace": "Tynnu'r gweithle pentyrredig"
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

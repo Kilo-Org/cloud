@@ -4,7 +4,10 @@ import {
   type NewSessionOrganization,
   resolveNewSessionOrganization,
 } from '@/components/agents/new-session-organization';
-import { readCloneFromKiloSessionId } from '@/components/agents/new-session-prefill';
+import {
+  readCloneFromKiloSessionId,
+  readStackedSessionTarget,
+} from '@/components/agents/new-session-prefill';
 import { useOrganization } from '@/lib/organization-context';
 import { parseParam } from '@/lib/route-params';
 
@@ -19,13 +22,19 @@ export function useNewSessionOrganization(): NewSessionOrganizationScope {
   const searchParams = useLocalSearchParams<{
     organizationId?: string | string[];
     cloneFromKiloSessionId?: string;
+    stackOnWorktreeId?: string | string[];
+    stackBranch?: string | string[];
+    stackRepository?: string | string[];
+    stackPrNumber?: string | string[];
   }>();
   const { organizationId, isLoaded } = useOrganization();
   const isCloneEntry = readCloneFromKiloSessionId(searchParams) !== '';
+  const hasStackedTarget = readStackedSessionTarget(searchParams) !== null;
   const routeOrganizationId = parseParam(searchParams.organizationId) ?? undefined;
   const organization = resolveNewSessionOrganization({
     routeOrganizationId,
     isCloneEntry,
+    hasStackedTarget,
     activeOrganizationId: organizationId,
     isActiveResolved: isLoaded,
   });

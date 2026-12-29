@@ -1868,7 +1868,16 @@
       "eligibilityLimitedTitle": "免費模型可用",
       "eligibilityLimitedDescription": "你的餘額為 {{balance}}。Cloud Agent 需要至少 {{minimum}} 才能使用所有模型；免費及自備金鑰（BYOK）模型仍可使用。",
       "limitedAccessModelBlocked": "所選模型需要點數。請選擇免費或 BYOK 模型以開始。",
-      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。"
+      "limitedAccessPinnedModelBlocked": "此代理使用付費模型。請選擇免費或 BYOK 模型，或選擇其他代理以開始。",
+      "startStackedSession": "開始堆疊工作階段",
+      "startStackedSessionSubtitle": "在 {{repository}} 的 {{branch}} 上堆疊",
+      "stackedOn": "堆疊於",
+      "stackedPreflightError": "無法檢查您要堆疊的工作區。",
+      "stackedPreflightLoading": "正在檢查您要堆疊的工作區…",
+      "stackedPreflightUnpushed": "請先推送 {{branch}}；新工作階段會從該分支開始。",
+      "stackedRepositoryAccessibility": "儲存庫已鎖定為堆疊的工作區：{{repository}}",
+      "stackedRepositoryLocked": "由您堆疊所在的工作區設定",
+      "removeStackedWorkspace": "移除堆疊工作區"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",

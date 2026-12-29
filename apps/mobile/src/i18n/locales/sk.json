@@ -2552,7 +2552,16 @@
       "eligibilityLimitedTitle": "Dostupné bezplatné modely",
       "eligibilityLimitedDescription": "Tvoj zostatok je {{balance}}. Cloud Agent potrebuje minimálne {{minimum}} na používanie všetkých modelov; bezplatné modely a modely s vlastným kľúčom zostávajú dostupné.",
       "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Ak chceš začať, vyber bezplatný model alebo model s vlastným kľúčom.",
-      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta."
+      "limitedAccessPinnedModelBlocked": "Tento agent používa platený model. Ak chceš začať, vyber bezplatný model, model s vlastným kľúčom alebo iného agenta.",
+      "startStackedSession": "Spustiť navrstvenú reláciu",
+      "startStackedSessionSubtitle": "Navrstviť na {{branch}} v {{repository}}",
+      "stackedOn": "Navrstvené na",
+      "stackedPreflightError": "Nepodarilo sa skontrolovať pracovný priestor, na ktorý vrstvíš.",
+      "stackedPreflightLoading": "Kontroluje sa pracovný priestor, na ktorý vrstvíš…",
+      "stackedPreflightUnpushed": "Najprv pushni {{branch}}; nová relácia začne z tejto vetvy.",
+      "stackedRepositoryAccessibility": "Repozitár je uzamknutý na navrstvený pracovný priestor: {{repository}}",
+      "stackedRepositoryLocked": "Nastavil ho pracovný priestor, na ktorý vrstvíš",
+      "removeStackedWorkspace": "Odstrániť navrstvený pracovný priestor"
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",

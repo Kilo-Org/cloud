@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Налични са безплатни модели",
       "eligibilityLimitedDescription": "Балансът ти е {{balance}}. За да използваш всички модели, Cloud Agent изисква минимум {{minimum}}; безплатните модели и моделите с твой ключ (BYOK) остават налични.",
       "limitedAccessModelBlocked": "Избраният модел изисква кредити. Избери безплатен модел или модел с твой ключ (BYOK), за да започнеш.",
-      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш."
+      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш.",
+      "startStackedSession": "Стартирай стекова сесия",
+      "startStackedSessionSubtitle": "Стек върху {{branch}} в {{repository}}",
+      "stackedOn": "Стековано върху",
+      "stackedPreflightError": "Не успяхме да проверим работното пространство, върху което стекаш.",
+      "stackedPreflightLoading": "Проверяваме работното пространство, върху което стекаш…",
+      "stackedPreflightUnpushed": "Първо публикувай {{branch}}; новата сесия започва от този клон.",
+      "stackedRepositoryAccessibility": "Хранилището е заключено към стековото работно пространство: {{repository}}",
+      "stackedRepositoryLocked": "Зададено от работното пространство, върху което стекаш",
+      "removeStackedWorkspace": "Премахни стековото работно пространство"
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",

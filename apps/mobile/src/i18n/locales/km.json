@@ -2406,7 +2406,16 @@
       "eligibilityLimitedTitle": "មានម៉ូដែលឥតគិតថ្លៃ",
       "eligibilityLimitedDescription": "សមតុល្យរបស់អ្នកគឺ {{balance}}។ Cloud Agent ត្រូវការយ៉ាងតិច {{minimum}} ដើម្បីប្រើម៉ូដែលទាំងអស់។ ម៉ូដែលឥតគិតថ្លៃ និងម៉ូដែល BYOK នៅតែអាចប្រើបាន។",
       "limitedAccessModelBlocked": "ម៉ូដែលដែលបានជ្រើសរើសត្រូវការឥណទាន។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ដើម្បីចាប់ផ្តើម។",
-      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។"
+      "limitedAccessPinnedModelBlocked": "agent នេះប្រើម៉ូដែលបង់ប្រាក់។ សូមជ្រើសរើសម៉ូដែលឥតគិតថ្លៃ ឬម៉ូដែល BYOK ឬ agent ផ្សេងទៀតដើម្បីចាប់ផ្តើម។",
+      "startStackedSession": "ចាប់ផ្តើមវគ្គត្រួតជាន់",
+      "startStackedSessionSubtitle": "ត្រួតជាន់លើ {{branch}} ក្នុង {{repository}}",
+      "stackedOn": "ត្រួតជាន់លើ",
+      "stackedPreflightError": "មិនអាចពិនិត្យកន្លែងការងារដែលអ្នកកំពុងត្រួតជាន់លើបានទេ។",
+      "stackedPreflightLoading": "កំពុងពិនិត្យកន្លែងការងារដែលអ្នកកំពុងត្រួតជាន់លើ…",
+      "stackedPreflightUnpushed": "សូមរុញ {{branch}} ជាមុនសិន។ វគ្គថ្មីនឹងចាប់ផ្តើមពីសាខានោះ។",
+      "stackedRepositoryAccessibility": "ឃ្លាំងកូដត្រូវបានចាក់សោទៅនឹងកន្លែងការងារត្រួតជាន់៖ {{repository}}",
+      "stackedRepositoryLocked": "កំណត់ដោយកន្លែងការងារដែលអ្នកត្រួតជាន់លើ",
+      "removeStackedWorkspace": "ដកកន្លែងការងារត្រួតជាន់ចេញ"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",

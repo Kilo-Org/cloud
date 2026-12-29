@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Ilmaiset mallit käytettävissä",
       "eligibilityLimitedDescription": "Saldosi on {{balance}}. Cloud Agent tarvitsee vähintään {{minimum}} käyttääkseen kaikkia malleja; ilmaiset mallit ja omalla avaimella käytettävät mallit pysyvät käytettävissä.",
       "limitedAccessModelBlocked": "Valittu malli vaatii krediittejä. Aloita valitsemalla ilmainen tai BYOK-malli.",
-      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti."
+      "limitedAccessPinnedModelBlocked": "Tämä agentti käyttää maksullista mallia. Aloita valitsemalla ilmainen tai BYOK-malli tai toinen agentti.",
+      "startStackedSession": "Aloita pinottu istunto",
+      "startStackedSessionSubtitle": "Pinoa haaraan {{branch}} tietovarastossa {{repository}}",
+      "stackedOn": "Pinottu päälle",
+      "stackedPreflightError": "Pinottavan työtilan tarkistus epäonnistui.",
+      "stackedPreflightLoading": "Tarkistetaan pinottavaa työtilaa…",
+      "stackedPreflightUnpushed": "Työnnä {{branch}} ensin; uusi istunto alkaa kyseisestä haarasta.",
+      "stackedRepositoryAccessibility": "Tietovarasto on lukittu pinottuun työtilaan: {{repository}}",
+      "stackedRepositoryLocked": "Pinottava työtila asetti tämän",
+      "removeStackedWorkspace": "Poista pinottu työtila"
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",

@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Gratismodeller tillgängliga",
       "eligibilityLimitedDescription": "Ditt saldo är {{balance}}. Cloud Agent kräver minst {{minimum}} för att använda alla modeller; gratismodeller och BYOK-modeller finns fortfarande tillgängliga.",
       "limitedAccessModelBlocked": "Den valda modellen kräver krediter. Välj en gratismodell eller BYOK-modell för att komma igång.",
-      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång."
+      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång.",
+      "startStackedSession": "Starta stackad session",
+      "startStackedSessionSubtitle": "Stacka på {{branch}} i {{repository}}",
+      "stackedOn": "Stackad på",
+      "stackedPreflightError": "Det gick inte att kontrollera arbetsytan som du stackar på.",
+      "stackedPreflightLoading": "Kontrollerar arbetsytan som du stackar på…",
+      "stackedPreflightUnpushed": "Pusha {{branch}} först; den nya sessionen startar från den grenen.",
+      "stackedRepositoryAccessibility": "Repositoryt är låst till den stackade arbetsytan: {{repository}}",
+      "stackedRepositoryLocked": "Anges av arbetsytan som du stackar på",
+      "removeStackedWorkspace": "Ta bort stackad arbetsyta"
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",

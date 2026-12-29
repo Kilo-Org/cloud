@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
       "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
       "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
-      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt.",
+      "startStackedSession": "Rétegzett munkamenet indítása",
+      "startStackedSessionSubtitle": "Rétegzés a(z) {{branch}} ágra a(z) {{repository}} tárolóban",
+      "stackedOn": "Rétegzés alapja",
+      "stackedPreflightError": "Nem sikerült ellenőrizni a munkaterületet, amelyre rétegzel.",
+      "stackedPreflightLoading": "A munkaterület ellenőrzése, amelyre rétegzel…",
+      "stackedPreflightUnpushed": "Előbb küldd fel a(z) {{branch}} ágat; az új munkamenet abból az ágból indul.",
+      "stackedRepositoryAccessibility": "A tároló a rétegzett munkaterülethez van rögzítve: {{repository}}",
+      "stackedRepositoryLocked": "A rétegzés alapjául szolgáló munkaterület állítja be",
+      "removeStackedWorkspace": "Rétegzett munkaterület eltávolítása"
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

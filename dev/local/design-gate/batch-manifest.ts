@@ -472,6 +472,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   ],
   [/^dev\/byok-priority-fixture\//, '(auth)/byok-priority-fixture'],
   [/^dev\/bitbucket-oauth-fixture\//, '(auth)/bitbucket-oauth-fixture'],
+  [/^dev\/stacked-session-fixture\//, '(auth)/stacked-session-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

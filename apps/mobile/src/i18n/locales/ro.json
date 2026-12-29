@@ -2502,7 +2502,16 @@
       "eligibilityLimitedTitle": "Modele gratuite disponibile",
       "eligibilityLimitedDescription": "Soldul tău este {{balance}}. Cloud Agent necesită minimum {{minimum}} pentru a folosi toate modelele; modelele gratuite și cele cu propria cheie (BYOK) rămân disponibile.",
       "limitedAccessModelBlocked": "Modelul selectat necesită credite. Alege un model gratuit sau BYOK pentru a începe.",
-      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe."
+      "limitedAccessPinnedModelBlocked": "Acest agent folosește un model plătit. Alege un model gratuit sau BYOK sau alt agent pentru a începe.",
+      "startStackedSession": "Începe o sesiune stivuită",
+      "startStackedSessionSubtitle": "Stivuiește pe {{branch}} în {{repository}}",
+      "stackedOn": "Stivuit pe",
+      "stackedPreflightError": "Nu s-a putut verifica spațiul de lucru pe care se stivuiește.",
+      "stackedPreflightLoading": "Se verifică spațiul de lucru pe care se stivuiește…",
+      "stackedPreflightUnpushed": "Împinge mai întâi {{branch}}; noua sesiune pornește din acea ramură.",
+      "stackedRepositoryAccessibility": "Depozitul este blocat la spațiul de lucru stivuit: {{repository}}",
+      "stackedRepositoryLocked": "Stabilit de spațiul de lucru pe care se stivuiește",
+      "removeStackedWorkspace": "Elimină spațiul de lucru stivuit"
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

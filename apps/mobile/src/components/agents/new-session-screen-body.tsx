@@ -13,6 +13,7 @@ import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-c
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
 import {
   isStoredRepoSelectionGone,
+  type NewSessionRepository,
   resetSelectedBranchOverrides,
 } from '@/components/agents/new-session-repository-state';
 import { findRepositoryBySelectionKey } from '@/lib/repo-key';
@@ -51,10 +52,14 @@ import {
   readCloneUpToMessageId,
   readForkPrefillText,
   readForkSourceIsCloudAgent,
+  readStackedSessionTarget,
+  type StackedSessionTarget,
+  type StackedWorkspaceStatus,
 } from '@/components/agents/new-session-prefill';
 import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
 import { useNewSessionArrivalFocus } from '@/components/agents/use-new-session-arrival-focus';
 import { useNewSessionOrganization } from '@/components/agents/use-new-session-organization';
+import { useStackedWorkspaceSource } from '@/components/agents/use-stacked-workspace-source';
 import { useContinueCloudCreate } from '@/components/agents/use-continue-cloud-create';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
 import {
@@ -184,8 +189,43 @@ export function NewSessionScreenBody() {
     forkPrefillText?: string;
     forkSourceIsCloudAgent?: string;
     preselectRunOn?: string;
+    stackOnWorktreeId?: string;
+    stackBranch?: string;
+    stackRepository?: string;
+    stackPrNumber?: string;
   }>();
   const { organizationId, isCloneEntry } = useNewSessionOrganization();
+  const [stackedTarget, setStackedTarget] = useState<StackedSessionTarget | null>(() =>
+    readStackedSessionTarget(searchParams)
+  );
+  const stackedWorkspace = useStackedWorkspaceSource({
+    worktreeId: stackedTarget?.worktreeId,
+    enabled: stackedTarget !== null,
+  });
+  const stackedSource = stackedTarget === null ? undefined : stackedWorkspace.source;
+  let stackedStatus: StackedWorkspaceStatus = 'ready';
+  if (stackedTarget !== null) {
+    if (stackedWorkspace.isError) {
+      stackedStatus = 'error';
+    } else if (stackedWorkspace.isPending || stackedSource === undefined) {
+      stackedStatus = 'loading';
+    } else {
+      stackedStatus = stackedSource.basePushed ? 'ready' : 'unpushed';
+    }
+  }
+  const stackedBranch = stackedSource?.branch ?? stackedTarget?.branch ?? '';
+  const stackedRepositoryName = stackedSource?.repository ?? stackedTarget?.repository ?? '';
+  const stackedPrNumber = stackedSource?.prNumber ?? stackedTarget?.prNumber ?? null;
+  const stackedErrorMessage =
+    stackedTarget !== null && stackedStatus === 'error'
+      ? (stackedWorkspace.refusalMessage ?? i18n.t('agentChat.newSession.stackedPreflightError'))
+      : null;
+  const handleRemoveStackedWorkspace = useCallback(() => {
+    setStackedTarget(null);
+  }, []);
+  const handleRetryStackedWorkspace = useCallback(() => {
+    void stackedWorkspace.refetch();
+  }, [stackedWorkspace]);
   const shareId = parseParam(searchParams.shareId) ?? undefined;
   const cloneFromKiloSessionId = readCloneFromKiloSessionId(searchParams);
   const cloneSourceTitle = readCloneSourceTitle(searchParams);
@@ -280,7 +320,15 @@ export function NewSessionScreenBody() {
         for (const [key, value] of Object.entries(searchParams)) {
           // The typed `useLocalSearchParams` shape above makes every entry a
           // string; empty params are dropped so the route keeps no bare key.
-          if (key !== 'organizationId' && value !== '') {
+          // A stack target is personal, so an account switch leaves it behind.
+          if (
+            key !== 'organizationId' &&
+            key !== 'stackOnWorktreeId' &&
+            key !== 'stackBranch' &&
+            key !== 'stackRepository' &&
+            key !== 'stackPrNumber' &&
+            value !== ''
+          ) {
             params.set(key, value);
           }
         }
@@ -301,7 +349,7 @@ export function NewSessionScreenBody() {
   const accountSection = (
     <View className="mt-5 gap-2">
       <FormFieldLabel label={t('preferences.account')} />
-      {isCloneEntry ? (
+      {isCloneEntry || stackedTarget !== null ? (
         <ContextControl
           scope={{ organizationId: organizationId ?? null, isResolved: true }}
           variant="field"
@@ -361,7 +409,8 @@ export function NewSessionScreenBody() {
     isFetched: isFetchedModels,
     refetch: refetchModels,
   } = useAvailableModels(organizationId);
-  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const isCloudTarget =
+    stackedTarget !== null || (runOnInstance === null && !computerTargetSelected);
   const trpc = useTRPC();
   const balanceOptions = trpc.user.getContextBalance.queryOptions({ organizationId });
   if (balanceOptions.queryKey.length !== 2) {
@@ -379,14 +428,16 @@ export function NewSessionScreenBody() {
     balance: balanceQuery.data?.balance,
   });
   const hasLimitedAccess = eligibility.status === 'limited';
-  const instanceCatalog = useInstanceModelCatalog(runOnInstance?.connectionId ?? null);
+  const instanceCatalog = useInstanceModelCatalog(
+    stackedTarget ? null : (runOnInstance?.connectionId ?? null)
+  );
   const modelView = useMemo(
     () =>
       resolveNewSessionModelView({
         // The unbound computer target shares the remote model surface: the
         // catalog is empty (no connection id yet) and the view falls back to
         // the gateway-shaped options until a computer binds.
-        isRemoteTarget: runOnInstance !== null || computerTargetSelected,
+        isRemoteTarget: !isCloudTarget,
         catalog: instanceCatalog.catalog,
         catalogLoading: instanceCatalog.isLoading,
         gatewayModels: models,
@@ -397,8 +448,6 @@ export function NewSessionScreenBody() {
         limitedAccess: hasLimitedAccess,
       }),
     [
-      runOnInstance,
-      computerTargetSelected,
       instanceCatalog.catalog,
       instanceCatalog.isLoading,
       models,
@@ -406,6 +455,7 @@ export function NewSessionScreenBody() {
       model,
       variant,
       remoteOverride,
+      isCloudTarget,
       hasLimitedAccess,
     ]
   );
@@ -568,13 +618,46 @@ export function NewSessionScreenBody() {
     return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
 
+  // The parent workspace's repository as a picker row, for environment reads
+  // while a stacked target locks the repository section.
+  const stackedRepositoryRow = useMemo<NewSessionRepository | null>(() => {
+    if (stackedSource === undefined || stackedSource.platform === 'git') {
+      return null;
+    }
+    if (stackedSource.platform === 'bitbucket') {
+      const bitbucket = stackedSource.providerInput.bitbucketRepo;
+      if (!bitbucket) {
+        return null;
+      }
+      return {
+        platform: 'bitbucket',
+        fullName: stackedSource.repository,
+        isPrivate: false,
+        workspaceUuid: bitbucket.workspaceUuid,
+        repositoryUuid: bitbucket.repositoryUuid,
+      };
+    }
+    return {
+      platform: stackedSource.platform,
+      fullName: stackedSource.repository,
+      isPrivate: false,
+    };
+  }, [stackedSource]);
+  let repositoryForEnvironment = selectedRepository;
+  if (isCloneEntry) {
+    repositoryForEnvironment = null;
+  } else if (stackedTarget !== null) {
+    repositoryForEnvironment = stackedRepositoryRow;
+  }
+  const repositoryForCreate = stackedTarget !== null ? null : selectedRepository;
+
   // The cloud environment of this repository: the environments that contain
   // it, the remembered pick among several, and each one's snapshot build. A
   // clone entry picks none (the web's Continue route picks none either), and a
   // remote target never creates a cloud session, so neither blocks on one.
   const sessionEnvironment = useSessionEnvironment({
     organizationId,
-    repository: isCloneEntry ? null : selectedRepository,
+    repository: repositoryForEnvironment,
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const environmentSelection = sessionEnvironment.selection;
@@ -612,6 +695,9 @@ export function NewSessionScreenBody() {
   // must still reopen the form on the target the person had just picked.
   const handleRepoChange = useCallback(
     (next: string) => {
+      if (stackedTarget !== null) {
+        return;
+      }
       setSelectedRepo(next);
       if (!userId || isCloneEntry) {
         return;
@@ -619,7 +705,7 @@ export function NewSessionScreenBody() {
       saveDraft(userId, repositoryDraftKey, next);
       void flushDraft(userId, repositoryDraftKey);
     },
-    [isCloneEntry, repositoryDraftKey, setSelectedRepo, userId]
+    [isCloneEntry, repositoryDraftKey, setSelectedRepo, stackedTarget, userId]
   );
 
   // A selection its provider's complete list does not contain belongs to a
@@ -629,7 +715,9 @@ export function NewSessionScreenBody() {
   // provider that is loading, failed, answered partially, or cannot be read
   // leaves the selection alone (see `isStoredRepoSelectionGone`).
   const dropUnresolvedRepo =
-    !isCloneEntry && isStoredRepoSelectionGone({ groups, repositories, selectedRepo });
+    !isCloneEntry &&
+    stackedTarget === null &&
+    isStoredRepoSelectionGone({ groups, repositories, selectedRepo });
   useEffect(() => {
     if (!dropUnresolvedRepo) {
       return;
@@ -644,13 +732,15 @@ export function NewSessionScreenBody() {
   // branch row), so the form paints the cards and the rows below the section on
   // this one signal instead of letting a late card push those rows down.
   const { hasLoaded: connectCtasLoaded } = useCollapsedConnectCtas();
-  const repositoryRegionSettled = isRepositoryRegionSettled({
-    providerQueriesResolved,
-    connectCtasLoaded,
-    draftSettled: repositoryDraft.settled,
-    seedPending: repoSeedPending,
-    storedSelectionGone: dropUnresolvedRepo,
-  });
+  const repositoryRegionSettled =
+    stackedTarget !== null ||
+    isRepositoryRegionSettled({
+      providerQueriesResolved,
+      connectCtasLoaded,
+      draftSettled: repositoryDraft.settled,
+      seedPending: repoSeedPending,
+      storedSelectionGone: dropUnresolvedRepo,
+    });
 
   // One state for the profile read's share of the Start gate. Built once here:
   // the Start gate and the blocked-reason helper read the same value, so an
@@ -702,6 +792,12 @@ export function NewSessionScreenBody() {
   );
 
   useEffect(() => {
+    if (stackedTarget !== null) {
+      runOnRestoredRef.current = true;
+      setRunOnInstance(null);
+      setComputerTargetSelected(false);
+      return;
+    }
     if (runOnRestoredRef.current || runOnUserPickedRef.current) {
       return;
     }
@@ -751,6 +847,7 @@ export function NewSessionScreenBody() {
     preselectComputer,
     preselectConnectionId,
     preselectRunOn,
+    stackedTarget,
   ]);
 
   // The chosen target is a snapshot of the row, not a durable identity: a host
@@ -760,14 +857,14 @@ export function NewSessionScreenBody() {
   // marks the row the form actually shows. A target the live list no longer
   // represents keeps its value here; the spawn path reports that case.
   useEffect(() => {
-    if (instancesData === undefined || runOnInstance === null) {
+    if (stackedTarget !== null || instancesData === undefined || runOnInstance === null) {
       return;
     }
     const live = followLiveRunOn(runOnInstance, instanceList);
     if (live !== null && live.connectionId !== runOnInstance.connectionId) {
       setRunOnInstance(live);
     }
-  }, [instanceList, instancesData, runOnInstance]);
+  }, [instanceList, instancesData, runOnInstance, stackedTarget]);
 
   // A successful session creation owns clearing the new-session draft; a
   // failure must preserve it for the retry. The success path navigates via
@@ -873,7 +970,11 @@ export function NewSessionScreenBody() {
     organizationId,
     onCreated: handleCreated,
     onCreateError: handleCloudCreateError,
-    selectedRepository,
+    selectedRepository: repositoryForCreate,
+    stackedWorkspace:
+      stackedTarget === null
+        ? undefined
+        : { worktreeId: stackedTarget.worktreeId, baseBranch: stackedBranch },
     setIsCreating,
     variant: displayVariant,
     autoCommit,
@@ -989,7 +1090,7 @@ export function NewSessionScreenBody() {
   // selection shows the disconnected note: the note asks the person to pick
   // again, so the auto-bind stays off until a deliberate choice clears it.
   useEffect(() => {
-    if (!computerTargetSelected || runOnUserPickedRef.current) {
+    if (stackedTarget !== null || !computerTargetSelected || runOnUserPickedRef.current) {
       return;
     }
     if (remoteSpawn.showInstanceDisconnectedNote) {
@@ -1005,6 +1106,7 @@ export function NewSessionScreenBody() {
     instanceList,
     runOnInstance,
     remoteSpawn.showInstanceDisconnectedNote,
+    stackedTarget,
   ]);
 
   const handleRunOnChange = useCallback(
@@ -1095,7 +1197,8 @@ export function NewSessionScreenBody() {
   // success callbacks right before the replace, lets the success navigation
   // through so back from the new session returns to the source session.
   const [cloneLeaveAllowed, setCloneLeaveAllowed] = useState(false);
-  const isStarting = runOnInstance !== null ? remoteSpawn.isSpawningRemote : isCreating;
+  const isStarting =
+    stackedTarget === null && runOnInstance !== null ? remoteSpawn.isSpawningRemote : isCreating;
   usePreventRemove(isCloneEntry && isStarting && !cloneLeaveAllowed, ({ repeat }) => {
     if (cloneNavigateBypassRef.current) {
       cloneNavigateBypassRef.current = false;
@@ -1154,7 +1257,7 @@ export function NewSessionScreenBody() {
     [retryAttachment]
   );
 
-  const isRemoteTargetSelected = runOnInstance !== null || computerTargetSelected;
+  const isRemoteTargetSelected = !isCloudTarget;
   // The organization subscription gate's own verdict for a start under the
   // selected account, whatever the run target. `organizations.list` carries the
   // predicate the server middleware classifies with, so the form reads the
@@ -1278,6 +1381,7 @@ export function NewSessionScreenBody() {
       selectedRepo,
       selectedRepositoryResolved: selectedRepository !== null,
       profileGate,
+      ...(stackedTarget === null ? {} : { stackedWorkspace: { status: stackedStatus } }),
     });
   }
 
@@ -1336,6 +1440,7 @@ export function NewSessionScreenBody() {
             isSubmitting,
             model: displayModel,
             profileGate,
+            ...(stackedTarget === null ? {} : { stackedWorkspace: { status: stackedStatus } }),
           },
         }
   );
@@ -1352,7 +1457,10 @@ export function NewSessionScreenBody() {
   let startBlockedAction: { label: string; onPress: () => void; isBusy?: boolean } | null = null;
   // `connect-provider` is not mapped here: the repository section's connect card
   // already names that step and carries its own button, so the footer leaves
-  // the reason empty instead of repeating the prompt.
+  // the reason empty instead of repeating the prompt. The stacked preflight
+  // states are likewise named inline in the repository section, which owns the
+  // status copy and Retry exit; repeating them in the footer duplicates copy
+  // and inflates the pinned bar on compact screens.
   if (environmentBlocked) {
     // The environment picker is part of the form, so an unchosen repository
     // environment blocks the start the same way the web's picker does. Its own
@@ -1573,14 +1681,14 @@ export function NewSessionScreenBody() {
         onPrefillAttachments={addCandidates}
         shareId={shareId}
         voiceInputSettlerRef={voiceInputSettlerRef}
-        showRunOnSelector
-        runOnInstance={runOnInstance}
+        showRunOnSelector={stackedTarget === null}
+        runOnInstance={stackedTarget === null ? runOnInstance : null}
         instanceList={instanceList}
         isLoadingInstances={isLoadingInstances}
         isFetchingInstances={isFetchingInstances}
         onRefreshInstances={() => void refetchInstances()}
         onChangeRunOnInstance={handleRunOnChange}
-        pendingComputer={computerTargetSelected && runOnInstance === null}
+        pendingComputer={stackedTarget === null && computerTargetSelected && runOnInstance === null}
         showInstanceDisconnectedNote={remoteSpawn.showInstanceDisconnectedNote}
         folderPath={folderPath}
         onChangeFolderPath={setFolderPath}
@@ -1598,6 +1706,19 @@ export function NewSessionScreenBody() {
         recents={recents}
         selectedRepo={selectedRepo}
         organizationId={organizationId}
+        stackedRepository={
+          stackedTarget === null
+            ? null
+            : {
+                repository: stackedRepositoryName,
+                branch: stackedBranch,
+                prNumber: stackedPrNumber,
+                status: stackedStatus,
+                errorMessage: stackedErrorMessage,
+                onRetry: handleRetryStackedWorkspace,
+                onRemove: handleRemoveStackedWorkspace,
+              }
+        }
         profile={profile}
         isProfileLoading={isProfileLoading}
         isProfileError={isProfileError}

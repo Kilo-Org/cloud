@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Moodeelada bilaashka ah way diyaar yihiin",
       "eligibilityLimitedDescription": "Hadhaagaaga waa {{balance}}. Cloud Agent wuxuu u baahan yahay ugu yaraan {{minimum}} si uu u isticmaalo dhammaan moodeelada; moodeelada bilaashka ah iyo kuwa key-gaaga adigu keenayo weli way diyaar yihiin.",
       "limitedAccessModelBlocked": "Moodeelka la doortay wuxuu u baahan yahay lacagta isticmaalka. Dooro moodeel bilaash ah ama BYOK si aad u bilowdo.",
-      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo."
+      "limitedAccessPinnedModelBlocked": "Wakiilkani wuxuu isticmaalaa moodeel lacag ah. Dooro moodeel bilaash ah ama BYOK ama wakiil kale si aad u bilowdo.",
+      "startStackedSession": "Bilow kalfadhi isku dhejisan",
+      "startStackedSessionSubtitle": "Ku dheji {{branch}} gudaha {{repository}}",
+      "stackedOn": "Isku dhejisan",
+      "stackedPreflightError": "Lama hubin karin goobta shaqada ee aad ku dhejinayso.",
+      "stackedPreflightLoading": "Waa la hubinayaa goobta shaqada ee aad ku dhejinayso…",
+      "stackedPreflightUnpushed": "Marka hore riix {{branch}}; kalfadhiga cusub wuxuu ka bilaabmayaa laantaas.",
+      "stackedRepositoryAccessibility": "Keydka waa ku xiran yahay goobta shaqada ee isku dhejisan: {{repository}}",
+      "stackedRepositoryLocked": "Waxaa dejiyay goobta shaqada ee aad ku dhejinayso",
+      "removeStackedWorkspace": "Ka saar goobta shaqada ee isku dhejisan"
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

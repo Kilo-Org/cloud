@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "निःशुल्क मोडेलहरू उपलब्ध छन्",
       "eligibilityLimitedDescription": "तपाईंको ब्यालेन्स {{balance}} छ। सबै मोडेल प्रयोग गर्न Cloud Agent लाई कम्तीमा {{minimum}} चाहिन्छ; निःशुल्क र आफ्नै कुञ्जी (BYOK) मोडेलहरू उपलब्ध रहन्छन्।",
       "limitedAccessModelBlocked": "छानिएको मोडेललाई क्रेडिट चाहिन्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल छान्नुहोस्।",
-      "limitedAccessPinnedModelBlocked": "यो एजेन्टले सशुल्क मोडेल प्रयोग गर्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल वा अर्को एजेन्ट छान्नुहोस्।"
+      "limitedAccessPinnedModelBlocked": "यो एजेन्टले सशुल्क मोडेल प्रयोग गर्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल वा अर्को एजेन्ट छान्नुहोस्।",
+      "startStackedSession": "स्ट्याक गरिएको सत्र सुरु गर्नुहोस्",
+      "startStackedSessionSubtitle": "{{repository}} को {{branch}} माथि स्ट्याक गर्नुहोस्",
+      "stackedOn": "स्ट्याक गरिएको आधार",
+      "stackedPreflightError": "तपाईंले स्ट्याक गर्दै गरेको वर्कस्पेस जाँच्न सकिएन।",
+      "stackedPreflightLoading": "तपाईंले स्ट्याक गर्दै गरेको वर्कस्पेस जाँचिँदै…",
+      "stackedPreflightUnpushed": "पहिले {{branch}} पुश गर्नुहोस्; नयाँ सत्र त्यही ब्रान्चबाट सुरु हुन्छ।",
+      "stackedRepositoryAccessibility": "रिपोजिटरी स्ट्याक गरिएको वर्कस्पेसमा लक गरिएको छ: {{repository}}",
+      "stackedRepositoryLocked": "तपाईंले स्ट्याक गर्ने वर्कस्पेसले सेट गरेको",
+      "removeStackedWorkspace": "स्ट्याक गरिएको वर्कस्पेस हटाउनुहोस्"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",

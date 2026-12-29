@@ -2502,7 +2502,16 @@
       "eligibilityLimitedTitle": "Pieejami bezmaksas modeļi",
       "eligibilityLimitedDescription": "Tavs atlikums ir {{balance}}. Cloud Agent nepieciešams vismaz {{minimum}}, lai izmantotu visus modeļus; bezmaksas un BYOK modeļi joprojām ir pieejami.",
       "limitedAccessModelBlocked": "Izvēlētajam modelim nepieciešami kredīti. Lai sāktu, izvēlies bezmaksas vai BYOK modeli.",
-      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu."
+      "limitedAccessPinnedModelBlocked": "Šis aģents izmanto maksas modeli. Lai sāktu, izvēlies bezmaksas vai BYOK modeli vai citu aģentu.",
+      "startStackedSession": "Sākt sakrauto sesiju",
+      "startStackedSessionSubtitle": "Sakraut uz {{branch}} repozitorijā {{repository}}",
+      "stackedOn": "Sakrauts uz",
+      "stackedPreflightError": "Neizdevās pārbaudīt darbvietu, uz kuras sakrauj.",
+      "stackedPreflightLoading": "Pārbauda darbvietu, uz kuras sakrauj…",
+      "stackedPreflightUnpushed": "Vispirms nosūti {{branch}}; jaunā sesija sāksies no šī zara.",
+      "stackedRepositoryAccessibility": "Repozitorijs ir piesaistīts sakrautajai darbvietai: {{repository}}",
+      "stackedRepositoryLocked": "Iestatīts ar darbvietu, uz kuras sakrauj",
+      "removeStackedWorkspace": "Noņemt sakrauto darbvietu"
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",

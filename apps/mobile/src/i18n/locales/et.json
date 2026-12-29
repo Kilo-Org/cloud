@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Tasuta mudelid saadaval",
       "eligibilityLimitedDescription": "Sinu saldo on {{balance}}. Cloud Agent vajab kõigi mudelite kasutamiseks vähemalt {{minimum}}; tasuta ja oma võtmega mudelid jäävad saadaval.",
       "limitedAccessModelBlocked": "Valitud mudel vajab krediiti. Alustamiseks vali tasuta või BYOK-mudel.",
-      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent."
+      "limitedAccessPinnedModelBlocked": "See agent kasutab tasulist mudelit. Alustamiseks vali tasuta või BYOK-mudel või mõni teine agent.",
+      "startStackedSession": "Alusta virnastatud seanssi",
+      "startStackedSessionSubtitle": "Virnasta harule {{branch}} hoidlas {{repository}}",
+      "stackedOn": "Virnastatud harule",
+      "stackedPreflightError": "Ei õnnestunud kontrollida tööruumi, mille peale virnastad.",
+      "stackedPreflightLoading": "Kontrollin tööruumi, mille peale virnastad…",
+      "stackedPreflightUnpushed": "Lükka {{branch}} esmalt üles; uus seanss algab sellest harust.",
+      "stackedRepositoryAccessibility": "Hoidla on lukustatud virnastatud tööruumi külge: {{repository}}",
+      "stackedRepositoryLocked": "Määratud tööruumi poolt, mille peale virnastad",
+      "removeStackedWorkspace": "Eemalda virnastatud tööruum"
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

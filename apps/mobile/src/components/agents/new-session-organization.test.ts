@@ -111,4 +111,20 @@ describe('resolveNewSessionOrganization', () => {
       })
     ).toEqual({ organizationId: undefined, isResolved: true, accountSource: 'clone' });
   });
+
+  it('keeps a personal stacked entry in personal scope even when an organization is active', () => {
+    expect(
+      resolveNewSessionOrganization({
+        ...active(ORG_A),
+        hasStackedTarget: true,
+      })
+    ).toEqual({ organizationId: undefined, isResolved: true, accountSource: 'stacked' });
+    expect(
+      resolveNewSessionOrganization({
+        ...active(ORG_A),
+        routeOrganizationId: ORG_B,
+        hasStackedTarget: true,
+      })
+    ).toEqual({ organizationId: undefined, isResolved: true, accountSource: 'stacked' });
+  });
 });

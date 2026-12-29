@@ -2552,7 +2552,16 @@
       "eligibilityLimitedTitle": "Brezplačni modeli so na voljo",
       "eligibilityLimitedDescription": "Tvoje stanje je {{balance}}. Cloud Agent potrebuje najmanj {{minimum}} za uporabo vseh modelov; brezplačni modeli in modeli z lastnim ključem ostanejo na voljo.",
       "limitedAccessModelBlocked": "Izbrani model potrebuje kredite. Za začetek izberi brezplačen model ali model z lastnim ključem.",
-      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta."
+      "limitedAccessPinnedModelBlocked": "Ta agent uporablja plačljiv model. Za začetek izberi brezplačen model, model z lastnim ključem ali drugega agenta.",
+      "startStackedSession": "Začni naloženo sejo",
+      "startStackedSessionSubtitle": "Naloži na {{branch}} v {{repository}}",
+      "stackedOn": "Naloženo na",
+      "stackedPreflightError": "Delovnega prostora, na katerega nalagaš, ni bilo mogoče preveriti.",
+      "stackedPreflightLoading": "Preverjanje delovnega prostora, na katerega nalagaš…",
+      "stackedPreflightUnpushed": "Najprej potisni {{branch}}; nova seja se začne iz te veje.",
+      "stackedRepositoryAccessibility": "Repozitorij je zaklenjen na naloženi delovni prostor: {{repository}}",
+      "stackedRepositoryLocked": "Nastavi ga delovni prostor, na katerega nalagaš",
+      "removeStackedWorkspace": "Odstrani naloženi delovni prostor"
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",

@@ -1914,7 +1914,16 @@
       "eligibilityLimitedTitle": "Modelos gratuitos disponibles",
       "eligibilityLimitedDescription": "Tu saldo es {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos los modelos; los modelos gratuitos y BYOK siguen disponibles.",
       "limitedAccessModelBlocked": "El modelo seleccionado necesita créditos. Elige un modelo gratuito o BYOK para empezar.",
-      "limitedAccessPinnedModelBlocked": "Este agente usa un modelo de pago. Elige un modelo gratuito o BYOK, o elige otro agente para empezar."
+      "limitedAccessPinnedModelBlocked": "Este agente usa un modelo de pago. Elige un modelo gratuito o BYOK, o elige otro agente para empezar.",
+      "startStackedSession": "Iniciar sesión apilada",
+      "startStackedSessionSubtitle": "Apilar sobre {{branch}} en {{repository}}",
+      "stackedOn": "Apilada sobre",
+      "stackedPreflightError": "No se pudo comprobar el espacio de trabajo sobre el que se está apilando.",
+      "stackedPreflightLoading": "Comprobando el espacio de trabajo sobre el que se está apilando…",
+      "stackedPreflightUnpushed": "Sube {{branch}} primero; la nueva sesión se inicia desde esa rama.",
+      "stackedRepositoryAccessibility": "Repositorio bloqueado en el espacio de trabajo apilado: {{repository}}",
+      "stackedRepositoryLocked": "Establecido por el espacio de trabajo sobre el que se apila",
+      "removeStackedWorkspace": "Quitar espacio de trabajo apilado"
     },
     "environment": {
       "loadingEnvironments": "Cargando entornos",

@@ -3175,6 +3175,7 @@ export function SessionDetailContent({
               info={sheetMountState.info}
               sessionId={sessionId}
               cloudAgentSessionId={cloudAgentSessionId}
+              worktreeId={sessionDataLoaded ? (fetchedData.worktreeId ?? null) : null}
               organizationId={organizationId}
               anchorMessageId={anchor ?? resumeAnchor}
               sessionTitle={rename.title}

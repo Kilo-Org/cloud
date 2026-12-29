@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Անվճար մոդելները հասանելի են",
       "eligibilityLimitedDescription": "Ձեր մնացորդը {{balance}} է։ Բոլոր մոդելներն օգտագործելու համար Cloud Agent-ին անհրաժեշտ է նվազագույնը {{minimum}}; անվճար և BYOK մոդելները մնում են հասանելի։",
       "limitedAccessModelBlocked": "Ընտրված մոդելը կրեդիտներ է պահանջում։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել։",
-      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։"
+      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։",
+      "startStackedSession": "Սկսել շերտավորված նստաշրջան",
+      "startStackedSessionSubtitle": "Շերտավորել {{branch}}-ի վրա՝ {{repository}}-ում",
+      "stackedOn": "Շերտավորված է",
+      "stackedPreflightError": "Չհաջողվեց ստուգել աշխատանքային տարածքը, որի վրա շերտավորում եք։",
+      "stackedPreflightLoading": "Ստուգվում է աշխատանքային տարածքը, որի վրա շերտավորում եք…",
+      "stackedPreflightUnpushed": "Նախ հրեք {{branch}} ճյուղը, նոր նստաշրջանը կսկսվի այդ ճյուղից։",
+      "stackedRepositoryAccessibility": "Պահոցը կողպված է շերտավորված աշխատանքային տարածքին: {{repository}}",
+      "stackedRepositoryLocked": "Սահմանված է այն աշխատանքային տարածքով, որի վրա շերտավորում եք",
+      "removeStackedWorkspace": "Հեռացնել շերտավորված աշխատանքային տարածքը"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",

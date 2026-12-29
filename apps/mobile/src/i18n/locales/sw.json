@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Modeli za bure zinapatikana",
       "eligibilityLimitedDescription": "Salio lako ni {{balance}}. Cloud Agent inahitaji angalau {{minimum}} ili kutumia modeli zote; modeli za bure na za kutumia ufunguo wako mwenyewe zinaendelea kupatikana.",
       "limitedAccessModelBlocked": "Modeli iliyochaguliwa inahitaji salio. Chagua modeli ya bure au ya BYOK ili uanze.",
-      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze."
+      "limitedAccessPinnedModelBlocked": "Wakala huyu anatumia modeli ya kulipia. Chagua modeli ya bure au ya BYOK au wakala mwingine ili uanze.",
+      "startStackedSession": "Anzisha kikao kilichorundikwa",
+      "startStackedSessionSubtitle": "Rundika juu ya {{branch}} katika {{repository}}",
+      "stackedOn": "Kimerundikwa juu ya",
+      "stackedPreflightError": "Imeshindikana kuangalia eneo la kazi unalorundika juu yake.",
+      "stackedPreflightLoading": "Inaangalia eneo la kazi unalorundika juu yake…",
+      "stackedPreflightUnpushed": "Sukuma {{branch}} kwanza; kikao kipya kinaanza kutoka kwenye tawi hilo.",
+      "stackedRepositoryAccessibility": "Ghala limefungwa kwenye eneo la kazi lililorundikwa: {{repository}}",
+      "stackedRepositoryLocked": "Limewekwa na eneo la kazi unalorundika juu yake",
+      "removeStackedWorkspace": "Ondoa eneo la kazi lililorundikwa"
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",

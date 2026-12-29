@@ -1,14 +1,18 @@
+/* eslint-disable max-lines -- The repository picker, provider cards, branch row, and locked stacked-target presentation share one section component. */
 import { Fragment, type ReactElement } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { CODE_REVIEW_PLATFORM_CAPABILITIES } from '@kilocode/app-shared/code-review';
 
 import { Text } from '@/components/ui/text';
+import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
+import { FolderGit2, Lock } from '@/components/ui/icons';
 import { QueryError } from '@/components/query-error';
 import { RepoSelector } from '@/components/agents/repo-selector';
 import { RepositoryBranchSelector } from '@/components/agents/repository-branch-selector';
+import { StackedOnChip } from '@/components/agents/stacked-on-chip';
 import { CollapsibleSection } from '@/components/security-agent/collapsible-section';
 import {
   setConnectCtaCollapsed,
@@ -21,13 +25,27 @@ import {
   RepositoryUnavailableCard,
 } from '@/components/agents/repository-card-actions';
 import { connectCardOffer, PROVIDER_COPY } from '@/components/agents/repository-provider-copy';
+import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/tap-target';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { findRepositoryBySelectionKey, parseRepositorySelectionKey } from '@/lib/repo-key';
+import { cn } from '@/lib/utils';
+import { type StackedWorkspaceStatus } from './new-session-prefill';
 import {
   type NewSessionRepository,
   type RepositoryGroup,
   type RepositoryPlatform,
 } from './new-session-repository-state';
+
+export type StackedRepositorySelection = {
+  repository: string;
+  branch: string;
+  prNumber: number | null;
+  status: StackedWorkspaceStatus;
+  errorMessage?: string | null;
+  onRetry?: () => void;
+  onRemove: () => void;
+};
 
 type NewSessionRepositorySectionProps = {
   disabled: boolean;
@@ -69,6 +87,11 @@ type NewSessionRepositorySectionProps = {
    * the form had settled.
    */
   settled: boolean;
+  /**
+   * An active stacked target locks the repository to the parent workspace and
+   * replaces the picker, branch row and provider cards with a removable chip.
+   */
+  stacked?: StackedRepositorySelection | null;
 };
 
 function resolveSelectedRepository({
@@ -127,13 +150,79 @@ export function NewSessionRepositorySection({
   organizationId,
   isCloneEntry,
   settled,
+  stacked = null,
 }: Readonly<NewSessionRepositorySectionProps>) {
   const { t } = useTranslation();
+  const colors = useThemeColors();
   const { collapsedCtas } = useCollapsedConnectCtas();
   // The organization provider is mounted app-wide, so the route's scope resolves
   // its membership here instead of through a prop. `role` is what decides
   // whether a Bitbucket card can offer its connect action at all.
   const { role } = useOrgBoundary(organizationId);
+
+  if (stacked !== null) {
+    const showRetry = stacked.status === 'error' || stacked.status === 'unpushed';
+    return (
+      <View className="gap-2">
+        <FormFieldLabel label={t('common.repository')} />
+        <StackedOnChip
+          branch={stacked.branch}
+          prNumber={stacked.prNumber}
+          status={stacked.status}
+          onRemove={() => {
+            stacked.onRemove();
+          }}
+        />
+        <View
+          accessible
+          accessibilityLabel={t('agentChat.newSession.stackedRepositoryAccessibility', {
+            repository: stacked.repository,
+          })}
+          className={FIELD_TRIGGER_FRAME_CLASS}
+          testID="new-session-stacked-repository"
+        >
+          <View className={cn(FIELD_TRIGGER_BODY_CLASS, 'justify-between')}>
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              <FolderGit2 size={16} color={colors.mutedForeground} />
+              <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+                {stacked.repository}
+              </Text>
+            </View>
+            <Lock size={14} color={colors.mutedForeground} />
+          </View>
+        </View>
+        {stacked.status === 'loading' ? (
+          <Text variant="muted">{t('agentChat.newSession.stackedPreflightLoading')}</Text>
+        ) : null}
+        {stacked.status === 'unpushed' ? (
+          <Text className="text-sm text-warn">
+            {t('agentChat.newSession.stackedPreflightUnpushed', { branch: stacked.branch })}
+          </Text>
+        ) : null}
+        {stacked.status === 'error' ? (
+          <Text className="text-sm text-destructive">
+            {stacked.errorMessage ?? t('agentChat.newSession.stackedPreflightError')}
+          </Text>
+        ) : null}
+        {showRetry && stacked.onRetry !== undefined ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="self-start rounded-full px-3"
+            onPress={() => {
+              stacked.onRetry?.();
+            }}
+            accessibilityLabel={t('common.retry')}
+          >
+            <Text>{t('common.retry')}</Text>
+          </Button>
+        ) : null}
+        {stacked.status !== 'loading' ? (
+          <Text variant="caption">{t('agentChat.newSession.stackedRepositoryLocked')}</Text>
+        ) : null}
+      </View>
+    );
+  }
 
   const hasRepos = repositories.length > 0;
   const anyLoading = groups.some(group => group.status === 'loading');

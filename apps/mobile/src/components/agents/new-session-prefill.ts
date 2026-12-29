@@ -1,4 +1,9 @@
+/* eslint-disable max-lines -- The prefill resolvers, route builders, and stacked-target parser share one module so every new-session entry agrees on query params. */
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
+import {
+  type CloudAgentWorktreeId,
+  cloudAgentWorktreeIdSchema,
+} from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { NEW_SESSION_PATH } from '@/components/agents/session-list-routes';
@@ -8,6 +13,7 @@ import {
   toRepositoryLookupKey,
   toRepositorySelectionKey,
 } from '@/lib/repo-key';
+import { parsePositiveIntParam } from '@/lib/route-params';
 
 export type NewSessionPrefillParams = {
   repo?: string;
@@ -31,6 +37,52 @@ export type NewSessionPrefill = {
   todoId?: string;
   todoTitle?: string;
 };
+
+/** The parent workspace a new session is stacked on. */
+export type StackedSessionTarget = {
+  worktreeId: CloudAgentWorktreeId;
+  branch: string;
+  repository: string;
+  prNumber: number | null;
+};
+
+/** The preflight state of a stacked session target. */
+export type StackedWorkspaceStatus = 'loading' | 'ready' | 'unpushed' | 'error';
+
+/** Read a stacked target from route params; invalid or incomplete params yield null. */
+export function readStackedSessionTarget(
+  raw: Record<string, string | string[] | undefined>
+): StackedSessionTarget | null {
+  const parsedWorktreeId = cloudAgentWorktreeIdSchema.safeParse(
+    getFirstParam(raw, 'stackOnWorktreeId')
+  );
+  const branch = getFirstParam(raw, 'stackBranch').trim();
+  const repository = getFirstParam(raw, 'stackRepository').trim();
+  if (!parsedWorktreeId.success || branch === '' || repository === '') {
+    return null;
+  }
+  return {
+    worktreeId: parsedWorktreeId.data,
+    branch,
+    repository,
+    prNumber: parsePositiveIntParam(raw.stackPrNumber),
+  };
+}
+
+/** Build the personal new-session route for a stacked target. */
+export function buildStackedSessionHref(target: StackedSessionTarget): string {
+  const entries: [string, string][] = [
+    ['stackOnWorktreeId', target.worktreeId],
+    ['stackBranch', target.branch],
+    ['stackRepository', target.repository],
+  ];
+  if (target.prNumber !== null) {
+    entries.push(['stackPrNumber', String(target.prNumber)]);
+  }
+  return `${NEW_SESSION_PATH}?${entries
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join('&')}`;
+}
 
 function isValidOwnerRepo(value: string): boolean {
   const segments = value.split('/').filter(Boolean);

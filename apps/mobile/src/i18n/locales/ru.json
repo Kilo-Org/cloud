@@ -1938,7 +1938,16 @@
       "eligibilityLimitedTitle": "Доступны бесплатные модели",
       "eligibilityLimitedDescription": "Ваш баланс — {{balance}}. Для использования всех моделей Cloud Agent требуется минимум {{minimum}}; бесплатные модели и модели с собственным ключом остаются доступны.",
       "limitedAccessModelBlocked": "Выбранная модель требует кредитов. Выберите бесплатную модель или модель BYOK, чтобы начать.",
-      "limitedAccessPinnedModelBlocked": "Этот агент использует платную модель. Выберите бесплатную модель, модель BYOK или другого агента, чтобы начать."
+      "limitedAccessPinnedModelBlocked": "Этот агент использует платную модель. Выберите бесплатную модель, модель BYOK или другого агента, чтобы начать.",
+      "startStackedSession": "Запустить сеанс поверх ветки",
+      "startStackedSessionSubtitle": "Поверх {{branch}} в {{repository}}",
+      "stackedOn": "Поверх",
+      "stackedPreflightError": "Не удалось проверить рабочую область, поверх которой создаётся сеанс.",
+      "stackedPreflightLoading": "Проверяем рабочую область, поверх которой создаётся сеанс…",
+      "stackedPreflightUnpushed": "Сначала отправьте {{branch}}; новый сеанс начнётся с этой ветки.",
+      "stackedRepositoryAccessibility": "Репозиторий привязан к рабочей области стека: {{repository}}",
+      "stackedRepositoryLocked": "Задано рабочей областью, поверх которой создаётся сеанс",
+      "removeStackedWorkspace": "Удалить рабочую область стека"
     },
     "environment": {
       "loadingEnvironments": "Загрузка окружений",

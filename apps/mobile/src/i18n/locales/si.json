@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
       "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
       "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
-      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න."
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න.",
+      "startStackedSession": "ස්ටැක් කළ සැසියක් ආරම්භ කරන්න",
+      "startStackedSessionSubtitle": "{{repository}} හි {{branch}} මත ස්ටැක් කරන්න",
+      "stackedOn": "මත ස්ටැක් කර ඇත",
+      "stackedPreflightError": "ඔබ ස්ටැක් කරන වැඩ අවකාශය පරීක්ෂා කළ නොහැකි විය.",
+      "stackedPreflightLoading": "ඔබ ස්ටැක් කරන වැඩ අවකාශය පරීක්ෂා කරමින්…",
+      "stackedPreflightUnpushed": "පළමුව {{branch}} push කරන්න; නව සැසිය එම ශාඛාවෙන් ආරම්භ වේ.",
+      "stackedRepositoryAccessibility": "ගබඩාව ස්ටැක් කළ වැඩ අවකාශයට සීමා කර ඇත: {{repository}}",
+      "stackedRepositoryLocked": "ඔබ ස්ටැක් කරන වැඩ අවකාශය මගින් සකසා ඇත",
+      "removeStackedWorkspace": "ස්ටැක් කළ වැඩ අවකාශය ඉවත් කරන්න"
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",

@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Үнэгүй загварууд боломжтой",
       "eligibilityLimitedDescription": "Таны үлдэгдэл {{balance}} байна. Бүх загварыг ашиглахын тулд Cloud Agent-д хамгийн багадаа {{minimum}} шаардлагатай; үнэгүй болон өөрийн түлхүүрийг ашиглах (BYOK) загварууд боломжтой хэвээр байна.",
       "limitedAccessModelBlocked": "Сонгосон загварт кредит шаардана. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар сонгоно уу.",
-      "limitedAccessPinnedModelBlocked": "Энэ агент төлбөртэй загвар ашигладаг. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар эсвэл өөр агент сонгоно уу."
+      "limitedAccessPinnedModelBlocked": "Энэ агент төлбөртэй загвар ашигладаг. Эхлэхийн тулд үнэгүй эсвэл BYOK загвар эсвэл өөр агент сонгоно уу.",
+      "startStackedSession": "Давхарласан сесс эхлүүлэх",
+      "startStackedSessionSubtitle": "{{repository}} дахь {{branch}} дээр давхарлах",
+      "stackedOn": "Давхарласан суурь",
+      "stackedPreflightError": "Давхарлах ажлын талбарыг шалгаж чадсангүй.",
+      "stackedPreflightLoading": "Давхарлах ажлын талбарыг шалгаж байна…",
+      "stackedPreflightUnpushed": "Эхлээд {{branch}}-г push хийгээрэй; шинэ сесс тэр салбараас эхэлнэ.",
+      "stackedRepositoryAccessibility": "Давхарласан ажлын талбарт түгжигдсэн репозитор: {{repository}}",
+      "stackedRepositoryLocked": "Давхарлах ажлын талбараар тохируулсан",
+      "removeStackedWorkspace": "Давхарласан ажлын талбарыг хасах"
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",

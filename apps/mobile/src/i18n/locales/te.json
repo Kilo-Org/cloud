@@ -2454,7 +2454,16 @@
       "eligibilityLimitedTitle": "ఉచిత మోడల్స్ అందుబాటులో ఉన్నాయి",
       "eligibilityLimitedDescription": "మీ బ్యాలెన్స్ {{balance}}. అన్ని మోడల్స్‌ను ఉపయోగించడానికి Cloud Agent కి కనీసం {{minimum}} అవసరం; ఉచిత మరియు మీ స్వంత కీ (BYOK) మోడల్స్ అందుబాటులో ఉంటాయి.",
       "limitedAccessModelBlocked": "ఎంచుకున్న మోడల్‌కు క్రెడిట్లు అవసరం. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్‌ను ఎంచుకోండి.",
-      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి."
+      "limitedAccessPinnedModelBlocked": "ఈ ఏజెంట్ చెల్లింపు మోడల్‌ను ఉపయోగిస్తుంది. ప్రారంభించడానికి ఉచిత లేదా BYOK మోడల్ లేదా మరో ఏజెంట్‌ను ఎంచుకోండి.",
+      "startStackedSession": "స్టాక్ చేసిన సెషన్‌ను ప్రారంభించండి",
+      "startStackedSessionSubtitle": "{{repository}}లో {{branch}}పై స్టాక్ చేయండి",
+      "stackedOn": "దీనిపై స్టాక్ చేయబడింది",
+      "stackedPreflightError": "మీరు స్టాక్ చేస్తున్న వర్క్‌స్పేస్‌ను తనిఖీ చేయలేకపోయాము.",
+      "stackedPreflightLoading": "మీరు స్టాక్ చేస్తున్న వర్క్‌స్పేస్‌ను తనిఖీ చేస్తోంది…",
+      "stackedPreflightUnpushed": "మొదట {{branch}}ని పుష్ చేయండి; కొత్త సెషన్ ఆ బ్రాంచ్ నుండి ప్రారంభమవుతుంది.",
+      "stackedRepositoryAccessibility": "స్టాక్ చేసిన వర్క్‌స్పేస్‌కు రిపాజిటరీ లాక్ చేయబడింది: {{repository}}",
+      "stackedRepositoryLocked": "మీరు స్టాక్ చేసే వర్క్‌స్పేస్ ద్వారా సెట్ చేయబడింది",
+      "removeStackedWorkspace": "స్టాక్ చేసిన వర్క్‌స్పేస్‌ను తీసివేయండి"
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",

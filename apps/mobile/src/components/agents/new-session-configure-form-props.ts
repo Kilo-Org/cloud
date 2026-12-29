@@ -5,6 +5,7 @@ import {
   type RepositoryGroup,
   type RepositoryPlatform,
 } from '@/components/agents/new-session-repository-state';
+import { type StackedRepositorySelection } from '@/components/agents/new-session-repository-section';
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
 import { type NewSessionEligibilityNoticeProps } from '@/components/agents/new-session-eligibility-notice';
 import { type RemoteSpawnFailure } from '@/components/agents/use-remote-spawn-dispatch';
@@ -114,6 +115,8 @@ export type NewSessionConfigureFormProps = {
   selectedRepo: string;
   /** The route's organization scope; `undefined` is a personal session. */
   organizationId: string | undefined;
+  /** An active stacked target locks the repository to its parent workspace. */
+  stackedRepository?: StackedRepositorySelection | null;
   // Environment profile (Cloud Agent only).
   profile: EffectiveAgentProfile | null;
   isProfileLoading: boolean;

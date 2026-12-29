@@ -1867,7 +1867,16 @@
       "eligibilityLimitedTitle": "무료 모델 사용 가능",
       "eligibilityLimitedDescription": "현재 잔액은 {{balance}}입니다. Cloud Agent에서 모든 모델을 사용하려면 최소 {{minimum}}이 필요합니다. 무료 및 BYOK 모델은 계속 사용할 수 있습니다.",
       "limitedAccessModelBlocked": "선택한 모델은 크레딧이 필요합니다. 시작하려면 무료 또는 BYOK 모델을 선택하세요.",
-      "limitedAccessPinnedModelBlocked": "이 에이전트는 유료 모델을 사용합니다. 시작하려면 무료 또는 BYOK 모델이나 다른 에이전트를 선택하세요."
+      "limitedAccessPinnedModelBlocked": "이 에이전트는 유료 모델을 사용합니다. 시작하려면 무료 또는 BYOK 모델이나 다른 에이전트를 선택하세요.",
+      "startStackedSession": "스택 세션 시작",
+      "startStackedSessionSubtitle": "{{repository}}의 {{branch}} 위에 스택",
+      "stackedOn": "스택 기준",
+      "stackedPreflightError": "스택할 워크스페이스를 확인하지 못했습니다.",
+      "stackedPreflightLoading": "스택할 워크스페이스를 확인하는 중…",
+      "stackedPreflightUnpushed": "먼저 {{branch}}를 푸시하세요. 새 세션은 해당 브랜치에서 시작됩니다.",
+      "stackedRepositoryAccessibility": "리포지토리가 스택된 워크스페이스에 잠김: {{repository}}",
+      "stackedRepositoryLocked": "스택할 워크스페이스에서 설정됨",
+      "removeStackedWorkspace": "스택된 워크스페이스 제거"
     },
     "environment": {
       "loadingEnvironments": "환경 불러오는 중",

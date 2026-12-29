@@ -2552,7 +2552,16 @@
       "eligibilityLimitedTitle": "K dispozici jsou bezplatné modely",
       "eligibilityLimitedDescription": "Váš zůstatek je {{balance}}. Cloud Agent vyžaduje minimálně {{minimum}} k používání všech modelů; modely zdarma a modely BYOK zůstávají dostupné.",
       "limitedAccessModelBlocked": "Vybraný model vyžaduje kredity. Pro spuštění vyberte model zdarma nebo BYOK.",
-      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta."
+      "limitedAccessPinnedModelBlocked": "Tento agent používá placený model. Pro spuštění vyberte model zdarma nebo BYOK, případně jiného agenta.",
+      "startStackedSession": "Spustit navrstvenou relaci",
+      "startStackedSessionSubtitle": "Navrstvit na {{branch}} v {{repository}}",
+      "stackedOn": "Navrstveno na",
+      "stackedPreflightError": "Pracovní prostor, na který navrstvujete, se nepodařilo zkontrolovat.",
+      "stackedPreflightLoading": "Kontroluje se pracovní prostor, na který navrstvujete…",
+      "stackedPreflightUnpushed": "Nejprve proveďte push větve {{branch}}; nová relace začne z této větve.",
+      "stackedRepositoryAccessibility": "Repozitář je uzamčen k navrstvenému pracovnímu prostoru: {{repository}}",
+      "stackedRepositoryLocked": "Nastaveno pracovním prostorem, na který navrstvujete",
+      "removeStackedWorkspace": "Odebrat navrstvený pracovní prostor"
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",

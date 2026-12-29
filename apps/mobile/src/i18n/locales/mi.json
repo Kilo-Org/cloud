@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Ngā tauira kore utu e wātea ana",
       "eligibilityLimitedDescription": "Ko tō toenga {{balance}}. Me whai a Cloud Agent i te mōkito {{minimum}} hei whakamahi i ngā tauira katoa; ka wātea tonu ngā tauira kore utu me ngā tauira kawea mai tō ake kī.",
       "limitedAccessModelBlocked": "Me whai moni tōmua te tauira kua tīpakohia. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei hei tīmata.",
-      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata."
+      "limitedAccessPinnedModelBlocked": "Ka whakamahi tēnei māngai i tētahi tauira utu. Kōwhiria tētahi tauira kore utu, tauira BYOK rānei, tētahi atu māngai rānei hei tīmata.",
+      "startStackedSession": "Tīmata i tētahi wātū tāpae",
+      "startStackedSessionSubtitle": "Tāpae ki runga i {{branch}} i roto i {{repository}}",
+      "stackedOn": "Kua tāpaetia ki runga i",
+      "stackedPreflightError": "Kāore i taea te tirotiro i te wāhi mahi e tāpae nei koe ki runga.",
+      "stackedPreflightLoading": "Kei te tirotiro i te wāhi mahi e tāpae nei koe ki runga…",
+      "stackedPreflightUnpushed": "Panaia {{branch}} i te tuatahi; ka tīmata te wātū hou i taua peka.",
+      "stackedRepositoryAccessibility": "Kua maukati te pātaka ki te wāhi mahi tāpae: {{repository}}",
+      "stackedRepositoryLocked": "Kua tautuhia e te wāhi mahi e tāpae nei koe ki runga",
+      "removeStackedWorkspace": "Tangohia te wāhi mahi tāpae"
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",

@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
       "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
       "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
-      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።",
+      "startStackedSession": "ተደራራቢ ክፍለ ጊዜ ይጀምሩ",
+      "startStackedSessionSubtitle": "በ{{repository}} ውስጥ በ{{branch}} ላይ ደራርብ",
+      "stackedOn": "የተደራራበት",
+      "stackedPreflightError": "እየደራረቡበት ያለውን የሥራ ቦታ ማረጋገጥ አልተቻለም።",
+      "stackedPreflightLoading": "እየደራረቡበት ያለውን የሥራ ቦታ በመፈተሽ ላይ…",
+      "stackedPreflightUnpushed": "መጀመሪያ ወደ {{branch}} ይግፉ፤ አዲሱ ክፍለ ጊዜ ከዚያ ቅርንጫፍ ይጀምራል።",
+      "stackedRepositoryAccessibility": "ማከማቻው ከተደራራቢው የሥራ ቦታ ጋር ተቆልፏል፦ {{repository}}",
+      "stackedRepositoryLocked": "እየደራረቡበት ባለው የሥራ ቦታ የተወሰነ",
+      "removeStackedWorkspace": "ተደራራቢውን የሥራ ቦታ ያስወግዱ"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

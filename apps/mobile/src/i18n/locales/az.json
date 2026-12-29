@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Pulsuz modellər əlçatandır",
       "eligibilityLimitedDescription": "Balansınız: {{balance}}. Bütün modellərdən istifadə etmək üçün Cloud Agent minimum {{minimum}} tələb edir; pulsuz və BYOK modelləri əlçatan qalır.",
       "limitedAccessModelBlocked": "Seçilmiş model kredit tələb edir. Başlamaq üçün pulsuz və ya BYOK model seç.",
-      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç."
+      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç.",
+      "startStackedSession": "Stack edilmiş sessiyanı başlat",
+      "startStackedSessionSubtitle": "{{repository}} daxilində {{branch}} üzərində stack et",
+      "stackedOn": "Stack edildiyi yer",
+      "stackedPreflightError": "Stack etdiyin iş sahəsini yoxlamaq mümkün olmadı.",
+      "stackedPreflightLoading": "Stack etdiyin iş sahəsi yoxlanılır…",
+      "stackedPreflightUnpushed": "Əvvəlcə {{branch}} branchını push et; yeni sessiya həmin branchdan başlayır.",
+      "stackedRepositoryAccessibility": "Repo stack edilmiş iş sahəsinə kilidlənib: {{repository}}",
+      "stackedRepositoryLocked": "Stack etdiyin iş sahəsi tərəfindən təyin edilib",
+      "removeStackedWorkspace": "Stack edilmiş iş sahəsini aradan qaldır"
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",

@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Modele falas të disponueshme",
       "eligibilityLimitedDescription": "Bilanci yt është {{balance}}. Cloud Agent kërkon një minimum prej {{minimum}} për të përdorur të gjitha modelet; modelet falas dhe BYOK mbeten të disponueshme.",
       "limitedAccessModelBlocked": "Modeli i zgjedhur kërkon kredite. Zgjidh një model falas ose BYOK për të filluar.",
-      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar."
+      "limitedAccessPinnedModelBlocked": "Ky agjent përdor një model me pagesë. Zgjidh një model falas ose BYOK, ose një agjent tjetër për të filluar.",
+      "startStackedSession": "Fillo seancë të grumbulluar",
+      "startStackedSessionSubtitle": "Grumbullo mbi {{branch}} në {{repository}}",
+      "stackedOn": "Grumbulluar mbi",
+      "stackedPreflightError": "Nuk u kontrollua hapësira e punës mbi të cilën po grumbullohesh.",
+      "stackedPreflightLoading": "Duke kontrolluar hapësirën e punës mbi të cilën po grumbullohesh…",
+      "stackedPreflightUnpushed": "Së pari shty {{branch}}; seanca e re nis nga ajo degë.",
+      "stackedRepositoryAccessibility": "Depoja e bllokuar në hapësirën e punës së grumbulluar: {{repository}}",
+      "stackedRepositoryLocked": "Vendosur nga hapësira e punës mbi të cilën grumbullohesh",
+      "removeStackedWorkspace": "Hiq hapësirën e punës së grumbulluar"
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",

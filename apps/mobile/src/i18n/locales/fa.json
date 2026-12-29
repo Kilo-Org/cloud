@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "مدل‌های رایگان در دسترس‌اند",
       "eligibilityLimitedDescription": "موجودی شما {{balance}} است. Cloud Agent برای استفاده از همه مدل‌ها حداقل به {{minimum}} نیاز دارد؛ مدل‌های رایگان و BYOK همچنان در دسترس می‌مانند.",
       "limitedAccessModelBlocked": "مدل انتخاب‌شده به اعتبار نیاز دارد. برای شروع، یک مدل رایگان یا BYOK انتخاب کنید.",
-      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید."
+      "limitedAccessPinnedModelBlocked": "این عامل از یک مدل پولی استفاده می‌کند. برای شروع، یک مدل رایگان یا BYOK یا عامل دیگری انتخاب کنید.",
+      "startStackedSession": "شروع نشست پشته‌ای",
+      "startStackedSessionSubtitle": "پشته‌سازی روی {{branch}} در {{repository}}",
+      "stackedOn": "پشته‌شده روی",
+      "stackedPreflightError": "بررسی فضای کاری‌ای که روی آن پشته می‌کنید ممکن نشد.",
+      "stackedPreflightLoading": "در حال بررسی فضای کاری‌ای که روی آن پشته می‌کنید…",
+      "stackedPreflightUnpushed": "ابتدا {{branch}} را پوش کنید؛ نشست جدید از همان شاخه شروع می‌شود.",
+      "stackedRepositoryAccessibility": "مخزن به فضای کاری پشته‌شده قفل شده است: {{repository}}",
+      "stackedRepositoryLocked": "توسط فضای کاری‌ای که روی آن پشته می‌کنید تعیین شده است",
+      "removeStackedWorkspace": "حذف فضای کاری پشته‌شده"
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",

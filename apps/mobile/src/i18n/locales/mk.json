@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Достапни бесплатни модели",
       "eligibilityLimitedDescription": "Твоето салдо е {{balance}}. На Cloud Agent му е потребно минимум {{minimum}} за да ги користи сите модели; бесплатните модели и моделите со сопствен клуч остануваат достапни.",
       "limitedAccessModelBlocked": "Избраниот модел бара кредити. Избери бесплатен или BYOK модел за да започнеш.",
-      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш."
+      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш.",
+      "startStackedSession": "Започни наслоена сесија",
+      "startStackedSessionSubtitle": "Наслој врз {{branch}} во {{repository}}",
+      "stackedOn": "Наслоено врз",
+      "stackedPreflightError": "Не успеа проверката на работниот простор врз кој наслојуваш.",
+      "stackedPreflightLoading": "Се проверува работниот простор врз кој наслојуваш…",
+      "stackedPreflightUnpushed": "Прво направи push на {{branch}}; новата сесија започнува од таа гранка.",
+      "stackedRepositoryAccessibility": "Репозиториумот е заклучен на наслоениот работен простор: {{repository}}",
+      "stackedRepositoryLocked": "Поставено од работниот простор врз кој наслојуваш",
+      "removeStackedWorkspace": "Отстрани го наслоениот работен простор"
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",

@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Ókeypis líkön tiltæk",
       "eligibilityLimitedDescription": "Inneignin þín er {{balance}}. Cloud Agent þarf að minnsta kosti {{minimum}} til að nota öll líkön; ókeypis líkön og BYOK-líkön (með eigin lykli) eru áfram tiltæk.",
       "limitedAccessModelBlocked": "Valda líkanið þarf inneign. Veldu ókeypis líkan eða BYOK-líkan til að byrja.",
-      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja."
+      "limitedAccessPinnedModelBlocked": "Þessi umboðsmaður notar greitt líkan. Veldu ókeypis líkan eða BYOK-líkan eða annan umboðsmann til að byrja.",
+      "startStackedSession": "Byrja staflaða lotu",
+      "startStackedSessionSubtitle": "Stafla ofan á {{branch}} í {{repository}}",
+      "stackedOn": "Staflað ofan á",
+      "stackedPreflightError": "Ekki tókst að athuga vinnusvæðið sem þú staflar ofan á.",
+      "stackedPreflightLoading": "Athuga vinnusvæðið sem þú staflar ofan á…",
+      "stackedPreflightUnpushed": "Ýttu greininni {{branch}} fyrst; nýja lotan hefst frá þeirri grein.",
+      "stackedRepositoryAccessibility": "Geymslan er læst við staflaða vinnusvæðið: {{repository}}",
+      "stackedRepositoryLocked": "Stillt af vinnusvæðinu sem þú staflar ofan á",
+      "removeStackedWorkspace": "Fjarlægja staflað vinnusvæði"
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",

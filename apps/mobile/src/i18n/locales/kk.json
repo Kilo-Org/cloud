@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Тегін модельдер қолжетімді",
       "eligibilityLimitedDescription": "Сіздің балансыңыз — {{balance}}. Барлық модельдерді пайдалану үшін Cloud Agent-ке кемінде {{minimum}} қажет; тегін және өз кілтіңізді пайдаланатын модельдер қолжетімді болып қалады.",
       "limitedAccessModelBlocked": "Таңдалған модельге кредит қажет. Бастау үшін тегін немесе BYOK моделін таңдаңыз.",
-      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз."
+      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз.",
+      "startStackedSession": "Стектелген сессияны бастау",
+      "startStackedSessionSubtitle": "{{repository}} ішінде {{branch}} тармағына стектеу",
+      "stackedOn": "Стектелген",
+      "stackedPreflightError": "Стектейтін жұмыс кеңістігін тексеру мүмкін болмады.",
+      "stackedPreflightLoading": "Стектейтін жұмыс кеңістігі тексерілуде…",
+      "stackedPreflightUnpushed": "Алдымен {{branch}} тармағын push етіңіз; жаңа сессия сол тармақтан басталады.",
+      "stackedRepositoryAccessibility": "Репозиторий стектелген жұмыс кеңістігіне бекітілген: {{repository}}",
+      "stackedRepositoryLocked": "Стектейтін жұмыс кеңістігімен орнатылған",
+      "removeStackedWorkspace": "Стектелген жұмыс кеңістігін жою"
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",

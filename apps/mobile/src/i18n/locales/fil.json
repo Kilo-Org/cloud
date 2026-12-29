@@ -2452,7 +2452,16 @@
       "eligibilityLimitedTitle": "Available ang mga libreng modelo",
       "eligibilityLimitedDescription": "Ang balanse mo ay {{balance}}. Kailangan ng Cloud Agent ng hindi bababa sa {{minimum}} para magamit ang lahat ng modelo; mananatiling available ang mga libre at BYOK na modelo.",
       "limitedAccessModelBlocked": "Kailangan ng kredito ang napiling modelo. Pumili ng libre o BYOK na modelo para magsimula.",
-      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula."
+      "limitedAccessPinnedModelBlocked": "Gumagamit ang agent na ito ng modelong may bayad. Pumili ng libre o BYOK na modelo o ibang agent para magsimula.",
+      "startStackedSession": "Simulan ang naka-stack na sesyon",
+      "startStackedSessionSubtitle": "I-stack sa {{branch}} sa {{repository}}",
+      "stackedOn": "Naka-stack sa",
+      "stackedPreflightError": "Hindi masuri ang workspace na pinag-i-stackan mo.",
+      "stackedPreflightLoading": "Sinusuri ang workspace na pinag-i-stackan mo…",
+      "stackedPreflightUnpushed": "I-push muna ang {{branch}}; magsisimula ang bagong sesyon mula sa branch na iyon.",
+      "stackedRepositoryAccessibility": "Naka-lock ang repository sa naka-stack na workspace: {{repository}}",
+      "stackedRepositoryLocked": "Itinakda ng workspace na pinag-i-stackan mo",
+      "removeStackedWorkspace": "Alisin ang naka-stack na workspace"
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",

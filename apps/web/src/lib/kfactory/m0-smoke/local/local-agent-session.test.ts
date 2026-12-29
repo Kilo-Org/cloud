@@ -52,4 +52,30 @@ describe('createBoundedOutputSpool', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('redacts border tokens ending at chunk boundaries without splitting them', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'kfactory-agent-spool-border-'));
+    const logPath = path.join(dir, 'agent.log');
+    const token = 'abca';
+    try {
+      const spool = createBoundedOutputSpool({
+        logPath,
+        token,
+        sessionRoot: '/tmp/kfactory-m0-local-session',
+        workspace: '/tmp/kfactory-m0-local-session/workspace',
+      });
+      const complete = spool.push('xxabca');
+      const splitAcross = spool.push('yyabc') + spool.push('a tail');
+      const finalLive = spool.finish();
+      const all = complete + splitAcross + finalLive;
+      expect(all).not.toContain(token);
+      expect(all).toContain('[redacted-token]');
+      const log = readFileSync(logPath, 'utf8');
+      expect(log).not.toContain(token);
+      expect(log).toContain('xx[redacted-token]');
+      expect(log).toContain('yy[redacted-token] tail');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -171,9 +171,12 @@ export function createBoundedOutputSpool(options: {
   return {
     push(chunk: string): string {
       const combined = carry + chunk;
-      const hold = partialTokenSuffixLength(combined);
-      const emitPart = combined.slice(0, combined.length - hold);
-      carry = combined.slice(combined.length - hold);
+      const redactedComplete = keepLength
+        ? combined.split(options.token).join('[redacted-token]')
+        : combined;
+      const hold = partialTokenSuffixLength(redactedComplete);
+      const emitPart = redactedComplete.slice(0, redactedComplete.length - hold);
+      carry = redactedComplete.slice(redactedComplete.length - hold);
       return emit(emitPart);
     },
     finish(): string {

@@ -127,7 +127,6 @@ const kiloInstallCommand = [
 const mergeGate = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
 const verifierGate = `\${{ !cancelled() && ${mergeGate} }}`;
 const forkCondition = 'github.event.pull_request.head.repo.id != github.event.repository.id';
-const changeGate = "needs.catalog-detect.outputs.catalog == 'true'";
 const prepareChangeGate = "needs.catalog-detect.outputs.catalog == 'true'";
 const mergeChangeGate = "needs.catalog-prepare.outputs.catalog == 'true'";
 // The PR job detects changes itself (no second hop); its steps gate on these
@@ -152,6 +151,8 @@ const prRunnerExpression =
 // set so a hand-edited skill re-runs the pipeline.
 const catalogPathFragments = [
   /apps\/web\/src\//,
+  /server-only-shim/,
+  /tsconfig\\?\.scripts\\?\.json/,
   /services\/kilo-mcp\//,
   /kilo-mcp\/SKILL|\.kilo\/skills\//,
   /kilo-mcp-catalog\\?\.yml/,
@@ -472,6 +473,11 @@ function resolveSpecifier(specifier, fromFile, byName) {
     );
     return found ?? (existsSync(base) ? base : null);
   }
+  // apps/web/tsconfig.scripts.json maps the side-effect import 'server-only'
+  // to a no-op shim for Node/tsx script runs.
+  if (specifier === 'server-only') {
+    return join(repoRoot, 'apps', 'web', 'src', 'scripts', 'lib', 'server-only-shim.ts');
+  }
   const [scope, name] = specifier.split('/');
   if (!scope?.startsWith('@') || !name) return null;
   const dir = byName.get(`${scope}/${name}`);
@@ -494,7 +500,7 @@ function catalogSourceClosure() {
     if (seen.has(key)) return;
     seen.set(key, file);
     const source = readFileSync(file, 'utf8');
-    for (const match of source.matchAll(/(?:from|import\()\s*['"]([^'"]+)['"]/g)) {
+    for (const match of source.matchAll(/(?:from|import\s*\(|import)\s*['"]([^'"]+)['"]/g)) {
       const target = resolveSpecifier(match[1], file, byName);
       if (target && existsSync(target) && statSync(target).isFile()) visit(target);
     }
@@ -715,6 +721,26 @@ function validate(workflow) {
     assert.match(gate.run ?? '', fragment, `change-detection step must recognise ${fragment}`);
   }
   const prDetect = findStep(pr, step => step.id === 'catalog_changes', 'PR change-detection step');
+  assert.equal(
+    prDetect.env?.BASE_SHA,
+    '${{ github.event.pull_request.base.sha }}',
+    `${prJobName}: PR detection receives the event base SHA`
+  );
+  assert.equal(
+    prDetect.env?.PR_HEAD_SHA,
+    '${{ github.event.pull_request.head.sha }}',
+    `${prJobName}: PR detection receives the PR head SHA`
+  );
+  assert.match(
+    prDetect.run ?? '',
+    /git rev-parse --verify HEAD\^2/,
+    `${prJobName}: HEAD^1 is trusted only after verifying HEAD^2`
+  );
+  assert.match(
+    prDetect.run ?? '',
+    /PR_HEAD_SHA/,
+    `${prJobName}: HEAD^2 must equal the PR head SHA`
+  );
   const release = pr.steps.findIndex(step => step === prDetect);
   assert.ok(release >= 0, `${prJobName}: the detection step must exist`);
   assert.deepEqual(
@@ -1237,7 +1263,7 @@ function uncoveredCatalogInputs(workflow) {
   const uncovered = new Set();
   for (const file of catalogSourceFiles()) {
     const source = readFileSync(file, 'utf8');
-    for (const match of source.matchAll(/(?:from|import\()\s*['"]([^'"]+)['"]/g)) {
+    for (const match of source.matchAll(/(?:from|import\s*\(|import)\s*['"]([^'"]+)['"]/g)) {
       const target = resolveSpecifier(match[1], file, byName);
       if (!target) continue;
       const path = relative(repoRoot, target);
@@ -1385,7 +1411,17 @@ test('narrowed detection covers every apps/web file the catalog source closure r
     file => file.startsWith('apps/web/src/') && !/\.(?:test|spec)\.(?:ts|tsx)$/.test(file)
   );
   assert.ok(webClosure.length > 0, 'the catalog source closure must reach apps/web sources');
+  assert.ok(
+    webClosure.includes('apps/web/src/scripts/lib/server-only-shim.ts'),
+    'the closure must follow the side-effect server-only import to its shim'
+  );
   for (const { label, pattern } of patterns) {
+    for (const required of [
+      'apps/web/src/scripts/lib/server-only-shim.ts',
+      'apps/web/tsconfig.scripts.json',
+    ]) {
+      assert.equal(pattern.test(required), true, `${label}: must cover ${required}`);
+    }
     const uncovered = webClosure.filter(file => !pattern.test(file));
     assert.deepEqual(
       uncovered,
@@ -1436,7 +1472,7 @@ for (const [name, defect] of [
     workflow =>
       addStep(workflow, prJobName, {
         id: 'kilo_cli_version',
-        if: changeGate,
+        if: prChangeGate,
         run: kiloInstallCommand,
       }),
   ],
@@ -1479,11 +1515,11 @@ for (const [name, defect] of [
   ],
   [
     'embed script referenced from a PR step',
-    workflow => addStep(workflow, prJobName, { run: embedCommand }),
+    workflow => addStep(workflow, prJobName, { if: prChangeGate, run: embedCommand }),
   ],
   [
     'Vectorize referenced from a PR step',
-    workflow => addStep(workflow, prJobName, { run: 'echo VECTORIZE' }),
+    workflow => addStep(workflow, prJobName, { if: prChangeGate, run: 'echo VECTORIZE' }),
   ],
   ['merge job ungated', workflow => (workflow.jobs[mergeJobName].if = undefined)],
   [
@@ -1517,7 +1553,7 @@ for (const [name, defect] of [
     'failed dump still feeds skill generation',
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.run === skillCommand);
-      step.if = changeGate;
+      step.if = prChangeGate;
     },
   ],
   [
@@ -1559,7 +1595,7 @@ for (const [name, defect] of [
     'PR job leaks its token to code',
     workflow =>
       addStep(workflow, prJobName, {
-        if: changeGate,
+        if: prChangeGate,
         env: { GH_TOKEN: '${{ github.token }}' },
         run: 'true',
       }),
@@ -1696,7 +1732,7 @@ for (const [name, defect] of [
     workflow =>
       addStep(workflow, prJobName, {
         name: 'Install root dependencies',
-        if: changeGate,
+        if: prChangeGate,
         run: 'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts',
       }),
   ],
@@ -1778,6 +1814,25 @@ for (const [name, defect] of [
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^apps/web/src/(routers|lib|types|data)/', '^apps/web/src/');
+    },
+  ],
+  [
+    'PR detection blindly trusts HEAD^1',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
+      step.run = step.run.replaceAll('git rev-parse --verify HEAD^2', 'false');
+    },
+  ],
+  [
+    'server-only shim and scripts tsconfig dropped from detection',
+    workflow => {
+      for (const job of [detectJobName, prJobName]) {
+        const step = workflow.jobs[job].steps.find(item => item.id === 'catalog_changes');
+        step.run = step.run.replace(
+          '|^apps/web/src/scripts/lib/server-only-shim\\.ts$|^apps/web/tsconfig\\.scripts\\.json$',
+          ''
+        );
+      }
     },
   ],
   [
@@ -2285,7 +2340,7 @@ test('change detection finds a catalog path in a change too large for one pipe b
  * `tooling` outputs. The PR step diffs HEAD against HEAD^1, the exact merge
  * base of a pull-request merge commit.
  */
-function detectPrCatalog(change) {
+function detectPrCatalog(change, { prHeadRef = 'HEAD' } = {}) {
   const step = readWorkflow().jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
   const repo = mkdtempSync(join(tmpdir(), 'catalog-detect-pr-'));
   const env = {
@@ -2302,15 +2357,25 @@ function detectPrCatalog(change) {
     writeFileSync(join(repo, 'docs/note.md'), 'one\n');
     git('add', '-A');
     git('commit', '-q', '-m', 'base');
-    change({ repo });
-    git('add', '-A');
-    git('commit', '-q', '-m', 'head');
+    const base = git('rev-parse', 'HEAD');
+    change({ repo, git, base });
+    if (git('status', '--porcelain')) {
+      git('add', '-A');
+      git('commit', '-q', '-m', 'head');
+    }
+    const head = git('rev-parse', prHeadRef);
     const output = join(repo, 'github-output');
     writeFileSync(output, '');
     execFileSync('bash', ['-c', step.run], {
       cwd: repo,
       encoding: 'utf8',
-      env: { ...env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_OUTPUT: output },
+      env: {
+        ...env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        BASE_SHA: base,
+        PR_HEAD_SHA: head,
+        GITHUB_OUTPUT: output,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const raw = readFileSync(output, 'utf8');
@@ -2377,6 +2442,35 @@ for (const [name, change, expected] of [
     assert.deepEqual(detectPrCatalog(change), expected);
   });
 }
+
+test('PR change detection diffs the event base for a non-merge multi-commit PR', () => {
+  const result = detectPrCatalog(({ repo, git }) => {
+    mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
+    writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'router');
+    writeFileSync(join(repo, 'docs/note.md'), 'two\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'unrelated');
+  });
+  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+});
+
+test('PR change detection trusts HEAD^1 only when HEAD^2 is the PR head', () => {
+  const result = detectPrCatalog(
+    ({ repo, git, base }) => {
+      git('checkout', '-q', '-b', 'feature');
+      mkdirSync(join(repo, 'apps/web/src/routers'), { recursive: true });
+      writeFileSync(join(repo, 'apps/web/src/routers/user-router.ts'), 'export {};\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'router');
+      git('checkout', '-q', '--detach', base);
+      git('merge', '-q', '--no-ff', '-m', 'merge', 'feature');
+    },
+    { prHeadRef: 'feature' }
+  );
+  assert.deepEqual(result, { catalog: 'true', tooling: 'false' });
+});
 
 test('change detection runs the catalog work when the changed paths cannot be listed', () => {
   assert.equal(

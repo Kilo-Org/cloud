@@ -50,6 +50,8 @@ test('single closing query covers each exact position including the gap', () => 
   const f = fixture();
   const compareWindow = () => compare(f, [tip, gap], workflow, [run]);
   assert.deepEqual(compareWindow(), { matches: 1, gaps: 1, cancelled: 1, activeChanges: 0 });
+  f.repository.c0.oid = gap;
+  assert.throws(compareWindow, /inaccessible-commit/);
   const query = closingQuery(positions);
   for (const sha of positions) assert.ok(query.includes(sha));
   assert.throws(() => closingQuery([...positions, gap]), /invalid-commit/);

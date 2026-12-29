@@ -108,6 +108,10 @@
     {
       "name": "http-status-408",
       "specifier": "./tools/oxlint/http-status-408/index.ts"
+    },
+    {
+      "name": "test-hygiene",
+      "specifier": "./tools/oxlint/test-hygiene/index.ts"
     }
   ],
   "options": {
@@ -1043,7 +1047,9 @@
         "@typescript-eslint/no-unsafe-call": "off",
         "@typescript-eslint/no-unsafe-member-access": "off",
         "@typescript-eslint/no-unsafe-return": "off",
-        "@typescript-eslint/unbound-method": "off"
+        "@typescript-eslint/unbound-method": "off",
+        "test-hygiene/no-empty-test": "error",
+        "test-hygiene/no-tautological-expect": "error"
       }
     },
     {

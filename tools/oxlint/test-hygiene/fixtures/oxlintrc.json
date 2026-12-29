@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "test-hygiene", "specifier": "../index.ts" }],
+  "rules": {
+    "test-hygiene/no-empty-test": "error",
+    "test-hygiene/no-tautological-expect": "error"
+  }
+}

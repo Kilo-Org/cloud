@@ -58,16 +58,47 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: node services/cloud-agent-next/scripts/runtime-manual-admission.mjs
+      # Resolve the exact runtime-input commit from full blobless source history. Resolver code
+      # comes from trusted main above; the source checkout only supplies git objects.
+      - name: Checkout runtime source history
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
+          path: source
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            services/cloud-agent-next/scripts
+          persist-credentials: false
+      - name: Resolve runtime source SHA
+        id: runtime_source
+        env:
+          SOURCE_SHA: ${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          sha=$(node services/cloud-agent-next/scripts/resolve-runtime-source-sha.mjs --repo source "$SOURCE_SHA")
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Restore published runtime marker
+        id: published_marker
+        continue-on-error: true
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
+          lookup-only: true
       # The catalog at the source SHA owns enablement: only downloaded targets need a release.
-      # It also compares runtime inputs against the last published main SHA: no runtime input
-      # change skips publication entirely (zero STS mint), while a change or any unprovable
-      # comparison fails closed to a full publication.
+      # An exact published marker, or a last published run matching the resolved runtime source
+      # SHA, skips publication (zero STS mint); anything else fails closed to a full publication.
       - name: Check catalog and runtime input changes
         id: catalog
         if: github.event_name == 'workflow_run'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_SHA: ${{ steps.admit.outputs.source_sha }}
+          RESOLVED_SHA: ${{ steps.runtime_source.outputs.sha }}
+          PUBLISHED_CACHE_HIT: ${{ steps.published_marker.outputs.cache-hit }}
         run: node services/cloud-agent-next/scripts/runtime-publication-need.mjs
 
   # Publication mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-runtime) and
@@ -194,6 +225,20 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUD_AGENT_RUNTIME_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
         run: pnpm runtime:publish --bucket "$RUNTIME_R2_BUCKET" --source-sha "$SOURCE_SHA"
+      - name: Write runtime publication marker
+        env:
+          RUNTIME_SOURCE_SHA: ${{ steps.runtime_source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          marker_dir="$RUNNER_TEMP/cloud-agent-runtime-published"
+          mkdir -p "$marker_dir"
+          printf '1' > "$marker_dir/$RUNTIME_SOURCE_SHA"
+      - name: Save runtime publication marker
+        continue-on-error: true
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}
+          key: cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}
       # Also after a failed or cancelled publication, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
       - name: Revoke the deploy token

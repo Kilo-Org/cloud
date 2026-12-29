@@ -95,6 +95,59 @@ test('CLI resolves a runtime source SHA and rejects malformed requests', t => {
   assert.match(bad.stderr, /exact 40-hex commit SHA/);
 });
 
+test('resolves runtime input paths from a repository subdirectory', t => {
+  const repo = makeRepo(t);
+  const runtime = commitFile(
+    repo,
+    'services/cloud-agent-next/wrapper/src/entry.ts',
+    'export const version = 1;\n',
+    'runtime'
+  );
+  const docs = commitFile(repo, 'README.md', 'docs\n', 'docs');
+  const subdir = join(repo, 'services/cloud-agent-next/scripts');
+  mkdirSync(subdir, { recursive: true });
+  assert.equal(resolveRuntimeSourceSha({ repo: subdir, sourceSha: docs }), runtime);
+  const cli = spawnSync(process.execPath, [resolverScript, '--repo', subdir, docs], {
+    encoding: 'utf8',
+  });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout.trim(), runtime);
+});
+
+test('resolves a rename out of runtime inputs to the rename commit', t => {
+  const repo = makeRepo(t);
+  const before = commitFile(
+    repo,
+    'services/cloud-agent-next/wrapper/src/helper.ts',
+    'export const helper = 1;\n',
+    'runtime helper'
+  );
+  mkdirSync(join(repo, 'apps/web/src'), { recursive: true });
+  execFileSync('git', [
+    '-C',
+    repo,
+    'mv',
+    'services/cloud-agent-next/wrapper/src/helper.ts',
+    'apps/web/src/helper.ts',
+  ]);
+  execFileSync('git', ['-C', repo, 'commit', '-q', '-m', 'move helper out of runtime']);
+  const rename = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  assert.notEqual(rename, before);
+  assert.equal(resolveRuntimeSourceSha({ repo, sourceSha: rename }), rename);
+});
+
+test('resolves a revert commit as the newest runtime source commit', t => {
+  const repo = makeRepo(t);
+  const path = 'services/cloud-agent-next/wrapper/src/helper.ts';
+  commitFile(repo, path, 'export const helper = 1;\n', 'helper v1');
+  const changed = commitFile(repo, path, 'export const helper = 2;\n', 'helper v2');
+  const reverted = commitFile(repo, path, 'export const helper = 1;\n', 'revert helper');
+  assert.notEqual(reverted, changed);
+  assert.equal(resolveRuntimeSourceSha({ repo, sourceSha: reverted }), reverted);
+});
+
 test('fails closed when history is shallow or has no runtime input commit', t => {
   const origin = makeRepo(t);
   commitFile(origin, 'README.md', 'docs\n', 'non runtime only');

@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import {
   main,
   prepareRuntimeDeployment,
+  resolveRuntimeSourceShaForDeploy,
   RUNTIME_HANDOFF_WAIT_MS,
   waitForRuntimeHandoff,
   waitForRuntimePublication,
@@ -83,6 +84,96 @@ const config = () =>
       },
     ],
   });
+describe('runtime source SHA for manual invocations', () => {
+  it('prefers an explicit RUNTIME_SOURCE_SHA', () => {
+    vi.stubEnv('RUNTIME_SOURCE_SHA', 'e'.repeat(40));
+    expect(resolveRuntimeSourceShaForDeploy('d'.repeat(40), '/nonexistent')).toBe('e'.repeat(40));
+  });
+
+  it('auto-resolves the runtime source SHA from git history when unset', async () => {
+    const f = await checkout(config(), 'FROM debian:trixie-slim\n');
+    vi.stubEnv('RUNTIME_SOURCE_SHA', '');
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', f.root, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error('git failed');
+      return result.stdout.trim();
+    };
+    await fs.mkdir(path.join(f.root, 'services/cloud-agent-next/scripts'), { recursive: true });
+    await fs.writeFile(
+      path.join(f.root, 'services/cloud-agent-next/scripts/probe.ts'),
+      'export const probe = 1;\n'
+    );
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'runtime input'
+    );
+    const runtimeSha = git('rev-parse', 'HEAD');
+    await fs.writeFile(path.join(f.root, 'README.md'), 'docs\n');
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'docs'
+    );
+    const head = git('rev-parse', 'HEAD');
+    expect(resolveRuntimeSourceShaForDeploy(head, f.root)).toBe(runtimeSha);
+  });
+
+  it('falls back to the source SHA when git history is unavailable', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-source-no-git-'));
+    temporary.push(root);
+    vi.stubEnv('RUNTIME_SOURCE_SHA', '');
+    const source = 'd'.repeat(40);
+    expect(resolveRuntimeSourceShaForDeploy(source, root)).toBe(source);
+  });
+
+  it('falls back to the source SHA from a shallow checkout', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-source-shallow-'));
+    temporary.push(root);
+    const origin = path.join(root, 'origin');
+    await fs.mkdir(origin);
+    const run = (cwd: string, ...args: string[]) => {
+      const result = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error('git failed');
+      return result.stdout.trim();
+    };
+    run(origin, 'init', '-q');
+    await fs.writeFile(path.join(origin, 'README.md'), 'docs\n');
+    run(origin, 'add', '-A');
+    run(
+      origin,
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'init'
+    );
+    const clone = path.join(root, 'clone');
+    const cloned = spawnSync('git', ['clone', '-q', '--depth=1', `file://${origin}`, clone], {
+      encoding: 'utf8',
+    });
+    if (cloned.status !== 0) throw new Error('git clone failed');
+    const head = run(clone, 'rev-parse', 'HEAD');
+    vi.stubEnv('RUNTIME_SOURCE_SHA', '');
+    expect(resolveRuntimeSourceShaForDeploy(head, clone)).toBe(head);
+  });
+});
+
 for (const recipe of [undefined, 'FROM debian:trixie-slim\nCOPY undeclared /tmp/file\n'])
   it(`rejects ${recipe === undefined ? 'missing' : 'undeclared'} base inputs before publication lookup`, async () => {
     const f = await checkout(config(), recipe);

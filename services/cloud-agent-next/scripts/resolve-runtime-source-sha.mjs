@@ -28,24 +28,29 @@ function runGit(repo, args, message) {
 export function resolveRuntimeSourceSha({ repo = process.cwd(), sourceSha, git = runGit }) {
   if (!shaPattern.test(sourceSha ?? ''))
     throw new Error('Runtime source resolution requires an exact 40-hex commit SHA');
-  const shallow = git(repo, ['rev-parse', '--is-shallow-repository'], 'Could not read git history');
+  const top = git(
+    repo,
+    ['rev-parse', '--show-toplevel'],
+    'Could not read git repository root'
+  ).trim();
+  const shallow = git(top, ['rev-parse', '--is-shallow-repository'], 'Could not read git history');
   if (shallow.trim() !== 'false')
     throw new Error('Runtime source resolution requires complete git history (not shallow)');
   const resolved = git(
-    repo,
+    top,
     ['rev-parse', '--verify', `${sourceSha}^{commit}`],
     'Runtime source commit is unavailable in this checkout'
   ).trim();
   if (resolved !== sourceSha)
     throw new Error('Runtime source resolution requires the exact commit object');
   const candidate = git(
-    repo,
+    top,
     ['log', '-1', '--format=%H', '--full-history', sourceSha, '--', ...RUNTIME_INPUT_PATHS],
     'Could not read runtime input history'
   ).trim();
   if (!shaPattern.test(candidate))
     throw new Error('No runtime input commit exists in the history of ' + sourceSha);
-  assertRuntimeSourceCandidate({ repo, sourceSha, runtimeSourceSha: candidate });
+  assertRuntimeSourceCandidate({ repo: top, sourceSha, runtimeSourceSha: candidate });
   return candidate;
 }
 
@@ -57,9 +62,15 @@ export function assertRuntimeSourceCandidate({
 }) {
   if (!shaPattern.test(runtimeSourceSha ?? ''))
     throw new Error('Runtime source candidate must be an exact 40-hex commit SHA');
+  const root = spawnSync('git', ['-C', repo, 'rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (root.error || root.status !== 0) throw gitFailure('Could not read git repository root', root);
+  const top = root.stdout.trim();
   const ancestor = spawnSync(
     'git',
-    ['-C', repo, 'merge-base', '--is-ancestor', runtimeSourceSha, sourceSha],
+    ['-C', top, 'merge-base', '--is-ancestor', runtimeSourceSha, sourceSha],
     { encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] }
   );
   if (ancestor.error || ancestor.status !== 0)
@@ -71,7 +82,7 @@ export function assertRuntimeSourceCandidate({
     'git',
     [
       '-C',
-      repo,
+      top,
       'diff',
       '--quiet',
       '--no-renames',

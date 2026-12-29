@@ -1,13 +1,12 @@
 import fs from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { isRuntimeInputPath } from './runtime-input-paths.mjs';
 
 const shaPattern = /^[a-f0-9]{40}$/;
 const catalogPath = 'services/cloud-agent-next/runtime-targets.json';
 const publicationWorkflowPath = 'cloud-agent-runtime-publish.yml';
 const publicationTitlePrefix = 'Publish Cloud Agent runtime ';
-const runsPageSize = 20;
-const compareFileCap = 300;
+const runsPageSize = 100;
+const maxRunPages = 5;
 
 export function catalogNeedsPublication(catalog) {
   if (
@@ -30,43 +29,26 @@ export function catalogNeedsPublication(catalog) {
 }
 
 /**
- * Automatic publication is needed only when a runtime input changed since the
- * last published main SHA. Missing, unreadable, diverged, or truncated history
- * fails closed to a full publication.
+ * Publication is needed unless the resolved runtime-source commit already has a
+ * published runtime: an exact Actions cache marker proves it in O(1), otherwise
+ * the last published run's SHA must equal the resolved runtime-source SHA. A
+ * revert commit is a new runtime-source commit even when its tree matches an
+ * older published SHA, so it must publish its own handoff.
  */
-export function publicationNeeded({ sourceSha, previousSha, files }) {
-  if (!shaPattern.test(sourceSha)) throw new Error('Publication check requires an exact SHA');
-  if (!previousSha || !shaPattern.test(previousSha)) return true;
-  if (!Array.isArray(files)) return true;
-  return files.some(isRuntimeInputPath);
+export function publicationNeeded({ resolvedSha, lastPublishedSha, cacheHit = false } = {}) {
+  if (!shaPattern.test(resolvedSha ?? ''))
+    throw new Error('Publication check requires an exact resolved runtime SHA');
+  if (cacheHit === true || cacheHit === 'true') return false;
+  return lastPublishedSha !== resolvedSha;
 }
 
-/** The published source SHA a publication run named: the run title carries it. */
-export function publishedShaFromRun(run) {
+function publishedShaFromRun(run) {
   const title = typeof run?.display_title === 'string' ? run.display_title : '';
   if (title.startsWith(publicationTitlePrefix)) {
     const sha = title.slice(publicationTitlePrefix.length).trim();
     if (shaPattern.test(sha)) return sha;
   }
   return run?.event === 'workflow_run' && shaPattern.test(run.head_sha ?? '') ? run.head_sha : null;
-}
-
-/**
- * Newest-first runs with their jobs; the first run whose `publish-sts` job
- * succeeded is the last published main SHA. Runs whose jobs were skipped
- * published nothing.
- */
-export function selectLastPublishedSha(runsWithJobs) {
-  for (const { run, jobs } of runsWithJobs) {
-    const published = (jobs ?? []).some(
-      job => job.name === 'publish-sts' && job.conclusion === 'success'
-    );
-    if (published) {
-      const sha = publishedShaFromRun(run);
-      if (sha) return sha;
-    }
-  }
-  return null;
 }
 
 async function githubJson(url, token, request) {
@@ -82,53 +64,36 @@ async function githubJson(url, token, request) {
   return response.json();
 }
 
-/** The newest main SHA with a successful publisher job, or null when none is readable. */
+/**
+ * The newest main SHA with a successful publisher job. Reads up to 5 pages of
+ * 100 successful workflow runs; a run whose `publish-sts` job was skipped
+ * published nothing.
+ */
 export async function readLastPublishedSha(token, request = fetch) {
-  const runs = await githubJson(
-    `https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/${publicationWorkflowPath}/runs?branch=main&status=success&per_page=${runsPageSize}`,
-    token,
-    request
-  );
-  const runsWithJobs = [];
-  for (const run of runs.workflow_runs ?? []) {
-    const jobs = await githubJson(
-      `https://api.github.com/repos/Kilo-Org/cloud/actions/runs/${run.id}/jobs?per_page=100`,
+  for (let page = 1; page <= maxRunPages; page++) {
+    const runs = await githubJson(
+      `https://api.github.com/repos/Kilo-Org/cloud/actions/workflows/${publicationWorkflowPath}/runs?branch=main&status=success&per_page=${runsPageSize}&page=${page}`,
       token,
       request
     );
-    runsWithJobs.push({ run, jobs: jobs.jobs ?? [] });
-    const selected = selectLastPublishedSha(runsWithJobs);
-    if (selected) return selected;
+    const workflowRuns = Array.isArray(runs.workflow_runs) ? runs.workflow_runs : [];
+    for (const run of workflowRuns) {
+      const jobs = await githubJson(
+        `https://api.github.com/repos/Kilo-Org/cloud/actions/runs/${run.id}/jobs?per_page=100`,
+        token,
+        request
+      );
+      const published = (jobs.jobs ?? []).some(
+        job => job.name === 'publish-sts' && job.conclusion === 'success'
+      );
+      if (published) {
+        const sha = publishedShaFromRun(run);
+        if (sha) return sha;
+      }
+    }
+    if (workflowRuns.length < runsPageSize) break;
   }
   return null;
-}
-
-/**
- * Files changed between the last published SHA and the source SHA, or null when
- * the diff cannot be trusted (diverged history, the compare file cap, or a
- * malformed response). Callers fail closed to a full publication on null.
- */
-export async function readRuntimeDiffFiles(previousSha, sourceSha, token, request = fetch) {
-  const compare = await githubJson(
-    `https://api.github.com/repos/Kilo-Org/cloud/compare/${previousSha}...${sourceSha}`,
-    token,
-    request
-  );
-  if (compare.status === 'identical') return [];
-  if (compare.status !== 'ahead') return null;
-  if (!Array.isArray(compare.files) || compare.files.length >= compareFileCap) return null;
-  const files = [];
-  for (const file of compare.files) {
-    if (typeof file?.filename !== 'string') return null;
-    files.push(file.filename);
-    // A rename out of a runtime input path lists the old path only in previous_filename; the
-    // resolver uses --no-renames and selects that commit, so admission must treat it as a change.
-    if (Object.hasOwn(file, 'previous_filename')) {
-      if (typeof file.previous_filename !== 'string') return null;
-      files.push(file.previous_filename);
-    }
-  }
-  return files;
 }
 
 /** Read the runtime target catalog exactly as committed at the source SHA. */
@@ -154,15 +119,17 @@ async function main() {
   const token = process.env.GITHUB_TOKEN;
   const catalog = await readSourceCatalog(sourceSha, token);
   catalogNeedsPublication(catalog);
-  // Any failure to prove the runtime inputs are unchanged falls back to the full publication;
-  // only the catalog checks above may fail admission.
+  // Any failure to prove the resolved runtime source is already published falls back to a full
+  // publication; only the catalog checks above may fail admission.
   let needed = true;
   try {
-    const previousSha = await readLastPublishedSha(token);
-    if (previousSha) {
-      const files =
-        previousSha === sourceSha ? [] : await readRuntimeDiffFiles(previousSha, sourceSha, token);
-      needed = publicationNeeded({ sourceSha, previousSha, files });
+    const resolvedSha = process.env.RESOLVED_SHA ?? '';
+    const cacheHit = process.env.PUBLISHED_CACHE_HIT === 'true';
+    if (cacheHit) {
+      needed = publicationNeeded({ resolvedSha, lastPublishedSha: null, cacheHit: true });
+    } else {
+      const lastPublishedSha = await readLastPublishedSha(token);
+      needed = publicationNeeded({ resolvedSha, lastPublishedSha, cacheHit: false });
     }
   } catch {
     needed = true;

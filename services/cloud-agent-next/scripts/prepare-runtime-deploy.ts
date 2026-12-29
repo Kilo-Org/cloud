@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,6 +174,42 @@ async function writeDeploymentConfig(packageRoot: string, environment: string, c
         '\n'
     );
 }
+/**
+ * Resolve the runtime-source SHA for a deploy. Workflows pass RUNTIME_SOURCE_SHA explicitly; a
+ * manual CLI invocation resolves it from git history and falls back to sourceSha only when git
+ * history is unavailable (for example a shallow checkout).
+ */
+export function resolveRuntimeSourceShaForDeploy(sourceSha: string, packageRoot: string): string {
+  const configured = process.env.RUNTIME_SOURCE_SHA;
+  if (configured)
+    return z
+      .string()
+      .regex(/^[a-f0-9]{40}$/)
+      .parse(configured);
+  const resolver = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    'resolve-runtime-source-sha.mjs'
+  );
+  const result = spawnSync(process.execPath, [resolver, '--repo', packageRoot, sourceSha], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.status === 0) {
+    const resolved = result.stdout.trim();
+    if (/^[a-f0-9]{40}$/.test(resolved)) return resolved;
+    throw new Error('Runtime source resolver returned an invalid SHA');
+  }
+  const stderr = result.stderr ?? '';
+  if (
+    result.error ||
+    /complete git history|Could not read git history|Could not read runtime input history|Could not read git repository root|Runtime source commit is unavailable|No runtime input commit exists|not a git repository/i.test(
+      stderr
+    )
+  )
+    return sourceSha;
+  throw new Error(stderr.trim() || 'Runtime source resolution failed');
+}
+
 export async function main(
   argv = process.argv.slice(2),
   packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -181,11 +218,8 @@ export async function main(
   z.string()
     .regex(/^[a-f0-9]{40}$/)
     .parse(sourceSha);
-  const runtimeSourceSha = z
-    .string()
-    .regex(/^[a-f0-9]{40}$/)
-    .parse(process.env.RUNTIME_SOURCE_SHA || sourceSha);
   verifyRuntimeSourceCheckout(sourceSha, packageRoot);
+  const runtimeSourceSha = resolveRuntimeSourceShaForDeploy(sourceSha, packageRoot);
   const errors: ParseError[] = [];
   const raw: unknown = parseJsonc(
     await fs.readFile(path.join(packageRoot, 'wrangler.jsonc'), 'utf8'),

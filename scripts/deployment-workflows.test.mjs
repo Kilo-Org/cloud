@@ -8651,8 +8651,61 @@ test('runtime publication skips all STS work when no runtime input changed', () 
     source_sha: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
     needed: '${{ steps.catalog.outputs.needed }}',
   });
+  const sourceHistory = admit.steps.find(step => step.with?.path === 'source');
+  assert.ok(sourceHistory, 'admit checks out runtime source history');
+  assert.deepEqual(sourceHistory.with, {
+    ref: '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}',
+    path: 'source',
+    'fetch-depth': 0,
+    filter: 'blob:none',
+    'sparse-checkout': 'services/cloud-agent-next/scripts\n',
+    'persist-credentials': false,
+  });
+  assert.equal(sourceHistory.env.BLACKSMITH_VM_ID, '');
+  const admitResolve = admit.steps.find(step => step.id === 'runtime_source');
+  assert.ok(admitResolve, 'admit resolves the runtime source SHA');
+  assert.equal(
+    admitResolve.env.SOURCE_SHA,
+    '${{ steps.admit.outputs.source_sha || steps.manual.outputs.source_sha }}'
+  );
+  assert.match(
+    admitResolve.run,
+    /node services\/cloud-agent-next\/scripts\/resolve-runtime-source-sha\.mjs --repo source "\$SOURCE_SHA"/
+  );
+  const markerRestore = admit.steps.find(step => step.id === 'published_marker');
+  assert.ok(markerRestore, 'admit restores the published runtime marker');
+  assert.equal(
+    markerRestore.uses,
+    'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7'
+  );
+  assert.equal(markerRestore['continue-on-error'], true);
+  assert.deepEqual(markerRestore.with, {
+    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+    'lookup-only': true,
+  });
   const catalog = admit.steps.find(step => step.id === 'catalog');
   assert.equal(catalog.run, 'node services/cloud-agent-next/scripts/runtime-publication-need.mjs');
+  assert.equal(catalog.env.RESOLVED_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.equal(catalog.env.PUBLISHED_CACHE_HIT, '${{ steps.published_marker.outputs.cache-hit }}');
+  const publishSteps = runtimePublish.jobs['publish-sts'].steps;
+  const publishIndex = publishSteps.findIndex(
+    step => step.name === 'Publish verified runtime and exact-SHA handoff'
+  );
+  const markerWrite = publishSteps.find(step => step.name === 'Write runtime publication marker');
+  const markerSave = publishSteps.find(step => step.name === 'Save runtime publication marker');
+  assert.ok(publishIndex >= 0 && markerWrite && markerSave);
+  assert.equal(markerWrite.env.RUNTIME_SOURCE_SHA, '${{ steps.runtime_source.outputs.sha }}');
+  assert.match(markerWrite.run, /printf '1'/);
+  assert.equal(markerSave.uses, 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7');
+  assert.equal(markerSave['continue-on-error'], true);
+  assert.deepEqual(markerSave.with, {
+    path: '${{ runner.temp }}/cloud-agent-runtime-published/${{ steps.runtime_source.outputs.sha }}',
+    key: 'cloud-agent-runtime-published-v1-${{ steps.runtime_source.outputs.sha }}',
+  });
+  assert.ok(publishSteps.indexOf(markerWrite) > publishIndex);
+  assert.ok(publishSteps.indexOf(markerSave) > publishSteps.indexOf(markerWrite));
+  assert.ok(publishSteps.indexOf(markerSave) < publishSteps.length - 1);
   assert.equal(runtimePublish.jobs['publish-handoff'], undefined);
   assert.deepEqual(Object.keys(runtimePublish.jobs).toSorted(), ['admit', 'publish-sts']);
   assert.equal(runtimePublish.jobs['publish-sts'].needs, 'admit');

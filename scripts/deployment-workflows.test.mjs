@@ -2966,7 +2966,9 @@ function configurationCases(file, roots, prerequisite, inputs) {
   const run = async options => {
     await withGateCheckout(fixture => {
       const replay = releaseReplay(fixture);
-      assert.ok(enabled(entry.checkout) && enabled(entry.require));
+      const dispatch = options.plan ? { ...context, inputs: { mode: 'plan' } } : context;
+      for (const step of [entry.checkout, entry.require])
+        assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), true);
       const { select, paths, 'no-baseline': policy } = entry.require.with;
       const result = replay({
         workflow: file,
@@ -2987,6 +2989,14 @@ function configurationCases(file, roots, prerequisite, inputs) {
         assert.equal(result.status, 0, result.stderr);
         assert.ok(result.summary.includes(result.head) && result.summary.includes(result.parent));
         assert.deepEqual(paths.trim().split('\n'), roots);
+        if (options.plan) {
+          for (const step of [continuation.checkout, continuation.require])
+            assert.equal(evaluateExpression(step.if.slice(3, -2), dispatch), false);
+          assert.equal(job.steps[stepIndex(job, 'Plan and report')].if, undefined);
+          const apply = job.steps[stepIndex(job, 'Apply plan')];
+          assert.equal(evaluateExpression(apply.if, dispatch), false);
+          return;
+        }
         if (!continuation) return;
         const values = { steps: { [entry.require.id]: { outputs: result.outputs } } };
         const args = { select: continuation.require.with.select };
@@ -3006,6 +3016,17 @@ function configurationCases(file, roots, prerequisite, inputs) {
       }
     });
   };
+  if (file === 'infra-apply') {
+    test('infra-apply plan proceeds on identical inputs without applying', () =>
+      run({ plan: true }));
+    test('infra-apply plan refuses changed plan code before credentials', async () => {
+      const firstCredential = job.steps.findIndex(
+        step => step.uses?.includes('/auth@') || step.id === 'sts' || step.id === 'vercel_oidc'
+      );
+      assert.ok(entry.requireIndex < firstCredential);
+      await run({ plan: true, changed: ['infra/scripts/plan-report.mjs'] });
+    });
+  }
   test(`${file} identical inputs allow outside changes and report both commits`, () => run({}));
   test(`${file} refuses changed inputs before credentials`, async () => {
     const credential = job.steps.findIndex(
@@ -3030,27 +3051,6 @@ function configurationCases(file, roots, prerequisite, inputs) {
     assert.equal(spawnSync('bash', ['-c', guard.run]).status, 1);
   });
 }
-
-test('infra-apply runs a plan without admission on an unadmitted dispatch', () => {
-  const { apply } = workflow('infra-apply').jobs;
-  const context = {
-    github: {
-      event_name: 'workflow_dispatch',
-      repository: 'Kilo-Org/cloud',
-      ref: 'refs/heads/main',
-    },
-    inputs: { mode: 'plan' },
-    vars: { CI_DEPLOY_GATE: 'enforce' },
-    steps: { deploy_gate_mode: { outputs: { gate: 'on' } } },
-    cancelled: false,
-  };
-  assert.equal(evaluateJobCondition(apply.if, context), true);
-  for (const pair of gatePairs(apply)) {
-    for (const step of [pair.checkout, pair.require])
-      assert.equal(evaluateExpression(step.if.slice(3, -2), context), false);
-  }
-  assert.equal(apply.steps[stepIndex(apply, 'Plan and report')].if, undefined);
-});
 
 configurationCases('infra-apply', infraInputs, null, { mode: 'apply' });
 configurationCases('infra-self-serve-apply', selfServeInputs, 'plan', { action: 'create' });
@@ -3507,7 +3507,11 @@ test('every privileged workflow job admits its source or has a current exemption
           assertGatePair(
             pair,
             ['infra-apply/apply', 'infra-self-serve-apply/create'].includes(key) && index === 1
-              ? { ...row, sha: '${{ steps.entry.outputs.source-sha }}' }
+              ? {
+                  ...row,
+                  sha: '${{ steps.entry.outputs.source-sha }}',
+                  extraIf: key === 'infra-apply/apply' ? " && inputs.mode == 'apply'" : '',
+                }
               : key === 'kilo-mcp-catalog/catalog-index-sts' && index === 1
                 ? { ...row, extraIf: " && steps.index_gate.outputs.needs_upsert == 'true'" }
                 : row
@@ -3731,8 +3735,8 @@ function admissionRows() {
     'infra-apply',
     'apply',
     '${{ github.sha }}',
-    'Exchange the GitHub OIDC token for a Vercel apply token',
-    " && inputs.mode == 'apply'",
+    'Authenticate to Google Cloud (GCS state)',
+    '',
   ]);
 
   rows.push(
@@ -4012,7 +4016,7 @@ test('app release re-admits before submission; privileged plans require entry ad
     steps: { deploy_gate_mode: { outputs: { gate } } },
     inputs: { mode: 'apply' },
   });
-  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), false);
+  assert.equal(evaluateExpression(applyExpr, { ...ctx('on'), inputs: { mode: 'plan' } }), true);
   assert.equal(evaluateExpression(applyExpr, ctx('on')), true);
   assert.equal(evaluateExpression(applyExpr, ctx('legacy')), false);
   assert.equal(gatePairs(workflow('infra-self-serve-apply').jobs.plan).length, 0);

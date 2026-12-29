@@ -39,6 +39,7 @@ import {
   SecretCrudRejectRequestSchema,
   SecretCrudSubmitRequestSchema,
   SecretCrudValidateCreateRequestSchema,
+  SHARED_SECRET_FOLDER_PATH,
   isMintingFolder,
   type SecretChangeRequestView,
   type SecretCrudPath,
@@ -1066,7 +1067,11 @@ async function serveSecretCrudRoutes(
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
         if (!gate.ok) return await settleFailed(settlement, refused(gate.reason));
         if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
-        const shared = await client.readFolderForCrud(prodSlug, '/shared', mutationDeadlineMs);
+        const shared = await client.readFolderForCrud(
+          prodSlug,
+          SHARED_SECRET_FOLDER_PATH,
+          mutationDeadlineMs
+        );
         if (shared.status !== 'fresh') return await settleFailed(settlement, UNAVAILABLE);
         if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
         const valueCheck = checkProductionValue(deps.policies, {
@@ -1284,7 +1289,7 @@ async function serveSecretCrudRoutes(
         if (known === null) return await release(refused('axiom_unavailable'));
         const indexedSinceMs = known.indexedSinceMs > 0 ? known.indexedSinceMs : null;
         let historical: string[] = [];
-        if (target.folder === '/shared') {
+        if (target.folder === SHARED_SECRET_FOLDER_PATH) {
           // The index only proves removed workloads' tails once it has watched a whole
           // local-tail window: before that, a workload removed earlier may be missing.
           if (now() - known.indexedSinceMs < LOCAL_DELIVERY_TAIL_WINDOW_MS) {
@@ -1304,7 +1309,9 @@ async function serveSecretCrudRoutes(
           workloads: tailWorkloads,
           // An own-folder folder has exactly one reader workload (readerWorkloads above);
           // /shared scans every workload.
-          ...(target.folder === '/shared' ? {} : { ownerWorkload: tailWorkloads[0] }),
+          ...(target.folder === SHARED_SECRET_FOLDER_PATH
+            ? {}
+            : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
           deadlineMs: mutationDeadlineMs,
         });
@@ -1325,7 +1332,12 @@ async function serveSecretCrudRoutes(
           const tails = await withDeadline(
             Promise.all(
               wave.map(workload =>
-                deps.deliveryTail(workload, target.key, tailSinceMs, target.folder !== '/shared')
+                deps.deliveryTail(
+                  workload,
+                  target.key,
+                  tailSinceMs,
+                  target.folder !== SHARED_SECRET_FOLDER_PATH
+                )
               )
             ),
             mutationDeadlineMs,

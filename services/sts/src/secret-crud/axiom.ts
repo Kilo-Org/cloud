@@ -4,6 +4,7 @@ import {
   AUDIT_RELAY_HOLE_SWEEP_ZERO_FIELDS,
   AUDIT_RELAY_SIGNAL_EVENTS,
   AUDIT_RELAY_TERMINAL_SIGNAL_EVENTS,
+  SHARED_SECRET_FOLDER_PATH,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
@@ -79,7 +80,11 @@ export function deleteGateApl(
     `| where source == '${stsSource(stsEnvironment)}'`,
     `| where type == '${BUNDLE_DELIVERED_EVENT_TYPE}'`,
   ];
-  if (folder !== '/shared' && ownerWorkload !== undefined && ownerWorkload.length > 0) {
+  if (
+    folder !== SHARED_SECRET_FOLDER_PATH &&
+    ownerWorkload !== undefined &&
+    ownerWorkload.length > 0
+  ) {
     // An own-folder secret can only ever be delivered to its one owning workload. Entries
     // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
     // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for

@@ -5,6 +5,7 @@ import {
   ManagerLoginResponseSchema,
   isMintingFolder,
 } from '@kilocode/sts-contracts';
+import type { SHARED_SECRET_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 import { hasSecretReferenceSyntax } from './reference';
@@ -19,7 +20,7 @@ export type MintingSecretRead =
   | { status: 'unreachable'; detail: string; retryAfterMs: number | null };
 
 /** The folders the refresher reads in each environment (design 4.2); `/ci` only for GitHub policies. */
-export type ManagerFolder = '/workloads' | '/shared' | '/ci';
+export type ManagerFolder = '/workloads' | typeof SHARED_SECRET_FOLDER_PATH | '/ci';
 
 const SecretSchema = z.object({
   id: z.string().min(1),

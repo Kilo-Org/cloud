@@ -1933,6 +1933,8 @@ describe('organization guardrails router', () => {
         'Node Type'?: string;
         'Join Type'?: string;
         'Relation Name'?: string;
+        'Index Name'?: string;
+        'Heap Fetches'?: number;
         'Actual Rows'?: number;
         Plans?: PlanNode[];
       };
@@ -2002,13 +2004,40 @@ describe('organization guardrails router', () => {
           candidate.text.includes('max(')
       );
       if (!query) throw new Error('connectionUsers query was not captured');
-      const explain = await pool.query({
-        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
-        values: query.params,
-      });
+      // Remove index bloat accumulated by earlier tests so the planner evaluates
+      // the current schema's indexes on equal footing.
+      await pool.query('REINDEX TABLE organization_mcp_connect_events');
+      // Flush the insert's commit record before VACUUM computes the visibility-map
+      // horizon, even when the server runs with synchronous_commit=off.
+      await pool.query('SELECT pg_switch_wal()');
+      await pool.query('VACUUM ANALYZE organization_mcp_connect_events');
+      const explainClient = await pool.connect();
+      let explain: { rows: Record<string, unknown>[] };
+      try {
+        await explainClient.query('BEGIN');
+        await explainClient.query('SET LOCAL enable_seqscan = off');
+        await explainClient.query('SET LOCAL enable_bitmapscan = off');
+        await explainClient.query('SET LOCAL enable_indexscan = off');
+        explain = await explainClient.query({
+          text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+          values: query.params,
+        });
+        await explainClient.query('ROLLBACK');
+      } finally {
+        explainClient.release();
+      }
       const raw = (explain.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      const joinNode = collectPlanNodes(parsed).find(
+      const planNodes = collectPlanNodes(parsed);
+      const coveringIndexNode = planNodes.find(
+        node =>
+          node['Relation Name'] === 'organization_mcp_connect_events' &&
+          node['Node Type'] === 'Index Only Scan' &&
+          node['Index Name'] === 'IDX_org_mcp_connect_events_org_id_dec_client_user_created'
+      );
+      expect(coveringIndexNode).toBeDefined();
+      expect(coveringIndexNode?.['Heap Fetches']).toBe(0);
+      const joinNode = planNodes.find(
         node =>
           (node['Join Type'] === 'Left' || /Left Join/.test(node['Node Type'] ?? '')) &&
           hasRelation(node, 'kilocode_users')

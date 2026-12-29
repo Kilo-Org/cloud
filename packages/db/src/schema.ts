@@ -5264,6 +5264,16 @@ export const organization_mcp_connect_events = pgTable(
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
       .concurrently(),
+    index('IDX_org_mcp_connect_events_org_id_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
+      .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',
       sql`${table.decision} IN ('allowed', 'denied')`

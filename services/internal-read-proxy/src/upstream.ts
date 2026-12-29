@@ -25,6 +25,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { BOT_KEY_PREFIX, PAT_PREFIX } from '@kilocode/verify';
 import { z } from 'zod';
+import { currentTraceContext, withTraceRequestInit } from './trace';
 
 function escapeRegExpLiteral(literal: string): string {
   return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -321,7 +322,10 @@ export async function fetchBoundedUpstream(
   // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is another object.
   let response: Response;
   try {
-    response = await fetchImpl(url, { ...init, redirect: 'manual', signal });
+    response = await fetchImpl(
+      url,
+      withTraceRequestInit({ ...init, redirect: 'manual', signal }, currentTraceContext())
+    );
   } catch {
     return { ok: false, error: signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE };
   }

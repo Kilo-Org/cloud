@@ -166,7 +166,6 @@ export function createGitHubRepoPushPermissionCache(
     string,
     { authorizationId: string; promise: Promise<GitHubRepoPushPermissionProbeResult> }
   >();
-  let invalidationEpoch = 0;
 
   function getLiveEntry(key: string, refreshRecency: boolean) {
     const entry = entries.get(key);
@@ -223,12 +222,9 @@ export function createGitHubRepoPushPermissionCache(
         return existing.promise;
       }
       if (existing !== undefined || inFlight.size >= maxEntries) {
-        const startedEpoch = invalidationEpoch;
-        const result = await probe();
-        if (result.ok && ttlMs > 0 && invalidationEpoch === startedEpoch && !inFlight.has(key)) {
-          setEntry(key, authorizationId, result.repository);
-        }
-        return result;
+        // Overflow probes are untracked, so they must not write cache entries:
+        // another probe for the same key may start later and complete first.
+        return probe();
       }
       const entry = { authorizationId } as {
         authorizationId: string;
@@ -257,12 +253,10 @@ export function createGitHubRepoPushPermissionCache(
       for (const [key, entry] of inFlight) {
         if (entry.authorizationId === authorizationId) inFlight.delete(key);
       }
-      invalidationEpoch += 1;
     },
     clear() {
       entries.clear();
       inFlight.clear();
-      invalidationEpoch += 1;
     },
   };
 }

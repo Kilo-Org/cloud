@@ -3515,7 +3515,7 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     expect(cache.getRepository('key')).toEqual({ id: 2, nodeId: 'new' });
   });
 
-  it('bounds in-flight probes without evicting active entries and drops stale overflow writes after clear', async () => {
+  it('bounds in-flight probes without evicting active entries and never caches overflow probes', async () => {
     const cache = createGitHubRepoPushPermissionCache({ maxEntries: 1, ttlMs: 1_000 });
     const getOrProbe = requireGetOrProbe(cache);
     const gateA = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
@@ -3535,13 +3535,20 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     await vi.waitFor(() => expect(callsB).toBe(1));
     expect(callsA).toBe(1);
 
-    cache.clear();
+    const coalescedA = getOrProbe('a', 'authorization_1', () => {
+      callsA += 1;
+      return gateA.promise;
+    });
+    await Promise.resolve();
+    expect(callsA).toBe(1);
+
     gateB.resolve({ ok: true, repository: { id: 2, nodeId: 'b' } });
     await probeB;
     expect(cache.get('b')).toBe(false);
 
+    cache.clear();
     gateA.resolve({ ok: true, repository: { id: 1, nodeId: 'a' } });
-    await probeA;
+    await Promise.all([probeA, coalescedA]);
     expect(cache.get('a')).toBe(false);
   });
 

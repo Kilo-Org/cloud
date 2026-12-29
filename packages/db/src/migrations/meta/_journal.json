@@ -4353,7 +4353,14 @@
       "idx": 621,
       "version": "7",
       "when": 1798474464954,
-      "tag": "0621_stytch_fingerprints_visitor_user_index",
+      "tag": "0621_external_side_effect_outbox_pending_claim_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 622,
+      "version": "7",
+      "when": 1798475464954,
+      "tag": "0622_stytch_fingerprints_visitor_user_index",
       "breakpoints": true
     }
   ]

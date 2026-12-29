@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 
+import { selectAffected, workspaceDirs } from '../affected-workspaces.mjs';
 import { verifyKwfReceipt } from './verify-kwf-receipt.mjs';
 
 const HEAD_SHA = 'a'.repeat(40);
@@ -409,6 +412,99 @@ test('reuses real-shape KWF web and mobile PRs with workspace test plus static s
     );
     assert.equal(out.reused, true, filename);
   }
+});
+
+test('reuses real apps/web receipts only when the cloud-agent-next test-only scan is unaffected', async () => {
+  const items = workspaceDirs().map(dir => {
+    const manifest = JSON.parse(readFileSync(join(process.cwd(), dir, 'package.json'), 'utf8'));
+    return { dir, name: manifest.name, manifest };
+  });
+  const computeAffected = changedFiles => ({
+    base: BASE_SHA,
+    base_valid: true,
+    ...selectAffected({
+      items,
+      changedFiles,
+      dependencyDirs: [],
+      references: [],
+      targetClosures: {},
+    }),
+  });
+
+  const nonImporting = 'apps/web/src/components/cloud-agent-next/AgentBoardDrawer.tsx';
+  const affectedA = computeAffected([nonImporting]);
+  assert.deepEqual(affectedA.test_only_dirs, ['services/cloud-agent-next']);
+  assert.deepEqual(affectedA.test_only_files, [
+    'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
+  ]);
+  const outA = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedA,
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outA.reused, true);
+  assert.equal(outA.reason, 'verified-kwf-receipt');
+
+  // Map-shaped test_only_files also narrows only for the exact single test file.
+  const outMapShape = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => ({
+        ...affectedA,
+        test_only_files: {
+          'services/cloud-agent-next': [
+            'services/cloud-agent-next/src/shared/environment-build-status.test.ts',
+          ],
+        },
+      }),
+      fetchOverrides: {
+        filesPages: [[{ filename: nonImporting, status: 'modified' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outMapShape.reused, true);
+
+  const importing = 'apps/web/src/components/cloud-agent-next/sandbox-descriptor.ts';
+  const affectedB = computeAffected([importing]);
+  assert.deepEqual(affectedB.test_only_dirs, ['services/cloud-agent-next']);
+  const outB = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedB,
+      fetchOverrides: {
+        filesPages: [[{ filename: importing, status: 'modified' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(web): component\n\n${trailer(WEB_SCOPES)}\n`)],
+      },
+    })
+  );
+  assert.equal(outB.reused, false);
+  assert.equal(outB.reason, 'missing-required-scope');
+
+  const outAttested = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      detectAffected: () => affectedB,
+      fetchOverrides: {
+        filesPages: [[{ filename: importing, status: 'modified' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `fix(web): component\n\n${trailer([
+              ...WEB_SCOPES,
+              'services/cloud-agent-next/package.json#test',
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(outAttested.reused, true);
 });
 
 test('does not flag design-token helper paths but still fails closed on auth design tokens', async () => {

@@ -17,6 +17,7 @@ jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.test.example.com',
 }));
 jest.mock('@/lib/session-ingest-client', () => ({
+  DEFAULT_SHARED_SESSION_PAGE_LIMIT: 50,
   fetchSharedSession: jest.fn(),
 }));
 jest.mock('@/components/AnimatedLogo', () => ({ AnimatedLogo: () => null }));
@@ -94,7 +95,7 @@ describe('SharedSessionPage', () => {
     );
 
     expect(mockFetchSharedSession).toHaveBeenCalledTimes(1);
-    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken);
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, { limit: 50 });
     expect(html).toContain('Shared by Ada Lovelace');
     expect(html).toContain('ph-no-capture');
     expect(html).toContain('A shared session');
@@ -268,7 +269,149 @@ describe('SharedSessionPage', () => {
       SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
     ).rejects.toThrow('NEXT_NOT_FOUND');
 
-    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken);
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, { limit: 50 });
     expect(mockNotFound).toHaveBeenCalledTimes(1);
+  });
+
+  it('always requests a bounded page and renders only the returned messages', async () => {
+    const shareToken = 'large.share.token';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Large session',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [
+        {
+          info: {
+            id: 'msg_newest',
+            sessionID: 'ses_1',
+            role: 'user',
+            time: { created: 2 },
+            agent: 'build',
+            model: { providerID: 'anthropic', modelID: 'claude' },
+          },
+          parts: [],
+        },
+      ],
+      transcriptUnavailable: false,
+      nextCursor: 'msg_oldest',
+      hasMore: true,
+      olderMessageCount: 950,
+    });
+
+    const html = renderToStaticMarkup(
+      await SharedSessionPage({ params: Promise.resolve({ sessionId: shareToken }) })
+    );
+
+    expect(mockFetchSharedSession).toHaveBeenCalledTimes(1);
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, { limit: 50 });
+    expect(html).toContain('data-message-count="1"');
+    expect(html).toContain(`href="/s/${shareToken}?cursor=msg_oldest"`);
+    expect(html).not.toContain('Newest messages');
+  });
+
+  it('forwards a cursor and links back to the newest page', async () => {
+    const shareToken = 'paged.share.token';
+    const cursor = 'msg_/old value';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Paged session',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: 'msg_older',
+      hasMore: true,
+      olderMessageCount: 10,
+    });
+
+    const html = renderToStaticMarkup(
+      await SharedSessionPage({
+        params: Promise.resolve({ sessionId: shareToken }),
+        searchParams: Promise.resolve({ cursor }),
+      })
+    );
+
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, { limit: 50, cursor });
+    expect(html).toContain(`href="/s/${shareToken}"`);
+    expect(html).toContain('Newest messages');
+    expect(html).toContain(`href="/s/${shareToken}?cursor=msg_older"`);
+    expect(html).toContain('Older messages');
+  });
+
+  it('ignores absent, empty, and non-string cursors without throwing', async () => {
+    const shareToken = 'invalid.cursor.token';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Invalid cursor',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    });
+
+    for (const searchParams of [
+      undefined,
+      Promise.resolve({}),
+      Promise.resolve({ cursor: '' }),
+      Promise.resolve({ cursor: ['msg_1', 'msg_2'] }),
+    ]) {
+      mockFetchSharedSession.mockClear();
+
+      const html = renderToStaticMarkup(
+        await SharedSessionPage({
+          params: Promise.resolve({ sessionId: shareToken }),
+          searchParams,
+        })
+      );
+
+      expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, { limit: 50 });
+      expect(html).not.toContain('Newest messages');
+      expect(html).not.toContain('Older messages');
+    }
+  });
+
+  it('does not link to an older page when no further history exists', async () => {
+    const shareToken = 'last.page.token';
+    mockFetchSharedSession.mockResolvedValue({
+      metadata: {
+        title: 'Last page',
+        ownerName: 'Ada Lovelace',
+        gitUrl: null,
+        gitBranch: null,
+        createdAt: null,
+      },
+      messages: [],
+      transcriptUnavailable: false,
+      nextCursor: null,
+      hasMore: false,
+      olderMessageCount: 0,
+    });
+
+    const html = renderToStaticMarkup(
+      await SharedSessionPage({
+        params: Promise.resolve({ sessionId: shareToken }),
+        searchParams: Promise.resolve({ cursor: 'msg_oldest' }),
+      })
+    );
+
+    expect(mockFetchSharedSession).toHaveBeenCalledWith(shareToken, {
+      limit: 50,
+      cursor: 'msg_oldest',
+    });
+    expect(html).toContain(`href="/s/${shareToken}"`);
+    expect(html).not.toContain('Older messages');
   });
 });

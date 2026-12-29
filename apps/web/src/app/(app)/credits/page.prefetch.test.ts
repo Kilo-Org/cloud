@@ -191,6 +191,7 @@ describe('CreditsPage prefetch', () => {
 
   it('returns the page when the timeout elapses before prefetch queries resolve', async () => {
     jest.useFakeTimers();
+    const cancelQueries = jest.spyOn(QueryClient.prototype, 'cancelQueries');
     try {
       mockCreateTRPCOptionsProxy.mockImplementationOnce(() => makeProxy({ hang: true }));
       const CreditsPage = await loadPage();
@@ -202,6 +203,10 @@ describe('CreditsPage prefetch', () => {
       await jest.advanceTimersByTimeAsync(1500);
       const page = await pagePromise;
 
+      expect(cancelQueries).toHaveBeenCalledTimes(1);
+      const client = cancelQueries.mock.contexts[0] as QueryClient | undefined;
+      expect(client?.getDefaultOptions().queries?.gcTime).toBe(Infinity);
+      expect(client?.getDefaultOptions().queries?.retry).toBe(false);
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(hydratedQueryData(page, ['creditSummary'])).toBeUndefined();
       expect(hydratedQueryData(page, ['creditDeductions'])).toBeUndefined();
@@ -209,6 +214,7 @@ describe('CreditsPage prefetch', () => {
       expect(hydratedQueryData(page, ['creditGrants'])).toBeUndefined();
       expect(hydratedQueryData(page, ['policy'])).toBeUndefined();
     } finally {
+      cancelQueries.mockRestore();
       jest.useRealTimers();
     }
   });

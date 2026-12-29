@@ -17,10 +17,10 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0624_kilocode_users_created_at_index';
+const MIGRATION_TAG = '0625_kilocode_users_created_at_index';
 const TABLE_NAME = 'kilocode_users';
-const PREVIOUS_TAG = '0623_organizations_live_created_by_kilo_user_id_index';
-const PREVIOUS_WHEN = 1798476464954;
+const PREVIOUS_TAG = '0624_user_github_app_tokens_signing_key_arn_index';
+const PREVIOUS_WHEN = 1798477464954;
 const INDEX_NAME = 'IDX_kilocode_users_created_at';
 
 /**
@@ -89,7 +89,7 @@ describe('kilocode_users created_at index migration', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(624);
+    expect(entry.idx).toBe(625);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

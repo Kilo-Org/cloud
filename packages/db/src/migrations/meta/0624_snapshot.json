@@ -29111,21 +29111,6 @@
           "method": "btree",
           "with": {}
         },
-        "IDX_kilocode_users_created_at": {
-          "name": "IDX_kilocode_users_created_at",
-          "columns": [
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
         "IDX_kilocode_users_next_credit_expiration_at": {
           "name": "IDX_kilocode_users_next_credit_expiration_at",
           "columns": [
@@ -51928,6 +51913,22 @@
           ],
           "isUnique": true,
           "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_user_github_app_tokens_signing_key_kms_key_arn": {
+          "name": "IDX_user_github_app_tokens_signing_key_kms_key_arn",
+          "columns": [
+            {
+              "expression": "signing_key_kms_key_arn",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"user_github_app_tokens\".\"signing_key_kms_key_arn\" IS NOT NULL",
+          "concurrently": true,
           "method": "btree",
           "with": {}
         }

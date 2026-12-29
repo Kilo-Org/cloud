@@ -11,10 +11,11 @@ export default async function CreditsPage() {
   // Seed the balance summary, deduction history, purchase history, grant history, and policy
   // queries so the loaded credits screen paints on first render instead of flashing the loading
   // skeleton. A failed or slow prefetch is non-fatal: the client queries still fetch and retry.
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
   await runBoundedServerPrefetch({
     queryClient,
-    cancelOnTimeout: false,
     prefetch: async () => {
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
       const results = await Promise.allSettled([

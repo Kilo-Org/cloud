@@ -483,6 +483,46 @@ describe('policy token grants', () => {
     );
   });
 
+  it.each([
+    'cloud-agent-next:session.prepare',
+    'cloud-agent-next:balance.bypass',
+    'internal-read-proxy:posthog.read',
+    'internal-read-proxy:tokens.manage',
+    'web:scim.sync',
+    'web:security-notifications.dispatch',
+  ])('refuses %s for a workload outside the shared allowlist', scope => {
+    const allowlist = STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+    expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+      `scope ${scope} may only be granted to workloads ${allowlist.join(', ')}`
+    );
+  });
+
+  it.each(['uts:token-exchange', 'uts:work-grant.revoke'])(
+    'refuses %s for a workload with no UTS exchange rule',
+    scope => {
+      expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+        scope === 'uts:token-exchange'
+          ? 'requires a UTS exchange rule for workload app-one in production'
+          : 'requires a UTS work-grant exchange rule for workload app-one in production'
+      );
+    }
+  );
+
+  it('allows dev-stack on the local cloud-agent-next scopes in development only', () => {
+    const scopes = `scopes: ['cloud-agent-next:session.prepare']\n`;
+    const devStack = valid
+      .replace('workload: app-one', 'workload: dev-stack')
+      .replace('environments: [production]', 'environments: [development]');
+    const local = loadPolicies({ 'dev-stack.yaml': `${devStack}${scopes}` });
+    expect(local.get('development', 'dev-stack')?.scopes).toEqual([
+      'cloud-agent-next:session.prepare',
+    ]);
+    const production = valid.replace('workload: app-one', 'workload: dev-stack');
+    expect(() => loadPolicies({ 'dev-stack.yaml': `${production}${scopes}` })).toThrow(
+      `scope cloud-agent-next:session.prepare may only be granted to workloads ${STS_SCOPE_WORKLOADS['cloud-agent-next:session.prepare'].join(', ')}`
+    );
+  });
+
   it('refuses any policy that grants the reserved denied probe or its audience, whatever the registry says', () => {
     const probe = `scopes: ['canary:denied-probe']\n`;
     // The shipped registry lists the probe, so only its reservation refuses it.

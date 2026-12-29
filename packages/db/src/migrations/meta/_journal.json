@@ -4374,7 +4374,14 @@
       "idx": 624,
       "version": "7",
       "when": 1798477464954,
-      "tag": "0624_kilocode_users_created_at_index",
+      "tag": "0624_user_github_app_tokens_signing_key_arn_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 625,
+      "version": "7",
+      "when": 1798478464954,
+      "tag": "0625_kilocode_users_created_at_index",
       "breakpoints": true
     }
   ]

@@ -1005,4 +1005,42 @@ describe('post-query teardown scheduling', () => {
     expect(releaseCalls).toHaveLength(2);
     expect(releaseCalls[1]).toEqual({ event: null, retainLease: undefined });
   });
+
+  it('does not schedule deferred lease release when the outcome could not be audited', async () => {
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const releaseLease = vi.fn(
+      async (_event: AuditEvent | null, _options?: { retainLease?: boolean }) => ({
+        outcomeRecorded: false,
+      })
+    );
+    const response = await runAdmittedQuery({
+      config,
+      service: 'db',
+      operation: 'query',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({
+          ...encodeRouteOutput(payload),
+          teardown: teardown.promise,
+        }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => {
+        throw new Error('audit unavailable');
+      },
+      releaseLease,
+      waitUntil: promise => scheduled.push(promise),
+    });
+
+    expect(response.status).toBe(503);
+    teardown.resolve();
+    await flushMacrotask();
+    expect(scheduled).toHaveLength(0);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease.mock.calls[0]?.[0]).not.toBeNull();
+  });
 });

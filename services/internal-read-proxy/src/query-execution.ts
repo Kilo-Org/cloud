@@ -164,13 +164,17 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     event: AuditEvent | null
   ): Promise<{ auditOk: boolean; deliver: boolean }> => {
     released = true;
+    let outcomeDurable = event === null;
     try {
       let live: boolean | undefined;
       const releaseOptions = deferLeaseRelease() ? { retainLease: true } : undefined;
       try {
         const releasedLease = await input.releaseLease(event, releaseOptions);
         live = releasedLease.live;
-        if (releasedLease.outcomeRecorded) return { auditOk: true, deliver: live !== false };
+        if (releasedLease.outcomeRecorded) {
+          outcomeDurable = true;
+          return { auditOk: true, deliver: live !== false };
+        }
       } catch {
         // The lease expires on its own; a required outcome still needs a durable fallback write.
       }
@@ -180,6 +184,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
       } catch {
         return { auditOk: false, deliver: false };
       }
+      outcomeDurable = true;
       // Release the concurrency slot only after the fallback outcome audit is durable, and
       // re-check liveness there: uncertainty on the fallback path refuses delivery.
       try {
@@ -189,7 +194,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         return { auditOk: true, deliver: false };
       }
     } finally {
-      scheduleFinalLeaseRelease();
+      if (outcomeDurable) scheduleFinalLeaseRelease();
     }
   };
 

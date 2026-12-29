@@ -160,7 +160,7 @@ Schema, tables and row-level security stay in Drizzle migrations, secret values 
 | GCP projects `kilo-app-expo` (Play Console, Play notifications) and `kilo-app-integrity` | `Kilo-Org/bouncer`, `infra/gcp-private/` | - |
 | GCP: factory services, jobs and runners | Pulumi in `Kilo-Org/kilo-workflow` | - |
 | AWS: BYOK | `Kilo-Org/byok_lambda`, `infra/` | - |
-| AWS: release account for customer deployments, and GitHub egress CI account | CloudFormation: `services/cloud-agent-next/deploy/aws/template.release-account.json` and `services/github-egress/deploy/aws/template.ci-bootstrap.json` | No OpenTofu root and no daily check |
+| AWS: release account for customer deployments, and GitHub egress CI account | CloudFormation: `services/cloud-agent-next/deploy/aws/template.release-account.json` and `services/github-egress/deploy/aws/template.ci-bootstrap.json` | - |
 | Supabase project settings, Axiom, Infisical structure, Stripe webhook endpoints | `Kilo-Org/bouncer`, `infra/{supabase,axiom,infisical,stripe}/` | Stripe catalog and prices; notifiers and API tokens |
 | PostHog, Sentry, Upstash, Stytch | Nothing, by decision of the owner | - |
 | Expo/EAS, Mailgun, WorkOS, app stores, chat and support tools, model providers | Nothing | - |

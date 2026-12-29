@@ -37,7 +37,7 @@ jobs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
       admission: ${{ steps.changes.outputs.admission }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
-      should_deploy: ${{ steps.changes.outputs.should_deploy }}
+      should_deploy: ${{ steps.changes.outputs.should_deploy == 'true' && steps.fail_breaker.outputs.cache-hit != 'true' && 'true' || 'false' }}
       github_app_relay_changed: ${{ steps.changes.outputs.github_app_relay_changed }}
       has_env_manifest: ${{ steps.changes.outputs.has_env_manifest }}
       github_egress_changed: ${{ steps.changes.outputs.github_egress_changed }}
@@ -83,6 +83,16 @@ jobs:
           # Nothing here pushes, and the repository is public: the lazy blob
           # fetches below need no token.
           persist-credentials: false
+
+      # A scheduled tick can wait behind a longer deploy under queue: max, so
+      # github.sha is frozen at trigger time. Refresh main and resolve the
+      # candidate from its current tip so a queued tick deploys the newest
+      # CI-green batch instead of a stale intermediate commit.
+      - name: Refresh main for a queued scheduled tick
+        if: github.event_name == 'schedule' && steps.deploy_gate_mode.outputs.gate == 'legacy'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --filter=blob:none origin main:refs/remotes/origin/main
 
       - name: Check changes since last complete deployment
         id: changes
@@ -135,65 +145,6 @@ jobs:
             exit 0
           }
 
-          # Circuit breaker for the 10-minute cron: on schedule only, skip a
-          # candidate that the last two completed runs of this workflow both
-          # failed on unchanged. A prior run's target is reconstructed with
-          # the same runs-API lookup the selector above uses (latest
-          # successful main ci.yml push, as an ancestor of that run's
-          # head_sha at its creation time), never from logs. One identical
-          # failure still retries once for transient faults; a new
-          # target_sha (or any manual dispatch) deploys immediately. The
-          # two failures already alerted via
-          # notify-production-deploy-failure.yml, so skipping is not silent.
-          prior_target_for_run() {
-            local created_at="$1" head_sha="$2" sha
-            while IFS= read -r sha; do
-              if [ -n "$sha" ] && git merge-base --is-ancestor "$sha" "$head_sha" 2>/dev/null; then
-                printf '%s\n' "$sha"
-                return 0
-              fi
-            done <<< "$CI_GREEN_SHAS"
-            return 0
-          }
-
-          skip_unchanged_failing_target() {
-            [ "${GITHUB_EVENT_NAME:-}" = schedule ] || return 0
-            local prior_runs prior_created prior_head prior_conclusion prior_target count=0 ci_runs
-            if ! prior_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WORKFLOW_FILE/runs?per_page=100" \
-              --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .status == "completed") | [.created_at, .head_sha, .conclusion] | @tsv'); then
-              echo "::warning::Failed to look up prior $WORKFLOW_FILE runs for the unchanged-failure check; continuing without it" >&2
-              return 0
-            fi
-            if ! ci_runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?per_page=100" \
-              --jq '.workflow_runs | sort_by(.created_at) | reverse | .[] | select(.head_branch == "main" and .event == "push" and .status == "completed" and .conclusion == "success") | [.created_at, .head_sha] | @tsv'); then
-              echo "::warning::Failed to look up CI runs for the unchanged-failure check; continuing without it" >&2
-              return 0
-            fi
-            # target_sha has not been successfully deployed (checked above), so
-            # any success/cancelled/skipped run for it was a no-op or a prior
-            # breaker skip, not a deployment: keep counting failures across it
-            # so the breaker cannot alternate fail/fail/skip forever.
-            while IFS=$'\t' read -r prior_created prior_head prior_conclusion; do
-              [ -n "$prior_created" ] || continue
-              # CI runs created after this prior deploy run started cannot
-              # have been its candidate.
-              CI_GREEN_SHAS=$(awk -F '\t' -v before="$prior_created" '$1 <= before { print $2 }' <<< "$ci_runs")
-              prior_target=$(prior_target_for_run "$prior_created" "$prior_head")
-              [ "$prior_target" = "$target_sha" ] || return 0
-              case "$prior_conclusion" in
-                failure)
-                  count=$((count + 1))
-                  if [ "$count" -ge 2 ]; then
-                    echo "::warning::Skipping scheduled retry of unchanged failing target SHA $target_sha; fix main or dispatch manually"
-                    echo "Skipped scheduled retry of unchanged failing target \`$target_sha\` after two consecutive failures." >> "$GITHUB_STEP_SUMMARY"
-                    skip_deploy
-                  fi
-                  ;;
-              esac
-            done <<< "$prior_runs"
-            return 0
-          }
-
           run_deploy_gate() {
             local answer status attempt reason
             for attempt in 1 2 3; do
@@ -216,7 +167,11 @@ jobs:
           }
 
           if [ "$DEPLOY_GATE_PATH" = legacy ]; then
-            if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
+            candidate_ref=HEAD
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ]; then
+              candidate_ref=refs/remotes/origin/main
+            fi
+            if ! target_sha=$(find_latest_successful_main_push ci.yml "$candidate_ref"); then
               exit 1
             fi
             if [ -z "$target_sha" ]; then
@@ -268,7 +223,15 @@ jobs:
 
           if [ -z "$base_sha" ]; then
             base_sha=$(git hash-object -t tree /dev/null)
-          elif ! git merge-base --is-ancestor "$base_sha" "$target_sha"; then
+          fi
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          if [ "$target_sha" = "$base_sha" ]; then
+            echo "::notice::The most recent successful CI candidate is already deployed"
+            echo "CI-green candidate \`$target_sha\` is already deployed as \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
+            skip_deploy
+          fi
+          if [ "$base_sha" != "$(git hash-object -t tree /dev/null)" ] &&
+            ! git merge-base --is-ancestor "$base_sha" "$target_sha"; then
             if git merge-base --is-ancestor "$target_sha" "$base_sha"; then
               echo "::notice::The most recent successful CI candidate is already deployed"
               echo "CI-green candidate \`$target_sha\` is already included in last completed release \`$base_sha\`." >> "$GITHUB_STEP_SUMMARY"
@@ -277,8 +240,6 @@ jobs:
             echo "::error::Last deployed SHA and tested candidate have diverged"
             exit 1
           fi
-
-          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "CI-green candidate: \`$target_sha\`" >> "$GITHUB_STEP_SUMMARY"
           if [ "$base_sha" = "$(git hash-object -t tree /dev/null)" ]; then
             echo "No prior completed release was found." >> "$GITHUB_STEP_SUMMARY"
@@ -340,8 +301,6 @@ jobs:
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             skip_deploy
           fi
-
-          skip_unchanged_failing_target
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
           if [[ "$DEPLOY_GATE_PATH" = legacy ]]; then echo "should_deploy=true" >> "$GITHUB_OUTPUT"; fi
@@ -406,3 +365,32 @@ jobs:
             echo "admission=v1:$GITHUB_WORKFLOW_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$target_sha" >> "$GITHUB_OUTPUT"
             echo "should_deploy=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # Exact-target circuit breaker for the 10-minute schedule: deploy-production's
+      # record-failed-target job saves a `-1` marker on the first scheduled
+      # failure of a target SHA and a `-2` marker on the second. The `-2` key
+      # here means the same target already failed twice, so the next scheduled
+      # tick skips it instead of looping red runs. A new target SHA, a manual
+      # dispatch (never evaluated) and the first failure retry are unaffected.
+      - name: Check repeated scheduled failure marker
+        id: fail_breaker
+        if: >-
+          github.event_name == 'schedule' &&
+          steps.changes.outputs.should_deploy == 'true' &&
+          steps.changes.outputs.target_sha != ''
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ steps.changes.outputs.target_sha }}-2
+          lookup-only: true
+
+      - name: Warn on repeated scheduled failure
+        if: >-
+          github.event_name == 'schedule' &&
+          steps.fail_breaker.outputs.cache-hit == 'true'
+        env:
+          TARGET_SHA: ${{ steps.changes.outputs.target_sha }}
+        run: |
+          echo "::warning::Skipping scheduled retry of unchanged failing target SHA $TARGET_SHA; fix main or dispatch manually"
+          echo "Skipped scheduled retry of unchanged failing target \`$TARGET_SHA\` after two consecutive failures." >> "$GITHUB_STEP_SUMMARY"

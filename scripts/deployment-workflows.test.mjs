@@ -1195,7 +1195,11 @@ test('successful main CI selects the tested deployment SHA', () => {
     check.run,
     /sort_by\(\.created_at\) \| reverse \| \.\[\] \| select\(\.head_branch == "main" and \.event == "push" and \.status == "completed" and \.conclusion == "success"\)/
   );
-  assert.match(check.run, /find_latest_successful_main_push ci\.yml HEAD/);
+  assert.match(
+    check.run,
+    /if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main/
+  );
+  assert.match(check.run, /find_latest_successful_main_push ci\.yml "\$candidate_ref"/);
   assert.match(check.run, /find_latest_successful_main_push "\$WORKFLOW_FILE"/);
   assert.match(check.run, /\[ "\$run_count" -lt 100 \]/);
   assert.doesNotMatch(check.run, /gh run list/);
@@ -1265,8 +1269,31 @@ test('deploy gate replaces the success-only lookup outside legacy modes and rech
   assert.equal(check.env.DEPLOY_GATE_PATH, '${{ steps.deploy_gate_mode.outputs.gate }}');
   assert.match(
     check.run,
-    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml HEAD\)/
+    /if \[ "\$DEPLOY_GATE_PATH" = legacy \]; then\s+candidate_ref=HEAD\s+if \[ "\$\{GITHUB_EVENT_NAME:-\}" = schedule \]; then\s+candidate_ref=refs\/remotes\/origin\/main\s+fi\s+if ! target_sha=\$\(find_latest_successful_main_push ci\.yml "\$candidate_ref"\)/
   );
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  assert.ok(refresh, 'scheduled legacy ticks refresh origin/main before selection');
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'schedule' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(refresh.if, {
+      github: { event_name: 'workflow_dispatch' },
+      steps: { deploy_gate_mode: { outputs: { gate: 'legacy' } } },
+    }),
+    false
+  );
+  assert.match(
+    refresh.run,
+    /git fetch --no-tags --filter=blob:none origin main:refs\/remotes\/origin\/main/
+  );
+  assert.ok(gate.jobs.check.steps.indexOf(refresh) < gate.jobs.check.steps.indexOf(check));
   assert.equal(
     gate.on.workflow_call.outputs.admission.value,
     '${{ jobs.check.outputs.admission }}'
@@ -1447,6 +1474,7 @@ test('quiet scheduled entries leave all production and mobile consumers skipped'
       const run = evaluateJobCondition(job.if.replace(/^\$\{\{|\}\}$/g, ''), {
         needs: dependencies,
         cancelled: false,
+        failure: false,
         vars: { BYOC_PROXY_RELEASE_ENABLED: 'true', ENV_SYNC_VERCEL_OIDC_POLICY_ID: 'configured' },
         github: { repository: 'Kilo-Org/cloud', ref: 'refs/heads/main', event_name: 'schedule' },
       });
@@ -6274,9 +6302,168 @@ test('deployment gate only deploys changes since the last complete run', () => {
   }
 });
 
-test('scheduled deploy circuit breaker skips a twice-failed unchanged target, resumes on a new target, and never skips a dispatch', () => {
+test('scheduled failure breaker skips an unchanged target through exact-SHA cache markers and never runs on dispatch', () => {
+  const cacheRestore = 'actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const cacheSave = 'actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7';
+  const sha = 'a'.repeat(40);
+
+  assert.equal(
+    gate.jobs.check.outputs.should_deploy,
+    "${{ steps.changes.outputs.should_deploy == 'true' && steps.fail_breaker.outputs.cache-hit != 'true' && 'true' || 'false' }}"
+  );
+  const outputExpression = gate.jobs.check.outputs.should_deploy.replace(
+    /^\$\{\{\s*|\s*\}\}$/g,
+    ''
+  );
+  const evaluated = (shouldDeploy, cacheHit) =>
+    evaluateExpression(outputExpression, {
+      steps: {
+        changes: { outputs: { should_deploy: shouldDeploy } },
+        fail_breaker: { outputs: { 'cache-hit': cacheHit } },
+      },
+    });
+  assert.equal(evaluated('true', 'true'), 'false', 'a -2 marker skips the scheduled deploy');
+  assert.equal(evaluated('true', 'false'), 'true', 'a miss (first failure retry) deploys');
+  assert.equal(evaluated('true', ''), 'true', 'a breaker lookup error does not block deploys');
+  assert.equal(evaluated('false', 'true'), 'false', 'a non-deployable check stays skipped');
+
+  const breaker = gate.jobs.check.steps.find(step => step.id === 'fail_breaker');
+  assert.ok(breaker, 'check-deployment-changes checks the repeated-failure marker');
+  assert.equal(breaker.uses, cacheRestore);
+  assert.equal(
+    breaker.with.key,
+    'deploy-prod-fail-v1-${{ steps.changes.outputs.target_sha }}-2',
+    'the breaker checks the second-failure marker for the exact target SHA'
+  );
+  assert.equal(breaker.with['lookup-only'], true);
+  assert.equal(breaker['continue-on-error'], true, 'a cache outage cannot fail the deploy check');
+  const breakerContext = (eventName, shouldDeploy, targetSha) => ({
+    github: { event_name: eventName },
+    steps: { changes: { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } } },
+  });
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', sha)), true);
+  assert.equal(
+    evaluateExpression(breaker.if, breakerContext('workflow_dispatch', 'true', sha)),
+    false,
+    'manual dispatch never consults the scheduled breaker'
+  );
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'false', sha)), false);
+  assert.equal(evaluateExpression(breaker.if, breakerContext('schedule', 'true', '')), false);
+
+  const warn = gate.jobs.check.steps.find(
+    step => step.name === 'Warn on repeated scheduled failure'
+  );
+  assert.ok(warn);
+  assert.equal(warn.env.TARGET_SHA, '${{ steps.changes.outputs.target_sha }}');
+  assert.match(
+    warn.run,
+    /::warning::Skipping scheduled retry of unchanged failing target SHA \$TARGET_SHA; fix main or dispatch manually/
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'true' } } },
+    }),
+    true
+  );
+  assert.equal(
+    evaluateExpression(warn.if, {
+      github: { event_name: 'schedule' },
+      steps: { fail_breaker: { outputs: { 'cache-hit': 'false' } } },
+    }),
+    false
+  );
+
+  const recordFailed = production.jobs['record-failed-target'];
+  assert.ok(recordFailed, 'deploy-production records scheduled target failures');
+  assert.deepEqual(recordFailed.needs, [
+    'check-changes',
+    'db-gate',
+    'stage-app',
+    'promote-app',
+    'stage-ai-gateway',
+    'promote-ai-gateway',
+    'deploy-workers',
+    'deploy-github-app-relay',
+    'record-deployment',
+  ]);
+  assert.deepEqual(recordFailed.permissions, {});
+  assert.equal(recordFailed['timeout-minutes'], 5);
+  assert.equal(
+    recordFailed['runs-on'],
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}"
+  );
+  const recordCondition = recordFailed.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  const runRecord = ({
+    event = 'schedule',
+    cancelled = false,
+    failure = true,
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    shouldDeploy = 'true',
+    targetSha = sha,
+  } = {}) =>
+    runInNewContext(recordCondition.replace(/needs\.([\w-]+)/g, 'needs["$1"]'), {
+      github: { repository, ref, event_name: event },
+      cancelled: () => cancelled,
+      failure: () => failure,
+      needs: {
+        'check-changes': { outputs: { should_deploy: shouldDeploy, target_sha: targetSha } },
+      },
+    });
+  assert.equal(runRecord(), true);
+  assert.equal(runRecord({ failure: false }), false, 'a successful deploy records nothing');
+  assert.equal(runRecord({ event: 'workflow_dispatch' }), false, 'manual failures record nothing');
+  assert.equal(runRecord({ cancelled: true }), false);
+  assert.equal(runRecord({ shouldDeploy: 'false' }), false);
+  assert.equal(runRecord({ targetSha: '' }), false);
+  assert.equal(runRecord({ repository: 'fork/cloud' }), false);
+  assert.equal(runRecord({ ref: 'refs/heads/feature' }), false);
+
+  const first = recordFailed.steps.find(step => step.id === 'first_failure');
+  assert.equal(first.uses, cacheRestore);
+  assert.equal(first.with['lookup-only'], true);
+  assert.equal(
+    first.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-1'
+  );
+  const second = recordFailed.steps.find(step => step.id === 'second_failure');
+  assert.equal(second.uses, cacheRestore);
+  assert.equal(second.with['lookup-only'], true);
+  assert.equal(
+    second.with.key,
+    'deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-2'
+  );
+  assert.match(second.if, /steps\.first_failure\.outputs\.cache-hit == 'true'/);
+  const write = recordFailed.steps.find(step => step.name === 'Write scheduled failure marker');
+  assert.equal(write.env.TARGET_SHA, '${{ needs.check-changes.outputs.target_sha }}');
+  assert.match(write.run, /deploy-prod-fail-marker/);
+  const save = recordFailed.steps.find(step => step.uses === cacheSave);
+  assert.ok(save, 'records the next failure marker with the cache save action');
+  assert.equal(save.with['lookup-only'], undefined);
+  assert.equal(save['continue-on-error'], true);
+  assert.ok(
+    save.with.key.startsWith('deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-'),
+    'failure markers are keyed by the exact target SHA'
+  );
+  assert.match(save.with.key, /steps\.first_failure\.outputs\.cache-hit == 'true' && '2' \|\| '1'/);
+  assert.equal(
+    workflow('notify-production-deploy-failure').jobs.notify.if.includes(
+      "github.event.workflow_run.conclusion == 'failure'"
+    ),
+    true,
+    'recording the failed target does not replace the failure alert trigger'
+  );
+});
+
+test('queued scheduled tick resolves the current origin/main tip and skips already deployed targets', () => {
   const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
-  const directory = mkdtempSync(join(tmpdir(), 'circuit-gate-'));
+  const refresh = gate.jobs.check.steps.find(
+    step => step.name === 'Refresh main for a queued scheduled tick'
+  );
+  const root = mkdtempSync(join(tmpdir(), 'queued-main-gate-'));
+  const origin = join(root, 'origin.git');
+  const repo = join(root, 'repo');
   const gitEnv = {
     ...process.env,
     GIT_AUTHOR_NAME: 'test',
@@ -6286,144 +6473,128 @@ test('scheduled deploy circuit breaker skips a twice-failed unchanged target, re
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_SYSTEM: '/dev/null',
   };
-  const git = (...args) =>
-    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
-  const commit = message => {
-    git('add', '-A');
-    git('commit', '-q', '-m', message);
-    return git('rev-parse', 'HEAD');
-  };
-  const ciRun = (sha, createdAt) => ({
-    head_sha: sha,
-    head_branch: 'main',
-    event: 'push',
-    status: 'completed',
-    conclusion: 'success',
-    created_at: createdAt,
-  });
-  const deployRun = (conclusion, createdAt, headSha) => ({
-    head_sha: headSha,
-    head_branch: 'main',
-    event: 'schedule',
-    status: 'completed',
-    conclusion,
-    created_at: createdAt,
-  });
-  let lastStdout = '';
-  let baseSha = '';
-  const runGate = (eventName, ciRuns, deployRuns) => {
-    const outputPath = join(directory, '.git', 'test-output');
-    const summaryPath = join(directory, '.git', 'test-summary');
-    writeFileSync(outputPath, '');
-    writeFileSync(summaryPath, '');
-    const result = spawnSync(
-      'bash',
-      [
-        '-euo',
-        'pipefail',
-        '-c',
-        `gh() {
-          local jq_expr='' data='' prev=''
-          for arg in "$@"; do
-            if [ "$prev" = '--jq' ]; then jq_expr="$arg"; fi
-            prev="$arg"
-          done
-          if [[ "$2" == *'workflows/ci.yml/runs'* ]]; then
-            data="$CI_RUNS"
-          elif [[ "$2" == *'workflows/deploy-production.yml/runs'* ]]; then
-            data="$DEPLOY_RUNS"
-          elif [[ "$2" == *'/statuses?'* ]]; then
-            printf 'success\\n'; return 0
-          else
-            printf '123\\t%s\\n' "$BASE_SHA"; return 0
-          fi
-          if [ -n "$jq_expr" ]; then jq -r "$jq_expr" <<< "$data"; else printf '%s\\n' "$data"; fi
-        }\n${script}`,
-      ],
-      {
-        cwd: directory,
-        encoding: 'utf8',
-        env: {
-          ...gitEnv,
-          GITHUB_OUTPUT: outputPath,
-          GITHUB_STEP_SUMMARY: summaryPath,
-          GITHUB_REPOSITORY: 'example/repo',
-          GITHUB_EVENT_NAME: eventName,
-          WORKFLOW_FILE: 'deploy-production.yml',
-          DEPLOY_GATE_PATH: 'legacy',
-          BASE_SHA: baseSha,
-          CI_RUNS: JSON.stringify({ workflow_runs: ciRuns }),
-          DEPLOY_RUNS: JSON.stringify({ workflow_runs: deployRuns }),
-        },
-      }
-    );
-    assert.equal(result.status, 0, result.stderr);
-    lastStdout = result.stdout;
-    return Object.fromEntries(
-      readFileSync(outputPath, 'utf8')
-        .trim()
-        .split('\n')
-        .filter(Boolean)
-        .map(line => line.split('='))
-    );
-  };
-
+  const git = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim();
   try {
-    git('init', '-q');
-    mkdirSync(join(directory, 'apps/web'), { recursive: true });
-    writeFileSync(join(directory, 'apps/web/file'), 'initial');
-    baseSha = commit('initial');
+    git(root, 'init', '-q', '--bare', origin);
+    git(origin, 'config', 'uploadpack.allowFilter', 'true');
+    mkdirSync(join(repo, 'apps/web'), { recursive: true });
+    git(repo, 'init', '-q');
+    writeFileSync(join(repo, 'apps/web/file'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'one');
+    const first = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
 
-    writeFileSync(join(directory, 'apps/web/file'), 'broken');
-    const brokenSha = commit('broken candidate');
-    const ciBroken = [ciRun(brokenSha, '2026-12-25T00:01:00Z')];
-    const twoFailures = [
-      deployRun('failure', '2026-12-25T00:21:00Z', brokenSha),
-      deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
-    ];
+    writeFileSync(join(repo, 'apps/web/file'), 'two\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'two');
+    const second = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
 
-    // 2nd consecutive identical-target failure: scheduled tick skips.
-    assert.equal(runGate('schedule', ciBroken, twoFailures).should_deploy, 'false');
+    // The tick triggered at the first commit and then waited behind a deploy:
+    // its checked-out HEAD and remote-tracking ref are both stale at first.
+    git(repo, 'checkout', '-q', '--detach', first);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', first);
+
+    const runs = (...shas) => ({
+      workflow_runs: shas.map((sha, index) => ({
+        head_sha: sha,
+        head_branch: 'main',
+        event: 'push',
+        status: 'completed',
+        conclusion: 'success',
+        created_at: `2026-12-25T00:0${2 - index}:00Z`,
+      })),
+    });
+    const runGate = (eventName, baseSha, ciRuns) => {
+      const outputPath = join(root, 'output');
+      const summaryPath = join(root, 'summary');
+      writeFileSync(outputPath, '');
+      writeFileSync(summaryPath, '');
+      if (eventName === 'schedule') {
+        const refreshed = spawnSync('bash', ['-euo', 'pipefail', '-c', refresh.run], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: gitEnv,
+        });
+        assert.equal(refreshed.status, 0, refreshed.stderr);
+      }
+      const result = spawnSync(
+        'bash',
+        [
+          '-euo',
+          'pipefail',
+          '-c',
+          `gh() {
+            if [[ "$2" == *'actions/workflows/ci.yml/runs'* ]]; then
+              printf '%s\\n' "$CI_RUNS"
+            elif [[ "$2" == *'/deployments?environment='* ]]; then
+              printf '123\\t%s\\n' "$BASE_SHA"
+            elif [[ "$2" == *'/statuses?'* ]]; then
+              printf 'success\\n'
+            else
+              printf '{"workflow_runs":[]}\\n'
+            fi
+          }\n${script}`,
+        ],
+        {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...gitEnv,
+            GITHUB_OUTPUT: outputPath,
+            GITHUB_STEP_SUMMARY: summaryPath,
+            GITHUB_REPOSITORY: 'example/repo',
+            GITHUB_EVENT_NAME: eventName,
+            WORKFLOW_FILE: 'deploy-production.yml',
+            DEPLOY_GATE_PATH: 'legacy',
+            BASE_SHA: baseSha,
+            CI_RUNS: JSON.stringify({ workflow_runs: ciRuns.workflow_runs }),
+          },
+        }
+      );
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        outputs: Object.fromEntries(
+          readFileSync(outputPath, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map(line => line.split('='))
+        ),
+        summary: readFileSync(summaryPath, 'utf8'),
+      };
+    };
+
+    // Schedule tick: resolves the fresh origin/main tip (second), not stale HEAD (first).
+    const queued = runGate('schedule', first, runs(second, first));
+    assert.equal(queued.outputs.target_sha, second);
+    assert.equal(queued.outputs.should_deploy, 'true');
+
+    // Schedule tick whose base already equals the fresh candidate skips cleanly.
+    const current = runGate('schedule', second, runs(second, first));
+    assert.equal(current.outputs.target_sha, second);
+    assert.equal(current.outputs.should_deploy, 'false');
+    assert.match(current.summary, new RegExp(`already deployed as \`${second}\``));
+
+    // Schedule tick whose fresh tip is a CI-green ancestor of the base skips cleanly.
+    const older = runGate('schedule', second, runs(first));
+    assert.equal(older.outputs.target_sha, first);
+    assert.equal(older.outputs.should_deploy, 'false');
     assert.match(
-      lastStdout,
-      new RegExp(`::warning::Skipping scheduled retry of unchanged failing target SHA ${brokenSha}`)
+      older.summary,
+      new RegExp(
+        `candidate \`${first}\` is already included in last completed release \`${second}\``
+      )
     );
 
-    // A prior breaker skip concludes success on the same undeployed target;
-    // two failures behind it still skip (no alternating fail/fail/skip loop).
-    assert.equal(
-      runGate('schedule', ciBroken, [
-        deployRun('success', '2026-12-25T00:31:00Z', brokenSha),
-        deployRun('failure', '2026-12-25T00:21:00Z', brokenSha),
-        deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
-      ]).should_deploy,
-      'false'
-    );
-    assert.match(
-      lastStdout,
-      new RegExp(`::warning::Skipping scheduled retry of unchanged failing target SHA ${brokenSha}`)
-    );
-
-    // 1st failure only: still retries once for a transient fault.
-    assert.equal(
-      runGate('schedule', ciBroken, [
-        deployRun('failure', '2026-12-25T00:11:00Z', brokenSha),
-        deployRun('success', '2026-12-25T00:01:30Z', baseSha),
-      ]).should_deploy,
-      'true'
-    );
-
-    // Manual dispatch never skips, even after two identical failures.
-    assert.equal(runGate('workflow_dispatch', ciBroken, twoFailures).should_deploy, 'true');
-
-    // A newer target resumes scheduled deploys immediately: prior failures
-    // reconstruct to the old candidate, not the new target.
-    writeFileSync(join(directory, 'apps/web/file'), 'fixed');
-    const fixedSha = commit('fix candidate');
-    const ciFixed = [...ciBroken, ciRun(fixedSha, '2026-12-25T00:31:00Z')];
-    assert.equal(runGate('schedule', ciFixed, twoFailures).should_deploy, 'true');
+    // Manual dispatch never refreshes: it still resolves the frozen trigger HEAD.
+    const dispatched = runGate('workflow_dispatch', first, runs(second, first));
+    assert.equal(dispatched.outputs.target_sha, first);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -8549,6 +8720,10 @@ function evaluateExpression(expression, context) {
         if (token === 'cancelled') {
           take(')');
           return property('cancelled');
+        }
+        if (token === 'failure') {
+          take(')');
+          return property('failure');
         }
         if (token === 'contains') {
           const haystack = text(disjunction()).toLowerCase();

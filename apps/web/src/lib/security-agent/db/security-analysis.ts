@@ -27,7 +27,7 @@ import {
   LOWEST_SECURITY_SEVERITY_RANK,
 } from '@kilocode/worker-utils/security-severity';
 
-import { eq, and, sql, countDistinct, inArray, or, isNull, not, like } from 'drizzle-orm';
+import { eq, and, sql, or, isNull, isNotNull, not, like } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import type {
@@ -481,38 +481,58 @@ function ownerFindingsCondition(owner: Owner) {
     : eq(security_findings.owned_by_user_id, owner.id);
 }
 
+function ownerQueueCondition(owner: Owner) {
+  return owner.type === 'org'
+    ? eq(security_analysis_queue.owned_by_organization_id, owner.id)
+    : eq(security_analysis_queue.owned_by_user_id, owner.id);
+}
+
 /**
  * Inflight = findings already flipped to pending/running, plus scheduled queue
  * claims that reserve a slot while the finding status is still null. Distinct
  * by finding: a finding counted in the first term cannot add a second slot
- * through its queue row. Callers must hold the owner's
- * `security_analysis_owner_state` row lock `FOR UPDATE`.
+ * through its queue row. The two arms are disjoint (`analysis_status IN
+ * ('pending', 'running')` vs `analysis_status IS NULL`) and each matches an
+ * existing partial index, so this stays bounded to the owner's inflight rows
+ * even under the caller's `FOR UPDATE` lock on
+ * `security_analysis_owner_state`.
  */
 async function countInflightAnalysesUnderOwnerLock(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   owner: Owner,
   excludeFindingId?: string
 ): Promise<number> {
-  const [inflight] = await tx
-    .select({ total: countDistinct(security_findings.id) })
-    .from(security_findings)
-    .leftJoin(security_analysis_queue, eq(security_analysis_queue.finding_id, security_findings.id))
-    .where(
-      and(
-        ownerFindingsCondition(owner),
-        or(
-          inArray(security_findings.analysis_status, ['pending', 'running']),
-          and(
-            isNull(security_findings.analysis_status),
-            inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-          )
-        ),
-        excludeFindingId === undefined
-          ? undefined
-          : sql`${security_findings.id} <> ${excludeFindingId}::uuid`
+  const excludeFindingCondition =
+    excludeFindingId === undefined
+      ? sql``
+      : sql`AND ${security_findings.id} <> ${excludeFindingId}::uuid`;
+  const excludeQueueFindingCondition =
+    excludeFindingId === undefined
+      ? sql``
+      : sql`AND ${security_analysis_queue.finding_id} <> ${excludeFindingId}::uuid`;
+
+  const inflight = await tx.execute<{ total: number | string | null }>(sql`
+    SELECT (
+      (
+        SELECT count(*)::int
+        FROM ${security_findings}
+        WHERE ${ownerFindingsCondition(owner)}
+          AND ${security_findings.analysis_status} IN ('pending', 'running')
+          ${excludeFindingCondition}
+      ) + (
+        SELECT count(*)::int
+        FROM ${security_analysis_queue}
+        INNER JOIN ${security_findings}
+          ON ${security_findings.id} = ${security_analysis_queue.finding_id}
+        WHERE ${ownerQueueCondition(owner)}
+          AND ${ownerFindingsCondition(owner)}
+          AND ${security_findings.analysis_status} IS NULL
+          AND ${security_analysis_queue.queue_status} IN ('pending', 'running')
+          ${excludeQueueFindingCondition}
       )
-    );
-  return inflight?.total ?? 0;
+    ) AS total
+  `);
+  return Number(inflight.rows[0]?.total ?? 0);
 }
 
 /**
@@ -611,49 +631,22 @@ export async function cleanupStaleStartReservations(maxAgeMinutes = 10): Promise
   }
 }
 
-export async function setOwnerAutoAnalysisEnabledAtNow(
-  owner: SecurityReviewOwner,
-  /** Run inside the caller's transaction; defaults to the primary db. */
-  tx?: DrizzleTransaction
-): Promise<void> {
-  const ownerConverted = toOwner(owner);
-  const ownerCondition =
-    ownerConverted.type === 'org'
-      ? eq(security_analysis_owner_state.owned_by_organization_id, ownerConverted.id)
-      : eq(security_analysis_owner_state.owned_by_user_id, ownerConverted.id);
-  const executor = tx ?? db;
-
-  await executor
-    .insert(security_analysis_owner_state)
-    .values({
-      owned_by_organization_id: ownerConverted.type === 'org' ? ownerConverted.id : null,
-      owned_by_user_id: ownerConverted.type === 'user' ? ownerConverted.id : null,
-      auto_analysis_enabled_at: sql`now()`,
-      updated_at: sql`now()`,
-    })
-    .onConflictDoNothing();
-
-  await executor
-    .update(security_analysis_owner_state)
-    .set({ auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` })
-    .where(and(ownerCondition, isNull(security_analysis_owner_state.auto_analysis_enabled_at)));
-}
-
 /**
- * Unconditionally reset auto_analysis_enabled_at to now().
- * Used when auto-analysis is re-enabled (toggled OFF then ON) so the time
- * boundary reflects the latest activation, not the original one.
+ * Record the auto-analysis activation boundary for an owner in a single upsert.
+ * Preserves an existing non-null boundary unless `overwrite` is set, which
+ * moves the boundary to now() when auto-analysis is re-enabled.
  */
-export async function resetOwnerAutoAnalysisEnabledAt(
+export async function upsertOwnerAutoAnalysisEnabledAt(
   owner: SecurityReviewOwner,
   /** Run inside the caller's transaction; defaults to the primary db. */
-  tx?: DrizzleTransaction
+  tx?: DrizzleTransaction,
+  options?: { overwrite?: boolean }
 ): Promise<void> {
   const ownerConverted = toOwner(owner);
-  const ownerCondition =
+  const target =
     ownerConverted.type === 'org'
-      ? eq(security_analysis_owner_state.owned_by_organization_id, ownerConverted.id)
-      : eq(security_analysis_owner_state.owned_by_user_id, ownerConverted.id);
+      ? security_analysis_owner_state.owned_by_organization_id
+      : security_analysis_owner_state.owned_by_user_id;
   const executor = tx ?? db;
 
   await executor
@@ -664,12 +657,14 @@ export async function resetOwnerAutoAnalysisEnabledAt(
       auto_analysis_enabled_at: sql`now()`,
       updated_at: sql`now()`,
     })
-    .onConflictDoNothing();
-
-  await executor
-    .update(security_analysis_owner_state)
-    .set({ auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` })
-    .where(ownerCondition);
+    .onConflictDoUpdate({
+      target,
+      targetWhere: isNotNull(target),
+      set: { auto_analysis_enabled_at: sql`now()`, updated_at: sql`now()` },
+      ...(options?.overwrite
+        ? {}
+        : { setWhere: isNull(security_analysis_owner_state.auto_analysis_enabled_at) }),
+    });
 }
 
 export async function tryAcquireAnalysisStartLease(findingId: string): Promise<boolean> {

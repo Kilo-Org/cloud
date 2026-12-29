@@ -304,6 +304,27 @@ describe('the direct PostgreSQL rotation session bounds', () => {
     }
   });
 
+  it('treats a socket EPIPE during ALTER ROLE as retryable unreachable', async () => {
+    const stub = await createStub({ query: 'ready' });
+    vi.spyOn(pg.Client.prototype, 'query').mockRejectedValue(
+      Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })
+    );
+    try {
+      const result = await within(
+        alterLoginPassword(
+          { host: '127.0.0.1', port: stub.port, database: 'postgres' },
+          LOGIN,
+          'current-password',
+          'pending-password',
+          RELAXED
+        )
+      );
+      expect(result).toEqual({ status: 'unreachable', detail: 'alter failed' });
+    } finally {
+      await stub.close();
+    }
+  });
+
   it.each(['55P03', '57014'])('treats SQLSTATE %s as retryable unreachable', async code => {
     const stub = await createStub({ query: { error: code } });
     try {

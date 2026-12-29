@@ -15,6 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
@@ -338,7 +339,7 @@ test('an erased user has no labelled rows while usage remains', async () => {
   const user = await insertTestUser();
   const id = await labelledUsage(user);
   expect((await labelledRows()).size).toBe(1);
-  await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+  await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
   expect((await labelledRows()).size).toBe(0);
   const { rows } = await db.execute(sql`SELECT id FROM ${microdollar_usage} WHERE id = ${id}`);
   expect(rows).toHaveLength(1);

@@ -380,24 +380,20 @@ type HostedPullRequestEgressRefusalCode =
   | 'egress_installation_owner_mismatch'
   | 'egress_installation_lookup_failed';
 
+type HostedPullRequestEgressRefusalReason = 'connection_timeout' | 'query_failed' | 'unknown_error';
+
+const ROUTE_LOOKUP_CAUSE_LIMIT = 5;
+
 /** A bounded cause for a failed route lookup; closed codes identify installation failures. */
-function routeLookupFailureReason(error: unknown): string {
+function routeLookupFailureReason(error: unknown): HostedPullRequestEgressRefusalReason {
   let current: unknown = error;
-  for (
-    let depth = 0;
-    depth < 5 && current instanceof Error && current.cause instanceof Error;
-    depth++
-  ) {
+  let sawQueryError = false;
+  for (let depth = 0; depth < ROUTE_LOOKUP_CAUSE_LIMIT && current instanceof Error; depth++) {
+    if ('query' in current || 'params' in current) sawQueryError = true;
+    if ('code' in current && current.code === 'ETIMEDOUT') return 'connection_timeout';
     current = current.cause;
   }
-  if (!(current instanceof Error)) return 'unknown_error';
-  if ('query' in current || 'params' in current) return 'query_failed';
-  const code = 'code' in current && typeof current.code === 'string' ? current.code : null;
-
-  const message = current.message.trim();
-  if (message !== '') return (code === null ? message : `${code}: ${message}`).slice(0, 300);
-  if (code !== null) return code.slice(0, 300);
-  return current.name.slice(0, 300);
+  return sawQueryError ? 'query_failed' : 'unknown_error';
 }
 
 /**

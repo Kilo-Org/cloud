@@ -114,8 +114,6 @@ class CodeReviewWorkerClient {
       variable: 'code review worker sender',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      // Unreachable: the Worker's backend routes admit only STS and have no legacy arm.
-      legacyHeaders: async () => ({}),
     });
     return { ...credential, ...additionalHeaders };
   }

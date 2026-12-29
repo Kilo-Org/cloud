@@ -181,6 +181,7 @@
     "services/cloud-agent-next/scripts/**",
     "services/usage-ingest/scripts/provision-queues.mjs",
     "**/wrangler*.json",
+    "**/wrangler*.jsonc",
     "**/wrangler*.toml",
     "services/**/wrangler*.json*",
     "services/**/wrangler*.toml",
@@ -204,7 +205,15 @@
     "apps/mobile/eas.json",
     ".gitignore",
     ".nvmrc",
-    ".npmrc"
+    ".npmrc",
+    "scripts/ci/full-verdict.mjs",
+    "scripts/ci/full-verdict.test.mjs",
+    "scripts/ci/deploy-batch.mjs",
+    "scripts/ci/deploy-batch.test.mjs",
+    "scripts/ci/full-inventory.mjs",
+    "scripts/ci/execution-record.mjs",
+    "scripts/ci/run-test-scripts.mjs",
+    "scripts/ci/cloud-agent-plan.mjs"
   ],
   "test_scripts": [
     "config/pqc/**",
@@ -245,7 +254,15 @@
     "package.json",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
-    "patches/**"
+    "patches/**",
+    "scripts/ci/full-verdict.mjs",
+    "scripts/ci/full-verdict.test.mjs",
+    "scripts/ci/deploy-batch.mjs",
+    "scripts/ci/deploy-batch.test.mjs",
+    "scripts/ci/full-inventory.mjs",
+    "scripts/ci/execution-record.mjs",
+    "scripts/ci/run-test-scripts.mjs",
+    "scripts/ci/cloud-agent-plan.mjs"
   ],
   "test_scripts_db": [
     "services/session-ingest/**",

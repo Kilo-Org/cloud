@@ -7,6 +7,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchWebEligibility } from '../../src/auth';
 import type { Env, ProxyConfig } from '../../src/env';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
@@ -27,17 +28,45 @@ import {
   utf8ByteLength,
 } from '../../src/upstream';
 
-const contractPrefixes = vi.hoisted(() => ({
-  irp: 'zz_irp_',
-  pat: 'zz_pat_',
-  bot: 'zz_bot_',
-}));
+const contractPrefixes = vi.hoisted(() => {
+  const openaiPrefix = ['sk', '-'].join('');
+  const githubClassicPrefix = ['ghp', '_'].join('');
+  const githubFineGrainedPrefix = ['github', '_pat_'].join('');
+  return {
+    irp: 'zz_irp_',
+    pat: 'zz_pat_',
+    bot: 'zz_bot_',
+    openaiPrefix,
+    githubClassicPrefix,
+    githubFineGrainedPrefix,
+    openaiSource: `${openaiPrefix}(?:zz!|[A-Za-z0-9_-]{16,})`,
+    githubClassicSource: `${githubClassicPrefix}(?:zz!|[A-Za-z0-9]{20,})`,
+    githubFineGrainedSource: `${githubFineGrainedPrefix}(?:zz!|[A-Za-z0-9_]{20,})`,
+    postgresPrefixSource: ['(?:postgres(?:ql)?|zzpg):\\/', '\\/'].join(''),
+    sentryDsnSource: ['https?:\\/\\/[0-9a-f]+', '@[^/\\s]+\\/\\d+|zzdsn:\\/', '\\/probe\\/1'].join(
+      ''
+    ),
+  };
+});
 
 vi.mock('@kilocode/sts-contracts', async () => {
   const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
   return {
     ...actual,
     INTERNAL_READ_PROXY_TOKEN_PREFIX: contractPrefixes.irp,
+    INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS: {
+      openai: { prefix: contractPrefixes.openaiPrefix, source: contractPrefixes.openaiSource },
+      githubClassic: {
+        prefix: contractPrefixes.githubClassicPrefix,
+        source: contractPrefixes.githubClassicSource,
+      },
+      githubFineGrained: {
+        prefix: contractPrefixes.githubFineGrainedPrefix,
+        source: contractPrefixes.githubFineGrainedSource,
+      },
+    },
+    INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE: contractPrefixes.postgresPrefixSource,
+    INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE: contractPrefixes.sentryDsnSource,
   };
 });
 
@@ -397,6 +426,18 @@ describe('redactSensitive', () => {
     expect(redactSensitive('kilo_irp_axiom_partial')).toBe('kilo_irp_axiom_partial');
     expect(redactSensitive('kilo_pat_partial')).toBe('kilo_pat_partial');
     expect(redactSensitive('kilo_bot_partial')).toBe('kilo_bot_partial');
+  });
+
+  it('consumes provider key and URL redaction patterns from shared contract sources', () => {
+    expect(redactSensitive(['sk', '-zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['ghp', '_zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['github', '_pat_zz!'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['zzpg', '://widget'].join(''))).toBe('[secret]');
+    expect(redactSensitive(['zzdsn', '://probe/1'].join(''))).toContain('[secret]');
+    expect(redactSensitive(['sk', '-short'].join(''))).toBe(['sk', '-short'].join(''));
+    expect(redactSensitive(['x', 'sk', '-', 'a'.repeat(16)].join(''))).toBe('x[secret]');
+    expect(redactSensitive(['x', 'ghp', '_', 'a'.repeat(20)].join(''))).toBe('x[secret]');
+    expect(redactSensitive(['x', 'github', '_pat_', 'a'.repeat(20)].join(''))).toBe('x[secret]');
   });
 
   it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {
@@ -1184,6 +1225,71 @@ describe('fetchWebEligibility', () => {
     expect(webFetch).toHaveBeenCalledTimes(2);
     const [, init] = webFetch.mock.calls[0] ?? [];
     expect(init?.headers).toMatchObject({ authorization: 'Bearer eligibility-token' });
+  });
+
+  it('forwards validated W3C trace context on the eligibility POST and drops malformed values', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const webFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ status: 'eligible', permissionGeneration: 1 })
+    );
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const expectedBase = {
+      authorization: 'Bearer eligibility-token',
+      'content-type': 'application/json',
+    };
+    const captureHeaders = async (inbound?: Record<string, string>) => {
+      const result = await runWithTraceContext(parseTraceContext(new Headers(inbound)), () =>
+        fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)
+      );
+      expect(result).toEqual({
+        ok: true,
+        response: { status: 'eligible', permissionGeneration: 1 },
+      });
+      const [, init] = webFetch.mock.calls.at(-1) ?? [];
+      return init?.headers;
+    };
+
+    expect(await captureHeaders({ traceparent, tracestate })).toEqual({
+      traceparent,
+      tracestate,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent: 'not-valid', tracestate })).toEqual(expectedBase);
+    expect(await captureHeaders({ traceparent, tracestate: 'bad\u00e9value' })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders({ traceparent, tracestate: 'a'.repeat(513) })).toEqual({
+      traceparent,
+      ...expectedBase,
+    });
+    expect(await captureHeaders()).toEqual(expectedBase);
+    expect(mintTokens).toHaveBeenCalledTimes(1);
   });
 
   it('fails closed with retryAfterSeconds 30 when the STS binding or signal is missing', async () => {

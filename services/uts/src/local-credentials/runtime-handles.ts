@@ -9,6 +9,7 @@ import {
   type RuntimeHandleClaims,
 } from '@kilocode/uts-contracts';
 import { base64url } from 'jose';
+import { errorFields } from '../audit/maintenance';
 import { byteaParameter } from '../bff/session-queries';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
@@ -38,6 +39,13 @@ function secretOf(value: string): string | null {
     : null;
 }
 
+type RuntimeHandleStage =
+  | 'crypto'
+  | 'binding_lookup'
+  | 'org_authority'
+  | 'issue_handle'
+  | 'verify_handle';
+
 export async function handleRuntimeHandleRequest(
   request: Request,
   deps: LocalCredentialDeps
@@ -47,16 +55,19 @@ export async function handleRuntimeHandleRequest(
   const read = await readLocalCredentialRequest(request, scope, deps);
   if (read instanceof Response) return read;
   const { body, connectionString } = read;
+  let stage: RuntimeHandleStage = 'crypto';
 
   try {
     if (issue) {
       const input = RuntimeHandleIssueSchema.safeParse(body);
       if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
+      stage = 'crypto';
       const previous = input.data.previous ? secretOf(input.data.previous) : null;
       const secret = randomCredential();
       const hash = await sha256(secret);
       const previousHash = previous === null ? null : await sha256(previous);
       const { binding } = input.data;
+      stage = 'binding_lookup';
       const session = createIdentityStoreSession(connectionString, deps.context);
       const row = await session.scope(async () => {
         const grant = await session.access(store =>
@@ -66,8 +77,10 @@ export async function handleRuntimeHandleRequest(
         let authority: OrgAuthorityAnswer | null = null;
         if (grant.orgId !== null) {
           session.release();
+          stage = 'org_authority';
           authority = await resolveOrgAuthorityOrNull(deps.ports, grant.accountId, grant.orgId);
         }
+        stage = 'issue_handle';
         return await session.access(store =>
           store.transaction(tx =>
             issueRuntimeHandle(
@@ -82,23 +95,35 @@ export async function handleRuntimeHandleRequest(
         );
       });
       if (row === null) return refused();
+      stage = 'crypto';
       const issued = row.reused ? previous : secret;
       if (issued === null) return unavailable();
       return jsonResponse({ credential: project(row.claims, issued) }, 200);
     }
     const input = RuntimeHandleVerifySchema.safeParse(body);
     if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
+    stage = 'crypto';
     const secret = secretOf(input.data.credential);
     if (secret === null) return refused();
     const hash = await sha256(secret);
+    stage = 'verify_handle';
     const claims = await withIdentityStore(connectionString, deps.context, store =>
       store.drizzle(db =>
         verifyRuntimeHandle(db, deps.ports, byteaParameter(hash), input.data.expiryOnly === true)
       )
     );
+    stage = 'crypto';
     if (!claims || project(claims, secret) !== input.data.credential) return refused();
     return jsonResponse(claims, 200);
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.local_credentials.runtime_handle_failed',
+        operation: issue ? 'issue' : 'verify',
+        stage,
+        ...errorFields(error),
+      })
+    );
     return unavailable();
   }
 }

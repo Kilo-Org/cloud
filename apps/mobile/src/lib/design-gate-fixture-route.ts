@@ -2,6 +2,8 @@ const USAGE_SCOPE_FIXTURE = /dev\/usage-scope-fixture\/([^/?#]+)/;
 const ORG_AUTO_ROUTING_FIXTURE = /dev\/org-auto-routing-fixture\/([^/?#]+)/;
 const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
+  /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -20,6 +22,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const byokFallback = BYOK_KILO_CREDITS_FALLBACK_FIXTURE.exec(path);
   if (byokFallback) {
     return `/(auth)/byok-kilo-credits-fallback-fixture?state=${byokFallback[1]}`;
+  }
+  const codeReviewerAutoResolve = CODE_REVIEWER_AUTO_RESOLVE_FIXTURE.exec(path);
+  if (codeReviewerAutoResolve) {
+    return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolve[1]}`;
   }
   return null;
 }

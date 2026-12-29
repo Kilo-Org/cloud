@@ -1016,3 +1016,150 @@ describe('dispatchInternalPushCore', () => {
     expect(calls.dispatchPushInputs).toHaveLength(0);
   });
 });
+
+describe('rejected dispatch attribution', () => {
+  it('warns once per rejected recipient while preserving mixed outcomes', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = fakeDeps({
+      dispatchPush: async input => {
+        if (input.userId === 'user-a') throw new TypeError('secret token user-a');
+        if (input.userId === 'user-c') throw new Error('secret token user-c');
+        return { kind: 'delivered', tokenCount: 1 };
+      },
+    });
+
+    const result = await dispatchInternalPushCore(
+      lowBalance({ recipientUserIds: ['user-a', 'user-b', 'user-c'] }),
+      deps
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'dispatch_rejected' },
+      { userId: 'user-b', outcome: 'delivered' },
+      { userId: 'user-c', outcome: 'failed', reason: 'dispatch_rejected' },
+    ]);
+    expect(warnSpy.mock.calls).toEqual([
+      [
+        'Internal dispatch push delivery rejected',
+        {
+          kind: 'low_balance',
+          reason: 'dispatch_rejected',
+          error: 'notifications_internal_dispatch_push_failed (TypeError)',
+        },
+      ],
+      [
+        'Internal dispatch push delivery rejected',
+        {
+          kind: 'low_balance',
+          reason: 'dispatch_rejected',
+          error: 'notifications_internal_dispatch_push_failed (Error)',
+        },
+      ],
+    ]);
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('secret token');
+    expect(serialized).not.toContain('user-a');
+    expect(serialized).not.toContain('user-c');
+    warnSpy.mockRestore();
+  });
+
+  it('warns for a rejected agent briefing including synchronous stub failure', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = fakeDeps();
+
+    const result = await dispatchInternalPushCore(
+      {
+        kind: 'agent_briefing',
+        userId: 'user-a',
+        localDate: '2026-10-15',
+        expiresAt: '2026-10-15T12:00:00.000Z',
+      },
+      {
+        ...deps,
+        getRecipientDOStub: () => {
+          throw new Error('secret sync user-a');
+        },
+      }
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'dispatch_rejected' },
+    ]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith('Internal dispatch push delivery rejected', {
+      kind: 'agent_briefing',
+      reason: 'dispatch_rejected',
+      error: 'notifications_internal_dispatch_push_failed (Error)',
+    });
+    const serialized = JSON.stringify(warnSpy.mock.calls);
+    expect(serialized).not.toContain('secret sync');
+    expect(serialized).not.toContain('user-a');
+    warnSpy.mockRestore();
+  });
+
+  it.each([
+    {
+      name: 'an RPC-wrapped allowlisted Durable Object diagnostic',
+      rejection: new Error(
+        'NotificationDiagnosticError: notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)'
+      ),
+      expectedError: 'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)',
+    },
+    {
+      name: 'an ordinary Error',
+      rejection: new Error('secret token abc'),
+      expectedError: 'notifications_internal_dispatch_push_failed (Error)',
+    },
+    {
+      name: 'a TypeError',
+      rejection: new TypeError('secret token abc'),
+      expectedError: 'notifications_internal_dispatch_push_failed (TypeError)',
+    },
+    {
+      name: 'a non-error rejection',
+      rejection: 'secret token abc',
+      expectedError: 'notifications_internal_dispatch_push_failed (non_error)',
+    },
+  ])('reduces $name to a bounded diagnostic', async ({ rejection, expectedError }) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = fakeDeps({
+      dispatchPush: async () => {
+        throw rejection;
+      },
+    });
+
+    const result = await dispatchInternalPushCore(
+      lowBalance({ recipientUserIds: ['user-a'] }),
+      deps
+    );
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'failed', reason: 'dispatch_rejected' },
+    ]);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith('Internal dispatch push delivery rejected', {
+      kind: 'low_balance',
+      reason: 'dispatch_rejected',
+      error: expectedError,
+    });
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('secret token abc');
+    warnSpy.mockRestore();
+  });
+
+  it('does not warn for successful or preference-suppressed dispatches', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { deps } = fakeDeps({
+      preferences: userId =>
+        userId === 'user-a' ? { ...ALL_ON, balanceAlertsEnabled: false } : ALL_ON,
+    });
+
+    const result = await dispatchInternalPushCore(lowBalance(), deps);
+
+    expect(result.perRecipient).toEqual([
+      { userId: 'user-a', outcome: 'suppressed_preference' },
+      { userId: 'user-b', outcome: 'delivered' },
+    ]);
+    expect(warnSpy).not.toHaveBeenCalled();
+    warnSpy.mockRestore();
+  });
+});

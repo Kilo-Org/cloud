@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
+import { RowChevron } from '@/components/ui/row-chevron';
 import {
   renderRowTrailing,
   type RowTrailingSpec,
@@ -213,6 +214,19 @@ export function IntegrationProviderRow({
     };
   }
 
+  // An installed GitHub App row whose one connection the app can remove also
+  // opens the provider's management page: the row body is the press, while the
+  // trailing cell keeps the native Disconnect as its own control.
+  const managesGitHubInShell =
+    row.provider === 'github' &&
+    row.installed &&
+    !row.actionPending &&
+    !row.webManaged &&
+    row.canDisconnectNatively &&
+    canDisconnect;
+  const manageRowName = [t('common.manageOnWeb'), label, subtitle]
+    .filter(Boolean)
+    .join(t('common.sentenceJoiner'));
   // A row the viewer's role leaves without a control still carries a press: it
   // opens the provider's page, which shows the connection details and names the
   // roles that can change them. That press leaves the app for the browser, as
@@ -230,6 +244,7 @@ export function IntegrationProviderRow({
       title={label}
       subtitle={subtitle}
       subtitleNumberOfLines={1}
+      titleBadge={managesGitHubInShell ? <RowChevron /> : undefined}
       trailing={action === undefined ? undefined : renderRowTrailing(action)}
       // The cell must reach the platform target in a stacked row, so a stacked
       // frame must host it there: an outline cell reaches it through its
@@ -238,7 +253,9 @@ export function IntegrationProviderRow({
       trailingIsTarget={
         action?.kind === 'action' || (action?.kind === 'node' && action.target === true)
       }
-      onPress={opensProviderPage ? onOpenOnWeb : undefined}
+      pressTarget={managesGitHubInShell ? 'content' : undefined}
+      contentAccessibilityLabel={managesGitHubInShell ? manageRowName : undefined}
+      onPress={opensProviderPage || managesGitHubInShell ? onOpenOnWeb : undefined}
       accessibilityLabel={opensProviderPage ? blockedRowName : undefined}
     />
   );

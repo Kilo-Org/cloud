@@ -41,7 +41,10 @@ import {
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
 import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
+import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
+import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
+import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
 
 // GitHub resolves `$/path` (self-repository syntax) and `./path` to the same
 // in-repo action, so the suites compare one spelling.
@@ -99,6 +102,9 @@ const ghaFunctions = {
   success: () => true,
   failure: () => false,
   cancelled: () => false,
+  format: (template, ...args) =>
+    String(template).replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)] ?? '')),
+  toJSON: value => JSON.stringify(value ?? null),
 };
 const ghaEquals = (left, right) => {
   const lhs = left === undefined ? null : left;
@@ -1109,7 +1115,7 @@ test('one job saves the compiler plugin cache and every reader restores it', () 
     '.github/actions/harness-sdk-build',
   ]);
   assert.equal(
-    ciJobs['workspace-tests'].steps.find(step => step.uses?.startsWith('actions/cache/save@')).if,
+    ciJobs['workspace-tests'].steps.find(step => step.name === 'Save compiler plugins').if,
     "matrix.workspace.name == '@kilocode/harness-sdk' && steps.plugins.outputs.cache-hit != 'true' && needs.changes.outputs.harness_sdk != 'true' && needs.changes.outputs.ttsc_plugin_missing != 'true' && steps.check_cache.outputs.cache-hit != 'true'",
     'the two savers must not both save in one run'
   );
@@ -1576,16 +1582,61 @@ test('the required mobile test check passes skips and rejects failures', t => {
 
 test('the required test result denies a missing repo-guards (ACL + PQC + plugin contract) check or invalid dependency results', () => {
   const step = ciJobs.test.steps.find(step => step.name === 'Check test results');
-  const aggregate = (guards, results) =>
+  const aggregate = (guards, results, workspace = {}) =>
     spawnSync('bash', ['-c', step.run], {
       env: {
         ...process.env,
         REPO_GUARDS_RESULT: guards,
+        WIRING_SELECTED: 'false',
+        WIRING_RESULT: 'skipped',
         RESULTS: results,
+        WORKSPACE_MATRIX: workspace.matrix ?? '[]',
+        WORKSPACE_RESULT: workspace.result ?? 'skipped',
+        WORKSPACE_EXPECTED: workspace.expected ?? '{}',
+        WORKSPACE_COMPLETED: workspace.completed ?? '{}',
       },
     }).status;
 
   assert.equal(aggregate('success', '["success","skipped"]'), 0);
+  // Packed bins fail closed: a missing receipt or a skipped selected matrix fails.
+  assert.equal(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{"bin_01":"a,b"}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{"bin_01":"a,b"}',
+      completed: '{}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success","skipped"]', {
+      matrix: '[{"name":"x"}]',
+      result: 'skipped',
+      expected: '{}',
+      completed: '{}',
+    }),
+    0
+  );
+  assert.notEqual(
+    aggregate('success', '["success"]', {
+      matrix: '[{"name":"packed-01","bin":1}]',
+      result: 'success',
+      expected: '{}',
+      completed: '{}',
+    }),
+    0,
+    'bins in the matrix without expected receipts fail'
+  );
+
   for (const guards of ['skipped', 'failure', 'cancelled', '']) {
     assert.notEqual(aggregate(guards, '["success","skipped"]'), 0, `repo-guards result ${guards}`);
   }
@@ -2387,14 +2438,32 @@ test('the full-inventory shadow step stays isolated and lets the script judge th
   assert.ok(step, 'changes: full-inventory shadow step is missing');
   assert.equal(
     step,
-    steps.at(-1),
-    'the shadow step must stay last so it can delay nothing upstream'
+    steps.at(-2),
+    'the shadow step stays ahead of only the enforcing step, so it delays nothing upstream'
   );
-  assert.equal(step.if, "${{ vars.CI_DEPLOY_GATE != '' }}");
   assert.equal(step['continue-on-error'], true, 'shadow compute must never fail the run');
   assert.equal(step['timeout-minutes'], 1);
   assert.equal(step.id, undefined, 'no change output may read the shadow step');
   assert.match(step.run, /timeout 30 node scripts\/ci\/full-inventory\.mjs/);
+  const enforce = steps.at(-1);
+  assert.equal(enforce.name, 'Enforce full selection v1');
+  assert.equal(enforce.if, "${{ env.FORCE_FULL == 'true' }}");
+  assert.equal(enforce['continue-on-error'], undefined);
+  assert.equal(enforce.run, step.run);
+  for (const [gate, shadowRuns, fullRuns] of [
+    ['', false, false],
+    ['off', true, false],
+    ['shadow', true, false],
+    ['hold', true, false],
+    ['enforce', false, true],
+  ]) {
+    const context = gateContext({ gate });
+    assert.equal(evaluateStepCondition(step.if, context), shadowRuns, gate);
+    assert.equal(evaluateStepCondition(enforce.if, context), fullRuns, gate);
+  }
+  const { FIREWALL_CONFIGURED: firewall, ...enforceEnv } = enforce.env;
+  assert.equal(firewall, "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}");
+  assert.deepEqual(enforceEnv, step.env);
 });
 
 // The matrix step reuses the document the detector step published: dropping the
@@ -3896,7 +3965,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     ['changes', 'e2e-chrome-shard'],
     'the aggregator still publishes the required context'
   );
-  assert.equal(jobs['e2e-chrome'].if, '${{ !cancelled() }}');
+  assert.equal(
+    jobs['e2e-chrome'].if,
+    "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/extension-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}"
+  );
 });
 
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
@@ -4629,6 +4701,7 @@ test('the UTS Postgres job installs the UTS closure and routes warm rows to a pr
   assert.equal(job.name, 'uts-postgres (${{ matrix.suite }})');
   assert.deepEqual(job.strategy, {
     'fail-fast': false,
+    'max-parallel': "${{ needs.changes.outputs.force_full == 'true' && 6 || 256 }}",
     matrix: {
       suite: '${{ fromJSON(needs.changes.outputs.uts_postgres_suites) }}',
     },
@@ -6022,9 +6095,11 @@ test('the ci-wiring job installs its closure in one pass', () => {
     'one install links the root project and the usage-ingest closure'
   );
   const installIndex = steps.indexOf(installs[0]);
-  const relay = steps.findIndex(step =>
-    /scripts\/deployment-workflows\.test\.mjs/.test(step.run ?? '')
+  assert.ok(
+    wiringSuites.includes('scripts/deployment-workflows.test.mjs'),
+    'the shard step runs the relay regression suite'
   );
+  const relay = steps.findIndex(step => step.run === wiringShardCommand);
   assert.ok(
     relay > installIndex,
     'the relay regression runs after the install that links Wrangler'
@@ -6191,11 +6266,11 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
   const steps = ciJobs['workspace-tests'].steps;
   assert.equal(
     steps.find(step => step.name === 'Install dependencies').if,
-    `(${gate}) && ${cached}`
+    `!matrix.workspace.bin && (${gate}) && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run tests').if.trim(),
-    `matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
+    `!matrix.workspace.bin && matrix.workspace.name != 'cloudflare-sts' && matrix.workspace.name != 'cloudflare-uts' && matrix.workspace.name != 'auto-routing-benchmark' && matrix.workspace.name != 'kilo-chat' && matrix.workspace.name != 'cloudflare-session-sync' && matrix.workspace.name != 'kilo-extension' && ${cached}`
   );
   assert.equal(
     steps.find(step => step.name === 'Run kilo-extension tests').if.trim(),
@@ -6212,11 +6287,12 @@ test('the extension matrix row defers to extension CI outside the merge queue', 
     /elif \$n == "kilo-extension" then\s+\(\. \+ \{suite:"shard-1", runner:\$med\}\),\s+\(\. \+ \{suite:"shard-2", runner:\$med\}\)/
   );
   const matrix = ciJobs.changes.steps.find(step => step.id === 'workspaces');
-  assert.doesNotMatch(
+  assert.match(
     matrix.run,
-    /--exclude apps\/extension/,
-    'the required test context on the merge queue needs this row, so it stays in the matrix'
+    /^if \[ "\$\{FORCE_FULL:-\}" = "true" \]; then\n {2}excludes\+=\(--exclude apps\/extension\)\nfi$/m,
+    'only the full mode drops the row: the required test context on the merge queue needs it'
   );
+  assert.equal(matrix.run.match(/--exclude apps\/extension/g).length, 1);
 
   const extensionCi = load(
     readFileSync(new URL('../.github/workflows/extension-ci.yml', import.meta.url), 'utf8')
@@ -6298,9 +6374,14 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
   for (const file of readdirSync(workflowDirectory).filter(entry => /\.ya?ml$/.test(entry))) {
     const doc = loadWorkflow(readFileSync(new URL(file, workflowDirectory), 'utf8'));
-    for (const job of Object.values(doc.jobs ?? {})) {
-      assert.equal(job.with?.force_full, undefined, 'no caller requests force_full yet');
-    }
+    const forced = Object.entries(doc.jobs ?? {})
+      .filter(([, job]) => job.with?.force_full !== undefined)
+      .map(([name]) => name);
+    assert.deepEqual(
+      forced,
+      file === 'ci.yml' ? ['mobile-full', 'extension-full'] : [],
+      `${file} requests force_full only from the full mode of ci.yml`
+    );
   }
   const pullRequest = {
     github: {
@@ -6469,6 +6550,615 @@ test('force_full runs every mobile and extension job and changes nothing when fa
   );
   assert.deepEqual(mobileDoc.jobs['mobile-test'].strategy.matrix.shard, [1, 2, 3, 4, 5, 6]);
   assert.deepEqual(extensionDoc.jobs['e2e-chrome-shard'].strategy.matrix.shard, [1, 2, 3, 4]);
+});
+
+const canonicalCi = 'Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main';
+const gateValues = [undefined, '', 'off', 'shadow', 'hold', 'enforced'];
+const gateContext = ({
+  gate,
+  event = 'push',
+  ref = 'refs/heads/main',
+  repository = 'Kilo-Org/cloud',
+  workflowRef = canonicalCi,
+  runAttempt = '1',
+  results = {},
+  steps = {},
+  runner = 'kwf-spot-7',
+  ...rest
+} = {}) => {
+  const context = {
+    inputs: {},
+    github: {
+      workflow: 'CI',
+      event_name: event,
+      ref,
+      repository,
+      workflow_ref: workflowRef,
+      run_id: 42,
+      run_attempt: runAttempt,
+      event: {
+        pull_request: {
+          number: 7,
+          user: { login: 'kilo-kwf-publisher[bot]' },
+          head: { repo: { full_name: 'Kilo-Org/cloud' } },
+          base: { ref: 'main' },
+        },
+      },
+    },
+    vars: { CI_DEPLOY_GATE: gate, BLACKSMITH_TEST_SELECTION: '1' },
+    runner: { name: runner, os: 'Linux', arch: 'X64' },
+    matrix: { suite: 'migration-gate', part: 'other', workspace: { name: 'web', suite: 'python' } },
+    steps,
+    ...rest,
+  };
+  const full = String(ghaTruthy(evaluateTemplate(ciJobs.changes.env.FORCE_FULL, context)));
+  context.env = { FORCE_FULL: full };
+  context.needs = {
+    changes: { result: 'success', outputs: { force_full: full } },
+    ...Object.fromEntries(Object.entries(results).map(([name, result]) => [name, { result }])),
+  };
+  return context;
+};
+const isFull = context => context.needs.changes.outputs.force_full === 'true';
+const enforcing = overrides => gateContext({ gate: 'enforce', ...overrides });
+const queueRef = 'refs/heads/gh-readonly-queue/main/pr-7';
+const otherRuns = [
+  ...gateValues.map(gate => ({ gate })),
+  { gate: 'enforce', event: 'pull_request', ref: 'refs/pull/7/merge' },
+  { gate: 'enforce', event: 'merge_group', ref: queueRef },
+  { gate: 'enforce', ref: 'refs/heads/topic' },
+  { gate: 'enforce', repository: 'fork/cloud' },
+  { gate: 'enforce', event: 'schedule' },
+  { gate: 'enforce', event: 'workflow_dispatch' },
+  { gate: 'enforce', workflowRef: canonicalCi.replace('ci.yml', 'other.yml') },
+];
+
+test('the full mode is the canonical main push under the enforcing gate and nothing else', () => {
+  assert.equal(ciJobs.changes.outputs.force_full, '${{ env.FORCE_FULL }}');
+  assert.equal(isFull(enforcing()), true);
+  for (const run of otherRuns) assert.equal(isFull(gateContext(run)), false, JSON.stringify(run));
+  assert.deepEqual(
+    Object.keys(workflows['ci.yml'].on).sort(),
+    ['merge_group', 'pull_request', 'push'],
+    'no caller can request the full mode of ci.yml'
+  );
+  const steps = Object.fromEntries(ciJobs.changes.steps.map(step => [step.id, step]));
+  for (const id of ['main_reuse', 'kwf_receipt', 'kwf_verified']) {
+    assert.equal(evaluateStepCondition(steps[id].if, enforcing()), false, `${id} stands down`);
+  }
+  assert.equal(evaluateStepCondition(steps.main_reuse.if, gateContext({ gate: 'shadow' })), true);
+});
+
+test('main pushes share one queueing group only under the enforcing gate', () => {
+  const { group, 'cancel-in-progress': cancel } = workflows['ci.yml'].concurrency;
+  assert.equal(renderGha(group, enforcing()), 'ci-main-deploy-gate');
+  assert.equal(
+    renderGha(group, enforcing({ runAttempt: '2' })),
+    'CI-42',
+    'a re-run cannot join the coalescing group and replace the pending push'
+  );
+  assert.equal(evaluateTemplate(cancel, enforcing()), false);
+  for (const run of otherRuns) {
+    const context = gateContext(run);
+    const pullRequest = run.event === 'pull_request';
+    assert.equal(renderGha(group, context), pullRequest ? 'CI-7' : 'CI-42', JSON.stringify(run));
+    assert.equal(evaluateTemplate(cancel, context), pullRequest);
+  }
+});
+
+test('no pass marker is restored, written or saved in the full mode', () => {
+  const lanes = [
+    ['trpc-checks', 'typecheck_key'],
+    ['trpc-checks', 'lint_key'],
+    ['typecheck-groups', 'check_key'],
+    ['lint-groups', 'check_key'],
+    ['build', 'check_key'],
+    ['build-ai-gateway', 'check_key'],
+    ['workspace-tests', 'check_key'],
+  ];
+  for (const [job, id] of lanes) {
+    const { steps } = ciJobs[job];
+    const key = steps.find(step => step.id === id);
+    assert.equal(evaluateStepCondition(key.if, enforcing()), false, `${job} ${id} full`);
+    assert.equal(evaluateStepCondition(key.if, gateContext({ gate: 'shadow' })), true);
+    const markers = steps.filter(step =>
+      `${step.with?.path ?? ''}${step.run ?? ''}${step.env?.CHECK_KEY ?? ''}`.includes(
+        `steps.${id}.`
+      )
+    );
+    assert.equal(markers.length, 3, `${job} ${id}: restore, write and save`);
+    for (const cacheable of [undefined, 'true']) {
+      const context = enforcing();
+      context.needs.changes.outputs.typecheck_groups = '["trpc"]';
+      context.needs.changes.outputs.lint_groups = '["trpc"]';
+      context.steps = {
+        [id]: { outputs: { cacheable } },
+        plan: { outputs: { typecheck: 'true', lint: 'true' } },
+        trpc_run: { outputs: { typecheck: 'success', lint: 'success' } },
+      };
+      for (const step of markers) {
+        assert.equal(
+          evaluateStepCondition(step.if, context),
+          cacheable === 'true',
+          `${job} ${step.name} follows the key that the full mode never computes`
+        );
+      }
+    }
+  }
+  const saved = Object.values(ciJobs).flatMap(job =>
+    (job.steps ?? []).filter(
+      step => /cache\/save@/.test(step.uses) && /\.pass$/.test(step.with.path)
+    )
+  );
+  // Packed bins save through the workspace lane's nine bounded slots; a
+  // packed row never exists in the full mode, so none of them can save there.
+  const packedSaves = ciJobs['workspace-tests'].steps.filter(
+    step => /cache\/save@/.test(step.uses ?? '') && String(step.if).includes('packed_run')
+  );
+  assert.equal(packedSaves.length, 9, 'nine packed marker saves');
+  for (const step of packedSaves)
+    assert.equal(
+      evaluateStepCondition(step.if, enforcing()),
+      false,
+      `${step.name} cannot save in the full mode`
+    );
+  assert.equal(
+    saved.length,
+    lanes.length + packedSaves.length,
+    'every marker save belongs to a tested lane'
+  );
+});
+
+test('the full mode keeps every shared cache write of a main push', () => {
+  let writers = 0;
+  for (const [name, job] of Object.entries(ciJobs)) {
+    for (const step of job.steps ?? []) {
+      const writes = /^actions\/cache(\/save)?@/.test(step.uses ?? '');
+      const other =
+        /^(oven-sh\/setup-bun@|\.\/\.github\/actions\/)/.test(step.uses ?? '') ||
+        ['Fast warm checkout', 'Save warm oxfmt cache'].includes(step.name);
+      if (!(writes || other) || /\.pass$/.test(step.with?.path ?? '')) continue;
+      writers += 1;
+      assert.doesNotMatch(
+        JSON.stringify([step.if, step.with, step.env, step.run]),
+        /force_full|CI_DEPLOY_GATE|FORCE_FULL/,
+        `${name}: ${step.name ?? step.uses} does not depend on the full mode`
+      );
+    }
+  }
+  assert.ok(writers > 60, `${writers} cache steps checked`);
+  const actions = new URL('../.github/actions/', import.meta.url);
+  for (const file of readdirSync(actions, { recursive: true }).filter(f =>
+    /action\.ya?ml$/.test(f)
+  )) {
+    const text = readFileSync(new URL(file, actions), 'utf8');
+    if (!/actions\/cache/.test(text)) continue;
+    assert.doesNotMatch(text, /force_full|CI_DEPLOY_GATE/, `${file} has no gate cache policy`);
+  }
+});
+
+test('selective execution is off in every test job of the full mode and untouched elsewhere', () => {
+  const byEnv = Object.keys(ciJobs).filter(name => ciJobs[name].env?.BLACKSMITH_TEST_SELECTION);
+  assert.deepEqual(byEnv, [
+    'web-test',
+    'cloud-agent-next',
+    'uts-postgres',
+    'sts-db-lease-postgres',
+    'workspace-tests',
+  ]);
+  for (const name of byEnv) {
+    const value = ciJobs[name].env.BLACKSMITH_TEST_SELECTION;
+    const today = value
+      .replace("needs.changes.outputs.force_full == 'true' && '0' || ", '')
+      .replace(/^\$\{\{ \((.*)\) \}\}$/, '${{ $1 }}');
+    assert.equal(evaluateTemplate(value, enforcing()), '0', name);
+    for (const run of otherRuns) {
+      const context = gateContext(run);
+      assert.equal(evaluateTemplate(value, context), evaluateTemplate(today, context), name);
+    }
+  }
+  assert.equal(workflows['ci.yml'].env, undefined, 'direct runs get no new variable');
+  const byStep = Object.keys(ciJobs).filter(name =>
+    ciJobs[name].steps?.some(step => step.run?.includes('BLACKSMITH_TEST_SELECTION=0'))
+  );
+  for (const name of byStep) {
+    const step = ciJobs[name].steps[0];
+    assert.equal(step.run, `echo 'BLACKSMITH_TEST_SELECTION=0' >> "$GITHUB_ENV"`, name);
+    assert.equal(evaluateStepCondition(step.if, enforcing()), true, name);
+    for (const run of otherRuns) {
+      assert.equal(evaluateStepCondition(step.if, gateContext(run)), false, name);
+    }
+  }
+  const testing = Object.keys(ciJobs).filter(name =>
+    (ciJobs[name].steps ?? []).some(step =>
+      /vitest run|pnpm --filter \S+ (run )?(test|check:ci)|test:scripts/.test(step.run ?? '')
+    )
+  );
+  const exempt = ['ci-wiring', 'build-ai-gateway'];
+  assert.deepEqual(
+    testing.filter(name => ![...byEnv, ...byStep, ...exempt].includes(name)),
+    [],
+    'a job that runs a package suite turns selective execution off'
+  );
+});
+
+test('matrix limits apply in the full mode only', () => {
+  const limits = {
+    'workspace-tests': 16,
+    'cloud-agent-next': 10,
+    'web-test': 12,
+    'typecheck-groups': 4,
+    'lint-groups': 4,
+    'test-scripts': 2,
+    'test-scripts-db': 4,
+    'uts-postgres': 6,
+  };
+  const matrices = Object.keys(ciJobs).filter(name => ciJobs[name].strategy);
+  assert.deepEqual(matrices.sort(), [...Object.keys(limits), 'ci-wiring'].sort());
+  assert.deepEqual(ciJobs['ci-wiring'].strategy, {
+    'fail-fast': false,
+    matrix: { shard: [1, 2, 3, 4] },
+  });
+  for (const [name, limit] of Object.entries(limits)) {
+    const value = ciJobs[name].strategy['max-parallel'];
+    assert.equal(evaluateTemplate(value, enforcing()), limit, name);
+    for (const run of otherRuns) {
+      assert.equal(evaluateTemplate(value, gateContext(run)), 256, 'the platform matrix limit');
+    }
+  }
+});
+
+test('the full mode runs both sibling suites once, read-only and without secrets', () => {
+  for (const [name, file, permissions] of [
+    ['mobile-full', 'kilo-app-ci.yml', { contents: 'read', actions: 'read' }],
+    [
+      'extension-full',
+      'extension-ci.yml',
+      { contents: 'read', actions: 'read', 'pull-requests': 'read' },
+    ],
+  ]) {
+    const job = ciJobs[name];
+    assert.deepEqual(job, {
+      needs: 'changes',
+      if: "needs.changes.outputs.force_full == 'true'",
+      permissions,
+      uses: `./.github/workflows/${file}`,
+      with: { force_full: true },
+    });
+    const called = workflows[file];
+    for (const scope of [
+      called.permissions,
+      ...Object.values(called.jobs).map(j => j.permissions),
+    ]) {
+      for (const [key, access] of Object.entries(scope ?? {})) {
+        assert.equal(access, permissions[key], `${file} needs no more than ${name} grants: ${key}`);
+      }
+    }
+    assert.doesNotMatch(JSON.stringify(called), /\bsecrets\./);
+
+    const [first, fanIn] =
+      file === 'kilo-app-ci.yml'
+        ? ['mobile-changes', 'mobile-test-result']
+        : ['changes', 'e2e-chrome'];
+    const own = canonicalCi.replace('ci.yml', file);
+    for (const jobName of [first, fanIn]) {
+      const runs = context => evaluateStepCondition(called.jobs[jobName].if, context);
+      assert.equal(runs(enforcing({ workflowRef: own })), false, `${file} ${jobName} stands down`);
+      assert.equal(runs(enforcing()), true, `${file} ${jobName} runs when ci.yml calls it`);
+      for (const gate of gateValues) {
+        assert.equal(runs(gateContext({ gate, workflowRef: own })), true, `${jobName} ${gate}`);
+      }
+      for (const [event, ref] of [
+        ['pull_request', 'refs/pull/7/merge'],
+        ['merge_group', queueRef],
+      ]) {
+        const workflowRef = own.replace('refs/heads/main', ref);
+        assert.equal(runs(enforcing({ event, ref, workflowRef })), true, `${jobName} ${event}`);
+      }
+      const release = canonicalCi.replace('ci.yml', 'kilo-app-release.yml');
+      assert.equal(runs(enforcing({ workflowRef: release })), true, 'a release still runs it');
+    }
+    for (const [jobName, sibling] of Object.entries(called.jobs)) {
+      if (jobName === first || jobName === fanIn) continue;
+      assert.ok([sibling.needs].flat().includes(first), `${jobName} is skipped with ${first}`);
+      assert.doesNotMatch(String(sibling.if), /always\(|cancelled\(|failure\(/);
+    }
+  }
+});
+
+test('production migrations and the deploy gate wait for a complete-green verdict', () => {
+  const direct = ciJobs['uts-migrations'];
+  const gated = ciJobs['uts-migrations-gated'];
+  const verdict = ciJobs['full-tests'];
+  const gate = ciJobs['deploy-gate'];
+  assert.equal(direct.needs, undefined, 'outside the full mode migrations wait for nothing');
+  assert.equal(gated.name, 'uts-migrations');
+  assert.equal(gated.uses, direct.uses);
+  assert.deepEqual(gated.permissions, direct.permissions);
+  assert.deepEqual(gated.needs, ['changes', 'full-tests']);
+  const verdictOf = result => ({ results: { 'full-tests': result } });
+  for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+    const full = enforcing(verdictOf(result));
+    full.needs['full-tests'].outputs = { attempt: '1' };
+    assert.equal(evaluateStepCondition(direct.if, full), false, `ungated call, ${result}`);
+    assert.equal(evaluateStepCondition(gated.if, full), result === 'success', result);
+    for (const gateValue of gateValues) {
+      const today = gateContext({ gate: gateValue, ...verdictOf(result) });
+      const legacy = [undefined, '', 'off', 'shadow'].includes(gateValue);
+      assert.equal(evaluateStepCondition(direct.if, today), legacy, `today, ${gateValue}`);
+      assert.equal(evaluateStepCondition(gated.if, today), false, `today, ${gateValue}`);
+    }
+  }
+  const lostSelection = enforcing(verdictOf('skipped'));
+  lostSelection.needs.changes = { result: 'failure', outputs: {} };
+  for (const job of [direct, gated, gate]) {
+    assert.equal(evaluateStepCondition(job.if, lostSelection), false, 'no selection, no migration');
+  }
+
+  assert.deepEqual(
+    [...verdict.needs].sort(),
+    Object.keys(ciJobs)
+      .filter(
+        name =>
+          !['uts-migrations', 'uts-migrations-gated', 'full-tests', 'deploy-gate'].includes(name)
+      )
+      .sort(),
+    'the verdict waits for every other job'
+  );
+  assert.deepEqual(verdict.permissions, { contents: 'read', actions: 'read' });
+  assert.match(verdict.if, /always\(\)/);
+  assert.deepEqual(verdict.steps.at(-1).run.trim().split('\n'), [
+    `node scripts/ci/full-verdict.mjs --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --tree "$(git rev-parse 'HEAD^{tree}')" --mode enforce --mobile-qualifier 'mobile-full' --extension-qualifier 'extension-full' --firewall-configured "$FIREWALL_CONFIGURED"`,
+    'echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"',
+  ]);
+  assert.ok(verdict.steps.every(step => step['continue-on-error'] === undefined));
+
+  assert.deepEqual(gate.needs, ['changes', 'full-tests', 'uts-migrations-gated']);
+  assert.match(gate.if, /always\(\)/);
+  for (const job of [verdict, gate]) {
+    assert.equal(evaluateStepCondition(job.if, enforcing()), true);
+    for (const run of otherRuns) {
+      assert.equal(evaluateStepCondition(job.if, gateContext(run)), false, JSON.stringify(run));
+    }
+  }
+  assert.deepEqual(
+    gate.steps.map(step => step.name),
+    ['Enforce deploy gate v1']
+  );
+  assert.equal(verdict.steps.at(-1).name, 'Enforce deploy gate v1');
+  for (const [jobName, job] of Object.entries(ciJobs)) {
+    const named = (job.steps ?? []).filter(step => step.name === 'Enforce deploy gate v1').length;
+    assert.equal(named, jobName === 'full-tests' || jobName === 'deploy-gate' ? 1 : 0, jobName);
+  }
+  assert.equal(verdict.outputs.attempt, '${{ steps.verdict.outputs.attempt }}');
+  assert.equal(
+    verdict.steps.at(-1).env.FIREWALL_CONFIGURED,
+    "${{ vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' }}"
+  );
+  assert.ok(
+    ciJobs['vercel-firewall-rules'].if.includes("vars.VERCEL_FIREWALL_PR_OIDC_POLICY_ID != '' &&"),
+    'the firewall job and the verdict read the same policy variable'
+  );
+  const attemptContext = attempt => {
+    const context = enforcing({ results: { 'full-tests': 'success' } });
+    context.needs['full-tests'] = { result: 'success', outputs: { attempt } };
+    return context;
+  };
+  assert.equal(evaluateStepCondition(gated.if, attemptContext('1')), true);
+  for (const attempt of ['0', '', '2']) {
+    assert.equal(
+      evaluateStepCondition(gated.if, attemptContext(attempt)),
+      false,
+      `a verdict from attempt ${attempt || 'none'} cannot migrate attempt 1`
+    );
+  }
+  const stale = ciJobs.changes.steps.find(step => step.name === 'Refuse a stale full-mode re-run');
+  assert.ok(stale, 'the changes job refuses stale re-runs');
+  assert.equal(
+    evaluateStepCondition(stale.if, enforcing()),
+    false,
+    'a first attempt is never stale'
+  );
+  assert.equal(evaluateStepCondition(stale.if, enforcing({ runAttempt: '2' })), true);
+  for (const run of otherRuns) {
+    assert.equal(evaluateStepCondition(stale.if, gateContext({ ...run, runAttempt: '2' })), false);
+  }
+  const staleIndex = verdict.steps.findIndex(
+    step => step.name === 'Refuse a stale full-mode re-run'
+  );
+  assert.ok(staleIndex > 0, 'full-tests checks the tip again when changes is inherited');
+  assert.match(verdict.steps[staleIndex - 1].uses, /checkout@/);
+  assert.equal(verdict.steps[staleIndex].run, stale.run, 'both jobs run the same tip check');
+  assert.equal(evaluateStepCondition(verdict.steps[staleIndex].if, enforcing()), false);
+  assert.equal(
+    evaluateStepCondition(verdict.steps[staleIndex].if, enforcing({ runAttempt: '2' })),
+    true
+  );
+  assert.ok(
+    verdict.steps.slice(staleIndex + 1).every(step => step.if === undefined),
+    'no verdict step runs after a refused re-run'
+  );
+  for (const [attempt, migrates] of [
+    ['1', false],
+    ['2', true],
+  ]) {
+    const context = enforcing({ runAttempt: '2', results: { 'full-tests': 'success' } });
+    context.needs['full-tests'].outputs = { attempt };
+    assert.equal(
+      evaluateStepCondition(gated.if, context),
+      migrates,
+      `attempt 2 with the full-tests result of attempt ${attempt}`
+    );
+  }
+  {
+    const root = mkdtempSync(join(tmpdir(), 'ci-stale-rerun-'));
+    try {
+      const git = (args, cwd) => spawnSync('git', args, { cwd, encoding: 'utf8' });
+      git(['init', '--bare', '-q', 'origin.git'], root);
+      git(['init', '-q', 'work'], root);
+      const work = join(root, 'work');
+      git(['remote', 'add', 'origin', join(root, 'origin.git')], work);
+      git(
+        ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'one'],
+        work
+      );
+      const old = git(['rev-parse', 'HEAD'], work).stdout.trim();
+      git(['push', '-q', 'origin', 'HEAD:main'], work);
+      const runStale = sha =>
+        spawnSync('bash', ['-e', '-c', stale.run], {
+          cwd: work,
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH, GITHUB_SHA: sha },
+        });
+      assert.equal(runStale(old).status, 0, 'a re-run of the tip still runs');
+      git(
+        ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'two'],
+        work
+      );
+      git(['push', '-q', 'origin', 'HEAD:main'], work);
+      const refused = runStale(old);
+      assert.notEqual(refused.status, 0, 'a re-run behind the tip stands down');
+      assert.match(refused.stderr, /stale re-run/);
+      git(['update-ref', '-d', 'refs/heads/main'], join(root, 'origin.git'));
+      const missing = runStale(old);
+      assert.notEqual(missing.status, 0, 'a re-run without a readable tip stands down');
+      assert.match(missing.stderr, /could not read the tip of main/);
+      git(['remote', 'set-url', 'origin', join(root, 'absent.git')], work);
+      assert.notEqual(runStale(old).status, 0, 'a re-run with an unreachable origin stands down');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  const outcomes = ['success', 'failure', 'cancelled', 'skipped', ''];
+  for (const changesResult of ['success', 'failure']) {
+    for (const tests of outcomes) {
+      for (const migrations of outcomes) {
+        for (const attempt of ['1', '0', '']) {
+          const context = enforcing({
+            results: { 'full-tests': tests, 'uts-migrations-gated': migrations },
+          });
+          context.needs.changes = { result: changesResult, outputs: { force_full: 'true' } };
+          context.needs['full-tests'].outputs = { attempt };
+          const env = Object.fromEntries(
+            Object.entries(gate.steps[0].env).map(([key, value]) => [
+              key,
+              renderGha(value, context),
+            ])
+          );
+          const { status } = spawnSync('bash', ['-e', '-c', gate.steps[0].run], {
+            env: { PATH: process.env.PATH, GITHUB_RUN_ATTEMPT: '1', ...env },
+          });
+          assert.equal(
+            status === 0,
+            changesResult === 'success' &&
+              tests === 'success' &&
+              attempt === '1' &&
+              migrations === 'success',
+            `changes ${changesResult}, full-tests ${tests} (attempt ${attempt}), migrations ${migrations}`
+          );
+        }
+      }
+    }
+  }
+});
+
+test('the detector steps select exactly the full inventory in the full mode', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ci-full-mode-'));
+  try {
+    const steps = Object.fromEntries(
+      ciJobs.changes.steps.map(step => [step.id ?? step.name, step])
+    );
+    const base = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const context = enforcing({ steps: { base: { outputs: { base_sha: base } } } });
+    const run = (id, overrides = {}) => {
+      const output = join(root, id.replaceAll(' ', '-'));
+      writeFileSync(output, '');
+      const env = Object.fromEntries(
+        Object.entries(steps[id].env).map(([key, value]) => [key, renderGha(value, context)])
+      );
+      const result = spawnSync('bash', ['-e', '-c', steps[id].run], {
+        encoding: 'utf8',
+        maxBuffer: 64 * 1024 * 1024,
+        env: {
+          ...process.env,
+          ...env,
+          FORCE_FULL: context.env.FORCE_FULL,
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_EVENT_PATH: '',
+          GITHUB_OUTPUT: output,
+          ...overrides,
+        },
+      });
+      const outputs = Object.fromEntries(
+        readFileSync(output, 'utf8')
+          .split('\n')
+          .filter(Boolean)
+          .map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
+      );
+      return { ...result, outputs };
+    };
+    for (const id of ['filters', 'affected', 'cloud_agent', 'workspaces']) {
+      const result = run(id);
+      assert.equal(result.status, 0, `${id}: ${result.stderr}`);
+      context.steps[id] = { outputs: result.outputs };
+    }
+    const matrix = JSON.parse(context.steps.workspaces.outputs.matrix);
+    assert.ok(!matrix.some(row => row.name === 'kilo-extension'));
+    const complete = run('Enforce full selection v1');
+    assert.equal(complete.status, 0, complete.stderr);
+
+    const drifted = run('Enforce full selection v1', {
+      SELECTED_WORKSPACES: JSON.stringify(matrix.slice(1)),
+    });
+    assert.notEqual(drifted.status, 0, 'a lost workspace row fails the full mode');
+    assert.match(drifted.stderr, /differs from the full inventory: workspaces:\S+ is not selected/);
+
+    // Expressions compare strings without case, the script does not: a value in
+    // the wrong case enters the full mode and fails here, before any verdict.
+    const wrongCase = run('Enforce full selection v1', { CI_DEPLOY_GATE: 'ENFORCE' });
+    assert.notEqual(wrongCase.status, 0);
+    assert.match(wrongCase.stderr, /CI_DEPLOY_GATE="ENFORCE" is invalid/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const PENDING_MODULES = [];
+
+test('local reusable workflow references use the ./.github/workflows form', () => {
+  const directory = new URL('../.github/workflows/', import.meta.url);
+  for (const file of readdirSync(directory).filter(entry => /\.ya?ml$/.test(entry))) {
+    const text = readFileSync(new URL(file, directory), 'utf8');
+    assert.doesNotMatch(text, /uses:\s*\$\/\.github\/workflows\//, file);
+    const doc = loadWorkflow(text);
+    for (const [name, job] of Object.entries(doc.jobs ?? {})) {
+      if (typeof job.uses !== 'string') continue;
+      if (job.uses.includes('.github/workflows/') && !job.uses.includes('@')) {
+        assert.ok(job.uses.startsWith('./.github/workflows/'), `${file}:${name} uses ${job.uses}`);
+      }
+    }
+  }
+});
+
+test('modules a job runs exist, or are pending with their pull request', () => {
+  for (const { path, pr } of PENDING_MODULES) {
+    assert.equal(
+      existsSync(new URL(`../${path}`, import.meta.url)),
+      false,
+      `${path} has landed (PR #${pr}); empty PENDING_MODULES`
+    );
+  }
+  const pending = new Set(PENDING_MODULES.map(entry => entry.path));
+  for (const [name, job] of Object.entries(ciJobs)) {
+    for (const step of job.steps ?? []) {
+      for (const match of (step.run ?? '').matchAll(/node (scripts\/[a-z0-9/._-]+\.mjs)/g)) {
+        assert.ok(
+          pending.has(match[1]) || existsSync(new URL(`../${match[1]}`, import.meta.url)),
+          `${name} runs ${match[1]}, which is neither present nor pending`
+        );
+      }
+    }
+  }
 });
 
 const isInfraStep = step =>
@@ -6882,8 +7572,8 @@ test('the local checks restore and save a content-addressed check cache', () => 
       assert.equal(key.env.CHECK_TARGET, '${{ matrix.workspace.name }}');
       assert.equal(
         key.if,
-        "matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group'",
-        'workspace-tests skips check cache for non-merge-group kilo-extension rows'
+        "${{ !matrix.workspace.bin && needs.changes.outputs.force_full != 'true' && (matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') }}",
+        'workspace-tests skips check cache for non-merge-group kilo-extension rows, packed rows (per-member packed keys instead) and full runs'
       );
       assert.equal(
         key.env.CHECK_SHARD,
@@ -6914,9 +7604,9 @@ test('the local checks restore and save a content-addressed check cache', () => 
     assert.equal(restore.with.path, markerPath);
     assert.equal(restore.with.key, keyExpr);
     assert.equal(restore.with['restore-keys'], undefined, `${name} restores the exact key only`);
-    const install = steps.find(step =>
-      /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? '')
-    );
+    const install =
+      steps.find(step => step.name === 'Install dependencies') ??
+      steps.find(step => /(?:^|\n)\s*pnpm install --frozen-lockfile\b/.test(step.run ?? ''));
     assert.ok(install, `${name} installs dependencies`);
     assert.ok((install.if ?? '').includes(miss), `${name} install is gated on a cache miss`);
     assert.ok(
@@ -7684,6 +8374,8 @@ test('Blacksmith executes the base step order for every job on hit and miss', ()
         'Restore compiler plugins',
         'Restore or build tRPC declarations',
         'Typecheck and lint (trpc)',
+        'tRPC typecheck verified',
+        'tRPC lint verified',
         'Write typecheck check cache marker',
         'Save typecheck check cache',
         'Write lint check cache marker',
@@ -8714,4 +9406,152 @@ test('no workflow or composite action interpolates expressions directly into run
     }
   }
   assert.deepEqual(offenders, [], 'expressions must reach run scripts through env, never ${{');
+});
+
+test('packed commands and install filters match the legacy workflow steps', () => {
+  const stubDir = mkdtempSync(join(tmpdir(), 'packed-parity-'));
+  for (const bin of ['pnpm', 'node']) {
+    writeFileSync(
+      join(stubDir, bin),
+      `#!/bin/sh\nprintf '${bin.toUpperCase()}'; for a in "$@"; do printf ' <%s>' "$a"; done; printf '\\n'\n`
+    );
+    chmodSync(join(stubDir, bin), 0o755);
+  }
+  const steps = ciJobs['workspace-tests'].steps;
+  const runStep = (name, env) => {
+    const step = steps.find(s => s.name === name);
+    assert.ok(step, `legacy step ${name} exists`);
+    const result = spawnSync('bash', ['-c', step.run], {
+      cwd: fileURLToPath(new URL('..', import.meta.url)),
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${stubDir}:${process.env.PATH}`, ...env },
+    });
+    assert.equal(result.status, 0, `${name}: ${result.stderr}`);
+    const line = result.stdout.trim().split('\n').at(-1);
+    const [bin, ...rest] = line.split(' <');
+    return [bin.toLowerCase(), ...rest.map(part => part.replace(/>$/, ''))];
+  };
+  const cases = [
+    [{ name: '@kilocode/db', dir: 'packages/db' }, 'Run tests'],
+    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'mint' }, 'Run STS mint tests'],
+    [{ name: 'cloudflare-sts', dir: 'services/sts', suite: 'rest-12' }, 'Run remaining STS tests'],
+    [
+      { name: 'cloudflare-sts', dir: 'services/sts', suite: 'node-2' },
+      'Run STS repo and runtime tests',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },
+      'Run UTS Worker test shards',
+    ],
+    [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' },
+      'Run UTS repo, script, and unit tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },
+      'Run auto-routing-benchmark vitest tests',
+    ],
+    [
+      { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'deploy' },
+      'Run auto-routing-benchmark deploy tests',
+    ],
+    [{ name: 'kilo-chat', dir: 'services/kilo-chat', suite: 'shard-3' }, 'Run kilo-chat tests'],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'shard-2' },
+      'Run session-sync vitest shards',
+    ],
+    [
+      { name: 'cloudflare-session-sync', dir: 'services/session-sync', suite: 'scripts' },
+      'Run session-sync script tests',
+    ],
+  ];
+  for (const [member, stepName] of cases) {
+    const legacy = runStep(stepName, { WORKSPACE: member.name, SUITE: member.suite ?? '' });
+    assert.deepEqual(
+      legacy,
+      commandFor(member),
+      `${member.name}#${member.suite ?? ''} via ${stepName}`
+    );
+  }
+  // Suite expansion in the changes step must match the planner's table.
+  const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
+  for (const [name, suites] of Object.entries(SPECIAL_SUITES)) {
+    const start = detect.run.indexOf(`$n == "${name}"`);
+    assert.ok(start >= 0, `changes expands ${name}`);
+    const rest = detect.run.slice(start);
+    const end = rest.indexOf('elif $n ==', 1);
+    const block = end >= 0 ? rest.slice(0, end) : rest;
+    const expanded = [...block.matchAll(/suite:"([^"]+)"/g)].map(m => m[1]);
+    assert.deepEqual(expanded, suites, `${name} suite expansion`);
+  }
+  // Every workspace a legacy step singles out by name must be suite-expanded
+  // or unpackable, so a packed run can never silently skip its extra step.
+  const namedInSteps = new Set(
+    steps.flatMap(step =>
+      [...String(step.if ?? '').matchAll(/matrix\.workspace\.name == '([^']+)'/g)].map(m => m[1])
+    )
+  );
+  for (const name of namedInSteps)
+    assert.ok(
+      SPECIAL_SUITES[name] !== undefined ||
+        !isPackable(
+          { name, dir: 'x/x', runner: 'blacksmith-4vcpu-ubuntu-2404' },
+          {
+            runnerMedium: 'blacksmith-4vcpu-ubuntu-2404',
+            runnerDefault: 'blacksmith-2vcpu-ubuntu-2404',
+            // The heartbeat step belongs to this job in this mode, and its
+            // owner is unpackable then (it packs only when the step is
+            // delegated to the script DB job).
+            heartbeatResponsible: true,
+          }
+        ),
+      `${name} is singled out by a legacy step but is packable without a suite`
+    );
+  // Install filters: the legacy case statement, executed with a stub pnpm,
+  // for every weighted workspace name.
+  const allNames = [...new Set(Object.keys(WEIGHTS).map(id => id.split('#')[0]))].sort();
+  for (const name of allNames) {
+    const legacy = runStep('Install dependencies', { WORKSPACE: name });
+    const expected = [
+      'pnpm',
+      'install',
+      '--frozen-lockfile',
+      ...installFiltersFor([name]).flatMap(f => ['--filter', f]),
+    ];
+    assert.deepEqual(legacy, expected, `install filters for ${name}`);
+  }
+  rmSync(stubDir, { recursive: true, force: true });
+});
+
+test('cache restore and save slots cover exactly the supported bin width', () => {
+  const steps = ciJobs['workspace-tests'].steps;
+  const restores = steps.filter(step => step.id?.startsWith('packed_cache_'));
+  const saves = steps.filter(step => step.name?.startsWith('Save packed check cache'));
+  assert.equal(restores.length, 9);
+  assert.equal(saves.length, 9);
+  for (const save of saves)
+    assert.match(
+      String(save.if),
+      /head\.repo\.full_name == github\.repository/,
+      'fork PRs cannot save pass markers'
+    );
+  const outputs = ciJobs['workspace-tests'].outputs;
+  assert.deepEqual(
+    Object.keys(outputs).sort(),
+    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
+  );
+});
+
+test('selected workspace skips and missing bin receipts fail the required check', () => {
+  const step = ciJobs.test.steps.find(s => s.name === 'Check test results');
+  assert.equal(step.env.WORKSPACE_EXPECTED, '${{ needs.changes.outputs.workspace_expected }}');
+  assert.match(step.run, /WORKSPACE_COMPLETED/);
+  assert.match(step.run, /\$result == "success"/);
+  assert.equal(
+    ciJobs.changes.outputs.workspace_expected,
+    '${{ steps.workspaces.outputs.expected }}'
+  );
+  const detect = ciJobs.changes.steps.find(s => s.id === 'workspaces');
+  assert.equal(detect.env.CI_PACK_TESTS, '${{ vars.CI_PACK_TESTS }}');
+  assert.match(detect.run, /pack-selected-tests\.mjs/);
 });

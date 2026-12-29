@@ -289,27 +289,16 @@ gate. STS no longer grants these RSA secrets to the migrated workloads:
   and production readers and writers fail closed on legacy RSA when `KMS_GCP` is bound.
   `AGENT_ENV_VARS_PRIVATE_KEY` is retired from production `kiloclaw`.
 
-Only one workload retains `AGENT_ENV_VARS_PRIVATE_KEY` temporarily after Phase 5C,
-so the shared key is not destroyed yet:
+- `cloud-agent-next` (`cloud-agent-env`): production uses KMS for resumed
+  snapshots as well as fresh reads. STS no longer grants the RSA key, and the
+  production Vercel manifest no longer distributes its public counterpart.
 
-- `cloud-agent-next` (`cloud-agent-env` pre-cutover DO snapshots only):
-  pre-cutover `SessionDO` (`registration.credentials`), `WorkspaceDO` authority
-  records, and `SandboxDO` (`routes.credential_source`, `network_secret_grants`)
-  copied profile, MCP, and network secrets by value before Phase 3/4. All fresh
-  caller-supplied and Postgres-resolved configurations (tRPC session preflight,
-  `POST /v1/.../chats`, `POST /v1/.../workspaces` grant replacement, and
-  `EnvironmentBuild`, whose `BUILD_DEADLINE_MS` is 30 minutes and drained hours
-  after Phase 4) reject legacy RSA when `KMS_GCP` is bound. Only opted-in
-  persisted-snapshot readers — resumed pre-cutover `SandboxDO` routes/grants and
-  authority-checked child or worktree-sibling registrations inheriting an
-  already-persisted pre-cutover workspace snapshot — retain the fallback and log
-  `[cloud-agent-kms] legacy_rsa_decrypt_used` on hit. Because STS delivers the
-  full workload bundle, `AGENT_ENV_VARS_PRIVATE_KEY` stays in the
-  `cloud-agent-next` STS policy as an explicit temporary exception. Retirement
-  requires an explicit inventory + rewrap or an enforced expiry cutoff covering
-  dormant resumable sessions, worktree siblings, and inherited workspace
-  profiles, with `[cloud-agent-kms] legacy_rsa_decrypt_used` telemetry as
-  supporting evidence only (not a standalone retirement gate).
+**Before deploying this retirement**, inventory and rewrap every pre-cutover
+`SessionDO` registration, `WorkspaceDO` authority record, and `SandboxDO`
+route credential and network grant, or enforce an expiry cutoff covering all
+of them. Include dormant resumable sessions, inherited workspace profiles,
+MCP secrets and worktree siblings. Absence of legacy decrypt logs is not proof
+of completion. Keep rollback key material until older deployments have drained.
 
 ### Audit-log gate
 

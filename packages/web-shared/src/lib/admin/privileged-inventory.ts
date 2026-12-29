@@ -471,6 +471,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getSavingsBreakdown',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getSavingsBreakdown',
+    read: 'platform_read',
+    target: 'none',
+  },
+  {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
     route: 'organizations.securityAgent.getAuditReport',
@@ -1075,24 +1083,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.user.nextAuthOptions',
-    file: 'apps/web/src/lib/user/next-auth-options.ts',
-    actionClass: 'platform_read',
-    surface: 'server-component',
-    reads: [
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'token.isAdmin=existingUser.is_admin;', use: 'claim' },
-      { snippet: 'if(existingUser.is_admin)', use: 'audit_metadata' },
-    ],
-  },
-  {
-    id: 'internal.middleware.adminApiRoutes',
-    file: 'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts',
-    actionClass: 'platform_read',
-    surface: 'rest',
-    reads: [{ snippet: 'authorized:({token})=>!!token?.isAdmin', use: 'claim' }],
-  },
-  {
     id: 'internal.routers.adminKiloclawInstances',
     file: 'apps/web/src/routers/admin-kiloclaw-instances-router.ts',
     actionClass: 'platform_write',
@@ -1147,8 +1137,8 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    // Daily savings show the baseline model name only to admitted staff;
-    // everyone else gets the same figures without it.
+    // Daily savings and the savings breakdown show the baseline model name
+    // only to admitted staff; everyone else gets the same figures without it.
     id: 'internal.routers.autoRoutingAnalytics',
     file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
     actionClass: 'platform_read',
@@ -1222,11 +1212,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'packages/web-shared/src/lib/user/server.ts',
     actionClass: 'platform_read',
     surface: 'rest',
-    reads: [
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
-      { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
-    ],
+    reads: [{ snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' }],
   },
   {
     // Invite acceptance decides from the inviter's current row: staff without a

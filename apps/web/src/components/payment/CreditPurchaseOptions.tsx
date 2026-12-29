@@ -38,11 +38,12 @@ type CreditPurchaseOptionsProps = {
   showOrganizationWarning?: boolean;
   redirectUrl?: string;
   showExpiryNotice?: boolean;
+  purchaseActionVariant?: 'primary' | 'secondary';
 };
 
 const OrgPurchasWarning = () => {
   return (
-    <div className="bg-surface-inset border-border flex items-start gap-2 rounded-md border p-3">
+    <div className="bg-surface-inset flex items-start gap-2 rounded-md p-3">
       <AlertTriangle className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
       <div className="text-muted-foreground text-xs">
         Personal credits are for your account only. Need organization credits?{' '}
@@ -65,6 +66,7 @@ export default function CreditPurchaseOptions({
   redirectUrl,
   showOrganizationWarning = false,
   showExpiryNotice = true,
+  purchaseActionVariant = 'primary',
 }: CreditPurchaseOptionsProps) {
   // Use hasNoTopups if provided, otherwise fall back to isFirstPurchase for backward compatibility
   const showFirstPurchasePromo = isFirstPurchase && FIRST_TOPUP_BONUS_AMOUNT > 0;
@@ -307,7 +309,7 @@ export default function CreditPurchaseOptions({
                   <DialogFooter>
                     <Button
                       type="submit"
-                      variant="primary"
+                      variant={purchaseActionVariant}
                       className="min-h-control-touch"
                       disabled={submitting || !customAmount.trim()}
                     >
@@ -327,7 +329,7 @@ export default function CreditPurchaseOptions({
           >
             <Button
               type="submit"
-              variant="primary"
+              variant={purchaseActionVariant}
               className="min-h-control-touch w-full sm:w-auto"
               disabled={submitting}
             >

@@ -370,6 +370,10 @@ function planCommand({ root, 'plan-dir': planDirArg }) {
       'plan'
     );
     if (plan.code !== 0 && plan.code !== 2) return (failureFrom(root, 'plan', plan), plan.code);
+    if (process.env.ACTION === 'settings') {
+      const digest = createHash('sha256').update(fs.readFileSync(planFile)).digest('hex');
+      fs.writeFileSync(join(planDir, 'sha256'), digest, { mode: 0o600 });
+    }
     const show = runTofu(root, ['show', '-json', planFile], logDir, 'show', planJson);
     if (show.code !== 0) return (failureFrom(root, 'show', show), show.code);
     let summary;

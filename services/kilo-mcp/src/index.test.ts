@@ -1319,9 +1319,11 @@ describe('tools/call search', () => {
       expect(payload.results.map(hit => hit.path)).toContain('organizations.list');
       expect(payload.results.map(hit => hit.path)).not.toContain('teams.create');
       expect(semanticCandidates).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        '[kilo-mcp] search allowance spent for this account; answering without semantic search'
-      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toEqual({
+        event: 'kilo_mcp_search_allowance_exhausted',
+        reason: 'allowance_spent',
+      });
       // The warning names no account.
       for (const call of warn.mock.calls) {
         expect(String(call[0])).not.toContain('user-1');
@@ -1365,9 +1367,70 @@ describe('tools/call search', () => {
       // The semantic stage is skipped when the allowance check fails, and the
       // search still answers.
       expect(semanticCandidates).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(
-        '[kilo-mcp] search allowance check failed; answering without semantic search: rate limit binding unavailable'
-      );
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]![0]))).toEqual({
+        event: 'kilo_mcp_search_allowance_failed',
+        errorClass: 'error',
+      });
+      expect(String(warn.mock.calls[0]![0])).not.toContain('rate limit binding unavailable');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('bounds search allowance failure logs across raw messages and error kinds', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const failures: unknown[] = [
+        new Error('rate limit binding unavailable for user-1'),
+        new Error('x'.repeat(500)),
+        Object.assign(new Error('custom'), { name: 'UniqueRuntimeFailureName' }),
+        'raw thrown value for user-1',
+      ];
+      for (const [index, failure] of failures.entries()) {
+        const semanticCandidates = vi.fn(async () => [{ path: 'teams.create', score: 0.9 }]);
+        const handler = createMcpHandler({
+          catalog: testCatalog,
+          webBaseUrl: 'https://app.kilo.ai',
+          semanticCandidates,
+          searchAllowance: {
+            limit: async () => {
+              throw failure;
+            },
+          },
+        });
+        const response = await rpc(
+          handler,
+          {
+            jsonrpc: '2.0',
+            id: 100 + index,
+            method: 'tools/call',
+            params: { name: 'search', arguments: { query: 'organizations list' } },
+          },
+          AUTH
+        );
+        const json = (await response.json()) as {
+          result?: { content: Array<{ text: string }> };
+        };
+        const payload = JSON.parse(json.result!.content[0]!.text) as {
+          results: Array<{ path: string }>;
+        };
+        // The catalog fallback still answers, and the semantic stage is skipped.
+        expect(payload.results.map(hit => hit.path)).toContain('organizations.list');
+        expect(payload.results.map(hit => hit.path)).not.toContain('teams.create');
+        expect(semanticCandidates).not.toHaveBeenCalled();
+      }
+      const logs = warn.mock.calls.map(call => String(call[0]));
+      expect(logs.every(log => !log.includes('user-1'))).toBe(true);
+      expect(logs.every(log => !log.includes('rate limit binding unavailable'))).toBe(true);
+      expect(logs.every(log => !log.includes('UniqueRuntimeFailureName'))).toBe(true);
+      expect(logs.every(log => !log.includes('raw thrown value'))).toBe(true);
+      expect(logs.map(log => JSON.parse(log))).toEqual([
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'error' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'error' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'unknown' },
+        { event: 'kilo_mcp_search_allowance_failed', errorClass: 'non_error' },
+      ]);
     } finally {
       warn.mockRestore();
     }
@@ -2343,6 +2406,58 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(resolved?.audience).toBe('https://kilo-mcp.test/mcp');
   });
 
+  it('forwards inbound W3C trace context from resolveExternalToken to /api/user', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+    const baggage = 'tenant=abc';
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        captured = new Headers(init?.headers);
+        return Response.json({ id: 'user-session' });
+      })
+    );
+    const resolved = await resolveExternalToken({
+      token: 'kilo-session-token',
+      request: new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { traceparent, tracestate, baggage },
+      }),
+      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+    });
+    expect(resolved?.audience).toBe('https://kilo-mcp.test/mcp');
+    expect(captured?.get('traceparent')).toBe(traceparent);
+    expect(captured?.get('tracestate')).toBe(tracestate);
+    expect(captured?.get('baggage')).toBe(baggage);
+  });
+
+  it('drops malformed inbound trace context in resolveExternalToken', async () => {
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_input: string | URL, init?: RequestInit) => {
+        captured = new Headers(init?.headers);
+        return Response.json({ id: 'user-session' });
+      })
+    );
+    await resolveExternalToken({
+      token: 'kilo-session-token',
+      request: new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          traceparent: '00-not-valid',
+          tracestate: 'vendor=value',
+          baggage: 'tenant=abc',
+        },
+      }),
+      env: { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+    });
+    expect(captured?.get('traceparent')).toBeNull();
+    expect(captured?.get('tracestate')).toBeNull();
+    expect(captured?.get('baggage')).toBeNull();
+  });
+
   it('GET /mcp with no bearer returns the library RFC 9728 challenge', async () => {
     const response = await worker.fetch(
       new Request('https://kilo-mcp.test/mcp', { method: 'GET' }),
@@ -2400,6 +2515,61 @@ describe('OAuthProvider transport (library auth)', () => {
     expect(new Headers(verification?.[1]?.headers).get('Authorization')).toBe(
       'Bearer kilo-session-token'
     );
+  });
+
+  it('forwards inbound W3C trace context on apiHandler authority re-verification', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+    const baggage = 'tenant=abc';
+    const authority = {
+      version: 1,
+      ownerId: 'user-session',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+    };
+    const cloudToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: authority }))}.fixture`;
+    let captured: Headers | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('/api/user')) {
+          captured = new Headers(init?.headers);
+          return Response.json({ id: authority.ownerId, cloudAgentAuthority: authority });
+        }
+        return new Response('unexpected', { status: 500 });
+      })
+    );
+    const ctx = {
+      waitUntil: () => {},
+      passThroughOnException: () => {},
+      props: {
+        kiloUserId: authority.ownerId,
+        kiloToken: cloudToken,
+        clientId: 'client-1',
+        organizationId: null,
+      },
+    } as unknown as ExecutionContext;
+    const response = await apiHandler.fetch!(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: {
+          ...JSON_HEADERS,
+          Authorization: `Bearer ${cloudToken}`,
+          traceparent,
+          tracestate,
+          baggage,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+      }),
+      { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    expect(captured?.get('traceparent')).toBe(traceparent);
+    expect(captured?.get('tracestate')).toBe(tracestate);
+    expect(captured?.get('baggage')).toBe(baggage);
   });
 
   it('verifies an external Cloud Agent token only once per MCP request', async () => {
@@ -2705,6 +2875,57 @@ describe('api handler (props-based auth)', () => {
     expect(response.status).toBe(204);
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(response.headers.get('Access-Control-Allow-Headers')).toContain('Authorization');
+  });
+
+  it('drops malformed inbound trace context and does not read the request body during apiHandler re-verification', async () => {
+    const authority = {
+      version: 1,
+      ownerId: 'user-session',
+      parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      authorizationId: '22222222-2222-4222-8222-222222222222',
+      expiresAt: Math.floor(Date.now() / 1000) + 24 * 60 * 60,
+    };
+    const cloudToken = `header.${btoa(JSON.stringify({ cloudAgentAuthority: authority }))}.fixture`;
+    let captured: Headers | undefined;
+    let bodyUsedDuringVerification: boolean | undefined;
+    const request = new Request('https://kilo-mcp.test/mcp', {
+      method: 'POST',
+      headers: {
+        ...JSON_HEADERS,
+        traceparent: '00-not-valid',
+        tracestate: 'vendor=value',
+        baggage: 'tenant=abc',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        if (String(input).includes('/api/user')) {
+          bodyUsedDuringVerification = request.bodyUsed;
+          captured = new Headers(init?.headers);
+          return Response.json({ id: authority.ownerId, cloudAgentAuthority: authority });
+        }
+        return new Response('unexpected', { status: 500 });
+      })
+    );
+    const { ctx } = apiContext({
+      kiloUserId: authority.ownerId,
+      kiloToken: cloudToken,
+      clientId: 'client-1',
+      organizationId: null,
+    });
+    const response = await apiHandler.fetch!(
+      request,
+      { WEB_BASE_URL: 'https://app.kilo.ai' } as Env,
+      ctx
+    );
+    expect(response.status).toBe(200);
+    expect(captured?.get('traceparent')).toBeNull();
+    expect(captured?.get('tracestate')).toBeNull();
+    expect(captured?.get('baggage')).toBeNull();
+    expect(bodyUsedDuringVerification).toBe(false);
   });
 
   it('rejects a grant with no Kilo token bound: 401 challenge + anonymous auth_failure', async () => {
@@ -3776,24 +3997,21 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: orgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBe('kilo-mcp:cloud-agent.pending-interactions.read');
     expect(
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         { organizationId: otherOrgId, cloudAgentSessionId: 'ses-1' },
-        orgReadAuth,
-        true
+        orgReadAuth
       )
     ).toBeNull();
     // Personal read caller passing stringified JSON naming an org gets null (matches enforcement).
@@ -3801,17 +4019,14 @@ describe('MCP 2025-11-25 conformance, metadata, scope step-up, and trace propaga
       resolveUtsStepUpScope(
         'organizations.cloudAgentNext.getPendingInteractions',
         JSON.stringify({ organizationId: orgId, cloudAgentSessionId: 'ses-1' }),
-        utsAuth,
-        false
+        utsAuth
       )
     ).toBeNull();
     for (const path of ['models.list', 'models.preferred', 'models.providerNames']) {
-      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth, true)).toBe(
-        'kilo-mcp:catalog.invoke'
-      );
+      expect(resolveUtsStepUpScope(path, undefined, orgReadAuth)).toBe('kilo-mcp:catalog.invoke');
     }
-    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth, true)).toBeNull();
-    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth, true)).toBeNull();
+    expect(resolveUtsStepUpScope('admin.users.list', undefined, orgReadAuth)).toBeNull();
+    expect(resolveUtsStepUpScope('does.not.exist', undefined, orgReadAuth)).toBeNull();
   });
 
   it('forwards valid SEP-414 traceparent/tracestate from params._meta upstream and ignores invalid ones', async () => {

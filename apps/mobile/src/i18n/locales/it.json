@@ -1036,6 +1036,11 @@
         "majority": "Maggioranza",
         "majorityDescription": "Blocca l'unione solo se la maggior parte degli specialisti segnala un problema critico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Risolvi i thread di revisione corretti",
+      "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
+      "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
     }
   },
   "securityAgent": {

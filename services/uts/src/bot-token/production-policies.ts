@@ -7,6 +7,7 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KWF_INFERENCE_GRANTS,
+  RETIRED_GATEWAY_CI_BOT_WORKLOADS,
 } from '@kilocode/uts-contracts';
 
 /**
@@ -45,13 +46,17 @@ export const PRODUCTION_BOT_TOKEN_POLICIES = [
     scopes: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_WATCH_CATALOG_SCOPE],
     lifetimeSeconds: BOUNCER_WATCH_BOT.maxLifetimeSeconds,
   },
-  ...Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]) => ({
-    workload,
-    account: bot.accountId,
-    org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-    scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
-    lifetimeSeconds: bot.lifetimeSeconds,
-  })),
+  ...Object.entries(GATEWAY_CI_BOTS)
+    .filter(
+      ([workload]) => !(RETIRED_GATEWAY_CI_BOT_WORKLOADS as readonly string[]).includes(workload)
+    )
+    .map(([workload, bot]) => ({
+      workload,
+      account: bot.accountId,
+      org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+      lifetimeSeconds: bot.lifetimeSeconds,
+    })),
   ...KWF_INFERENCE_GRANTS.flatMap(grant =>
     grant.subjects.map(account => ({
       workload: grant.workload,

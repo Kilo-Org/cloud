@@ -266,6 +266,22 @@ export function ModelAccessPolicyEditor({
     <div className="flex min-h-full flex-col">
       <div className="grid flex-1 content-start gap-4 p-5">
         <p className="type-body text-muted-foreground">{accessDescriptions[target]}</p>
+        {(unlistedModelCount > 0 || unlistedProviderCount > 0) && (
+          <p className="type-label text-muted-foreground">
+            Not in the current catalog, but kept in this policy:{' '}
+            {[
+              unlistedModelCount > 0 && countLabel(unlistedModelCount, 'model'),
+              unlistedProviderCount > 0 && countLabel(unlistedProviderCount, 'provider'),
+            ]
+              .filter(Boolean)
+              .join(' and ')}
+            .
+          </p>
+        )}
+        <p className="type-label text-muted-foreground">
+          Direct BYOK models with a provider prefix remain available organization-wide. Keys that
+          use Kilo catalog model IDs follow this policy.
+        </p>
         <Tabs defaultValue="models">
           <TabsList>
             <TabsTrigger value="models">Models</TabsTrigger>
@@ -336,22 +352,6 @@ export function ModelAccessPolicyEditor({
             />
           </TabsContent>
         </Tabs>
-        {(unlistedModelCount > 0 || unlistedProviderCount > 0) && (
-          <p className="type-label text-muted-foreground">
-            Not in the current catalog, but kept in this policy:{' '}
-            {[
-              unlistedModelCount > 0 && countLabel(unlistedModelCount, 'model'),
-              unlistedProviderCount > 0 && countLabel(unlistedProviderCount, 'provider'),
-            ]
-              .filter(Boolean)
-              .join(' and ')}
-            .
-          </p>
-        )}
-        <p className="type-label text-muted-foreground">
-          Direct BYOK models with a provider prefix remain available organization-wide. Keys that
-          use Kilo catalog model IDs follow this policy.
-        </p>
       </div>
       <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t bg-surface-raised px-5 py-3">
         <Button variant="outline" onClick={onCancel}>

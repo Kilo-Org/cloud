@@ -1658,6 +1658,11 @@
         "majority": "Majoritate",
         "majorityDescription": "Blochează îmbinarea doar când majoritatea experților raportează o problemă critică."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Rezolvă firele de discuție ale revizuirilor remediate",
+      "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
+      "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
     }
   },
   "securityAgent": {

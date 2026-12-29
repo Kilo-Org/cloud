@@ -150,7 +150,8 @@ describe('classifyBearerFamily', () => {
     expect(classifyBearerFamily('not-base64url.e30.c2ln', UTS_HEADER)).toBe('uts');
     expect(classifyBearerFamily(token, UTS_HEADER)).toBe('uts');
     expect(classifyBearerFamily(token, LEGACY_HEADER)).toBe('legacy');
-    expect(classifyBearerFamily(token, null)).toBe('legacy');
+    // A null pre-parsed header falls back to decoding the protected header segment.
+    expect(classifyBearerFamily(token, null)).toBe('uts');
   });
 
   it('still checks prefixes and the header bound when a header is supplied', () => {

@@ -1,3 +1,4 @@
+import { isSecretUnavailableReason, SecretUnavailableError } from '@kilocode/secrets-client';
 import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
 import { WorkersLogger } from 'workers-tagged-logger';
 
@@ -20,6 +21,7 @@ export type SecurityAutoAnalysisLogTags = {
   outcome?: 'attempted' | 'succeeded' | 'failed' | 'skipped' | 'timeout';
   heartbeat_kind?: 'success' | 'failure';
   exception_name?: string;
+  error_code?: string;
   error_message?: string;
   elapsed_ms?: number;
   worker_environment?: string;
@@ -49,6 +51,39 @@ export type SecurityAutoAnalysisLogTags = {
   age_ms?: number | null;
   repo_full_name?: string | null;
 };
+
+export const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+const BOUNDED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
+
+function boundedErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (isSecretUnavailableReason(value)) return value;
+  if (SQLSTATE_PATTERN.test(value) || BOUNDED_ERROR_CODE_PATTERN.test(value)) return value;
+  return undefined;
+}
+
+export function errorChain(error: unknown): Array<Record<string, unknown>> {
+  const chain: Array<Record<string, unknown>> = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') break;
+    const record = current as Record<string, unknown>;
+    chain.push(record);
+    current = record.cause;
+  }
+  return chain;
+}
+
+export function firstBoundedErrorCode(chain: Array<Record<string, unknown>>): string | undefined {
+  for (const entry of chain) {
+    if (entry instanceof SecretUnavailableError && isSecretUnavailableReason(entry.reason)) {
+      return entry.reason;
+    }
+    const code = boundedErrorCode(entry.code);
+    if (code) return code;
+  }
+  return undefined;
+}
 
 function getLogLevel(): 'debug' | 'info' | 'warn' | 'error' {
   if (typeof process !== 'undefined' && process.env?.VITEST) {

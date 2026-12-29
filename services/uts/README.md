@@ -764,10 +764,9 @@ Design 5.9. A third-party client id is either the HTTPS URL of its Client ID Met
   at `/token`): Kilo MCP authenticates with an STS bearer (audience `uts`, workload `kilo-mcp`,
   scope `uts:token-exchange`). The STS token is checked through the `StsCallerVerifier` port. The
   deployed entry wires the check against this environment's STS key set, so UTS offers the broker
-  exchange grant and lists `token-exchange` in its metadata once the identity store is bound;
-  Kilo MCP itself does not use the grant until its `KILO_MCP_AUTHORIZATION_SERVER` switches from
-  `legacy` to `uts`. The development entry checks tokens of a local fake STS key set
-  (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
+  exchange grant and lists `token-exchange` in its metadata once the identity store is bound; Kilo
+  MCP uses the grant for its exchanges. The development entry checks tokens of a local fake STS
+  key set (`DEV_STS_JWKS_URL`, `src/dev-clients.ts`).
 
   The subject token is verified against signer keys held in isolate memory (`keys.ts`): a 5-minute
   copy, a re-read for an unknown `kid` at most every 10 seconds, and a copy under 1 hour old kept
@@ -2012,7 +2011,7 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop scheduled imports, disable the Web drain (`UTS_ACCOUNT_IMPORT_DRAIN`); disabling the drain
+To stop scheduled imports, stop the Web `uts-account-import` cron dispatch; stopping the drain
 does not stop manual superadmin imports. To stop manual imports as well, revert the `web` STS
 grants (`uts:accounts.import` / `uts:accounts.read`) and UTS caller admission (or disable admin
 access). Stopping imports does not undo an import already committed or revoke already-issued
@@ -2126,9 +2125,10 @@ admission and every mirror check still run, including stale versions, prepared h
 conflicts, the SSO authority match and deletion revocation. Turning
 `UTS_ACCOUNT_IMPORT_BULK_RECEIVER=on` switches every mirror import, the on-demand sign-in copy
 included, to the bulk writer: it requires the provider list to parse and a fresh readiness row
-before the statement, and after it only when the statement returned `imported` (an
-`already_imported` replay is not rechecked). Unsetting the receiver alone therefore does not
-pause a running Web drain: stop Web dispatch (`UTS_ACCOUNT_IMPORT_DRAIN`) first, which stops the
+both before and after reconciliation regardless of outcome, including `already_imported` replays.
+If readiness expires after reconciliation, it rolls back and returns `not_ready`. Unsetting the
+receiver alone therefore does not pause a running Web drain: stop Web dispatch
+(the `uts-account-import` cron) first, which stops the
 scheduled partner of the on-demand sign-in route, then turn the receiver off. Stopping the receiver
 does not reverse already committed imports, and pausing the drain does not fence an
 in-flight send.
@@ -3266,12 +3266,17 @@ do not remove ledger rows or run unreviewed down SQL.
 #### Production migrations from CI
 
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
-applies the pending migrations on `main` before a deploy can use the commit. `ci.yml`'s
-`uts-migrations` job calls it on every push to `main`, with the pushed commit checked out, so a
-commit's migrations are applied before CI reports success. The production deploy
-(`deploy-production.yml`) starts only from a successful `main` CI run and deploys the same
-commit, so a UTS Worker (or web) release can never go live before the migrations of its commit; a
-failed apply fails CI, and with it the deploy.
+applies pending migrations on pushes to `main` except under `hold`. Under `enforce`, migrations
+start only after a complete green verdict from the same CI attempt. A failed apply fails CI.
+During a hold, automatic migrations do not run. CI can be green without a successful
+`uts-migrations / migrate` job, and UTS Workers refuse that commit without this receipt.
+
+To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
+before changing `CI_DEPLOY_GATE`. Also set `DEPLOY_RECONCILER_PAUSED` and `CI_DEPLOY_GATE` in
+`config/env/github.yaml` so the next variable sync cannot undo the pause or restore the old mode.
+Select **Re-run all jobs** on the tip of `main` or land a new push. Check that CI is green and
+`uts-migrations / migrate` succeeded for that commit before clearing the pause in both the
+repository settings and the manifest.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
@@ -3286,9 +3291,12 @@ failed apply fails CI, and with it the deploy.
   applied checksum against this checkout.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
-ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy
-(`Deploy Cloudflare Workers` dispatch) bypasses CI; run it only for a commit whose CI is green, so
-its migrations are already applied.
+ledger. If a failed migration made main red, fix the cause and use "Re-run all jobs" on that
+commit's CI run while it is still the tip of `main` (or land a new push). Re-running only the
+failed jobs is not enough when the deploy gate enforces: the gated call accepts a verdict only
+from the same attempt, so it stays refused. Manual `mode: apply` requires an admitted commit when enforcement
+is active and cannot repair its own failed verdict. A manual single-Worker deploy
+(`Deploy Cloudflare Workers` dispatch) also needs the migration receipt for the selected commit.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
 deployments from `main` only and has no required reviewers. The `build` job installs the

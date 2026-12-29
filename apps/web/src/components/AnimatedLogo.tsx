@@ -43,7 +43,7 @@ export function AnimatedLogo() {
         className="mr-2"
         muted
         loop
-        preload="auto"
+        preload="none"
         playsInline
       >
         {/* Fallback image for browsers that don't support video */}

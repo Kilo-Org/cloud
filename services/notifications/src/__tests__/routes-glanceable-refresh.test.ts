@@ -231,9 +231,10 @@ describe('glanceable refresh trace propagation through the Durable Object', () =
         get: (id: DurableObjectId) => ({
           refreshGlanceableSnapshot: (params: RefreshCall) =>
             runInDurableObject(env.NOTIFICATION_CHANNEL_DO.get(id), async (_instance, state) => {
-              await new NotificationChannelSqlDO(state, serviceEnv as never).refreshGlanceableSnapshot(
-                params
-              );
+              await new NotificationChannelSqlDO(
+                state,
+                serviceEnv as never
+              ).refreshGlanceableSnapshot(params);
             }),
         }),
       },

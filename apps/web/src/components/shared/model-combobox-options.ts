@@ -344,3 +344,26 @@ export function computeVirtualWindowRange(
   const end = Math.min(entries.length, visibleEnd + clampedOverscan);
   return { start, end };
 }
+
+/**
+ * Evaluate a scroll offset against the latest layout and report whether the
+ * virtualized index range differs from the range currently mounted. Lists use
+ * this to skip React state updates when scrolling within the rendered window.
+ */
+export function resolveModelListScrollWindow(
+  entries: ReadonlyArray<{ top: number; height: number }>,
+  scrollTop: number,
+  viewportHeight: number,
+  pinnedOffset: number,
+  renderedRange: VirtualWindowRange
+): { range: VirtualWindowRange; changed: boolean } {
+  const range = computeVirtualWindowRange(
+    entries,
+    Math.max(0, scrollTop - pinnedOffset),
+    viewportHeight
+  );
+  return {
+    range,
+    changed: range.start !== renderedRange.start || range.end !== renderedRange.end,
+  };
+}

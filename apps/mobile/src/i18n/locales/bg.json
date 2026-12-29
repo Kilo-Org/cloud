@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Инсталирайте плъгина Kilo Code за JetBrains IDE.",
     "cliSubtitle": "Инсталирайте Kilo CLI.",
     "allOptions": "Преглед на всички опции за инсталиране"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Вашите лични заявки през шлюза",
+    "permissionDenied": "Нямате разрешение да четете журнала на вашите заявки.",
+    "detailTitle": "Подробности за заявката",
+    "detail": {
+      "cacheHitTokens": "Токени за четене от кеша",
+      "latency": "Латентност",
+      "generationTime": "Време за генериране",
+      "userAgent": "Потребителски агент",
+      "timestamp": "Времева марка",
+      "requestId": "ID на заявката"
+    },
+    "loadErrorTitle": "Неуспешно зареждане на логовете на заявките"
   }
 }

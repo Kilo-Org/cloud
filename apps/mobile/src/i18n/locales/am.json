@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "የእርስዎ የግል ጌትዌይ ጥያቄዎች",
+    "permissionDenied": "የጥያቄ መዝገቦችዎን ለማንበብ ፈቃድ የለዎትም።",
+    "detailTitle": "የጥያቄ ዝርዝሮች",
+    "detail": {
+      "cacheHitTokens": "የመሸጎጫ ንባብ ቶከኖች",
+      "latency": "ዘገየት",
+      "generationTime": "የማመንጨት ጊዜ",
+      "userAgent": "የተጠቃሚ ወኪል",
+      "timestamp": "የጊዜ ማህተም",
+      "requestId": "የጥያቄ መለያ"
+    },
+    "loadErrorTitle": "የጥያቄ መዝገቦችን መጫን አልተቻለም"
   }
 }

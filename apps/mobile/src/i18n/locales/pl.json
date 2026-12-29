@@ -6055,5 +6055,19 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Twoje osobiste żądania bramy",
+    "permissionDenied": "Nie masz uprawnień do odczytu swoich dzienników żądań.",
+    "detailTitle": "Szczegóły żądania",
+    "detail": {
+      "cacheHitTokens": "Tokeny odczytu pamięci podręcznej",
+      "latency": "Opóźnienie",
+      "generationTime": "Czas generowania",
+      "userAgent": "Agent użytkownika",
+      "timestamp": "Znacznik czasu",
+      "requestId": "Identyfikator żądania"
+    },
+    "loadErrorTitle": "Nie udało się wczytać logów żądań"
   }
 }

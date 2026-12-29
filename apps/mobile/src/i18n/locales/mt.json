@@ -6151,5 +6151,19 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "It-talbiet personali tiegħek tal-gateway",
+    "permissionDenied": "M'għandekx permess taqra r-reġistri tat-talbiet tiegħek.",
+    "detailTitle": "Dettalji tat-talba",
+    "detail": {
+      "cacheHitTokens": "Tokens ta' qari tal-cache",
+      "latency": "Latenza",
+      "generationTime": "Ħin tal-ġenerazzjoni",
+      "userAgent": "Aġent tal-utent",
+      "timestamp": "Marka tal-ħin",
+      "requestId": "ID tat-talba"
+    },
+    "loadErrorTitle": "Ma nistax nitgħabba r-reġistri tat-talbiet"
   }
 }

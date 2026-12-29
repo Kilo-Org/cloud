@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Εγκαταστήστε το πρόσθετο Kilo Code για JetBrains IDEs.",
     "cliSubtitle": "Εγκαταστήστε το Kilo CLI.",
     "allOptions": "Προβολή όλων των επιλογών εγκατάστασης"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Τα προσωπικά σας αιτήματα πύλης",
+    "permissionDenied": "Δεν έχετε άδεια να διαβάσετε τα αρχεία καταγραφής αιτημάτων σας.",
+    "detailTitle": "Λεπτομέρειες αιτήματος",
+    "detail": {
+      "cacheHitTokens": "Διακριτικά ανάγνωσης cache",
+      "latency": "Καθυστέρηση",
+      "generationTime": "Χρόνος παραγωγής",
+      "userAgent": "Πράκτορας χρήστη",
+      "timestamp": "Χρονική σήμανση",
+      "requestId": "ID αιτήματος"
+    },
+    "loadErrorTitle": "Δεν ήταν δυνατή η φόρτωση των αρχείων καταγραφής αιτημάτων"
   }
 }

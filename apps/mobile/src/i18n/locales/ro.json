@@ -5959,5 +5959,19 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Cererile tale personale către gateway",
+    "permissionDenied": "Nu ai permisiunea să citești jurnalele cererilor tale.",
+    "detailTitle": "Detalii cerere",
+    "detail": {
+      "cacheHitTokens": "Tokeni de citire din cache",
+      "latency": "Latență",
+      "generationTime": "Timp de generare",
+      "userAgent": "Agent utilizator",
+      "timestamp": "Marcă temporală",
+      "requestId": "ID cerere"
+    },
+    "loadErrorTitle": "Nu s-au putut încărca jurnalele solicitărilor"
   }
 }

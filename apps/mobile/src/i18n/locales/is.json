@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Beiðnir þínar í persónulegu gáttinni",
+    "permissionDenied": "Þú hefur ekki heimild til að lesa beiðnaskrár þínar.",
+    "detailTitle": "Beiðniupplýsingar",
+    "detail": {
+      "cacheHitTokens": "Tóken fyrir lestur úr skyndiminni",
+      "latency": "Biðtími",
+      "generationTime": "Myndunartími",
+      "userAgent": "Notandafulltrúi",
+      "timestamp": "Tímastimpill",
+      "requestId": "Beiðni-ID"
+    },
+    "loadErrorTitle": "Gat ekki hlaðið beiðnaskrár"
   }
 }

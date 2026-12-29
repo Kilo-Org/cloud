@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Je persoonlijke gateway-verzoeken",
+    "permissionDenied": "Je hebt geen toestemming om je verzoeklogs te lezen.",
+    "detailTitle": "Verzoekdetails",
+    "detail": {
+      "cacheHitTokens": "Cache-leestokens",
+      "latency": "Latentie",
+      "generationTime": "Generatietijd",
+      "userAgent": "Useragent",
+      "timestamp": "Tijdstempel",
+      "requestId": "Verzoek-ID"
+    },
+    "loadErrorTitle": "Kan aanvraaglogboeken niet laden"
   }
 }

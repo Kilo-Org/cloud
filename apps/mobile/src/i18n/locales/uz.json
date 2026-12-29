@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Shaxsiy gateway so'rovlaringiz",
+    "permissionDenied": "Sizda so'rovlar jurnalingizni o'qish uchun ruxsat yo'q.",
+    "detailTitle": "So'rov tafsilotlari",
+    "detail": {
+      "cacheHitTokens": "Kesh o'qish tokenlari",
+      "latency": "Kechikish",
+      "generationTime": "Yaratish vaqti",
+      "userAgent": "Foydalanuvchi agenti",
+      "timestamp": "Vaqt belgisi",
+      "requestId": "So'rov IDsi"
+    },
+    "loadErrorTitle": "So‘rovlar jurnalini yuklab bo‘lmadi"
   }
 }

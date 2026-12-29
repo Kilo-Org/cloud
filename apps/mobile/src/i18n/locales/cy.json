@@ -6247,5 +6247,19 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Eich ceisiadau porth personol",
+    "permissionDenied": "Nid oes gennych ganiatâd i ddarllen eich logiau ceisiadau.",
+    "detailTitle": "Manylion y cais",
+    "detail": {
+      "cacheHitTokens": "Tocynnau darllen storfa",
+      "latency": "Hwyrder",
+      "generationTime": "Amser cynhyrchu",
+      "userAgent": "Asiant defnyddiwr",
+      "timestamp": "Stamp amser",
+      "requestId": "ID y cais"
+    },
+    "loadErrorTitle": "Methu llwytho logiau ceisiadau"
   }
 }

@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Kişisel ağ geçidi istekleriniz",
+    "permissionDenied": "İstek günlüklerinizi okuma izniniz yok.",
+    "detailTitle": "İstek ayrıntıları",
+    "detail": {
+      "cacheHitTokens": "Önbellek okuma belirteçleri",
+      "latency": "Gecikme",
+      "generationTime": "Oluşturma süresi",
+      "userAgent": "Kullanıcı aracısı",
+      "timestamp": "Zaman damgası",
+      "requestId": "İstek kimliği"
+    },
+    "loadErrorTitle": "İstek günlükleri yüklenemedi"
   }
 }

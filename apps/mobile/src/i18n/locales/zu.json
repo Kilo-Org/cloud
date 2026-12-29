@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Izicelo zakho zesango lomuntu siqu",
+    "permissionDenied": "Awunayo imvume yokufunda amarekhodi ezicelo zakho.",
+    "detailTitle": "Imininingwane yesicelo",
+    "detail": {
+      "cacheHitTokens": "Amathokheni okufunda ase-cache",
+      "latency": "Ukubambezeleka",
+      "generationTime": "Isikhathi sokukhiqiza",
+      "userAgent": "I-ejenti yomsebenzisi",
+      "timestamp": "Isitembu sesikhathi",
+      "requestId": "I-ID yesicelo"
+    },
+    "loadErrorTitle": "Akukwazekanga ukulayisha amalogi ezicelo"
   }
 }

@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
     "allOptions": "د نصب ټول اختیارونه وګورئ"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "ستاسو شخصي ګیټوې غوښتنې",
+    "permissionDenied": "تاسو د خپلو غوښتنو لاګونو لوستلو اجازه نه لرئ.",
+    "detailTitle": "د غوښتنې تفصیلات",
+    "detail": {
+      "cacheHitTokens": "د کیچ لوستلو ټوکنونه",
+      "latency": "ځنډ",
+      "generationTime": "د تولید وخت",
+      "userAgent": "کارن اجنټ",
+      "timestamp": "د وخت نښه",
+      "requestId": "د غوښتنې ID"
+    },
+    "loadErrorTitle": "د غوښتنو لاګونه پورته نشول"
   }
 }

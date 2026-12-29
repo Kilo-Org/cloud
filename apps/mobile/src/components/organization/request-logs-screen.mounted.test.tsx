@@ -186,7 +186,7 @@ vi.mock('@/components/ui/text', async () => {
   };
 });
 
-vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('react-native', () => ({ Pressable: 'Pressable', View: 'View' }));
 
 function entries(count: number) {
   return Array.from({ length: count }, (_, index) => ({

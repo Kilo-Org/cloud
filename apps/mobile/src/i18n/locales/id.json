@@ -5777,5 +5777,19 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Permintaan gateway pribadi Anda",
+    "permissionDenied": "Anda tidak memiliki izin untuk membaca log permintaan Anda.",
+    "detailTitle": "Detail permintaan",
+    "detail": {
+      "cacheHitTokens": "Token baca cache",
+      "latency": "Latensi",
+      "generationTime": "Waktu generasi",
+      "userAgent": "Agen pengguna",
+      "timestamp": "Stempel waktu",
+      "requestId": "ID permintaan"
+    },
+    "loadErrorTitle": "Tidak dapat memuat log permintaan"
   }
 }

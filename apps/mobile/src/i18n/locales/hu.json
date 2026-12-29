@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Személyes átjáró kérései",
+    "permissionDenied": "Nincs jogosultsága a kérésnaplói olvasásához.",
+    "detailTitle": "Kérés részletei",
+    "detail": {
+      "cacheHitTokens": "Gyorsítótár-olvasási tokenek",
+      "latency": "Késleltetés",
+      "generationTime": "Generálási idő",
+      "userAgent": "Felhasználói ügynök",
+      "timestamp": "Időbélyeg",
+      "requestId": "Kérésazonosító"
+    },
+    "loadErrorTitle": "Nem sikerült betölteni a kérésnaplókat"
   }
 }

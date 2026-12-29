@@ -5959,5 +5959,19 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Jūsu personīgās vārtejas pieprasījumi",
+    "permissionDenied": "Jums nav atļaujas lasīt savus pieprasījumu žurnālus.",
+    "detailTitle": "Pieprasījuma detaļas",
+    "detail": {
+      "cacheHitTokens": "Kešatmiņā nolasītie tokeni",
+      "latency": "Latence",
+      "generationTime": "Ģenerēšanas laiks",
+      "userAgent": "Lietotāja aģents",
+      "timestamp": "Laikspiedogs",
+      "requestId": "Pieprasījuma ID"
+    },
+    "loadErrorTitle": "Neizdevās ielādēt pieprasījumu žurnālus"
   }
 }

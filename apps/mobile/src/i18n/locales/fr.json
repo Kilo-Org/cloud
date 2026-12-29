@@ -5959,5 +5959,19 @@
     "jetbrainsSubtitle": "Installez le plugin Kilo Code pour les IDE JetBrains.",
     "cliSubtitle": "Installez la CLI Kilo.",
     "allOptions": "Voir toutes les options d'installation"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Vos requêtes de passerelle personnelles",
+    "permissionDenied": "Vous n'avez pas la permission de lire vos journaux de requêtes.",
+    "detailTitle": "Détails de la requête",
+    "detail": {
+      "cacheHitTokens": "Jetons de lecture du cache",
+      "latency": "Latence",
+      "generationTime": "Temps de génération",
+      "userAgent": "Agent utilisateur",
+      "timestamp": "Horodatage",
+      "requestId": "ID de la requête"
+    },
+    "loadErrorTitle": "Impossible de charger les journaux de requêtes"
   }
 }

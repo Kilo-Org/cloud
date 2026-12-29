@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Şəxsi gateway sorğularınız",
+    "permissionDenied": "Sorğu jurnallarınızı oxumaq üçün icazəniz yoxdur.",
+    "detailTitle": "Sorğu təfərrüatları",
+    "detail": {
+      "cacheHitTokens": "Keş oxuma tokenləri",
+      "latency": "Gecikmə",
+      "generationTime": "Yaratma vaxtı",
+      "userAgent": "İstifadəçi agenti",
+      "timestamp": "Vaxt möhürü",
+      "requestId": "Sorğu ID-si"
+    },
+    "loadErrorTitle": "Sorğu jurnalları yüklənə bilmədi"
   }
 }

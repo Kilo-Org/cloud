@@ -6055,5 +6055,19 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Jūsų asmeninės vartų užklausos",
+    "permissionDenied": "Jūs neturite teisės skaityti savo užklausų žurnalų.",
+    "detailTitle": "Užklausos informacija",
+    "detail": {
+      "cacheHitTokens": "Talpyklos skaitymo žetonai",
+      "latency": "Delsa",
+      "generationTime": "Generavimo laikas",
+      "userAgent": "Naudotojo agentas",
+      "timestamp": "Laiko žyma",
+      "requestId": "Užklausos ID"
+    },
+    "loadErrorTitle": "Nepavyko įkelti užklausų žurnalų"
   }
 }

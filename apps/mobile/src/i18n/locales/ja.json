@@ -5774,5 +5774,19 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "個人ゲートウェイリクエスト",
+    "permissionDenied": "リクエストログを閲覧する権限がありません。",
+    "detailTitle": "リクエストの詳細",
+    "detail": {
+      "cacheHitTokens": "キャッシュ読み取りトークン",
+      "latency": "レイテンシ",
+      "generationTime": "生成時間",
+      "userAgent": "ユーザーエージェント",
+      "timestamp": "タイムスタンプ",
+      "requestId": "リクエストID"
+    },
+    "loadErrorTitle": "リクエストログを読み込めませんでした"
   }
 }

@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "پێوەکراوی Kilo Code بۆ JetBrains IDEs دابمەزرێنە.",
     "cliSubtitle": "Kilo CLI دابمەزرێنە.",
     "allOptions": "بینینی هەموو هەڵبژاردەکانی دامەزراندن"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "داواکارییەکانی دەروازەی کەسی تۆ",
+    "permissionDenied": "مۆڵەتی خوێندنەوەی تۆمارەکانی داواکارییەکانت نییە.",
+    "detailTitle": "وردەکارییەکانی داواکاری",
+    "detail": {
+      "cacheHitTokens": "تۆکنەکانی خوێندنەوەی کاش",
+      "latency": "کاتی وەڵامدانەوە",
+      "generationTime": "کاتی بەرهەمهێنان",
+      "userAgent": "ئەجێنتی بەکارهێنەر",
+      "timestamp": "مۆری کات",
+      "requestId": "ناسنامەی داواکاری"
+    },
+    "loadErrorTitle": "نەتوانرا تۆمارەکانی داواکاری بار بکرێن"
   }
 }

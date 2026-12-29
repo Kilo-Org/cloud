@@ -5774,5 +5774,19 @@
     "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
     "cliSubtitle": "ដំឡើង Kilo CLI។",
     "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "សំណើច្រកផ្លូវផ្ទាល់ខ្លួនរបស់អ្នក",
+    "permissionDenied": "អ្នកមិនមានសិទ្ធិអានកំណត់ហេតុសំណើរបស់អ្នកទេ។",
+    "detailTitle": "ព័ត៌មានលម្អិតសំណើ",
+    "detail": {
+      "cacheHitTokens": "ថូខឹនអានឃ្លាំងសម្ងាត់",
+      "latency": "ភាពយឺត",
+      "generationTime": "ពេលវេលាបង្កើត",
+      "userAgent": "ភ្នាក់ងារអ្នកប្រើ",
+      "timestamp": "ត្រាពេលវេលា",
+      "requestId": "លេខសម្គាល់សំណើ"
+    },
+    "loadErrorTitle": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ"
   }
 }

@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "افزونه Kilo Code را برای IDEهای JetBrains نصب کنید.",
     "cliSubtitle": "Kilo CLI را نصب کنید.",
     "allOptions": "مشاهده همه گزینه‌های نصب"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "درخواست‌های شخصی شما به گیت‌وی",
+    "permissionDenied": "شما مجوز خواندن گزارش‌های درخواست خود را ندارید.",
+    "detailTitle": "جزئیات درخواست",
+    "detail": {
+      "cacheHitTokens": "توکن‌های خوانده‌شده از کش",
+      "latency": "تأخیر",
+      "generationTime": "زمان تولید",
+      "userAgent": "عامل کاربر",
+      "timestamp": "برچسب زمان",
+      "requestId": "شناسه درخواست"
+    },
+    "loadErrorTitle": "بارگذاری گزارش‌های درخواست ممکن نشد"
   }
 }

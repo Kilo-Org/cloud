@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "დააინსტალირეთ Kilo Code-ის დანამატი JetBrains IDE-ებისთვის.",
     "cliSubtitle": "დააინსტალირეთ Kilo CLI.",
     "allOptions": "ნახეთ ინსტალაციის ყველა ვარიანტი"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "თქვენი პირადი გეითვეის მოთხოვნები",
+    "permissionDenied": "თქვენ არ გაქვთ ნებართვა წაიკითხოთ თქვენი მოთხოვნების ჟურნალები.",
+    "detailTitle": "მოთხოვნის დეტალები",
+    "detail": {
+      "cacheHitTokens": "ქეშის წაკითხვის ტოკენები",
+      "latency": "ლატენტურობა",
+      "generationTime": "გენერაციის დრო",
+      "userAgent": "მომხმარებლის აგენტი",
+      "timestamp": "დროის ნიშანი",
+      "requestId": "მოთხოვნის ID"
+    },
+    "loadErrorTitle": "მოთხოვნების ლოგების ჩატვირთვა ვერ მოხერხდა"
   }
 }

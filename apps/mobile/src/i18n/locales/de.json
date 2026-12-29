@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Installieren Sie das Kilo Code-Plugin für JetBrains IDEs.",
     "cliSubtitle": "Installieren Sie die Kilo CLI.",
     "allOptions": "Alle Installationsoptionen anzeigen"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Ihre persönlichen Gateway-Anfragen",
+    "permissionDenied": "Sie haben keine Berechtigung, Ihre Anfrageprotokolle zu lesen.",
+    "detailTitle": "Anfragedetails",
+    "detail": {
+      "cacheHitTokens": "Cache-Lese-Tokens",
+      "latency": "Latenz",
+      "generationTime": "Generierungszeit",
+      "userAgent": "User-Agent",
+      "timestamp": "Zeitstempel",
+      "requestId": "Anfrage-ID"
+    },
+    "loadErrorTitle": "Anfrageprotokolle konnten nicht geladen werden"
   }
 }

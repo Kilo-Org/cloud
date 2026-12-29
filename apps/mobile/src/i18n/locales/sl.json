@@ -6055,5 +6055,19 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Vaše osebne zahteve prehoda",
+    "permissionDenied": "Nimate dovoljenja za branje svojih dnevnikov zahtev.",
+    "detailTitle": "Podrobnosti zahteve",
+    "detail": {
+      "cacheHitTokens": "Žetoni branja predpomnilnika",
+      "latency": "Zakasnitev",
+      "generationTime": "Čas generiranja",
+      "userAgent": "Uporabniški agent",
+      "timestamp": "Časovni žig",
+      "requestId": "ID zahteve"
+    },
+    "loadErrorTitle": "Dnevnikov zahtev ni bilo mogoče naložiti"
   }
 }

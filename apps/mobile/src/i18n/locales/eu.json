@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Zure pasabide pertsonaleko eskaerak",
+    "permissionDenied": "Ez duzu zure eskaera-erregistroak irakurtzeko baimenik.",
+    "detailTitle": "Eskaeraren xehetasunak",
+    "detail": {
+      "cacheHitTokens": "Cache irakurketa-tokenak",
+      "latency": "Latentzia",
+      "generationTime": "Sortze-denbora",
+      "userAgent": "Erabiltzaile-agentea",
+      "timestamp": "Denbora-marka",
+      "requestId": "Eskaeraren IDa"
+    },
+    "loadErrorTitle": "Ezin izan dira eskaera-erregistroak kargatu"
   }
 }

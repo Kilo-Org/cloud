@@ -5959,5 +5959,19 @@
     "jetbrainsSubtitle": "Instalirajte dodatak Kilo Code za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Prikaži sve mogućnosti instalacije"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Vaši osobni zahtjevi pristupnika",
+    "permissionDenied": "Nemate dopuštenje za čitanje svojih zapisnika zahtjeva.",
+    "detailTitle": "Detalji zahtjeva",
+    "detail": {
+      "cacheHitTokens": "Tokeni čitanja predmemorije",
+      "latency": "Latencija",
+      "generationTime": "Vrijeme generiranja",
+      "userAgent": "Korisnički agent",
+      "timestamp": "Vremenska oznaka",
+      "requestId": "ID zahtjeva"
+    },
+    "loadErrorTitle": "Nije moguće učitati zapise zahtjeva"
   }
 }

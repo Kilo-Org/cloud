@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Ireo fangatahanao manokana amin'ny vavahady",
+    "permissionDenied": "Tsy manana alalana hamaky ny diarin'ny fangatahanao ianao.",
+    "detailTitle": "Ny antsipirian'ny fangatahana",
+    "detail": {
+      "cacheHitTokens": "Ireo mari-pamantarana novakina tao amin'ny cache",
+      "latency": "Fahatarana",
+      "generationTime": "Fotoana famokarana",
+      "userAgent": "Solontenan'ny mpampiasa",
+      "timestamp": "Mari-potoana",
+      "requestId": "Laharam-pamantarana ny fangatahana"
+    },
+    "loadErrorTitle": "Tsy afaka nampiditra ny log-n'ny fangatahana"
   }
 }

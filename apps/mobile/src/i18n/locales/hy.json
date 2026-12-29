@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "Տեղադրեք Kilo Code փլագինը JetBrains IDE-ների համար։",
     "cliSubtitle": "Տեղադրեք Kilo CLI-ն։",
     "allOptions": "Դիտել տեղադրման բոլոր տարբերակները"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Ձեր անձնական դարպասի հարցումները",
+    "permissionDenied": "Դուք չունեք ձեր հարցումների մատյանները կարդալու թույլտվություն։",
+    "detailTitle": "Հարցման մանրամասները",
+    "detail": {
+      "cacheHitTokens": "Քեշի ընթերցման թոքեններ",
+      "latency": "Ուշացում",
+      "generationTime": "Գեներացման ժամանակ",
+      "userAgent": "Օգտատիրոջ գործակալ",
+      "timestamp": "Ժամանակի դրոշմ",
+      "requestId": "Հարցման ID"
+    },
+    "loadErrorTitle": "Չհաջողվեց բեռնել հարցումների մատյանները"
   }
 }

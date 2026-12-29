@@ -6055,5 +6055,19 @@
     "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code pro IDE JetBrains.",
     "cliSubtitle": "Nainstalujte Kilo CLI.",
     "allOptions": "Zobrazit všechny možnosti instalace"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Vaše osobní požadavky na bránu",
+    "permissionDenied": "Nemáte oprávnění číst své protokoly požadavků.",
+    "detailTitle": "Podrobnosti požadavku",
+    "detail": {
+      "cacheHitTokens": "Tokeny přečtené z mezipaměti",
+      "latency": "Latence",
+      "generationTime": "Doba generování",
+      "userAgent": "Uživatelský agent",
+      "timestamp": "Časové razítko",
+      "requestId": "ID požadavku"
+    },
+    "loadErrorTitle": "Nepodařilo se načíst protokoly požadavků"
   }
 }

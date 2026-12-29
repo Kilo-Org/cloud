@@ -5863,5 +5863,19 @@
     "jetbrainsSubtitle": "JetBrains IDE-лері үшін Kilo Code плагинін орнатыңыз.",
     "cliSubtitle": "Kilo CLI орнатыңыз.",
     "allOptions": "Барлық орнату нұсқаларын көру"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Жеке шлюз сұрауларыңыз",
+    "permissionDenied": "Сізде өз сұрау журналдарыңызды оқуға рұқсат жоқ.",
+    "detailTitle": "Сұрау мәліметтері",
+    "detail": {
+      "cacheHitTokens": "Кэштен оқылған токендер",
+      "latency": "Кідіріс",
+      "generationTime": "Генерациялау уақыты",
+      "userAgent": "Пайдаланушы агенті",
+      "timestamp": "Уақыт белгісі",
+      "requestId": "Сұрау ID"
+    },
+    "loadErrorTitle": "Сұрау журналдарын жүктеу мүмкін болмады"
   }
 }

@@ -6055,5 +6055,19 @@
     "jetbrainsSubtitle": "Instale o plugin Kilo Code para IDEs JetBrains.",
     "cliSubtitle": "Instale a CLI do Kilo.",
     "allOptions": "Ver todas as opções de instalação"
+  },
+  "personalRequestLogs": {
+    "entrySubtitle": "Suas requisições pessoais ao gateway",
+    "permissionDenied": "Você não tem permissão para ler seus logs de requisições.",
+    "detailTitle": "Detalhes da requisição",
+    "detail": {
+      "cacheHitTokens": "Tokens de leitura de cache",
+      "latency": "Latência",
+      "generationTime": "Tempo de geração",
+      "userAgent": "Agente do usuário",
+      "timestamp": "Data e hora",
+      "requestId": "ID da requisição"
+    },
+    "loadErrorTitle": "Não foi possível carregar os registros de solicitações"
   }
 }

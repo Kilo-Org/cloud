@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବେ କି?",
       "disconnectMessage": "Kilo ଏହି ସଂସ୍ଥା ପାଇଁ Bitbucket ପୁଲ୍ ଅନୁରୋଧ ସମୀକ୍ଷା କରିବା ବନ୍ଦ କରିଦେବ। ଆପଣ ଯେକୌଣସି ସମୟରେ ପୁଣି ସଂଯୋଗ କରିପାରିବେ।",
       "disconnectFailed": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବା ସମ୍ଭବ ହେଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ଛାଡିଦିଆ ରିପୋଜିଟୋରୀ ସହ ସକ୍ଷମ ହୋଇଛି",
+      "webhookCleanupFailed": "ପରିଚାଳିତ ୱେବହୁକ୍ ସ୍ୱୟଂଚାଳିତ ଭାବରେ ହଟାଯାଇପାରିଲା ନାହିଁ; ଏହାକୁ GitLab ରେ ଡିଲିଟ୍ କରନ୍ତୁ କିମ୍ବା ୱେବହୁକ୍‌ଗୁଡ଼ିକୁ ପୁଣି ସିଙ୍କ୍ କରନ୍ତୁ।",
+      "reasons": {
+        "maintainerRequired": "ଏହି GitLab ପ୍ରୋଜେକ୍ଟରେ Maintainer ଭୂମିକା କିମ୍ବା ତାହାଠାରୁ ଉଚ୍ଚ ଭୂମିକା ନାହିଁ।",
+        "accessTokensNotAllowed": "ଏହି ପ୍ରୋଜେକ୍ଟ କିମ୍ବା ଗୋଷ୍ଠୀ ସେଟିଂସ୍ ଦ୍ୱାରା Project Access Tokens ଅନୁମତିପ୍ରାପ୍ତ ନୁହେଁ।",
+        "projectNotFound": "ପ୍ରୋଜେକ୍ଟ ମିଳିଲା ନାହିଁ କିମ୍ବା ଏହି ପ୍ରୋଜେକ୍ଟ ପାଇଁ Project Access Tokens ନିଷ୍କ୍ରିୟ ଅଛି।",
+        "tokenCreationRejected": "GitLab ଏହି ପ୍ରୋଜେକ୍ଟ ପାଇଁ Project Access Token ସୃଷ୍ଟି ପ୍ରତ୍ୟାଖ୍ୟାନ କଲା (HTTP 400)।",
+        "tokenCreationFailed": "GitLab ପ୍ରୋଜେକ୍ଟ ଆକ୍ସେସ୍ ଟୋକନ୍ ସୃଷ୍ଟି ବିଫଳ ହେଲା।",
+        "serverError": "ଏହି ପ୍ରୋଜେକ୍ଟ ସେଟ୍ ଅପ୍ କରିବା ସମୟରେ GitLab ସର୍ଭର ତ୍ରୁଟି (HTTP {{status}}) ଫେରାଇଲା।"
+      },
+      "toastDescription_one": "{{displayCount}} ରିପୋଜିଟୋରୀ ବନ୍ଦ କରାଯାଇଛି। ତଳେ ଥିବା ବିବରଣୀ ସମୀକ୍ଷା କରନ୍ତୁ।",
+      "toastDescription_other": "{{displayCount}} ରିପୋଜିଟୋରୀ ବନ୍ଦ କରାଯାଇଛି। ତଳେ ଥିବା ବିବରଣୀ ସମୀକ୍ଷା କରନ୍ତୁ।",
+      "noticeTitle_one": "{{displayCount}} ଟି ରିପୋଜିଟୋରୀ $t(common.codeReviewer) ସକ୍ଷମ କରିବା ସମୟରେ ବନ୍ଦ କରାଯାଇଥିଲା",
+      "noticeTitle_other": "{{displayCount}} ଟି ରିପୋଜିଟୋରୀ $t(common.codeReviewer) ସକ୍ଷମ କରିବା ସମୟରେ ବନ୍ଦ କରାଯାଇଥିଲା",
+      "noticeDescription_one": "$t(common.codeReviewer) ଆପଣଙ୍କ ଅନ୍ୟ ମନୋନୀତ ରିପୋଜିଟୋରୀଗୁଡ଼ିକ ପାଇଁ ସକ୍ଷମ ହୋଇଛି। ତଳେ ଥିବା ରିପୋଜିଟୋରୀ ସେଟ୍ ଅପ୍ ହୋଇପାରିଲା ନାହିଁ ଏବଂ ଆପଣଙ୍କ ମନୋନୟନରୁ ଅପସାରିତ ହେଲା:",
+      "noticeDescription_other": "$t(common.codeReviewer) ଆପଣଙ୍କ ଅନ୍ୟ ମନୋନୀତ ରିପୋଜିଟୋରୀଗୁଡ଼ିକ ପାଇଁ ସକ୍ଷମ ହୋଇଛି। ତଳେ ଥିବା ରିପୋଜିଟୋରୀଗୁଡ଼ିକ ସେଟ୍ ଅପ୍ ହୋଇପାରିଲେ ନାହିଁ ଏବଂ ଆପଣଙ୍କ ମନୋନୟନରୁ ଅପସାରିତ ହେଲେ:",
+      "recovery_one": "GitLab ରେ ପ୍ରବେଶ କିମ୍ବା ପ୍ରୋଜେକ୍ଟ ସେଟିଂସ୍ ଠିକ୍ କରନ୍ତୁ, ତାପରେ ଏହାକୁ ପୁଣି ବାଛି ସଞ୍ଚୟ କରନ୍ତୁ।",
+      "recovery_other": "GitLab ରେ ପ୍ରବେଶ କିମ୍ବା ପ୍ରୋଜେକ୍ଟ ସେଟିଂସ୍ ଠିକ୍ କରନ୍ତୁ, ତାପରେ ସେଗୁଡ଼ିକୁ ପୁଣି ବାଛି ସଞ୍ଚୟ କରନ୍ତୁ।"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Idiskonekta ang Bitbucket?",
       "disconnectMessage": "Ititigil ng Kilo ang pagsusuri ng mga pull request sa Bitbucket para sa organisasyong ito. Maaari kang kumonekta muli anumang oras.",
       "disconnectFailed": "Hindi ma-idiskonekta ang Bitbucket. Subukan muli."
+    },
+    "partialEnable": {
+      "toastTitle": "Naka-enable ang $t(common.codeReviewer) ngunit may mga repository na nilaktawan",
+      "webhookCleanupFailed": "Hindi matanggal nang awtomatiko ang pinamamahalaang webhook; tanggalin ito sa GitLab o i-sync muli ang mga webhook.",
+      "reasons": {
+        "maintainerRequired": "Kulang ang role na Maintainer o mas mataas sa proyekto sa GitLab na ito.",
+        "accessTokensNotAllowed": "Hindi pinapayagan ang mga Project Access Token ng mga setting ng proyektong ito o ng grupo.",
+        "projectNotFound": "Hindi mahanap ang proyekto o naka-disable ang mga Project Access Token para sa proyektong ito.",
+        "tokenCreationRejected": "Tinanggihan ng GitLab ang paggawa ng Project Access Token para sa proyektong ito (HTTP 400).",
+        "tokenCreationFailed": "Nabigo ang paggawa ng project access token sa GitLab.",
+        "serverError": "Nagbalik ang GitLab ng error sa server (HTTP {{status}}) habang ine-set up ang proyektong ito."
+      },
+      "toastDescription_one": "Naka-off ang {{displayCount}} repository. Tingnan ang mga detalye sa ibaba.",
+      "toastDescription_other": "Naka-off ang {{displayCount}} repository. Tingnan ang mga detalye sa ibaba.",
+      "noticeTitle_one": "{{displayCount}} repository ang na-off habang ine-enable ang $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repository ang na-off habang ine-enable ang $t(common.codeReviewer)",
+      "noticeDescription_one": "Naka-enable ang $t(common.codeReviewer) para sa iyong iba pang napiling repository. Hindi ma-set up ang repository sa ibaba at inalis ito sa iyong pinili:",
+      "noticeDescription_other": "Naka-enable ang $t(common.codeReviewer) para sa iyong iba pang napiling repository. Hindi ma-set up ang mga repository sa ibaba at inalis ang mga ito sa iyong pinili:",
+      "recovery_one": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin itong muli at i-save.",
+      "recovery_other": "Ayusin ang access o mga setting ng proyekto sa GitLab, pagkatapos ay piliin muli ang mga ito at i-save."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करायचे?",
       "disconnectMessage": "Kilo या संस्थेसाठी Bitbucket पुल रिक्वेस्टचे पुनरावलोकन करणे थांबवेल. तुम्ही कधीही पुन्हा कनेक्ट करू शकता.",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट करता आले नाही. पुन्हा प्रयत्न करा."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) वगळलेल्या रिपॉझिटरींसह सक्षम केले",
+      "webhookCleanupFailed": "व्यवस्थापित वेबहूक स्वयंचलितपणे काढता आला नाही; तो GitLab मध्ये हटवा किंवा वेबहूक पुन्हा सिंक करा.",
+      "reasons": {
+        "maintainerRequired": "या GitLab प्रकल्पावर मेंटेनर किंवा त्याहून अधिकची भूमिका नाही.",
+        "accessTokensNotAllowed": "या प्रकल्प किंवा गटाच्या सेटिंग्जमध्ये प्रकल्प प्रवेश टोकनला परवानगी नाही.",
+        "projectNotFound": "प्रकल्प सापडला नाही किंवा या प्रकल्पासाठी प्रकल्प प्रवेश टोकन बंद आहेत.",
+        "tokenCreationRejected": "या प्रकल्पासाठी प्रकल्प प्रवेश टोकन तयार करणे GitLab ने नाकारले (HTTP 400).",
+        "tokenCreationFailed": "GitLab प्रकल्प प्रवेश टोकन तयार करणे अयशस्वी झाले.",
+        "serverError": "हा प्रकल्प सेट करताना GitLab ने सर्व्हर त्रुटी परत केली (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} रिपॉझिटरी बंद करण्यात आली. खालील तपशील पहा.",
+      "toastDescription_other": "{{displayCount}} रिपॉझिटरी बंद करण्यात आल्या. खालील तपशील पहा.",
+      "noticeTitle_one": "$t(common.codeReviewer) सक्षम करताना {{displayCount}} रिपॉझिटरी बंद करण्यात आली",
+      "noticeTitle_other": "$t(common.codeReviewer) सक्षम करताना {{displayCount}} रिपॉझिटरी बंद करण्यात आल्या",
+      "noticeDescription_one": "$t(common.codeReviewer) तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम आहे. खालील रिपॉझिटरी सेट करता आली नाही आणि ती तुमच्या निवडीतून काढून टाकण्यात आली:",
+      "noticeDescription_other": "$t(common.codeReviewer) तुमच्या इतर निवडलेल्या रिपॉझिटरींसाठी सक्षम आहे. खालील रिपॉझिटरी सेट करता आल्या नाहीत आणि त्या तुमच्या निवडीतून काढून टाकण्यात आल्या:",
+      "recovery_one": "GitLab मधील प्रवेश किंवा प्रकल्प सेटिंग्ज दुरुस्त करा, नंतर ती पुन्हा निवडा आणि जतन करा.",
+      "recovery_other": "GitLab मधील प्रवेश किंवा प्रकल्प सेटिंग्ज दुरुस्त करा, नंतर त्या पुन्हा निवडा आणि जतन करा."
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,30 @@
       "disconnectTitle": "Isključiti Bitbucket?",
       "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
       "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) je omogućen uz preskočene repozitorijume",
+      "webhookCleanupFailed": "Upravljani vebhuk nije mogao automatski da se ukloni; izbriši ga u GitLab-u ili ponovo sinhronizuj vebhukove.",
+      "reasons": {
+        "maintainerRequired": "Nedostaje uloga Maintainer ili viša na ovom GitLab projektu.",
+        "accessTokensNotAllowed": "Pristupni tokeni projekta nisu dozvoljeni u podešavanjima ovog projekta ili grupe.",
+        "projectNotFound": "Projekat nije pronađen ili su pristupni tokeni projekta onemogućeni za ovaj projekat.",
+        "tokenCreationRejected": "GitLab je odbio kreiranje pristupnog tokena projekta za ovaj projekat (HTTP 400).",
+        "tokenCreationFailed": "Nije uspelo kreiranje pristupnog tokena projekta na GitLab-u.",
+        "serverError": "GitLab je vratio grešku servera (HTTP {{status}}) prilikom podešavanja ovog projekta."
+      },
+      "toastDescription_one": "{{displayCount}} repozitorijum je isključen. Pogledaj detalje ispod.",
+      "toastDescription_few": "{{displayCount}} repozitorijuma su isključena. Pogledaj detalje ispod.",
+      "toastDescription_other": "{{displayCount}} repozitorijuma je isključeno. Pogledaj detalje ispod.",
+      "noticeTitle_one": "{{displayCount}} repozitorijum je isključen prilikom omogućavanja $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} repozitorijuma su isključena prilikom omogućavanja $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repozitorijuma je isključeno prilikom omogućavanja $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) je omogućen za ostale izabrane repozitorijume. Repozitorijum ispod nije mogao da se podesi i uklonjen je iz tvog izbora:",
+      "noticeDescription_few": "$t(common.codeReviewer) je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli da se podese i uklonjeni su iz tvog izbora:",
+      "noticeDescription_other": "$t(common.codeReviewer) je omogućen za ostale izabrane repozitorijume. Repozitorijumi ispod nisu mogli da se podese i uklonjeni su iz tvog izbora:",
+      "recovery_one": "Popravi pristup ili podešavanja projekta na GitLab-u, zatim ga ponovo izaberi i sačuvaj.",
+      "recovery_few": "Popravi pristup ili podešavanja projekta na GitLab-u, zatim ih ponovo izaberi i sačuvaj.",
+      "recovery_other": "Popravi pristup ili podešavanja projekta na GitLab-u, zatim ih ponovo izaberi i sačuvaj."
     }
   },
   "securityAgent": {

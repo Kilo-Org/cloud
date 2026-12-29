@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) u aktivizua me depo të anashkaluara",
+      "webhookCleanupFailed": "Webhook-u i menaxhuar nuk mund të hiqej automatikisht; fshije në GitLab ose risinkronizo webhook-ët.",
+      "reasons": {
+        "maintainerRequired": "Mungon roli Maintainer ose një rol më i lartë në këtë projekt GitLab.",
+        "accessTokensNotAllowed": "Tokenët e aksesit të projektit nuk lejohen nga cilësimet e këtij projekti ose të grupit.",
+        "projectNotFound": "Projekti nuk u gjet ose tokenët e aksesit të projektit janë çaktivizuar për këtë projekt.",
+        "tokenCreationRejected": "GitLab refuzoi krijimin e tokenit të aksesit të projektit për këtë projekt (HTTP 400).",
+        "tokenCreationFailed": "Krijimi i tokenit të aksesit të projektit në GitLab dështoi.",
+        "serverError": "GitLab ktheu një gabim serveri (HTTP {{status}}) gjatë konfigurimit të këtij projekti."
+      },
+      "toastDescription_one": "{{displayCount}} depo u çaktivizua. Shqyrto detajet më poshtë.",
+      "toastDescription_other": "{{displayCount}} depo u çaktivizuan. Shqyrto detajet më poshtë.",
+      "noticeTitle_one": "{{displayCount}} depo u çaktivizua gjatë aktivizimit të $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} depo u çaktivizuan gjatë aktivizimit të $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) është aktivizuar për depot e tjera të zgjedhura. Depoja më poshtë nuk u konfigurua dot dhe u hoq nga zgjedhja jote:",
+      "noticeDescription_other": "$t(common.codeReviewer) është aktivizuar për depot e tjera të zgjedhura. Depot më poshtë nuk u konfiguruan dot dhe u hoqën nga zgjedhja jote:",
+      "recovery_one": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidhe përsëri dhe ruaj.",
+      "recovery_other": "Rregullo qasjen ose cilësimet e projektit në GitLab, pastaj zgjidhi përsëri dhe ruaj."
     }
   },
   "securityAgent": {

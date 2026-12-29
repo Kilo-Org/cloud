@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट गर्ने?",
       "disconnectMessage": "Kilo ले यो संस्थाका लागि Bitbucket पुल अनुरोधहरूको समीक्षा गर्न रोक्नेछ। तपाईं जुनसुकै समयमा फेरि जडान गर्न सक्नुहुन्छ।",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट गर्न सकिएन। फेरि प्रयास गर्नुहोस्।"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) छोडिएका रिपोजिटरीहरूसहित सक्षम गरियो",
+      "webhookCleanupFailed": "व्यवस्थापित वेबहुक स्वचालित रूपमा हटाउन सकिएन। यसलाई GitLab मा मेटाउनुहोस् वा वेबहुकहरू पुनः समन्वय गर्नुहोस्।",
+      "reasons": {
+        "maintainerRequired": "तपाईंसँग यो GitLab परियोजनामा मेन्टेनर भूमिका वा त्यसभन्दा उच्च भूमिका छैन।",
+        "accessTokensNotAllowed": "यो परियोजना वा समूहको सेटिङहरूले परियोजना पहुँच टोकनहरूलाई अनुमति दिँदैनन्।",
+        "projectNotFound": "परियोजना भेटिएन वा यो परियोजनाका लागि परियोजना पहुँच टोकनहरू अक्षम गरिएका छन्।",
+        "tokenCreationRejected": "GitLab ले यो परियोजनाका लागि परियोजना पहुँच टोकन सिर्जना अस्वीकार गरेको छ (HTTP 400)।",
+        "tokenCreationFailed": "GitLab परियोजना पहुँच टोकन सिर्जना असफल भयो।",
+        "serverError": "यो परियोजना सेटअप गर्दा GitLab ले सर्भर त्रुटि फर्कायो (HTTP {{status}})।"
+      },
+      "toastDescription_one": "{{displayCount}} रिपोजिटरी बन्द गरियो। तलका विवरणहरू हेर्नुहोस्।",
+      "toastDescription_other": "{{displayCount}} रिपोजिटरीहरू बन्द गरियो। तलका विवरणहरू हेर्नुहोस्।",
+      "noticeTitle_one": "{{displayCount}} रिपोजिटरी $t(common.codeReviewer) सक्षम गर्दा बन्द गरियो",
+      "noticeTitle_other": "{{displayCount}} रिपोजिटरीहरू $t(common.codeReviewer) सक्षम गर्दा बन्द गरिए",
+      "noticeDescription_one": "तपाईंले छानेका अन्य रिपोजिटरीहरूका लागि $t(common.codeReviewer) सक्षम गरिएको छ। तलको रिपोजिटरी सेटअप गर्न सकिएन र तपाईंको छनोटबाट हटाइयो:",
+      "noticeDescription_other": "तपाईंले छानेका अन्य रिपोजिटरीहरूका लागि $t(common.codeReviewer) सक्षम गरिएको छ। तलका रिपोजिटरीहरू सेटअप गर्न सकिएनन् र तपाईंको छनोटबाट हटाइए:",
+      "recovery_one": "GitLab मा पहुँच वा परियोजना सेटिङहरू मिलाउनुहोस्, त्यसपछि यसलाई फेरि छानेर सुरक्षित गर्नुहोस्।",
+      "recovery_other": "GitLab मा पहुँच वा परियोजना सेटिङहरू मिलाउनुहोस्, त्यसपछि तिनीहरूलाई फेरि छानेर सुरक्षित गर्नुहोस्।"
     }
   },
   "securityAgent": {

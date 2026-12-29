@@ -1120,6 +1120,22 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer)を有効にしました（一部のリポジトリはスキップ）",
+      "webhookCleanupFailed": "管理対象のWebhookを自動的に削除できませんでした。GitLabで削除するか、Webhookを再同期してください。",
+      "reasons": {
+        "maintainerRequired": "このGitLabプロジェクトでメンテナー以上のロールがありません。",
+        "accessTokensNotAllowed": "このプロジェクトまたはグループの設定により、プロジェクトアクセストークンが許可されていません。",
+        "projectNotFound": "プロジェクトが見つからないか、このプロジェクトではプロジェクトアクセストークンが無効になっています。",
+        "tokenCreationRejected": "GitLabがこのプロジェクトのプロジェクトアクセストークン作成を拒否しました（HTTP 400）。",
+        "tokenCreationFailed": "GitLabプロジェクトアクセストークンの作成に失敗しました。",
+        "serverError": "このプロジェクトの設定中にGitLabがサーバーエラー（HTTP {{status}}）を返しました。"
+      },
+      "toastDescription_other": "{{displayCount}}件のリポジトリがオフになりました。以下で詳細を確認してください。",
+      "noticeTitle_other": "$t(common.codeReviewer)の有効化中に{{displayCount}}件のリポジトリがオフになりました",
+      "noticeDescription_other": "$t(common.codeReviewer)は、選択した他のリポジトリで有効になっています。以下のリポジトリは設定できなかったため、選択から削除されました：",
+      "recovery_other": "GitLabでアクセス権またはプロジェクト設定を修正し、再度選択して保存してください。"
     }
   },
   "securityAgent": {

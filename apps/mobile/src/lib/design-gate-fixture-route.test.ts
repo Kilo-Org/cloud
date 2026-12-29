@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['single', 'multiple', 'webhook-cleanup-failed', 'empty'])(
+    'routes the Code Reviewer GitLab partial-enable fixture state %s',
+    state => {
+      expect(
+        designGateFixtureRoute(`/dev/code-reviewer-gitlab-partial-enable-fixture/${state}`)
+      ).toBe(`/(auth)/code-reviewer-gitlab-partial-enable-fixture?state=${state}`);
+    }
+  );
+
   it.each(['interrupted', 'restarted', 'output-limit'])(
     'routes the runtime continuation fixture state %s',
     state => {

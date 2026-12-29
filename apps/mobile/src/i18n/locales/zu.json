@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) inikwe amandla ngezinqolobane zekhodi ezidluliwe",
+      "webhookCleanupFailed": "I-webhook ephethwe ayikwazanga ukususwa ngokuzenzakalelayo; yisule ku-GitLab noma uphinde uvumelanise amawebhook.",
+      "reasons": {
+        "maintainerRequired": "Ayikho indima ye-Maintainer noma ephezulu kule phrojekthi ye-GitLab.",
+        "accessTokensNotAllowed": "Amathokheni Okufinyelela Ephrojekthi awavunyelwe izilungiselelo zale phrojekthi noma zeqembu.",
+        "projectNotFound": "Iphrojekthi ayitholakalanga noma Amathokheni Okufinyelela Ephrojekthi avalwe kule phrojekthi.",
+        "tokenCreationRejected": "I-GitLab yenqaba ukudala ithokheni lokufinyelela ephrojekthi kule phrojekthi (HTTP 400).",
+        "tokenCreationFailed": "Ukudala ithokheni lokufinyelela ephrojekthi ye-GitLab kuhlulekile.",
+        "serverError": "I-GitLab yabuyisela iphutha leseva (HTTP {{status}}) ngenkathi ihlela le phrojekthi."
+      },
+      "toastDescription_one": "{{displayCount}} inqolobane yekhodi icishiwe. Hlola imininingwane ngezansi.",
+      "toastDescription_other": "{{displayCount}} izinqolobane zekhodi zicishiwe. Hlola imininingwane ngezansi.",
+      "noticeTitle_one": "{{displayCount}} inqolobane yekhodi yavalwa ngenkathi kunikwa amandla $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} izinqolobane zekhodi zavalwa ngenkathi kunikwa amandla $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) inikwe amandla kwezinye izinqolobane zekhodi ozikhethile. Le nqolobane yekhodi engezansi ayikwazanga ukusethwa futhi yasuswa ekukhetheni kwakho:",
+      "noticeDescription_other": "$t(common.codeReviewer) inikwe amandla kwezinye izinqolobane zekhodi ozikhethile. Izinqolobane zekhodi ezingezansi azikwazanga ukusethwa futhi zasuswa ekukhetheni kwakho:",
+      "recovery_one": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uyikhetha futhi ugcine.",
+      "recovery_other": "Lungisa ukufinyelela noma izilungiselelo zephrojekthi ku-GitLab, bese uzikhetha futhi ugcine."
     }
   },
   "securityAgent": {

@@ -8,6 +8,7 @@ import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
 import { openModelPicker } from '@/components/agents/model-selector';
 import { ActionRequiredBanner } from '@/components/code-reviewer/action-required-banner';
 import { BitbucketOverview } from '@/components/code-reviewer/bitbucket-overview';
+import { GitLabSkippedRepositoriesNotice } from '@/components/code-reviewer/gitlab-skipped-repositories-notice';
 import {
   buildOverviewRows,
   resolveRowOnPress,
@@ -36,6 +37,7 @@ import { useQueryBodyState } from '@/lib/hooks/use-query-body-state';
 import {
   classifyProviderState,
   useGitHubStatus,
+  useGitLabSkippedRepositories,
   useGitLabStatus,
   useGitLabWebhookWarning,
   useReviewConfig,
@@ -65,6 +67,7 @@ export function PlatformOverviewScreen({
   const permission = useReviewerPermission(scope);
   const canEdit = permission.status === 'ready' && permission.canEdit;
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
+  const { skippedRepositories } = useGitLabSkippedRepositories(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
   const { reducedMotion } = useMotionPolicy();
@@ -320,6 +323,10 @@ export function PlatformOverviewScreen({
                   </View>
                 )}
               </Card>
+
+              {platform === 'gitlab' && skippedRepositories.length > 0 && (
+                <GitLabSkippedRepositoriesNotice repositories={skippedRepositories} />
+              )}
 
               <RowGroup leadingTile>
                 {rows.map(row => (

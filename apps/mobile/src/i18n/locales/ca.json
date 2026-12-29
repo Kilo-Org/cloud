@@ -1718,6 +1718,30 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) activat amb repositoris omesos",
+      "webhookCleanupFailed": "No s'ha pogut eliminar automàticament el webhook gestionat; elimina'l a GitLab o torna a sincronitzar els webhooks.",
+      "reasons": {
+        "maintainerRequired": "Falta el rol de Mantenidor o superior en aquest projecte de GitLab.",
+        "accessTokensNotAllowed": "Els tokens d'accés al projecte no estan permesos per la configuració d'aquest projecte o del grup.",
+        "projectNotFound": "No s'ha trobat el projecte o els tokens d'accés al projecte estan desactivats en aquest projecte.",
+        "tokenCreationRejected": "GitLab ha rebutjat la creació del token d'accés al projecte per a aquest projecte (HTTP 400).",
+        "tokenCreationFailed": "No s'ha pogut crear el token d'accés al projecte de GitLab.",
+        "serverError": "GitLab ha retornat un error del servidor (HTTP {{status}}) en configurar aquest projecte."
+      },
+      "toastDescription_one": "S'ha desactivat {{displayCount}} repositori. Revisa els detalls a continuació.",
+      "toastDescription_many": "S'han desactivat {{displayCount}} repositoris. Revisa els detalls a continuació.",
+      "toastDescription_other": "S'han desactivat {{displayCount}} repositoris. Revisa els detalls a continuació.",
+      "noticeTitle_one": "{{displayCount}} repositori s'ha desactivat en activar $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} repositoris s'han desactivat en activar $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repositoris s'han desactivat en activar $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) està activat per als altres repositoris seleccionats. El repositori següent no s'ha pogut configurar i s'ha eliminat de la teva selecció:",
+      "noticeDescription_many": "$t(common.codeReviewer) està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "noticeDescription_other": "$t(common.codeReviewer) està activat per als altres repositoris seleccionats. Els repositoris següents no s'han pogut configurar i s'han eliminat de la teva selecció:",
+      "recovery_one": "Corregeix l'accés o la configuració del projecte a GitLab, torna a seleccionar-lo i desa.",
+      "recovery_many": "Corregeix l'accés o la configuració del projecte a GitLab, torna a seleccionar-los i desa.",
+      "recovery_other": "Corregeix l'accés o la configuració del projecte a GitLab, torna a seleccionar-los i desa."
     }
   },
   "securityAgent": {

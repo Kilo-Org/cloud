@@ -1661,6 +1661,22 @@
       "disconnectTitle": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ບໍ?",
       "disconnectMessage": "Kilo ຈະຢຸດກວດທານ PR ຂອງ Bitbucket ສຳລັບອົງກອນນີ້. ເຈົ້າສາມາດເຊື່ອມຕໍ່ອີກຄັ້ງໄດ້ທຸກເວລາ.",
       "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
+    },
+    "partialEnable": {
+      "toastTitle": "ເປີດໃຊ້ $t(common.codeReviewer) ແລ້ວ ໂດຍມີຄັງໂຄ້ດທີ່ຂ້າມໄປ",
+      "webhookCleanupFailed": "ບໍ່ສາມາດລຶບເວັບຮຸກທີ່ຈັດການອອກໄດ້ອັດຕະໂນມັດ; ລຶບມັນໃນ GitLab ຫຼື ຊິງຄ໌ເວັບຮຸກໃໝ່.",
+      "reasons": {
+        "maintainerRequired": "ບໍ່ມີບົດບາດ Maintainer ຫຼື ສູງກວ່າໃນໂຄງການ GitLab ນີ້.",
+        "accessTokensNotAllowed": "ການຕັ້ງຄ່າໂຄງການ ຫຼື ກຸ່ມນີ້ບໍ່ອະນຸຍາດໃຫ້ໃຊ້ Project Access Tokens.",
+        "projectNotFound": "ບໍ່ພົບໂຄງການ ຫຼື Project Access Tokens ຖືກປິດສຳລັບໂຄງການນີ້.",
+        "tokenCreationRejected": "GitLab ປະຕິເສດການສ້າງ Project Access Token ສຳລັບໂຄງການນີ້ (HTTP 400).",
+        "tokenCreationFailed": "ການສ້າງ Project Access Token ຂອງ GitLab ລົ້ມເຫຼວ.",
+        "serverError": "GitLab ສົ່ງຂໍ້ຜິດພາດຂອງເຊີເວີ (HTTP {{status}}) ລະຫວ່າງການຕັ້ງຄ່າໂຄງການນີ້."
+      },
+      "toastDescription_other": "{{displayCount}} ຄັງໂຄ້ດຖືກປິດ. ກວດເບິ່ງລາຍລະອຽດຂ້າງລຸ່ມນີ້.",
+      "noticeTitle_other": "{{displayCount}} ຄັງໂຄ້ດຖືກປິດໃນຂະນະທີ່ເປີດໃຊ້ $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) ເປີດໃຊ້ສຳລັບຄັງໂຄ້ດອື່ນໆທີ່ເຈົ້າເລືອກໄວ້. ຄັງໂຄ້ດຂ້າງລຸ່ມນີ້ບໍ່ສາມາດຕັ້ງຄ່າໄດ້ ແລະ ຖືກລຶບອອກຈາກການເລືອກຂອງເຈົ້າ:",
+      "recovery_other": "ແກ້ໄຂສິດເຂົ້າເຖິງ ຫຼື ການຕັ້ງຄ່າໂຄງການໃນ GitLab, ຈາກນັ້ນເລືອກພວກມັນອີກຄັ້ງ ແລະ ບັນທຶກ."
     }
   },
   "securityAgent": {

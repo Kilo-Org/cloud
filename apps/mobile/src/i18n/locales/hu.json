@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Leválasztod a Bitbucketet?",
       "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
       "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) engedélyezve, kihagyott kódtárakkal",
+      "webhookCleanupFailed": "A felügyelt webhookot nem sikerült automatikusan eltávolítani; töröld a GitLabban, vagy szinkronizáld újra a webhookokat.",
+      "reasons": {
+        "maintainerRequired": "Hiányzik a Karbantartó vagy annál magasabb szerepkör ezen a GitLab-projekten.",
+        "accessTokensNotAllowed": "A projekt-hozzáférési tokeneket a projekt vagy a csoport beállításai nem engedélyezik.",
+        "projectNotFound": "A projekt nem található, vagy a projekt-hozzáférési tokenek le vannak tiltva ehhez a projekthez.",
+        "tokenCreationRejected": "A GitLab elutasította a projekt-hozzáférési token létrehozását ehhez a projekthez (HTTP 400).",
+        "tokenCreationFailed": "A GitLab projekt-hozzáférési token létrehozása sikertelen.",
+        "serverError": "A GitLab kiszolgálóhibát adott vissza (HTTP {{status}}) a projekt beállítása közben."
+      },
+      "toastDescription_one": "{{displayCount}} kódtár ki lett kapcsolva. Nézd át az alábbi részleteket.",
+      "toastDescription_other": "{{displayCount}} kódtár ki lett kapcsolva. Nézd át az alábbi részleteket.",
+      "noticeTitle_one": "{{displayCount}} kódtárat kikapcsoltunk a $t(common.codeReviewer) engedélyezése közben",
+      "noticeTitle_other": "{{displayCount}} kódtárat kikapcsoltunk a $t(common.codeReviewer) engedélyezése közben",
+      "noticeDescription_one": "$t(common.codeReviewer) engedélyezve van a többi kiválasztott kódtáradon. Az alábbi kódtárat nem sikerült beállítani, ezért eltávolítottuk a kijelölésedből:",
+      "noticeDescription_other": "$t(common.codeReviewer) engedélyezve van a többi kiválasztott kódtáradon. Az alábbi kódtárakat nem sikerült beállítani, ezért eltávolítottuk őket a kijelölésedből:",
+      "recovery_one": "Javítsd a hozzáférést vagy a projekt beállításait a GitLabon, majd jelöld ki újra, és mentsd el.",
+      "recovery_other": "Javítsd a hozzáférést vagy a projekt beállításait a GitLabon, majd jelöld ki őket újra, és mentsd el."
     }
   },
   "securityAgent": {

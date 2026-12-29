@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करें?",
       "disconnectMessage": "Kilo इस संगठन के लिए Bitbucket पुल रिक्वेस्ट की समीक्षा करना बंद कर देगा। आप किसी भी समय दोबारा कनेक्ट कर सकते हैं।",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट नहीं कर सके। फिर से कोशिश करें।"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) छोड़ी गई रिपॉज़िटरी के साथ सक्षम किया गया",
+      "webhookCleanupFailed": "प्रबंधित वेबहुक को अपने आप नहीं हटाया जा सका; उसे GitLab में हटाएँ या वेबहुक फिर से सिंक करें।",
+      "reasons": {
+        "maintainerRequired": "इस GitLab प्रोजेक्ट पर मेंटेनर भूमिका या उससे उच्च भूमिका नहीं है।",
+        "accessTokensNotAllowed": "इस प्रोजेक्ट या समूह की सेटिंग्स में प्रोजेक्ट एक्सेस टोकन की अनुमति नहीं है।",
+        "projectNotFound": "प्रोजेक्ट नहीं मिला या इस प्रोजेक्ट के लिए प्रोजेक्ट एक्सेस टोकन अक्षम हैं।",
+        "tokenCreationRejected": "GitLab ने इस प्रोजेक्ट के लिए प्रोजेक्ट एक्सेस टोकन का निर्माण अस्वीकार कर दिया (HTTP 400)।",
+        "tokenCreationFailed": "GitLab प्रोजेक्ट एक्सेस टोकन का निर्माण विफल रहा।",
+        "serverError": "इस प्रोजेक्ट को सेट अप करते समय GitLab ने सर्वर त्रुटि (HTTP {{status}}) लौटाई।"
+      },
+      "toastDescription_one": "{{displayCount}} रिपॉज़िटरी बंद कर दी गई। नीचे विवरण देखें।",
+      "toastDescription_other": "{{displayCount}} रिपॉज़िटरी बंद कर दी गईं। नीचे विवरण देखें।",
+      "noticeTitle_one": "$t(common.codeReviewer) सक्षम करते समय {{displayCount}} रिपॉज़िटरी बंद कर दी गई",
+      "noticeTitle_other": "$t(common.codeReviewer) सक्षम करते समय {{displayCount}} रिपॉज़िटरी बंद कर दी गईं",
+      "noticeDescription_one": "$t(common.codeReviewer) आपकी अन्य चयनित रिपॉज़िटरी के लिए सक्षम है। नीचे दी गई रिपॉज़िटरी सेट अप नहीं हो सकी और आपके चयन से हटा दी गई:",
+      "noticeDescription_other": "$t(common.codeReviewer) आपकी अन्य चयनित रिपॉज़िटरी के लिए सक्षम है। नीचे दी गई रिपॉज़िटरी सेट अप नहीं हो सकीं और आपके चयन से हटा दी गईं:",
+      "recovery_one": "GitLab में पहुँच या प्रोजेक्ट सेटिंग्स ठीक करें, फिर उसे फिर से चुनें और सहेजें।",
+      "recovery_other": "GitLab में पहुँच या प्रोजेक्ट सेटिंग्स ठीक करें, फिर उन्हें फिर से चुनें और सहेजें।"
     }
   },
   "securityAgent": {

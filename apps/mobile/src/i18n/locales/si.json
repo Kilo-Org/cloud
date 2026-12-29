@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
       "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
       "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) මඟ හැරුණු ගබඩා සමඟ සක්‍රීය කර ඇත",
+      "webhookCleanupFailed": "කළමනාකරණය කරන ලද වෙබ්හුක් ස්වයංක්‍රීයව ඉවත් කළ නොහැකි විය; GitLab හි එය මකන්න හෝ වෙබ්හුක් නැවත සමමුහුර්ත කරන්න.",
+      "reasons": {
+        "maintainerRequired": "මෙම GitLab ව්‍යාපෘතියේ Maintainer භූමිකාව හෝ ඊට වඩා ඉහළ භූමිකාවක් නොමැත.",
+        "accessTokensNotAllowed": "මෙම ව්‍යාපෘති හෝ කණ්ඩායම් සැකසීම් මගින් ව්‍යාපෘති ප්‍රවේශ ටෝකනවලට අවසර නොදේ.",
+        "projectNotFound": "ව්‍යාපෘතිය හමු නොවීය, නැතහොත් මෙම ව්‍යාපෘතිය සඳහා ව්‍යාපෘති ප්‍රවේශ ටෝකන අක්‍රීය කර ඇත.",
+        "tokenCreationRejected": "මෙම ව්‍යාපෘතිය සඳහා ව්‍යාපෘති ප්‍රවේශ ටෝකනයක් සෑදීම GitLab විසින් ප්‍රතික්ෂේප කළේය (HTTP 400).",
+        "tokenCreationFailed": "GitLab ව්‍යාපෘති ප්‍රවේශ ටෝකනයක් සෑදීම අසාර්ථක විය.",
+        "serverError": "මෙම ව්‍යාපෘතිය සැකසීමේදී GitLab සේවාදායක දෝෂයක් (HTTP {{status}}) ලබා දුන්නේය."
+      },
+      "toastDescription_one": "{{displayCount}} ගබඩාවක් අක්‍රිය කරන ලදී. පහත විස්තර සමාලෝචනය කරන්න.",
+      "toastDescription_other": "{{displayCount}} ගබඩා අක්‍රිය කරන ලදී. පහත විස්තර සමාලෝචනය කරන්න.",
+      "noticeTitle_one": "$t(common.codeReviewer) සක්‍රීය කරන විට {{displayCount}} ගබඩාවක් අක්‍රිය කර ඇත",
+      "noticeTitle_other": "$t(common.codeReviewer) සක්‍රීය කරන විට ගබඩා {{displayCount}} ක් අක්‍රිය කර ඇත",
+      "noticeDescription_one": "$t(common.codeReviewer) ඔබ තෝරාගත් අනෙකුත් ගබඩා සඳහා සක්‍රීය කර ඇත. පහත ගබඩාව සැකසිය නොහැකි වූ අතර එය ඔබේ තේරීමෙන් ඉවත් කරන ලදි:",
+      "noticeDescription_other": "$t(common.codeReviewer) ඔබ තෝරාගත් අනෙකුත් ගබඩා සඳහා සක්‍රීය කර ඇත. පහත ගබඩා සැකසිය නොහැකි වූ අතර ඒවා ඔබේ තේරීමෙන් ඉවත් කරන ලදි:",
+      "recovery_one": "GitLab හි ප්‍රවේශය හෝ ව්‍යාපෘති සැකසීම් නිවැරදි කර, ඉන්පසු එය නැවත තෝරා සුරකින්න.",
+      "recovery_other": "GitLab හි ප්‍රවේශය හෝ ව්‍යාපෘති සැකසීම් නිවැරදි කර, ඉන්පසු ඒවා නැවත තෝරා සුරකින්න."
     }
   },
   "securityAgent": {

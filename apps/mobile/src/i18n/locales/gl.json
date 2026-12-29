@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Desconectar Bitbucket?",
       "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
       "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) activado con repositorios omitidos",
+      "webhookCleanupFailed": "Non se puido eliminar automaticamente o webhook xestionado; elimínao en GitLab ou sincroniza de novo os webhooks.",
+      "reasons": {
+        "maintainerRequired": "Falta o rol de mantenedor ou superior neste proxecto de GitLab.",
+        "accessTokensNotAllowed": "Os tokens de acceso ao proxecto non están permitidos pola configuración deste proxecto ou grupo.",
+        "projectNotFound": "Non se atopou o proxecto ou os tokens de acceso ao proxecto están desactivados para este proxecto.",
+        "tokenCreationRejected": "GitLab rexeitou a creación do token de acceso ao proxecto para este proxecto (HTTP 400).",
+        "tokenCreationFailed": "Fallou a creación do token de acceso ao proxecto de GitLab.",
+        "serverError": "GitLab devolveu un erro do servidor (HTTP {{status}}) ao configurar este proxecto."
+      },
+      "toastDescription_one": "Desactivouse {{displayCount}} repositorio. Revisa os detalles a continuación.",
+      "toastDescription_other": "Desactiváronse {{displayCount}} repositorios. Revisa os detalles a continuación.",
+      "noticeTitle_one": "{{displayCount}} repositorio desactivouse ao activar $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repositorios desactiváronse ao activar $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) está activado para os teus outros repositorios seleccionados. Non se puido configurar o repositorio de abaixo e eliminouse da túa selección:",
+      "noticeDescription_other": "$t(common.codeReviewer) está activado para os teus outros repositorios seleccionados. Non se puideron configurar os repositorios de abaixo e elimináronse da túa selección:",
+      "recovery_one": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónao de novo e garda.",
+      "recovery_other": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónaos de novo e garda."
     }
   },
   "securityAgent": {

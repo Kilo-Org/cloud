@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket-ыг салгах уу?",
       "disconnectMessage": "Kilo энэ байгууллагын Bitbucket PR-уудыг шалгахаа болино. Та хэзээ ч дахин холбож болно.",
       "disconnectFailed": "Bitbucket-ыг салгаж чадсангүй. Дахин оролдоно уу."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) зарим репозиторийг алгасан идэвхжлээ",
+      "webhookCleanupFailed": "Удирдлагатай вебхукийг автоматаар устгаж чадсангүй; үүнийг GitLab дээр устгах эсвэл вебхукуудыг дахин синхрончлоно уу.",
+      "reasons": {
+        "maintainerRequired": "Энэ GitLab төсөл дээр Maintainer эрх эсвэл түүнээс дээш эрх байхгүй байна.",
+        "accessTokensNotAllowed": "Project Access Token-уудыг энэ төсөл эсвэл бүлгийн тохиргоо зөвшөөрөхгүй байна.",
+        "projectNotFound": "Төсөл олдсонгүй эсвэл энэ төслийн Project Access Token-ууд идэвхгүй байна.",
+        "tokenCreationRejected": "GitLab энэ төсөлд Project Access Token үүсгэхийг татгалзлаа (HTTP 400).",
+        "tokenCreationFailed": "GitLab төслийн access token үүсгэхэд алдаа гарлаа.",
+        "serverError": "Энэ төслийг тохируулах үед GitLab серверийн алдаа буцаалаа (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} репозитори унтраагдлаа. Доорх дэлгэрэнгүй мэдээллийг харна уу.",
+      "toastDescription_other": "{{displayCount}} репозитори унтраагдлаа. Доорх дэлгэрэнгүй мэдээллийг харна уу.",
+      "noticeTitle_one": "$t(common.codeReviewer) идэвхжүүлэх үед {{displayCount}} репозитори унтраагдсан",
+      "noticeTitle_other": "$t(common.codeReviewer) идэвхжүүлэх үед {{displayCount}} репозитори унтраагдсан",
+      "noticeDescription_one": "Таны сонгосон бусад репозиторид $t(common.codeReviewer) идэвхжсэн. Доорх репозиторийг тохируулж чадсангүй тул таны сонголтоос хасагдлаа:",
+      "noticeDescription_other": "Таны сонгосон бусад репозиторид $t(common.codeReviewer) идэвхжсэн. Доорх репозиториудыг тохируулж чадсангүй тул таны сонголтоос хасагдлаа:",
+      "recovery_one": "GitLab дээр хандах эрх эсвэл төслийн тохиргоог засаад, дараа нь үүнийг дахин сонгоод хадгална уу.",
+      "recovery_other": "GitLab дээр хандах эрх эсвэл төслийн тохиргоог засаад, дараа нь тэдгээрийг дахин сонгоод хадгална уу."
     }
   },
   "securityAgent": {

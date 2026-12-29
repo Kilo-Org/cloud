@@ -1096,6 +1096,30 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) attivato con repository saltati",
+      "webhookCleanupFailed": "Non è stato possibile rimuovere automaticamente il webhook gestito; eliminalo in GitLab o risincronizza i webhook.",
+      "reasons": {
+        "maintainerRequired": "Manca il ruolo Maintainer o superiore su questo progetto GitLab.",
+        "accessTokensNotAllowed": "I token di accesso al progetto non sono consentiti dalle impostazioni di questo progetto o gruppo.",
+        "projectNotFound": "Il progetto non è stato trovato o i token di accesso al progetto sono disabilitati per questo progetto.",
+        "tokenCreationRejected": "GitLab ha rifiutato la creazione del token di accesso al progetto per questo progetto (HTTP 400).",
+        "tokenCreationFailed": "Creazione del token di accesso al progetto GitLab non riuscita.",
+        "serverError": "GitLab ha restituito un errore del server (HTTP {{status}}) durante la configurazione di questo progetto."
+      },
+      "toastDescription_one": "{{displayCount}} repository è stato disattivato. Controlla i dettagli di seguito.",
+      "toastDescription_many": "{{displayCount}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "toastDescription_other": "{{displayCount}} repository sono stati disattivati. Controlla i dettagli di seguito.",
+      "noticeTitle_one": "{{displayCount}} repository è stato disattivato durante l'attivazione di $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} repository sono stati disattivati durante l'attivazione di $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repository sono stati disattivati durante l'attivazione di $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) è attivato per gli altri repository che hai selezionato. Non è stato possibile configurare il repository seguente ed è stato rimosso dalla tua selezione:",
+      "noticeDescription_many": "$t(common.codeReviewer) è attivato per gli altri repository che hai selezionato. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla tua selezione:",
+      "noticeDescription_other": "$t(common.codeReviewer) è attivato per gli altri repository che hai selezionato. Non è stato possibile configurare i repository seguenti e sono stati rimossi dalla tua selezione:",
+      "recovery_one": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionalo di nuovo e salva.",
+      "recovery_many": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva.",
+      "recovery_other": "Correggi l'accesso o le impostazioni del progetto in GitLab, poi selezionali di nuovo e salva."
     }
   },
   "securityAgent": {

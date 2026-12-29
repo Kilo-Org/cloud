@@ -1749,6 +1749,34 @@
       "disconnectTitle": "Адключыць Bitbucket?",
       "disconnectMessage": "Kilo спыніць правяраць pull-запыты Bitbucket для гэтай арганізацыі. Вы можаце падключыцца зноў у любы час.",
       "disconnectFailed": "Не ўдалося адключыць Bitbucket. Паспрабуйце яшчэ раз."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) уключаны з прапушчанымі рэпазіторыямі",
+      "webhookCleanupFailed": "Кіраваны вэбхук не ўдалося выдаліць аўтаматычна; выдаліце яго ў GitLab або сінхранізуйце вэбхукі паўторна.",
+      "reasons": {
+        "maintainerRequired": "Бракуе ролі Maintainer або вышэйшай у гэтым праекце GitLab.",
+        "accessTokensNotAllowed": "Токены доступу да праекта не дазволены наладамі гэтага праекта або групы.",
+        "projectNotFound": "Праект не знойдзены або токены доступу да праекта адключаныя для гэтага праекта.",
+        "tokenCreationRejected": "GitLab адхіліў стварэнне токена доступу да праекта для гэтага праекта (HTTP 400).",
+        "tokenCreationFailed": "Не атрымалася стварыць токен доступу да праекта GitLab.",
+        "serverError": "GitLab вярнуў памылку сервера (HTTP {{status}}) падчас наладжвання гэтага праекта."
+      },
+      "toastDescription_one": "{{displayCount}} рэпазіторый быў адключаны. Падрабязнасці ніжэй.",
+      "toastDescription_few": "{{displayCount}} рэпазіторыі былі адключаны. Падрабязнасці ніжэй.",
+      "toastDescription_many": "{{displayCount}} рэпазіторыяў было адключана. Падрабязнасці ніжэй.",
+      "toastDescription_other": "{{displayCount}} рэпазіторыя было адключана. Падрабязнасці ніжэй.",
+      "noticeTitle_one": "{{displayCount}} рэпазіторый быў адключаны падчас уключэння $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} рэпазіторыі былі адключаныя падчас уключэння $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} рэпазіторыяў было адключана падчас уключэння $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} рэпазіторыя было адключана падчас уключэння $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) уключаны для іншых выбраных вамі рэпазіторыяў. Рэпазіторый ніжэй не атрымалася наладзіць, і ён быў выдалены з вашага выбару:",
+      "noticeDescription_few": "$t(common.codeReviewer) уключаны для іншых выбраных вамі рэпазіторыяў. Рэпазіторыі ніжэй не атрымалася наладзіць, і яны былі выдаленыя з вашага выбару:",
+      "noticeDescription_many": "$t(common.codeReviewer) уключаны для іншых выбраных вамі рэпазіторыяў. Рэпазіторыі ніжэй не атрымалася наладзіць, і яны былі выдаленыя з вашага выбару:",
+      "noticeDescription_other": "$t(common.codeReviewer) уключаны для іншых выбраных вамі рэпазіторыяў. Рэпазіторыі ніжэй не атрымалася наладзіць, і яны былі выдаленыя з вашага выбару:",
+      "recovery_one": "Выпраўце доступ або налады праекта ў GitLab, потым выберыце яго зноў і захавайце.",
+      "recovery_few": "Выпраўце доступ або налады праекта ў GitLab, потым выберыце іх зноў і захавайце.",
+      "recovery_many": "Выпраўце доступ або налады праекта ў GitLab, потым выберыце іх зноў і захавайце.",
+      "recovery_other": "Выпраўце доступ або налады праекта ў GitLab, потым выберыце іх зноў і захавайце."
     }
   },
   "securityAgent": {

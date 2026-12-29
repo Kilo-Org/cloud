@@ -475,6 +475,10 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/feature-adoption-fixture\//, '(auth)/feature-adoption-fixture'],
   [/^dev\/trigger-skip-if-running-fixture\//, '(auth)/trigger-skip-if-running-fixture'],
   [/^dev\/runtime-continuation-fixture\//, '(auth)/runtime-continuation-fixture'],
+  [
+    /^dev\/code-reviewer-gitlab-partial-enable-fixture\//,
+    '(auth)/code-reviewer-gitlab-partial-enable-fixture',
+  ],
 ];
 
 export function linkSegments(link: string): string[] {

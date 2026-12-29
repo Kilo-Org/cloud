@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "partialEnable": {
+      "toastTitle": "Kua whakahohea a $t(common.codeReviewer) me ngā pūranga i pekehia",
+      "webhookCleanupFailed": "Kāore i taea te tango aunoatia te webhook kua whakahaeretia; mukua i GitLab, ka whakataurite anō rānei i ngā webhook.",
+      "reasons": {
+        "maintainerRequired": "Kei te ngaro te tūranga Kaiwhakahaere, tūranga teitei ake rānei i tēnei kaupapa GitLab.",
+        "accessTokensNotAllowed": "Kāore e whakaaetia ngā Tohu Uru Kaupapa e ngā tautuhinga o tēnei kaupapa, rōpū rānei.",
+        "projectNotFound": "Kāore i kitea te kaupapa, kua weto rānei ngā Tohu Uru Kaupapa mō tēnei kaupapa.",
+        "tokenCreationRejected": "I whakahē a GitLab i te hanga Tohu Uru Kaupapa mō tēnei kaupapa (HTTP 400).",
+        "tokenCreationFailed": "I rahua te hanga i te tohu uru kaupapa a GitLab.",
+        "serverError": "I whakahoki a GitLab i tētahi hapa tūmau (HTTP {{status}}) i a ia e whakarite ana i tēnei kaupapa."
+      },
+      "toastDescription_one": "{{displayCount}} pūranga i whakawetohia. Arotakengia ngā taipitopito i raro.",
+      "toastDescription_other": "{{displayCount}} pūranga i whakawetohia. Arotakengia ngā taipitopito i raro.",
+      "noticeTitle_one": "Kua whakawetohia {{displayCount}} pūranga i te wā e whakahohea ana a $t(common.codeReviewer)",
+      "noticeTitle_other": "Kua whakawetohia {{displayCount}} pūranga i te wā e whakahohea ana a $t(common.codeReviewer)",
+      "noticeDescription_one": "Kua whakahohea a $t(common.codeReviewer) mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite i te pūranga o raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "noticeDescription_other": "Kua whakahohea a $t(common.codeReviewer) mō ētahi atu o ō pūranga kua kōwhiria. Kāore i taea te whakarite i ngā pūranga o raro nei, ā, kua tangohia i tō kōwhiringa:",
+      "recovery_one": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i tērā, ā, ka penapena.",
+      "recovery_other": "Whakatikahia te uru, ngā tautuhinga kaupapa rānei i GitLab, kātahi ka kōwhiri anō i ērā, ā, ka penapena."
     }
   },
   "securityAgent": {

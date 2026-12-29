@@ -1687,6 +1687,26 @@
       "disconnectTitle": "پەیوەندی Bitbucket بپچڕێنرێت؟",
       "disconnectMessage": "Kilo پێداچوونەوە بە داواکارییەکانی هێنانی Bitbucket بۆ ئەم ڕێکخراوە دەوەستێنێت. دەتوانیت هەر کاتێک دووبارە پەیوەندی بکەیت.",
       "disconnectFailed": "نەتوانرا پەیوەندی Bitbucket بپچڕێنرێت. دووبارە هەوڵبدە."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) چالاک کرا لەگەڵ کۆگای پەڕێنراو",
+      "webhookCleanupFailed": "وێبهۆکی بەڕێوەبردراو نەتوانرا خۆکارانە لابرێت؛ لە GitLab بیسڕەوە یان وێبهۆکەکان دووبارە هاوکات بکەرەوە.",
+      "reasons": {
+        "maintainerRequired": "ڕۆڵی Maintainer یان بەرزتر لەم پڕۆژەی GitLabدا نییە.",
+        "accessTokensNotAllowed": "تۆکنی دەستگەیشتنی پڕۆژە لەلایەن ڕێکخستنەکانی ئەم پڕۆژە یان گرووپەوە ڕێگەی پێنادرێت.",
+        "projectNotFound": "پڕۆژە نەدۆزرایەوە یان تۆکنی دەستگەیشتنی پڕۆژە بۆ ئەم پڕۆژە ناچالاک کراوە.",
+        "tokenCreationRejected": "GitLab دروستکردنی تۆکنی دەستگەیشتنی پڕۆژەی بۆ ئەم پڕۆژە ڕەتکردەوە (HTTP 400).",
+        "tokenCreationFailed": "دروستکردنی تۆکنی دەستگەیشتنی پڕۆژەی GitLab سەرکەوتوو نەبوو.",
+        "serverError": "GitLab هەڵەیەکی سێرڤەری گەڕاندەوە (HTTP {{status}}) لە کاتی ڕێکخستنی ئەم پڕۆژە."
+      },
+      "toastDescription_one": "{{displayCount}} کۆگا کوژێنرایەوە. وردەکارییەکان لە خوارەوە ببینە.",
+      "toastDescription_other": "{{displayCount}} کۆگا کوژێنرانەوە. وردەکارییەکان لە خوارەوە ببینە.",
+      "noticeTitle_one": "{{displayCount}} کۆگا ناچالاک کرا لە کاتی چالاککردنی $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} کۆگا ناچالاک کران لە کاتی چالاککردنی $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) بۆ کۆگا هەڵبژێردراوەکانی ترت چالاک کراوە. کۆگای خوارەوە نەتوانرا ڕێکبخرێت و لە هەڵبژاردنەکەت لابرا:",
+      "noticeDescription_other": "$t(common.codeReviewer) بۆ کۆگا هەڵبژێردراوەکانی ترت چالاک کراوە. کۆگاکانی خوارەوە نەتوانرا ڕێکبخرێن و لە هەڵبژاردنەکەت لابران:",
+      "recovery_one": "دەستگەیشتن یان ڕێکخستنەکانی پڕۆژە لە GitLab چاک بکە، پاشان دووبارە هەڵبژێرەوە و پاشەکەوتی بکە.",
+      "recovery_other": "دەستگەیشتن یان ڕێکخستنەکانی پڕۆژە لە GitLab چاک بکە، پاشان دووبارە هەڵبژێریانەوە و پاشەکەوتی بکە."
     }
   },
   "securityAgent": {

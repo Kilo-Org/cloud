@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) lubatud vahele jäetud hoidlatega",
+      "webhookCleanupFailed": "Hallatavat veebihaaki ei õnnestunud automaatselt eemaldada; kustuta see GitLabis või sünkrooni veebihaagid uuesti.",
+      "reasons": {
+        "maintainerRequired": "Sellel GitLabi projektil puudub Hooldaja roll või kõrgem.",
+        "accessTokensNotAllowed": "Projekti juurdepääsuload ei ole selle projekti või grupi seadetes lubatud.",
+        "projectNotFound": "Projekti ei leitud või projekti juurdepääsuload on selle projekti jaoks keelatud.",
+        "tokenCreationRejected": "GitLab keeldus selle projekti jaoks projekti juurdepääsuloa loomisest (HTTP 400).",
+        "tokenCreationFailed": "GitLabi projekti juurdepääsuloa loomine ebaõnnestus.",
+        "serverError": "GitLab tagastas selle projekti seadistamisel serveri vea (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} hoidla lülitati välja. Vaata üksikasju allpool.",
+      "toastDescription_other": "{{displayCount}} hoidlat lülitati välja. Vaata üksikasju allpool.",
+      "noticeTitle_one": "{{displayCount}} hoidla lülitati $t(common.codeReviewer) lubamise ajal välja",
+      "noticeTitle_other": "{{displayCount}} hoidlat lülitati $t(common.codeReviewer) lubamise ajal välja",
+      "noticeDescription_one": "$t(common.codeReviewer) on lubatud sinu teiste valitud hoidlate jaoks. Allolevat hoidlat ei saanud seadistada ja see eemaldati sinu valikust:",
+      "noticeDescription_other": "$t(common.codeReviewer) on lubatud sinu teiste valitud hoidlate jaoks. Allolevaid hoidlaid ei saanud seadistada ja need eemaldati sinu valikust:",
+      "recovery_one": "Paranda GitLabis juurdepääsu või projekti seadeid, seejärel vali see uuesti ja salvesta.",
+      "recovery_other": "Paranda GitLabis juurdepääsu või projekti seadeid, seejärel vali need uuesti ja salvesta."
     }
   },
   "securityAgent": {

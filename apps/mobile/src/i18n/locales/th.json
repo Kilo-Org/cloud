@@ -1659,6 +1659,22 @@
       "disconnectTitle": "ยกเลิกการเชื่อมต่อ Bitbucket หรือไม่?",
       "disconnectMessage": "Kilo จะหยุดตรวจสอบ pull request ของ Bitbucket สำหรับองค์กรนี้ คุณสามารถเชื่อมต่ออีกครั้งได้ทุกเมื่อ",
       "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ Bitbucket ได้ ลองอีกครั้ง"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) เปิดใช้งานแล้ว โดยมีคลังโค้ดที่ถูกข้าม",
+      "webhookCleanupFailed": "ไม่สามารถลบเว็บฮุกที่จัดการได้โดยอัตโนมัติ; ลบเว็บฮุกนั้นใน GitLab หรือซิงก์เว็บฮุกใหม่",
+      "reasons": {
+        "maintainerRequired": "ไม่มีบทบาท Maintainer หรือสูงกว่าในโปรเจกต์ GitLab นี้",
+        "accessTokensNotAllowed": "การตั้งค่าโปรเจกต์หรือกลุ่มนี้ไม่อนุญาตให้ใช้โทเค็นการเข้าถึงโปรเจกต์",
+        "projectNotFound": "ไม่พบโปรเจกต์ หรือโทเค็นการเข้าถึงโปรเจกต์ถูกปิดใช้งานสำหรับโปรเจกต์นี้",
+        "tokenCreationRejected": "GitLab ปฏิเสธการสร้างโทเค็นการเข้าถึงโปรเจกต์สำหรับโปรเจกต์นี้ (HTTP 400)",
+        "tokenCreationFailed": "การสร้างโทเค็นการเข้าถึงโปรเจกต์ GitLab ล้มเหลว",
+        "serverError": "GitLab ส่งข้อผิดพลาดของเซิร์ฟเวอร์ (HTTP {{status}}) ระหว่างการตั้งค่าโปรเจกต์นี้"
+      },
+      "toastDescription_other": "{{displayCount}} คลังโค้ดถูกปิดใช้งาน ตรวจสอบรายละเอียดด้านล่าง",
+      "noticeTitle_other": "{{displayCount}} คลังโค้ดถูกปิดใช้งานระหว่างการเปิดใช้ $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) เปิดใช้งานสำหรับคลังโค้ดอื่นที่คุณเลือกแล้ว คลังโค้ดด้านล่างไม่สามารถตั้งค่าได้และถูกนำออกจากการเลือกของคุณ:",
+      "recovery_other": "แก้ไขสิทธิ์การเข้าถึงหรือการตั้งค่าโปรเจกต์ใน GitLab จากนั้นเลือกคลังโค้ดเหล่านั้นอีกครั้งแล้วบันทึก"
     }
   },
   "securityAgent": {

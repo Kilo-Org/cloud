@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ayırılsın?",
       "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
       "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) atlanmış repozitoriyalarla aktivləşdirildi",
+      "webhookCleanupFailed": "İdarə olunan webhook avtomatik silinə bilmədi; onu GitLab-da sil və ya webhook-ları yenidən sinxronlaşdır.",
+      "reasons": {
+        "maintainerRequired": "Bu GitLab layihəsində Maintainer və ya daha yüksək rol çatışmır.",
+        "accessTokensNotAllowed": "Bu layihə və ya qrup ayarları Layihə Giriş Tokenlərinə icazə vermir.",
+        "projectNotFound": "Layihə tapılmadı və ya bu layihə üçün Layihə Giriş Tokenləri deaktivdir.",
+        "tokenCreationRejected": "GitLab bu layihə üçün Layihə Giriş Tokeni yaradılmasını rədd etdi (HTTP 400).",
+        "tokenCreationFailed": "GitLab layihə giriş tokeni yarada bilmədi.",
+        "serverError": "GitLab bu layihəni qurarkən server xətası qaytardı (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} repozitoriya söndürüldü. Təfərrüatları aşağıda yoxla.",
+      "toastDescription_other": "{{displayCount}} repozitoriya söndürüldü. Təfərrüatları aşağıda yoxla.",
+      "noticeTitle_one": "{{displayCount}} repozitoriya $t(common.codeReviewer) aktivləşdirilərkən söndürüldü",
+      "noticeTitle_other": "{{displayCount}} repozitoriya $t(common.codeReviewer) aktivləşdirilərkən söndürüldü",
+      "noticeDescription_one": "$t(common.codeReviewer) digər seçdiyin repozitoriyalar üçün aktivləşdirilib. Aşağıdakı repozitoriya qurula bilmədi və seçimindən çıxarıldı:",
+      "noticeDescription_other": "$t(common.codeReviewer) digər seçdiyin repozitoriyalar üçün aktivləşdirilib. Aşağıdakı repozitoriyalar qurula bilmədi və seçimindən çıxarıldı:",
+      "recovery_one": "GitLab-da girişi və ya layihə ayarlarını düzəlt, sonra onu yenidən seç və yadda saxla.",
+      "recovery_other": "GitLab-da girişi və ya layihə ayarlarını düzəlt, sonra onları yenidən seç və yadda saxla."
     }
   },
   "securityAgent": {

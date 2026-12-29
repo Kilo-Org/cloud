@@ -1780,6 +1780,38 @@
       "disconnectTitle": "An ndícheanglófar Bitbucket?",
       "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
       "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) cumasaithe le stórtha scipeáilte",
+      "webhookCleanupFailed": "Níorbh fhéidir an webhook bainistithe a bhaint go huathoibríoch; scrios i GitLab é nó athshioncronaigh webhookanna.",
+      "reasons": {
+        "maintainerRequired": "Níl ról Cothaitheora nó níos airde agat ar an tionscadal GitLab seo.",
+        "accessTokensNotAllowed": "Ní cheadaíonn socruithe an tionscadail seo ná an ghrúpa seo Comharthaí Rochtana Tionscadail.",
+        "projectNotFound": "Níor aimsíodh an tionscadal nó tá Comharthaí Rochtana Tionscadail díchumasaithe don tionscadal seo.",
+        "tokenCreationRejected": "Dhiúltaigh GitLab do chruthú Comhartha Rochtana Tionscadail don tionscadal seo (HTTP 400).",
+        "tokenCreationFailed": "Theip ar chruthú comhartha rochtana tionscadail GitLab.",
+        "serverError": "Thug GitLab earráid freastalaí ar ais (HTTP {{status}}) agus an tionscadal seo á shocrú."
+      },
+      "toastDescription_one": "Múchadh {{displayCount}} stór. Féach ar na sonraí thíos.",
+      "toastDescription_two": "Múchadh {{displayCount}} stór. Féach ar na sonraí thíos.",
+      "toastDescription_few": "Múchadh {{displayCount}} stór. Féach ar na sonraí thíos.",
+      "toastDescription_many": "Múchadh {{displayCount}} stór. Féach ar na sonraí thíos.",
+      "toastDescription_other": "Múchadh {{displayCount}} stór. Féach ar na sonraí thíos.",
+      "noticeTitle_one": "Múchadh {{displayCount}} stór agus $t(common.codeReviewer) á chumasú",
+      "noticeTitle_two": "Múchadh {{displayCount}} stór agus $t(common.codeReviewer) á chumasú",
+      "noticeTitle_few": "Múchadh {{displayCount}} stór agus $t(common.codeReviewer) á chumasú",
+      "noticeTitle_many": "Múchadh {{displayCount}} stór agus $t(common.codeReviewer) á chumasú",
+      "noticeTitle_other": "Múchadh {{displayCount}} stórtha agus $t(common.codeReviewer) á chumasú",
+      "noticeDescription_one": "Tá $t(common.codeReviewer) cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir an stór thíos a shocrú agus baineadh as do roghnú é:",
+      "noticeDescription_two": "Tá $t(common.codeReviewer) cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh as do roghnú iad:",
+      "noticeDescription_few": "Tá $t(common.codeReviewer) cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh as do roghnú iad:",
+      "noticeDescription_many": "Tá $t(common.codeReviewer) cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh as do roghnú iad:",
+      "noticeDescription_other": "Tá $t(common.codeReviewer) cumasaithe do na stórtha eile a roghnaigh tú. Níorbh fhéidir na stórtha thíos a shocrú agus baineadh as do roghnú iad:",
+      "recovery_one": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh arís é agus sábháil.",
+      "recovery_two": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh arís iad agus sábháil.",
+      "recovery_few": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh arís iad agus sábháil.",
+      "recovery_many": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh arís iad agus sábháil.",
+      "recovery_other": "Ceartaigh rochtain nó socruithe tionscadail i GitLab, ansin roghnaigh arís iad agus sábháil."
     }
   },
   "securityAgent": {

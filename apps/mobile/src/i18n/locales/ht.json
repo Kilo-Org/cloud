@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) aktive ak depo ki sote",
+      "webhookCleanupFailed": "Webhook jere a pa t kapab retire otomatikman; efase li nan GitLab oswa resinkronize webhook yo.",
+      "reasons": {
+        "maintainerRequired": "Ròl Mantenè oswa pi wo a manke sou pwojè GitLab sa a.",
+        "accessTokensNotAllowed": "Paramèt pwojè sa a oswa gwoup la pa pèmèt jeton aksè pwojè yo.",
+        "projectNotFound": "Nou pa jwenn pwojè a oswa jeton aksè pwojè yo dezaktive pou pwojè sa a.",
+        "tokenCreationRejected": "GitLab rejte kreyasyon jeton aksè pwojè a pou pwojè sa a (HTTP 400).",
+        "tokenCreationFailed": "Kreyasyon jeton aksè pwojè GitLab la echwe.",
+        "serverError": "GitLab te retounen yon erè sèvè (HTTP {{status}}) pandan konfigirasyon pwojè sa a."
+      },
+      "toastDescription_one": "{{displayCount}} depo te etenn. Revize detay ki anba a.",
+      "toastDescription_other": "{{displayCount}} depo te etenn. Revize detay ki anba a.",
+      "noticeTitle_one": "{{displayCount}} depo te etenn pandan y ap aktive $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} depo te etenn pandan y ap aktive $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) aktive pou lòt depo ou chwazi yo. Depo ki anba a pa t ka konfigire epi yo retire li nan seleksyon ou an:",
+      "noticeDescription_other": "$t(common.codeReviewer) aktive pou lòt depo ou chwazi yo. Depo ki anba yo pa t ka konfigire epi yo retire yo nan seleksyon ou an:",
+      "recovery_one": "Ranje aksè oswa paramèt pwojè a nan GitLab, epi chwazi li ankò epi anrejistre.",
+      "recovery_other": "Ranje aksè oswa paramèt pwojè yo nan GitLab, epi chwazi yo ankò epi anrejistre."
     }
   },
   "securityAgent": {

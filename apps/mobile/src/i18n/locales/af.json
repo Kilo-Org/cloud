@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ontkoppel?",
       "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
       "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) geaktiveer met oorgeslaan bewaarplekke",
+      "webhookCleanupFailed": "Bestuurde webhook kon nie outomaties verwyder word nie; skrap dit in GitLab of sinchroniseer webhooks weer.",
+      "reasons": {
+        "maintainerRequired": "Maintainer-rol of hoër word op hierdie GitLab-projek vereis.",
+        "accessTokensNotAllowed": "Projektoegangstokens word nie deur hierdie projek of groep se instellings toegelaat nie.",
+        "projectNotFound": "Die projek is nie gevind nie, of Projektoegangstokens is vir hierdie projek gedeaktiveer.",
+        "tokenCreationRejected": "GitLab het die skep van Projektoegangstokens vir hierdie projek verwerp (HTTP 400).",
+        "tokenCreationFailed": "Die skep van GitLab-projektoegangstokens het misluk.",
+        "serverError": "GitLab het 'n bedienerfout (HTTP {{status}}) teruggegee terwyl hierdie projek opgestel is."
+      },
+      "toastDescription_one": "{{displayCount}} bewaarplek is afgeskakel. Hersien die besonderhede hieronder.",
+      "toastDescription_other": "{{displayCount}} bewaarplekke is afgeskakel. Hersien die besonderhede hieronder.",
+      "noticeTitle_one": "{{displayCount}} bewaarplek is afgeskakel terwyl $t(common.codeReviewer) geaktiveer is",
+      "noticeTitle_other": "{{displayCount}} bewaarplekke is afgeskakel terwyl $t(common.codeReviewer) geaktiveer is",
+      "noticeDescription_one": "$t(common.codeReviewer) is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplek hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "noticeDescription_other": "$t(common.codeReviewer) is geaktiveer vir jou ander gekose bewaarplekke. Die bewaarplekke hieronder kon nie opgestel word nie en is uit jou keuse verwyder:",
+      "recovery_one": "Herstel toegang of projekinstellings in GitLab, kies dit dan weer en stoor.",
+      "recovery_other": "Herstel toegang of projekinstellings in GitLab, kies hulle dan weer en stoor."
     }
   },
   "securityAgent": {

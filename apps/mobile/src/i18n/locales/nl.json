@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ingeschakeld met overgeslagen repositories",
+      "webhookCleanupFailed": "Beheerde webhook kon niet automatisch worden verwijderd; verwijder deze in GitLab of synchroniseer webhooks opnieuw.",
+      "reasons": {
+        "maintainerRequired": "Je mist de rol Maintainer of hoger op dit GitLab-project.",
+        "accessTokensNotAllowed": "Project Access Tokens zijn niet toegestaan door de instellingen van dit project of deze groep.",
+        "projectNotFound": "Het project is niet gevonden of Project Access Tokens zijn uitgeschakeld voor dit project.",
+        "tokenCreationRejected": "GitLab heeft het maken van een Project Access Token voor dit project geweigerd (HTTP 400).",
+        "tokenCreationFailed": "Het maken van een Project Access Token in GitLab is mislukt.",
+        "serverError": "GitLab heeft een serverfout geretourneerd (HTTP {{status}}) bij het instellen van dit project."
+      },
+      "toastDescription_one": "{{displayCount}} repository is uitgeschakeld. Bekijk de details hieronder.",
+      "toastDescription_other": "{{displayCount}} repositories zijn uitgeschakeld. Bekijk de details hieronder.",
+      "noticeTitle_one": "{{displayCount}} repository is uitgeschakeld tijdens het inschakelen van $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repositories zijn uitgeschakeld tijdens het inschakelen van $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) is ingeschakeld voor je andere geselecteerde repositories. De repository hieronder kon niet worden ingesteld en is uit je selectie verwijderd:",
+      "noticeDescription_other": "$t(common.codeReviewer) is ingeschakeld voor je andere geselecteerde repositories. De repositories hieronder konden niet worden ingesteld en zijn uit je selectie verwijderd:",
+      "recovery_one": "Herstel de toegang of projectinstellingen in GitLab, selecteer de repository opnieuw en sla op.",
+      "recovery_other": "Herstel de toegang of projectinstellingen in GitLab, selecteer ze opnieuw en sla op."
     }
   },
   "securityAgent": {

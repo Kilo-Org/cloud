@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) waa la shiday iyada oo kaydad la dhaafay",
+      "webhookCleanupFailed": "Webhook-ga la maamulo si otomaatig ah lama saari karin; ka tirtir GitLab ama dib u habee webhooks-ka.",
+      "reasons": {
+        "maintainerRequired": "Doorka Maintainer ama ka sarreeya ayaa ka maqan mashruucan GitLab.",
+        "accessTokensNotAllowed": "Tokennada Gelitaanka Mashruuca lama oggolaayo dejinta mashruucan ama kooxda.",
+        "projectNotFound": "Mashruuca lama helin ama Tokennada Gelitaanka Mashruuca waa dansan yihiin mashruucan.",
+        "tokenCreationRejected": "GitLab waxay diiday abuurista Token Gelitaanka Mashruuca mashruucan (HTTP 400).",
+        "tokenCreationFailed": "Abuurista token gelitaanka mashruuca GitLab waa fashilantay.",
+        "serverError": "GitLab waxay soo celisay khalad server (HTTP {{status}}) intii la dejinayay mashruucan."
+      },
+      "toastDescription_one": "{{displayCount}} kayd ayaa la damiyay. Eeg faahfaahinta hoose.",
+      "toastDescription_other": "{{displayCount}} kaydad ayaa la damiyay. Eeg faahfaahinta hoose.",
+      "noticeTitle_one": "{{displayCount}} kayd ayaa la damiyay intii la shidayay $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} kaydad ayaa la damiyay intii la shidayay $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) waa loo shiday kaydadkaaga kale ee la doortay. Kaydka hoose lama habayn karin waxaana laga saaray doorashadaada:",
+      "noticeDescription_other": "$t(common.codeReviewer) waa loo shiday kaydadkaaga kale ee la doortay. Kaydadka hoose lama habayn karin waxaana laga saaray doorashadaada:",
+      "recovery_one": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, kadibna mar kale dooro oo kaydi.",
+      "recovery_other": "Hagaaji gelitaanka ama dejinta mashruuca ee GitLab, kadibna mar kale dooro oo kaydi."
     }
   },
   "securityAgent": {

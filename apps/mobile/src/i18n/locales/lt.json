@@ -1749,6 +1749,34 @@
       "disconnectTitle": "Atjungti Bitbucket?",
       "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
       "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
+    },
+    "partialEnable": {
+      "toastTitle": "Įjungus $t(common.codeReviewer), praleistos kai kurios saugyklos",
+      "webhookCleanupFailed": "Nepavyko automatiškai pašalinti valdomojo webhook; ištrink jį GitLab arba iš naujo sinchronizuok webhook.",
+      "reasons": {
+        "maintainerRequired": "Šiame GitLab projekte trūksta „Maintainer“ ar aukštesnio vaidmens.",
+        "accessTokensNotAllowed": "Šio projekto ar grupės nustatymai neleidžia naudoti projekto prieigos raktų.",
+        "projectNotFound": "Projektas nerastas arba šiame projekte išjungti projekto prieigos raktai.",
+        "tokenCreationRejected": "GitLab atmetė projekto prieigos rakto kūrimą šiam projektui (HTTP 400).",
+        "tokenCreationFailed": "Nepavyko sukurti GitLab projekto prieigos rakto.",
+        "serverError": "Nustatant šį projektą, GitLab grąžino serverio klaidą (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} saugykla išjungta. Peržiūrėk išsamią informaciją žemiau.",
+      "toastDescription_few": "{{displayCount}} saugyklos išjungtos. Peržiūrėk išsamią informaciją žemiau.",
+      "toastDescription_many": "{{displayCount}} saugyklų išjungta. Peržiūrėk išsamią informaciją žemiau.",
+      "toastDescription_other": "{{displayCount}} saugyklos išjungta. Peržiūrėk išsamią informaciją žemiau.",
+      "noticeTitle_one": "Įjungiant $t(common.codeReviewer), išjungta {{displayCount}} saugykla",
+      "noticeTitle_few": "Įjungiant $t(common.codeReviewer), išjungtos {{displayCount}} saugyklos",
+      "noticeTitle_many": "Įjungiant $t(common.codeReviewer), išjungta {{displayCount}} saugyklų",
+      "noticeTitle_other": "Įjungiant $t(common.codeReviewer), išjungta {{displayCount}} saugyklos",
+      "noticeDescription_one": "Kitose pasirinktose saugyklose veikia $t(common.codeReviewer). Žemiau esančios saugyklos nepavyko nustatyti, todėl ji buvo pašalinta iš pasirinkimo:",
+      "noticeDescription_few": "Kitose pasirinktose saugyklose veikia $t(common.codeReviewer). Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš pasirinkimo:",
+      "noticeDescription_many": "Kitose pasirinktose saugyklose veikia $t(common.codeReviewer). Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš pasirinkimo:",
+      "noticeDescription_other": "Kitose pasirinktose saugyklose veikia $t(common.codeReviewer). Žemiau esančių saugyklų nepavyko nustatyti, todėl jos buvo pašalintos iš pasirinkimo:",
+      "recovery_one": "Pataisykite prieigą arba GitLab projekto nustatymus, tada pasirinkite ją dar kartą ir išsaugokite.",
+      "recovery_few": "Pataisykite prieigą arba GitLab projekto nustatymus, tada pasirinkite jas dar kartą ir išsaugokite.",
+      "recovery_many": "Pataisykite prieigą arba GitLab projekto nustatymus, tada pasirinkite jas dar kartą ir išsaugokite.",
+      "recovery_other": "Pataisykite prieigą arba GitLab projekto nustatymus, tada pasirinkite jas dar kartą ir išsaugokite."
     }
   },
   "securityAgent": {

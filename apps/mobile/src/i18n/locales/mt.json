@@ -1780,6 +1780,38 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) attivat b'repożitorji maqbużin",
+      "webhookCleanupFailed": "Il-webhook immaniġġjat ma setax jitneħħa awtomatikament; ħassru f'GitLab jew erġa' sinkronizza l-webhooks.",
+      "reasons": {
+        "maintainerRequired": "Nieqes ir-rwol ta' Maintainer jew ogħla f'dan il-proġett ta' GitLab.",
+        "accessTokensNotAllowed": "It-Tokens ta' Aċċess għall-Proġett mhumiex permessi mis-settings ta' dan il-proġett jew tal-grupp.",
+        "projectNotFound": "Il-proġett ma nstabx jew it-Tokens ta' Aċċess għall-Proġett huma diżattivati għal dan il-proġett.",
+        "tokenCreationRejected": "GitLab ċaħad il-ħolqien ta' Token ta' Aċċess għall-Proġett għal dan il-proġett (HTTP 400).",
+        "tokenCreationFailed": "Il-ħolqien ta' token ta' aċċess għall-proġett ta' GitLab falla.",
+        "serverError": "GitLab irritorna żball tas-server (HTTP {{status}}) waqt li kien qed jitħejja dan il-proġett."
+      },
+      "toastDescription_one": "{{displayCount}} repożitorju ġie mitfi. Ara d-dettalji hawn taħt.",
+      "toastDescription_two": "{{displayCount}} repożitorji ġew mitfija. Ara d-dettalji hawn taħt.",
+      "toastDescription_few": "{{displayCount}} repożitorji ġew mitfija. Ara d-dettalji hawn taħt.",
+      "toastDescription_many": "{{displayCount}} repożitorji ġew mitfija. Ara d-dettalji hawn taħt.",
+      "toastDescription_other": "{{displayCount}} repożitorji ġew mitfija. Ara d-dettalji hawn taħt.",
+      "noticeTitle_one": "{{displayCount}} repożitorju ġie mitfi waqt l-attivazzjoni ta' $t(common.codeReviewer)",
+      "noticeTitle_two": "{{displayCount}} repożitorji ġew mitfija waqt l-attivazzjoni ta' $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} repożitorji ġew mitfija waqt l-attivazzjoni ta' $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} repożitorji ġew mitfija waqt l-attivazzjoni ta' $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repożitorji ġew mitfija waqt l-attivazzjoni ta' $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorju hawn taħt ma setax jitħejja u tneħħa mill-għażla tiegħek:",
+      "noticeDescription_two": "$t(common.codeReviewer) huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jitħejjew u tneħħew mill-għażla tiegħek:",
+      "noticeDescription_few": "$t(common.codeReviewer) huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jitħejjew u tneħħew mill-għażla tiegħek:",
+      "noticeDescription_many": "$t(common.codeReviewer) huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jitħejjew u tneħħew mill-għażla tiegħek:",
+      "noticeDescription_other": "$t(common.codeReviewer) huwa attivat għar-repożitorji l-oħra magħżula tiegħek. Ir-repożitorji hawn taħt ma setgħux jitħejjew u tneħħew mill-għażla tiegħek:",
+      "recovery_one": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad erġa' agħżlu u ssejvja.",
+      "recovery_two": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad erġa' agħżilhom u ssejvja.",
+      "recovery_few": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad erġa' agħżilhom u ssejvja.",
+      "recovery_many": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad erġa' agħżilhom u ssejvja.",
+      "recovery_other": "Irranġa l-aċċess jew is-settings tal-proġett f'GitLab, imbagħad erġa' agħżilhom u ssejvja."
     }
   },
   "securityAgent": {

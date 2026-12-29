@@ -1687,6 +1687,26 @@
       "disconnectTitle": "اتصال Bitbucket قطع شود؟",
       "disconnectMessage": "Kilo دیگر درخواست‌های ادغام Bitbucket را برای این سازمان بررسی نخواهد کرد. می‌توانید هر زمان دوباره متصل شوید.",
       "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) با نادیده گرفتن برخی مخازن فعال شد",
+      "webhookCleanupFailed": "وب‌هوک مدیریت‌شده به‌طور خودکار حذف نشد؛ آن را در GitLab حذف کنید یا وب‌هوک‌ها را دوباره همگام‌سازی کنید.",
+      "reasons": {
+        "maintainerRequired": "شما نقش Maintainer یا بالاتر در این پروژه GitLab را ندارید.",
+        "accessTokensNotAllowed": "توکن‌های دسترسی پروژه توسط تنظیمات این پروژه یا گروه مجاز نیستند.",
+        "projectNotFound": "پروژه پیدا نشد یا توکن‌های دسترسی پروژه برای این پروژه غیرفعال هستند.",
+        "tokenCreationRejected": "GitLab ایجاد توکن دسترسی پروژه را برای این پروژه رد کرد (HTTP 400).",
+        "tokenCreationFailed": "ایجاد توکن دسترسی پروژه GitLab ناموفق بود.",
+        "serverError": "GitLab هنگام راه‌اندازی این پروژه خطای سرور برگرداند (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} مخزن غیرفعال شد. جزئیات زیر را مرور کنید.",
+      "toastDescription_other": "{{displayCount}} مخزن غیرفعال شدند. جزئیات زیر را مرور کنید.",
+      "noticeTitle_one": "{{displayCount}} مخزن هنگام فعال‌سازی $t(common.codeReviewer) خاموش شد",
+      "noticeTitle_other": "{{displayCount}} مخزن هنگام فعال‌سازی $t(common.codeReviewer) خاموش شدند",
+      "noticeDescription_one": "$t(common.codeReviewer) برای سایر مخازن انتخاب‌شدهٔ شما فعال است. مخزن زیر راه‌اندازی نشد و از انتخاب‌های شما حذف شد:",
+      "noticeDescription_other": "$t(common.codeReviewer) برای سایر مخازن انتخاب‌شدهٔ شما فعال است. مخازن زیر راه‌اندازی نشدند و از انتخاب‌های شما حذف شدند:",
+      "recovery_one": "دسترسی یا تنظیمات پروژه را در GitLab اصلاح کنید، سپس آن را دوباره انتخاب کنید و ذخیره کنید.",
+      "recovery_other": "دسترسی یا تنظیمات پروژه را در GitLab اصلاح کنید، سپس آن‌ها را دوباره انتخاب کنید و ذخیره کنید."
     }
   },
   "securityAgent": {

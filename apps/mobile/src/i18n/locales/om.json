@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) kuusaawwan koodii darbaman wajjin dandeessifame",
+      "webhookCleanupFailed": "Webhook bulchiinsa keessaa ofumaan hin haqamne; GitLab keessatti haqi ykn webhooks irra deebi'ii walsimsiisi.",
+      "reasons": {
+        "maintainerRequired": "Gaheen Maintainer ykn isaa ol pirojektootaa GitLab kana irratti hin argamu.",
+        "accessTokensNotAllowed": "Qindaa'ina pirojektootaa kanaa ykn gareetiin Tokoonootni Argamuu Pirojektootaa hin hayyamamu.",
+        "projectNotFound": "Pirojektootni hin argamne ykn Tokoonootni Argamuu Pirojektootaa pirojektootaa kanaaf dhaabamanii jiru.",
+        "tokenCreationRejected": "GitLab uumuu Tokoona Argamuu Pirojektootaa pirojektootaa kanaaf didde (HTTP 400).",
+        "tokenCreationFailed": "Uumamni Tokoona Argamuu Pirojektootaa GitLab hin milkoofne.",
+        "serverError": "GitLab pirojektootaa kana qopheessaa jiruu dogoggora sarvaraa (HTTP {{status}}) deebise."
+      },
+      "toastDescription_one": "{{displayCount}} kuusaan koodii cufameera. Bal'ina gadii ilaali.",
+      "toastDescription_other": "{{displayCount}} kuusaawwan koodii cufamanii jiru. Bal'ina gadii ilaali.",
+      "noticeTitle_one": "{{displayCount}} kuusaa koodii $t(common.codeReviewer) dandeessisaa jiruu dhaabame",
+      "noticeTitle_other": "{{displayCount}} kuusaawwan koodii $t(common.codeReviewer) dandeessisaa jiruu dhaabaman",
+      "noticeDescription_one": "$t(common.codeReviewer) kuusaawwan koodii filattan keessaa warra biraaf dandeessifameera. Kuusaan koodii gadii qopheeffamuu hin danda'amne, filannoo keessan keessaa haqame:",
+      "noticeDescription_other": "$t(common.codeReviewer) kuusaawwan koodii filattan keessaa warra biraaf dandeessifameera. Kuusaawwan koodii gadii qopheeffamuu hin danda'amne, filannoo keessan keessaa haqaman:",
+      "recovery_one": "Hayyama ykn qindaa'ina pirojektootaa GitLab keessatti sirreessi, achiis irra deebi'ii isaa filadhuutii olkaa'i.",
+      "recovery_other": "Hayyama ykn qindaa'ina pirojektootaa GitLab keessatti sirreessi, achiis irra deebi'ii isaanii filadhuutii olkaa'i."
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) atlanan depolarla etkinleştirildi",
+      "webhookCleanupFailed": "Yönetilen webhook otomatik olarak kaldırılamadı; GitLab'da sil veya webhook'ları yeniden eşitle.",
+      "reasons": {
+        "maintainerRequired": "Bu GitLab projesinde Maintainer veya daha üstü bir rol yok.",
+        "accessTokensNotAllowed": "Bu proje veya grup ayarlarında Proje Erişim Belirteçlerine izin verilmiyor.",
+        "projectNotFound": "Proje bulunamadı veya bu proje için Proje Erişim Belirteçleri devre dışı.",
+        "tokenCreationRejected": "GitLab bu proje için Proje Erişim Belirteci oluşturmayı reddetti (HTTP 400).",
+        "tokenCreationFailed": "GitLab proje erişim belirteci oluşturma işlemi başarısız oldu.",
+        "serverError": "Bu proje ayarlanırken GitLab bir sunucu hatası döndürdü (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} depo kapatıldı. Aşağıdaki ayrıntıları incele.",
+      "toastDescription_other": "{{displayCount}} depo kapatıldı. Aşağıdaki ayrıntıları incele.",
+      "noticeTitle_one": "{{displayCount}} depo, $t(common.codeReviewer) etkinleştirilirken devre dışı bırakıldı",
+      "noticeTitle_other": "{{displayCount}} depo, $t(common.codeReviewer) etkinleştirilirken devre dışı bırakıldı",
+      "noticeDescription_one": "$t(common.codeReviewer), seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depo ayarlanamadı ve seçiminden kaldırıldı:",
+      "noticeDescription_other": "$t(common.codeReviewer), seçtiğin diğer depolar için etkinleştirildi. Aşağıdaki depolar ayarlanamadı ve seçiminden kaldırıldı:",
+      "recovery_one": "GitLab'da erişimi veya proje ayarlarını düzelt, ardından yeniden seç ve kaydet.",
+      "recovery_other": "GitLab'da erişimi veya proje ayarlarını düzelt, ardından bunları yeniden seç ve kaydet."
     }
   },
   "securityAgent": {

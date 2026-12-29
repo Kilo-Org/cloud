@@ -1811,6 +1811,42 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) wedi'i alluogi gydag ystorfeydd wedi'u hepgor",
+      "webhookCleanupFailed": "Ni ellid tynnu'r webhook a reolir yn awtomatig; dilëwch ef yn GitLab neu ailgydweddu'r webhooks.",
+      "reasons": {
+        "maintainerRequired": "Mae rôl Cynnaliwr neu uwch ar goll ar y prosiect GitLab hwn.",
+        "accessTokensNotAllowed": "Ni chaniateir Tocynnau Mynediad i Brosiect gan osodiadau'r prosiect hwn na'r grŵp.",
+        "projectNotFound": "Ni chanfuwyd y prosiect neu mae Tocynnau Mynediad i Brosiect wedi'u hanalluogi ar gyfer y prosiect hwn.",
+        "tokenCreationRejected": "Gwrthododd GitLab greu Tocyn Mynediad i Brosiect ar gyfer y prosiect hwn (HTTP 400).",
+        "tokenCreationFailed": "Methodd creu tocyn mynediad prosiect GitLab.",
+        "serverError": "Rhoddodd GitLab gwall gweinydd (HTTP {{status}}) wrth osod y prosiect hwn."
+      },
+      "toastDescription_zero": "Cafodd {{displayCount}} o ystorfeydd eu diffodd. Edrychwch ar y manylion isod.",
+      "toastDescription_one": "Cafodd {{displayCount}} ystorfa ei diffodd. Edrychwch ar y manylion isod.",
+      "toastDescription_two": "Cafodd {{displayCount}} o ystorfeydd eu diffodd. Edrychwch ar y manylion isod.",
+      "toastDescription_few": "Cafodd {{displayCount}} o ystorfeydd eu diffodd. Edrychwch ar y manylion isod.",
+      "toastDescription_many": "Cafodd {{displayCount}} o ystorfeydd eu diffodd. Edrychwch ar y manylion isod.",
+      "toastDescription_other": "Cafodd {{displayCount}} o ystorfeydd eu diffodd. Edrychwch ar y manylion isod.",
+      "noticeTitle_zero": "{{displayCount}} ystorfa wedi'u diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeTitle_one": "{{displayCount}} ystorfa wedi'i diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeTitle_two": "{{displayCount}} ystorfa wedi'u diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} ystorfa wedi'u diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} ystorfa wedi'u diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} ystorfa wedi'u diffodd wrth alluogi $t(common.codeReviewer)",
+      "noticeDescription_zero": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu dileu o'ch dewis:",
+      "noticeDescription_one": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfa isod a chafodd ei dileu o'ch dewis:",
+      "noticeDescription_two": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu dileu o'ch dewis:",
+      "noticeDescription_few": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu dileu o'ch dewis:",
+      "noticeDescription_many": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu dileu o'ch dewis:",
+      "noticeDescription_other": "Mae $t(common.codeReviewer) wedi'i alluogi ar gyfer eich ystorfeydd dethol eraill. Ni ellid gosod yr ystorfeydd isod a chawsant eu dileu o'ch dewis:",
+      "recovery_zero": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_one": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch hi eto a chadw.",
+      "recovery_two": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_few": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_many": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw.",
+      "recovery_other": "Trwsiwch fynediad neu osodiadau'r prosiect yn GitLab, yna dewiswch nhw eto a chadw."
     }
   },
   "securityAgent": {

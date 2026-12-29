@@ -1749,6 +1749,34 @@
       "disconnectTitle": "Odpojit Bitbucket?",
       "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
       "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) zapnuto s vynechanými repozitáři",
+      "webhookCleanupFailed": "Spravovaný webhook se nepodařilo automaticky odstranit; odstraňte ho v GitLabu nebo znovu synchronizujte webhooky.",
+      "reasons": {
+        "maintainerRequired": "Na tomto projektu GitLab chybí role Maintainer nebo vyšší.",
+        "accessTokensNotAllowed": "Přístupové tokeny projektu nejsou povoleny nastavením tohoto projektu nebo skupiny.",
+        "projectNotFound": "Projekt nebyl nalezen nebo jsou přístupové tokeny projektu pro tento projekt zakázány.",
+        "tokenCreationRejected": "GitLab odmítl vytvoření přístupového tokenu projektu pro tento projekt (HTTP 400).",
+        "tokenCreationFailed": "Vytvoření přístupového tokenu projektu GitLab selhalo.",
+        "serverError": "GitLab vrátil chybu serveru (HTTP {{status}}) při nastavování tohoto projektu."
+      },
+      "toastDescription_one": "{{displayCount}} repozitář byl vypnut. Podrobnosti si prohlédněte níže.",
+      "toastDescription_few": "{{displayCount}} repozitáře byly vypnuty. Podrobnosti si prohlédněte níže.",
+      "toastDescription_many": "{{displayCount}} repozitáře bylo vypnuto. Podrobnosti si prohlédněte níže.",
+      "toastDescription_other": "{{displayCount}} repozitářů bylo vypnuto. Podrobnosti si prohlédněte níže.",
+      "noticeTitle_one": "{{displayCount}} repozitář byl vypnut při zapínání $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} repozitáře byly vypnuty při zapínání $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} repozitářů bylo vypnuto při zapínání $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repozitářů bylo vypnuto při zapínání $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) je zapnuto pro vaše ostatní vybrané repozitáře. Níže uvedený repozitář nebylo možné nastavit a byl odebrán z vašeho výběru:",
+      "noticeDescription_few": "$t(common.codeReviewer) je zapnuto pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře nebylo možné nastavit a byly odebrány z vašeho výběru:",
+      "noticeDescription_many": "$t(common.codeReviewer) je zapnuto pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře nebylo možné nastavit a byly odebrány z vašeho výběru:",
+      "noticeDescription_other": "$t(common.codeReviewer) je zapnuto pro vaše ostatní vybrané repozitáře. Níže uvedené repozitáře nebylo možné nastavit a byly odebrány z vašeho výběru:",
+      "recovery_one": "Opravte přístup nebo nastavení projektu v GitLabu, poté jej znovu vyberte a uložte.",
+      "recovery_few": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte.",
+      "recovery_many": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte.",
+      "recovery_other": "Opravte přístup nebo nastavení projektu v GitLabu, poté je znovu vyberte a uložte."
     }
   },
   "securityAgent": {

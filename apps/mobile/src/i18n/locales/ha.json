@@ -1687,6 +1687,26 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) an kunna tare da ma'ajiyoyin da aka tsallake",
+      "webhookCleanupFailed": "Ba a iya cire webhook ɗin da ake sarrafawa ta atomatik ba; share shi a GitLab ko sake daidaita webhooks.",
+      "reasons": {
+        "maintainerRequired": "Babu rawar Maintainer ko mafi girma a wannan aikin GitLab.",
+        "accessTokensNotAllowed": "Ba a yarda da Alamun Shiga na Aiki ta hanyar saitunan wannan aiki ko ƙungiya ba.",
+        "projectNotFound": "Ba a sami aikin ba ko kuma an kashe Alamun Shiga na Aiki don wannan aikin.",
+        "tokenCreationRejected": "GitLab ta ƙi ƙirƙirar Alamar Shiga ta Aiki don wannan aikin (HTTP 400).",
+        "tokenCreationFailed": "An kasa ƙirƙirar alamar shiga ta aikin GitLab.",
+        "serverError": "GitLab ta dawo da kuskuren uwar garken (HTTP {{status}}) yayin da ake saita wannan aikin."
+      },
+      "toastDescription_one": "An kashe ma'ajiya {{displayCount}}. Duba cikakken bayani a ƙasa.",
+      "toastDescription_other": "An kashe ma'ajiyoyi {{displayCount}}. Duba cikakken bayani a ƙasa.",
+      "noticeTitle_one": "An kashe ma'ajiya {{displayCount}} yayin kunna $t(common.codeReviewer)",
+      "noticeTitle_other": "An kashe ma'ajiyoyi {{displayCount}} yayin kunna $t(common.codeReviewer)",
+      "noticeDescription_one": "An kunna $t(common.codeReviewer) don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyar da ke ƙasa ba kuma an cire ta daga zaɓinka:",
+      "noticeDescription_other": "An kunna $t(common.codeReviewer) don sauran ma'ajiyoyin da ka zaɓa. Ba a iya saita ma'ajiyoyin da ke ƙasa ba kuma an cire su daga zaɓinka:",
+      "recovery_one": "Gyara damar shiga ko saitunan aiki a GitLab, sannan ka sake zaɓe ta kuma ka ajiye.",
+      "recovery_other": "Gyara damar shiga ko saitunan aiki a GitLab, sannan ka sake zaɓe su kuma ka ajiye."
     }
   },
   "securityAgent": {

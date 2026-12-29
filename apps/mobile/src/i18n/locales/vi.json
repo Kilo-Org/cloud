@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "partialEnable": {
+      "toastTitle": "Đã bật $t(common.codeReviewer) nhưng bỏ qua một số kho lưu trữ",
+      "webhookCleanupFailed": "Không thể tự động xóa webhook được quản lý; hãy xóa webhook đó trong GitLab hoặc đồng bộ lại webhook.",
+      "reasons": {
+        "maintainerRequired": "Thiếu vai trò Người bảo trì hoặc cao hơn trên dự án GitLab này.",
+        "accessTokensNotAllowed": "Mã truy cập dự án không được cho phép theo cài đặt của dự án hoặc nhóm này.",
+        "projectNotFound": "Không tìm thấy dự án hoặc Mã truy cập dự án bị tắt đối với dự án này.",
+        "tokenCreationRejected": "GitLab đã từ chối tạo Mã truy cập dự án cho dự án này (HTTP 400).",
+        "tokenCreationFailed": "Tạo mã truy cập dự án GitLab thất bại.",
+        "serverError": "GitLab đã trả về lỗi máy chủ (HTTP {{status}}) khi thiết lập dự án này."
+      },
+      "toastDescription_other": "{{displayCount}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "noticeTitle_other": "{{displayCount}} kho lưu trữ đã bị tắt khi bật $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) đã được bật cho các kho lưu trữ khác mà bạn đã chọn. Không thể thiết lập các kho lưu trữ bên dưới và chúng đã bị xóa khỏi lựa chọn của bạn:",
+      "recovery_other": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, sau đó chọn lại chúng và lưu.",
+      "toastDescription_one": "{{displayCount}} kho lưu trữ đã bị tắt. Xem chi tiết bên dưới.",
+      "noticeTitle_one": "{{displayCount}} kho lưu trữ đã bị tắt khi bật $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) đã được bật cho các kho lưu trữ khác mà bạn đã chọn. Không thể thiết lập kho lưu trữ bên dưới và nó đã bị xóa khỏi lựa chọn của bạn:",
+      "recovery_one": "Hãy sửa quyền truy cập hoặc cài đặt dự án trong GitLab, sau đó chọn lại kho lưu trữ đó và lưu."
     }
   },
   "securityAgent": {

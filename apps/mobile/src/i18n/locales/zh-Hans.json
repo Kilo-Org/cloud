@@ -1120,6 +1120,22 @@
       "disconnectTitle": "断开 Bitbucket？",
       "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
       "disconnectFailed": "无法断开 Bitbucket。请重试。"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) 已启用，但跳过了部分仓库",
+      "webhookCleanupFailed": "无法自动移除托管的 Webhook；请在 GitLab 中删除它或重新同步 Webhook。",
+      "reasons": {
+        "maintainerRequired": "此 GitLab 项目缺少维护者角色或更高权限。",
+        "accessTokensNotAllowed": "此项目或群组设置不允许使用项目访问令牌。",
+        "projectNotFound": "未找到项目，或此项目已禁用项目访问令牌。",
+        "tokenCreationRejected": "GitLab 拒绝了为此项目创建项目访问令牌（HTTP 400）。",
+        "tokenCreationFailed": "GitLab 项目访问令牌创建失败。",
+        "serverError": "设置此项目时，GitLab 返回了服务器错误（HTTP {{status}}）。"
+      },
+      "toastDescription_other": "{{displayCount}} 个仓库已被关闭。请查看下方详情。",
+      "noticeTitle_other": "启用 $t(common.codeReviewer) 时有 {{displayCount}} 个仓库被关闭",
+      "noticeDescription_other": "$t(common.codeReviewer) 已为其他所选仓库启用。以下仓库无法完成设置，并已从你的选择中移除：",
+      "recovery_other": "请在 GitLab 中修复访问权限或项目设置，然后重新选择它们并保存。"
     }
   },
   "securityAgent": {

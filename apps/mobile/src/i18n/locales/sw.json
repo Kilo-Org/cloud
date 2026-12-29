@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) imewashwa huku hazina zikirukwa",
+      "webhookCleanupFailed": "Webhook iliyosimamiwa haikuweza kuondolewa kiotomatiki; ifute katika GitLab au sawazisha upya webhook.",
+      "reasons": {
+        "maintainerRequired": "Jukumu la Maintainer au la juu zaidi halipo kwenye mradi huu wa GitLab.",
+        "accessTokensNotAllowed": "Tokeni za Ufikiaji wa Mradi haziruhusiwi na mipangilio ya mradi huu au ya kikundi.",
+        "projectNotFound": "Mradi haukupatikana au Tokeni za Ufikiaji wa Mradi zimezimwa kwa mradi huu.",
+        "tokenCreationRejected": "GitLab ilikataa kuunda Tokeni ya Ufikiaji wa Mradi kwa mradi huu (HTTP 400).",
+        "tokenCreationFailed": "Uundaji wa tokeni ya ufikiaji wa mradi wa GitLab umeshindikana.",
+        "serverError": "GitLab ilirejesha hitilafu ya seva (HTTP {{status}}) wakati wa kusanidi mradi huu."
+      },
+      "toastDescription_one": "Hazina {{displayCount}} ilizimwa. Pitia maelezo hapa chini.",
+      "toastDescription_other": "Hazina {{displayCount}} zilizimwa. Pitia maelezo hapa chini.",
+      "noticeTitle_one": "Hazina {{displayCount}} ilizimwa wakati wa kuwasha $t(common.codeReviewer)",
+      "noticeTitle_other": "Hazina {{displayCount}} zilizimwa wakati wa kuwasha $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) imewashwa kwa hazina zako nyingine ulizochagua. Hazina iliyo hapa chini haikuweza kusanidiwa na imeondolewa kwenye uteuzi wako:",
+      "noticeDescription_other": "$t(common.codeReviewer) imewashwa kwa hazina zako nyingine ulizochagua. Hazina zilizo hapa chini hazikuweza kusanidiwa na zimeondolewa kwenye uteuzi wako:",
+      "recovery_one": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha uichague tena na uhifadhi.",
+      "recovery_other": "Rekebisha ufikiaji au mipangilio ya mradi kwenye GitLab, kisha uzichague tena na uhifadhi."
     }
   },
   "securityAgent": {

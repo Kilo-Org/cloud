@@ -13,6 +13,8 @@ import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-r
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import { i18n } from '@/i18n';
+import type * as CodeReviewerConfigModule from '@/lib/code-reviewer-config';
+import { formatNumber } from '@/lib/format';
 
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
@@ -51,6 +53,15 @@ const permission = vi.hoisted(() => ({
 }));
 
 const webhookWarning = vi.hoisted(() => ({ shown: false }));
+const rtl = vi.hoisted(() => ({ isRTL: false }));
+const skippedRepositories = vi.hoisted(() => ({
+  list: [] as {
+    projectId: number;
+    repoFullName: string;
+    reason: string;
+    webhookCleanupFailed?: boolean;
+  }[],
+}));
 const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
 
 const handoffUrl = vi.hoisted(() =>
@@ -97,6 +108,7 @@ vi.mock('@/lib/hooks/use-reviewer-scope-title', () => ({
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  I18nManager: rtl,
   useColorScheme: () => 'light',
   View: 'View',
   Switch: 'Switch',
@@ -189,6 +201,7 @@ vi.mock('@/components/ui/preference-row', () => ({
   },
 }));
 vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
@@ -208,6 +221,7 @@ vi.mock('@/components/ui/skeleton', () => ({
     return null;
   },
 }));
+vi.mock('@/components/ui/selectable-text', () => ({ SelectableText: 'SelectableText' }));
 vi.mock('@/components/ui/text', () => ({
   Text: 'Text',
   // The real Button wraps its label in this provider.
@@ -219,7 +233,8 @@ vi.mock('@/components/tab-screen', () => ({
     return props.children;
   },
 }));
-vi.mock('@/lib/code-reviewer-config', () => ({
+vi.mock('@/lib/code-reviewer-config', async importOriginal => ({
+  ...(await importOriginal<typeof CodeReviewerConfigModule>()),
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -259,13 +274,14 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     };
   },
   useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
+  useGitLabSkippedRepositories: () => ({ skippedRepositories: skippedRepositories.list }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
   useSaveReviewConfig: () => saveMutation,
   useToggleReviewer: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
-  useThemeColors: () => ({ mutedForeground: '#666' }),
+  useThemeColors: () => ({ mutedForeground: '#666', warn: '#aa8800' }),
   useMutedDisabledInk: () => '#999',
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
@@ -398,6 +414,8 @@ beforeEach(() => {
   permission.canEdit = true;
   permission.canManage = true;
   webhookWarning.shown = false;
+  rtl.isRTL = false;
+  skippedRepositories.list = [];
   saveMutation.isPending = false;
   saveMutation.mutate.mockClear();
   provider.status = 'connected';
@@ -921,6 +939,101 @@ describe('PlatformOverviewScreen GitLab webhook warning', () => {
 
     expect(collectText(renderer.toJSON())).toContain('Webhook setup incomplete');
     expect(retry?.props.disabled).toBe(true);
+  });
+});
+
+describe('PlatformOverviewScreen GitLab skipped repositories notice', () => {
+  const SKIPPED = [
+    {
+      projectId: 7,
+      repoFullName: 'acme/checkout',
+      reason: 'Missing Maintainer role or higher on this GitLab project.',
+      webhookCleanupFailed: true,
+    },
+    {
+      projectId: 9,
+      repoFullName: 'acme/billing',
+      reason: 'GitLab project access token creation failed.',
+    },
+  ];
+
+  function copyFor(count: number, displayCount: string) {
+    return {
+      title: i18n.t('codeReviewer.partialEnable.noticeTitle', { count, displayCount }),
+      description: i18n.t('codeReviewer.partialEnable.noticeDescription', { count, displayCount }),
+    };
+  }
+
+  it('renders each skipped repository with its reason and webhook cleanup guidance', async () => {
+    skippedRepositories.list = SKIPPED;
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+    const copy = copyFor(2, formatNumber(2, i18n.language));
+
+    expect(texts).toContain(copy.title);
+    expect(texts).toContain(copy.description);
+    expect(texts).toContain('acme/checkout');
+    expect(texts).toContain(SKIPPED[0]?.reason);
+    expect(texts).toContain('acme/billing');
+    expect(texts).toContain(SKIPPED[1]?.reason);
+    expect(texts).toContain(i18n.t('codeReviewer.partialEnable.webhookCleanupFailed'));
+    expect(texts).toContain(i18n.t('codeReviewer.partialEnable.recovery', { count: 2 }));
+  });
+
+  it('aligns repository names to the start edge in right-to-left layouts', async () => {
+    rtl.isRTL = true;
+    skippedRepositories.list = [
+      {
+        projectId: 7,
+        repoFullName: 'acme/checkout',
+        reason: 'Missing Maintainer role or higher on this GitLab project.',
+      },
+    ];
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'gitlab');
+    const names = renderer.root.findAllByType('SelectableText' as never);
+
+    expect(names).toHaveLength(1);
+    expect(names[0]?.props.style).toMatchObject({ direction: 'ltr', textAlign: 'right' });
+  });
+
+  it('uses singular copy for one skipped repository', async () => {
+    skippedRepositories.list = [
+      {
+        projectId: 9,
+        repoFullName: 'acme/billing',
+        reason: 'GitLab project access token creation failed.',
+      },
+    ];
+    config.data = makeConfig();
+
+    const renderer = await render('org-1', 'gitlab');
+    const texts = collectText(renderer.toJSON());
+    const copy = copyFor(1, formatNumber(1, i18n.language));
+
+    expect(texts).toContain(copy.title);
+    expect(texts).toContain(copy.description);
+    expect(texts).toContain(i18n.t('codeReviewer.partialEnable.recovery', { count: 1 }));
+    expect(texts).not.toContain(i18n.t('codeReviewer.partialEnable.recovery', { count: 2 }));
+    expect(texts).not.toContain(i18n.t('codeReviewer.partialEnable.webhookCleanupFailed'));
+    expect(texts).toContain('acme/billing');
+  });
+
+  it('renders no notice when the cached list is empty or the platform is GitHub', async () => {
+    config.data = makeConfig();
+    const gitlab = await render('org-1', 'gitlab');
+    expect(collectText(gitlab.toJSON())).not.toContain(
+      i18n.t('codeReviewer.partialEnable.recovery', { count: 2 })
+    );
+
+    skippedRepositories.list = SKIPPED;
+    const github = await render('org-1', 'github');
+    expect(collectText(github.toJSON())).not.toContain(
+      i18n.t('codeReviewer.partialEnable.recovery', { count: 2 })
+    );
   });
 });
 

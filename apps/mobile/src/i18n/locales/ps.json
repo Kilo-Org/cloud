@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket جلا کړئ؟",
       "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
       "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) له پرېښودل شوو زېرمتونونو سره چالان شو",
+      "webhookCleanupFailed": "مدیریت شوی ویب هوک اتوماتیک لرې نه شو؛ دا په GitLab کې حذف کړئ یا ویب هوکونه بیا همغږي کړئ.",
+      "reasons": {
+        "maintainerRequired": "په دې GitLab پروژه کې د Maintainer رول یا لوړ رول نشته.",
+        "accessTokensNotAllowed": "د پروژې د لاسرسي ټوکنونه د دې پروژې یا ګروپ تنظیماتو له خوا نه اجازه کېږي.",
+        "projectNotFound": "پروژه ونه موندل شوه یا دې پروژې لپاره د پروژې د لاسرسي ټوکنونه بند دي.",
+        "tokenCreationRejected": "GitLab دې پروژې لپاره د پروژې د لاسرسي ټوکن جوړول رد کړل (HTTP 400).",
+        "tokenCreationFailed": "د GitLab پروژې د لاسرسي ټوکن جوړول ناکام شو.",
+        "serverError": "GitLab د دې پروژې د تنظیمولو پر مهال د سرور تېروتنه راستنه شوه (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} زېرمتون بند شو. لاندې جزیات وګورئ.",
+      "toastDescription_other": "{{displayCount}} زېرمتونونه بند شول. لاندې جزیات وګورئ.",
+      "noticeTitle_one": "کله چې $t(common.codeReviewer) چالان شو، {{displayCount}} زېرمتون بند شو",
+      "noticeTitle_other": "کله چې $t(common.codeReviewer) چالان شو، {{displayCount}} زېرمتونونه بند شول",
+      "noticeDescription_one": "$t(common.codeReviewer) ستاسو د نورو ټاکلو زېرمتونونو لپاره چالان دی. لاندې زېرمتون تنظیم نه شو او ستاسو له ټاکنې لرې شو:",
+      "noticeDescription_other": "$t(common.codeReviewer) ستاسو د نورو ټاکلو زېرمتونونو لپاره چالان دی. لاندې زېرمتونونه تنظیم نه شول او ستاسو له ټاکنې لرې شول:",
+      "recovery_one": "په GitLab کې لاسرسی یا د پروژې تنظیمات سم کړئ، بیا یې بیاځلې وټاکئ او خوندي یې کړئ.",
+      "recovery_other": "په GitLab کې لاسرسی یا د پروژې تنظیمات سم کړئ، بیا هغه بیاځلې وټاکئ او خوندي یې کړئ."
     }
   },
   "securityAgent": {

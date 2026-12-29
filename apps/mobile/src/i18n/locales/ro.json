@@ -1718,6 +1718,30 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) activat cu depozite omise",
+      "webhookCleanupFailed": "Webhook-ul gestionat nu a putut fi eliminat automat; șterge-l în GitLab sau resincronizează webhook-urile.",
+      "reasons": {
+        "maintainerRequired": "Lipsește rolul Maintainer sau un rol superior pe acest proiect GitLab.",
+        "accessTokensNotAllowed": "Tokenurile de acces pentru proiect nu sunt permise de setările acestui proiect sau ale grupului.",
+        "projectNotFound": "Proiectul nu a fost găsit sau tokenurile de acces pentru proiect sunt dezactivate pentru acest proiect.",
+        "tokenCreationRejected": "GitLab a respins crearea unui token de acces de proiect pentru acest proiect (HTTP 400).",
+        "tokenCreationFailed": "Crearea tokenului de acces al proiectului GitLab a eșuat.",
+        "serverError": "GitLab a returnat o eroare de server (HTTP {{status}}) în timpul configurării acestui proiect."
+      },
+      "toastDescription_one": "{{displayCount}} depozit a fost dezactivat. Verifică detaliile de mai jos.",
+      "toastDescription_few": "{{displayCount}} depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "toastDescription_other": "{{displayCount}} de depozite au fost dezactivate. Verifică detaliile de mai jos.",
+      "noticeTitle_one": "{{displayCount}} depozit a fost dezactivat în timpul activării $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} depozite au fost dezactivate în timpul activării $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} de depozite au fost dezactivate în timpul activării $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) este activat pentru celelalte depozite selectate. Depozitul de mai jos nu a putut fi configurat și a fost eliminat din selecția ta:",
+      "noticeDescription_few": "$t(common.codeReviewer) este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "noticeDescription_other": "$t(common.codeReviewer) este activat pentru celelalte depozite selectate. Depozitele de mai jos nu au putut fi configurate și au fost eliminate din selecția ta:",
+      "recovery_one": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-l din nou și salvează.",
+      "recovery_few": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează.",
+      "recovery_other": "Corectează accesul sau setările proiectului în GitLab, apoi selectează-le din nou și salvează."
     }
   },
   "securityAgent": {

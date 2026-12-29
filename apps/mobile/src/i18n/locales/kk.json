@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ажыратылсын ба?",
       "disconnectMessage": "Kilo осы ұйым үшін Bitbucket pull сұрауларын тексеруді тоқтатады. Кез келген уақытта қайта қосуға болады.",
       "disconnectFailed": "Bitbucket ажырату мүмкін болмады. Қайталап көріңіз."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) өткізіп жіберілген репозиторийлермен қосылды",
+      "webhookCleanupFailed": "Басқарылатын вебхук автоматты түрде жойылмады; оны GitLab-та жойыңыз немесе вебхуктерді қайта синхрондаңыз.",
+      "reasons": {
+        "maintainerRequired": "Бұл GitLab жобасында Maintainer немесе одан жоғары рөл жетіспейді.",
+        "accessTokensNotAllowed": "Жоба кіру токендеріне бұл жоба немесе топ баптаулары рұқсат бермейді.",
+        "projectNotFound": "Жоба табылмады немесе бұл жоба үшін жоба кіру токендері өшірулі.",
+        "tokenCreationRejected": "GitLab бұл жоба үшін жоба кіру токенін құруды қабылдамады (HTTP 400).",
+        "tokenCreationFailed": "GitLab жобасының кіру токенін құру сәтсіз аяқталды.",
+        "serverError": "Осы жобаны баптау кезінде GitLab серверлік қате қайтарды (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} репозиторий өшірілді. Төмендегі мәліметтерді қарап шығыңыз.",
+      "toastDescription_other": "{{displayCount}} репозиторий өшірілді. Төмендегі мәліметтерді қарап шығыңыз.",
+      "noticeTitle_one": "{{displayCount}} репозиторий $t(common.codeReviewer) қосылған кезде өшірілді",
+      "noticeTitle_other": "{{displayCount}} репозиторий $t(common.codeReviewer) қосылған кезде өшірілді",
+      "noticeDescription_one": "$t(common.codeReviewer) сіз таңдаған басқа репозиторийлер үшін қосылды. Төмендегі репозиторийді баптау мүмкін болмады және ол таңдауыңыздан алынып тасталды:",
+      "noticeDescription_other": "$t(common.codeReviewer) сіз таңдаған басқа репозиторийлер үшін қосылды. Төмендегі репозиторийлерді баптау мүмкін болмады және олар таңдауыңыздан алынып тасталды:",
+      "recovery_one": "GitLab-та кіру рұқсатын немесе жоба баптауларын түзетіп, оны қайта таңдап, сақтаңыз.",
+      "recovery_other": "GitLab-та кіру рұқсатын немесе жоба баптауларын түзетіп, оларды қайта таңдап, сақтаңыз."
     }
   },
   "securityAgent": {

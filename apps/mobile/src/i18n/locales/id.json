@@ -1120,6 +1120,22 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) diaktifkan dengan repositori yang dilewati",
+      "webhookCleanupFailed": "Webhook yang dikelola tidak dapat dihapus secara otomatis; hapus di GitLab atau sinkronkan ulang webhook.",
+      "reasons": {
+        "maintainerRequired": "Tidak memiliki peran Maintainer atau lebih tinggi di proyek GitLab ini.",
+        "accessTokensNotAllowed": "Token Akses Proyek tidak diizinkan oleh pengaturan proyek atau grup ini.",
+        "projectNotFound": "Proyek tidak ditemukan atau Token Akses Proyek dinonaktifkan untuk proyek ini.",
+        "tokenCreationRejected": "GitLab menolak pembuatan Token Akses Proyek untuk proyek ini (HTTP 400).",
+        "tokenCreationFailed": "Pembuatan token akses proyek GitLab gagal.",
+        "serverError": "GitLab mengembalikan kesalahan server (HTTP {{status}}) saat menyiapkan proyek ini."
+      },
+      "toastDescription_other": "{{displayCount}} repositori dinonaktifkan. Tinjau detail di bawah.",
+      "noticeTitle_other": "{{displayCount}} repositori dinonaktifkan saat mengaktifkan $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) diaktifkan untuk repositori lain yang kamu pilih. Repositori di bawah ini tidak dapat disiapkan dan telah dihapus dari pilihanmu:",
+      "recovery_other": "Perbaiki akses atau pengaturan proyek di GitLab, lalu pilih kembali dan simpan."
     }
   },
   "securityAgent": {

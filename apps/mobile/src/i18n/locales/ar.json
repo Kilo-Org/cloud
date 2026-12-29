@@ -1145,6 +1145,42 @@
       "disconnectTitle": "قطع اتصال Bitbucket؟",
       "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
       "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
+    },
+    "partialEnable": {
+      "toastTitle": "تم تفعيل $t(common.codeReviewer) مع تخطي بعض المستودعات",
+      "webhookCleanupFailed": "تعذّر حذف خطاف الويب المُدار تلقائيًا؛ احذفه في GitLab أو أعد مزامنة خطافات الويب.",
+      "reasons": {
+        "maintainerRequired": "لا يوجد دور Maintainer أو أعلى في مشروع GitLab هذا.",
+        "accessTokensNotAllowed": "رموز وصول المشروع غير مسموح بها وفق إعدادات هذا المشروع أو المجموعة.",
+        "projectNotFound": "لم يتم العثور على المشروع أو أن رموز وصول المشروع معطّلة لهذا المشروع.",
+        "tokenCreationRejected": "رفض GitLab إنشاء رمز وصول للمشروع لهذا المشروع (HTTP 400).",
+        "tokenCreationFailed": "فشل إنشاء رمز وصول مشروع GitLab.",
+        "serverError": "أعاد GitLab خطأ في الخادم (HTTP {{status}}) أثناء إعداد هذا المشروع."
+      },
+      "toastDescription_zero": "لم يتم إيقاف تشغيل أي مستودع ({{displayCount}}). راجع التفاصيل أدناه.",
+      "toastDescription_one": "تم إيقاف تشغيل مستودع واحد ({{displayCount}}). راجع التفاصيل أدناه.",
+      "toastDescription_two": "تم إيقاف تشغيل مستودعين ({{displayCount}}). راجع التفاصيل أدناه.",
+      "toastDescription_few": "تم إيقاف تشغيل {{displayCount}} مستودعات. راجع التفاصيل أدناه.",
+      "toastDescription_many": "تم إيقاف تشغيل {{displayCount}} مستودعًا. راجع التفاصيل أدناه.",
+      "toastDescription_other": "تم إيقاف تشغيل {{displayCount}} مستودع. راجع التفاصيل أدناه.",
+      "noticeTitle_zero": "تم إيقاف تشغيل {{displayCount}} مستودع أثناء تفعيل $t(common.codeReviewer)",
+      "noticeTitle_one": "تم إيقاف تشغيل {{displayCount}} مستودع أثناء تفعيل $t(common.codeReviewer)",
+      "noticeTitle_two": "تم إيقاف تشغيل {{displayCount}} مستودعين أثناء تفعيل $t(common.codeReviewer)",
+      "noticeTitle_few": "تم إيقاف تشغيل {{displayCount}} مستودعات أثناء تفعيل $t(common.codeReviewer)",
+      "noticeTitle_many": "تم إيقاف تشغيل {{displayCount}} مستودعًا أثناء تفعيل $t(common.codeReviewer)",
+      "noticeTitle_other": "تم إيقاف تشغيل {{displayCount}} مستودع أثناء تفعيل $t(common.codeReviewer)",
+      "noticeDescription_zero": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من تحديدك:",
+      "noticeDescription_one": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودع أدناه وتمت إزالته من تحديدك:",
+      "noticeDescription_two": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعين أدناه وتمت إزالتهما من تحديدك:",
+      "noticeDescription_few": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من تحديدك:",
+      "noticeDescription_many": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من تحديدك:",
+      "noticeDescription_other": "تم تفعيل $t(common.codeReviewer) للمستودعات الأخرى التي حددتها. تعذّر إعداد المستودعات أدناه وتمت إزالتها من تحديدك:",
+      "recovery_zero": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ.",
+      "recovery_one": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّده مرة أخرى واحفظ.",
+      "recovery_two": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدهما مرة أخرى واحفظ.",
+      "recovery_few": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ.",
+      "recovery_many": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ.",
+      "recovery_other": "أصلح صلاحيات الوصول أو إعدادات المشروع في GitLab، ثم حدّدها مرة أخرى واحفظ."
     }
   },
   "securityAgent": {

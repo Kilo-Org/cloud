@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Да се прекъсне ли връзката на Bitbucket?",
       "disconnectMessage": "Kilo ще спре да преглежда pull заявки в Bitbucket за тази организация. Можеш да се свържеш отново по всяко време.",
       "disconnectFailed": "Не успяхме да прекъснем връзката на Bitbucket. Опитай отново."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) е включен с пропуснати хранилища",
+      "webhookCleanupFailed": "Управляваният webhook не можа да бъде премахнат автоматично; изтрий го в GitLab или синхронизирай webhook-овете отново.",
+      "reasons": {
+        "maintainerRequired": "Липсва роля Maintainer или по-висока в този проект в GitLab.",
+        "accessTokensNotAllowed": "Токените за достъп до проект не са разрешени от настройките на този проект или група.",
+        "projectNotFound": "Проектът не е намерен или токените за достъп до проект са изключени за него.",
+        "tokenCreationRejected": "GitLab отхвърли създаването на токен за достъп до проект за този проект (HTTP 400).",
+        "tokenCreationFailed": "Създаването на токен за достъп до проект в GitLab е неуспешно.",
+        "serverError": "GitLab върна сървърна грешка (HTTP {{status}}) при настройването на този проект."
+      },
+      "toastDescription_one": "{{displayCount}} хранилище беше изключено. Прегледай подробностите по-долу.",
+      "toastDescription_other": "{{displayCount}} хранилища бяха изключени. Прегледай подробностите по-долу.",
+      "noticeTitle_one": "{{displayCount}} хранилище беше изключено при включването на $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} хранилища бяха изключени при включването на $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) е включен за другите ти избрани хранилища. Хранилището по-долу не можа да бъде настроено и беше премахнато от избора ти:",
+      "noticeDescription_other": "$t(common.codeReviewer) е включен за другите ти избрани хранилища. Хранилищата по-долу не можаха да бъдат настроени и бяха премахнати от избора ти:",
+      "recovery_one": "Поправи достъпа или настройките на проекта в GitLab, след което го избери отново и запази.",
+      "recovery_other": "Поправи достъпа или настройките на проекта в GitLab, след което ги избери отново и запази."
     }
   },
   "securityAgent": {

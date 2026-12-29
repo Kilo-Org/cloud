@@ -1718,6 +1718,30 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) iespējots ar izlaistiem repozitorijiem",
+      "webhookCleanupFailed": "Pārvaldīto webhook nevarēja noņemt automātiski; dzēs to GitLab vai sinhronizē webhook vēlreiz.",
+      "reasons": {
+        "maintainerRequired": "Trūkst Uzturētāja lomas vai augstākas lomas šajā GitLab projektā.",
+        "accessTokensNotAllowed": "Šī projekta vai grupas iestatījumi neļauj izmantot projekta piekļuves marķierus.",
+        "projectNotFound": "Projekts netika atrasts vai šim projektam ir atspējoti projekta piekļuves marķieri.",
+        "tokenCreationRejected": "GitLab noraidīja projekta piekļuves marķiera izveidi šim projektam (HTTP 400).",
+        "tokenCreationFailed": "GitLab projekta piekļuves marķiera izveide neizdevās.",
+        "serverError": "GitLab atgrieza servera kļūdu (HTTP {{status}}), iestatot šo projektu."
+      },
+      "toastDescription_zero": "{{displayCount}} repozitoriji tika izslēgti. Pārskati detaļas zemāk.",
+      "toastDescription_one": "{{displayCount}} repozitorijs tika izslēgts. Pārskati detaļas zemāk.",
+      "toastDescription_other": "{{displayCount}} repozitoriji tika izslēgti. Pārskati detaļas zemāk.",
+      "noticeTitle_zero": "{{displayCount}} repozitoriju tika izslēgti, iespējojot $t(common.codeReviewer)",
+      "noticeTitle_one": "{{displayCount}} repozitorijs tika izslēgts, iespējojot $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repozitoriji tika izslēgti, iespējojot $t(common.codeReviewer)",
+      "noticeDescription_zero": "$t(common.codeReviewer) ir iespējots citiem taviem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus nevarēja iestatīt, un tie tika noņemti no tavas izvēles:",
+      "noticeDescription_one": "$t(common.codeReviewer) ir iespējots citiem taviem atlasītajiem repozitorijiem. Tālāk norādīto repozitoriju nevarēja iestatīt, un tas tika noņemts no tavas izvēles:",
+      "noticeDescription_other": "$t(common.codeReviewer) ir iespējots citiem taviem atlasītajiem repozitorijiem. Tālāk norādītos repozitorijus nevarēja iestatīt, un tie tika noņemti no tavas izvēles:",
+      "recovery_zero": "Labo piekļuvi vai projekta iestatījumus GitLab, pēc tam izvēlies tos vēlreiz un saglabā.",
+      "recovery_one": "Labo piekļuvi vai projekta iestatījumus GitLab, pēc tam izvēlies to vēlreiz un saglabā.",
+      "recovery_other": "Labo piekļuvi vai projekta iestatījumus GitLab, pēc tam izvēlies tos vēlreiz un saglabā."
     }
   },
   "securityAgent": {

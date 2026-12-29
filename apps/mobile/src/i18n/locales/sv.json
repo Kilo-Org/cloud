@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Koppla bort Bitbucket?",
       "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
       "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) aktiverad med överhoppade kodarkiv",
+      "webhookCleanupFailed": "Den hanterade webhooken kunde inte tas bort automatiskt. Ta bort den i GitLab eller synkronisera om webhooks.",
+      "reasons": {
+        "maintainerRequired": "Saknar rollen Maintainer eller högre i det här GitLab-projektet.",
+        "accessTokensNotAllowed": "Projektåtkomsttoken tillåts inte av det här projektets eller gruppens inställningar.",
+        "projectNotFound": "Projektet hittades inte eller så är projektåtkomsttoken inaktiverade för det här projektet.",
+        "tokenCreationRejected": "GitLab avvisade skapandet av projektåtkomsttoken för det här projektet (HTTP 400).",
+        "tokenCreationFailed": "Det gick inte att skapa projektåtkomsttoken i GitLab.",
+        "serverError": "GitLab returnerade ett serverfel (HTTP {{status}}) när det här projektet konfigurerades."
+      },
+      "toastDescription_one": "{{displayCount}} kodarkiv stängdes av. Granska informationen nedan.",
+      "toastDescription_other": "{{displayCount}} kodarkiv stängdes av. Granska informationen nedan.",
+      "noticeTitle_one": "{{displayCount}} kodarkiv stängdes av när $t(common.codeReviewer) aktiverades",
+      "noticeTitle_other": "{{displayCount}} kodarkiv stängdes av när $t(common.codeReviewer) aktiverades",
+      "noticeDescription_one": "$t(common.codeReviewer) är aktiverad för dina andra valda kodarkiv. Kodarkivet nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "noticeDescription_other": "$t(common.codeReviewer) är aktiverad för dina andra valda kodarkiv. Kodarkiven nedan kunde inte konfigureras och togs bort från ditt urval:",
+      "recovery_one": "Åtgärda åtkomst eller projektinställningar i GitLab och välj det sedan igen och spara.",
+      "recovery_other": "Åtgärda åtkomst eller projektinställningar i GitLab och välj dem sedan igen och spara."
     }
   },
   "securityAgent": {

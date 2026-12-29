@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket منقطع کریں؟",
       "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
       "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) کو چھوڑی گئی ریپوزٹریز کے ساتھ فعال کر دیا گیا",
+      "webhookCleanupFailed": "مینیجڈ ویب ہک خودکار طور پر نہیں ہٹایا جا سکا؛ اسے GitLab میں حذف کریں یا ویب ہکس کو دوبارہ سنک کریں۔",
+      "reasons": {
+        "maintainerRequired": "اس GitLab پروجیکٹ پر مینٹینر کردار یا اس سے اعلیٰ کردار کی کمی ہے۔",
+        "accessTokensNotAllowed": "اس پروجیکٹ یا گروپ کی ترتیبات میں پروجیکٹ رسائی ٹوکنز کی اجازت نہیں ہے۔",
+        "projectNotFound": "پروجیکٹ نہیں ملا یا اس پروجیکٹ کے لیے پروجیکٹ رسائی ٹوکنز غیر فعال ہیں۔",
+        "tokenCreationRejected": "GitLab نے اس پروجیکٹ کے لیے پروجیکٹ رسائی ٹوکن بنانے کو مسترد کر دیا (HTTP 400)۔",
+        "tokenCreationFailed": "GitLab پروجیکٹ رسائی ٹوکن بنانا ناکام ہو گیا۔",
+        "serverError": "اس پروجیکٹ کو سیٹ اپ کرتے وقت GitLab نے سرور کی خرابی (HTTP {{status}}) واپس کی۔"
+      },
+      "toastDescription_one": "{{displayCount}} ریپوزٹری بند کر دی گئی۔ نیچے تفصیلات کا جائزہ لیں۔",
+      "toastDescription_other": "{{displayCount}} ریپوزٹریز بند کر دی گئیں۔ نیچے تفصیلات کا جائزہ لیں۔",
+      "noticeTitle_one": "{{displayCount}} ریپوزٹری $t(common.codeReviewer) کو فعال کرتے وقت بند کر دی گئی",
+      "noticeTitle_other": "{{displayCount}} ریپوزٹریز $t(common.codeReviewer) کو فعال کرتے وقت بند کر دی گئیں",
+      "noticeDescription_one": "$t(common.codeReviewer) آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹری سیٹ اپ نہیں ہو سکی اور آپ کے انتخاب سے ہٹا دی گئی:",
+      "noticeDescription_other": "$t(common.codeReviewer) آپ کی دیگر منتخب کردہ ریپوزٹریز کے لیے فعال ہے۔ نیچے دی گئی ریپوزٹریز سیٹ اپ نہیں ہو سکیں اور آپ کے انتخاب سے ہٹا دی گئیں:",
+      "recovery_one": "GitLab میں رسائی یا پروجیکٹ کی ترتیبات درست کریں، پھر اسے دوبارہ منتخب کریں اور محفوظ کریں۔",
+      "recovery_other": "GitLab میں رسائی یا پروجیکٹ کی ترتیبات درست کریں، پھر انہیں دوبارہ منتخب کریں اور محفوظ کریں۔"
     }
   },
   "securityAgent": {

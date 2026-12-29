@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket বিচ্ছিন্ন করবেন?",
       "disconnectMessage": "Kilo এই সংস্থার জন্য Bitbucket পুল রিকোয়েস্ট পর্যালোচনা করা বন্ধ করে দেবে। আপনি যেকোনো সময় আবার সংযোগ করতে পারবেন।",
       "disconnectFailed": "Bitbucket বিচ্ছিন্ন করা যায়নি। আবার চেষ্টা করুন।"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) বাদ দেওয়া রিপোজিটরিসহ সক্রিয় করা হয়েছে",
+      "webhookCleanupFailed": "পরিচালিত ওয়েবহুক স্বয়ংক্রিয়ভাবে সরানো যায়নি; GitLab-এ এটি মুছে ফেলুন বা ওয়েবহুক পুনঃসিঙ্ক করুন।",
+      "reasons": {
+        "maintainerRequired": "এই GitLab প্রকল্পে Maintainer ভূমিকা বা উচ্চতর ভূমিকা নেই।",
+        "accessTokensNotAllowed": "এই প্রকল্প বা গ্রুপের সেটিংসে প্রকল্প অ্যাক্সেস টোকেন অনুমোদিত নয়।",
+        "projectNotFound": "প্রকল্পটি পাওয়া যায়নি বা এই প্রকল্পের জন্য প্রকল্প অ্যাক্সেস টোকেন নিষ্ক্রিয় করা আছে।",
+        "tokenCreationRejected": "GitLab এই প্রকল্পের জন্য প্রকল্প অ্যাক্সেস টোকেন তৈরি প্রত্যাখ্যান করেছে (HTTP 400)।",
+        "tokenCreationFailed": "GitLab প্রকল্প অ্যাক্সেস টোকেন তৈরি করা যায়নি।",
+        "serverError": "এই প্রকল্প সেট আপ করার সময় GitLab একটি সার্ভার ত্রুটি ফেরত দিয়েছে (HTTP {{status}})।"
+      },
+      "toastDescription_one": "{{displayCount}}টি রিপোজিটরি বন্ধ করা হয়েছে। নিচের বিবরণ দেখুন।",
+      "toastDescription_other": "{{displayCount}}টি রিপোজিটরি বন্ধ করা হয়েছে। নিচের বিবরণ দেখুন।",
+      "noticeTitle_one": "{{displayCount}}টি রিপোজিটরি $t(common.codeReviewer) সক্রিয় করার সময় বন্ধ করা হয়েছে",
+      "noticeTitle_other": "{{displayCount}}টি রিপোজিটরি $t(common.codeReviewer) সক্রিয় করার সময় বন্ধ করা হয়েছে",
+      "noticeDescription_one": "$t(common.codeReviewer) আপনার নির্বাচিত অন্যান্য রিপোজিটরির জন্য সক্রিয় করা হয়েছে। নিচের রিপোজিটরিটি সেট আপ করা যায়নি এবং আপনার নির্বাচন থেকে সরিয়ে দেওয়া হয়েছে:",
+      "noticeDescription_other": "$t(common.codeReviewer) আপনার নির্বাচিত অন্যান্য রিপোজিটরির জন্য সক্রিয় করা হয়েছে। নিচের রিপোজিটরিগুলো সেট আপ করা যায়নি এবং আপনার নির্বাচন থেকে সরিয়ে দেওয়া হয়েছে:",
+      "recovery_one": "GitLab-এ অ্যাক্সেস বা প্রকল্পের সেটিংস ঠিক করুন, তারপর এটি আবার নির্বাচন করে সংরক্ষণ করুন।",
+      "recovery_other": "GitLab-এ অ্যাক্সেস বা প্রকল্পের সেটিংস ঠিক করুন, তারপর সেগুলো আবার নির্বাচন করে সংরক্ষণ করুন।"
     }
   },
   "securityAgent": {

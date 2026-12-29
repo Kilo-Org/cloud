@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ከተዘለሉ ማከማቻዎች ጋር ተነቅቷል",
+      "webhookCleanupFailed": "የሚተዳደር ዌብሁክ በራስ-ሰር ሊወገድ አልቻለም፤ በGitLab ውስጥ ይሰርዙት ወይም ዌብሁኮችን በድጋሚ ያመሳስሉ።",
+      "reasons": {
+        "maintainerRequired": "በዚህ የGitLab ፕሮጀክት ላይ Maintainer ሚና ወይም ከዚያ በላይ ይጎድላል።",
+        "accessTokensNotAllowed": "የፕሮጀክት መዳረሻ ቶከኖች በዚህ ፕሮጀክት ወይም በቡድን ቅንብሮች አይፈቀዱም።",
+        "projectNotFound": "ፕሮጀክቱ አልተገኘም ወይም የፕሮጀክት መዳረሻ ቶከኖች ለዚህ ፕሮጀክት ተሰናክለዋል።",
+        "tokenCreationRejected": "GitLab ለዚህ ፕሮጀክት የፕሮጀክት መዳረሻ ቶከን መፍጠርን ውድቅ አድርጓል (HTTP 400)።",
+        "tokenCreationFailed": "የGitLab ፕሮጀክት መዳረሻ ቶከን መፍጠር አልተሳካም።",
+        "serverError": "GitLab ይህን ፕሮጀክት በማዘጋጀት ላይ የአገልጋይ ስህተት (HTTP {{status}}) መልሷል።"
+      },
+      "toastDescription_one": "{{displayCount}} ማከማቻ ተዘግቷል። ከታች ያሉትን ዝርዝሮች ይመልከቱ።",
+      "toastDescription_other": "{{displayCount}} ማከማቻዎች ተዘግተዋል። ከታች ያሉትን ዝርዝሮች ይመልከቱ።",
+      "noticeTitle_one": "{{displayCount}} ማከማቻ $t(common.codeReviewer) እየነቃ ሳለ ተሰናክሏል",
+      "noticeTitle_other": "{{displayCount}} ማከማቻዎች $t(common.codeReviewer) እየነቃ ሳለ ተሰናክለዋል",
+      "noticeDescription_one": "$t(common.codeReviewer) ለሌሎች ለመረጧቸው ማከማቻዎች ተነቅቷል። ከታች ያለው ማከማቻ ሊዘጋጅ አልቻለም እና ከምርጫዎ ተወግዷል፦",
+      "noticeDescription_other": "$t(common.codeReviewer) ለሌሎች ለመረጧቸው ማከማቻዎች ተነቅቷል። ከታች ያሉት ማከማቻዎች ሊዘጋጁ አልቻሉም እና ከምርጫዎ ተወግደዋል፦",
+      "recovery_one": "በGitLab የመዳረሻ ወይም የፕሮጀክት ቅንብሮችን ያስተካክሉ፣ ከዚያ እንደገና ይምረጡት እና ያስቀምጡ።",
+      "recovery_other": "በGitLab የመዳረሻ ወይም የፕሮጀክት ቅንብሮችን ያስተካክሉ፣ ከዚያ እንደገና ይምሯቸው እና ያስቀምጡ።"
     }
   },
   "securityAgent": {

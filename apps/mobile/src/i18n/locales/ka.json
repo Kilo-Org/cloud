@@ -1687,6 +1687,26 @@
       "disconnectTitle": "გათიშოთ Bitbucket?",
       "disconnectMessage": "Kilo შეწყვეტს ამ ორგანიზაციის Bitbucket PR-ების შემოწმებას. კავშირი ნებისმიერ დროს შეგიძლიათ ხელახლა დააკავშიროთ.",
       "disconnectFailed": "Bitbucket-ის გათიშვა ვერ მოხერხდა. სცადეთ ხელახლა."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ჩართულია გამოტოვებული რეპოზიტორებით",
+      "webhookCleanupFailed": "მართული ვებჰუკის ავტომატურად წაშლა ვერ მოხერხდა; წაშალეთ ის GitLab-ში ან ხელახლა დაასინქრონეთ ვებჰუკები.",
+      "reasons": {
+        "maintainerRequired": "ამ GitLab პროექტზე აკლია Maintainer როლი ან უფრო მაღალი.",
+        "accessTokensNotAllowed": "Project Access Tokens აკრძალულია ამ პროექტის ან ჯგუფის პარამეტრებით.",
+        "projectNotFound": "პროექტი ვერ მოიძებნა ან Project Access Tokens გამორთულია ამ პროექტისთვის.",
+        "tokenCreationRejected": "GitLab-მა უარი თქვა ამ პროექტისთვის Project Access Token-ის შექმნაზე (HTTP 400).",
+        "tokenCreationFailed": "GitLab-ის Project Access Token-ის შექმნა ვერ მოხერხდა.",
+        "serverError": "ამ პროექტის დაყენებისას GitLab-მა დააბრუნა სერვერის შეცდომა (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} რეპოზიტორი გამოირთო. დეტალები იხილეთ ქვემოთ.",
+      "toastDescription_other": "{{displayCount}} რეპოზიტორი გამოირთო. დეტალები იხილეთ ქვემოთ.",
+      "noticeTitle_one": "{{displayCount}} რეპოზიტორი გამოირთო $t(common.codeReviewer)-ის ჩართვისას",
+      "noticeTitle_other": "{{displayCount}} რეპოზიტორი გამოირთო $t(common.codeReviewer)-ის ჩართვისას",
+      "noticeDescription_one": "$t(common.codeReviewer) ჩართულია თქვენს მიერ არჩეულ სხვა რეპოზიტორებზე. ქვემოთ მოცემული რეპოზიტორის დაყენება ვერ მოხერხდა და ის თქვენი არჩევანიდან ამოღებულ იქნა:",
+      "noticeDescription_other": "$t(common.codeReviewer) ჩართულია თქვენს მიერ არჩეულ სხვა რეპოზიტორებზე. ქვემოთ მოცემული რეპოზიტორების დაყენება ვერ მოხერხდა და ისინი თქვენი არჩევანიდან ამოღებულ იქნა:",
+      "recovery_one": "გაასწორეთ წვდომა ან პროექტის პარამეტრები GitLab-ში, შემდეგ კი კვლავ აირჩიეთ ის და შეინახეთ.",
+      "recovery_other": "გაასწორეთ წვდომა ან პროექტის პარამეტრები GitLab-ში, შემდეგ კი კვლავ აირჩიეთ ისინი და შეინახეთ."
     }
   },
   "securityAgent": {

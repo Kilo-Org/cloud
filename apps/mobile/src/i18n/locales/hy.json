@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Անջատե՞լ Bitbucket-ը։",
       "disconnectMessage": "Kilo-ն կդադարի ստուգել Bitbucket-ի PR-ները այս կազմակերպության համար։ Կարող ես նորից միանալ ցանկացած պահի։",
       "disconnectFailed": "Չհաջողվեց անջատել Bitbucket-ը։ Կրկին փորձիր։"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer)-ը միացված է՝ բաց թողնված պահոցներով",
+      "webhookCleanupFailed": "Կառավարվող վեբհուկը չհաջողվեց ավտոմատ կերպով հեռացնել։ Ջնջիր այն GitLab-ում կամ համաժամեցրու վեբհուկները։",
+      "reasons": {
+        "maintainerRequired": "Այս GitLab նախագծում բացակայում է Maintainer կամ ավելի բարձր դեր։",
+        "accessTokensNotAllowed": "Նախագծի հասանելիության թոքենները թույլատրված չեն այս նախագծի կամ խմբի կարգավորումներով։",
+        "projectNotFound": "Նախագիծը չի գտնվել, կամ այս նախագծի համար անջատված են նախագծի հասանելիության թոքենները։",
+        "tokenCreationRejected": "GitLab-ը մերժեց նախագծի հասանելիության թոքենի ստեղծումը այս նախագծի համար (HTTP 400)։",
+        "tokenCreationFailed": "GitLab նախագծի հասանելիության թոքենի ստեղծումը ձախողվեց։",
+        "serverError": "GitLab-ը վերադարձրեց սերվերի սխալ (HTTP {{status}}) այս նախագիծը կարգավորելիս։"
+      },
+      "toastDescription_one": "{{displayCount}} պահոց անջատվեց։ Տես մանրամասները ստորև։",
+      "toastDescription_other": "{{displayCount}} պահոց անջատվեց։ Տես մանրամասները ստորև։",
+      "noticeTitle_one": "{{displayCount}} պահոց անջատվեց՝ $t(common.codeReviewer) միացնելիս",
+      "noticeTitle_other": "{{displayCount}} պահոց անջատվեց՝ $t(common.codeReviewer) միացնելիս",
+      "noticeDescription_one": "$t(common.codeReviewer) գործառույթը միացված է քո ընտրած մյուս պահոցների համար։ Ստորև նշված պահոցը չհաջողվեց կարգավորել և հեռացվեց քո ընտրությունից։",
+      "noticeDescription_other": "$t(common.codeReviewer) գործառույթը միացված է քո ընտրած մյուս պահոցների համար։ Ստորև նշված պահոցները չհաջողվեց կարգավորել և հեռացվեցին քո ընտրությունից։",
+      "recovery_one": "Ուղղիր հասանելիությունը կամ նախագծի կարգավորումները GitLab-ում, ապա նորից ընտրիր այն և պահպանիր։",
+      "recovery_other": "Ուղղիր հասանելիությունը կամ նախագծի կարգավորումները GitLab-ում, ապա նորից ընտրիր դրանք և պահպանիր։"
     }
   },
   "securityAgent": {

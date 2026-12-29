@@ -1135,6 +1135,34 @@
       "disconnectTitle": "Відключити Bitbucket?",
       "disconnectMessage": "Kilo припинить перевіряти pull-запити Bitbucket для цієї організації. Ви можете підключити його знову будь-коли.",
       "disconnectFailed": "Не вдалося відключити Bitbucket. Спробуйте ще раз."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) увімкнено з пропущеними репозиторіями",
+      "webhookCleanupFailed": "Керований вебхук не вдалося видалити автоматично; видаліть його в GitLab або повторно синхронізуйте вебхуки.",
+      "reasons": {
+        "maintainerRequired": "Відсутня роль Maintainer або вища в цьому проєкті GitLab.",
+        "accessTokensNotAllowed": "Токени доступу до проєкту заборонено в налаштуваннях цього проєкту або групи.",
+        "projectNotFound": "Проєкт не знайдено або токени доступу до проєкту вимкнено для цього проєкту.",
+        "tokenCreationRejected": "GitLab відхилив створення токена доступу до проєкту для цього проєкту (HTTP 400).",
+        "tokenCreationFailed": "Не вдалося створити токен доступу до проєкту GitLab.",
+        "serverError": "GitLab повернув помилку сервера (HTTP {{status}}) під час налаштування цього проєкту."
+      },
+      "toastDescription_one": "{{displayCount}} репозиторій вимкнено. Перегляньте подробиці нижче.",
+      "toastDescription_few": "{{displayCount}} репозиторії вимкнено. Перегляньте подробиці нижче.",
+      "toastDescription_many": "{{displayCount}} репозиторіїв вимкнено. Перегляньте подробиці нижче.",
+      "toastDescription_other": "{{displayCount}} репозиторію вимкнено. Перегляньте подробиці нижче.",
+      "noticeTitle_one": "{{displayCount}} репозиторій було вимкнено під час увімкнення $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} репозиторії було вимкнено під час увімкнення $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} репозиторіїв було вимкнено під час увімкнення $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} репозиторію було вимкнено під час увімкнення $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) увімкнено для інших вибраних вами репозиторіїв. Репозиторій нижче не вдалося налаштувати, тому його вилучено з вашого вибору:",
+      "noticeDescription_few": "$t(common.codeReviewer) увімкнено для інших вибраних вами репозиторіїв. Наведені нижче репозиторії не вдалося налаштувати, тому їх вилучено з вашого вибору:",
+      "noticeDescription_many": "$t(common.codeReviewer) увімкнено для інших вибраних вами репозиторіїв. Наведені нижче репозиторії не вдалося налаштувати, тому їх вилучено з вашого вибору:",
+      "noticeDescription_other": "$t(common.codeReviewer) увімкнено для інших вибраних вами репозиторіїв. Наведені нижче репозиторії не вдалося налаштувати, тому їх вилучено з вашого вибору:",
+      "recovery_one": "Виправте доступ або налаштування проєкту в GitLab, а потім виберіть його знову та збережіть.",
+      "recovery_few": "Виправте доступ або налаштування проєкту в GitLab, а потім виберіть їх знову та збережіть.",
+      "recovery_many": "Виправте доступ або налаштування проєкту в GitLab, а потім виберіть їх знову та збережіть.",
+      "recovery_other": "Виправте доступ або налаштування проєкту в GitLab, а потім виберіть їх знову та збережіть."
     }
   },
   "securityAgent": {

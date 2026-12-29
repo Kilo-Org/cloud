@@ -21,9 +21,11 @@ import {
   PERSONAL_SCOPE,
   type ReviewConfigData,
   type ReviewerPlatform,
+  type SkippedRepository,
   toPersonalPlatform,
 } from '@/lib/code-reviewer-config';
 import { reviewerSaveFailure } from '@/lib/code-reviewer-save-error';
+import { formatNumber } from '@/lib/format';
 import {
   isLatestMutationGeneration,
   nextMutationGeneration,
@@ -347,15 +349,18 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     isEnabled: boolean
   ) => {
     assertCurrentReviewerEpoch(target.epoch);
+    const allowPartialEnable = target.platform === 'gitlab' && isEnabled;
     const result = isPersonal(target.scope)
       ? await trpcClient.personalReviewAgent.toggleReviewAgent.mutate({
           platform: toPersonalPlatform(target.platform),
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         })
       : await trpcClient.organizations.reviewAgent.toggleReviewAgent.mutate({
           organizationId: target.scope,
           platform: target.platform,
           isEnabled,
+          ...(allowPartialEnable ? { allowPartialEnable: true } : {}),
         });
     assertCurrentReviewerEpoch(target.epoch);
     // The output type widens `success` to `boolean` (not a `true` literal), so
@@ -364,6 +369,26 @@ export function useToggleReviewer(scope: string, platform: ReviewerPlatform) {
     // onSuccess fire haptics/navigation as if it worked.
     if (!result.success) {
       throw new Error(i18n.t('codeReviewer.updateFailed'));
+    }
+    if (target.platform === 'gitlab') {
+      const skippedRepositories = result.skippedRepositories ?? [];
+      const skippedKey = gitLabSkippedRepositoriesQueryKey(target.scope, target.platform);
+      if (skippedRepositories.length > 0) {
+        queryClient.setQueryData<SkippedRepository[]>(skippedKey, [...skippedRepositories]);
+        if (isEnabled) {
+          announcingToast.warning(i18n.t('codeReviewer.partialEnable.toastTitle'), {
+            description: i18n.t('codeReviewer.partialEnable.toastDescription', {
+              count: skippedRepositories.length,
+              displayCount: formatNumber(skippedRepositories.length, i18n.language),
+            }),
+          });
+        }
+      } else {
+        const existing = queryClient.getQueryData<SkippedRepository[]>(skippedKey);
+        if (existing !== undefined && existing.length > 0) {
+          queryClient.setQueryData<SkippedRepository[]>(skippedKey, []);
+        }
+      }
     }
     return result;
   };
@@ -618,6 +643,71 @@ export function gitLabWebhookWarningQueryKey(scope: string, platform: ReviewerPl
   return ['codeReviewerGitLabWebhookWarning', scope, platform] as const;
 }
 
+function gitLabSkippedRepositoriesQueryKey(scope: string, platform: ReviewerPlatform) {
+  return ['codeReviewerGitLabSkippedRepositories', scope, platform] as const;
+}
+
+/**
+ * Prunes repositories the reader has re-selected (or clears the whole list for
+ * a switch to all repositories) from the cached GitLab partial-enable notice.
+ * A cache without a stored skipped list is left untouched so ordinary saves
+ * do not write this key.
+ */
+export function pruneGitLabSkippedRepositories({
+  queryClient,
+  scope,
+  platform,
+  selectedRepositoryIds,
+  clearAll = false,
+}: {
+  queryClient: QueryClient;
+  scope: string;
+  platform: ReviewerPlatform;
+  selectedRepositoryIds?: readonly (number | string)[];
+  clearAll?: boolean;
+}) {
+  if (platform !== 'gitlab') {
+    return;
+  }
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const existing = queryClient.getQueryData<SkippedRepository[]>(queryKey);
+  if (existing === undefined || existing.length === 0) {
+    return;
+  }
+  if (clearAll) {
+    queryClient.setQueryData<SkippedRepository[]>(queryKey, []);
+    return;
+  }
+  const selectedProjectIds = new Set(
+    (selectedRepositoryIds ?? []).filter(
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- distinguishing a number id from a string id in a mixed primitive union has no non-typeof narrowing
+      (id): id is number => typeof id === 'number'
+    )
+  );
+  const remaining = existing.filter(repository => !selectedProjectIds.has(repository.projectId));
+  if (remaining.length !== existing.length) {
+    queryClient.setQueryData<SkippedRepository[]>(queryKey, remaining);
+  }
+}
+
+/**
+ * Durable notice listing GitLab repositories the server skipped while
+ * partially enabling Code Reviewer. Stored in the query cache so it survives
+ * navigation, and cleared by a later disable, empty enable result, or save
+ * that re-selects the skipped projects (or switches to all repositories).
+ */
+export function useGitLabSkippedRepositories(scope: string, platform: ReviewerPlatform) {
+  const queryKey = gitLabSkippedRepositoriesQueryKey(scope, platform);
+  const { data } = useQuery<SkippedRepository[]>({
+    queryKey,
+    queryFn: () => [],
+    initialData: [],
+    staleTime: Infinity,
+  });
+
+  return { skippedRepositories: data };
+}
+
 /**
  * Durable warning surfaced when a GitLab config save partially fails to
  * sync repository webhooks (`saveReviewConfig` still resolves `success:
@@ -780,6 +870,23 @@ export function useSaveReviewConfig(scope: string, platform: ReviewerPlatform) {
         ctx.webhookWarningQueryKey,
         webhookSync.errors.length > 0
       );
+    }
+    if (ctx.platform === 'gitlab' && isCurrentAuthEpoch(ctx.epoch)) {
+      if (patch.repositorySelectionMode === 'all') {
+        pruneGitLabSkippedRepositories({
+          queryClient: ctx.queryClient,
+          scope: ctx.scope,
+          platform: ctx.platform,
+          clearAll: true,
+        });
+      } else if (rawSelectedRepositoryIds !== undefined) {
+        pruneGitLabSkippedRepositories({
+          queryClient: ctx.queryClient,
+          scope: ctx.scope,
+          platform: ctx.platform,
+          selectedRepositoryIds: rawSelectedRepositoryIds,
+        });
+      }
     }
     return result;
   };

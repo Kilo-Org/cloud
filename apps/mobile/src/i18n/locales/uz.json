@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) o‘tkazib yuborilgan repozitoriyalar bilan yoqildi",
+      "webhookCleanupFailed": "Boshqariladigan webhook avtomatik ravishda olib tashlanmadi; uni GitLabda o'chiring yoki webhooklarni qayta sinxronlang.",
+      "reasons": {
+        "maintainerRequired": "Bu GitLab loyihasida Maintainer yoki undan yuqori darajadagi rol yo‘q.",
+        "accessTokensNotAllowed": "Bu loyiha yoki guruh sozlamalarida loyiha kirish tokenlariga ruxsat berilmagan.",
+        "projectNotFound": "Loyiha topilmadi yoki bu loyiha uchun loyiha kirish tokenlari o‘chirilgan.",
+        "tokenCreationRejected": "GitLab bu loyiha uchun loyiha kirish tokeni yaratishni rad etdi (HTTP 400).",
+        "tokenCreationFailed": "GitLab loyiha kirish tokenini yaratib bo‘lmadi.",
+        "serverError": "GitLab bu loyihani sozlashda server xatosi qaytardi (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} ta repozitoriya o'chirildi. Batafsil ma'lumotni quyida ko'rib chiqing.",
+      "toastDescription_other": "{{displayCount}} ta repozitoriya o'chirildi. Batafsil ma'lumotni quyida ko'rib chiqing.",
+      "noticeTitle_one": "{{displayCount}} ta repozitoriya $t(common.codeReviewer) yoqilayotganda o‘chirildi",
+      "noticeTitle_other": "{{displayCount}} ta repozitoriya $t(common.codeReviewer) yoqilayotganda o‘chirildi",
+      "noticeDescription_one": "$t(common.codeReviewer) boshqa tanlangan repozitoriyalaringiz uchun yoqilgan. Quyidagi repozitoriyani sozlab bo‘lmadi va u tanlovingizdan olib tashlandi:",
+      "noticeDescription_other": "$t(common.codeReviewer) boshqa tanlangan repozitoriyalaringiz uchun yoqilgan. Quyidagi repozitoriyalarni sozlab bo‘lmadi va ular tanlovingizdan olib tashlandi:",
+      "recovery_one": "GitLabda kirish huquqi yoki loyiha sozlamalarini tuzating, so‘ng uni qayta tanlab saqlang.",
+      "recovery_other": "GitLabda kirish huquqi yoki loyiha sozlamalarini tuzating, so‘ng ularni qayta tanlab saqlang."
     }
   },
   "securityAgent": {

@@ -1661,6 +1661,22 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) agbanyela na ebe nchekwa ndị ewepụrụ",
+      "webhookCleanupFailed": "Enweghị ike iwepụ webhook a na-ejikwa akpaaka; hichapụ ya na GitLab ma ọ bụ megharịa webhooks.",
+      "reasons": {
+        "maintainerRequired": "Enweghị ọrụ Maintainer ma ọ bụ karịa na ọrụ GitLab a.",
+        "accessTokensNotAllowed": "A naghị ekwe ka Token Nweta Ọrụ site na ntọala ọrụ a ma ọ bụ otu.",
+        "projectNotFound": "Achọtaghị ọrụ ahụ ma ọ bụ agbanyụrụ Token Nweta Ọrụ maka ọrụ a.",
+        "tokenCreationRejected": "GitLab jụrụ imepụta Token Nweta Ọrụ maka ọrụ a (HTTP 400).",
+        "tokenCreationFailed": "Imepụta token nweta ọrụ GitLab dara.",
+        "serverError": "GitLab weghachiri njehie sava (HTTP {{status}}) mgbe a na-edozi ọrụ a."
+      },
+      "toastDescription_other": "E gbanyụrụ {{displayCount}} ebe nchekwa. Lelee nkọwa ndị dị n'okpuru.",
+      "noticeTitle_other": "Agbanyụrụ ebe nchekwa {{displayCount}} mgbe a na-agbanye $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) agbanyela maka ebe nchekwa ndị ọzọ ị họọrọ. Enweghị ike ịdozi ebe nchekwa ndị dị n'okpuru, ewepụrụ ha na nhọrọ gị:",
+      "recovery_other": "Dozie ikike ịnweta ma ọ bụ ntọala ọrụ na GitLab, wee họrọ ha ọzọ ma chekwaa."
     }
   },
   "securityAgent": {

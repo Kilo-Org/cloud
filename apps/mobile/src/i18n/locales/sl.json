@@ -1749,6 +1749,34 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) je omogočen s preskočenimi skladišči",
+      "webhookCleanupFailed": "Upravljanega spletnega kavlja ni bilo mogoče samodejno odstraniti; izbriši ga v GitLabu ali znova sinhroniziraj spletne kavlje.",
+      "reasons": {
+        "maintainerRequired": "Manjka vloga Maintainer ali višja v tem projektu GitLab.",
+        "accessTokensNotAllowed": "Žetoni za dostop do projekta niso dovoljeni v nastavitvah tega projekta ali skupine.",
+        "projectNotFound": "Projekta ni bilo mogoče najti ali so žetoni za dostop do projekta onemogočeni za ta projekt.",
+        "tokenCreationRejected": "GitLab je zavrnil ustvarjanje žetona za dostop do projekta za ta projekt (HTTP 400).",
+        "tokenCreationFailed": "Ustvarjanje žetona za dostop do projekta GitLab ni uspelo.",
+        "serverError": "GitLab je med nastavljanjem tega projekta vrnil napako strežnika (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} skladišče je bilo izklopljeno. Preglej podrobnosti spodaj.",
+      "toastDescription_two": "{{displayCount}} skladišči sta bili izklopljeni. Preglej podrobnosti spodaj.",
+      "toastDescription_few": "{{displayCount}} skladišča so bila izklopljena. Preglej podrobnosti spodaj.",
+      "toastDescription_other": "{{displayCount}} skladišč je bilo izklopljenih. Preglej podrobnosti spodaj.",
+      "noticeTitle_one": "{{displayCount}} skladišče je bilo izklopljeno ob omogočanju $t(common.codeReviewer)",
+      "noticeTitle_two": "{{displayCount}} skladišči sta bili izklopljeni ob omogočanju $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} skladišča so bila izklopljena ob omogočanju $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} skladišč je bilo izklopljenih ob omogočanju $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) je omogočen za druga izbrana skladišča. Spodnjega skladišča ni bilo mogoče nastaviti in je bilo odstranjeno iz tvoje izbire:",
+      "noticeDescription_two": "$t(common.codeReviewer) je omogočen za druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in sta bili odstranjeni iz tvoje izbire:",
+      "noticeDescription_few": "$t(common.codeReviewer) je omogočen za druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "noticeDescription_other": "$t(common.codeReviewer) je omogočen za druga izbrana skladišča. Spodnjih skladišč ni bilo mogoče nastaviti in so bila odstranjena iz tvoje izbire:",
+      "recovery_one": "Popravi dostop ali nastavitve projekta v GitLabu, nato ga znova izberi in shrani.",
+      "recovery_two": "Popravi dostop ali nastavitve projekta v GitLabu, nato ju znova izberi in shrani.",
+      "recovery_few": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani.",
+      "recovery_other": "Popravi dostop ali nastavitve projekta v GitLabu, nato jih znova izberi in shrani."
     }
   },
   "securityAgent": {

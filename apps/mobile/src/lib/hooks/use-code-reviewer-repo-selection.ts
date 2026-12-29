@@ -20,6 +20,7 @@ import {
   announceReviewerSaveFailure,
   gitLabWebhookWarningQueryKey,
   isPersonal,
+  pruneGitLabSkippedRepositories,
   toNumericRepositoryIds,
   toPersonalPlatform,
   useReviewConfigCacheReader,
@@ -80,6 +81,12 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
             result.webhookSync.errors.length > 0
           );
         }
+        pruneGitLabSkippedRepositories({
+          queryClient,
+          scope,
+          platform,
+          selectedRepositoryIds: vars.add,
+        });
         return result;
       }),
     onError: (error, vars) => {

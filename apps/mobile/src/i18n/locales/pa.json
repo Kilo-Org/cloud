@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ਡਿਸਕਨੈਕਟ ਕਰਨਾ ਹੈ?",
       "disconnectMessage": "Kilo ਇਸ ਸੰਗਠਨ ਲਈ Bitbucket ਪੁਲ ਰਿਕੁਏਸਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰਨੀ ਬੰਦ ਕਰ ਦੇਵੇਗਾ। ਤੁਸੀਂ ਕਿਸੇ ਵੀ ਸਮੇਂ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰ ਸਕਦੇ ਹੋ।",
       "disconnectFailed": "Bitbucket ਡਿਸਕਨੈਕਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ਚਾਲੂ ਕੀਤਾ ਗਿਆ, ਛੱਡ ਦਿੱਤੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਸਮੇਤ",
+      "webhookCleanupFailed": "ਪ੍ਰਬੰਧਿਤ ਵੈੱਬਹੁੱਕ ਆਪਣੇ ਆਪ ਨਹੀਂ ਹਟਾਇਆ ਜਾ ਸਕਿਆ; ਇਸਨੂੰ GitLab ਵਿੱਚ ਮਿਟਾਓ ਜਾਂ ਵੈੱਬਹੁੱਕ ਦੁਬਾਰਾ ਸਿੰਕ ਕਰੋ।",
+      "reasons": {
+        "maintainerRequired": "ਇਸ GitLab ਪ੍ਰੋਜੈਕਟ 'ਤੇ Maintainer ਜਾਂ ਇਸ ਤੋਂ ਉੱਚੀ ਭੂਮਿਕਾ ਦੀ ਘਾਟ ਹੈ।",
+        "accessTokensNotAllowed": "ਇਸ ਪ੍ਰੋਜੈਕਟ ਜਾਂ ਸਮੂਹ ਦੀਆਂ ਸੈਟਿੰਗਾਂ ਵੱਲੋਂ ਪ੍ਰੋਜੈਕਟ ਐਕਸੈਸ ਟੋਕਨ ਦੀ ਇਜਾਜ਼ਤ ਨਹੀਂ ਹੈ।",
+        "projectNotFound": "ਪ੍ਰੋਜੈਕਟ ਨਹੀਂ ਮਿਲਿਆ ਜਾਂ ਇਸ ਪ੍ਰੋਜੈਕਟ ਲਈ ਪ੍ਰੋਜੈਕਟ ਐਕਸੈਸ ਟੋਕਨ ਬੰਦ ਹਨ।",
+        "tokenCreationRejected": "GitLab ਨੇ ਇਸ ਪ੍ਰੋਜੈਕਟ ਲਈ ਪ੍ਰੋਜੈਕਟ ਐਕਸੈਸ ਟੋਕਨ ਬਣਾਉਣ ਨੂੰ ਰੱਦ ਕਰ ਦਿੱਤਾ (HTTP 400)।",
+        "tokenCreationFailed": "GitLab ਪ੍ਰੋਜੈਕਟ ਐਕਸੈਸ ਟੋਕਨ ਬਣਾਉਣਾ ਅਸਫਲ ਰਿਹਾ।",
+        "serverError": "ਇਸ ਪ੍ਰੋਜੈਕਟ ਨੂੰ ਸੈਟ ਅੱਪ ਕਰਨ ਦੌਰਾਨ GitLab ਨੇ ਸਰਵਰ ਗਲਤੀ (HTTP {{status}}) ਵਾਪਸ ਕੀਤੀ।"
+      },
+      "toastDescription_one": "{{displayCount}} ਰਿਪੋਜ਼ਟਰੀ ਬੰਦ ਕੀਤੀ ਗਈ। ਹੇਠਾਂ ਵੇਰਵੇ ਵੇਖੋ।",
+      "toastDescription_other": "{{displayCount}} ਰਿਪੋਜ਼ਟਰੀਆਂ ਬੰਦ ਕੀਤੀਆਂ ਗਈਆਂ। ਹੇਠਾਂ ਵੇਰਵੇ ਵੇਖੋ।",
+      "noticeTitle_one": "{{displayCount}} ਰਿਪੋਜ਼ਟਰੀ $t(common.codeReviewer) ਚਾਲੂ ਕਰਦੇ ਸਮੇਂ ਬੰਦ ਕੀਤੀ ਗਈ",
+      "noticeTitle_other": "{{displayCount}} ਰਿਪੋਜ਼ਟਰੀਆਂ $t(common.codeReviewer) ਚਾਲੂ ਕਰਦੇ ਸਮੇਂ ਬੰਦ ਕੀਤੀਆਂ ਗਈਆਂ",
+      "noticeDescription_one": "$t(common.codeReviewer) ਤੁਹਾਡੀਆਂ ਚੁਣੀਆਂ ਗਈਆਂ ਹੋਰ ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਚਾਲੂ ਹੈ। ਹੇਠਾਂ ਦਿੱਤੀ ਰਿਪੋਜ਼ਟਰੀ ਸੈਟ ਅੱਪ ਨਹੀਂ ਹੋ ਸਕੀ ਅਤੇ ਤੁਹਾਡੀ ਚੋਣ ਵਿੱਚੋਂ ਹਟਾ ਦਿੱਤੀ ਗਈ:",
+      "noticeDescription_other": "$t(common.codeReviewer) ਤੁਹਾਡੀਆਂ ਚੁਣੀਆਂ ਗਈਆਂ ਹੋਰ ਰਿਪੋਜ਼ਟਰੀਆਂ ਲਈ ਚਾਲੂ ਹੈ। ਹੇਠਾਂ ਦਿੱਤੀਆਂ ਰਿਪੋਜ਼ਟਰੀਆਂ ਸੈਟ ਅੱਪ ਨਹੀਂ ਹੋ ਸਕੀਆਂ ਅਤੇ ਤੁਹਾਡੀ ਚੋਣ ਵਿੱਚੋਂ ਹਟਾ ਦਿੱਤੀਆਂ ਗਈਆਂ:",
+      "recovery_one": "GitLab ਵਿੱਚ ਪਹੁੰਚ ਜਾਂ ਪ੍ਰੋਜੈਕਟ ਸੈਟਿੰਗਾਂ ਠੀਕ ਕਰੋ, ਫਿਰ ਇਸਨੂੰ ਦੁਬਾਰਾ ਚੁਣੋ ਅਤੇ ਸੇਵ ਕਰੋ।",
+      "recovery_other": "GitLab ਵਿੱਚ ਪਹੁੰਚ ਜਾਂ ਪ੍ਰੋਜੈਕਟ ਸੈਟਿੰਗਾਂ ਠੀਕ ਕਰੋ, ਫਿਰ ਇਨ੍ਹਾਂ ਨੂੰ ਦੁਬਾਰਾ ਚੁਣੋ ਅਤੇ ਸੇਵ ਕਰੋ।"
     }
   },
   "securityAgent": {

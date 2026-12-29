@@ -1749,6 +1749,34 @@
       "disconnectTitle": "Desligar o Bitbucket?",
       "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
       "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ativado com repositórios ignorados",
+      "webhookCleanupFailed": "Não foi possível remover automaticamente o webhook gerido; elimina-o no GitLab ou volta a sincronizar os webhooks.",
+      "reasons": {
+        "maintainerRequired": "Falta a função de Maintainer ou superior neste projeto do GitLab.",
+        "accessTokensNotAllowed": "Os tokens de acesso ao projeto não são permitidos pelas definições deste projeto ou do grupo.",
+        "projectNotFound": "O projeto não foi encontrado ou os tokens de acesso ao projeto estão desativados para este projeto.",
+        "tokenCreationRejected": "O GitLab rejeitou a criação do token de acesso ao projeto para este projeto (HTTP 400).",
+        "tokenCreationFailed": "Falhou a criação do token de acesso ao projeto do GitLab.",
+        "serverError": "O GitLab devolveu um erro de servidor (HTTP {{status}}) ao configurar este projeto."
+      },
+      "toastDescription_one": "{{displayCount}} repositório foi desativado. Consulta os detalhes abaixo.",
+      "toastDescription_many": "{{displayCount}} repositórios foram desativados. Consulta os detalhes abaixo.",
+      "toastDescription_other": "{{displayCount}} repositórios foram desativados. Consulta os detalhes abaixo.",
+      "noticeTitle_one": "{{displayCount}} repositório foi desativado ao ativar $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} repositórios foram desativados ao ativar $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} repositórios foram desativados ao ativar $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) está ativado para os teus outros repositórios selecionados. Não foi possível configurar o repositório abaixo e este foi removido da tua seleção:",
+      "noticeDescription_many": "$t(common.codeReviewer) está ativado para os teus outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "noticeDescription_other": "$t(common.codeReviewer) está ativado para os teus outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "recovery_one": "Corrige o acesso ou as definições do projeto no GitLab e, em seguida, volta a selecioná-lo e guarda.",
+      "recovery_many": "Corrige o acesso ou as definições do projeto no GitLab e, em seguida, seleciona-os novamente e guarda.",
+      "recovery_other": "Corrige o acesso ou as definições do projeto no GitLab e, em seguida, seleciona-os novamente e guarda.",
+      "toastDescription_zero": "{{displayCount}} repositórios foram desativados. Consulta os detalhes abaixo.",
+      "noticeTitle_zero": "{{displayCount}} repositórios foram desativados ao ativar $t(common.codeReviewer)",
+      "noticeDescription_zero": "$t(common.codeReviewer) está ativado para os teus outros repositórios selecionados. Não foi possível configurar os repositórios abaixo e estes foram removidos da tua seleção:",
+      "recovery_zero": "Corrige o acesso ou as definições do projeto no GitLab e, em seguida, seleciona-os novamente e guarda."
     }
   },
   "securityAgent": {

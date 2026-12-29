@@ -1125,6 +1125,26 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) wurde mit übersprungenen Repositories aktiviert",
+      "webhookCleanupFailed": "Der verwaltete Webhook konnte nicht automatisch entfernt werden; lösche ihn in GitLab oder synchronisiere die Webhooks erneut.",
+      "reasons": {
+        "maintainerRequired": "Die Maintainer-Rolle oder eine höhere Rolle fehlt in diesem GitLab-Projekt.",
+        "accessTokensNotAllowed": "Projekt-Zugriffstoken sind durch die Einstellungen dieses Projekts oder der Gruppe nicht zulässig.",
+        "projectNotFound": "Projekt wurde nicht gefunden oder Projekt-Zugriffstoken sind für dieses Projekt deaktiviert.",
+        "tokenCreationRejected": "GitLab hat die Erstellung des Projekt-Zugriffstokens für dieses Projekt abgelehnt (HTTP 400).",
+        "tokenCreationFailed": "Die Erstellung des GitLab-Projekt-Zugriffstokens ist fehlgeschlagen.",
+        "serverError": "GitLab hat beim Einrichten dieses Projekts einen Serverfehler zurückgegeben (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} Repository wurde deaktiviert. Prüfe die Details unten.",
+      "toastDescription_other": "{{displayCount}} Repositories wurden deaktiviert. Prüfe die Details unten.",
+      "noticeTitle_one": "{{displayCount}} Repository wurde beim Aktivieren von $t(common.codeReviewer) deaktiviert",
+      "noticeTitle_other": "{{displayCount}} Repositories wurden beim Aktivieren von $t(common.codeReviewer) deaktiviert",
+      "noticeDescription_one": "$t(common.codeReviewer) ist für deine anderen ausgewählten Repositories aktiviert. Das unten stehende Repository konnte nicht eingerichtet werden und wurde aus deiner Auswahl entfernt:",
+      "noticeDescription_other": "$t(common.codeReviewer) ist für deine anderen ausgewählten Repositories aktiviert. Die unten stehenden Repositories konnten nicht eingerichtet werden und wurden aus deiner Auswahl entfernt:",
+      "recovery_one": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle es dann erneut aus und speichere.",
+      "recovery_other": "Korrigiere den Zugriff oder die Projekteinstellungen in GitLab, wähle sie dann erneut aus und speichere."
     }
   },
   "securityAgent": {

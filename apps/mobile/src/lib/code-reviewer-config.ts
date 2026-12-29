@@ -116,6 +116,52 @@ type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type PersonalReviewConfig = RouterOutputs['personalReviewAgent']['getReviewConfig'];
 type OrgReviewConfig = RouterOutputs['organizations']['reviewAgent']['getReviewConfig'];
 
+type PersonalToggleAgent = RouterOutputs['personalReviewAgent']['toggleReviewAgent'];
+
+/** A GitLab project the server skipped while partially enabling Code Reviewer. */
+export type SkippedRepository = NonNullable<PersonalToggleAgent['skippedRepositories']>[number];
+
+const GITLAB_SKIPPED_REASON_KEYS = new Map([
+  [
+    'Missing Maintainer role or higher on this GitLab project.',
+    'codeReviewer.partialEnable.reasons.maintainerRequired',
+  ],
+  [
+    'Project Access Tokens are not allowed by this project or group settings.',
+    'codeReviewer.partialEnable.reasons.accessTokensNotAllowed',
+  ],
+  [
+    'Project was not found or Project Access Tokens are disabled for this project.',
+    'codeReviewer.partialEnable.reasons.projectNotFound',
+  ],
+  [
+    'GitLab rejected Project Access Token creation for this project (HTTP 400).',
+    'codeReviewer.partialEnable.reasons.tokenCreationRejected',
+  ],
+  [
+    'GitLab project access token creation failed.',
+    'codeReviewer.partialEnable.reasons.tokenCreationFailed',
+  ],
+]);
+
+const GITLAB_SERVER_ERROR_REASON =
+  /^GitLab returned a server error \(HTTP (\d{3})\) while setting up this project\.$/;
+
+/** Maps a known GitLab enrollment failure message to localized copy, or null for unknown server text. */
+export function gitLabSkippedRepositoryReasonCopy(
+  reason: string
+): { key: string; options?: { status: string } } | null {
+  const serverError = GITLAB_SERVER_ERROR_REASON.exec(reason);
+  if (serverError) {
+    return {
+      key: 'codeReviewer.partialEnable.reasons.serverError',
+      options: { status: serverError[1] ?? '' },
+    };
+  }
+  const key = GITLAB_SKIPPED_REASON_KEYS.get(reason);
+  return key ? { key } : null;
+}
+
 // The two getReviewConfig outputs differ only in their id-carrying fields:
 // personal GitHub/GitLab ids are numeric, while org Bitbucket ids are UUID
 // strings. Every other field is shared. The optimistic cache writes keep a

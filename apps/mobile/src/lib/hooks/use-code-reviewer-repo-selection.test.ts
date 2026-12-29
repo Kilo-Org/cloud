@@ -29,6 +29,9 @@ const reconcileFirstPageMock = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 let lastCapturedOptions: MutationOptions | null = null;
 let reviewConfigCache: { selectedRepositoryIds: (number | string)[] } | undefined = undefined;
+let skippedRepositoriesCache:
+  | { projectId: number; repoFullName: string; reason: string }[]
+  | undefined = undefined;
 
 const setQueryDataMock = vi.fn((_key: unknown, updater: unknown) => {
   if (typeof updater === 'function') {
@@ -56,7 +59,10 @@ vi.mock('react', () => ({
 // One object for every `useQueryClient` call, so an assertion can name the
 // client the hook handed the reconcile.
 const queryClientMock = {
-  getQueryData: () => reviewConfigCache,
+  getQueryData: (key: unknown) =>
+    Array.isArray(key) && key[0] === 'codeReviewerGitLabSkippedRepositories'
+      ? skippedRepositoriesCache
+      : reviewConfigCache,
   setQueryData: setQueryDataMock,
   invalidateQueries: invalidateQueriesMock,
   getQueryCache: () => ({
@@ -219,6 +225,7 @@ function fireRefetch(scope: string, selectedRepositoryIds: (number | string)[]) 
 beforeEach(() => {
   lastCapturedOptions = null;
   reviewConfigCache = undefined;
+  skippedRepositoriesCache = undefined;
   subscriptionState.capturedSubscribe = null;
   personalPatchMutateMock.mockReset();
   orgPatchMutateMock.mockReset();
@@ -782,6 +789,69 @@ describe('useSaveReviewConfigDelta mutationFn payload shape', () => {
       authEpoch: currentAuthEpoch(),
     });
 
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('prunes re-added project ids from a non-empty cached skipped list', async () => {
+    skippedRepositoriesCache = [
+      {
+        projectId: 3,
+        repoFullName: 'acme/checkout',
+        reason: 'Missing Maintainer role or higher on this GitLab project.',
+      },
+      {
+        projectId: 4,
+        repoFullName: 'acme/billing',
+        reason: 'GitLab project access token creation failed.',
+      },
+    ];
+    orgPatchMutateMock.mockResolvedValue({ success: true, webhookSync: null });
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+
+    await deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: currentAuthEpoch(),
+    });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ['codeReviewerGitLabSkippedRepositories', 'org_42', 'gitlab'],
+      [
+        {
+          projectId: 4,
+          repoFullName: 'acme/billing',
+          reason: 'GitLab project access token creation failed.',
+        },
+      ]
+    );
+  });
+
+  it('does not write the skipped list when the cache is empty or unchanged', async () => {
+    orgPatchMutateMock.mockResolvedValue({ success: true, webhookSync: null });
+    const { deltaOptions } = getToggleRepo('org_42', 'gitlab');
+
+    await deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: currentAuthEpoch(),
+    });
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+
+    skippedRepositoriesCache = [
+      {
+        projectId: 4,
+        repoFullName: 'acme/billing',
+        reason: 'GitLab project access token creation failed.',
+      },
+    ];
+    await deltaOptions.mutationFn?.({
+      add: [3],
+      remove: [],
+      optimisticSelection: [3],
+      authEpoch: currentAuthEpoch(),
+    });
     expect(setQueryDataMock).not.toHaveBeenCalled();
   });
 });

@@ -1130,6 +1130,30 @@
       "disconnectTitle": "לנתק את Bitbucket?",
       "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
       "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) הופעל עם מאגרים שדולגו",
+      "webhookCleanupFailed": "לא ניתן היה להסיר את ה-webhook המנוהל אוטומטית; מחק אותו ב-GitLab או סנכרן מחדש את ה-webhooks.",
+      "reasons": {
+        "maintainerRequired": "חסר תפקיד Maintainer או גבוה יותר בפרויקט GitLab זה.",
+        "accessTokensNotAllowed": "אסימוני גישה לפרויקט אינם מותרים בהגדרות הפרויקט או הקבוצה.",
+        "projectNotFound": "הפרויקט לא נמצא או שאסימוני גישה לפרויקט מושבתים עבור פרויקט זה.",
+        "tokenCreationRejected": "GitLab דחה את יצירת אסימון הגישה לפרויקט עבור פרויקט זה (HTTP 400).",
+        "tokenCreationFailed": "יצירת אסימון גישה לפרויקט ב-GitLab נכשלה.",
+        "serverError": "GitLab החזיר שגיאת שרת (HTTP {{status}}) בעת הגדרת הפרויקט הזה."
+      },
+      "toastDescription_one": "{{displayCount}} מאגר הושבת. יש לעיין בפרטים שלמטה.",
+      "toastDescription_two": "{{displayCount}} מאגרים הושבתו. יש לעיין בפרטים שלמטה.",
+      "toastDescription_other": "{{displayCount}} מאגרים הושבתו. יש לעיין בפרטים שלמטה.",
+      "noticeTitle_one": "{{displayCount}} מאגר הושבת בעת הפעלת $t(common.codeReviewer)",
+      "noticeTitle_two": "{{displayCount}} מאגרים הושבתו בעת הפעלת $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} מאגרים הושבתו בעת הפעלת $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגר שלמטה והוא הוסר מהבחירה שלך:",
+      "noticeDescription_two": "$t(common.codeReviewer) מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלמטה והם הוסרו מהבחירה שלך:",
+      "noticeDescription_other": "$t(common.codeReviewer) מופעל עבור שאר המאגרים שבחרת. לא ניתן היה להגדיר את המאגרים שלמטה והם הוסרו מהבחירה שלך:",
+      "recovery_one": "תקן את הגישה או את הגדרות הפרויקט ב-GitLab, ואז בחר אותו מחדש ושמור.",
+      "recovery_two": "תקן את הגישה או את הגדרות הפרויקט ב-GitLab, ואז בחר אותם מחדש ושמור.",
+      "recovery_other": "תקן את הגישה או את הגדרות הפרויקט ב-GitLab, ואז בחר אותם מחדש ושמור."
     }
   },
   "securityAgent": {

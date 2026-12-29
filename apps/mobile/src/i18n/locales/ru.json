@@ -1135,6 +1135,34 @@
       "disconnectTitle": "Отключить Bitbucket?",
       "disconnectMessage": "Kilo перестанет проверять PR Bitbucket для этой организации. Вы можете подключить его снова в любое время.",
       "disconnectFailed": "Не удалось отключить Bitbucket. Попробуйте снова."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) включен с пропущенными репозиториями",
+      "webhookCleanupFailed": "Управляемый вебхук не удалось удалить автоматически; удалите его в GitLab или повторно синхронизируйте вебхуки.",
+      "reasons": {
+        "maintainerRequired": "Отсутствует роль Maintainer или выше в этом проекте GitLab.",
+        "accessTokensNotAllowed": "Токены доступа к проекту запрещены настройками этого проекта или группы.",
+        "projectNotFound": "Проект не найден или токены доступа к проекту отключены для этого проекта.",
+        "tokenCreationRejected": "GitLab отклонил создание токена доступа к проекту для этого проекта (HTTP 400).",
+        "tokenCreationFailed": "Не удалось создать токен доступа к проекту GitLab.",
+        "serverError": "GitLab вернул ошибку сервера (HTTP {{status}}) при настройке этого проекта."
+      },
+      "toastDescription_one": "{{displayCount}} репозиторий был отключён. Подробности ниже.",
+      "toastDescription_few": "{{displayCount}} репозитория были отключены. Подробности ниже.",
+      "toastDescription_many": "{{displayCount}} репозиториев были отключены. Подробности ниже.",
+      "toastDescription_other": "{{displayCount}} репозитория было отключено. Подробности ниже.",
+      "noticeTitle_one": "{{displayCount}} репозиторий был отключен при включении $t(common.codeReviewer)",
+      "noticeTitle_few": "{{displayCount}} репозитория были отключены при включении $t(common.codeReviewer)",
+      "noticeTitle_many": "{{displayCount}} репозиториев было отключено при включении $t(common.codeReviewer)",
+      "noticeTitle_other": "{{displayCount}} репозитория было отключено при включении $t(common.codeReviewer)",
+      "noticeDescription_one": "$t(common.codeReviewer) включен для остальных выбранных вами репозиториев. Приведенный ниже репозиторий не удалось настроить, и он был удален из вашего выбора:",
+      "noticeDescription_few": "$t(common.codeReviewer) включен для остальных выбранных вами репозиториев. Приведенные ниже репозитории не удалось настроить, и они были удалены из вашего выбора:",
+      "noticeDescription_many": "$t(common.codeReviewer) включен для остальных выбранных вами репозиториев. Приведенные ниже репозитории не удалось настроить, и они были удалены из вашего выбора:",
+      "noticeDescription_other": "$t(common.codeReviewer) включен для остальных выбранных вами репозиториев. Приведенные ниже репозитории не удалось настроить, и они были удалены из вашего выбора:",
+      "recovery_one": "Исправьте доступ или настройки проекта в GitLab, затем выберите его снова и сохраните.",
+      "recovery_few": "Исправьте доступ или настройки проекта в GitLab, затем выберите их снова и сохраните.",
+      "recovery_many": "Исправьте доступ или настройки проекта в GitLab, затем выберите их снова и сохраните.",
+      "recovery_other": "Исправьте доступ или настройки проекта в GitLab, затем выберите их снова и сохраните."
     }
   },
   "securityAgent": {

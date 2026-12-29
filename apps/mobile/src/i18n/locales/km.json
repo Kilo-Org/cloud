@@ -1658,6 +1658,22 @@
       "disconnectTitle": "ផ្តាច់ Bitbucket?",
       "disconnectMessage": "Kilo នឹងឈប់ត្រួតពិនិត្យសំណើទាញយក Bitbucket សម្រាប់អង្គការនេះ។ អ្នកអាចភ្ជាប់ឡើងវិញបានគ្រប់ពេល។",
       "disconnectFailed": "មិនអាចផ្តាច់ Bitbucket បានទេ។ សូមព្យាយាមម្តងទៀត។"
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) ត្រូវបានបើកជាមួយឃ្លាំងកូដដែលបានរំលង",
+      "webhookCleanupFailed": "មិនអាចលុប webhook ដែលបានគ្រប់គ្រងដោយស្វ័យប្រវត្តិបានទេ។ សូមលុបវានៅក្នុង GitLab ឬធ្វើសមកាលកម្ម webhook ឡើងវិញ។",
+      "reasons": {
+        "maintainerRequired": "ខ្វះតួនាទីអ្នកថែទាំ ឬខ្ពស់ជាងនេះលើគម្រោង GitLab នេះ។",
+        "accessTokensNotAllowed": "តូគែនចូលប្រើគម្រោងមិនត្រូវបានអនុញ្ញាតដោយការកំណត់គម្រោង ឬក្រុមនេះទេ។",
+        "projectNotFound": "រកមិនឃើញគម្រោង ឬតូគែនចូលប្រើគម្រោងត្រូវបានបិទសម្រាប់គម្រោងនេះ។",
+        "tokenCreationRejected": "GitLab បានបដិសេធការបង្កើតតូគែនចូលប្រើគម្រោងសម្រាប់គម្រោងនេះ (HTTP 400)។",
+        "tokenCreationFailed": "ការបង្កើតតូគែនចូលប្រើគម្រោង GitLab បានបរាជ័យ។",
+        "serverError": "GitLab បានត្រឡប់កំហុសម៉ាស៊ីនមេ (HTTP {{status}}) ខណៈពេលរៀបចំគម្រោងនេះ។"
+      },
+      "toastDescription_other": "ឃ្លាំងកូដចំនួន {{displayCount}} ត្រូវបានបិទ។ សូមពិនិត្យមើលព័ត៌មានលម្អិតខាងក្រោម។",
+      "noticeTitle_other": "ឃ្លាំងកូដ {{displayCount}} ត្រូវបានបិទ ខណៈពេលបើក $t(common.codeReviewer)",
+      "noticeDescription_other": "$t(common.codeReviewer) ត្រូវបានបើកសម្រាប់ឃ្លាំងកូដផ្សេងទៀតដែលអ្នកបានជ្រើសរើស។ ឃ្លាំងកូដខាងក្រោមមិនអាចរៀបចំបានទេ ហើយត្រូវបានដកចេញពីការជ្រើសរើសរបស់អ្នក៖",
+      "recovery_other": "ជួសជុលសិទ្ធិចូលប្រើ ឬការកំណត់គម្រោងក្នុង GitLab បន្ទាប់មកជ្រើសរើសពួកវាម្តងទៀត ហើយរក្សាទុក។"
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Bitbucket ડિસ્કનેક્ટ કરવું છે?",
       "disconnectMessage": "Kilo આ સંસ્થા માટે Bitbucket પુલ રિક્વેસ્ટની સમીક્ષા કરવાનું બંધ કરશે. તમે કોઈપણ સમયે ફરીથી કનેક્ટ કરી શકો છો.",
       "disconnectFailed": "Bitbucket ડિસ્કનેક્ટ કરી શકાયું નહીં. ફરી પ્રયાસ કરો."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) છોડી દીધેલી રિપોઝિટરીઓ સાથે સક્ષમ કરાયું",
+      "webhookCleanupFailed": "મેનેજ કરેલો વેબહૂક સ્વચાલિત રીતે દૂર કરી શકાયો નહીં; તેને GitLab માં ડિલીટ કરો અથવા વેબહૂક ફરીથી સિંક કરો.",
+      "reasons": {
+        "maintainerRequired": "આ GitLab પ્રોજેક્ટ પર Maintainer ભૂમિકા કે ઉચ્ચતર ભૂમિકા નથી.",
+        "accessTokensNotAllowed": "આ પ્રોજેક્ટ અથવા જૂથની સેટિંગ્સ દ્વારા પ્રોજેક્ટ ઍક્સેસ ટોકન્સની મંજૂરી નથી.",
+        "projectNotFound": "પ્રોજેક્ટ મળ્યો નથી અથવા આ પ્રોજેક્ટ માટે પ્રોજેક્ટ ઍક્સેસ ટોકન્સ બંધ છે.",
+        "tokenCreationRejected": "GitLab એ આ પ્રોજેક્ટ માટે પ્રોજેક્ટ ઍક્સેસ ટોકન બનાવવાનું નકાર્યું (HTTP 400).",
+        "tokenCreationFailed": "GitLab પ્રોજેક્ટ ઍક્સેસ ટોકન બનાવવામાં નિષ્ફળ ગયું.",
+        "serverError": "આ પ્રોજેક્ટ સેટ કરતી વખતે GitLab એ સર્વર ભૂલ પરત કરી (HTTP {{status}})."
+      },
+      "toastDescription_one": "{{displayCount}} રિપોઝિટરી બંધ કરવામાં આવી. નીચેની વિગતો જુઓ.",
+      "toastDescription_other": "{{displayCount}} રિપોઝિટરીઓ બંધ કરવામાં આવી. નીચેની વિગતો જુઓ.",
+      "noticeTitle_one": "$t(common.codeReviewer) સક્ષમ કરતી વખતે {{displayCount}} રિપોઝિટરી બંધ કરવામાં આવી",
+      "noticeTitle_other": "$t(common.codeReviewer) સક્ષમ કરતી વખતે {{displayCount}} રિપોઝિટરીઓ બંધ કરવામાં આવી",
+      "noticeDescription_one": "$t(common.codeReviewer) તમારી અન્ય પસંદ કરેલી રિપોઝિટરીઓ માટે સક્ષમ છે. નીચેની રિપોઝિટરી સેટ કરી શકાઈ નહીં અને તેને તમારી પસંદગીમાંથી દૂર કરવામાં આવી:",
+      "noticeDescription_other": "$t(common.codeReviewer) તમારી અન્ય પસંદ કરેલી રિપોઝિટરીઓ માટે સક્ષમ છે. નીચેની રિપોઝિટરીઓ સેટ કરી શકાઈ નહીં અને તેમને તમારી પસંદગીમાંથી દૂર કરવામાં આવી:",
+      "recovery_one": "GitLab માં ઍક્સેસ અથવા પ્રોજેક્ટ સેટિંગ્સ સુધારો, પછી તેને ફરીથી પસંદ કરો અને સાચવો.",
+      "recovery_other": "GitLab માં ઍક્સેસ અથવા પ્રોજેક્ટ સેટિંગ્સ સુધારો, પછી તેમને ફરીથી પસંદ કરો અને સાચવો."
     }
   },
   "securityAgent": {

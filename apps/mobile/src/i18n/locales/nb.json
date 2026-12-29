@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Koble fra Bitbucket?",
       "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
       "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) er aktivert med kodelagre som ble hoppet over",
+      "webhookCleanupFailed": "Den administrerte webhooken kunne ikke fjernes automatisk. Slett den i GitLab eller synkroniser webhookene på nytt.",
+      "reasons": {
+        "maintainerRequired": "Mangler Vedlikeholder-rollen eller høyere på dette GitLab-prosjektet.",
+        "accessTokensNotAllowed": "Innstillingene for dette prosjektet eller denne gruppen tillater ikke tilgangstokener for prosjekt.",
+        "projectNotFound": "Fant ikke prosjektet, eller tilgangstokener for prosjekt er deaktivert for dette prosjektet.",
+        "tokenCreationRejected": "GitLab avviste opprettingen av et tilgangstoken for prosjekt for dette prosjektet (HTTP 400).",
+        "tokenCreationFailed": "Oppretting av tilgangstoken for prosjekt i GitLab mislyktes.",
+        "serverError": "GitLab returnerte en serverfeil (HTTP {{status}}) under oppsettet av dette prosjektet."
+      },
+      "toastDescription_one": "{{displayCount}} kodelager ble slått av. Se detaljene nedenfor.",
+      "toastDescription_other": "{{displayCount}} kodelagre ble slått av. Se detaljene nedenfor.",
+      "noticeTitle_one": "{{displayCount}} kodelager ble slått av mens $t(common.codeReviewer) ble aktivert",
+      "noticeTitle_other": "{{displayCount}} kodelagre ble slått av mens $t(common.codeReviewer) ble aktivert",
+      "noticeDescription_one": "$t(common.codeReviewer) er aktivert for de andre valgte kodelagrene dine. Kodelageret nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "noticeDescription_other": "$t(common.codeReviewer) er aktivert for de andre valgte kodelagrene dine. Kodelagrene nedenfor kunne ikke settes opp og ble fjernet fra utvalget ditt:",
+      "recovery_one": "Rett tilgangen eller prosjektinnstillingene i GitLab, og velg det på nytt og lagre.",
+      "recovery_other": "Rett tilgangen eller prosjektinnstillingene i GitLab, og velg dem på nytt og lagre."
     }
   },
   "securityAgent": {

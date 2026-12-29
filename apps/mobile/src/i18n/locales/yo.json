@@ -1662,6 +1662,22 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "partialEnable": {
+      "toastTitle": "A ti mú $t(common.codeReviewer) ṣiṣẹ́ pẹ̀lú àwọn ibi ìpamọ́ tí a fò",
+      "webhookCleanupFailed": "A kò lè yọ webhook tí a ń ṣàkóso kúrò lọ́nà aládàáṣiṣẹ́; yọọ́ kúrò lórí GitLab tàbí tún àwọn webhook ṣe ìsopọ̀.",
+      "reasons": {
+        "maintainerRequired": "Ipò Olùtọ́jú tàbí tó ga jù kò wà lórí iṣẹ́ GitLab yìí.",
+        "accessTokensNotAllowed": "Àwọn ètò iṣẹ́ tàbí ẹgbẹ́ yìí kò gbà àwọn Tọ́kẹ̀nì Ìwọlé Iṣẹ́.",
+        "projectNotFound": "A kò rí iṣẹ́ náà tàbí àwọn Tọ́kẹ̀nì Ìwọlé Iṣẹ́ wà ní pípa fún iṣẹ́ yìí.",
+        "tokenCreationRejected": "GitLab kọ ìdá Tọ́kẹ̀nì Ìwọlé Iṣẹ́ fún iṣẹ́ yìí (HTTP 400).",
+        "tokenCreationFailed": "Ìdá tọ́kẹ̀nì ìwọlé iṣẹ́ GitLab kùnà.",
+        "serverError": "GitLab dá àṣìṣe olùpín (HTTP {{status}}) padà nígbà tí a ń ṣètò iṣẹ́ yìí."
+      },
+      "toastDescription_other": "A ti yọ àwọn ibi ìpamọ́ {{displayCount}} kúrò. Ṣàyẹ̀wò àwọn àlàyé tó wà nísàlẹ̀.",
+      "noticeTitle_other": "A pa {{displayCount}} ibi ìpamọ́ dé nígbà tí a ń mú $t(common.codeReviewer) ṣiṣẹ́",
+      "noticeDescription_other": "$t(common.codeReviewer) ti ṣíṣẹ́ fún àwọn ibi ìpamọ́ rẹ tó yàn yòókù. A kò lè ṣètò àwọn ibi ìpamọ́ tó wà nísàlẹ̀, a sì yọ wọ́n kúrò nínú yíyàn rẹ:",
+      "recovery_other": "Ṣàtúnṣe àṣẹ ìwọlé tàbí àwọn ètò iṣẹ́ ní GitLab, lẹ́yìn náà tún yàn wọ́n, kí o sì fi pamọ́."
     }
   },
   "securityAgent": {

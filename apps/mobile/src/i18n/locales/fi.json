@@ -1687,6 +1687,26 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "partialEnable": {
+      "toastTitle": "$t(common.codeReviewer) otettu käyttöön, mutta osa koodivarastoista ohitettiin",
+      "webhookCleanupFailed": "Hallinnoitua webhookia ei voitu poistaa automaattisesti; poista se GitLabissa tai synkronoi webhookit uudelleen.",
+      "reasons": {
+        "maintainerRequired": "Tältä GitLab-projektilta puuttuu Ylläpitäjä-rooli tai korkeampi rooli.",
+        "accessTokensNotAllowed": "Tämän projektin tai ryhmän asetukset eivät salli projektin käyttöoikeustunnuksia.",
+        "projectNotFound": "Projektia ei löytynyt tai projektin käyttöoikeustunnukset on poistettu käytöstä tälle projektille.",
+        "tokenCreationRejected": "GitLab hylkäsi projektin käyttöoikeustunnuksen luonnin tälle projektille (HTTP 400).",
+        "tokenCreationFailed": "GitLabin projektin käyttöoikeustunnuksen luonti epäonnistui.",
+        "serverError": "GitLab palautti palvelinvirheen (HTTP {{status}}) tätä projektia määritettäessä."
+      },
+      "toastDescription_one": "{{displayCount}} koodivarasto poistettiin käytöstä. Tarkista tiedot alta.",
+      "toastDescription_other": "{{displayCount}} koodivarastoa poistettiin käytöstä. Tarkista tiedot alta.",
+      "noticeTitle_one": "{{displayCount}} koodivarasto poistettiin käytöstä, kun $t(common.codeReviewer) otettiin käyttöön",
+      "noticeTitle_other": "{{displayCount}} koodivarastoa poistettiin käytöstä, kun $t(common.codeReviewer) otettiin käyttöön",
+      "noticeDescription_one": "$t(common.codeReviewer) on käytössä muissa valitsemissasi koodivarastoissa. Alla olevaa koodivarastoa ei voitu määrittää, joten se poistettiin valinnastasi:",
+      "noticeDescription_other": "$t(common.codeReviewer) on käytössä muissa valitsemissasi koodivarastoissa. Alla olevia koodivarastoja ei voitu määrittää, joten ne poistettiin valinnastasi:",
+      "recovery_one": "Korjaa käyttöoikeudet tai projektin asetukset GitLabissa, valitse se sitten uudelleen ja tallenna.",
+      "recovery_other": "Korjaa käyttöoikeudet tai projektin asetukset GitLabissa, valitse ne sitten uudelleen ja tallenna."
     }
   },
   "securityAgent": {

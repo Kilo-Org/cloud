@@ -22806,12 +22806,19 @@
     "summary": "Get the user's current Kilo Pass subscription state, including billing period, next billing date, spend window, and whether they qualify for a first-month promo.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "includeAverageMonthlyUsageLast3Months": {
-          "type": "boolean"
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "includeAverageMonthlyUsageLast3Months": {
+              "type": "boolean"
+            }
+          }
+        },
+        {
+          "type": "null"
         }
-      }
+      ]
     },
     "tags": [
       "kilopass",

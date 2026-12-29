@@ -14,6 +14,7 @@ import {
   type BitbucketRepositoryApiOptions,
 } from './bitbucket-api.js';
 import {
+  BITBUCKET_API_MINIMUM_VALIDITY_MS,
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   BitbucketAuthorizationService,
   type BitbucketAuthorizationResult,
@@ -336,6 +337,7 @@ type BitbucketTokenFailure = Extract<GetBitbucketTokenResult, { success: false }
 async function resolveBitbucketAuthorizedRepository(
   env: CloudflareEnv,
   params: GetBitbucketTokenParams,
+  oauthMinimumValidityMs: number,
   dependencyOverrides?: BitbucketRuntimeTokenResolverDependencies,
   ctx?: SecretsExecutionContext
 ): Promise<
@@ -354,7 +356,7 @@ async function resolveBitbucketAuthorizedRepository(
   const authorizationResult = await getRuntimeAuthorization(
     { userId: params.userId, orgId: params.orgId },
     runtimeDependencies,
-    BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS
+    oauthMinimumValidityMs
   );
   if (authorizationResult.status !== 'available') {
     return { success: false, reason: authorizationResult.status };
@@ -402,6 +404,7 @@ export async function resolveBitbucketToken(
   const resolved = await resolveBitbucketAuthorizedRepository(
     env,
     params,
+    BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
     dependencyOverrides,
     ctx
   );
@@ -428,6 +431,7 @@ export async function resolveBitbucketCapabilitySubject(
   const resolved = await resolveBitbucketAuthorizedRepository(
     env,
     params,
+    BITBUCKET_API_MINIMUM_VALIDITY_MS,
     dependencyOverrides,
     ctx
   );

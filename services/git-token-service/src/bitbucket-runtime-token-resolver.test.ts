@@ -8,6 +8,7 @@ import {
   selectCachedBitbucketRepository,
 } from './bitbucket-runtime-token-resolver.js';
 import {
+  BITBUCKET_API_MINIMUM_VALIDITY_MS,
   BITBUCKET_CLOUD_AGENT_MINIMUM_VALIDITY_MS,
   type BitbucketAuthorizationResult,
 } from './bitbucket-authorization-service.js';
@@ -179,7 +180,7 @@ describe('Bitbucket runtime token resolver', () => {
     });
   });
 
-  it('pins OAuth capability subjects to the current credential row', async () => {
+  it('uses the API validity threshold for OAuth capability subjects', async () => {
     const deps = dependencies();
     deps.authorizationService.getAuthorization.mockResolvedValue({ status: 'not_connected' });
     deps.oauthAuthorizationService.getAuthorization.mockResolvedValue(oauthAuthorization);
@@ -198,6 +199,10 @@ describe('Bitbucket runtime token resolver', () => {
         oauthCredentialId: oauthAuthorization.credentialId,
       },
     });
+    expect(deps.oauthAuthorizationService.getAuthorization).toHaveBeenCalledWith(
+      { userId: 'member-1', orgId: organizationId },
+      BITBUCKET_API_MINIMUM_VALIDITY_MS
+    );
   });
 
   it('omits OAuth identity from workspace access token capability subjects', async () => {

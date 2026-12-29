@@ -322,6 +322,52 @@ describe('IntegrationProviderRow action cell', () => {
     }
   );
 
+  it.each<[IntegrationScope, string | undefined]>([
+    ['personal', undefined],
+    ['organization', 'owner'],
+    ['organization', 'admin'],
+  ])(
+    'opens Slack management from the installed $scope row body while keeping Disconnect separate',
+    (scope, role) => {
+      const root = renderRow({
+        row: integrationRow({
+          provider: 'slack',
+          installed: true,
+          accountLabel: 'Acme Slack',
+          canDisconnectNatively: true,
+        }),
+        scope,
+        role,
+      });
+      const row = sharedRow(root);
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.onPress).toBeTypeOf('function');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [
+          i18n.t('common.manageOnWeb'),
+          i18n.t('agentChat.sessionFilter.platformSlack'),
+          'Connected to Acme Slack',
+        ].join(i18n.t('common.sentenceJoiner'))
+      );
+      expect(root.findAllByType('RowChevron')).toHaveLength(1);
+
+      const [disconnect] = root.findAll(node => Object.is(node.type, 'Button'));
+      if (!disconnect) {
+        throw new Error('the installed row rendered no Disconnect control');
+      }
+      expect(disconnect.props.accessibilityLabel).toBe('Slack, Disconnect');
+      expect(disconnect.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.manageOnWeb).not.toHaveBeenCalled();
+
+      press(row);
+      expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.connect).not.toHaveBeenCalled();
+    }
+  );
+
   it('keeps non-managed installed rows without a row-body press or chevron', () => {
     const managedOnWeb = renderRow({
       row: integrationRow({

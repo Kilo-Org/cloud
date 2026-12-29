@@ -532,6 +532,14 @@ describe('IntegrationsScreen', () => {
       pathname: '/(app)/bitbucket-connect',
       params: { scope: 'org-1' },
     });
+
+    // A blocked Slack row opens the app-shell integration page from its body.
+    press(rowTitled(root, 'Slack'));
+    expect(calls.handoff).toHaveBeenCalledWith({
+      page: 'integration',
+      platform: 'slack',
+      organizationId: 'org-1',
+    });
   });
 
   it('shows no shared note to an owner, who is offered every row', () => {
@@ -544,9 +552,15 @@ describe('IntegrationsScreen', () => {
     const root = mount('org-1').root;
 
     expect(findOne(root, 'RowMock').every(row => actionOf(row) != null)).toBe(true);
-    // A row that offers its control does not also open the page on press: one
-    // row, one action.
-    expect(findOne(root, 'RowMock').every(row => row.props.onPress == null)).toBe(true);
+    // An installed manager Slack row offers the app-shell page from its body
+    // while keeping Disconnect separate; Bitbucket changes only in the app.
+    const slack = rowTitled(root, 'Slack');
+    expect(slack.props.pressTarget).toBe('content');
+    expect(slack.findAllByType('RowChevron')).toHaveLength(1);
+    expect(actionOf(slack)?.props.accessibilityLabel).toBe('Slack, Disconnect');
+    const bitbucket = rowTitled(root, 'Bitbucket');
+    expect(bitbucket.props.onPress).toBeUndefined();
+    expect(bitbucket.findAllByType('RowChevron')).toHaveLength(0);
     expect(sharedNotes(root)).toEqual([]);
   });
 
@@ -696,6 +710,65 @@ describe('IntegrationsScreen', () => {
       expect(calls.disconnect).toHaveBeenCalledWith({
         provider: 'github',
         integrationId: 'gh-1',
+      });
+    }
+  );
+
+  it.each([
+    {
+      name: 'personal',
+      organizationId: undefined,
+      role: undefined,
+      handoff: { page: 'integration', platform: 'slack' },
+    },
+    {
+      name: 'organization owner',
+      organizationId: 'org-1',
+      role: 'owner',
+      handoff: { page: 'integration', platform: 'slack', organizationId: 'org-1' },
+    },
+    {
+      name: 'organization admin',
+      organizationId: 'org-1',
+      role: 'admin',
+      handoff: { page: 'integration', platform: 'slack', organizationId: 'org-1' },
+    },
+  ])(
+    'opens Slack management from the installed $name row body while keeping Disconnect separate',
+    ({ organizationId, role, handoff }) => {
+      state.role = role;
+      state.statuses.data = [
+        { platform: 'slack', installed: true, installation: { teamName: 'Acme Slack' } },
+      ];
+      const root = mount(organizationId).root;
+      const row = rowTitled(root, 'Slack');
+
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [i18n.t('common.manageOnWeb'), 'Slack', 'Connected to Acme Slack'].join(
+          i18n.t('common.sentenceJoiner')
+        )
+      );
+      expect(row.findAllByType('RowChevron')).toHaveLength(1);
+
+      press(row);
+      expect(calls.handoff).toHaveBeenCalledWith(handoff);
+      expect(calls.confirm).not.toHaveBeenCalled();
+      expect(calls.disconnect).not.toHaveBeenCalled();
+
+      const disconnect = actionOf(row);
+      expect(disconnect?.props.accessibilityLabel).toBe('Slack, Disconnect');
+      expect(disconnect?.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.handoff).toHaveBeenCalledTimes(1);
+      expect(calls.confirm).toHaveBeenCalledTimes(1);
+      const request = calls.confirm.mock.calls[0]?.[0];
+      act(() => {
+        request?.onConfirm();
+      });
+      expect(calls.disconnect).toHaveBeenCalledWith({
+        provider: 'slack',
+        integrationId: null,
       });
     }
   );

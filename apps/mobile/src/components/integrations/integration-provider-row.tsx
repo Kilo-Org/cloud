@@ -214,11 +214,11 @@ export function IntegrationProviderRow({
     };
   }
 
-  // An installed GitHub App row whose one connection the app can remove also
+  // An installed GitHub or Slack row whose connection the app can remove also
   // opens the provider's management page: the row body is the press, while the
   // trailing cell keeps the native Disconnect as its own control.
-  const managesGitHubInShell =
-    row.provider === 'github' &&
+  const managesInShell =
+    (row.provider === 'github' || row.provider === 'slack') &&
     row.installed &&
     !row.actionPending &&
     !row.webManaged &&
@@ -244,7 +244,7 @@ export function IntegrationProviderRow({
       title={label}
       subtitle={subtitle}
       subtitleNumberOfLines={1}
-      titleBadge={managesGitHubInShell ? <RowChevron /> : undefined}
+      titleBadge={managesInShell ? <RowChevron /> : undefined}
       trailing={action === undefined ? undefined : renderRowTrailing(action)}
       // The cell must reach the platform target in a stacked row, so a stacked
       // frame must host it there: an outline cell reaches it through its
@@ -253,9 +253,9 @@ export function IntegrationProviderRow({
       trailingIsTarget={
         action?.kind === 'action' || (action?.kind === 'node' && action.target === true)
       }
-      pressTarget={managesGitHubInShell ? 'content' : undefined}
-      contentAccessibilityLabel={managesGitHubInShell ? manageRowName : undefined}
-      onPress={opensProviderPage || managesGitHubInShell ? onOpenOnWeb : undefined}
+      pressTarget={managesInShell ? 'content' : undefined}
+      contentAccessibilityLabel={managesInShell ? manageRowName : undefined}
+      onPress={opensProviderPage || managesInShell ? onOpenOnWeb : undefined}
       accessibilityLabel={opensProviderPage ? blockedRowName : undefined}
     />
   );

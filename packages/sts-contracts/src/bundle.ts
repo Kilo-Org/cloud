@@ -124,6 +124,11 @@ export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
 export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
+/** HTTP status for a caller-denied reason: 401 when identity was rejected, 403 otherwise. */
+export function callerDeniedHttpStatus(reason: string): 401 | 403 {
+  return reason === 'identity_rejected' ? 401 : 403;
+}
+
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [
   'manager_unreachable_no_copy',
@@ -186,7 +191,7 @@ export function bundleResultHttpStatus(result: BundleResult): 200 | 304 | 401 | 
     case 'not_modified':
       return 304;
     case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
+      return callerDeniedHttpStatus(result.reason);
     case 'unavailable':
       return 503;
   }

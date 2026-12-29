@@ -8,8 +8,22 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it, vi } from 'vitest';
 import { readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import type * as UpstreamModule from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+
+const redactSensitiveSpy = vi.hoisted(() => vi.fn<(text: string) => void>());
+
+vi.mock('../../src/upstream', async () => {
+  const actual = await vi.importActual<typeof UpstreamModule>('../../src/upstream');
+  return {
+    ...actual,
+    redactSensitive(text: string) {
+      redactSensitiveSpy(text);
+      return actual.redactSensitive(text);
+    },
+  };
+});
 
 const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_POSTHOG_READ_TOKEN';
@@ -808,5 +822,111 @@ describe('PostHog internal read proxy', () => {
     expect(flagResult.status).toBe(200);
     expect(flagResult.text).not.toContain(fakeKey);
     expect(flagResult.body).toMatchObject({ flag: { name: 'token [secret]' } });
+  });
+
+  it('memoizes repeated metadata strings across flags within a list request', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'shared metadata owner@example.com';
+    const flag = (id: number) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: null,
+      tags: [shared, shared],
+      evaluation_contexts: [shared],
+      filters: {
+        groups: [{ rollout_percentage: 50, properties: [], variant: shared }],
+        payloads: { [shared]: 'value' },
+        multivariate: { variants: [{ key: shared, rollout_percentage: 50 }] },
+      },
+    });
+    const fetchUpstream = stubFetch(
+      Response.json({ count: 3, results: [flag(1), flag(2), flag(3)] })
+    );
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsList, {});
+    expect(result.status).toBe(200);
+    const expected = 'shared metadata [email]';
+    expect(result.body).toMatchObject({
+      flags: Array.from({ length: 3 }, () => ({
+        tags: [expected, expected],
+        evaluationContexts: [expected],
+        payloadKeys: [expected],
+        groups: [{ variant: expected }],
+        multivariateVariants: [{ key: expected }],
+      })),
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
+  });
+
+  it('reuses one metadata memo across search scan pages without caching across requests', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'shared context owner@example.com';
+    const flag = (id: number, matches: boolean) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name: matches ? `match ${id}` : `other ${id}`,
+      tags: [shared],
+      evaluation_contexts: [shared],
+      filters: {
+        groups: [],
+        payloads: { [shared]: 'value' },
+        multivariate: { variants: [] },
+      },
+    });
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset') ?? '0');
+      return offset === 0
+        ? Response.json({ count: 2, results: [flag(1, true)] })
+        : Response.json({ count: 2, results: [flag(2, true)] });
+    });
+    const proxy = await setup(fetchUpstream);
+    const first = await proxy.post(PATHS.posthogFlagsList, { search: 'match' });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({
+      count: 2,
+      flags: [{ id: 1 }, { id: 2 }],
+    });
+    expect(fetchUpstream).toHaveBeenCalledTimes(2);
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
+
+    const second = await proxy.post(PATHS.posthogFlagsList, { search: 'match' });
+    expect(second.status).toBe(200);
+    expect(second.body).toMatchObject({ count: 2 });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(2);
+  });
+
+  it('memoizes repeated metadata strings within a single flag request', async () => {
+    redactSensitiveSpy.mockClear();
+    const shared = 'repeated flag metadata owner@example.com';
+    const fetchUpstream = stubFetch(
+      Response.json({
+        ...RAW_FLAG,
+        id: 50,
+        key: 'shared-metadata',
+        name: shared,
+        tags: [shared],
+        evaluation_contexts: [shared],
+        filters: {
+          groups: [{ rollout_percentage: 100, properties: [], variant: shared }],
+          payloads: { [shared]: 'value' },
+          multivariate: { variants: [{ key: shared, rollout_percentage: 100 }] },
+        },
+      })
+    );
+    const result = await (await setup(fetchUpstream)).post(PATHS.posthogFlagsGet, { flagId: 50 });
+    expect(result.status).toBe(200);
+    const expected = 'repeated flag metadata [email]';
+    expect(result.body).toMatchObject({
+      flag: {
+        name: expected,
+        tags: [expected],
+        evaluationContexts: [expected],
+        payloadKeys: [expected],
+        groups: [{ variant: expected }],
+        multivariateVariants: [{ key: expected }],
+      },
+    });
+    expect(redactSensitiveSpy.mock.calls.filter(([text]) => text === shared)).toHaveLength(1);
   });
 });

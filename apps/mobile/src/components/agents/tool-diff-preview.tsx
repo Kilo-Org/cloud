@@ -63,15 +63,17 @@ export function ToolDiffPreview({ model, partId }: Readonly<ToolDiffPreviewProps
   }, [partId, mountedRows, totalRows, hasMoreRows]);
 
   return (
-    <View className="gap-0" style={TOOL_DIFF_DIRECTION}>
-      {visibleLines.map((line, index) => (
-        <DiffLine
-          key={`${partId}:${index}`}
-          keyId={`${partId}:${index}`}
-          line={line}
-          language={model.language}
-        />
-      ))}
+    <View className="gap-0">
+      <View style={TOOL_DIFF_DIRECTION}>
+        {visibleLines.map((line, index) => (
+          <DiffLine
+            key={`${partId}:${index}`}
+            keyId={`${partId}:${index}`}
+            line={line}
+            language={model.language}
+          />
+        ))}
+      </View>
       {model.truncated && !hasMoreRows ? (
         <Text
           accessibilityLabel={t('common.contentTruncated')}

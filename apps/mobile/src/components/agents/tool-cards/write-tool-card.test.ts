@@ -426,8 +426,8 @@ describe('WriteToolCardBody — file diagnostics', () => {
 
     const lines = findDiagnosticLines(root);
     expect(lines.map(line => textContent(line))).toEqual([
-      'Error [2:3] \u2066first error\u2069',
-      'Error \u2066second error\u2069',
+      'Error [2:3] \u2068first error\u2069',
+      'Error \u2068second error\u2069',
     ]);
   });
 
@@ -451,20 +451,30 @@ describe('WriteToolCardBody — file diagnostics', () => {
 
     const lines = findDiagnosticLines(root);
     expect(lines).toHaveLength(3);
-    expect(textContent(lines[0])).toBe(`Error \u2066${'x'.repeat(400)}…\u2069`);
+    expect(textContent(lines[0])).toBe(`Error \u2068${'x'.repeat(400)}…\u2069`);
     expect(lines.map(line => textContent(line)).join(' ')).not.toContain('fourth');
   });
 
   it('ignores diagnostics inherited from Object.prototype', () => {
-    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
-    const root = WriteToolCardBody({
-      part: makeWritePart({
-        filePath: 'toString',
-        metadata: { filediff: { file: 'toString' }, diagnostics: {} },
-      }),
-    }) as unknown as React.ReactElement;
+    const filePath = 'inherited-diagnostics';
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe lookup on a plain object
+    Object.defineProperty(Object.prototype, filePath, {
+      configurable: true,
+      value: [{ severity: 1, message: 'inherited' }],
+    });
+    try {
+      // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+      const root = WriteToolCardBody({
+        part: makeWritePart({
+          filePath,
+          metadata: { filediff: { file: filePath }, diagnostics: {} },
+        }),
+      }) as unknown as React.ReactElement;
 
-    expect(findDiagnosticLines(root)).toHaveLength(0);
+      expect(findDiagnosticLines(root)).toHaveLength(0);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, filePath);
+    }
   });
 });
 

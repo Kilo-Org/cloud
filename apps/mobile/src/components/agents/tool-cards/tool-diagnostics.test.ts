@@ -160,6 +160,12 @@ describe('readToolDiagnostics', () => {
     expect(readToolDiagnostics(42, filePath)).toEqual([]);
     expect(readToolDiagnostics(new Date(), filePath)).toEqual([]);
     expect(readToolDiagnostics(new Map(), filePath)).toEqual([]);
+    expect(
+      readToolDiagnostics(
+        Object.assign(new Map(), { [filePath]: [{ severity: 1, message: 'not plain' }] }),
+        filePath
+      )
+    ).toEqual([]);
     expect(readToolDiagnostics(own, filePath)).toEqual([{ severity: 1, message: 'ok' }]);
 
     const nullPrototype = Object.assign(Object.create(null) as Record<string, unknown>, own);
@@ -170,6 +176,18 @@ describe('readToolDiagnostics', () => {
     expect(readToolDiagnostics({}, 'toString')).toEqual([]);
     expect(readToolDiagnostics({}, 'constructor')).toEqual([]);
     expect(readToolDiagnostics({ toString: [] }, 'toString')).toEqual([]);
+
+    const filePath = 'inherited-diagnostics';
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe lookup on a plain object
+    Object.defineProperty(Object.prototype, filePath, {
+      configurable: true,
+      value: [{ severity: 1, message: 'inherited' }],
+    });
+    try {
+      expect(readToolDiagnostics({}, filePath)).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, filePath);
+    }
   });
 
   it('resolves the exact path first and falls back to a normalized path', () => {
@@ -278,14 +296,15 @@ describe('ToolDiagnostics', () => {
     if (!view) {
       throw new Error('view not found');
     }
+    expect((view.props as { accessible?: boolean }).accessible).toBe(true);
     expect((view.props as { accessibilityLabel?: string }).accessibilityLabel).toBe(
-      'File diagnostics'
+      'File diagnostics\nError [2:3] first\nError second'
     );
 
     const lines = findDiagnosticLines(root);
     expect(lines.map(line => textContent(line))).toEqual([
-      'Error [2:3] \u2066first\u2069',
-      'Error \u2066second\u2069',
+      'Error [2:3] \u2068first\u2069',
+      'Error \u2068second\u2069',
     ]);
     const labels = findAll(
       root,
@@ -308,12 +327,18 @@ describe('ToolDiagnostics', () => {
           'text-xs font-medium text-muted-foreground'
     );
     expect(messages.map(message => textContent(message))).toEqual([
-      '\u2066first\u2069',
-      '\u2066second\u2069',
+      '\u2068first\u2069',
+      '\u2068second\u2069',
     ]);
     expect(
+      ranges.every(
+        range => (range.props as { style?: { direction?: string } }).style?.direction === 'ltr'
+      )
+    ).toBe(true);
+    expect(
       messages.every(
-        message => (message.props as { style?: { direction?: string } }).style?.direction === 'ltr'
+        message =>
+          (message.props as { style?: { direction?: string } }).style?.direction === undefined
       )
     ).toBe(true);
   });

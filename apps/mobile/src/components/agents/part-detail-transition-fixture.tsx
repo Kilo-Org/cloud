@@ -380,12 +380,21 @@ export function PartDetailTransitionFixture({
   if (media !== undefined) {
     shownMessages = mediaMessages;
   }
-  if (initialPartId === EDIT_DIAGNOSTICS_PART) {
+  const isDiagnosticsRequest =
+    initialPartId === EDIT_DIAGNOSTICS_PART || initialPartId === WRITE_DIAGNOSTICS_PART;
+  const diagnosticsPartId =
+    media === undefined && !running && isDiagnosticsRequest ? initialPartId : undefined;
+  if (diagnosticsPartId === EDIT_DIAGNOSTICS_PART) {
     shownMessages = editDiagnosticsMessages;
-  } else if (initialPartId === WRITE_DIAGNOSTICS_PART) {
+  } else if (diagnosticsPartId === WRITE_DIAGNOSTICS_PART) {
     shownMessages = writeDiagnosticsMessages;
   }
-  const openedPartId = media !== undefined ? MEDIA_PART : initialPartId;
+  let openedPartId = initialPartId;
+  if (media !== undefined) {
+    openedPartId = MEDIA_PART;
+  } else if (isDiagnosticsRequest) {
+    openedPartId = diagnosticsPartId;
+  }
   // The media variants exist to show the sheet's attachment surface. The
   // transcript and composer behind it belong to the chat fixture and are not
   // part of what those states measure, so they stay out of this variant.

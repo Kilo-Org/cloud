@@ -1,7 +1,16 @@
 /** Skills tab for the profile editor. */
 'use client';
 
-import { memo, useCallback, useId, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import {
+  memo,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+} from 'react';
 import { toast } from 'sonner';
 import { Loader2, Plus, Sparkles, Upload, FileText, X, Pencil, ExternalLink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -12,6 +21,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
 import { parseSkillsShSource } from '@kilocode/cloud-agent-profile/skills-sh';
 import { useProfileMutations, type ProfileSkill } from '@/hooks/useCloudAgentProfiles';
+import { useRawTRPCClient } from '@/lib/trpc/utils';
 import { cn } from '@/lib/utils';
 import { SKILL_NAME_PATTERN } from '@kilocode/app-shared/agent-profile';
 import { extractSkillZip, MAX_COMPANION_FILES, parseSkillFrontmatter } from './skill-archive';
@@ -21,6 +31,7 @@ const SKILLS_SH_EXAMPLE = 'anthropics/skills@frontend-design';
 const SKILLS_SH_SOURCE_ERROR =
   'Enter a skills.sh reference such as owner/repo@skill or https://skills.sh/owner/repo/skill.';
 const SKILLS_SH_SUBMIT_ERROR = 'Could not add skill. Check the skills.sh reference and try again.';
+const SKILL_IMPORT_CONCURRENCY = 4;
 
 type Props = {
   profileId: string;
@@ -29,15 +40,49 @@ type Props = {
   readOnly?: boolean;
 };
 
+type SkillImportTask = {
+  run: () => Promise<boolean>;
+  onSettled: (success: boolean) => void;
+};
+
 export function SkillsTab({ profileId, organizationId, skills, readOnly = false }: Props) {
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [dragDepth, setDragDepth] = useState(0);
   const [importing, setImporting] = useState(false);
-  const { createCustomSkill, deleteSkill, setSkillEnabled } = useProfileMutations({
+  const trpcClient = useRawTRPCClient();
+  const { deleteSkill, setSkillEnabled, invalidateProfile } = useProfileMutations({
     organizationId,
   });
+  const importQueueRef = useRef<SkillImportTask[]>([]);
+  const activeImportCountRef = useRef(0);
+  const pendingDropCountRef = useRef(0);
+  const nameGateRef = useRef<Promise<void>>(Promise.resolve());
+  const takenNamesRef = useRef(new Map<string, Set<string>>());
   const isDragging = dragDepth > 0;
+
+  const pumpImportQueue = () => {
+    while (
+      activeImportCountRef.current < SKILL_IMPORT_CONCURRENCY &&
+      importQueueRef.current.length > 0
+    ) {
+      const task = importQueueRef.current.shift();
+      if (!task) break;
+      activeImportCountRef.current += 1;
+      void (async () => {
+        let success = false;
+        try {
+          success = await task.run();
+        } catch (error) {
+          console.error('Skill import failed:', error);
+        } finally {
+          activeImportCountRef.current -= 1;
+          task.onSettled(success);
+          pumpImportQueue();
+        }
+      })();
+    }
+  };
   const handleEdit = useCallback((skillId: string) => {
     setEditingId(skillId);
     setIsAdding(false);
@@ -58,38 +103,117 @@ export function SkillsTab({ profileId, organizationId, skills, readOnly = false 
     }
 
     setImporting(true);
-    const existingNames = new Set(skills.map(s => s.name));
+    pendingDropCountRef.current += 1;
+
+    const dropProfileId = profileId;
+    const dropOrganizationId = organizationId;
+    const dropIsAdding = isAdding;
+    const dropTrpcClient = trpcClient;
+    const dropInvalidateProfile = invalidateProfile;
+
+    const takenNamesKey = `${dropProfileId}\u0000${dropOrganizationId ?? ''}`;
+    let takenNames = takenNamesRef.current.get(takenNamesKey);
+    if (!takenNames) {
+      takenNames = new Set<string>();
+      takenNamesRef.current.set(takenNamesKey, takenNames);
+    }
+    for (const skill of skills) takenNames.add(skill.name);
+
     let succeeded = 0;
+    let remainingFiles = dropped.length;
+    let resolveFilesSettled!: () => void;
+    const filesSettled = new Promise<void>(resolve => {
+      resolveFilesSettled = resolve;
+    });
+
+    for (const file of dropped) {
+      const previousGate = nameGateRef.current;
+      let releaseGate!: () => void;
+      const gate = new Promise<void>(resolve => {
+        releaseGate = resolve;
+      });
+      nameGateRef.current = gate;
+      const taskGate = previousGate;
+      const taskReleaseGate = releaseGate;
+      const dropTakenNames = takenNames;
+
+      const task: SkillImportTask = {
+        onSettled: success => {
+          if (success) succeeded += 1;
+          remainingFiles -= 1;
+          if (remainingFiles === 0) resolveFilesSettled();
+        },
+        run: async () => {
+          let gateReleased = false;
+          const releaseOnce = () => {
+            if (gateReleased) return;
+            gateReleased = true;
+            taskReleaseGate();
+          };
+          try {
+            let extracted: Awaited<ReturnType<typeof extractSkillZip>> | null = null;
+            let decodeFailed = false;
+            let decodeError: unknown;
+            try {
+              extracted = await extractSkillZip(file);
+            } catch (error) {
+              decodeFailed = true;
+              decodeError = error;
+            }
+            await taskGate;
+            if (decodeFailed || !extracted) {
+              toast.error(
+                `${file.name}: ${decodeError instanceof Error ? decodeError.message : 'failed to import'}`
+              );
+              return false;
+            }
+            const baseSlug =
+              slugifySkillName(extracted.frontmatterName) ||
+              slugifySkillName(file.name.replace(/\.zip$/i, '')) ||
+              'skill';
+            const name = uniqueSkillName(baseSlug, dropTakenNames);
+            dropTakenNames.add(name);
+            releaseOnce();
+            try {
+              await dropTrpcClient.agentProfiles.createCustomSkill.mutate({
+                profileId: dropProfileId,
+                organizationId: dropOrganizationId,
+                name,
+                description: extracted.frontmatterDescription,
+                rawMarkdown: extracted.rawMarkdown,
+                files: extracted.fileCount > 0 ? extracted.files : undefined,
+              });
+              toast.success(`Skill "${name}" added`);
+              return true;
+            } catch (error) {
+              toast.error(
+                `${file.name}: ${error instanceof Error ? error.message : 'failed to import'}`
+              );
+              return false;
+            }
+          } finally {
+            releaseOnce();
+          }
+        },
+      };
+      importQueueRef.current.push(task);
+    }
+    pumpImportQueue();
+
     try {
-      for (const file of dropped) {
+      await filesSettled;
+      if (succeeded > 0) {
         try {
-          const extracted = await extractSkillZip(file);
-          const baseSlug =
-            slugifySkillName(extracted.frontmatterName) ||
-            slugifySkillName(file.name.replace(/\.zip$/i, '')) ||
-            'skill';
-          const name = uniqueSkillName(baseSlug, existingNames);
-          existingNames.add(name);
-          await createCustomSkill.mutateAsync({
-            profileId,
-            organizationId,
-            name,
-            description: extracted.frontmatterDescription,
-            rawMarkdown: extracted.rawMarkdown,
-            files: extracted.fileCount > 0 ? extracted.files : undefined,
-          });
-          toast.success(`Skill "${name}" added`);
-          succeeded += 1;
+          await dropInvalidateProfile(dropProfileId, ['skills']);
         } catch (error) {
-          toast.error(
-            `${file.name}: ${error instanceof Error ? error.message : 'failed to import'}`
-          );
+          console.error('Failed to refresh profile after skill import:', error);
         }
+        if (dropIsAdding) setIsAdding(false);
       }
     } finally {
-      setImporting(false);
+      pendingDropCountRef.current -= 1;
+      if (pendingDropCountRef.current === 0) setImporting(false);
     }
-    if (succeeded > 0 && isAdding) setIsAdding(false);
   };
 
   return (

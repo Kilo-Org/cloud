@@ -132,7 +132,7 @@ fix. State both effects in the change's verification.
 Keep test suites lean and high-signal so CI stays fast and maintainable:
 
 - Prefer deleting or consolidating redundant tests, or enforcing invariants through TypeScript types, Oxlint rules, or PostgreSQL constraints, over adding new test files.
-- Do not add per-migration copy-pasted index-migration tests (`packages/db/src/concurrent-index-migrations.test.ts` covers every concurrent migration globally), literal locale copy-pinning tests (`tools/i18n/check-catalogs.mjs` and `check-plurals.mjs` enforce catalog invariants), dependency version-pin tests (`pnpm --frozen-lockfile` and `catalog:` enforce pinned versions), or pure `readFileSync` source-grep tests (add an Oxlint rule instead).
+- Do not add per-migration copy-pasted index-migration tests for `packages/db` migrations (`packages/db/src/concurrent-index-migrations.test.ts` covers every concurrent migration there), literal locale copy-pinning tests (`tools/i18n/check-catalogs.mjs` and `check-plurals.mjs` enforce catalog invariants), dependency version-pin tests (`pnpm --frozen-lockfile` and `catalog:` enforce pinned versions), or pure `readFileSync` source-grep tests (add an Oxlint rule instead).
 - Assert consumer-visible behavior at real boundaries. Never write empty tests, tautological assertions, or mock call-argument echoes.
 
 ## Kilobot Review Remarks

@@ -1,6 +1,7 @@
 declare const it: ((name: string, fn?: () => void) => void) & {
   skip(name: string, fn?: () => void): void;
   todo(name: string): void;
+  fixme(name: string, fn?: () => void): void;
 };
 declare function expect(value: unknown): {
   toBe(expected: unknown): void;
@@ -21,3 +22,4 @@ it('asserts real computed output', () => {
 
 it.skip('skipped placeholder is allowed', () => {});
 it.todo('todo placeholder is allowed');
+it.fixme('fixme placeholder is allowed', () => {});

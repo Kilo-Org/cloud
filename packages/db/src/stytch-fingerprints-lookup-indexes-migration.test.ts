@@ -178,3 +178,90 @@ describe('stytch_fingerprints lookup index migration', () => {
     }
   });
 });
+
+describe('stytch_fingerprints visitor/user covering index migration', () => {
+  const VISITOR_USER_TAG = '0614_stytch_fingerprints_visitor_user_index';
+  const VISITOR_USER_INDEX = 'idx_stytch_fingerprints_visitor_fingerprint_kilo_user_id';
+  const VISITOR_USER_PREVIOUS_TAG = '0613_cli_sessions_user_ordering_indexes';
+
+  it('declares a concurrent covering btree index on visitor_fingerprint and kilo_user_id', () => {
+    const indexes = declaredIndexDefinitions(schema.stytch_fingerprints);
+    expect(indexes.get(VISITOR_USER_INDEX)).toEqual({
+      columns: ['visitor_fingerprint', 'kilo_user_id'],
+      unique: false,
+      concurrently: true,
+      method: 'btree',
+      where: null,
+    });
+    expect(indexes.get('idx_visitor_fingerprint')).toEqual({
+      columns: ['visitor_fingerprint'],
+      unique: false,
+      concurrently: false,
+      method: 'btree',
+      where: null,
+    });
+  });
+
+  it('links the snapshot and journal entry to the prevId chain', () => {
+    const journal = readMigrationJournal();
+    const entry = journal.entries.find(candidate => candidate.tag === VISITOR_USER_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    expect(entry.idx).toBe(614);
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(previous.tag).toBe(VISITOR_USER_PREVIOUS_TAG);
+    expect(entry.when).toBeGreaterThan(previous.when);
+    for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+      expect(entry.when).toBeGreaterThan(earlier.when);
+    }
+
+    const previousSnapshot = readSnapshot<unknown>(previous.idx);
+    expect(
+      previousSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[VISITOR_USER_INDEX]
+    ).toBeUndefined();
+    const currentSnapshot = readSnapshot<{
+      name: string;
+      columns: { expression: string; isExpression: boolean; asc: boolean; nulls: string }[];
+      isUnique: boolean;
+      concurrently: boolean;
+      method: string;
+      with: Record<string, unknown>;
+    }>(entry.idx);
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    expect(currentSnapshot.tables[`public.${TABLE_NAME}`]?.indexes[VISITOR_USER_INDEX]).toEqual({
+      name: VISITOR_USER_INDEX,
+      columns: [
+        { expression: 'visitor_fingerprint', isExpression: false, asc: true, nulls: 'last' },
+        { expression: 'kilo_user_id', isExpression: false, asc: true, nulls: 'last' },
+      ],
+      isUnique: false,
+      concurrently: true,
+      method: 'btree',
+      with: {},
+    });
+  });
+
+  it('has no pending schema diff against the latest migration snapshot', async () => {
+    const journal = readMigrationJournal();
+    expect(journal.entries.some(entry => entry.tag === VISITOR_USER_TAG)).toBe(true);
+    expect(await getPendingSchemaDiff(journal)).toEqual([]);
+  });
+
+  it('uses the retry-safe concurrent index build sequence', () => {
+    const sql = readMigrationSql(VISITOR_USER_TAG);
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${VISITOR_USER_INDEX}";`,
+      `CREATE INDEX CONCURRENTLY "${VISITOR_USER_INDEX}" ON "${TABLE_NAME}" USING btree ("visitor_fingerprint","kilo_user_id");`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+    expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
+    expect(sql).not.toMatch(/ALTER TABLE\b/);
+  });
+});

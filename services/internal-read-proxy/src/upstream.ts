@@ -1217,6 +1217,10 @@ function redactKeyValueEquals(text: string): string {
       KEY_VALUE_EQUALS_RE.lastIndex = valueStart;
       continue;
     }
+    if (isStandaloneTokenAt(text, STANDALONE_PLACEHOLDER_RE, valueStart)) {
+      KEY_VALUE_EQUALS_RE.lastIndex = valueStart;
+      continue;
+    }
 
     let valueEnd = valueStart;
     let openedQuote = false;

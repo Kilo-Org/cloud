@@ -5682,6 +5682,10 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .concurrently()
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`
@@ -15305,8 +15309,8 @@ export const bouncer_credit_event_outbox = pgTable(
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`)
       .concurrently(),
-    // Claiming due pending rows orders by the coalesced due time before
-    // creation order, without reading terminal or in-flight rows.
+    // Filters due pending rows by the coalesced due time without reading
+    // terminal or in-flight rows; the claim query then sorts the matched rows.
     index('IDX_bouncer_credit_event_outbox_pending_due')
       .on(
         sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,

@@ -18,6 +18,7 @@ import {
   JOB_EXCLUSIONS,
   MOBILE_IDENTITIES,
   MOBILE_JOB_EXCLUSIONS,
+  MOBILE_SHARDS,
   SPECIAL_SUITES,
   duplicateOwnershipProblems,
   expandWorkspaceRows,
@@ -153,11 +154,12 @@ test('full inventory covers every family with the real base preserved', () => {
   );
 });
 
-test('full verdict rejects a mobile run that omits shard six', () => {
+test('full verdict rejects a mobile run that omits the last shard', () => {
+  const last = `mobile-test-${MOBILE_SHARDS.length}/${MOBILE_SHARDS.length}`;
   const inventory = fullInventory({ workspaceRows: fakeRows });
-  inventory.families.mobile = inventory.families.mobile.filter(id => id !== 'mobile-test-6/6');
-  assert.ok(inventory.families.mobile.includes('mobile-test-1/6'));
-  assert.ok(missingObligations(inventory).includes('mobile:mobile-test-6/6'));
+  inventory.families.mobile = inventory.families.mobile.filter(id => id !== last);
+  assert.ok(inventory.families.mobile.includes(`mobile-test-1/${MOBILE_SHARDS.length}`));
+  assert.ok(missingObligations(inventory).includes(`mobile:${last}`));
 });
 
 test('extension units have one owner in the full inventory', () => {
@@ -419,7 +421,7 @@ test('format record carries family counts', () => {
   assert.equal(record.counts.web, 36);
   assert.equal(record.counts['cloud-agent'], 69);
   assert.equal(record.counts.db, 4);
-  assert.equal(record.counts.mobile, 13);
+  assert.equal(record.counts.mobile, 15);
   assert.equal(record.counts.extension, 6);
 });
 
@@ -455,20 +457,24 @@ test('mobile extension coverage rejects an unmapped job', () => {
 });
 
 test('mobile extension coverage rejects a missing mobile shard', () => {
+  const last = MOBILE_SHARDS.at(-1);
   const inputs = mobileExtensionInputs();
-  inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== 6);
+  inputs.mobileShards = inputs.mobileShards.filter(shard => shard !== last);
   assert.ok(
-    mobileExtensionCoverageProblems(inputs).some(problem => problem.includes('mobile shard 6'))
+    mobileExtensionCoverageProblems(inputs).some(problem =>
+      problem.includes(`mobile shard ${last}`)
+    )
   );
 });
 
 test('mobile extension coverage rejects a shard denominator that differs from the matrix', () => {
   const inputs = mobileExtensionInputs();
+  const denominator = MOBILE_SHARDS.length;
   inputs.mobileTestRuns = inputs.mobileTestRuns.map(run =>
-    run.replace('--shard="$SHARD/6"', '--shard="$SHARD/7"')
+    run.replace(`--shard="$SHARD/${denominator}"`, `--shard="$SHARD/${denominator + 1}"`)
   );
   assert.ok(
-    inputs.mobileTestRuns.some(run => run.includes('--shard="$SHARD/7"')),
+    inputs.mobileTestRuns.some(run => run.includes(`--shard="$SHARD/${denominator + 1}"`)),
     'the fixture must carry the mutated denominator'
   );
   assert.ok(

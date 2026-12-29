@@ -624,16 +624,13 @@ function mobileRows({ mobile, full }) {
   const add = id =>
     rows.push(makeRow('mobile', `mobile/${id}`, full ? 'broad-fallback' : 'dependent'));
   if (!selected && !mobile.forceFull && !mobile.catalogs) return rows;
-  const typesChanged = mobile.typesChanged !== false;
   if (selected) {
-    add('prepare-harness-sdk');
-    add('prepare-trpc');
-    if (!mobile.lintOnly && (!mobile.trpcOnly || typesChanged)) add('mobile-typecheck');
-    if (!mobile.trpcOnly || typesChanged) add('mobile-lint');
+    if (!mobile.lintOnly) add('mobile-typecheck');
+    add('mobile-lint');
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const shard of [1, 2, 3, 4, 5, 6]) add(`mobile-test-${shard}/6`);
+      for (const shard of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) add(`mobile-test-${shard}/10`);
     }
   }
   if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
@@ -646,8 +643,9 @@ function extensionRows({ extension, full }) {
   const add = id =>
     rows.push(makeRow('extension', `extension/${id}`, full ? 'broad-fallback' : 'dependent'));
   // verify (with its build-firefox step) gates on `extension`; the Chrome
-  // shards gate on `extension_e2e` independently. extension-ci.yml runs on
-  // merge_group too, so no event narrows either gate.
+  // shards gate on `extension_e2e` independently. `extension_e2e` names only
+  // real Chrome bundle inputs (never web or tRPC-only sources), so the same
+  // gate applies on merge_group.
   if (extension.extension === true || extension.forceFull) {
     add('build-firefox');
     add('verify');

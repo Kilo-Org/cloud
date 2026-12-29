@@ -11,7 +11,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0639_bouncer_credit_event_outbox_pending_due_index';
+const MIGRATION_TAG = '0640_bouncer_credit_event_outbox_pending_due_index';
 const INDEX_NAME = 'IDX_bouncer_credit_event_outbox_pending_due';
 const TABLE_NAME = 'bouncer_credit_event_outbox';
 
@@ -96,16 +96,16 @@ describe('bouncer_credit_event_outbox pending-due index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(639);
+    expect(entry.idx).toBe(640);
     for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
 
     const previousSnapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0638_snapshot.json'), 'utf8')
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0639_snapshot.json'), 'utf8')
     ) as { id: string };
     const currentSnapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0639_snapshot.json'), 'utf8')
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0640_snapshot.json'), 'utf8')
     ) as {
       id: string;
       prevId: string;
@@ -135,7 +135,7 @@ describe('bouncer_credit_event_outbox pending-due index', () => {
   it('has no pending schema diff against the latest migration snapshot', async () => {
     const migrationsDir = path.join(__dirname, 'migrations');
     const currentSnapshot = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '0639_snapshot.json'), 'utf8')
+      fs.readFileSync(path.join(migrationsDir, 'meta', '0640_snapshot.json'), 'utf8')
     ) as { id: string };
     // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- drizzle-kit API types
     const currentSchema = generateDrizzleJson(schema, currentSnapshot.id);

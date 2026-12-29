@@ -1,6 +1,9 @@
+import { redactCredentials } from '../upstream';
+
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 export const OVERSIZED_STRING_PLACEHOLDER = '[truncated]';
+export const MAX_RAW_STRING_CHARS = 4_096;
 
 export function truncate(value: string, maxChars: number): string {
   return value.trim().slice(0, maxChars);
@@ -15,6 +18,10 @@ export function normalizeRepositoryFile(
     return OVERSIZED_STRING_PLACEHOLDER;
   }
   let path = raw.trim().replaceAll('\\', '/');
+  // Credential syntax that can span path separators (URL userinfo, DSNs, delimited key/value
+  // forms) must be scrubbed before scheme, repository-prefix, or segment handling splits it.
+  // Use credential-only redaction here so the email matcher cannot scan across path separators.
+  if (path.includes('://') || /[=:'"\s]/.test(path)) path = redactCredentials(path);
   path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
   if (options.stripQueryAndHash) {
     const query = path.indexOf('?');

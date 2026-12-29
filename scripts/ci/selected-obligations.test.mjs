@@ -455,9 +455,10 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'mobile types_changed is the prepare-trpc job output, supplied per case',
+    rule: 'mobile types_changed is the mobile-typecheck job declaration probe output',
     check: () => {
-      assert.ok(MOB_TEXT.includes('needs.prepare-trpc.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('needs.mobile-typecheck.outputs.types_changed'));
+      assert.ok(MOB_TEXT.includes('types_changed: ${{ steps.trpc.outputs.types_changed }}'));
     },
   },
   {
@@ -471,10 +472,19 @@ const REVIEWED_RULES = [
     },
   },
   {
-    rule: 'extension output includes the workspaces clause; extension_e2e includes the runtime clause',
+    rule: 'extension outputs fail an unresolved merge group base closed; workspaces stays gone',
     check: () => {
+      for (const key of ['extension', 'extension_e2e']) {
+        assert.ok(
+          EXT_OUTPUT_EXPRS[key].includes(
+            "(github.event_name == 'merge_group' && steps.base.outputs.base_sha == '')"
+          ),
+          `${key} must fail closed on an unresolved merge group base`
+        );
+      }
       assert.ok(
-        EXT_OUTPUT_EXPRS.extension.includes("steps.workspaces.outputs.extension == 'true'")
+        !EXT_OUTPUT_EXPRS.extension.includes('workspaces'),
+        'the workspace-granular detector must not select the extension job'
       );
       assert.ok(
         EXT_OUTPUT_EXPRS.extension_e2e.includes(
@@ -589,8 +599,6 @@ test('every companion workflow job is covered by the oracle or explicitly exclud
     {
       text: MOB_TEXT,
       covered: new Set([
-        'prepare-harness-sdk',
-        'prepare-trpc',
         'mobile-typecheck',
         'mobile-lint',
         'i18n-leftover',
@@ -1103,24 +1111,11 @@ function runCase(fixture, scratchDir, caseDef) {
     });
     runtimeOutStr = runtimeOut.runtime ?? '';
   }
-  let workspacesExtOut = '';
-  if (!opts.full && !extStepsSkipped) {
-    const extWorkspaceRows = JSON.parse(
-      runInRepo(['bash', 'scripts/changed-workspaces.sh'], {
-        AFFECTED: affectedJson,
-        BASE_SHA: effectiveBase,
-        GITHUB_EVENT_NAME: event,
-        GITHUB_EVENT_PATH: eventPath,
-      })
-    );
-    workspacesExtOut = String(extWorkspaceRows.some(row => row.dir === 'apps/extension'));
-  }
   const extOutputCtx = {
     inputs: { force_full: opts.full },
     github: { event_name: event },
     steps: {
       filter: { outputs: { extension: filterExtensionOut, extension_e2e: filterE2eOut } },
-      workspaces: { outputs: { extension: workspacesExtOut } },
       cloud_agent_sdk_runtime: { outputs: { runtime: runtimeOutStr } },
       base: { outputs: { base_sha: extStepsSkipped || opts.full ? '' : effectiveBase } },
     },
@@ -1213,7 +1208,6 @@ function runCase(fixture, scratchDir, caseDef) {
           catalogs: mobOutput('catalogs'),
         },
       },
-      'prepare-trpc': { outputs: { types_changed: String(opts.typesChanged) } },
     },
   };
   // GitHub booleans reach expressions as booleans for inputs.force_full;
@@ -1343,8 +1337,6 @@ function runCase(fixture, scratchDir, caseDef) {
   }
 
   const mobileJobRows = [
-    ['prepare-harness-sdk', 'prepare-harness-sdk'],
-    ['prepare-trpc', 'prepare-trpc'],
     ['mobile-typecheck', 'mobile-typecheck'],
     ['mobile-lint', 'mobile-lint'],
     ['i18n-leftover', 'i18n-leftover'],
@@ -2421,7 +2413,7 @@ test('mobile and extension selections absent emit every identity, including on m
   const doc = buildSelectedObligations(
     baseInput({ eventName: 'merge_group', mobile: undefined, extension: undefined })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 
@@ -2437,7 +2429,7 @@ test('mobile and extension absent emit every identity even when the main tree wa
       workspaceRows: undefined,
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.deepEqual(rowsByFamily(doc, 'dedicated').sort(), [
     'dedicated/format-check',
@@ -2546,6 +2538,34 @@ test('extension Chrome shards gate on extensionE2e alone', () => {
     'extension/e2e-chrome-3/4',
     'extension/e2e-chrome-4/4',
   ]);
+  const pullRequest = buildSelectedObligations(
+    baseInput({
+      extension: { extension: true, extensionE2e: true, forceFull: false },
+    })
+  );
+  assert.equal(rowsByFamily(pullRequest, 'extension').length, 6);
+});
+
+test('extension Chrome shards follow extensionE2e on merge_group too', () => {
+  const options = extensionE2e => ({
+    eventName: 'merge_group',
+    extension: { extension: true, extensionE2e, forceFull: false },
+  });
+  assert.deepEqual(
+    rowsByFamily(buildSelectedObligations(baseInput(options(false))), 'extension').sort(),
+    ['extension/build-firefox', 'extension/verify']
+  );
+  assert.deepEqual(
+    rowsByFamily(buildSelectedObligations(baseInput(options(true))), 'extension').sort(),
+    [
+      'extension/build-firefox',
+      'extension/e2e-chrome-1/4',
+      'extension/e2e-chrome-2/4',
+      'extension/e2e-chrome-3/4',
+      'extension/e2e-chrome-4/4',
+      'extension/verify',
+    ]
+  );
 });
 
 test('extension rows run on merge_group when selected', () => {
@@ -2702,7 +2722,7 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
   assert.equal(rowsByFamily(doc, 'web-test').length, 36);
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
@@ -2723,7 +2743,7 @@ test('unknown event ignores narrow mobile and extension selections', () => {
       extension: { extension: false, extensionE2e: false, forceFull: false },
     })
   );
-  assert.equal(rowsByFamily(doc, 'mobile').length, 13);
+  assert.equal(rowsByFamily(doc, 'mobile').length, 15);
   assert.equal(rowsByFamily(doc, 'extension').length, 6);
 });
 

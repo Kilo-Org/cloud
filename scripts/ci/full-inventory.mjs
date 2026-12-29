@@ -46,13 +46,11 @@ export const WIRING_SHARDS = Array.from(
   (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
 );
 
-export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
+export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
@@ -64,14 +62,12 @@ export const MOBILE_JOBS = [
 export const EXTENSION_JOBS = ['verify', 'e2e-chrome-shard'];
 
 export const MOBILE_IDENTITIES = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
   'i18n-catalogs',
   'check-unused',
-  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/6`),
+  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/${MOBILE_SHARDS.length}`),
 ];
 
 export const EXTENSION_IDENTITIES = [
@@ -82,7 +78,7 @@ export const EXTENSION_IDENTITIES = [
 
 export const MOBILE_JOB_EXCLUSIONS = {
   'mobile-changes': 'the selection job itself; it runs no checks of its own',
-  'mobile-test-result': 'fan-in aggregate over the mobile family and its producers',
+  'mobile-test-result': 'fan-in aggregate over the mobile family',
 };
 
 export const EXTENSION_JOB_EXCLUSIONS = {

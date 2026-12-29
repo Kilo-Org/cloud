@@ -12,6 +12,7 @@ import {
   mergeSecurityAgentActiveCommands,
   refetchConfigOnConflictError,
   SecurityAgentProvider,
+  selectSecurityAgentRouteQueryScope,
   shouldPollSecurityAgentCommandStatuses,
   shouldRunSecurityAgentCommandSuccessCallback,
   useSecurityAgent,
@@ -45,27 +46,43 @@ function createTrpcProcedure(path: string[]): unknown {
 }
 
 const mockTrpc = createTrpcProcedure([]);
+let mockPathname: string | null = '/organizations/org-1/security-agent/findings';
+let mockPermissionData: Record<string, unknown> | undefined = {
+  hasIntegration: true,
+  hasPermissions: true,
+  integrationId: 'integration-1',
+};
+let mockConfigData: Record<string, unknown> | undefined = {
+  hasConfig: true,
+  isEnabled: true,
+};
 let mockActiveCommands: SecurityAgentCommand[] = [];
 const mockRefetch = jest.fn(async () => undefined);
-const mockUseQuery = jest.fn((options: { queryKey?: unknown[] }) => {
-  const queryKey = options.queryKey ?? [];
-  const stringParts = queryKey.filter((part): part is string => typeof part === 'string');
-  const procedureName = stringParts[stringParts.length - 1];
-  return {
-    data:
-      procedureName === 'listActiveCommands'
-        ? mockActiveCommands.map(activeCommand => ({ ...activeCommand }))
-        : undefined,
-    error: null,
-    isLoading: false,
-    isFetching: false,
-    refetch: mockRefetch,
-    options,
-  };
-});
+const mockUseQuery = jest.fn(
+  (options: { queryKey?: unknown[]; enabled?: boolean; refetchInterval?: unknown }) => {
+    const queryKey = options.queryKey ?? [];
+    const stringParts = queryKey.filter((part): part is string => typeof part === 'string');
+    const procedureName = stringParts[stringParts.length - 1];
+    return {
+      data:
+        procedureName === 'listActiveCommands'
+          ? mockActiveCommands.map(activeCommand => ({ ...activeCommand }))
+          : procedureName === 'getPermissionStatus'
+            ? mockPermissionData
+            : procedureName === 'getConfig'
+              ? mockConfigData
+              : undefined,
+      error: null,
+      isLoading: false,
+      isFetching: false,
+      refetch: mockRefetch,
+      options,
+    };
+  }
+);
 
 type MockQueriesOptions = {
-  queries: Array<{ refetchInterval?: unknown }>;
+  queries: Array<{ queryKey?: unknown[]; refetchInterval?: unknown }>;
   combine?: (results: Array<{ data?: SecurityAgentCommand[] }>) => unknown;
 };
 const mockUseQueries = jest.fn((options: MockQueriesOptions) => {
@@ -75,7 +92,16 @@ const mockUseQueries = jest.fn((options: MockQueriesOptions) => {
   return options.combine ? options.combine(results) : results;
 });
 const mockMutationResult = { mutate: jest.fn(), isPending: false };
+const mockMutationOptions: Array<{ path: string[]; options: Record<string, unknown> }> = [];
 const mockQueryClient = { invalidateQueries: jest.fn(async () => undefined) };
+
+jest.mock('next/navigation', () => ({
+  usePathname: () => mockPathname,
+}));
+
+jest.mock('sonner', () => ({
+  toast: { success: jest.fn(), error: jest.fn(), info: jest.fn(), warning: jest.fn() },
+}));
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
@@ -83,7 +109,13 @@ jest.mock('@/lib/trpc/utils', () => ({
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: { queryKey?: unknown[] }) => mockUseQuery(options),
-  useMutation: () => mockMutationResult,
+  useMutation: (options: Record<string, unknown>) => {
+    const mutationKey = options.mutationKey;
+    if (Array.isArray(mutationKey)) {
+      mockMutationOptions.push({ path: mutationKey.map(String), options });
+    }
+    return mockMutationResult;
+  },
   useQueries: (options: MockQueriesOptions) => mockUseQueries(options),
   useQueryClient: () => mockQueryClient,
 }));
@@ -441,6 +473,57 @@ describe('refetchConfigOnConflictError', () => {
   });
 });
 
+const routeQueryBaseInput = {
+  isOrg: false,
+  organizationId: undefined,
+  hasIntegration: true,
+  isLoadingPermission: false,
+  isLoadingConfig: false,
+  permissionError: null,
+  configError: null,
+  isEnabled: true,
+  hasConfig: true,
+};
+
+function resetProviderQueryMocks() {
+  mockPathname = '/organizations/org-1/security-agent/findings';
+  mockPermissionData = {
+    hasIntegration: true,
+    hasPermissions: true,
+    integrationId: 'integration-1',
+  };
+  mockConfigData = { hasConfig: true, isEnabled: true };
+  mockActiveCommands = [];
+  mockUseQuery.mockClear();
+  mockUseQueries.mockClear();
+  mockMutationOptions.length = 0;
+}
+
+function getLatestQueryOptions(procedureName: string) {
+  const matching = mockUseQuery.mock.calls
+    .map(
+      ([options]) =>
+        options as { queryKey?: unknown[]; enabled?: boolean; refetchInterval?: unknown }
+    )
+    .filter(options => options.queryKey?.includes(procedureName));
+  return matching[matching.length - 1];
+}
+
+function renderProvider(organizationId: string | undefined) {
+  renderToStaticMarkup(
+    React.createElement(SecurityAgentProvider, {
+      organizationId,
+      organizationRole: 'owner',
+      children: null,
+    })
+  );
+}
+
+function latestCommandQueries() {
+  const lastCall = mockUseQueries.mock.calls[mockUseQueries.mock.calls.length - 1]?.[0];
+  return lastCall?.queries ?? [];
+}
+
 describe('SecurityAgentProvider queries', () => {
   it('does not query orphaned repositories when mounted without the config page', () => {
     mockUseQuery.mockClear();
@@ -458,6 +541,128 @@ describe('SecurityAgentProvider queries', () => {
     );
     expect(queryKeys.some(queryKey => queryKey.includes('getOrphanedRepositories'))).toBe(false);
     expect(queryKeys.some(queryKey => queryKey.includes('getPermissionStatus'))).toBe(true);
+  });
+
+  it.each<[string | null, boolean, boolean, boolean]>([
+    ['/security-agent', true, true, true],
+    ['/security-agent/', true, true, true],
+    ['/security-agent/findings', true, true, true],
+    ['/security-agent/findings/finding-1', true, true, true],
+    ['/security-agent/config', false, true, false],
+    ['/security-agent/config/repositories', true, true, false],
+    ['/security-agent/audit-report', true, false, false],
+    ['/security-agent-other/config', true, false, false],
+    ['/unrelated', true, false, false],
+    [null, true, false, false],
+  ])(
+    'scopes route queries for pathname %s with enabled=%s',
+    (pathname, isEnabled, shouldQueryRepositories, shouldQueryActiveCommands) => {
+      expect(
+        selectSecurityAgentRouteQueryScope({
+          ...routeQueryBaseInput,
+          isEnabled,
+          pathname,
+        })
+      ).toEqual({ shouldQueryRepositories, shouldQueryActiveCommands });
+    }
+  );
+
+  it('scopes operational queries off when permission or config is not ready', () => {
+    const findings = '/organizations/org-1/security-agent/findings';
+    const base = {
+      ...routeQueryBaseInput,
+      isOrg: true,
+      organizationId: 'org-1',
+      pathname: findings,
+    };
+
+    expect(selectSecurityAgentRouteQueryScope({ ...base, organizationId: undefined })).toEqual({
+      shouldQueryRepositories: false,
+      shouldQueryActiveCommands: false,
+    });
+    expect(selectSecurityAgentRouteQueryScope({ ...base, hasIntegration: false })).toEqual({
+      shouldQueryRepositories: false,
+      shouldQueryActiveCommands: false,
+    });
+    expect(selectSecurityAgentRouteQueryScope({ ...base, isLoadingPermission: true })).toEqual({
+      shouldQueryRepositories: false,
+      shouldQueryActiveCommands: false,
+    });
+    expect(
+      selectSecurityAgentRouteQueryScope({ ...base, permissionError: new Error('denied') })
+    ).toEqual({ shouldQueryRepositories: false, shouldQueryActiveCommands: false });
+    expect(selectSecurityAgentRouteQueryScope({ ...base, isLoadingConfig: true })).toEqual({
+      shouldQueryRepositories: false,
+      shouldQueryActiveCommands: false,
+    });
+    expect(
+      selectSecurityAgentRouteQueryScope({ ...base, configError: new Error('failed') })
+    ).toEqual({ shouldQueryRepositories: false, shouldQueryActiveCommands: false });
+    expect(selectSecurityAgentRouteQueryScope({ ...base, isEnabled: false })).toEqual({
+      shouldQueryRepositories: false,
+      shouldQueryActiveCommands: false,
+    });
+    expect(selectSecurityAgentRouteQueryScope(base)).toEqual({
+      shouldQueryRepositories: true,
+      shouldQueryActiveCommands: true,
+    });
+  });
+
+  it('disables repository and command queries on the audit report', () => {
+    resetProviderQueryMocks();
+    mockPathname = '/organizations/org-1/security-agent/audit-report';
+    mockActiveCommands = [command({ id: 'recovered-command', status: 'accepted' })];
+
+    renderProvider('org-1');
+
+    expect(getLatestQueryOptions('getRepositories')?.enabled).toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.enabled).toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).toBe(false);
+    expect(latestCommandQueries()).toHaveLength(0);
+  });
+
+  it('loads repositories on config while suppressing active command polling', () => {
+    resetProviderQueryMocks();
+    mockPathname = '/organizations/org-1/security-agent/config';
+    mockConfigData = { hasConfig: true, isEnabled: false };
+    mockActiveCommands = [command({ id: 'recovered-command', status: 'running' })];
+
+    renderProvider('org-1');
+
+    expect(getLatestQueryOptions('getRepositories')?.enabled).toBe(true);
+    expect(getLatestQueryOptions('listActiveCommands')?.enabled).toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).toBe(false);
+    expect(latestCommandQueries()).toHaveLength(0);
+  });
+
+  it('disables repository and command queries on disabled operational routes', () => {
+    resetProviderQueryMocks();
+    mockPathname = '/organizations/org-1/security-agent/findings';
+    mockConfigData = { hasConfig: true, isEnabled: false };
+    mockActiveCommands = [command({ id: 'recovered-command', status: 'running' })];
+
+    renderProvider('org-1');
+
+    expect(getLatestQueryOptions('getRepositories')?.enabled).toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.enabled).toBe(false);
+    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).toBe(false);
+    expect(latestCommandQueries()).toHaveLength(0);
+  });
+
+  it('enables repository and command queries on enabled operational routes', () => {
+    resetProviderQueryMocks();
+    mockPathname = '/organizations/org-1/security-agent/findings';
+    mockActiveCommands = [command({ id: 'recovered-command', status: 'running' })];
+
+    renderProvider('org-1');
+
+    expect(getLatestQueryOptions('getRepositories')?.enabled).toBe(true);
+    expect(getLatestQueryOptions('listActiveCommands')?.enabled).toBe(true);
+    expect(getLatestQueryOptions('listActiveCommands')?.refetchInterval).not.toBe(false);
+    const queries = latestCommandQueries();
+    expect(queries).toHaveLength(1);
+    expect(queries[0].queryKey).toContain('getCommandStatuses');
+    expect(JSON.stringify(queries[0].queryKey)).toContain('recovered-command');
   });
 });
 
@@ -520,9 +725,7 @@ describe('SecurityAgentProvider context stability', () => {
   let cleanupDom: (() => void) | undefined;
 
   beforeEach(() => {
-    mockActiveCommands = [];
-    mockUseQuery.mockClear();
-    mockUseQueries.mockClear();
+    resetProviderQueryMocks();
     mockRefetch.mockClear();
     consumerRenderCount = 0;
     latestContext = undefined;
@@ -595,6 +798,48 @@ describe('SecurityAgentProvider context stability', () => {
     expect(latestContext?.startingAnalysisIds).not.toBe(firstContext?.startingAnalysisIds);
     expect([...(latestContext?.startingAnalysisIds ?? [])]).toEqual(['finding-1']);
     expect(consumerRenderCount).toBe(2);
+  });
+
+  it('keeps polling commands initiated on the config page', async () => {
+    mockPathname = '/organizations/org-1/security-agent/config';
+    mockConfigData = { hasConfig: true, isEnabled: false };
+    mockActiveCommands = [command({ id: 'recovered-command', status: 'running' })];
+    const rerender = await mountProvider('org-1');
+
+    expect(latestCommandQueries()).toHaveLength(0);
+
+    const setEnabledOptions = [...mockMutationOptions]
+      .reverse()
+      .find(
+        entry => entry.path.includes('organizations') && entry.path.includes('setEnabled')
+      )?.options;
+    const saveConfigOptions = [...mockMutationOptions]
+      .reverse()
+      .find(
+        entry => entry.path.includes('organizations') && entry.path.includes('saveConfig')
+      )?.options;
+    expect(setEnabledOptions).toBeDefined();
+    expect(saveConfigOptions).toBeDefined();
+
+    await act(async () => {
+      await (setEnabledOptions!.onSuccess as (data: unknown) => Promise<void>)({
+        initialSync: { commandId: 'initially-synced-command' },
+      });
+      await (saveConfigOptions!.onSuccess as (data: unknown) => Promise<void>)({
+        existingRemediationCommandId: 'existing-remediation-command',
+      });
+    });
+    await rerender();
+
+    const queries = latestCommandQueries();
+    expect(queries).toHaveLength(1);
+    const query = queries[0];
+    expect(query.queryKey).toContain('getCommandStatuses');
+    const serializedQueryKey = JSON.stringify(query.queryKey);
+    expect(serializedQueryKey).toContain('initially-synced-command');
+    expect(serializedQueryKey).toContain('existing-remediation-command');
+    expect(serializedQueryKey).not.toContain('recovered-command');
+    expect(query.refetchInterval).not.toBe(false);
   });
 
   it('builds the organization saveConfig payload once with organizationId', async () => {

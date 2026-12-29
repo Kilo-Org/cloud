@@ -32,6 +32,10 @@ jest.mock('@/components/security-agent/SecurityAgentContext', () => ({
   SecurityAgentProvider: ({ children }: { children: ReactNode }) => children,
 }));
 
+jest.mock('@/components/security-agent/PrefetchedSecurityAgentProvider', () => ({
+  PrefetchedSecurityAgentProvider: ({ children }: { children: ReactNode }) => children,
+}));
+
 jest.mock('@/components/security-agent/SecurityAgentLayout', () => ({
   SecurityAgentLayout: ({ children }: { children: ReactNode }) => children,
 }));
@@ -66,12 +70,12 @@ const protectedRouteEntries: ProtectedRouteEntry[] = [
   },
   {
     route: '/security-agent/config',
-    authMode: 'uncached',
+    authMode: 'cached',
     render: renderSecurityAgentLayout,
   },
   {
     route: '/security-agent/audit-report',
-    authMode: 'uncached',
+    authMode: 'cached',
     render: renderSecurityAgentLayout,
   },
 ];

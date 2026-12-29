@@ -198,6 +198,16 @@ If IAM has just changed, let it propagate and run the check again.
 `VERIFY_EFFECTIVE_IAM=0` checks only configuration and direct grants; it cannot
 establish effective access.
 
+To add a key or a grant, note that `infra-apply.yml` only imports and never creates:
+
+1. An authorized operator creates it with `gcloud kms`: purpose `encryption`,
+   software protection, 90-day rotation with a next rotation time, 30-day
+   destroy duration, and one grant for each service account.
+2. A pull request adds it to `kms.tf` and `kms_iam.tf`, and to `KEYS` and
+   `expected_access` in the check.
+3. After the merge, run `infra-apply.yml` with root `infra/gcp`: first `plan`,
+   then `apply` when the plan shows only the new imports.
+
 ## 4. Online re-wrap: expand, verify, contract
 
 Never ship the KMS writer and the KMS reader in the same deploy. Deploy order:

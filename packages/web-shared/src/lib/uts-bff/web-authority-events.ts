@@ -84,7 +84,7 @@ export function webAuthorityEnabled(): boolean {
 }
 
 export function webAuthorityHoldEnabled(): boolean {
-  return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
+  return webAuthorityEnabled();
 }
 
 /**

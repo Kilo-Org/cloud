@@ -656,6 +656,182 @@ describe('Analytics Engine data plane', () => {
     expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
+  it('emits bounded structured failure logs for each non-timeout failure mode', async () => {
+    const sql = `SELECT blob1 FROM o11y_api_metrics WHERE blob1 = 'private-sql-marker'`;
+    const processingError = new Error('private-message-marker');
+    processingError.name = 'ProcessingFailure';
+    const cases: Array<{
+      reason: string;
+      error?: string;
+      queryKind: 'select' | 'catalog';
+      sql: string;
+      respond: () => Promise<Response>;
+    }> = [
+      {
+        reason: 'fetch_error',
+        error: 'TypeError',
+        queryKind: 'select',
+        sql,
+        respond: async () => {
+          throw new TypeError('private-message-marker upstream failed');
+        },
+      },
+      {
+        reason: 'body_read_failed',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error('private-message-marker stream failed'));
+              },
+            })
+          ),
+      },
+      {
+        reason: 'invalid_utf8',
+        error: 'TypeError',
+        queryKind: 'select',
+        sql,
+        respond: async () => new Response(new Uint8Array([0xff, 0xfe])),
+      },
+      {
+        reason: 'invalid_json',
+        error: 'SyntaxError',
+        queryKind: 'select',
+        sql,
+        respond: async () => new Response('private-body-marker{'),
+      },
+      {
+        reason: 'schema_mismatch',
+        queryKind: 'select',
+        sql,
+        respond: async () => Response.json({ meta: 'private-column', data: [] }),
+      },
+      {
+        reason: 'duplicate_columns',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          Response.json({
+            meta: [
+              { name: 'private-column', type: 'String' },
+              { name: 'private-column', type: 'String' },
+            ],
+            data: [],
+          }),
+      },
+      {
+        reason: 'invalid_catalog_shape',
+        queryKind: 'catalog',
+        sql: 'SHOW TABLES',
+        respond: async () =>
+          Response.json({
+            meta: [
+              { name: 'private-column-a', type: 'String' },
+              { name: 'private-column-b', type: 'String' },
+            ],
+            data: [],
+          }),
+      },
+      {
+        reason: 'missing_row_column',
+        queryKind: 'select',
+        sql,
+        respond: async () =>
+          Response.json({
+            meta: [{ name: 'private-column', type: 'String' }],
+            data: [{ other: 'private-cell' }],
+          }),
+      },
+      {
+        reason: 'processing_error',
+        error: 'ProcessingFailure',
+        queryKind: 'select',
+        sql,
+        respond: async () => {
+          const response = Object.defineProperty({}, 'ok', {
+            get() {
+              throw processingError;
+            },
+          });
+          return response as unknown as Response;
+        },
+      },
+    ];
+
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const testCase of cases) {
+        errorSpy.mockClear();
+        const fetchImpl = vi.fn<typeof fetch>(testCase.respond);
+        const result = await query({ sql: testCase.sql, timeoutMs: 1_000 }, fetchImpl);
+        expect(result.status).toBe(503);
+        expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+        const logs = errorSpy.mock.calls.flatMap(([message]) => {
+          if (typeof message !== 'string') return [];
+          try {
+            const record = JSON.parse(message) as { event?: unknown };
+            return record.event === 'irp.analytics_engine.query_failed' ? [record] : [];
+          } catch {
+            return [];
+          }
+        });
+        expect(logs).toHaveLength(1);
+        expect(logs[0]).toEqual({
+          event: 'irp.analytics_engine.query_failed',
+          service: 'analytics-engine',
+          operation: 'sql',
+          queryKind: testCase.queryKind,
+          reason: testCase.reason,
+          ...(testCase.error === undefined ? {} : { error: testCase.error }),
+        });
+        const serialized = JSON.stringify(logs);
+        for (const forbidden of [
+          UPSTREAM_TOKEN,
+          'private-sql-marker',
+          'private-message-marker',
+          'private-body-marker',
+          'private-column',
+          'private-cell',
+        ]) {
+          expect(serialized).not.toContain(forbidden);
+        }
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not emit query failure logs when the upstream deadline times out', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const signal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('private-message-marker')), {
+          once: true,
+        });
+      });
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const result = await query({ sql: VALID_SQL, timeoutMs: 1_000 }, fetchImpl);
+      expect(result.status).toBe(408);
+      expect(result.body).toEqual({ status: 'timeout' });
+      const failureLogs = errorSpy.mock.calls.filter(([message]) => {
+        if (typeof message !== 'string') return false;
+        try {
+          return JSON.parse(message).event === 'irp.analytics_engine.query_failed';
+        } catch {
+          return false;
+        }
+      });
+      expect(failureLogs).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('returns 408 when the upstream deadline aborts a pending fetch', async () => {
     const deadlineError = new DOMException('deadline', 'TimeoutError');
     const timeoutMs = 1_000;

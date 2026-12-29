@@ -23,16 +23,15 @@ type Key = {
   can_change_catalog_mode?: boolean;
 };
 
-type KeyMutationInput = { id: string; is_enabled?: boolean; serve_catalog_models?: boolean };
-type KeyMutationResult = Partial<Key> & {
-  outcome?: string;
-  provider?: string;
-  model?: string;
-  detail?: string;
-  success?: boolean;
+type KeyMutationInput = {
+  id?: string;
+  is_enabled?: boolean;
+  serve_catalog_models?: boolean;
+  keyIds?: string[];
 };
 type MutationContext = {
   previousRow?: Key;
+  previousKeys?: Key[];
   generation?: number;
   authEpoch?: number;
   stale?: boolean;
@@ -49,7 +48,7 @@ type MutationOptions = {
     input: KeyMutationInput
   ) => Promise<MutationContext | undefined> | MutationContext | undefined;
   onSuccess?: (
-    result: KeyMutationResult,
+    result: unknown,
     input?: KeyMutationInput,
     context?: MutationContext
   ) => Promise<void> | void;
@@ -89,10 +88,12 @@ const state = vi.hoisted(() => {
     confirm: vi.fn(),
     alert: vi.fn(),
     toastError: vi.fn(),
+    announce: vi.fn(),
     mutations: [] as MutationOptions[],
     dispatch: {
       setEnabled: vi.fn(),
       setCatalogMode: vi.fn(),
+      reorder: vi.fn(),
       test: vi.fn(),
       delete: vi.fn(),
     },
@@ -108,6 +109,9 @@ vi.mock('react-native', () => ({
   View: 'View',
   useColorScheme: () => 'light',
   Alert: { alert: (...args: unknown[]) => state.alert(...args) },
+  AccessibilityInfo: {
+    announceForAccessibility: (...args: unknown[]) => state.announce(...args),
+  },
 }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }) }));
 vi.mock('@tanstack/react-query', async importOriginal => {
@@ -168,6 +172,13 @@ vi.mock('@/lib/trpc', () => ({
           ...options,
         }),
       },
+      reorder: {
+        mutationOptions: (options: MutationOptions) => ({
+          kind: 'reorder',
+          mutationFn: state.dispatch.reorder,
+          ...options,
+        }),
+      },
       testApiKey: {
         mutationOptions: (options: MutationOptions) => ({
           kind: 'test',
@@ -188,7 +199,12 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@/components/account/byok-kilo-credits-fallback-card', () => ({
   ByokKiloCreditsFallbackCard: 'ByokKiloCreditsFallbackCard',
 }));
-vi.mock('@/components/ui/icons', () => ({ KeyRound: 'KeyRound', Plus: 'Plus' }));
+vi.mock('@/components/ui/icons', () => ({
+  ChevronDown: 'ChevronDown',
+  ChevronUp: 'ChevronUp',
+  KeyRound: 'KeyRound',
+  Plus: 'Plus',
+}));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/icon-button', () => ({
@@ -304,6 +320,19 @@ function catalogSwitch(root: ReactTestRenderer['root'], id: string) {
   const [only] = found;
   if (!only || found.length !== 1) {
     throw new Error(`expected one catalog mode switch for ${id}, found ${found.length}`);
+  }
+  return only;
+}
+
+function priorityButton(root: ReactTestRenderer['root'], id: string, direction: 'up' | 'down') {
+  const found = root.findAll(
+    node =>
+      Object.is(node.type, BUTTON) &&
+      node.props.testID === `provider-key-priority-${direction}-${id}`
+  );
+  const [only] = found;
+  if (!only || found.length !== 1) {
+    throw new Error(`expected one ${direction} priority button for ${id}, found ${found.length}`);
   }
   return only;
 }
@@ -440,8 +469,10 @@ beforeEach(() => {
   }));
   state.alert.mockClear();
   state.toastError.mockClear();
+  state.announce.mockClear();
   state.dispatch.setEnabled.mockReset();
   state.dispatch.setCatalogMode.mockReset();
+  state.dispatch.reorder.mockReset();
   state.dispatch.test.mockReset();
   state.dispatch.delete.mockReset();
   vi.mocked(announcingToast.success).mockClear();
@@ -1838,6 +1869,264 @@ describe('ProviderKeysScreen', () => {
     expect(context).toBeUndefined();
     await expect(setCatalogMode.mutationFn?.(input)).rejects.toThrow();
     expect(state.dispatch.setCatalogMode).not.toHaveBeenCalled();
+    expect(state.client.setQueryData).not.toHaveBeenCalled();
+  });
+
+  it('offers priority controls only for multiple non-ChatGPT keys and excludes ChatGPT from reorder input', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'chatgpt-1',
+        provider_id: 'openai-chatgpt',
+        provider_name: 'OpenAI (Sign in with ChatGPT)',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    const root = await mount();
+
+    expect(root.findAll(node => node.props.testID === 'provider-key-priority-chatgpt-1')).toEqual(
+      []
+    );
+    expect(priorityButton(root, 'key-1', 'up').props.disabled).toBe(true);
+    expect(priorityButton(root, 'key-1', 'down').props.disabled).toBe(false);
+    expect(priorityButton(root, 'key-2b', 'up').props.disabled).toBe(false);
+    expect(priorityButton(root, 'key-2b', 'down').props.disabled).toBe(true);
+    const positionLabels = root
+      .findAll(node => Object.is(node.type, 'Text'))
+      .map(node => node.props.children)
+      .filter(child => typeof child === 'string' && child.startsWith('Priority '));
+    expect(positionLabels).toEqual(['Priority 1', 'Priority 2']);
+
+    act(() => {
+      (priorityButton(root, 'key-2b', 'up').props.onPress as () => void)();
+    });
+
+    expect(state.mutate).toHaveBeenCalledWith({ keyIds: ['key-2b', 'key-1'] });
+    expect(state.announce).toHaveBeenCalledWith('Groq moved to priority 1 of 2.');
+  });
+
+  it('hides priority controls for a single reorderable key even with ChatGPT present', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'chatgpt-1',
+        provider_id: 'openai-chatgpt',
+        provider_name: 'OpenAI (Sign in with ChatGPT)',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    const root = await mount();
+
+    expect(
+      root.findAll(node => String(node.props.testID).startsWith('provider-key-priority-'))
+    ).toEqual([]);
+  });
+
+  it('disables priority controls for managed keys and read-only organization members', async () => {
+    state.keys = [
+      {
+        id: 'managed-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'coding_plan',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    let root = await mount();
+
+    expect(priorityButton(root, 'managed-1', 'up').props.disabled).toBe(true);
+    expect(priorityButton(root, 'managed-1', 'down').props.disabled).toBe(true);
+    expect(priorityButton(root, 'key-2b', 'up').props.disabled).toBe(false);
+
+    act(() => renderer?.unmount());
+    renderer = undefined;
+    state.role = 'member';
+    state.keys = [catalogKey(), catalogKey({ id: 'key-2' })];
+    root = await mount('org_1');
+
+    expect(priorityButton(root, 'key-1', 'up').props.disabled).toBe(true);
+    expect(priorityButton(root, 'key-1', 'down').props.disabled).toBe(true);
+    expect(catalogSwitch(root, 'key-1').props.disabled).toBe(true);
+  });
+
+  it('reorders the cached keys immediately and replaces them with the server order', async () => {
+    const anthropic: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const groq: Key = {
+      id: 'key-2b',
+      provider_id: 'groq',
+      provider_name: 'Groq',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const chatgpt: Key = {
+      id: 'chatgpt-1',
+      provider_id: 'openai-chatgpt',
+      provider_name: 'OpenAI (Sign in with ChatGPT)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.keys = [anthropic, groq, chatgpt];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+
+    const context = await reorder.onMutate?.(input);
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b', 'key-1', 'chatgpt-1']);
+
+    const authoritative = [groq, anthropic, chatgpt];
+    await act(async () => {
+      await reorder.onSuccess?.(authoritative, input, context);
+    });
+
+    expect(state.queryData).toEqual(authoritative);
+    expect(state.client.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the cached order and reports an error when saving a reorder fails', async () => {
+    const anthropic: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const groq: Key = {
+      id: 'key-2b',
+      provider_id: 'groq',
+      provider_name: 'Groq',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const chatgpt: Key = {
+      id: 'chatgpt-1',
+      provider_id: 'openai-chatgpt',
+      provider_name: 'OpenAI (Sign in with ChatGPT)',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.keys = [anthropic, groq, chatgpt];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+
+    const context = await reorder.onMutate?.(input);
+    expect(state.queryData.map(row => row.id)).toEqual(['key-2b', 'key-1', 'chatgpt-1']);
+
+    await act(async () => {
+      await reorder.onError?.(new Error('Priority save failed'), input, context);
+    });
+
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b', 'chatgpt-1']);
+    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+  });
+
+  it('reconciles instead of rolling back when the list is stale during a failed reorder', async () => {
+    const anthropic: Key = {
+      id: 'key-1',
+      provider_id: 'anthropic',
+      provider_name: 'Anthropic',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    const groq: Key = {
+      id: 'key-2b',
+      provider_id: 'groq',
+      provider_name: 'Groq',
+      is_enabled: true,
+      management_source: 'user',
+    };
+    state.keys = [anthropic, groq];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    state.fetchStatus = 'paused';
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    const input = { keyIds: ['key-2b', 'key-1'] };
+
+    const context = await reorder.onMutate?.(input);
+    expect(context?.stale).toBe(true);
+    expect(state.queryData.map(row => row.id)).toEqual(['key-1', 'key-2b']);
+
+    await act(async () => {
+      await reorder.onError?.(new Error('Priority save failed'), input, context);
+    });
+
+    expect(state.client.invalidateQueries).toHaveBeenCalledWith({ queryKey: [] });
+    expect(state.toastError).toHaveBeenCalledWith('Priority save failed');
+  });
+
+  it('drops a reorder whose auth epoch changes while cancellation is pending', async () => {
+    state.keys = [
+      {
+        id: 'key-1',
+        provider_id: 'anthropic',
+        provider_name: 'Anthropic',
+        is_enabled: true,
+        management_source: 'user',
+      },
+      {
+        id: 'key-2b',
+        provider_id: 'groq',
+        provider_name: 'Groq',
+        is_enabled: true,
+        management_source: 'user',
+      },
+    ];
+    state.queryData = state.keys.map(row => ({ ...row }));
+    await mount();
+    const reorder = latestMutationFor('reorder');
+    let releaseCancel: () => void = () => undefined;
+    state.client.cancelQueries.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseCancel = resolve;
+        })
+    );
+
+    const input = { keyIds: ['key-2b', 'key-1'] };
+    const pending = reorder.onMutate?.(input);
+    bumpAuthEpoch();
+    releaseCancel();
+    const context = await pending;
+
+    expect(context).toBeUndefined();
+    await expect(reorder.mutationFn?.(input)).rejects.toThrow();
+    expect(state.dispatch.reorder).not.toHaveBeenCalled();
     expect(state.client.setQueryData).not.toHaveBeenCalled();
   });
 });

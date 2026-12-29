@@ -463,7 +463,11 @@
         "disableConfirm": "Користи ID на модели од провајдерот",
         "enabled": "Клучот сега опслужува ID на модели од Kilo каталогот",
         "disabled": "Клучот сега опслужува ID на модели од провајдерот"
-      }
+      },
+      "priority": "Приоритет {{position}}",
+      "moveUp": "Премести го {{provider}} нагоре",
+      "moveDown": "Премести го {{provider}} надолу",
+      "reordered": "{{provider}} е преместен на приоритет {{position}} од {{total}}."
     },
     "dataExport": {
       "title": "Твоите податоци",

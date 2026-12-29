@@ -463,7 +463,11 @@
         "disableConfirm": "Provayder model ID-lərindən istifadə et",
         "enabled": "Açar indi Kilo kataloq model ID-lərinə xidmət edir",
         "disabled": "Açar indi provayder model ID-lərinə xidmət edir"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "{{provider}} yuxarı köçür",
+      "moveDown": "{{provider}} aşağı köçür",
+      "reordered": "{{provider}} {{total}} prioritet arasında {{position}} prioritetinə köçürüldü."
     },
     "dataExport": {
       "title": "Məlumatların",

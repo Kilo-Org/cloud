@@ -463,7 +463,11 @@
         "disableConfirm": "සපයන්නාගේ මොඩල් ID භාවිත කරන්න",
         "enabled": "යතුර දැන් Kilo කැටලොග් මොඩල් ID සඳහා සේවා සපයයි",
         "disabled": "යතුර දැන් සපයන්නාගේ මොඩල් ID සඳහා සේවා සපයයි"
-      }
+      },
+      "priority": "ප්‍රමුඛතාව {{position}}",
+      "moveUp": "{{provider}} ඉහළට ගෙනයන්න",
+      "moveDown": "{{provider}} පහළට ගෙනයන්න",
+      "reordered": "{{provider}} {{total}} න් {{position}} වන ප්‍රමුඛතාවට ගෙන ගියා."
     },
     "dataExport": {
       "title": "ඔබේ දත්ත",

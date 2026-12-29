@@ -464,7 +464,11 @@
         "disableConfirm": "Folosește ID-uri de modele ale furnizorului",
         "enabled": "Cheia servește acum ID-uri de modele din catalogul Kilo",
         "disabled": "Cheia servește acum ID-uri de modele ale furnizorului"
-      }
+      },
+      "priority": "Prioritate {{position}}",
+      "moveUp": "Mută {{provider}} mai sus",
+      "moveDown": "Mută {{provider}} mai jos",
+      "reordered": "{{provider}} a fost mutat la prioritatea {{position}} din {{total}}."
     },
     "dataExport": {
       "title": "Datele tale",

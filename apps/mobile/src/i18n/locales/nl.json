@@ -463,7 +463,11 @@
         "disableConfirm": "Provider-model-ID's gebruiken",
         "enabled": "Sleutel levert nu Kilo-catalogusmodel-ID's",
         "disabled": "Sleutel levert nu provider-model-ID's"
-      }
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "{{provider}} omhoog verplaatsen",
+      "moveDown": "{{provider}} omlaag verplaatsen",
+      "reordered": "{{provider}} verplaatst naar prioriteit {{position}} van {{total}}."
     },
     "dataExport": {
       "title": "Je gegevens",

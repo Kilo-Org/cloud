@@ -463,7 +463,11 @@
         "disableConfirm": "வழங்குநர் மாதிரி IDகளைப் பயன்படுத்தவும்",
         "enabled": "விசை இப்போது Kilo பட்டியல் மாதிரி IDகளை வழங்குகிறது",
         "disabled": "விசை இப்போது வழங்குநர் மாதிரி IDகளை வழங்குகிறது"
-      }
+      },
+      "priority": "முன்னுரிமை {{position}}",
+      "moveUp": "{{provider}} ஐ மேலே நகர்த்தவும்",
+      "moveDown": "{{provider}} ஐ கீழே நகர்த்தவும்",
+      "reordered": "{{provider}} {{total}} இல் முன்னுரிமை {{position}} க்கு நகர்த்தப்பட்டது."
     },
     "dataExport": {
       "title": "உங்கள் தரவு",

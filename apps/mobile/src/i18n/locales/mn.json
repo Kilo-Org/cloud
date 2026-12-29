@@ -463,7 +463,11 @@
         "disableConfirm": "Провайдерын загварын ID ашиглах",
         "enabled": "Түлхүүр одоо Kilo каталогийн загварын ID-уудыг ашигладаг",
         "disabled": "Түлхүүр одоо провайдерын загварын ID-уудыг ашигладаг"
-      }
+      },
+      "priority": "Эрэмбэ {{position}}",
+      "moveUp": "{{provider}}-г дээш зөөх",
+      "moveDown": "{{provider}}-г доош зөөх",
+      "reordered": "{{provider}} нь {{total}} нийтийн {{position}} дугаар эрэмбэд шилжлээ."
     },
     "dataExport": {
       "title": "Таны өгөгдөл",

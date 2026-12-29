@@ -463,7 +463,11 @@
         "disableConfirm": "Provayder model IDlaridan foydalanish",
         "enabled": "Kalit endi Kilo katalog model IDlariga xizmat qiladi",
         "disabled": "Kalit endi provayder model IDlariga xizmat qiladi"
-      }
+      },
+      "priority": "Ustuvorlik {{position}}",
+      "moveUp": "{{provider}}ni yuqoriga ko‘chirish",
+      "moveDown": "{{provider}}ni pastga ko‘chirish",
+      "reordered": "{{provider}} {{total}} ta ustuvorlik ichida {{position}}-o‘ringa ko‘chirildi."
     },
     "dataExport": {
       "title": "Ma'lumotlaringiz",

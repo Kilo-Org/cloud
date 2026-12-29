@@ -463,7 +463,11 @@
         "disableConfirm": "Gamitin ang mga ID ng modelo ng provider",
         "enabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo sa katalogo ng Kilo",
         "disabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo ng provider"
-      }
+      },
+      "priority": "Priyoridad {{position}}",
+      "moveUp": "Ilipat ang {{provider}} pataas",
+      "moveDown": "Ilipat ang {{provider}} pababa",
+      "reordered": "Inilipat ang {{provider}} sa priyoridad {{position}} ng {{total}}."
     },
     "dataExport": {
       "title": "Ang iyong data",

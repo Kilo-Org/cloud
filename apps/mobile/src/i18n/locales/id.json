@@ -462,7 +462,11 @@
         "disableConfirm": "Gunakan ID model penyedia",
         "enabled": "Kunci sekarang melayani ID model katalog Kilo",
         "disabled": "Kunci sekarang melayani ID model penyedia"
-      }
+      },
+      "priority": "Prioritas {{position}}",
+      "moveUp": "Pindahkan {{provider}} ke atas",
+      "moveDown": "Pindahkan {{provider}} ke bawah",
+      "reordered": "{{provider}} dipindahkan ke prioritas {{position}} dari {{total}}."
     },
     "dataExport": {
       "title": "Datamu",

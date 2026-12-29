@@ -463,7 +463,11 @@
         "disableConfirm": "ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
         "enabled": "କୀ ବର୍ତ୍ତମାନ Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ସେବା କରୁଛି",
         "disabled": "କୀ ବର୍ତ୍ତମାନ ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ସେବା କରୁଛି"
-      }
+      },
+      "priority": "ପ୍ରାଥମିକତା {{position}}",
+      "moveUp": "{{provider}} କୁ ଉପରକୁ ଘୁଞ୍ଚାନ୍ତୁ",
+      "moveDown": "{{provider}} କୁ ତଳକୁ ଘୁଞ୍ଚାନ୍ତୁ",
+      "reordered": "{{provider}} କୁ {{total}} ମଧ୍ୟରୁ ପ୍ରାଥମିକତା {{position}} କୁ ସ୍ଥାନାନ୍ତର କରାଯାଇଛି।"
     },
     "dataExport": {
       "title": "ଆପଣଙ୍କ ଡାଟା",

@@ -463,7 +463,11 @@
         "disableConfirm": "Använd leverantörens modell-ID:n",
         "enabled": "Nyckeln tillhandahåller nu Kilo-katalogens modell-ID:n",
         "disabled": "Nyckeln tillhandahåller nu leverantörens modell-ID:n"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flytta {{provider}} uppåt",
+      "moveDown": "Flytta {{provider}} nedåt",
+      "reordered": "{{provider}} har flyttats till prioritet {{position}} av {{total}}."
     },
     "dataExport": {
       "title": "Dina data",

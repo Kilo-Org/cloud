@@ -484,6 +484,10 @@
       "description": "Requests through these keys are billed to your provider account instead of your Kilo balance.",
       "orgDescription": "These keys are shared with everyone in the organization and billed to its provider accounts.",
       "viewOnly": "Only an organization owner, admin, or billing manager can change its keys.",
+      "priority": "Priority {{position}}",
+      "moveUp": "Move {{provider}} up",
+      "moveDown": "Move {{provider}} down",
+      "reordered": "{{provider}} moved to priority {{position}} of {{total}}.",
       "kiloCreditsFallback": {
         "title": "Fall back to Kilo credits",
         "descriptionEnabled": "Requests that the organization's BYOK keys, members' ChatGPT connections or Claude link cannot serve (rate limited, out of quota, or failing) continue on Kilo's own providers and are charged to the organization's Kilo credits.",

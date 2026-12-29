@@ -467,7 +467,11 @@
         "disableConfirm": "استخدام معرّفات نماذج المزوّد",
         "enabled": "يخدم المفتاح الآن معرّفات نماذج كتالوج Kilo",
         "disabled": "يخدم المفتاح الآن معرّفات نماذج المزوّد"
-      }
+      },
+      "priority": "الأولوية {{position}}",
+      "moveUp": "نقل {{provider}} لأعلى",
+      "moveDown": "نقل {{provider}} لأسفل",
+      "reordered": "تم نقل {{provider}} إلى الأولوية {{position}} من {{total}}."
     },
     "dataExport": {
       "title": "بياناتك",

@@ -463,7 +463,11 @@
         "disableConfirm": "Isticmaal aqoonsiyada moodeelka bixiyaha",
         "enabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka kataloogga Kilo",
         "disabled": "Furahu hadda wuxuu u adeegaa aqoonsiyada moodeelka bixiyaha"
-      }
+      },
+      "priority": "Mudnaanta {{position}}",
+      "moveUp": "Kor u qaad {{provider}}",
+      "moveDown": "Hoos u qaad {{provider}}",
+      "reordered": "{{provider}} waxaa loo raray mudnaanta {{position}} ee {{total}}."
     },
     "dataExport": {
       "title": "Xogtaada",

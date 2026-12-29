@@ -463,7 +463,11 @@
         "disableConfirm": "પ્રદાતા મોડલ ID નો ઉપયોગ કરો",
         "enabled": "કી હવે Kilo કેટલોગ મોડલ ID ઉપલબ્ધ કરાવે છે",
         "disabled": "કી હવે પ્રદાતા મોડલ ID ઉપલબ્ધ કરાવે છે"
-      }
+      },
+      "priority": "પ્રાધાન્યક્રમ {{position}}",
+      "moveUp": "{{provider}}ને ઉપર ખસેડો",
+      "moveDown": "{{provider}}ને નીચે ખસેડો",
+      "reordered": "{{provider}}ને {{total}}માંથી પ્રાધાન્યક્રમ {{position}} પર ખસેડવામાં આવ્યું."
     },
     "dataExport": {
       "title": "તમારો ડેટા",

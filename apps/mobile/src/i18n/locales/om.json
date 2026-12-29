@@ -463,7 +463,11 @@
         "disableConfirm": "ID moodeela dhiyeessaa fayyadami",
         "enabled": "Fureen amma ID moodeela kataaloogii Kilo tajaajila",
         "disabled": "Fureen amma ID moodeela dhiyeessaa tajaajila"
-      }
+      },
+      "priority": "Dursa {{position}}",
+      "moveUp": "{{provider}} ol sochoosi",
+      "moveDown": "{{provider}} gadi sochoosi",
+      "reordered": "{{provider}} dursa {{position}} keessaa {{total}}tti sochoofameera."
     },
     "dataExport": {
       "title": "Daataa kee",

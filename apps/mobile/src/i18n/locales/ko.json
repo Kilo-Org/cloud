@@ -462,7 +462,11 @@
         "disableConfirm": "제공자 모델 ID 사용",
         "enabled": "키가 이제 Kilo 카탈로그 모델 ID를 제공합니다",
         "disabled": "키가 이제 제공자 모델 ID를 제공합니다"
-      }
+      },
+      "priority": "우선순위 {{position}}",
+      "moveUp": "{{provider}} 위로 이동",
+      "moveDown": "{{provider}} 아래로 이동",
+      "reordered": "{{provider}}의 우선순위가 {{total}}개 중 {{position}}번째로 이동되었습니다."
     },
     "dataExport": {
       "title": "내 데이터",

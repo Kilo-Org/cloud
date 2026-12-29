@@ -463,7 +463,11 @@
         "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
         "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
         "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
-      }
+      },
+      "priority": "لومړیتوب {{position}}",
+      "moveUp": "{{provider}} پورته کړئ",
+      "moveDown": "{{provider}} ښکته کړئ",
+      "reordered": "{{provider}} د {{total}} له جملې څخه {{position}} لومړیتوب ته ولېږدول شو."
     },
     "dataExport": {
       "title": "ستاسو معلومات",

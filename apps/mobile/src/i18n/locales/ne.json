@@ -463,7 +463,11 @@
         "disableConfirm": "प्रदायक मोडेल ID प्रयोग गर्नुहोस्",
         "enabled": "कुञ्जीले अब Kilo क्याटलग मोडेल ID हरू उपलब्ध गराउँछ",
         "disabled": "कुञ्जीले अब प्रदायक मोडेल ID हरू उपलब्ध गराउँछ"
-      }
+      },
+      "priority": "प्राथमिकता {{position}}",
+      "moveUp": "{{provider}} माथि सार्नुहोस्",
+      "moveDown": "{{provider}} तल सार्नुहोस्",
+      "reordered": "{{provider}} लाई {{total}} मध्ये प्राथमिकता {{position}} मा सारियो।"
     },
     "dataExport": {
       "title": "तपाईंको डेटा",

@@ -463,7 +463,11 @@
         "disableConfirm": "Përdor ID-të e modeleve të ofruesit",
         "enabled": "Çelësi tani shërben ID-të e modeleve të katalogut Kilo",
         "disabled": "Çelësi tani shërben ID-të e modeleve të ofruesit"
-      }
+      },
+      "priority": "Prioriteti {{position}}",
+      "moveUp": "Zhvendos {{provider}} lart",
+      "moveDown": "Zhvendos {{provider}} poshtë",
+      "reordered": "{{provider}} u zhvendos në prioritetin {{position}} nga {{total}}."
     },
     "dataExport": {
       "title": "Të dhënat e tua",

@@ -463,7 +463,11 @@
         "disableConfirm": "ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਵਰਤੋ",
         "enabled": "ਕੁੰਜੀ ਹੁਣ Kilo ਕੈਟਾਲਾਗ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ",
         "disabled": "ਕੁੰਜੀ ਹੁਣ ਪ੍ਰਦਾਤਾ ਮਾਡਲ ID ਸੇਵਾ ਕਰਦੀ ਹੈ"
-      }
+      },
+      "priority": "ਤਰਜੀਹ {{position}}",
+      "moveUp": "{{provider}} ਨੂੰ ਉੱਪਰ ਲਿਜਾਓ",
+      "moveDown": "{{provider}} ਨੂੰ ਹੇਠਾਂ ਲਿਜਾਓ",
+      "reordered": "{{provider}} ਨੂੰ {{total}} ਵਿੱਚੋਂ ਤਰਜੀਹ {{position}} 'ਤੇ ਲਿਜਾਇਆ ਗਿਆ।"
     },
     "dataExport": {
       "title": "ਤੁਹਾਡਾ ਡਾਟਾ",

@@ -463,7 +463,11 @@
         "disableConfirm": "প্রোভাইডার মডেল আইডি ব্যবহার করুন",
         "enabled": "কী এখন Kilo ক্যাটালগ মডেল আইডি পরিবেশন করছে",
         "disabled": "কী এখন প্রোভাইডার মডেল আইডি পরিবেশন করছে"
-      }
+      },
+      "priority": "অগ্রাধিকার {{position}}",
+      "moveUp": "{{provider}} কে উপরে সরান",
+      "moveDown": "{{provider}} কে নিচে সরান",
+      "reordered": "{{provider}} কে {{total}}-এর মধ্যে {{position}} অগ্রাধিকারে সরানো হয়েছে।"
     },
     "dataExport": {
       "title": "আপনার ডেটা",

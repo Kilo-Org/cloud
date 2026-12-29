@@ -463,7 +463,11 @@
         "disableConfirm": "የአቅራቢ ሞዴል መለያዎችን ይጠቀሙ",
         "enabled": "ቁልፉ አሁን የKilo ካታሎግ ሞዴል መለያዎችን ያቀርባል",
         "disabled": "ቁልፉ አሁን የአቅራቢ ሞዴል መለያዎችን ያቀርባል"
-      }
+      },
+      "priority": "ቅድሚያ {{position}}",
+      "moveUp": "{{provider}}ን ወደ ላይ ያንቀሳቅሱ",
+      "moveDown": "{{provider}}ን ወደ ታች ያንቀሳቅሱ",
+      "reordered": "{{provider}} በ{{total}} ውስጥ ወደ ቅድሚያ {{position}} ተንቀሳቅሷል።"
     },
     "dataExport": {
       "title": "የእርስዎ ውሂብ",

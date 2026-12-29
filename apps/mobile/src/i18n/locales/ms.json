@@ -462,7 +462,11 @@
         "disableConfirm": "Gunakan ID model pembekal",
         "enabled": "Kunci kini menyediakan ID model katalog Kilo",
         "disabled": "Kunci kini menyediakan ID model pembekal"
-      }
+      },
+      "priority": "Keutamaan {{position}}",
+      "moveUp": "Alih {{provider}} ke atas",
+      "moveDown": "Alih {{provider}} ke bawah",
+      "reordered": "{{provider}} dialihkan ke keutamaan {{position}} daripada {{total}}."
     },
     "dataExport": {
       "title": "Data anda",

@@ -462,7 +462,11 @@
         "disableConfirm": "使用供應商模型 ID",
         "enabled": "金鑰現在提供 Kilo 目錄模型 ID",
         "disabled": "金鑰現在提供供應商模型 ID"
-      }
+      },
+      "priority": "優先順序 {{position}}",
+      "moveUp": "將 {{provider}} 上移",
+      "moveDown": "將 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至第 {{position}} 個優先順序（共 {{total}} 個）。"
     },
     "dataExport": {
       "title": "你的資料",

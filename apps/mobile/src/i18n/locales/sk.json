@@ -465,7 +465,11 @@
         "disableConfirm": "Používať ID modelov poskytovateľa",
         "enabled": "Kľúč teraz obsluhuje ID modelov z katalógu Kilo",
         "disabled": "Kľúč teraz obsluhuje ID modelov poskytovateľa"
-      }
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Posunúť {{provider}} nahor",
+      "moveDown": "Posunúť {{provider}} nadol",
+      "reordered": "{{provider}} presunutý na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Tvoje údaje",

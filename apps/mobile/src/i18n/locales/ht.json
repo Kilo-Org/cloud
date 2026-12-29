@@ -463,7 +463,11 @@
         "disableConfirm": "Sèvi ak ID modèl founisè",
         "enabled": "Kle a sèvi kounye a ak ID modèl katalòg Kilo",
         "disabled": "Kle a sèvi kounye a ak ID modèl founisè"
-      }
+      },
+      "priority": "Priyorite {{position}}",
+      "moveUp": "Deplase {{provider}} pi wo",
+      "moveDown": "Deplase {{provider}} pi ba",
+      "reordered": "{{provider}} deplase nan priyorite {{position}} sou {{total}}."
     },
     "dataExport": {
       "title": "Done ou yo",

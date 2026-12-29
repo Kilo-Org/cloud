@@ -463,7 +463,11 @@
         "disableConfirm": "استفاده از شناسه‌های مدل ارائه‌دهنده",
         "enabled": "این کلید اکنون شناسه‌های مدل کاتالوگ Kilo را ارائه می‌دهد",
         "disabled": "این کلید اکنون شناسه‌های مدل ارائه‌دهنده را ارائه می‌دهد"
-      }
+      },
+      "priority": "اولویت {{position}}",
+      "moveUp": "انتقال {{provider}} به بالا",
+      "moveDown": "انتقال {{provider}} به پایین",
+      "reordered": "{{provider}} به اولویت {{position}} از {{total}} منتقل شد."
     },
     "dataExport": {
       "title": "داده‌های شما",

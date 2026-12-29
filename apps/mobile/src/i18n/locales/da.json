@@ -463,7 +463,11 @@
         "disableConfirm": "Brug udbyderens model-ID'er",
         "enabled": "Nøglen betjener nu Kilo-katalogets model-ID'er",
         "disabled": "Nøglen betjener nu udbyderens model-ID'er"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flyt {{provider}} op",
+      "moveDown": "Flyt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Dine data",

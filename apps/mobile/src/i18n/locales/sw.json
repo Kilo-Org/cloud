@@ -463,7 +463,11 @@
         "disableConfirm": "Tumia vitambulisho vya modeli vya mtoa huduma",
         "enabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya katalogi ya Kilo",
         "disabled": "Ufunguo sasa unatumikia vitambulisho vya modeli vya mtoa huduma"
-      }
+      },
+      "priority": "Kipaumbele {{position}}",
+      "moveUp": "Sogeza {{provider}} juu",
+      "moveDown": "Sogeza {{provider}} chini",
+      "reordered": "{{provider}} imesogezwa hadi kipaumbele {{position}} kati ya {{total}}."
     },
     "dataExport": {
       "title": "Data yako",

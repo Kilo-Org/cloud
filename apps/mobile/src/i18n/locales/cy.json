@@ -467,7 +467,11 @@
         "disableConfirm": "Defnyddio IDau modelau darparwr",
         "enabled": "Mae'r allwedd bellach yn gweini IDau modelau catalog Kilo",
         "disabled": "Mae'r allwedd bellach yn gweini IDau modelau darparwr"
-      }
+      },
+      "priority": "Blaenoriaeth {{position}}",
+      "moveUp": "Symud {{provider}} i fyny",
+      "moveDown": "Symud {{provider}} i lawr",
+      "reordered": "Symudwyd {{provider}} i flaenoriaeth {{position}} o {{total}}."
     },
     "dataExport": {
       "title": "Eich data",

@@ -463,7 +463,11 @@
         "disableConfirm": "Szolgáltatói modellazonosítók használata",
         "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
         "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
-      }
+      },
+      "priority": "{{position}}. prioritás",
+      "moveUp": "{{provider}} mozgatása feljebb",
+      "moveDown": "{{provider}} mozgatása lejjebb",
+      "reordered": "{{provider}} mostantól a {{position}}. prioritás a {{total}} közül."
     },
     "dataExport": {
       "title": "Az adataid",

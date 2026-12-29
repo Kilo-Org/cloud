@@ -463,7 +463,11 @@
         "disableConfirm": "Anbieter-Modell-IDs verwenden",
         "enabled": "Der Schlüssel stellt jetzt Kilo-Katalog-Modell-IDs bereit",
         "disabled": "Der Schlüssel stellt jetzt Anbieter-Modell-IDs bereit"
-      }
+      },
+      "priority": "Priorität {{position}}",
+      "moveUp": "{{provider}} nach oben verschieben",
+      "moveDown": "{{provider}} nach unten verschieben",
+      "reordered": "{{provider}} auf Priorität {{position}} von {{total}} verschoben."
     },
     "dataExport": {
       "title": "Deine Daten",

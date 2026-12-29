@@ -463,7 +463,11 @@
         "disableConfirm": "Whakamahia ngā ID tauira o te kaiwhakarato",
         "enabled": "Ka mahi te kī ki ngā ID tauira o te rārangi Kilo ināianei",
         "disabled": "Ka mahi te kī ki ngā ID tauira o te kaiwhakarato ināianei"
-      }
+      },
+      "priority": "Tūnga matua {{position}}",
+      "moveUp": "Nekehia a {{provider}} ki runga",
+      "moveDown": "Nekehia a {{provider}} ki raro",
+      "reordered": "Kua nekehia a {{provider}} ki te tūnga matua {{position}} o {{total}}."
     },
     "dataExport": {
       "title": "Ō raraunga",

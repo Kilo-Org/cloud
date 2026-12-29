@@ -463,7 +463,11 @@
         "disableConfirm": "പ്രൊവൈഡർ മോഡൽ ID-കൾ ഉപയോഗിക്കുക",
         "enabled": "കീ ഇപ്പോൾ Kilo കാറ്റലോഗ് മോഡൽ ID-കൾ നൽകുന്നു",
         "disabled": "കീ ഇപ്പോൾ പ്രൊവൈഡർ മോഡൽ ID-കൾ നൽകുന്നു"
-      }
+      },
+      "priority": "മുൻഗണന {{position}}",
+      "moveUp": "{{provider}} മുകളിലേക്ക് നീക്കുക",
+      "moveDown": "{{provider}} താഴേക്ക് നീക്കുക",
+      "reordered": "{{provider}} {{total}}-ൽ {{position}} മുൻഗണനയിലേക്ക് മാറ്റി."
     },
     "dataExport": {
       "title": "നിങ്ങളുടെ ഡാറ്റ",

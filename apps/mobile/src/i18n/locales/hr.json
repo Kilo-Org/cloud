@@ -464,7 +464,11 @@
         "disableConfirm": "Koristi ID-ove modela pružatelja",
         "enabled": "Ključ sada poslužuje Kilo ID-ove modela iz kataloga",
         "disabled": "Ključ sada poslužuje ID-ove modela pružatelja"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Pomakni {{provider}} gore",
+      "moveDown": "Pomakni {{provider}} dolje",
+      "reordered": "{{provider}} pomaknut je na prioritet {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podaci",

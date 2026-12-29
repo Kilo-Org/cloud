@@ -465,7 +465,11 @@
         "disableConfirm": "Использовать ID моделей провайдера",
         "enabled": "Ключ теперь обслуживает ID моделей из каталога Kilo",
         "disabled": "Ключ теперь обслуживает ID моделей провайдера"
-      }
+      },
+      "priority": "Приоритет {{position}}",
+      "moveUp": "Переместить {{provider}} вверх",
+      "moveDown": "Переместить {{provider}} вниз",
+      "reordered": "{{provider}} перемещён на приоритет {{position}} из {{total}}."
     },
     "dataExport": {
       "title": "Ваши данные",

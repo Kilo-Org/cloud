@@ -463,7 +463,11 @@
         "disableConfirm": "Kasuta teenusepakkuja mudelite ID-sid",
         "enabled": "Võti teenindab nüüd Kilo kataloogi mudelite ID-sid",
         "disabled": "Võti teenindab nüüd teenusepakkuja mudelite ID-sid"
-      }
+      },
+      "priority": "Prioriteet {{position}}",
+      "moveUp": "Liiguta {{provider}} üles",
+      "moveDown": "Liiguta {{provider}} alla",
+      "reordered": "{{provider}} viidi prioriteedile {{position}} (kokku {{total}})."
     },
     "dataExport": {
       "title": "Sinu andmed",

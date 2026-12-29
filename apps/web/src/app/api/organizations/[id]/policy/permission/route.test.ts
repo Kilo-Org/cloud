@@ -956,12 +956,15 @@ test('rejects the neutral v1 validator after enrollment and a fresh group policy
   expect(await replay.text()).toBe('');
 });
 
-test('rejects missing bearer, wrong organization binding, and non-members', async () => {
+test('rejects missing bearers, legacy organization bearers, and non-members', async () => {
   expect((await request()).status).toBe(401);
   const outsider = await createUser();
   expect((await request({ token: await accountToken(outsider) })).status).toBe(403);
-  const bound = await accountToken(member, crypto.randomUUID());
-  expect((await request({ token: bound })).status).toBe(403);
+  for (const id of [organizationId, crypto.randomUUID()]) {
+    const bound = await request({ token: await accountToken(member, id) });
+    expect(bound.status).toBe(401);
+    expect(bound.headers.get('ETag')).toBeNull();
+  }
 });
 
 test('does not match validators across accounts or organizations', async () => {

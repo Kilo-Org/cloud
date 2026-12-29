@@ -222,22 +222,7 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   '/api/device-auth/codes': {
     status: 'excluded',
     reason: 'sensitive_native_only',
-    rationale: 'Device OAuth login code issuance flow.',
-  },
-  '/api/device-auth/codes/[code]': {
-    status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale: 'Device OAuth login code polling and cancellation flow.',
-  },
-  '/api/device-auth/token': {
-    status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale: 'Device OAuth token exchange credential issuer.',
-  },
-  '/api/device-auth/tokens': {
-    status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale: 'Device OAuth credential issuance endpoint.',
+    rationale: 'Retired device pairing endpoint returns a permanent refusal.',
   },
   '/api/discord/bot-consent': {
     status: 'excluded',

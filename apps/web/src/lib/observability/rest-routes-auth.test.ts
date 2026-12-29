@@ -15,10 +15,6 @@ jest.mock('@/lib/auth/native-admission', () => ({
   ...jest.requireActual('@/lib/auth/native-admission'),
   issueAdmissionChallenge: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromBearerForCredentialExchange: jest.fn(),
-  getUserFromSessionForCredentialIssuance: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens', () => ({
   createSignInCode: jest.fn(),
   deleteSignInCode: jest.fn(),
@@ -33,12 +29,6 @@ jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkDomainSignInEligibility: jest.fn(),
   isSendBudgetRefused: jest.fn(),
 }));
-jest.mock('@/lib/auth/device-sessions', () => ({
-  rotateRefreshToken: jest.fn(),
-  createDeviceSession: jest.fn(),
-  createDeviceSessionWithAttestedKey: jest.fn(),
-  createDeviceSessionWithCredentials: jest.fn(),
-}));
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
   findUserByNormalizedEmail: jest.fn(),
@@ -46,16 +36,6 @@ jest.mock('@/lib/user', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
-}));
-jest.mock('@/lib/auth/kilo-token-signing', () => ({
-  generateApiToken: jest.fn(),
-  TOKEN_EXPIRY: { oneHour: 3600 },
-}));
-jest.mock('@/lib/auth/native-id-tokens', () => ({
-  ...jest.requireActual('@/lib/auth/native-id-tokens'),
-  verifyNativeAppleIdToken: jest.fn(),
-  verifyNativeGoogleIdToken: jest.fn(),
-  exchangeNativeGoogleAuthCode: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({ GOOGLE_CLIENT_ID: 'web-client-id' }));
 jest.mock('@sentry/nextjs', () => ({
@@ -69,19 +49,15 @@ jest.mock('@kilocode/web-shared/lib/posthog', () => ({
 
 import { GET as minVersionGet } from '@/app/api/app/min-version/route';
 import { POST as admissionChallengePost } from '@/app/api/auth/native/admission-challenge/route';
-import { POST as exchangePost } from '@/app/api/auth/native/exchange/route';
 import { POST as otpPost } from '@/app/api/auth/native/otp/route';
-import { POST as refreshPost } from '@/app/api/auth/native/refresh/route';
 import { POST as tokenPost } from '@/app/api/auth/native/token/route';
 
 import { issueAdmissionChallenge } from '@/lib/auth/native-admission';
-import { rotateRefreshToken } from '@/lib/auth/device-sessions';
 import { createSignInCode } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 
 const mockIssueAdmissionChallenge = jest.mocked(issueAdmissionChallenge);
-const mockRotateRefreshToken = jest.mocked(rotateRefreshToken);
 const mockCreateSignInCode = jest.mocked(createSignInCode);
 const mockSendSignInCodeEmail = jest.mocked(sendSignInCodeEmail);
 const mockCheckEmailSignInEligibility = jest.mocked(checkEmailSignInEligibility);
@@ -208,41 +184,6 @@ describe('REST timing on the native auth and min-version routes', () => {
     expect(rejected).toBe(true);
   });
 
-  test.each([
-    ['/api/auth/native/token', tokenPost],
-    ['/api/auth/native/refresh', refreshPost],
-    ['/api/auth/native/exchange', exchangePost],
-  ])('%s refuses retired issuance without reading the proof', async (route, handler) => {
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      RETIRE_LEGACY_DEVICE_ISSUANCE: 'on',
-    });
-    try {
-      const request = new Request(`http://localhost:3000${route}`, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer unused-test-proof' },
-        body: '{',
-      });
-      const response = await handler(request);
-      expect(response.status).toBe(410);
-      expect(await response.text()).toBe('{"error":"LEGACY_CREDENTIAL_ISSUANCE_RETIRED"}');
-      expect(request.bodyUsed).toBe(false);
-    } finally {
-      env.restore();
-    }
-  });
-
-  test('POST /api/auth/native/exchange emits one api_timing line', async () => {
-    const { response, rejected } = await callRoute({
-      method: 'POST',
-      route: '/api/auth/native/exchange',
-      handler: exchangePost,
-    });
-
-    expect(rejected).toBe(false);
-    expect(response?.status).toBe(403);
-  });
-
   test('POST /api/auth/native/otp emits one api_timing line', async () => {
     mockCheckEmailSignInEligibility.mockResolvedValue({ ok: true });
     mockCreateSignInCode.mockResolvedValue({ code: '123456', challengeId: 'challenge-1' });
@@ -259,25 +200,6 @@ describe('REST timing on the native auth and min-version routes', () => {
     expect(response?.status).toBe(200);
   });
 
-  test('POST /api/auth/native/refresh emits one api_timing line', async () => {
-    mockRotateRefreshToken.mockResolvedValue({
-      ok: true,
-      token: 'access',
-      refreshToken: 'refresh',
-      expiresIn: 3600,
-    });
-
-    const { response, rejected } = await callRoute({
-      method: 'POST',
-      route: '/api/auth/native/refresh',
-      handler: refreshPost,
-      body: { refreshToken: 'valid-refresh' },
-    });
-
-    expect(rejected).toBe(false);
-    expect(response?.status).toBe(200);
-  });
-
   test('POST /api/auth/native/token emits one api_timing line', async () => {
     const { response, rejected } = await callRoute({
       method: 'POST',
@@ -287,6 +209,6 @@ describe('REST timing on the native auth and min-version routes', () => {
     });
 
     expect(rejected).toBe(false);
-    expect(response?.status).toBe(400);
+    expect(response?.status).toBe(410);
   });
 });

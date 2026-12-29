@@ -127,10 +127,8 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   KILO_EXCHANGE_SAFE_CLAIM_NAMES,
-  isKiloCredentialExchangeEligible,
   readVerifiedControlTokenSsoOrganizationId,
   verifyKiloTokenForPolicy,
-  type KiloCredentialExchangeEligibilityPolicy,
   type KiloResourceAudiencePolicy,
   type KiloTokenPolicyClaims,
   type VerifiedKiloBearerContext,
@@ -1556,57 +1554,6 @@ export async function getUserFromInstanceSetupBearer(requestHeaders: Headers, au
   };
 }
 
-export async function getUserFromBearerForCredentialExchange(
-  requestHeaders: Headers,
-  policy: KiloCredentialExchangeEligibilityPolicy
-): Promise<GetAuthResponse> {
-  const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
-  if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
-  if (!auth) return authError(401, 'Unauthorized', '?');
-
-  if (auth.claims.env !== process.env.NODE_ENV) {
-    return authError(401, 'Unauthorized', auth.userId);
-  }
-
-  return withLegacyAccountCheck(async () => {
-    const user = await findUserById(auth.userId, db);
-    if (!user || !isKiloUserCredentialPepperCurrent(auth.claims, user.api_token_pepper)) {
-      return authError(401, 'Unauthorized', auth.userId);
-    }
-
-    const result = await validateUserAuthorization({
-      kiloUserId: auth.userId,
-      user,
-      opts: { adminOnly: false },
-      isNewUser: false,
-    });
-    if (!result.user) return result;
-    const refusedAccount = { id: user.id, email: user.google_user_email ?? null };
-    if (!isKiloCredentialExchangeEligible(auth, policy)) {
-      return authError(401, 'Unauthorized', auth.userId, { refusedAccount });
-    }
-    // A credential exchange mints a fresh credential, so its device-session
-    // check reads the primary like `getUserFromAccountBearer`: a session
-    // revoked on another instance must not exchange inside the per-instance
-    // cache window and extend the revoked access by the new credential's life.
-    const { deviceSessionId } = auth.claims;
-    if (deviceSessionId !== undefined) {
-      const session = await checkDeviceSession(deviceSessionId, auth.userId, {
-        read: 'primary',
-        refusal: 'rejected-credential',
-      });
-      if (!session.accepted) {
-        return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
-          credentialsRejected: session.credentialsRejected,
-          refusedAccount,
-        });
-      }
-      return { ...result, deviceSessionId };
-    }
-    return result;
-  });
-}
-
 // Spreading the shared `ReadonlySet<string>` widens the literal array to `string[]`, so the
 // `satisfies` that used to type-check the whole allow-list sits on the account-only claims.
 const accountOnlyClaimNames = [
@@ -1622,7 +1569,7 @@ const accountBearerClaimNames: ReadonlySet<string> = new Set([
 
 export async function getUserFromAccountBearer(
   requestHeaders: Headers,
-  options?: { organizationHeader?: string | null }
+  options?: { organizationHeader?: string | null; personalOnly?: boolean }
 ): Promise<GetAuthResponse> {
   const auth = await verifyKiloApiBearer(requestHeaders).catch(() => 'unavailable' as const);
   if (auth === 'unavailable') return credentialCheckUnavailable('Token verification unavailable');
@@ -1635,6 +1582,8 @@ export async function getUserFromAccountBearer(
     claims.apiTokenPepper === undefined ||
     credentialExchange === true ||
     !claimNames.every(name => accountBearerClaimNames.has(name)) ||
+    (options?.personalOnly &&
+      (claimNames.includes('organizationId') || claimNames.includes('organizationRole'))) ||
     (tokenPurpose !== undefined &&
       tokenPurpose !== 'human-api' &&
       tokenPurpose !== 'device-access') ||
@@ -1703,7 +1652,7 @@ export async function getUserFromAccountBearerOrUts(
     organizationMembership
   );
   if (typeof resolved !== 'string') return resolved;
-  return getUserFromAccountBearer(headers);
+  return getUserFromAccountBearer(headers, { personalOnly: true });
 }
 
 /** A route that admits only a Cloud Agent runtime's UTS token: no legacy bearer, no cookie. */

@@ -3,7 +3,6 @@ import { createDrizzleClient, type DrizzleClient } from '@kilocode/db/client';
 import {
   ai_gateway_config,
   auth_audit_logs,
-  device_auth_requests,
   kilocode_users,
   modelsByProvider,
   organization_audit_logs,
@@ -18,7 +17,8 @@ import {
 } from '@kilocode/db/schema';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
+import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
 
 function loopbackUrl(value: string | undefined, protocols: readonly string[]) {
   const url = URL.parse(value ?? '');
@@ -48,6 +48,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const organizationIds = [managed.id, disabled.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
   const userIds = users.map(user => user.id);
+  const memberPepper = randomUUID();
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
@@ -124,6 +125,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
             completed_welcome_form: true,
             customer_source: 'Playwright',
             has_validation_stytch: true,
+            ...(user.id === member.id && { api_token_pepper: memberPepper }),
           }))
         );
         await tx.insert(organizations).values(
@@ -158,18 +160,17 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         await allowPermissionPolicyFor(tx, managed.id);
       });
     },
-    async seedApprovedMemberDeviceCode() {
-      const deviceCode = randomBytes(32).toString('base64url');
-      const now = Date.now();
-      await db.insert(device_auth_requests).values({
-        code: sql`pg_catalog.gen_random_uuid()::text`,
-        device_code_hash: createHash('sha256').update(deviceCode).digest('hex'),
-        kilo_user_id: member.id,
-        status: 'approved',
-        approved_at: new Date(now).toISOString(),
-        expires_at: new Date(now + 300_000).toISOString(),
+    async mintMemberAccountBearer() {
+      const secret = process.env.NEXTAUTH_SECRET;
+      if (!secret) throw new Error('Permission policy E2E requires a local signing secret');
+      const { token } = await signKiloToken({
+        userId: member.id,
+        pepper: memberPepper,
+        secret,
+        expiresInSeconds: 600,
+        env: 'development',
       });
-      return deviceCode;
+      return token;
     },
     async allowPermissionPolicyForDisabledOrganization() {
       await allowPermissionPolicyFor(db, disabled.id);

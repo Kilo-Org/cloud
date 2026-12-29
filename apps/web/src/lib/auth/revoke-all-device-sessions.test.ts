@@ -1,8 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  device_refresh_tokens,
   device_session_realtime_closes,
   device_sessions,
   kilocode_users,
@@ -14,7 +13,6 @@ import {
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
 } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { rotateRefreshToken } from './device-sessions';
 import {
   SECRET_ROTATION_REVOKED_REASON,
   closeSecretRotationRevokedDeviceSessions,
@@ -194,21 +192,6 @@ describe('revokeAllLiveDeviceSessions', () => {
       unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     expect(await readSessions()).toEqual(afterFirstRun);
-  });
-
-  test('refresh after the revocation returns SESSION_REVOKED', async () => {
-    const [sessionId] = fixture.liveApp;
-    const refreshToken = `rt_${randomBytes(32).toString('base64url')}`;
-    await db.insert(device_refresh_tokens).values({
-      token_hash: createHash('sha256').update(refreshToken).digest('hex'),
-      device_session_id: sessionId,
-      expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
-    });
-
-    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
-
-    const result = await rotateRefreshToken(refreshToken);
-    expect(result).toEqual({ ok: false, error: 'SESSION_REVOKED' });
   });
 
   test('drops the cached active answer in the revoking process', async () => {

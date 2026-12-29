@@ -84,7 +84,6 @@ import {
   getUserFromAccountBearer,
   getUserFromAccountBearerOrUts,
   getUserFromAuth,
-  getUserFromBearerForCredentialExchange,
   type GetAuthResponse,
   type RequiredPermissions,
 } from './server';
@@ -1554,32 +1553,16 @@ describe('a database failure while a legacy bearer is admitted', () => {
     await expectRetryable503(result, user.id);
   });
 
-  test('a credential exchange gets the retryable 503', async () => {
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    mockFindUserByIdFailure.mockReturnValue(databaseFailure(user.id));
-
-    const result = await getUserFromBearerForCredentialExchange(
-      new Headers({ authorization: `Bearer ${legacyToken(user)}` }),
-      { legacy: 'deny' }
-    );
-
-    await expectRetryable503(result, user.id);
-  });
-
-  test.each<[string, (headers: Headers) => Promise<GetAuthResponse>]>([
-    ['an account bearer', headers => getUserFromAccountBearer(headers)],
-    [
-      'a credential exchange',
-      headers => getUserFromBearerForCredentialExchange(headers, { legacy: 'deny' }),
-    ],
-  ])('%s gets the retryable 503 while its verifier is unavailable', async (_label, run) => {
+  test('an account bearer gets the retryable 503 while its verifier is unavailable', async () => {
     const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
     const read = jest
       .fn<Promise<string>, [string, string]>()
       .mockRejectedValue(new Error('STS denied'));
     installServerSecretRead(read);
     try {
-      const result = await run(new Headers({ authorization: `Bearer ${legacyToken(user)}` }));
+      const result = await getUserFromAccountBearer(
+        new Headers({ authorization: `Bearer ${legacyToken(user)}` })
+      );
 
       expect(result.user).toBeNull();
       expect(result.authFailedResponse?.status).toBe(503);

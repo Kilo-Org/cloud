@@ -718,7 +718,9 @@ jobs:
         promote-ai-gateway,
         deploy-workers,
         deploy-github-app-relay,
+        kilo-mcp-release,
         record-deployment,
+        byoc-proxy-release,
       ]
     if: >-
       ${{

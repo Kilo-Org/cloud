@@ -6385,8 +6385,16 @@ test('scheduled failure breaker skips an unchanged target through exact-SHA cach
     'promote-ai-gateway',
     'deploy-workers',
     'deploy-github-app-relay',
+    'kilo-mcp-release',
     'record-deployment',
+    'byoc-proxy-release',
   ]);
+  for (const releaseJob of ['kilo-mcp-release', 'byoc-proxy-release']) {
+    assert.ok(
+      production.jobs[releaseJob],
+      `record-failed-target waits for ${releaseJob} so its failure is recorded`
+    );
+  }
   assert.deepEqual(recordFailed.permissions, {});
   assert.equal(recordFailed['timeout-minutes'], 5);
   assert.equal(

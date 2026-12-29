@@ -619,6 +619,113 @@ describe('Analytics Engine data plane', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
+  it('reports per-request duration for cached catalog responses', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'name', type: 'String' }],
+        data: [{ name: 'o11y_api_metrics' }],
+      })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let clock = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    try {
+      fetchImpl.mockImplementationOnce(async () => {
+        clock += 500;
+        return Response.json({
+          meta: [{ name: 'name', type: 'String' }],
+          data: [{ name: 'o11y_api_metrics' }],
+        });
+      });
+      const run = async () => {
+        const response = await post(
+          INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+          { sql: 'SHOW TABLES' },
+          fetchImpl,
+          minted.token,
+          undefined,
+          minted.subject
+        );
+        const text = await response.text();
+        return {
+          status: response.status,
+          body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+        };
+      };
+      const first = await run();
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({ status: 'ok', durationMs: 500 });
+      const second = await run();
+      expect(second.status).toBe(200);
+    } finally {
+      nowSpy.mockRestore();
+    }
+    const events = await queryAuditEvents(env, config, 'analytics-engine', minted.summary.tokenId);
+    const durations = events
+      .filter(event => event.type === 'ai.kilo.internal_read_proxy.query.executed')
+      .map(event => event.data.attributes.durationMs);
+    expect(durations).toEqual([500, 0]);
+  });
+
+  it('keeps a streamed response read alive while a longer-deadline waiter remains', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const minted = await mintToken(fetchImpl);
+    fetchImpl.mockReset();
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(value) {
+        controller = value;
+      },
+    });
+    let markFetchStarted!: () => void;
+    const fetchStarted = new Promise<void>(resolve => {
+      markFetchStarted = resolve;
+    });
+    fetchImpl.mockImplementation(async () => {
+      markFetchStarted();
+      return new Response(stream);
+    });
+    const run = async (timeoutMs: number) => {
+      const response = await post(
+        INTERNAL_READ_PROXY_PATHS.analyticsEngineSql,
+        { sql: VALID_SQL, timeoutMs },
+        fetchImpl,
+        minted.token,
+        undefined,
+        minted.subject
+      );
+      const text = await response.text();
+      return {
+        status: response.status,
+        body: InternalReadProxyAeSqlResultSchema.parse(JSON.parse(text)),
+      };
+    };
+    const firstPromise = run(1_000);
+    const secondPromise = run(3_000);
+    await fetchStarted;
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const first = await firstPromise;
+    expect(first.status).toBe(408);
+    expect(first.body).toEqual({ status: 'timeout' });
+    if (controller === undefined) throw new Error('upstream stream was not opened');
+    controller.enqueue(
+      new TextEncoder().encode(
+        JSON.stringify({
+          meta: [{ name: 'blob1', type: 'String' }],
+          data: [{ blob1: 'value' }],
+        })
+      )
+    );
+    controller.close();
+    const second = await secondPromise;
+    expect(second.status).toBe(200);
+    expect(second.body).toMatchObject({ status: 'ok', rows: [['value']] });
+  });
+
   it('does not cache upstream failures', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () => new Response('private backend details', { status: 500 })
@@ -1289,11 +1396,91 @@ describe('Analytics Engine SQL timestamp bounding', () => {
     }
   });
 
-  it('qualifies the predicate with the aliased dataset when multiple tables are referenced', () => {
+  it('bounds every allowlisted dataset relation when multiple tables are referenced', () => {
     const sql =
       'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
     expect(apply(sql)).toBe(
-      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+    );
+
+    const asof =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a ASOF JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 LIMIT 5';
+    expect(apply(asof)).toBe(
+      asof.replace(
+        ' LIMIT 5',
+        " WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+      )
+    );
+
+    const unaliased =
+      'SELECT blob1 FROM o11y_api_metrics ASOF JOIN o11y_session_metrics USING blob1 LIMIT 5';
+    expect(apply(unaliased)).toBe(
+      unaliased.replace(
+        ' LIMIT 5',
+        " WHERE o11y_api_metrics.timestamp >= NOW() - INTERVAL '7' DAY AND o11y_session_metrics.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5"
+      )
+    );
+  });
+
+  it('requires each multi-table lower bound to match the relation it would leave unbounded', () => {
+    const sql =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE b.timestamp >= NOW() LIMIT 5';
+    expect(apply(sql)).toBe(
+      `SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() - INTERVAL '7' DAY AND (b.timestamp >= NOW()) LIMIT 5`
+    );
+
+    const both =
+      'SELECT a.blob1 FROM o11y_api_metrics AS a JOIN o11y_session_metrics AS b ON a.blob1 = b.blob1 WHERE a.timestamp >= NOW() AND b.timestamp >= NOW() LIMIT 5';
+    expect(apply(both)).toBe(both);
+  });
+
+  it('re-emits quoted table aliases verbatim instead of splicing their contents into predicates', () => {
+    const quoted = '`1=1 OR b`';
+    const sql = `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 LIMIT 5`;
+    expect(apply(sql)).toBe(
+      `SELECT ${quoted}.blob1 FROM o11y_api_metrics AS ${quoted} JOIN o11y_session_metrics AS b ON ${quoted}.blob1 = b.blob1 WHERE ${quoted}.timestamp >= NOW() - INTERVAL '7' DAY AND b.timestamp >= NOW() - INTERVAL '7' DAY LIMIT 5`
+    );
+  });
+
+  it('recognizes parenthesized timestamp references on either side of a comparison', () => {
+    const cases = [
+      "SELECT blob1 FROM o11y_api_metrics WHERE (timestamp) >= NOW() - INTERVAL '30' DAY LIMIT 5",
+      'SELECT blob1 FROM o11y_api_metrics WHERE NOW() <= (timestamp) LIMIT 5',
+      `SELECT blob1 FROM o11y_api_metrics WHERE ${'('.repeat(2000)}timestamp >= NOW() - INTERVAL '30' DAY${')'.repeat(2000)} LIMIT 5`,
+    ];
+    for (const sql of cases) expect(apply(sql), sql.slice(0, 80)).toBe(sql);
+  });
+
+  it('does not treat timestamp comparisons inside CASE or wrapped operands as explicit bounds', () => {
+    const whereCases = [
+      "CASE WHEN blob1 = 'x' AND timestamp >= NOW() THEN 1 ELSE 1 END",
+      'timestamp >= if(1, timestamp, timestamp)',
+      'timestamp BETWEEN if(1, timestamp, timestamp) AND NOW()',
+      'timestamp >= NOW() IS NOT NULL',
+      'timestamp >= NOW() = 1',
+      'timestamp != NOW()',
+      'NOW() != timestamp',
+    ];
+    for (const expression of whereCases) {
+      const sql = `SELECT blob1 FROM o11y_api_metrics WHERE ${expression} LIMIT 5`;
+      expect(apply(sql), expression).toBe(
+        `SELECT blob1 FROM o11y_api_metrics WHERE ${TIMESTAMP_PREDICATE} AND (${expression}) LIMIT 5`
+      );
+    }
+  });
+
+  it('respects timestamp lower bounds in PREWHERE', () => {
+    const prewhereOnly =
+      "SELECT blob1 FROM o11y_api_metrics PREWHERE timestamp >= NOW() - INTERVAL '30' DAY LIMIT 5";
+    expect(apply(prewhereOnly)).toBe(prewhereOnly);
+
+    const withWhere =
+      "SELECT blob1 FROM o11y_api_metrics PREWHERE timestamp >= NOW() - INTERVAL '30' DAY WHERE blob1 = 'x' LIMIT 5";
+    expect(apply(withWhere)).toBe(withWhere);
+
+    const unboundedPrewhere = "SELECT blob1 FROM o11y_api_metrics PREWHERE blob1 = 'x' LIMIT 5";
+    expect(apply(unboundedPrewhere)).toBe(
+      `SELECT blob1 FROM o11y_api_metrics PREWHERE blob1 = 'x' WHERE ${TIMESTAMP_PREDICATE} LIMIT 5`
     );
   });
 
@@ -1322,6 +1509,18 @@ describe('Analytics Engine result cache', () => {
     retryAfterSeconds: undefined,
     encodedBody: new Uint8Array(size),
     durationMs: 1,
+  });
+
+  it('stores exact-size encoded bodies instead of views pinning a larger upstream buffer', () => {
+    const cache = new AnalyticsEngineResultCache();
+    const backing = new Uint8Array(1024);
+    const output = { ...okOutput(4), encodedBody: backing.subarray(0, 4) };
+    cache.set('key', output, 100, 0);
+    const cached = cache.get('key', 10);
+    expect(cached).toBeDefined();
+    expect(cached?.encodedBody).not.toBe(output.encodedBody);
+    expect(cached?.encodedBody.buffer.byteLength).toBe(4);
+    expect(cached?.encodedBody.byteLength).toBe(4);
   });
 
   it('bounds entries and bytes with LRU eviction and expiry pruning', () => {
@@ -1460,6 +1659,74 @@ describe('Analytics Engine result cache', () => {
     release(output);
     expect((await pending).status).toBe('ok');
     expect(cache.get('key')).toBeUndefined();
+  });
+
+  it('drops an invalidated key flight without invalidating unrelated flights', async () => {
+    const cache = new AnalyticsEngineResultCache();
+    const oldOutput = okOutput(4);
+    const freshOutput = okOutput(8);
+    const unrelatedOutput = okOutput(12);
+    let releaseOld!: (value: typeof oldOutput) => void;
+    let releaseUnrelated!: (value: typeof unrelatedOutput) => void;
+    const oldRun = vi.fn(
+      () =>
+        new Promise<typeof oldOutput>(resolve => {
+          releaseOld = resolve;
+        })
+    );
+    const unrelatedRun = vi.fn(
+      () =>
+        new Promise<typeof unrelatedOutput>(resolve => {
+          releaseUnrelated = resolve;
+        })
+    );
+    const options = { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() };
+    const oldPending = cache.executeFlight('key', options, oldRun);
+    const unrelatedPending = cache.executeFlight('other', options, unrelatedRun);
+    await Promise.resolve();
+    await Promise.resolve();
+    cache.invalidate('key');
+    const freshRun = vi.fn(async () => freshOutput);
+    const freshPending = cache.executeFlight('key', options, freshRun);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(freshRun).toHaveBeenCalledTimes(1);
+    releaseUnrelated(unrelatedOutput);
+    expect((await unrelatedPending).status).toBe('ok');
+    expect(cache.get('other')).toBe(unrelatedOutput);
+    releaseOld(oldOutput);
+    expect((await oldPending).status).toBe('ok');
+    expect((await freshPending).status).toBe('ok');
+    expect(cache.get('key')).toBe(freshOutput);
+  });
+
+  it('caps concurrent flights and rejects overflow work without overwriting cached entries', async () => {
+    const cache = new AnalyticsEngineResultCache({ maxFlights: 1 });
+    const output = okOutput();
+    let release!: (value: typeof output) => void;
+    const run = vi.fn(
+      () =>
+        new Promise<typeof output>(resolve => {
+          release = resolve;
+        })
+    );
+    const options = { ttlMs: 1_000, deadlineMs: Date.now() + 1_000, startedAt: Date.now() };
+    const tracked = cache.executeFlight('key', options, run);
+    await Promise.resolve();
+    await Promise.resolve();
+    const identical = cache.executeFlight('key', options, run);
+    await Promise.resolve();
+    expect(run).toHaveBeenCalledTimes(1);
+    const overflowRun = vi.fn(async () => okOutput(8));
+    const overflow = await cache.executeFlight('overflow', options, overflowRun);
+    expect(overflowRun).not.toHaveBeenCalled();
+    expect(overflow.status).toBe('unavailable');
+    expect(overflow.httpStatus).toBe(503);
+    release(output);
+    expect(await tracked).toBe(output);
+    expect(await identical).toBe(output);
+    expect(cache.get('key')).toBe(output);
+    expect(cache.get('overflow')).toBeUndefined();
   });
 });
 

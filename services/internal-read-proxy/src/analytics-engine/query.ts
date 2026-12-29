@@ -4,7 +4,6 @@ import {
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
 } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { CF_ACCOUNT_ID } from '../env';
 import {
@@ -105,8 +104,13 @@ export class AnalyticsEngineResultCache {
 
   set(key: string, output: RouteExecutionOutput, ttlMs: number, nowMs: number = Date.now()): void {
     if (this.maxEntries <= 0 || output.status !== 'ok') return;
-    const byteLength = output.encodedBody.byteLength;
+    const encodedBody = output.encodedBody;
+    const byteLength = encodedBody.byteLength;
     if (byteLength > this.maxBytes) return;
+    const cachedOutput =
+      encodedBody.byteOffset === 0 && encodedBody.buffer.byteLength === byteLength
+        ? output
+        : { ...output, encodedBody: encodedBody.slice() };
     this.pruneExpired(nowMs);
     const existing = this.entries.get(key);
     if (existing !== undefined) this.deleteEntry(key, existing);
@@ -118,20 +122,23 @@ export class AnalyticsEngineResultCache {
     this.entries.set(key, {
       expiresAtMs: nowMs + ttlMs,
       byteLength,
-      output,
+      output: cachedOutput,
     });
     this.totalBytes += byteLength;
   }
 
   invalidate(key?: string): void {
-    this.generation += 1;
     if (key === undefined) {
+      this.generation += 1;
       this.entries.clear();
       this.totalBytes = 0;
+      for (const flight of [...this.flights.values()]) this.cancelFlight(flight);
       return;
     }
     const existing = this.entries.get(key);
     if (existing !== undefined) this.deleteEntry(key, existing);
+    const flight = this.flights.get(key);
+    if (flight !== undefined) this.cancelFlight(flight);
   }
 
   async executeFlight(
@@ -140,21 +147,17 @@ export class AnalyticsEngineResultCache {
     run: AeFlightRun
   ): Promise<RouteExecutionOutput> {
     const existing = this.flights.get(key);
-    if (existing !== undefined && !existing.settled && !existing.cancelled) {
-      existing.deadlineMs = Math.max(existing.deadlineMs, options.deadlineMs);
-      return await this.attachWaiter(existing, options.deadlineMs);
+    if (existing !== undefined) {
+      if (!existing.settled && !existing.cancelled) {
+        existing.deadlineMs = Math.max(existing.deadlineMs, options.deadlineMs);
+        return await this.attachWaiter(existing, options.deadlineMs);
+      }
+      if (this.flights.get(key) === existing) this.flights.delete(key);
     }
     const now = Date.now();
     if (options.deadlineMs <= now) return encodeRouteOutput({ status: 'timeout' });
     if (this.flights.size >= this.maxFlights) {
-      const generation = this.generation;
-      return await withTimeoutSignal(options.deadlineMs - now, async signal => {
-        const output = await run(signal, () => options.deadlineMs);
-        if (output.status === 'ok' && this.generation === generation) {
-          this.set(key, output, options.ttlMs, Date.now());
-        }
-        return output;
-      });
+      return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
     const flight: AeFlight = {
       key,
@@ -342,6 +345,14 @@ function logQueryFailure(
   console.error(JSON.stringify(record));
 }
 
+function withElapsedDuration(
+  output: RouteExecutionOutput,
+  startedAt: number
+): RouteExecutionOutput {
+  if (output.status !== 'ok') return output;
+  return { ...output, durationMs: Math.max(0, Date.now() - startedAt) };
+}
+
 async function executeQuery(
   body: GuardedRequest,
   token: string,
@@ -358,9 +369,9 @@ async function executeQuery(
   const now = Date.now();
   if (now >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
   const cached = analyticsEngineResultCache.get(cacheKey, now);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return withElapsedDuration(cached, startedAt);
   const ttlMs = body.query.kind === 'catalog' ? AE_CATALOG_CACHE_TTL_MS : AE_RESULT_CACHE_TTL_MS;
-  return await analyticsEngineResultCache.executeFlight(
+  const output = await analyticsEngineResultCache.executeFlight(
     cacheKey,
     { ttlMs, deadlineMs, startedAt },
     (signal, getDeadlineMs) =>
@@ -375,6 +386,7 @@ async function executeQuery(
         signal
       )
   );
+  return withElapsedDuration(output, startedAt);
 }
 
 async function executeQueryWithSignal(
@@ -415,7 +427,15 @@ async function executeQueryWithSignal(
         mapUpstreamStatus(response.status, response.headers.get('retry-after'))
       );
     }
-    const bounded = await readBoundedResponse(response, MAX_RESPONSE_BYTES, getDeadlineMs());
+    // The flight signal aborts only when the last waiter's deadline passes, and a joiner can
+    // extend the flight deadline while the body streams, so follow the live signal instead of
+    // snapshotting getDeadlineMs() here.
+    const bounded = await readBoundedResponse(
+      response,
+      MAX_RESPONSE_BYTES,
+      Number.POSITIVE_INFINITY,
+      signal
+    );
     if (isTimedOut()) return encodeRouteOutput({ status: 'timeout' });
     if (!bounded.ok) {
       if (bounded.kind === 'unavailable') {

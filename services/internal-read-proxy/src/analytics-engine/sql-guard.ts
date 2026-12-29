@@ -243,11 +243,12 @@ type GuardedSql = {
 
 type TimestampClause = { exprStart: number; exprEnd?: number };
 
+type TimestampRelation = { qualifier: string; qualifierSql: string };
+
 type TimestampScope = {
   endIndex: number;
-  directDataset: boolean;
+  relations: TimestampRelation[];
   tableCount: number;
-  qualifier?: string;
   where?: TimestampClause;
   prewhere?: TimestampClause;
   firstPostFromClauseIndex?: number;
@@ -289,26 +290,31 @@ const TABLE_ALIAS_STOP = new Set([
   'SAMPLE',
   'GLOBAL',
   'ARRAY',
+  'ASOF',
+  'NATURAL',
+  'PASTE',
 ]);
 
 function stripOuterParens(tokens: readonly Token[], start: number, end: number): [number, number] {
+  let leading = 0;
+  while (start + leading < end && punctuation(tokens[start + leading]) === '(') {
+    leading += 1;
+  }
+  if (leading === 0) return [start, end];
+  const closes = new Int32Array(leading).fill(-1);
+  const stack: number[] = [];
+  for (let i = start; i < end; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(') {
+      stack.push(i);
+    } else if (symbol === ')' && stack.length > 0) {
+      const open = stack.pop() as number;
+      if (open < start + leading) closes[open - start] = i;
+    }
+  }
   let left = start;
   let right = end;
-  while (left < right && punctuation(tokens[left]) === '(') {
-    let depth = 0;
-    let matched = -1;
-    for (let i = left; i < right; i += 1) {
-      const symbol = punctuation(tokens[i]);
-      if (symbol === '(') depth += 1;
-      else if (symbol === ')') {
-        depth -= 1;
-        if (depth === 0) {
-          matched = i;
-          break;
-        }
-      }
-    }
-    if (matched !== right - 1) break;
+  while (left < right && punctuation(tokens[left]) === '(' && closes[left - start] === right - 1) {
     left += 1;
     right -= 1;
   }
@@ -317,11 +323,28 @@ function stripOuterParens(tokens: readonly Token[], start: number, end: number):
 
 function hasTopLevelOr(tokens: readonly Token[], start: number, end: number): boolean {
   let depth = 0;
+  let caseDepth = 0;
   for (let i = start; i < end; i += 1) {
     const symbol = punctuation(tokens[i]);
-    if (symbol === '(' || symbol === '[') depth += 1;
-    else if (symbol === ')' || symbol === ']') depth = Math.max(0, depth - 1);
-    else if (depth === 0 && keyword(tokens[i]) === 'OR') return true;
+    if (symbol === '(' || symbol === '[') {
+      depth += 1;
+      continue;
+    }
+    if (symbol === ')' || symbol === ']') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    const word = keyword(tokens[i]);
+    if (word === 'CASE') {
+      caseDepth += 1;
+      continue;
+    }
+    if (word === 'END' && caseDepth > 0) {
+      caseDepth -= 1;
+      continue;
+    }
+    if (caseDepth === 0 && word === 'OR') return true;
   }
   return false;
 }
@@ -333,6 +356,7 @@ function splitTopLevelConjuncts(
 ): Array<[number, number]> {
   const ranges: Array<[number, number]> = [];
   let depth = 0;
+  let caseDepth = 0;
   let betweenPending = 0;
   let itemStart = start;
   for (let i = start; i < end; i += 1) {
@@ -347,6 +371,15 @@ function splitTopLevelConjuncts(
     }
     if (depth !== 0) continue;
     const word = keyword(tokens[i]);
+    if (word === 'CASE') {
+      caseDepth += 1;
+      continue;
+    }
+    if (word === 'END' && caseDepth > 0) {
+      caseDepth -= 1;
+      continue;
+    }
+    if (caseDepth !== 0) continue;
     if (word === 'BETWEEN') {
       betweenPending += 1;
       continue;
@@ -364,52 +397,75 @@ function splitTopLevelConjuncts(
   return ranges.filter(([itemStartIndex, itemEndIndex]) => itemStartIndex < itemEndIndex);
 }
 
-function timestampRefLength(tokens: readonly Token[], start: number, end: number): number {
-  if (start >= end) return 0;
-  if (columnName(tokens[start])?.toLowerCase() === 'timestamp') return 1;
-  if (
-    start + 2 < end &&
-    punctuation(tokens[start + 1]) === '.' &&
-    columnName(tokens[start]) !== undefined &&
-    columnName(tokens[start + 2])?.toLowerCase() === 'timestamp'
-  ) {
-    return 3;
-  }
-  return 0;
-}
-
-function isBareTimestamp(tokens: readonly Token[], start: number, end: number): boolean {
-  const [left, right] = stripOuterParens(tokens, start, end);
-  return left < right && timestampRefLength(tokens, left, right) === right - left;
-}
-
-function startsTimestampRef(tokens: readonly Token[], start: number, end: number): boolean {
-  const [left, right] = stripOuterParens(tokens, start, end);
-  return left < right && timestampRefLength(tokens, left, right) > 0;
-}
-
-function comparisonOperator(
-  tokens: readonly Token[],
-  index: number,
-  end: number
-): { op: string; next: number } | undefined {
-  const symbol = punctuation(tokens[index]);
-  if (symbol !== '<' && symbol !== '>' && symbol !== '=') return undefined;
-  const following = tokens[index + 1];
-  const adjacent =
-    index + 1 < end &&
-    punctuation(following) === '=' &&
-    tokens[index].end !== undefined &&
-    following.start === tokens[index].end;
-  if (adjacent) return { op: `${symbol}=`, next: index + 2 };
-  return { op: symbol, next: index + 1 };
-}
-
-function findTopLevelComparison(
+function parseTimestampRef(
   tokens: readonly Token[],
   start: number,
   end: number
-): { index: number; op: string; next: number } | undefined {
+): { next: number; qualifier?: string } | undefined {
+  let openCount = 0;
+  let i = start;
+  while (i < end && punctuation(tokens[i]) === '(') {
+    openCount += 1;
+    i += 1;
+  }
+  let qualifier: string | undefined;
+  let next = i;
+  if (i < end && columnName(tokens[i])?.toLowerCase() === 'timestamp') {
+    next = i + 1;
+  } else if (
+    i + 2 < end &&
+    punctuation(tokens[i + 1]) === '.' &&
+    columnName(tokens[i]) !== undefined &&
+    columnName(tokens[i + 2])?.toLowerCase() === 'timestamp'
+  ) {
+    qualifier = columnName(tokens[i]);
+    next = i + 3;
+  } else {
+    return undefined;
+  }
+  for (let wrapped = 0; wrapped < openCount; wrapped += 1) {
+    if (next >= end || punctuation(tokens[next]) !== ')') return undefined;
+    next += 1;
+  }
+  return { next, ...(qualifier === undefined ? {} : { qualifier }) };
+}
+
+function containsTimestampRef(tokens: readonly Token[], start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    if (columnName(tokens[i])?.toLowerCase() === 'timestamp') return true;
+  }
+  return false;
+}
+
+const BOUND_OPERAND_STOP = new Set([
+  'AND',
+  'OR',
+  'IS',
+  'NOT',
+  'IN',
+  'LIKE',
+  'ILIKE',
+  'BETWEEN',
+  'CASE',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'AS',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'PREWHERE',
+  'GROUP',
+  'HAVING',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'JOIN',
+  'UNION',
+]);
+
+function hasInvalidBoundOperand(tokens: readonly Token[], start: number, end: number): boolean {
   let depth = 0;
   for (let i = start; i < end; i += 1) {
     const symbol = punctuation(tokens[i]);
@@ -422,36 +478,130 @@ function findTopLevelComparison(
       continue;
     }
     if (depth !== 0) continue;
+    const word = keyword(tokens[i]);
+    if (word !== undefined && BOUND_OPERAND_STOP.has(word)) return true;
+    if (symbol === '<' || symbol === '>' || symbol === '=' || symbol === '!') return true;
+  }
+  return depth !== 0;
+}
+
+function qualifierMatches(
+  qualifier: string | undefined,
+  relation: TimestampRelation,
+  multiTable: boolean
+): boolean {
+  if (qualifier === undefined) return !multiTable;
+  return qualifier === relation.qualifier;
+}
+
+function comparisonOperator(
+  tokens: readonly Token[],
+  index: number,
+  end: number
+): { op: string; next: number } | undefined {
+  const symbol = punctuation(tokens[index]);
+  if (symbol !== '<' && symbol !== '>' && symbol !== '=' && symbol !== '!') {
+    return undefined;
+  }
+  const following = tokens[index + 1];
+  const adjacent =
+    index + 1 < end &&
+    punctuation(following) === '=' &&
+    tokens[index].end !== undefined &&
+    following.start === tokens[index].end;
+  if (symbol === '!') {
+    return adjacent ? { op: '!=', next: index + 2 } : { op: '!', next: index + 1 };
+  }
+  if (adjacent) return { op: `${symbol}=`, next: index + 2 };
+  return { op: symbol, next: index + 1 };
+}
+
+function findTopLevelComparison(
+  tokens: readonly Token[],
+  start: number,
+  end: number
+): { index: number; op: string; next: number } | undefined {
+  let depth = 0;
+  let caseDepth = 0;
+  for (let i = start; i < end; i += 1) {
+    const symbol = punctuation(tokens[i]);
+    if (symbol === '(' || symbol === '[') {
+      depth += 1;
+      continue;
+    }
+    if (symbol === ')' || symbol === ']') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    const word = keyword(tokens[i]);
+    if (word === 'CASE') {
+      caseDepth += 1;
+      continue;
+    }
+    if (word === 'END' && caseDepth > 0) {
+      caseDepth -= 1;
+      continue;
+    }
+    if (caseDepth !== 0) continue;
     const operator = comparisonOperator(tokens, i, end);
     if (operator !== undefined) return { index: i, ...operator };
   }
   return undefined;
 }
 
-function isBoundedConjunct(tokens: readonly Token[], rawStart: number, rawEnd: number): boolean {
+function isBoundedConjunct(
+  tokens: readonly Token[],
+  rawStart: number,
+  rawEnd: number,
+  relation: TimestampRelation,
+  multiTable: boolean
+): boolean {
   const [start, end] = stripOuterParens(tokens, rawStart, rawEnd);
   if (start >= end) return false;
   if (hasTopLevelOr(tokens, start, end)) return false;
   const first = keyword(tokens[start]);
   if (first === 'NOT' || punctuation(tokens[start]) === '!') return false;
 
-  const tsLength = timestampRefLength(tokens, start, end);
-  if (tsLength > 0) {
-    const opIndex = start + tsLength;
+  const tsRef = parseTimestampRef(tokens, start, end);
+  if (tsRef !== undefined) {
+    const opIndex = tsRef.next;
     if (opIndex >= end) return false;
+    if (!qualifierMatches(tsRef.qualifier, relation, multiTable)) return false;
     if (keyword(tokens[opIndex]) === 'NOT') return false;
     if (keyword(tokens[opIndex]) === 'BETWEEN') {
       const lowStart = opIndex + 1;
       let depth = 0;
+      let caseDepth = 0;
       for (let i = lowStart; i < end; i += 1) {
         const symbol = punctuation(tokens[i]);
-        if (symbol === '(' || symbol === '[') depth += 1;
-        else if (symbol === ')' || symbol === ']') depth = Math.max(0, depth - 1);
-        else if (depth === 0 && keyword(tokens[i]) === 'AND') {
+        if (symbol === '(' || symbol === '[') {
+          depth += 1;
+          continue;
+        }
+        if (symbol === ')' || symbol === ']') {
+          depth = Math.max(0, depth - 1);
+          continue;
+        }
+        if (depth !== 0) continue;
+        const word = keyword(tokens[i]);
+        if (word === 'CASE') {
+          caseDepth += 1;
+          continue;
+        }
+        if (word === 'END' && caseDepth > 0) {
+          caseDepth -= 1;
+          continue;
+        }
+        if (caseDepth !== 0) continue;
+        if (word === 'AND') {
           const lowEnd = i;
           const highStart = i + 1;
           if (lowStart >= lowEnd || highStart >= end) return false;
-          if (startsTimestampRef(tokens, lowStart, lowEnd)) return false;
+          if (containsTimestampRef(tokens, lowStart, lowEnd)) return false;
+          if (containsTimestampRef(tokens, highStart, end)) return false;
+          if (hasInvalidBoundOperand(tokens, lowStart, lowEnd)) return false;
+          if (hasInvalidBoundOperand(tokens, highStart, end)) return false;
           return true;
         }
       }
@@ -461,7 +611,8 @@ function isBoundedConjunct(tokens: readonly Token[], rawStart: number, rawEnd: n
     if (operator === undefined) return false;
     const rhsStart = operator.next;
     if (rhsStart >= end) return false;
-    if (startsTimestampRef(tokens, rhsStart, end)) return false;
+    if (containsTimestampRef(tokens, rhsStart, end)) return false;
+    if (hasInvalidBoundOperand(tokens, rhsStart, end)) return false;
     return (
       operator.op === '>' || operator.op === '>=' || operator.op === '=' || operator.op === '=='
     );
@@ -471,8 +622,11 @@ function isBoundedConjunct(tokens: readonly Token[], rawStart: number, rawEnd: n
   if (comparison === undefined || comparison.index === start) return false;
   const rhsStart = comparison.next;
   if (rhsStart >= end) return false;
-  if (!isBareTimestamp(tokens, rhsStart, end)) return false;
-  if (startsTimestampRef(tokens, start, comparison.index)) return false;
+  const bare = parseTimestampRef(tokens, rhsStart, end);
+  if (bare === undefined || bare.next !== end) return false;
+  if (!qualifierMatches(bare.qualifier, relation, multiTable)) return false;
+  if (containsTimestampRef(tokens, start, comparison.index)) return false;
+  if (hasInvalidBoundOperand(tokens, start, comparison.index)) return false;
   return (
     comparison.op === '<' ||
     comparison.op === '<=' ||
@@ -484,11 +638,13 @@ function isBoundedConjunct(tokens: readonly Token[], rawStart: number, rawEnd: n
 function whereHasTimestampLowerBound(
   tokens: readonly Token[],
   start: number,
-  end: number
+  end: number,
+  relation: TimestampRelation,
+  multiTable: boolean
 ): boolean {
   if (hasTopLevelOr(tokens, start, end)) return false;
   return splitTopLevelConjuncts(tokens, start, end).some(([itemStart, itemEnd]) =>
-    isBoundedConjunct(tokens, itemStart, itemEnd)
+    isBoundedConjunct(tokens, itemStart, itemEnd, relation, multiTable)
   );
 }
 
@@ -501,6 +657,11 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
   };
   const groups: TimestampGroup[] = [root];
   const scopes: TimestampScope[] = [];
+  let invalidRelation = false;
+  const rawTokenText = (token: Token | undefined): string | null =>
+    token?.start === undefined || token?.end === undefined
+      ? null
+      : sql.slice(token.start, token.end);
 
   const finalizeScope = (scope: TimestampScope, endIndex: number): void => {
     scope.endIndex = endIndex;
@@ -523,12 +684,12 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
     if (active !== undefined && active.exprEnd === undefined) active.exprEnd = endIndex;
   };
 
-  const implicitAlias = (tokens: readonly Token[], index: number): string | undefined => {
+  const implicitAliasToken = (tokens: readonly Token[], index: number): Token | undefined => {
     const next = tokens[index];
     if (next === undefined) return undefined;
     if (next.kind !== 'word' && next.kind !== 'identifier') return undefined;
     if (next.kind === 'word' && TABLE_ALIAS_STOP.has(next.text.toUpperCase())) return undefined;
-    return next.text;
+    return next;
   };
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -566,7 +727,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
       if (group.scope === null) {
         const scope: TimestampScope = {
           endIndex: tokens.length,
-          directDataset: false,
+          relations: [],
           tableCount: 0,
         };
         group.scope = scope;
@@ -583,13 +744,15 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
         group.expectRelation = false;
         scope.tableCount += 1;
         if (isAllowedAeDataset(token.text)) {
-          scope.directDataset = true;
           const nextToken = tokens[i + 1];
-          if (keyword(nextToken) === 'AS' && columnName(tokens[i + 2]) !== undefined) {
-            scope.qualifier ??= columnName(tokens[i + 2]);
-          } else {
-            scope.qualifier ??= implicitAlias(tokens, i + 1) ?? token.text;
-          }
+          const qualifierToken =
+            keyword(nextToken) === 'AS' && columnName(tokens[i + 2]) !== undefined
+              ? tokens[i + 2]
+              : (implicitAliasToken(tokens, i + 1) ?? token);
+          const qualifier = columnName(qualifierToken);
+          const qualifierSql = rawTokenText(qualifierToken);
+          if (qualifier === undefined || qualifierSql === null) invalidRelation = true;
+          else scope.relations.push({ qualifier, qualifierSql });
         }
       } else {
         group.expectRelation = false;
@@ -627,6 +790,7 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
     }
   }
   if (root.scope !== null) finalizeScope(root.scope, tokens.length);
+  if (invalidRelation) return null;
 
   const edits: SqlEdit[] = [];
   for (const scope of scopes) {
@@ -642,18 +806,39 @@ function collectTimestampEdits(sql: string, tokens: readonly Token[]): SqlEdit[]
     ) {
       return null;
     }
-    if (!scope.directDataset) continue;
+    if (scope.relations.length === 0) continue;
 
-    const qualifier = scope.tableCount > 1 ? scope.qualifier : undefined;
-    const predicate =
-      qualifier === undefined
-        ? DEFAULT_AE_TIMESTAMP_PREDICATE
-        : `${qualifier}.timestamp >= NOW() - INTERVAL '7' DAY`;
+    const multiTable = scope.tableCount > 1;
+    const clauseHasLowerBound = (
+      clause: TimestampClause | undefined,
+      relation: TimestampRelation
+    ): boolean => {
+      if (clause === undefined || clause.exprEnd === undefined) return false;
+      return whereHasTimestampLowerBound(
+        tokens,
+        clause.exprStart,
+        clause.exprEnd,
+        relation,
+        multiTable
+      );
+    };
+    const missingRelations = scope.relations.filter(
+      relation =>
+        !clauseHasLowerBound(scope.where, relation) &&
+        !clauseHasLowerBound(scope.prewhere, relation)
+    );
+    if (missingRelations.length === 0) continue;
+    const predicate = missingRelations
+      .map(relation =>
+        multiTable
+          ? `${relation.qualifierSql}.timestamp >= NOW() - INTERVAL '7' DAY`
+          : DEFAULT_AE_TIMESTAMP_PREDICATE
+      )
+      .join(' AND ');
 
     if (scope.where !== undefined) {
       const { exprStart, exprEnd } = scope.where;
       if (exprEnd === undefined) return null;
-      if (whereHasTimestampLowerBound(tokens, exprStart, exprEnd)) continue;
       const expressionStartOffset = tokens[exprStart].start;
       const lastTokenEnd = tokens[exprEnd - 1].end;
       if (expressionStartOffset === undefined || lastTokenEnd === undefined) return null;

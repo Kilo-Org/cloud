@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} in den Import einbeziehen",
     "importConfigOverwriteTitle": "Vorhandene Definitionen überschreiben?",
     "importConfigOverwriteMessage": "Bereits auf diesem Profil vorhandene Definitionen werden durch die ersetzt, die der Import auswählt. Alles andere bleibt unverändert.",
-    "importConfigApplied": "Config importiert"
+    "importConfigApplied": "Config importiert",
+    "skillImport": "Fähigkeit importieren",
+    "skillImportSuccess": "Fähigkeit importiert",
+    "skillImportFailed": "Fähigkeit konnte nicht importiert werden. Versuche es erneut.",
+    "skillImportErrors": {
+      "notZip": "Wähle eine .zip-Datei eines Fähigkeitsordners aus.",
+      "tooLarge": "Die .zip-Datei darf höchstens 5 MB groß sein.",
+      "invalidArchive": "Die .zip-Datei konnte nicht gelesen werden. Prüfe, ob es sich um ein gültiges Archiv eines Fähigkeitsordners handelt.",
+      "emptyArchive": "Die .zip-Datei enthält keine Fähigkeitsdateien.",
+      "tooManyEntries": "Die .zip-Datei enthält zu viele Einträge (Grenze 1000).",
+      "expansionLimit": "Die .zip-Datei überschreitet beim Entpacken die Grenzen für den Fähigkeitenimport.",
+      "duplicateEntry": "Die .zip-Datei enthält doppelte Dateien.",
+      "invalidText": "Jede Datei in der .zip muss gültiger UTF-8-Text sein.",
+      "missingSkillMd": "Die .zip muss SKILL.md im Stammverzeichnis enthalten.",
+      "duplicateSkillMd": "Die .zip darf nur eine SKILL.md enthalten.",
+      "emptySkillMd": "SKILL.md ist leer.",
+      "skillMdTooLarge": "SKILL.md ist größer als 100 KB.",
+      "descriptionTooLong": "Die Fähigkeitsbeschreibung darf höchstens 2000 Zeichen lang sein.",
+      "invalidCompanionFile": "Eine Begleitdatei erfüllt die Regeln für Fähigkeitsdateien nicht."
+    }
   },
   "credits": {
     "history": {

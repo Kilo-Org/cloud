@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} را در درون‌ریزی بگنجانید",
     "importConfigOverwriteTitle": "تعاریف موجود بازنویسی شود؟",
     "importConfigOverwriteMessage": "تعریف‌هایی که از قبل در این پروفایل وجود دارند با تعریف‌هایی که درون‌ریزی انتخاب می‌کند جایگزین می‌شوند. بقیهٔ موارد همان‌طور که هستند باقی می‌مانند.",
-    "importConfigApplied": "Config درون‌ریزی شد"
+    "importConfigApplied": "Config درون‌ریزی شد",
+    "skillImport": "درون‌ریزی .zip",
+    "skillImportSuccess": "مهارت درون‌ریزی شد",
+    "skillImportFailed": "مهارت درون‌ریزی نشد. دوباره تلاش کنید.",
+    "skillImportErrors": {
+      "notZip": "یک فایل .zip از پوشه مهارت انتخاب کنید.",
+      "tooLarge": "فایل .zip باید 5 مگابایت یا کمتر باشد.",
+      "invalidArchive": "آن فایل .zip خوانده نشد. بررسی کنید که بایگانی معتبری از پوشه مهارت باشد.",
+      "emptyArchive": "فایل .zip هیچ فایل مهارتی ندارد.",
+      "tooManyEntries": "فایل .zip ورودی‌های بیش از حد دارد (حداکثر 1000).",
+      "expansionLimit": "فایل .zip از محدودیت‌های درون‌ریزی مهارت فراتر می‌رود.",
+      "duplicateEntry": "فایل .zip شامل فایل‌های تکراری است.",
+      "invalidText": "هر فایل داخل .zip باید متن معتبر UTF-8 باشد.",
+      "missingSkillMd": "فایل .zip باید SKILL.md را در ریشه خود داشته باشد.",
+      "duplicateSkillMd": "فایل .zip باید فقط یک SKILL.md داشته باشد.",
+      "emptySkillMd": "SKILL.md خالی است.",
+      "skillMdTooLarge": "SKILL.md بزرگ‌تر از 100 کیلوبایت است.",
+      "descriptionTooLong": "توضیحات مهارت باید 2000 نویسه یا کمتر باشد.",
+      "invalidCompanionFile": "یک فایل همراه قوانین فایل مهارت را برآورده نمی‌کند."
+    }
   },
   "credits": {
     "history": {

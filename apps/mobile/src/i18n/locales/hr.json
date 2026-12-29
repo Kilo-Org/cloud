@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "Uključi {{name}} u uvoz",
     "importConfigOverwriteTitle": "Prepisati postojeće definicije?",
     "importConfigOverwriteMessage": "Definicije koje već postoje na ovom profilu zamjenjuju se onima koje uvoz odabere. Sve ostalo ostaje kako jest.",
-    "importConfigApplied": "Konfiguracija je uvezena"
+    "importConfigApplied": "Konfiguracija je uvezena",
+    "skillImport": "Uvezi .zip",
+    "skillImportSuccess": "Vještina uvezena",
+    "skillImportFailed": "Nije moguće uvesti vještinu. Pokušajte ponovno.",
+    "skillImportErrors": {
+      "notZip": "Odaberite .zip datoteku mape vještine.",
+      "tooLarge": ".zip datoteka mora biti veličine 5 MB ili manje.",
+      "invalidArchive": "Nije moguće pročitati tu .zip datoteku. Provjerite je li to valjana arhiva mape vještine.",
+      "emptyArchive": ".zip datoteka ne sadrži datoteke vještine.",
+      "tooManyEntries": ".zip datoteka ima previše stavki (ograničenje 1000).",
+      "expansionLimit": ".zip datoteka premašuje ograničenja uvoza vještina.",
+      "duplicateEntry": ".zip datoteka sadrži duplicirane datoteke.",
+      "invalidText": "Svaka datoteka u .zip arhivi mora biti valjan UTF-8 tekst.",
+      "missingSkillMd": ".zip mora sadržavati SKILL.md u korijenu.",
+      "duplicateSkillMd": ".zip mora sadržavati samo jedan SKILL.md.",
+      "emptySkillMd": "SKILL.md je prazan.",
+      "skillMdTooLarge": "SKILL.md je veći od 100 KB.",
+      "descriptionTooLong": "Opis vještine mora imati 2000 znakova ili manje.",
+      "invalidCompanionFile": "Popratna datoteka ne zadovoljava pravila datoteka vještine."
+    }
   },
   "credits": {
     "history": {

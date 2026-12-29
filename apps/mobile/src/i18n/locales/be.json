@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Уключыць {{name}} у імпарт",
     "importConfigOverwriteTitle": "Перазапісаць існыя вызначэнні?",
     "importConfigOverwriteMessage": "Азначэнні, якія ўжо ёсць у гэтым профілі, будуць заменены тымі, што выбірае імпарт. Усё астатняе застанецца як ёсць.",
-    "importConfigApplied": "Config імпартаваны"
+    "importConfigApplied": "Config імпартаваны",
+    "skillImport": "Імпартаваць .zip",
+    "skillImportSuccess": "Навык імпартаваны",
+    "skillImportFailed": "Не ўдалося імпартаваць навык. Паспрабуйце яшчэ раз.",
+    "skillImportErrors": {
+      "notZip": "Выберыце файл .zip з папкай навыка.",
+      "tooLarge": "Файл .zip павінен быць 5 МБ або менш.",
+      "invalidArchive": "Не ўдалося прачытаць гэты файл .zip. Праверце, што гэта сапраўдны архіў папкі навыка.",
+      "emptyArchive": "У файле .zip няма файлаў навыка.",
+      "tooManyEntries": "У файле .zip занадта шмат запісаў (ліміт 1000).",
+      "expansionLimit": "Файл .zip пры распакоўванні перавышае ліміты імпарту навыкаў.",
+      "duplicateEntry": "Файл .zip змяшчае дублікаты файлаў.",
+      "invalidText": "Кожны файл у .zip павінен быць карэктным тэкстам UTF-8.",
+      "missingSkillMd": "Файл .zip павінен змяшчаць SKILL.md у каранёвай папцы.",
+      "duplicateSkillMd": "Файл .zip павінен змяшчаць толькі адзін SKILL.md.",
+      "emptySkillMd": "SKILL.md пусты.",
+      "skillMdTooLarge": "SKILL.md большы за 100 КБ.",
+      "descriptionTooLong": "Апісанне навыка павінна быць не даўжэй за 2000 сімвалаў.",
+      "invalidCompanionFile": "Дадатковы файл не адпавядае правілам файлаў навыка."
+    }
   },
   "credits": {
     "history": {

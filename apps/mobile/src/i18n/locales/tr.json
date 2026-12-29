@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "skillImport": ".zip içe aktar",
+    "skillImportSuccess": "Yetenek içe aktarıldı",
+    "skillImportFailed": "Yetenek içe aktarılamadı. Tekrar deneyin.",
+    "skillImportErrors": {
+      "notZip": "Bir yetenek klasörünün .zip dosyasını seçin.",
+      "tooLarge": ".zip dosyası 5 MB veya daha küçük olmalıdır.",
+      "invalidArchive": "Bu .zip dosyası okunamadı. Geçerli bir yetenek klasörü arşivi olduğunu kontrol edin.",
+      "emptyArchive": ".zip dosyasında yetenek dosyası yok.",
+      "tooManyEntries": ".zip dosyasında çok fazla giriş var (sınır 1000).",
+      "expansionLimit": ".zip dosyası açıldığında yetenek içe aktarma sınırlarını aşıyor.",
+      "duplicateEntry": ".zip dosyası yinelenen dosyalar içeriyor.",
+      "invalidText": ".zip içindeki her dosya geçerli UTF-8 metni olmalıdır.",
+      "missingSkillMd": ".zip, kök dizininde SKILL.md içermelidir.",
+      "duplicateSkillMd": ".zip yalnızca bir SKILL.md içermelidir.",
+      "emptySkillMd": "SKILL.md boş.",
+      "skillMdTooLarge": "SKILL.md 100 KB'den büyük.",
+      "descriptionTooLong": "Yetenek açıklaması 2000 karakter veya daha az olmalıdır.",
+      "invalidCompanionFile": "Bir yardımcı dosya, yetenek dosyası kurallarını karşılamıyor."
+    }
   },
   "credits": {
     "history": {

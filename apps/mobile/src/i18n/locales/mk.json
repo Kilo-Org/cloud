@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Вклучи {{name}} во увозот",
     "importConfigOverwriteTitle": "Да се пребришат постоечките дефиниции?",
     "importConfigOverwriteMessage": "Дефинициите што веќе постојат на овој профил се заменуваат со тие што ги избира увозот. Сè друго останува како што е.",
-    "importConfigApplied": "Конфигурацијата е увезена"
+    "importConfigApplied": "Конфигурацијата е увезена",
+    "skillImport": "Увези .zip",
+    "skillImportSuccess": "Вештината е увезена",
+    "skillImportFailed": "Вештината не можеше да се увезе. Обидете се повторно.",
+    "skillImportErrors": {
+      "notZip": "Изберете .zip датотека на папка со вештина.",
+      "tooLarge": ".zip датотеката мора да биде 5 MB или помала.",
+      "invalidArchive": "Не можеше да се прочита таа .zip датотека. Проверете дали е валиден архив на папка со вештина.",
+      "emptyArchive": ".zip датотеката нема датотеки на вештината.",
+      "tooManyEntries": ".zip датотеката има премногу ставки (граница 1000).",
+      "expansionLimit": ".zip датотеката се проширува над ограничувањата за увезување вештини.",
+      "duplicateEntry": ".zip датотеката содржи дуплицирани датотеки.",
+      "invalidText": "Секоја датотека во .zip мора да биде валиден UTF-8 текст.",
+      "missingSkillMd": ".zip мора да содржи SKILL.md во коренот.",
+      "duplicateSkillMd": ".zip мора да содржи само еден SKILL.md.",
+      "emptySkillMd": "SKILL.md е празен.",
+      "skillMdTooLarge": "SKILL.md е поголем од 100 KB.",
+      "descriptionTooLong": "Описот на вештината мора да има 2000 знаци или помалку.",
+      "invalidCompanionFile": "Придружна датотека не ги исполнува правилата за датотеки на вештината."
+    }
   },
   "credits": {
     "history": {

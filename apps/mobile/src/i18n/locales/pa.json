@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "ਆਯਾਤ ਵਿੱਚ {{name}} ਸ਼ਾਮਲ ਕਰੋ",
     "importConfigOverwriteTitle": "ਮੌਜੂਦਾ ਪਰਿਭਾਸ਼ਾਵਾਂ ਓਵਰਰਾਈਟ ਕਰੀਏ?",
     "importConfigOverwriteMessage": "ਇਸ ਪ੍ਰੋਫਾਈਲ 'ਤੇ ਪਹਿਲਾਂ ਤੋਂ ਮੌਜੂਦ ਪਰਿਭਾਸ਼ਾਵਾਂ ਨੂੰ ਉਹਨਾਂ ਨਾਲ ਬਦਲ ਦਿੱਤਾ ਜਾਵੇਗਾ ਜੋ ਆਯਾਤ ਚੁਣਦਾ ਹੈ। ਬਾਕੀ ਸਭ ਕੁਝ ਜਿਵੇਂ ਹੈ ਤਿਵੇਂ ਹੀ ਰਹੇਗਾ।",
-    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ"
+    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ",
+    "skillImport": ".zip ਆਯਾਤ ਕਰੋ",
+    "skillImportSuccess": "ਹੁਨਰ ਆਯਾਤ ਕੀਤਾ ਗਿਆ",
+    "skillImportFailed": "ਹੁਨਰ ਆਯਾਤ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "skillImportErrors": {
+      "notZip": "ਹੁਨਰ ਫੋਲਡਰ ਦੀ .zip ਫ਼ਾਈਲ ਚੁਣੋ।",
+      "tooLarge": ".zip ਫ਼ਾਈਲ 5 MB ਜਾਂ ਇਸ ਤੋਂ ਛੋਟੀ ਹੋਣੀ ਚਾਹੀਦੀ ਹੈ।",
+      "invalidArchive": "ਉਹ .zip ਫ਼ਾਈਲ ਪੜ੍ਹੀ ਨਹੀਂ ਜਾ ਸਕੀ। ਜਾਂਚ ਕਰੋ ਕਿ ਇਹ ਵੈਧ ਹੁਨਰ ਫੋਲਡਰ ਆਰਕਾਈਵ ਹੈ।",
+      "emptyArchive": ".zip ਫ਼ਾਈਲ ਵਿੱਚ ਕੋਈ ਹੁਨਰ ਫ਼ਾਈਲਾਂ ਨਹੀਂ ਹਨ।",
+      "tooManyEntries": ".zip ਫ਼ਾਈਲ ਵਿੱਚ ਬਹੁਤ ਜ਼ਿਆਦਾ ਐਂਟਰੀਆਂ ਹਨ (ਸੀਮਾ 1000)।",
+      "expansionLimit": ".zip ਫ਼ਾਈਲ ਹੁਨਰ ਆਯਾਤ ਸੀਮਾਵਾਂ ਤੋਂ ਵੱਧ ਫੈਲਦੀ ਹੈ।",
+      "duplicateEntry": ".zip ਫ਼ਾਈਲ ਵਿੱਚ ਡੁਪਲੀਕੇਟ ਫ਼ਾਈਲਾਂ ਹਨ।",
+      "invalidText": ".zip ਵਿੱਚ ਹਰ ਫ਼ਾਈਲ ਵੈਧ UTF-8 ਟੈਕਸਟ ਹੋਣੀ ਚਾਹੀਦੀ ਹੈ।",
+      "missingSkillMd": ".zip ਦੀ ਰੂਟ ਵਿੱਚ SKILL.md ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।",
+      "duplicateSkillMd": ".zip ਵਿੱਚ ਸਿਰਫ਼ ਇੱਕ SKILL.md ਹੋਣੀ ਚਾਹੀਦੀ ਹੈ।",
+      "emptySkillMd": "SKILL.md ਖਾਲੀ ਹੈ।",
+      "skillMdTooLarge": "SKILL.md 100 KB ਤੋਂ ਵੱਡੀ ਹੈ।",
+      "descriptionTooLong": "ਹੁਨਰ ਵਰਣਨ 2000 ਅੱਖਰਾਂ ਜਾਂ ਇਸ ਤੋਂ ਘੱਟ ਹੋਣਾ ਚਾਹੀਦਾ ਹੈ।",
+      "invalidCompanionFile": "ਇੱਕ ਸਹਾਇਕ ਫ਼ਾਈਲ ਹੁਨਰ ਫ਼ਾਈਲ ਨਿਯਮਾਂ ਨੂੰ ਪੂਰਾ ਨਹੀਂ ਕਰਦੀ।"
+    }
   },
   "credits": {
     "history": {

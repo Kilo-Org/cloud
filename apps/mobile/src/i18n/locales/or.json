@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "ଆମଦାନୀରେ {{name}} ଅନ୍ତର୍ଭୁକ୍ତ କରନ୍ତୁ",
     "importConfigOverwriteTitle": "ବିଦ୍ୟମାନ ସଂଜ୍ଞା ଓଭରରାଇଟ କରିବେ?",
     "importConfigOverwriteMessage": "ଏହି ପ୍ରୋଫାଇଲରେ ପୂର୍ବରୁ ଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକୁ ଇମ୍ପୋର୍ଟ ମନୋନୀତ କରୁଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକ ଦ୍ୱାରା ବଦଳାଯିବ। ଅନ୍ୟ ସବୁକିଛି ଯେମିତି ଅଛି ସେମିତି ରହିବ।",
-    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା"
+    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା",
+    "skillImport": ".zip ଆମଦାନୀ କରନ୍ତୁ",
+    "skillImportSuccess": "ଦକ୍ଷତା ଆମଦାନୀ ହୋଇଛି",
+    "skillImportFailed": "ଦକ୍ଷତା ଆମଦାନୀ ହୋଇପାରିଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+    "skillImportErrors": {
+      "notZip": "ଦକ୍ଷତା ଫୋଲ୍ଡରର ଏକ .zip ଫାଇଲ୍ ବାଛନ୍ତୁ।",
+      "tooLarge": ".zip ଫାଇଲ୍ 5 MB କିମ୍ବା ତାହାଠାରୁ କମ୍ ଆକାରର ହେବା ଆବଶ୍ୟକ।",
+      "invalidArchive": "ସେହି .zip ଫାଇଲ୍ ପଢ଼ିପାରିଲା ନାହିଁ। ଏହା ଏକ ବୈଧ ଦକ୍ଷତା ଫୋଲ୍ଡର ଆର୍କାଇଭ୍ କି ନୁହେଁ ଯାଞ୍ଚ କରନ୍ତୁ।",
+      "emptyArchive": ".zip ଫାଇଲରେ କୌଣସି ଦକ୍ଷତା ଫାଇଲ୍ ନାହିଁ।",
+      "tooManyEntries": ".zip ଫାଇଲରେ ଅତି ଅଧିକ ଏଣ୍ଟ୍ରି ଅଛି (ସୀମା 1000)।",
+      "expansionLimit": ".zip ଫାଇଲ୍ ଦକ୍ଷତା ଆମଦାନୀ ସୀମାଠାରୁ ଅଧିକ ବିସ୍ତୃତ ହୁଏ।",
+      "duplicateEntry": ".zip ଫାଇଲରେ ଡୁପ୍ଲିକେଟ୍ ଫାଇଲ୍ ଅଛି।",
+      "invalidText": ".zip ରେ ଥିବା ପ୍ରତ୍ୟେକ ଫାଇଲ୍ ବୈଧ UTF-8 ଟେକ୍ସଟ୍ ହେବା ଆବଶ୍ୟକ।",
+      "missingSkillMd": ".zip ର ମୂଳରେ SKILL.md ରହିବା ଆବଶ୍ୟକ।",
+      "duplicateSkillMd": ".zip ରେ କେବଳ ଗୋଟିଏ SKILL.md ରହିବା ଆବଶ୍ୟକ।",
+      "emptySkillMd": "SKILL.md ଖାଲି ଅଛି।",
+      "skillMdTooLarge": "SKILL.md 100 KB ଠାରୁ ବଡ଼ ଅଟେ।",
+      "descriptionTooLong": "ଦକ୍ଷତା ବର୍ଣ୍ଣନା 2000 ଅକ୍ଷର କିମ୍ବା ତାହାଠାରୁ କମ୍ ହେବା ଆବଶ୍ୟକ।",
+      "invalidCompanionFile": "ଏକ ସହଯୋଗୀ ଫାଇଲ୍ ଦକ୍ଷତା ଫାଇଲ୍ ନିୟମ ପୂରଣ କରେ ନାହିଁ।"
+    }
   },
   "credits": {
     "history": {

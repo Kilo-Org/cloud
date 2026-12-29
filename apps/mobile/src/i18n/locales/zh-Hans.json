@@ -4648,7 +4648,26 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "skillImport": "导入 .zip",
+    "skillImportSuccess": "已导入技能",
+    "skillImportFailed": "无法导入技能。请重试。",
+    "skillImportErrors": {
+      "notZip": "请选择技能文件夹的 .zip 文件。",
+      "tooLarge": ".zip 文件必须为 5 MB 或更小。",
+      "invalidArchive": "无法读取该 .zip 文件。请检查它是否为有效的技能文件夹压缩包。",
+      "emptyArchive": ".zip 文件中没有技能文件。",
+      "tooManyEntries": ".zip 文件条目过多（上限 1000）。",
+      "expansionLimit": ".zip 文件的解压大小超出技能导入限制。",
+      "duplicateEntry": ".zip 文件包含重复文件。",
+      "invalidText": ".zip 中的每个文件都必须是有效的 UTF-8 文本。",
+      "missingSkillMd": ".zip 的根目录中必须包含 SKILL.md。",
+      "duplicateSkillMd": ".zip 中只能包含一个 SKILL.md。",
+      "emptySkillMd": "SKILL.md 为空。",
+      "skillMdTooLarge": "SKILL.md 大于 100 KB。",
+      "descriptionTooLong": "技能描述必须不超过 2000 个字符。",
+      "invalidCompanionFile": "某个伴随文件不符合技能文件规则。"
+    }
   },
   "credits": {
     "history": {

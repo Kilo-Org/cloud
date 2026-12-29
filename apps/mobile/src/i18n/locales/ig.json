@@ -4654,7 +4654,26 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "skillImport": "Bubata .zip",
+    "skillImportSuccess": "Ebubatara nkà",
+    "skillImportFailed": "Enweghị ike ibubata nkà. Nwalee ọzọ.",
+    "skillImportErrors": {
+      "notZip": "Họrọ faịlụ .zip nke folda nkà.",
+      "tooLarge": "Faịlụ .zip aghaghị ịbụ 5 MB ma ọ bụ obere.",
+      "invalidArchive": "Enweghị ike ịgụ faịlụ .zip ahụ. Lelee na ọ bụ ezi ngwugwu folda nkà.",
+      "emptyArchive": "Faịlụ .zip enweghị faịlụ nkà ọ bụla.",
+      "tooManyEntries": "Faịlụ .zip nwere ọtụtụ ndenye (oke 1000).",
+      "expansionLimit": "Faịlụ .zip gbasara karịa oke mbubata nkà.",
+      "duplicateEntry": "Faịlụ .zip nwere faịlụ ndị ọzọ yiri otu.",
+      "invalidText": "Faịlụ ọ bụla n'ime .zip aghaghị ịbụ ederede UTF-8 ziri ezi.",
+      "missingSkillMd": ".zip aghaghị inwe SKILL.md na mgbọrọgwụ ya.",
+      "duplicateSkillMd": ".zip aghaghị inwe naanị otu SKILL.md.",
+      "emptySkillMd": "SKILL.md tọgbọrọ n'efu.",
+      "skillMdTooLarge": "SKILL.md karịrị 100 KB.",
+      "descriptionTooLong": "Nkọwa nkà aghaghị ịbụ mkpụrụ edemede 2000 ma ọ bụ obere.",
+      "invalidCompanionFile": "Faịlụ so ya erughị iwu faịlụ nkà."
+    }
   },
   "credits": {
     "history": {

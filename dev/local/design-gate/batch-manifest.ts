@@ -470,6 +470,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
     /^dev\/code-reviewer-excluded-branches-fixture\//,
     '(auth)/code-reviewer-excluded-branches-fixture',
   ],
+  [/^dev\/profile-skills-fixture\//, '(auth)/profile-skills-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

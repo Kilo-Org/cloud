@@ -4649,7 +4649,26 @@
     "importConfigIncludeSection": "បញ្ចូល {{name}} ក្នុងការនាំចូល",
     "importConfigOverwriteTitle": "សរសេរជាន់លើនិយមន័យដែលមានស្រាប់?",
     "importConfigOverwriteMessage": "និយមន័យដែលមានរួចហើយនៅលើប្រវត្តិរូបនេះ ត្រូវបានជំនួសដោយនិយមន័យដែលការនាំចូលបានជ្រើសរើស។ អ្វីៗផ្សេងទៀតនៅដូចដើម។",
-    "importConfigApplied": "បាននាំចូល config"
+    "importConfigApplied": "បាននាំចូល config",
+    "skillImport": "នាំចូល .zip",
+    "skillImportSuccess": "បាននាំចូលជំនាញ",
+    "skillImportFailed": "មិនអាចនាំចូលជំនាញបានទេ។ ព្យាយាមម្តងទៀត។",
+    "skillImportErrors": {
+      "notZip": "ជ្រើសរើសឯកសារ .zip នៃថតជំនាញ។",
+      "tooLarge": "ឯកសារ .zip ត្រូវតែមានទំហំ 5 MB ឬតូចជាងនេះ។",
+      "invalidArchive": "មិនអាចអានឯកសារ .zip នោះបានទេ។ ពិនិត្យថាវាជាបណ្ណសារថតជំនាញត្រឹមត្រូវ។",
+      "emptyArchive": "ឯកសារ .zip មិនមានឯកសារជំនាញទេ។",
+      "tooManyEntries": "ឯកសារ .zip មានធាតុច្រើនពេក (កំណត់ 1000)។",
+      "expansionLimit": "ឯកសារ .zip ពង្រីកលើសពីដែនកំណត់នៃការនាំចូលជំនាញ។",
+      "duplicateEntry": "ឯកសារ .zip មានឯកសារស្ទួន។",
+      "invalidText": "រាល់ឯកសារនៅក្នុង .zip ត្រូវតែជាអត្ថបទ UTF-8 ត្រឹមត្រូវ។",
+      "missingSkillMd": "ឯកសារ .zip ត្រូវតែមាន SKILL.md នៅកម្រិតឫសរបស់វា។",
+      "duplicateSkillMd": "ឯកសារ .zip ត្រូវតែមាន SKILL.md តែមួយប៉ុណ្ណោះ។",
+      "emptySkillMd": "SKILL.md ទទេ។",
+      "skillMdTooLarge": "SKILL.md មានទំហំធំជាង 100 KB។",
+      "descriptionTooLong": "ការពិពណ៌នាអំពីជំនាញត្រូវតែមាន 2000 តួអក្សរ ឬតិចជាងនេះ។",
+      "invalidCompanionFile": "ឯកសារពាក់ព័ន្ធមួយមិនបំពេញតាមច្បាប់ឯកសារជំនាញទេ។"
+    }
   },
   "credits": {
     "history": {

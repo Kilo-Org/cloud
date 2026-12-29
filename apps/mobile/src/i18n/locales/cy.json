@@ -5072,7 +5072,26 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "skillImport": "Mewnforio .zip",
+    "skillImportSuccess": "Sgil wedi'i fewnforio",
+    "skillImportFailed": "Methu mewnforio'r sgil. Ceisiwch eto.",
+    "skillImportErrors": {
+      "notZip": "Dewiswch ffeil .zip o ffolder sgil.",
+      "tooLarge": "Rhaid i'r ffeil .zip fod yn 5 MB neu'n llai.",
+      "invalidArchive": "Methu darllen y ffeil .zip honno. Gwiriwch ei bod yn archif ffolder sgil dilys.",
+      "emptyArchive": "Nid oes ffeiliau sgil yn y ffeil .zip.",
+      "tooManyEntries": "Mae gan y ffeil .zip ormod o gofnodion (terfyn 1000).",
+      "expansionLimit": "Mae'r ffeil .zip yn ehangu y tu hwnt i derfynau mewnforio sgiliau.",
+      "duplicateEntry": "Mae'r ffeil .zip yn cynnwys ffeiliau dyblyg.",
+      "invalidText": "Rhaid i bob ffeil yn y .zip fod yn destun UTF-8 dilys.",
+      "missingSkillMd": "Rhaid i'r .zip gynnwys SKILL.md yn ei wraidd.",
+      "duplicateSkillMd": "Rhaid i'r .zip gynnwys dim ond un SKILL.md.",
+      "emptySkillMd": "Mae SKILL.md yn wag.",
+      "skillMdTooLarge": "Mae SKILL.md yn fwy na 100 KB.",
+      "descriptionTooLong": "Rhaid i'r disgrifiad sgil fod yn 2000 o nodau neu'n llai.",
+      "invalidCompanionFile": "Nid yw ffeil gydymaith yn bodloni rheolau ffeiliau sgil."
+    }
   },
   "credits": {
     "history": {

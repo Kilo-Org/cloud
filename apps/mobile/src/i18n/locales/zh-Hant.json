@@ -4649,7 +4649,26 @@
     "importConfigIncludeSection": "匯入時包含 {{name}}",
     "importConfigOverwriteTitle": "要覆寫現有定義嗎？",
     "importConfigOverwriteMessage": "此設定檔上已有的定義將由匯入所選的定義取代。其餘內容維持不變。",
-    "importConfigApplied": "設定已匯入"
+    "importConfigApplied": "設定已匯入",
+    "skillImport": "匯入 .zip",
+    "skillImportSuccess": "技能已匯入",
+    "skillImportFailed": "無法匯入技能。請再試一次。",
+    "skillImportErrors": {
+      "notZip": "請選擇技能資料夾的 .zip 檔案。",
+      "tooLarge": ".zip 檔案必須為 5 MB 或更小。",
+      "invalidArchive": "無法讀取該 .zip 檔案。請確認它是有效的技能資料夾壓縮檔。",
+      "emptyArchive": ".zip 檔案中沒有技能檔案。",
+      "tooManyEntries": ".zip 檔案包含太多項目（上限 1000 個）。",
+      "expansionLimit": ".zip 檔案解壓縮後超出技能匯入限制。",
+      "duplicateEntry": ".zip 檔案包含重複的檔案。",
+      "invalidText": ".zip 中的每個檔案都必須是有效的 UTF-8 文字。",
+      "missingSkillMd": ".zip 必須在根目錄包含 SKILL.md。",
+      "duplicateSkillMd": ".zip 只能包含一個 SKILL.md。",
+      "emptySkillMd": "SKILL.md 是空的。",
+      "skillMdTooLarge": "SKILL.md 大於 100 KB。",
+      "descriptionTooLong": "技能說明必須為 2000 個字元或更少。",
+      "invalidCompanionFile": "隨附檔案不符合技能檔案規則。"
+    }
   },
   "credits": {
     "history": {

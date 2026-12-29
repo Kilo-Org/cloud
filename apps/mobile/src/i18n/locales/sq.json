@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Përfshi {{name}} në importim",
     "importConfigOverwriteTitle": "Të mbishkruhen përkufizimet ekzistuese?",
     "importConfigOverwriteMessage": "Përkufizimet që ndodhen tashmë në këtë profil zëvendësohen nga ato që zgjedh importimi. Gjithçka tjetër mbetet ashtu si është.",
-    "importConfigApplied": "Konfigurimi u importua"
+    "importConfigApplied": "Konfigurimi u importua",
+    "skillImport": "Importo .zip",
+    "skillImportSuccess": "Aftësia u importua",
+    "skillImportFailed": "Aftësia nuk mund të importohej. Provo përsëri.",
+    "skillImportErrors": {
+      "notZip": "Zgjidh një skedar .zip të një dosjeje aftësie.",
+      "tooLarge": "Skedari .zip duhet të jetë 5 MB ose më i vogël.",
+      "invalidArchive": "Skedari .zip nuk mund të lexohej. Kontrollo që është një arkiv i vlefshëm i dosjes së aftësisë.",
+      "emptyArchive": "Skedari .zip nuk përmban skedarë aftësie.",
+      "tooManyEntries": "Skedari .zip ka shumë zëra (kufiri 1000).",
+      "expansionLimit": "Skedari .zip zgjerohet përtej kufijve të importimit të aftësisë.",
+      "duplicateEntry": "Skedari .zip përmban skedarë të dyfishtë.",
+      "invalidText": "Çdo skedar në .zip duhet të jetë tekst i vlefshëm UTF-8.",
+      "missingSkillMd": "Skedari .zip duhet të përmbajë SKILL.md në rrënjën e tij.",
+      "duplicateSkillMd": "Skedari .zip duhet të përmbajë vetëm një SKILL.md.",
+      "emptySkillMd": "SKILL.md është bosh.",
+      "skillMdTooLarge": "SKILL.md është më i madh se 100 KB.",
+      "descriptionTooLong": "Përshkrimi i aftësisë duhet të ketë 2000 karaktere ose më pak.",
+      "invalidCompanionFile": "Një skedar shoqërues nuk i plotëson rregullat e skedarëve të aftësisë."
+    }
   },
   "credits": {
     "history": {

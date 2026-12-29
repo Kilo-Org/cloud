@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Импортқа {{name}} қосу",
     "importConfigOverwriteTitle": "Бар анықтамаларды қайта жазу керек пе?",
     "importConfigOverwriteMessage": "Бұл профильдегі анықтамалар импорт таңдаған анықтамалармен ауыстырылады. Қалғанының барлығы сол күйінде қалады.",
-    "importConfigApplied": "Конфигурация импортталды"
+    "importConfigApplied": "Конфигурация импортталды",
+    "skillImport": ".zip импорттау",
+    "skillImportSuccess": "Дағды импортталды",
+    "skillImportFailed": "Дағдыны импорттау мүмкін болмады. Қайталап көріңіз.",
+    "skillImportErrors": {
+      "notZip": "Дағды қалтасының .zip файлын таңдаңыз.",
+      "tooLarge": ".zip файлы 5 МБ немесе одан кіші болуы керек.",
+      "invalidArchive": "Бұл .zip файлын оқу мүмкін болмады. Оның жарамды дағды қалтасының мұрағаты екенін тексеріңіз.",
+      "emptyArchive": ".zip файлында дағды файлдары жоқ.",
+      "tooManyEntries": ".zip файлында жазбалар тым көп (шектеу 1000).",
+      "expansionLimit": ".zip файлы дағдыны импорттау шектеулерінен асып кетеді.",
+      "duplicateEntry": ".zip файлында қайталанатын файлдар бар.",
+      "invalidText": ".zip ішіндегі әр файл жарамды UTF-8 мәтін болуы керек.",
+      "missingSkillMd": ".zip түбірінде SKILL.md болуы керек.",
+      "duplicateSkillMd": ".zip ішінде тек бір SKILL.md болуы керек.",
+      "emptySkillMd": "SKILL.md бос.",
+      "skillMdTooLarge": "SKILL.md 100 КБ-тан үлкен.",
+      "descriptionTooLong": "Дағды сипаттамасы 2000 таңбадан аспауы керек.",
+      "invalidCompanionFile": "Қосымша файл дағды файлдарының ережелеріне сәйкес келмейді."
+    }
   },
   "credits": {
     "history": {

@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "כלילת {{name}} בייבוא",
     "importConfigOverwriteTitle": "להחליף הגדרות קיימות?",
     "importConfigOverwriteMessage": "ההגדרות שכבר קיימות בפרופיל זה יוחלפו באלו שהייבוא בוחר. כל השאר יישאר כפי שהוא.",
-    "importConfigApplied": "ההגדרות יובאו"
+    "importConfigApplied": "ההגדרות יובאו",
+    "skillImport": "ייבוא .zip",
+    "skillImportSuccess": "המיומנות יובאה",
+    "skillImportFailed": "לא ניתן היה לייבא את המיומנות. נסה שוב.",
+    "skillImportErrors": {
+      "notZip": "בחר קובץ .zip של תיקיית מיומנות.",
+      "tooLarge": "קובץ ה-.zip חייב להיות 5 MB או פחות.",
+      "invalidArchive": "לא ניתן היה לקרוא את קובץ ה-.zip. ודא שהוא ארכיון תקין של תיקיית מיומנות.",
+      "emptyArchive": "אין בקובץ ה-.zip קבצי מיומנות.",
+      "tooManyEntries": "בקובץ ה-.zip יש יותר מדי פריטים (מגבלה: 1000).",
+      "expansionLimit": "קובץ ה-.zip נפרש מעבר למגבלות ייבוא המיומנות.",
+      "duplicateEntry": "קובץ ה-.zip מכיל קבצים כפולים.",
+      "invalidText": "כל קובץ ב-.zip חייב להיות טקסט UTF-8 תקין.",
+      "missingSkillMd": "קובץ ה-.zip חייב להכיל SKILL.md בשורש שלו.",
+      "duplicateSkillMd": "קובץ ה-.zip חייב להכיל SKILL.md אחד בלבד.",
+      "emptySkillMd": "SKILL.md ריק.",
+      "skillMdTooLarge": "SKILL.md גדול מ-100 KB.",
+      "descriptionTooLong": "תיאור המיומנות חייב להיות 2000 תווים או פחות.",
+      "invalidCompanionFile": "קובץ נלווה אינו עומד בכללי קובצי המיומנות."
+    }
   },
   "credits": {
     "history": {

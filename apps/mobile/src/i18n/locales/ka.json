@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}}-ის იმპორტში ჩართვა",
     "importConfigOverwriteTitle": "გადავაწეროთ არსებული განსაზღვრებები?",
     "importConfigOverwriteMessage": "ამ პროფილზე უკვე არსებული განმარტებები ჩანაცვლდება იმ განმარტებებით, რომლებსაც იმპორტი აირჩევს. დანარჩენი ყველაფერი უცვლელად დარჩება.",
-    "importConfigApplied": "კონფიგი იმპორტირებულია"
+    "importConfigApplied": "კონფიგი იმპორტირებულია",
+    "skillImport": ".zip-ის იმპორტი",
+    "skillImportSuccess": "უნარი იმპორტირდა",
+    "skillImportFailed": "უნარის იმპორტი ვერ მოხერხდა. ხელახლა სცადეთ.",
+    "skillImportErrors": {
+      "notZip": "აირჩიეთ უნარის საქაღალდის .zip ფაილი.",
+      "tooLarge": ".zip ფაილი უნდა იყოს 5 MB ან ნაკლები.",
+      "invalidArchive": "ვერ მოხერხდა ამ .zip ფაილის წაკითხვა. შეამოწმეთ, რომ ეს არის უნარის საქაღალდის სწორი არქივი.",
+      "emptyArchive": ".zip ფაილი არ შეიცავს უნარის ფაილებს.",
+      "tooManyEntries": ".zip ფაილი შეიცავს ძალიან ბევრ ჩანაწერს (ლიმიტი 1000).",
+      "expansionLimit": ".zip ფაილი გაშლისას აღემატება უნარის იმპორტის ლიმიტებს.",
+      "duplicateEntry": ".zip ფაილი შეიცავს დუბლირებულ ფაილებს.",
+      "invalidText": ".zip-ში ყველა ფაილი უნდა იყოს სწორი UTF-8 ტექსტი.",
+      "missingSkillMd": ".zip უნდა შეიცავდეს SKILL.md-ს ძირითად საქაღალდეში.",
+      "duplicateSkillMd": ".zip უნდა შეიცავდეს მხოლოდ ერთ SKILL.md-ს.",
+      "emptySkillMd": "SKILL.md ცარიელია.",
+      "skillMdTooLarge": "SKILL.md 100 KB-ზე დიდია.",
+      "descriptionTooLong": "უნარის აღწერა უნდა იყოს 2000 სიმბოლო ან ნაკლები.",
+      "invalidCompanionFile": "თანმხლები ფაილი არ აკმაყოფილებს უნარის ფაილის წესებს."
+    }
   },
   "credits": {
     "history": {

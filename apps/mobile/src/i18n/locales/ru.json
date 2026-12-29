@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Включить {{name}} в импорт",
     "importConfigOverwriteTitle": "Перезаписать существующие определения?",
     "importConfigOverwriteMessage": "Определения, уже имеющиеся в этом профиле, будут заменены теми, которые выбраны при импорте. Всё остальное останется без изменений.",
-    "importConfigApplied": "Конфигурация импортирована"
+    "importConfigApplied": "Конфигурация импортирована",
+    "skillImport": "Импорт .zip",
+    "skillImportSuccess": "Навык импортирован",
+    "skillImportFailed": "Не удалось импортировать навык. Попробуйте снова.",
+    "skillImportErrors": {
+      "notZip": "Выберите файл .zip с папкой навыка.",
+      "tooLarge": "Размер файла .zip должен быть не больше 5 МБ.",
+      "invalidArchive": "Не удалось прочитать этот файл .zip. Проверьте, что это корректный архив с папкой навыка.",
+      "emptyArchive": "В файле .zip нет файлов навыка.",
+      "tooManyEntries": "В файле .zip слишком много записей (лимит 1000).",
+      "expansionLimit": "Файл .zip превышает ограничения импорта навыков при распаковке.",
+      "duplicateEntry": "Файл .zip содержит дублирующиеся файлы.",
+      "invalidText": "Каждый файл в .zip должен быть корректным текстом в кодировке UTF-8.",
+      "missingSkillMd": "Архив .zip должен содержать SKILL.md в корне.",
+      "duplicateSkillMd": "Архив .zip должен содержать только один SKILL.md.",
+      "emptySkillMd": "SKILL.md пуст.",
+      "skillMdTooLarge": "Размер SKILL.md превышает 100 КБ.",
+      "descriptionTooLong": "Описание навыка должно быть не длиннее 2000 символов.",
+      "invalidCompanionFile": "Один из сопутствующих файлов не соответствует правилам файлов навыка."
+    }
   },
   "credits": {
     "history": {

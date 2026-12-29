@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "skillImport": ".zip አስመጣ",
+    "skillImportSuccess": "ችሎታ ተመጥቷል",
+    "skillImportFailed": "ችሎታ ማስመጣት አልተቻለም። እንደገና ሞክር።",
+    "skillImportErrors": {
+      "notZip": "የችሎታ አቃፊ .zip ፋይል ምረጥ።",
+      "tooLarge": ".zip ፋይሉ 5 MB ወይም ከዚያ በታች መሆን አለበት።",
+      "invalidArchive": "ያን .zip ፋይል ማንበብ አልተቻለም። ትክክለኛ የችሎታ አቃፊ ማህደር መሆኑን አረጋግጥ።",
+      "emptyArchive": ".zip ፋይሉ ምንም የችሎታ ፋይሎች የሉትም።",
+      "tooManyEntries": ".zip ፋይሉ በጣም ብዙ ግቤቶች አሉት (ገደብ 1000)።",
+      "expansionLimit": ".zip ፋይሉ ከችሎታ ማስመጣት ገደቦች በላይ ይስፋፋል።",
+      "duplicateEntry": ".zip ፋይሉ ተደጋጋሚ ፋይሎችን ይይዛል።",
+      "invalidText": "በ.zip ውስጥ ያለው እያንዳንዱ ፋይል ትክክለኛ UTF-8 ጽሑፍ መሆን አለበት።",
+      "missingSkillMd": ".zip በስሩ SKILL.md መያዝ አለበት።",
+      "duplicateSkillMd": ".zip አንድ ብቻ SKILL.md መያዝ አለበት።",
+      "emptySkillMd": "SKILL.md ባዶ ነው።",
+      "skillMdTooLarge": "SKILL.md ከ100 KB በላይ ነው።",
+      "descriptionTooLong": "የችሎታ መግለጫ 2000 ቁምፊዎች ወይም ከዚያ በታች መሆን አለበት።",
+      "invalidCompanionFile": "አጃቢ ፋይል የችሎታ ፋይል ደንቦችን አያሟላም።"
+    }
   },
   "credits": {
     "history": {

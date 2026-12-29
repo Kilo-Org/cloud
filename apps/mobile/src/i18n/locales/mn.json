@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}}-г импортод оруулах",
     "importConfigOverwriteTitle": "Одоо байгаа тодорхойлолтыг дарж бичих үү?",
     "importConfigOverwriteMessage": "Энэ профайл дээр аль хэдийн байгаа тодорхойлолтуудыг импортод сонгосон тодорхойлолтууд орлоно. Бусад бүхэн хэвээрээ үлдэнэ.",
-    "importConfigApplied": "Config импортлогдлоо"
+    "importConfigApplied": "Config импортлогдлоо",
+    "skillImport": ".zip импортлох",
+    "skillImportSuccess": "Ур чадвар импортлогдлоо",
+    "skillImportFailed": "Ур чадварыг импортлож чадсангүй. Дахин оролдоно уу.",
+    "skillImportErrors": {
+      "notZip": "Ур чадварын хавтасны .zip файлыг сонгоно уу.",
+      "tooLarge": ".zip файл 5 MB буюу түүнээс бага байх ёстой.",
+      "invalidArchive": "Тухайн .zip файлыг уншиж чадсангүй. Энэ нь хүчинтэй ур чадварын хавтасны архив эсэхийг шалгана уу.",
+      "emptyArchive": ".zip файлд ур чадварын файл байхгүй байна.",
+      "tooManyEntries": ".zip файлд хэт олон оруулга байна (хязгаар 1000).",
+      "expansionLimit": ".zip файлыг задлахад ур чадвар импортлох хязгаараас хэтэрч байна.",
+      "duplicateEntry": ".zip файлд давхардсан файл байна.",
+      "invalidText": ".zip доторх бүх файл хүчинтэй UTF-8 текст байх ёстой.",
+      "missingSkillMd": ".zip нь үндсэн түвшиндээ SKILL.md агуулсан байх ёстой.",
+      "duplicateSkillMd": ".zip нь зөвхөн нэг SKILL.md агуулсан байх ёстой.",
+      "emptySkillMd": "SKILL.md хоосон байна.",
+      "skillMdTooLarge": "SKILL.md нь 100 KB-аас том байна.",
+      "descriptionTooLong": "Ур чадварын тайлбар 2000 тэмдэгт буюу түүнээс бага байх ёстой.",
+      "invalidCompanionFile": "Дагалдах файл ур чадварын файлын дүрмийг хангахгүй байна."
+    }
   },
   "credits": {
     "history": {

@@ -4650,7 +4650,26 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam import",
     "importConfigOverwriteTitle": "Tulis ganti definisi sedia ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada pada profil ini akan digantikan oleh definisi yang dipilih oleh import. Semua yang lain kekal seperti sedia ada.",
-    "importConfigApplied": "Konfigurasi diimport"
+    "importConfigApplied": "Konfigurasi diimport",
+    "skillImport": "Import fail .zip",
+    "skillImportSuccess": "Kemahiran diimport",
+    "skillImportFailed": "Tidak dapat mengimport kemahiran. Cuba lagi.",
+    "skillImportErrors": {
+      "notZip": "Pilih fail .zip bagi folder kemahiran.",
+      "tooLarge": "Fail .zip mesti bersaiz 5 MB atau lebih kecil.",
+      "invalidArchive": "Tidak dapat membaca fail .zip itu. Pastikan ia adalah arkib folder kemahiran yang sah.",
+      "emptyArchive": "Fail .zip tidak mengandungi fail kemahiran.",
+      "tooManyEntries": "Fail .zip mempunyai terlalu banyak entri (had 1000).",
+      "expansionLimit": "Fail .zip berkembang melebihi had import kemahiran.",
+      "duplicateEntry": "Fail .zip mengandungi fail pendua.",
+      "invalidText": "Setiap fail dalam .zip mesti merupakan teks UTF-8 yang sah.",
+      "missingSkillMd": "Fail .zip mesti mengandungi SKILL.md di akarnya.",
+      "duplicateSkillMd": "Fail .zip mesti mengandungi hanya satu SKILL.md.",
+      "emptySkillMd": "SKILL.md kosong.",
+      "skillMdTooLarge": "SKILL.md lebih besar daripada 100 KB.",
+      "descriptionTooLong": "Perihalan kemahiran mesti mempunyai 2000 aksara atau kurang.",
+      "invalidCompanionFile": "Fail pengiring tidak memenuhi peraturan fail kemahiran."
+    }
   },
   "credits": {
     "history": {

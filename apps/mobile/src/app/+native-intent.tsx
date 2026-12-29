@@ -425,6 +425,12 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only Profile Skills design-gate states
+    // (`kiloapp:///dev/profile-skills-fixture/<state>`).
+    const profileSkillsFixture = /(?:^|\/)dev\/profile-skills-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (profileSkillsFixture) {
+      return `/(auth)/profile-skills-fixture?state=${profileSkillsFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

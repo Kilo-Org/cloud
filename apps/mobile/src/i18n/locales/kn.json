@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "ಆಮದಿನಲ್ಲಿ {{name}} ಸೇರಿಸಿ",
     "importConfigOverwriteTitle": "ಇರುವ ವ್ಯಾಖ್ಯಾನಗಳನ್ನು ಬದಲಾಯಿಸುವುದೇ?",
     "importConfigOverwriteMessage": "ಈ ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿರುವ ವ್ಯಾಖ್ಯಾನಗಳನ್ನು ಆಮದು ಆಯ್ಕೆಮಾಡುವ ವ್ಯಾಖ್ಯಾನಗಳಿಂದ ಬದಲಾಯಿಸಲಾಗುತ್ತದೆ. ಉಳಿದೆಲ್ಲವೂ ಹಾಗೆಯೇ ಇರುತ್ತದೆ.",
-    "importConfigApplied": "ಕಾನ್ಫಿಗ್ ಆಮದಾಗಿದೆ"
+    "importConfigApplied": "ಕಾನ್ಫಿಗ್ ಆಮದಾಗಿದೆ",
+    "skillImport": ".zip ಆಮದು ಮಾಡಿ",
+    "skillImportSuccess": "ಕೌಶಲ್ಯವನ್ನು ಆಮದು ಮಾಡಲಾಗಿದೆ",
+    "skillImportFailed": "ಕೌಶಲ್ಯವನ್ನು ಆಮದು ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+    "skillImportErrors": {
+      "notZip": "ಕೌಶಲ್ಯ ಫೋಲ್ಡರ್‌ನ .zip ಫೈಲ್ ಆಯ್ಕೆಮಾಡಿ.",
+      "tooLarge": ".zip ಫೈಲ್ 5 MB ಅಥವಾ ಅದಕ್ಕಿಂತ ಚಿಕ್ಕದಾಗಿರಬೇಕು.",
+      "invalidArchive": "ಆ .zip ಫೈಲ್ ಓದಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಅದು ಮಾನ್ಯವಾದ ಕೌಶಲ್ಯ ಫೋಲ್ಡರ್ ಆರ್ಕೈವ್ ಆಗಿದೆಯೇ ಪರಿಶೀಲಿಸಿ.",
+      "emptyArchive": ".zip ಫೈಲ್‌ನಲ್ಲಿ ಯಾವುದೇ ಕೌಶಲ್ಯ ಫೈಲ್‌ಗಳಿಲ್ಲ.",
+      "tooManyEntries": ".zip ಫೈಲ್‌ನಲ್ಲಿ ತುಂಬಾ ಹೆಚ್ಚು ನಮೂದುಗಳಿವೆ (ಮಿತಿ 1000).",
+      "expansionLimit": ".zip ಫೈಲ್ ಕೌಶಲ್ಯ ಆಮದು ಮಿತಿಗಳನ್ನು ಮೀರಿ ವಿಸ್ತರಿಸುತ್ತದೆ.",
+      "duplicateEntry": ".zip ಫೈಲ್‌ನಲ್ಲಿ ನಕಲು ಫೈಲ್‌ಗಳಿವೆ.",
+      "invalidText": ".zip ನಲ್ಲಿರುವ ಪ್ರತಿ ಫೈಲ್ ಮಾನ್ಯವಾದ UTF-8 ಪಠ್ಯವಾಗಿರಬೇಕು.",
+      "missingSkillMd": ".zip ನ ರೂಟ್‌ನಲ್ಲಿ SKILL.md ಇರಬೇಕು.",
+      "duplicateSkillMd": ".zip ನಲ್ಲಿ ಒಂದೇ SKILL.md ಇರಬೇಕು.",
+      "emptySkillMd": "SKILL.md ಖಾಲಿಯಾಗಿದೆ.",
+      "skillMdTooLarge": "SKILL.md 100 KB ಗಿಂತ ದೊಡ್ಡದಾಗಿದೆ.",
+      "descriptionTooLong": "ಕೌಶಲ್ಯ ವಿವರಣೆ 2000 ಅಕ್ಷರಗಳು ಅಥವಾ ಕಡಿಮೆ ಇರಬೇಕು.",
+      "invalidCompanionFile": "ಜೊತೆಗಿನ ಫೈಲ್ ಕೌಶಲ್ಯ ಫೈಲ್ ನಿಯಮಗಳನ್ನು ಪೂರೈಸುತ್ತಿಲ್ಲ."
+    }
   },
   "credits": {
     "history": {

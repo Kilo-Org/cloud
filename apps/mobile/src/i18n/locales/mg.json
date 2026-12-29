@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Ampidiro ao amin'ny fanafarana ny {{name}}",
     "importConfigOverwriteTitle": "Hisolo ny famaritana efa misy?",
     "importConfigOverwriteMessage": "Nosoloin'ny safidina ao amin'ny fanafarana ny famaritana efa ao amin'ity mombamomba ity. Mijanona tsy miova ny zavatra hafa rehetra.",
-    "importConfigApplied": "Voadika ny config"
+    "importConfigApplied": "Voadika ny config",
+    "skillImport": "Mampiditra .zip",
+    "skillImportSuccess": "Nampidirina ny fahaiza-manao",
+    "skillImportFailed": "Tsy afaka nampiditra ny fahaiza-manao. Andramo indray.",
+    "skillImportErrors": {
+      "notZip": "Safidio ny rakitra .zip misy lahatahiry fahaiza-manao.",
+      "tooLarge": "Tsy maintsy 5 MB na latsaka ny rakitra .zip.",
+      "invalidArchive": "Tsy afaka namaky io rakitra .zip io. Hamarino fa arisiva lahatahiry fahaiza-manao manan-kery izy.",
+      "emptyArchive": "Tsy misy rakitra fahaiza-manao ny rakitra .zip.",
+      "tooManyEntries": "Be loatra ny singa ao amin'ny rakitra .zip (fetra 1000).",
+      "expansionLimit": "Mihoatra ny fetran'ny fampidirana fahaiza-manao ny fanitarana ny rakitra .zip.",
+      "duplicateEntry": "Misy rakitra miverimberina ao amin'ny rakitra .zip.",
+      "invalidText": "Tsy maintsy lahatsoratra UTF-8 manan-kery ny rakitra rehetra ao amin'ny .zip.",
+      "missingSkillMd": "Tsy maintsy misy SKILL.md eo amin'ny fototry ny .zip.",
+      "duplicateSkillMd": "Tsy maintsy misy SKILL.md iray ihany ny .zip.",
+      "emptySkillMd": "Foana ny SKILL.md.",
+      "skillMdTooLarge": "Mihoatra ny 100 KB ny SKILL.md.",
+      "descriptionTooLong": "Tsy maintsy 2000 tarehintsoratra na latsaka ny famaritana ny fahaiza-manao.",
+      "invalidCompanionFile": "Tsy mahafeno ny fitsipiky ny rakitra fahaiza-manao ny rakitra mpiaraka."
+    }
   },
   "credits": {
     "history": {

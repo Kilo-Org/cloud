@@ -74,6 +74,17 @@ export function pressAddButton(root: ReactTestInstance): void {
   });
 }
 
+/** Press the Import .zip control, which sits after Add skill on a loaded list. */
+export function pressImportButton(root: ReactTestInstance): void {
+  const button = findAll(root, 'Button').at(-1);
+  if (!button) {
+    throw new Error('no import button rendered');
+  }
+  act(() => {
+    (button.props as { onPress: () => void }).onPress();
+  });
+}
+
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
 export function mountScreen(organizationId?: string) {
   return renderWithProviders(

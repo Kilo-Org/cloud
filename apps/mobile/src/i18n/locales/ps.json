@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} په راوړلو کې شامل کړه",
     "importConfigOverwriteTitle": "موجود تعریفونه بېرته ولیکل شي؟",
     "importConfigOverwriteMessage": "دې پروفایل ته د لا دمخه شته تعریفونه هغه تعریفونو ته بدل شي چې واردات یې غوره کوي. نور هر څه هماغسې پاتې کېږي.",
-    "importConfigApplied": "ترتیبات راوړل شول"
+    "importConfigApplied": "ترتیبات راوړل شول",
+    "skillImport": ".zip وارد کړئ",
+    "skillImportSuccess": "مهارت وارد شو",
+    "skillImportFailed": "مهارت وارد نه شو. بیا هڅه وکړئ.",
+    "skillImportErrors": {
+      "notZip": "د مهارت فولډر .zip فایل وټاکئ.",
+      "tooLarge": "د .zip فایل باید 5 MB یا لږ وي.",
+      "invalidArchive": "دغه .zip فایل ونه لوستل شو. وګورئ چې دا د مهارت فولډر معتبر آرشیف دی.",
+      "emptyArchive": "د .zip فایل کې د مهارت هیڅ فایل نشته.",
+      "tooManyEntries": "د .zip فایل ډېرې ننوتنې لري (حد 1000).",
+      "expansionLimit": "د .zip فایل د مهارت د واردولو له حدودو هاخوا پراخېږي.",
+      "duplicateEntry": "د .zip فایل تکراري فایلونه لري.",
+      "invalidText": "په .zip کې هر فایل باید معتبر UTF-8 متن وي.",
+      "missingSkillMd": "د .zip په ریښه کې باید SKILL.md وي.",
+      "duplicateSkillMd": "د .zip باید یوازې یو SKILL.md ولري.",
+      "emptySkillMd": "SKILL.md خالي دی.",
+      "skillMdTooLarge": "SKILL.md له 100 KB څخه لوی دی.",
+      "descriptionTooLong": "د مهارت توضیحات باید 2000 توري یا لږ وي.",
+      "invalidCompanionFile": "یو مل فایل د مهارت د فایل قواعد نه پوره کوي."
+    }
   },
   "credits": {
     "history": {

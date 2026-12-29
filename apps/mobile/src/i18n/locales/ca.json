@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "Inclou {{name}} a la importació",
     "importConfigOverwriteTitle": "Vols sobreescriure les definicions existents?",
     "importConfigOverwriteMessage": "Les definicions que ja hi ha en aquest perfil se substitueixen per les que selecciona la importació. La resta es manté tal com és.",
-    "importConfigApplied": "Configuració importada"
+    "importConfigApplied": "Configuració importada",
+    "skillImport": "Importa .zip",
+    "skillImportSuccess": "Habilitat importada",
+    "skillImportFailed": "No s'ha pogut importar l'habilitat. Torna-ho a provar.",
+    "skillImportErrors": {
+      "notZip": "Tria un fitxer .zip d'una carpeta d'habilitats.",
+      "tooLarge": "El fitxer .zip ha de tenir 5 MB o menys.",
+      "invalidArchive": "No s'ha pogut llegir aquest fitxer .zip. Comprova que sigui un arxiu vàlid d'una carpeta d'habilitats.",
+      "emptyArchive": "El fitxer .zip no conté cap fitxer d'habilitat.",
+      "tooManyEntries": "El fitxer .zip té massa entrades (límit: 1000).",
+      "expansionLimit": "El fitxer .zip s'expandeix més enllà dels límits d'importació d'habilitats.",
+      "duplicateEntry": "El fitxer .zip conté fitxers duplicats.",
+      "invalidText": "Tots els fitxers del .zip han de ser text UTF-8 vàlid.",
+      "missingSkillMd": "El .zip ha de contenir SKILL.md a l'arrel.",
+      "duplicateSkillMd": "El .zip ha de contenir només un SKILL.md.",
+      "emptySkillMd": "SKILL.md és buit.",
+      "skillMdTooLarge": "SKILL.md és més gran que 100 KB.",
+      "descriptionTooLong": "La descripció de l'habilitat ha de tenir 2000 caràcters o menys.",
+      "invalidCompanionFile": "Un fitxer acompanyant no compleix les regles dels fitxers d'habilitat."
+    }
   },
   "credits": {
     "history": {

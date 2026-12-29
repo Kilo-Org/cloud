@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Vključi {{name}} v uvoz",
     "importConfigOverwriteTitle": "Prepisati obstoječe definicije?",
     "importConfigOverwriteMessage": "Definicije, ki so že na tem profilu, se nadomestijo s tistimi, ki jih izbere uvoz. Vse ostalo ostane nespremenjeno.",
-    "importConfigApplied": "Konfiguracija uvožena"
+    "importConfigApplied": "Konfiguracija uvožena",
+    "skillImport": "Uvozi .zip",
+    "skillImportSuccess": "Spretnost uvožena",
+    "skillImportFailed": "Spretnosti ni bilo mogoče uvoziti. Poskusite znova.",
+    "skillImportErrors": {
+      "notZip": "Izberite datoteko .zip mape spretnosti.",
+      "tooLarge": "Datoteka .zip mora biti velika 5 MB ali manj.",
+      "invalidArchive": "Te datoteke .zip ni bilo mogoče prebrati. Preverite, ali je veljavna arhivska datoteka mape spretnosti.",
+      "emptyArchive": "Datoteka .zip nima datotek spretnosti.",
+      "tooManyEntries": "Datoteka .zip ima preveč vnosov (omejitev 1000).",
+      "expansionLimit": "Datoteka .zip se razširi prek omejitev uvoza spretnosti.",
+      "duplicateEntry": "Datoteka .zip vsebuje podvojene datoteke.",
+      "invalidText": "Vsaka datoteka v .zip mora biti veljavno besedilo UTF-8.",
+      "missingSkillMd": "Datoteka .zip mora vsebovati SKILL.md v korenu.",
+      "duplicateSkillMd": "Datoteka .zip mora vsebovati samo en SKILL.md.",
+      "emptySkillMd": "SKILL.md je prazen.",
+      "skillMdTooLarge": "SKILL.md je večji od 100 KB.",
+      "descriptionTooLong": "Opis spretnosti mora imeti 2000 znakov ali manj.",
+      "invalidCompanionFile": "Spremljevalna datoteka ne ustreza pravilom datotek spretnosti."
+    }
   },
   "credits": {
     "history": {

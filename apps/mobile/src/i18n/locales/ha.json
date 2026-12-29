@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "skillImport": "Shigo da .zip",
+    "skillImportSuccess": "An shigo da ƙwarewa",
+    "skillImportFailed": "An kasa shigo da ƙwarewa. Ka sake gwadawa.",
+    "skillImportErrors": {
+      "notZip": "Zaɓi fayil ɗin .zip na babban fayil ɗin ƙwarewa.",
+      "tooLarge": "Dole fayil ɗin .zip ya kasance 5 MB ko ƙasa da haka.",
+      "invalidArchive": "An kasa karanta wannan fayil ɗin .zip. Tabbatar cewa shi ingantaccen ajiyar babban fayil ɗin ƙwarewa ne.",
+      "emptyArchive": "Fayil ɗin .zip ba shi da fayilolin ƙwarewa.",
+      "tooManyEntries": "Fayil ɗin .zip yana da shigarwa da yawa (iyaka 1000).",
+      "expansionLimit": "Faɗaɗawar fayil ɗin .zip ta wuce iyakokin shigo da ƙwarewa.",
+      "duplicateEntry": "Fayil ɗin .zip yana ɗauke da fayiloli masu kwafi.",
+      "invalidText": "Kowane fayil a cikin .zip dole ya kasance ingantaccen rubutu na UTF-8.",
+      "missingSkillMd": "Dole .zip ya ƙunshi SKILL.md a tushensa.",
+      "duplicateSkillMd": "Dole .zip ya ƙunshi SKILL.md ɗaya kawai.",
+      "emptySkillMd": "SKILL.md fanko ne.",
+      "skillMdTooLarge": "SKILL.md ya fi 100 KB girma.",
+      "descriptionTooLong": "Bayanin ƙwarewa dole ya kasance haruffa 2000 ko ƙasa da haka.",
+      "invalidCompanionFile": "Wani fayil ɗin rakiya bai cika ka'idojin fayil ɗin ƙwarewa ba."
+    }
   },
   "credits": {
     "history": {

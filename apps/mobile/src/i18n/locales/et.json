@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "skillImport": "Impordi .zip",
+    "skillImportSuccess": "Oskus imporditud",
+    "skillImportFailed": "Oskuse importimine nurjus. Proovi uuesti.",
+    "skillImportErrors": {
+      "notZip": "Vali oskuse kausta .zip-fail.",
+      "tooLarge": ".zip-fail peab olema 5 MB või väiksem.",
+      "invalidArchive": ".zip-faili ei õnnestunud lugeda. Kontrolli, et see on kehtiv oskuse kausta arhiiv.",
+      "emptyArchive": ".zip-failis pole ühtegi oskusefaili.",
+      "tooManyEntries": ".zip-failis on liiga palju kirjeid (piirang 1000).",
+      "expansionLimit": ".zip-faili lahtipakkimine ületab oskuse importimise piirangud.",
+      "duplicateEntry": ".zip-fail sisaldab duplikaatfaile.",
+      "invalidText": "Iga fail .zip-failis peab olema kehtiv UTF-8 tekst.",
+      "missingSkillMd": ".zip peab juurkataloogis sisaldama faili SKILL.md.",
+      "duplicateSkillMd": ".zip peab sisaldama ainult ühte SKILL.md-d.",
+      "emptySkillMd": "SKILL.md on tühi.",
+      "skillMdTooLarge": "SKILL.md on suurem kui 100 KB.",
+      "descriptionTooLong": "Oskuse kirjeldus võib olla maksimaalselt 2000 tähemärki.",
+      "invalidCompanionFile": "Kaasfail ei vasta oskusefailide reeglitele."
+    }
   },
   "credits": {
     "history": {

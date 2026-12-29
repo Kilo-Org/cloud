@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "skillImport": "Importați .zip",
+    "skillImportSuccess": "Abilitate importată",
+    "skillImportFailed": "Nu s-a putut importa abilitatea. Încearcă din nou.",
+    "skillImportErrors": {
+      "notZip": "Alegeți un fișier .zip al unui folder de abilitate.",
+      "tooLarge": "Fișierul .zip trebuie să aibă cel mult 5 MB.",
+      "invalidArchive": "Nu s-a putut citi fișierul .zip. Verificați dacă este o arhivă validă a folderului de abilitate.",
+      "emptyArchive": "Fișierul .zip nu conține fișiere de abilitate.",
+      "tooManyEntries": "Fișierul .zip are prea multe intrări (limită 1000).",
+      "expansionLimit": "Fișierul .zip depășește limitele de import pentru abilități.",
+      "duplicateEntry": "Fișierul .zip conține fișiere duplicate.",
+      "invalidText": "Fiecare fișier din .zip trebuie să fie text UTF-8 valid.",
+      "missingSkillMd": "Fișierul .zip trebuie să conțină SKILL.md în rădăcina sa.",
+      "duplicateSkillMd": "Fișierul .zip trebuie să conțină un singur SKILL.md.",
+      "emptySkillMd": "SKILL.md este gol.",
+      "skillMdTooLarge": "SKILL.md este mai mare de 100 KB.",
+      "descriptionTooLong": "Descrierea abilității trebuie să aibă cel mult 2000 de caractere.",
+      "invalidCompanionFile": "Un fișier însoțitor nu respectă regulile fișierelor de abilitate."
+    }
   },
   "credits": {
     "history": {

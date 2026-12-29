@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Uwzględnij {{name}} w imporcie",
     "importConfigOverwriteTitle": "Nadpisać istniejące definicje?",
     "importConfigOverwriteMessage": "Definicje już obecne w tym profilu zostaną zastąpione tymi wybranymi do importu. Wszystko inne pozostaje bez zmian.",
-    "importConfigApplied": "Konfiguracja zaimportowana"
+    "importConfigApplied": "Konfiguracja zaimportowana",
+    "skillImport": "Importuj .zip",
+    "skillImportSuccess": "Umiejętność zaimportowana",
+    "skillImportFailed": "Nie udało się zaimportować umiejętności. Spróbuj ponownie.",
+    "skillImportErrors": {
+      "notZip": "Wybierz plik .zip z folderem umiejętności.",
+      "tooLarge": "Plik .zip nie może być większy niż 5 MB.",
+      "invalidArchive": "Nie udało się odczytać tego pliku .zip. Sprawdź, czy to prawidłowe archiwum folderu umiejętności.",
+      "emptyArchive": "Plik .zip nie zawiera plików umiejętności.",
+      "tooManyEntries": "Plik .zip ma zbyt wiele wpisów (limit 1000).",
+      "expansionLimit": "Plik .zip po rozpakowaniu przekracza limity importu umiejętności.",
+      "duplicateEntry": "Plik .zip zawiera zduplikowane pliki.",
+      "invalidText": "Każdy plik w archiwum .zip musi być prawidłowym tekstem w formacie UTF-8.",
+      "missingSkillMd": "Plik .zip musi zawierać SKILL.md w katalogu głównym.",
+      "duplicateSkillMd": "Plik .zip musi zawierać tylko jeden plik SKILL.md.",
+      "emptySkillMd": "Plik SKILL.md jest pusty.",
+      "skillMdTooLarge": "Plik SKILL.md jest większy niż 100 KB.",
+      "descriptionTooLong": "Opis umiejętności może mieć maksymalnie 2000 znaków.",
+      "invalidCompanionFile": "Plik towarzyszący nie spełnia zasad plików umiejętności."
+    }
   },
   "credits": {
     "history": {

@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- one mounted case per skills screen state: loading, error, empty, rows, edit, add, validation, refused saves, and delete */
+import { strToU8, zipSync } from 'fflate';
 import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +12,7 @@ import {
   mountScreen,
   pressAddButton,
   pressEmptyAction,
+  pressImportButton,
   pressPressable,
   pressSheetCancel,
   pressSheetDone,
@@ -19,8 +21,10 @@ import {
   testSkill,
   testSkills,
 } from '@/components/profiles/profile-skills-screen.test-helpers';
+import { MAX_SKILL_ZIP_BYTES } from '@/components/profiles/skill-zip-archive';
 import { i18n } from '@/i18n';
 import { MAX_PROFILE_SKILLS, SKILL_NAME_MAX_LENGTH } from '@/lib/agent-profile-forms';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
@@ -28,6 +32,22 @@ import { resetFormDraftsForTests } from '@/lib/form-draft';
 
 /** The props a mocked Switch host element exposes, which the renderer keeps untyped. */
 type ToggleProps = { onValueChange: (value: boolean) => void };
+
+/** Build a skill-bundle zip from text entries for screen import tests. */
+function skillZip(entries: Record<string, string>): Uint8Array<ArrayBuffer> {
+  const data: Record<string, Uint8Array> = {};
+  for (const [name, content] of Object.entries(entries)) {
+    data[name] = strToU8(content);
+  }
+  return new Uint8Array(zipSync(data));
+}
+
+/** The import control's busy flag, read from the untyped host props. */
+function importButtonBusy(root: ReactTestInstance): boolean | undefined {
+  const button = findAll(root, 'Button').at(-1);
+  const props = button?.props as { accessibilityState?: { busy?: boolean } } | undefined;
+  return props?.accessibilityState?.busy;
+}
 
 /** The rendered text node whose content is exactly `copy`. */
 function lineWith(root: ReactTestInstance, copy: string): ReactTestInstance {
@@ -49,7 +69,15 @@ type RenderedQueryError = {
 const h = vi.hoisted(() => ({
   confirm: vi.fn(),
   error: vi.fn(),
+  success: vi.fn(),
   connectivity: 'online' as string,
+  picker: {
+    getDocumentAsync: vi.fn(),
+    readBytes: vi.fn(),
+    close: vi.fn(),
+    deleteFile: vi.fn(),
+    bytes: new Uint8Array(),
+  },
   query: {
     data: undefined as unknown,
     error: undefined as unknown,
@@ -82,7 +110,26 @@ vi.mock('@/lib/hooks/use-agent-profiles', () => ({
   useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
   useAgentProfileMutations: () => h.mutations,
 }));
-vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
+vi.mock('sonner-native', () => ({ toast: { error: h.error, success: h.success } }));
+vi.mock('expo-document-picker', () => ({
+  getDocumentAsync: h.picker.getDocumentAsync,
+}));
+vi.mock('expo-file-system', () => ({
+  File: class MockFile {
+    uri: string;
+    readonly exists = true;
+    constructor(uri: string) {
+      this.uri = uri;
+    }
+    // oxlint-disable-next-line eslint/class-methods-use-this -- mock mirrors the native File instance API.
+    open() {
+      return { readBytes: h.picker.readBytes, close: h.picker.close };
+    }
+    delete() {
+      h.picker.deleteFile(this.uri);
+    }
+  },
+}));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => h.connectivity,
 }));
@@ -93,12 +140,14 @@ vi.mock('react-native', () => ({
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
   Switch: 'Switch',
+  ActivityIndicator: 'ActivityIndicator',
 }));
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
+    foreground: '#000000',
     mutedForeground: '#000000',
     destructive: '#FF0000',
     primaryForeground: '#000000',
@@ -126,6 +175,7 @@ vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
+  Archive: 'Archive',
   Pencil: 'Pencil',
   Sparkles: 'Sparkles',
   Trash2: 'Trash2',
@@ -210,7 +260,9 @@ describe('ProfileSkillsScreen', () => {
     // The renderer keeps host props untyped; the stub's props are the screen's own.
     const queryError = findOne(renderer.root, 'QueryError').props as RenderedQueryError;
     expect(queryError.variant).toBe('server');
-    expect(queryError.title).toBe("Couldn't load profiles");
+    expect(queryError.title).toBe(
+      i18n.t('common.couldNotOpen', { label: i18n.t('profiles.skillsTitle') })
+    );
     expect(typeof queryError.onRetry).toBe('function');
     act(() => {
       queryError.onRetry?.();
@@ -949,6 +1001,307 @@ describe('ProfileSkillsScreen', () => {
       rerenderScreen(renderer, queryClient);
     });
     expect(findAll(renderer.root, 'SheetHeader')).toHaveLength(0);
+    unmount();
+  });
+});
+
+describe('ProfileSkillsScreen zip import', () => {
+  const zipMarkdown = ['---', 'name: my-skill', 'description: From zip', '---', 'Body'].join('\n');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    permissionState.permission = 'allowed';
+    h.connectivity = 'online';
+    h.query.data = testSkills();
+    h.query.error = undefined;
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    for (const mutation of Object.values(h.mutations)) {
+      Object.assign(mutation, { isPending: false });
+    }
+    const bytes = skillZip({ 'SKILL.md': zipMarkdown });
+    h.picker.bytes = bytes;
+    h.picker.getDocumentAsync.mockResolvedValue({
+      canceled: false,
+      assets: [
+        {
+          uri: 'file:///cache/my-skill.zip',
+          name: 'My Skill.zip',
+          size: bytes.byteLength,
+        },
+      ],
+    });
+    h.picker.readBytes.mockImplementation(() => Promise.resolve(h.picker.bytes));
+    h.mutations.createCustomSkill.mutateAsync.mockResolvedValue({ id: 'skill-2' });
+  });
+
+  it('imports a zip with companions, derives a unique name, and deletes the cached file', async () => {
+    h.query.data = testSkills([testSkill({ id: 'skill-1', name: 'my-skill' })]);
+    const bytes = skillZip({
+      'SKILL.md': zipMarkdown,
+      'references/guide.md': 'Guide body',
+    });
+    h.picker.bytes = bytes;
+    h.picker.getDocumentAsync.mockResolvedValue({
+      canceled: false,
+      assets: [
+        {
+          uri: 'file:///cache/my-skill.zip',
+          name: 'My Skill.zip',
+          size: bytes.byteLength,
+        },
+      ],
+    });
+
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => h.mutations.createCustomSkill.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.createCustomSkill.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      name: 'my-skill-2',
+      description: 'From zip',
+      rawMarkdown: zipMarkdown,
+      files: { 'references/guide.md': 'Guide body' },
+    });
+    await waitFor(() => h.success.mock.calls.length > 0);
+    expect(h.success).toHaveBeenCalledWith(i18n.t('profiles.skillImportSuccess'));
+    expect(h.picker.readBytes).toHaveBeenCalledWith(MAX_SKILL_ZIP_BYTES + 1);
+    expect(h.picker.close).toHaveBeenCalled();
+    expect(h.picker.deleteFile).toHaveBeenCalledWith('file:///cache/my-skill.zip');
+
+    unmount();
+  });
+
+  it('omits files when the imported bundle has no companion files', async () => {
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => h.mutations.createCustomSkill.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.createCustomSkill.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      name: 'my-skill',
+      description: 'From zip',
+      rawMarkdown: zipMarkdown,
+    });
+    await waitFor(() => h.success.mock.calls.length > 0);
+
+    unmount();
+  });
+
+  it('settles a cancelled pick to idle without error or mutation', async () => {
+    h.picker.getDocumentAsync.mockResolvedValue({ canceled: true, assets: null });
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => h.picker.getDocumentAsync.mock.calls.length > 0);
+    await waitFor(() => importButtonBusy(renderer.root) === false);
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(h.picker.readBytes).not.toHaveBeenCalled();
+    expect(h.picker.deleteFile).not.toHaveBeenCalled();
+    expect(
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.skillImportErrors.invalidArchive')
+      )
+    ).toBe(false);
+
+    unmount();
+  });
+
+  it('shows the matching inline error for a non-zip pick and deletes the cached file', async () => {
+    h.picker.getDocumentAsync.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/notes.txt', name: 'notes.txt', size: 10 }],
+    });
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    const copy = i18n.t('profiles.skillImportErrors.notZip');
+    await waitFor(() => findAll(renderer.root, 'Text').some(node => node.props.children === copy));
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(copy);
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(h.picker.readBytes).not.toHaveBeenCalled();
+    expect(h.picker.deleteFile).toHaveBeenCalledWith('file:///cache/notes.txt');
+
+    unmount();
+  });
+
+  it('names a missing SKILL.md with its specific copy', async () => {
+    const bytes = skillZip({ 'README.md': 'No skill here' });
+    h.picker.bytes = bytes;
+    h.picker.getDocumentAsync.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/missing.zip', name: 'missing.zip', size: bytes.byteLength }],
+    });
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    const copy = i18n.t('profiles.skillImportErrors.missingSkillMd');
+    await waitFor(() => findAll(renderer.root, 'Text').some(node => node.props.children === copy));
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(h.picker.deleteFile).toHaveBeenCalledWith('file:///cache/missing.zip');
+
+    unmount();
+  });
+
+  it('shows an inline failure when the server refuses the import', async () => {
+    h.mutations.createCustomSkill.mutateAsync.mockRejectedValue(new Error('refused'));
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+
+    const copy = i18n.t('profiles.skillImportFailed');
+    await waitFor(() => findAll(renderer.root, 'Text').some(node => node.props.children === copy));
+    expect(h.picker.deleteFile).toHaveBeenCalledWith('file:///cache/my-skill.zip');
+
+    unmount();
+  });
+
+  it('disables the import control at the skill cap', async () => {
+    h.query.data = testSkills(
+      Array.from({ length: MAX_PROFILE_SKILLS }, (_, index) =>
+        testSkill({ id: `skill-${index}`, name: `skill-${index}` })
+      )
+    );
+    const { renderer, unmount } = await mountScreen();
+    const buttons = findAll(renderer.root, 'Button');
+    expect(buttons.length).toBeGreaterThanOrEqual(2);
+    expect(buttons.every(button => button.props.disabled === true)).toBe(true);
+
+    unmount();
+  });
+
+  it('shows the add action and import control below it when the list is empty and allowed', async () => {
+    const { renderer, unmount } = await mountScreen();
+    expect(findAll(renderer.root, 'StateAction')).toHaveLength(1);
+    expect(findAll(renderer.root, 'Button')).toHaveLength(1);
+    expect(findAll(renderer.root, 'Archive')).toHaveLength(1);
+
+    unmount();
+  });
+
+  it('renders exactly one role sentence and no buttons when read-only', async () => {
+    permissionState.permission = 'read-only';
+    h.query.data = testSkills([testSkill()]);
+    const { renderer, unmount } = await mountScreen();
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Archive')).toHaveLength(0);
+    expect(
+      findAll(renderer.root, 'Text').filter(node => node.props.children === ROLE_SENTENCE)
+    ).toHaveLength(1);
+
+    unmount();
+  });
+
+  it('admits only one import at a time while the picker is open', async () => {
+    const pending = Promise.withResolvers<{
+      canceled: boolean;
+      assets: null;
+    }>();
+    h.picker.getDocumentAsync.mockImplementation(() => pending.promise);
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+    expect(h.picker.getDocumentAsync).toHaveBeenCalledTimes(1);
+    const busyButton = findAll(renderer.root, 'Button').at(-1);
+    if (!busyButton) {
+      throw new Error('Expected the import button to be rendered');
+    }
+    const busyProps = busyButton.props as {
+      accessibilityState?: { busy?: boolean };
+      onPress: () => void;
+    };
+    expect(busyProps.accessibilityState?.busy).toBe(true);
+    expect(
+      findAll(renderer.root, 'Text').some(node => node.props.children === i18n.t('common.loading'))
+    ).toBe(true);
+    act(() => {
+      busyProps.onPress();
+    });
+    expect(h.picker.getDocumentAsync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve({ canceled: true, assets: null });
+      await Promise.resolve();
+    });
+    await waitFor(() => importButtonBusy(renderer.root) === false);
+
+    unmount();
+  });
+
+  it('isolates the .zip token in the Arabic import error copy', async () => {
+    h.picker.getDocumentAsync.mockResolvedValue({
+      canceled: false,
+      assets: [{ uri: 'file:///cache/notes.txt', name: 'notes.txt', size: 10 }],
+    });
+    await i18n.changeLanguage('ar');
+    try {
+      const { renderer, unmount } = await mountScreen();
+      await act(async () => {
+        pressImportButton(renderer.root);
+        await Promise.resolve();
+      });
+
+      const copy = i18n
+        .t('profiles.skillImportErrors.notZip')
+        .replaceAll('.zip', '\u2066.zip\u2069');
+      await waitFor(() =>
+        findAll(renderer.root, 'Text').some(node => node.props.children === copy)
+      );
+      expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(copy);
+
+      unmount();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('drops an import after the auth epoch changes and still deletes the cached file', async () => {
+    const pending = Promise.withResolvers<{
+      canceled: boolean;
+      assets: { uri: string; name: string; size: number }[];
+    }>();
+    h.picker.getDocumentAsync.mockImplementation(() => pending.promise);
+    const { renderer, unmount } = await mountScreen();
+    await act(async () => {
+      pressImportButton(renderer.root);
+      await Promise.resolve();
+    });
+    bumpAuthEpoch();
+    await act(async () => {
+      pending.resolve({
+        canceled: false,
+        assets: [{ uri: 'file:///cache/old.zip', name: 'old.zip', size: h.picker.bytes.length }],
+      });
+      await Promise.resolve();
+    });
+    await waitFor(() => h.picker.deleteFile.mock.calls.length > 0);
+
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(h.picker.deleteFile).toHaveBeenCalledWith('file:///cache/old.zip');
+    await waitFor(() => importButtonBusy(renderer.root) === false);
+
     unmount();
   });
 });

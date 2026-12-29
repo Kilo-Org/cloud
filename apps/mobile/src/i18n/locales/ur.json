@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "درآمد میں {{name}} شامل کریں",
     "importConfigOverwriteTitle": "موجودہ تعریفات کو اوور رائٹ کریں؟",
     "importConfigOverwriteMessage": "اس پروفائل پر پہلے سے موجود تعریفیں ان سے بدل دی جائیں گی جنہیں درآمد منتخب کرتا ہے۔ باقی سب کچھ ویسا ہی رہے گا۔",
-    "importConfigApplied": "Config درآمد ہو گئی"
+    "importConfigApplied": "Config درآمد ہو گئی",
+    "skillImport": ".zip درآمد کریں",
+    "skillImportSuccess": "ہنر درآمد ہو گیا",
+    "skillImportFailed": "ہنر درآمد نہیں ہو سکا۔ دوبارہ کوشش کریں۔",
+    "skillImportErrors": {
+      "notZip": "ہنر فولڈر کی .zip فائل منتخب کریں۔",
+      "tooLarge": ".zip فائل 5 MB یا اس سے چھوٹی ہونی چاہیے۔",
+      "invalidArchive": "وہ .zip فائل پڑھی نہیں جا سکی۔ چیک کریں کہ یہ درست ہنر فولڈر آرکائیو ہے۔",
+      "emptyArchive": ".zip فائل میں ہنر کی کوئی فائل نہیں ہے۔",
+      "tooManyEntries": ".zip فائل میں بہت زیادہ اندراجات ہیں (حد 1000)۔",
+      "expansionLimit": ".zip فائل ہنر درآمد کی حدود سے آگے پھیلتی ہے۔",
+      "duplicateEntry": ".zip فائل میں ڈپلیکیٹ فائلیں شامل ہیں۔",
+      "invalidText": ".zip میں ہر فائل درست UTF-8 متن ہونی چاہیے۔",
+      "missingSkillMd": ".zip کی جڑ میں SKILL.md ہونا چاہیے۔",
+      "duplicateSkillMd": ".zip میں صرف ایک SKILL.md ہونا چاہیے۔",
+      "emptySkillMd": "SKILL.md خالی ہے۔",
+      "skillMdTooLarge": "SKILL.md 100 KB سے بڑی ہے۔",
+      "descriptionTooLong": "ہنر کی تفصیل 2000 حروف یا اس سے کم ہونی چاہیے۔",
+      "invalidCompanionFile": "ایک ساتھی فائل ہنر کی فائل کے قواعد پر پورا نہیں اترتی۔"
+    }
   },
   "credits": {
     "history": {

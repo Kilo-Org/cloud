@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "skillImport": "Importuoti .zip",
+    "skillImportSuccess": "Įgūdis importuotas",
+    "skillImportFailed": "Nepavyko importuoti įgūdžio. Bandykite dar kartą.",
+    "skillImportErrors": {
+      "notZip": "Pasirinkite įgūdžio aplanko .zip failą.",
+      "tooLarge": ".zip failas turi būti ne didesnis kaip 5 MB.",
+      "invalidArchive": "Nepavyko nuskaityti to .zip failo. Patikrinkite, ar tai galiojantis įgūdžio aplanko archyvas.",
+      "emptyArchive": ".zip faile nėra įgūdžio failų.",
+      "tooManyEntries": ".zip faile per daug įrašų (riba 1000).",
+      "expansionLimit": ".zip failo išskleidimas viršija įgūdžių importavimo ribas.",
+      "duplicateEntry": ".zip faile yra pasikartojančių failų.",
+      "invalidText": "Kiekvienas .zip archyvo failas turi būti galiojantis UTF-8 tekstas.",
+      "missingSkillMd": ".zip archyvo šaknyje turi būti SKILL.md.",
+      "duplicateSkillMd": ".zip archyve turi būti tik vienas SKILL.md.",
+      "emptySkillMd": "SKILL.md yra tuščias.",
+      "skillMdTooLarge": "SKILL.md yra didesnis nei 100 KB.",
+      "descriptionTooLong": "Įgūdžio aprašymas turi būti ne ilgesnis nei 2000 simbolių.",
+      "invalidCompanionFile": "Papildomas failas neatitinka įgūdžio failų taisyklių."
+    }
   },
   "credits": {
     "history": {

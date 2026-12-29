@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "skillImport": "Soo deji .zip",
+    "skillImportSuccess": "Xirfadda waa la soo dejiyay",
+    "skillImportFailed": "Lama soo deji karin xirfadda. Mar kale isku day.",
+    "skillImportErrors": {
+      "notZip": "Dooro fayl .zip ah oo ah folder xirfadeed.",
+      "tooLarge": "Faylka .zip waa inuu noqdaa 5 MB ama ka yar.",
+      "invalidArchive": "Lama akhriyi karin faylka .zip. Hubi inuu yahay kayd folder xirfadeed oo sax ah.",
+      "emptyArchive": "Faylka .zip ma laha faylal xirfadeed.",
+      "tooManyEntries": "Faylka .zip wuxuu leeyahay qaybo aad u badan (xadka 1000).",
+      "expansionLimit": "Faylka .zip wuu dhaafaa xadka soo dejinta xirfadda.",
+      "duplicateEntry": "Faylka .zip wuxuu ka kooban yahay faylal isku mid ah.",
+      "invalidText": "Fayl kasta oo ku jira .zip waa inuu noqdaa qoraal UTF-8 oo sax ah.",
+      "missingSkillMd": "Faylka .zip waa inuu SKILL.md ku leeyahay root-ka.",
+      "duplicateSkillMd": "Faylka .zip waa inuu leeyahay hal SKILL.md oo keliya.",
+      "emptySkillMd": "SKILL.md waa madhan yahay.",
+      "skillMdTooLarge": "SKILL.md wuu ka weyn yahay 100 KB.",
+      "descriptionTooLong": "Sharaxaada xirfaddu waa inay noqotaa 2000 xaraf ama ka yar.",
+      "invalidCompanionFile": "Fayl la socda ma buuxiyo sharciyada faylka xirfadda."
+    }
   },
   "credits": {
     "history": {

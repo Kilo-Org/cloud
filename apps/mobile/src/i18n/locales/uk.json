@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Включити {{name}} до імпорту",
     "importConfigOverwriteTitle": "Перезаписати наявні визначення?",
     "importConfigOverwriteMessage": "Визначення, які вже є в цьому профілі, буде замінено тими, що вибрані для імпорту. Усе інше залишиться без змін.",
-    "importConfigApplied": "Конфігурацію імпортовано"
+    "importConfigApplied": "Конфігурацію імпортовано",
+    "skillImport": "Імпортувати .zip",
+    "skillImportSuccess": "Навичку імпортовано",
+    "skillImportFailed": "Не вдалося імпортувати навичку. Спробуйте ще раз.",
+    "skillImportErrors": {
+      "notZip": "Виберіть .zip-файл папки навички.",
+      "tooLarge": "Розмір .zip-файлу має бути не більше 5 МБ.",
+      "invalidArchive": "Не вдалося прочитати цей .zip-файл. Перевірте, що це дійсний архів папки навички.",
+      "emptyArchive": ".zip-файл не містить файлів навички.",
+      "tooManyEntries": ".zip-файл містить забагато записів (ліміт 1000).",
+      "expansionLimit": ".zip-файл після розпакування перевищує ліміти імпорту навичок.",
+      "duplicateEntry": ".zip-файл містить дублікати файлів.",
+      "invalidText": "Кожен файл у .zip має бути дійсним текстом UTF-8.",
+      "missingSkillMd": ".zip має містити SKILL.md у корені.",
+      "duplicateSkillMd": ".zip має містити лише один SKILL.md.",
+      "emptySkillMd": "SKILL.md порожній.",
+      "skillMdTooLarge": "SKILL.md перевищує 100 КБ.",
+      "descriptionTooLong": "Опис навички має містити не більше 2000 символів.",
+      "invalidCompanionFile": "Супутній файл не відповідає правилам файлів навички."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "skillImport": "Tuo .zip",
+    "skillImportSuccess": "Taito tuotu",
+    "skillImportFailed": "Taidon tuonti epäonnistui. Yritä uudelleen.",
+    "skillImportErrors": {
+      "notZip": "Valitse taitokansion .zip-tiedosto.",
+      "tooLarge": ".zip-tiedosto saa olla enintään 5 MB.",
+      "invalidArchive": "Tätä .zip-tiedostoa ei voitu lukea. Tarkista, että se on kelvollinen taitokansion arkisto.",
+      "emptyArchive": ".zip-tiedostossa ei ole taitotiedostoja.",
+      "tooManyEntries": ".zip-tiedostossa on liian monta merkintää (raja 1000).",
+      "expansionLimit": ".zip-tiedosto ylittää laajennettuna taidon tuonnin rajat.",
+      "duplicateEntry": ".zip-tiedosto sisältää päällekkäisiä tiedostoja.",
+      "invalidText": ".zip-paketin jokaisen tiedoston on oltava kelvollista UTF-8-tekstiä.",
+      "missingSkillMd": ".zip-paketin juuressa on oltava SKILL.md.",
+      "duplicateSkillMd": ".zip-paketissa saa olla vain yksi SKILL.md.",
+      "emptySkillMd": "SKILL.md on tyhjä.",
+      "skillMdTooLarge": "SKILL.md on suurempi kuin 100 KB.",
+      "descriptionTooLong": "Taidon kuvauksessa saa olla enintään 2000 merkkiä.",
+      "invalidCompanionFile": "Oheistiedosto ei täytä taidon tiedostosääntöjä."
+    }
   },
   "credits": {
     "history": {

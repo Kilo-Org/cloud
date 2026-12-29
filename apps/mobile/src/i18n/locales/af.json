@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Sluit {{name}} by die invoer in",
     "importConfigOverwriteTitle": "Oorskryf bestaande definisies?",
     "importConfigOverwriteMessage": "Definisies wat reeds op hierdie profiel is, word vervang deur dié wat die invoer kies. Alles anders bly soos dit is.",
-    "importConfigApplied": "Konfigurasie ingevoer"
+    "importConfigApplied": "Konfigurasie ingevoer",
+    "skillImport": "Voer .zip in",
+    "skillImportSuccess": "Vaardigheid ingevoer",
+    "skillImportFailed": "Kon nie vaardigheid invoer nie. Probeer weer.",
+    "skillImportErrors": {
+      "notZip": "Kies 'n .zip-lêer van 'n vaardigheidgids.",
+      "tooLarge": "Die .zip-lêer moet 5 MB of kleiner wees.",
+      "invalidArchive": "Kon nie daardie .zip-lêer lees nie. Kontroleer dat dit 'n geldige vaardigheidgids-argief is.",
+      "emptyArchive": "Die .zip-lêer het geen vaardigheidlêers nie.",
+      "tooManyEntries": "Die .zip-lêer het te veel inskrywings (limiet 1000).",
+      "expansionLimit": "Die .zip-lêer se uitbreiding oorskry die vaardigheidinvoer-limiete.",
+      "duplicateEntry": "Die .zip-lêer bevat duplikaatlêers.",
+      "invalidText": "Elke lêer in die .zip moet geldige UTF-8-teks wees.",
+      "missingSkillMd": "Die .zip moet SKILL.md by sy wortel bevat.",
+      "duplicateSkillMd": "Die .zip moet slegs een SKILL.md bevat.",
+      "emptySkillMd": "SKILL.md is leeg.",
+      "skillMdTooLarge": "SKILL.md is groter as 100 KB.",
+      "descriptionTooLong": "Die vaardigheidbeskrywing moet 2000 karakters of minder wees.",
+      "invalidCompanionFile": "'n Begeleidende lêer voldoen nie aan die reëls vir vaardigheidlêers nie."
+    }
   },
   "credits": {
     "history": {

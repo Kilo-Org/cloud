@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "ආයාතයට {{name}} ඇතුළත් කරන්න",
     "importConfigOverwriteTitle": "දැනට ඇති නිර්වචන ප්‍රතිස්ථාපනය කරන්නද?",
     "importConfigOverwriteMessage": "මෙම පැතිකඩෙහි දැනටමත් ඇති නිර්වචන, ආයාත කිරීම මගින් තෝරාගන්නා නිර්වචන මගින් ප්‍රතිස්ථාපනය වේ. අනෙක් සියල්ල එලෙසම පවතී.",
-    "importConfigApplied": "Config ආයාත කරන ලදි"
+    "importConfigApplied": "Config ආයාත කරන ලදි",
+    "skillImport": ".zip ආනයනය කරන්න",
+    "skillImportSuccess": "කුසලතාව ආනයනය කරන ලදී",
+    "skillImportFailed": "කුසලතාව ආනයනය කළ නොහැකි විය. නැවත උත්සාහ කරන්න.",
+    "skillImportErrors": {
+      "notZip": "කුසලතා ෆෝල්ඩරයක .zip ගොනුවක් තෝරන්න.",
+      "tooLarge": ".zip ගොනුව 5 MB හෝ ඊට කුඩා විය යුතුය.",
+      "invalidArchive": "එම .zip ගොනුව කියවිය නොහැකි විය. එය වලංගු කුසලතා ෆෝල්ඩර සංරක්ෂිතයක් දැයි පරීක්ෂා කරන්න.",
+      "emptyArchive": ".zip ගොනුවේ කුසලතා ගොනු නොමැත.",
+      "tooManyEntries": ".zip ගොනුවේ ඇතුළත් කිරීම් ඉතා වැඩිය (සීමාව 1000).",
+      "expansionLimit": ".zip ගොනුව කුසලතා ආනයන සීමාවන් ඉක්මවා ප්‍රසාරණය වේ.",
+      "duplicateEntry": ".zip ගොනුවේ අනුපිටපත් ගොනු අඩංගු වේ.",
+      "invalidText": ".zip හි සෑම ගොනුවක්ම වලංගු UTF-8 පෙළ විය යුතුය.",
+      "missingSkillMd": ".zip හි මූලයේ SKILL.md අඩංගු විය යුතුය.",
+      "duplicateSkillMd": ".zip හි SKILL.md එකක් පමණක් අඩංගු විය යුතුය.",
+      "emptySkillMd": "SKILL.md හිස් ය.",
+      "skillMdTooLarge": "SKILL.md 100 KB ට වඩා විශාල ය.",
+      "descriptionTooLong": "කුසලතා විස්තරය අක්ෂර 2000ක් හෝ ඊට අඩු විය යුතුය.",
+      "invalidCompanionFile": "සහායක ගොනුවක් කුසලතා ගොනු නීතිවලට නොගැලපේ."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "आयातमा {{name}} समावेश गर्नुहोस्",
     "importConfigOverwriteTitle": "अवस्थित परिभाषाहरू ओभरराइट गर्ने?",
     "importConfigOverwriteMessage": "यो प्रोफाइलमा पहिले नै रहेका परिभाषाहरू आयातले छान्ने परिभाषाहरूले प्रतिस्थापित गर्नेछ। बाँकी सबै जस्ताको तस्तै रहनेछ।",
-    "importConfigApplied": "Config आयात भयो"
+    "importConfigApplied": "Config आयात भयो",
+    "skillImport": ".zip आयात गर्नुहोस्",
+    "skillImportSuccess": "सीप आयात गरियो",
+    "skillImportFailed": "सीप आयात गर्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+    "skillImportErrors": {
+      "notZip": "सीप फोल्डरको .zip फाइल छान्नुहोस्।",
+      "tooLarge": ".zip फाइल 5 MB वा त्यसभन्दा सानो हुनुपर्छ।",
+      "invalidArchive": "त्यो .zip फाइल पढ्न सकिएन। यो मान्य सीप फोल्डर सङ्ग्रह हो भनी जाँच गर्नुहोस्।",
+      "emptyArchive": ".zip फाइलमा कुनै सीप फाइल छैन।",
+      "tooManyEntries": ".zip फाइलमा धेरै प्रविष्टिहरू छन् (सीमा 1000)।",
+      "expansionLimit": ".zip फाइल सीप आयात सीमाभन्दा बढी विस्तार हुन्छ।",
+      "duplicateEntry": ".zip फाइलमा दोहोरिएका फाइलहरू छन्।",
+      "invalidText": ".zip मा प्रत्येक फाइल मान्य UTF-8 पाठ हुनुपर्छ।",
+      "missingSkillMd": ".zip को मूलमा SKILL.md हुनुपर्छ।",
+      "duplicateSkillMd": ".zip मा एउटा मात्र SKILL.md हुनुपर्छ।",
+      "emptySkillMd": "SKILL.md खाली छ।",
+      "skillMdTooLarge": "SKILL.md 100 KB भन्दा ठूलो छ।",
+      "descriptionTooLong": "सीप विवरण 2000 वर्ण वा त्यसभन्दा कम हुनुपर्छ।",
+      "invalidCompanionFile": "एउटा सहायक फाइलले सीप फाइल नियमहरू पूरा गर्दैन।"
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "skillImport": ".zip importálása",
+    "skillImportSuccess": "Készség importálva",
+    "skillImportFailed": "Nem sikerült importálni a készséget. Próbáld újra.",
+    "skillImportErrors": {
+      "notZip": "Válasszon egy készségmappát tartalmazó .zip fájlt.",
+      "tooLarge": "A .zip fájl legfeljebb 5 MB lehet.",
+      "invalidArchive": "Nem sikerült beolvasni a .zip fájlt. Ellenőrizze, hogy érvényes készségmappa-archívum-e.",
+      "emptyArchive": "A .zip fájl nem tartalmaz készségfájlokat.",
+      "tooManyEntries": "A .zip fájl túl sok bejegyzést tartalmaz (legfeljebb 1000).",
+      "expansionLimit": "A .zip fájl kibontva meghaladja a készségimportálás korlátait.",
+      "duplicateEntry": "A .zip fájl duplikált fájlokat tartalmaz.",
+      "invalidText": "A .zip minden fájljának érvényes UTF-8 szövegnek kell lennie.",
+      "missingSkillMd": "A .zip gyökérkönyvtárában szerepelnie kell a SKILL.md fájlnak.",
+      "duplicateSkillMd": "A .zip csak egy SKILL.md fájlt tartalmazhat.",
+      "emptySkillMd": "A SKILL.md üres.",
+      "skillMdTooLarge": "A SKILL.md nagyobb, mint 100 KB.",
+      "descriptionTooLong": "A készség leírása legfeljebb 2000 karakter lehet.",
+      "invalidCompanionFile": "Egy kísérőfájl nem felel meg a készségfájlokra vonatkozó szabályoknak."
+    }
   },
   "credits": {
     "history": {

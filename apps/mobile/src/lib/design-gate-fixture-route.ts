@@ -7,6 +7,7 @@ const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
+const PROFILE_SKILLS_FIXTURE = /(?:^|\/)dev\/profile-skills-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -37,6 +38,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
   if (codeReviewerExcludedBranches) {
     return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranches[1]}`;
+  }
+  const profileSkills = PROFILE_SKILLS_FIXTURE.exec(path);
+  if (profileSkills) {
+    return `/(auth)/profile-skills-fixture?state=${profileSkills[1]}`;
   }
   return null;
 }

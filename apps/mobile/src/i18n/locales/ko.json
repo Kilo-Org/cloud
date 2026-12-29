@@ -4647,7 +4647,26 @@
     "importConfigIncludeSection": "가져오기에 {{name}} 포함",
     "importConfigOverwriteTitle": "기존 정의를 덮어쓸까요?",
     "importConfigOverwriteMessage": "이 프로필에 이미 있는 정의는 가져오기에서 선택한 정의로 대체됩니다. 나머지는 그대로 유지됩니다.",
-    "importConfigApplied": "Config를 가져왔습니다"
+    "importConfigApplied": "Config를 가져왔습니다",
+    "skillImport": ".zip 가져오기",
+    "skillImportSuccess": "스킬을 가져왔습니다",
+    "skillImportFailed": "스킬을 가져올 수 없습니다. 다시 시도해 주세요.",
+    "skillImportErrors": {
+      "notZip": "스킬 폴더의 .zip 파일을 선택하세요.",
+      "tooLarge": ".zip 파일은 5 MB 이하여야 합니다.",
+      "invalidArchive": ".zip 파일을 읽을 수 없습니다. 유효한 스킬 폴더 아카이브인지 확인하세요.",
+      "emptyArchive": ".zip 파일에 스킬 파일이 없습니다.",
+      "tooManyEntries": ".zip 파일의 항목 수가 너무 많습니다(제한 1000개).",
+      "expansionLimit": ".zip 파일을 풀면 스킬 가져오기 제한을 초과합니다.",
+      "duplicateEntry": ".zip 파일에 중복된 파일이 포함되어 있습니다.",
+      "invalidText": ".zip의 모든 파일은 유효한 UTF-8 텍스트여야 합니다.",
+      "missingSkillMd": ".zip의 루트에 SKILL.md가 포함되어야 합니다.",
+      "duplicateSkillMd": ".zip에는 SKILL.md가 하나만 포함되어야 합니다.",
+      "emptySkillMd": "SKILL.md가 비어 있습니다.",
+      "skillMdTooLarge": "SKILL.md가 100 KB보다 큽니다.",
+      "descriptionTooLong": "스킬 설명은 2000자 이하여야 합니다.",
+      "invalidCompanionFile": "함께 포함된 파일이 스킬 파일 규칙을 충족하지 않습니다."
+    }
   },
   "credits": {
     "history": {

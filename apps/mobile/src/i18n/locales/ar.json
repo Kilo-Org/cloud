@@ -5072,7 +5072,26 @@
     "importConfigIncludeSection": "تضمين {{name}} في الاستيراد",
     "importConfigOverwriteTitle": "هل تريد استبدال التعريفات الموجودة؟",
     "importConfigOverwriteMessage": "يتم استبدال التعريفات الموجودة بالفعل على هذا الملف الشخصي بتلك التي يحددها الاستيراد. يبقى كل شيء آخر كما هو.",
-    "importConfigApplied": "تم استيراد الإعدادات"
+    "importConfigApplied": "تم استيراد الإعدادات",
+    "skillImport": "استيراد .zip",
+    "skillImportSuccess": "تم استيراد المهارة",
+    "skillImportFailed": "تعذر استيراد المهارة. حاول مرة أخرى.",
+    "skillImportErrors": {
+      "notZip": "اختر ملف .zip لمجلد مهارة.",
+      "tooLarge": "يجب ألا يتجاوز ملف .zip حجم 5 ميغابايت.",
+      "invalidArchive": "تعذرت قراءة ملف .zip هذا. تحقق من أنه أرشيف صالح لمجلد مهارة.",
+      "emptyArchive": "لا يحتوي ملف .zip على ملفات مهارة.",
+      "tooManyEntries": "يحتوي ملف .zip على عدد كبير جدًا من الإدخالات (الحد الأقصى 1000).",
+      "expansionLimit": "يتجاوز ملف .zip حدود استيراد المهارات عند فك ضغطه.",
+      "duplicateEntry": "يحتوي ملف .zip على ملفات مكررة.",
+      "invalidText": "يجب أن يكون كل ملف في .zip نصًا صالحًا بترميز UTF-8.",
+      "missingSkillMd": "يجب أن يحتوي .zip على SKILL.md في جذره.",
+      "duplicateSkillMd": "يجب أن يحتوي .zip على ملف SKILL.md واحد فقط.",
+      "emptySkillMd": "ملف SKILL.md فارغ.",
+      "skillMdTooLarge": "حجم SKILL.md أكبر من 100 كيلوبايت.",
+      "descriptionTooLong": "يجب ألا يتجاوز وصف المهارة 2000 حرف.",
+      "invalidCompanionFile": "لا يستوفي أحد الملفات المرافقة قواعد ملفات المهارة."
+    }
   },
   "credits": {
     "history": {

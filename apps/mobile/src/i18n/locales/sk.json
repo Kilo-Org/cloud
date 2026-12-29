@@ -4900,7 +4900,26 @@
     "importConfigIncludeSection": "Zahrnúť {{name}} do importu",
     "importConfigOverwriteTitle": "Prepísať existujúce definície?",
     "importConfigOverwriteMessage": "Definície, ktoré už na tomto profile sú, sa nahradia tými, ktoré vyberie import. Všetko ostatné zostane tak, ako je.",
-    "importConfigApplied": "Konfigurácia importovaná"
+    "importConfigApplied": "Konfigurácia importovaná",
+    "skillImport": "Importovať .zip",
+    "skillImportSuccess": "Zručnosť bola importovaná",
+    "skillImportFailed": "Zručnosť sa nepodarilo importovať. Skúste to znova.",
+    "skillImportErrors": {
+      "notZip": "Vyberte súbor .zip s priečinkom zručnosti.",
+      "tooLarge": "Súbor .zip musí mať 5 MB alebo menej.",
+      "invalidArchive": "Nepodarilo sa prečítať tento súbor .zip. Skontrolujte, či je to platný archív priečinka zručnosti.",
+      "emptyArchive": "Súbor .zip neobsahuje žiadne súbory zručnosti.",
+      "tooManyEntries": "Súbor .zip obsahuje príliš veľa položiek (limit 1000).",
+      "expansionLimit": "Rozbalený súbor .zip prekračuje limity importu zručností.",
+      "duplicateEntry": "Súbor .zip obsahuje duplicitné súbory.",
+      "invalidText": "Každý súbor v .zip musí byť platný text UTF-8.",
+      "missingSkillMd": "Súbor .zip musí obsahovať SKILL.md v koreňovom adresári.",
+      "duplicateSkillMd": "Súbor .zip musí obsahovať iba jeden SKILL.md.",
+      "emptySkillMd": "SKILL.md je prázdny.",
+      "skillMdTooLarge": "SKILL.md je väčší ako 100 KB.",
+      "descriptionTooLong": "Popis zručnosti musí mať 2000 znakov alebo menej.",
+      "invalidCompanionFile": "Sprievodný súbor nespĺňa pravidlá pre súbory zručnosti."
+    }
   },
   "credits": {
     "history": {

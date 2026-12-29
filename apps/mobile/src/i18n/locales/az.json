@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "skillImport": ".zip idxal edin",
+    "skillImportSuccess": "Bacarıq idxal edildi",
+    "skillImportFailed": "Bacarığı idxal etmək mümkün olmadı. Yenidən cəhd edin.",
+    "skillImportErrors": {
+      "notZip": "Bacarıq qovluğunun .zip faylını seçin.",
+      "tooLarge": ".zip faylı 5 MB və ya daha kiçik olmalıdır.",
+      "invalidArchive": "Bu .zip faylını oxumaq mümkün olmadı. Onun etibarlı bacarıq qovluğu arxivi olduğunu yoxlayın.",
+      "emptyArchive": ".zip faylında bacarıq faylları yoxdur.",
+      "tooManyEntries": ".zip faylında həddindən çox giriş var (limit 1000).",
+      "expansionLimit": ".zip faylı açıldıqda bacarıq idxalı limitlərini aşır.",
+      "duplicateEntry": ".zip faylında təkrar fayllar var.",
+      "invalidText": ".zip daxilindəki hər fayl etibarlı UTF-8 mətni olmalıdır.",
+      "missingSkillMd": ".zip faylı kökündə SKILL.md faylını ehtiva etməlidir.",
+      "duplicateSkillMd": ".zip faylı yalnız bir SKILL.md ehtiva etməlidir.",
+      "emptySkillMd": "SKILL.md boşdur.",
+      "skillMdTooLarge": "SKILL.md 100 KB-dan böyükdür.",
+      "descriptionTooLong": "Bacarıq təsviri 2000 simvoldan çox olmamalıdır.",
+      "invalidCompanionFile": "Köməkçi fayl bacarıq faylı qaydalarına uyğun deyil."
+    }
   },
   "credits": {
     "history": {

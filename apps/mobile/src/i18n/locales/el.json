@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Συμπερίληψη {{name}} στην εισαγωγή",
     "importConfigOverwriteTitle": "Αντικατάσταση υπαρχόντων ορισμών;",
     "importConfigOverwriteMessage": "Οι ορισμοί που υπάρχουν ήδη σε αυτό το προφίλ αντικαθίστανται από αυτούς που επιλέγει η εισαγωγή. Όλα τα υπόλοιπα παραμένουν ως έχουν.",
-    "importConfigApplied": "Η διαμόρφωση εισήχθη"
+    "importConfigApplied": "Η διαμόρφωση εισήχθη",
+    "skillImport": "Εισαγωγή .zip",
+    "skillImportSuccess": "Η δεξιότητα εισήχθη",
+    "skillImportFailed": "Δεν ήταν δυνατή η εισαγωγή της δεξιότητας. Δοκίμασε ξανά.",
+    "skillImportErrors": {
+      "notZip": "Επίλεξε ένα αρχείο .zip φακέλου δεξιότητας.",
+      "tooLarge": "Το αρχείο .zip πρέπει να είναι 5 MB ή μικρότερο.",
+      "invalidArchive": "Δεν ήταν δυνατή η ανάγνωση αυτού του αρχείου .zip. Έλεγξε ότι είναι έγκυρο αρχείο φακέλου δεξιότητας.",
+      "emptyArchive": "Το αρχείο .zip δεν έχει αρχεία δεξιότητας.",
+      "tooManyEntries": "Το αρχείο .zip έχει πάρα πολλές καταχωρήσεις (όριο 1000).",
+      "expansionLimit": "Το αρχείο .zip επεκτείνεται πέρα από τα όρια εισαγωγής δεξιοτήτων.",
+      "duplicateEntry": "Το αρχείο .zip περιέχει διπλότυπα αρχεία.",
+      "invalidText": "Κάθε αρχείο στο .zip πρέπει να είναι έγκυρο κείμενο UTF-8.",
+      "missingSkillMd": "Το .zip πρέπει να περιέχει SKILL.md στη ρίζα του.",
+      "duplicateSkillMd": "Το .zip πρέπει να περιέχει μόνο ένα SKILL.md.",
+      "emptySkillMd": "Το SKILL.md είναι κενό.",
+      "skillMdTooLarge": "Το SKILL.md είναι μεγαλύτερο από 100 KB.",
+      "descriptionTooLong": "Η περιγραφή της δεξιότητας πρέπει να είναι έως 2000 χαρακτήρες.",
+      "invalidCompanionFile": "Ένα συνοδευτικό αρχείο δεν πληροί τους κανόνες αρχείων δεξιότητας."
+    }
   },
   "credits": {
     "history": {

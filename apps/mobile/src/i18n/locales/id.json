@@ -4652,7 +4652,26 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam impor",
     "importConfigOverwriteTitle": "Timpa definisi yang ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada di profil ini akan digantikan oleh definisi yang dipilih saat impor. Hal lainnya tetap seperti semula.",
-    "importConfigApplied": "Config diimpor"
+    "importConfigApplied": "Config diimpor",
+    "skillImport": "Impor .zip",
+    "skillImportSuccess": "Keterampilan diimpor",
+    "skillImportFailed": "Tidak dapat mengimpor keterampilan. Coba lagi.",
+    "skillImportErrors": {
+      "notZip": "Pilih file .zip dari folder keterampilan.",
+      "tooLarge": "File .zip harus berukuran 5 MB atau lebih kecil.",
+      "invalidArchive": "Tidak dapat membaca file .zip tersebut. Periksa apakah itu arsip folder keterampilan yang valid.",
+      "emptyArchive": "File .zip tidak memiliki file keterampilan.",
+      "tooManyEntries": "File .zip memiliki terlalu banyak entri (batas 1000).",
+      "expansionLimit": "File .zip melampaui batas impor keterampilan saat diekstrak.",
+      "duplicateEntry": "File .zip berisi file duplikat.",
+      "invalidText": "Setiap file dalam .zip harus berupa teks UTF-8 yang valid.",
+      "missingSkillMd": "File .zip harus berisi SKILL.md di root-nya.",
+      "duplicateSkillMd": "File .zip hanya boleh berisi satu SKILL.md.",
+      "emptySkillMd": "SKILL.md kosong.",
+      "skillMdTooLarge": "SKILL.md lebih besar dari 100 KB.",
+      "descriptionTooLong": "Deskripsi keterampilan harus 2000 karakter atau kurang.",
+      "invalidCompanionFile": "File pendamping tidak memenuhi aturan file keterampilan."
+    }
   },
   "credits": {
     "history": {

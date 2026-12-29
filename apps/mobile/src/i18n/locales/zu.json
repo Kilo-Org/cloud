@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Faka {{name}} ekungenisweni",
     "importConfigOverwriteTitle": "Ungabhalisa phezu kwezincazelo ezikhona?",
     "importConfigOverwriteMessage": "Izincazelo ezivele zikule phrofayela zithathelwa indawo yilezo ezikhethwa ukungenisa. Konke okunye kuhlala njengoba kunjalo.",
-    "importConfigApplied": "Ikhonsifigi ingenisiwe"
+    "importConfigApplied": "Ikhonsifigi ingenisiwe",
+    "skillImport": "Ngenisa i-.zip",
+    "skillImportSuccess": "Isikhono singenisiwe",
+    "skillImportFailed": "Ayikwazanga ukungenisa isikhono. Zama futhi.",
+    "skillImportErrors": {
+      "notZip": "Khetha ifayela le-.zip lefolda yesikhono.",
+      "tooLarge": "Ifayela le-.zip kufanele libe 5 MB noma ngaphansi.",
+      "invalidArchive": "Ayikwazanga ukufunda lelo fayela le-.zip. Hlola ukuthi liyifayela elifanele lefolda yesikhono.",
+      "emptyArchive": "Ifayela le-.zip alinawo amafayela esikhono.",
+      "tooManyEntries": "Ifayela le-.zip linokufakiwe okuningi kakhulu (umkhawulo 1000).",
+      "expansionLimit": "Ifayela le-.zip likhula ngaphezu kwemikhawulo yokungenisa isikhono.",
+      "duplicateEntry": "Ifayela le-.zip linamafayela aphindwe kabili.",
+      "invalidText": "Wonke amafayela ku-.zip kufanele abe umbhalo we-UTF-8 ovumelekile.",
+      "missingSkillMd": "Ifayela le-.zip kufanele libe ne-SKILL.md ezimpandeni zalo.",
+      "duplicateSkillMd": "Ifayela le-.zip kufanele libe ne-SKILL.md eyodwa kuphela.",
+      "emptySkillMd": "I-SKILL.md ingenalutho.",
+      "skillMdTooLarge": "I-SKILL.md inkulu ngaphezu kuka-100 KB.",
+      "descriptionTooLong": "Incazelo yesikhono kufanele ibe nezinhlamvu ezingu-2000 noma ngaphansi.",
+      "invalidCompanionFile": "Ifayela elihambisana nalo alihlangabezani nemithetho yamafayela esikhono."
+    }
   },
   "credits": {
     "history": {

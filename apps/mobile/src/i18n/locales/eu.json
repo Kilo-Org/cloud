@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "skillImport": "Inportatu .zip",
+    "skillImportSuccess": "Trebetasuna inportatu da",
+    "skillImportFailed": "Ezin izan da trebetasuna inportatu. Saiatu berriro.",
+    "skillImportErrors": {
+      "notZip": "Aukeratu trebetasun-karpeta baten .zip fitxategia.",
+      "tooLarge": ".zip fitxategiak 5 MB edo txikiagoa izan behar du.",
+      "invalidArchive": "Ezin izan da .zip fitxategi hori irakurri. Egiaztatu baliozko trebetasun-karpeta artxibo bat dela.",
+      "emptyArchive": ".zip fitxategiak ez du trebetasun-fitxategirik.",
+      "tooManyEntries": ".zip fitxategiak sarrera gehiegi ditu (muga: 1000).",
+      "expansionLimit": ".zip fitxategia trebetasun-inportazioaren mugetatik harago hedatzen da.",
+      "duplicateEntry": ".zip fitxategiak fitxategi bikoiztuak ditu.",
+      "invalidText": ".zip fitxategiko fitxategi guztiek baliozko UTF-8 testua izan behar dute.",
+      "missingSkillMd": ".zip fitxategiak SKILL.md izan behar du erroan.",
+      "duplicateSkillMd": ".zip fitxategiak SKILL.md bakarra izan behar du.",
+      "emptySkillMd": "SKILL.md hutsik dago.",
+      "skillMdTooLarge": "SKILL.md 100 KB baino handiagoa da.",
+      "descriptionTooLong": "Trebetasunaren deskribapenak 2000 karaktere edo gutxiago izan behar ditu.",
+      "invalidCompanionFile": "Fitxategi laguntzaile batek ez ditu trebetasun-fitxategien arauak betetzen."
+    }
   },
   "credits": {
     "history": {

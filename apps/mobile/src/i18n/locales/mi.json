@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Whakaurua {{name}} ki te kawemai",
     "importConfigOverwriteTitle": "Me whakakapi i ngā whakamāramatanga tīariari?",
     "importConfigOverwriteMessage": "Ka whakakapia ngā whakamāramatanga kei tēnei kōtaha e ngā mea ka tīpakohia e te kawemai. Ka noho tonu ngā mea katoa atu.",
-    "importConfigApplied": "Kua kawemai te whirihoranga"
+    "importConfigApplied": "Kua kawemai te whirihoranga",
+    "skillImport": "Kawemai .zip",
+    "skillImportSuccess": "Kua kawemai te pūkenga",
+    "skillImportFailed": "Kāore i taea te kawemai te pūkenga. Ngana anō.",
+    "skillImportErrors": {
+      "notZip": "Kōwhiria he kōnae .zip o tētahi kōpaki pūkenga.",
+      "tooLarge": "Kia 5 MB te rahi nui rawa atu o te kōnae .zip.",
+      "invalidArchive": "Kāore i taea te pānui i taua kōnae .zip. Tirohia mēnā he pūranga kōpaki pūkenga whaimana.",
+      "emptyArchive": "Kāore he kōnae pūkenga i roto i te kōnae .zip.",
+      "tooManyEntries": "He nui rawa ngā tūemi o te kōnae .zip (te rohe 1000).",
+      "expansionLimit": "Ka whakawhānui te kōnae .zip ki tua atu i ngā here kawemai pūkenga.",
+      "duplicateEntry": "He kōnae tāruarua kei roto i te kōnae .zip.",
+      "invalidText": "Me noho ia kōnae i roto i te .zip hei tuhinga UTF-8 whaimana.",
+      "missingSkillMd": "Me noho te SKILL.md ki te pūtake o te .zip.",
+      "duplicateSkillMd": "Kia kotahi anake te SKILL.md i roto i te .zip.",
+      "emptySkillMd": "Kāore he ihirangi i te SKILL.md.",
+      "skillMdTooLarge": "He nui ake te SKILL.md i te 100 KB.",
+      "descriptionTooLong": "Me kaua e nui ake te whakaahuatanga pūkenga i te 2000 pūāhua.",
+      "invalidCompanionFile": "Kāore he kōnae hoa i te whakatutuki i ngā ture kōnae pūkenga."
+    }
   },
   "credits": {
     "history": {

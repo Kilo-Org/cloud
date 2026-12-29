@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "skillImport": "Leta .zip",
+    "skillImportSuccess": "Ujuzi umeletwa",
+    "skillImportFailed": "Haikuweza kuleta ujuzi. Jaribu tena.",
+    "skillImportErrors": {
+      "notZip": "Chagua faili la .zip la folda ya ujuzi.",
+      "tooLarge": "Faili la .zip lazima liwe na ukubwa wa 5 MB au chini.",
+      "invalidArchive": "Haikuweza kusoma faili hilo la .zip. Hakikisha ni kumbukumbu halali ya folda ya ujuzi.",
+      "emptyArchive": "Faili la .zip halina faili za ujuzi.",
+      "tooManyEntries": "Faili la .zip lina maingizo mengi mno (kikomo 1000).",
+      "expansionLimit": "Faili la .zip linapanuka zaidi ya mipaka ya kuleta ujuzi.",
+      "duplicateEntry": "Faili la .zip lina faili zinazorudiwa.",
+      "invalidText": "Kila faili katika .zip lazima liwe maandishi halali ya UTF-8.",
+      "missingSkillMd": "Faili la .zip lazima liwe na SKILL.md kwenye mzizi wake.",
+      "duplicateSkillMd": "Faili la .zip lazima liwe na SKILL.md moja tu.",
+      "emptySkillMd": "SKILL.md ni tupu.",
+      "skillMdTooLarge": "SKILL.md ni kubwa zaidi ya 100 KB.",
+      "descriptionTooLong": "Maelezo ya ujuzi lazima yawe na herufi 2000 au chini.",
+      "invalidCompanionFile": "Faili mwandamani halikidhi sheria za faili za ujuzi."
+    }
   },
   "credits": {
     "history": {

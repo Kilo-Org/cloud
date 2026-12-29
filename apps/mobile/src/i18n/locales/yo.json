@@ -4655,7 +4655,26 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "skillImport": "Gbe .zip wọlé",
+    "skillImportSuccess": "A ti gbe ọgbọn wọlé",
+    "skillImportFailed": "Ko le gbe ọgbọn wọlé. Tún gbiyanju.",
+    "skillImportErrors": {
+      "notZip": "Yan faili .zip ti folda ọgbọn kan.",
+      "tooLarge": "Faili .zip gbọdọ jẹ 5 MB tabi kere si.",
+      "invalidArchive": "Ko le ka faili .zip yẹn. Ṣayẹwo pe o jẹ akọpamọ folda ọgbọn to wulo.",
+      "emptyArchive": "Faili .zip ko ni awọn faili ọgbọn.",
+      "tooManyEntries": "Faili .zip ni awọn titẹ sii pupọ ju (ipẹkun 1000).",
+      "expansionLimit": "Faili .zip tàn kọja awọn ipẹkun agbewọle ọgbọn.",
+      "duplicateEntry": "Faili .zip ni awọn faili ẹlẹmeji.",
+      "invalidText": "Gbogbo faili inu .zip gbọdọ jẹ ọrọ UTF-8 to wulo.",
+      "missingSkillMd": "Faili .zip gbọdọ ni SKILL.md ni gbongbo rẹ.",
+      "duplicateSkillMd": "Faili .zip gbọdọ ni SKILL.md kan ṣoṣo.",
+      "emptySkillMd": "SKILL.md ṣofo.",
+      "skillMdTooLarge": "SKILL.md tobi ju 100 KB.",
+      "descriptionTooLong": "Apejuwe ọgbọn gbọdọ jẹ awọn ohun kikọ 2000 tabi kere si.",
+      "invalidCompanionFile": "Faili alabaṣepọ kan ko ni ibamu pẹlu awọn ofin faili ọgbọn."
+    }
   },
   "credits": {
     "history": {

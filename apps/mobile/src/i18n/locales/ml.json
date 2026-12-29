@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "ഇമ്പോർട്ടിൽ {{name}} ഉൾപ്പെടുത്തുക",
     "importConfigOverwriteTitle": "നിലവിലുള്ള നിർവചനങ്ങൾ മേൽക്കുമേൽ എഴുതണോ?",
     "importConfigOverwriteMessage": "ഈ പ്രൊഫൈലിൽ ഇതിനകം ഉള്ള നിർവചനങ്ങൾ, ഇറക്കുമതി തിരഞ്ഞെടുക്കുന്നവ ഉപയോഗിച്ച് മാറ്റിസ്ഥാപിക്കപ്പെടും. ബാക്കിയുള്ളതെല്ലാം അതേപടി നിലനിൽക്കും.",
-    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു"
+    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു",
+    "skillImport": ".zip ഇമ്പോർട്ട് ചെയ്യുക",
+    "skillImportSuccess": "കഴിവ് ഇമ്പോർട്ട് ചെയ്തു",
+    "skillImportFailed": "കഴിവ് ഇമ്പോർട്ട് ചെയ്യാനായില്ല. വീണ്ടും ശ്രമിക്കുക.",
+    "skillImportErrors": {
+      "notZip": "ഒരു കഴിവ് ഫോൾഡറിന്റെ .zip ഫയൽ തിരഞ്ഞെടുക്കുക.",
+      "tooLarge": ".zip ഫയൽ 5 MB-യിൽ കവിയരുത്.",
+      "invalidArchive": "ആ .zip ഫയൽ വായിക്കാനായില്ല. അത് സാധുവായ ഒരു കഴിവ് ഫോൾഡർ ആർക്കൈവ് ആണോ എന്ന് പരിശോധിക്കുക.",
+      "emptyArchive": ".zip ഫയലിൽ കഴിവ് ഫയലുകളൊന്നുമില്ല.",
+      "tooManyEntries": ".zip ഫയലിൽ വളരെയധികം എൻട്രികളുണ്ട് (പരിധി 1000).",
+      "expansionLimit": ".zip ഫയൽ കഴിവ് ഇമ്പോർട്ട് പരിധികൾക്കപ്പുറത്തേക്ക് വികസിക്കുന്നു.",
+      "duplicateEntry": ".zip ഫയലിൽ ഡ്യൂപ്ലിക്കേറ്റ് ഫയലുകൾ അടങ്ങിയിരിക്കുന്നു.",
+      "invalidText": ".zip ഫയലിലെ എല്ലാ ഫയലുകളും സാധുവായ UTF-8 ടെക്സ്റ്റ് ആയിരിക്കണം.",
+      "missingSkillMd": ".zip ഫയലിന്റെ റൂട്ടിൽ SKILL.md ഉണ്ടായിരിക്കണം.",
+      "duplicateSkillMd": ".zip ഫയലിൽ ഒരു SKILL.md മാത്രമേ അടങ്ങിയിരിക്കാവൂ.",
+      "emptySkillMd": "SKILL.md ശൂന്യമാണ്.",
+      "skillMdTooLarge": "SKILL.md 100 KB-യേക്കാൾ വലുതാണ്.",
+      "descriptionTooLong": "കഴിവ് വിവരണം 2000 പ്രതീകങ്ങളോ അതിൽ കുറവോ ആയിരിക്കണം.",
+      "invalidCompanionFile": "ഒരു കോമ്പാനിയൻ ഫയൽ കഴിവ് ഫയൽ നിയമങ്ങൾ പാലിക്കുന്നില്ല."
+    }
   },
   "credits": {
     "history": {

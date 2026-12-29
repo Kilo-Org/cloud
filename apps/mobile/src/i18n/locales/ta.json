@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "இறக்குமதியில் {{name}}-ஐச் சேர்",
     "importConfigOverwriteTitle": "இருக்கும் வரையறைகளை மேலெழுதவா?",
     "importConfigOverwriteMessage": "இந்தச் சுயவிவரத்தில் ஏற்கனவே உள்ள வரையறைகள், இறக்குமதி தேர்ந்தெடுக்கும் வரையறைகளால் மாற்றப்படும். மற்ற அனைத்தும் அப்படியே இருக்கும்.",
-    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது"
+    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது",
+    "skillImport": ".zip இறக்குமதி செய்",
+    "skillImportSuccess": "திறன் இறக்குமதி செய்யப்பட்டது",
+    "skillImportFailed": "திறனை இறக்குமதி செய்ய முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
+    "skillImportErrors": {
+      "notZip": "திறன் கோப்புறையின் .zip கோப்பைத் தேர்ந்தெடுக்கவும்.",
+      "tooLarge": ".zip கோப்பு 5 MB அல்லது அதற்குக் குறைவாக இருக்க வேண்டும்.",
+      "invalidArchive": "அந்த .zip கோப்பைப் படிக்க முடியவில்லை. அது சரியான திறன் கோப்புறை காப்பகமா எனச் சரிபார்க்கவும்.",
+      "emptyArchive": ".zip கோப்பில் திறன் கோப்புகள் எதுவும் இல்லை.",
+      "tooManyEntries": ".zip கோப்பில் அதிக உள்ளீடுகள் உள்ளன (வரம்பு 1000).",
+      "expansionLimit": ".zip கோப்பு திறன் இறக்குமதி வரம்புகளை மீறி விரிகிறது.",
+      "duplicateEntry": ".zip கோப்பில் நகல் கோப்புகள் உள்ளன.",
+      "invalidText": ".zip இல் உள்ள ஒவ்வொரு கோப்பும் சரியான UTF-8 உரையாக இருக்க வேண்டும்.",
+      "missingSkillMd": ".zip அதன் மூலத்தில் SKILL.md ஐக் கொண்டிருக்க வேண்டும்.",
+      "duplicateSkillMd": ".zip ஒரே ஒரு SKILL.md ஐ மட்டும் கொண்டிருக்க வேண்டும்.",
+      "emptySkillMd": "SKILL.md காலியாக உள்ளது.",
+      "skillMdTooLarge": "SKILL.md 100 KB ஐ விட பெரியது.",
+      "descriptionTooLong": "திறன் விளக்கம் 2000 எழுத்துகளுக்கு மிகாமல் இருக்க வேண்டும்.",
+      "invalidCompanionFile": "துணைக் கோப்பு ஒன்று திறன் கோப்பு விதிகளுக்குப் பொருந்தவில்லை."
+    }
   },
   "credits": {
     "history": {

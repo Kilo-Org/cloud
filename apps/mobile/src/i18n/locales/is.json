@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "skillImport": "Flytja inn .zip",
+    "skillImportSuccess": "Færni flutt inn",
+    "skillImportFailed": "Ekki tókst að flytja inn færni. Reyndu aftur.",
+    "skillImportErrors": {
+      "notZip": "Veldu .zip skrá sem inniheldur færnimöppu.",
+      "tooLarge": ".zip skráin má vera 5 MB eða minni.",
+      "invalidArchive": "Ekki tókst að lesa þá .zip skrá. Athugaðu að hún sé gild færnimöppuskrá.",
+      "emptyArchive": ".zip skráin inniheldur engar færniskrár.",
+      "tooManyEntries": ".zip skráin inniheldur of margar færslur (hámark 1000).",
+      "expansionLimit": ".zip skráin stækkar umfram takmarkanir fyrir innflutning færni.",
+      "duplicateEntry": ".zip skráin inniheldur tvíteknar skrár.",
+      "invalidText": "Hver skrá í .zip verður að vera gild UTF-8 texti.",
+      "missingSkillMd": ".zip skráin verður að innihalda SKILL.md í rót hennar.",
+      "duplicateSkillMd": ".zip skráin má aðeins innihalda eitt SKILL.md.",
+      "emptySkillMd": "SKILL.md er tómt.",
+      "skillMdTooLarge": "SKILL.md er stærra en 100 KB.",
+      "descriptionTooLong": "Færnilýsingin má vera 2000 stafir eða færri.",
+      "invalidCompanionFile": "Ein fylgiskrá uppfyllir ekki reglur um færniskrár."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Включване на {{name}} в импорта",
     "importConfigOverwriteTitle": "Да се презапишат ли съществуващите дефиниции?",
     "importConfigOverwriteMessage": "Дефинициите, които вече са в този профил, се заменят с тези, които импортът избира. Всичко останало остава както е.",
-    "importConfigApplied": "Конфигурацията е импортирана"
+    "importConfigApplied": "Конфигурацията е импортирана",
+    "skillImport": "Импортиране на .zip",
+    "skillImportSuccess": "Умението е импортирано",
+    "skillImportFailed": "Умението не можа да се импортира. Опитай отново.",
+    "skillImportErrors": {
+      "notZip": "Изберете .zip файл на папка с умение.",
+      "tooLarge": ".zip файлът трябва да е 5 MB или по-малък.",
+      "invalidArchive": "Не можа да се прочете този .zip файл. Проверете дали е валиден архив на папка с умение.",
+      "emptyArchive": ".zip файлът не съдържа файлове на умение.",
+      "tooManyEntries": ".zip файлът има твърде много записи (лимит 1000).",
+      "expansionLimit": ".zip файлът се разширява извън лимитите за импортиране на умения.",
+      "duplicateEntry": ".zip файлът съдържа дублиращи се файлове.",
+      "invalidText": "Всеки файл в .zip трябва да е валиден UTF-8 текст.",
+      "missingSkillMd": ".zip трябва да съдържа SKILL.md в корена си.",
+      "duplicateSkillMd": ".zip трябва да съдържа само един SKILL.md.",
+      "emptySkillMd": "SKILL.md е празен.",
+      "skillMdTooLarge": "SKILL.md е по-голям от 100 KB.",
+      "descriptionTooLong": "Описанието на умението трябва да е 2000 знака или по-малко.",
+      "invalidCompanionFile": "Придружаващ файл не отговаря на правилата за файлове на умение."
+    }
   },
   "credits": {
     "history": {

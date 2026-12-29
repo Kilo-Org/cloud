@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "skillImport": "Importēt .zip",
+    "skillImportSuccess": "Prasme importēta",
+    "skillImportFailed": "Nevarēja importēt prasmi. Mēģiniet vēlreiz.",
+    "skillImportErrors": {
+      "notZip": "Izvēlieties prasmes mapes .zip failu.",
+      "tooLarge": ".zip failam jābūt 5 MB vai mazākam.",
+      "invalidArchive": "Nevarēja nolasīt šo .zip failu. Pārbaudiet, vai tas ir derīgs prasmes mapes arhīvs.",
+      "emptyArchive": ".zip failā nav prasmes failu.",
+      "tooManyEntries": ".zip failā ir pārāk daudz ierakstu (ierobežojums 1000).",
+      "expansionLimit": ".zip fails pārsniedz prasmes importēšanas ierobežojumus.",
+      "duplicateEntry": ".zip fails satur dublētus failus.",
+      "invalidText": "Katram failam .zip arhīvā jābūt derīgam UTF-8 tekstam.",
+      "missingSkillMd": ".zip faila saknē jābūt SKILL.md.",
+      "duplicateSkillMd": ".zip failā jābūt tikai vienam SKILL.md.",
+      "emptySkillMd": "SKILL.md ir tukšs.",
+      "skillMdTooLarge": "SKILL.md ir lielāks par 100 KB.",
+      "descriptionTooLong": "Prasmes aprakstam jābūt ne vairāk kā 2000 rakstzīmju.",
+      "invalidCompanionFile": "Papildu fails neatbilst prasmes failu noteikumiem."
+    }
   },
   "credits": {
     "history": {

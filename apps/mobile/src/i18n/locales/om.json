@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "skillImport": "Galchi .zip",
+    "skillImportSuccess": "Dandeettii galchameera",
+    "skillImportFailed": "Dandeettii galchuu hin dandeenye. Irra deebi'ii yaali.",
+    "skillImportErrors": {
+      "notZip": "Faayilii .zip foldarii dandeettii filadhu.",
+      "tooLarge": "Faayiliin .zip hanga 5 MB yookaan isaa gadi ta'uu qaba.",
+      "invalidArchive": "Faayilii .zip sana dubbisuu hin dandeenye. Akka inni arkiivii foldarii dandeettii sirrii ta'e mirkaneeffadhu.",
+      "emptyArchive": "Faayiliin .zip faayiliiwwan dandeettii hin qabu.",
+      "tooManyEntries": "Faayiliin .zip galmeewwan baay'ee qaba (daangaa 1000).",
+      "expansionLimit": "Faayiliin .zip daangaa galchuu dandeettii caala.",
+      "duplicateEntry": "Faayiliin .zip faayiliiwwan irra deebi'ame qaba.",
+      "invalidText": "Faayiliin .zip keessa jiru hundi barruu UTF-8 sirrii ta'uu qaba.",
+      "missingSkillMd": "Faayiliin .zip SKILL.md hundee isaa irratti qabachuu qaba.",
+      "duplicateSkillMd": "Faayiliin .zip SKILL.md tokko qofa qabachuu qaba.",
+      "emptySkillMd": "SKILL.md duwwaadha.",
+      "skillMdTooLarge": "SKILL.md 100 KB caala.",
+      "descriptionTooLong": "Ibsi dandeettii qubee 2000 yookaan isaa gadi ta'uu qaba.",
+      "invalidCompanionFile": "Faayiliin waliinii seera faayilii dandeettii hin guutu."
+    }
   },
   "credits": {
     "history": {

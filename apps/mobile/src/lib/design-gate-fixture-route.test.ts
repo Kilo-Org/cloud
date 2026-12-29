@@ -39,6 +39,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['loading', 'empty', 'happy', 'error', 'importing', 'import-error', 'read-only'])(
+    'routes the Profile Skills fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/profile-skills-fixture/${state}`)).toBe(
+        `/(auth)/profile-skills-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

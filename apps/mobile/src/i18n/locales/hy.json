@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Ներառել {{name}}-ը ներմուծման մեջ",
     "importConfigOverwriteTitle": "Փոխարինե՞լ գոյություն ունեցող սահմանումները։",
     "importConfigOverwriteMessage": "Այս պրոֆիլում արդեն գոյություն ունեցող սահմանումները կփոխարինվեն ներմուծման ընթացքում ընտրվածներով։ Մնացած ամեն ինչ մնում է անփոփոխ։",
-    "importConfigApplied": "Կոնֆիգը ներմուծվեց"
+    "importConfigApplied": "Կոնֆիգը ներմուծվեց",
+    "skillImport": "Ներմուծել .zip",
+    "skillImportSuccess": "Հմտությունը ներմուծվեց",
+    "skillImportFailed": "Չհաջողվեց ներմուծել հմտությունը։ Փորձեք կրկին։",
+    "skillImportErrors": {
+      "notZip": "Ընտրեք հմտության պանակի .zip ֆայլ։",
+      "tooLarge": ".zip ֆայլը պետք է լինի 5 ՄԲ կամ ավելի փոքր։",
+      "invalidArchive": "Չհաջողվեց կարդալ այդ .zip ֆայլը։ Ստուգեք, որ այն վավեր հմտության պանակի արխիվ է։",
+      "emptyArchive": ".zip ֆայլը հմտության ֆայլեր չի պարունակում։",
+      "tooManyEntries": ".zip ֆայլը չափազանց շատ գրառումներ ունի (սահմանը՝ 1000)։",
+      "expansionLimit": ".zip ֆայլի ընդլայնումը գերազանցում է հմտության ներմուծման սահմանները։",
+      "duplicateEntry": ".zip ֆայլը պարունակում է կրկնօրինակ ֆայլեր։",
+      "invalidText": ".zip-ում յուրաքանչյուր ֆայլ պետք է լինի վավեր UTF-8 տեքստ։",
+      "missingSkillMd": ".zip ֆայլը պետք է արմատում պարունակի SKILL.md։",
+      "duplicateSkillMd": ".zip ֆայլը պետք է պարունակի միայն մեկ SKILL.md։",
+      "emptySkillMd": "SKILL.md-ն դատարկ է։",
+      "skillMdTooLarge": "SKILL.md-ն 100 ԿԲ-ից մեծ է։",
+      "descriptionTooLong": "Հմտության նկարագրությունը պետք է ունենա 2000 կամ ավելի քիչ նիշ։",
+      "invalidCompanionFile": "Ուղեկից ֆայլը չի համապատասխանում հմտության ֆայլերի կանոններին։"
+    }
   },
   "credits": {
     "history": {

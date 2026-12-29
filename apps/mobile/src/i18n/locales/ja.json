@@ -4649,7 +4649,26 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "skillImport": ".zip をインポート",
+    "skillImportSuccess": "スキルをインポートしました",
+    "skillImportFailed": "スキルをインポートできませんでした。もう一度お試しください。",
+    "skillImportErrors": {
+      "notZip": "スキルフォルダーの .zip ファイルを選択してください。",
+      "tooLarge": ".zip ファイルは 5 MB 以下にしてください。",
+      "invalidArchive": "その .zip ファイルを読み取れませんでした。有効なスキルフォルダーのアーカイブであることを確認してください。",
+      "emptyArchive": ".zip ファイルにスキルファイルが含まれていません。",
+      "tooManyEntries": ".zip ファイルのエントリ数が多すぎます（上限 1000）。",
+      "expansionLimit": ".zip ファイルの展開後のサイズがスキルインポートの上限を超えています。",
+      "duplicateEntry": ".zip ファイルに重複したファイルが含まれています。",
+      "invalidText": ".zip 内のすべてのファイルは有効な UTF-8 テキストである必要があります。",
+      "missingSkillMd": ".zip のルートに SKILL.md を含める必要があります。",
+      "duplicateSkillMd": ".zip には SKILL.md を 1 つだけ含める必要があります。",
+      "emptySkillMd": "SKILL.md が空です。",
+      "skillMdTooLarge": "SKILL.md が 100 KB を超えています。",
+      "descriptionTooLong": "スキルの説明は 2000 文字以下にしてください。",
+      "invalidCompanionFile": "付属ファイルがスキルファイルのルールを満たしていません。"
+    }
   },
   "credits": {
     "history": {

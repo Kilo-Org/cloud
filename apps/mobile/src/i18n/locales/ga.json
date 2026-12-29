@@ -4986,7 +4986,26 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "skillImport": "Iompórtáil .zip",
+    "skillImportSuccess": "Scil iompórtáilte",
+    "skillImportFailed": "Níorbh fhéidir an scil a iompórtáil. Bain triail eile as.",
+    "skillImportErrors": {
+      "notZip": "Roghnaigh comhad .zip de fhillteán scile.",
+      "tooLarge": "Caithfidh an comhad .zip a bheith 5 MB nó níos lú.",
+      "invalidArchive": "Níorbh fhéidir an comhad .zip sin a léamh. Seiceáil gur cartlann fhillteáin scile bhailí é.",
+      "emptyArchive": "Níl aon chomhaid scile sa chomhad .zip.",
+      "tooManyEntries": "Tá an iomarca iontrálacha sa chomhad .zip (teorainn 1000).",
+      "expansionLimit": "Leathnaíonn an comhad .zip thar theorainneacha iompórtála scile.",
+      "duplicateEntry": "Tá comhaid dhúblacha sa chomhad .zip.",
+      "invalidText": "Caithfidh gach comhad sa .zip a bheith ina théacs UTF-8 bailí.",
+      "missingSkillMd": "Caithfidh SKILL.md a bheith ag fréamh an chomhaid .zip.",
+      "duplicateSkillMd": "Ní ceadmhach ach aon SKILL.md amháin a bheith sa .zip.",
+      "emptySkillMd": "Tá SKILL.md folamh.",
+      "skillMdTooLarge": "Tá SKILL.md níos mó ná 100 KB.",
+      "descriptionTooLong": "Caithfidh cur síos na scile a bheith 2000 carachtar nó níos lú.",
+      "invalidCompanionFile": "Ní chomhlíonann comhad compánach rialacha comhad na scile."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Medtag {{name}} i importen",
     "importConfigOverwriteTitle": "Overskriv eksisterende definitioner?",
     "importConfigOverwriteMessage": "Definitioner, der allerede findes på denne profil, erstattes af dem, importen vælger. Alt andet forbliver, som det er.",
-    "importConfigApplied": "Konfiguration importeret"
+    "importConfigApplied": "Konfiguration importeret",
+    "skillImport": "Importér .zip",
+    "skillImportSuccess": "Færdighed importeret",
+    "skillImportFailed": "Kunne ikke importere færdigheden. Prøv igen.",
+    "skillImportErrors": {
+      "notZip": "Vælg en .zip-fil med en færdighedsmappe.",
+      "tooLarge": ".zip-filen skal være 5 MB eller mindre.",
+      "invalidArchive": "Kunne ikke læse den .zip-fil. Kontrollér, at det er et gyldigt arkiv med en færdighedsmappe.",
+      "emptyArchive": ".zip-filen indeholder ingen færdighedsfiler.",
+      "tooManyEntries": ".zip-filen har for mange poster (grænse 1000).",
+      "expansionLimit": ".zip-filen udpakkes ud over grænserne for færdighedsimport.",
+      "duplicateEntry": ".zip-filen indeholder dublerede filer.",
+      "invalidText": "Hver fil i .zip-filen skal være gyldig UTF-8-tekst.",
+      "missingSkillMd": ".zip-filen skal indeholde SKILL.md i roden.",
+      "duplicateSkillMd": ".zip-filen må kun indeholde én SKILL.md.",
+      "emptySkillMd": "SKILL.md er tom.",
+      "skillMdTooLarge": "SKILL.md er større end 100 KB.",
+      "descriptionTooLong": "Færdighedsbeskrivelsen må højst være 2000 tegn.",
+      "invalidCompanionFile": "En ledsagende fil overholder ikke reglerne for færdighedsfiler."
+    }
   },
   "credits": {
     "history": {

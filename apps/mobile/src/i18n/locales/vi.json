@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Bao gồm {{name}} khi nhập",
     "importConfigOverwriteTitle": "Ghi đè các định nghĩa hiện có?",
     "importConfigOverwriteMessage": "Các định nghĩa hiện có trên hồ sơ này sẽ được thay thế bằng những định nghĩa mà thao tác nhập chọn. Mọi thứ khác vẫn giữ nguyên.",
-    "importConfigApplied": "Đã nhập cấu hình"
+    "importConfigApplied": "Đã nhập cấu hình",
+    "skillImport": "Nhập .zip",
+    "skillImportSuccess": "Đã nhập kỹ năng",
+    "skillImportFailed": "Không thể nhập kỹ năng. Thử lại.",
+    "skillImportErrors": {
+      "notZip": "Chọn tệp .zip của thư mục kỹ năng.",
+      "tooLarge": "Tệp .zip phải có kích thước tối đa 5 MB.",
+      "invalidArchive": "Không thể đọc tệp .zip đó. Kiểm tra xem đó có phải là kho lưu trữ thư mục kỹ năng hợp lệ không.",
+      "emptyArchive": "Tệp .zip không chứa tệp kỹ năng nào.",
+      "tooManyEntries": "Tệp .zip có quá nhiều mục (giới hạn 1000).",
+      "expansionLimit": "Tệp .zip khi giải nén vượt quá giới hạn nhập kỹ năng.",
+      "duplicateEntry": "Tệp .zip chứa các tệp trùng lặp.",
+      "invalidText": "Mọi tệp trong .zip phải là văn bản UTF-8 hợp lệ.",
+      "missingSkillMd": "Tệp .zip phải chứa SKILL.md ở thư mục gốc.",
+      "duplicateSkillMd": "Tệp .zip chỉ được chứa một SKILL.md.",
+      "emptySkillMd": "SKILL.md trống.",
+      "skillMdTooLarge": "SKILL.md lớn hơn 100 KB.",
+      "descriptionTooLong": "Mô tả kỹ năng phải có tối đa 2000 ký tự.",
+      "invalidCompanionFile": "Một tệp đi kèm không đáp ứng quy tắc tệp kỹ năng."
+    }
   },
   "credits": {
     "history": {

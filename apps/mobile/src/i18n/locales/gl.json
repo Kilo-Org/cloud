@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Incluír {{name}} na importación",
     "importConfigOverwriteTitle": "Sobrescribir as definicións existentes?",
     "importConfigOverwriteMessage": "As definicións que xa hai neste perfil substitúense polas que selecciona a importación. Todo o demais queda como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "skillImport": "Importar .zip",
+    "skillImportSuccess": "Habilidade importada",
+    "skillImportFailed": "Non se puido importar a habilidade. Téntao de novo.",
+    "skillImportErrors": {
+      "notZip": "Escolle un ficheiro .zip dun cartafol de habilidade.",
+      "tooLarge": "O ficheiro .zip debe ser de 5 MB ou menos.",
+      "invalidArchive": "Non se puido ler ese ficheiro .zip. Comproba que é un arquivo válido dun cartafol de habilidade.",
+      "emptyArchive": "O ficheiro .zip non contén ficheiros de habilidade.",
+      "tooManyEntries": "O ficheiro .zip ten demasiadas entradas (límite 1000).",
+      "expansionLimit": "O ficheiro .zip descomprímese por riba dos límites de importación de habilidades.",
+      "duplicateEntry": "O ficheiro .zip contén ficheiros duplicados.",
+      "invalidText": "Cada ficheiro do .zip debe ser texto UTF-8 válido.",
+      "missingSkillMd": "O .zip debe conter SKILL.md na súa raíz.",
+      "duplicateSkillMd": "O .zip debe conter só un SKILL.md.",
+      "emptySkillMd": "SKILL.md está baleiro.",
+      "skillMdTooLarge": "SKILL.md é máis grande que 100 KB.",
+      "descriptionTooLong": "A descrición da habilidade debe ter 2000 caracteres ou menos.",
+      "invalidCompanionFile": "Un ficheiro acompañante non cumpre as regras dos ficheiros de habilidade."
+    }
   },
   "credits": {
     "history": {

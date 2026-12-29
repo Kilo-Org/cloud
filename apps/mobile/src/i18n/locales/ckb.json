@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} لە هێنانەکەدا جێگیر بکە",
     "importConfigOverwriteTitle": "پێناسە هەبووەکان بسڕدرێنەوە؟",
     "importConfigOverwriteMessage": "ئەو پێناسانەی کە پێشتر لەم پرۆفایلەدا هەن، ئەوانەی هاوردەکردن هەڵیان دەبژێرێت جێگۆڕکیان دەبنەوە. هەموو شتێکی تر وەک خۆی دەمێنێتەوە.",
-    "importConfigApplied": "Config هێنرا"
+    "importConfigApplied": "Config هێنرا",
+    "skillImport": "هاوردەکردنی .zip",
+    "skillImportSuccess": "کارامەیی هاوردەکرا",
+    "skillImportFailed": "نەتوانرا کارامەیی هاوردە بکرێت. دووبارە هەوڵ بدەوە.",
+    "skillImportErrors": {
+      "notZip": "فایلێکی .zipی فۆڵدەری کارامەیی هەڵبژێرە.",
+      "tooLarge": "فایلی .zip دەبێت 5 MB یان کەمتر بێت.",
+      "invalidArchive": "نەتوانرا ئەم فایلی .zip بخوێندرێتەوە. بپشکنە کە ئەرشیڤێکی فۆڵدەری کارامەییی دروستە.",
+      "emptyArchive": "فایلی .zip هیچ فایلێکی کارامەیی تێدا نییە.",
+      "tooManyEntries": "فایلی .zip زۆر تۆمارە لەخۆدەگرێت (سنوور 1000).",
+      "expansionLimit": "فایلی .zip لە سنوورەکانی هاوردەکردنی کارامەیی تێدەپەڕێت.",
+      "duplicateEntry": "فایلی .zip فایلە دووبارەکان لەخۆدەگرێت.",
+      "invalidText": "هەموو فایلێک لە .zip دەبێت دەقی UTF-8ی دروست بێت.",
+      "missingSkillMd": "دەبێت .zip لە ڕەگی خۆیدا SKILL.md لەخۆبگرێت.",
+      "duplicateSkillMd": "دەبێت .zip تەنها یەک SKILL.md لەخۆبگرێت.",
+      "emptySkillMd": "SKILL.md بەتاڵە.",
+      "skillMdTooLarge": "SKILL.md لە 100 KB گەورەترە.",
+      "descriptionTooLong": "وەسفی کارامەیی دەبێت 2000 پیت یان کەمتر بێت.",
+      "invalidCompanionFile": "فایلێکی هاوڕێ لەگەڵ یاساکانی فایلی کارامەیی ناگونجێت."
+    }
   },
   "credits": {
     "history": {

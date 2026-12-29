@@ -4986,7 +4986,26 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "skillImport": "Importa .zip",
+    "skillImportSuccess": "Il-ħila ġiet importata",
+    "skillImportFailed": "Ma setgħetx tiġi importata l-ħila. Erġa' pprova.",
+    "skillImportErrors": {
+      "notZip": "Agħżel fajl .zip ta' folder tal-ħila.",
+      "tooLarge": "Il-fajl .zip irid ikun ta' 5 MB jew inqas.",
+      "invalidArchive": "Ma setgħetx taqra dak il-fajl .zip. Iċċekkja li huwa arkiv validu ta' folder tal-ħila.",
+      "emptyArchive": "Il-fajl .zip m'għandux fajls tal-ħila.",
+      "tooManyEntries": "Il-fajl .zip fih wisq entrati (limitu 1000).",
+      "expansionLimit": "Il-fajl .zip jespandi lil hinn mil-limiti tal-importazzjoni tal-ħila.",
+      "duplicateEntry": "Il-fajl .zip fih fajls duplikati.",
+      "invalidText": "Kull fajl fil-.zip irid ikun test UTF-8 validu.",
+      "missingSkillMd": "Il-fajl .zip irid ikun fih SKILL.md fil-għerq tiegħu.",
+      "duplicateSkillMd": "Il-fajl .zip irid ikun fih SKILL.md wieħed biss.",
+      "emptySkillMd": "SKILL.md huwa vojt.",
+      "skillMdTooLarge": "SKILL.md huwa akbar minn 100 KB.",
+      "descriptionTooLong": "Id-deskrizzjoni tal-ħila trid tkun 2000 karattri jew inqas.",
+      "invalidCompanionFile": "Fajl kumpann ma jissodisfax ir-regoli tal-fajls tal-ħila."
+    }
   },
   "credits": {
     "history": {

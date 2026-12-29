@@ -4650,7 +4650,26 @@
     "importConfigIncludeSection": "รวม {{name}} ในการนำเข้า",
     "importConfigOverwriteTitle": "เขียนทับคำนิยามที่มีอยู่หรือไม่?",
     "importConfigOverwriteMessage": "คำจำกัดความที่มีอยู่ในโปรไฟล์นี้จะถูกแทนที่ด้วยคำจำกัดความที่การนำเข้าเลือกไว้ ส่วนอื่นๆ ทั้งหมดยังคงเหมือนเดิม",
-    "importConfigApplied": "นำเข้า Config แล้ว"
+    "importConfigApplied": "นำเข้า Config แล้ว",
+    "skillImport": "นำเข้า .zip",
+    "skillImportSuccess": "นำเข้าทักษะแล้ว",
+    "skillImportFailed": "ไม่สามารถนำเข้าทักษะได้ โปรดลองอีกครั้ง",
+    "skillImportErrors": {
+      "notZip": "เลือกไฟล์ .zip ของโฟลเดอร์ทักษะ",
+      "tooLarge": "ไฟล์ .zip ต้องมีขนาด 5 MB หรือน้อยกว่า",
+      "invalidArchive": "ไม่สามารถอ่านไฟล์ .zip นั้นได้ ตรวจสอบว่าเป็นไฟล์เก็บโฟลเดอร์ทักษะที่ถูกต้อง",
+      "emptyArchive": "ไฟล์ .zip ไม่มีไฟล์ทักษะ",
+      "tooManyEntries": "ไฟล์ .zip มีรายการมากเกินไป (จำกัด 1000)",
+      "expansionLimit": "ไฟล์ .zip ขยายเกินขีดจำกัดการนำเข้าทักษะ",
+      "duplicateEntry": "ไฟล์ .zip มีไฟล์ซ้ำกัน",
+      "invalidText": "ทุกไฟล์ใน .zip ต้องเป็นข้อความ UTF-8 ที่ถูกต้อง",
+      "missingSkillMd": ".zip ต้องมี SKILL.md ที่ระดับราก",
+      "duplicateSkillMd": ".zip ต้องมี SKILL.md เพียงไฟล์เดียว",
+      "emptySkillMd": "SKILL.md ว่างเปล่า",
+      "skillMdTooLarge": "SKILL.md มีขนาดใหญ่กว่า 100 KB",
+      "descriptionTooLong": "คำอธิบายทักษะต้องมี 2000 ตัวอักษรหรือน้อยกว่า",
+      "invalidCompanionFile": "ไฟล์ประกอบไม่เป็นไปตามกฎไฟล์ทักษะ"
+    }
   },
   "credits": {
     "history": {

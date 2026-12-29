@@ -4653,7 +4653,26 @@
     "importConfigIncludeSection": "ລວມ {{name}} ໃນການນຳເຂົ້າ",
     "importConfigOverwriteTitle": "ຂຽນທັບນິຍາມທີ່ມີຢູ່ແລ້ວ?",
     "importConfigOverwriteMessage": "ຄຳນິຍາມທີ່ມີຢູ່ໃນໂປຣໄຟລ໌ນີ້ແລ້ວຈະຖືກແທນທີ່ດ້ວຍຄຳນິຍາມທີ່ການນຳເຂົ້າເລືອກ. ສ່ວນອື່ນໆຈະຄົງຢູ່ຄືເດີມ.",
-    "importConfigApplied": "ນຳເຂົ້າ config ແລ້ວ"
+    "importConfigApplied": "ນຳເຂົ້າ config ແລ້ວ",
+    "skillImport": "ນຳເຂົ້າ .zip",
+    "skillImportSuccess": "ນຳເຂົ້າທັກສະແລ້ວ",
+    "skillImportFailed": "ບໍ່ສາມາດນຳເຂົ້າທັກສະໄດ້. ລອງອີກຄັ້ງ.",
+    "skillImportErrors": {
+      "notZip": "ເລືອກໄຟລ໌ .zip ຂອງໂຟນເດີທັກສະ.",
+      "tooLarge": "ໄຟລ໌ .zip ຕ້ອງມີຂະໜາດບໍ່ເກີນ 5 MB.",
+      "invalidArchive": "ບໍ່ສາມາດອ່ານໄຟລ໌ .zip ນັ້ນໄດ້. ກວດສອບວ່າມັນເປັນຄັງໂຟນເດີທັກສະທີ່ຖືກຕ້ອງ.",
+      "emptyArchive": "ໄຟລ໌ .zip ບໍ່ມີໄຟລ໌ທັກສະ.",
+      "tooManyEntries": "ໄຟລ໌ .zip ມີລາຍການຫຼາຍເກີນໄປ (ຈຳກັດ 1000).",
+      "expansionLimit": "ໄຟລ໌ .zip ແຍກອອກເກີນຂອບເຂດການນຳເຂົ້າທັກສະ.",
+      "duplicateEntry": "ໄຟລ໌ .zip ມີໄຟລ໌ຊ້ຳກັນ.",
+      "invalidText": "ທຸກໄຟລ໌ໃນ .zip ຕ້ອງເປັນຂໍ້ຄວາມ UTF-8 ທີ່ຖືກຕ້ອງ.",
+      "missingSkillMd": "ໄຟລ໌ .zip ຕ້ອງມີ SKILL.md ຢູ່ທີ່ຮາກ.",
+      "duplicateSkillMd": "ໄຟລ໌ .zip ຕ້ອງມີ SKILL.md ພຽງໄຟລ໌ດຽວ.",
+      "emptySkillMd": "SKILL.md ຫວ່າງເປົ່າ.",
+      "skillMdTooLarge": "SKILL.md ມີຂະໜາດໃຫຍ່ກວ່າ 100 KB.",
+      "descriptionTooLong": "ຄໍາອະທິບາຍຂອງທັກສະຕ້ອງມີບໍ່ເກີນ 2000 ຕົວອັກສອນ.",
+      "invalidCompanionFile": "ໄຟລ໌ປະກອບບໍ່ເປັນຕາມກົດຂອງໄຟລ໌ທັກສະ."
+    }
   },
   "credits": {
     "history": {

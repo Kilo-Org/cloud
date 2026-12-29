@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "आयातीत {{name}} समाविष्ट करा",
     "importConfigOverwriteTitle": "विद्यमान व्याख्या ओव्हरराइट करायच्या?",
     "importConfigOverwriteMessage": "या प्रोफाइलवर आधीपासून असलेली व्याख्यान इम्पोर्टमध्ये निवडलेल्या व्याख्यांनी बदलली जातील. बाकी सर्व जसे आहे तसे राहील.",
-    "importConfigApplied": "Config आयात झाला"
+    "importConfigApplied": "Config आयात झाला",
+    "skillImport": ".zip आयात करा",
+    "skillImportSuccess": "कौशल्य आयात केले",
+    "skillImportFailed": "कौशल्य आयात करता आले नाही. पुन्हा प्रयत्न करा.",
+    "skillImportErrors": {
+      "notZip": "कौशल्य फोल्डरची .zip फाइल निवडा.",
+      "tooLarge": ".zip फाइल 5 MB किंवा त्यापेक्षा लहान असावी.",
+      "invalidArchive": "त्या .zip फाइलला वाचता आले नाही. ती वैध कौशल्य फोल्डर आर्काइव्ह आहे का ते तपासा.",
+      "emptyArchive": ".zip फाइलमध्ये कोणत्याही कौशल्य फाइल नाहीत.",
+      "tooManyEntries": ".zip फाइलमध्ये खूप जास्त एंट्रीज आहेत (मर्यादा 1000).",
+      "expansionLimit": ".zip फाइल कौशल्य आयात मर्यादेपार विस्तारते.",
+      "duplicateEntry": ".zip फाइलमध्ये डुप्लिकेट फाइल्स आहेत.",
+      "invalidText": ".zip मधील प्रत्येक फाइल वैध UTF-8 टेक्स्ट असावी.",
+      "missingSkillMd": ".zip मध्ये त्याच्या रूटमध्ये SKILL.md असणे आवश्यक आहे.",
+      "duplicateSkillMd": ".zip मध्ये फक्त एक SKILL.md असणे आवश्यक आहे.",
+      "emptySkillMd": "SKILL.md रिकामे आहे.",
+      "skillMdTooLarge": "SKILL.md 100 KB पेक्षा मोठे आहे.",
+      "descriptionTooLong": "कौशल्य वर्णन 2000 अक्षरे किंवा त्यापेक्षा कमी असावे.",
+      "invalidCompanionFile": "सहवर्ती फाइल कौशल्य फाइल नियमांची पूर्तता करत नाही."
+    }
   },
   "credits": {
     "history": {

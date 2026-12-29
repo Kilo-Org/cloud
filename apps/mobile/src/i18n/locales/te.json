@@ -4730,7 +4730,26 @@
     "importConfigIncludeSection": "ఇంపోర్ట్‌లో {{name}} చేర్చండి",
     "importConfigOverwriteTitle": "ఉన్న నిర్వచనాలను ఓవర్‌రైట్ చేయాలా?",
     "importConfigOverwriteMessage": "ఈ ప్రొఫైల్‌లో ఇప్పటికే ఉన్న నిర్వచనాలు, ఇంపోర్ట్ ఎంచుకున్న వాటితో భర్తీ చేయబడతాయి. మిగతావన్నీ యథాతథంగా ఉంటాయి.",
-    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది"
+    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది",
+    "skillImport": ".zip దిగుమతి చేయండి",
+    "skillImportSuccess": "నైపుణ్యం దిగుమతి అయింది",
+    "skillImportFailed": "నైపుణ్యాన్ని దిగుమతి చేయడం సాధ్యపడలేదు. మళ్లీ ప్రయత్నించండి.",
+    "skillImportErrors": {
+      "notZip": "నైపుణ్య ఫోల్డర్ యొక్క .zip ఫైల్‌ను ఎంచుకోండి.",
+      "tooLarge": ".zip ఫైల్ 5 MB లేదా అంతకంటే తక్కువ ఉండాలి.",
+      "invalidArchive": "ఆ .zip ఫైల్‌ను చదవడం సాధ్యపడలేదు. ఇది చెల్లుబాటు అయ్యే నైపుణ్య ఫోల్డర్ ఆర్కైవ్ అని తనిఖీ చేయండి.",
+      "emptyArchive": ".zip ఫైల్‌లో నైపుణ్య ఫైళ్లు లేవు.",
+      "tooManyEntries": ".zip ఫైల్‌లో చాలా ఎక్కువ ఎంట్రీలు ఉన్నాయి (పరిమితి 1000).",
+      "expansionLimit": ".zip ఫైల్ విస్తరణ నైపుణ్య దిగుమతి పరిమితులను మించిపోతుంది.",
+      "duplicateEntry": ".zip ఫైల్‌లో నకిలీ ఫైళ్లు ఉన్నాయి.",
+      "invalidText": ".zip లోని ప్రతి ఫైల్ చెల్లుబాటు అయ్యే UTF-8 టెక్స్ట్‌గా ఉండాలి.",
+      "missingSkillMd": ".zip దాని రూట్ వద్ద SKILL.mdని కలిగి ఉండాలి.",
+      "duplicateSkillMd": ".zip ఒకే ఒక SKILL.mdని మాత్రమే కలిగి ఉండాలి.",
+      "emptySkillMd": "SKILL.md ఖాళీగా ఉంది.",
+      "skillMdTooLarge": "SKILL.md 100 KB కంటే పెద్దది.",
+      "descriptionTooLong": "నైపుణ్య వివరణ 2000 అక్షరాలు లేదా అంతకంటే తక్కువ ఉండాలి.",
+      "invalidCompanionFile": "ఒక సహచర ఫైల్ నైపుణ్య ఫైల్ నియమాలకు అనుగుణంగా లేదు."
+    }
   },
   "credits": {
     "history": {

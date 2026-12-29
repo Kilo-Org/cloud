@@ -4814,7 +4814,26 @@
     "importConfigIncludeSection": "Inclure {{name}} dans l'import",
     "importConfigOverwriteTitle": "Écraser les définitions existantes ?",
     "importConfigOverwriteMessage": "Les définitions déjà présentes sur ce profil sont remplacées par celles sélectionnées lors de l'importation. Tout le reste reste inchangé.",
-    "importConfigApplied": "Config importée"
+    "importConfigApplied": "Config importée",
+    "skillImport": "Importer .zip",
+    "skillImportSuccess": "Compétence importée",
+    "skillImportFailed": "Impossible d'importer la compétence. Réessayez.",
+    "skillImportErrors": {
+      "notZip": "Choisissez un fichier .zip d'un dossier de compétence.",
+      "tooLarge": "Le fichier .zip doit faire 5 Mo ou moins.",
+      "invalidArchive": "Impossible de lire ce fichier .zip. Vérifiez qu'il s'agit d'une archive valide de dossier de compétence.",
+      "emptyArchive": "Le fichier .zip ne contient aucun fichier de compétence.",
+      "tooManyEntries": "Le fichier .zip contient trop d'entrées (limite : 1000).",
+      "expansionLimit": "Le fichier .zip dépasse les limites d'importation de compétences une fois décompressé.",
+      "duplicateEntry": "Le fichier .zip contient des fichiers en double.",
+      "invalidText": "Chaque fichier du .zip doit être un texte UTF-8 valide.",
+      "missingSkillMd": "Le .zip doit contenir SKILL.md à sa racine.",
+      "duplicateSkillMd": "Le .zip ne doit contenir qu'un seul SKILL.md.",
+      "emptySkillMd": "SKILL.md est vide.",
+      "skillMdTooLarge": "SKILL.md dépasse 100 Ko.",
+      "descriptionTooLong": "La description de la compétence ne doit pas dépasser 2 000 caractères.",
+      "invalidCompanionFile": "Un fichier associé ne respecte pas les règles relatives aux fichiers de compétence."
+    }
   },
   "credits": {
     "history": {

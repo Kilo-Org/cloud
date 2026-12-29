@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "skillImport": "Mag-import ng .zip",
+    "skillImportSuccess": "Na-import ang kasanayan",
+    "skillImportFailed": "Hindi ma-import ang kasanayan. Subukang muli.",
+    "skillImportErrors": {
+      "notZip": "Pumili ng .zip file ng isang folder ng kasanayan.",
+      "tooLarge": "Dapat 5 MB o mas maliit ang .zip file.",
+      "invalidArchive": "Hindi mabasa ang .zip file na iyon. Tingnan kung valid itong archive ng folder ng kasanayan.",
+      "emptyArchive": "Walang file ng kasanayan ang .zip file.",
+      "tooManyEntries": "Masyadong maraming entry ang .zip file (limit 1000).",
+      "expansionLimit": "Lumalampas ang pag-expand ng .zip file sa mga limitasyon sa pag-import ng kasanayan.",
+      "duplicateEntry": "May mga duplicate na file ang .zip file.",
+      "invalidText": "Dapat valid UTF-8 text ang bawat file sa .zip.",
+      "missingSkillMd": "Dapat may SKILL.md sa root ang .zip.",
+      "duplicateSkillMd": "Dapat isa lang ang SKILL.md sa .zip.",
+      "emptySkillMd": "Walang laman ang SKILL.md.",
+      "skillMdTooLarge": "Mas malaki sa 100 KB ang SKILL.md.",
+      "descriptionTooLong": "Dapat 2000 character o mas kaunti ang paglalarawan ng kasanayan.",
+      "invalidCompanionFile": "Hindi sumusunod ang isang companion file sa mga panuntunan sa file ng kasanayan."
+    }
   },
   "credits": {
     "history": {

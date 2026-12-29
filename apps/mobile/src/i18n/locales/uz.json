@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "skillImport": ".zip import qilish",
+    "skillImportSuccess": "Ko'nikma import qilindi",
+    "skillImportFailed": "Ko'nikmani import qilib bo'lmadi. Qayta urinib ko'ring.",
+    "skillImportErrors": {
+      "notZip": "Ko'nikma jildining .zip faylini tanlang.",
+      "tooLarge": ".zip fayl 5 MB yoki undan kichik bo'lishi kerak.",
+      "invalidArchive": "Bu .zip faylni o'qib bo'lmadi. U to'g'ri ko'nikma jildi arxivi ekanligini tekshiring.",
+      "emptyArchive": ".zip faylda ko'nikma fayllari yo'q.",
+      "tooManyEntries": ".zip faylda juda ko'p yozuvlar bor (chegara 1000).",
+      "expansionLimit": ".zip fayl ko'nikma import chegaralaridan oshib ketdi.",
+      "duplicateEntry": ".zip faylda bir xil fayllar mavjud.",
+      "invalidText": ".zip ichidagi har bir fayl haqiqiy UTF-8 matn bo'lishi kerak.",
+      "missingSkillMd": ".zip ildizida SKILL.md bo'lishi kerak.",
+      "duplicateSkillMd": ".zip faqat bitta SKILL.md o'z ichiga olishi kerak.",
+      "emptySkillMd": "SKILL.md bo'sh.",
+      "skillMdTooLarge": "SKILL.md 100 KB dan katta.",
+      "descriptionTooLong": "Ko'nikma tavsifi 2000 ta belgidan oshmasligi kerak.",
+      "invalidCompanionFile": "Yordamchi fayl ko'nikma fayli qoidalariga mos kelmaydi."
+    }
   },
   "credits": {
     "history": {

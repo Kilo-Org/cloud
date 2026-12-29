@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "આયાતમાં {{name}} સામેલ કરો",
     "importConfigOverwriteTitle": "હાલની વ્યાખ્યાઓ ઓવરરાઇટ કરવી?",
     "importConfigOverwriteMessage": "આ પ્રોફાઇલ પર પહેલેથી રહેલી વ્યાખ્યાઓને આયાતમાં પસંદ કરેલી વ્યાખ્યાઓ દ્વારા બદલવામાં આવશે. બાકીનું બધું જેમ છે તેમ રહેશે.",
-    "importConfigApplied": "Config આયાત થઈ"
+    "importConfigApplied": "Config આયાત થઈ",
+    "skillImport": ".zip આયાત કરો",
+    "skillImportSuccess": "કૌશલ્ય આયાત થયું",
+    "skillImportFailed": "કૌશલ્ય આયાત કરી શકાયું નથી. ફરી પ્રયાસ કરો.",
+    "skillImportErrors": {
+      "notZip": "કૌશલ્ય ફોલ્ડરની .zip ફાઇલ પસંદ કરો.",
+      "tooLarge": ".zip ફાઇલ 5 MB અથવા તેથી નાની હોવી જોઈએ.",
+      "invalidArchive": "તે .zip ફાઇલ વાંચી શકાઈ નથી. તપાસો કે તે માન્ય કૌશલ્ય ફોલ્ડર આર્કાઇવ છે.",
+      "emptyArchive": ".zip ફાઇલમાં કોઈ કૌશલ્ય ફાઇલો નથી.",
+      "tooManyEntries": ".zip ફાઇલમાં ઘણી બધી એન્ટ્રીઓ છે (મર્યાદા 1000).",
+      "expansionLimit": ".zip ફાઇલ કૌશલ્ય આયાત મર્યાદાથી વધુ વિસ્તરે છે.",
+      "duplicateEntry": ".zip ફાઇલમાં ડુપ્લિકેટ ફાઇલો છે.",
+      "invalidText": ".zip માંની દરેક ફાઇલ માન્ય UTF-8 ટેક્સ્ટ હોવી જોઈએ.",
+      "missingSkillMd": ".zip ના રૂટમાં SKILL.md હોવું જોઈએ.",
+      "duplicateSkillMd": ".zip માં ફક્ત એક જ SKILL.md હોવું જોઈએ.",
+      "emptySkillMd": "SKILL.md ખાલી છે.",
+      "skillMdTooLarge": "SKILL.md 100 KB થી મોટી છે.",
+      "descriptionTooLong": "કૌશલ્ય વર્ણન 2000 અક્ષરો કે તેથી ઓછું હોવું જોઈએ.",
+      "invalidCompanionFile": "એક સાથી ફાઇલ કૌશલ્ય ફાઇલના નિયમોને પૂર્ણ કરતી નથી."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "skillImport": "Importeer .zip",
+    "skillImportSuccess": "Vaardigheid geïmporteerd",
+    "skillImportFailed": "Kan vaardigheid niet importeren. Probeer het opnieuw.",
+    "skillImportErrors": {
+      "notZip": "Kies een .zip-bestand van een vaardigheidsmap.",
+      "tooLarge": "Het .zip-bestand mag maximaal 5 MB groot zijn.",
+      "invalidArchive": "Kan dat .zip-bestand niet lezen. Controleer of het een geldig archief voor een vaardigheidsmap is.",
+      "emptyArchive": "Het .zip-bestand bevat geen vaardigheidsbestanden.",
+      "tooManyEntries": "Het .zip-bestand bevat te veel items (limiet 1000).",
+      "expansionLimit": "Het .zip-bestand overschrijdt de limieten voor vaardigheidsimport.",
+      "duplicateEntry": "Het .zip-bestand bevat dubbele bestanden.",
+      "invalidText": "Elk bestand in het .zip-bestand moet geldige UTF-8-tekst zijn.",
+      "missingSkillMd": "Het .zip-bestand moet SKILL.md in de hoofdmap bevatten.",
+      "duplicateSkillMd": "Het .zip-bestand mag slechts één SKILL.md bevatten.",
+      "emptySkillMd": "SKILL.md is leeg.",
+      "skillMdTooLarge": "SKILL.md is groter dan 100 KB.",
+      "descriptionTooLong": "De vaardigheidsbeschrijving mag maximaal 2000 tekens bevatten.",
+      "invalidCompanionFile": "Een begeleidend bestand voldoet niet aan de regels voor vaardigheidsbestanden."
+    }
   },
   "credits": {
     "history": {

@@ -4728,7 +4728,26 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "skillImport": "Enpòte .zip",
+    "skillImportSuccess": "Konpetans enpòte",
+    "skillImportFailed": "Pa t 'kapab enpòte konpetans. Eseye ankò.",
+    "skillImportErrors": {
+      "notZip": "Chwazi yon fichye .zip ki gen yon dosye konpetans.",
+      "tooLarge": "Fichye .zip la dwe 5 MB oswa mwens.",
+      "invalidArchive": "Pa t 'kapab li fichye .zip sa a. Verifye li se yon achiv dosye konpetans ki valid.",
+      "emptyArchive": "Fichye .zip la pa gen fichye konpetans.",
+      "tooManyEntries": "Fichye .zip la gen twòp antre (limit 1000).",
+      "expansionLimit": "Fichye .zip la deplwaye pi lwen pase limit enpòtasyon konpetans yo.",
+      "duplicateEntry": "Fichye .zip la gen fichye ki fè doub.",
+      "invalidText": "Chak fichye nan .zip la dwe tèks UTF-8 ki valid.",
+      "missingSkillMd": ".zip la dwe gen SKILL.md nan rasin li.",
+      "duplicateSkillMd": ".zip la dwe gen yon sèl SKILL.md.",
+      "emptySkillMd": "SKILL.md vid.",
+      "skillMdTooLarge": "SKILL.md pi gran pase 100 KB.",
+      "descriptionTooLong": "Deskripsyon konpetans lan dwe 2000 karaktè oswa mwens.",
+      "invalidCompanionFile": "Yon fichye konpayon pa respekte règ fichye konpetans yo."
+    }
   },
   "credits": {
     "history": {

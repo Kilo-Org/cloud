@@ -57,7 +57,7 @@
     "next": "catalog:",
     "openai": "6.49.0",
     "p-limit": "catalog:",
-    "posthog-node": "5.10.4",
+    "posthog-node": "6.9.0",
     "server-only": "0.0.1",
     "stripe": "catalog:",
     "tldts": "7.4.18",

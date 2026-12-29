@@ -165,7 +165,7 @@
     "p-limit": "catalog:",
     "pg": "catalog:",
     "posthog-js": "1.360.2",
-    "posthog-node": "5.10.4",
+    "posthog-node": "6.9.0",
     "react": "19.2.6",
     "react-countup": "6.5.3",
     "react-day-picker": "10.0.1",

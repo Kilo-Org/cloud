@@ -80,8 +80,7 @@ function canCoalesceOrganizationAccess(
 ): organizationId is string {
   if (organizationId === null || organizationId === undefined) return false;
   if (ctx.userBearerFamily === 'uts') return false;
-  if (ctx.user.is_admin === true) return false;
-  return true;
+  return !ctx.user.is_admin;
 }
 
 export function resolveSidebarPrefetchOrganizationAccess<T>(

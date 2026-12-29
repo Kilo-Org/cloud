@@ -1146,6 +1146,15 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
   },
   {
+    // Staff admissions depend on the procedure path and audit state; this
+    // read only declines to share a pending membership check, never grants.
+    id: 'internal.routers.sidebarPrefetchAccess',
+    file: 'apps/web/src/routers/sidebar-prefetch-access.ts',
+    actionClass: 'support_read',
+    surface: 'trpc',
+    reads: [{ snippet: 'return!ctx.user.is_admin;', use: 'prefilter' }],
+  },
+  {
     id: 'internal.routers.codeIndexing',
     file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
     actionClass: 'support_read',

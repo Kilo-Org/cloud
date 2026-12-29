@@ -691,6 +691,7 @@ test.describe('Cloud web session dollar visibility', () => {
     const successfulRequests = controls.policyRequestCount();
     controls.setPolicyFailure(true);
     await page.clock.fastForward(30_500);
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
     await expect.poll(() => controls.policyRequestCount()).toBeGreaterThan(successfulRequests);
     await expect(page.getByRole('button', { name: 'Session cost' })).toHaveCount(0);
     await page.clock.fastForward(5_000);

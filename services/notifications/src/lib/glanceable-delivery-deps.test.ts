@@ -967,7 +967,11 @@ describe('glanceableDeliveryDeps trace context', () => {
   });
 
   it('keeps concurrent ambient trace contexts isolated on a shared deps instance', async () => {
-    const captured: Array<{ traceparent: string | null; tracestate: string | null }> = [];
+    const captured: Array<{
+      userId: string;
+      traceparent: string | null;
+      tracestate: string | null;
+    }> = [];
     let release = () => {};
     const gate = new Promise<void>(resolve => {
       release = resolve;
@@ -976,8 +980,11 @@ describe('glanceableDeliveryDeps trace context', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init: RequestInit) => {
+        if (typeof init.body !== 'string') throw new Error('Expected a JSON request body');
         const headers = new Headers(init.headers);
+        const body = JSON.parse(init.body) as { userId: string };
         captured.push({
+          userId: body.userId,
           traceparent: headers.get('traceparent'),
           tracestate: headers.get('tracestate'),
         });
@@ -1001,12 +1008,17 @@ describe('glanceableDeliveryDeps trace context', () => {
     ]);
 
     expect(captured).toHaveLength(2);
-    expect(captured).toEqual(
-      expect.arrayContaining([
-        { traceparent: TRACEPARENT, tracestate: 'first=1' },
-        { traceparent: OTHER_TRACEPARENT, tracestate: 'second=2' },
-      ])
-    );
+    const byUser = new Map(captured.map(entry => [entry.userId, entry]));
+    expect(byUser.get('user-1')).toEqual({
+      userId: 'user-1',
+      traceparent: TRACEPARENT,
+      tracestate: 'first=1',
+    });
+    expect(byUser.get('user-2')).toEqual({
+      userId: 'user-2',
+      traceparent: OTHER_TRACEPARENT,
+      tracestate: 'second=2',
+    });
   });
 });
 

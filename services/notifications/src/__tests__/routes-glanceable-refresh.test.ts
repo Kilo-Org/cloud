@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { NotificationChannelDO } from '../dos/NotificationChannelDO';
 import { NotificationsService } from '../index';
-import { runWithTraceContext } from '../trace';
+import { parseTraceContext, runWithTraceContext } from '../trace';
 import {
   serviceClaims,
   signToken,
@@ -244,7 +244,9 @@ describe('NotificationChannelDO.refreshGlanceableSnapshot trace context', () => 
   it('does not inherit unrelated ambient trace context on an untraced DO call', async () => {
     const headers = captureFetches();
     const ambient = runWithTraceContext(
-      { traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' },
+      parseTraceContext(
+        new Headers({ traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' })
+      ),
       () =>
         refreshOnRealObject('do-untraced-trace', {
           userId: 'do-untraced-trace',
@@ -263,7 +265,9 @@ describe('NotificationChannelDO.refreshGlanceableSnapshot trace context', () => 
     const headers = captureFetches();
 
     await runWithTraceContext(
-      { traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' },
+      parseTraceContext(
+        new Headers({ traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' })
+      ),
       () =>
         refreshOnRealObject('do-valid-trace', {
           userId: 'do-valid-trace',
@@ -281,7 +285,9 @@ describe('NotificationChannelDO.refreshGlanceableSnapshot trace context', () => 
     const headers = captureFetches();
 
     await runWithTraceContext(
-      { traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' },
+      parseTraceContext(
+        new Headers({ traceparent: AMBIENT_TRACEPARENT, tracestate: 'ambient=value' })
+      ),
       () =>
         refreshOnRealObject('do-malformed-trace', {
           userId: 'do-malformed-trace',

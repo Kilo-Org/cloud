@@ -13,6 +13,11 @@ import { parseTimestamp } from '@/lib/utils';
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
 
+/** The quota response returned by `codingPlans.getUsage`. */
+export type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
 /** The badge shown for a subscription: an active plan set to cancel reads as cancelling. */
@@ -153,4 +158,98 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+/** One subscription detail screen's visible state. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'not-found' }
+  | {
+      readonly kind: 'ready';
+      readonly subscription: CodingPlanSubscription;
+      readonly stale: boolean;
+    };
+
+/**
+ * Derive the detail screen's state from the owned subscription list, which is
+ * already scoped to the mobile UTS grant. A failed background refresh keeps the
+ * selected subscription on screen and marks it stale.
+ */
+export function deriveCodingPlanDetailState({
+  isPending,
+  isError,
+  data,
+  subscriptionId,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: readonly CodingPlanSubscription[] | undefined;
+  subscriptionId: string | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  const subscription =
+    subscriptionId === undefined ? undefined : data.find(item => item.id === subscriptionId);
+  if (subscription === undefined) {
+    return { kind: 'not-found' };
+  }
+  return { kind: 'ready', subscription, stale: isError };
+}
+
+/** The quota section's visible state. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | {
+      readonly kind: 'ready';
+      readonly windows: readonly CodingPlanQuotaWindow[];
+      readonly stale: boolean;
+    };
+
+/**
+ * Derive the quota section's state. Usage is read only when the backend marks
+ * the subscription eligible (`canQueryUsage`); every other subscription shows
+ * the calm unavailable state without issuing the query.
+ */
+export function deriveCodingPlanUsageState({
+  canQueryUsage,
+  isPending,
+  isError,
+  data,
+}: Readonly<{
+  canQueryUsage: boolean;
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (!canQueryUsage) {
+    return { kind: 'unavailable' };
+  }
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  const { windows } = data.subscription;
+  if (windows.length === 0) {
+    return { kind: 'unavailable' };
+  }
+  return { kind: 'ready', windows, stale: isError };
+}
+
+/** The used share of a quota window, clamped to 0-100 for display. */
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+/** A quota window is low when at most ten percent remains. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= 10;
 }

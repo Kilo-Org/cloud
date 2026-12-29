@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- pure state, ordering, and quota contracts share one Coding Plans suite. */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -5,9 +6,14 @@ import {
   codingPlanBillingDateLabelKey,
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
+  type CodingPlanUsage,
+  deriveCodingPlanDetailState,
   deriveCodingPlansListState,
+  deriveCodingPlanUsageState,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
+  getCodingPlanQuotaDepletion,
+  isCodingPlanQuotaLow,
   partitionCodingPlanSubscriptions,
 } from './coding-plans';
 
@@ -325,5 +331,179 @@ describe('deriveCodingPlansListState', () => {
     );
     expect(codingPlanAttentionNoteKey('active')).toBeNull();
     expect(codingPlanAttentionNoteKey('canceled')).toBeNull();
+  });
+});
+
+function usage(overrides: Partial<CodingPlanUsage> = {}): CodingPlanUsage {
+  return {
+    schemaVersion: 1,
+    fetchedAt: '2026-01-10T00:00:00.000Z',
+    subscription: {
+      id: 'sub-active',
+      planId: 'minimax-token-plan-plus',
+      planName: 'Token Plan Plus',
+      providerId: 'minimax',
+      providerName: 'MiniMax',
+      windows: [
+        {
+          id: 'short_term',
+          remainingPercent: 80,
+          resetsAt: '2026-01-15T12:00:00.000Z',
+          period: { unit: 'hour', value: 5 },
+        },
+      ],
+    },
+    ...overrides,
+  };
+}
+
+describe('deriveCodingPlanDetailState', () => {
+  it('classifies loading and error before locating the subscription', () => {
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: true,
+        isError: false,
+        data: undefined,
+        subscriptionId: 'sub-active',
+      })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: false,
+        isError: true,
+        data: undefined,
+        subscriptionId: 'sub-active',
+      })
+    ).toEqual({ kind: 'error' });
+  });
+
+  it('reports not-found when the subscription is missing or unnamed', () => {
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: false,
+        isError: false,
+        data: [subscription({ id: 'sub-other' })],
+        subscriptionId: 'sub-active',
+      })
+    ).toEqual({ kind: 'not-found' });
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: false,
+        isError: false,
+        data: [subscription()],
+        subscriptionId: undefined,
+      })
+    ).toEqual({ kind: 'not-found' });
+  });
+
+  it('returns the matching subscription and marks retained data stale on failure', () => {
+    const active = subscription({ id: 'sub-active' });
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: false,
+        isError: false,
+        data: [subscription({ id: 'sub-other' }), active],
+        subscriptionId: 'sub-active',
+      })
+    ).toEqual({ kind: 'ready', subscription: active, stale: false });
+    expect(
+      deriveCodingPlanDetailState({
+        isPending: false,
+        isError: true,
+        data: [active],
+        subscriptionId: 'sub-active',
+      })
+    ).toEqual({ kind: 'ready', subscription: active, stale: true });
+  });
+});
+
+describe('deriveCodingPlanUsageState', () => {
+  it('is unavailable when usage cannot be queried without issuing a query', () => {
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: false,
+        isPending: true,
+        isError: false,
+        data: undefined,
+      })
+    ).toEqual({ kind: 'unavailable' });
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: false,
+        isPending: false,
+        isError: false,
+        data: usage(),
+      })
+    ).toEqual({ kind: 'unavailable' });
+  });
+
+  it('classifies loading, error and ready states for an eligible subscription', () => {
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: true,
+        isPending: true,
+        isError: false,
+        data: undefined,
+      })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: true,
+        isPending: false,
+        isError: true,
+        data: undefined,
+      })
+    ).toEqual({ kind: 'error' });
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: true,
+        isPending: false,
+        isError: false,
+        data: usage(),
+      })
+    ).toEqual({
+      kind: 'ready',
+      windows: usage().subscription.windows,
+      stale: false,
+    });
+  });
+
+  it('marks retained windows stale and treats empty windows as unavailable', () => {
+    const data = usage();
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: true,
+        isPending: false,
+        isError: true,
+        data,
+      })
+    ).toEqual({ kind: 'ready', windows: data.subscription.windows, stale: true });
+    expect(
+      deriveCodingPlanUsageState({
+        canQueryUsage: true,
+        isPending: false,
+        isError: false,
+        data: usage({
+          subscription: { ...usage().subscription, windows: [] },
+        }),
+      })
+    ).toEqual({ kind: 'unavailable' });
+  });
+});
+
+describe('quota display helpers', () => {
+  it('converts remaining percent into a clamped depletion', () => {
+    expect(getCodingPlanQuotaDepletion(80)).toBe(20);
+    expect(getCodingPlanQuotaDepletion(100)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(0)).toBe(100);
+    expect(getCodingPlanQuotaDepletion(150)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(-10)).toBe(100);
+  });
+
+  it('flags only windows at or below ten percent remaining as low', () => {
+    expect(isCodingPlanQuotaLow(10)).toBe(true);
+    expect(isCodingPlanQuotaLow(0)).toBe(true);
+    expect(isCodingPlanQuotaLow(10.01)).toBe(false);
+    expect(isCodingPlanQuotaLow(50)).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+/* oxlint-disable max-lines -- one mounted suite pins the list states and its navigation together. */
 import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +10,10 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { CodingPlansListView } from './coding-plans-screen';
 import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
+const routerPush = vi.hoisted(() => vi.fn<(href: string) => void>());
+
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: routerPush }) }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
@@ -38,8 +42,18 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: {
+    children?: ReactNode;
+    footer?: ReactNode;
+    onPress?: () => void;
+    accessibilityLabel?: string;
+  }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress, accessibilityLabel: props.accessibilityLabel },
+      props.children ?? null,
+      props.footer ?? null
+    ),
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -279,6 +293,27 @@ describe('CodingPlansListView', () => {
       (retry.props.onPress as () => void)();
     });
     expect(onRetry).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('opens the subscription detail route when a row is pressed', async () => {
+    routerPush.mockClear();
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [subscription({ id: 'sub detail/1', planName: 'Token Plan Plus' })],
+    });
+    const { renderer, unmount } = await renderView({ state });
+
+    const row = renderer.root.findByType('RowFrame');
+    expect(row.props.accessibilityLabel).toBe('MiniMax Token Plan Plus');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+
+    expect(routerPush).toHaveBeenCalledWith(
+      '/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=sub%20detail%2F1'
+    );
     unmount();
   });
 

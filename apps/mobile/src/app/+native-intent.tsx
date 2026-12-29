@@ -372,6 +372,13 @@ export function redirectSystemPath({
       }
       return `/(auth)/coding-plans-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only Coding Plan detail states (`kiloapp:///dev/coding-plan-detail-fixture/<state>`):
+    // each link opens one fixed detail-screen state without a backend.
+    const codingPlanDetailFixture =
+      /(?:^|\/)dev\/coding-plan-detail-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
+    if (codingPlanDetailFixture) {
+      return `/(auth)/coding-plan-detail-fixture?state=${codingPlanDetailFixture[1]}`;
+    }
     // Dev-only usage dimension filters (`kiloapp:///dev/usage-filters-fixture/<state>`):
     // each link opens the filtered bar or one filter-sheet data state.
     const usageFiltersFixture =

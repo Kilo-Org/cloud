@@ -4849,7 +4849,23 @@
     "billingDateRenewsAt": "Renews on",
     "attentionPastDue": "Payment recovery required before {{date}}.",
     "attentionPendingCancellation": "Access remains active through {{date}}.",
-    "staleRefresh": "Couldn't refresh your Coding Plans."
+    "staleRefresh": "Couldn't refresh your Coding Plans.",
+    "detailTitle": "Coding Plan details",
+    "detailSectionPlan": "Plan details",
+    "detailProvider": "Provided by",
+    "detailPlan": "Plan name",
+    "detailPrice": "Price",
+    "detailRoute": "Gateway route",
+    "detailSectionFeatures": "Included features",
+    "detailSectionQuota": "Current quota",
+    "detailNotFoundTitle": "Coding Plan not found",
+    "detailNotFoundDescription": "This Coding Plan may no longer be available on this account.",
+    "quotaWindow": "Window: {{period}}",
+    "quotaResetsAt": "Resets {{date}}",
+    "quotaLow": "Low quota",
+    "quotaUnavailable": "Quota is unavailable for this subscription.",
+    "quotaErrorTitle": "Current quota unavailable",
+    "quotaErrorDescription": "Could not load the current quota. Try again."
   },
   "credits": {
     "history": {

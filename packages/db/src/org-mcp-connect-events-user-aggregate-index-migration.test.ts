@@ -5,9 +5,9 @@
  */
 import { expect, it } from '@jest/globals';
 import { getTableConfig } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getPendingSchemaDiff } from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0638_org_mcp_connect_events_user_aggregate_index';
@@ -88,8 +88,5 @@ it('adds the covering connection-user index with a retry-safe concurrent migrati
   });
 
   // The latest snapshot must match the schema declarations exactly.
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument -- drizzle-kit API types
-  const currentSchema = generateDrizzleJson(schema, currentSnapshot.id);
-  const statements = await generateMigration(currentSnapshot, currentSchema);
-  expect(statements).toEqual([]);
+  expect(await getPendingSchemaDiff()).toEqual([]);
 });

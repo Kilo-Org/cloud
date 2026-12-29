@@ -1851,7 +1851,7 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   assert.equal(firewall.needs, 'changes');
   assert.match(
     firewall.if,
-    /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+    /\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
   );
   assert.equal(
     firewall.with.source_sha,

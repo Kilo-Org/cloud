@@ -1,4 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
+import { Suspense } from 'react';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
@@ -24,6 +25,17 @@ function reportPrefetchError(error: unknown) {
     return;
   }
   Sentry.captureException(error);
+}
+
+async function DeferredOrganizationsPrefetch({
+  queryClient,
+  ready,
+}: {
+  queryClient: QueryClient;
+  ready: Promise<void>;
+}) {
+  await ready;
+  return <HydrationBoundary state={dehydrate(queryClient)} />;
 }
 
 export default async function GetStartedSlackPage({
@@ -67,7 +79,7 @@ export default async function GetStartedSlackPage({
 
   const prefetch = (async () => {
     try {
-      const ctx = await createTRPCContext();
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       await queryClient.query(trpc.organizations.list.queryOptions()).catch(reportPrefetchError);
@@ -76,23 +88,28 @@ export default async function GetStartedSlackPage({
     }
   })();
 
-  try {
-    await Promise.race([
-      prefetch,
-      new Promise<void>(resolve => {
-        deadlineTimer = setTimeout(() => {
-          timedOut = true;
-          resolve();
-        }, PREFETCH_TIMEOUT_MS);
-      }),
-    ]);
-  } finally {
-    clearTimeout(deadlineTimer);
-  }
+  const ready = (async () => {
+    try {
+      await Promise.race([
+        prefetch,
+        new Promise<void>(resolve => {
+          deadlineTimer = setTimeout(() => {
+            timedOut = true;
+            resolve();
+          }, PREFETCH_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      clearTimeout(deadlineTimer);
+    }
+  })();
 
   return (
-    <HydrationBoundary state={dehydrate(queryClient)}>
+    <>
       <SlackGetStartedFlow />
-    </HydrationBoundary>
+      <Suspense fallback={null}>
+        <DeferredOrganizationsPrefetch queryClient={queryClient} ready={ready} />
+      </Suspense>
+    </>
   );
 }

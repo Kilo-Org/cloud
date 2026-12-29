@@ -5387,6 +5387,27 @@
     "transcriptUnavailableTitle": "Couldn't load this transcript",
     "transcriptUnavailableDescription": "The link still works. Try again in a moment."
   },
+  "sessionFailureHistory": {
+    "title": "Failure history",
+    "setupFailed": "Environment preparation failed",
+    "messageFailed": "The message failed",
+    "failedCount": "Failed runs",
+    "completedCount": "Completed runs",
+    "emptyTitle": "No failures recorded",
+    "emptyDescription": "This session has no setup or message failures in the retained history.",
+    "loadFailedTitle": "Couldn't load failure history",
+    "loadFailedDescription": "The failure history is unavailable right now. Try again.",
+    "exportJson": "Export JSON",
+    "exportCsv": "Export CSV",
+    "exportFailed": "Couldn't prepare the diagnostics file. Try again.",
+    "diagnosticsNote": "The file lists failed runs with session IDs and timestamps. Attach it to a support ticket.",
+    "retentionNote": "The list shows the latest {{historyRunLimit}} runs from the last {{runWindowDays}} days. Diagnostics are stored for {{diagnosticDays}} days.",
+    "diagnosticStatus": {
+      "present": "Diagnostic attached",
+      "expired": "Diagnostic expired",
+      "missing": "No diagnostic recorded"
+    }
+  },
   "organizationGuardrails": {
     "title": "AI Guardrails",
     "permissionDenied": "Only organization owners and admins can manage AI Guardrails. $t(organization.boundary.accessDeniedDescription)",

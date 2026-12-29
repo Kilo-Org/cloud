@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "sessionFailureHistory": {
+    "title": "היסטוריית כשלים",
+    "setupFailed": "הכנת הסביבה נכשלה",
+    "messageFailed": "ההודעה נכשלה",
+    "failedCount": "הרצות שנכשלו",
+    "completedCount": "הרצות שהושלמו",
+    "emptyTitle": "לא תועדו כשלים",
+    "emptyDescription": "להפעלה הזו אין כשלי הכנה או הודעות בהיסטוריה שנשמרה.",
+    "loadFailedTitle": "לא ניתן היה לטעון את היסטוריית הכשלים",
+    "loadFailedDescription": "היסטוריית הכשלים אינה זמינה כרגע. נסה שוב.",
+    "exportJson": "ייצוא JSON",
+    "exportCsv": "ייצוא CSV",
+    "exportFailed": "לא ניתן היה להכין את קובץ האבחון. נסו שוב.",
+    "diagnosticsNote": "הקובץ מפרט הרצות שנכשלו עם מזהי הפעלות וחותמות זמן. צרפו אותו לכרטיס תמיכה.",
+    "retentionNote": "הרשימה מציגה את {{historyRunLimit}} ההרצות האחרונות מ-{{runWindowDays}} הימים האחרונים. אבחונים נשמרים במשך {{diagnosticDays}} ימים.",
+    "diagnosticStatus": {
+      "present": "אבחון צורף",
+      "expired": "האבחון פג תוקף",
+      "missing": "לא תועד אבחון"
+    }
   }
 }

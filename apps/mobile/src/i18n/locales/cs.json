@@ -6055,5 +6055,26 @@
     "jetbrainsSubtitle": "Nainstalujte plugin Kilo Code pro IDE JetBrains.",
     "cliSubtitle": "Nainstalujte Kilo CLI.",
     "allOptions": "Zobrazit všechny možnosti instalace"
+  },
+  "sessionFailureHistory": {
+    "title": "Historie selhání",
+    "setupFailed": "Příprava prostředí selhala",
+    "messageFailed": "Zpráva selhala",
+    "failedCount": "Neúspěšná spuštění",
+    "completedCount": "Dokončená spuštění",
+    "emptyTitle": "Žádná selhání nebyla zaznamenána",
+    "emptyDescription": "Tato relace nemá v uchovávané historii žádná selhání přípravy ani zpráv.",
+    "loadFailedTitle": "Nepodařilo se načíst historii selhání",
+    "loadFailedDescription": "Historie selhání je momentálně nedostupná. Zkuste to znovu.",
+    "exportJson": "Exportovat JSON",
+    "exportCsv": "Exportovat CSV",
+    "exportFailed": "Nepodařilo se připravit diagnostický soubor. Zkuste to znovu.",
+    "diagnosticsNote": "Soubor uvádí neúspěšná spuštění s ID relací a časovými razítky. Přiložte ho k tiketu podpory.",
+    "retentionNote": "Seznam zobrazuje posledních {{historyRunLimit}} spuštění za posledních {{runWindowDays}} dnů. Diagnostika se uchovává {{diagnosticDays}} dnů.",
+    "diagnosticStatus": {
+      "present": "Diagnostika připojena",
+      "expired": "Platnost diagnostiky vypršela",
+      "missing": "Žádná diagnostika nezaznamenána"
+    }
   }
 }

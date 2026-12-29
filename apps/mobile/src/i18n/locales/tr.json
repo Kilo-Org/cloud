@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "sessionFailureHistory": {
+    "title": "Başarısızlık geçmişi",
+    "setupFailed": "Ortam hazırlığı başarısız oldu",
+    "messageFailed": "Mesaj başarısız oldu",
+    "failedCount": "Başarısız çalıştırmalar",
+    "completedCount": "Tamamlanan çalıştırmalar",
+    "emptyTitle": "Kayıtlı başarısızlık yok",
+    "emptyDescription": "Bu oturumun saklanan geçmişinde kurulum veya mesaj başarısızlığı yok.",
+    "loadFailedTitle": "Başarısızlık geçmişi yüklenemedi",
+    "loadFailedDescription": "Hata geçmişi şu anda kullanılamıyor. Tekrar deneyin.",
+    "exportJson": "JSON dışa aktar",
+    "exportCsv": "CSV dışa aktar",
+    "exportFailed": "Tanılama dosyası hazırlanamadı. Tekrar deneyin.",
+    "diagnosticsNote": "Dosya, oturum kimlikleri ve zaman damgalarıyla başarısız çalıştırmaları listeler. Destek biletine ekleyin.",
+    "retentionNote": "Liste, son {{runWindowDays}} gündeki en son {{historyRunLimit}} çalıştırmayı gösterir. Tanılamalar {{diagnosticDays}} gün saklanır.",
+    "diagnosticStatus": {
+      "present": "Tanılama eklendi",
+      "expired": "Tanılamanın süresi doldu",
+      "missing": "Kayıtlı tanılama yok"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "I-install ang plugin ng Kilo Code para sa mga JetBrains IDE.",
     "cliSubtitle": "I-install ang Kilo CLI.",
     "allOptions": "Tingnan ang lahat ng opsyon sa pag-install"
+  },
+  "sessionFailureHistory": {
+    "title": "Kasaysayan ng pagkabigo",
+    "setupFailed": "Nabigo ang paghahanda ng kapaligiran",
+    "messageFailed": "Nabigo ang mensahe",
+    "failedCount": "Mga nabigong run",
+    "completedCount": "Mga natapos na run",
+    "emptyTitle": "Walang naitalang pagkabigo",
+    "emptyDescription": "Walang pagkabigo sa setup o mensahe ang session na ito sa nakaimbak na kasaysayan.",
+    "loadFailedTitle": "Hindi ma-load ang kasaysayan ng pagkabigo",
+    "loadFailedDescription": "Hindi available ang failure history ngayon. Subukan ulit.",
+    "exportJson": "I-export ang JSON",
+    "exportCsv": "I-export ang CSV",
+    "exportFailed": "Hindi maihanda ang file ng diagnostics. Subukan muli.",
+    "diagnosticsNote": "Naglilista ang file ng mga nabigong run kasama ang mga session ID at timestamp. Ilakip ito sa support ticket.",
+    "retentionNote": "Ipinapakita ng listahan ang pinakabagong {{historyRunLimit}} run mula sa nakaraang {{runWindowDays}} araw. Iniimbak ang diagnostics nang {{diagnosticDays}} araw.",
+    "diagnosticStatus": {
+      "present": "Nakalakip ang diagnostic",
+      "expired": "Nag-expire ang diagnostic",
+      "missing": "Walang naitalang diagnostic"
+    }
   }
 }

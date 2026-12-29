@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installasjonsalternativer"
+  },
+  "sessionFailureHistory": {
+    "title": "Feilhistorikk",
+    "setupFailed": "Forberedelse av miljøet mislyktes",
+    "messageFailed": "Meldingen mislyktes",
+    "failedCount": "Mislykkede kjøringer",
+    "completedCount": "Fullførte kjøringer",
+    "emptyTitle": "Ingen feil registrert",
+    "emptyDescription": "Denne økten har ingen feil ved oppsett eller meldinger i den lagrede historikken.",
+    "loadFailedTitle": "Kunne ikke laste inn feilhistorikken",
+    "loadFailedDescription": "Feilhistorikken er utilgjengelig akkurat nå. Prøv igjen.",
+    "exportJson": "Eksporter JSON",
+    "exportCsv": "Eksporter CSV",
+    "exportFailed": "Kunne ikke klargjøre diagnosefilen. Prøv igjen.",
+    "diagnosticsNote": "Filen viser mislykkede kjøringer med økt-ID-er og tidsstempler. Legg den ved en støttebillett.",
+    "retentionNote": "Listen viser de siste {{historyRunLimit}} kjøringene fra de siste {{runWindowDays}} dagene. Diagnostikk lagres i {{diagnosticDays}} dager.",
+    "diagnosticStatus": {
+      "present": "Diagnostikk vedlagt",
+      "expired": "Diagnostikk utløpt",
+      "missing": "Ingen diagnostikk registrert"
+    }
   }
 }

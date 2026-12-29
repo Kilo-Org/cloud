@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Installieren Sie das Kilo Code-Plugin für JetBrains IDEs.",
     "cliSubtitle": "Installieren Sie die Kilo CLI.",
     "allOptions": "Alle Installationsoptionen anzeigen"
+  },
+  "sessionFailureHistory": {
+    "title": "Fehlerverlauf",
+    "setupFailed": "Umgebungsvorbereitung fehlgeschlagen",
+    "messageFailed": "Nachricht fehlgeschlagen",
+    "failedCount": "Fehlgeschlagene Durchläufe",
+    "completedCount": "Abgeschlossene Durchläufe",
+    "emptyTitle": "Keine Fehler aufgezeichnet",
+    "emptyDescription": "Diese Sitzung enthält keine Setup- oder Nachrichtenfehler im gespeicherten Verlauf.",
+    "loadFailedTitle": "Fehlerverlauf konnte nicht geladen werden",
+    "loadFailedDescription": "Der Fehlerverlauf ist derzeit nicht verfügbar. Versuchen Sie es erneut.",
+    "exportJson": "JSON exportieren",
+    "exportCsv": "CSV exportieren",
+    "exportFailed": "Die Diagnosedatei konnte nicht vorbereitet werden. Versuchen Sie es erneut.",
+    "diagnosticsNote": "Die Datei listet fehlgeschlagene Durchläufe mit Sitzungs-IDs und Zeitstempeln auf. Fügen Sie sie einem Support-Ticket bei.",
+    "retentionNote": "Die Liste zeigt die neuesten {{historyRunLimit}} Durchläufe der letzten {{runWindowDays}} Tage. Diagnosedaten werden {{diagnosticDays}} Tage lang gespeichert.",
+    "diagnosticStatus": {
+      "present": "Diagnose angehängt",
+      "expired": "Diagnose abgelaufen",
+      "missing": "Keine Diagnose aufgezeichnet"
+    }
   }
 }

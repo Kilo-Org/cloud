@@ -6055,5 +6055,26 @@
     "jetbrainsSubtitle": "Namestite vtičnik Kilo Code za razvojna okolja JetBrains.",
     "cliSubtitle": "Namestite Kilo CLI.",
     "allOptions": "Prikaži vse možnosti namestitve"
+  },
+  "sessionFailureHistory": {
+    "title": "Zgodovina napak",
+    "setupFailed": "Priprava okolja ni uspela",
+    "messageFailed": "Sporočilo ni uspelo",
+    "failedCount": "Neuspešna izvajanja",
+    "completedCount": "Zaključena izvajanja",
+    "emptyTitle": "Ni zabeleženih napak",
+    "emptyDescription": "Ta seja nima napak priprave ali sporočil v shranjeni zgodovini.",
+    "loadFailedTitle": "Zgodovine napak ni bilo mogoče naložiti",
+    "loadFailedDescription": "Zgodovina napak trenutno ni na voljo. Poskusite znova.",
+    "exportJson": "Izvozi JSON",
+    "exportCsv": "Izvozi CSV",
+    "exportFailed": "Diagnostične datoteke ni bilo mogoče pripraviti. Poskusite znova.",
+    "diagnosticsNote": "Datoteka navaja neuspešna izvajanja z ID-ji sej in časovnimi žigi. Priložite jo zahtevku za podporo.",
+    "retentionNote": "Seznam prikazuje najnovejših {{historyRunLimit}} izvajanj iz zadnjih {{runWindowDays}} dni. Diagnostika se hrani {{diagnosticDays}} dni.",
+    "diagnosticStatus": {
+      "present": "Diagnostika priložena",
+      "expired": "Diagnostika potekla",
+      "missing": "Diagnostika ni zabeležena"
+    }
   }
 }

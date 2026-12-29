@@ -5775,5 +5775,26 @@
     "jetbrainsSubtitle": "Pasang pemalam Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua pilihan pemasangan"
+  },
+  "sessionFailureHistory": {
+    "title": "Sejarah kegagalan",
+    "setupFailed": "Persediaan persekitaran gagal",
+    "messageFailed": "Mesej gagal",
+    "failedCount": "Larian gagal",
+    "completedCount": "Larian selesai",
+    "emptyTitle": "Tiada kegagalan direkodkan",
+    "emptyDescription": "Sesi ini tiada kegagalan persediaan atau mesej dalam sejarah yang disimpan.",
+    "loadFailedTitle": "Tidak dapat memuatkan sejarah kegagalan",
+    "loadFailedDescription": "Sejarah kegagalan tidak tersedia sekarang. Cuba lagi.",
+    "exportJson": "Eksport JSON",
+    "exportCsv": "Eksport CSV",
+    "exportFailed": "Tidak dapat menyediakan fail diagnostik. Cuba lagi.",
+    "diagnosticsNote": "Fail ini menyenaraikan larian gagal dengan ID sesi dan cap masa. Lampirkannya pada tiket sokongan.",
+    "retentionNote": "Senarai menunjukkan {{historyRunLimit}} larian terkini daripada {{runWindowDays}} hari terakhir. Diagnostik disimpan selama {{diagnosticDays}} hari.",
+    "diagnosticStatus": {
+      "present": "Diagnostik dilampirkan",
+      "expired": "Diagnostik tamat tempoh",
+      "missing": "Tiada diagnostik direkodkan"
+    }
   }
 }

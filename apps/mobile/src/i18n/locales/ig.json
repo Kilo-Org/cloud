@@ -5779,5 +5779,26 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "sessionFailureHistory": {
+    "title": "Akụkọ ọdịda",
+    "setupFailed": "Nkwadebe gburugburu ebe dara ada",
+    "messageFailed": "Ozi ahụ dara ada",
+    "failedCount": "Mmịgba ndị dara ada",
+    "completedCount": "Mmịgba ndị emechara",
+    "emptyTitle": "Ọ dịghị ọdịda edepụtara",
+    "emptyDescription": "Nnọkọ a enweghị ọdịda nhazi ma ọ bụ ọdịda ozi n'akụkọ echekwara.",
+    "loadFailedTitle": "Enweghị ike ibudata akụkọ ọdịda",
+    "loadFailedDescription": "Akụkọ ọdịda adịghị ugbu a. Gbalịa ọzọ.",
+    "exportJson": "Bupụta JSON",
+    "exportCsv": "Bupụta CSV",
+    "exportFailed": "Enweghị ike ịkwadebe faịlụ nyocha. Nwaa ọzọ.",
+    "diagnosticsNote": "Faịlụ ahụ na-edepụta mmịgba ndị dara ada tinyere njirimara nnọkọ na akara oge. Tinye ya na tiketi nkwado.",
+    "retentionNote": "Ndepụta a na-egosi mmịgba kachasị ọhụrụ {{historyRunLimit}} sitere n'ụbọchị {{runWindowDays}} gara aga. A na-echekwa nyocha ruo ụbọchị {{diagnosticDays}}.",
+    "diagnosticStatus": {
+      "present": "Etinyela nyocha",
+      "expired": "Nyocha agwụla",
+      "missing": "Ọ dịghị nyocha edepụtara"
+    }
   }
 }

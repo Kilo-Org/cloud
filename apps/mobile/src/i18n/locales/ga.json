@@ -6151,5 +6151,26 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "sessionFailureHistory": {
+    "title": "Stair teipeanna",
+    "setupFailed": "Theip ar ullmhú an chomhshaoil",
+    "messageFailed": "Theip ar an teachtaireacht",
+    "failedCount": "Rithe teipthe",
+    "completedCount": "Rithe críochnaithe",
+    "emptyTitle": "Níor taifeadadh aon teip",
+    "emptyDescription": "Níl aon teipeanna socraithe ná teachtaireachta sa stair choinnithe don seisiún seo.",
+    "loadFailedTitle": "Níorbh fhéidir stair teipeanna a lódáil",
+    "loadFailedDescription": "Níl an stair teipe ar fáil faoi láthair. Bain triail eile as.",
+    "exportJson": "Easpórtáil JSON",
+    "exportCsv": "Easpórtáil CSV",
+    "exportFailed": "Níorbh fhéidir an comhad diagnóisice a ullmhú. Bain triail eile as.",
+    "diagnosticsNote": "Liostaíonn an comhad rithe teipthe le haitheantais seisiúin agus stampaí ama. Ceangail le ticéad tacaíochta é.",
+    "retentionNote": "Taispeánann an liosta na {{historyRunLimit}} rithe is déanaí ó na {{runWindowDays}} lá seo caite. Stóráiltear diagnóisic ar feadh {{diagnosticDays}} lá.",
+    "diagnosticStatus": {
+      "present": "Diagnóisic ceangailte",
+      "expired": "Diagnóisic imithe in éag",
+      "missing": "Níor taifeadadh aon diagnóisic"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Installeer die Kilo Code-inprop vir JetBrains IDE's.",
     "cliSubtitle": "Installeer die Kilo CLI.",
     "allOptions": "Bekyk alle installasie-opsies"
+  },
+  "sessionFailureHistory": {
+    "title": "Mislukkingsgeskiedenis",
+    "setupFailed": "Omgewingsvoorbereiding het misluk",
+    "messageFailed": "Die boodskap het misluk",
+    "failedCount": "Mislukte uitvoerings",
+    "completedCount": "Voltooide uitvoerings",
+    "emptyTitle": "Geen mislukkings aangeteken nie",
+    "emptyDescription": "Hierdie sessie het geen opstellings- of boodskapmislukkings in die bewaarde geskiedenis nie.",
+    "loadFailedTitle": "Kon nie mislukkingsgeskiedenis laai nie",
+    "loadFailedDescription": "Die mislukkingsgeskiedenis is tans nie beskikbaar nie. Probeer weer.",
+    "exportJson": "Voer JSON uit",
+    "exportCsv": "Voer CSV uit",
+    "exportFailed": "Kon nie die diagnostiese lêer voorberei nie. Probeer weer.",
+    "diagnosticsNote": "Die lêer lys mislukte uitvoerings met sessie-ID's en tydstempels. Heg dit by 'n ondersteuningsticket aan.",
+    "retentionNote": "Die lys wys die nuutste {{historyRunLimit}} uitvoerings uit die laaste {{runWindowDays}} dae. Diagnostika word vir {{diagnosticDays}} dae gestoor.",
+    "diagnosticStatus": {
+      "present": "Diagnostiek aangeheg",
+      "expired": "Diagnostiek het verval",
+      "missing": "Geen diagnostiek aangeteken nie"
+    }
   }
 }

@@ -5778,5 +5778,26 @@
     "jetbrainsSubtitle": "ຕິດຕັ້ງປລັກອິນ Kilo Code ສຳລັບ JetBrains IDEs.",
     "cliSubtitle": "ຕິດຕັ້ງ Kilo CLI.",
     "allOptions": "ເບິ່ງຕົວເລືອກການຕິດຕັ້ງທັງໝົດ"
+  },
+  "sessionFailureHistory": {
+    "title": "ປະຫວັດຄວາມລົ້ມເຫຼວ",
+    "setupFailed": "ການກະກຽມສະພາບແວດລ້ອມລົ້ມເຫຼວ",
+    "messageFailed": "ຂໍ້ຄວາມລົ້ມເຫຼວ",
+    "failedCount": "ການທຳງານທີ່ລົ້ມເຫຼວ",
+    "completedCount": "ການທຳງານທີ່ສຳເລັດ",
+    "emptyTitle": "ບໍ່ມີຄວາມລົ້ມເຫຼວທີ່ບັນທຶກໄວ້",
+    "emptyDescription": "ເຊສຊັນນີ້ບໍ່ມີຄວາມລົ້ມເຫຼວໃນການຕັ້ງຄ່າ ຫຼື ຂໍ້ຄວາມໃນປະຫວັດທີ່ຖືກຮັກສາໄວ້.",
+    "loadFailedTitle": "ບໍ່ສາມາດໂຫຼດປະຫວັດຄວາມລົ້ມເຫຼວໄດ້",
+    "loadFailedDescription": "ປະຫວັດການລົ້ມເຫຼວບໍ່ສາມາດໃຊ້ໄດ້ໃນຕອນນີ້. ລອງອີກຄັ້ງ.",
+    "exportJson": "ສົ່ງອອກ JSON",
+    "exportCsv": "ສົ່ງອອກ CSV",
+    "exportFailed": "ບໍ່ສາມາດກະກຽມໄຟລ໌ການວິນິດໄສໄດ້. ລອງອີກຄັ້ງ.",
+    "diagnosticsNote": "ໄຟລ໌ນີ້ສະແດງການທຳງານທີ່ລົ້ມເຫຼວ ພ້ອມກັບ ID ເຊສຊັນ ແລະ ເວລາ. ແນບມັນໃສ່ປີ້ສະໜັບສະໜູນ.",
+    "retentionNote": "ລາຍການສະແດງການທຳງານລ່າສຸດ {{historyRunLimit}} ຄັ້ງຈາກ {{runWindowDays}} ມື້ທີ່ຜ່ານມາ. ຂໍ້ມູນການວິນິດໄສຖືກເກັບໄວ້ {{diagnosticDays}} ມື້.",
+    "diagnosticStatus": {
+      "present": "ແນບການວິນິດໄສແລ້ວ",
+      "expired": "ການວິນິດໄສໝົດອາຍຸ",
+      "missing": "ບໍ່ມີການບັນທຶກການວິນິດໄສ"
+    }
   }
 }

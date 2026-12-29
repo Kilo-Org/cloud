@@ -6055,5 +6055,26 @@
     "jetbrainsSubtitle": "Zainstaluj wtyczkę Kilo Code dla środowisk IDE JetBrains.",
     "cliSubtitle": "Zainstaluj Kilo CLI.",
     "allOptions": "Zobacz wszystkie opcje instalacji"
+  },
+  "sessionFailureHistory": {
+    "title": "Historia niepowodzeń",
+    "setupFailed": "Nie udało się przygotować środowiska",
+    "messageFailed": "Nie udało się przetworzyć wiadomości",
+    "failedCount": "Nieudane uruchomienia",
+    "completedCount": "Zakończone uruchomienia",
+    "emptyTitle": "Brak zapisanych niepowodzeń",
+    "emptyDescription": "W zachowanej historii tej sesji nie ma niepowodzeń przygotowania środowiska ani przetwarzania wiadomości.",
+    "loadFailedTitle": "Nie udało się wczytać historii niepowodzeń",
+    "loadFailedDescription": "Historia niepowodzeń jest obecnie niedostępna. Spróbuj ponownie.",
+    "exportJson": "Eksportuj JSON",
+    "exportCsv": "Eksportuj CSV",
+    "exportFailed": "Nie udało się przygotować pliku diagnostycznego. Spróbuj ponownie.",
+    "diagnosticsNote": "Plik zawiera listę nieudanych uruchomień z identyfikatorami sesji i znacznikami czasu. Dołącz go do zgłoszenia do pomocy technicznej.",
+    "retentionNote": "Lista pokazuje najnowsze {{historyRunLimit}} uruchomień z ostatnich {{runWindowDays}} dni. Dane diagnostyczne są przechowywane przez {{diagnosticDays}} dni.",
+    "diagnosticStatus": {
+      "present": "Diagnostyka dołączona",
+      "expired": "Diagnostyka wygasła",
+      "missing": "Brak zapisanej diagnostyki"
+    }
   }
 }

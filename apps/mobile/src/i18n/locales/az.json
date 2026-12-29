@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE-ləri üçün Kilo Code plaginini quraşdırın.",
     "cliSubtitle": "Kilo CLI-ni quraşdırın.",
     "allOptions": "Bütün quraşdırma seçimlərinə bax"
+  },
+  "sessionFailureHistory": {
+    "title": "Uğursuzluq tarixçəsi",
+    "setupFailed": "Mühitin hazırlanması uğursuz oldu",
+    "messageFailed": "Mesaj uğursuz oldu",
+    "failedCount": "Uğursuz icralar",
+    "completedCount": "Tamamlanmış icralar",
+    "emptyTitle": "Heç bir uğursuzluq qeydə alınmayıb",
+    "emptyDescription": "Bu sessiyada saxlanılan tarixçədə quraşdırma və ya mesaj uğursuzluğu yoxdur.",
+    "loadFailedTitle": "Uğursuzluq tarixçəsi yüklənə bilmədi",
+    "loadFailedDescription": "Uğursuzluq tarixçəsi hazırda əlçatmazdır. Yenidən cəhd edin.",
+    "exportJson": "JSON ixrac et",
+    "exportCsv": "CSV ixrac et",
+    "exportFailed": "Diaqnostika faylı hazırlana bilmədi. Yenidən cəhd edin.",
+    "diagnosticsNote": "Faylda uğursuz icralar sessiya ID-ləri və zaman damğaları ilə siyahılanır. Onu dəstək sorğusuna əlavə edin.",
+    "retentionNote": "Siyahı son {{runWindowDays}} gün ərzində ən son {{historyRunLimit}} icranı göstərir. Diaqnostika {{diagnosticDays}} gün saxlanılır.",
+    "diagnosticStatus": {
+      "present": "Diaqnostika əlavə edilib",
+      "expired": "Diaqnostikanın vaxtı bitib",
+      "missing": "Diaqnostika qeydə alınmayıb"
+    }
   }
 }

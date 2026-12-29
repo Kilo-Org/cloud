@@ -11,6 +11,8 @@ const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
 const RUNTIME_CONTINUATION_FIXTURE = /(?:^|\/)dev\/runtime-continuation-fixture\/([^/?#]+)\/?$/;
 const TRIGGER_SKIP_IF_RUNNING_FIXTURE =
   /(?:^|\/)dev\/trigger-skip-if-running-fixture\/([^/?#]+)\/?$/;
+const SESSION_FAILURE_HISTORY_FIXTURE =
+  /(?:^|\/)dev\/session-failure-history-fixture\/(loading|empty|error|happy)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -53,6 +55,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const triggerSkipIfRunning = TRIGGER_SKIP_IF_RUNNING_FIXTURE.exec(path);
   if (triggerSkipIfRunning) {
     return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunning[1]}`;
+  }
+  const sessionFailureHistory = SESSION_FAILURE_HISTORY_FIXTURE.exec(path);
+  if (sessionFailureHistory) {
+    return `/(auth)/session-failure-history-fixture?state=${sessionFailureHistory[1]}`;
   }
   return null;
 }

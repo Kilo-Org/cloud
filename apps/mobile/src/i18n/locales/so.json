@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Ku rakib plugin-ka Kilo Code ee IDE-yada JetBrains.",
     "cliSubtitle": "Ku rakib Kilo CLI.",
     "allOptions": "Arag dhammaan ikhtiyaarada rakibidda"
+  },
+  "sessionFailureHistory": {
+    "title": "Taariikhda fashilka",
+    "setupFailed": "Diyaargarowga deegaanka ayaa fashilmay",
+    "messageFailed": "Fariintu waa fashilantay",
+    "failedCount": "Socodka fashilmay",
+    "completedCount": "Socodka la dhammeeyay",
+    "emptyTitle": "Ma jiraan fashilo la diiwaangeliyay",
+    "emptyDescription": "Seshankan ma laha fashilo diyaargarow ama fariin ah oo ku jira taariikhda la hayo.",
+    "loadFailedTitle": "Taariikhda fashilka lama soo rari karin",
+    "loadFailedDescription": "Taariikhda guul-darrada hadda lama heli karo. Isku day mar kale.",
+    "exportJson": "Dhoofi JSON",
+    "exportCsv": "Dhoofi CSV",
+    "exportFailed": "Faylka baaritaanka lama diyaarin karin. Isku day mar kale.",
+    "diagnosticsNote": "Faylku wuxuu taxayaa socodka fashilmay oo leh aqoonsiyada seshanka iyo waqtiyada. Ku lifaaqi tikidhka taageerada.",
+    "retentionNote": "Liisku wuxuu muujinayaa {{historyRunLimit}} socod ee ugu dambeeyay ee {{runWindowDays}} maalmood ee ugu dambeeyay. Baaritaannada waxaa la kaydiyaa {{diagnosticDays}} maalmood.",
+    "diagnosticStatus": {
+      "present": "Baaritaan ku lifaaqan",
+      "expired": "Baaritaanku wuu dhacay",
+      "missing": "Baaritaan lama diiwaangelin"
+    }
   }
 }

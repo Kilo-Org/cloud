@@ -6151,5 +6151,26 @@
     "jetbrainsSubtitle": "Installa l-plugin Kilo Code għall-IDEs ta' JetBrains.",
     "cliSubtitle": "Installa l-Kilo CLI.",
     "allOptions": "Ara l-għażliet kollha tal-installazzjoni"
+  },
+  "sessionFailureHistory": {
+    "title": "Storja tal-fallimenti",
+    "setupFailed": "Il-preparazzjoni tal-ambjent falliet",
+    "messageFailed": "Il-messaġġ falla",
+    "failedCount": "Eżekuzzjonijiet falluti",
+    "completedCount": "Eżekuzzjonijiet ikkompletati",
+    "emptyTitle": "M'hemm l-ebda falliment irreġistrat",
+    "emptyDescription": "Din is-sessjoni m'għandha l-ebda falliment fil-preparazzjoni jew fil-messaġġ fl-istorja miżmuma.",
+    "loadFailedTitle": "Ma setgħetx tiġi mgħobbija l-istorja tal-fallimenti",
+    "loadFailedDescription": "L-istorja tal-fallimenti mhix disponibbli bħalissa. Erġa' pprova.",
+    "exportJson": "Esporta JSON",
+    "exportCsv": "Esporta CSV",
+    "exportFailed": "Ma setax jiġi ppreparat il-fajl tad-dijanjostika. Erġa' pprova.",
+    "diagnosticsNote": "Il-fajl jelenka eżekuzzjonijiet falluti b'IDs tas-sessjoni u marki tal-ħin. Waħħlu ma' ticket ta' appoġġ.",
+    "retentionNote": "Il-lista turi l-aħħar {{historyRunLimit}} eżekuzzjonijiet mill-aħħar {{runWindowDays}} jiem. Id-dijanjostika tinżamm għal {{diagnosticDays}} jiem.",
+    "diagnosticStatus": {
+      "present": "Dijanjostika mehmuża",
+      "expired": "Dijanjostika skadiet",
+      "missing": "Ma ntreġistrat l-ebda dijanjostika"
+    }
   }
 }

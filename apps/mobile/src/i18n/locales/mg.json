@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Apetraho ny plugin Kilo Code ho an'ny IDE JetBrains.",
     "cliSubtitle": "Apetraho ny Kilo CLI.",
     "allOptions": "Jereo ny safidy fametrahana rehetra"
+  },
+  "sessionFailureHistory": {
+    "title": "Tantaran'ny tsy fahombiazana",
+    "setupFailed": "Tsy nahomby ny fanomanana ny tontolo iainana",
+    "messageFailed": "Tsy nahomby ny hafatra",
+    "failedCount": "Fandosirana tsy nahomby",
+    "completedCount": "Fandosirana vita",
+    "emptyTitle": "Tsy misy tsy fahombiazana voarakitra",
+    "emptyDescription": "Tsy manana tsy fahombiazana amin'ny fanomanana na hafatra ity sesiona ity ao amin'ny tantara voatahiry.",
+    "loadFailedTitle": "Tsy afaka nampiditra ny tantaran'ny tsy fahombiazana",
+    "loadFailedDescription": "Tsy misy amin'izao fotoana izao ny tantaran'ny tsy fahombiazana. Andramo indray.",
+    "exportJson": "Aondrana JSON",
+    "exportCsv": "Aondrana CSV",
+    "exportFailed": "Tsy afaka nanomana ny rakitra diagnostika. Andramo indray.",
+    "diagnosticsNote": "Mitanisa fandosirana tsy nahomby miaraka amin'ny ID sesiona sy ny fotoana ilay rakitra. Ampiarahina amin'ny tapakila fanohanana izy io.",
+    "retentionNote": "Mampiseho ny fandosirana {{historyRunLimit}} farany ao anatin'ny {{runWindowDays}} andro farany ny lisitra. Voatahiry mandritra ny {{diagnosticDays}} andro ny diagnostika.",
+    "diagnosticStatus": {
+      "present": "Diagnostika ampiarahina",
+      "expired": "Diagnostika lany daty",
+      "missing": "Tsy misy diagnostika voarakitra"
+    }
   }
 }

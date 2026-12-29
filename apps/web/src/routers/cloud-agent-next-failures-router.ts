@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
@@ -428,6 +429,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
   getSessionFailureHistory: baseProcedure
     .input(failureHistoryInputSchema)
     .output(failureHistoryOutputSchema)
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
         ctx,
@@ -447,6 +449,7 @@ export const cloudAgentNextFailuresRouter = createTRPCRouter({
   exportSessionDiagnostics: baseProcedure
     .input(failureExportInputSchema)
     .output(failureExportOutputSchema)
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .query(async ({ ctx, input }) => {
       const detail = await loadSessionFailureDetail(
         ctx,

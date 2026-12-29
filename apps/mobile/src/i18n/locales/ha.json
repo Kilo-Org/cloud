@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Shigar da plugin ɗin Kilo Code don JetBrains IDEs.",
     "cliSubtitle": "Shigar da Kilo CLI.",
     "allOptions": "Duba duk zaɓuɓɓukan shigarwa"
+  },
+  "sessionFailureHistory": {
+    "title": "Tarihin gazawa",
+    "setupFailed": "Shirye-shiryen muhalli ya gaza",
+    "messageFailed": "Saƙon ya gaza",
+    "failedCount": "Gudanarwar da suka gaza",
+    "completedCount": "Gudanarwar da suka kammala",
+    "emptyTitle": "Ba a rubuta gazawa ba",
+    "emptyDescription": "Wannan zaman ba shi da gazawar shirye-shirye ko saƙo a cikin tarihin da aka adana.",
+    "loadFailedTitle": "An kasa loda tarihin gazawa",
+    "loadFailedDescription": "Ba a iya samun tarihin gazawa a yanzu. Sake gwadawa.",
+    "exportJson": "Fitar da JSON",
+    "exportCsv": "Fitar da CSV",
+    "exportFailed": "An kasa shirya fayil ɗin bincike. Sake ƙoƙari.",
+    "diagnosticsNote": "Fayil ɗin yana jera gudanarwar da suka gaza tare da ID ɗin zaman da tambura lokaci. Haɗa shi da tikitin tallafi.",
+    "retentionNote": "Jerin yana nuna gudanarwa {{historyRunLimit}} mafi sabo daga kwanaki {{runWindowDays}} na ƙarshe. Ana adana binciken na kwanaki {{diagnosticDays}}.",
+    "diagnosticStatus": {
+      "present": "An haɗa bincike",
+      "expired": "Bincike ya ƙare",
+      "missing": "Ba a rubuta bincike ba"
+    }
   }
 }

@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "sessionFailureHistory": {
+    "title": "Kļūmju vēsture",
+    "setupFailed": "Vides sagatavošana neizdevās",
+    "messageFailed": "Ziņojums neizdevās",
+    "failedCount": "Neizdevušās palaišanas",
+    "completedCount": "Pabeigtās palaišanas",
+    "emptyTitle": "Nav reģistrētu kļūmju",
+    "emptyDescription": "Šai sesijai saglabātajā vēsturē nav vides sagatavošanas vai ziņojumu kļūmju.",
+    "loadFailedTitle": "Nevarēja ielādēt kļūmju vēsturi",
+    "loadFailedDescription": "Kļūmju vēsture šobrīd nav pieejama. Mēģiniet vēlreiz.",
+    "exportJson": "Eksportēt JSON",
+    "exportCsv": "Eksportēt CSV",
+    "exportFailed": "Nevarēja sagatavot diagnostikas failu. Mēģiniet vēlreiz.",
+    "diagnosticsNote": "Failā ir uzskaitītas neizdevušās palaišanas ar sesiju ID un laikspiedoliem. Pievienojiet to atbalsta pieprasījumam.",
+    "retentionNote": "Sarakstā ir jaunākās {{historyRunLimit}} palaišanas no pēdējām {{runWindowDays}} dienām. Diagnostika tiek glabāta {{diagnosticDays}} dienas.",
+    "diagnosticStatus": {
+      "present": "Diagnostika pievienota",
+      "expired": "Diagnostikas derīgums beidzies",
+      "missing": "Diagnostika nav reģistrēta"
+    }
   }
 }

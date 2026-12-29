@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "Instal·la el connector de Kilo Code per als IDE de JetBrains.",
     "cliSubtitle": "Instal·la la CLI de Kilo.",
     "allOptions": "Mostra totes les opcions d'instal·lació"
+  },
+  "sessionFailureHistory": {
+    "title": "Historial de fallades",
+    "setupFailed": "Ha fallat la preparació de l'entorn",
+    "messageFailed": "El missatge ha fallat",
+    "failedCount": "Execucions fallides",
+    "completedCount": "Execucions completades",
+    "emptyTitle": "No s'han registrat fallades",
+    "emptyDescription": "Aquesta sessió no té cap fallada de configuració ni de missatge a l'historial conservat.",
+    "loadFailedTitle": "No s'ha pogut carregar l'historial de fallades",
+    "loadFailedDescription": "L'historial de fallades no està disponible ara mateix. Torna-ho a provar.",
+    "exportJson": "Exporta el JSON",
+    "exportCsv": "Exporta el CSV",
+    "exportFailed": "No s'ha pogut preparar el fitxer de diagnòstics. Torna-ho a provar.",
+    "diagnosticsNote": "El fitxer llista les execucions fallides amb els ID de sessió i les marques de temps. Adjunta'l a una sol·licitud d'assistència.",
+    "retentionNote": "La llista mostra les últimes {{historyRunLimit}} execucions dels últims {{runWindowDays}} dies. Els diagnòstics es conserven durant {{diagnosticDays}} dies.",
+    "diagnosticStatus": {
+      "present": "Diagnòstic adjuntat",
+      "expired": "Diagnòstic caducat",
+      "missing": "No s'ha registrat cap diagnòstic"
+    }
   }
 }

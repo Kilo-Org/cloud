@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Asenna Kilo Code -lisäosa JetBrains IDE:ihin.",
     "cliSubtitle": "Asenna Kilo CLI.",
     "allOptions": "Näytä kaikki asennusvaihtoehdot"
+  },
+  "sessionFailureHistory": {
+    "title": "Epäonnistumishistoria",
+    "setupFailed": "Ympäristön valmistelu epäonnistui",
+    "messageFailed": "Viesti epäonnistui",
+    "failedCount": "Epäonnistuneet ajot",
+    "completedCount": "Valmistuneet ajot",
+    "emptyTitle": "Ei kirjattuja epäonnistumisia",
+    "emptyDescription": "Tässä istunnossa ei ole ympäristön valmistelun tai viestin epäonnistumisia säilytetyssä historiassa.",
+    "loadFailedTitle": "Epäonnistumishistoriaa ei voitu ladata",
+    "loadFailedDescription": "Virhehistoria ei ole tällä hetkellä saatavilla. Yritä uudelleen.",
+    "exportJson": "Vie JSON",
+    "exportCsv": "Vie CSV",
+    "exportFailed": "Diagnostiikkatiedostoa ei voitu valmistella. Yritä uudelleen.",
+    "diagnosticsNote": "Tiedostossa on luettelo epäonnistuneista ajoista istuntotunnuksineen ja aikaleimoineen. Liitä se tukipyyntöön.",
+    "retentionNote": "Luettelo näyttää viimeisimmät {{historyRunLimit}} ajoa viimeisten {{runWindowDays}} päivän ajalta. Diagnostiikka säilytetään {{diagnosticDays}} päivän ajan.",
+    "diagnosticStatus": {
+      "present": "Diagnostiikka liitetty",
+      "expired": "Diagnostiikka vanhentunut",
+      "missing": "Diagnostiikkaa ei tallennettu"
+    }
   }
 }

@@ -6055,5 +6055,26 @@
     "jetbrainsSubtitle": "Nainštalujte plugin Kilo Code pre JetBrains IDE.",
     "cliSubtitle": "Nainštalujte Kilo CLI.",
     "allOptions": "Zobraziť všetky možnosti inštalácie"
+  },
+  "sessionFailureHistory": {
+    "title": "História zlyhaní",
+    "setupFailed": "Príprava prostredia zlyhala",
+    "messageFailed": "Správa zlyhala",
+    "failedCount": "Zlyhané spustenia",
+    "completedCount": "Dokončené spustenia",
+    "emptyTitle": "Žiadne zaznamenané zlyhania",
+    "emptyDescription": "Táto relácia nemá v uchovanej histórii žiadne zlyhania prípravy ani správ.",
+    "loadFailedTitle": "Nepodarilo sa načítať históriu zlyhaní",
+    "loadFailedDescription": "História zlyhaní je momentálne nedostupná. Skúste to znova.",
+    "exportJson": "Exportovať JSON",
+    "exportCsv": "Exportovať CSV",
+    "exportFailed": "Nepodarilo sa pripraviť diagnostický súbor. Skúste to znova.",
+    "diagnosticsNote": "Súbor uvádza zlyhané spustenia s ID relácií a časovými značkami. Priložte ho k lístku podpory.",
+    "retentionNote": "Zoznam zobrazuje najnovších {{historyRunLimit}} spustení za posledných {{runWindowDays}} dní. Diagnostické údaje sa uchovávajú {{diagnosticDays}} dní.",
+    "diagnosticStatus": {
+      "present": "Diagnostika priložená",
+      "expired": "Diagnostika vypršala",
+      "missing": "Diagnostika nezaznamenaná"
+    }
   }
 }

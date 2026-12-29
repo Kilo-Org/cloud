@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "د JetBrains IDEs لپاره د Kilo Code پلاګین نصب کړئ.",
     "cliSubtitle": "Kilo CLI نصب کړئ.",
     "allOptions": "د نصب ټول اختیارونه وګورئ"
+  },
+  "sessionFailureHistory": {
+    "title": "د ناکامۍ تاریخچه",
+    "setupFailed": "د چاپېریال چمتووالی ناکام شو",
+    "messageFailed": "پیغام ناکام شو",
+    "failedCount": "ناکام شوي چلښتونه",
+    "completedCount": "بشپړ شوي چلښتونه",
+    "emptyTitle": "هیڅ ناکامي نه ده ثبت شوې",
+    "emptyDescription": "دا ناسته په ساتل شوې تاریخچه کې د چمتووالی یا پیغام هیڅ ناکامۍ نه لري.",
+    "loadFailedTitle": "د ناکامۍ تاریخچه بار نشو",
+    "loadFailedDescription": "د ناکامۍ تاریخچه اوس مهیا نه ده. بیا هڅه وکړئ.",
+    "exportJson": "JSON صادر کړئ",
+    "exportCsv": "CSV صادر کړئ",
+    "exportFailed": "د تشخیص فایل چمتو نشو. بیا هڅه وکړئ.",
+    "diagnosticsNote": "فایل ناکام شوي چلښتونه د ناستې IDونو او وخت مهرونو سره لیستوي. دا د ملاتړ ټیکټ سره ضمیمه کړئ.",
+    "retentionNote": "لیست د تېرو {{runWindowDays}} ورځو څخه وروستي {{historyRunLimit}} چلښتونه ښیي. تشخیصونه د {{diagnosticDays}} ورځو لپاره ساتل کېږي.",
+    "diagnosticStatus": {
+      "present": "تشخیص ضمیمه شوی",
+      "expired": "تشخیص پای ته رسېدلی",
+      "missing": "هیڅ تشخیص نه دی ثبت شوی"
+    }
   }
 }

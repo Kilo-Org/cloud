@@ -335,6 +335,7 @@ vi.mock('@/components/agents/session-follow-button', () => ({ SessionFollowButto
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/components/ui/icons', () => ({
   AlertCircle: 'AlertCircle',
+  AlertTriangle: 'AlertTriangle',
   ArrowLeft: 'ArrowLeft',
   Bot: 'Bot',
   ChevronDown: 'ChevronDown',
@@ -805,6 +806,17 @@ const sandboxTrpc = vi.hoisted(() => {
   const options = { queryOptions: () => ({}), queryKey: () => [] };
   return { getSandboxStatus: options, getWorkspaceSnapshotRecovery: options };
 });
+const failureTrpc = vi.hoisted(() => {
+  const options = {
+    queryOptions: (_input: unknown, config?: Record<string, unknown>) => ({
+      queryKey: ['failureHistory'],
+      queryFn: () => Promise.resolve(undefined),
+      ...config,
+    }),
+    queryKey: () => ['failureHistory'],
+  };
+  return { getSessionFailureHistory: options, exportSessionDiagnostics: options };
+});
 const directRuntimeStateQuery = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
@@ -816,6 +828,7 @@ vi.mock('@/lib/trpc', () => ({
   },
   useTRPC: () => ({
     cloudAgentNext: sandboxTrpc,
+    cloudAgentNextFailures: failureTrpc,
     organizations: {
       cloudAgentNext: sandboxTrpc,
       list: {

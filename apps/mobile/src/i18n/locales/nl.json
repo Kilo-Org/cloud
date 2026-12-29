@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Installeer de Kilo Code-plug-in voor JetBrains IDE's.",
     "cliSubtitle": "Installeer de Kilo CLI.",
     "allOptions": "Alle installatieopties bekijken"
+  },
+  "sessionFailureHistory": {
+    "title": "Foutgeschiedenis",
+    "setupFailed": "Omgevingsvoorbereiding mislukt",
+    "messageFailed": "Het bericht is mislukt",
+    "failedCount": "Mislukte runs",
+    "completedCount": "Voltooide runs",
+    "emptyTitle": "Geen fouten vastgelegd",
+    "emptyDescription": "Deze sessie heeft geen omgevings- of berichtfouten in de bewaarde geschiedenis.",
+    "loadFailedTitle": "Kan foutgeschiedenis niet laden",
+    "loadFailedDescription": "De foutgeschiedenis is momenteel niet beschikbaar. Probeer het opnieuw.",
+    "exportJson": "JSON exporteren",
+    "exportCsv": "CSV exporteren",
+    "exportFailed": "Kan het diagnostisch bestand niet voorbereiden. Probeer het opnieuw.",
+    "diagnosticsNote": "Het bestand bevat mislukte runs met sessie-ID's en tijdstempels. Voeg het toe aan een supportticket.",
+    "retentionNote": "De lijst toont de laatste {{historyRunLimit}} runs van de afgelopen {{runWindowDays}} dagen. Diagnostiek wordt {{diagnosticDays}} dagen bewaard.",
+    "diagnosticStatus": {
+      "present": "Diagnostiek bijgevoegd",
+      "expired": "Diagnostiek verlopen",
+      "missing": "Geen diagnostiek vastgelegd"
+    }
   }
 }

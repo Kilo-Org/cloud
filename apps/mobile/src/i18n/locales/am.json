@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "sessionFailureHistory": {
+    "title": "የውድቀት ታሪክ",
+    "setupFailed": "የአካባቢ ዝግጅት አልተሳካም",
+    "messageFailed": "መልእክቱ አልተሳካም",
+    "failedCount": "ያልተሳኩ ሩጫዎች",
+    "completedCount": "የተጠናቀቁ ሩጫዎች",
+    "emptyTitle": "ምንም ውድቀቶች አልተመዘገቡም",
+    "emptyDescription": "በተያዘው ታሪክ ውስጥ ይህ ክፍለ ጊዜ ምንም የዝግጅት ወይም የመልእክት አለመሳካት የለውም።",
+    "loadFailedTitle": "የውድቀት ታሪክ መጫን አልተቻለም",
+    "loadFailedDescription": "የውድቀት ታሪክ አሁን አይገኝም። እንደገና ይሞክሩ።",
+    "exportJson": "JSON ወደ ውጭ ላክ",
+    "exportCsv": "CSV ወደ ውጭ ላክ",
+    "exportFailed": "የምርመራ ፋይሉን ማዘጋጀት አልተቻለም። እንደገና ይሞክሩ።",
+    "diagnosticsNote": "ፋይሉ ያልተሳኩ ሩጫዎችን ከክፍለ ጊዜ መለያዎች እና የጊዜ ማህተሞች ጋር ይዘረዝራል። ከድጋፍ ትኬት ጋር አያይዘው።",
+    "retentionNote": "ዝርዝሩ ከባለፉት {{runWindowDays}} ቀናት ውስጥ የቅርብ ጊዜዎቹን {{historyRunLimit}} ሩጫዎች ያሳያል። ምርመራዎች ለ{{diagnosticDays}} ቀናት ይከማቻሉ።",
+    "diagnosticStatus": {
+      "present": "ምርመራ ተያይዟል",
+      "expired": "ምርመራው ጊዜው አልፏል",
+      "missing": "ምንም ምርመራ አልተመዘገበም"
+    }
   }
 }

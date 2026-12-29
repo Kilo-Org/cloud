@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Enstale plugin Kilo Code a pou IDE JetBrains yo.",
     "cliSubtitle": "Enstale Kilo CLI a.",
     "allOptions": "Wè tout opsyon enstalasyon yo"
+  },
+  "sessionFailureHistory": {
+    "title": "Istwa echèk yo",
+    "setupFailed": "Preparasyon anviwònman an te echwe",
+    "messageFailed": "Mesaj la te echwe",
+    "failedCount": "Egzekisyon ki echwe",
+    "completedCount": "Egzekisyon ki konplete",
+    "emptyTitle": "Pa gen echèk ki anrejistre",
+    "emptyDescription": "Sesyon sa a pa gen okenn echèk preparasyon oswa mesaj nan istwa ki konsève a.",
+    "loadFailedTitle": "Pa t kapab chaje istwa echèk yo",
+    "loadFailedDescription": "Istwa echèk la pa disponib kounye a. Eseye ankò.",
+    "exportJson": "Ekspòte JSON",
+    "exportCsv": "Ekspòte CSV",
+    "exportFailed": "Pa t kapab prepare fichye dyagnostik la. Eseye ankò.",
+    "diagnosticsNote": "Fichye a liste egzekisyon ki echwe yo ak ID sesyon yo ak orodatage yo. Tache li nan yon tikè sipò.",
+    "retentionNote": "Lis la montre dènye {{historyRunLimit}} egzekisyon yo nan dènye {{runWindowDays}} jou yo. Dyagnostik yo konsève pou {{diagnosticDays}} jou.",
+    "diagnosticStatus": {
+      "present": "Dyagnostik tache",
+      "expired": "Dyagnostik ekspire",
+      "missing": "Pa gen dyagnostik ki anrejistre"
+    }
   }
 }

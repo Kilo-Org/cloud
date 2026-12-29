@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "Instalează pluginul Kilo Code pentru IDE-urile JetBrains.",
     "cliSubtitle": "Instalează Kilo CLI.",
     "allOptions": "Vezi toate opțiunile de instalare"
+  },
+  "sessionFailureHistory": {
+    "title": "Istoric eșecuri",
+    "setupFailed": "Pregătirea mediului a eșuat",
+    "messageFailed": "Mesajul a eșuat",
+    "failedCount": "Rulări eșuate",
+    "completedCount": "Rulări finalizate",
+    "emptyTitle": "Niciun eșec înregistrat",
+    "emptyDescription": "Această sesiune nu are eșecuri de pregătire sau de mesaj în istoricul păstrat.",
+    "loadFailedTitle": "Nu s-a putut încărca istoricul eșecurilor",
+    "loadFailedDescription": "Istoricul erorilor nu este disponibil momentan. Încearcă din nou.",
+    "exportJson": "Exportă JSON",
+    "exportCsv": "Exportă CSV",
+    "exportFailed": "Nu s-a putut pregăti fișierul de diagnosticare. Încearcă din nou.",
+    "diagnosticsNote": "Fișierul listează rulările eșuate cu ID-uri de sesiune și marcaje temporale. Atașează-l la un tichet de asistență.",
+    "retentionNote": "Lista arată cele mai recente {{historyRunLimit}} rulări din ultimele {{runWindowDays}} zile. Diagnosticele sunt păstrate timp de {{diagnosticDays}} zile.",
+    "diagnosticStatus": {
+      "present": "Diagnostic atașat",
+      "expired": "Diagnostic expirat",
+      "missing": "Niciun diagnostic înregistrat"
+    }
   }
 }

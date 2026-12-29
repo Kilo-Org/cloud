@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Faka i-plugin ye-Kilo Code yama-IDE e-JetBrains.",
     "cliSubtitle": "Faka i-Kilo CLI.",
     "allOptions": "Buka zonke izinketho zokufaka"
+  },
+  "sessionFailureHistory": {
+    "title": "Umlando wokuhluleka",
+    "setupFailed": "Ukulungiselela imvelo kuhlulekile",
+    "messageFailed": "Umlayezo uhlulekile",
+    "failedCount": "Ukusebenza okuhlulekile",
+    "completedCount": "Ukusebenza okuqediwe",
+    "emptyTitle": "Akukho kuhluleka okurekhodiwe",
+    "emptyDescription": "Le seshini ayinakho ukuhluleka kokulungiselela noma komlayezo emlandweni ogciniwe.",
+    "loadFailedTitle": "Akukwazekanga ukulayisha umlando wokuhluleka",
+    "loadFailedDescription": "Umlando wokwehluleka awutholakali njengamanje. Zama futhi.",
+    "exportJson": "Khipha i-JSON",
+    "exportCsv": "Khipha i-CSV",
+    "exportFailed": "Akukwazekanga ukulungiselela ifayela lokuxilonga. Zama futhi.",
+    "diagnosticsNote": "Ifayela libala ukusebenza okuhlulekile okunezikhombisi zeseshini nezikhathi. Linamathisele ethikithini losekelo.",
+    "retentionNote": "Uhlu lubonisa ukusebenza kwakamuva okungu-{{historyRunLimit}} kusukela ezinsukwini ezingu-{{runWindowDays}} ezedlule. Ukuxilonga kugcinwa izinsuku ezingu-{{diagnosticDays}}.",
+    "diagnosticStatus": {
+      "present": "Ukuxilonga kunamathiselwe",
+      "expired": "Ukuxilonga kuphelelwe yisikhathi",
+      "missing": "Akukho kuxilonga okurekhodiwe"
+    }
   }
 }

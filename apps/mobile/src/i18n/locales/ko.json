@@ -5772,5 +5772,26 @@
     "jetbrainsSubtitle": "JetBrains IDE용 Kilo Code 플러그인을 설치하세요.",
     "cliSubtitle": "Kilo CLI를 설치하세요.",
     "allOptions": "모든 설치 옵션 보기"
+  },
+  "sessionFailureHistory": {
+    "title": "실패 기록",
+    "setupFailed": "환경 준비 실패",
+    "messageFailed": "메시지 실패",
+    "failedCount": "실패한 실행",
+    "completedCount": "완료된 실행",
+    "emptyTitle": "기록된 실패 없음",
+    "emptyDescription": "이 세션에는 보관된 기록에서 설정 또는 메시지 실패가 없습니다.",
+    "loadFailedTitle": "실패 기록을 불러올 수 없음",
+    "loadFailedDescription": "실패 기록을 지금 사용할 수 없습니다. 다시 시도하세요.",
+    "exportJson": "JSON 내보내기",
+    "exportCsv": "CSV 내보내기",
+    "exportFailed": "진단 파일을 준비하지 못했습니다. 다시 시도하세요.",
+    "diagnosticsNote": "이 파일에는 세션 ID와 타임스탬프가 포함된 실패한 실행이 나열됩니다. 지원 티켓에 첨부하세요.",
+    "retentionNote": "목록은 지난 {{runWindowDays}}일 동안의 최신 {{historyRunLimit}}개 실행을 보여줍니다. 진단은 {{diagnosticDays}}일 동안 보관됩니다.",
+    "diagnosticStatus": {
+      "present": "진단 첨부됨",
+      "expired": "진단 만료됨",
+      "missing": "기록된 진단 없음"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Instalatu Kilo Code plugina JetBrains IDEetarako.",
     "cliSubtitle": "Instalatu Kilo CLI.",
     "allOptions": "Ikusi instalatzeko aukera guztiak"
+  },
+  "sessionFailureHistory": {
+    "title": "Hutsen historia",
+    "setupFailed": "Ingurunearen prestaketak huts egin du",
+    "messageFailed": "Mezuak huts egin du",
+    "failedCount": "Huts egindako exekuzioak",
+    "completedCount": "Amaitutako exekuzioak",
+    "emptyTitle": "Ez da hutsik erregistratu",
+    "emptyDescription": "Saio honek ez du prestaketa- edo mezu-hutsik gordetako historian.",
+    "loadFailedTitle": "Ezin izan da hutsen historia kargatu",
+    "loadFailedDescription": "Hutsegiteen historia ez dago erabilgarri une honetan. Saiatu berriro.",
+    "exportJson": "Esportatu JSON",
+    "exportCsv": "Esportatu CSV",
+    "exportFailed": "Ezin izan da diagnostiko-fitxategia prestatu. Saiatu berriro.",
+    "diagnosticsNote": "Fitxategiak huts egindako exekuzioak zerrendatzen ditu saio-IDekin eta denbora-markekin. Erantsi laguntza-txartel bati.",
+    "retentionNote": "Zerrendak azken {{runWindowDays}} egunetako azken {{historyRunLimit}} exekuzioak erakusten ditu. Diagnostikoak {{diagnosticDays}} egunez gordetzen dira.",
+    "diagnosticStatus": {
+      "present": "Diagnostikoa erantsita",
+      "expired": "Diagnostikoa iraungita",
+      "missing": "Ez da diagnostikorik erregistratu"
+    }
   }
 }

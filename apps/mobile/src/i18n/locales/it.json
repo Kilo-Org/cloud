@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "Installa il plugin Kilo Code per gli IDE JetBrains.",
     "cliSubtitle": "Installa Kilo CLI.",
     "allOptions": "Visualizza tutte le opzioni di installazione"
+  },
+  "sessionFailureHistory": {
+    "title": "Cronologia errori",
+    "setupFailed": "Preparazione dell'ambiente non riuscita",
+    "messageFailed": "Invio del messaggio non riuscito",
+    "failedCount": "Esecuzioni non riuscite",
+    "completedCount": "Esecuzioni completate",
+    "emptyTitle": "Nessun errore registrato",
+    "emptyDescription": "Questa sessione non presenta errori di preparazione o di messaggio nella cronologia conservata.",
+    "loadFailedTitle": "Impossibile caricare la cronologia errori",
+    "loadFailedDescription": "La cronologia degli errori non è disponibile in questo momento. Riprova.",
+    "exportJson": "Esporta JSON",
+    "exportCsv": "Esporta CSV",
+    "exportFailed": "Impossibile preparare il file di diagnostica. Riprova.",
+    "diagnosticsNote": "Il file elenca le esecuzioni non riuscite con ID sessione e timestamp. Allega il file a un ticket di supporto.",
+    "retentionNote": "L'elenco mostra le ultime {{historyRunLimit}} esecuzioni degli ultimi {{runWindowDays}} giorni. Le diagnostiche sono conservate per {{diagnosticDays}} giorni.",
+    "diagnosticStatus": {
+      "present": "Diagnostica allegata",
+      "expired": "Diagnostica scaduta",
+      "missing": "Nessuna diagnostica registrata"
+    }
   }
 }

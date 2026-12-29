@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Instala o complemento Kilo Code para os IDE de JetBrains.",
     "cliSubtitle": "Instala a CLI de Kilo.",
     "allOptions": "Ver todas as opcións de instalación"
+  },
+  "sessionFailureHistory": {
+    "title": "Historial de fallos",
+    "setupFailed": "Fallou a preparación do contorno",
+    "messageFailed": "A mensaxe fallou",
+    "failedCount": "Execucións fallidas",
+    "completedCount": "Execucións completadas",
+    "emptyTitle": "Non se rexistraron fallos",
+    "emptyDescription": "Esta sesión non ten fallos de preparación nin de mensaxe no historial conservado.",
+    "loadFailedTitle": "Non se puido cargar o historial de fallos",
+    "loadFailedDescription": "O historial de fallos non está dispoñible nestes momentos. Téntao de novo.",
+    "exportJson": "Exportar JSON",
+    "exportCsv": "Exportar CSV",
+    "exportFailed": "Non se puido preparar o ficheiro de diagnóstico. Inténtao de novo.",
+    "diagnosticsNote": "O ficheiro lista execucións fallidas con ID de sesión e marcas de tempo. Adxúntao a un tícket de asistencia.",
+    "retentionNote": "A lista mostra as últimas {{historyRunLimit}} execucións dos últimos {{runWindowDays}} días. Os diagnósticos gárdanse durante {{diagnosticDays}} días.",
+    "diagnosticStatus": {
+      "present": "Diagnóstico adxunto",
+      "expired": "Diagnóstico caducado",
+      "missing": "Non se rexistrou ningún diagnóstico"
+    }
   }
 }

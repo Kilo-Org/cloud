@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "sessionFailureHistory": {
+    "title": "Mistökasaga",
+    "setupFailed": "Undirbúningur umhverfis mistókst",
+    "messageFailed": "Skilaboðin mistókust",
+    "failedCount": "Keyrslur sem mistókust",
+    "completedCount": "Kláraðar keyrslur",
+    "emptyTitle": "Engin mistök skráð",
+    "emptyDescription": "Engin undirbúnings- eða skilaboðamistök eru í varðveittri sögu þessarar lotu.",
+    "loadFailedTitle": "Ekki tókst að hlaða mistökasögu",
+    "loadFailedDescription": "Bilunarsagan er ekki tiltæk núna. Reyndu aftur.",
+    "exportJson": "Flytja út JSON",
+    "exportCsv": "Flytja út CSV",
+    "exportFailed": "Ekki tókst að útbúa greiningarskrána. Reyndu aftur.",
+    "diagnosticsNote": "Skráin listar keyrslur sem mistókust með lotuauðkennum og tímastimplum. Hengdu hana við þjónustubeiðni.",
+    "retentionNote": "Listinn sýnir nýjustu {{historyRunLimit}} keyrslurnar frá síðustu {{runWindowDays}} dögum. Greiningargögn eru geymd í {{diagnosticDays}} daga.",
+    "diagnosticStatus": {
+      "present": "Greiningarskrá hengd við",
+      "expired": "Greiningarskrá útrunnin",
+      "missing": "Engin greiningarskrá skráð"
+    }
   }
 }

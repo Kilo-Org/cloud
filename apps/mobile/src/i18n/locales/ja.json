@@ -5774,5 +5774,26 @@
     "jetbrainsSubtitle": "JetBrains IDE 用の Kilo Code プラグインをインストールします。",
     "cliSubtitle": "Kilo CLI をインストールします。",
     "allOptions": "すべてのインストールオプションを表示"
+  },
+  "sessionFailureHistory": {
+    "title": "失敗履歴",
+    "setupFailed": "環境の準備に失敗しました",
+    "messageFailed": "メッセージの処理に失敗しました",
+    "failedCount": "失敗した実行",
+    "completedCount": "完了した実行",
+    "emptyTitle": "失敗は記録されていません",
+    "emptyDescription": "このセッションの保持履歴には、セットアップまたはメッセージの失敗はありません。",
+    "loadFailedTitle": "失敗履歴を読み込めませんでした",
+    "loadFailedDescription": "現在、失敗履歴は利用できません。再試行してください。",
+    "exportJson": "JSONをエクスポート",
+    "exportCsv": "CSVをエクスポート",
+    "exportFailed": "診断ファイルを準備できませんでした。もう一度お試しください。",
+    "diagnosticsNote": "このファイルには、セッションIDとタイムスタンプを含む失敗した実行が一覧表示されます。サポートチケットに添付してください。",
+    "retentionNote": "このリストには、過去{{runWindowDays}}日間の最新{{historyRunLimit}}件の実行が表示されます。診断情報は{{diagnosticDays}}日間保存されます。",
+    "diagnosticStatus": {
+      "present": "診断情報添付済み",
+      "expired": "診断情報の期限切れ",
+      "missing": "診断情報は記録されていません"
+    }
   }
 }

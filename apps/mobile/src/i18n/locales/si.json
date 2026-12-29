@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE සඳහා Kilo Code ප්ලගිනය ස්ථාපනය කරන්න.",
     "cliSubtitle": "Kilo CLI ස්ථාපනය කරන්න.",
     "allOptions": "සියලුම ස්ථාපන විකල්ප බලන්න"
+  },
+  "sessionFailureHistory": {
+    "title": "අසාර්ථකත්ව ඉතිහාසය",
+    "setupFailed": "පරිසරය සකස් කිරීම අසාර්ථක විය",
+    "messageFailed": "පණිවිඩය අසාර්ථක විය",
+    "failedCount": "අසාර්ථක ධාවන",
+    "completedCount": "සම්පූර්ණ කළ ධාවන",
+    "emptyTitle": "අසාර්ථකත්වයන් වාර්තා වී නැත",
+    "emptyDescription": "රඳවා ඇති ඉතිහාසයේ මෙම සැසියේ සැකසුම් හෝ පණිවිඩ අසාර්ථකත්වයන් නැත.",
+    "loadFailedTitle": "අසාර්ථකත්ව ඉතිහාසය පූරණය කළ නොහැකි විය",
+    "loadFailedDescription": "අසාර්ථකත්ව ඉතිහාසය දැනට ලබා ගත නොහැක. නැවත උත්සාහ කරන්න.",
+    "exportJson": "JSON අපනයනය කරන්න",
+    "exportCsv": "CSV අපනයනය කරන්න",
+    "exportFailed": "දෝෂ විනිශ්චය ගොනුව සකස් කළ නොහැකි විය. නැවත උත්සාහ කරන්න.",
+    "diagnosticsNote": "ගොනුවේ සැසි හැඳුනුම්පත් සහ කාලමුද්රා සහිත අසාර්ථක ධාවන ලැයිස්තුගත කර ඇත. එය සහාය ටිකට්ටුවකට අමුණන්න.",
+    "retentionNote": "ලැයිස්තුවේ පසුගිය {{runWindowDays}} දින තුළ සිදු වූ නවතම ධාවන {{historyRunLimit}} පෙන්වයි. දෝෂ විනිශ්චය දත්ත {{diagnosticDays}} දිනක් සඳහා ගබඩා කර ඇත.",
+    "diagnosticStatus": {
+      "present": "දෝෂ විනිශ්චය අමුණා ඇත",
+      "expired": "දෝෂ විනිශ්චය කල් ඉකුත් විය",
+      "missing": "දෝෂ විනිශ්චයක් වාර්තා වී නැත"
+    }
   }
 }

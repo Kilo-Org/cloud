@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Sakinisha programu-jalizi ya Kilo Code kwa IDE za JetBrains.",
     "cliSubtitle": "Sakinisha Kilo CLI.",
     "allOptions": "Tazama chaguo zote za usakinishaji"
+  },
+  "sessionFailureHistory": {
+    "title": "Historia ya kushindwa",
+    "setupFailed": "Maandalizi ya mazingira yameshindwa",
+    "messageFailed": "Ujumbe umeshindwa",
+    "failedCount": "Mizunguko iliyoshindwa",
+    "completedCount": "Mizunguko iliyokamilika",
+    "emptyTitle": "Hakuna kushindwa kulikorekodiwa",
+    "emptyDescription": "Kipindi hiki hakina kushindwa kwa maandalizi au ujumbe katika historia iliyohifadhiwa.",
+    "loadFailedTitle": "Imeshindwa kupakia historia ya kushindwa",
+    "loadFailedDescription": "Historia ya kushindwa haipatikani kwa sasa. Jaribu tena.",
+    "exportJson": "Hamisha JSON",
+    "exportCsv": "Hamisha CSV",
+    "exportFailed": "Imeshindwa kuandaa faili ya uchunguzi. Jaribu tena.",
+    "diagnosticsNote": "Faili huorodhesha mizunguko iliyoshindwa pamoja na vitambulisho vya vipindi na alama za muda. Ambatanisha kwenye tiketi ya msaada.",
+    "retentionNote": "Orodha inaonyesha mizunguko {{historyRunLimit}} ya hivi karibuni katika siku {{runWindowDays}} zilizopita. Uchunguzi huhifadhiwa kwa siku {{diagnosticDays}}.",
+    "diagnosticStatus": {
+      "present": "Uchunguzi umeambatishwa",
+      "expired": "Uchunguzi umepitwa na wakati",
+      "missing": "Hakuna uchunguzi uliorekodiwa"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "sessionFailureHistory": {
+    "title": "Tõrgete ajalugu",
+    "setupFailed": "Keskkonna ettevalmistamine ebaõnnestus",
+    "messageFailed": "Sõnumi töötlemine ebaõnnestus",
+    "failedCount": "Ebaõnnestunud käivitused",
+    "completedCount": "Lõpetatud käivitused",
+    "emptyTitle": "Tõrkeid ei ole registreeritud",
+    "emptyDescription": "Sellel seansil ei ole säilitatud ajaloos seadistamise ega sõnumi tõrkeid.",
+    "loadFailedTitle": "Tõrgete ajalugu ei õnnestunud laadida",
+    "loadFailedDescription": "Tõrgete ajalugu pole praegu saadaval. Proovi uuesti.",
+    "exportJson": "Ekspordi JSON",
+    "exportCsv": "Ekspordi CSV",
+    "exportFailed": "Diagnostikafaili ei õnnestunud ette valmistada. Proovi uuesti.",
+    "diagnosticsNote": "Failis on loetletud ebaõnnestunud käivitused seansi ID-de ja ajatemplitega. Lisa see tugipiletile.",
+    "retentionNote": "Loend näitab viimase {{runWindowDays}} päeva jooksul viimast {{historyRunLimit}} käivitust. Diagnostika säilitatakse {{diagnosticDays}} päeva.",
+    "diagnosticStatus": {
+      "present": "Diagnostika lisatud",
+      "expired": "Diagnostika aegus",
+      "missing": "Diagnostikat ei ole registreeritud"
+    }
   }
 }

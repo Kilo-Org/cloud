@@ -5775,5 +5775,26 @@
     "jetbrainsSubtitle": "ติดตั้งปลั๊กอิน Kilo Code สำหรับ IDE ของ JetBrains",
     "cliSubtitle": "ติดตั้ง Kilo CLI",
     "allOptions": "ดูตัวเลือกการติดตั้งทั้งหมด"
+  },
+  "sessionFailureHistory": {
+    "title": "ประวัติการล้มเหลว",
+    "setupFailed": "การเตรียมสภาพแวดล้อมล้มเหลว",
+    "messageFailed": "การส่งข้อความล้มเหลว",
+    "failedCount": "การรันที่ล้มเหลว",
+    "completedCount": "การรันที่เสร็จสมบูรณ์",
+    "emptyTitle": "ไม่มีการบันทึกความล้มเหลว",
+    "emptyDescription": "เซสชันนี้ไม่มีความล้มเหลวในการตั้งค่าหรือข้อความในประวัติที่เก็บไว้",
+    "loadFailedTitle": "โหลดประวัติความล้มเหลวไม่ได้",
+    "loadFailedDescription": "ประวัติความล้มเหลวไม่พร้อมใช้งานในขณะนี้ โปรดลองอีกครั้ง",
+    "exportJson": "ส่งออก JSON",
+    "exportCsv": "ส่งออก CSV",
+    "exportFailed": "ไม่สามารถเตรียมไฟล์วินิจฉัยได้ ลองอีกครั้ง",
+    "diagnosticsNote": "ไฟล์นี้แสดงรายการการรันที่ล้มเหลวพร้อม ID เซสชันและเวลา แนบไฟล์นี้กับตั๋วการสนับสนุน",
+    "retentionNote": "รายการนี้แสดงการรันล่าสุด {{historyRunLimit}} รายการจาก {{runWindowDays}} วันล่าสุด ข้อมูลวินิจฉัยจะถูกเก็บไว้ {{diagnosticDays}} วัน",
+    "diagnosticStatus": {
+      "present": "แนบข้อมูลวินิจฉัยแล้ว",
+      "expired": "ข้อมูลวินิจฉัยหมดอายุ",
+      "missing": "ไม่มีการบันทึกข้อมูลวินิจฉัย"
+    }
   }
 }

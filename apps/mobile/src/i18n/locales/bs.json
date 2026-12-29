@@ -5959,5 +5959,26 @@
     "jetbrainsSubtitle": "Instalirajte Kilo Code dodatak za JetBrains IDE-ove.",
     "cliSubtitle": "Instalirajte Kilo CLI.",
     "allOptions": "Pogledajte sve opcije instalacije"
+  },
+  "sessionFailureHistory": {
+    "title": "Historija neuspjeha",
+    "setupFailed": "Priprema okruženja nije uspjela",
+    "messageFailed": "Poruka nije uspjela",
+    "failedCount": "Neuspjela izvršavanja",
+    "completedCount": "Završena izvršavanja",
+    "emptyTitle": "Nema zabilježenih neuspjeha",
+    "emptyDescription": "Ova sesija nema neuspjeha pripreme ni poruka u sačuvanoj historiji.",
+    "loadFailedTitle": "Nije moguće učitati historiju neuspjeha",
+    "loadFailedDescription": "Historija neuspjeha trenutno nije dostupna. Pokušajte ponovo.",
+    "exportJson": "Izvezi JSON",
+    "exportCsv": "Izvezi CSV",
+    "exportFailed": "Nije moguće pripremiti datoteku dijagnostike. Pokušajte ponovo.",
+    "diagnosticsNote": "Datoteka navodi neuspjela izvršavanja s ID-jevima sesija i vremenskim oznakama. Priložite je uz zahtjev za podršku.",
+    "retentionNote": "Lista prikazuje najnovija {{historyRunLimit}} izvršavanja iz posljednjih {{runWindowDays}} dana. Dijagnostika se čuva {{diagnosticDays}} dana.",
+    "diagnosticStatus": {
+      "present": "Dijagnostika priložena",
+      "expired": "Dijagnostika je istekla",
+      "missing": "Nema zabilježene dijagnostike"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE-এর জন্য Kilo Code প্লাগইন ইনস্টল করুন।",
     "cliSubtitle": "Kilo CLI ইনস্টল করুন।",
     "allOptions": "সব ইনস্টল অপশন দেখুন"
+  },
+  "sessionFailureHistory": {
+    "title": "ব্যর্থতার ইতিহাস",
+    "setupFailed": "পরিবেশ প্রস্তুতি ব্যর্থ হয়েছে",
+    "messageFailed": "বার্তাটি ব্যর্থ হয়েছে",
+    "failedCount": "ব্যর্থ রান",
+    "completedCount": "সম্পন্ন রান",
+    "emptyTitle": "কোনো ব্যর্থতা রেকর্ড করা হয়নি",
+    "emptyDescription": "সংরক্ষিত ইতিহাসে এই সেশনে কোনো সেটআপ বা বার্তা ব্যর্থতা নেই।",
+    "loadFailedTitle": "ব্যর্থতার ইতিহাস লোড করা যায়নি",
+    "loadFailedDescription": "ব্যর্থতার ইতিহাস এখন উপলব্ধ নয়। আবার চেষ্টা করুন।",
+    "exportJson": "JSON রপ্তানি করুন",
+    "exportCsv": "CSV রপ্তানি করুন",
+    "exportFailed": "ডায়াগনস্টিক ফাইল প্রস্তুত করা যায়নি। আবার চেষ্টা করুন।",
+    "diagnosticsNote": "ফাইলটিতে সেশন আইডি ও টাইমস্ট্যাম্পসহ ব্যর্থ রানগুলোর তালিকা রয়েছে। এটি সাপোর্ট টিকিটে সংযুক্ত করুন।",
+    "retentionNote": "তালিকাটিতে শেষ {{runWindowDays}} দিনের সর্বশেষ {{historyRunLimit}}টি রান দেখানো হয়েছে। ডায়াগনস্টিকস {{diagnosticDays}} দিনের জন্য সংরক্ষণ করা হয়।",
+    "diagnosticStatus": {
+      "present": "ডায়াগনস্টিক সংযুক্ত",
+      "expired": "ডায়াগনস্টিকের মেয়াদ শেষ",
+      "missing": "কোনো ডায়াগনস্টিক রেকর্ড করা হয়নি"
+    }
   }
 }

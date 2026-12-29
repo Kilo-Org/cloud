@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDEs ਲਈ Kilo Code ਪਲੱਗਇਨ ਇੰਸਟਾਲ ਕਰੋ।",
     "cliSubtitle": "Kilo CLI ਇੰਸਟਾਲ ਕਰੋ।",
     "allOptions": "ਸਾਰੇ ਇੰਸਟਾਲ ਵਿਕਲਪ ਵੇਖੋ"
+  },
+  "sessionFailureHistory": {
+    "title": "ਅਸਫਲਤਾ ਇਤਿਹਾਸ",
+    "setupFailed": "ਵਾਤਾਵਰਣ ਦੀ ਤਿਆਰੀ ਅਸਫਲ ਰਹੀ",
+    "messageFailed": "ਸੁਨੇਹਾ ਅਸਫਲ ਰਿਹਾ",
+    "failedCount": "ਅਸਫਲ ਰਨ",
+    "completedCount": "ਪੂਰੇ ਹੋਏ ਰਨ",
+    "emptyTitle": "ਕੋਈ ਅਸਫਲਤਾ ਦਰਜ ਨਹੀਂ",
+    "emptyDescription": "ਇਸ ਸੈਸ਼ਨ ਵਿੱਚ ਰੱਖੇ ਇਤਿਹਾਸ ਵਿੱਚ ਸੈੱਟਅੱਪ ਜਾਂ ਸੁਨੇਹਾ ਅਸਫਲਤਾਵਾਂ ਨਹੀਂ ਹਨ।",
+    "loadFailedTitle": "ਅਸਫਲਤਾ ਇਤਿਹਾਸ ਲੋਡ ਨਹੀਂ ਹੋ ਸਕਿਆ",
+    "loadFailedDescription": "ਅਸਫਲਤਾ ਦਾ ਇਤਿਹਾਸ ਹੁਣ ਉਪਲਬਧ ਨਹੀਂ ਹੈ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "exportJson": "JSON ਐਕਸਪੋਰਟ ਕਰੋ",
+    "exportCsv": "CSV ਐਕਸਪੋਰਟ ਕਰੋ",
+    "exportFailed": "ਡਾਇਗਨੋਸਟਿਕ ਫਾਈਲ ਤਿਆਰ ਨਹੀਂ ਹੋ ਸਕੀ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+    "diagnosticsNote": "ਫਾਈਲ ਵਿੱਚ ਸੈਸ਼ਨ ਆਈਡੀ ਅਤੇ ਟਾਈਮਸਟੈਂਪਾਂ ਸਮੇਤ ਅਸਫਲ ਰਨ ਦੀ ਸੂਚੀ ਹੈ। ਇਸਨੂੰ ਸਹਾਇਤਾ ਟਿਕਟ ਨਾਲ ਜੋੜੋ।",
+    "retentionNote": "ਸੂਚੀ ਪਿਛਲੇ {{runWindowDays}} ਦਿਨਾਂ ਵਿੱਚੋਂ ਨਵੇਂ {{historyRunLimit}} ਰਨ ਦਿਖਾਉਂਦੀ ਹੈ। ਡਾਇਗਨੋਸਟਿਕਸ {{diagnosticDays}} ਦਿਨਾਂ ਲਈ ਸੰਭਾਲੇ ਜਾਂਦੇ ਹਨ।",
+    "diagnosticStatus": {
+      "present": "ਡਾਇਗਨੋਸਟਿਕ ਜੁੜਿਆ ਹੈ",
+      "expired": "ਡਾਇਗਨੋਸਟਿਕ ਦੀ ਮਿਆਦ ਪੁੱਗ ਗਈ",
+      "missing": "ਕੋਈ ਡਾਇਗਨੋਸਟਿਕ ਦਰਜ ਨਹੀਂ"
+    }
   }
 }

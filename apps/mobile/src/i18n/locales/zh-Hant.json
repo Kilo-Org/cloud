@@ -5774,5 +5774,26 @@
     "jetbrainsSubtitle": "為 JetBrains IDE 安裝 Kilo Code 外掛。",
     "cliSubtitle": "安裝 Kilo CLI。",
     "allOptions": "查看所有安裝選項"
+  },
+  "sessionFailureHistory": {
+    "title": "失敗紀錄",
+    "setupFailed": "環境準備失敗",
+    "messageFailed": "訊息傳送失敗",
+    "failedCount": "失敗的執行",
+    "completedCount": "完成的執行",
+    "emptyTitle": "未記錄任何失敗",
+    "emptyDescription": "此工作階段在保留的紀錄中沒有設定或訊息失敗。",
+    "loadFailedTitle": "無法載入失敗紀錄",
+    "loadFailedDescription": "目前無法使用失敗記錄。請再試一次。",
+    "exportJson": "匯出 JSON",
+    "exportCsv": "匯出 CSV",
+    "exportFailed": "無法準備診斷檔案。請再試一次。",
+    "diagnosticsNote": "此檔案列出失敗的執行，包含工作階段 ID 與時間戳記。請將其附加至支援工單。",
+    "retentionNote": "此清單顯示過去 {{runWindowDays}} 天內最新的 {{historyRunLimit}} 次執行。診斷資料會保留 {{diagnosticDays}} 天。",
+    "diagnosticStatus": {
+      "present": "已附加診斷資料",
+      "expired": "診斷資料已過期",
+      "missing": "未記錄診斷資料"
+    }
   }
 }

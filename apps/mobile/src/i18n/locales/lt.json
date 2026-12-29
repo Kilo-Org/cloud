@@ -6055,5 +6055,26 @@
     "jetbrainsSubtitle": "Įdiekite Kilo Code papildinį JetBrains IDE.",
     "cliSubtitle": "Įdiekite Kilo CLI.",
     "allOptions": "Peržiūrėti visas diegimo parinktis"
+  },
+  "sessionFailureHistory": {
+    "title": "Nesėkmių istorija",
+    "setupFailed": "Aplinkos paruošimas nepavyko",
+    "messageFailed": "Nepavyko išsiųsti žinutės",
+    "failedCount": "Nepavykę paleidimai",
+    "completedCount": "Užbaigti paleidimai",
+    "emptyTitle": "Nesėkmių neužfiksuota",
+    "emptyDescription": "Šioje sesijoje išsaugotoje istorijoje nėra aplinkos paruošimo ar žinučių nesėkmių.",
+    "loadFailedTitle": "Nepavyko įkelti nesėkmių istorijos",
+    "loadFailedDescription": "Nepavykimų istorija šiuo metu nepasiekiama. Bandykite dar kartą.",
+    "exportJson": "Eksportuoti JSON",
+    "exportCsv": "Eksportuoti CSV",
+    "exportFailed": "Nepavyko paruošti diagnostikos failo. Bandykite dar kartą.",
+    "diagnosticsNote": "Faile pateikiami nepavykę paleidimai su sesijų ID ir laiko žymėmis. Pridėkite jį prie palaikymo užklausos.",
+    "retentionNote": "Sąraše rodomi naujausi {{historyRunLimit}} paleidimų įrašai iš paskutinių {{runWindowDays}} dienų. Diagnostika saugoma {{diagnosticDays}} dienas.",
+    "diagnosticStatus": {
+      "present": "Diagnostika pridėta",
+      "expired": "Diagnostikos galiojimas baigėsi",
+      "missing": "Nėra įrašytos diagnostikos"
+    }
   }
 }

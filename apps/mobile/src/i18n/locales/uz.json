@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE'lari uchun Kilo Code plaginini o'rnating.",
     "cliSubtitle": "Kilo CLI'ni o'rnating.",
     "allOptions": "Barcha o'rnatish variantlarini ko'rish"
+  },
+  "sessionFailureHistory": {
+    "title": "Muvaffaqiyatsizliklar tarixi",
+    "setupFailed": "Muhitni tayyorlash muvaffaqiyatsiz tugadi",
+    "messageFailed": "Xabar muvaffaqiyatsiz tugadi",
+    "failedCount": "Muvaffaqiyatsiz ishga tushirishlar",
+    "completedCount": "Tugallangan ishga tushirishlar",
+    "emptyTitle": "Hech qanday muvaffaqiyatsizlik qayd etilmagan",
+    "emptyDescription": "Ushbu sessiyada saqlanib qolgan tarixda sozlash yoki xabar bilan bog'liq muvaffaqiyatsizliklar yo'q.",
+    "loadFailedTitle": "Muvaffaqiyatsizliklar tarixini yuklab bo'lmadi",
+    "loadFailedDescription": "Muvaffaqiyatsizliklar tarixi hozir mavjud emas. Qayta urinib ko'ring.",
+    "exportJson": "JSON eksport qilish",
+    "exportCsv": "CSV eksport qilish",
+    "exportFailed": "Diagnostika faylini tayyorlab bo'lmadi. Qayta urinib ko'ring.",
+    "diagnosticsNote": "Faylda sessiya IDlari va vaqt belgilari bilan muvaffaqiyatsiz ishga tushirishlar ro'yxati keltirilgan. Uni qo'llab-quvvatlash chiptasiga ilova qiling.",
+    "retentionNote": "Ro'yxat oxirgi {{runWindowDays}} kundagi eng so'nggi {{historyRunLimit}} ta ishga tushirishni ko'rsatadi. Diagnostika {{diagnosticDays}} kun saqlanadi.",
+    "diagnosticStatus": {
+      "present": "Diagnostika ilova qilingan",
+      "expired": "Diagnostika muddati tugagan",
+      "missing": "Diagnostika qayd etilmagan"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Installera Kilo Code-plugin för JetBrains IDE:er.",
     "cliSubtitle": "Installera Kilo CLI.",
     "allOptions": "Visa alla installationsalternativ"
+  },
+  "sessionFailureHistory": {
+    "title": "Felhistorik",
+    "setupFailed": "Miljöförberedelse misslyckades",
+    "messageFailed": "Meddelandet misslyckades",
+    "failedCount": "Misslyckade körningar",
+    "completedCount": "Slutförda körningar",
+    "emptyTitle": "Inga fel registrerade",
+    "emptyDescription": "Den här sessionen har inga förberedelse- eller meddelandefel i den sparade historiken.",
+    "loadFailedTitle": "Det gick inte att läsa in felhistoriken",
+    "loadFailedDescription": "Felhistoriken är inte tillgänglig just nu. Försök igen.",
+    "exportJson": "Exportera JSON",
+    "exportCsv": "Exportera CSV",
+    "exportFailed": "Det gick inte att förbereda diagnostikfilen. Försök igen.",
+    "diagnosticsNote": "Filen listar misslyckade körningar med sessions-ID:n och tidsstämplar. Bifoga den till ett supportärende.",
+    "retentionNote": "Listan visar de senaste {{historyRunLimit}} körningarna från de senaste {{runWindowDays}} dagarna. Diagnostik sparas i {{diagnosticDays}} dagar.",
+    "diagnosticStatus": {
+      "present": "Diagnostik bifogad",
+      "expired": "Diagnostiken har gått ut",
+      "missing": "Ingen diagnostik registrerad"
+    }
   }
 }

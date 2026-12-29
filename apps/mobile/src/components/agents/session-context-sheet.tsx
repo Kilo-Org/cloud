@@ -64,6 +64,7 @@ import { copySessionId, copySessionLink } from './session-row-actions';
 import { sshSandboxPath } from '@/lib/ssh/routes';
 import { type SessionConnectionDisplay } from './session-connection-indicator-state';
 import { SessionTodoLinkRow } from '@/components/todos/session-todo-link';
+import { SessionFailureHistorySection } from './session-failure-history-section';
 import { SessionShareSection } from './session-share-section';
 
 type SessionContextSheetProps = {
@@ -474,6 +475,8 @@ export function SessionContextSheet({
           startFailed={cloudStatusType === 'error'}
           isReadOnly={isReadOnly}
         />
+
+        <SessionFailureHistorySection cloudAgentSessionId={cloudAgentSessionId} visible={visible} />
 
         {/* The row paints the combined total, so its gate is that total, not
             the model-only figure: a read-only session with no model cost can

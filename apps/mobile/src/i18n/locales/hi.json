@@ -5864,5 +5864,26 @@
     "jetbrainsSubtitle": "JetBrains IDE के लिए Kilo Code प्लगइन इंस्टॉल करें।",
     "cliSubtitle": "Kilo CLI इंस्टॉल करें।",
     "allOptions": "सभी इंस्टॉल विकल्प देखें"
+  },
+  "sessionFailureHistory": {
+    "title": "विफलता इतिहास",
+    "setupFailed": "पर्यावरण तैयारी विफल रही",
+    "messageFailed": "संदेश विफल रहा",
+    "failedCount": "विफल रन",
+    "completedCount": "पूर्ण रन",
+    "emptyTitle": "कोई विफलता दर्ज नहीं",
+    "emptyDescription": "इस सत्र के संग्रहीत इतिहास में कोई सेटअप या संदेश विफलता नहीं है।",
+    "loadFailedTitle": "विफलता इतिहास लोड नहीं हो सका",
+    "loadFailedDescription": "विफलता इतिहास अभी उपलब्ध नहीं है। फिर से प्रयास करें।",
+    "exportJson": "JSON निर्यात करें",
+    "exportCsv": "CSV निर्यात करें",
+    "exportFailed": "डायग्नोस्टिक्स फ़ाइल तैयार नहीं हो सकी। फिर से प्रयास करें।",
+    "diagnosticsNote": "फ़ाइल में सत्र ID और टाइमस्टैम्प के साथ विफल रन सूचीबद्ध हैं। इसे सहायता टिकट से संलग्न करें।",
+    "retentionNote": "सूची पिछले {{runWindowDays}} दिनों के नवीनतम {{historyRunLimit}} रन दिखाती है। डायग्नोस्टिक्स {{diagnosticDays}} दिनों तक संग्रहीत रहते हैं।",
+    "diagnosticStatus": {
+      "present": "डायग्नोस्टिक संलग्न है",
+      "expired": "डायग्नोस्टिक समाप्त हो गया",
+      "missing": "कोई डायग्नोस्टिक दर्ज नहीं"
+    }
   }
 }

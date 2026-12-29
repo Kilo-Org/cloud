@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Telepítse a Kilo Code plugint a JetBrains IDE-khez.",
     "cliSubtitle": "Telepítse a Kilo CLI-t.",
     "allOptions": "Összes telepítési lehetőség megtekintése"
+  },
+  "sessionFailureHistory": {
+    "title": "Hibaelőzmények",
+    "setupFailed": "A környezet előkészítése sikertelen",
+    "messageFailed": "Az üzenet sikertelen",
+    "failedCount": "Sikertelen futások",
+    "completedCount": "Befejezett futások",
+    "emptyTitle": "Nincsenek rögzített hibák",
+    "emptyDescription": "Ebben a munkamenetben nincs előkészítési vagy üzenethiba a megőrzött előzményekben.",
+    "loadFailedTitle": "Nem sikerült betölteni a hibaelőzményeket",
+    "loadFailedDescription": "A hibaelőzmények jelenleg nem érhetők el. Próbáld újra.",
+    "exportJson": "JSON exportálása",
+    "exportCsv": "CSV exportálása",
+    "exportFailed": "Nem sikerült elkészíteni a diagnosztikai fájlt. Próbálja újra.",
+    "diagnosticsNote": "A fájl a sikertelen futásokat munkamenet-azonosítókkal és időbélyegekkel együtt sorolja fel. Csatolja egy támogatási jegyhez.",
+    "retentionNote": "A lista az elmúlt {{runWindowDays}} nap legutóbbi {{historyRunLimit}} futását mutatja. A diagnosztikai adatok {{diagnosticDays}} napig tárolódnak.",
+    "diagnosticStatus": {
+      "present": "Diagnosztika csatolva",
+      "expired": "Diagnosztika lejárt",
+      "missing": "Nincs rögzített diagnosztika"
+    }
   }
 }

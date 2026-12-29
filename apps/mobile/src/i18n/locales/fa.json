@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "افزونه Kilo Code را برای IDEهای JetBrains نصب کنید.",
     "cliSubtitle": "Kilo CLI را نصب کنید.",
     "allOptions": "مشاهده همه گزینه‌های نصب"
+  },
+  "sessionFailureHistory": {
+    "title": "تاریخچه خطاها",
+    "setupFailed": "آماده‌سازی محیط ناموفق بود",
+    "messageFailed": "ارسال پیام ناموفق بود",
+    "failedCount": "اجراهای ناموفق",
+    "completedCount": "اجراهای تکمیل‌شده",
+    "emptyTitle": "هیچ خطایی ثبت نشده",
+    "emptyDescription": "این نشست در تاریخچه نگه‌داشته‌شده هیچ خطای آماده‌سازی یا پیامی ندارد.",
+    "loadFailedTitle": "بارگذاری تاریخچه خطاها ممکن نشد",
+    "loadFailedDescription": "تاریخچه خرابی‌ها در حال حاضر در دسترس نیست. دوباره تلاش کنید.",
+    "exportJson": "خروجی JSON",
+    "exportCsv": "خروجی CSV",
+    "exportFailed": "تهیه فایل تشخیصی ممکن نشد. دوباره تلاش کنید.",
+    "diagnosticsNote": "این فایل اجراهای ناموفق را همراه با شناسه‌های نشست و برچسب‌های زمانی فهرست می‌کند. آن را به یک تیکت پشتیبانی پیوست کنید.",
+    "retentionNote": "این فهرست جدیدترین {{historyRunLimit}} اجرا از {{runWindowDays}} روز گذشته را نشان می‌دهد. داده‌های تشخیصی به مدت {{diagnosticDays}} روز نگه داشته می‌شوند.",
+    "diagnosticStatus": {
+      "present": "دادهٔ تشخیصی پیوست شد",
+      "expired": "دادهٔ تشخیصی منقضی شد",
+      "missing": "هیچ دادهٔ تشخیصی ثبت نشده"
+    }
   }
 }

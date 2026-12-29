@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDEs کے لیے Kilo Code پلگ ان انسٹال کریں۔",
     "cliSubtitle": "Kilo CLI انسٹال کریں۔",
     "allOptions": "تمام انسٹال آپشنز دیکھیں"
+  },
+  "sessionFailureHistory": {
+    "title": "ناکامیوں کی تاریخ",
+    "setupFailed": "ماحول کی تیاری ناکام ہو گئی",
+    "messageFailed": "پیغام ناکام ہو گیا",
+    "failedCount": "ناکام رنز",
+    "completedCount": "مکمل رنز",
+    "emptyTitle": "کوئی ناکامی ریکارڈ نہیں",
+    "emptyDescription": "اس سیشن میں محفوظ تاریخ میں کوئی سیٹ اپ یا پیغام کی ناکامی نہیں ہے۔",
+    "loadFailedTitle": "ناکامیوں کی تاریخ لوڈ نہیں ہو سکی",
+    "loadFailedDescription": "ناکامیوں کی تاریخ ابھی دستیاب نہیں ہے۔ دوبارہ کوشش کریں۔",
+    "exportJson": "JSON ایکسپورٹ کریں",
+    "exportCsv": "CSV ایکسپورٹ کریں",
+    "exportFailed": "ڈائگناسٹکس فائل تیار نہیں ہو سکی۔ دوبارہ کوشش کریں۔",
+    "diagnosticsNote": "فائل میں سیشن آئی ڈیز اور ٹائم اسٹیمپس کے ساتھ ناکام رنز کی فہرست ہے۔ اسے سپورٹ ٹکٹ کے ساتھ منسلک کریں۔",
+    "retentionNote": "فہرست گزشتہ {{runWindowDays}} دنوں سے تازہ ترین {{historyRunLimit}} رنز دکھاتی ہے۔ ڈائگناسٹکس {{diagnosticDays}} دنوں کے لیے محفوظ کیے جاتے ہیں۔",
+    "diagnosticStatus": {
+      "present": "ڈائگناسٹک منسلک",
+      "expired": "ڈائگناسٹک کی میعاد ختم",
+      "missing": "کوئی ڈائگناسٹک ریکارڈ نہیں"
+    }
   }
 }

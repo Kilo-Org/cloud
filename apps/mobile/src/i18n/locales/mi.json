@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Tāuta te mono Kilo Code mō ngā IDE JetBrains.",
     "cliSubtitle": "Tāuta te Kilo CLI.",
     "allOptions": "Tirohia ngā kōwhiringa tāuta katoa"
+  },
+  "sessionFailureHistory": {
+    "title": "Hītori hapa",
+    "setupFailed": "I hapa te whakarite i te taiao",
+    "messageFailed": "I hapa te karere",
+    "failedCount": "Ngā whakahaere i hapa",
+    "completedCount": "Ngā whakahaere kua oti",
+    "emptyTitle": "Kāore he hapa kua rekotia",
+    "emptyDescription": "Kāore he hapa whakarite, he hapa karere rānei o tēnei wāhanga i roto i te hītori kua pupuritia.",
+    "loadFailedTitle": "Kāore i taea te uta i te hītori hapa",
+    "loadFailedDescription": "Kāore i te wātea te hītori rahunga i tēnei wā. Whakamātauria anō.",
+    "exportJson": "Kaweake JSON",
+    "exportCsv": "Kaweake CSV",
+    "exportFailed": "Kāore i taea te whakarite i te kōnae tātaritanga. Whakamātauria anō.",
+    "diagnosticsNote": "Ka whakarārangi te kōnae i ngā whakahaere i hapa me ngā ID wāhanga me ngā tohu wā. Tāpirihia ki tētahi tīkiti tautoko.",
+    "retentionNote": "Ka whakaatu te rārangi i ngā whakahaere hou {{historyRunLimit}} mai i ngā rā {{runWindowDays}} kua hipa. Ka tiakina ngā tātaritanga mō {{diagnosticDays}} rā.",
+    "diagnosticStatus": {
+      "present": "Kua tāpirihia te tātaritanga",
+      "expired": "Kua pau te tātaritanga",
+      "missing": "Kāore he tātaritanga kua rekotia"
+    }
   }
 }

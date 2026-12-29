@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Cài đặt plugin Kilo Code cho các IDE JetBrains.",
     "cliSubtitle": "Cài đặt Kilo CLI.",
     "allOptions": "Xem tất cả tùy chọn cài đặt"
+  },
+  "sessionFailureHistory": {
+    "title": "Lịch sử lỗi",
+    "setupFailed": "Chuẩn bị môi trường thất bại",
+    "messageFailed": "Tin nhắn thất bại",
+    "failedCount": "Số lần chạy thất bại",
+    "completedCount": "Số lần chạy hoàn tất",
+    "emptyTitle": "Không có lỗi nào được ghi nhận",
+    "emptyDescription": "Phiên này không có lỗi chuẩn bị hoặc lỗi tin nhắn trong lịch sử được lưu giữ.",
+    "loadFailedTitle": "Không thể tải lịch sử lỗi",
+    "loadFailedDescription": "Lịch sử lỗi hiện không khả dụng. Hãy thử lại.",
+    "exportJson": "Xuất JSON",
+    "exportCsv": "Xuất CSV",
+    "exportFailed": "Không thể chuẩn bị tệp chẩn đoán. Hãy thử lại.",
+    "diagnosticsNote": "Tệp liệt kê các lần chạy thất bại kèm ID phiên và dấu thời gian. Hãy đính kèm tệp vào phiếu hỗ trợ.",
+    "retentionNote": "Danh sách hiển thị {{historyRunLimit}} lần chạy mới nhất trong {{runWindowDays}} ngày qua. Dữ liệu chẩn đoán được lưu trong {{diagnosticDays}} ngày.",
+    "diagnosticStatus": {
+      "present": "Đã đính kèm chẩn đoán",
+      "expired": "Chẩn đoán đã hết hạn",
+      "missing": "Không có chẩn đoán nào được ghi nhận"
+    }
   }
 }

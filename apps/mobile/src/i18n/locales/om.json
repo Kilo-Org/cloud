@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "sessionFailureHistory": {
+    "title": "Seenaa kufaatii",
+    "setupFailed": "Qophiin naannoo hin milkoofne",
+    "messageFailed": "Ergaan hin milkoofne",
+    "failedCount": "Hojiiwwan kufan",
+    "completedCount": "Hojiiwwan xumuraman",
+    "emptyTitle": "Kufaatii galmeeffame hin jiru",
+    "emptyDescription": "Seeshinii kana keessatti seenaa kuufame keessaa kufaatii qophii yookaan ergaa hin jiru.",
+    "loadFailedTitle": "Seenaa kufaatii fe'uu hin dandeenye",
+    "loadFailedDescription": "Seenaan raggaa amma yeroo kana hin jiru. Irra deebi'ii yaali.",
+    "exportJson": "JSON gadhiisi",
+    "exportCsv": "CSV gadhiisi",
+    "exportFailed": "Faayilii qorannoo qopheessuu hin dandeenye. Ammas yaali.",
+    "diagnosticsNote": "Faayiliin kun hojiiwwan kufan ID seeshinii fi mallattoo yeroo waliin tarreessa. Tikkaa deeggarsaatti itti maxxansi.",
+    "retentionNote": "Tarreen kun hojiiwwan haaraa {{historyRunLimit}} guyyoota {{runWindowDays}} darban keessaa agarsiisa. Qorannoon guyyaa {{diagnosticDays}}f kuufama.",
+    "diagnosticStatus": {
+      "present": "Qorannoon itti maxxanfame",
+      "expired": "Qorannoon yeroo isaa darbe",
+      "missing": "Qorannoon galmeeffame hin jiru"
+    }
   }
 }

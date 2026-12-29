@@ -6247,5 +6247,26 @@
     "jetbrainsSubtitle": "ثبّت إضافة Kilo Code لبيئات تطوير JetBrains.",
     "cliSubtitle": "ثبّت Kilo CLI.",
     "allOptions": "عرض جميع خيارات التثبيت"
+  },
+  "sessionFailureHistory": {
+    "title": "سجل الإخفاقات",
+    "setupFailed": "فشل إعداد البيئة",
+    "messageFailed": "فشلت الرسالة",
+    "failedCount": "التشغيلات الفاشلة",
+    "completedCount": "التشغيلات المكتملة",
+    "emptyTitle": "لا توجد إخفاقات مسجلة",
+    "emptyDescription": "لا تحتوي هذه الجلسة على إخفاقات في الإعداد أو الرسائل ضمن السجل المحتفظ به.",
+    "loadFailedTitle": "تعذّر تحميل سجل الإخفاقات",
+    "loadFailedDescription": "سجل الأعطال غير متاح الآن. حاول مرة أخرى.",
+    "exportJson": "تصدير JSON",
+    "exportCsv": "تصدير CSV",
+    "exportFailed": "تعذّر تجهيز ملف التشخيص. حاول مرة أخرى.",
+    "diagnosticsNote": "يسرد الملف التشغيلات الفاشلة مع معرّفات الجلسات والأختام الزمنية. أرفقه بتذكرة الدعم.",
+    "retentionNote": "تعرض القائمة أحدث {{historyRunLimit}} من التشغيلات خلال آخر {{runWindowDays}} يومًا. يتم تخزين التشخيصات لمدة {{diagnosticDays}} يومًا.",
+    "diagnosticStatus": {
+      "present": "تم إرفاق التشخيص",
+      "expired": "انتهت صلاحية التشخيص",
+      "missing": "لم يُسجَّل تشخيص"
+    }
   }
 }

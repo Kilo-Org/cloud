@@ -5781,5 +5781,26 @@
     "jetbrainsSubtitle": "Fi àfikún Kilo Code sórí ẹ̀rọ fún àwọn IDE JetBrains.",
     "cliSubtitle": "Fi Kilo CLI sórí ẹ̀rọ.",
     "allOptions": "Wo gbogbo àwọn àṣàyàn fifi sórí ẹ̀rọ"
+  },
+  "sessionFailureHistory": {
+    "title": "Ìtàn ìkùnà",
+    "setupFailed": "Ìmúrasílẹ̀ àyíká kùnà",
+    "messageFailed": "Ọ̀rọ̀ náà kùnà",
+    "failedCount": "Àwọn ìṣiṣẹ́ tó kùnà",
+    "completedCount": "Àwọn ìṣiṣẹ́ tó parí",
+    "emptyTitle": "A kò gbasilẹ̀ ìkùnà kankan",
+    "emptyDescription": "Ìpàdé yìí kò ní àwọn ìkùnà ìmúrasílẹ̀ tàbí ọ̀rọ̀ kankan nínú ìtàn tí a tọ́jú.",
+    "loadFailedTitle": "A kò lè gbé ìtàn ìkùnà wọlé",
+    "loadFailedDescription": "Ìtàn àìṣeyọrí kò sí lọ́wọ́lọ́wọ́ báyìí. Tún gbìyànjú.",
+    "exportJson": "Kó JSON jáde",
+    "exportCsv": "Kó CSV jáde",
+    "exportFailed": "A kò lè mú fáìlì ìwádìí ṣetán. Gbìyànjú lẹ́ẹ̀kan sí i.",
+    "diagnosticsNote": "Fáìlì náà ṣe àtòjọ́ àwọn ìṣiṣẹ́ tó kùnà pẹ̀lú àmì ìpàdé àti àkókò. So ó mọ́ tikẹ́ẹ̀tì ìtìlẹ́yìn.",
+    "retentionNote": "Àtòjọ́ náà fi àwọn ìṣiṣẹ́ {{historyRunLimit}} tuntun hàn láti àwọn ọjọ́ {{runWindowDays}} tó kọjá. A tọ́jú àwọn ìwádìí fún ọjọ́ {{diagnosticDays}}.",
+    "diagnosticStatus": {
+      "present": "Ìwádìí so mọ́",
+      "expired": "Ìwádìí ti kọjá",
+      "missing": "A kò gbasilẹ̀ ìwádìí kankan"
+    }
   }
 }

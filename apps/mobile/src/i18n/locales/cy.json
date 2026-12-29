@@ -6247,5 +6247,26 @@
     "jetbrainsSubtitle": "Gosodwch ategyn Kilo Code ar gyfer IDEs JetBrains.",
     "cliSubtitle": "Gosodwch y CLI Kilo.",
     "allOptions": "Gweld yr holl opsiynau gosod"
+  },
+  "sessionFailureHistory": {
+    "title": "Hanes methiannau",
+    "setupFailed": "Methodd paratoi'r amgylchedd",
+    "messageFailed": "Methodd y neges",
+    "failedCount": "Rhediadau wedi methu",
+    "completedCount": "Rhediadau wedi'u cwblhau",
+    "emptyTitle": "Dim methiannau wedi'u cofnodi",
+    "emptyDescription": "Nid oes gan y sesiwn hon unrhyw fethiannau paratoi na methiannau negeseuon yn y hanes a gedwir.",
+    "loadFailedTitle": "Methu llwytho hanes methiannau",
+    "loadFailedDescription": "Nid yw'r hanes methiant ar gael ar hyn o bryd. Rhowch gynnig arall arni.",
+    "exportJson": "Allforio JSON",
+    "exportCsv": "Allforio CSV",
+    "exportFailed": "Methu paratoi'r ffeil ddiagnostig. Rhowch gynnig arall.",
+    "diagnosticsNote": "Mae'r ffeil yn rhestru rhediadau a fethodd gyda IDau sesiwn a stampiau amser. Atodwch hi at docyn cymorth.",
+    "retentionNote": "Mae'r rhestr yn dangos y {{historyRunLimit}} rhediad diweddaraf o'r {{runWindowDays}} diwrnod diwethaf. Cedwir diagnosteg am {{diagnosticDays}} diwrnod.",
+    "diagnosticStatus": {
+      "present": "Diagnostig wedi'i atodi",
+      "expired": "Diagnostig wedi dod i ben",
+      "missing": "Dim diagnostig wedi'i gofnodi"
+    }
   }
 }

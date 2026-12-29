@@ -5773,5 +5773,26 @@
     "jetbrainsSubtitle": "为 JetBrains IDE 安装 Kilo Code 插件。",
     "cliSubtitle": "安装 Kilo CLI。",
     "allOptions": "查看所有安装选项"
+  },
+  "sessionFailureHistory": {
+    "title": "失败历史",
+    "setupFailed": "环境准备失败",
+    "messageFailed": "消息发送失败",
+    "failedCount": "失败的运行",
+    "completedCount": "已完成的运行",
+    "emptyTitle": "未记录失败",
+    "emptyDescription": "此会话在保留的历史记录中没有环境准备或消息发送失败。",
+    "loadFailedTitle": "无法加载失败历史",
+    "loadFailedDescription": "失败历史记录目前不可用。请重试。",
+    "exportJson": "导出 JSON",
+    "exportCsv": "导出 CSV",
+    "exportFailed": "无法准备诊断文件。请重试。",
+    "diagnosticsNote": "该文件列出了失败运行及其会话 ID 和时间戳。请将其附加到支持工单。",
+    "retentionNote": "该列表显示最近 {{runWindowDays}} 天内的最新 {{historyRunLimit}} 次运行。诊断信息存储 {{diagnosticDays}} 天。",
+    "diagnosticStatus": {
+      "present": "已附加诊断信息",
+      "expired": "诊断信息已过期",
+      "missing": "未记录诊断信息"
+    }
   }
 }

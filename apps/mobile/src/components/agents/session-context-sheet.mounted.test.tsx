@@ -33,15 +33,27 @@ const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({ router: { push: routerPush } }));
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { sandbox?: boolean }) => ({
-    data: options.sandbox ? undefined : { instances: holder.instances },
-    isPending: holder.isPending,
-  }),
+  useQuery: (options: { sandbox?: boolean; failureHistory?: boolean }) =>
+    options.failureHistory
+      ? {
+          data: undefined,
+          isPending: true,
+          isError: false,
+          refetch: () => Promise.resolve(),
+        }
+      : {
+          data: options.sandbox ? undefined : { instances: holder.instances },
+          isPending: holder.isPending,
+        },
   useQueryClient: () => ({ invalidateQueries: () => Promise.resolve() }),
   useMutation: () => ({ mutate: () => undefined, isPending: false }),
 }));
 vi.mock('@/lib/trpc', () => {
   const sandboxOptions = { queryOptions: () => ({ sandbox: true }), queryKey: () => [] };
+  const failureOptions = {
+    queryOptions: () => ({ failureHistory: true }),
+    queryKey: () => ['failureHistory'],
+  };
   const namespace = {
     getSandboxStatus: sandboxOptions,
     getWorkspaceSnapshotRecovery: sandboxOptions,
@@ -56,6 +68,10 @@ vi.mock('@/lib/trpc', () => {
         unshare: { mutationOptions: () => ({}) },
       },
       cloudAgentNext: namespace,
+      cloudAgentNextFailures: {
+        getSessionFailureHistory: failureOptions,
+        exportSessionDiagnostics: failureOptions,
+      },
       organizations: { cloudAgentNext: namespace },
     }),
   };
@@ -125,6 +141,8 @@ vi.mock('@/components/ui/text', async () => {
   return { Text: 'Text', TextClassContext: React.createContext<string | undefined>(undefined) };
 });
 vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
+  AlertTriangle: 'AlertTriangle',
   Bot: 'Bot',
   ChevronDown: 'ChevronDown',
   ChevronUp: 'ChevronUp',
@@ -132,6 +150,17 @@ vi.mock('@/components/ui/icons', () => ({
   FileDiff: 'FileDiff',
   History: 'History',
 }));
+vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
+vi.mock('@/components/empty-state', () => ({
+  EmptyState: 'EmptyState',
+  StateAction: 'StateAction',
+}));
+vi.mock('expo-file-system', () => ({ File: vi.fn(), Paths: { cache: 'file:///cache' } }));
+vi.mock('@/lib/share-remote-file', () => ({
+  shareLocalFile: vi.fn(),
+  getSafeCacheFilename: ({ filename }: { filename: string }) => filename,
+}));
+vi.mock('@/lib/temp-file-registry', () => ({ registerTempFile: vi.fn() }));
 vi.mock('@/components/ui/directional-icons', () => ({ DirectionalChevronRight: 'ChevronRight' }));
 vi.mock('@/components/agents/context-usage-ring', () => ({
   ContextUsageRing: 'ContextUsageRing',

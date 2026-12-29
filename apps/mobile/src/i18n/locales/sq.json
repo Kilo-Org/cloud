@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "Instalo shtojcën Kilo Code për IDE-të e JetBrains.",
     "cliSubtitle": "Instalo Kilo CLI.",
     "allOptions": "Shiko të gjitha opsionet e instalimit"
+  },
+  "sessionFailureHistory": {
+    "title": "Historiku i dështimeve",
+    "setupFailed": "Përgatitja e mjedisit dështoi",
+    "messageFailed": "Mesazhi dështoi",
+    "failedCount": "Ekzekutimet e dështuara",
+    "completedCount": "Ekzekutimet e përfunduara",
+    "emptyTitle": "Nuk ka dështime të regjistruara",
+    "emptyDescription": "Ky sesion nuk ka dështime përgatitjeje ose mesazhi në historikun e ruajtur.",
+    "loadFailedTitle": "Nuk u ngarkua historiku i dështimeve",
+    "loadFailedDescription": "Historiku i dështimeve është i padisponueshëm aktualisht. Provo përsëri.",
+    "exportJson": "Eksporto JSON",
+    "exportCsv": "Eksporto CSV",
+    "exportFailed": "Nuk u përgatit skedari i diagnostikimit. Riprovoni.",
+    "diagnosticsNote": "Skedari liston ekzekutimet e dështuara me ID-të e sesionit dhe vulat kohore. Bashkëngjitni skedarin në një tiketë mbështetjeje.",
+    "retentionNote": "Lista shfaq {{historyRunLimit}} ekzekutimet më të fundit nga {{runWindowDays}} ditët e fundit. Diagnostikimet ruhen për {{diagnosticDays}} ditë.",
+    "diagnosticStatus": {
+      "present": "Diagnostika e bashkëngjitur",
+      "expired": "Diagnostika ka skaduar",
+      "missing": "Nuk ka diagnostikë të regjistruar"
+    }
   }
 }

@@ -5863,5 +5863,26 @@
     "jetbrainsSubtitle": "JetBrains IDE માટે Kilo Code પ્લગઇન ઇન્સ્ટોલ કરો.",
     "cliSubtitle": "Kilo CLI ઇન્સ્ટોલ કરો.",
     "allOptions": "બધા ઇન્સ્ટોલ વિકલ્પો જુઓ"
+  },
+  "sessionFailureHistory": {
+    "title": "નિષ્ફળતાનો ઇતિહાસ",
+    "setupFailed": "પર્યાવરણની તૈયારી નિષ્ફળ",
+    "messageFailed": "સંદેશ નિષ્ફળ ગયો",
+    "failedCount": "નિષ્ફળ રન",
+    "completedCount": "પૂર્ણ થયેલ રન",
+    "emptyTitle": "કોઈ નિષ્ફળતા નોંધાઈ નથી",
+    "emptyDescription": "આ સેશનમાં સાચવેલા ઇતિહાસમાં કોઈ સેટઅપ કે સંદેશ નિષ્ફળતા નથી.",
+    "loadFailedTitle": "નિષ્ફળતાનો ઇતિહાસ લોડ થઈ શક્યો નથી",
+    "loadFailedDescription": "નિષ્ફળતાનો ઇતિહાસ હાલમાં ઉપલબ્ધ નથી. ફરી પ્રયાસ કરો.",
+    "exportJson": "JSON એક્સપોર્ટ કરો",
+    "exportCsv": "CSV એક્સપોર્ટ કરો",
+    "exportFailed": "ડાયગ્નોસ્ટિક ફાઇલ તૈયાર થઈ શકી નથી. ફરી પ્રયાસ કરો.",
+    "diagnosticsNote": "ફાઇલમાં સેશન IDs અને ટાઇમસ્ટેમ્પ સાથે નિષ્ફળ રનની યાદી છે. તેને સપોર્ટ ટિકિટમાં જોડો.",
+    "retentionNote": "યાદી છેલ્લા {{runWindowDays}} દિવસમાંથી નવીનતમ {{historyRunLimit}} રન દર્શાવે છે. ડાયગ્નોસ્ટિક {{diagnosticDays}} દિવસ સુધી સંગ્રહિત થાય છે.",
+    "diagnosticStatus": {
+      "present": "ડાયગ્નોસ્ટિક જોડાયેલ છે",
+      "expired": "ડાયગ્નોસ્ટિકની સમયમર્યાદા પૂરી થઈ",
+      "missing": "કોઈ ડાયગ્નોસ્ટિક નોંધાયેલ નથી"
+    }
   }
 }

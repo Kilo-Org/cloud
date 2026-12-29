@@ -5777,5 +5777,26 @@
     "jetbrainsSubtitle": "Pasang plugin Kilo Code untuk IDE JetBrains.",
     "cliSubtitle": "Pasang Kilo CLI.",
     "allOptions": "Lihat semua opsi pemasangan"
+  },
+  "sessionFailureHistory": {
+    "title": "Riwayat kegagalan",
+    "setupFailed": "Persiapan lingkungan gagal",
+    "messageFailed": "Pesan gagal",
+    "failedCount": "Proses gagal",
+    "completedCount": "Proses selesai",
+    "emptyTitle": "Belum ada kegagalan tercatat",
+    "emptyDescription": "Sesi ini tidak memiliki kegagalan persiapan atau pesan dalam riwayat yang disimpan.",
+    "loadFailedTitle": "Tidak dapat memuat riwayat kegagalan",
+    "loadFailedDescription": "Riwayat kegagalan tidak tersedia saat ini. Coba lagi.",
+    "exportJson": "Ekspor JSON",
+    "exportCsv": "Ekspor CSV",
+    "exportFailed": "Tidak dapat menyiapkan file diagnostik. Coba lagi.",
+    "diagnosticsNote": "File ini mencantumkan proses yang gagal dengan ID sesi dan stempel waktu. Lampirkan ke tiket dukungan.",
+    "retentionNote": "Daftar ini menampilkan {{historyRunLimit}} proses terbaru dari {{runWindowDays}} hari terakhir. Diagnostik disimpan selama {{diagnosticDays}} hari.",
+    "diagnosticStatus": {
+      "present": "Diagnostik terlampir",
+      "expired": "Diagnostik kedaluwarsa",
+      "missing": "Tidak ada diagnostik tercatat"
+    }
   }
 }

@@ -180,6 +180,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'cloudAgentNext.getWorktreeChanges': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.getWorktreeFile': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudAgentNext.listPreviewServices': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNextFailures.exportSessionDiagnostics': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+  'cloudAgentNextFailures.getSessionFailureHistory': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildLogs': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildStatus': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
   'cloudEnvironments.buildStatuses': KILO_API_UTS_SCOPES.cloudAgentSessionsRead,

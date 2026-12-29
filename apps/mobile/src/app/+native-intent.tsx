@@ -459,6 +459,13 @@ export function redirectSystemPath({
     if (triggerSkipIfRunningFixture) {
       return `/(auth)/trigger-skip-if-running-fixture?state=${triggerSkipIfRunningFixture[1]}`;
     }
+    // Dev-only session failure history states
+    // (`kiloapp:///dev/session-failure-history-fixture/<loading|empty|error|happy>`).
+    const sessionFailureHistoryFixture =
+      /(?:^|\/)dev\/session-failure-history-fixture\/(loading|empty|error|happy)\/?$/.exec(path);
+    if (sessionFailureHistoryFixture) {
+      return `/(auth)/session-failure-history-fixture?state=${sessionFailureHistoryFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>`,

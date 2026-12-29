@@ -94,7 +94,7 @@ function propsOf(
 
 type RecordedProps = Record<string, unknown>;
 type ComponentFn = (props: RecordedProps) => unknown;
-type HookSlot = { kind: 'state' | 'memo'; deps?: readonly unknown[]; value: unknown };
+type HookSlot = { kind: 'state' | 'memo' | 'effect'; deps?: readonly unknown[]; value?: unknown };
 type Instance = {
   fn: ComponentFn;
   props: RecordedProps;
@@ -105,6 +105,7 @@ type HookDispatcher = {
   useState: (initial: unknown) => [unknown, (update: unknown) => void];
   useMemo: (factory: () => unknown, deps?: readonly unknown[]) => unknown;
   useCallback: (callback: unknown, deps?: readonly unknown[]) => unknown;
+  useEffect: (effect: () => void, deps?: readonly unknown[]) => void;
 };
 type ReactInternals = { H: HookDispatcher | null };
 type MemoLike = {
@@ -160,6 +161,7 @@ function createHarness() {
   function invoke(instance: Instance, props: RecordedProps) {
     let index = 0;
     const hooks = instance.hooks;
+    const pendingEffects: Array<() => void> = [];
     const dispatcher: HookDispatcher = {
       useState(initial) {
         const slotIndex = index++;
@@ -197,16 +199,27 @@ function createHarness() {
         }
         return slot.value;
       },
+      useEffect(effect, deps) {
+        const slotIndex = index++;
+        const slot = hooks[slotIndex];
+        if (!slot || slot.kind !== 'effect' || !depsEqual(slot.deps, deps)) {
+          hooks[slotIndex] = { kind: 'effect', deps };
+          pendingEffects.push(effect);
+        }
+      },
     };
     const previous = internals.H;
     internals.H = dispatcher;
+    let output: unknown;
     try {
       if (instance.fn.name === 'ModelRow') counts.rowRenders += 1;
       if (instance.fn.name === 'ModelRowsList') counts.listRenders += 1;
-      return instance.fn(props);
+      output = instance.fn(props);
     } finally {
       internals.H = previous;
     }
+    for (const effect of pendingEffects) effect();
+    return output;
   }
 
   function childPath(parent: string, child: unknown, index: number) {
@@ -597,6 +610,12 @@ describe('ModelList pagination', () => {
     expect(harness.findByLabel('Edit model-10')).toBeDefined();
     expect(harness.hasLabel('Next page')).toBe(false);
     expect(harness.hasLabel('Previous page')).toBe(false);
+
+    harness.render(propsOf(form));
+    expect(harness.findByLabel('Edit model-1')).toBeDefined();
+    expect(harness.findByLabel('Edit model-25')).toBeDefined();
+    expect(harness.hasLabel('Edit model-51')).toBe(false);
+    expect(harness.findByLabel('Previous page').disabled).toBe(true);
   });
 
   test('normalizes the search query once per search value change', () => {

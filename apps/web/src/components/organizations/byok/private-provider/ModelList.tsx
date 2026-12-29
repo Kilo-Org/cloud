@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Download, Library, Pencil, Plus, Trash2 } from 'lucide-react';
 import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
 import { Badge } from '@/components/ui/badge';
@@ -256,6 +256,9 @@ export function ModelList({
     [visible, pageStart]
   );
   const full = rows.length >= BYOK_PRIVATE_PROVIDER_MAX_MODELS;
+  useEffect(() => {
+    if (activePage !== page) setPage(activePage);
+  }, [activePage, page]);
 
   return (
     <section className="space-y-3" aria-labelledby="private-models-heading">

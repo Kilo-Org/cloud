@@ -10,11 +10,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import {
+  compute,
   config,
   makeConfig,
   motion,
   orgBoundary,
   orgBoundaryCalls,
+  overviewRowsCalls,
   queryError,
   readiness,
   renderScreen,
@@ -70,6 +72,41 @@ describe('BitbucketOverview config body', () => {
     await renderScreen();
 
     expect(queryError.variants).toEqual(['offline']);
+  });
+});
+
+describe('BitbucketOverview compute row', () => {
+  function computeInput() {
+    const call = overviewRowsCalls.at(-1) as { compute?: { subtitle: string } } | undefined;
+    return call?.compute;
+  }
+
+  it('passes the compute subtitle when a review-ready BYOC offer exists', async () => {
+    compute.capabilities = {
+      enabled: true,
+      options: [
+        {
+          allocation: {
+            provider: { id: 'aws-ec2', account: 'byoc' },
+            instanceType: 'm7i.large',
+          },
+        },
+      ],
+    };
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    await renderScreen();
+
+    expect(computeInput()?.subtitle).toBe('AWS EC2 · 2 vCPU · 8 GiB');
+  });
+
+  it('passes no compute row when offers fail and nothing is saved', async () => {
+    compute.isError = true;
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    await renderScreen();
+
+    expect(computeInput()).toBeUndefined();
   });
 });
 

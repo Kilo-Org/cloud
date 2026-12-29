@@ -71,6 +71,22 @@ const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
 const councilEntry = vi.hoisted(() => ({ available: false }));
+const computeOffers = vi.hoisted(() => ({
+  capabilities: undefined as
+    | {
+        enabled: boolean;
+        options: {
+          allocation: {
+            provider: { id: string; account: string };
+            instanceType: string;
+          };
+          unavailableReason?: string;
+          repositoryUnavailableReason?: string;
+        }[];
+      }
+    | undefined,
+  isError: false,
+}));
 
 /** Every row the screen handed the row primitive, in render order. */
 const configureRows = vi.hoisted(
@@ -199,6 +215,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitMerge: 'GitMerge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
   Users: 'Users',
 }));
@@ -220,6 +237,7 @@ vi.mock('@/components/tab-screen', () => ({
   },
 }));
 vi.mock('@/lib/code-reviewer-config', () => ({
+  isPersonal: (scope: string) => scope === 'personal',
   PLATFORM_CAPABILITIES: {
     github: { label: 'GitHub', reviewMd: true, council: true },
     gitlab: { label: 'GitLab', reviewMd: true, council: true },
@@ -234,6 +252,17 @@ vi.mock('@/lib/hooks/use-reviewer-council', () => ({
   // own suite covers that pair, so this one asks what the screen does with the
   // answer, keeping the personal refusal the hook really applies.
   useCouncilEntryAvailable: (scope: string) => councilEntry.available && scope !== 'personal',
+}));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerCompute: () => ({
+    capabilities: computeOffers.capabilities,
+    data: computeOffers.capabilities,
+    isError: computeOffers.isError,
+    isFetching: false,
+    isLoading: false,
+    fetchStatus: 'idle',
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   classifyProviderState: () => provider,
@@ -297,6 +326,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     disableReviewMd: false,
     skipBotPullRequests: false,
     autoResolveFixedThreads: false,
+    sandboxAllocation: null,
     actionRequired: null,
     ...over,
   };
@@ -422,6 +452,8 @@ beforeEach(() => {
   openExternal.mockClear();
   openPicker.mockClear();
   councilEntry.available = false;
+  computeOffers.capabilities = undefined;
+  computeOffers.isError = false;
   configureRows.length = 0;
   preferenceRows.length = 0;
 });
@@ -1242,6 +1274,89 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen compute entry', () => {
+  const AWS_4G = {
+    allocation: {
+      provider: { id: 'aws-ec2', account: 'byoc' },
+      instanceType: 'c7i.large',
+    },
+  };
+  const CONTAINERS_3 = {
+    allocation: {
+      provider: { id: 'cloudflare-containers', account: 'kilo' },
+      instanceType: 'standard-3',
+    },
+  };
+  function computeRow() {
+    return configureRows.find(row => row.title === i18n.t('cloudAgent.compute.title'));
+  }
+
+  it('offers the compute row on an organization with a review-ready BYOC offer', async () => {
+    computeOffers.capabilities = { enabled: true, options: [AWS_4G] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'github');
+    const row = computeRow();
+
+    expect(row?.subtitle).toBe(i18n.t('organization.auditLog.detail.dataCollection.followSetting'));
+    act(() => {
+      row?.onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith('/(app)/code-reviewer/org-1/github/compute');
+    renderer.unmount();
+  });
+
+  it('shows Kilo default for an organization with no saved allocation', async () => {
+    computeOffers.capabilities = { enabled: true, options: [AWS_4G] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(computeRow()?.subtitle).toBe('Kilo default');
+    renderer.unmount();
+  });
+
+  it('omits the compute row on the personal scope even when offers exist', async () => {
+    computeOffers.capabilities = { enabled: true, options: [AWS_4G] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('personal', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('omits the compute row when only Kilo-hosted containers are offered', async () => {
+    computeOffers.capabilities = { enabled: true, options: [CONTAINERS_3] };
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('omits the compute row when offers fail and nothing is saved', async () => {
+    computeOffers.isError = true;
+    config.data = makeConfig({ sandboxAllocation: null });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()).toBeUndefined();
+    renderer.unmount();
+  });
+
+  it('keeps a saved allocation row even when offers fail', async () => {
+    computeOffers.isError = true;
+    config.data = makeConfig({ sandboxAllocation: 'aws-ec2-8g' });
+
+    const renderer = await render('org-1', 'github');
+
+    expect(computeRow()?.subtitle).toBe('aws-ec2-8g');
     renderer.unmount();
   });
 });

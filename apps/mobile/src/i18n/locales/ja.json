@@ -1120,6 +1120,18 @@
       "disconnectTitle": "Bitbucketの接続を解除しますか？",
       "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
       "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
+    },
+    "compute": {
+      "description": "コードレビューを実行するマシンを選択します。Kiloのデフォルトは専用のレビューコンピュートを使用します。",
+      "reasonNotEnabled": "この組織ではコンピュートの選択が有効になっていません",
+      "reasonNotOffered": "このコンピュート割り当ては現在提供されていません",
+      "emptyTitle": "利用可能なコンピュートオプションがありません",
+      "emptyDescription": "コードレビュー用のコンピュートを選択するには、Cloud Agentの設定でAWS BYOCを接続するか、Kiloのデフォルトを使用してください。",
+      "organizationOnlyTitle": "コンピュートは組織専用です",
+      "organizationOnlyExplanation": "コードレビューを実行するマシンは、組織の$t(common.codeReviewer)設定画面から選択してください。",
+      "reasonKiloHosted": "Kiloホストのコンテナサイズはコードレビューでは利用できません。",
+      "reasonUnsupportedProvider": "このコンピュートプロバイダーはコードレビューでは利用できません。",
+      "savedUnavailable": "保存されたコンピュート割り当ては利用できません：{{reason}}。Kiloのデフォルトまたは別のオプションを選択してください。"
     }
   },
   "securityAgent": {

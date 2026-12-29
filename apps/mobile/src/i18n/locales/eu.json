@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Deskonektatu Bitbucket?",
       "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
       "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
+    },
+    "compute": {
+      "description": "Aukeratu kode-berrikuspen bakoitza zein makinatan exekutatzen den. Kilo lehenetsiak berrikuspenerako konputazio dedikatua erabiltzen du.",
+      "reasonNotEnabled": "Konputazioaren hautapena ez dago gaituta erakunde honentzat",
+      "reasonNotOffered": "Konputazio-esleipen hau ez da jada eskaintzen",
+      "emptyTitle": "Ez dago konputazio-aukerarik eskuragarri",
+      "emptyDescription": "Konektatu AWS BYOC Cloud Agent ezarpenetan kode-berrikuspenerako konputazioa aukeratzeko, edo erabili Kilo lehenetsia.",
+      "organizationOnlyTitle": "Konputazioa erakundeentzat soilik da",
+      "organizationOnlyExplanation": "Erakunde baten $t(common.codeReviewer) ezarpen-pantailatik aukeratu zein makinatan exekutatzen diren kode-berrikuspenak.",
+      "reasonKiloHosted": "Kilok ostatatutako edukiontzi-tamainak ez daude eskuragarri kode-berrikuspenetarako.",
+      "reasonUnsupportedProvider": "Konputazio-hornitzaile hau ez dago eskuragarri kode-berrikuspenetarako.",
+      "savedUnavailable": "Gordetako konputazio-esleipena ez dago eskuragarri: {{reason}} Aukeratu Kilo lehenetsia edo beste aukera bat."
     }
   },
   "securityAgent": {

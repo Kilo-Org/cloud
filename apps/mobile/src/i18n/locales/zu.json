@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Qhawula i-Bitbucket?",
       "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
       "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
+    },
+    "compute": {
+      "description": "Khetha umshini okuhlolwa kwekhodi ngakunye okusebenza kuwo. Okuzenzakalelayo kwe-Kilo kusebenzisa ikhompyutha yokuhlola enikezelwe.",
+      "reasonNotEnabled": "Ukukhethwa kwekhompyutha akukavunyelwe kule nhlangano",
+      "reasonNotOffered": "Lesi sabelo sekhompyutha asisanikezwa",
+      "emptyTitle": "Azikho izinketho zekhompyutha ezitholakalayo",
+      "emptyDescription": "Xhuma i-AWS BYOC kuzilungiselelo ze-Cloud Agent ukuze ukhethe ikhompyutha yokuhlolwa kwekhodi, noma usebenzise okuzenzakalelayo kwe-Kilo.",
+      "organizationOnlyTitle": "Ikhompyutha yezinhlangano kuphela",
+      "organizationOnlyExplanation": "Khetha ukuthi ukuhlolwa kwekhodi kusebenza kumshini upi kusuka kusikrini sezilungiselelo ze-$t(common.codeReviewer) zenhlangano.",
+      "reasonKiloHosted": "Izilinganiso zezitsha ezisingathwa yi-Kilo azitholakali ekuhlolweni kwekhodi.",
+      "reasonUnsupportedProvider": "Lo mhlinzeki wekhompyutha akatholakali ekuhlolweni kwekhodi.",
+      "savedUnavailable": "Isabelo sekhompyutha esigciniwe asitholakali: {{reason}} Khetha okuzenzakalelayo kwe-Kilo noma enye inketho."
     }
   },
   "securityAgent": {

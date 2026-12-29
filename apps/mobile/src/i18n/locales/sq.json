@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Të shkëputet Bitbucket?",
       "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
       "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
+    },
+    "compute": {
+      "description": "Zgjidh makinën ku ekzekutohet çdo shqyrtim kodi. Parazgjedhja e Kilo përdor llogaritjen e dedikuar të shqyrtimit.",
+      "reasonNotEnabled": "Zgjedhja e llogaritjes nuk është e aktivizuar për këtë organizatë",
+      "reasonNotOffered": "Ky alokim llogaritës nuk ofrohet më",
+      "emptyTitle": "Nuk ka opsione llogaritëse të disponueshme",
+      "emptyDescription": "Lidh AWS BYOC te cilësimet e Cloud Agent për të zgjedhur llogaritjen për shqyrtimet e kodit, ose përdor Parazgjedhjen e Kilo.",
+      "organizationOnlyTitle": "Llogaritja është vetëm për organizata",
+      "organizationOnlyExplanation": "Zgjidh se në cilën makinë ekzekutohen shqyrtimet e kodit nga ekrani i cilësimeve të $t(common.codeReviewer) të organizatës.",
+      "reasonKiloHosted": "Madhësitë e kontejnerëve të strehuara nga Kilo nuk janë të disponueshme për shqyrtime kodi.",
+      "reasonUnsupportedProvider": "Ky ofrues i llogaritjes nuk është i disponueshëm për shqyrtime kodi.",
+      "savedUnavailable": "Alokimi i ruajtur i llogaritjes nuk është i disponueshëm: {{reason}} Zgjidh parazgjedhjen e Kilo ose një opsion tjetër."
     }
   },
   "securityAgent": {

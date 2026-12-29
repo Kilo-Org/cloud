@@ -1718,6 +1718,18 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "compute": {
+      "description": "Izvēlies mašīnu, uz kuras tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanas jaudu.",
+      "reasonNotEnabled": "Skaitļošanas izvēle šai organizācijai nav iespējota",
+      "reasonNotOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts",
+      "emptyTitle": "Nav pieejamu skaitļošanas opciju",
+      "emptyDescription": "Savieno AWS BYOC Cloud Agent iestatījumos, lai izvēlētos skaitļošanu koda pārskatīšanai, vai izmanto Kilo noklusējumu.",
+      "organizationOnlyTitle": "Skaitļošana ir tikai organizācijas līmenī",
+      "organizationOnlyExplanation": "Organizācijas $t(common.codeReviewer) iestatījumu ekrānā izvēlies, uz kuras mašīnas tiek veiktas koda pārskatīšanas.",
+      "reasonKiloHosted": "Kilo mitināto konteineru izmēri nav pieejami koda pārskatīšanai.",
+      "reasonUnsupportedProvider": "Šis skaitļošanas pakalpojumu sniedzējs nav pieejams koda pārskatīšanai.",
+      "savedUnavailable": "Saglabātais skaitļošanas piešķīrums nav pieejams: {{reason}} Izvēlies Kilo noklusējumu vai citu opciju."
     }
   },
   "securityAgent": {

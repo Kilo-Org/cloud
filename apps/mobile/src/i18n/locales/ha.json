@@ -1687,6 +1687,18 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowane bitar lambar shiri ke gudana a kanta. Tsoho na Kilo yana amfani da lissafin bita na musamman.",
+      "reasonNotEnabled": "Ba a kunna zaɓin lissafi don wannan ƙungiyar ba",
+      "reasonNotOffered": "Ba a ƙara bayar da wannan rabon lissafi ba",
+      "emptyTitle": "Babu zaɓukan lissafi da ake samu",
+      "emptyDescription": "Haɗa AWS BYOC a cikin saitunan Cloud Agent don zaɓar lissafi don bitar lambar shiri, ko yi amfani da tsoho na Kilo.",
+      "organizationOnlyTitle": "Lissafi na ƙungiya kawai",
+      "organizationOnlyExplanation": "Zaɓi na'urar da bitar lambar shiri ke gudana a kanta daga shafin saitunan $t(common.codeReviewer) na ƙungiya.",
+      "reasonKiloHosted": "Girman kwantena na Kilo ba su samuwa don bitar lambar shiri.",
+      "reasonUnsupportedProvider": "Wannan mai ba da lissafi ba ya samuwa don bitar lambar shiri.",
+      "savedUnavailable": "Rarraba lissafin da aka adana ba ya samuwa: {{reason}} Zaɓi tsoho na Kilo ko wata zaɓi."
     }
   },
   "securityAgent": {

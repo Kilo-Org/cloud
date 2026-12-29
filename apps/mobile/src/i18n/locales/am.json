@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "compute": {
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "reasonNotEnabled": "የኮምፒውት ምርጫ ለዚህ ድርጅት አልነቃም",
+      "reasonNotOffered": "ይህ የኮምፒውት ምደባ ከእንግዲህ አይቀርብም",
+      "emptyTitle": "ምንም የኮምፒውት አማራጮች አይገኙም",
+      "emptyDescription": "ለኮድ ግምገማዎች ኮምፒውት ለመምረጥ በCloud Agent ቅንብሮች ውስጥ AWS BYOC ያገናኙ፣ ወይም የKilo ነባሪን ይጠቀሙ።",
+      "organizationOnlyTitle": "ኮምፒውት ለድርጅት ብቻ ነው",
+      "organizationOnlyExplanation": "የኮድ ግምገማዎች የሚሠሩበትን ማሽን ከድርጅት $t(common.codeReviewer) የቅንብሮች ማያ ገጽ ይምረጡ።",
+      "reasonKiloHosted": "በKilo የሚስተናገዱ የኮንቴይነር መጠኖች ለኮድ ግምገማዎች አይገኙም።",
+      "reasonUnsupportedProvider": "ይህ የማስላት አቅራቢ ለኮድ ግምገማዎች አይገኝም።",
+      "savedUnavailable": "የተቀመጠው የማስላት ክፍፍል አይገኝም፦ {{reason}} የKilo ነባሪን ወይም ሌላ አማራጭ ይምረጡ።"
     }
   },
   "securityAgent": {

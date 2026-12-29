@@ -1125,6 +1125,18 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de speciale rekenkracht voor reviews.",
+      "reasonNotEnabled": "Rekenkrachtselectie is niet ingeschakeld voor deze organisatie",
+      "reasonNotOffered": "Deze rekenkrachttoewijzing wordt niet meer aangeboden",
+      "emptyTitle": "Geen rekenkrachtopties beschikbaar",
+      "emptyDescription": "Verbind AWS BYOC in de Cloud Agent-instellingen om rekenkracht voor code reviews te kiezen, of gebruik Kilo-standaard.",
+      "organizationOnlyTitle": "Rekenkracht is alleen voor organisaties",
+      "organizationOnlyExplanation": "Kies op welke machine code reviews worden uitgevoerd via het instellingenscherm voor $t(common.codeReviewer) van een organisatie.",
+      "reasonKiloHosted": "Door Kilo gehoste containergroottes zijn niet beschikbaar voor codebeoordelingen.",
+      "reasonUnsupportedProvider": "Deze rekenprovider is niet beschikbaar voor codebeoordelingen.",
+      "savedUnavailable": "De opgeslagen rekenkrachttoewijzing is niet beschikbaar: {{reason}} Kies de Kilo-standaard of een andere optie."
     }
   },
   "securityAgent": {

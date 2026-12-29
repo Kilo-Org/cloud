@@ -1749,6 +1749,18 @@
       "disconnectTitle": "Odpojiť Bitbucket?",
       "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
       "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
+    },
+    "compute": {
+      "description": "Vyberte stroj, na ktorom sa spustí každá kontrola kódu. Predvolené Kilo používa vyhradené výpočtové prostredie na kontroly.",
+      "reasonNotEnabled": "Výber výpočtového prostredia nie je pre túto organizáciu povolený",
+      "reasonNotOffered": "Toto pridelenie výpočtových zdrojov sa už neponúka",
+      "emptyTitle": "Nie sú dostupné žiadne možnosti výpočtového prostredia",
+      "emptyDescription": "Ak chcete vybrať výpočtové prostredie na kontroly kódu, pripojte AWS BYOC v nastaveniach Cloud Agent, alebo použite predvolené Kilo.",
+      "organizationOnlyTitle": "Výpočtové prostredie je dostupné len pre organizácie",
+      "organizationOnlyExplanation": "Vyberte, na ktorom stroji sa majú spúšťať kontroly kódu, na obrazovke nastavení organizácie $t(common.codeReviewer).",
+      "reasonKiloHosted": "Veľkosti kontajnerov hostovaných v službe Kilo nie sú dostupné pre kontroly kódu.",
+      "reasonUnsupportedProvider": "Tento poskytovateľ výpočtových zdrojov nie je dostupný pre kontroly kódu.",
+      "savedUnavailable": "Uložená alokácia výpočtových zdrojov nie je dostupná: {{reason}}. Vyberte predvolenú možnosť Kilo alebo inú možnosť."
     }
   },
   "securityAgent": {

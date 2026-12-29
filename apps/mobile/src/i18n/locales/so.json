@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Ma ka gooyaa Bitbucket?",
       "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
       "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
+    },
+    "compute": {
+      "description": "Dooro mishiinka ay dib-u-eegis kasta oo koodhku ku socoto. Kilo caadiga ah wuxuu isticmaalaa xisaabinta dib-u-eegista ee gaarka ah.",
+      "reasonNotEnabled": "Doorashada xisaabinta looma hawlgelin ururkan",
+      "reasonNotOffered": "Qoondeyntan xisaabinta lama soo bandhigo mar dambe",
+      "emptyTitle": "Ma jiraan ikhtiyaarro xisaabinta oo la heli karo",
+      "emptyDescription": "Ku xir AWS BYOC dejinta Cloud Agent si aad u doorato xisaabinta dib-u-eegista koodhka, ama isticmaal Kilo caadiga ah.",
+      "organizationOnlyTitle": "Xisaabinta waa mid urur oo keliya",
+      "organizationOnlyExplanation": "Dooro mashiinka ay dib-u-eegista koodhku ku socoto shaashadda dejinta $t(common.codeReviewer) ee ururka.",
+      "reasonKiloHosted": "Cabbirrada weelasha ee ay Kilo martigeliso dib-u-eegista koodhka lama heli karo.",
+      "reasonUnsupportedProvider": "Bixiyahan xisaabinta dib-u-eegista koodhka lama heli karo.",
+      "savedUnavailable": "Qoondaynta xisaabinta ee la kaydiyay lama heli karo: {{reason}} Dooro caadiga ah ee Kilo ama ikhtiyaar kale."
     }
   },
   "securityAgent": {

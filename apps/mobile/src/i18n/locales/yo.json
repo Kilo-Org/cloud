@@ -1662,6 +1662,18 @@
       "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
       "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
       "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
+    },
+    "compute": {
+      "description": "Yan ẹ̀rọ tí àtúnyẹ̀wò kóòdù kọ̀ọ̀kan ń ṣiṣẹ́ lórí. Kilo ìpilẹ̀ ń lo ìṣírò àtúnyẹ̀wò àkànṣe.",
+      "reasonNotEnabled": "A kò mu yíyan ìṣírò ṣiṣẹ́ fún ẹgbẹ́ yìí",
+      "reasonNotOffered": "A kò tún ń pèsè ìpín ìṣírò yìí mọ́",
+      "emptyTitle": "Kò sí àwọn àṣàyàn ìṣírò tó wà",
+      "emptyDescription": "Sopọ̀ AWS BYOC nínú àwọn ètò Cloud Agent láti yan ìṣírò fún àwọn àtúnyẹ̀wò kóòdù, tàbí lo Kilo ìpilẹ̀.",
+      "organizationOnlyTitle": "Ìṣírò jẹ́ ti ẹgbẹ́ nìkan",
+      "organizationOnlyExplanation": "Yan ẹ̀rọ tí àwọn àtúnyẹ̀wò kóòdù yóò máa ṣiṣẹ́ lórí rẹ̀ láti ojú iboju ètò ẹgbẹ́ $t(common.codeReviewer).",
+      "reasonKiloHosted": "Àwọn ìwọn apoti tí Kilo ń gbà kò sí fún àwọn àtúnyẹ̀wò kóòdù.",
+      "reasonUnsupportedProvider": "Olùpèsè ìṣírò yìí kò sí fún àwọn àtúnyẹ̀wò kóòdù.",
+      "savedUnavailable": "Ìpín ìṣírò tí a fi pamọ́ kò sí: {{reason}} Yan àìpẹ́ Kilo tàbí àṣàyàn mìíràn."
     }
   },
   "securityAgent": {

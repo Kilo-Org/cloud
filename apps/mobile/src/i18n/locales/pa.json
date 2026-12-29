@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Bitbucket ਡਿਸਕਨੈਕਟ ਕਰਨਾ ਹੈ?",
       "disconnectMessage": "Kilo ਇਸ ਸੰਗਠਨ ਲਈ Bitbucket ਪੁਲ ਰਿਕੁਏਸਟਾਂ ਦੀ ਸਮੀਖਿਆ ਕਰਨੀ ਬੰਦ ਕਰ ਦੇਵੇਗਾ। ਤੁਸੀਂ ਕਿਸੇ ਵੀ ਸਮੇਂ ਦੁਬਾਰਾ ਕਨੈਕਟ ਕਰ ਸਕਦੇ ਹੋ।",
       "disconnectFailed": "Bitbucket ਡਿਸਕਨੈਕਟ ਨਹੀਂ ਹੋ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"
+    },
+    "compute": {
+      "description": "ਚੁਣੋ ਕਿ ਹਰ ਕੋਡ ਸਮੀਖਿਆ ਕਿਸ ਮਸ਼ੀਨ 'ਤੇ ਚੱਲੇ। Kilo ਡਿਫਾਲਟ ਸਮਰਪਿਤ ਸਮੀਖਿਆ ਕੰਪਿਊਟ ਦੀ ਵਰਤੋਂ ਕਰਦਾ ਹੈ।",
+      "reasonNotEnabled": "ਇਸ ਸੰਗਠਨ ਲਈ ਕੰਪਿਊਟ ਚੋਣ ਚਾਲੂ ਨਹੀਂ ਹੈ",
+      "reasonNotOffered": "ਇਹ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਹੁਣ ਪੇਸ਼ ਨਹੀਂ ਕੀਤਾ ਜਾਂਦਾ",
+      "emptyTitle": "ਕੋਈ ਕੰਪਿਊਟ ਵਿਕਲਪ ਉਪਲਬਧ ਨਹੀਂ",
+      "emptyDescription": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਕੰਪਿਊਟ ਚੁਣਨ ਵਾਸਤੇ Cloud Agent ਸੈਟਿੰਗਾਂ ਵਿੱਚ AWS BYOC ਕਨੈਕਟ ਕਰੋ, ਜਾਂ Kilo ਡਿਫਾਲਟ ਵਰਤੋ।",
+      "organizationOnlyTitle": "ਕੰਪਿਊਟ ਸਿਰਫ਼ ਸੰਗਠਨ ਲਈ ਹੈ",
+      "organizationOnlyExplanation": "ਸੰਗਠਨ ਦੀ $t(common.codeReviewer) ਸੈਟਿੰਗਾਂ ਸਕ੍ਰੀਨ ਤੋਂ ਚੁਣੋ ਕਿ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਕਿਸ ਮਸ਼ੀਨ 'ਤੇ ਚੱਲਣ।",
+      "reasonKiloHosted": "ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ Kilo ਵੱਲੋਂ ਹੋਸਟ ਕੀਤੇ ਕੰਟੇਨਰ ਆਕਾਰ ਉਪਲਬਧ ਨਹੀਂ ਹਨ।",
+      "reasonUnsupportedProvider": "ਇਹ ਕੰਪਿਊਟ ਪ੍ਰਦਾਤਾ ਕੋਡ ਸਮੀਖਿਆਵਾਂ ਲਈ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।",
+      "savedUnavailable": "ਸੰਭਾਲਿਆ ਗਿਆ ਕੰਪਿਊਟ ਐਲੋਕੇਸ਼ਨ ਉਪਲਬਧ ਨਹੀਂ ਹੈ: {{reason}} Kilo ਡਿਫਾਲਟ ਜਾਂ ਕੋਈ ਹੋਰ ਵਿਕਲਪ ਚੁਣੋ।"
     }
   },
   "securityAgent": {

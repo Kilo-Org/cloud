@@ -22,6 +22,7 @@ vi.mock('@/components/ui/icons', () => ({
   GitBranch: 'GitBranch',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
+  Server: 'Server',
   ShieldCheck: 'ShieldCheck',
 }));
 
@@ -91,6 +92,36 @@ describe('buildOverviewRows excluded branches row', () => {
 
   it('names the screen with its own title', () => {
     expect(excludedBranchesRow(makeConfig()).title).toBe('Skipped base branches');
+  });
+});
+
+describe('buildOverviewRows compute row', () => {
+  function rows(compute?: { subtitle: string }) {
+    return buildOverviewRows({
+      data: makeConfig(),
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      compute,
+    });
+  }
+
+  it('omits the compute row when the caller does not offer it', () => {
+    expect(rows().find(row => row.field === 'compute')).toBeUndefined();
+  });
+
+  it('places the organization compute row and lets the shared resolver open it', () => {
+    const row = rows({ subtitle: 'AWS EC2 · 2 vCPU · 4 GiB' }).find(
+      candidate => candidate.field === 'compute'
+    );
+    expect(row).toMatchObject({
+      field: 'compute',
+      title: 'Compute',
+      subtitle: 'AWS EC2 · 2 vCPU · 4 GiB',
+    });
+    // Rows without their own handler resolve to the settings field push.
+    expect(row && 'onPress' in row).toBe(false);
   });
 });
 

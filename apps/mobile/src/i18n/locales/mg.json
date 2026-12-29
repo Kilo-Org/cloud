@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
       "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
       "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
+    },
+    "compute": {
+      "description": "Mifidiana ny solosaina andehanan'ny fanamarinana kaody tsirairay. Mampiasa ny solosaina fanamarinana manokana ny Kilo default.",
+      "reasonNotEnabled": "Tsy mbola velona amin'ity fikambanana ity ny fifidianana solosaina",
+      "reasonNotOffered": "Tsy atolotra intsony ity fizarana solosaina ity",
+      "emptyTitle": "Tsy misy safidy solosaina azo",
+      "emptyDescription": "Ampifandraiso ny AWS BYOC amin'ny fikiran'ny Cloud Agent mba hifidianana solosaina ho an'ny fanamarinana kaody, na ampiasao ny Kilo default.",
+      "organizationOnlyTitle": "Ho an'ny fikambanana ihany ny solosaina",
+      "organizationOnlyExplanation": "Mifidiana ny solosaina andehanan'ny fanamarinana kaody avy amin'ny efijery fikiran'ny $t(common.codeReviewer) ho an'ny fikambanana.",
+      "reasonKiloHosted": "Tsy misy ny haben'ny kaontenera ampiantranoin'ny Kilo ho an'ny fanamarinana kaody.",
+      "reasonUnsupportedProvider": "Tsy misy ity mpamatsy fikirakirana ity ho an'ny fanamarinana kaody.",
+      "savedUnavailable": "Tsy misy ny fizarana fikirakirana voatahiry: {{reason}} Safidio ny Kilo mahazatra na safidy hafa."
     }
   },
   "securityAgent": {

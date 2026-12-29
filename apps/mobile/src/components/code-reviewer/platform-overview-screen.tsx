@@ -25,7 +25,12 @@ import { RowGroup } from '@/components/ui/row-group';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
 import { Text } from '@/components/ui/text';
 import { TabScreenScrollView } from '@/components/tab-screen';
-import { PLATFORM_CAPABILITIES, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import {
+  isPersonal,
+  PLATFORM_CAPABILITIES,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
+import { reviewComputeSummaryLabel, shouldShowReviewCompute } from '@/lib/code-reviewer-compute';
 import { canConnectProvider } from '@/lib/code-reviewer-status';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -44,6 +49,7 @@ import {
   useToggleReviewer,
 } from '@/lib/hooks/use-code-reviewer';
 import { useCouncilEntryAvailable } from '@/lib/hooks/use-reviewer-council';
+import { useReviewerCompute } from '@/lib/hooks/use-reviewer-compute';
 import { useReviewerModels } from '@/lib/hooks/use-reviewer-models';
 import { useReviewerScopeTitle } from '@/lib/hooks/use-reviewer-scope-title';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -67,6 +73,7 @@ export function PlatformOverviewScreen({
   const { hasWebhookSyncWarning } = useGitLabWebhookWarning(scope, platform);
   const { models, isLoading: modelsLoading } = useReviewerModels(scope);
   const councilEntryAvailable = useCouncilEntryAvailable(scope);
+  const compute = useReviewerCompute(scope, platform);
   const { reducedMotion } = useMotionPolicy();
   // The body of the config read has exactly one surface: rows from cache, an
   // error with retry, or a loading state. Bitbucket renders its own overview,
@@ -225,6 +232,19 @@ export function PlatformOverviewScreen({
                   pushField('council');
                 }
               : undefined,
+          compute: shouldShowReviewCompute({
+            isPersonalScope: isPersonal(scope),
+            capabilities: compute.capabilities,
+            savedAllocation: data.sandboxAllocation ?? null,
+            offersUnavailable: compute.isError,
+          })
+            ? {
+                subtitle: reviewComputeSummaryLabel(
+                  compute.capabilities,
+                  data.sandboxAllocation ?? null
+                ),
+              }
+            : undefined,
         });
 
   return (

@@ -1780,6 +1780,18 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Kilo default juża l-komputazzjoni ddedikata għar-reviżjoni.",
+      "reasonNotEnabled": "L-għażla tal-komputazzjoni mhix attivata għal din l-organizzazzjoni",
+      "reasonNotOffered": "Din l-allokazzjoni tal-komputazzjoni m'għadhiex offruta",
+      "emptyTitle": "M'hemmx għażliet tal-komputazzjoni disponibbli",
+      "emptyDescription": "Qabbad AWS BYOC fis-settings ta' Cloud Agent biex tagħżel il-komputazzjoni għar-reviżjonijiet tal-kodiċi, jew uża Kilo default.",
+      "organizationOnlyTitle": "Il-komputazzjoni hija biss għall-organizzazzjoni",
+      "organizationOnlyExplanation": "Agħżel liema magna tintuża għar-reviżjonijiet tal-kodiċi minn skrin tas-settings ta' $t(common.codeReviewer) tal-organizzazzjoni.",
+      "reasonKiloHosted": "Id-daqsijiet tal-kontenituri ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi.",
+      "reasonUnsupportedProvider": "Dan il-fornitur tal-komputazzjoni mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi.",
+      "savedUnavailable": "L-allokazzjoni tal-komputazzjoni salvata mhix disponibbli: {{reason}} Agħżel id-default ta' Kilo jew għażla oħra."
     }
   },
   "securityAgent": {

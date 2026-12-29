@@ -1125,6 +1125,18 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "compute": {
+      "description": "Chọn máy mà mỗi lượt rà soát mã chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán dành riêng cho rà soát.",
+      "reasonNotEnabled": "Tổ chức này chưa bật tính năng chọn tài nguyên tính toán",
+      "reasonNotOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp",
+      "emptyTitle": "Không có tùy chọn tài nguyên tính toán nào",
+      "emptyDescription": "Kết nối AWS BYOC trong cài đặt Cloud Agent để chọn tài nguyên tính toán cho rà soát mã, hoặc sử dụng Mặc định của Kilo.",
+      "organizationOnlyTitle": "Tài nguyên tính toán chỉ dành cho tổ chức",
+      "organizationOnlyExplanation": "Chọn máy mà các lần rà soát mã sẽ chạy trên đó từ màn hình cài đặt $t(common.codeReviewer) của tổ chức.",
+      "reasonKiloHosted": "Kích thước vùng chứa do Kilo lưu trữ không khả dụng cho việc rà soát mã.",
+      "reasonUnsupportedProvider": "Nhà cung cấp tính toán này không khả dụng cho việc rà soát mã.",
+      "savedUnavailable": "Phân bổ tính toán đã lưu không khả dụng: {{reason}} Hãy chọn mặc định của Kilo hoặc một tùy chọn khác."
     }
   },
   "securityAgent": {

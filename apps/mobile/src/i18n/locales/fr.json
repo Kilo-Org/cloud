@@ -1096,6 +1096,18 @@
       "disconnectTitle": "Déconnecter Bitbucket ?",
       "disconnectMessage": "Kilo arrêtera d'examiner les pull requests Bitbucket pour cette organisation. Vous pourrez vous reconnecter à tout moment.",
       "disconnectFailed": "Impossible de déconnecter Bitbucket. Réessayez."
+    },
+    "compute": {
+      "description": "Choisissez la machine sur laquelle chaque revue de code s'exécute. Kilo par défaut utilise l'infrastructure de revue dédiée.",
+      "reasonNotEnabled": "La sélection de l'infrastructure de calcul n'est pas activée pour cette organisation",
+      "reasonNotOffered": "Cette allocation de calcul n'est plus proposée",
+      "emptyTitle": "Aucune option de calcul disponible",
+      "emptyDescription": "Connectez AWS BYOC dans les paramètres Cloud Agent pour choisir le calcul des revues de code, ou utilisez Kilo par défaut.",
+      "organizationOnlyTitle": "Le calcul est réservé aux organisations",
+      "organizationOnlyExplanation": "Choisissez la machine sur laquelle les revues de code s'exécutent depuis un écran de paramètres $t(common.codeReviewer) d'organisation.",
+      "reasonKiloHosted": "Les tailles de conteneur hébergées par Kilo ne sont pas disponibles pour les revues de code.",
+      "reasonUnsupportedProvider": "Ce fournisseur de calcul n'est pas disponible pour les revues de code.",
+      "savedUnavailable": "L'allocation de calcul enregistrée n'est pas disponible : {{reason}} Choisissez l'option par défaut de Kilo ou une autre option."
     }
   },
   "securityAgent": {

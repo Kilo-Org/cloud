@@ -1135,6 +1135,18 @@
       "disconnectTitle": "Odłączyć Bitbucket?",
       "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
       "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
+    },
+    "compute": {
+      "description": "Wybierz maszynę, na której będzie uruchamiany każdy przegląd kodu. Domyślna opcja Kilo korzysta z dedykowanej mocy obliczeniowej do przeglądów.",
+      "reasonNotEnabled": "Wybór mocy obliczeniowej nie jest włączony dla tej organizacji",
+      "reasonNotOffered": "Ta alokacja mocy obliczeniowej nie jest już oferowana",
+      "emptyTitle": "Brak dostępnych opcji mocy obliczeniowej",
+      "emptyDescription": "Połącz AWS BYOC w ustawieniach agenta chmurowego, aby wybrać moc obliczeniową dla przeglądów kodu, lub użyj domyślnej opcji Kilo.",
+      "organizationOnlyTitle": "Moc obliczeniowa jest dostępna tylko dla organizacji",
+      "organizationOnlyExplanation": "Wybierz, na której maszynie mają być uruchamiane przeglądy kodu, na ekranie ustawień $t(common.codeReviewer) organizacji.",
+      "reasonKiloHosted": "Rozmiary kontenerów hostowanych w Kilo nie są dostępne dla przeglądów kodu.",
+      "reasonUnsupportedProvider": "Ten dostawca mocy obliczeniowej nie jest dostępny dla przeglądów kodu.",
+      "savedUnavailable": "Zapisany przydział mocy obliczeniowej jest niedostępny: {{reason}} Wybierz domyślną opcję Kilo lub inną opcję."
     }
   },
   "securityAgent": {

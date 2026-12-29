@@ -43,6 +43,11 @@ const state = vi.hoisted(() => ({
   motion: { reducedMotion: false },
   orgBoundaryCalls: [] as (string | undefined)[],
   orgBoundary: { resolved: true, resolving: false },
+  overviewRowsCalls: [] as Record<string, unknown>[],
+  compute: {
+    capabilities: undefined as unknown,
+    isError: false,
+  },
 }));
 
 export const config = state.config;
@@ -53,6 +58,8 @@ export const skeletonRenders = state.skeletonRenders;
 export const motion = state.motion;
 export const orgBoundaryCalls = state.orgBoundaryCalls;
 export const orgBoundary = state.orgBoundary;
+export const overviewRowsCalls = state.overviewRowsCalls;
+export const compute = state.compute;
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -94,7 +101,10 @@ vi.mock('@/components/code-reviewer/bitbucket-setup-recovery', () => ({
   BitbucketSetupRecovery: () => null,
 }));
 vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
-  buildOverviewRows: () => [],
+  buildOverviewRows: (props: Record<string, unknown>) => {
+    state.overviewRowsCalls.push(props);
+    return [];
+  },
   resolveRowOnPress: () => undefined,
 }));
 vi.mock('@/components/centered-state', () => ({
@@ -181,6 +191,17 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
+}));
+vi.mock('@/lib/hooks/use-reviewer-compute', () => ({
+  useReviewerCompute: () => ({
+    capabilities: state.compute.capabilities,
+    data: state.compute.capabilities,
+    isError: state.compute.isError,
+    isFetching: false,
+    isLoading: false,
+    fetchStatus: 'idle',
+    refetch: vi.fn(),
+  }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: (organizationIdOverride?: string) => {
@@ -271,4 +292,7 @@ export function resetHarness() {
   queryError.retries = [];
   skeletonRenders.count = 0;
   motion.reducedMotion = false;
+  overviewRowsCalls.length = 0;
+  compute.capabilities = undefined;
+  compute.isError = false;
 }

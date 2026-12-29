@@ -1661,6 +1661,18 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "compute": {
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ndabara Kilo na-eji kọmputa nyocha nke raara onwe ya nye.",
+      "reasonNotEnabled": "Nhọrọ kọmputa agbanyụghị maka otu a",
+      "reasonNotOffered": "Anaghịzi enye oke kọmputa a",
+      "emptyTitle": "Enweghị nhọrọ kọmputa ọ bụla dị",
+      "emptyDescription": "Jikọọ AWS BYOC na ntọala Cloud Agent iji họrọ kọmputa maka nyocha koodu, ma ọ bụ jiri ndabara Kilo.",
+      "organizationOnlyTitle": "Nhọrọ kọmputa bụ naanị nke otu",
+      "organizationOnlyExplanation": "Site na ihuenyo ntọala $t(common.codeReviewer) nke otu, họrọ igwe nke nyocha koodu na-agba na ya.",
+      "reasonKiloHosted": "Nha akpa ndị Kilo na-elekọta adịghị maka nyocha koodu.",
+      "reasonUnsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu.",
+      "savedUnavailable": "Oke kọmputa echekwara adịghị: {{reason}} Họrọ ndabara Kilo ma ọ bụ nhọrọ ọzọ."
     }
   },
   "securityAgent": {

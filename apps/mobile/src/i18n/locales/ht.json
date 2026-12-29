@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd la ap kouri sou li. Kilo default sèvi ak kalkil revizyon dedye a.",
+      "reasonNotEnabled": "Seleksyon kalkil la pa aktive pou òganizasyon sa a",
+      "reasonNotOffered": "Alokasyon kalkil sa a pa ofri ankò",
+      "emptyTitle": "Pa gen opsyon kalkil ki disponib",
+      "emptyDescription": "Konekte AWS BYOC nan paramèt Cloud Agent yo pou chwazi kalkil pou revizyon kòd yo, oswa sèvi ak Kilo default.",
+      "organizationOnlyTitle": "Kalkil se pou òganizasyon sèlman",
+      "organizationOnlyExplanation": "Chwazi ki machin revizyon kòd yo ap kouri sou li nan yon ekran paramèt $t(common.codeReviewer) pou òganizasyon an.",
+      "reasonKiloHosted": "Gwosè kontenè Kilo òspitalize yo pa disponib pou revizyon kòd yo.",
+      "reasonUnsupportedProvider": "Founisè kalkil sa a pa disponib pou revizyon kòd yo.",
+      "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib: {{reason}} Chwazi Kilo pa defo a oswa yon lòt opsyon."
     }
   },
   "securityAgent": {

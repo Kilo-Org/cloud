@@ -1130,6 +1130,18 @@
       "disconnectTitle": "¿Desconectar Bitbucket?",
       "disconnectMessage": "Kilo dejará de revisar las solicitudes de extracción de Bitbucket para esta organización. Puedes volver a conectarlo en cualquier momento.",
       "disconnectFailed": "No se pudo desconectar Bitbucket. Inténtalo de nuevo."
+    },
+    "compute": {
+      "description": "Elige la máquina en la que se ejecuta cada revisión de código. El valor predeterminado de Kilo usa el cómputo dedicado para revisiones.",
+      "reasonNotEnabled": "La selección de cómputo no está habilitada para esta organización",
+      "reasonNotOffered": "Esta asignación de cómputo ya no se ofrece",
+      "emptyTitle": "No hay opciones de cómputo disponibles",
+      "emptyDescription": "Conecta AWS BYOC en los ajustes de Cloud Agent para elegir el cómputo de las revisiones de código, o usa el predeterminado de Kilo.",
+      "organizationOnlyTitle": "El cómputo es solo para organizaciones",
+      "organizationOnlyExplanation": "Elige en qué máquina se ejecutan las revisiones de código desde una pantalla de ajustes de $t(common.codeReviewer) de la organización.",
+      "reasonKiloHosted": "Los tamaños de contenedor alojados en Kilo no están disponibles para las revisiones de código.",
+      "reasonUnsupportedProvider": "Este proveedor de cómputo no está disponible para las revisiones de código.",
+      "savedUnavailable": "La asignación de cómputo guardada no está disponible: {{reason}} Elige la configuración predeterminada de Kilo u otra opción."
     }
   },
   "securityAgent": {

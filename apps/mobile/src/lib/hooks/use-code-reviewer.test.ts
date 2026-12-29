@@ -699,6 +699,30 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
     ]);
   });
 
+  it('forwards sandboxAllocation on the organization path only, including null to clear', async () => {
+    const orgOpts = getSaveOptions('org_42', 'github');
+    await orgOpts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: 'aws-ec2-8g',
+    });
+
+    orgPatchMutateMock.mockClear();
+    await orgOpts.mutationFn?.({ sandboxAllocation: null });
+    expect(orgPatchMutateMock.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org_42',
+      platform: 'github',
+      sandboxAllocation: null,
+    });
+
+    const personalOpts = getSaveOptions(PERSONAL_SCOPE, 'github');
+    await personalOpts.mutationFn?.({ sandboxAllocation: 'aws-ec2-8g' });
+    const sent = personalPatchMutateMock.mock.calls[0]?.[0] as PersonalPatch;
+    expect(sent).toEqual({ platform: 'github' });
+    expect(sent).not.toHaveProperty('sandboxAllocation');
+  });
+
   it('does not inject selectedRepositoryIds / repositoryModelOverrides when the patch omits them', async () => {
     const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
 

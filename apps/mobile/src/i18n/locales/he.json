@@ -1130,6 +1130,18 @@
       "disconnectTitle": "לנתק את Bitbucket?",
       "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
       "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
+    },
+    "compute": {
+      "description": "בחר את המכונה שכל סקירת קוד תרוץ עליה. ברירת המחדל של Kilo משתמשת במחשוב הייעודי לסקירות.",
+      "reasonNotEnabled": "בחירת מחשוב אינה מופעלת עבור הארגון הזה",
+      "reasonNotOffered": "הקצאת המחשוב הזו אינה מוצעת יותר",
+      "emptyTitle": "אין אפשרויות מחשוב זמינות",
+      "emptyDescription": "חבר את AWS BYOC בהגדרות סוכן הענן כדי לבחור מחשוב לסקירות קוד, או השתמש בברירת המחדל של Kilo.",
+      "organizationOnlyTitle": "המחשוב זמין לארגונים בלבד",
+      "organizationOnlyExplanation": "בחר על אילו סקירות קוד ממוכנות יפעלו מתוך מסך ההגדרות של $t(common.codeReviewer) של הארגון.",
+      "reasonKiloHosted": "גדלי מכולות המתארחות ב-Kilo אינם זמינים לסקירות קוד.",
+      "reasonUnsupportedProvider": "ספק החישוב הזה אינו זמין לסקירות קוד.",
+      "savedUnavailable": "הקצאת החישוב השמורה אינה זמינה: {{reason}} בחר את ברירת המחדל של Kilo או אפשרות אחרת."
     }
   },
   "securityAgent": {

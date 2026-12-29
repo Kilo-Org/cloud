@@ -1811,6 +1811,18 @@
       "disconnectTitle": "Datgysylltu Bitbucket?",
       "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
       "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
+    },
+    "compute": {
+      "description": "Dewiswch y peiriant y mae pob adolygiad cod yn rhedeg arno. Mae rhagosodiad Kilo yn defnyddio'r cyfrifiad adolygu pwrpasol.",
+      "reasonNotEnabled": "Nid yw dewis cyfrifiad wedi'i alluogi ar gyfer y sefydliad hwn",
+      "reasonNotOffered": "Nid yw'r dyraniad cyfrifiad hwn yn cael ei gynnig mwyach",
+      "emptyTitle": "Nid oes unrhyw opsiynau cyfrifiad ar gael",
+      "emptyDescription": "Cysylltwch AWS BYOC yn osodiadau Asiant Cwmwl i ddewis cyfrifiad ar gyfer adolygiadau cod, neu defnyddiwch ragosodiad Kilo.",
+      "organizationOnlyTitle": "Mae cyfrifiad ar gyfer sefydliadau'n unig",
+      "organizationOnlyExplanation": "Dewiswch pa beiriant y mae adolygiadau cod yn rhedeg arno o sgrin osodiadau $t(common.codeReviewer) y sefydliad.",
+      "reasonKiloHosted": "Nid yw meintiau cynhwysydd a gynhelir gan Kilo ar gael ar gyfer adolygiadau cod.",
+      "reasonUnsupportedProvider": "Nid yw'r darparwr cyfrifo hwn ar gael ar gyfer adolygiadau cod.",
+      "savedUnavailable": "Nid yw'r dyrannu cyfrifo a gadwyd ar gael: {{reason}}. Dewiswch Kilo diofyn neu opsiwn arall."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Momotu a Bitbucket?",
       "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
       "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
+    },
+    "compute": {
+      "description": "Kōwhiria te mīhini e whakahaerehia ai ia arotake waehere. Ka whakamahia e te taunoa a Kilo te rorohiko arotake motuhake.",
+      "reasonNotEnabled": "Kāore i whakahohea te kōwhiringa rorohiko mō tēnei whakahaere",
+      "reasonNotOffered": "Kua kore tēnei tohatoha rorohiko e whakaratohia",
+      "emptyTitle": "Kāore he kōwhiringa rorohiko e wātea ana",
+      "emptyDescription": "Honohia te AWS BYOC i ngā tautuhinga Kaihoko Kapua kia taea ai te kōwhiri rorohiko mō ngā arotake waehere, whakamahia rānei te taunoa a Kilo.",
+      "organizationOnlyTitle": "Mō ngā whakahaere anake te rorohiko",
+      "organizationOnlyExplanation": "Kōwhiria te mīhini e whakahaerehia ai ngā arotake waehere mai i tētahi mata tautuhinga $t(common.codeReviewer) o te whakahaere.",
+      "reasonKiloHosted": "Kāore e wātea ana ngā rahi ipu e whakahaeretia ana e Kilo mō ngā arotake waehere.",
+      "reasonUnsupportedProvider": "Kāore tēnei kaiwhakarato tātai e wātea ana mō ngā arotake waehere.",
+      "savedUnavailable": "Kāore te tohatoha tātai kua tiakina e wātea ana: {{reason}} Kōwhiria te taunoa a Kilo, tētahi atu kōwhiringa rānei."
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Bitbucket විසන්ධ කරන්නද?",
       "disconnectMessage": "මෙම සංවිධානය සඳහා Bitbucket pull request සමාලෝචනය කිරීම Kilo නවත්වනු ඇත. ඔබට ඕනෑම වේලාවක නැවත සම්බන්ධ කළ හැක.",
       "disconnectFailed": "Bitbucket විසන්ධ කළ නොහැකි විය. නැවත උත්සාහ කරන්න."
+    },
+    "compute": {
+      "description": "එක් එක් කේත සමාලෝචනය ක්‍රියාත්මක වන යන්ත්‍රය තෝරන්න. Kilo පෙරනිමිය කැපවූ සමාලෝචන ගණනය භාවිතා කරයි.",
+      "reasonNotEnabled": "මෙම සංවිධානය සඳහා ගණනය තේරීම සබල කර නැත",
+      "reasonNotOffered": "මෙම ගණනය වෙන්කිරීම තවදුරටත් ලබා නොදේ",
+      "emptyTitle": "ලබා ගත හැකි ගණනය විකල්ප නොමැත",
+      "emptyDescription": "කේත සමාලෝචන සඳහා ගණනය තේරීමට Cloud Agent සැකසීම්වල AWS BYOC සම්බන්ධ කරන්න, නැතහොත් Kilo පෙරනිමිය භාවිතා කරන්න.",
+      "organizationOnlyTitle": "ගණනය සංවිධානයට පමණි",
+      "organizationOnlyExplanation": "සංවිධාන $t(common.codeReviewer) සැකසීම් තිරයෙන් කේත සමාලෝචන ධාවනය වන යන්ත්‍රය තෝරන්න.",
+      "reasonKiloHosted": "කේත සමාලෝචන සඳහා Kilo සත්කාරක කන්ටේනර් ප්‍රමාණ ලබා ගත නොහැක.",
+      "reasonUnsupportedProvider": "මෙම ගණනය සපයන්නා කේත සමාලෝචන සඳහා ලබා ගත නොහැක.",
+      "savedUnavailable": "සුරැකි ගණනය වෙන් කිරීම ලබා ගත නොහැක: {{reason}} Kilo පෙරනිමිය හෝ වෙනත් විකල්පයක් තෝරන්න."
     }
   },
   "securityAgent": {

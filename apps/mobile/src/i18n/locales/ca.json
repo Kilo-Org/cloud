@@ -1718,6 +1718,18 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció per defecte de Kilo utilitza el còmput dedicat a les revisions.",
+      "reasonNotEnabled": "La selecció de còmput no està habilitada per a aquesta organització",
+      "reasonNotOffered": "Aquesta assignació de còmput ja no s'ofereix",
+      "emptyTitle": "No hi ha opcions de còmput disponibles",
+      "emptyDescription": "Connecta AWS BYOC a la configuració de l'Agent del núvol per triar el còmput de les revisions de codi, o utilitza l'opció per defecte de Kilo.",
+      "organizationOnlyTitle": "El còmput només està disponible per a organitzacions",
+      "organizationOnlyExplanation": "Tria en quina màquina s'executen les revisions de codi des d'una pantalla de configuració de $t(common.codeReviewer) de l'organització.",
+      "reasonKiloHosted": "Les mides dels contenidors allotjats per Kilo no estan disponibles per a les revisions de codi.",
+      "reasonUnsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi.",
+      "savedUnavailable": "L'assignació de computació desada no està disponible: {{reason}} Tria el valor predeterminat de Kilo o una altra opció."
     }
   },
   "securityAgent": {

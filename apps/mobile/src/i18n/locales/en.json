@@ -1447,6 +1447,18 @@
       "roast": "Brutally honest, entertainingly so",
       "strict": "Flag everything, hold a high bar"
     },
+    "compute": {
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "reasonNotEnabled": "Compute selection is not enabled for this organization",
+      "reasonNotOffered": "This compute allocation is no longer offered",
+      "reasonKiloHosted": "Kilo-hosted container sizes are not available for code reviews.",
+      "reasonUnsupportedProvider": "This compute provider is not available for code reviews.",
+      "savedUnavailable": "The saved compute allocation is unavailable: {{reason}} Choose Kilo default or another option.",
+      "emptyTitle": "No compute options available",
+      "emptyDescription": "Connect AWS BYOC in Cloud Agent settings to choose compute for code reviews, or use Kilo default.",
+      "organizationOnlyTitle": "Compute is organization-only",
+      "organizationOnlyExplanation": "Choose which machine code reviews run on from an organization $t(common.codeReviewer) settings screen."
+    },
     "reviewDetail": {
       "title": "Review",
       "cancelTitle": "Cancel review?",

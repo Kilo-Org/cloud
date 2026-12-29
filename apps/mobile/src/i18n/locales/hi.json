@@ -1125,6 +1125,18 @@
       "disconnectTitle": "Bitbucket डिस्कनेक्ट करें?",
       "disconnectMessage": "Kilo इस संगठन के लिए Bitbucket पुल रिक्वेस्ट की समीक्षा करना बंद कर देगा। आप किसी भी समय दोबारा कनेक्ट कर सकते हैं।",
       "disconnectFailed": "Bitbucket डिस्कनेक्ट नहीं कर सके। फिर से कोशिश करें।"
+    },
+    "compute": {
+      "description": "चुनें कि हर कोड समीक्षा किस मशीन पर चले। Kilo डिफ़ॉल्ट समर्पित समीक्षा कंप्यूट का उपयोग करता है।",
+      "reasonNotEnabled": "इस संगठन के लिए कंप्यूट चयन सक्षम नहीं है",
+      "reasonNotOffered": "यह कंप्यूट आवंटन अब प्रदान नहीं किया जाता",
+      "emptyTitle": "कोई कंप्यूट विकल्प उपलब्ध नहीं",
+      "emptyDescription": "कोड समीक्षाओं के लिए कंप्यूट चुनने हेतु Cloud Agent सेटिंग्स में AWS BYOC कनेक्ट करें, या Kilo डिफ़ॉल्ट का उपयोग करें।",
+      "organizationOnlyTitle": "कंप्यूट केवल संगठन के लिए है",
+      "organizationOnlyExplanation": "संगठन की $t(common.codeReviewer) सेटिंग्स स्क्रीन से चुनें कि कोड समीक्षाएँ किस मशीन पर चलें।",
+      "reasonKiloHosted": "Kilo द्वारा होस्ट किए गए कंटेनर आकार कोड समीक्षाओं के लिए उपलब्ध नहीं हैं।",
+      "reasonUnsupportedProvider": "यह कंप्यूट प्रदाता कोड समीक्षाओं के लिए उपलब्ध नहीं है।",
+      "savedUnavailable": "सहेजा गया कंप्यूट आवंटन उपलब्ध नहीं है: {{reason}} Kilo डिफ़ॉल्ट या कोई अन्य विकल्प चुनें।"
     }
   },
   "securityAgent": {

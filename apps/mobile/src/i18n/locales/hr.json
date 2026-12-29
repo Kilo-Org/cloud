@@ -1718,6 +1718,18 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledavati Bitbucket pull zahtjeve za ovu organizaciju. Možeš ga ponovno povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovno."
+    },
+    "compute": {
+      "description": "Odaberi računalo na kojem se izvršava svaki pregled koda. Kilo zadano koristi namjenske računalne resurse za preglede.",
+      "reasonNotEnabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju",
+      "reasonNotOffered": "Ova dodjela računalnih resursa više nije dostupna",
+      "emptyTitle": "Nema dostupnih opcija računalnih resursa",
+      "emptyDescription": "Poveži AWS BYOC u postavkama Cloud Agenta da odabereš računalne resurse za preglede koda ili koristi Kilo zadano.",
+      "organizationOnlyTitle": "Računalni resursi dostupni su samo organizacijama",
+      "organizationOnlyExplanation": "Odaberi na kojem se računalu izvršavaju pregledi koda na zaslonu postavki organizacije $t(common.codeReviewer).",
+      "reasonKiloHosted": "Veličine kontejnera koje hostira Kilo nisu dostupne za preglede koda.",
+      "reasonUnsupportedProvider": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda.",
+      "savedUnavailable": "Spremljena dodjela računalnih resursa nije dostupna: {{reason}} Odaberi Kilo zadanu ili drugu opciju."
     }
   },
   "securityAgent": {

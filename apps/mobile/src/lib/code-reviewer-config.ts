@@ -1,3 +1,4 @@
+import { type SandboxAllocation } from '@kilocode/app-shared/cloud-agent';
 import {
   CODE_REVIEW_PLATFORM_CAPABILITIES,
   CODE_REVIEW_PLATFORMS,
@@ -138,11 +139,12 @@ export type CouncilConfig = NonNullable<OrgReviewConfig['council']>;
 
 // The save/optimistic-cache patch. The mobile patch fields come from the
 // shared app-shared contract so the personal and org save paths cannot drift
-// apart; the council fields are the org-only ones the org PATCH procedure
-// accepts (its personal counterpart does not, so `useSaveReviewConfig` forwards
-// them on the org branch only).
+// apart; the sandbox allocation and council fields are the org-only ones the
+// org PATCH procedure accepts (its personal counterpart does not, so
+// `useSaveReviewConfig` forwards them on the org branch only).
 export type ConfigPatch = CodeReviewConfigPatch &
   Partial<{
+    sandboxAllocation: SandboxAllocation | null;
     council: CouncilConfig | null;
     councilEnabledRepositoryIds: (number | string)[];
   }>;

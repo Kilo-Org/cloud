@@ -1687,6 +1687,18 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "compute": {
+      "description": "Mashiinii sakatta'aan koodii tokkoon tokkoon isaa irratti raawwatamu filadhu. Kilo durtii kompiitara sakatta'aa adda ta'e fayyadama.",
+      "reasonNotEnabled": "Filannoon kompiitaraa dhaabbata kanaaf hin eeyyamamne",
+      "reasonNotOffered": "Qoodamni kompiitaraa kun ammas hin dhiyaatu",
+      "emptyTitle": "Filannoon kompiitaraa kamiyyuu hin argamu",
+      "emptyDescription": "Sakatta'a koodiif kompiitara filachuuf qindaa'ina Cloud Agent keessatti AWS BYOC walqabsiisi, ykn Kilo durtii fayyadami.",
+      "organizationOnlyTitle": "Kompiitarri dhaabbataaf qofa",
+      "organizationOnlyExplanation": "Mashiinii sakatta'aan koodii irratti raawwatamu fuula qindaa'ina dhaabbataa $t(common.codeReviewer) irraa filadhu.",
+      "reasonKiloHosted": "Guddinaaleen konteenaaraa Kilo irratti qabaman sakatta'a koodiif hin argaman.",
+      "reasonUnsupportedProvider": "Dhiyeessaan kompiitarii kun sakatta'a koodiif hin argamu.",
+      "savedUnavailable": "Ramaddiin kompiitarii kuufame hin argamu: {{reason}} Kilo durtii ykn filannoo biraa filadhu."
     }
   },
   "securityAgent": {

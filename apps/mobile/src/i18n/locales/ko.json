@@ -1120,6 +1120,18 @@
       "disconnectTitle": "Bitbucket 연결을 해제하시겠습니까?",
       "disconnectMessage": "Kilo가 이 조직의 Bitbucket 풀 리퀘스트 리뷰를 중단합니다. 언제든지 다시 연결할 수 있습니다.",
       "disconnectFailed": "Bitbucket 연결을 해제하지 못했습니다. 다시 시도하세요."
+    },
+    "compute": {
+      "description": "각 코드 리뷰가 실행되는 머신을 선택하세요. Kilo 기본값은 전용 리뷰 컴퓨트를 사용합니다.",
+      "reasonNotEnabled": "이 조직에서는 컴퓨트 선택 기능이 활성화되어 있지 않습니다",
+      "reasonNotOffered": "이 컴퓨트 할당은 더 이상 제공되지 않습니다",
+      "emptyTitle": "사용 가능한 컴퓨트 옵션이 없습니다",
+      "emptyDescription": "코드 리뷰용 컴퓨트를 선택하려면 Cloud Agent 설정에서 AWS BYOC를 연결하거나 Kilo 기본값을 사용하세요.",
+      "organizationOnlyTitle": "컴퓨트는 조직 전용입니다",
+      "organizationOnlyExplanation": "조직의 $t(common.codeReviewer) 설정 화면에서 코드 리뷰가 실행되는 머신을 선택하세요.",
+      "reasonKiloHosted": "Kilo 호스팅 컨테이너 크기는 코드 리뷰에 사용할 수 없습니다.",
+      "reasonUnsupportedProvider": "이 컴퓨트 제공자는 코드 리뷰에 사용할 수 없습니다.",
+      "savedUnavailable": "저장된 컴퓨트 할당을 사용할 수 없습니다: {{reason}} Kilo 기본값 또는 다른 옵션을 선택하세요."
     }
   },
   "securityAgent": {

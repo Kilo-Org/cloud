@@ -53,15 +53,17 @@ export function findAnchorElement(
   container: HTMLElement,
   selectorIds: readonly string[]
 ): HTMLElement | null {
-  const byMessageId = new Map<string, HTMLElement>();
+  if (selectorIds.length === 0) return null;
+
+  const elementsById = new Map<string, HTMLElement>();
   for (const element of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
     const messageId = element.dataset.messageId;
-    if (messageId && !byMessageId.has(messageId)) {
-      byMessageId.set(messageId, element);
+    if (messageId !== undefined && !elementsById.has(messageId)) {
+      elementsById.set(messageId, element);
     }
   }
   for (const selectorId of selectorIds) {
-    const element = byMessageId.get(selectorId);
+    const element = elementsById.get(selectorId);
     if (element) return element;
   }
   return null;
@@ -171,6 +173,7 @@ export function useCloudThreadScroll({
     const resumeState = resumeStateRef.current;
     if (resumeState && !resumeState.done) {
       resumeState.done = true;
+      resumeAnchorCacheRef.current = null;
     }
   }, []);
   const {
@@ -358,7 +361,10 @@ export function useCloudThreadScroll({
     const state: ResumeState =
       previous && previous.key === key ? previous : { key, attempts: 0, done: false };
     resumeStateRef.current = state;
-    if (state.done) return;
+    if (state.done) {
+      resumeAnchorCacheRef.current = null;
+      return;
+    }
 
     // The resume owns the scroll for this view: pause auto-scroll now, and
     // cancel anything already scheduled, so neither an in-flight frame nor the
@@ -366,6 +372,11 @@ export function useCloudThreadScroll({
     // pages load toward the anchor.
     setFollow(false);
     cancelScheduledAutoScroll();
+
+    // The page the resume requested is still in flight. Wait for it to land
+    // without regrouping the transcript or scanning the DOM; the status change
+    // reruns this effect once the page resolves or fails.
+    if (isLoadingOlderMessages && state.attempts > 0) return;
 
     // The snapshot for this session has not painted yet; wait for its commit.
     if (staticMessages.length === 0 && dynamicMessages.length === 0 && !hasOlderMessages) return;
@@ -400,6 +411,7 @@ export function useCloudThreadScroll({
 
     if (step === 'scroll' && element && container) {
       state.done = true;
+      resumeAnchorCacheRef.current = null;
       scrollToProgrammaticPosition(element.offsetTop);
       return;
     }
@@ -414,6 +426,7 @@ export function useCloudThreadScroll({
       setFollow(true);
       scheduleScrollToBottom();
       state.done = true;
+      resumeAnchorCacheRef.current = null;
       return;
     }
 
@@ -447,6 +460,7 @@ export function useCloudThreadScroll({
     (previous: ResumeState | null) => {
       if (!sendTakesOverResume(previous, resumeStateRef.current)) return;
       if (previous) previous.done = true;
+      resumeAnchorCacheRef.current = null;
       setFollow(true);
       scheduleScrollToBottom();
     },

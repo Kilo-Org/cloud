@@ -26,6 +26,7 @@ type MockProps = {
 };
 
 let mockCommandInputProps: { onValueChange?: (value: string) => void } = {};
+let mockPreferredModels: ReadonlyArray<string> = [];
 
 jest.mock('@/components/ui/popover', () => {
   const OpenContext = React.createContext<(() => void) | undefined>(undefined);
@@ -95,7 +96,7 @@ jest.mock('@/lib/hooks/use-model-preferences', () => ({
 }));
 
 jest.mock('./usePreferredModels', () => ({
-  usePreferredModels: () => [],
+  usePreferredModels: () => mockPreferredModels,
 }));
 
 jest.mock('@/lib/utils', () => ({
@@ -120,15 +121,23 @@ jest.mock('./model-combobox-options', () => {
   return {
     ...actual,
     computeVirtualWindowRange: jest.fn(actual.computeVirtualWindowRange),
+    createModelOptionGroupingIndex: jest.fn(actual.createModelOptionGroupingIndex),
+    groupIndexedModelOptions: jest.fn(actual.groupIndexedModelOptions),
     resolveModelListScrollWindow: jest.fn(actual.resolveModelListScrollWindow),
   };
 });
 
 const { ModelCombobox } = require('./ModelCombobox') as typeof ModelComboboxModule;
-const { computeVirtualWindowRange, resolveModelListScrollWindow } =
-  require('./model-combobox-options') as typeof ModelComboboxOptionsModule;
+const {
+  computeVirtualWindowRange,
+  createModelOptionGroupingIndex,
+  groupIndexedModelOptions,
+  resolveModelListScrollWindow,
+} = require('./model-combobox-options') as typeof ModelComboboxOptionsModule;
 
 const mockComputeVirtualWindowRange = jest.mocked(computeVirtualWindowRange);
+const mockCreateModelOptionGroupingIndex = jest.mocked(createModelOptionGroupingIndex);
+const mockGroupIndexedModelOptions = jest.mocked(groupIndexedModelOptions);
 const mockResolveModelListScrollWindow = jest.mocked(resolveModelListScrollWindow);
 
 type LinkedomModule = {
@@ -207,7 +216,10 @@ describe('ModelCombobox scroll coalescing', () => {
     frames = [];
     nextFrameId = 1;
     mockComputeVirtualWindowRange.mockClear();
+    mockCreateModelOptionGroupingIndex.mockClear();
+    mockGroupIndexedModelOptions.mockClear();
     mockResolveModelListScrollWindow.mockClear();
+    mockPreferredModels = [];
     mockRequestAnimationFrame = jest.fn((callback: FrameRequestCallback) => {
       const id = nextFrameId++;
       frames.push({ id, callback, cancelled: false });
@@ -441,5 +453,59 @@ describe('ModelCombobox scroll coalescing', () => {
     expect(mockRequestAnimationFrame).toHaveBeenCalledTimes(framesRequestedBefore + 1);
     flushFrames();
     expect(mockComputeVirtualWindowRange).toHaveBeenLastCalledWith(expect.any(Array), 1000, 256);
+  });
+
+  it('reuses the precomputed grouping index across search changes only', async () => {
+    await mount();
+    const groupingCallsAfterMount = mockGroupIndexedModelOptions.mock.calls.length;
+    const groupingIndexCallsAfterMount = mockCreateModelOptionGroupingIndex.mock.calls.length;
+    expect(groupingIndexCallsAfterMount).toBe(1);
+    expect(groupingCallsAfterMount).toBe(1);
+
+    act(() => mockCommandInputProps.onValueChange?.('Model 0'));
+    expect(mockCreateModelOptionGroupingIndex).toHaveBeenCalledTimes(1);
+    expect(mockGroupIndexedModelOptions.mock.calls.length).toBeGreaterThan(groupingCallsAfterMount);
+
+    const groupingCallsBeforeFavorites = mockGroupIndexedModelOptions.mock.calls.length;
+    await act(async () => {
+      root?.render(
+        createElement(ModelCombobox, {
+          models,
+          favorites: true,
+          value: undefined,
+          onValueChange: () => {},
+        })
+      );
+    });
+    expect(mockCreateModelOptionGroupingIndex).toHaveBeenCalledTimes(1);
+    expect(mockGroupIndexedModelOptions.mock.calls.length).toBeGreaterThan(
+      groupingCallsBeforeFavorites
+    );
+
+    const nextModels = models.map(model => ({ ...model }));
+    await act(async () => {
+      root?.render(
+        createElement(ModelCombobox, {
+          models: nextModels,
+          favorites: true,
+          value: undefined,
+          onValueChange: () => {},
+        })
+      );
+    });
+    expect(mockCreateModelOptionGroupingIndex).toHaveBeenCalledTimes(2);
+
+    mockPreferredModels = ['provider/model-001'];
+    await act(async () => {
+      root?.render(
+        createElement(ModelCombobox, {
+          models: nextModels,
+          favorites: true,
+          value: undefined,
+          onValueChange: () => {},
+        })
+      );
+    });
+    expect(mockCreateModelOptionGroupingIndex).toHaveBeenCalledTimes(3);
   });
 });

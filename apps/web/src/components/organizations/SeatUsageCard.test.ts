@@ -71,6 +71,8 @@ function trialData(status: OrganizationTrialDisplayStatus) {
 }
 
 function mockQueries(overrides?: {
+  orgLoading?: boolean;
+  orgMissing?: boolean;
   orgError?: Error | null;
   seatError?: Error | null;
   trialError?: Error | null;
@@ -80,15 +82,18 @@ function mockQueries(overrides?: {
   isSalesDemo?: boolean;
 }) {
   orgQuery.mockReturnValue({
-    data: {
-      ...org,
-      require_seats: overrides?.requireSeats ?? org.require_seats,
-      settings: {
-        suppress_trial_messaging: overrides?.suppressTrialMessaging ?? false,
-        is_sales_demo: overrides?.isSalesDemo ?? false,
-      },
-    },
-    isLoading: false,
+    data: overrides?.orgMissing
+      ? undefined
+      : {
+          ...org,
+          require_seats: overrides?.requireSeats ?? org.require_seats,
+          settings: {
+            ...org.settings,
+            suppress_trial_messaging: overrides?.suppressTrialMessaging ?? false,
+            is_sales_demo: overrides?.isSalesDemo ?? false,
+          },
+        },
+    isLoading: overrides?.orgLoading ?? false,
     error: overrides?.orgError ? TRPCClientError.from(overrides.orgError) : null,
     refetch: orgRefetch,
   } satisfies Pick<
@@ -205,6 +210,77 @@ describe('SeatUsageCard', () => {
 
     const html = renderToStaticMarkup(element as React.ReactElement);
     expect(html).toContain('Seat Usage');
+    expect(html).toContain('2 of 5 seats used');
+  });
+
+  it('disables trial and seat usage queries while the organization is loading', () => {
+    mockQueries({ orgLoading: true });
+
+    expect(renderCard()).toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('disables trial and seat usage queries when the organization query errors', () => {
+    mockQueries({ orgError: new Error('Organization unavailable') });
+
+    const element = renderCard();
+    expect(element).not.toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('disables trial and seat usage queries when the organization is missing', () => {
+    mockQueries({ orgMissing: true });
+
+    expect(renderCard()).toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('disables trial and seat usage queries for suppressed-trial and sales demo orgs', () => {
+    mockQueries({ suppressTrialMessaging: true });
+    expect(renderCard()).toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+
+    jest.clearAllMocks();
+    mockQueries({ isSalesDemo: true });
+    expect(renderCard()).toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('enables both queries in parallel for visible orgs with require_seats', () => {
+    mockQueries({ requireSeats: true });
+
+    const element = renderCard();
+    expect(element).not.toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: true });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: true });
+  });
+
+  it('disables seat usage for non-subscribed orgs without require_seats and ignores stale errors', () => {
+    mockQueries({
+      trialStatus: 'trial_active',
+      requireSeats: false,
+      seatError: new Error('Stale seat error'),
+    });
+
+    expect(renderCard()).toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: true });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: false });
+  });
+
+  it('enables seat usage for subscribed orgs without require_seats', () => {
+    mockQueries({ trialStatus: 'subscribed', requireSeats: false });
+
+    const element = renderCard();
+    expect(element).not.toBeNull();
+    expect(trialQuery).toHaveBeenCalledWith('org_123', { enabled: true });
+    expect(seatQuery).toHaveBeenCalledWith('org_123', { enabled: true });
+
+    const html = renderToStaticMarkup(element as React.ReactElement);
     expect(html).toContain('2 of 5 seats used');
   });
 });

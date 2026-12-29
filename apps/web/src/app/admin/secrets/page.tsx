@@ -445,7 +445,9 @@ function DevTab({
 }) {
   const trpc = useTRPC();
   const { status, kiloUserId } = useBrowserViewer();
-  const utsViewerAttempt = useUtsBrowserStatus()?.viewerAttempt;
+  const utsStatus = useUtsBrowserStatus();
+  const utsViewerAttempt = utsStatus?.viewerAttempt;
+  const utsViewerSession = utsStatus?.viewerSession;
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
@@ -575,7 +577,7 @@ function DevTab({
       exportLifetimeRef.current += 1;
       window.removeEventListener('storage', onStorage);
     };
-  }, [status, kiloUserId, utsViewerAttempt, resetRead, resetExport]);
+  }, [status, kiloUserId, utsViewerAttempt, utsViewerSession, resetRead, resetExport]);
 
   const downloadSecrets = () => {
     if (folders.length === 0 || overExportFolderLimit) return;
@@ -838,7 +840,9 @@ function ProdTab({
 }) {
   const trpc = useTRPC();
   const { status, kiloUserId } = useBrowserViewer();
-  const utsViewerAttempt = useUtsBrowserStatus()?.viewerAttempt;
+  const utsStatus = useUtsBrowserStatus();
+  const utsViewerAttempt = utsStatus?.viewerAttempt;
+  const utsViewerSession = utsStatus?.viewerSession;
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
@@ -1050,7 +1054,14 @@ function ProdTab({
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [status, kiloUserId, utsViewerAttempt, resetExecuteWrite, resetExecuteDelete]);
+  }, [
+    status,
+    kiloUserId,
+    utsViewerAttempt,
+    utsViewerSession,
+    resetExecuteWrite,
+    resetExecuteDelete,
+  ]);
 
   const secrets = list.data?.secrets ?? [];
   const prodFolders = [...new Set(secrets.map(secret => secret.folder))].sort();

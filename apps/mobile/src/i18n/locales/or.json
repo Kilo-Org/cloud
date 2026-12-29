@@ -370,7 +370,9 @@
       "linkAnother": "ଅନ୍ୟ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ",
       "linkAnotherSubtitle": "kilo.ai ରେ ସଂଯୋଜିତ ଆକାଉଣ୍ଟ ପୃଷ୍ଠା ଖୋଲେ",
       "emptyTitle": "କୌଣସି ସାଇନ୍ ଇନ୍ ପଦ୍ଧତି ନାହିଁ",
-      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।"
+      "emptyDescription": "ସାଇନ୍ ଇନ୍ କରିବାକୁ ଏକ ପ୍ରଦାନକାରୀ ସଂଯୋଗ କରନ୍ତୁ।",
+      "manageConnectedApps": "ସଂଯୋଜିତ ଆପ୍ ପରିଚାଳନା କରନ୍ତୁ",
+      "manageConnectedAppsSubtitle": "ଆପଣଙ୍କ ଆକାଉଣ୍ଟରେ ସଂଯୋଜିତ ତୃତୀୟ ପକ୍ଷ ଆପ୍ ସମୀକ୍ଷା କରନ୍ତୁ"
     },
     "providerKeys": {
       "title": "ପ୍ରଦାନକାରୀ କୀ",
@@ -451,7 +453,23 @@
         "loadFailed": "ଏହି ସେଟିଂ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ।",
         "personalDescriptionEnabled": "ଯେଉଁ ଅନୁରୋଧଗୁଡ଼ିକ ଆପଣଙ୍କ BYOK କୀ, ChatGPT ସଂଯୋଗ କିମ୍ବା Claude ଲିଙ୍କ୍ ସେବା କରିପାରିବ ନାହିଁ (ରେଟ୍ ସୀମିତ, କୋଟା ସରିଯାଇଛି, କିମ୍ବା ବିଫଳ ହେଉଛି), ସେଗୁଡ଼ିକ Kilo ର ନିଜସ୍ୱ ପ୍ରଦାନକାରୀରେ ଜାରି ରହିବ ଏବଂ ଆପଣଙ୍କ Kilo କ୍ରେଡିଟ୍‌ରୁ ଚାର୍ଜ କରାଯିବ।",
         "personalDescriptionDisabled": "ଯେଉଁ ଅନୁରୋଧଗୁଡ଼ିକ ଆପଣଙ୍କ BYOK କୀ, ChatGPT ସଂଯୋଗ କିମ୍ବା Claude ଲିଙ୍କ୍ ସେବା କରିପାରିବ ନାହିଁ (ରେଟ୍ ସୀମିତ, କୋଟା ସରିଯାଇଛି, କିମ୍ବା ବିଫଳ ହେଉଛି), ସେଗୁଡ଼ିକ ବଦଳରେ ତ୍ରୁଟି ସହ ବିଫଳ ହେବ। ସେଗୁଡ଼ିକ ପାଇଁ ଆପଣଙ୍କ Kilo କ୍ରେଡିଟ୍ କେବେ ବି ବ୍ୟବହୃତ ହେବ ନାହିଁ।"
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "enableTitle": "{{provider}} କୀ ପାଇଁ Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରିବେ?",
+        "enableMessage": "କୀଟି moonshotai/kimi-k2.6 ଭଳି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବ, ଏବଂ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ଏହା ସହିତ କାମ କରିବା ବନ୍ଦ କରିବ। କାଟାଲଗ୍ ID ବିନା ମଡେଲ୍ ଏହି କୀ ମାଧ୍ୟମରେ ଆଉ ଉପଲବ୍ଧ ନାହିଁ।",
+        "enableConfirm": "କାଟାଲଗ୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "disableTitle": "{{provider}} କୀ ପାଇଁ ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରିବେ?",
+        "disableMessage": "କୀଟି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବା ବନ୍ଦ କରିବ ଏବଂ ଏହାବଦଳେ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ସେବା କରିବ।",
+        "disableOrgMessage": "କୀଟି Kilo କାଟାଲଗ୍ ମଡେଲ୍ ସେବା କରିବା ବନ୍ଦ କରିବ ଏବଂ ଏହାବଦଳେ {{prefix}} ରୁ ଆରମ୍ଭ ହେଉଥିବା ମଡେଲ୍ ID ସେବା କରିବ। ସଂଗଠନ ମଡେଲ୍ ଓ ପ୍ରୋଭାଇଡର୍ ପ୍ରତିବନ୍ଧକ ଏହି କୀ ମାଧ୍ୟମରେ ପଠାଯାଉଥିବା ଅନୁରୋଧ ଉପରେ ଆଉ ଲାଗୁ ହେବ ନାହିଁ।",
+        "disableConfirm": "ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ବ୍ୟବହାର କରନ୍ତୁ",
+        "enabled": "କୀ ବର୍ତ୍ତମାନ Kilo କାଟାଲଗ୍ ମଡେଲ୍ ID ସେବା କରୁଛି",
+        "disabled": "କୀ ବର୍ତ୍ତମାନ ପ୍ରୋଭାଇଡର୍ ମଡେଲ୍ ID ସେବା କରୁଛି"
+      },
+      "priority": "ପ୍ରାଥମିକତା {{position}}",
+      "moveUp": "{{provider}} କୁ ଉପରକୁ ଘୁଞ୍ଚାନ୍ତୁ",
+      "moveDown": "{{provider}} କୁ ତଳକୁ ଘୁଞ୍ଚାନ୍ତୁ",
+      "reordered": "{{provider}} କୁ {{total}} ମଧ୍ୟରୁ ପ୍ରାଥମିକତା {{position}} କୁ ସ୍ଥାନାନ୍ତର କରାଯାଇଛି।"
     },
     "dataExport": {
       "title": "ଆପଣଙ୍କ ଡାଟା",
@@ -1633,6 +1651,42 @@
       "title": "ଠିକ୍ ହୋଇଥିବା ସମୀକ୍ଷା ଥ୍ରେଡ୍‌ଗୁଡ଼ିକୁ ସମାଧାନ କରନ୍ତୁ",
       "githubSubtitle": "ପରବର୍ତ୍ତୀ ସମୀକ୍ଷା ଏକ ପୂର୍ବ Kilo ଚିହ୍ନଟ ସମସ୍ୟା ଠିକ୍ ହୋଇଥିବା ନିଶ୍ଚିତ କଲେ, ସେହି ସମୀକ୍ଷା ଥ୍ରେଡ୍‌କୁ ସମାଧାନ କରନ୍ତୁ। ଏଥିରେ ପୁଲ୍ ରିକ୍ୱେଷ୍ଟରେ ପ୍ରକାଶ କରୁଥିବା ଏକ ମାନୁଆଲ୍ ସମୀକ୍ଷା ମଧ୍ୟ ଅନ୍ତର୍ଭୁକ୍ତ। ଉତ୍ତର ଥିବା ଥ୍ରେଡ୍, ଅନ୍ୟ ଲେଖକଙ୍କ ଥ୍ରେଡ୍ ଏବଂ ନିଶ୍ଚିତ ପ୍ରମାଣ ନଥିବା ଚିହ୍ନଟ ସମସ୍ୟାଗୁଡ଼ିକ ଖୋଲା ରହିବ।",
       "gitlabSubtitle": "ପରବର୍ତ୍ତୀ ସମୀକ୍ଷା ଏକ ପୂର୍ବ Kilo ଚିହ୍ନଟ ସମସ୍ୟା ଠିକ୍ ହୋଇଥିବା ନିଶ୍ଚିତ କଲେ, ସେହି ସମୀକ୍ଷା ଥ୍ରେଡ୍‌କୁ ସମାଧାନ କରନ୍ତୁ। କେବଳ ସ୍ୱୟଂଚାଳିତ ସମୀକ୍ଷା ଥ୍ରେଡ୍ ସମାଧାନ କରେ; ମାନୁଆଲ୍ ସମୀକ୍ଷା ସେଗୁଡ଼ିକୁ ଖୋଲା ରଖେ। ଉତ୍ତର ଥିବା ଥ୍ରେଡ୍, ଅନ୍ୟ ଲେଖକଙ୍କ ଥ୍ରେଡ୍ ଏବଂ ନିଶ୍ଚିତ ପ୍ରମାଣ ନଥିବା ଚିହ୍ନଟ ସମସ୍ୟାଗୁଡ଼ିକ ଖୋଲା ରହିବ।"
+    },
+    "excludedBranches": {
+      "title": "ଛାଡ଼ିଦିଆଯାଇଥିବା ମୂଳ ଶାଖାଗୁଡ଼ିକ",
+      "hint": "କୋଡ୍ ସମୀକ୍ଷକ କୌଣସି ରିପୋଜିଟୋରୀରେ ଏହି ଶାଖାଗୁଡ଼ିକରୁ ଆସୁଥିବା pull request ଗୁଡ଼ିକୁ ସ୍ୱୟଂଚାଳିତ ଭାବରେ ସମୀକ୍ଷା କରିବ ନାହିଁ। ନାମଗୁଡ଼ିକ ହୁବହୁ ଏବଂ ବଡ଼-ସାନ ଅକ୍ଷର ପ୍ରତି ସମ୍ବେଦନଶୀଳ।",
+      "fieldLabel": "ଶାଖା ନାମ",
+      "placeholder": "ଶାଖା-ନାମ",
+      "listLabel": "ଛାଡ଼ିଦିଆଯାଇଥିବା ଶାଖାଗୁଡ଼ିକ",
+      "add": "ଯୋଡ଼ନ୍ତୁ",
+      "remove": "{{branch}} ହଟାନ୍ତୁ",
+      "emptyTitle": "ଛାଡ଼ିଦିଆଯାଇଥିବା ଶାଖା ନାହିଁ",
+      "invalid": "କୌଣସି ଖାଲି ସ୍ଥାନ କିମ୍ବା ନିୟନ୍ତ୍ରଣ ଅକ୍ଷର ବିନା 1-255 ଅକ୍ଷରର ଶାଖା ନାମ ବ୍ୟବହାର କରନ୍ତୁ।",
+      "limit": "ଆପଣ ସମସ୍ତ ରିପୋଜିଟୋରୀରେ ସର୍ବାଧିକ {{max}}ଟି ଶାଖା ଛାଡ଼ିଦେଇପାରିବେ।",
+      "count_one": "{{displayCount}} ଶାଖା",
+      "count_other": "{{displayCount}} ଶାଖାଗୁଡ଼ିକ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket ସଂଯୋଗ",
+      "attentionTitle": "Bitbucket ପ୍ରବେଶ ପ୍ରତି ଧ୍ୟାନ ଦେବା ଆବଶ୍ୟକ",
+      "attentionOverviewDescription": "ରିପୋଜିଟୋରୀ ଉପଲବ୍ଧ ହେବା ପୂର୍ବରୁ ଏହି Bitbucket ସଂଯୋଗ ପ୍ରତି ଧ୍ୟାନ ଦେବା ଆବଶ୍ୟକ।",
+      "reconnectDescription": "Bitbucket OAuth ସଂଯୋଗ ଏହାର ବର୍ତ୍ତମାନର ପରିଚୟପତ୍ର ବ୍ୟବହାର କରିପାରିବ ନାହିଁ। Kilo ରୁ Bitbucket ବିଚ୍ଛିନ୍ନ କରନ୍ତୁ, ତାପରେ OAuth ସହିତ ପୁଣି ସଂଯୋଗ କରନ୍ତୁ।",
+      "readOnlyTitle": "କେବଳ-ପଠନୀୟ ସଂସ୍ଥା ଏକୀକରଣ",
+      "readOnlyWorkspaceSelection": "ଆପଣ Bitbucket ସଂଯୋଗ ଦେଖିପାରିବେ। ରିପୋଜିଟୋରୀ ପ୍ରବେଶ ଉପଲବ୍ଧ ହେବା ପୂର୍ବରୁ ସଂସ୍ଥା ମାଲିକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ ଏକ କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛିବା ଆବଶ୍ୟକ।",
+      "readOnlyReconnect": "ଆପଣ Bitbucket ସଂଯୋଗ ଦେଖିପାରିବେ। ସଂସ୍ଥା ମାଲିକ କିମ୍ବା ବିଲିଂ ପରିଚାଳକ Bitbucket ବିଚ୍ଛିନ୍ନ କରି OAuth ସହିତ ପୁଣି ସଂଯୋଗ କରିବା ଆବଶ୍ୟକ।",
+      "waitingOtherUserTitle": "କାର୍ଯ୍ୟକ୍ଷେତ୍ର ଚୟନ ଅନ୍ୟ ବ୍ୟବହାରକାରୀଙ୍କ ଅପେକ୍ଷାରେ ଅଛି",
+      "waitingOtherUserDescription": "କେବଳ Bitbucket ସଂଯୋଗ କରିଥିବା ବ୍ୟବହାରକାରୀ ହିଁ କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛିପାରିବେ। ରିପୋଜିଟୋରୀ ପ୍ରବେଶ ଉପଲବ୍ଧ ହେବା ପୂର୍ବରୁ ସେମାନଙ୍କୁ ଏହା ବାଛିବାକୁ କୁହନ୍ତୁ।",
+      "noWorkspacesTitle": "କୌଣସି Bitbucket କାର୍ଯ୍ୟକ୍ଷେତ୍ର ଉପଲବ୍ଧ ନାହିଁ",
+      "noWorkspacesDescription": "Bitbucket ବିଚ୍ଛିନ୍ନ କରନ୍ତୁ, ତାପରେ କାର୍ଯ୍ୟକ୍ଷେତ୍ରକୁ ପ୍ରବେଶ କରିପାରୁଥିବା ଏକ ଖାତା ସହିତ OAuth ପୁଣି ସଂଯୋଗ କରନ୍ତୁ।",
+      "chooseWorkspaceTitle": "କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛନ୍ତୁ",
+      "chooseWorkspaceDescription": "ଏହି Kilo ସଂସ୍ଥା ବ୍ୟବହାର କରିବାକୁ ଥିବା Bitbucket କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛନ୍ତୁ।",
+      "workspaceGroupLabel": "Bitbucket କାର୍ଯ୍ୟକ୍ଷେତ୍ର",
+      "selectWorkspace": "କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛନ୍ତୁ",
+      "selectFailed": "Bitbucket କାର୍ଯ୍ୟକ୍ଷେତ୍ର ବାଛିବା ସମ୍ଭବ ହେଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "manageConnection": "ସଂଯୋଗ ପରିଚାଳନା କରନ୍ତୁ",
+      "disconnectTitle": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବେ କି?",
+      "disconnectMessage": "Kilo ଏହି ସଂସ୍ଥା ପାଇଁ Bitbucket ପୁଲ୍ ଅନୁରୋଧ ସମୀକ୍ଷା କରିବା ବନ୍ଦ କରିଦେବ। ଆପଣ ଯେକୌଣସି ସମୟରେ ପୁଣି ସଂଯୋଗ କରିପାରିବେ।",
+      "disconnectFailed": "Bitbucket ବିଚ୍ଛିନ୍ନ କରିବା ସମ୍ଭବ ହେଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "ମାନୁଆଲ୍ ଓଭରବ୍ରିଡ୍।",
       "openSettingsToReview": "ସମୀକ୍ଷା କରିବାକୁ ସେଟିଂସମୂହ ଖୋଲନ୍ତୁ।",
       "profileSelection": "ପ୍ରୋଫାଇଲ୍ ଚୟନ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ମାଗଣା ମଡେଲ୍ ଉପଲବ୍ଧ",
+      "eligibilityLimitedDescription": "ଆପଣଙ୍କ ବାଲାନ୍ସ {{balance}}। ସମସ୍ତ ମଡେଲ୍ ବ୍ୟବହାର କରିବାକୁ Cloud Agent କୁ ଅତିକମରେ {{minimum}} ଆବଶ୍ୟକ; ମାଗଣା ଏବଂ BYOK ମଡେଲ୍ ଉପଲବ୍ଧ ରହିବ।",
+      "limitedAccessModelBlocked": "ମନୋନୀତ ମଡେଲ୍ ପାଇଁ କ୍ରେଡିଟ୍ ଆବଶ୍ୟକ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ ବାଛନ୍ତୁ।",
+      "limitedAccessPinnedModelBlocked": "ଏହି ଏଜେଣ୍ଟ ଏକ ଦେୟ ମଡେଲ୍ ବ୍ୟବହାର କରେ। ଆରମ୍ଭ କରିବାକୁ ଏକ ମାଗଣା କିମ୍ବା BYOK ମଡେଲ୍ କିମ୍ବା ଅନ୍ୟ ଏଜେଣ୍ଟ ବାଛନ୍ତୁ।"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
       "updatedFileCount": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
-      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।"
+      "updatedFileCount_other": "{{displayCount}}ଟି ଫାଇଲ୍ ଅଦ୍ୟତନ ହୋଇଛି।",
+      "subtask": "ଉପକାର୍ଯ୍ୟ",
+      "subtaskPrompt": "ପ୍ରମ୍ପ୍ଟ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ଟୁଲ୍, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "ଶୀର୍ଷକ",
         "question": "ପ୍ରଶ୍ନ",
         "options": "ବିକଳ୍ପ"
-      }
+      },
+      "fileDiagnostics": "ଫାଇଲ୍ ଡାଇଗ୍ନୋଷ୍ଟିକ୍ସ",
+      "diagnosticError": "ତ୍ରୁଟି",
+      "loadingFullOutput": "ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି। ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହେଉଛି…",
+      "fullOutputUnavailable": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଆଉ ଉପଲବ୍ଧ ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputTooLarge": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଏଠାରେ ଦେଖାଇବା ପାଇଁ ବହୁତ ବଡ଼। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।",
+      "fullOutputFailed": "ସମ୍ପୂର୍ଣ୍ଣ ଆଉଟପୁଟ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ। ପ୍ରିଭ୍ୟୁ ଦେଖାଯାଉଛି।"
     },
     "messageErrorBoundary": {
       "failedToRender": "ବିଷୟବସ୍ତୁ ଦେଖାଇ ହେଲା ନାହିଁ।"
@@ -5054,7 +5120,28 @@
     },
     "topProjects": "ଶୀର୍ଷ ପ୍ରକଳ୍ପ",
     "topUsers": "ଶୀର୍ଷ ବ୍ୟବହାରକାରୀ",
-    "unattributed": "ଅଣ-ଆରୋପିତ"
+    "unattributed": "ଅଣ-ଆରୋପିତ",
+    "activeUsers": "ସକ୍ରିୟ ବ୍ୟବହାରକାରୀ",
+    "activeBots": "ସକ୍ରିୟ ବଟ୍",
+    "activeBotsCount_one": "+ {{displayCount}} ବଟ୍",
+    "activeBotsCount_other": "+ {{displayCount}} ବଟ୍",
+    "featureAdoption": {
+      "title": "ଫିଚର୍ ଗ୍ରହଣ",
+      "description": "କେଉଁ ସଂସ୍ଥା ଫିଚର୍ଗୁଡ଼ିକ ବିନ୍ୟାସିତ ହୋଇଛି କିମ୍ବା ବ୍ୟବହୃତ ହୋଇଛି ଦେଖନ୍ତୁ।",
+      "featuresAdopted": "ଫିଚର୍ ଗ୍ରହଣ",
+      "progressA11y": "{{percent}}% ଫିଚର୍ ଗ୍ରହଣ ହୋଇଛି",
+      "emptyTitle": "ଏପର୍ଯ୍ୟନ୍ତ କୌଣସି ଫିଚର୍ ଗ୍ରହଣ ତଥ୍ୟ ନାହିଁ",
+      "emptyDescription": "ସଂସ୍ଥା ଏକ ଏଣ୍ଟରପ୍ରାଇଜ୍ ଫିଚର୍ ବିନ୍ୟାସ କିମ୍ବା ବ୍ୟବହାର କଲେ ଗ୍ରହଣ ବିବରଣୀ ଦେଖାଯିବ।",
+      "notEnabled": "ସକ୍ଷମ ନାହିଁ",
+      "notUsed": "ବ୍ୟବହୃତ ନାହିଁ",
+      "sourceControlTitle": "ସୋର୍ସ କଣ୍ଟ୍ରୋଲ୍",
+      "sourceControlDescription": "ରେପୋଜିଟୋରୀ ଓ ବିକାଶ ୱାର୍କଫ୍ଲୋକୁ Kilo କୁ ଆଣିବା ପାଇଁ GitHub କିମ୍ବା GitLab ସଂଯୋଗ କରନ୍ତୁ।",
+      "codeReviewerDescription": "ପୁଲ୍ ରିକ୍ୱେସ୍ଟ କିମ୍ବା ମର୍ଜ୍ ରିକ୍ୱେସ୍ଟରେ AI ସହାୟିତ ସମୀକ୍ଷା ଚଲାନ୍ତୁ।",
+      "securityAgentDescription": "ସୁରକ୍ଷା ଫାଇଣ୍ଡିଂ ଓ ପ୍ରତିକାର ସୁଯୋଗ ପାଇଁ ରେପୋଜିଟୋରୀ ମନିଟର୍ କରନ୍ତୁ।",
+      "teamWorkflowTitle": "ଟିମ୍ ୱାର୍କଫ୍ଲୋ",
+      "teamWorkflowDescription": "Kilo କୁ ଆପଣଙ୍କ ଟିମ୍ ୱାର୍କଫ୍ଲୋରେ ଆଣିବା ପାଇଁ Slack, Discord, କିମ୍ବା Linear ସଂଯୋଗ କରନ୍ତୁ।",
+      "cloudAgentDescription": "ସଂସ୍ଥା ବିକାଶ କାର୍ଯ୍ୟ ପାଇଁ ଏକ Cloud Agent ସେସନ୍ ଆରମ୍ଭ କରନ୍ତୁ।"
+    }
   },
   "integrations": {
     "title": "ଇଣ୍ଟିଗ୍ରେସନ୍",
@@ -5187,7 +5274,10 @@
         "authHeaderRequired": "ହେଡର ନାମ ଦିଅନ୍ତୁ।",
         "authSecretRequired": "ଅଂଶୀଦାର ଗୁପ୍ତ କୋଡ୍ ଦିଅନ୍ତୁ।",
         "authSecretTooShort": "ଅତିକମରେ ୧୬ଟି ଅକ୍ଷର ବ୍ୟବହାର କରନ୍ତୁ।"
-      }
+      },
+      "skipIfRunning": "ପୂର୍ବ ରନ୍ ଏବେ ବି ଚାଲୁ ଥିଲେ ଛାଡ଼ନ୍ତୁ",
+      "skipIfRunningDescriptionWebhook": "ରନ୍ ଚାଲୁ ଥିବା ସମୟରେ ୱେବହୁକ୍ ଅନୁରୋଧଗୁଡ଼ିକ ସ୍ୱୀକୃତ ହୋଇ ଛାଡ଼ି ଦିଆଯାଏ।",
+      "skipIfRunningDescriptionScheduled": "ବର୍ତ୍ତମାନର ରନ୍ ସମାପ୍ତ ହେବା ପର୍ଯ୍ୟନ୍ତ ନିର୍ଧାରିତ ରନ୍‌ଗୁଡ଼ିକ ଛାଡ଼ି ଦିଆଯାଏ।"
     }
   },
   "sessionShare": {

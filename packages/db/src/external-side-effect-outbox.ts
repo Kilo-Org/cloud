@@ -132,7 +132,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
         AND ${exists(
           database
             .select({ one: sql`1` })

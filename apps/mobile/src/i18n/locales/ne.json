@@ -370,7 +370,9 @@
       "linkAnother": "अर्को प्रदायक लिङ्क गर्नुहोस्",
       "linkAnotherSubtitle": "kilo.ai मा जोडिएका खाताहरूको पृष्ठ खोल्छ",
       "emptyTitle": "कुनै साइन इन विधि छैन",
-      "emptyDescription": "प्रदायकमार्फत साइन इन गर्न त्यसलाई लिङ्क गर्नुहोस्।"
+      "emptyDescription": "प्रदायकमार्फत साइन इन गर्न त्यसलाई लिङ्क गर्नुहोस्।",
+      "manageConnectedApps": "जोडिएका एपहरू व्यवस्थापन गर्नुहोस्",
+      "manageConnectedAppsSubtitle": "तपाईंको खातासँग जोडिएका तेस्रो-पक्षीय एपहरूको समीक्षा गर्नुहोस्"
     },
     "providerKeys": {
       "title": "प्रदायक कुञ्जीहरू",
@@ -451,7 +453,23 @@
         "loadFailed": "यो सेटिङ लोड गर्न सकिएन।",
         "personalDescriptionEnabled": "तपाईंका BYOK कुञ्जीहरू, ChatGPT जडान वा Claude लिङ्कले सेवा गर्न नसक्ने अनुरोधहरू (दर सीमित, कोटा सकिएको, वा असफल हुँदै) Kilo का आफ्नै प्रदायकहरूमा जारी रहन्छन् र तपाईंका Kilo क्रेडिटहरूबाट शुल्क लिइन्छ।",
         "personalDescriptionDisabled": "तपाईंका BYOK कुञ्जीहरू, ChatGPT जडान वा Claude लिङ्कले सेवा गर्न नसक्ने अनुरोधहरू (दर सीमित, कोटा सकिएको, वा असफल हुँदै) बरु त्रुटिसहित असफल हुन्छन्। तिनीहरूका लागि तपाईंका Kilo क्रेडिटहरू कहिल्यै प्रयोग गरिँदैन।"
-      }
+      },
+      "catalogMode": {
+        "title": "Kilo क्याटलग मोडेल ID प्रयोग गर्नुहोस्",
+        "enableTitle": "{{provider}} कुञ्जीका लागि Kilo क्याटलग मोडेल ID प्रयोग गर्ने?",
+        "enableMessage": "यो कुञ्जीले moonshotai/kimi-k2.6 जस्ता Kilo क्याटलग मोडेलहरू उपलब्ध गराउनेछ, र {{prefix}} बाट सुरु हुने मोडेल ID हरूले यो कुञ्जीसँग काम गर्न छोड्नेछन्। क्याटलग ID नभएका मोडेलहरू यो कुञ्जीमार्फत अब उपलब्ध हुनेछैनन्।",
+        "enableConfirm": "क्याटलग मोडेल ID प्रयोग गर्नुहोस्",
+        "disableTitle": "{{provider}} कुञ्जीका लागि प्रदायक मोडेल ID प्रयोग गर्ने?",
+        "disableMessage": "यो कुञ्जीले Kilo क्याटलग मोडेलहरू उपलब्ध गराउन छोड्नेछ र त्यसको सट्टा {{prefix}} बाट सुरु हुने मोडेल ID हरू उपलब्ध गराउनेछ।",
+        "disableOrgMessage": "यो कुञ्जीले Kilo क्याटलग मोडेलहरू उपलब्ध गराउन छोड्नेछ र त्यसको सट्टा {{prefix}} बाट सुरु हुने मोडेल ID हरू उपलब्ध गराउनेछ। संस्था मोडेल र प्रदायक प्रतिबन्धहरू यो कुञ्जीमार्फत हुने अनुरोधहरूमा अब लागू हुनेछैनन्।",
+        "disableConfirm": "प्रदायक मोडेल ID प्रयोग गर्नुहोस्",
+        "enabled": "कुञ्जीले अब Kilo क्याटलग मोडेल ID हरू उपलब्ध गराउँछ",
+        "disabled": "कुञ्जीले अब प्रदायक मोडेल ID हरू उपलब्ध गराउँछ"
+      },
+      "priority": "प्राथमिकता {{position}}",
+      "moveUp": "{{provider}} माथि सार्नुहोस्",
+      "moveDown": "{{provider}} तल सार्नुहोस्",
+      "reordered": "{{provider}} लाई {{total}} मध्ये प्राथमिकता {{position}} मा सारियो।"
     },
     "dataExport": {
       "title": "तपाईंको डेटा",
@@ -1633,6 +1651,42 @@
       "title": "ठीक भइसकेका समीक्षा थ्रेडहरू समाधान गर्नुहोस्",
       "githubSubtitle": "पछिल्लो समीक्षाले पहिलेको Kilo ले फेला पारेको समस्या समाधान भइसकेको पुष्टि गरेमा त्यो समीक्षा थ्रेड समाधान गर्नुहोस्। यसमा पुल रिक्वेस्टमा प्रकाशित गर्ने म्यानुअल समीक्षा पनि समावेश हुन्छ। जवाफ भएका थ्रेडहरू, अन्य लेखकका थ्रेडहरू, र निश्चित प्रमाण नभएका फेला परेका समस्याहरू खुला नै रहन्छन्।",
       "gitlabSubtitle": "पछिल्लो समीक्षाले पहिलेको Kilo ले फेला पारेको समस्या समाधान भइसकेको पुष्टि गरेमा त्यो समीक्षा थ्रेड समाधान गर्नुहोस्। केवल स्वचालित समीक्षाहरूले मात्र थ्रेडहरू समाधान गर्छन्; म्यानुअल समीक्षाले तिनीहरूलाई खुला छोड्छ। जवाफ भएका थ्रेडहरू, अन्य लेखकका थ्रेडहरू, र निश्चित प्रमाण नभएका फेला परेका समस्याहरू खुला नै रहन्छन्।"
+    },
+    "excludedBranches": {
+      "title": "छोडिएका आधार ब्रान्चहरू",
+      "hint": "कुनै पनि रिपोजिटरीमा यी ब्रान्चहरूबाट आउने पुल रिक्वेस्टहरू कोड समीक्षकले स्वचालित रूपमा समीक्षा गर्ने छैन। नामहरू ठ्याक्कै मिल्नुपर्छ र केस-सेन्सिटिभ हुन्छन्।",
+      "fieldLabel": "ब्रान्चको नाम",
+      "placeholder": "ब्रान्च-नाम",
+      "listLabel": "छोडिएका ब्रान्चहरू",
+      "add": "थप्नुहोस्",
+      "remove": "{{branch}} हटाउनुहोस्",
+      "emptyTitle": "छोडिएका ब्रान्चहरू छैनन्",
+      "invalid": "1-255 वर्णको ब्रान्च नाम प्रयोग गर्नुहोस्, जसमा खाली ठाउँ वा नियन्त्रण वर्ण नहोस्।",
+      "limit": "सबै रिपोजिटरीहरूमा गरी तपाईंले बढीमा {{max}} ब्रान्चहरू छोड्न सक्नुहुन्छ।",
+      "count_one": "{{displayCount}} ब्रान्च",
+      "count_other": "{{displayCount}} ब्रान्चहरू"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket जडान",
+      "attentionTitle": "Bitbucket पहुँचमा ध्यान दिनुपर्छ",
+      "attentionOverviewDescription": "रिपोजिटरीहरू उपलब्ध हुनुअघि यो Bitbucket जडानमा ध्यान दिनुपर्छ।",
+      "reconnectDescription": "Bitbucket OAuth जडानले यसको हालको क्रेडेन्सियल प्रयोग गर्न सक्दैन। Kilo बाट Bitbucket डिस्कनेक्ट गर्नुहोस्, त्यसपछि OAuth सहित फेरि जडान गर्नुहोस्।",
+      "readOnlyTitle": "पढ्न मात्र मिल्ने संस्था एकीकरण",
+      "readOnlyWorkspaceSelection": "तपाईंले Bitbucket जडान हेर्न सक्नुहुन्छ। रिपोजिटरी पहुँच उपलब्ध हुनुअघि संस्थाको मालिक वा बिलिङ व्यवस्थापकले वर्कस्पेस छान्नुपर्छ।",
+      "readOnlyReconnect": "तपाईंले Bitbucket जडान हेर्न सक्नुहुन्छ। संस्थाको मालिक वा बिलिङ व्यवस्थापकले Bitbucket डिस्कनेक्ट गरेर OAuth सहित फेरि जडान गर्नुपर्छ।",
+      "waitingOtherUserTitle": "वर्कस्पेस छनोट अर्को प्रयोगकर्ताको प्रतीक्षामा छ",
+      "waitingOtherUserDescription": "Bitbucket जडान गर्ने प्रयोगकर्ताले मात्र वर्कस्पेस छान्न सक्छ। रिपोजिटरी पहुँच उपलब्ध हुनुअघि उहाँलाई यो छान्न भन्नुहोस्।",
+      "noWorkspacesTitle": "कुनै Bitbucket वर्कस्पेस उपलब्ध छैन",
+      "noWorkspacesDescription": "Bitbucket डिस्कनेक्ट गर्नुहोस्, त्यसपछि वर्कस्पेसमा पहुँच हुने खाताबाट OAuth फेरि जडान गर्नुहोस्।",
+      "chooseWorkspaceTitle": "वर्कस्पेस छान्नुहोस्",
+      "chooseWorkspaceDescription": "यो Kilo संस्थाले प्रयोग गर्नुपर्ने Bitbucket वर्कस्पेस छान्नुहोस्।",
+      "workspaceGroupLabel": "Bitbucket वर्कस्पेस",
+      "selectWorkspace": "वर्कस्पेस छान्नुहोस्",
+      "selectFailed": "Bitbucket वर्कस्पेस छान्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+      "manageConnection": "जडान व्यवस्थापन गर्नुहोस्",
+      "disconnectTitle": "Bitbucket डिस्कनेक्ट गर्ने?",
+      "disconnectMessage": "Kilo ले यो संस्थाका लागि Bitbucket पुल अनुरोधहरूको समीक्षा गर्न रोक्नेछ। तपाईं जुनसुकै समयमा फेरि जडान गर्न सक्नुहुन्छ।",
+      "disconnectFailed": "Bitbucket डिस्कनेक्ट गर्न सकिएन। फेरि प्रयास गर्नुहोस्।"
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "म्यानुअल ओभरराइडहरू",
       "openSettingsToReview": "समीक्षा गर्न सेटिङहरू खोल्नुहोस्",
       "profileSelection": "प्रोफाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "निःशुल्क मोडेलहरू उपलब्ध छन्",
+      "eligibilityLimitedDescription": "तपाईंको ब्यालेन्स {{balance}} छ। सबै मोडेल प्रयोग गर्न Cloud Agent लाई कम्तीमा {{minimum}} चाहिन्छ; निःशुल्क र आफ्नै कुञ्जी (BYOK) मोडेलहरू उपलब्ध रहन्छन्।",
+      "limitedAccessModelBlocked": "छानिएको मोडेललाई क्रेडिट चाहिन्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल छान्नुहोस्।",
+      "limitedAccessPinnedModelBlocked": "यो एजेन्टले सशुल्क मोडेल प्रयोग गर्छ। सुरु गर्न निःशुल्क वा BYOK मोडेल वा अर्को एजेन्ट छान्नुहोस्।"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्यावधिक गरियो।",
       "updatedFileCount": "{{displayCount}} फाइल अद्यावधिक गरिए।",
-      "updatedFileCount_other": "{{displayCount}} फाइल अद्यावधिक गरिए।"
+      "updatedFileCount_other": "{{displayCount}} फाइल अद्यावधिक गरिए।",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} उपकरण, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "शीर्षक",
         "question": "प्रश्न",
         "options": "विकल्पहरू"
-      }
+      },
+      "fileDiagnostics": "फाइल डायग्नोस्टिक्स",
+      "diagnosticError": "त्रुटि",
+      "loadingFullOutput": "पूर्वावलोकन देखाइँदै छ। पूर्ण आउटपुट लोड हुँदै छ…",
+      "fullOutputUnavailable": "पूर्ण आउटपुट अब उपलब्ध छैन। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputTooLarge": "पूर्ण आउटपुट यहाँ देखाउन धेरै ठूलो छ। पूर्वावलोकन देखाइँदै छ।",
+      "fullOutputFailed": "पूर्ण आउटपुट लोड गर्न सकिएन। पूर्वावलोकन देखाइँदै छ।"
     },
     "messageErrorBoundary": {
       "failedToRender": "सामग्री देखाउन सकिएन।"
@@ -5054,7 +5120,28 @@
     },
     "topProjects": "शीर्ष परियोजनाहरू",
     "topUsers": "शीर्ष प्रयोगकर्ताहरू",
-    "unattributed": "नतोकिएको"
+    "unattributed": "नतोकिएको",
+    "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
+    "activeBots": "सक्रिय बोटहरू",
+    "activeBotsCount_one": "+ {{displayCount}} बोट",
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "featureAdoption": {
+      "title": "सुविधा अवलम्बन",
+      "description": "संगठनका कुन सुविधाहरू कन्फिगर गरिएका छन् वा प्रयोग गरिएका छन् हेर्नुहोस्।",
+      "featuresAdopted": "अवलम्बन गरिएका सुविधाहरू",
+      "progressA11y": "सुविधाहरूको {{percent}}% अवलम्बन गरिएको",
+      "emptyTitle": "अहिलेसम्म सुविधा अवलम्बन डेटा छैन",
+      "emptyDescription": "संगठनले Enterprise सुविधा कन्फिगर गरेपछि वा प्रयोग गरेपछि अवलम्बन विवरणहरू देखा पर्नेछन्।",
+      "notEnabled": "सक्षम गरिएको छैन",
+      "notUsed": "प्रयोग गरिएको छैन",
+      "sourceControlTitle": "स्रोत नियन्त्रण",
+      "sourceControlDescription": "रेपोजिटरीहरू र विकास कार्यप्रवाहहरूलाई Kilo मा ल्याउन GitHub वा GitLab जडान गर्नुहोस्।",
+      "codeReviewerDescription": "पुल अनुरोध वा मर्ज अनुरोधहरूमा AI सहायता प्राप्त समीक्षाहरू सञ्चालन गर्नुहोस्।",
+      "securityAgentDescription": "सुरक्षा फाइन्डिङहरू र समाधानका अवसरहरूका लागि रेपोजिटरीहरूको निगरानी गर्नुहोस्।",
+      "teamWorkflowTitle": "टिम कार्यप्रवाह",
+      "teamWorkflowDescription": "Kilo लाई तपाईंको टिम कार्यप्रवाहमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
+      "cloudAgentDescription": "संगठन विकास कार्यका लागि Cloud Agent सत्र सुरु गर्नुहोस्।"
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",
@@ -5187,7 +5274,10 @@
         "authHeaderRequired": "हेडरको नाम प्रविष्ट गर्नुहोस्।",
         "authSecretRequired": "साझा गोप्य प्रविष्ट गर्नुहोस्।",
         "authSecretTooShort": "कम्तीमा 16 वर्ण प्रयोग गर्नुहोस्।"
-      }
+      },
+      "skipIfRunning": "अघिल्लो रन अझै जारी छ भने छुटाउनुहोस्",
+      "skipIfRunningDescriptionWebhook": "रन जारी हुँदा वेबहुक अनुरोधहरू स्वीकार गरी छुटाइन्छ।",
+      "skipIfRunningDescriptionScheduled": "हालको रन सकिएसम्म अनुसूचित रनहरू छुटाइन्छन्।"
     }
   },
   "sessionShare": {

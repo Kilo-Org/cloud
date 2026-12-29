@@ -740,6 +740,84 @@ describe('redactSensitive', () => {
     expect(redactSensitive('!#$user@example.com')).toBe('[email]');
   });
 
+  it('bounds unquoted email local-part scanning to 64 characters', () => {
+    expect(redactSensitive(`${'a'.repeat(64)}@example.com`)).toBe('[email]');
+    expect(redactSensitive(`${'a'.repeat(65)}@example.com`)).toBe('a[email]');
+    expect(redactSensitive(`${'a'.repeat(200)}@example.com`)).toBe(`${'a'.repeat(136)}[email]`);
+  });
+
+  it('keeps Unicode and surrogate-aware email local-part scanning', () => {
+    expect(redactSensitive('汉字@example.com')).toBe('[email]');
+    expect(redactSensitive('a\u0301@example.com')).toBe('[email]');
+    expect(redactSensitive('😀x@example.com')).toBe('😀[email]');
+  });
+
+  it('scans ASCII email local parts without per-character slices or Unicode regex tests', () => {
+    const localCharSource = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u.source;
+    const input = '!#$user@example.com';
+    let localCharTests = 0;
+    let singleCharSlices = 0;
+    const originalTest = RegExp.prototype.test;
+    const originalSlice = String.prototype.slice;
+    const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+      this: RegExp,
+      value: string
+    ) {
+      if (this.source === localCharSource) localCharTests += 1;
+      return Reflect.apply(originalTest, this, [value]) as boolean;
+    } as typeof RegExp.prototype.test);
+    const sliceSpy = vi.spyOn(String.prototype, 'slice').mockImplementation(function (
+      this: string,
+      start?: number,
+      end?: number
+    ) {
+      if (this === input && end !== undefined && end - (start ?? 0) === 1) singleCharSlices += 1;
+      return Reflect.apply(originalSlice, this, [start, end]) as string;
+    } as typeof String.prototype.slice);
+    let result: string;
+    try {
+      result = redactSensitive(input);
+    } finally {
+      testSpy.mockRestore();
+      sliceSpy.mockRestore();
+    }
+    expect(result).toBe('[email]');
+    expect(localCharTests).toBe(0);
+    expect(singleCharSlices).toBe(0);
+  });
+
+  it('runs one credential prefilter pass for innocent distinct strings', () => {
+    const inputs = [
+      'ordinary response value',
+      'another harmless payload text',
+      'status ready alpha',
+    ];
+    let regexTests = 0;
+    const originalTest = RegExp.prototype.test;
+    const testSpy = vi.spyOn(RegExp.prototype, 'test').mockImplementation(function (
+      this: RegExp,
+      value: string
+    ) {
+      regexTests += 1;
+      return Reflect.apply(originalTest, this, [value]) as boolean;
+    } as typeof RegExp.prototype.test);
+    let results: string[];
+    try {
+      results = inputs.map(text => redactSensitive(text));
+    } finally {
+      testSpy.mockRestore();
+    }
+    expect(results).toEqual(inputs);
+    expect(regexTests).toBe(inputs.length);
+  });
+
+  it('keeps colon-only redaction tiers active when the credential prefilter misses', () => {
+    expect(redactSensitive('token: hunter2, plain')).toBe('token:[secret], plain');
+    expect(redactSensitive('{"token":"hunter2"}')).toBe('{"token":"[secret]"}');
+    expect(redactSensitive('from 2001:db8::1 ok')).toBe('from [ip] ok');
+    expect(redactSensitive('time 12:30:45 stays')).toBe('time 12:30:45 stays');
+  });
+
   it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
     const adversarialInputs = (scale: number) => [
       'eyJ'.repeat(25_000 * scale),
@@ -1411,6 +1489,80 @@ describe('fetchBoundedUpstream', () => {
     await expect(
       fetchBoundedUpstream({ ...options(), fetchImpl, signal: controller.signal })
     ).resolves.toEqual({ ok: false, error: { status: 'timeout' } });
+  });
+
+  it('propagates valid W3C trace context on bounded upstream fetches', async () => {
+    const traceparent = `00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`;
+    const tracestate = 'vendor=value';
+    const capture = async (inbound?: Record<string, string>, init: RequestInit = {}) => {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Response('{"ok":true}', { status: 200 })
+      );
+      const context = parseTraceContext(new Headers(inbound));
+      const signal = new AbortController().signal;
+      const result = await runWithTraceContext(context, () =>
+        fetchBoundedJson({ ...options(), init, fetchImpl, signal }, value => value as unknown)
+      );
+      expect(result).toEqual({ ok: true, data: { ok: true } });
+      const [, outboundInit] = fetchImpl.mock.calls.at(-1) ?? [];
+      return { outboundInit, fetchImpl };
+    };
+
+    expect((await capture({ traceparent, tracestate })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent, tracestate })
+    );
+    expect((await capture({ traceparent })).outboundInit?.headers).toEqual(
+      new Headers({ traceparent })
+    );
+    expect(
+      (await capture({ traceparent: 'not-valid', tracestate })).outboundInit?.headers
+    ).toBeUndefined();
+    expect(
+      (await capture({ traceparent, tracestate: 'bad\u00e9value' })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect(
+      (await capture({ traceparent, tracestate: 'a'.repeat(513) })).outboundInit?.headers
+    ).toEqual(new Headers({ traceparent }));
+    expect((await capture()).outboundInit?.headers).toBeUndefined();
+
+    const signedHeaders = new Headers({ authorization: 'signed', 'x-custom': 'kept' });
+    const { outboundInit, fetchImpl } = await capture(
+      { traceparent, tracestate },
+      { headers: signedHeaders, method: 'POST' }
+    );
+    expect(outboundInit).toMatchObject({ redirect: 'manual', method: 'POST' });
+    expect(outboundInit?.headers).toEqual(
+      new Headers({
+        authorization: 'signed',
+        'x-custom': 'kept',
+        traceparent,
+        tracestate,
+      })
+    );
+    expect(signedHeaders.has('traceparent')).toBe(false);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
+  it('isolates trace context across concurrent scopes', async () => {
+    const first = `00-${'1'.repeat(32)}-${'2'.repeat(16)}-01`;
+    const second = `00-${'3'.repeat(32)}-${'4'.repeat(16)}-01`;
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      return new Response(headers.get('traceparent') ?? '', { status: 200 });
+    });
+    const run = (outbound: string) =>
+      runWithTraceContext(parseTraceContext(new Headers({ traceparent: outbound })), async () => {
+        await Promise.resolve();
+        const result = await fetchBoundedUpstream({
+          ...options(),
+          fetchImpl,
+          signal: new AbortController().signal,
+        });
+        return result.ok ? new TextDecoder().decode(result.bytes) : undefined;
+      });
+    const [a, b] = await Promise.all([run(first), run(second)]);
+    expect(a).toBe(first);
+    expect(b).toBe(second);
   });
 
   it('maps non-2xx responses with the fallback retry-after header', async () => {

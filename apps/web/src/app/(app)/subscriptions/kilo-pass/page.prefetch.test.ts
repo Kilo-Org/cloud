@@ -15,11 +15,20 @@ const CREDITS_DATA = { entries: [], hasMore: false, cursor: null };
 const SCHEDULED_DATA = { scheduledChange: null };
 const BILLING_DATA = { entries: [], hasMore: false, cursor: null };
 
+const AUTH = { user: { id: 'user-1' } };
+
 const mockGetUserFromAuthOrRedirect = jest.fn<(redirectUrl?: string) => Promise<{ id: string }>>();
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (redirectUrl?: string) => Promise<{
+    auth: Record<string, unknown>;
+    user: { id: string };
+  }>
+>();
 const mockGetKiloPassStateForUser =
   jest.fn<(...args: unknown[]) => Promise<{ paymentProvider: KiloPassPaymentProvider } | null>>();
 const mockRedirect = jest.fn<(url: string) => void>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   kiloPass: {
@@ -77,6 +86,9 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/state', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
+}));
 
 type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
 type PageElement = React.ReactElement<PageElementProps>;
@@ -114,6 +126,10 @@ describe('KiloPassSubscriptionPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+    mockGetServerComponentUserOrRedirect.mockResolvedValue({
+      auth: AUTH,
+      user: { id: 'user-1' },
+    });
     mockGetKiloPassStateForUser.mockResolvedValue({
       paymentProvider: KiloPassPaymentProvider.Stripe,
     });
@@ -147,10 +163,13 @@ describe('KiloPassSubscriptionPage prefetch', () => {
     resolveState(STATE_DATA);
     const page = await pagePromise;
 
-    expect(mockGetUserFromAuthOrRedirect).toHaveBeenCalledWith(
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=/subscriptions/kilo-pass'
     );
+    expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     expect(mockCreateTRPCOptionsProxy).toHaveBeenCalledWith(
       expect.objectContaining({
         ctx: {
@@ -188,7 +207,7 @@ describe('KiloPassSubscriptionPage prefetch', () => {
 
   it('propagates the unauthenticated redirect before prefetching', async () => {
     const redirectSentinel = new Error('NEXT_REDIRECT');
-    mockGetUserFromAuthOrRedirect.mockRejectedValue(redirectSentinel);
+    mockGetServerComponentUserOrRedirect.mockRejectedValue(redirectSentinel);
     const Page = await loadPage();
 
     await expect(Page()).rejects.toBe(redirectSentinel);

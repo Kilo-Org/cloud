@@ -161,7 +161,7 @@ describe('SSOSignupCard', () => {
     expect(markup).not.toContain('kilo.ai/setup-sso');
   });
 
-  it('renders a server-loaded false status without querying WorkOS on the client', () => {
+  it('seeds a server-loaded false status while keeping the config query refetchable', () => {
     setStatusQuery({ isLoading: true, error: new Error('client read failed') });
 
     const markup = renderToStaticMarkup(
@@ -175,10 +175,18 @@ describe('SSOSignupCard', () => {
 
     expect(markup).toContain('SSO is not configured for this organization.');
     expect(markup).not.toContain('Could not load SSO settings');
-    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, initialData: false })
+    );
   });
 
-  it('renders a server-loaded configuration without querying WorkOS on the client', () => {
+  it('seeds a server-loaded configuration while keeping the config query refetchable', () => {
+    const initialSsoConfig = {
+      kind: 'status' as const,
+      isDomainVerified: false,
+      hasConnection: true,
+      domain: 'example.com',
+    };
     setStatusQuery({ isLoading: true, error: new Error('client read failed') });
 
     const markup = renderToStaticMarkup(
@@ -186,18 +194,32 @@ describe('SSOSignupCard', () => {
         organization,
         role: 'owner' as const,
         shell: true,
-        initialSsoConfig: {
-          kind: 'status',
-          isDomainVerified: false,
-          hasConnection: true,
-          domain: 'example.com',
-        },
+        initialSsoConfig,
       })
     );
 
     expect(markup).toContain('SSO Configured');
     expect(markup).not.toContain('Could not load SSO settings');
-    expect(mockUseQuery).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+    expect(mockUseQuery).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, initialData: initialSsoConfig })
+    );
+  });
+
+  it('renders refetched SSO configuration instead of the server seed', () => {
+    setStatusQuery({
+      data: { isDomainVerified: true, hasConnection: true, domain: 'example.com' },
+    });
+
+    const markup = renderToStaticMarkup(
+      createElement(SSOSignupCard, {
+        organization,
+        role: 'owner' as const,
+        shell: true,
+        initialSsoConfig: false,
+      })
+    );
+
+    expect(markup).toContain('SSO is configured for this organization.');
   });
 
   it('renders inherited SSO immediately without querying WorkOS', () => {

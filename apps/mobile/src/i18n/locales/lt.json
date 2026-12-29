@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",
@@ -453,7 +455,23 @@
         "loadFailed": "Nepavyko įkelti šio nustatymo.",
         "personalDescriptionEnabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), toliau vykdomos naudojant Kilo nuosavus teikėjus ir nurašomos iš jūsų Kilo kreditų.",
         "personalDescriptionDisabled": "Užklausos, kurių jūsų BYOK raktai, ChatGPT ryšys ar Claude susiejimas negali aptarnauti (pasiektas dažnio limitas, išnaudota kvota arba nepavyksta), vietoj to užsibaigia klaida. Jūsų Kilo kreditai joms niekada nenaudojami."
-      }
+      },
+      "catalogMode": {
+        "title": "Naudoti Kilo katalogo modelių ID",
+        "enableTitle": "Naudoti Kilo katalogo modelių ID raktui {{provider}}?",
+        "enableMessage": "Raktas aptarnaus Kilo katalogo modelius, pvz., moonshotai/kimi-k2.6, o modelių ID, prasidedantys {{prefix}}, su juo nebeveiks. Modeliai be katalogo ID per šį raktą nebebus pasiekiami.",
+        "enableConfirm": "Naudoti katalogo modelių ID",
+        "disableTitle": "Naudoti teikėjo modelių ID raktui {{provider}}?",
+        "disableMessage": "Raktas nebeteiks Kilo katalogo modelių ir vietoj to teiks modelių ID, prasidedančius {{prefix}}.",
+        "disableOrgMessage": "Raktas nebeteiks Kilo katalogo modelių ir vietoj to teiks modelių ID, prasidedančius {{prefix}}. Organizacijos modelių ir teikėjų apribojimai nebebus taikomi užklausoms per šį raktą.",
+        "disableConfirm": "Naudoti teikėjo modelių ID",
+        "enabled": "Raktas dabar naudoja Kilo katalogo modelių ID",
+        "disabled": "Raktas dabar naudoja teikėjo modelių ID"
+      },
+      "priority": "Prioritetas {{position}}",
+      "moveUp": "Perkelti {{provider}} aukštyn",
+      "moveDown": "Perkelti {{provider}} žemyn",
+      "reordered": "{{provider}} perkeltas į prioritetą {{position}} iš {{total}}."
     },
     "dataExport": {
       "title": "Jūsų duomenys",
@@ -1693,6 +1711,44 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "excludedBranches": {
+      "title": "Praleistos bazinės šakos",
+      "hint": "Kodo peržiūrėtojas automatiškai neperžiūrės PR iš šių šakų jokioje saugykloje. Pavadinimai tikslūs ir skiriasi didžiosios bei mažosios raidės.",
+      "fieldLabel": "Šakos pavadinimas",
+      "placeholder": "šakos-pavadinimas",
+      "listLabel": "Praleistos šakos",
+      "add": "Pridėti",
+      "remove": "Pašalinti {{branch}}",
+      "emptyTitle": "Nėra praleistų šakų",
+      "invalid": "Naudok šakos pavadinimą iš 1–255 simbolių be tarpų ar valdymo simbolių.",
+      "limit": "Gali praleisti iki {{max}} šakų visose saugyklose.",
+      "count_one": "{{displayCount}} šaka",
+      "count_few": "{{displayCount}} šakos",
+      "count_many": "{{displayCount}} šakų",
+      "count_other": "{{displayCount}} šakų"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket ryšys",
+      "attentionTitle": "Bitbucket prieigai reikia dėmesio",
+      "attentionOverviewDescription": "Šiam Bitbucket ryšiui reikia dėmesio, kad saugyklos taptų pasiekiamos.",
+      "reconnectDescription": "Bitbucket OAuth ryšys negali naudoti esamo kredencialo. Atjunk Bitbucket nuo Kilo, tada prijunk jį iš naujo per OAuth.",
+      "readOnlyTitle": "Tik skaitymo organizacijos integracija",
+      "readOnlyWorkspaceSelection": "Gali peržiūrėti Bitbucket ryšį. Organizacijos savininkas arba atsiskaitymų valdytojas turi pasirinkti darbo sritį, kad būtų galima pasiekti saugyklas.",
+      "readOnlyReconnect": "Gali peržiūrėti Bitbucket ryšį. Organizacijos savininkas arba atsiskaitymų valdytojas turi atjungti Bitbucket ir prijungti jį iš naujo per OAuth.",
+      "waitingOtherUserTitle": "Darbo srities pasirinkimas laukia kito naudotojo",
+      "waitingOtherUserDescription": "Tik naudotojas, prijungęs Bitbucket, gali pasirinkti darbo sritį. Paprašyk jo pasirinkti ją, kad būtų galima pasiekti saugyklas.",
+      "noWorkspacesTitle": "Nėra pasiekiamų Bitbucket darbo sričių",
+      "noWorkspacesDescription": "Atjunk Bitbucket, tada iš naujo prijunk OAuth su paskyra, kuri gali pasiekti darbo sritį.",
+      "chooseWorkspaceTitle": "Pasirink darbo sritį",
+      "chooseWorkspaceDescription": "Pasirink Bitbucket darbo sritį, kurią turi naudoti ši Kilo organizacija.",
+      "workspaceGroupLabel": "Bitbucket darbo sritis",
+      "selectWorkspace": "Pasirinkti darbo sritį",
+      "selectFailed": "Nepavyko pasirinkti Bitbucket darbo srities. Bandyk dar kartą.",
+      "manageConnection": "Tvarkyti ryšį",
+      "disconnectTitle": "Atjungti Bitbucket?",
+      "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
+      "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
     }
   },
   "securityAgent": {
@@ -2492,7 +2548,11 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
+      "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
+      "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",
@@ -2582,7 +2642,9 @@
       "updatedFileCount": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_other": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_few": "Atnaujinti {{displayCount}} failai",
-      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo"
+      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo",
+      "subtask": "Subužduotis",
+      "subtaskPrompt": "Užklausa: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Įrankis „{{label}}“, {{status}}",
@@ -2735,7 +2797,13 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida",
+      "loadingFullOutput": "Rodoma peržiūra. Įkeliama visa išvestis…",
+      "fullOutputUnavailable": "Visa išvestis nebepasiekiama. Rodoma peržiūra.",
+      "fullOutputTooLarge": "Visa išvestis per didelė, kad būtų rodoma čia. Rodoma peržiūra.",
+      "fullOutputFailed": "Nepavyko įkelti visos išvesties. Rodoma peržiūra."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -5242,7 +5310,30 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs vartotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsCount_one": "+ {{displayCount}} botas",
+    "activeBotsCount_few": "+ {{displayCount}} botai",
+    "activeBotsCount_many": "+ {{displayCount}} botų",
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "featureAdoption": {
+      "title": "Funkcijų įsisavinimas",
+      "description": "Peržiūrėkite, kurios organizacijos funkcijos sukonfigūruotos arba jau naudotos.",
+      "featuresAdopted": "įsisavintos funkcijos",
+      "progressA11y": "Įsisavinta {{percent}}% funkcijų",
+      "emptyTitle": "Dar nėra funkcijų įsisavinimo duomenų",
+      "emptyDescription": "Įsisavinimo informacija atsiras, kai organizacija sukonfigūruos arba naudos Enterprise funkciją.",
+      "notEnabled": "Neįjungta",
+      "notUsed": "Nenaudojama",
+      "sourceControlTitle": "Šaltinio valdymas",
+      "sourceControlDescription": "Prijunkite GitHub arba GitLab, kad saugyklos ir kūrimo darbo eigos būtų prieinamos Kilo.",
+      "codeReviewerDescription": "Atlikite AI palaikomas peržiūras ištraukimo arba suliejimo užklausoms.",
+      "securityAgentDescription": "Stebėkite saugyklas, kad nustatytumėte saugumo radinius ir taisymo galimybes.",
+      "teamWorkflowTitle": "Komandos darbo eiga",
+      "teamWorkflowDescription": "Prijunkite Slack, Discord arba Linear, kad Kilo taptų jūsų komandos darbo eigos dalimi.",
+      "cloudAgentDescription": "Pradėkite Cloud Agent sesiją organizacijos kūrimo darbams."
+    }
   },
   "integrations": {
     "title": "Integracijos",
@@ -5375,7 +5466,10 @@
         "authHeaderRequired": "Įveskite antraštės pavadinimą.",
         "authSecretRequired": "Įveskite bendrąjį slaptąjį raktą.",
         "authSecretTooShort": "Naudokite bent 16 simbolių."
-      }
+      },
+      "skipIfRunning": "Praleisti, jei ankstesnis paleidimas vis dar vykdomas",
+      "skipIfRunningDescriptionWebhook": "Žiniatinklio kabliuko užklausos patvirtinamos ir praleidžiamos, kol vykdomas paleidimas.",
+      "skipIfRunningDescriptionScheduled": "Suplanuoti paleidimai praleidžiami, kol baigsis dabartinis paleidimas."
     }
   },
   "sessionShare": {

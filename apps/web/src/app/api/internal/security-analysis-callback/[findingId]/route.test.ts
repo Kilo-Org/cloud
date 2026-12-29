@@ -1,9 +1,12 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { NextRequest } from 'next/server';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
 import type * as routeModule from './route';
 
+const mockCaptureException = jest.fn();
+
+jest.mock('@sentry/nextjs', () => ({ captureException: mockCaptureException }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
 }));
@@ -55,9 +58,23 @@ async function callbackRequest(
   );
 }
 
+let consoleErrorSpy: jest.SpiedFunction<typeof console.error>;
+
 beforeEach(() => {
   mockFetch.mockReset();
+  mockCaptureException.mockClear();
+  consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 });
+
+afterEach(() => {
+  consoleErrorSpy.mockRestore();
+});
+
+function loggedRecords(): Record<string, unknown>[] {
+  return consoleErrorSpy.mock.calls.map(
+    call => JSON.parse(String(call[0])) as Record<string, unknown>
+  );
+}
 
 describe('security analysis callback rollback ingress', () => {
   it('rejects requests without scoped callback authentication', async () => {
@@ -166,6 +183,104 @@ describe('security analysis callback rollback ingress', () => {
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({ error: 'Queue unavailable' });
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('attributes non-JSON Worker responses to the worker_response stage', async () => {
+    mockFetch.mockResolvedValue(new Response('not json', { status: 200 }));
+
+    const response = await POST(await callbackRequest(), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Failed to admit callback',
+      message: expect.any(String),
+    });
+    expect(loggedRecords()).toEqual([
+      expect.objectContaining({
+        event: 'security_analysis_callback_failed',
+        route: 'security_analysis_callback',
+        stage: 'worker_response',
+        status: 500,
+        errorKind: 'unexpected_error',
+        errorName: 'SyntaxError',
+      }),
+    ]);
+    expect(loggedRecords()[0]).not.toHaveProperty('timeoutStage');
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, context] = mockCaptureException.mock.calls[0]!;
+    expect((capturedError as Error).name).toBe('SyntaxError');
+    expect(context).toMatchObject({
+      tags: {
+        source: 'security-analysis-callback-api',
+        route: 'security_analysis_callback',
+        stage: 'worker_response',
+        status: '500',
+        errorKind: 'unexpected_error',
+      },
+      extra: { findingId },
+    });
+    const contextTags = (context as { tags?: Record<string, unknown> } | undefined)?.tags;
+    expect(contextTags).not.toHaveProperty('findingId');
+  });
+
+  it('preserves error codes and redacts callback secrets when fetch rejects', async () => {
+    const token = await callbackToken();
+    const secret = process.env.CALLBACK_TOKEN_SECRET!;
+    const rejection = Object.assign(
+      new Error(
+        `upstream failure attempt=${attemptToken} encoded=${encodeURIComponent(attemptToken)} token=${token} secret=${secret}`
+      ),
+      { code: 'ECONNRESET' }
+    );
+    mockFetch.mockRejectedValue(rejection);
+
+    const response = await POST(await callbackRequest(), {
+      params: Promise.resolve({ findingId }),
+    });
+
+    expect(response.status).toBe(500);
+    expect(loggedRecords()).toEqual([
+      expect.objectContaining({
+        event: 'security_analysis_callback_failed',
+        route: 'security_analysis_callback',
+        stage: 'worker_forward',
+        status: 500,
+        errorKind: 'unexpected_error',
+        errorName: 'Error',
+        errorCode: 'ECONNRESET',
+      }),
+    ]);
+    const logPayload = JSON.stringify(loggedRecords());
+    expect(logPayload).not.toContain(attemptToken);
+    expect(logPayload).not.toContain(token);
+    expect(logPayload).not.toContain(secret);
+    expect(logPayload).not.toContain(findingId);
+
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    const [capturedError, context] = mockCaptureException.mock.calls[0]!;
+    expect((capturedError as Error & { code?: string }).code).toBe('ECONNRESET');
+    expect(JSON.stringify(context)).not.toContain(attemptToken);
+    expect(JSON.stringify(context)).not.toContain(token);
+    expect(JSON.stringify(context)).not.toContain(secret);
+    expect(context).toMatchObject({
+      tags: {
+        source: 'security-analysis-callback-api',
+        stage: 'worker_forward',
+        status: '500',
+        errorKind: 'unexpected_error',
+      },
+      extra: { findingId, errorCode: 'ECONNRESET' },
+    });
+    const contextTags = (context as { tags?: Record<string, unknown> } | undefined)?.tags;
+    expect(contextTags).not.toHaveProperty('findingId');
+    const capturedMessage = (capturedError as Error).message;
+    expect(capturedMessage).not.toContain(attemptToken);
+    expect(capturedMessage).not.toContain(token);
+    expect(capturedMessage).not.toContain(secret);
   });
 
   it('answers 504 when the Worker never responds, instead of holding the request open', async () => {
@@ -191,6 +306,39 @@ describe('security analysis callback rollback ingress', () => {
       await expect(response.json()).resolves.toEqual({
         error: 'Security analysis Worker did not respond in time',
       });
+      expect(loggedRecords()).toEqual([
+        expect.objectContaining({
+          event: 'security_analysis_callback_failed',
+          route: 'security_analysis_callback',
+          stage: 'worker_forward',
+          status: 504,
+          errorKind: 'worker_timeout',
+          errorName: 'ServiceFetchTimeoutError',
+          timeoutStage: 'fetch_headers',
+          budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+        }),
+      ]);
+      expect(JSON.stringify(loggedRecords())).not.toContain(attemptToken);
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      const [capturedError, context] = mockCaptureException.mock.calls[0]!;
+      expect((capturedError as Error).name).toBe('ServiceFetchTimeoutError');
+      expect(context).toMatchObject({
+        tags: {
+          source: 'security-analysis-callback-api',
+          route: 'security_analysis_callback',
+          stage: 'worker_forward',
+          status: '504',
+          errorKind: 'worker_timeout',
+          timeoutStage: 'fetch_headers',
+        },
+        extra: {
+          findingId,
+          timeoutStage: 'fetch_headers',
+          budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+        },
+      });
+      const contextTags = (context as { tags?: Record<string, unknown> } | undefined)?.tags;
+      expect(contextTags).not.toHaveProperty('findingId');
     } finally {
       jest.useRealTimers();
     }

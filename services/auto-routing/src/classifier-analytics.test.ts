@@ -148,4 +148,64 @@ describe('classifier analytics', () => {
       expect(point.doubles).toEqual([12, 0.5, 0.74, 0]);
     }
   });
+
+  it('logs a structured warning and does not throw when the analytics write fails', () => {
+    const writeDataPoint = vi.fn(() => {
+      throw new Error('analytics binding unavailable');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      expect(() =>
+        writeClassifierMetricsDataPoint(
+          {
+            AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint },
+          },
+          {
+            source: 'classify_only',
+            status: 'classifier_error:timeout',
+            classifierModel: 'google/gemini-2.5-flash-lite',
+            requestedModel: 'kilo-auto/frontier',
+            classification,
+            classifierDurationMs: 12,
+            classifierCostCredits: 0.5,
+          }
+        )
+      ).not.toThrow();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(warn.mock.calls[0][0] as string)).toEqual({
+        event: 'auto_routing_classifier_metrics_write_failed',
+        source: 'classify_only',
+        status: 'classifier_error:timeout',
+        error: 'analytics binding unavailable',
+        stack: expect.any(String),
+      });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('does not log a warning when the analytics write succeeds', () => {
+    const writeDataPoint = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      writeClassifierMetricsDataPoint(
+        {
+          AUTO_ROUTING_CLASSIFIER_METRICS_V2: { writeDataPoint },
+        },
+        {
+          source: 'decision',
+          status: 'classified',
+          classifierModel: 'google/gemini-2.5-flash-lite',
+        }
+      );
+
+      expect(writeDataPoint).toHaveBeenCalledTimes(1);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });

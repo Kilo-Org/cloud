@@ -48,6 +48,7 @@ type Props = {
 export function ProfileAgentsTab({ profileId, organizationId, agents, readOnly = false }: Props) {
   const [isAdding, setIsAdding] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const { deleteAgent } = useProfileMutations({ organizationId });
 
   return (
     <div className="space-y-2 p-4">
@@ -66,6 +67,7 @@ export function ProfileAgentsTab({ profileId, organizationId, agents, readOnly =
             agent={agent}
             profileId={profileId}
             organizationId={organizationId}
+            deleteAgent={deleteAgent}
             readOnly={readOnly}
             onEdit={() => setEditingId(agent.id)}
           />
@@ -102,16 +104,17 @@ function AgentRow({
   agent,
   profileId,
   organizationId,
+  deleteAgent,
   readOnly = false,
   onEdit,
 }: {
   agent: ProfileAgent;
   profileId: string;
   organizationId: string | undefined;
+  deleteAgent: ReturnType<typeof useProfileMutations>['deleteAgent'];
   readOnly?: boolean;
   onEdit: () => void;
 }) {
-  const { deleteAgent } = useProfileMutations({ organizationId });
   const [deleting, setDeleting] = useState(false);
 
   const visibility = agent.config.mode ?? 'primary';

@@ -116,6 +116,7 @@ const GetModeInput = OrganizationIdInput;
 const ClassifierBlockSchema = z.discriminatedUnion('reason', [
   z.object({ reason: z.literal('inference_region') }),
   z.object({ reason: z.literal('openrouter_disabled') }),
+  z.object({ reason: z.literal('classifier_unavailable'), model: z.string() }),
   z.object({ reason: z.literal('model_access'), model: z.string() }),
 ]);
 const SetModeInput = OrganizationIdInput.extend({ mode: AutoRoutingModeSchema.nullable() });

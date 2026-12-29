@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -451,7 +453,23 @@
         "loadFailed": "Denne indstilling kunne ikke indlæses.",
         "personalDescriptionEnabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), fortsætter hos Kilos egne udbydere og opkræves på dine Kilo-kreditter.",
         "personalDescriptionDisabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), ender i stedet med en fejl. Dine Kilo-kreditter bruges aldrig til dem."
-      }
+      },
+      "catalogMode": {
+        "title": "Brug Kilo-katalogets model-ID'er",
+        "enableTitle": "Brug Kilo-katalogets model-ID'er til {{provider}}-nøglen?",
+        "enableMessage": "Nøglen vil betjene Kilo-katalogmodeller som f.eks. moonshotai/kimi-k2.6, og model-ID'er, der starter med {{prefix}}, holder op med at virke med den. Modeller uden et katalog-ID er ikke længere tilgængelige via denne nøgle.",
+        "enableConfirm": "Brug katalogmodel-ID'er",
+        "disableTitle": "Brug udbyderens model-ID'er til {{provider}}-nøglen?",
+        "disableMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}.",
+        "disableOrgMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}. Organisationens model- og udbyderrestriktioner gælder ikke længere for forespørgsler via denne nøgle.",
+        "disableConfirm": "Brug udbyderens model-ID'er",
+        "enabled": "Nøglen betjener nu Kilo-katalogets model-ID'er",
+        "disabled": "Nøglen betjener nu udbyderens model-ID'er"
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flyt {{provider}} op",
+      "moveDown": "Flyt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Dine data",
@@ -1633,6 +1651,42 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "excludedBranches": {
+      "title": "Udeladte basisgrene",
+      "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i nogen kodelagre. Navne er præcise og versalfølsomme.",
+      "fieldLabel": "Grennavn",
+      "placeholder": "grennavn",
+      "listLabel": "Udeladte grene",
+      "add": "Tilføj",
+      "remove": "Fjern {{branch}}",
+      "emptyTitle": "Ingen udeladte grene",
+      "invalid": "Brug et grennavn på 1-255 tegn uden mellemrum eller kontroltegn.",
+      "limit": "Du kan udelade op til {{max}} grene på tværs af alle kodelagre.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grene"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-forbindelse",
+      "attentionTitle": "Bitbucket-adgang kræver opmærksomhed",
+      "attentionOverviewDescription": "Denne Bitbucket-forbindelse kræver opmærksomhed, før kodelagre er tilgængelige.",
+      "reconnectDescription": "Bitbucket OAuth-forbindelsen kan ikke bruge sin nuværende legitimationsoplysning. Afbryd Bitbucket fra Kilo, og forbind det derefter igen med OAuth.",
+      "readOnlyTitle": "Skrivebeskyttet organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal vælge et arbejdsområde, før adgang til kodelagre er tilgængelig.",
+      "readOnlyReconnect": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal afbryde Bitbucket og forbinde det igen med OAuth.",
+      "waitingOtherUserTitle": "Valg af arbejdsområde venter på en anden bruger",
+      "waitingOtherUserDescription": "Kun brugeren, der oprettede Bitbucket-forbindelsen, kan vælge arbejdsområdet. Bed vedkommende om at vælge det, før adgang til kodelagre er tilgængelig.",
+      "noWorkspacesTitle": "Ingen Bitbucket-arbejdsområder tilgængelige",
+      "noWorkspacesDescription": "Afbryd Bitbucket, og forbind OAuth igen med en konto, der har adgang til arbejdsområdet.",
+      "chooseWorkspaceTitle": "Vælg arbejdsområde",
+      "chooseWorkspaceDescription": "Vælg det Bitbucket-arbejdsområde, som denne Kilo-organisation skal bruge.",
+      "workspaceGroupLabel": "Bitbucket-arbejdsområde",
+      "selectWorkspace": "Vælg arbejdsområde",
+      "selectFailed": "Kunne ikke vælge Bitbucket-arbejdsområdet. Prøv igen.",
+      "manageConnection": "Administrér forbindelse",
+      "disconnectTitle": "Vil du afbryde Bitbucket?",
+      "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
+      "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2629,7 +2689,13 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl",
+      "loadingFullOutput": "Viser en forhåndsvisning. Indlæser det fulde output…",
+      "fullOutputUnavailable": "Det fulde output er ikke længere tilgængeligt. Viser en forhåndsvisning.",
+      "fullOutputTooLarge": "Det fulde output er for stort til at vise her. Viser en forhåndsvisning.",
+      "fullOutputFailed": "Kunne ikke indlæse det fulde output. Viser en forhåndsvisning."
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -5054,7 +5120,28 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots",
+    "featureAdoption": {
+      "title": "Ibrugtagning af funktioner",
+      "description": "Se hvilke af organisationens funktioner der er konfigureret eller er blevet brugt.",
+      "featuresAdopted": "funktioner taget i brug",
+      "progressA11y": "{{percent}} % af funktionerne taget i brug",
+      "emptyTitle": "Ingen data om ibrugtagning af funktioner endnu",
+      "emptyDescription": "Oplysninger om ibrugtagning vises, når organisationen konfigurerer eller bruger en Enterprise-funktion.",
+      "notEnabled": "Ikke aktiveret",
+      "notUsed": "Ikke brugt",
+      "sourceControlTitle": "Kildekodekontrol",
+      "sourceControlDescription": "Forbind GitHub eller GitLab for at bringe repositorier og udviklingsarbejdsgange ind i Kilo.",
+      "codeReviewerDescription": "Kør AI-assisterede gennemgange af pull requests eller merge requests.",
+      "securityAgentDescription": "Overvåg repositorier for sikkerhedsfund og mulige udbedringer.",
+      "teamWorkflowTitle": "Teamworkflow",
+      "teamWorkflowDescription": "Forbind Slack, Discord eller Linear for at bringe Kilo ind i dit teams arbejdsgang.",
+      "cloudAgentDescription": "Start en Cloud Agent-session til organisationens udviklingsarbejde."
+    }
   },
   "integrations": {
     "title": "Integrationer",
@@ -5187,7 +5274,10 @@
         "authHeaderRequired": "Indtast headernavnet.",
         "authSecretRequired": "Indtast den delte hemmelighed.",
         "authSecretTooShort": "Brug mindst 16 tegn."
-      }
+      },
+      "skipIfRunning": "Spring over, hvis en tidligere kørsel stadig er i gang",
+      "skipIfRunningDescriptionWebhook": "Webhook-anmodninger kvitteres og springes over, mens en kørsel er i gang.",
+      "skipIfRunningDescriptionScheduled": "Planlagte kørsler springes over, indtil den aktuelle kørsel er færdig."
     }
   },
   "sessionShare": {

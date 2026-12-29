@@ -1191,6 +1191,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // refuse the output unless `live` is true.
       tokenId?: string;
       permissionGeneration?: number;
+      // Backward-compatible: when true, record the outcome and check liveness without deleting
+      // the lease so the caller can release it only after deferred DB teardown settles.
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1202,6 +1205,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { outcomeRecorded: false, live: false };
     }
     const { service, outcomeEvent, leaseId } = input;
+    const { retainLease = false } = input;
     const kvKey = `inflight:${input.subject}`;
     const isLive = (): boolean | undefined => {
       if (input.tokenId === undefined || service === undefined) return undefined;
@@ -1218,14 +1222,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return row !== undefined;
     };
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (!retainLease) this.#deleteLeaseSync(kvKey, leaseId);
       const live = isLive();
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     let live: boolean | undefined;
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (!retainLease) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
         live = isLive();
@@ -1302,6 +1306,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;
+      // Backward-compatible: when true, record the outcome without deleting the lease so the
+      // caller can release it only after deferred DB teardown settles.
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1311,16 +1318,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { outcomeRecorded: false, live: false };
     }
     const { service, outcomeEvent, leaseId } = input;
+    const { retainLease = false } = input;
     const kvKey = `workload-inflight:${input.workload}`;
     const now = input.nowMs ?? Date.now();
     const live = input.notAfterMs === undefined ? undefined : now < input.notAfterMs;
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (!retainLease) this.#deleteLeaseSync(kvKey, leaseId);
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (!retainLease) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
       });

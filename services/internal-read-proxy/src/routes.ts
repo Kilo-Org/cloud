@@ -48,6 +48,8 @@ export type RouteExecutionOutput = (
   httpStatus: number;
   retryAfterSeconds: number | undefined;
   encodedBody: Uint8Array;
+  /** Bounded post-query teardown registered with `waitUntil` when deferred. */
+  cleanup?: Promise<void>;
 };
 
 const ENCODER = new TextEncoder();
@@ -231,14 +233,21 @@ function dbRoute<Body extends { sql: string }>(
             sqlPreview: getAnalyzed().preview,
           };
         },
-        async connect(env, deps) {
+        async connect(env, deps, waitUntil) {
           const connectionString = env.DB_REPLICA?.connectionString;
           if (!connectionString) return DB_REPLICA_UNAVAILABLE;
-          return async ({ hardDeadlineMs }) =>
-            await runWithOptions(deps, connectionString, body, {
+          return async ({ hardDeadlineMs }) => {
+            let cleanup: Promise<void> | undefined;
+            const output = await runWithOptions(deps, connectionString, body, {
               hardDeadlineMs,
               preNormalized: getAnalyzed().normalized,
+              waitUntil,
+              onCleanup: promise => {
+                cleanup = promise;
+              },
             });
+            return cleanup === undefined ? output : { ...output, cleanup };
+          };
         },
       };
     },

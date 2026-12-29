@@ -43,7 +43,14 @@ function executorHarness(
   leaseExpiresAt?: number
 ) {
   const executor = vi.fn(async () => encodeRouteOutput(payload));
-  const releaseLease = vi.fn(async (_event: AuditEvent | null) => ({ outcomeRecorded: false }));
+  const releaseLease = vi.fn(
+    async (
+      _event: AuditEvent | null,
+      _options?: { retainLease?: boolean }
+    ): Promise<{ outcomeRecorded: boolean; live?: boolean }> => ({
+      outcomeRecorded: false,
+    })
+  );
   return {
     executor,
     releaseLease,
@@ -124,6 +131,172 @@ describe('buildQueryAuditEvent', () => {
 });
 
 describe('runAdmittedQuery outcome audit', () => {
+  it('defers lease deletion until deferred cleanup settles after durable outcome audit', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const order: string[] = [];
+    const releaseLease = vi.fn(
+      async (event: AuditEvent | null, options?: { retainLease?: boolean }) => {
+        order.push(
+          event === null ? `release-null:${options?.retainLease === true}` : 'release-event'
+        );
+        return { outcomeRecorded: event !== null, live: true };
+      }
+    );
+    void cleanup.promise.then(() => order.push('cleanup-settled'));
+    const executor = vi.fn(async () => ({
+      ...encodeRouteOutput(payload),
+      cleanup: cleanup.promise,
+    }));
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+      recordAudit: async () => undefined,
+      releaseLease,
+      waitUntil: promise => {
+        waitUntilPromises.push(promise);
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease.mock.calls[0]?.[1]).toEqual({ retainLease: true });
+    expect(waitUntilPromises).toHaveLength(1);
+    expect(order).toEqual(['release-event']);
+    cleanup.resolve();
+    await waitUntilPromises[0];
+    expect(order).toEqual(['release-event', 'cleanup-settled', 'release-null:false']);
+    expect(releaseLease).toHaveBeenCalledTimes(2);
+    expect(releaseLease.mock.calls[1]?.[1]).toBeUndefined();
+  });
+
+  it('retains the lease on fallback audit and re-checks liveness before deferred cleanup', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const releaseLease = vi.fn(
+      async (event: AuditEvent | null, options?: { retainLease?: boolean }) => {
+        if (options?.retainLease === true && event !== null) {
+          throw new Error('ledger temporarily unavailable');
+        }
+        return { outcomeRecorded: false, live: true };
+      }
+    );
+    const recordAudit = vi.fn(async (_event: AuditEvent) => undefined);
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({ ...encodeRouteOutput(payload), cleanup: cleanup.promise }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit,
+      releaseLease,
+      waitUntil: promise => {
+        waitUntilPromises.push(promise);
+      },
+    });
+    expect(response.status).toBe(200);
+    expect(recordAudit).toHaveBeenCalledTimes(1);
+    expect(releaseLease).toHaveBeenCalledTimes(2);
+    expect(releaseLease.mock.calls[0]?.[1]).toEqual({ retainLease: true });
+    expect(releaseLease.mock.calls[1]?.[0]).toBeNull();
+    expect(releaseLease.mock.calls[1]?.[1]).toEqual({ retainLease: true });
+    expect(waitUntilPromises).toHaveLength(1);
+    cleanup.resolve();
+    await waitUntilPromises[0];
+    expect(releaseLease).toHaveBeenCalledTimes(3);
+    expect(releaseLease.mock.calls[2]?.[0]).toBeNull();
+    expect(releaseLease.mock.calls[2]?.[1]).toBeUndefined();
+  });
+
+  it('still releases the retained lease after cleanup when liveness refuses delivery', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const releaseLease = vi.fn(async (event: AuditEvent | null) => ({
+      outcomeRecorded: event !== null,
+      live: event === null,
+    }));
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({ ...encodeRouteOutput(payload), cleanup: cleanup.promise }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => undefined,
+      releaseLease,
+      waitUntil: promise => {
+        waitUntilPromises.push(promise);
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    cleanup.resolve();
+    await waitUntilPromises[0];
+    expect(releaseLease).toHaveBeenCalledTimes(2);
+    expect(releaseLease.mock.calls[1]?.[0]).toBeNull();
+  });
+
+  it('retains the lease on double audit failure without calling releaseLease(null)', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const releaseLease = vi.fn(
+      async (_event: AuditEvent | null, _options?: { retainLease?: boolean }) => {
+        throw new Error('ledger unavailable');
+      }
+    );
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({ ...encodeRouteOutput(payload), cleanup: cleanup.promise }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => {
+        throw new Error('audit unavailable');
+      },
+      releaseLease,
+      waitUntil: promise => {
+        waitUntilPromises.push(promise);
+      },
+    });
+    expect(response.status).toBe(503);
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+    expect(releaseLease.mock.calls[0]?.[1]).toEqual({ retainLease: true });
+    expect(waitUntilPromises).toHaveLength(1);
+    cleanup.resolve();
+    await waitUntilPromises[0];
+    expect(releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the single-argument release path when no deferred cleanup is present', async () => {
+    const harness = executorHarness(async () => undefined);
+    harness.releaseLease.mockResolvedValueOnce({ outcomeRecorded: true, live: true });
+    const response = await harness.run();
+    expect(response.status).toBe(200);
+    expect(harness.releaseLease).toHaveBeenCalledTimes(1);
+    expect(harness.releaseLease.mock.calls[0]).toHaveLength(1);
+  });
+
   it('answers 503 instead of forbidden when the denied audit cannot be recorded', async () => {
     const response = await runAdmittedQuery({
       config,
@@ -497,6 +670,243 @@ describe('shared query and explain request preparation', () => {
     } finally {
       guard.restore();
       vi.restoreAllMocks();
+    }
+  });
+});
+
+function installFakeExplainPg(
+  options: {
+    rollback?: () => Promise<unknown>;
+    end?: () => Promise<unknown>;
+    stream?: {
+      destroy: () => void;
+      on?: (event: string, listener: (chunk: Uint8Array) => void) => void;
+    };
+    beforeExplain?: (emitData: (chunk: Uint8Array) => void) => void;
+  } = {}
+) {
+  const origClient = pg.Client;
+  const events: string[] = [];
+  const dataListeners: Array<(chunk: Uint8Array) => void> = [];
+  const emitData = (chunk: Uint8Array): void => {
+    for (const listener of dataListeners) listener(chunk);
+  };
+  const stream =
+    options.stream === undefined
+      ? undefined
+      : {
+          destroy: options.stream.destroy,
+          on: (event: string, listener: (chunk: Uint8Array) => void) => {
+            options.stream?.on?.(event, listener);
+            if (event === 'data') dataListeners.push(listener);
+          },
+        };
+  class FakeClient {
+    connection = stream === undefined ? undefined : { stream };
+    on() {
+      return this;
+    }
+    async connect() {
+      events.push('connect');
+    }
+    end() {
+      events.push('end');
+      return options.end?.() ?? Promise.resolve();
+    }
+    query(...args: unknown[]) {
+      const first = args[0];
+      if (typeof first === 'string' && first.startsWith('BEGIN')) {
+        events.push('begin');
+        return Promise.resolve({ rows: [], fields: [] });
+      }
+      if (first === 'ROLLBACK') {
+        events.push('rollback');
+        return options.rollback?.() ?? Promise.resolve();
+      }
+      events.push('explain');
+      options.beforeExplain?.(emitData);
+      return Promise.resolve({ rows: [{ 'QUERY PLAN': [] }], fields: [] });
+    }
+  }
+  pg.Client = FakeClient as unknown as typeof pg.Client;
+  return {
+    events,
+    emitData,
+    restore: () => {
+      pg.Client = origClient;
+    },
+  };
+}
+
+describe('deferred post-query teardown', () => {
+  const connectionString = 'postgres://localhost/db';
+  const preNormalized = { ok: true as const, sql: 'SELECT 1' };
+
+  it('dispatches ROLLBACK synchronously and returns before deferred teardown settles', async () => {
+    const rollback = Promise.withResolvers<void>();
+    const end = Promise.withResolvers<void>();
+    const harness = installFakeExplainPg({
+      rollback: () => rollback.promise,
+      end: () => end.promise,
+    });
+    const waitUntilPromises: Promise<unknown>[] = [];
+    let cleanup: Promise<void> | undefined;
+    try {
+      const resultPromise = executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1' },
+        {
+          preNormalized,
+          waitUntil: promise => {
+            waitUntilPromises.push(promise);
+          },
+          onCleanup: promise => {
+            cleanup = promise;
+          },
+        }
+      );
+      const race = await Promise.race([
+        resultPromise.then(value => ({ kind: 'result' as const, value })),
+        new Promise<{ kind: 'pending' }>(resolve =>
+          setTimeout(() => resolve({ kind: 'pending' }), 25)
+        ),
+      ]);
+      expect(race.kind).toBe('result');
+      if (race.kind !== 'result') return;
+      expect(race.value.status).toBe('ok');
+      expect(harness.events).toEqual(['connect', 'begin', 'explain', 'rollback']);
+      expect(waitUntilPromises).toHaveLength(1);
+      expect(cleanup).toBe(waitUntilPromises[0]);
+      rollback.resolve();
+      for (let i = 0; i < 20 && !harness.events.includes('end'); i += 1) {
+        await Promise.resolve();
+      }
+      expect(harness.events).toEqual(['connect', 'begin', 'explain', 'rollback', 'end']);
+      end.resolve();
+      await cleanup;
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('awaits teardown before returning when waitUntil is omitted', async () => {
+    const rollback = Promise.withResolvers<void>();
+    const end = Promise.withResolvers<void>();
+    const harness = installFakeExplainPg({
+      rollback: () => rollback.promise,
+      end: () => end.promise,
+    });
+    let resolved = false;
+    try {
+      const resultPromise = executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1' },
+        { preNormalized }
+      ).then(result => {
+        resolved = true;
+        return result;
+      });
+      for (let i = 0; i < 20 && !harness.events.includes('rollback'); i += 1) {
+        await Promise.resolve();
+      }
+      expect(harness.events).toEqual(['connect', 'begin', 'explain', 'rollback']);
+      expect(resolved).toBe(false);
+      rollback.resolve();
+      for (let i = 0; i < 20 && !harness.events.includes('end'); i += 1) {
+        await Promise.resolve();
+      }
+      expect(harness.events).toEqual(['connect', 'begin', 'explain', 'rollback', 'end']);
+      expect(resolved).toBe(false);
+      end.resolve();
+      expect((await resultPromise).status).toBe('ok');
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('aborts a hung client.end() after DB_TEARDOWN_BUDGET_MS and clears timers', async () => {
+    vi.useFakeTimers();
+    const destroyed = vi.fn();
+    const harness = installFakeExplainPg({
+      end: () => new Promise<void>(() => undefined),
+      stream: { destroy: destroyed },
+    });
+    let cleanup: Promise<void> | undefined;
+    try {
+      const result = await executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1', timeoutMs: 1_000 },
+        {
+          preNormalized,
+          waitUntil: () => undefined,
+          onCleanup: promise => {
+            cleanup = promise;
+          },
+        }
+      );
+      expect(result.status).toBe('ok');
+      expect(cleanup).toBeDefined();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(DB_TEARDOWN_BUDGET_MS - 1);
+      expect(destroyed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await cleanup;
+      expect(destroyed).toHaveBeenCalledTimes(1);
+    } finally {
+      harness.restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips ROLLBACK when the shared wire limit has tripped', async () => {
+    const destroyed = vi.fn();
+    const harness = installFakeExplainPg({
+      stream: { destroy: destroyed },
+      beforeExplain: emitData => emitData(new Uint8Array(MAX_EXPLAIN_WIRE_BYTES_IN + 1)),
+    });
+    let cleanup: Promise<void> | undefined;
+    try {
+      const result = await executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1' },
+        {
+          preNormalized,
+          waitUntil: () => undefined,
+          onCleanup: promise => {
+            cleanup = promise;
+          },
+        }
+      );
+      expect(result.status).toBe('ok');
+      await cleanup;
+      expect(harness.events).toEqual(['connect', 'begin', 'explain', 'end']);
+      expect(destroyed).toHaveBeenCalledTimes(1);
+    } finally {
+      harness.restore();
+    }
+  });
+
+  it('does not invoke onCleanup or waitUntil on pre-connect rejection', async () => {
+    const guard = forbidPgClientConstruction();
+    const waitUntil = vi.fn();
+    const onCleanup = vi.fn();
+    try {
+      const rejected = await executeReadOnlyQuery(
+        connectionString,
+        { sql: 'SELECT 1; SELECT 2' },
+        { waitUntil, onCleanup }
+      );
+      const expired = await executeReadOnlyExplain(
+        connectionString,
+        { sql: 'SELECT 1' },
+        { waitUntil, onCleanup, hardDeadlineMs: Date.now() - 1 }
+      );
+      expect(rejected.status).toBe('invalid_request');
+      expect(expired.status).toBe('timeout');
+      expect(waitUntil).not.toHaveBeenCalled();
+      expect(onCleanup).not.toHaveBeenCalled();
+    } finally {
+      guard.restore();
     }
   });
 });

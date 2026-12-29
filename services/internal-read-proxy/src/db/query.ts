@@ -396,38 +396,72 @@ async function withReadOnlyClient<R>(options: {
       wireTripped: wireLimit?.tripped() ?? false,
     });
   } finally {
-    // Only issue ROLLBACK when the transaction actually opened and the transport is still
-    // usable and within budget; bound it with a short timer so cleanup can never hang.
-    const rollbackBudgetMs = remainingMs();
-    if (
-      inTransaction &&
-      !socketDestroyed &&
-      !hardDeadline.fired() &&
-      !(wireLimit?.tripped() ?? false) &&
-      rollbackBudgetMs !== null
-    ) {
-      let rollbackTimer: TimerHandle | undefined;
+    // Starts synchronously so an eligible ROLLBACK is dispatched immediately on the wire while
+    // the caller may defer awaiting this cleanup until after the HTTP response is returned.
+    const teardown = async (): Promise<void> => {
       try {
-        await Promise.race([
-          client.query('ROLLBACK'),
-          new Promise<void>(resolve => {
-            rollbackTimer = setTimeout(
-              () => {
+        // Only issue ROLLBACK when the transaction actually opened and the transport is still
+        // usable and within budget; bound it with a short timer so cleanup can never hang.
+        const rollbackBudgetMs = remainingMs();
+        if (
+          inTransaction &&
+          !socketDestroyed &&
+          !hardDeadline.fired() &&
+          !(wireLimit?.tripped() ?? false) &&
+          rollbackBudgetMs !== null
+        ) {
+          let rollbackTimer: TimerHandle | undefined;
+          try {
+            const rollback = client.query('ROLLBACK');
+            await Promise.race([
+              rollback,
+              new Promise<void>(resolve => {
+                rollbackTimer = setTimeout(
+                  () => {
+                    destroySocket();
+                    resolve();
+                  },
+                  Math.min(rollbackBudgetMs, 1_000)
+                );
+              }),
+            ]);
+          } catch {
+            // Closing the socket below aborts the read-only transaction immediately.
+          } finally {
+            clearTimeout(rollbackTimer);
+          }
+        }
+        let endTimer: TimerHandle | undefined;
+        try {
+          let endPromise: Promise<unknown>;
+          try {
+            endPromise = client.end().catch(() => undefined);
+          } catch {
+            endPromise = Promise.resolve();
+          }
+          await Promise.race([
+            endPromise,
+            new Promise<void>(resolve => {
+              endTimer = setTimeout(() => {
                 destroySocket();
                 resolve();
-              },
-              Math.min(rollbackBudgetMs, 1_000)
-            );
-          }),
-        ]);
-      } catch {
-        // Closing the socket below aborts the read-only transaction immediately.
+              }, DB_TEARDOWN_BUDGET_MS);
+            }),
+          ]);
+        } finally {
+          clearTimeout(endTimer);
+        }
       } finally {
-        clearTimeout(rollbackTimer);
+        hardDeadline.disarm();
       }
+    };
+    const cleanup = teardown();
+    if (options.executeOptions.waitUntil !== undefined) {
+      options.executeOptions.waitUntil(cleanup);
+      options.executeOptions.onCleanup?.(cleanup);
+    } else {
+      await cleanup;
     }
-    await client.end().catch(() => undefined);
-    hardDeadline.disarm();
   }
 }
 
@@ -447,6 +481,10 @@ export function serializeCell(value: unknown): unknown {
 export type ExecuteQueryOptions = {
   hardDeadlineMs?: number;
   preNormalized?: NormalizedSqlResult;
+  /** Defers awaiting bounded teardown until after the response when supplied. */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /** Receives the teardown promise so route execution can coordinate lease release. */
+  onCleanup?: (cleanup: Promise<void>) => void;
 };
 
 type ExecutedDbQueryInternal = {

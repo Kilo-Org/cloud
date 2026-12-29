@@ -1747,6 +1747,155 @@ describe('TokenLedgerDO', () => {
   });
 });
 
+describe('retained concurrency leases', () => {
+  it('keeps concurrency and workload leases until a follow-up release without retainLease', async () => {
+    const stub = ledgerStub('test-ledger-retain-leases');
+    const now = Date.UTC(2026, 11, 10, 16, 0, 0);
+    const outcomeFor = (subject: string, tokenId: string, atMs: number): AuditEvent => ({
+      specversion: '1.0',
+      id: crypto.randomUUID(),
+      source: 'kilo:internal-read-proxy:development',
+      type: 'ai.kilo.internal_read_proxy.query.admitted',
+      time: new Date(atMs).toISOString(),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: OCSF_CLASS.apiActivity,
+        activityId: OCSF_API_ACTIVITY.read,
+        outcome: 'success',
+        actor: { kind: 'user', id: subject },
+        attributes: {
+          service: 'db',
+          tokenId,
+          operation: 'query',
+          sqlSha256: 'a'.repeat(64),
+          sqlLength: 10,
+          sqlPreview: 'SELECT 1',
+        },
+      },
+    });
+    const storedLease = (key: string) =>
+      runInDurableObject(stub, (_inst, state) => state.storage.kv.get<Record<string, number>>(key));
+
+    const subject = 'user-retain-lease';
+    const minted = await stub.mint({
+      subject,
+      service: 'db',
+      name: 'Retain',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    const admission = await stub.admitExecution({
+      tokenId,
+      subject,
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 1_000,
+      nowMs: now + 1_000,
+    });
+    expect(admission.status).toBe('acquired');
+    if (admission.status !== 'acquired') return;
+    const leaseKey = `inflight:${subject}`;
+    const expectedLease = { [admission.leaseId]: admission.expiresAtMs };
+
+    // Retaining without an outcome event still checks liveness but does not delete the lease.
+    expect(
+      await stub.releaseConcurrencyLease({
+        subject,
+        leaseId: admission.leaseId,
+        service: 'db',
+        tokenId,
+        permissionGeneration: 1,
+        retainLease: true,
+        nowMs: now + 2_000,
+      })
+    ).toEqual({ outcomeRecorded: false, live: true });
+    expect(await storedLease(leaseKey)).toEqual(expectedLease);
+
+    // Retaining with an outcome event records the event atomically and keeps the lease held.
+    const outcomeEvent = outcomeFor(subject, tokenId, now + 3_000);
+    expect(
+      await stub.releaseConcurrencyLease({
+        subject,
+        leaseId: admission.leaseId,
+        service: 'db',
+        outcomeEvent,
+        retainLease: true,
+        nowMs: now + 3_000,
+      })
+    ).toEqual({ outcomeRecorded: true });
+    expect(await storedLease(leaseKey)).toEqual(expectedLease);
+    const events = await runInDurableObject(stub, (_inst, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+    );
+    expect(events.map(row => JSON.parse(row.event).id)).toContain(outcomeEvent.id);
+
+    // A follow-up release without retainLease deletes the lease as before.
+    expect(
+      await stub.releaseConcurrencyLease({
+        subject,
+        leaseId: admission.leaseId,
+        service: 'db',
+        nowMs: now + 4_000,
+      })
+    ).toEqual({ outcomeRecorded: false });
+    expect(await storedLease(leaseKey)).toBeUndefined();
+
+    const workload = 'workload-retain-lease';
+    const workloadAdmission = await stub.admitWorkloadExecution({
+      workload,
+      service: 'db',
+      nowMs: now + 5_000,
+    });
+    expect(workloadAdmission.status).toBe('acquired');
+    if (workloadAdmission.status !== 'acquired') return;
+    const workloadKey = `workload-inflight:${workload}`;
+    const expectedWorkloadLease = {
+      [workloadAdmission.leaseId]: workloadAdmission.expiresAtMs,
+    };
+
+    expect(
+      await stub.releaseWorkloadLease({
+        workload,
+        leaseId: workloadAdmission.leaseId,
+        service: 'db',
+        retainLease: true,
+        nowMs: now + 6_000,
+      })
+    ).toEqual({ outcomeRecorded: false });
+    expect(await storedLease(workloadKey)).toEqual(expectedWorkloadLease);
+
+    const workloadEvent = outcomeFor(workload, crypto.randomUUID(), now + 7_000);
+    expect(
+      await stub.releaseWorkloadLease({
+        workload,
+        leaseId: workloadAdmission.leaseId,
+        service: 'db',
+        outcomeEvent: workloadEvent,
+        notAfterMs: now + 8_000,
+        retainLease: true,
+        nowMs: now + 7_000,
+      })
+    ).toEqual({ outcomeRecorded: true, live: true });
+    expect(await storedLease(workloadKey)).toEqual(expectedWorkloadLease);
+
+    expect(
+      await stub.releaseWorkloadLease({
+        workload,
+        leaseId: workloadAdmission.leaseId,
+        service: 'db',
+        notAfterMs: now + 9_000,
+        nowMs: now + 8_000,
+      })
+    ).toEqual({ outcomeRecorded: false, live: true });
+    expect(await storedLease(workloadKey)).toBeUndefined();
+  });
+});
+
 describe('Durable Object schema migrations', () => {
   it('records applied migrations only in __drizzle_migrations for TokenLedgerDO', async () => {
     const stub = ledgerStub('test-token-ledger-migration-source');

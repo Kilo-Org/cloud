@@ -17,6 +17,7 @@ import {
   type RouteConnectionRefusal,
   type RouteExecutionOutput,
   type RouteExecutor,
+  type WaitUntil,
 } from './routes';
 
 /** JSON response with no-store caching; `retry-after` when the caller supplies a delay. */
@@ -92,8 +93,11 @@ type RunAdmittedQueryInput = {
   dispatch: PreparedDispatch;
   recordAudit: (event: AuditEvent) => Promise<void>;
   releaseLease: (
-    outcomeEvent: AuditEvent | null
+    outcomeEvent: AuditEvent | null,
+    options?: { retainLease?: boolean }
   ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
+  /** Keeps deferred post-query teardown alive past the HTTP response. */
+  waitUntil?: WaitUntil;
   /** Re-checks the caller's authority once a successful result is ready to disclose. */
   reverifyAuthority?: () => Promise<{ ok: true } | { ok: false; refuse: () => Promise<Response> }>;
 };
@@ -136,30 +140,57 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
   const { config, service, operation, actor, auditTokenId, lease, dispatch } = input;
   const attributes = { service, tokenId: auditTokenId, operation };
   let released = false;
+  const keepCleanupAlive = (cleanup: Promise<void>, releaseAfter: boolean): void => {
+    const waitUntil = input.waitUntil;
+    if (waitUntil === undefined) return;
+    const settled = cleanup.catch(() => undefined);
+    if (!releaseAfter) {
+      waitUntil(settled);
+      return;
+    }
+    waitUntil(settled.then(() => input.releaseLease(null).catch(() => undefined)));
+  };
   const auditAndRelease = async (
-    event: AuditEvent | null
+    event: AuditEvent | null,
+    deferred?: { cleanup: Promise<void>; retainLease: boolean }
   ): Promise<{ auditOk: boolean; deliver: boolean }> => {
     released = true;
+    const retainLease = deferred?.retainLease === true;
+    const cleanup = deferred?.cleanup;
+    const releaseEvent = (outcomeEvent: AuditEvent | null) =>
+      retainLease
+        ? input.releaseLease(outcomeEvent, { retainLease: true })
+        : input.releaseLease(outcomeEvent);
     let live: boolean | undefined;
     try {
-      const releasedLease = await input.releaseLease(event);
+      const releasedLease = await releaseEvent(event);
       live = releasedLease.live;
-      if (releasedLease.outcomeRecorded) return { auditOk: true, deliver: live !== false };
+      if (releasedLease.outcomeRecorded) {
+        if (cleanup !== undefined) keepCleanupAlive(cleanup, true);
+        return { auditOk: true, deliver: live !== false };
+      }
     } catch {
       // The lease expires on its own; a required outcome still needs a durable fallback write.
     }
-    if (event === null) return { auditOk: true, deliver: live !== false };
+    if (event === null) {
+      if (cleanup !== undefined) keepCleanupAlive(cleanup, true);
+      return { auditOk: true, deliver: live !== false };
+    }
     try {
       await input.recordAudit(event);
     } catch {
+      // Double audit failure: keep the lease until TTL expiry, but let cleanup still settle.
+      if (cleanup !== undefined) keepCleanupAlive(cleanup, false);
       return { auditOk: false, deliver: false };
     }
     // Release the concurrency slot only after the fallback outcome audit is durable, and
     // re-check liveness there: uncertainty on the fallback path refuses delivery.
     try {
-      const followUp = await input.releaseLease(null);
+      const followUp = await releaseEvent(null);
+      if (cleanup !== undefined) keepCleanupAlive(cleanup, true);
       return { auditOk: true, deliver: followUp.live !== false };
     } catch {
+      if (cleanup !== undefined) keepCleanupAlive(cleanup, true);
       return { auditOk: true, deliver: false };
     }
   };
@@ -199,6 +230,12 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
     const output = await execute(dispatch.executor, lease.expiresAtMs, service, operation);
+    const cleanup = output.cleanup;
+    const deferredCleanup =
+      cleanup !== undefined && input.waitUntil !== undefined ? cleanup : undefined;
+    if (cleanup !== undefined && deferredCleanup === undefined) {
+      await cleanup.catch(() => undefined);
+    }
     const completion = auditAndRelease(
       buildQueryAuditEvent(
         config,
@@ -219,7 +256,8 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
               }
             : {}),
         }
-      )
+      ),
+      deferredCleanup === undefined ? undefined : { cleanup: deferredCleanup, retainLease: true }
     );
     const [{ auditOk, deliver }, authority] = await Promise.all([
       completion,

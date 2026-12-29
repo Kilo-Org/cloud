@@ -3030,10 +3030,13 @@ export function FindingDetailDialog({
     refetchAnalysis,
   ]);
 
-  const currentAnalysisStatus = analysisData?.status ?? initialFinding?.analysis_status ?? null;
+  const currentAnalysisStatus =
+    analysisData !== undefined ? analysisData.status : (initialFinding?.analysis_status ?? null);
   const currentRemediationAttempts = analysisData?.remediationAttempts;
   const currentRemediationSummary =
-    analysisData?.remediationSummary ?? initialFinding?.remediationSummary ?? null;
+    analysisData !== undefined
+      ? (analysisData.remediationSummary ?? null)
+      : (initialFinding?.remediationSummary ?? null);
   const hasActiveRemediationAttempt = (currentRemediationAttempts ?? []).some(attempt =>
     isActiveRemediationStatus(attempt.status)
   );
@@ -3046,11 +3049,9 @@ export function FindingDetailDialog({
   const shouldPollFindingStatus =
     open &&
     Boolean(initialFinding) &&
-    analysisData !== undefined &&
-    (isFindingAnalysisActive ||
-      isFindingRemediationActive ||
-      hasActiveAnalysisStartCommand ||
-      isAwaitingRemediationStart);
+    (hasActiveAnalysisStartCommand ||
+      isAwaitingRemediationStart ||
+      (analysisData !== undefined && (isFindingAnalysisActive || isFindingRemediationActive)));
   const statusPollingFindingId = shouldPollFindingStatus && findingId ? findingId : null;
   const statusPollingFindings: SecurityFindingWithRemediation[] = statusPollingFindingId
     ? [

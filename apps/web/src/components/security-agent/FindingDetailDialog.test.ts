@@ -364,7 +364,7 @@ function dialogFinding(
 
 function analysisData(
   overrides: {
-    status?: string;
+    status?: string | null;
     analysisStatus?: string;
     findingStatus?: string;
     remediationSummary?: unknown;
@@ -379,7 +379,7 @@ function analysisData(
       fixedAt: null,
       updatedAt: '2026-06-01T00:00:00.000Z',
     },
-    status: overrides.status ?? 'running',
+    status: overrides.status !== undefined ? overrides.status : 'running',
     startedAt: '2026-06-01T00:00:00.000Z',
     completedAt: null,
     error: null,
@@ -609,6 +609,52 @@ describe('FindingDetailDialog status polling', () => {
     renderDialog();
     advance(5000);
     expect(mockRefetchStatuses).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats explicit null analysis fields as authoritative over the initial finding', () => {
+    mockAnalysisData = analysisData({
+      status: null,
+      findingStatus: 'open',
+      remediationAttempts: [],
+    });
+    renderDialog({
+      finding: dialogFinding({
+        analysis_status: 'running',
+        remediationSummary: {
+          id: 'remediation-1',
+          status: 'running',
+          latestAttemptId: null,
+          prUrl: null,
+          prNumber: null,
+          prDraft: null,
+          prHeadBranch: null,
+          prBaseBranch: null,
+          failureCode: null,
+          blockedReason: null,
+          outcomeSummary: null,
+          completedAt: null,
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          latestAttempt: null,
+        },
+      }),
+    });
+
+    expect(enabledStatusQueries()).toHaveLength(0);
+  });
+
+  it('polls statuses for a pending start command before getAnalysis has loaded', () => {
+    mockAnalysisData = undefined;
+    mockSecurityAgentState.startingAnalysisIds = new Set([DIALOG_FINDING_ID]);
+    renderDialog();
+
+    expect(enabledStatusQueries()).toHaveLength(1);
+
+    mockCapturedQueries.length = 0;
+    mockSecurityAgentState.startingAnalysisIds = new Set<string>();
+    mockSecurityAgentState.startingRemediationIds = new Set([DIALOG_FINDING_ID]);
+    renderDialog();
+
+    expect(enabledStatusQueries()).toHaveLength(1);
   });
 
   it('stops polling when closed or terminal without a pending command', () => {

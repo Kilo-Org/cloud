@@ -64,7 +64,7 @@ The schedule deliberately has no deduplication: while any root is not clean or t
 
 ## Change a Cloudflare setting
 
-**Off until the infrastructure owner approves using the creation token for settings.** Creation is unchanged.
+A settings run uses the same 15-minute token and the same approval as a creation run. To switch settings off, set `SETTINGS_ENABLED` to `'false'` in `.github/workflows/infra-self-serve-apply.yml`; creation is not affected.
 
 Only databases in `infra/cloudflare_d1.tf` and queues in `infra/cloudflare_queues.tf` are covered. For changes to resources created through `infra/self-serve`, ask an infrastructure owner.
 

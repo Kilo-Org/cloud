@@ -16,6 +16,7 @@ import {
   buildGitLabOAuthFenceConditions,
 } from './gitlab-credential-store.js';
 import type { GitLabCredentialFence } from './gitlab-credential-service.js';
+import type { AuthorizedGitLabIntegration } from './gitlab-lookup-service.js';
 
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 const now = '2026-07-13T12:00:00.000Z';
@@ -24,7 +25,7 @@ const queryOrgId = '123e4567-e89b-12d3-a456-426614174030';
 const queryIntegrationId = '123e4567-e89b-12d3-a456-426614174031';
 
 describe('GitLab credential find query shape and query count', () => {
-  const db = getWorkerDb('postgres://query-builder');
+  const db = getWorkerDb('');
   const personalActor = { userId: 'user-1' };
   const orgActor = { userId: 'member-1', orgId: queryOrgId };
 
@@ -155,7 +156,7 @@ describe('GitLab credential find query shape and query count', () => {
 
     try {
       const store = new DrizzleGitLabCredentialStore({
-        HYPERDRIVE: { connectionString: 'postgres://mock' },
+        HYPERDRIVE: { connectionString: '' },
       } as never);
       const inputs: Array<Parameters<typeof buildFindGitLabCredentialQuery>[1]> = [
         {
@@ -474,6 +475,130 @@ describe('GitLab credential fence SQL guards', () => {
     expect(projectExactLiveQuery.sql).toContain('::jsonb');
     expect(projectExactLiveQuery.params).toContain(JSON.stringify(grantBinding));
     expect(projectExactLiveQuery.params).toContain('uts_forge_grant');
+  });
+});
+
+describe('DrizzleGitLabCredentialStore authorized integration reuse', () => {
+  const actor = { userId: 'user-1' };
+  const authorizedIntegration: AuthorizedGitLabIntegration = {
+    integrationId: 'integration-1',
+    integrationType: 'oauth',
+    accountId: '42',
+    accountLogin: 'octocat',
+    metadata: {
+      gitlab_instance_url: 'https://gitlab.example.com',
+      uts_forge_grant: { grant_id: 'grant-1' },
+    } as AuthorizedGitLabIntegration['metadata'],
+  };
+  const credentialRow = {
+    id: authorizedIntegration.integrationId,
+    integration_type: authorizedIntegration.integrationType,
+    platform_account_id: authorizedIntegration.accountId,
+    platform_account_login: authorizedIntegration.accountLogin,
+    metadata: authorizedIntegration.metadata,
+    oauthCredential: { id: 'credential-1' },
+  };
+
+  function createStore(row: Record<string, unknown> | null = credentialRow) {
+    const store = new DrizzleGitLabCredentialStore({
+      HYPERDRIVE: { connectionString: 'postgres://unit-test' },
+    } as never);
+    const query = () => {
+      const builder = {
+        leftJoin: () => builder,
+        innerJoin: () => builder,
+        where: () => builder,
+        limit: async () => (row ? [row] : []),
+      };
+      return builder;
+    };
+    const fakeDb = {
+      select: () => ({
+        from: query,
+      }),
+    };
+    (
+      store as unknown as {
+        getDb: () => typeof fakeDb;
+      }
+    ).getDb = () => fakeDb;
+    const findGitLabIntegration = vi
+      .fn()
+      .mockResolvedValue({ success: true, ...authorizedIntegration });
+    (
+      store as unknown as {
+        lookupService: { findGitLabIntegration: typeof findGitLabIntegration };
+      }
+    ).lookupService.findGitLabIntegration = findGitLabIntegration;
+    return { store, findGitLabIntegration };
+  }
+
+  it('uses the merged credential query without re-running the integration lookup when a matching snapshot is provided', async () => {
+    const { store, findGitLabIntegration } = createStore();
+
+    const loaded = await store.findCredential({
+      actor,
+      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
+      authorizedIntegration,
+    });
+
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+    expect(loaded?.parent).toMatchObject({
+      integrationId: authorizedIntegration.integrationId,
+      integrationType: 'oauth',
+      providerBaseUrl: 'https://gitlab.example.com',
+      providerSubjectId: '42',
+      providerSubjectLogin: 'octocat',
+    });
+  });
+
+  it('does not run a separate integration lookup when no snapshot or a mismatched integrationId is provided', async () => {
+    const { store, findGitLabIntegration } = createStore();
+
+    const withoutSnapshot = await store.findCredential({
+      actor,
+      selector: { credential: 'integration', integrationId: authorizedIntegration.integrationId },
+    });
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+    expect(withoutSnapshot?.parent.integrationId).toBe(authorizedIntegration.integrationId);
+
+    const mismatched = await store.findCredential({
+      actor,
+      selector: { credential: 'integration', integrationId: 'other-integration' },
+      authorizedIntegration,
+    });
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+    expect(mismatched?.parent.integrationId).toBe(authorizedIntegration.integrationId);
+  });
+
+  it('reuses the snapshot for project candidate checks only when the integrationId matches', async () => {
+    const { store, findGitLabIntegration } = createStore(null);
+
+    await expect(
+      store.hasProjectCredentialCandidates({
+        actor,
+        integrationId: authorizedIntegration.integrationId,
+        authorizedIntegration,
+      })
+    ).resolves.toBe(false);
+    expect(findGitLabIntegration).not.toHaveBeenCalled();
+
+    await expect(
+      store.hasProjectCredentialCandidates({
+        actor,
+        integrationId: 'other-integration',
+        authorizedIntegration,
+      })
+    ).resolves.toBe(false);
+    expect(findGitLabIntegration).toHaveBeenCalledTimes(1);
+
+    await expect(
+      store.hasProjectCredentialCandidates({
+        actor,
+        integrationId: authorizedIntegration.integrationId,
+      })
+    ).resolves.toBe(false);
+    expect(findGitLabIntegration).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -310,6 +310,34 @@ describe('PostHog internal read proxy', () => {
     expect(peakInFlight).toBeLessThanOrEqual(4);
   });
 
+  it('finishes serially from the actual offset when a parallel page is short', async () => {
+    const flagAt = (id: number, name = `flag other ${id}`) => ({
+      ...RAW_FLAG,
+      id,
+      key: `flag-${id}`,
+      name,
+    });
+    const requestedOffsets: number[] = [];
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const offset = Number(new URL(urlOf(input)).searchParams.get('offset'));
+      requestedOffsets.push(offset);
+      const size = offset === 200 ? 40 : Math.min(100, 600 - offset);
+      const results = Array.from({ length: size }, (_, index) => {
+        const id = offset + index + 1;
+        return flagAt(id, id === 260 ? 'flag match 260' : undefined);
+      });
+      return Response.json({ count: 600, results });
+    });
+    const result = await (
+      await setup(fetchUpstream)
+    ).post(PATHS.posthogFlagsList, {
+      search: 'match',
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ status: 'ok', count: 1, flags: [{ id: 260 }] });
+    expect(requestedOffsets).toContain(240);
+  });
+
   it('preserves ascending offset order and deduplication when later pages resolve first', async () => {
     const flagAt = (id: number, name = `flag other ${id}`) => ({
       ...RAW_FLAG,

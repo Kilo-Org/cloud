@@ -139,6 +139,31 @@ export function posthogRoutes(
           collect(firstPage.data.results);
           const firstPageSize = firstPage.data.results.length;
           if (firstPageSize !== 0 && firstPageSize < upstreamCount) {
+            const serialScan = async (
+              startOffset: number,
+              pagesUsed: number
+            ): Promise<InternalReadProxyServiceError | undefined> => {
+              let upstreamOffset = startOffset;
+              let pages = pagesUsed;
+              while (true) {
+                if (pages >= MAX_SEARCH_SCAN_PAGES) {
+                  return { status: 'response_too_large' };
+                }
+                const page = await session.fetchProjected(
+                  pageRequest(upstreamOffset),
+                  PosthogUpstreamFlagListSchema
+                );
+                if (!page.ok) return page.error;
+                pages += 1;
+                if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
+                  return { status: 'response_too_large' };
+                }
+                collect(page.data.results);
+                upstreamOffset += page.data.results.length;
+                if (page.data.results.length === 0 || upstreamOffset >= page.data.count) break;
+              }
+              return undefined;
+            };
             if (firstPageSize === SEARCH_SCAN_PAGE_SIZE) {
               const totalPages = Math.min(
                 MAX_SEARCH_SCAN_PAGES,
@@ -187,29 +212,31 @@ export function posthogRoutes(
               } finally {
                 session.signal.removeEventListener('abort', abortFromSession);
               }
-              for (let pageIndex = 1; pageIndex < totalPages; pageIndex += 1) {
+              // Parallel pages are requested at fixed offsets, which assumes every
+              // non-final page is full. If one is short, later fixed offsets skip the
+              // gap, so stop trusting them and finish serially from the actual offset.
+              let shortPageIndex = -1;
+              for (let pageIndex = 0; pageIndex < totalPages - 1; pageIndex += 1) {
+                if (pageResults[pageIndex].length !== SEARCH_SCAN_PAGE_SIZE) {
+                  shortPageIndex = pageIndex;
+                  break;
+                }
+              }
+              const collectUntil = shortPageIndex === -1 ? totalPages : shortPageIndex + 1;
+              for (let pageIndex = 1; pageIndex < collectUntil; pageIndex += 1) {
                 collect(pageResults[pageIndex]);
               }
-            } else {
-              let upstreamOffset = firstPageSize;
-              let pages = 1;
-              while (true) {
-                if (pages >= MAX_SEARCH_SCAN_PAGES) {
-                  return { error: { status: 'response_too_large' } };
-                }
-                const page = await session.fetchProjected(
-                  pageRequest(upstreamOffset),
-                  PosthogUpstreamFlagListSchema
+              if (shortPageIndex !== -1) {
+                const shortPage = pageResults[shortPageIndex];
+                const serialError = await serialScan(
+                  shortPageIndex * SEARCH_SCAN_PAGE_SIZE + shortPage.length,
+                  totalPages
                 );
-                if (!page.ok) return { error: page.error };
-                pages += 1;
-                if (page.data.count > MAX_SEARCH_SCAN_FLAGS) {
-                  return { error: { status: 'response_too_large' } };
-                }
-                collect(page.data.results);
-                upstreamOffset += page.data.results.length;
-                if (page.data.results.length === 0 || upstreamOffset >= page.data.count) break;
+                if (serialError) return { error: serialError };
               }
+            } else {
+              const serialError = await serialScan(firstPageSize, 1);
+              if (serialError) return { error: serialError };
             }
           }
           const count = matches.length;

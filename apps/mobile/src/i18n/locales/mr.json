@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "हेडर नाव प्रविष्ट करा.",
         "authSecretRequired": "सामायिक सीक्रेट प्रविष्ट करा.",
         "authSecretTooShort": "कमीत कमी 16 अक्षरे वापरा."
-      }
+      },
+      "skipIfRunning": "पूर्वीचा रन अजून सुरू असल्यास वगळा",
+      "skipIfRunningDescriptionWebhook": "रन सुरू असताना वेबहूक विनंत्या स्वीकारून वगळल्या जातात.",
+      "skipIfRunningDescriptionScheduled": "सध्याचा रन पूर्ण होईपर्यंत शेड्यूल केलेले रन वगळले जातात."
     }
   },
   "sessionShare": {

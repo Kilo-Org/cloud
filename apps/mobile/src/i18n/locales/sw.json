@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Weka jina la kichwa.",
         "authSecretRequired": "Weka siri inayoshirikiwa.",
         "authSecretTooShort": "Tumia angalau herufi 16."
-      }
+      },
+      "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
+      "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
     }
   },
   "sessionShare": {

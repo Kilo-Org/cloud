@@ -5181,7 +5181,10 @@
         "authHeaderRequired": "សូមបញ្ចូលឈ្មោះបឋមកថា។",
         "authSecretRequired": "សូមបញ្ចូលសម្ងាត់រួម។",
         "authSecretTooShort": "ប្រើយ៉ាងតិច 16 តួអក្សរ។"
-      }
+      },
+      "skipIfRunning": "រំលងប្រសិនបើការដំណើរការមុននៅតែកំពុងដំណើរការ",
+      "skipIfRunningDescriptionWebhook": "សំណើវេបហុកត្រូវបានទទួលស្គាល់ ហើយរំលង ខណៈពេលដែលការដំណើរការមួយកំពុងដំណើរការ។",
+      "skipIfRunningDescriptionScheduled": "ការដំណើរការតាមកាលវិភាគត្រូវបានរំលង រហូតដល់ការដំណើរការបច្ចុប្បន្នបញ្ចប់។"
     }
   },
   "sessionShare": {

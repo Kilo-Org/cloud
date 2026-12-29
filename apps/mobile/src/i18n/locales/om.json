@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Maqaa sararaa galchi.",
         "authSecretRequired": "Iccitii waliif qoodame galchi.",
         "authSecretTooShort": "Yoo xiqqaate mallattoo 16 fayyadami."
-      }
+      },
+      "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
+      "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu."
     }
   },
   "sessionShare": {

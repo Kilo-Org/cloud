@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Sarlavha nomini kiriting.",
         "authSecretRequired": "Umumiy sirni kiriting.",
         "authSecretTooShort": "Kamida 16 ta belgidan foydalaning."
-      }
+      },
+      "skipIfRunning": "Oldingi ishga tushirish hali davom etayotgan boʻlsa, oʻtkazib yuborish",
+      "skipIfRunningDescriptionWebhook": "Ishga tushirish davom etayotganda vebhook soʻrovlari qabul qilinadi va oʻtkazib yuboriladi.",
+      "skipIfRunningDescriptionScheduled": "Joriy ishga tushirish tugaguniga qadar jadval boʻyicha ishga tushirishlar oʻtkazib yuboriladi."
     }
   },
   "sessionShare": {

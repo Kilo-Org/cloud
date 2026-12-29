@@ -5462,7 +5462,10 @@
         "authHeaderRequired": "Zadejte název hlavičky.",
         "authSecretRequired": "Zadejte sdílené tajemství.",
         "authSecretTooShort": "Použijte alespoň 16 znaků."
-      }
+      },
+      "skipIfRunning": "Přeskočit, pokud předchozí spuštění stále probíhá",
+      "skipIfRunningDescriptionWebhook": "Požadavky webhooku jsou během probíhajícího spuštění potvrzeny a přeskočeny.",
+      "skipIfRunningDescriptionScheduled": "Plánovaná spuštění jsou přeskočena, dokud aktuální spuštění neskončí."
     }
   },
   "sessionShare": {

@@ -5654,7 +5654,10 @@
         "authHeaderRequired": "أدخل اسم الترويسة.",
         "authSecretRequired": "أدخل السر المشترك.",
         "authSecretTooShort": "استخدم 16 حرفاً على الأقل."
-      }
+      },
+      "skipIfRunning": "تخطَّ إذا كان هناك تشغيل سابق لا يزال قيد التقدم",
+      "skipIfRunningDescriptionWebhook": "يتم الإقرار بطلبات الويب هوك وتخطيها أثناء وجود تشغيل قيد التقدم.",
+      "skipIfRunningDescriptionScheduled": "تُتخطى التشغيلات المجدولة حتى ينتهي التشغيل الحالي."
     }
   },
   "sessionShare": {

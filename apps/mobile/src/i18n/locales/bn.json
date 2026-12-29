@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "হেডারের নাম লিখুন।",
         "authSecretRequired": "শেয়ারড সিক্রেট লিখুন।",
         "authSecretTooShort": "কমপক্ষে ১৬ অক্ষর ব্যবহার করুন।"
-      }
+      },
+      "skipIfRunning": "আগের কোনো চালনা এখনও চলমান থাকলে এড়িয়ে যান",
+      "skipIfRunningDescriptionWebhook": "একটি চালনা চলমান থাকাকালীন ওয়েবহুক অনুরোধগুলো স্বীকার করা হয় এবং এড়িয়ে যাওয়া হয়।",
+      "skipIfRunningDescriptionScheduled": "বর্তমান চালনা শেষ না হওয়া পর্যন্ত সময়সূচিবদ্ধ চালনাগুলো এড়িয়ে যাওয়া হয়।"
     }
   },
   "sessionShare": {

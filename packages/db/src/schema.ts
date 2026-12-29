@@ -813,6 +813,10 @@ export const kilocode_users = pgTable(
       .on(table.blocked_reason)
       .where(sql`${table.blocked_reason} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_blocked_reason_covering')
+      .on(table.blocked_reason, table.blocked_by_kilo_user_id, table.blocked_at, table.updated_at)
+      .where(sql`${table.blocked_reason} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_hosted_domain')
       .on(table.hosted_domain)
       .where(sql`${table.hosted_domain} IS NOT NULL`)
@@ -6843,6 +6847,12 @@ export const code_indexing_manifest = pgTable(
         table.total_ai_lines
       )
       .concurrently(),
+    index('IDX_code_indexing_manifest_org_project_path_created')
+      .on(table.organization_id, table.project_id, table.file_path, table.created_at)
+      .concurrently(),
+    index('IDX_code_indexing_manifest_org_project_branch_created')
+      .on(table.organization_id, table.project_id, table.git_branch, table.created_at)
+      .concurrently(),
     // Unique index to prevent race conditions during concurrent indexing
     // Using unique constraint with nullsNotDistinct to treat NULL values as equal
     unique('UQ_code_indexing_manifest_org_user_project_hash_branch')
@@ -10304,6 +10314,10 @@ export const claude_billing_connections = pgTable(
       .concurrently(),
     index('IDX_claude_billing_connections_org_kilo_user')
       .on(table.organization_id, table.kilo_user_id)
+      .concurrently(),
+    index('IDX_claude_billing_connections_connection_id')
+      .on(table.connection_id)
+      .where(sql`${table.connection_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_claude_billing_connections_created_by_removed')
       .on(table.created_by)
@@ -15834,6 +15848,10 @@ export const agent_briefing_snapshots = pgTable(
     index('agent_briefing_snapshots_running_deadline')
       .on(table.generation_deadline_at)
       .where(sql`${table.summary}->>'status' = 'running'`),
+    index('agent_briefing_snapshots_generation_id')
+      .on(table.generation_id)
+      .where(isNotNull(table.generation_id))
+      .concurrently(),
   ]
 );
 

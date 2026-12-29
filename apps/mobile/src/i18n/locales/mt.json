@@ -5558,7 +5558,10 @@
         "authHeaderRequired": "Daħħal isem l-intestatura.",
         "authSecretRequired": "Daħħal is-sigriet kondiviż.",
         "authSecretTooShort": "Uża mill-inqas 16-il karattru."
-      }
+      },
+      "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
+      "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
     }
   },
   "sessionShare": {

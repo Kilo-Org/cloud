@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Nhập tên tiêu đề.",
         "authSecretRequired": "Nhập bí mật chia sẻ.",
         "authSecretTooShort": "Dùng ít nhất 16 ký tự."
-      }
+      },
+      "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
+      "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
     }
   },
   "sessionShare": {

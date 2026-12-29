@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "შეიყვანეთ ჰედერის სახელი.",
         "authSecretRequired": "შეიყვანეთ საერთო საიდუმლო.",
         "authSecretTooShort": "გამოიყენეთ მინიმუმ 16 სიმბოლო."
-      }
+      },
+      "skipIfRunning": "გამოტოვება, თუ წინა გაშვება ჯერ კიდევ მიმდინარეობს",
+      "skipIfRunningDescriptionWebhook": "ვებჰუკის მოთხოვნები დადასტურდება და გამოტოვდება გაშვების მიმდინარეობისას.",
+      "skipIfRunningDescriptionScheduled": "დაგეგმილი გაშვებები გამოტოვდება, სანამ მიმდინარე გაშვება დასრულდება."
     }
   },
   "sessionShare": {

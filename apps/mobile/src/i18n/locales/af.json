@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "Voer die opskrifnaam in.",
         "authSecretRequired": "Voer die gedeelde geheim in.",
         "authSecretTooShort": "Gebruik minstens 16 karakters."
-      }
+      },
+      "skipIfRunning": "Slaan oor as ’n vorige lopie nog aan die gang is",
+      "skipIfRunningDescriptionWebhook": "Webhaakversoeke word erken en oorgeslaan terwyl ’n lopie aan die gang is.",
+      "skipIfRunningDescriptionScheduled": "Geskeduleerde lopies word oorgeslaan totdat die huidige lopie klaar is."
     }
   },
   "sessionShare": {

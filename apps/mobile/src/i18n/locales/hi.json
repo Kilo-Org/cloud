@@ -5271,7 +5271,10 @@
         "authHeaderRequired": "हेडर का नाम दर्ज करें।",
         "authSecretRequired": "साझा सीक्रेट दर्ज करें।",
         "authSecretTooShort": "कम से कम 16 अक्षर उपयोग करें।"
-      }
+      },
+      "skipIfRunning": "यदि पिछला रन अभी भी जारी है तो छोड़ें",
+      "skipIfRunningDescriptionWebhook": "रन जारी रहने के दौरान वेबहुक अनुरोधों की पुष्टि की जाती है और उन्हें छोड़ दिया जाता है।",
+      "skipIfRunningDescriptionScheduled": "वर्तमान रन पूरा होने तक शेड्यूल किए गए रन छोड़ दिए जाते हैं।"
     }
   },
   "sessionShare": {

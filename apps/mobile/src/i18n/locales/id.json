@@ -5184,7 +5184,10 @@
         "authHeaderRequired": "Masukkan nama header.",
         "authSecretRequired": "Masukkan rahasia bersama.",
         "authSecretTooShort": "Gunakan setidaknya 16 karakter."
-      }
+      },
+      "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
+      "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai."
     }
   },
   "sessionShare": {

@@ -5270,7 +5270,10 @@
         "authHeaderRequired": "نام سرآیند را وارد کنید.",
         "authSecretRequired": "راز مشترک را وارد کنید.",
         "authSecretTooShort": "دست‌کم ۱۶ نویسه استفاده کنید."
-      }
+      },
+      "skipIfRunning": "در صورت در حال انجام بودن اجرای قبلی، نادیده گرفته شود",
+      "skipIfRunningDescriptionWebhook": "هنگام در حال انجام بودن یک اجرا، درخواست‌های وب‌هوک تأیید شده و نادیده گرفته می‌شوند.",
+      "skipIfRunningDescriptionScheduled": "اجراهای زمان‌بندی‌شده تا پایان اجرای فعلی نادیده گرفته می‌شوند."
     }
   },
   "sessionShare": {

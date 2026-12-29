@@ -15,11 +15,11 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0629_impact_referrals_referrer_product_created_id_index';
+const MIGRATION_TAG = '0631_impact_referrals_referrer_product_created_id_index';
 const TABLE_NAME = 'impact_referrals';
 const INDEX_NAME = 'IDX_impact_referrals_referrer_product_created_id';
-const PREVIOUS_TAG = '0628_security_findings_owner_status_indexes';
-const PREVIOUS_WHEN = 1798481464954;
+const PREVIOUS_TAG = '0630_admin_router_lookup_indexes';
+const PREVIOUS_WHEN = 1798483464954;
 
 describe('impact_referrals referrer product created_at id index migration', () => {
   it('declares a non-unique concurrent composite btree index for keyset pagination', () => {
@@ -63,7 +63,7 @@ describe('impact_referrals referrer product created_at id index migration', () =
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(629);
+    expect(entry.idx).toBe(631);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

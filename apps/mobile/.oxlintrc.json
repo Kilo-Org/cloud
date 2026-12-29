@@ -624,6 +624,14 @@
       }
     },
     {
+      // The triggers list suite pins the row controls, pagination footer, list
+      // geometry, and reduced-motion refresh band over one shared mounted harness.
+      "files": ["src/components/cloud-triggers/triggers-list-screen.mounted.test.tsx"],
+      "rules": {
+        "max-lines": ["error", { "max": 360, "skipBlankLines": true, "skipComments": true }]
+      }
+    },
+    {
       // The auto-open suite pins launch eligibility, consent holds, and the
       // once-only attempt lifecycle together over one shared mounted harness.
       "files": ["src/components/tour/tour-auto-open.mounted.test.tsx"],

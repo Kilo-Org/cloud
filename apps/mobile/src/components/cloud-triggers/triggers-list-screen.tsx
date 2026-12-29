@@ -8,6 +8,7 @@
  */
 
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
+import { useQueryClient } from '@tanstack/react-query';
 import { type Href, useRouter } from 'expo-router';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -27,6 +28,7 @@ import { ConfigureRow } from '@/components/ui/configure-row';
 import { Copy, Plus, Workflow } from '@/components/ui/icons';
 import { IconButton } from '@/components/ui/icon-button';
 import { RefreshControl } from '@/components/ui/refresh-control';
+import { RefreshProgress } from '@/components/ui/refresh-progress';
 import { RowGroup, RowGroupItem, rowGroupPosition } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { renderRowTrailing } from '@/components/ui/row-trailing';
@@ -34,23 +36,34 @@ import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { ICON_TARGET_BOX_CLASS, TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { copyWebhookUrl } from '@/lib/cloud-triggers/copy-webhook-url';
-import { useCloudTriggers, useTriggerMutations } from '@/lib/cloud-triggers/use-cloud-triggers';
+import {
+  cloudTriggerListInput,
+  useCloudTriggers,
+  useTriggerMutations,
+} from '@/lib/cloud-triggers/use-cloud-triggers';
 import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
 import { triggerCreateHref, triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
+import { SCREEN_BODY_CLASS, SCREEN_GUTTER_DP } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { useInfiniteRetentionRefresh } from '@/lib/hooks/use-infinite-retention-refresh';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
+import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
 // The frame reserves the tab-bar band, so the list content keeps only its
-// trailing breathing room below the last row.
+// trailing breathing room below the last row. FlashList does not map
+// `contentContainerClassName` when `contentContainerStyle` is supplied, so the
+// page gutter and top pad live on the style itself.
 const listContentStyle = {
   flexGrow: 1,
+  paddingHorizontal: SCREEN_GUTTER_DP,
+  paddingTop: 10.5,
   paddingBottom: TAB_SCREEN_TRAILING_GAP,
 } satisfies ViewStyle;
 
@@ -165,13 +178,29 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
   const colors = useThemeColors();
   const { frameStyle, measureFrame } = useTabScreenFrame();
   const boundary = useOrgBoundary(organizationId);
+  const queryClient = useQueryClient();
+  const trpc = useTRPC();
   const isOrgScope = organizationId !== undefined;
   // A push or a deep link can name an organization the viewer is not a member
   // of: the boundary owns that case, so the list read never fires until the
   // membership is confirmed.
   const scopeResolved = !isOrgScope || (!boundary.isResolving && boundary.org != null);
-  useRouteForegroundRefresh([[['webhookTriggers']]]);
+  const listQueryKey = useMemo(
+    () => trpc.webhookTriggers.list.queryKey(cloudTriggerListInput(organizationId, 0)),
+    [trpc, organizationId]
+  );
+  const listPathKey = useMemo(() => trpc.webhookTriggers.list.pathKey(), [trpc]);
+  const listPathFilterKey = useMemo(() => trpc.webhookTriggers.list.pathFilter().queryKey, [trpc]);
+  useRouteForegroundRefresh([[['webhookTriggers']]], {
+    onRefresh: () => reconcileFirstPage(queryClient, listPathFilterKey),
+  });
   const list = useCloudTriggers(organizationId, scopeResolved);
+  const [refreshing, handleRefresh] = useInfiniteRetentionRefresh({
+    queryKey: listQueryKey,
+    reconcileKey: listPathFilterKey,
+    refreshKey: listPathKey,
+    enabled: scopeResolved,
+  });
   const { setActive } = useTriggerMutations(null, organizationId);
   const pages = list.data?.pages;
   const rows = useMemo(() => pages?.flat() ?? [], [pages]);
@@ -214,6 +243,8 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
       />
     </RowGroupItem>
   );
+
+  const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={handleRefresh} />;
 
   const header = (
     <ScreenHeader
@@ -287,19 +318,12 @@ export function TriggersListScreen({ organizationId }: TriggersListScreenProps) 
           keyExtractor={trigger => trigger.id}
           renderItem={renderItem}
           style={listStyle}
-          contentContainerClassName="px-4 pt-3"
           contentContainerStyle={listContentStyle}
           showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={list.isFetching && !list.isFetchingNextPage}
-              onRefresh={() => {
-                void list.refetch();
-              }}
-            />
-          }
+          refreshControl={refreshControl}
           ListHeaderComponent={
             <View className="pb-3">
+              <RefreshProgress refreshControl={refreshControl} />
               <Text variant="muted">{t('cloudAgent.triggers.subtitle')}</Text>
             </View>
           }

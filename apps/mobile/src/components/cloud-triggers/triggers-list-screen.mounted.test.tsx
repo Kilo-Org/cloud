@@ -14,6 +14,7 @@ import { createElement, type ElementType, Fragment, type ReactNode } from 'react
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { RefreshProgress } from '@/components/ui/refresh-progress';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
 import { triggerDetailHref } from '@/lib/cloud-triggers/trigger-routes';
 import { type CloudTriggerListRow } from '@/lib/cloud-triggers/trigger-draft';
@@ -114,9 +115,25 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 }));
 vi.mock('@/lib/cloud-triggers/copy-webhook-url', () => ({ copyWebhookUrl }));
 vi.mock('@/lib/cloud-triggers/use-cloud-triggers', () => ({
+  cloudTriggerListInput: (organizationId: string | undefined, offset: number) => ({
+    organizationId,
+    offset,
+  }),
   useCloudTriggers: () => listState,
-  useTriggerMutations: () => ({
-    setActive,
+  useTriggerMutations: () => ({ setActive }),
+}));
+vi.mock('@/lib/hooks/use-infinite-retention-refresh', () => ({
+  useInfiniteRetentionRefresh: () => [false, vi.fn()],
+}));
+vi.mock('@/lib/trpc', () => ({
+  useTRPC: () => ({
+    webhookTriggers: {
+      list: {
+        queryKey: (input: unknown) => ['webhookTriggers', 'list', input],
+        pathKey: () => ['webhookTriggers', 'list'],
+        pathFilter: () => ({ queryKey: ['webhookTriggers', 'list'] }),
+      },
+    },
   }),
 }));
 vi.mock('@/components/organization/organization-boundary', () => ({
@@ -153,6 +170,7 @@ vi.mock('@/components/ui/row-group', () => ({
 }));
 vi.mock('@/components/ui/row-skeleton', () => ({ RowSkeleton: 'RowSkeleton' }));
 vi.mock('@/components/ui/refresh-control', () => ({ RefreshControl: 'RefreshControl' }));
+vi.mock('@/components/ui/refresh-progress', () => ({ RefreshProgress: 'RefreshProgress' }));
 vi.mock('@/components/ui/icon-tile', () => ({ IconTile: 'IconTile' }));
 vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/lib/font-scale/system-font-scale-context', async importOriginal => ({
@@ -279,6 +297,12 @@ describe('TriggersListScreen rows', () => {
     const list = root.find(node => Object.is(node.type, 'FlashList'));
 
     expect(list.props.data).toHaveLength(rows.length);
+    expect(list.props.contentContainerClassName).toBeUndefined();
+    expect(list.props.contentContainerStyle).toMatchObject({
+      paddingHorizontal: 14,
+      paddingTop: 10.5,
+    });
+    expect(root.findAllByType(RefreshProgress as ElementType)).toHaveLength(1);
     expect(root.findAllByType('RowGroup' as ElementType)).toEqual([]);
     expect(
       root.findAllByType('RowGroupItem' as ElementType).map(node => node.props.position)

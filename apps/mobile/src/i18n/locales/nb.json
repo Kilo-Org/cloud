@@ -451,6 +451,18 @@
         "loadFailed": "Denne innstillingen kunne ikke lastes inn.",
         "personalDescriptionEnabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), fortsetter på Kilos egne leverandører og belastes Kilo-kredittene dine.",
         "personalDescriptionDisabled": "Forespørsler som BYOK-nøklene dine, ChatGPT-tilkoblingen eller Claude-koblingen ikke kan betjene (ratebegrenset, tom for kvote eller feiler), feiler med en feil i stedet. Kilo-kredittene dine brukes aldri på dem."
+      },
+      "catalogMode": {
+        "title": "Bruk Kilo-katalogmodell-ID-er",
+        "enableTitle": "Bruke Kilo-katalogmodell-ID-er for {{provider}}-nøkkelen?",
+        "enableMessage": "Nøkkelen vil betjene Kilo-katalogmodeller som moonshotai/kimi-k2.6, og modell-ID-er som starter med {{prefix}} vil slutte å fungere med den. Modeller uten en katalog-ID er ikke lenger tilgjengelige via denne nøkkelen.",
+        "enableConfirm": "Bruk katalogmodell-ID-er",
+        "disableTitle": "Bruke leverandørmodell-ID-er for {{provider}}-nøkkelen?",
+        "disableMessage": "Nøkkelen vil slutte å betjene Kilo-katalogmodeller og i stedet betjene modell-ID-er som starter med {{prefix}}.",
+        "disableOrgMessage": "Nøkkelen vil slutte å betjene Kilo-katalogmodeller og i stedet betjene modell-ID-er som starter med {{prefix}}. Organisasjonens modell- og leverandørbegrensninger gjelder ikke lenger for forespørsler via denne nøkkelen.",
+        "disableConfirm": "Bruk leverandørmodell-ID-er",
+        "enabled": "Nøkkelen betjener nå Kilo-katalogmodell-ID-er",
+        "disabled": "Nøkkelen betjener nå leverandørmodell-ID-er"
       }
     },
     "dataExport": {

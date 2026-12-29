@@ -445,6 +445,42 @@ describe('code review callbacks', () => {
     expect(readServerSecret).not.toHaveBeenCalled();
   });
 
+  it('refuses a legacy callback with the STS challenge without reading the callback secret', async () => {
+    const readSecret = jest.mocked(readServerSecret);
+    const previousReadSecret = readSecret.getMockImplementation();
+    const previousReceiverAuth = process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH;
+    try {
+      process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = 'dual';
+      readSecret.mockImplementation(() => Promise.reject(new Error('offline')));
+      readSecret.mockClear();
+      const reviewId = '124d36d8-c080-4d60-bd6e-59be30b83748';
+      const attemptId = '430a0336-9aae-4631-9db1-5ff952cdbc00';
+      const token = await deriveCallbackToken({
+        secret: 'review-callback-fixture',
+        scope: 'code-review-status-callback',
+        resourceParts: [reviewId, attemptId],
+      });
+      const req = new NextRequest(
+        `${ORIGIN}/api/internal/code-review-status/${reviewId}?attemptId=${attemptId}`,
+        { method: 'POST', headers: { 'X-Callback-Token': token }, body: '{}' }
+      );
+      const response = await reviewStatus(req, { params: Promise.resolve({ reviewId }) });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      expect(response.headers.get('www-authenticate')).toContain(CHALLENGE);
+      expect(req.bodyUsed).toBe(false);
+      expect(readSecret).not.toHaveBeenCalled();
+    } finally {
+      if (previousReadSecret) readSecret.mockImplementation(previousReadSecret);
+      else readSecret.mockReset();
+      if (previousReceiverAuth === undefined) {
+        delete process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH;
+      } else {
+        process.env.CODE_REVIEW_STATUS_RECEIVER_AUTH = previousReceiverAuth;
+      }
+    }
+  });
+
   it('admits a scoped callback body only for its persisted review attempt', async () => {
     const headers = await bearer({
       workload: 'kilo-code-review-worker',

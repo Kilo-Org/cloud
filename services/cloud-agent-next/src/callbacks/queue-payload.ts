@@ -1,4 +1,4 @@
-import type { CallbackJob } from './types.js';
+import type { CallbackJob, CallbackQueueTraceContext } from './types.js';
 
 // Queues allow 128,000 bytes including roughly 100 bytes of internal metadata.
 export const CALLBACK_QUEUE_MAX_SERIALIZED_BYTES = 127_000;
@@ -88,6 +88,27 @@ export function serializedJsonByteLength(value: unknown, arrayEntry = false): nu
   }
 }
 
+const CALLBACK_PROVENANCE_TOKEN_MAX_LENGTH = 46;
+
+/** Worst-case bytes a queued callback's provenance token adds to the serialized job object. */
+const CALLBACK_PROVENANCE_MAX_SERIALIZED_BYTES =
+  (serializedJsonByteLength({ provenance: 'x'.repeat(CALLBACK_PROVENANCE_TOKEN_MAX_LENGTH) }) ??
+    0) - 1;
+
+/**
+ * Bytes added after fitting: the provenance signature and, when traced, the
+ * JSON-escaped trace carrier attached by the outbox repair path.
+ */
+export function callbackQueueEnvelopeReservedBytes(
+  traceContext?: CallbackQueueTraceContext
+): number {
+  const traceByteLength =
+    traceContext === undefined
+      ? 0
+      : (serializedJsonByteLength({ trace_context: traceContext }) ?? 0) - 1;
+  return CALLBACK_PROVENANCE_MAX_SERIALIZED_BYTES + traceByteLength;
+}
+
 export function serializedCallbackJobByteLength(job: CallbackJob): number {
   const byteLength = serializedJsonByteLength(job);
   if (byteLength === undefined) {
@@ -157,14 +178,15 @@ function truncatedErrorMessageJob(
 
 function fitErrorMessageToQueueLimit(
   job: CallbackJob,
-  text: string
+  text: string,
+  maximumByteLength: number
 ):
   | { status: 'ready'; job: CallbackJob; serializedByteLength: number }
   | { status: 'too-large'; serializedByteLength: number } {
   const originalUtf8ByteLength = utf8ByteLength(text);
   const emptyTextJob = truncatedErrorMessageJob(job, '', originalUtf8ByteLength, 0);
   const emptyTextJobByteLength = serializedCallbackJobByteLength(emptyTextJob);
-  if (emptyTextJobByteLength > CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+  if (emptyTextJobByteLength > maximumByteLength) {
     return { status: 'too-large', serializedByteLength: emptyTextJobByteLength };
   }
 
@@ -224,7 +246,7 @@ function fitErrorMessageToQueueLimit(
       String(nextRetainedUtf8ByteLength).length -
       1;
 
-    if (nextByteLength > CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) break;
+    if (nextByteLength > maximumByteLength) break;
 
     boundary += unitCount;
     retainedUtf8ByteLength = nextRetainedUtf8ByteLength;
@@ -244,10 +266,14 @@ function fitErrorMessageToQueueLimit(
   };
 }
 
-export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFitResult {
+export function fitCallbackJobToQueueLimit(
+  job: CallbackJob,
+  reservedBytes = 0
+): CallbackJobQueueFitResult {
+  const maximumByteLength = CALLBACK_QUEUE_MAX_SERIALIZED_BYTES - reservedBytes;
   let candidateJob = job;
   let serializedByteLength = serializedCallbackJobByteLength(candidateJob);
-  if (serializedByteLength <= CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+  if (serializedByteLength <= maximumByteLength) {
     return { status: 'ready', job: candidateJob, serializedByteLength };
   }
 
@@ -256,7 +282,7 @@ export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFi
     delete payload.recentActivity;
     const withoutActivity = { ...job, payload };
     const withoutActivityByteLength = serializedCallbackJobByteLength(withoutActivity);
-    if (withoutActivityByteLength <= CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+    if (withoutActivityByteLength <= maximumByteLength) {
       return {
         status: 'ready',
         job: withoutActivity,
@@ -269,7 +295,7 @@ export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFi
   if (assistantText !== undefined) {
     candidateJob = omittedAssistantTextJob(candidateJob, utf8ByteLength(assistantText));
     serializedByteLength = serializedCallbackJobByteLength(candidateJob);
-    if (serializedByteLength <= CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+    if (serializedByteLength <= maximumByteLength) {
       return { status: 'ready', job: candidateJob, serializedByteLength };
     }
   }
@@ -279,14 +305,14 @@ export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFi
     delete payload.recentActivity;
     candidateJob = { ...candidateJob, payload };
     serializedByteLength = serializedCallbackJobByteLength(candidateJob);
-    if (serializedByteLength <= CALLBACK_QUEUE_MAX_SERIALIZED_BYTES) {
+    if (serializedByteLength <= maximumByteLength) {
       return { status: 'ready', job: candidateJob, serializedByteLength };
     }
   }
 
   const errorMessage = candidateJob.payload.errorMessage;
   if (errorMessage !== undefined) {
-    const errorResult = fitErrorMessageToQueueLimit(candidateJob, errorMessage);
+    const errorResult = fitErrorMessageToQueueLimit(candidateJob, errorMessage, maximumByteLength);
     if (errorResult.status === 'ready') return errorResult;
     serializedByteLength = errorResult.serializedByteLength;
   }
@@ -294,6 +320,6 @@ export function fitCallbackJobToQueueLimit(job: CallbackJob): CallbackJobQueueFi
   return {
     status: 'too-large',
     serializedByteLength,
-    maximumByteLength: CALLBACK_QUEUE_MAX_SERIALIZED_BYTES,
+    maximumByteLength,
   };
 }

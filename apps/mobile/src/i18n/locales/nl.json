@@ -451,6 +451,18 @@
         "loadFailed": "Deze instelling kon niet worden geladen.",
         "personalDescriptionEnabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), worden afgehandeld via Kilo's eigen providers en in rekening gebracht op je Kilo-tegoed.",
         "personalDescriptionDisabled": "Verzoeken die je BYOK-sleutels, ChatGPT-verbinding of Claude-koppeling niet kunnen afhandelen (snelheidslimiet, quotum overschreden of storing), mislukken in plaats daarvan met een fout. Je Kilo-tegoed wordt er nooit voor gebruikt."
+      },
+      "catalogMode": {
+        "title": "Kilo-catalogusmodel-ID's gebruiken",
+        "enableTitle": "Kilo-catalogusmodel-ID's gebruiken voor de sleutel van {{provider}}?",
+        "enableMessage": "De sleutel levert dan Kilo-catalogusmodellen zoals moonshotai/kimi-k2.6, en model-ID's die beginnen met {{prefix}} werken niet meer met deze sleutel. Modellen zonder catalogus-ID zijn niet langer beschikbaar via deze sleutel.",
+        "enableConfirm": "Catalogusmodel-ID's gebruiken",
+        "disableTitle": "Provider-model-ID's gebruiken voor de sleutel van {{provider}}?",
+        "disableMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}.",
+        "disableOrgMessage": "De sleutel levert geen Kilo-catalogusmodellen meer, maar model-ID's die beginnen met {{prefix}}. Organisatie- en providerbeperkingen voor modellen gelden niet langer voor aanvragen via deze sleutel.",
+        "disableConfirm": "Provider-model-ID's gebruiken",
+        "enabled": "Sleutel levert nu Kilo-catalogusmodel-ID's",
+        "disabled": "Sleutel levert nu provider-model-ID's"
       }
     },
     "dataExport": {

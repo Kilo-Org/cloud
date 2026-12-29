@@ -20,6 +20,7 @@ import {
 import type { ProxyConfig } from '../../src/env';
 import { buildQueryAuditEvent, runAdmittedQuery } from '../../src/query-execution';
 import { encodeRouteOutput } from '../../src/routes';
+import { runWithTraceContext, type TraceContext } from '../../src/trace';
 
 const config: ProxyConfig = {
   environment: 'development',
@@ -278,6 +279,121 @@ describe('runAdmittedQuery outcome audit', () => {
     });
     expect(harness.releaseLease).toHaveBeenCalledTimes(2);
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
+  });
+
+  it('logs one bounded structured record with trace correlation when the executor throws', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const traceContext: TraceContext = {
+        traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+        traceId: '0123456789abcdef0123456789abcdef',
+      };
+      const record = vi.fn(async (_event: AuditEvent) => undefined);
+      const secretMessage = 'secret-message-should-not-leak';
+      const executor = vi.fn(async (): Promise<never> => {
+        throw new TypeError(secretMessage);
+      });
+      const response = await runWithTraceContext(traceContext, () =>
+        runAdmittedQuery({
+          config,
+          service: 'sentry',
+          operation: 'release.get',
+          actor: { kind: 'user', id: 'admin-audit-test' },
+          auditTokenId: TOKEN_ID,
+          lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+          dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+          recordAudit: record,
+          releaseLease: async () => ({ outcomeRecorded: false }),
+        })
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('30');
+      expect(await response.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 30 });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      const rawLog = errorSpy.mock.calls[0]?.[0];
+      expect(typeof rawLog).toBe('string');
+      expect(rawLog).not.toContain(secretMessage);
+      expect(rawLog).not.toContain(TOKEN_ID);
+      expect(rawLog).not.toContain('stack');
+      const log = JSON.parse(rawLog as string);
+      expect(log).toEqual({
+        event: 'irp.query.execution_failed',
+        service: 'sentry',
+        operation: 'release.get',
+        error: 'TypeError',
+        traceId: traceContext.traceId,
+      });
+      const auditEvent = record.mock.calls[0]?.[0];
+      expect(auditEvent).toMatchObject({
+        type: 'ai.kilo.internal_read_proxy.query.failed',
+        data: {
+          attributes: {
+            resultStatus: 'unavailable',
+            bytesOut: new TextEncoder().encode(
+              JSON.stringify({ status: 'unavailable', retryAfterSeconds: 30 })
+            ).byteLength,
+          },
+        },
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['unsafe error name', new Error('secret-thrown-value'), 'Error'],
+    ['non-Error thrown value', 'secret-thrown-value', 'Error'],
+  ])(
+    'collapses %s to a bounded error class without leaking the thrown value',
+    async (_, thrown, expected) => {
+      if (thrown instanceof Error) thrown.name = 'bad name!secret-thrown-value';
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const executor = vi.fn(async (): Promise<never> => {
+          throw thrown;
+        });
+        const response = await runAdmittedQuery({
+          config,
+          service: 'sentry',
+          operation: 'release.get',
+          actor: { kind: 'user', id: 'admin-audit-test' },
+          auditTokenId: TOKEN_ID,
+          lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+          dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+          recordAudit: async () => undefined,
+          releaseLease: async () => ({ outcomeRecorded: false }),
+        });
+        expect(response.status).toBe(503);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        const rawLog = errorSpy.mock.calls[0]?.[0] as string;
+        expect(rawLog).not.toContain('secret-thrown-value');
+        const log = JSON.parse(rawLog);
+        expect(log).toEqual({
+          event: 'irp.query.execution_failed',
+          service: 'sentry',
+          operation: 'release.get',
+          error: expected,
+        });
+        expect(log).not.toHaveProperty('traceId');
+      } finally {
+        errorSpy.mockRestore();
+      }
+    }
+  );
+
+  it('does not emit execution_failed on success or pre-dispatch timeout', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const successHarness = executorHarness(async () => undefined);
+      const successResponse = await successHarness.run();
+      expect(successResponse.status).toBe(200);
+      const timeoutHarness = executorHarness(async () => undefined, Date.now());
+      const timeoutResponse = await timeoutHarness.run();
+      expect(timeoutResponse.status).toBe(408);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });
 

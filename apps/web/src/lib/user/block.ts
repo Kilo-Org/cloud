@@ -27,6 +27,7 @@ import {
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { evictBotInferenceTokens } from '@/lib/bot/inference-token-cache';
+import { invalidateAccountDeduplicationCache } from '@/lib/admin/account-deduplication';
 export const ACCOUNT_BLOCK_BATCH_SIZE = 1000;
 export const unblockedUserCondition = unblockedAccountSql();
 
@@ -37,8 +38,9 @@ export type BlockUserParams = {
   /**
    * Run inside an existing transaction; defaults to a new transaction. A
    * caller-owned transaction commits later and must, after commit, invalidate
-   * the user's connector cache and bot inference tokens and call
-   * `scheduleDeviceSessionRealtimeClose` to drop cached device sessions.
+   * the account deduplication cache, the user's connector cache and bot
+   * inference tokens, and call `scheduleDeviceSessionRealtimeClose` to drop
+   * cached device sessions.
    */
   dbOrTx?: DrizzleTransaction;
 };
@@ -90,6 +92,7 @@ async function blockHeldUser(params: {
       },
     })) ?? false;
   if (blocked) {
+    invalidateAccountDeduplicationCache();
     for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
     invalidateDeviceSessionsForUser(params.kiloUserId);
     invalidateOpenAiChatGptConnectorCache(params.kiloUserId);
@@ -147,7 +150,10 @@ type BlockUsersParams = {
   blockedByKiloUserId?: string | null;
   /** Share the original timestamp across batches in a single admin operation. */
   blockedAt?: string;
-  /** A caller-owned transaction commits later; the caller invalidates caches and tokens after commit. */
+  /**
+   * A caller-owned transaction commits later; the caller invalidates the
+   * account deduplication cache, caches, and tokens after commit.
+   */
   tx?: DrizzleTransaction;
 };
 
@@ -303,7 +309,10 @@ async function runBlockUsers(
       invalidateOpenAiChatGptConnectorCache(blockedId);
       evictBotInferenceTokens({ subject: blockedId });
     }
-    if (blockedIds.length > 0) onCommitted?.([...blockedIds]);
+    if (blockedIds.length > 0) {
+      invalidateAccountDeduplicationCache();
+      onCommitted?.([...blockedIds]);
+    }
     for (const heldId of deferredHeldIds) {
       const blocked = await blockHeldUser({
         where: sql`${params.where} AND ${eq(kilocode_users.id, heldId)}`,

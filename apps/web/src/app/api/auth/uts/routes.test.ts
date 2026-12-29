@@ -1102,10 +1102,10 @@ describe('UTS browser session routes', () => {
     const { completed, cookie, pending } = await signIn(user.id);
     expect(completed.headers.has('secure-session-registration')).toBe(false);
     if (!pending) throw new Error('Missing DBSC challenge');
-    const check = (cookies: string, site = 'same-origin') =>
+    const check = (cookies: string, site = 'same-origin', extra: Record<string, string> = {}) =>
       session(
         new Request(`${APP}/api/auth/uts/session`, {
-          headers: { cookie: cookies, 'sec-fetch-site': site },
+          headers: { cookie: cookies, 'sec-fetch-site': site, ...extra },
         })
       );
     const eligible = `${cookie}; ${pending}`;
@@ -1138,6 +1138,12 @@ describe('UTS browser session routes', () => {
     }
     const crossSite = await check(eligible, 'cross-site');
     expect(crossSite.headers.has('secure-session-registration')).toBe(false);
+    for (const origin of ['https://evil.example', 'null']) {
+      const mismatch = await check(eligible, 'same-origin', { origin });
+      expect(mismatch.status).toBe(200);
+      expect(mismatch.headers.getSetCookie()).toEqual([]);
+      expect(mismatch.headers.has('secure-session-registration')).toBe(false);
+    }
     expect((await check(cookie)).headers.has('secure-session-registration')).toBe(false);
     const replacement = await signIn(user.id);
     const swapped = await check(`${replacement.cookie}; ${pending}`);

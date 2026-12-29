@@ -9,7 +9,7 @@ import {
 import { useRouter } from 'expo-router';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
+import { Alert, View } from 'react-native';
 import { toast } from 'sonner-native';
 
 import { ByokKiloCreditsFallbackCard } from '@/components/account/byok-kilo-credits-fallback-card';
@@ -488,6 +488,86 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     },
   });
 
+  const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
+      operationEpochs.set(input, authEpoch);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const reconciling = isListReconciling(queryClient, listHash);
+      const stale = reconciling || isListStale();
+      if (stale) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      if (!reconciling) {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (!isCurrentMutationEpoch(authEpoch)) {
+          return undefined;
+        }
+      }
+      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (staleAfter) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      return { authEpoch, stale: staleAfter };
+    },
+    onSuccess: async (updated, input, context) => {
+      if (!context || !isCurrentMutationEpoch(context.authEpoch)) {
+        return;
+      }
+      const needsReconcile =
+        context.stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (needsReconcile) {
+        reconcileList(queryClient, listHash, listKey);
+      } else {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (isCurrentMutationEpoch(context.authEpoch)) {
+          if (isListStale() || isListReconciling(queryClient, listHash)) {
+            reconcileList(queryClient, listHash, listKey);
+          } else {
+            queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+              rows?.map(row => (row.id === input.id ? updated : row))
+            );
+          }
+        }
+      }
+      if (isCurrentMutationEpoch(context.authEpoch)) {
+        announcingToast.success(
+          t(
+            updated.serve_catalog_models
+              ? 'profile.providerKeys.catalogMode.enabled'
+              : 'profile.providerKeys.catalogMode.disabled'
+          )
+        );
+      }
+    },
+    onError: (error, input, context) => {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+        if (context?.stale || isListReconciling(queryClient, listHash)) {
+          reconcileList(queryClient, listHash, listKey);
+        }
+        toast.error(error.message);
+      }
+    },
+  });
+
+  const setCatalogMode = useMutation({
+    ...setCatalogModeOptions,
+    mutationFn: async (input, context) => {
+      const epoch = operationEpochs.get(input);
+      assertCurrentMutationEpoch(epoch);
+      if (!setCatalogModeOptions.mutationFn) {
+        throw new Error('No mutationFn found');
+      }
+      const result = await settleCurrentMutation(
+        epoch,
+        setCatalogModeOptions.mutationFn(input, context)
+      );
+      return result;
+    },
+  });
+
   const test = useMutation(
     trpc.byok.testApiKey.mutationOptions({
       onSuccess: announceTestOutcome,
@@ -587,6 +667,60 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
     });
   };
 
+  const requestCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    const input = {
+      ...scopeInput,
+      id: providerKey.id,
+      serve_catalog_models: serveCatalogModels,
+    };
+    operationEpochs.set(input, currentAuthEpoch());
+    setCatalogMode.mutate(input);
+  };
+
+  const confirmCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    const name = providerKeyName(providerKey.provider_id, providerKey.provider_name);
+    const prefix = `${providerKey.provider_id}/`;
+    if (serveCatalogModels || scope.kind !== 'organization') {
+      Alert.alert(
+        t(
+          serveCatalogModels
+            ? 'profile.providerKeys.catalogMode.enableTitle'
+            : 'profile.providerKeys.catalogMode.disableTitle',
+          { provider: name }
+        ),
+        t(
+          serveCatalogModels
+            ? 'profile.providerKeys.catalogMode.enableMessage'
+            : 'profile.providerKeys.catalogMode.disableMessage',
+          { prefix }
+        ),
+        [
+          { text: t('common.cancel'), style: 'cancel' },
+          {
+            text: t(
+              serveCatalogModels
+                ? 'profile.providerKeys.catalogMode.enableConfirm'
+                : 'profile.providerKeys.catalogMode.disableConfirm'
+            ),
+            onPress: () => {
+              requestCatalogMode(providerKey, serveCatalogModels);
+            },
+          },
+        ],
+        { cancelable: true }
+      );
+      return;
+    }
+    confirm({
+      title: t('profile.providerKeys.catalogMode.disableTitle', { provider: name }),
+      message: t('profile.providerKeys.catalogMode.disableOrgMessage', { prefix }),
+      confirmLabel: t('profile.providerKeys.catalogMode.disableConfirm'),
+      onConfirm: () => {
+        requestCatalogMode(providerKey, false);
+      },
+    });
+  };
+
   if (scope.kind === 'organization' && (isResolving || org == null)) {
     // Not resolved, a failed organization list, or an id the viewer is not a
     // member of. The boundary owns all three, so a list that failed to load is
@@ -646,6 +780,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
             testing={testingId === providerKey.id}
             toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
             deleting={deletingId === providerKey.id}
+            changingCatalogMode={
+              setCatalogMode.isPending && setCatalogMode.variables.id === providerKey.id
+            }
             canEdit={permissions.canEdit}
             onTest={() => {
               setTestingId(providerKey.id);
@@ -655,6 +792,9 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
               const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
               operationEpochs.set(input, currentAuthEpoch());
               setEnabled.mutate(input);
+            }}
+            onSetCatalogMode={serveCatalogModels => {
+              confirmCatalogMode(providerKey, serveCatalogModels);
             }}
             onEdit={() => {
               router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));

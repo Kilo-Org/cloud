@@ -1,4 +1,17 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
@@ -112,6 +125,37 @@ function policyWorkflowFiles(): string[] {
 const derivedPlan = (target: string) =>
   `workload: plan\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: ${target}\n`;
 
+function createCompilerWorkspace(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'sts-compile-policies-')));
+  const serviceDir = join(root, 'services/sts');
+  const policySrcDir = join(serviceDir, 'src/policy');
+  const scriptsDir = join(serviceDir, 'scripts');
+  const contractsDir = join(root, 'packages/sts-contracts/src');
+  mkdirSync(policySrcDir, { recursive: true });
+  mkdirSync(scriptsDir, { recursive: true });
+  mkdirSync(contractsDir, { recursive: true });
+  cpSync(join(serviceRoot, 'policy'), join(serviceDir, 'policy'), { recursive: true });
+  copyFileSync(
+    join(serviceRoot, 'scripts/compile-policies.mjs'),
+    join(scriptsDir, 'compile-policies.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/resolve-cloudflare-catalog.mjs'),
+    join(policySrcDir, 'resolve-cloudflare-catalog.mjs')
+  );
+  copyFileSync(
+    join(serviceRoot, 'src/policy/cloudflare-catalog.json'),
+    join(policySrcDir, 'cloudflare-catalog.json')
+  );
+  symlinkSync(join(serviceRoot, 'node_modules'), join(serviceDir, 'node_modules'), 'dir');
+  return root;
+}
+
+function runPolicyCompiler(root: string) {
+  const script = join(root, 'services/sts/scripts/compile-policies.mjs');
+  return spawnSync(process.execPath, [script], { cwd: root, encoding: 'utf8' });
+}
+
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
@@ -128,6 +172,55 @@ describe('policy files', () => {
 
   it('matches the compiled policies to the shipped YAML sources', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('runs the compiled policies script and resolves derived script tags into the generated outputs', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const result = runPolicyCompiler(root);
+      expect(result.stderr).toBe('');
+      expect(result.status).toBe(0);
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const compiled = JSON.parse(readFileSync(compiledPath, 'utf8'));
+      expect(compiled).toEqual(compiledPolicies);
+      const plan = compiled['ci-deploy-bouncer-plan.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const deploy = compiled['ci-deploy-bouncer.yaml'] as {
+        dynamic: Array<Record<string, unknown>>;
+      };
+      const grant = plan.dynamic[0];
+      if (grant === undefined) throw new Error('missing bouncer plan grant');
+      expect(grant.scriptTags).toEqual(deploy.dynamic[0]?.scriptTags);
+      expect(Object.hasOwn(grant, 'scriptTagsFrom')).toBe(false);
+      const workerSecretsRelative = 'packages/sts-contracts/src/worker-secrets.generated.ts';
+      expect(readFileSync(join(root, workerSecretsRelative), 'utf8')).toEqual(
+        readFileSync(join(repoRoot, workerSecretsRelative), 'utf8')
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails without overwriting compiled output when scriptTagsFrom has an invalid owner', () => {
+    const root = createCompilerWorkspace();
+    try {
+      const compiledPath = join(root, 'services/sts/src/policy/compiled.generated.json');
+      const sentinel = '{"sentinel": true}\n';
+      writeFileSync(compiledPath, sentinel);
+      writeFileSync(
+        join(root, 'services/sts/policy/invalid-derived.yaml'),
+        'workload: invalid-derived\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: missing-owner\n'
+      );
+      const result = runPolicyCompiler(root);
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain(
+        'invalid-derived.yaml: scriptTagsFrom references missing owner workload missing-owner'
+      );
+      expect(readFileSync(compiledPath, 'utf8')).toBe(sentinel);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('resolves reserved script tags only for their owning dedicated deploy workload', () => {
@@ -242,6 +335,22 @@ describe('policy files', () => {
       },
     ],
     [
+      'array owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+      },
+    ],
+    [
+      'string owner tags',
+      {
+        'plan.yaml': derivedPlan('owner'),
+        'owner.yaml':
+          'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n',
+      },
+    ],
+    [
       'combined scriptTags',
       {
         'plan.yaml': `${derivedPlan('owner')}    scriptTags:\n      bouncer: a\n`,
@@ -260,6 +369,18 @@ describe('policy files', () => {
     ],
   ])('rejects invalid scriptTagsFrom: %s', (_, sources) => {
     expect(() => parsePolicySources(sources)).toThrow();
+  });
+
+  it.each([
+    [
+      'array',
+      'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      - a\n',
+    ],
+    ['string', 'workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags: a\n'],
+  ])('rejects non-object owner scriptTags (%s) with a scriptTags error', (_, owner) => {
+    expect(() =>
+      parsePolicySources({ 'plan.yaml': derivedPlan('owner'), 'owner.yaml': owner })
+    ).toThrow(/has no valid scriptTags/);
   });
 
   it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
@@ -1025,7 +1146,7 @@ describe('lazy policy index', () => {
     );
   });
 
-  it('includes runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+  it('pins runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
     const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
       .all()
       .find(policy => policy.identity.kind === 'github-oidc');
@@ -1038,22 +1159,25 @@ describe('lazy policy index', () => {
       ...base,
       identity: { ...base.identity, runnerEnvironments },
     });
-    const unpinned = withRunners(undefined);
+    const absent = withRunners(undefined);
     const githubHosted = withRunners(['github-hosted']);
     const selfHosted = withRunners(['self-hosted']);
-    const bothOrdered = withRunners(['github-hosted', 'self-hosted']);
-    const bothReversed = withRunners(['self-hosted', 'github-hosted']);
+    const both = withRunners(['github-hosted', 'self-hosted']);
 
-    expect(await policyIdentityDigest(unpinned)).toBe(await policyIdentityDigest(githubHosted));
-    expect(await mintPolicyIdentityDigest(unpinned)).not.toBe(
-      await mintPolicyIdentityDigest(githubHosted)
+    const stable = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(policyIdentityDigest)
     );
-    expect(await mintPolicyIdentityDigest(githubHosted)).not.toBe(
-      await mintPolicyIdentityDigest(selfHosted)
+    expect(new Set(stable)).toEqual(new Set([stable[0]]));
+
+    const minted = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(mintPolicyIdentityDigest)
     );
-    expect(await mintPolicyIdentityDigest(bothOrdered)).toBe(
-      await mintPolicyIdentityDigest(bothReversed)
-    );
+    expect(new Set(minted).size).toBe(4);
+
+    const reversedInput: Array<'github-hosted' | 'self-hosted'> = ['self-hosted', 'github-hosted'];
+    const reversedPolicy = withRunners(reversedInput);
+    expect(await mintPolicyIdentityDigest(reversedPolicy)).toBe(minted[3]);
+    expect(reversedInput).toEqual(['self-hosted', 'github-hosted']);
   });
 
   it('matches the eager index for every workload, environment and issuer', async () => {

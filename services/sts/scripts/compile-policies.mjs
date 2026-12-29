@@ -32,6 +32,7 @@ export const WORKER_SECRET_POLICY_WORKLOADS = [
   'kiloclaw',
   'latency-ingest',
   'user-data-export',
+  'internal-read-proxy',
 ];
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;

@@ -2489,3 +2489,99 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
     ).toBe('23514');
   });
 });
+
+describe('personal PAT SSO provenance from refresh grants', () => {
+  const sso = { organization: 'org_workos_device_pat', connection: 'conn_workos_device_pat' };
+
+  async function setRefreshGrantSso(
+    holder: Session,
+    selected: { organization: string; connection: string }
+  ) {
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET selected_sso_organization = $2, selected_sso_connection = $3,
+         selected_sso_activation = $4
+       WHERE id = $1`,
+      [holder.grantId, selected.organization, selected.connection, randomUUID()]
+    );
+  }
+
+  async function insertPersonalPatAsApp(
+    holder: Session,
+    provenance: { organization: string; connection: string }
+  ) {
+    await app.query('BEGIN');
+    try {
+      const pass = await app.query<{ id: string }>(
+        `INSERT INTO uts.gate_passes (account_id, device_session_id, tier, action, satisfied_by,
+           expires_at, status, consumed_at)
+         VALUES ($1, $2, 'b', 'pat_create', '{recent_sign_in}', now() + interval '10 minutes',
+           'consumed', now())
+         RETURNING id`,
+        [holder.accountId, holder.deviceSessionId]
+      );
+      const pat = await app.query<{
+        id: string;
+        org_id: string | null;
+        sso_organization_id: string;
+      }>(
+        `INSERT INTO uts.personal_access_tokens
+           (account_id, name, token_hash, last_four, audience, scope, scopes, org_id,
+            sso_organization_id, sso_connection_id, gate_pass_id, expires_at)
+         VALUES ($1, 'device-sso', $2, 'abcd', 'kilo-gateway', 'kilo-gateway:inference',
+           '{kilo-gateway:inference}', NULL, $3, $4, $5, now() + interval '30 days')
+         RETURNING id, org_id, sso_organization_id`,
+        [
+          holder.accountId,
+          randomBytes(32),
+          provenance.organization,
+          provenance.connection,
+          pass.rows[0].id,
+        ]
+      );
+      await app.query('ROLLBACK');
+      return pat.rows[0];
+    } catch (err) {
+      await app.query('ROLLBACK');
+      throw err;
+    }
+  }
+
+  it('accepts an active matching refresh grant on the gate pass device session', async () => {
+    const holder = await session();
+    await setRefreshGrantSso(holder, sso);
+
+    const row = await insertPersonalPatAsApp(holder, sso);
+    expect(row).toMatchObject({ org_id: null, sso_organization_id: sso.organization });
+    expect(row.id).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('rejects a revoked matching refresh grant on the gate pass device session', async () => {
+    const holder = await session();
+    await setRefreshGrantSso(holder, sso);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [holder.grantId]
+    );
+
+    expect(await sqlStateOf(() => insertPersonalPatAsApp(holder, sso))).toBe('23514');
+  });
+
+  it('rejects an active refresh grant with a mismatched organization or connection', async () => {
+    const wrongOrganization = await session();
+    await setRefreshGrantSso(wrongOrganization, {
+      organization: 'org_workos_device_pat_other',
+      connection: sso.connection,
+    });
+    expect(await sqlStateOf(() => insertPersonalPatAsApp(wrongOrganization, sso))).toBe('23514');
+
+    const wrongConnection = await session();
+    await setRefreshGrantSso(wrongConnection, {
+      organization: sso.organization,
+      connection: 'conn_workos_device_pat_other',
+    });
+    expect(await sqlStateOf(() => insertPersonalPatAsApp(wrongConnection, sso))).toBe('23514');
+  });
+});

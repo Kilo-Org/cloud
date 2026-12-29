@@ -153,7 +153,7 @@ export function buildFindCachedBitbucketRepositoryQuery(
   const repositoryCount = sql<
     number | null
   >`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' THEN jsonb_array_length(${platform_integrations.repositories}) ELSE NULL END`;
-  const repository = sql<unknown>`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' AND jsonb_array_length(${platform_integrations.repositories}) <= ${BITBUCKET_MAX_REPOSITORY_ITEMS} THEN jsonb_path_query_first(${platform_integrations.repositories}, 'strict $[*] ? (@.type() == "object") ? (@.id == $repositoryUuid)'::jsonpath, jsonb_build_object('repositoryUuid', ${input.repositoryUuid}::text)) ELSE NULL END`;
+  const repository = sql<unknown>`CASE WHEN jsonb_typeof(${platform_integrations.repositories}) = 'array' AND jsonb_array_length(${platform_integrations.repositories}) <= ${BITBUCKET_MAX_REPOSITORY_ITEMS} THEN (SELECT candidate FROM jsonb_array_elements(${platform_integrations.repositories}) AS candidate WHERE jsonb_typeof(candidate) = 'object' AND candidate->>'id' = ${input.repositoryUuid}::text LIMIT 1) ELSE NULL END`;
 
   return db
     .select({

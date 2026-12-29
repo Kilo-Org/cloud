@@ -443,10 +443,10 @@ describe('buildFindCachedBitbucketRepositoryQuery', () => {
 
     expect(query.sql).not.toMatch(/select\s+"platform_integrations"\."repositories"/i);
     expect(query.sql).toContain('jsonb_array_length');
-    expect(query.sql).toContain('jsonb_path_query_first');
-    expect(query.sql).toContain(
-      '\'strict $[*] ? (@.type() == "object") ? (@.id == $repositoryUuid)\'::jsonpath'
-    );
+    expect(query.sql).toContain('jsonb_array_elements');
+    expect(query.sql).toContain("jsonb_typeof(candidate) = 'object'");
+    expect(query.sql).toContain("candidate->>'id' =");
+    expect(query.sql).not.toContain('jsonb_path_query_first');
     expect(query.params).toContain(BITBUCKET_MAX_REPOSITORY_ITEMS);
     expect(query.params).toContain(repositoryUuid);
   });

@@ -141,6 +141,7 @@ describe('credit transactions hot path indexes', () => {
       'IDX_credit_transactions_user_negative_created',
       'IDX_credit_transactions_org_negative_created',
       'IDX_credit_transactions_category_free_created',
+      'IDX_credit_transactions_user_created_id',
     ]);
   });
 

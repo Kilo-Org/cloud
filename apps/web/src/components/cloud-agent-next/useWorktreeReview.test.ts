@@ -137,11 +137,19 @@ const mockSessionsRefetch = jest.fn(async () => ({
   data: { cliSessions: mockSessionRows },
   isSuccess: true,
 }));
-const mockUseQuery = jest.fn((options?: { enabled?: boolean }) => ({
-  data: options?.enabled === false ? undefined : { cliSessions: mockSessionRows },
-  isError: false,
-  refetch: mockSessionsRefetch,
-}));
+let mockQueryResultOverride: {
+  data?: { cliSessions: typeof mockSessionRows };
+  isError: boolean;
+} | null = null;
+const mockUseQuery = jest.fn((options?: { enabled?: boolean }) =>
+  mockQueryResultOverride
+    ? { ...mockQueryResultOverride, refetch: mockSessionsRefetch }
+    : {
+        data: options?.enabled === false ? undefined : { cliSessions: mockSessionRows },
+        isError: false,
+        refetch: mockSessionsRefetch,
+      }
+);
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => mockTrpc,
   useRawTRPCClient: () => mockRawTrpcClient,
@@ -307,6 +315,7 @@ describe('useWorktreeReview hydration', () => {
     mockUseQuery.mockClear();
     mockSessionsRefetch.mockClear();
     mockSavedRefetch.mockClear();
+    mockQueryResultOverride = null;
     mockSavedDataUpdatedAt = Date.now();
     mockSessionRows = [targetSession];
     mockSnapshot = snapshot;
@@ -367,6 +376,25 @@ describe('useWorktreeReview hydration', () => {
     expect(latest?.disabledReason).toBe(
       'No eligible destination chat is available in this worktree.'
     );
+  });
+
+  it.each([
+    ['cached empty result', { data: { cliSessions: [] }, isError: false }],
+    ['cached error', { data: undefined, isError: true }],
+  ])('does not block authoring from %s while gated off', async (_label, cached) => {
+    mockLoad.mockResolvedValue(null);
+    mockQueryResultOverride = cached as typeof mockQueryResultOverride;
+    const mounted = mount();
+    ({ cleanup } = mounted.dom);
+    root = mounted.root;
+    await flushAsyncWork();
+
+    expect(lastQueryOptions()?.enabled).toBe(false);
+    expect(latest?.disabledReason).toBeUndefined();
+
+    act(() => latest?.setEditor({ anchor, text: 'First comment' }));
+    expect(lastQueryOptions()?.enabled).toBe(true);
+    expect(latest?.draft?.editor?.text).toBe('First comment');
   });
 
   it('enables the session list when a comment is saved from an idle mount', async () => {

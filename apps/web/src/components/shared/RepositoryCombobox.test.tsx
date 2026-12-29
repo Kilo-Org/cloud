@@ -141,7 +141,15 @@ describe('RepositoryCombobox platform grouping', () => {
   it('renders the canonical platform groups when grouped and skips closed list work', async () => {
     const parsed = installDom();
     const globals = globalThis as typeof globalThis & Record<string, unknown>;
-    const names = ['window', 'document', 'HTMLElement', 'Element', 'Node', 'Event'];
+    const names = [
+      'window',
+      'document',
+      'HTMLElement',
+      'Element',
+      'Node',
+      'Event',
+      'IS_REACT_ACT_ENVIRONMENT',
+    ];
     const previous = new Map(names.map(name => [name, globals[name]]));
     Object.assign(globals, {
       window: parsed.window,

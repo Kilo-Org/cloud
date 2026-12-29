@@ -32,22 +32,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-const mockRedisStore = new Map<string, string>();
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const client = {
-    get: async (key: string) => mockRedisStore.get(key) ?? null,
-    set: async (key: string, value: string) => {
-      mockRedisStore.set(key, value);
-      return 'OK';
-    },
-    del: async (key: string) => {
-      mockRedisStore.delete(key);
-      return 1;
-    },
-  };
-  return { getRedisClient: async () => client };
-});
-
 // Without the in-process cache, every call reads the rows the test inserted.
 jest.mock('@kilocode/web-shared/lib/cached-fetch', () => ({
   createCachedFetch:
@@ -73,7 +57,6 @@ const PROCEDURE_PATHS = [
 let user: User;
 
 beforeEach(async () => {
-  mockRedisStore.clear();
   await cleanupDbForTest();
   user = await insertTestUser({
     google_user_email: 'public-reports-router@example.com',

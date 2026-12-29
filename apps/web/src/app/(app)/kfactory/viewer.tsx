@@ -1,17 +1,15 @@
-import { ChevronRight, Layers, Milestone, RefreshCw, Settings2, SquareStack } from 'lucide-react';
+import { ChevronRight, Layers, Milestone, Settings2, SquareStack } from 'lucide-react';
 import Link from 'next/link';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { SetPageTitle } from '@/components/SetPageTitle';
-import { buttonVariants } from '@/components/ui/button-variants';
 import { cn } from '@/lib/utils';
 import { ConfigurationSection } from './viewer-configuration';
 import type { KFactoryViewerData } from './viewer-data';
 import { TaskSection } from './viewer-task';
-import { TaskNavigation } from './viewer-tabs';
+import { TaskNavigation, ViewerRefreshButton } from './viewer-tabs';
 import { Notice, ViewerLink } from './viewer-ui';
 import {
   KFACTORY_VIEWER_BASE_PATH,
-  refreshHref,
   taskHref,
   type KFactoryViewerQuery,
 } from './viewer-query';
@@ -53,7 +51,8 @@ function TaskTree({
             const active = query.task === item.id && !profiles;
             const label = `Task ${item.id.slice(0, 8)}`;
             const link = (
-              <a
+              <Link
+                prefetch={false}
                 className={cn(treeLink, 'flex-1')}
                 href={taskHref(query, item.id, undefined, basePath)}
                 aria-current={active && !query.milestone ? 'page' : undefined}
@@ -64,7 +63,7 @@ function TaskTree({
                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">
                   v{item.version}
                 </span>
-              </a>
+              </Link>
             );
             return (
               <li key={item.id}>
@@ -84,7 +83,8 @@ function TaskTree({
                     <ul className="mt-1 ml-[35px] space-y-0.5 border-l pl-2">
                       {item.milestoneIds.map(id => (
                         <li key={id}>
-                          <a
+                          <Link
+                            prefetch={false}
                             className={treeLink}
                             href={taskHref(query, item.id, id, basePath)}
                             aria-current={active && query.milestone === id ? 'page' : undefined}
@@ -92,7 +92,7 @@ function TaskTree({
                           >
                             <Milestone size={15} className="shrink-0" aria-hidden />
                             <span className="truncate">{id}</span>
-                          </a>
+                          </Link>
                         </li>
                       ))}
                     </ul>
@@ -133,15 +133,7 @@ export function KFactoryViewer({
       : requested;
   const profiles =
     query.section === 'profiles' || (data.status === 'ready' && data.configuration.kind !== 'none');
-  const refresh = (
-    <a
-      href={refreshHref(query, basePath)}
-      className={buttonVariants({ variant: 'outline', size: 'sm' })}
-    >
-      <RefreshCw size={14} aria-hidden />
-      Refresh
-    </a>
-  );
+  const refresh = <ViewerRefreshButton />;
   return (
     <PageContainer fullBleed className="max-w-[1520px] gap-3 p-3 md:p-6">
       <SetPageTitle title="KFactory" />

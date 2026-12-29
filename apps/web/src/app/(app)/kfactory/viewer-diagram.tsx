@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { KFactoryTaskUnit } from '@/lib/kfactory/tasks';
 import { cn } from '@/lib/utils';
 import {
@@ -103,8 +104,9 @@ export function DependencyDiagram({
           const status = isReady ? 'Ready' : 'Waiting';
           const focused = unit.id === focusedId;
           return (
-            <a
+            <Link
               key={unit.id}
+              prefetch={false}
               href={unitHref(unit.id)}
               data-unit-id={unit.id}
               aria-current={focused || undefined}
@@ -157,7 +159,7 @@ export function DependencyDiagram({
                   {status}
                 </span>
               </span>
-            </a>
+            </Link>
           );
         })}
       </div>

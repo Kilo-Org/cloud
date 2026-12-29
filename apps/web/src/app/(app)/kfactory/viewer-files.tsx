@@ -1,4 +1,5 @@
 import { ChevronRight, FileText, Folder, History } from 'lucide-react';
+import Link from 'next/link';
 import type { KFactoryDocumentSummary } from '@/lib/kfactory/documents';
 import type { KFactoryViewerDocumentSelection } from './viewer-data';
 import { documentHref, folderHref, type KFactoryViewerQuery } from './viewer-query';
@@ -156,19 +157,21 @@ export function FileBrowser({
         <ul className="divide-y">
           {path && (
             <li>
-              <a
+              <Link
+                prefetch={false}
                 className={row}
                 href={folderHref(query, path.split('/').slice(0, -1).join('/'), basePath)}
                 aria-label="Parent folder"
               >
                 <Folder size={16} aria-hidden />
                 ..
-              </a>
+              </Link>
             </li>
           )}
           {Array.from(folders, ([directory, count]) => (
             <li key={directory}>
-              <a
+              <Link
+                prefetch={false}
                 className={row}
                 href={folderHref(query, prefix + directory, basePath)}
                 aria-label={`Open folder ${directory}`}
@@ -180,12 +183,13 @@ export function FileBrowser({
                 <span className="text-xs text-muted-foreground">
                   {count} {count === 1 ? 'file' : 'files'}
                 </span>
-              </a>
+              </Link>
             </li>
           ))}
           {files.map(({ name, document }) => (
             <li key={`file:${document.id}`}>
-              <a
+              <Link
+                prefetch={false}
                 className={row}
                 href={documentHref(query, document.id, undefined, basePath)}
                 aria-label={`Open file ${name}`}
@@ -201,7 +205,7 @@ export function FileBrowser({
                   v{document.currentRevision.version}
                 </span>
                 <ViewerTimestamp value={document.updatedAt} className="shrink-0" />
-              </a>
+              </Link>
             </li>
           ))}
         </ul>

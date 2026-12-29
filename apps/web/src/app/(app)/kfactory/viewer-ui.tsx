@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { badgeVariants, type BadgeVariantProps } from '@/components/ui/badge-variants';
 import {
@@ -98,13 +99,14 @@ export function ViewerLink({
   ariaLabel?: string;
 }) {
   return (
-    <a
+    <Link
       href={href}
+      prefetch={false}
       aria-label={ariaLabel}
       className="type-body text-link hover:text-link-hover rounded-sm underline-offset-4 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
     >
       {children}
-    </a>
+    </Link>
   );
 }
 

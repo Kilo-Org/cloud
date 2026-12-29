@@ -1,9 +1,27 @@
 'use client';
 
-import { ChevronRight, Files, Layers, Workflow } from 'lucide-react';
+import { ChevronRight, Files, Layers, RefreshCw, Workflow } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useState, useTransition, type ReactNode } from 'react';
+import { buttonVariants } from '@/components/ui/button-variants';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+
+export function ViewerRefreshButton() {
+  const router = useRouter();
+  const [pending, startTransition] = useTransition();
+  return (
+    <button
+      type="button"
+      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+      disabled={pending}
+      aria-busy={pending}
+      onClick={() => startTransition(() => router.refresh())}
+    >
+      <RefreshCw size={14} aria-hidden className={pending ? 'animate-spin' : undefined} />
+      Refresh
+    </button>
+  );
+}
 
 export function TaskNavigation({
   children,

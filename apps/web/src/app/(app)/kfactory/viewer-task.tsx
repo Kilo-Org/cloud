@@ -14,6 +14,7 @@ import {
   Waypoints,
   X,
 } from 'lucide-react';
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import type {
@@ -1587,7 +1588,8 @@ function UnitList({
               : Circle;
         return (
           <li key={unit.id}>
-            <a
+            <Link
+              prefetch={false}
               href={href(unit.id)}
               aria-current={unit.id === selected || undefined}
               className="group flex min-h-12 items-start gap-3 px-3 py-3 hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current]:bg-surface-selected sm:items-center sm:px-4"
@@ -1639,7 +1641,7 @@ function UnitList({
                   {unit.state}
                 </span>
               </span>
-            </a>
+            </Link>
           </li>
         );
       })}
@@ -1679,22 +1681,24 @@ function Execution({
           <span className="ml-1 font-mono text-xs text-muted-foreground">{units.length}</span>
         </h3>
         <nav aria-label="Execution view" className="flex divide-x overflow-clip rounded-lg border">
-          <a
+          <Link
+            prefetch={false}
             href={buildKFactoryViewerHref(query, { view: null }, basePath)}
             aria-current={!query.view ? 'page' : undefined}
             className={toggleClass}
           >
             <List size={15} aria-hidden />
             List
-          </a>
-          <a
+          </Link>
+          <Link
+            prefetch={false}
             href={buildKFactoryViewerHref(query, { view: 'diagram' }, basePath)}
             aria-current={query.view ? 'page' : undefined}
             className={toggleClass}
           >
             <Waypoints size={15} aria-hidden />
             Diagram
-          </a>
+          </Link>
         </nav>
       </div>
       {data.promptRevision.kind === 'revision' && (
@@ -1724,7 +1728,8 @@ function Execution({
         <section aria-label="Unit details" id="unit-detail" className="scroll-mt-16 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Unit details</h3>
-            <a
+            <Link
+              prefetch={false}
               href={buildKFactoryViewerHref(
                 {
                   task: data.task.id,
@@ -1740,7 +1745,7 @@ function Execution({
               aria-label="Close unit details"
             >
               <X aria-hidden size={16} />
-            </a>
+            </Link>
           </div>
           <UnitBlock unit={selected} />
           {selectedWaitingReasons.length ? (
@@ -1832,12 +1837,13 @@ export function TaskSection({
       <header className="flex items-start justify-between gap-3">
         <div className="min-w-0 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <a
+            <Link
+              prefetch={false}
               href={taskHref(query, task.id, undefined, basePath)}
               className="font-mono hover:text-link"
             >
               Task {task.id.slice(0, 8)}
-            </a>
+            </Link>
             {milestone && <span>/ Milestone</span>}
             <span className="rounded border px-1.5 py-0.5 wrap-anywhere">
               {milestone

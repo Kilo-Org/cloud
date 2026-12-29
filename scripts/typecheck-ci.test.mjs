@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
@@ -6004,6 +6005,108 @@ test(
     } finally {
       await session.stop();
     }
+  }
+);
+
+const shellQuote = value => `'${value.replaceAll("'", `'\\''`)}'`;
+
+test(
+  'startPrivatePostgres passes SCRAM, UTF8, and ICU locale flags to initdb and removes pwfile',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-initdb-'));
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const rootBase = join(parent, 'root');
+    const argvFile = join(parent, 'initdb-argv');
+    const pwfileContentFile = join(parent, 'initdb-pwfile-content');
+    const pwfileModeFile = join(parent, 'initdb-pwfile-mode');
+    const archive = fakePostgresArchive({
+      initdb: `#!/bin/sh
+set -eu
+printf '%s\\n' "$@" > ${shellQuote(argvFile)}
+pwfile=
+expect_pwfile=0
+for arg in "$@"; do
+  if [ "$expect_pwfile" = 1 ]; then
+    pwfile=$arg
+    expect_pwfile=0
+    continue
+  fi
+  if [ "$arg" = "--pwfile" ]; then
+    expect_pwfile=1
+  fi
+done
+[ -n "$pwfile" ]
+stat -c '%a' "$pwfile" > ${shellQuote(pwfileModeFile)}
+cat "$pwfile" > ${shellQuote(pwfileContentFile)}
+mkdir -m 700 "$2"
+: > "$2/postgresql.conf"
+`,
+      pgCtl: '#!/bin/sh\nexit 0\n',
+    });
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const argv = readFileSync(argvFile, 'utf8').split('\n').slice(0, -1);
+      const pwfilePath = join(session.dir, 'pwfile');
+      assert.deepEqual(argv, [
+        '-D',
+        join(session.dir, 'data'),
+        '-U',
+        'postgres',
+        '--pwfile',
+        pwfilePath,
+        '--auth-host=scram-sha-256',
+        '--auth-local=scram-sha-256',
+        '--encoding=UTF8',
+        '--locale=C.UTF-8',
+        '--locale-provider=icu',
+        '--icu-locale=en-US',
+      ]);
+      assert.equal(readFileSync(pwfileContentFile, 'utf8'), session.password);
+      assert.equal(readFileSync(pwfileModeFile, 'utf8').trim(), '600');
+      assert.equal(existsSync(pwfilePath), false, 'pwfile is removed before resolution');
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres rejects an occupied port before fetching the archive',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-busy-port-'));
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const rootBase = join(parent, 'root');
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ host: '127.0.0.1', port: 0, exclusive: true }, resolve);
+    });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const { port } = server.address();
+    let fetchCalls = 0;
+    await assert.rejects(
+      startPrivatePostgres({
+        port,
+        rootBase,
+        log: () => {},
+        fetchArchive: async () => {
+          fetchCalls += 1;
+          throw new Error('fetchArchive must not run when the port is occupied');
+        },
+      }),
+      new RegExp(`port ${port} is already in use`)
+    );
+    assert.equal(fetchCalls, 0);
+    assert.equal(existsSync(rootBase), false, 'rootBase is not created for an occupied port');
   }
 );
 

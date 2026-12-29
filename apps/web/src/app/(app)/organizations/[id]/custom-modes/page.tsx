@@ -2,6 +2,7 @@ import { Suspense } from 'react';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
@@ -22,7 +23,11 @@ async function OrganizationCustomModesPageContent({
   await runBoundedServerPrefetch({
     queryClient,
     prefetch: async ({ isTimedOut, deadlineAt }) => {
-      const ctx = await createTRPCContext();
+      // getServerComponentAuth is request-cached, so this reuses the identity
+      // already resolved by the layout instead of authenticating again.
+      const auth = await getServerComponentAuth();
+      if (isTimedOut() || Date.now() >= deadlineAt) return;
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([

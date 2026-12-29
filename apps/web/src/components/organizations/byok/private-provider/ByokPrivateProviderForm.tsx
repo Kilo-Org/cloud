@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { Info, Library } from 'lucide-react';
 import { toast } from 'sonner';
@@ -165,7 +165,10 @@ export function ByokPrivateProviderForm({
   const canChangeCatalogMode = editingKey
     ? editingKey.can_change_catalog_mode
     : callerCanChangeCatalogMode;
-  const catalogModeModelIds = getCatalogModeModelIds(form.models, keyCatalogMode);
+  const catalogModeModelIds = useMemo(
+    () => getCatalogModeModelIds(form.models, keyCatalogMode),
+    [form.models, keyCatalogMode]
+  );
   const catalogModelIds = usePrivateProviderCatalogModelIds(
     organizationId,
     catalogModeModelIds,

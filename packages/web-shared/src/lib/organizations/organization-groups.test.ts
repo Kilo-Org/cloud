@@ -4,7 +4,6 @@ import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import {
-  ai_gateway_config,
   kilocode_users,
   organization_audit_logs,
   organization_group_memberships,
@@ -902,69 +901,45 @@ describe('organization group policy revision', () => {
       .set({ default_policies: [storedPolicy] })
       .where(eq(organization_group_policy_settings.organization_id, organization.id));
 
-    const [existingConfig] = await db
-      .select()
-      .from(ai_gateway_config)
-      .where(eq(ai_gateway_config.id, 1));
-    await db
-      .insert(ai_gateway_config)
-      .values({ config: { organization_features: { org_permission_policy: [organization.id] } } })
-      .onConflictDoUpdate({
-        target: ai_gateway_config.id,
-        set: { config: { organization_features: { org_permission_policy: [organization.id] } } },
-      });
-    try {
-      const write = {
-        type: 'agent_permissions',
-        data: {
-          schema_version: 1,
-          tools: { bash: 'ask', webfetch: 'deny' },
-          shell: { bash: { fallback: 'ask', rules: [{ pattern: 'git *', action: 'allow' }] } },
-        },
-      } satisfies OrganizationGroupPolicy;
+    const write = {
+      type: 'agent_permissions',
+      data: {
+        schema_version: 1,
+        tools: { bash: 'ask', webfetch: 'deny' },
+        shell: { bash: { fallback: 'ask', rules: [{ pattern: 'git *', action: 'allow' }] } },
+      },
+    } satisfies OrganizationGroupPolicy;
 
-      const groupWrite = await setOrganizationGroupPolicy({
-        organizationId: organization.id,
-        groupId: group.id,
-        actor,
-        policy: write,
-      });
-      const defaultWrite = await setDefaultOrganizationGroupPolicy({
-        organizationId: organization.id,
-        actor,
-        policy: write,
-      });
+    const groupWrite = await setOrganizationGroupPolicy({
+      organizationId: organization.id,
+      groupId: group.id,
+      actor,
+      policy: write,
+    });
+    const defaultWrite = await setDefaultOrganizationGroupPolicy({
+      organizationId: organization.id,
+      actor,
+      policy: write,
+    });
 
-      expect(groupWrite.result).toEqual([modelPolicy, write]);
-      expect(defaultWrite.result).toEqual([write]);
-      expect(groupWrite.policyRevision).toBe(4);
-      expect(defaultWrite.policyRevision).toBe(4);
-      expect(await readPolicyRevision(organization.id)).toBe(4);
-      expect(await readSettingsRow(organization.id)).toMatchObject({ policy_revision: 4 });
+    expect(groupWrite.result).toEqual([modelPolicy, write]);
+    expect(defaultWrite.result).toEqual([write]);
+    expect(groupWrite.policyRevision).toBe(4);
+    expect(defaultWrite.policyRevision).toBe(4);
+    expect(await readPolicyRevision(organization.id)).toBe(4);
+    expect(await readSettingsRow(organization.id)).toMatchObject({ policy_revision: 4 });
 
-      const groupMessages = await policyAuditMessages(
-        organization.id,
-        'organization.group.policy.set'
-      );
-      const defaultMessages = await policyAuditMessages(
-        organization.id,
-        'organization.group.default_policy.set'
-      );
-      expect(groupMessages).toEqual([
-        `Set agent_permissions policy for group "Hotel" (${group.id})`,
-      ]);
-      expect(defaultMessages).toEqual(['Set default agent_permissions group policy']);
-      expect([...groupMessages, ...defaultMessages].join(' ')).not.toContain('revision');
-    } finally {
-      if (existingConfig === undefined) {
-        await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
-      } else {
-        await db
-          .update(ai_gateway_config)
-          .set({ config: existingConfig.config })
-          .where(eq(ai_gateway_config.id, 1));
-      }
-    }
+    const groupMessages = await policyAuditMessages(
+      organization.id,
+      'organization.group.policy.set'
+    );
+    const defaultMessages = await policyAuditMessages(
+      organization.id,
+      'organization.group.default_policy.set'
+    );
+    expect(groupMessages).toEqual([`Set agent_permissions policy for group "Hotel" (${group.id})`]);
+    expect(defaultMessages).toEqual(['Set default agent_permissions group policy']);
+    expect([...groupMessages, ...defaultMessages].join(' ')).not.toContain('revision');
   });
 
   // The table's `char_length(btrim(name))` check sees the zero-width spaces in

@@ -41,27 +41,17 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
   const member = newUser('member', 'Trial engineer');
   const ungroupedMember = newUser('member', 'Trial analyst');
   const managed = { id: randomUUID(), name: 'Managed policy trial' };
-  const disabled = { id: randomUUID(), name: 'Disabled policy trial' };
+  const unmanaged = { id: randomUUID(), name: 'Unmanaged policy trial' };
   const group = { id: randomUUID(), name: 'Platform Engineering' };
   const neutralGroup = { id: randomUUID(), name: 'Release Engineering' };
-  const disabledGroup = { id: randomUUID(), name: 'Control Engineering' };
-  const organizationIds = [managed.id, disabled.id];
+  const unmanagedGroup = { id: randomUUID(), name: 'Control Engineering' };
+  const organizationIds = [managed.id, unmanaged.id];
   const users = [owner, admin, billingManager, member, ungroupedMember];
   const userIds = users.map(user => user.id);
   const features = sql`coalesce(${ai_gateway_config.config}->'organization_features', '{}'::jsonb)`;
   const allowlist = sql`coalesce(${features}->'org_permission_policy', '[]'::jsonb)`;
   const model = { slug: 'trial/model', name: 'Trial model' };
   let catalogId: number | undefined;
-
-  function allowPermissionPolicyFor(client: Pick<DrizzleClient['db'], 'update'>, id: string) {
-    return client
-      .update(ai_gateway_config)
-      .set({
-        config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
-          jsonb_set(${features}, '{org_permission_policy}', ${allowlist} || jsonb_build_array(${id}::text)))`,
-      })
-      .where(eq(ai_gateway_config.id, 1));
-  }
 
   return {
     owner,
@@ -70,10 +60,10 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
     member,
     ungroupedMember,
     managed,
-    disabled,
+    unmanaged,
     group,
     neutralGroup,
-    disabledGroup,
+    unmanagedGroup,
     model,
     async seed() {
       await db.transaction(async tx => {
@@ -127,11 +117,11 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           }))
         );
         await tx.insert(organizations).values(
-          [managed, disabled].map<typeof organizations.$inferInsert>(organization => ({
+          [managed, unmanaged].map<typeof organizations.$inferInsert>(organization => ({
             ...organization,
             created_by_kilo_user_id: owner.id,
             free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
-            plan: 'enterprise',
+            plan: organization.id === managed.id ? 'enterprise' : 'teams',
             require_seats: false,
           }))
         );
@@ -145,7 +135,7 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         await tx.insert(organization_groups).values([
           { ...group, organization_id: managed.id },
           { ...neutralGroup, organization_id: managed.id },
-          { ...disabledGroup, organization_id: disabled.id },
+          { ...unmanagedGroup, organization_id: unmanaged.id },
         ]);
         await tx.insert(organization_group_memberships).values(
           [group, neutralGroup].map(({ id }) => ({
@@ -155,7 +145,13 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
           }))
         );
         await tx.insert(ai_gateway_config).values({}).onConflictDoNothing();
-        await allowPermissionPolicyFor(tx, managed.id);
+        await tx
+          .update(ai_gateway_config)
+          .set({
+            config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features}',
+              jsonb_set(${features}, '{org_permission_policy}', jsonb_build_array(${unmanaged.id}::text)))`,
+          })
+          .where(eq(ai_gateway_config.id, 1));
       });
     },
     async seedApprovedMemberDeviceCode() {
@@ -171,8 +167,26 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
       });
       return deviceCode;
     },
-    async allowPermissionPolicyForDisabledOrganization() {
-      await allowPermissionPolicyFor(db, disabled.id);
+    async createEnterpriseOrganization(name: string) {
+      const organization = { id: randomUUID(), name };
+      await db.transaction(async tx => {
+        await tx.insert(organizations).values({
+          ...organization,
+          created_by_kilo_user_id: owner.id,
+          free_trial_end_at: new Date(Date.now() + 86_400_000).toISOString(),
+          plan: 'enterprise',
+          require_seats: false,
+        });
+        await tx.insert(organization_memberships).values(
+          users.map(user => ({
+            organization_id: organization.id,
+            kilo_user_id: user.id,
+            role: user.role,
+          }))
+        );
+      });
+      organizationIds.push(organization.id);
+      return organization;
     },
     async attachOrganizationLock(organizationId: (typeof organizationIds)[number]) {
       if (!organizationIds.includes(organizationId)) {
@@ -284,8 +298,8 @@ function permissionPolicyFixture(db: DrizzleClient['db']) {
         await tx
           .update(ai_gateway_config)
           .set({
-            config: sql`jsonb_set(${ai_gateway_config.config}, '{organization_features,org_permission_policy}',
-              ${allowlist} - ${managed.id}::text - ${disabled.id}::text, false)`,
+            config: sql`jsonb_set(coalesce(${ai_gateway_config.config}, '{}'::jsonb), '{organization_features,org_permission_policy}',
+              ${allowlist} - ${unmanaged.id}::text, false)`,
           })
           .where(eq(ai_gateway_config.id, 1));
         await tx

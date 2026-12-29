@@ -423,7 +423,10 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
     async ({ baseURL, permissionFixture }) => {
       permissionPolicyTest.setTimeout(90_000);
       if (!baseURL) throw new Error('Playwright baseURL is required.');
-      const { member, managed, disabled } = permissionFixture;
+      const { member, managed, unmanaged } = permissionFixture;
+      const secondManaged = await permissionFixture.createEnterpriseOrganization(
+        'Second Enterprise policy trial'
+      );
 
       // Keep the device code and bearer out of Playwright's HTTP traces.
       const deviceCode = await permissionFixture.seedApprovedMemberDeviceCode();
@@ -466,10 +469,7 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
           organizations: z.array(z.strictObject({ id: z.uuid(), managed: z.boolean() })),
         }),
       });
-      async function expectClientContext(
-        lockedOrganization: typeof managed | null,
-        bothManaged: boolean
-      ) {
+      async function expectClientContext(lockedOrganization: { id: string; name: string } | null) {
         const response = await getProfile('/api/profile?client_context=v1');
         expect(response.status).toBe(200);
         expect(response.headers.get('cache-control')).toBe('private, no-store');
@@ -487,21 +487,22 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
         } else {
           expect(clientContext).not.toHaveProperty('lockedOrganization');
         }
-        expect(clientContext.organizations).toHaveLength(2);
+        expect(clientContext.organizations).toHaveLength(3);
         expect(clientContext.organizations).toEqual(
           expect.arrayContaining([
             { id: managed.id, managed: true },
-            { id: disabled.id, managed: bothManaged },
+            { id: secondManaged.id, managed: true },
+            { id: unmanaged.id, managed: false },
           ])
         );
       }
 
       const clearManagedLock = await permissionFixture.attachOrganizationLock(managed.id);
-      const clearSecondLock = await permissionFixture.attachOrganizationLock(disabled.id);
-      await expectClientContext(managed, false);
+      const clearUnmanagedLock = await permissionFixture.attachOrganizationLock(unmanaged.id);
+      await expectClientContext(managed);
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
-      await permissionFixture.allowPermissionPolicyForDisabledOrganization();
+      const clearSecondLock = await permissionFixture.attachOrganizationLock(secondManaged.id);
       const conflict = await getProfile('/api/profile?client_context=v1');
       expect(conflict.status).toBe(409);
       expect(conflict.headers.get('cache-control')).toBe('private, no-store');
@@ -514,13 +515,14 @@ permissionPolicyTest.describe('Enterprise organization lock API', () => {
           organizations: z.array(z.strictObject({ id: z.uuid(), name: z.string() })).length(2),
         })
         .parse(await conflict.json()).organizations;
-      expect(conflictingOrganizations).toEqual(expect.arrayContaining([managed, disabled]));
+      expect(conflictingOrganizations).toEqual(expect.arrayContaining([managed, secondManaged]));
       expect(isDeepStrictEqual(await readPlainProfile(), plainProfile)).toBe(true);
 
       await clearSecondLock();
-      await expectClientContext(managed, true);
+      await expectClientContext(managed);
       await clearManagedLock();
-      await expectClientContext(null, true);
+      await expectClientContext(null);
+      await clearUnmanagedLock();
     }
   );
 });
@@ -1726,10 +1728,10 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         member,
         ungroupedMember,
         managed,
-        disabled,
+        unmanaged,
         group,
         neutralGroup,
-        disabledGroup,
+        unmanagedGroup,
         model,
       } = permissionFixture;
       const managedPath = groupsPath(managed);
@@ -2194,14 +2196,14 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       );
 
       await permissionPolicyTest.step(
-        'Verify unlisted organization ETags across encodings',
+        'Verify non-Enterprise organization ETags across encodings',
         async () => {
           const client = await createMemberPolicyClient({
             browser,
             baseURL,
             email: member.email,
-            pagePath: groupsPath(disabled),
-            organization: disabled,
+            pagePath: groupsPath(unmanaged),
+            organization: unmanaged,
           });
           try {
             const response = await client.getPolicy('linux', { encoding: 'br' });
@@ -2209,7 +2211,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
             const { organization_id } = z
               .object({ organization_id: z.uuid(), managed: z.literal(false) })
               .parse(await response.json());
-            expect(organization_id).toBe(disabled.id);
+            expect(organization_id).toBe(unmanaged.id);
             await expectPolicyRevalidation(client, etag);
           } finally {
             await client.context.close();
@@ -2391,51 +2393,33 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       );
 
       await permissionPolicyTest.step(
-        'Leave the disabled Enterprise tenant on the existing Groups UI',
+        'Leave the non-Enterprise tenant unmanaged on the existing Groups UI',
         async () => {
-          const [list] = await Promise.all([
-            page.waitForResponse(response =>
-              response.url().includes('organizations.groups.adminPermissionPolicy.list')
-            ),
-            page.goto(groupsPath(disabled)),
-          ]);
-          expect(await list.json()).toContainEqual({
-            result: { data: expect.objectContaining({ managed: false, policies: [] }) },
-          });
-
-          const defaults = page.getByRole('list', { name: 'Default policies' });
-          await expect(defaults.getByRole('listitem')).toHaveCount(1);
-          const modelAccess = defaults.getByRole('button', { name: /^Model access/ });
-          await expect(modelAccess).toContainText('All organization-approved models');
-          await expect(page.getByText(disabledGroup.name, { exact: true })).toBeVisible();
+          await page.goto(groupsPath(unmanaged));
+          await expect(
+            page.getByRole('heading', { name: 'Groups / Policies', exact: true })
+          ).toBeVisible();
+          await expect(page.getByRole('alert')).toContainText(
+            'Groups are available to Enterprise organizations.'
+          );
+          await expect(page.getByRole('heading', { name: 'Groups', exact: true })).toBeVisible();
+          await expect(button(page, 'Create group')).toBeVisible();
+          await expect(page.getByText(unmanagedGroup.name, { exact: true })).toHaveCount(0);
           await expect(button(page, 'Group Defaults')).toHaveCount(0);
           await expect(button(page, 'Policies')).toHaveCount(0);
+          await expect(button(page, 'Create policy')).toHaveCount(0);
           await expect(button(page, 'Inspect member policy')).toHaveCount(0);
-          await expect(button(page, `Permissions for ${disabledGroup.name}`)).toHaveCount(0);
           await expect(supportNotice(page)).toHaveCount(0);
 
+          await button(page, 'Create group').click();
           const drawer = activeDrawer(page);
-          for (const action of ['Create group', `Edit ${disabledGroup.name}`]) {
-            await button(page, action).click();
-            await expect(drawer.getByRole('combobox')).toHaveCount(1);
-            await expect(drawer.getByRole('combobox', { name: 'Model access' })).toBeVisible();
-            await expect(drawer.getByRole('alert')).toHaveCount(0);
-            await expect(supportNotice(drawer)).toHaveCount(0);
-            await closeDrawer(page);
-          }
-
-          await modelAccess.click();
           await expect(
-            drawer.getByRole('heading', { name: 'Default policies', exact: true })
+            drawer.getByRole('heading', { name: 'Create group', exact: true })
           ).toBeVisible();
-          await expect(supportNotice(drawer)).toHaveCount(0);
           await expect(drawer.getByRole('combobox')).toHaveCount(1);
-          await expect(drawer.getByRole('combobox', { name: 'Model access' })).toHaveText(
-            'All organization-approved models'
-          );
-          await selectGroupPolicy(page, 'Model access', 'No model access');
-          await saveGroup(page);
-          await expect(modelAccess).toContainText('No model access');
+          await expect(drawer.getByRole('alert')).toHaveCount(0);
+          await expect(supportNotice(drawer)).toHaveCount(0);
+          await closeDrawer(page);
         }
       );
     }

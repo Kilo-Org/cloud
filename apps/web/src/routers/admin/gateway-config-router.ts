@@ -3,7 +3,7 @@ import {
   GatewayConfigSchema,
   GatewayConfigInputSchema,
   DEFAULT_GATEWAY_CONFIG,
-  OrganizationFeaturesCompatibleInputSchema,
+  OrganizationFeaturesInputSchema,
   AnthropicUserProfilesSettingsInputSchema,
   GatewayAnthropicUserProfilesConfigSchema,
   EnkryptLimitsInputSchema,
@@ -85,9 +85,9 @@ export const adminGatewayConfigRouter = createTRPCRouter({
   }),
 
   previewOrganizationFeatures: adminProcedure
-    .input(OrganizationFeaturesCompatibleInputSchema)
+    .input(OrganizationFeaturesInputSchema)
     .query(async ({ input }) => {
-      const organizationIds = [...new Set(Object.values(input).flatMap(ids => ids ?? []))];
+      const organizationIds = [...new Set(Object.values(input).flatMap(ids => ids))];
       if (organizationIds.length === 0) return [];
 
       const rows = await db
@@ -110,13 +110,10 @@ export const adminGatewayConfigRouter = createTRPCRouter({
     .meta({
       adminAudit: { kind: 'declarative', action: 'gateway_config.organization_features.set' },
     })
-    .input(OrganizationFeaturesCompatibleInputSchema)
+    .input(OrganizationFeaturesInputSchema)
     .mutation(async ({ input }) => {
-      const orgPermissionPolicy =
-        input.org_permission_policy ?? (await readOrganizationFeatures(db)).org_permission_policy;
       const organization_features: OrganizationFeatures = {
         byok_private_providers: input.byok_private_providers,
-        org_permission_policy: orgPermissionPolicy,
       };
       await mergeIntoConfig({ organization_features });
       return organization_features;

@@ -972,6 +972,40 @@ describe('lazy policy index', () => {
     );
   });
 
+  it('pins runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const withRunners = (
+      runnerEnvironments: Array<'github-hosted' | 'self-hosted'> | undefined
+    ) => ({
+      ...base,
+      identity: { ...base.identity, runnerEnvironments },
+    });
+    const absent = withRunners(undefined);
+    const githubHosted = withRunners(['github-hosted']);
+    const selfHosted = withRunners(['self-hosted']);
+    const both = withRunners(['github-hosted', 'self-hosted']);
+
+    const stable = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(policyIdentityDigest)
+    );
+    expect(new Set(stable)).toEqual(new Set([stable[0]]));
+
+    const minted = await Promise.all(
+      [absent, githubHosted, selfHosted, both].map(mintPolicyIdentityDigest)
+    );
+    expect(new Set(minted).size).toBe(4);
+
+    const reversedInput: Array<'github-hosted' | 'self-hosted'> = ['self-hosted', 'github-hosted'];
+    const reversedPolicy = withRunners(reversedInput);
+    expect(await mintPolicyIdentityDigest(reversedPolicy)).toBe(minted[3]);
+    expect(reversedInput).toEqual(['self-hosted', 'github-hosted']);
+  });
+
   it('matches the eager index for every workload, environment and issuer', async () => {
     const eager = loadPolicies(shippedPolicySources());
     const lazy = loadPolicyDocuments(compiledPolicies as Record<string, unknown>, {

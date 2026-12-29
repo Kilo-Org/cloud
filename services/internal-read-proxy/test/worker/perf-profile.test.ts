@@ -1026,7 +1026,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
-  it('advances queued pprof captures past a stalled capture without exceeding concurrency six', async () => {
+  it('advances queued pprof captures past a stalled capture without exceeding concurrency five', async () => {
     let started = 0;
     let active = 0;
     let peakActive = 0;
@@ -1055,18 +1055,18 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const proxy = await setup(fetchUpstream, stsVerifier());
     const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     try {
-      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(7), {
+      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(6), {
         interval: 5,
         timeout: 2_000,
       });
-      expect(peakActive).toBe(6);
+      expect(peakActive).toBe(5);
     } finally {
       releaseStall();
     }
     const result = await pending;
     expect(result.status).toBe(200);
     expect(started).toBe(PERF_PROFILE_MAX_PROFILES);
-    expect(peakActive).toBe(6);
+    expect(peakActive).toBe(5);
     const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
     expect(parsed.status).toBe('ok');
     if (parsed.status !== 'ok') throw new Error('expected ok');
@@ -1109,7 +1109,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       message: 'upstream refused the read credential',
     });
     expect(siblingAborted).toBe(true);
-    expect(started).toBe(6);
+    expect(started).toBe(5);
   });
 });
 

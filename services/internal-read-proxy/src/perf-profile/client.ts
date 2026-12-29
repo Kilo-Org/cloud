@@ -73,7 +73,9 @@ const MAX_SENTRY_UPSTREAM_BYTES = 4 * 1024 * 1024;
 const PROFILE_CAPTURE_DURATION_MS = 1_000;
 const PROFILE_CAPTURE_TIMEOUT_MS = 15_000;
 const SENTRY_TIMEOUT_MS = 15_000;
-const MAX_CONCURRENT_CAPTURES = 6;
+// Workers allows six simultaneous outgoing connections per invocation; leave one slot free for
+// background work (for example STS JWKS refreshes) so queued captures do not starve the timeout.
+const MAX_CONCURRENT_CAPTURES = 5;
 const SENTRY_SPAN_FIELDS = [
   'id',
   'parent_span',

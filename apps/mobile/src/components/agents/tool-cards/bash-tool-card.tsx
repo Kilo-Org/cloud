@@ -6,6 +6,7 @@ import { SelectableText } from '@/components/ui/selectable-text';
 import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
+import { normalizeTerminalOutput } from '../normalize-terminal-output';
 import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';
@@ -20,8 +21,10 @@ export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const command = toolInputFields(part).command ?? '';
   const commandText = `$ ${command}`;
 
-  const output = part.state.status === 'completed' ? part.state.output : undefined;
-  const error = part.state.status === 'error' ? part.state.error : undefined;
+  const rawOutput = part.state.status === 'completed' ? part.state.output : undefined;
+  const output = rawOutput === undefined ? undefined : normalizeTerminalOutput(rawOutput);
+  const rawError = part.state.status === 'error' ? part.state.error : undefined;
+  const error = rawError === undefined ? undefined : normalizeTerminalOutput(rawError);
 
   return (
     <View className="gap-2">

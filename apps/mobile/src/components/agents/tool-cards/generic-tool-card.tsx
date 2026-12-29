@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
+import { normalizeTerminalOutput } from '../normalize-terminal-output';
 import { getToolFileAttachments, getToolImageAttachments } from '../tool-card-attachments';
 import { toolFieldLabel } from '../tool-field-label';
 import { withToolPartInput } from '../tool-part-input';
@@ -46,17 +47,24 @@ export function GenericToolCardBody({
   // terminal part with nothing else to show needs the empty state.
   const hasAttachments =
     getToolImageAttachments(part).length + getToolFileAttachments(part).length > 0;
+  const normalizedOutput =
+    detail.output === undefined ? undefined : normalizeTerminalOutput(detail.output.text);
+  const outputText =
+    normalizedOutput !== undefined && normalizedOutput.trim().length > 0
+      ? normalizedOutput
+      : undefined;
   // The status, not the message text, decides whether the part failed. A blank
   // error message therefore still shows a failure line (falling back to a plain
   // label) rather than the `No output.` line, which would read as a successful
   // empty result.
-  let errorText: string | undefined = detail.status === 'error' ? detail.error : undefined;
+  const rawError = detail.status === 'error' ? detail.error : undefined;
+  let errorText = rawError === undefined ? undefined : normalizeTerminalOutput(rawError);
   if (errorText?.trim().length === 0) {
     errorText = t('common.failed');
   }
   const showEmptyState =
     detail.fields.length === 0 &&
-    detail.output === undefined &&
+    outputText === undefined &&
     errorText === undefined &&
     !hasAttachments &&
     detail.status !== 'pending' &&
@@ -77,8 +85,8 @@ export function GenericToolCardBody({
           </View>
         </View>
       ))}
-      {detail.output ? (
-        <MonoScrollBlock content={detail.output.text} textClassName="text-foreground" />
+      {outputText !== undefined ? (
+        <MonoScrollBlock content={outputText} textClassName="text-foreground" />
       ) : null}
       <ToolErrorText error={errorText} />
       {showEmptyState ? (

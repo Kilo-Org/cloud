@@ -527,4 +527,166 @@ describe('tool-card output caps removed', () => {
       isTruncated: false,
     });
   });
+
+  it('BashToolCardBody normalizes output and error while keeping the command verbatim', () => {
+    const command = "printf '\u001B[31mhi\u001B[0m'";
+    const part: ToolPart = {
+      ...makeCompletedPart('bash', { command }),
+      state: {
+        status: 'completed',
+        input: { command },
+        output: '\u001B[31mfailed\u001B[0m\r\u001B[32mpassed\u001B[0m',
+        title: 'bash',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = BashToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'MonoScrollBlock');
+    expect(blocks).toHaveLength(1);
+    const block = blocks[0];
+    if (!block) {
+      throw new Error('output block not found');
+    }
+    expect((block.props as { content?: unknown }).content).toBe('passed');
+    const inputs = findByType(root, 'TextInput');
+    expect(inputs.some(el => (el.props as { value?: unknown }).value === `$ ${command}`)).toBe(
+      true
+    );
+
+    const errorPart: ToolPart = {
+      ...makeCompletedPart('bash', { command }),
+      state: {
+        status: 'error',
+        input: { command },
+        error: '\u001B[31mfirst\u001B[0m\r\u001B[32msecond\u001B[0m',
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const errorRoot = BashToolCardBody({ part: errorPart }) as unknown as React.ReactElement;
+    const errorInputs = findByType(errorRoot, 'TextInput');
+    expect(errorInputs.some(el => (el.props as { value?: unknown }).value === 'second')).toBe(true);
+  });
+
+  it('BashToolCardBody omits MonoScrollBlock when output normalizes to empty', () => {
+    const part: ToolPart = {
+      ...makeCompletedPart('bash', { command: 'echo hi' }),
+      state: {
+        status: 'completed',
+        input: { command: 'echo hi' },
+        output: '\u001B[31m\u001B[0m\r\u001B[0m',
+        title: 'bash',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = BashToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+  });
+
+  it('GenericToolCardBody normalizes output and error while leaving fields and JSON untouched', () => {
+    const rawField = '\u001B[31mraw\u001B[0m\rfield';
+    const part: ToolPart = {
+      ...makeCompletedPart('generic', { query: rawField }),
+      state: {
+        status: 'completed',
+        input: { query: rawField },
+        output: '10%\r\u001B[32m100%\u001B[0m',
+        title: 'generic',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = GenericToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'MonoScrollBlock');
+    expect(blocks).toHaveLength(1);
+    const block = blocks[0];
+    if (!block) {
+      throw new Error('output block not found');
+    }
+    expect((block.props as { content?: unknown }).content).toBe('100%');
+    const inputs = findByType(root, 'TextInput');
+    expect(inputs.some(el => (el.props as { value?: unknown }).value === rawField)).toBe(true);
+
+    const jsonOutput = JSON.stringify({ status: '\u001B[31mdone\u001B[0m' });
+    const pretty = JSON.stringify(JSON.parse(jsonOutput), null, 2);
+    const jsonPart: ToolPart = {
+      ...makeCompletedPart('generic', { query: 'status' }),
+      state: {
+        status: 'completed',
+        input: { query: 'status' },
+        output: jsonOutput,
+        title: 'generic',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const jsonRoot = GenericToolCardBody({ part: jsonPart }) as unknown as React.ReactElement;
+    const jsonBlocks = findByType(jsonRoot, 'MonoScrollBlock');
+    expect(jsonBlocks).toHaveLength(1);
+    const jsonBlock = jsonBlocks[0];
+    if (!jsonBlock) {
+      throw new Error('output block not found');
+    }
+    expect((jsonBlock.props as { content?: unknown }).content).toBe(pretty);
+
+    const errorPart: ToolPart = {
+      ...makeCompletedPart('generic', { query: rawField }),
+      state: {
+        status: 'error',
+        input: { query: rawField },
+        error: '\u001B[31mfirst\u001B[0m\r\u001B[32msecond\u001B[0m',
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const errorRoot = GenericToolCardBody({ part: errorPart }) as unknown as React.ReactElement;
+    const errorInputs = findByType(errorRoot, 'TextInput');
+    expect(errorInputs.some(el => (el.props as { value?: unknown }).value === 'second')).toBe(true);
+  });
+
+  it('GenericToolCardBody falls back to No output. and Failed for escape-only content', () => {
+    const outputPart: ToolPart = {
+      ...makeCompletedPart('generic', {}),
+      state: {
+        status: 'completed',
+        input: {},
+        output: '\u001B[31m\u001B[0m\r\u001B[0m',
+        title: 'generic',
+        metadata: {},
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const outputRoot = GenericToolCardBody({ part: outputPart }) as unknown as React.ReactElement;
+    expect(findByType(outputRoot, 'MonoScrollBlock')).toHaveLength(0);
+    const outputInputs = findByType(outputRoot, 'TextInput');
+    expect(
+      outputInputs.some(
+        el => (el.props as { value?: unknown }).value === 'agentChat.toolCard.noOutput'
+      )
+    ).toBe(true);
+
+    const errorPart: ToolPart = {
+      ...makeCompletedPart('generic', {}),
+      state: {
+        status: 'error',
+        input: {},
+        error: '\u001B[31m\u001B[0m\r\u001B[0m',
+        time: { start: 0, end: 1 },
+      },
+    };
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const errorRoot = GenericToolCardBody({ part: errorPart }) as unknown as React.ReactElement;
+    const errorInputs = findByType(errorRoot, 'TextInput');
+    expect(
+      errorInputs.some(el => (el.props as { value?: unknown }).value === 'common.failed')
+    ).toBe(true);
+    expect(findByType(errorRoot, 'MonoScrollBlock')).toHaveLength(0);
+  });
 });

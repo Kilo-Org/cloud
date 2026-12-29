@@ -4,6 +4,7 @@ import { useEffect, useReducer, useState } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/Button';
+import { Badge } from '@/components/ui/badge';
 import { useConfirm } from '@/components/ui/confirm';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
@@ -341,7 +342,6 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
   const listedKeysGateInput = {
     hasProviderModeListedKey: listedKeysUseProviderModels,
     hasCatalogModeListedKey: listedKeysUseCatalogModels,
-    hasOrganization: Boolean(organizationId),
     canChooseCatalogMode,
     isDialogOpen: false,
     editingKeyId: null,
@@ -359,10 +359,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     ...trpc.byok.listModelDetails.queryOptions({ catalogMode: true }),
     enabled: getByokModelDetailsQueryGate(listedKeysGateInput).catalogModelsEnabled,
   });
-  const {
-    providerModelsEnabled: hasProviderModelsGate,
-    privateProvidersEnabled: hasPrivateProvidersGate,
-  } = getByokModelDetailsQueryGate({
+  const { providerModelsEnabled } = getByokModelDetailsQueryGate({
     ...listedKeysGateInput,
     catalogModeSupportedModels,
   });
@@ -373,11 +370,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     refetch: refetchSupportedModels,
   } = useQuery({
     ...trpc.byok.listModelDetails.queryOptions({ catalogMode: false }),
-    enabled: hasProviderModelsGate,
-  });
-  const { data: privateProvidersEnabled = false } = useQuery({
-    ...trpc.byok.privateProvidersEnabled.queryOptions(listQueryInput),
-    enabled: hasPrivateProvidersGate,
+    enabled: providerModelsEnabled,
   });
   const showsCodingPlanKey =
     !organizationId && (keys?.some(key => key.management_source === 'coding_plan') ?? false);
@@ -669,20 +662,28 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
     <div className="space-y-3">
       <BYOKDescription showsCodingPlanKey={showsCodingPlanKey} />
       <Card>
-        <CardHeader className={byokCardHeaderClass}>
+        <CardHeader
+          className={cn(
+            byokCardHeaderClass,
+            organizationId && 'flex flex-row flex-wrap justify-between'
+          )}
+        >
           <div className="flex flex-col gap-2">
             <CardTitle>BYOK API Keys</CardTitle>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
-            {organizationId && privateProvidersEnabled ? (
+            {organizationId ? (
               <Button
                 onClick={() => setPrivateProviderDialog({ open: true, editingKeyId: null })}
                 size="sm"
                 variant="outline"
-                className="pointer-coarse:min-h-11"
+                className="h-auto min-h-8 flex-wrap pointer-coarse:min-h-11"
               >
-                <Plus className="mr-2 size-4" />
-                Add private provider
+                <span className="inline-flex items-center gap-2">
+                  <Plus className="size-4" />
+                  Add private provider
+                </span>
+                <Badge variant="beta">Experimental</Badge>
               </Button>
             ) : null}
             <Button

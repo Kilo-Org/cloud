@@ -23,7 +23,6 @@ const LIST_DATA = [
 ];
 const SUPPORTED_MODELS_DATA = { anthropic: ['claude-sonnet-4'] };
 const CATALOG_MODELS_DATA = { anthropic: ['anthropic/claude-sonnet-4'] };
-const PRIVATE_PROVIDERS_ENABLED_DATA = false;
 const OPENAI_STATUS_DATA = { state: 'disconnected' };
 const SHARED_OPENAI_STATUS_DATA = { state: 'connected' };
 const CLAUDE_STATUS_DATA = { state: 'not_connected' };
@@ -67,10 +66,6 @@ const mockByokCatalogModelsQueryOptions = jest.fn((_input: unknown) => ({
   queryKey: ['byok', 'catalog-mode-supported-models'],
   queryFn: () => Promise.resolve(CATALOG_MODELS_DATA),
 }));
-const mockByokPrivateProvidersEnabledQueryOptions = jest.fn((input: unknown) => ({
-  queryKey: ['byok', 'private-providers-enabled', input],
-  queryFn: () => Promise.resolve(PRIVATE_PROVIDERS_ENABLED_DATA),
-}));
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
   byok: {
     list: { queryOptions: mockByokListQueryOptions },
@@ -80,7 +75,6 @@ const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
           ? mockByokCatalogModelsQueryOptions(input)
           : mockByokSupportedModelsQueryOptions(input),
     },
-    privateProvidersEnabled: { queryOptions: mockByokPrivateProvidersEnabledQueryOptions },
     getKiloCreditsFallback: { queryOptions: mockByokFallbackQueryOptions },
   },
   openAiChatGpt: {
@@ -173,7 +167,6 @@ describe('OrganizationBYOKPage prefetch', () => {
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokListQueryOptions).toHaveBeenCalledWith(scopedInput);
-    expect(mockByokPrivateProvidersEnabledQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(hydratedQueryData(content, ['openAiChatGpt', 'status', scopedInput])).toEqual(
       OPENAI_STATUS_DATA
     );
@@ -195,9 +188,6 @@ describe('OrganizationBYOKPage prefetch', () => {
     expect(mockByokCatalogModelsQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(content, ['byok', 'supported-models'])).toBeUndefined();
     expect(hydratedQueryData(content, ['byok', 'catalog-mode-supported-models'])).toBeUndefined();
-    expect(hydratedQueryData(content, ['byok', 'private-providers-enabled', scopedInput])).toBe(
-      PRIVATE_PROVIDERS_ENABLED_DATA
-    );
     const rendered = collectElements(content).find(element => element.type === mockBYOKContent);
     expect(rendered?.props).toMatchObject({ organizationId: ORG_ID, role: 'owner' });
   });
@@ -212,7 +202,6 @@ describe('OrganizationBYOKPage prefetch', () => {
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith(scopedInput);
     expect(mockByokListQueryOptions).not.toHaveBeenCalled();
-    expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
     expect(hydratedQueryData(content, ['openAiChatGpt', 'status', scopedInput])).toEqual(
       OPENAI_STATUS_DATA
     );

@@ -8754,28 +8754,6 @@
     ],
     "searchBlob": "byok.previewRouting Preview which route and BYOK provider key a given model request would use before making it, showing the ordered routing steps and why each key is used or skipped. Use this to check or debug how a model resolves under your or your organization's bring-your-own-key setup. byok previewrouting organizationid modelid apikind organizationId modelId apiKind"
   },
-  "byok.privateProvidersEnabled": {
-    "path": "byok.privateProvidersEnabled",
-    "kind": "query",
-    "summary": "Check whether an organization may add or edit BYOK private providers. Use to see if a team can connect its own model provider with its own credentials.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      }
-    },
-    "tags": [
-      "byok",
-      "privateprovidersenabled",
-      "organizationid"
-    ],
-    "searchBlob": "byok.privateProvidersEnabled Check whether an organization may add or edit BYOK private providers. Use to see if a team can connect its own model provider with its own credentials. byok privateprovidersenabled organizationid organizationId"
-  },
   "byok.proposePrivateProviderFromModelsDev": {
     "path": "byok.proposePrivateProviderFromModelsDev",
     "kind": "query",

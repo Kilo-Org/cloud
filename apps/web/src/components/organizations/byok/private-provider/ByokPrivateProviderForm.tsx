@@ -10,6 +10,7 @@ import type {
 } from '@kilocode/db/schema-types';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
@@ -274,7 +275,10 @@ export function ByokPrivateProviderForm({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>{isEditing ? 'Edit private provider' : 'Add private provider'}</DialogTitle>
+        <DialogTitle className="flex flex-wrap items-center justify-center gap-2 px-6 sm:justify-start sm:px-0">
+          {isEditing ? 'Edit private provider' : 'Add private provider'}
+          <Badge variant="beta">Experimental</Badge>
+        </DialogTitle>
         <DialogDescription>
           Route requests to your own model provider. Your provider bills them instead of your Kilo
           balance.

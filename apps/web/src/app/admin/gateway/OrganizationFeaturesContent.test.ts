@@ -12,7 +12,6 @@ const activeId = 'aaaaaaaa-1111-4111-8111-111111111111';
 const deletedId = 'bbbbbbbb-2222-4222-8222-222222222222';
 const unknownId = 'cccccccc-3333-4333-8333-333333333333';
 const emptyFeatures: OrganizationFeatures = {
-  byok_private_providers: [],
   org_permission_policy: [],
 };
 const mockMutate = jest.fn();
@@ -81,8 +80,7 @@ describe('OrganizationFeaturesContent', () => {
     mockIsPending = false;
     Object.assign(mockConfigQuery, {
       data: {
-        byok_private_providers: [activeId],
-        org_permission_policy: [],
+        org_permission_policy: [activeId],
       },
       isLoading: false,
       error: null,
@@ -133,10 +131,18 @@ describe('OrganizationFeaturesContent', () => {
     act(() => root.render(createElement(Content)));
   }
 
-  function edit(feature: keyof OrganizationFeatures, value: string) {
-    const input = container.querySelector<HTMLTextAreaElement>(`#organization-feature-${feature}`);
+  function policyInput() {
+    const input = container.querySelector<HTMLTextAreaElement>(
+      '#organization-feature-org_permission_policy'
+    );
+    if (!input) throw new Error('Organization IDs textarea missing');
+    return input;
+  }
+
+  function edit(value: string) {
+    const input = policyInput();
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
-    if (!input || !setter) throw new Error('Organization IDs textarea missing');
+    if (!setter) throw new Error('Textarea value setter missing');
     act(() => {
       setter.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -151,46 +157,38 @@ describe('OrganizationFeaturesContent', () => {
     return found;
   }
 
-  it('shows organization names, IDs and admin links with deleted and unknown labels per feature', () => {
+  it('shows organization names, IDs and admin links with deleted and unknown labels', () => {
     mockConfigQuery.data = {
-      byok_private_providers: [activeId, unknownId],
-      org_permission_policy: [deletedId, activeId],
+      org_permission_policy: [activeId, unknownId, deletedId],
     };
     mockPreviewQuery.data?.push({ id: deletedId, name: 'Deleted organization', isDeleted: true });
     render();
 
     expect(container.textContent).toContain(
-      ORGANIZATION_FEATURE_DESCRIPTIONS.byok_private_providers.description
+      ORGANIZATION_FEATURE_DESCRIPTIONS.org_permission_policy.description
     );
     expect(container.textContent).not.toContain('Advanced policies');
-    const sections = Array.from(container.querySelectorAll('section'));
-    expect(sections.map(section => section.querySelector('h3')?.textContent)).toEqual([
-      'BYOK private providers (2)',
-      'Organization permission policy (2)',
-    ]);
-    expect(Array.from(sections[1].querySelectorAll('a')).map(link => link.textContent)).toEqual([
-      'Deleted organization',
-      'Active organization',
-    ]);
-    expect(sections[0].querySelector('a')?.textContent).toBe('Active organization');
-    expect(sections[0].querySelector('a')?.getAttribute('href')).toBe(
+    expect(container.querySelectorAll('textarea')).toHaveLength(1);
+    expect(container.querySelectorAll('section')).toHaveLength(1);
+    expect(container.querySelector('section h3')?.textContent).toBe(
+      'Organization permission policy (3)'
+    );
+    const [active, unknown, deleted] = Array.from(container.querySelectorAll('section li'));
+    expect(active.querySelector('a')?.textContent).toBe('Active organization');
+    expect(active.querySelector('a')?.getAttribute('href')).toBe(
       `/admin/organizations/${activeId}`
     );
-    expect(Array.from(sections[0].querySelectorAll('code')).map(code => code.textContent)).toEqual([
-      activeId,
-      unknownId,
-    ]);
-    const unknown = sections[0].querySelectorAll('li')[1];
+    expect(active.querySelector('code')?.textContent).toBe(activeId);
+    expect(active.querySelector('[data-slot="badge"]')).toBeNull();
+    expect(unknown.querySelector('code')?.textContent).toBe(unknownId);
     expect(unknown.textContent).toContain('Organization not found');
     expect(unknown.querySelector('a')).toBeNull();
-    const deleted = sections[1].querySelector('li');
-    expect(deleted?.querySelector('a')?.textContent).toBe('Deleted organization');
-    expect(deleted?.querySelector('a')?.getAttribute('href')).toBe(
+    expect(deleted.querySelector('a')?.textContent).toBe('Deleted organization');
+    expect(deleted.querySelector('a')?.getAttribute('href')).toBe(
       `/admin/organizations/${deletedId}`
     );
-    expect(deleted?.textContent).toContain(deletedId);
-    expect(deleted?.querySelector('[data-slot="badge"]')?.textContent).toBe('Deleted');
-    expect(sections[0].textContent).not.toContain('Deleted');
+    expect(deleted.querySelector('code')?.textContent).toBe(deletedId);
+    expect(deleted.querySelector('[data-slot="badge"]')?.textContent).toBe('Deleted');
     expect(container.textContent).toContain('Stored configuration');
     expect(button('Save').disabled).toBe(true);
   });
@@ -198,53 +196,36 @@ describe('OrganizationFeaturesContent', () => {
   it('shows refetched data when idle and preserves an active draft across refetches', () => {
     render();
 
-    mockConfigQuery.data = {
-      byok_private_providers: [unknownId],
-      org_permission_policy: [],
-    };
+    mockConfigQuery.data = { org_permission_policy: [unknownId] };
     render();
-    expect(
-      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
-        ?.value
-    ).toBe(unknownId);
+    expect(policyInput().value).toBe(unknownId);
     expect(button('Save').disabled).toBe(true);
 
-    edit('byok_private_providers', activeId);
-    mockConfigQuery.data = {
-      byok_private_providers: [deletedId],
-      org_permission_policy: [],
-    };
+    edit(activeId);
+    mockConfigQuery.data = { org_permission_policy: [deletedId] };
     render();
-    expect(
-      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
-        ?.value
-    ).toBe(activeId);
+    expect(policyInput().value).toBe(activeId);
     expect(button('Save').disabled).toBe(false);
 
-    edit('byok_private_providers', deletedId);
+    edit(deletedId);
     expect(button('Save').disabled).toBe(true);
   });
 
-  it('disables the editable textareas while a save is in flight', () => {
+  it('disables the textarea while a save is in flight', () => {
     render();
-    edit('byok_private_providers', deletedId);
+    edit(deletedId);
     mockIsPending = true;
     render();
 
-    expect(
-      container.querySelector<HTMLTextAreaElement>('#organization-feature-byok_private_providers')
-        ?.disabled
-    ).toBe(true);
+    expect(policyInput().disabled).toBe(true);
   });
 
   it('previews unsaved textarea edits with trimmed, lowercase and deduplicated query input', () => {
     render();
     mockPreviewQuery.data = [{ id: deletedId, name: 'New organization', isDeleted: false }];
-    edit('byok_private_providers', ` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
-    edit('org_permission_policy', deletedId);
+    edit(` ${deletedId.toUpperCase()} \n\n${deletedId}\n `);
 
     const input = {
-      byok_private_providers: [deletedId],
       org_permission_policy: [deletedId],
     };
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(input, {
@@ -253,10 +234,8 @@ describe('OrganizationFeaturesContent', () => {
     expect(container.textContent).toContain('Unsaved changes');
     expect(container.textContent).not.toContain('Stored configuration');
     expect(container.textContent).not.toContain('Active organization');
-    expect(
-      Array.from(container.querySelectorAll('section a')).map(link => link.textContent)
-    ).toEqual(['New organization', 'New organization']);
-    expect(container.querySelectorAll('section li')).toHaveLength(2);
+    expect(container.querySelector('section a')?.textContent).toBe('New organization');
+    expect(container.querySelectorAll('section li')).toHaveLength(1);
     expect(button('Save').disabled).toBe(false);
     expect(mockMutate).not.toHaveBeenCalled();
     act(() => button('Save').click());
@@ -279,11 +258,11 @@ describe('OrganizationFeaturesContent', () => {
     act(() => button('Try again').click());
     expect(mockRefetchPreview).toHaveBeenCalledTimes(1);
     expect(mockRefetchConfig).not.toHaveBeenCalled();
-    edit('org_permission_policy', deletedId);
+    edit(deletedId);
     expect(button('Save').disabled).toBe(false);
 
     Object.assign(mockPreviewQuery, {
-      data: [{ id: activeId, name: 'Recovered organization', isDeleted: false }],
+      data: [{ id: deletedId, name: 'Recovered organization', isDeleted: false }],
       error: null,
     });
     render();
@@ -315,15 +294,13 @@ describe('OrganizationFeaturesContent', () => {
     mockConfigQuery.data = emptyFeatures;
     Object.assign(mockPreviewQuery, { data: undefined, isPending: true });
     render();
-    edit('byok_private_providers', ' \n\t\n ');
+    edit(' \n\t\n ');
 
     expect(mockPreviewOptions.mock.calls.every(([, options]) => !options.enabled)).toBe(true);
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(emptyFeatures, {
       enabled: false,
     });
-    expect(Array.from(container.querySelectorAll('section p')).map(p => p.textContent)).toEqual(
-      Array.from({ length: 2 }, () => 'No organizations enabled.')
-    );
+    expect(container.querySelector('section p')?.textContent).toBe('No organizations enabled.');
     expect(container.querySelector('[role="status"]')).toBeNull();
     expect(container.querySelector('section li')).toBeNull();
   });
@@ -334,7 +311,7 @@ describe('OrganizationFeaturesContent', () => {
   ])('disables preview lookup for %s and removes stale names', (_label, value) => {
     render();
     mockPreviewOptions.mockClear();
-    edit('byok_private_providers', value);
+    edit(value);
 
     expect(mockPreviewOptions).toHaveBeenLastCalledWith(emptyFeatures, {
       enabled: false,

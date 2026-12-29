@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, test } from '@jest/globals';
 import { setImmediate } from 'node:timers/promises';
 import { and, eq } from 'drizzle-orm';
 import type * as privateProviderUpstream from '@/lib/byok/private-provider-upstream';
@@ -9,7 +9,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { ai_gateway_config, byok_api_keys, organization_audit_logs } from '@kilocode/db/schema';
+import { byok_api_keys, organization_audit_logs } from '@kilocode/db/schema';
 import type { Organization, User } from '@kilocode/db/schema';
 import type {
   BYOKApiKeyEnvelope,
@@ -180,14 +180,6 @@ const OLD_SHAPE_DEFINITION = {
 
 const PRIVATE_PROVIDER_API_KEY = 'private-provider-secret';
 
-async function enableByokPrivateProviders(organizationIds: string[]) {
-  const config = { organization_features: { byok_private_providers: organizationIds } };
-  await db
-    .insert(ai_gateway_config)
-    .values({ config })
-    .onConflictDoUpdate({ target: ai_gateway_config.id, set: { config } });
-}
-
 const API_KEY_CREDENTIALS: ByokPrivateProviderCredentials = {
   type: 'api_key',
   api_key: PRIVATE_PROVIDER_API_KEY,
@@ -270,8 +262,6 @@ describe('BYOK private providers', () => {
     await addUserToOrganization(organization.id, member.id, 'member');
   });
 
-  beforeEach(() => enableByokPrivateProviders([organization.id, otherOrganization.id]));
-
   afterEach(async () => {
     restoreFetch?.();
     restoreFetch = undefined;
@@ -280,11 +270,6 @@ describe('BYOK private providers', () => {
     setNodeEnv(originalNodeEnv);
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, organization.id));
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, otherOrganization.id));
-  });
-
-  afterAll(async () => {
-    setNodeEnv(originalNodeEnv);
-    await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
   });
 
   async function createPrivateProvider(
@@ -304,70 +289,27 @@ describe('BYOK private providers', () => {
     return row;
   }
 
-  describe('feature toggle', () => {
-    const UNAVAILABLE = 'BYOK private providers are not available yet.';
+  test('lists, disables, tests and deletes a private provider', async () => {
+    const created = await createPrivateProvider();
+    const upstream = mockUpstream(() => Response.json({ choices: [] }));
+    restoreFetch = upstream.restore;
+    const caller = await createCallerForUser(owner.id);
 
-    test('reports whether the organization has the feature', async () => {
-      const caller = await createCallerForUser(owner.id);
-      await expect(
-        caller.byok.privateProvidersEnabled({ organizationId: organization.id })
-      ).resolves.toBe(true);
-
-      await enableByokPrivateProviders([otherOrganization.id]);
-      await expect(
-        caller.byok.privateProvidersEnabled({ organizationId: organization.id })
-      ).resolves.toBe(false);
-      await expect(caller.byok.privateProvidersEnabled({})).resolves.toBe(false);
-    });
-
-    test('rejects creating, updating and importing models without the feature', async () => {
-      const created = await createPrivateProvider();
-      await enableByokPrivateProviders([otherOrganization.id]);
-      const caller = await createCallerForUser(owner.id);
-
-      await expect(createPrivateProvider()).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: UNAVAILABLE,
-      });
-      await expect(
-        caller.byok.updatePrivateProvider({
-          organizationId: organization.id,
-          id: created.id,
-          definition: DEFINITION,
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
-      await expect(
-        caller.byok.listModelsFromPrivateProvider({
-          organizationId: organization.id,
-          connection: connectionAt(DEFINITION.base_url),
-          credentials: API_KEY_CREDENTIALS,
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
-    });
-
-    test('keeps existing private providers listed, switchable, testable and deletable without the feature', async () => {
-      const created = await createPrivateProvider();
-      await enableByokPrivateProviders([]);
-      const upstream = mockUpstream(() => Response.json({ choices: [] }));
-      restoreFetch = upstream.restore;
-      const caller = await createCallerForUser(owner.id);
-
-      const keys = await caller.byok.list({ organizationId: organization.id });
-      expect(keys.map(key => key.id)).toContain(created.id);
-      await expect(
-        caller.byok.setEnabled({
-          organizationId: organization.id,
-          id: created.id,
-          is_enabled: false,
-        })
-      ).resolves.toMatchObject({ is_enabled: false });
-      await expect(
-        caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
-      ).resolves.toMatchObject({ outcome: 'ok' });
-      await expect(
-        caller.byok.delete({ organizationId: organization.id, id: created.id })
-      ).resolves.toEqual({ success: true });
-    });
+    const keys = await caller.byok.list({ organizationId: organization.id });
+    expect(keys.map(key => key.id)).toContain(created.id);
+    await expect(
+      caller.byok.setEnabled({
+        organizationId: organization.id,
+        id: created.id,
+        is_enabled: false,
+      })
+    ).resolves.toMatchObject({ is_enabled: false });
+    await expect(
+      caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+    ).resolves.toMatchObject({ outcome: 'ok' });
+    await expect(
+      caller.byok.delete({ organizationId: organization.id, id: created.id })
+    ).resolves.toEqual({ success: true });
   });
 
   describe('createPrivateProvider', () => {
@@ -1011,8 +953,6 @@ describe('BYOK private providers', () => {
   });
 
   describe('models.dev import', () => {
-    const UNAVAILABLE = 'BYOK private providers are not available yet.';
-
     test('lists the models.dev providers with importable models', async () => {
       const caller = await createCallerForUser(owner.id);
 
@@ -1084,21 +1024,6 @@ describe('BYOK private providers', () => {
           })
         ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
       }
-    });
-
-    test('rejects both procedures without the feature', async () => {
-      await enableByokPrivateProviders([otherOrganization.id]);
-      const caller = await createCallerForUser(owner.id);
-
-      await expect(
-        caller.byok.listModelsDevProvidersForPrivateProvider({ organizationId: organization.id })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
-      await expect(
-        caller.byok.proposePrivateProviderFromModelsDev({
-          organizationId: organization.id,
-          modelsDevProviderId: 'anthropic',
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
     });
   });
 

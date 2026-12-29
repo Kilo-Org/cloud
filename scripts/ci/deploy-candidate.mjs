@@ -489,15 +489,7 @@ async function discoverRuns(get, workflow, positions, bound) {
   return groups;
 }
 
-async function zeroCheckRunIds(post, groups, chain, bound) {
-  const candidates = [];
-  for (let i = 0; i <= bound; i++) {
-    const group = groups.get(chain[i]) ?? [];
-    if (group.some(run => BLOCKING_CONCLUSIONS.has(run.conclusion))) break;
-    for (const run of group) {
-      if (run.conclusion === 'cancelled' && run.run_attempt === 1) candidates.push(run);
-    }
-  }
+async function zeroCheckRunIds(post, candidates) {
   const zero = new Set();
   for (let offset = 0; offset < candidates.length; offset += 100) {
     const sample = candidates.slice(offset, offset + 100);
@@ -657,7 +649,6 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
   const wanted = requested.length ? Math.min(...requested) : Number.POSITIVE_INFINITY;
   const bound = Math.min(wanted, MAX_POSITIONS - 1, chain.length - 1);
   const groups = await discoverRuns(get, workflow, positions, bound);
-  const zeroChecks = await zeroCheckRunIds(post, groups, chain, bound);
   const runs = [];
   const groupedWindow = new Map();
   let decision;
@@ -671,6 +662,10 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
       runs.push(red);
       decision = { ...held('newer-or-equal-main-run-is-red'), sha: head, runId: red.id };
     } else {
+      const cancelled = group.filter(
+        run => run.conclusion === 'cancelled' && run.run_attempt === 1
+      );
+      const zeroChecks = cancelled.length ? await zeroCheckRunIds(post, cancelled) : new Set();
       for (const run of group) await hydrateRun(get, run, candidate, zeroChecks);
       runs.push(...group);
       decision = decidePosition(group, candidate);
@@ -688,12 +683,14 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
     pages.push(windowShas.slice(offset, offset + GRAPHQL_PAGE_SIZE));
   }
   for (let offset = 0; offset < pages.length; offset += GRAPHQL_CONCURRENCY) {
-    await Promise.all(
+    const settled = await Promise.allSettled(
       pages.slice(offset, offset + GRAPHQL_CONCURRENCY).map(async page => {
         const data = await post(closingQuery(page), {});
         await comparePage(post, data, page, chain[0], workflow, groupedWindow);
       })
     );
+    const failed = settled.find(result => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
   const tipData = await post(TIP_QUERY, {});
   const tip = tipData?.repository?.ref?.target?.oid;

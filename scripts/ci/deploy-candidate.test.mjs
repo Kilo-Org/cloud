@@ -458,6 +458,10 @@ function adapter(rows, respond, options = {}) {
     await Promise.resolve();
     try {
       const body = JSON.parse(init.body);
+      if (body.query.includes('checkSuites')) {
+        assert.match(body.query, /pageInfo\{hasNextPage endCursor\}/);
+        assert.ok(body.query.includes('totalCount'));
+      }
       options.beforeGraphql?.(body);
       if (options.graphqlStatus)
         return fakeResponse({ message: 'bad gateway' }, options.graphqlStatus);
@@ -1858,6 +1862,312 @@ test('the reader still rejects a moved tip during suite follow-up', async () => 
     }
   );
   await assert.rejects(api.collect({ sha: C }), /main-tip-changed/);
+});
+
+test('zero-check queries only cover positions the hydration loop inspects', async () => {
+  const green = run(D, 'success');
+  const staleCancelled = run(C, 'cancelled', { jobs: [] });
+  delete staleCancelled.node_id;
+  const api = adapter([green, staleCancelled], path => {
+    assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+    return { total_count: 2, jobs: green.jobs };
+  });
+  const evidence = await api.collect();
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, D);
+  assert.equal(evidence.counts.graphqlRequests, 2);
+});
+
+test('a rejected closing page waits for its sibling before the window restarts', async () => {
+  const chain = deepChain(61);
+  const rows = chain.map((sha, i) =>
+    i === 60 ? run(sha, 'success') : run(sha, null, { status: 'queued' })
+  );
+  const green = rows.at(-1);
+  let pageBPending = 0;
+  let restartedWhilePending = false;
+  const pendingReleases = [];
+  const fetchFn = async url => {
+    const u = new URL(url);
+    if (u.pathname === '/graphql') throw new Error('graphql handled below');
+    if (u.pathname.endsWith('/actions/workflows/ci.yml')) return fakeResponse(WORKFLOW);
+    if (u.pathname.endsWith(`/actions/workflows/${WORKFLOW.id}/runs`)) {
+      if (pageBPending > 0) restartedWhilePending = true;
+      return fakeResponse({ total_count: rows.length, workflow_runs: structuredClone(rows) });
+    }
+    if (u.pathname.endsWith(`/runs/${green.id}/attempts/1/jobs`))
+      return fakeResponse({ total_count: 2, jobs: structuredClone(green.jobs) });
+    throw new Error('unexpected url ' + url);
+  };
+  const realFetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname !== '/graphql') return fetchFn(url, init);
+    const body = JSON.parse(init.body);
+    const query = body.query;
+    if (query.includes('checkSuites')) assert.match(query, /pageInfo\{hasNextPage endCursor\}/);
+    const repository = { ref: { target: { oid: chain[0] } } };
+    if (query.includes('$cursor')) {
+      repository.c0 = {
+        oid: chain[55],
+        checkSuites: {
+          nodes: [noiseSuite(chain[55], 100)],
+          totalCount: 101,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      };
+      return fakeResponse({ data: { repository, rateLimit: { cost: 1 } } });
+    }
+    const oids = [...query.matchAll(/object\(oid:"([0-9a-f]{40})"\)/g)].map(m => m[1]);
+    if (oids.includes(chain[50])) {
+      pageBPending++;
+      await new Promise(resolve => pendingReleases.push(resolve));
+      pageBPending--;
+    }
+    for (const [index, oid] of oids.entries()) {
+      let nodes = rows.filter(row => row.head_sha === oid).map(suiteForRow);
+      if (oid === chain[0])
+        nodes = nodes.map(node => ({ ...node, status: 'COMPLETED', conclusion: 'FAILURE' }));
+      let totalCount = nodes.length;
+      let pageInfo = { hasNextPage: false, endCursor: null };
+      if (oid === chain[55]) {
+        nodes = [...nodes, ...Array.from({ length: 99 }, (_, k) => noiseSuite(oid, k))];
+        totalCount = 101;
+        pageInfo = { hasNextPage: true, endCursor: 'cursor:100' };
+      }
+      repository['c' + index] = { oid, checkSuites: { nodes, totalCount, pageInfo } };
+    }
+    return fakeResponse({ data: { repository, rateLimit: { cost: 1 } } });
+  };
+  let settled = false;
+  let outcome;
+  const promise = collectEvidence({
+    fetchFn: realFetch,
+    token: 't',
+    repository: 'Kilo-Org/cloud',
+    firstParentChain: chain,
+    sha: chain[60],
+  }).then(
+    () => {
+      settled = true;
+    },
+    error => {
+      settled = true;
+      outcome = error;
+    }
+  );
+  for (let i = 0; i < 200 && !settled; i++) {
+    await Promise.resolve();
+    await Promise.resolve();
+    for (const release of pendingReleases.splice(0)) release();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  await promise;
+  assert.equal(settled, true);
+  assert.equal(restartedWhilePending, false);
+  assert.match(outcome.message, /run-window-changed/);
+});
+
+test('seeded static worlds agree with the pure decision oracle', async () => {
+  let seed = 12345;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  const pick = values => values[Math.floor(rnd() * values.length)];
+  const chainOf = n => Array.from({ length: n }, (_, i) => (i + 1).toString(16).padStart(40, '0'));
+  const DONE = ['red', 'green', 'plain', 'czero', 'cun', 'cstart', 'skip'];
+  const ALL = [...DONE, 'queued', 'running'];
+  let rid = 1;
+  let jid = 1;
+  const wf42 = { id: 42, node_id: 'WF', path: CANONICAL_WORKFLOW_PATH };
+  const attempt = (id, sha, n, kind) => {
+    const [status, conclusion] = {
+      queued: ['queued', null],
+      running: ['in_progress', null],
+      red: ['completed', 'failure'],
+      green: ['completed', 'success'],
+      plain: ['completed', 'success'],
+      czero: ['completed', 'cancelled'],
+      cun: ['completed', 'cancelled'],
+      cstart: ['completed', 'cancelled'],
+      skip: ['completed', 'skipped'],
+    }[kind];
+    const job = (name, concl, marker, runner) => ({
+      id: jid++,
+      run_id: id,
+      run_attempt: n,
+      head_sha: sha,
+      name,
+      status: 'completed',
+      conclusion: concl,
+      runner_id: runner,
+      steps: marker
+        ? [
+            {
+              name: ENFORCING_MARKER_STEP,
+              status: 'completed',
+              conclusion: 'success',
+              started_at: null,
+            },
+          ]
+        : [],
+    });
+    const jobs =
+      kind === 'green'
+        ? [job('full-tests', 'success', 1, 1), job('deploy-gate', 'success', 1, 1)]
+        : kind === 'plain'
+          ? [job('full-tests', 'success', 0, 1)]
+          : kind === 'cun'
+            ? [job('x', 'cancelled', 0, 0)]
+            : kind === 'cstart'
+              ? [job('x', 'cancelled', 0, 7)]
+              : [];
+    return {
+      id,
+      node_id: 'RN' + id,
+      check_suite_node_id: 'CS' + id,
+      workflow_id: 42,
+      path: CANONICAL_WORKFLOW_PATH,
+      event: 'push',
+      head_branch: 'main',
+      repository: { full_name: 'Kilo-Org/cloud' },
+      head_repository: { full_name: 'Kilo-Org/cloud' },
+      head_sha: sha,
+      run_attempt: n,
+      status,
+      conclusion,
+      jobs,
+    };
+  };
+  const mk = (sha, kinds) => {
+    const id = rid++;
+    let prev;
+    for (const [index, kind] of kinds.entries()) {
+      const row = attempt(id, sha, index + 1, kind);
+      row.previous = prev;
+      prev = row;
+    }
+    return prev;
+  };
+  const withPrevious = row => {
+    const { previous, ...rest } = structuredClone(row);
+    if (previous) rest.previous = withPrevious(previous);
+    return rest;
+  };
+  const transport = (runs, chain) => {
+    const ok = body => ({ status: 200, json: async () => structuredClone(body) });
+    const publish = ({ previous: _previous, jobs: _jobs, ...row }) => row;
+    return async (url, init) => {
+      const u = new URL(url);
+      if (u.pathname === '/graphql') {
+        const { query, variables } = JSON.parse(init.body);
+        if (query.includes('checkRuns'))
+          return ok({
+            data: {
+              rateLimit: { cost: 1 },
+              nodes: variables.ids.map(id => {
+                const found = runs.find(row => row.check_suite_node_id === id);
+                return {
+                  id,
+                  commit: { oid: found.head_sha },
+                  workflowRun: { id: found.node_id, runAttempt: found.run_attempt },
+                  checkRuns: { totalCount: found.jobs.length },
+                };
+              }),
+            },
+          });
+        const repository = { ref: { target: { oid: chain[0] } } };
+        for (const match of query.matchAll(/object\(oid:"(\w+)"/g)) {
+          const oid = match[1];
+          const nodes = runs
+            .filter(row => row.head_sha === oid)
+            .map(row => ({
+              id: row.check_suite_node_id,
+              branch: { name: 'main' },
+              status: row.status.toUpperCase(),
+              conclusion: row.conclusion?.toUpperCase() ?? null,
+              workflowRun: {
+                id: row.node_id,
+                event: 'push',
+                runAttempt: row.run_attempt,
+                workflow: { id: 'WF' },
+              },
+            }));
+          repository['c' + (Object.keys(repository).length - 1)] = {
+            oid,
+            checkSuites: {
+              nodes,
+              totalCount: nodes.length,
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          };
+        }
+        return ok({ data: { rateLimit: { cost: 1 }, repository } });
+      }
+      if (u.pathname.endsWith('/ci.yml')) return ok(wf42);
+      const page = Number(u.searchParams.get('page') ?? 1);
+      const perPage = Number(u.searchParams.get('per_page') ?? 100);
+      if (u.pathname.endsWith('/42/runs')) {
+        const head = u.searchParams.get('head_sha');
+        const rows = head ? runs.filter(row => row.head_sha === head) : runs;
+        return ok({
+          total_count: rows.length,
+          workflow_runs: rows.slice((page - 1) * perPage, page * perPage).map(publish),
+        });
+      }
+      const match = u.pathname.match(/runs\/(\d+)\/attempts\/(\d+)(\/jobs)?$/);
+      let row = runs.find(candidate => candidate.id === Number(match[1]));
+      while (row && row.run_attempt !== Number(match[2])) row = row.previous;
+      if (match[3])
+        return ok({
+          total_count: row.jobs.length,
+          jobs: row.jobs.slice((page - 1) * perPage, page * perPage).map(job => ({
+            ...job,
+            run_attempt: row.run_attempt,
+          })),
+        });
+      return ok(publish(row));
+    };
+  };
+  const key = decision =>
+    decision.kind +
+    ':' +
+    (decision.sha ?? '') +
+    (decision.kind === 'held' ? decision.reason : '') +
+    (decision.kind === 'admitted' ? decision.runId + '/' + decision.runAttempt : '');
+  for (let i = 0; i < 300; i++) {
+    const chain = chainOf(1 + Math.floor(rnd() * 8));
+    const runs = [];
+    for (const sha of chain) {
+      const count = pick([0, 1, 1, 1, 1, 2]);
+      for (let k = 0; k < count; k++) {
+        const kinds = [];
+        if (rnd() < 0.25) kinds.push(pick(DONE));
+        kinds.push(rnd() < 0.35 ? pick(['queued', 'running', 'plain', 'czero']) : pick(ALL));
+        runs.push(mk(sha, kinds));
+      }
+    }
+    const sha = rnd() < 0.5 ? pick(chain) : null;
+    const evidence = {
+      workflow: wf42,
+      firstParentChain: chain,
+      runsComplete: true,
+      runs: runs.map(withPrevious),
+    };
+    const oracle = sha
+      ? decideAdmission({ mode: 'enforce', sha, evidence })
+      : decideLatestAdmitted({ mode: 'enforce', evidence });
+    const collected = await collectEvidence({
+      fetchFn: transport(runs, chain),
+      token: 't',
+      repository: 'Kilo-Org/cloud',
+      firstParentChain: chain,
+      sha,
+    });
+    const decision = sha
+      ? decideAdmission({ mode: 'enforce', sha, evidence: collected })
+      : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
+    assert.equal(key(decision), key(oracle), `case ${i} sha=${sha}`);
+  }
 });
 
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {

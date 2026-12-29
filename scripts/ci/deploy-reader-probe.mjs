@@ -131,8 +131,8 @@ export function client(
   return {
     deadline,
     rest: (path, label, signal) => request(repo + path, label, undefined, undefined, signal),
-    graph: (query, variables, record) =>
-      request(api + '/graphql', 'graphql', { query, variables }, record),
+    graph: (query, variables, record, signal) =>
+      request(api + '/graphql', 'graphql', { query, variables }, record, signal),
   };
 }
 
@@ -176,10 +176,10 @@ export function projectRequests(rows, back) {
 export function readerFailureReason(error, failure) {
   if (failure) return failure;
   const message = error instanceof Error ? error.message : '';
-  return /^[a-z0-9-]+$/.test(message) ? message : 'reader-failed';
+  return /^[A-Za-z0-9_-]+$/.test(message) ? message : 'reader-failed';
 }
 
-async function integrated(http, rows, back, chain, ordinary, exact) {
+export async function integrated(http, rows, back, chain, ordinary, exact, firstParentChain) {
   const row = {
     back,
     mode: exact ? 'exact' : 'latest',
@@ -200,6 +200,7 @@ async function integrated(http, rows, back, chain, ordinary, exact) {
       token: process.env.GITHUB_TOKEN,
       repository: CANONICAL_REPOSITORY,
       deadline: start + 45_000,
+      ...(firstParentChain ? { firstParentChain } : {}),
       ...(exact ? { sha: chain[back] } : { baselineSha: chain[back] }),
       fetchFn: async (url, options) => {
         try {
@@ -208,7 +209,7 @@ async function integrated(http, rows, back, chain, ordinary, exact) {
             row.byEndpoint.graphql = (row.byEndpoint.graphql ?? 0) + 1;
             const body = JSON.parse(options.body);
             const record = {};
-            const data = await http.graph(body.query, body.variables, record);
+            const data = await http.graph(body.query, body.variables, record, options.signal);
             row.graphqlPoints += record.cost ?? 0;
             return { status: 200, json: async () => ({ data }) };
           }
@@ -240,7 +241,9 @@ async function integrated(http, rows, back, chain, ordinary, exact) {
     if (decision.kind === 'admitted')
       row.admittedDistance = evidence.firstParentChain.indexOf(decision.sha);
     else row.reason = decision.reason;
-    Object.assign(row, walkExtent(back, evidence.firstParentChain, chain[back], decision));
+    const extentDecision =
+      decision.reason === 'main-run-pending' ? { ...decision, sha: chain[back] } : decision;
+    Object.assign(row, walkExtent(back, evidence.firstParentChain, chain[back], extentDecision));
     const distance = evidence.firstParentChain.findIndex(sha => ordinary.has(sha));
     if (distance >= 0) row.ordinarySuccessDistance = distance;
   } catch (error) {
@@ -341,7 +344,7 @@ export function closingQuery(shas) {
     ref(qualifiedName:"refs/heads/main"){target{oid}}
     ${shas.map((sha, i) => `c${i}:object(oid:"${sha}"){... on Commit {...Evidence}}`).join('\n')}
   }} fragment Evidence on Commit {
-    oid checkSuites(first:100,filterBy:{appId:${githubActionsAppId}}){ totalCount pageInfo{hasNextPage} nodes{
+    oid checkSuites(first:100,filterBy:{appId:${githubActionsAppId}}){ totalCount pageInfo{hasNextPage endCursor} nodes{
       id branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
     }}
   }`;
@@ -507,14 +510,17 @@ export async function closure(http, shas, found, paged) {
       call.requests = 1;
       const post = async (text, variables) => {
         const record = {};
-        const follow = await http.graph(text, variables, record);
         call.requests++;
-        call.cost = (call.cost ?? 0) + (record.cost ?? 0);
-        const tipOid = follow?.repository?.ref?.target?.oid;
-        check(isSha(tipOid), 'inaccessible-main-ref');
-        call.tipMoved ||= tipOid !== shas[0];
-        row.tipMoved ||= call.tipMoved;
-        return follow;
+        try {
+          const follow = await http.graph(text, variables, record);
+          const tipOid = follow?.repository?.ref?.target?.oid;
+          check(isSha(tipOid), 'inaccessible-main-ref');
+          call.tipMoved ||= tipOid !== shas[0];
+          row.tipMoved ||= call.tipMoved;
+          return follow;
+        } finally {
+          call.cost = (call.cost ?? 0) + (record.cost ?? 0);
+        }
       };
       try {
         for (const [index, sha] of page.entries()) {
@@ -529,6 +535,7 @@ export async function closure(http, shas, found, paged) {
           }
         }
       } catch (error) {
+        if (error instanceof ProbeError) throw error;
         throw new ProbeError(readerFailureReason(error));
       }
       const counts = compare(data, page, found.workflow, found.runs, false);

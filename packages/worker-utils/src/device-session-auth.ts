@@ -62,6 +62,26 @@ export async function findActiveDeviceSession(
   return isActiveDeviceSession(db, deviceSessionId, userId);
 }
 
+const MAX_ERROR_ATTRIBUTION_LENGTH = 64;
+
+function boundedToken(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed.slice(0, MAX_ERROR_ATTRIBUTION_LENGTH);
+}
+
+function errorAttribution(error: unknown): { errorClass: string; errorCode?: string } {
+  const record =
+    typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : undefined;
+  const errorClass =
+    boundedToken(error instanceof Error ? error.name : undefined) ??
+    boundedToken(record?.constructor?.name) ??
+    typeof error;
+  const errorCode = boundedToken(record?.code);
+  return errorCode === undefined ? { errorClass } : { errorClass, errorCode };
+}
+
 export function createDeviceSocketAdmission(receiver: 'event-service' | 'session-ingest') {
   const pending = new Set<{ deviceSessionId: string; closed: boolean }>();
 
@@ -78,12 +98,13 @@ export function createDeviceSocketAdmission(receiver: 'event-service' | 'session
         let active: boolean;
         try {
           active = await check();
-        } catch {
+        } catch (error) {
           console.error(
             JSON.stringify({
               event: 'device_session_check_failed',
               receiver,
               stage: 'socket_admission',
+              ...errorAttribution(error),
             })
           );
           return new Response('Service temporarily unavailable', { status: 503 });

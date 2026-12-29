@@ -161,7 +161,11 @@ export type CreditTransactionsPage = {
   entries: OrganizationCreditTransaction[];
   nextCursor: string | null;
   hasMore: boolean;
-  summary: CreditSummary;
+  summary?: CreditSummary;
+};
+
+export type CreditTransactionsPageOptions = {
+  includeSummary?: boolean;
 };
 
 /**
@@ -237,8 +241,10 @@ export function isValidCreditTransactionsCursor(cursor: string): boolean {
 
 export async function getCreditTransactionsForOrganizationPage(
   organizationId: Organization['id'],
-  cursor?: string | null
+  cursor?: string | null,
+  options: CreditTransactionsPageOptions = {}
 ): Promise<CreditTransactionsPage> {
+  const includeSummary = options.includeSummary !== false;
   // A malformed cursor reads as "start from the top" rather than throwing: the
   // value is opaque to the client and a stale one must not break the screen.
   const decoded = cursor ? decodeLedgerCursor(cursor) : null;
@@ -290,7 +296,7 @@ export async function getCreditTransactionsForOrganizationPage(
       )
       .orderBy(desc(credit_transactions.created_at), desc(credit_transactions.id))
       .limit(CREDIT_TRANSACTIONS_PAGE_SIZE + 1),
-    getCreditTransactionsSummaryForOrganization(organizationId),
+    includeSummary ? getCreditTransactionsSummaryForOrganization(organizationId) : undefined,
   ]);
 
   const hasMore = transactions.length > CREDIT_TRANSACTIONS_PAGE_SIZE;
@@ -309,7 +315,7 @@ export async function getCreditTransactionsForOrganizationPage(
     })),
     nextCursor: hasMore && lastEntry ? encodeLedgerCursor(lastEntry) : null,
     hasMore,
-    summary,
+    ...(includeSummary && summary ? { summary } : {}),
   };
 }
 

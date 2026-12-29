@@ -1,3 +1,4 @@
+import { egressModeSchema } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 
 export const ENVIRONMENT_SETUP_RUN_STATUSES = [
@@ -131,7 +132,7 @@ export function isStaleDraftSetupRunStatus(status: EnvironmentSetupRunStatus): b
 
 const targetSettingsSchema = z.object({
   sandboxAllocation: z.string().nullable(),
-  egressMode: z.enum(['unrestricted', 'allowlist']).nullable(),
+  egressMode: egressModeSchema.nullable(),
   egressAllowlist: z.array(z.string()).nullable(),
   egressRequiredHosts: z.array(z.string()).nullable(),
 });
@@ -183,7 +184,7 @@ const verificationSchema = z.object({
   preparation: z.enum(['completed', 'failed', 'running', 'missing']),
   preparationError: z.string().nullable(),
   setupDurationMs: z.number().nullable(),
-  egressMode: z.enum(['unrestricted', 'allowlist']).nullable(),
+  egressMode: egressModeSchema.nullable(),
   sandboxAllocation: z.string().nullable().optional(),
   egressAllowlist: z.array(z.string()).nullable().optional(),
   checks: z.array(checkSchema),

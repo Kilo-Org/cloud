@@ -16,7 +16,7 @@ import {
 } from './__tests__/migration-test-helpers';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0614_impact_advocate_registration_attempts_claim_index';
+const MIGRATION_TAG = '0620_impact_advocate_registration_attempts_claim_index';
 const INDEX_NAME = 'IDX_impact_advocate_registration_attempts_claim_created_id';
 const TABLE_NAME = 'impact_advocate_registration_attempts';
 const PREDICATE_SQL = `"impact_advocate_registration_attempts"."delivery_state" IN ('queued', 'sending', 'failed')`;
@@ -105,7 +105,7 @@ describe('impact_advocate_registration_attempts claim index', () => {
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(614);
+    expect(entry.idx).toBe(620);
     expect(entry.when).toBeGreaterThan(1798466464954);
 
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);

@@ -11945,6 +11945,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 140
+        },
+        "waitForContentMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8000
         }
       },
       "required": [
@@ -11956,9 +11961,10 @@
       "getsessionmessagespage",
       "session_id",
       "limit",
-      "cursor"
+      "cursor",
+      "waitforcontentms"
     ],
-    "searchBlob": "cliSessionsV2.getSessionMessagesPage Fetch a paginated page of a session's message history for incremental loading, including an event watermark when starting a fresh read. clisessionsv2 getsessionmessagespage session_id limit cursor session_id limit cursor"
+    "searchBlob": "cliSessionsV2.getSessionMessagesPage Fetch a paginated page of a session's message history for incremental loading, including an event watermark when starting a fresh read. clisessionsv2 getsessionmessagespage session_id limit cursor waitforcontentms session_id limit cursor waitForContentMs"
   },
   "cliSessionsV2.getSharedSession": {
     "path": "cliSessionsV2.getSharedSession",

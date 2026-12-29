@@ -369,7 +369,9 @@
       "linkAnother": "So olùpèsè mìíràn pọ̀",
       "linkAnotherSubtitle": "Ó ń ṣí ojú-ìwé àwọn àkọọ́lẹ̀ tí a sopọ̀ lórí kilo.ai",
       "emptyTitle": "Kò sí ọ̀nà ìwọlé",
-      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀."
+      "emptyDescription": "So olùpèsè kan pọ̀ láti wọlé pẹ̀lú rẹ̀.",
+      "manageConnectedApps": "Ṣàkóso àwọn ohun èlò tí a sopọ̀",
+      "manageConnectedAppsSubtitle": "Ṣe àyẹ̀wò àwọn ohun èlò ẹlẹ́kẹta tí a sopọ̀ mọ́ àkọọ́lẹ̀ rẹ"
     },
     "providerKeys": {
       "title": "Àwọn kọ́kọ́rọ́ olùpèsè",
@@ -450,6 +452,18 @@
         "loadFailed": "A kò lè gbé ètò yìí wọlé.",
         "personalDescriptionEnabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) máa ń tẹ̀síwájú lórí àwọn olùpèsè ti Kilo fúnrarẹ̀, a sì máa ń gbà wọ́n lówó lórí kirẹ́dítì Kilo rẹ.",
         "personalDescriptionDisabled": "Àwọn ìbéèrè tí àwọn kọ́kọ́rọ́ BYOK rẹ, ìsopọ̀ ChatGPT tàbí ọ̀nà Claude kò lè ṣiṣẹ́ fún (a ti dín ìwọ̀n kù, ipín ti tán, tàbí wọ́n ń kùnà) yóò kùnà pẹ̀lú àṣìṣe dípò bẹ́ẹ̀. A kì í lo kirẹ́dítì Kilo rẹ fún wọn láé."
+      },
+      "catalogMode": {
+        "title": "Lo àwọn ID awoṣe kátálọ́gì Kilo",
+        "enableTitle": "Ṣé kí a lo àwọn ID awoṣe kátálọ́gì Kilo fún kọ́kọ́rọ́ {{provider}}?",
+        "enableMessage": "Kọ́kọ́rọ́ yóò máa ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo bíi moonshotai/kimi-k2.6, àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} yóò sì má ṣiṣẹ́ pẹ̀lú rẹ̀ mọ́. Àwọn awoṣe tí kò ní ID kátálọ́gì kò sí lárọ̀ọ́wọ́tó mọ́ nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "enableConfirm": "Lo àwọn ID awoṣe kátálọ́gì",
+        "disableTitle": "Ṣé kí a lo àwọn ID awoṣe olùpèsè fún kọ́kọ́rọ́ {{provider}}?",
+        "disableMessage": "Kọ́kọ́rọ́ yóò má ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo mọ́, yóò sì máa ṣiṣẹ́ fún àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} ní àyè rẹ̀.",
+        "disableOrgMessage": "Kọ́kọ́rọ́ yóò má ṣiṣẹ́ fún àwọn awoṣe kátálọ́gì Kilo mọ́, yóò sì máa ṣiṣẹ́ fún àwọn ID awoṣe tó bẹ̀rẹ̀ pẹ̀lú {{prefix}} ní àyè rẹ̀. Àwọn ìhámọ̀ràn awoṣe àti olùpèsè àjọ kò ní lò mọ́ fún àwọn ìbéèrè nípasẹ̀ kọ́kọ́rọ́ yìí.",
+        "disableConfirm": "Lo àwọn ID awoṣe olùpèsè",
+        "enabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe kátálọ́gì Kilo ní báyìí",
+        "disabled": "Kọ́kọ́rọ́ ń ṣiṣẹ́ fún àwọn ID awoṣe olùpèsè ní báyìí"
       }
     },
     "dataExport": {
@@ -2355,7 +2369,11 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Àwọn àwòṣe ọ̀fẹ́ wà",
+      "eligibilityLimitedDescription": "Ìdínlẹ́ rẹ jẹ́ {{balance}}. Cloud Agent nílò ó kéré tán {{minimum}} láti lo gbogbo àwọn àwòṣe; àwọn àwòṣe ọ̀fẹ́ àti BYOK máa wà ní àárín.",
+      "limitedAccessModelBlocked": "Àwòṣe tí a yàn nílò kirẹ́dítì. Yan àwòṣe ọ̀fẹ́ tàbí BYOK láti bẹ̀rẹ̀.",
+      "limitedAccessPinnedModelBlocked": "Agent yìí ń lo àwòṣe tí a ń sanwó fún. Yan àwòṣe ọ̀fẹ́ tàbí BYOK tàbí agent mìíràn láti bẹ̀rẹ̀."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",
@@ -2442,7 +2460,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
-      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}."
+      "updatedFileCount_other": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",
+      "subtask": "Ìpín iṣẹ́",
+      "subtaskPrompt": "Ọ̀rọ̀ ìtọ́ni: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ohun èlò {{label}}, {{status}}",
@@ -2586,7 +2606,9 @@
         "header": "Àkọlé",
         "question": "Ìbéèrè",
         "options": "Àwọn àṣàyàn"
-      }
+      },
+      "fileDiagnostics": "Ìwádìí fáìlì",
+      "diagnosticError": "Àṣìṣe"
     },
     "messageErrorBoundary": {
       "failedToRender": "A kò lè fi àkóónú hàn."
@@ -4974,7 +4996,10 @@
     },
     "topProjects": "Àwọn iṣẹ́ àkànṣe tó ga jù",
     "topUsers": "Àwọn olùlò tó ga jù",
-    "unattributed": "A kò fi mọ́"
+    "unattributed": "A kò fi mọ́",
+    "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
+    "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

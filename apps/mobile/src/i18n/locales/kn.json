@@ -370,7 +370,9 @@
       "linkAnother": "ಇನ್ನೊಂದು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ",
       "linkAnotherSubtitle": "kilo.ai ನಲ್ಲಿ ಸಂಪರ್ಕಿತ ಖಾತೆಗಳ ಪುಟವನ್ನು ತೆರೆಯುತ್ತದೆ",
       "emptyTitle": "ಸೈನ್ ಇನ್ ವಿಧಾನಗಳಿಲ್ಲ",
-      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ."
+      "emptyDescription": "ಸೈನ್ ಇನ್ ಮಾಡಲು ಪೂರೈಕೆದಾರರನ್ನು ಲಿಂಕ್ ಮಾಡಿ.",
+      "manageConnectedApps": "ಸಂಪರ್ಕಿತ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ನಿರ್ವಹಿಸಿ",
+      "manageConnectedAppsSubtitle": "ನಿಮ್ಮ ಖಾತೆಗೆ ಸಂಪರ್ಕಿಸಲಾದ ಮೂರನೇ ಪಕ್ಷದ ಅಪ್ಲಿಕೇಶನ್‌ಗಳನ್ನು ಪರಿಶೀಲಿಸಿ"
     },
     "providerKeys": {
       "title": "ಪೂರೈಕೆದಾರ ಕೀಗಳು",
@@ -451,6 +453,18 @@
         "loadFailed": "ಈ ಸೆಟ್ಟಿಂಗ್ ಲೋಡ್ ಆಗಲಿಲ್ಲ.",
         "personalDescriptionEnabled": "ನಿಮ್ಮ BYOK ಕೀಗಳು, ChatGPT ಸಂಪರ್ಕ ಅಥವಾ Claude ಲಿಂಕ್ ಸೇವೆ ಮಾಡಲಾಗದ ವಿನಂತಿಗಳು (ದರ ಮಿತಿಗೊಳಿಸಲಾಗಿದೆ, ಕೋಟಾ ಮುಗಿದಿದೆ, ಅಥವಾ ವಿಫಲವಾಗುತ್ತಿವೆ) Kilo ನ ಸ್ವಂತ ಪ್ರೊವೈಡರ್‌ಗಳಲ್ಲಿ ಮುಂದುವರಿಯುತ್ತವೆ ಮತ್ತು ನಿಮ್ಮ Kilo ಕ್ರೆಡಿಟ್‌ಗಳಿಗೆ ಶುಲ್ಕ ವಿಧಿಸಲಾಗುತ್ತದೆ.",
         "personalDescriptionDisabled": "ನಿಮ್ಮ BYOK ಕೀಗಳು, ChatGPT ಸಂಪರ್ಕ ಅಥವಾ Claude ಲಿಂಕ್ ಸೇವೆ ಮಾಡಲಾಗದ ವಿನಂತಿಗಳು (ದರ ಮಿತಿಗೊಳಿಸಲಾಗಿದೆ, ಕೋಟಾ ಮುಗಿದಿದೆ, ಅಥವಾ ವಿಫಲವಾಗುತ್ತಿವೆ) ಬದಲಿಗೆ ದೋಷದೊಂದಿಗೆ ವಿಫಲವಾಗುತ್ತವೆ. ಅವುಗಳಿಗೆ ನಿಮ್ಮ Kilo ಕ್ರೆಡಿಟ್‌ಗಳನ್ನು ಎಂದಿಗೂ ಬಳಸಲಾಗುವುದಿಲ್ಲ."
+      },
+      "catalogMode": {
+        "title": "Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸಿ",
+        "enableTitle": "{{provider}} ಕೀಗಾಗಿ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸುವುದೇ?",
+        "enableMessage": "ಈ ಕೀ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್‌ಗಳನ್ನು (ಉದಾ. moonshotai/kimi-k2.6) ಸೇವೆ ಮಾಡುತ್ತದೆ, ಮತ್ತು {{prefix}} ನಿಂದ ಪ್ರಾರಂಭವಾಗುವ ಮಾಡೆಲ್ IDಗಳು ಇದರೊಂದಿಗೆ ಕೆಲಸ ಮಾಡುವುದನ್ನು ನಿಲ್ಲಿಸುತ್ತವೆ. ಕ್ಯಾಟಲಾಗ್ ID ಇಲ್ಲದ ಮಾಡೆಲ್‌ಗಳು ಈ ಕೀ ಮೂಲಕ ಇನ್ನು ಲಭ್ಯವಿರುವುದಿಲ್ಲ.",
+        "enableConfirm": "ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸಿ",
+        "disableTitle": "{{provider}} ಕೀಗಾಗಿ ಪ್ರೊವೈಡರ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸುವುದೇ?",
+        "disableMessage": "ಈ ಕೀ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್‌ಗಳಿಗೆ ಸೇವೆ ನೀಡುವುದನ್ನು ನಿಲ್ಲಿಸಿ ಬದಲಿಗೆ {{prefix}} ನಿಂದ ಪ್ರಾರಂಭವಾಗುವ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ.",
+        "disableOrgMessage": "ಈ ಕೀ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್‌ಗಳಿಗೆ ಸೇವೆ ನೀಡುವುದನ್ನು ನಿಲ್ಲಿಸಿ ಬದಲಿಗೆ {{prefix}} ನಿಂದ ಪ್ರಾರಂಭವಾಗುವ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ. ಸಂಸ್ಥೆಯ ಮಾಡೆಲ್ ಮತ್ತು ಪ್ರೊವೈಡರ್ ನಿರ್ಬಂಧಗಳು ಈ ಕೀ ಮೂಲಕ ಬರುವ ವಿನಂತಿಗಳಿಗೆ ಇನ್ನು ಅನ್ವಯಿಸುವುದಿಲ್ಲ.",
+        "disableConfirm": "ಪ್ರೊವೈಡರ್ ಮಾಡೆಲ್ IDಗಳನ್ನು ಬಳಸಿ",
+        "enabled": "ಕೀ ಈಗ Kilo ಕ್ಯಾಟಲಾಗ್ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ",
+        "disabled": "ಕೀ ಈಗ ಪ್ರೊವೈಡರ್ ಮಾಡೆಲ್ IDಗಳಿಗೆ ಸೇವೆ ನೀಡುತ್ತದೆ"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "ಹಸ್ತಚಾಲಿತ ಅತಿಕ್ರಮಿಸುತ್ತದೆ",
       "openSettingsToReview": "ಪರಿಶೀಲಿಸಲು ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ",
       "profileSelection": "ಪ್ರೊಫೈಲ್ ಆಯ್ಕೆ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ಉಚಿತ ಮಾದರಿಗಳು ಲಭ್ಯವಿವೆ",
+      "eligibilityLimitedDescription": "ನಿಮ್ಮ ಬ್ಯಾಲೆನ್ಸ್ {{balance}}. ಎಲ್ಲಾ ಮಾದರಿಗಳನ್ನು ಬಳಸಲು Cloud Agent ಗೆ ಕನಿಷ್ಠ {{minimum}} ಅಗತ್ಯವಿದೆ; ಉಚಿತ ಮತ್ತು BYOK ಮಾದರಿಗಳು ಲಭ್ಯವಿರುತ್ತವೆ.",
+      "limitedAccessModelBlocked": "ಆಯ್ಕೆಮಾಡಿದ ಮಾದರಿಗೆ ಕ್ರೆಡಿಟ್‌ಗಳ ಅಗತ್ಯವಿದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಆಯ್ಕೆಮಾಡಿ.",
+      "limitedAccessPinnedModelBlocked": "ಈ ಏಜೆಂಟ್ ಪಾವತಿಸಿದ ಮಾದರಿಯನ್ನು ಬಳಸುತ್ತದೆ. ಪ್ರಾರಂಭಿಸಲು ಉಚಿತ ಅಥವಾ BYOK ಮಾದರಿಯನ್ನು ಅಥವಾ ಇನ್ನೊಂದು ಏಜೆಂಟ್ ಅನ್ನು ಆಯ್ಕೆಮಾಡಿ."
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ಫೈಲ್ ಅನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
       "updatedFileCount": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
-      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ."
+      "updatedFileCount_other": "{{displayCount}} ಫೈಲ್‌ಗಳನ್ನು ನವೀಕರಿಸಲಾಗಿದೆ.",
+      "subtask": "ಉಪಕಾರ್ಯ",
+      "subtaskPrompt": "ಪ್ರಾಂಪ್ಟ್: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ಸಾಧನ, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "ಶೀರ್ಷಿಕೆ",
         "question": "ಪ್ರಶ್ನೆ",
         "options": "ಆಯ್ಕೆಗಳು"
-      }
+      },
+      "fileDiagnostics": "ಫೈಲ್ ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್",
+      "diagnosticError": "ದೋಷ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ವಿಷಯವನ್ನು ಪ್ರದರ್ಶಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "ಪ್ರಮುಖ ಯೋಜನೆಗಳು",
     "topUsers": "ಪ್ರಮುಖ ಬಳಕೆದಾರರು",
-    "unattributed": "ನಿಯೋಜಿಸದ"
+    "unattributed": "ನಿಯೋಜಿಸದ",
+    "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
+    "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
+    "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

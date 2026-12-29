@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Plan creations or D1 settings. Step outputs: `plan_dir`,
+# Plan creations or settings. Step outputs: `plan_dir`,
 # `digest` of the list (empty when there is nothing to create) and `sha256` of the saved plan.
 # With APPROVED_DIGEST set, it stops unless the list is the approved one.
 set -euo pipefail
@@ -10,7 +10,7 @@ if [[ ${ACTION:-create} == settings ]]; then
   root=infra
   guard=--settings-only
   if [[ ${SETTINGS_ENABLED:-} != true ]]; then
-    echo '::error::D1 settings are off until the infrastructure owner approves using the creation token for changes.'
+    echo '::error::Cloudflare settings are off until the infrastructure owner approves using the creation token for changes.'
     exit 1
   fi
   if [[ ${GITHUB_RUN_ATTEMPT:-} != 1 ]]; then
@@ -30,7 +30,7 @@ if [[ ${ACTION:-create} == settings ]]; then
     if [[ $1 == check ]]; then exit 0; fi
     : "${PLAN_DIR:?}" "${PLAN_SHA256:?}"
     recover() {
-      echo '::error::Cancel waiting settings runs, then follow the recovery steps in infra/README.md, "Change D1 read replication".'
+      echo '::error::Cancel waiting settings runs, then follow the recovery steps in infra/README.md, "Change a Cloudflare setting".'
       exit 1
     }
     live() {
@@ -43,7 +43,7 @@ if [[ ${ACTION:-create} == settings ]]; then
     fi
     CLOUDFLARE_API_TOKEN=$token CLOUDFLARE_V5_RETRIES=0 TF_CLI_ARGS_apply=-lock-timeout=0s \
       node infra/scripts/plan-report.mjs apply --root "$root" --plan-dir "$PLAN_DIR" >/dev/null ||
-      { echo '::error::D1 apply not confirmed.'; recover; }
+      { echo '::error::Settings apply not confirmed.'; recover; }
     live after || recover
     TF_CLI_ARGS_plan=-refresh=false node infra/scripts/plan-report.mjs plan --root "$root" --plan-dir "$PLAN_DIR" >/dev/null ||
       { echo '::error::The verification plan is not clean.'; recover; }
@@ -74,7 +74,7 @@ if [ "${APPROVED_DIGEST-$digest}" != "$digest" ]; then
 fi
 if [ -z "$list" ]; then
   list='Nothing to create: the state records every request. Cloudflare was not checked.'
-  if [[ $guard == --settings-only ]]; then list='No D1 settings differ from state. Cloudflare was not checked.'; fi
+  if [[ $guard == --settings-only ]]; then list='No settings differ from state. Cloudflare was not checked.'; fi
 fi
 printf '### Self-serve requests\n\n    %s\n' "${list//$'\n'/$'\n'    }" | tee -a "$GITHUB_STEP_SUMMARY"
 if [[ $guard == --settings-only ]]; then sha256=$(<"$plan_dir/sha256")

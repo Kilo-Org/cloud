@@ -374,7 +374,9 @@
       "linkAnother": "ربط مزوّد آخر",
       "linkAnotherSubtitle": "يفتح صفحة الحسابات المتصلة على kilo.ai",
       "emptyTitle": "لا توجد طرق لتسجيل الدخول",
-      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه."
+      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه.",
+      "manageConnectedApps": "إدارة التطبيقات المرتبطة",
+      "manageConnectedAppsSubtitle": "راجع تطبيقات الطرف الثالث المرتبطة بحسابك"
     },
     "providerKeys": {
       "title": "مفاتيح المزوّدين",
@@ -455,6 +457,18 @@
         "loadFailed": "تعذّر تحميل هذا الإعداد.",
         "personalDescriptionEnabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تستمر عبر مزوّدي Kilo الخاصين وتُحتسب على رصيد Kilo الخاص بك.",
         "personalDescriptionDisabled": "الطلبات التي لا تستطيع مفاتيح BYOK الخاصة بك أو اتصال ChatGPT أو ربط Claude تلبيتها (بسبب تقييد المعدل، أو نفاد الحصة، أو الفشل) تفشل بخطأ بدلاً من ذلك. لا يُستخدم رصيد Kilo الخاص بك لها أبدًا."
+      },
+      "catalogMode": {
+        "title": "استخدام معرّفات نماذج كتالوج Kilo",
+        "enableTitle": "استخدام معرّفات نماذج كتالوج Kilo لمفتاح {{provider}}؟",
+        "enableMessage": "سيخدم المفتاح نماذج كتالوج Kilo مثل moonshotai/kimi-k2.6، وستتوقف معرّفات النماذج التي تبدأ بـ {{prefix}} عن العمل معه. النماذج التي ليس لها معرّف كتالوج لم تعد متاحة عبر هذا المفتاح.",
+        "enableConfirm": "استخدام معرّفات نماذج الكتالوج",
+        "disableTitle": "استخدام معرّفات نماذج المزوّد لمفتاح {{provider}}؟",
+        "disableMessage": "سيتوقف المفتاح عن خدمة نماذج كتالوج Kilo وسيخدم بدلاً من ذلك معرّفات النماذج التي تبدأ بـ {{prefix}}.",
+        "disableOrgMessage": "سيتوقف المفتاح عن خدمة نماذج كتالوج Kilo وسيخدم بدلاً من ذلك معرّفات النماذج التي تبدأ بـ {{prefix}}. لم تعد قيود نماذج المؤسسة والمزوّد تنطبق على الطلبات عبر هذا المفتاح.",
+        "disableConfirm": "استخدام معرّفات نماذج المزوّد",
+        "enabled": "يخدم المفتاح الآن معرّفات نماذج كتالوج Kilo",
+        "disabled": "يخدم المفتاح الآن معرّفات نماذج المزوّد"
       }
     },
     "dataExport": {
@@ -1924,7 +1938,11 @@
       "manualOverrides": "التجاوزات اليدوية",
       "openSettingsToReview": "افتح الإعدادات للمراجعة",
       "profileSelection": "اختيار الملف الشخصي",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "النماذج المجانية متاحة",
+      "eligibilityLimitedDescription": "رصيدك هو {{balance}}. يحتاج Cloud Agent إلى حد أدنى قدره {{minimum}} لاستخدام جميع النماذج؛ تبقى النماذج المجانية ونماذج BYOK متاحة.",
+      "limitedAccessModelBlocked": "يحتاج النموذج المحدد إلى أرصدة. اختر نموذجًا مجانيًا أو نموذج BYOK للبدء.",
+      "limitedAccessPinnedModelBlocked": "يستخدم هذا الوكيل نموذجًا مدفوعًا. اختر نموذجًا مجانيًا أو نموذج BYOK أو وكيلًا آخر للبدء."
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",
@@ -2016,7 +2034,9 @@
       "updatedFileCount_zero": "عدد الملفات التي حُدّثت: {{displayCount}}.",
       "updatedFileCount_two": "تم تحديث ملفين.",
       "updatedFileCount_few": "تم تحديث {{displayCount}} ملفات.",
-      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا."
+      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا.",
+      "subtask": "مهمة فرعية",
+      "subtaskPrompt": "المطالبة: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "أداة {{label}}، {{status}}",
@@ -2175,7 +2195,9 @@
         "header": "العنوان",
         "question": "السؤال",
         "options": "الخيارات"
-      }
+      },
+      "fileDiagnostics": "تشخيصات الملف",
+      "diagnosticError": "خطأ"
     },
     "messageErrorBoundary": {
       "failedToRender": "تعذّر عرض المحتوى."
@@ -5430,7 +5452,15 @@
     },
     "topProjects": "أكثر المشاريع استخدامًا",
     "topUsers": "أكثر المستخدمين استخدامًا",
-    "unattributed": "غير منسوب"
+    "unattributed": "غير منسوب",
+    "activeUsers": "المستخدمون النشطون",
+    "activeBots": "البوتات النشطة",
+    "activeBotsCount_zero": "+ {{displayCount}} بوت",
+    "activeBotsCount_one": "+ {{displayCount}} بوت",
+    "activeBotsCount_two": "+ {{displayCount}} بوتان",
+    "activeBotsCount_few": "+ {{displayCount}} بوتات",
+    "activeBotsCount_many": "+ {{displayCount}} بوتًا",
+    "activeBotsCount_other": "+ {{displayCount}} بوت"
   },
   "integrations": {
     "title": "التكاملات",

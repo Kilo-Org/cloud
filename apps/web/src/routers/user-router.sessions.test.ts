@@ -2363,7 +2363,6 @@ describe('user router - passkeys', () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_AUTHORITY_HOLD: 'on',
     });
     try {
       const row = await insertPasskey(owner.id, 'Native removal');

@@ -34,9 +34,11 @@ export type PosthogFetchResult<Payload> =
   | { ok: false; error: InternalReadProxyServiceError };
 
 export type PosthogSession = {
+  readonly signal: AbortSignal;
   fetchProjected<Payload>(
     request: PosthogRequest,
-    projection: z.ZodType<Payload>
+    projection: z.ZodType<Payload>,
+    signal?: AbortSignal
   ): Promise<PosthogFetchResult<Payload>>;
   elapsedMs(): number;
 };
@@ -73,9 +75,11 @@ function createSession(
   startedAt: number
 ): PosthogSession {
   return {
+    signal,
     async fetchProjected<Payload>(
       request: PosthogRequest,
-      projection: z.ZodType<Payload>
+      projection: z.ZodType<Payload>,
+      signalOverride?: AbortSignal
     ): Promise<PosthogFetchResult<Payload>> {
       return await fetchBoundedJson(
         {
@@ -89,7 +93,7 @@ function createSession(
               Accept: 'application/json',
             },
           },
-          signal,
+          signal: signalOverride ?? signal,
           maxBytes: POSTHOG_MAX_BYTES,
           deadlineMs: deadlineAt,
         },

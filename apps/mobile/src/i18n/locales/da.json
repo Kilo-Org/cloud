@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -451,6 +453,18 @@
         "loadFailed": "Denne indstilling kunne ikke indlæses.",
         "personalDescriptionEnabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), fortsætter hos Kilos egne udbydere og opkræves på dine Kilo-kreditter.",
         "personalDescriptionDisabled": "Forespørgsler, som dine BYOK-nøgler, ChatGPT-forbindelse eller Claude-link ikke kan betjene (ratebegrænset, løbet tør for kvote eller fejler), ender i stedet med en fejl. Dine Kilo-kreditter bruges aldrig til dem."
+      },
+      "catalogMode": {
+        "title": "Brug Kilo-katalogets model-ID'er",
+        "enableTitle": "Brug Kilo-katalogets model-ID'er til {{provider}}-nøglen?",
+        "enableMessage": "Nøglen vil betjene Kilo-katalogmodeller som f.eks. moonshotai/kimi-k2.6, og model-ID'er, der starter med {{prefix}}, holder op med at virke med den. Modeller uden et katalog-ID er ikke længere tilgængelige via denne nøgle.",
+        "enableConfirm": "Brug katalogmodel-ID'er",
+        "disableTitle": "Brug udbyderens model-ID'er til {{provider}}-nøglen?",
+        "disableMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}.",
+        "disableOrgMessage": "Nøglen holder op med at betjene Kilo-katalogmodeller og betjener i stedet model-ID'er, der starter med {{prefix}}. Organisationens model- og udbyderrestriktioner gælder ikke længere for forespørgsler via denne nøgle.",
+        "disableConfirm": "Brug udbyderens model-ID'er",
+        "enabled": "Nøglen betjener nu Kilo-katalogets model-ID'er",
+        "disabled": "Nøglen betjener nu udbyderens model-ID'er"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots"
   },
   "integrations": {
     "title": "Integrationer",

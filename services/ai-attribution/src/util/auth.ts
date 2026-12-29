@@ -22,6 +22,7 @@ import {
   type UtsUserRoute,
 } from '@kilocode/worker-uts-auth';
 import { logger } from './logger';
+import { currentTraceContext, traceLogFields } from '../trace';
 import type { HonoContext } from '../ai-attribution.worker';
 import { OrganizationJWTPayload } from '../schemas';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
@@ -210,6 +211,7 @@ export function createAuthMiddleware(
 
       if (decision.kind === 'refused') {
         logger.warn('Authentication refused', {
+          ...traceLogFields(currentTraceContext()),
           route: utsRoute,
           status: decision.response.status,
           reason: decision.reason,
@@ -236,6 +238,7 @@ export function createAuthMiddleware(
         if (presented !== null) c.set('token', presented);
 
         logger.info('Request authenticated', {
+          ...traceLogFields(currentTraceContext()),
           userId: decision.caller.userId,
           organizationId,
           clientId: decision.caller.clientId,
@@ -252,7 +255,10 @@ export function createAuthMiddleware(
     );
 
     if (!result.success) {
-      logger.warn('Authentication failed', { error: result.error });
+      logger.warn('Authentication failed', {
+        ...traceLogFields(currentTraceContext()),
+        error: result.error,
+      });
       return c.json({ success: false, error: result.error }, 401);
     }
 
@@ -264,6 +270,7 @@ export function createAuthMiddleware(
     c.set('token_pepper', result.apiTokenPepper);
 
     logger.info('Request authenticated', {
+      ...traceLogFields(currentTraceContext()),
       userId: result.kiloUserId,
       organizationId: result.organizationId,
       organizationRole: result.organizationRole,
@@ -311,6 +318,7 @@ export function createIdentityMiddleware(
       verdict = await checkIdentity(c.env, claims);
     } catch (error) {
       logger.error('Account check failed', {
+        ...traceLogFields(currentTraceContext()),
         ...loggedClaims,
         error: error instanceof Error ? error.message : String(error),
       });
@@ -321,7 +329,11 @@ export function createIdentityMiddleware(
     }
 
     if (!verdict.admitted) {
-      logger.warn('Attribution identity refused', { ...loggedClaims, reason: verdict.refusal });
+      logger.warn('Attribution identity refused', {
+        ...traceLogFields(currentTraceContext()),
+        ...loggedClaims,
+        reason: verdict.refusal,
+      });
       if (verdict.refusal === 'credential_stale') {
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
       }

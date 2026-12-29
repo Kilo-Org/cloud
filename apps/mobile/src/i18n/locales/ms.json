@@ -369,7 +369,9 @@
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
-      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya."
+      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya.",
+      "manageConnectedApps": "Urus apl yang disambungkan",
+      "manageConnectedAppsSubtitle": "Semak apl pihak ketiga yang disambungkan ke akaun anda"
     },
     "providerKeys": {
       "title": "Kunci pembekal",
@@ -450,6 +452,18 @@
         "loadFailed": "Tetapan ini tidak dapat dimuatkan.",
         "personalDescriptionEnabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan diteruskan pada penyedia Kilo sendiri dan dicaj ke kredit Kilo anda.",
         "personalDescriptionDisabled": "Permintaan yang tidak dapat dilayani oleh kunci BYOK anda, sambungan ChatGPT atau pautan Claude (dihadkan kadar, kuota habis, atau gagal) akan gagal dengan ralat sebaliknya. Kredit Kilo anda tidak pernah digunakan untuk permintaan tersebut."
+      },
+      "catalogMode": {
+        "title": "Gunakan ID model katalog Kilo",
+        "enableTitle": "Gunakan ID model katalog Kilo untuk kunci {{provider}}?",
+        "enableMessage": "Kunci ini akan menyediakan model katalog Kilo seperti moonshotai/kimi-k2.6, dan ID model yang bermula dengan {{prefix}} tidak lagi berfungsi dengannya. Model tanpa ID katalog tidak lagi tersedia melalui kunci ini.",
+        "enableConfirm": "Gunakan ID model katalog",
+        "disableTitle": "Gunakan ID model pembekal untuk kunci {{provider}}?",
+        "disableMessage": "Kunci ini akan berhenti menyediakan model katalog Kilo dan sebaliknya menyediakan ID model yang bermula dengan {{prefix}}.",
+        "disableOrgMessage": "Kunci ini akan berhenti menyediakan model katalog Kilo dan sebaliknya menyediakan ID model yang bermula dengan {{prefix}}. Sekatan model dan pembekal organisasi tidak lagi terpakai pada permintaan melalui kunci ini.",
+        "disableConfirm": "Gunakan ID model pembekal",
+        "enabled": "Kunci kini menyediakan ID model katalog Kilo",
+        "disabled": "Kunci kini menyediakan ID model pembekal"
       }
     },
     "dataExport": {
@@ -2350,7 +2364,11 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Tetapan untuk menyemak",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model percuma tersedia",
+      "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula."
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",
@@ -2437,7 +2455,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",
-      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini."
+      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Gesaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2581,7 +2601,9 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik fail",
+      "diagnosticError": "Ralat"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -4968,7 +4990,10 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

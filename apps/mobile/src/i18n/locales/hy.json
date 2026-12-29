@@ -370,7 +370,9 @@
       "linkAnother": "Կապել այլ մատակարար",
       "linkAnotherSubtitle": "Բացում է kilo.ai կայքի կապված հաշիվների էջը",
       "emptyTitle": "Մուտքի եղանակներ չկան",
-      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։"
+      "emptyDescription": "Կապեք մատակարար՝ դրանով մուտք գործելու համար։",
+      "manageConnectedApps": "Կառավարել կապված հավելվածները",
+      "manageConnectedAppsSubtitle": "Դիտեք ձեր հաշվին կապված երրորդ կողմի հավելվածները"
     },
     "providerKeys": {
       "title": "Մատակարարի բանալիներ",
@@ -451,6 +453,18 @@
         "loadFailed": "Չհաջողվեց բեռնել այս կարգավորումը։",
         "personalDescriptionEnabled": "Հարցումները, որոնք ձեր BYOK բանալիները, ChatGPT միացումը կամ Claude կապը չեն կարող սպասարկել (արագության սահմանափակում, քվոտայի սպառում կամ խափանում), շարունակվում են Kilo-ի սեփական մատակարարներով և գանձվում են ձեր Kilo կրեդիտներից։",
         "personalDescriptionDisabled": "Հարցումները, որոնք ձեր BYOK բանալիները, ChatGPT միացումը կամ Claude կապը չեն կարող սպասարկել (արագության սահմանափակում, քվոտայի սպառում կամ խափանում), փոխարենը ձախողվում են սխալով։ Ձեր Kilo կրեդիտները երբեք չեն օգտագործվում դրանց համար։"
+      },
+      "catalogMode": {
+        "title": "Օգտագործել Kilo կատալոգի մոդելների ID-ները",
+        "enableTitle": "Օգտագործե՞լ Kilo կատալոգի մոդելների ID-ները {{provider}} բանալու համար",
+        "enableMessage": "Բանալին կսպասարկի Kilo կատալոգի մոդելներ, օրինակ՝ moonshotai/kimi-k2.6, և {{prefix}} նախածանցով սկսվող մոդելների ID-ները այլևս չեն աշխատի դրա հետ։ Կատալոգի ID չունեցող մոդելներն այլևս հասանելի չեն այս բանալու միջոցով։",
+        "enableConfirm": "Օգտագործել կատալոգի մոդելների ID-ները",
+        "disableTitle": "Օգտագործե՞լ մատակարարի մոդելների ID-ները {{provider}} բանալու համար",
+        "disableMessage": "Բանալին այլևս չի սպասարկի Kilo կատալոգի մոդելները և փոխարենը կսպասարկի {{prefix}} նախածանցով սկսվող մոդելների ID-ները։",
+        "disableOrgMessage": "Բանալին այլևս չի սպասարկի Kilo կատալոգի մոդելները և փոխարենը կսպասարկի {{prefix}} նախածանցով սկսվող մոդելների ID-ները։ Կազմակերպության մոդելների և մատակարարների սահմանափակումներն այլևս չեն կիրառվում այս բանալու միջոցով արվող հարցումների նկատմամբ։",
+        "disableConfirm": "Օգտագործել մատակարարի մոդելների ID-ները",
+        "enabled": "Բանալին այժմ սպասարկում է Kilo կատալոգի մոդելների ID-ները",
+        "disabled": "Բանալին այժմ սպասարկում է մատակարարի մոդելների ID-ները"
       }
     },
     "dataExport": {
@@ -2394,7 +2408,11 @@
       "manualOverrides": "Ձեռքով վերասահմանումներ",
       "openSettingsToReview": "Բացեք Կարգավորումները՝ վերանայելու համար",
       "profileSelection": "Պրոֆիլի ընտրություն",
-      "profileLayerAccessibility": "{{label}}՝ {{detail}}"
+      "profileLayerAccessibility": "{{label}}՝ {{detail}}",
+      "eligibilityLimitedTitle": "Անվճար մոդելները հասանելի են",
+      "eligibilityLimitedDescription": "Ձեր մնացորդը {{balance}} է։ Բոլոր մոդելներն օգտագործելու համար Cloud Agent-ին անհրաժեշտ է նվազագույնը {{minimum}}; անվճար և BYOK մոդելները մնում են հասանելի։",
+      "limitedAccessModelBlocked": "Ընտրված մոդելը կրեդիտներ է պահանջում։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել։",
+      "limitedAccessPinnedModelBlocked": "Այս գործակալն օգտագործում է վճարովի մոդել։ Սկսելու համար ընտրեք անվճար կամ BYOK մոդել կամ այլ գործակալ։"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",
@@ -2482,7 +2500,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Թարմացվել է {{displayCount}} ֆայլ։",
       "updatedFileCount": "Թարմացվել է {{displayCount}} ֆայլ։",
-      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։"
+      "updatedFileCount_other": "Թարմացվել է {{displayCount}} ֆայլ։",
+      "subtask": "Ենթաառաջադրանք",
+      "subtaskPrompt": "Հուշում՝ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} գործիք, {{status}}",
@@ -2629,7 +2649,9 @@
         "header": "Վերնագիր",
         "question": "Հարց",
         "options": "Ընտրանքներ"
-      }
+      },
+      "fileDiagnostics": "Ֆայլի ախտորոշում",
+      "diagnosticError": "Սխալ"
     },
     "messageErrorBoundary": {
       "failedToRender": "Չհաջողվեց ցուցադրել բովանդակությունը։"
@@ -5054,7 +5076,11 @@
     },
     "topProjects": "Առաջատար նախագծեր",
     "topUsers": "Առաջատար օգտատերեր",
-    "unattributed": "Չվերագրված"
+    "unattributed": "Չվերագրված",
+    "activeUsers": "Ակտիվ օգտվողներ",
+    "activeBots": "Ակտիվ բոտեր",
+    "activeBotsCount_one": "+ {{displayCount}} բոտ",
+    "activeBotsCount_other": "+ {{displayCount}} բոտ"
   },
   "integrations": {
     "title": "Ինտեգրումներ",

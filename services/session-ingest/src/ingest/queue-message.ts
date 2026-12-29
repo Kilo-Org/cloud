@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseQueueTraceContext, toQueueTraceCarrier, type QueueTraceCarrier } from '../trace';
 
 function hasDisallowedPathChar(value: string): boolean {
   for (const char of value) {
@@ -54,6 +55,9 @@ const baseMessageSchema = z.strictObject({
   sessionId: z.string().min(1),
   ingestVersion: z.number(),
   ingestedAt: z.number(),
+  // Accepted as raw input so malformed or oversized trace metadata is discarded below
+  // instead of rejecting an otherwise valid ingest message.
+  trace_context: z.unknown().optional(),
 });
 
 const legacySchema = baseMessageSchema.refine(
@@ -70,9 +74,18 @@ const scopedSchema = z.strictObject({
     ),
 });
 
-export type IngestQueueMessage = z.infer<typeof legacySchema> & {
-  expectedOrganizationId?: string | null;
-};
+export type IngestQueueMessage = Omit<z.infer<typeof legacySchema>, 'trace_context'> &
+  QueueTraceCarrier & {
+    expectedOrganizationId?: string | null;
+  };
+
+function withValidatedTraceContext<T extends { trace_context?: unknown }>(
+  message: T
+): Omit<T, 'trace_context'> & QueueTraceCarrier {
+  const { trace_context: raw, ...rest } = message;
+  const trace = parseQueueTraceContext(raw);
+  return trace ? { ...rest, ...toQueueTraceCarrier(trace) } : rest;
+}
 
 // Older consumers have no way to route a scoped envelope to its session or R2 body.
 export function encodeIngestQueueMessage(message: IngestQueueMessage) {
@@ -82,8 +95,8 @@ export function encodeIngestQueueMessage(message: IngestQueueMessage) {
 export function decodeIngestQueueMessage(body: unknown): IngestQueueMessage | null {
   if (typeof body === 'object' && body !== null && 'scopedUploadV1' in body) {
     const parsed = scopedSchema.safeParse(body);
-    return parsed.success ? parsed.data.scopedUploadV1 : null;
+    return parsed.success ? withValidatedTraceContext(parsed.data.scopedUploadV1) : null;
   }
   const parsed = legacySchema.safeParse(body);
-  return parsed.success ? parsed.data : null;
+  return parsed.success ? withValidatedTraceContext(parsed.data) : null;
 }

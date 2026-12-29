@@ -63,6 +63,10 @@ export function isReasoningPart(part: Part): part is ReasoningPart {
   return part.type === 'reasoning';
 }
 
+export function isSubtaskPart(part: Part): part is Extract<Part, { type: 'subtask' }> {
+  return part.type === 'subtask';
+}
+
 /**
  * Per-message memo for the stripped message. The SDK keeps a row's
  * `StoredMessage` object identity across a streamed delta on another row, so an

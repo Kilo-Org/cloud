@@ -256,6 +256,8 @@ import {
   clearGitHubRepoPushPermissionCache,
   createGitHubRepoPushPermissionCache,
   invalidateGitHubRepoPushPermissionCacheForAuthorization,
+  type GitHubRepoPushPermissionCache,
+  type GitHubRepoPushPermissionProbeResult,
 } from './github-user-authorization-service.js';
 import { fakeKmsBinding, forbiddenSts } from './kms-test-fixture';
 import { LAST_USED_AT_FRESHNESS_MS } from './lib/last-used-at.js';
@@ -3336,5 +3338,316 @@ describe('GitHubUserAuthorizationService repository push-permission cache', () =
     ).resolves.toEqual({ selected: false, reason: 'refresh_failed' });
 
     expect(repoPushPermissionCache.get('deleted-probe')).toBe(false);
+  });
+
+  function requireGetOrProbe(cache: GitHubRepoPushPermissionCache) {
+    const getOrProbe = cache.getOrProbe;
+    if (!getOrProbe) throw new Error('expected getOrProbe');
+    return getOrProbe;
+  }
+
+  function trackedCache() {
+    const inner = createGitHubRepoPushPermissionCache();
+    const innerGetOrProbe = requireGetOrProbe(inner);
+    let getOrProbeCalls = 0;
+    const repoPushPermissionCache: GitHubRepoPushPermissionCache = {
+      ...inner,
+      getOrProbe(key, authorizationId, probe) {
+        getOrProbeCalls += 1;
+        return innerGetOrProbe(key, authorizationId, probe);
+      },
+    };
+    return {
+      repoPushPermissionCache,
+      getOrProbeCalls: () => getOrProbeCalls,
+    };
+  }
+
+  it('coalesces concurrent push-permission misses into one upstream probe', async () => {
+    const gate = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const { repoPushPermissionCache, getOrProbeCalls } = trackedCache();
+
+    const first = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const second = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'ACME/Repo',
+    });
+    await vi.waitFor(() => expect(getOrProbeCalls()).toBe(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    gate.resolve(
+      Response.json({
+        id: 101,
+        node_id: 'R_repo',
+        full_name: 'acme/repo',
+        permissions: { push: true },
+      })
+    );
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      expect.objectContaining({ selected: true, repository: { id: 101, nodeId: 'R_repo' } }),
+      expect.objectContaining({ selected: true, repository: { id: 101, nodeId: 'R_repo' } }),
+    ]);
+    await makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent negative probes without caching them', async () => {
+    const gate = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const { repoPushPermissionCache, getOrProbeCalls } = trackedCache();
+
+    const first = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const second = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await vi.waitFor(() => expect(getOrProbeCalls()).toBe(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    gate.resolve(Response.json({ full_name: 'acme/repo', permissions: { push: false } }));
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { selected: false, reason: 'insufficient_user_access' },
+      { selected: false, reason: 'insufficient_user_access' },
+    ]);
+
+    const retryFetch = pushAccessFetch();
+    vi.stubGlobal('fetch', retryFetch);
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(retryFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent 401 probes into one revocation update', async () => {
+    const gate = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn(() => gate.promise);
+    vi.stubGlobal('fetch', fetchMock);
+    const { repoPushPermissionCache, getOrProbeCalls } = trackedCache();
+
+    const first = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const second = makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    await vi.waitFor(() => expect(getOrProbeCalls()).toBe(2));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    gate.resolve(new Response(null, { status: 401 }));
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { selected: false, reason: 'revoked' },
+      { selected: false, reason: 'revoked' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(database.updates).toHaveLength(1);
+    expect(database.updates[0]).toMatchObject({ revocation_reason: 'github_token_rejected' });
+  });
+
+  it('falls back to legacy cache methods without getOrProbe', async () => {
+    const fetchMock = pushAccessFetch();
+    vi.stubGlobal('fetch', fetchMock);
+    const cached: Array<{ key: string; authorizationId: string }> = [];
+    const repoPushPermissionCache: GitHubRepoPushPermissionCache = {
+      get: () => false,
+      getRepository: () => undefined,
+      set: (key, authorizationId) => cached.push({ key, authorizationId }),
+      invalidateAuthorization: () => {},
+      clear: () => {},
+    };
+
+    await expect(
+      makeService({}, { repoPushPermissionCache }).selectUserAuthorization({
+        userId: 'user_1',
+        githubRepo: 'acme/repo',
+      })
+    ).resolves.toMatchObject({ selected: true, token: 'access-token' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cached).toHaveLength(1);
+    expect(cached[0]).toMatchObject({ authorizationId: 'authorization_1' });
+  });
+
+  it('invalidates in-flight probes without letting stale results populate the cache', async () => {
+    const cache = createGitHubRepoPushPermissionCache({ ttlMs: 1_000 });
+    const getOrProbe = requireGetOrProbe(cache);
+    const staleGate = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    let staleCalls = 0;
+    const stale = getOrProbe('key', 'authorization_1', () => {
+      staleCalls += 1;
+      return staleGate.promise;
+    });
+    await vi.waitFor(() => expect(staleCalls).toBe(1));
+
+    cache.invalidateAuthorization('authorization_1');
+    const freshGate = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    let freshCalls = 0;
+    const fresh = getOrProbe('key', 'authorization_1', () => {
+      freshCalls += 1;
+      return freshGate.promise;
+    });
+    await vi.waitFor(() => expect(freshCalls).toBe(1));
+
+    staleGate.resolve({ ok: true, repository: { id: 1, nodeId: 'old' } });
+    await stale;
+    expect(cache.get('key')).toBe(false);
+
+    freshGate.resolve({ ok: true, repository: { id: 2, nodeId: 'new' } });
+    await fresh;
+    expect(cache.getRepository('key')).toEqual({ id: 2, nodeId: 'new' });
+  });
+
+  it('bounds in-flight probes without evicting active entries and never caches overflow probes', async () => {
+    const cache = createGitHubRepoPushPermissionCache({ maxEntries: 1, ttlMs: 1_000 });
+    const getOrProbe = requireGetOrProbe(cache);
+    const gateA = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    const gateB = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    let callsA = 0;
+    let callsB = 0;
+
+    const probeA = getOrProbe('a', 'authorization_1', () => {
+      callsA += 1;
+      return gateA.promise;
+    });
+    await vi.waitFor(() => expect(callsA).toBe(1));
+    const probeB = getOrProbe('b', 'authorization_1', () => {
+      callsB += 1;
+      return gateB.promise;
+    });
+    await vi.waitFor(() => expect(callsB).toBe(1));
+    expect(callsA).toBe(1);
+
+    const coalescedA = getOrProbe('a', 'authorization_1', () => {
+      callsA += 1;
+      return gateA.promise;
+    });
+    await Promise.resolve();
+    expect(callsA).toBe(1);
+
+    gateB.resolve({ ok: true, repository: { id: 2, nodeId: 'b' } });
+    await probeB;
+    expect(cache.get('b')).toBe(false);
+
+    cache.clear();
+    gateA.resolve({ ok: true, repository: { id: 1, nodeId: 'a' } });
+    await Promise.all([probeA, coalescedA]);
+    expect(cache.get('a')).toBe(false);
+  });
+
+  it('runs probes uncoalesced when the same key is in flight for another authorization', async () => {
+    const cache = createGitHubRepoPushPermissionCache({ maxEntries: 4, ttlMs: 1_000 });
+    const getOrProbe = requireGetOrProbe(cache);
+    const gateA = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    const gateB = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    let callsA = 0;
+    let callsB = 0;
+
+    const probeA = getOrProbe('key', 'authorization_1', () => {
+      callsA += 1;
+      return gateA.promise;
+    });
+    await vi.waitFor(() => expect(callsA).toBe(1));
+    const probeB = getOrProbe('key', 'authorization_2', () => {
+      callsB += 1;
+      return gateB.promise;
+    });
+    await vi.waitFor(() => expect(callsB).toBe(1));
+    expect(callsA).toBe(1);
+
+    gateB.resolve({ ok: true, repository: { id: 2, nodeId: 'b' } });
+    await probeB;
+    expect(cache.get('key')).toBe(false);
+
+    gateA.resolve({ ok: true, repository: { id: 1, nodeId: 'a' } });
+    await probeA;
+    expect(cache.getRepository('key')).toEqual({ id: 1, nodeId: 'a' });
+  });
+
+  it('cleans up rejected and synchronously throwing probes so later callers retry', async () => {
+    const cache = createGitHubRepoPushPermissionCache();
+    const getOrProbe = requireGetOrProbe(cache);
+    let rejectCalls = 0;
+
+    await expect(
+      getOrProbe('reject', 'authorization_1', async () => {
+        rejectCalls += 1;
+        throw new Error('upstream failed');
+      })
+    ).rejects.toThrow('upstream failed');
+    await expect(
+      getOrProbe('reject', 'authorization_1', async () => {
+        rejectCalls += 1;
+        return { ok: true };
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(rejectCalls).toBe(2);
+
+    let syncCalls = 0;
+    await expect(
+      getOrProbe('sync', 'authorization_1', () => {
+        syncCalls += 1;
+        throw new Error('synchronous failure');
+      })
+    ).rejects.toThrow('synchronous failure');
+    await expect(
+      getOrProbe('sync', 'authorization_1', async () => {
+        syncCalls += 1;
+        return { ok: true };
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(syncCalls).toBe(2);
+  });
+
+  it('coalesces concurrent probes with a zero TTL without retaining results', async () => {
+    const cache = createGitHubRepoPushPermissionCache({ ttlMs: 0 });
+    const getOrProbe = requireGetOrProbe(cache);
+    const gate = Promise.withResolvers<GitHubRepoPushPermissionProbeResult>();
+    let calls = 0;
+
+    const first = getOrProbe('key', 'authorization_1', () => {
+      calls += 1;
+      return gate.promise;
+    });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const second = getOrProbe('key', 'authorization_1', () => {
+      calls += 1;
+      return gate.promise;
+    });
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    gate.resolve({ ok: true, repository: { id: 1, nodeId: 'r' } });
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { ok: true, repository: { id: 1, nodeId: 'r' } },
+      { ok: true, repository: { id: 1, nodeId: 'r' } },
+    ]);
+    expect(cache.get('key')).toBe(false);
+
+    let retryCalls = 0;
+    await expect(
+      getOrProbe('key', 'authorization_1', async () => {
+        retryCalls += 1;
+        return { ok: true };
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(retryCalls).toBe(1);
   });
 });

@@ -42,7 +42,7 @@ jest.mock('@kilocode/app-shared/organizations', () => ({
   },
 }));
 
-const VALID_ID = '00000000-0000-4000-8000-000000000001';
+const VALID_ID = '00000000-0000-4000-8000-00000000000a';
 
 function getDashboardProps(result: unknown) {
   expect(isValidElement(result)).toBe(true);
@@ -86,9 +86,12 @@ describe('OrganizationDetailPage', () => {
     });
   });
 
-  it('reads only the plan for a canonical organization id', async () => {
+  it('canonicalizes the id for lookup while passing the raw id to the dashboard', async () => {
+    const rawId = VALID_ID.toUpperCase();
+    expect(rawId).not.toBe(VALID_ID);
+
     const result = await OrganizationDetailPage({
-      params: Promise.resolve({ id: VALID_ID.toUpperCase() }),
+      params: Promise.resolve({ id: rawId }),
     });
 
     expect(mockSelect).toHaveBeenCalledWith({ plan: 'organizations.plan' });
@@ -105,7 +108,7 @@ describe('OrganizationDetailPage', () => {
     });
     expect(mockLimit).toHaveBeenCalledWith(1);
     expect(getDashboardProps(result)).toEqual({
-      organizationId: VALID_ID,
+      organizationId: rawId,
       initialPlan: 'enterprise',
     });
   });

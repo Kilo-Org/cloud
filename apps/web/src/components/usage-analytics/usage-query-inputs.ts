@@ -58,7 +58,10 @@ export type UsageQueryCommonArgs = {
   accountFilter?: AccountFilter;
 };
 
-/** Rows the detailed table shows. */
+/** Rows the detailed table shows before the user asks to expand it. */
+export const USAGE_TABLE_INITIAL_ROWS = 100;
+
+/** Rows the expanded detailed table can show. */
 export const USAGE_TABLE_DISPLAY_ROWS = 500;
 
 /** The most rows one table request can return, which is what a CSV export asks for. */
@@ -71,7 +74,7 @@ export const USAGE_BREAKDOWN_LIMITS = {
   project: 10,
   user: 10,
   // One more than shown, to tell whether there are more rows.
-  table: USAGE_TABLE_DISPLAY_ROWS + 1,
+  table: USAGE_TABLE_INITIAL_ROWS + 1,
 } as const;
 
 /** The API's account type for a filter; undefined when it covers all accounts. */

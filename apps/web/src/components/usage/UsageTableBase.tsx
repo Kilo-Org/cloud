@@ -37,6 +37,8 @@ type UsageTableBaseProps = {
   sortable?: boolean;
   /** Initial sort state when sortable is true. */
   defaultSort?: { key: string; direction: SortDirection };
+  /** Optional content rendered below the table. */
+  footer?: React.ReactNode;
 };
 
 export function UsageTableBase({
@@ -50,6 +52,7 @@ export function UsageTableBase({
   headerActions,
   sortable = false,
   defaultSort,
+  footer,
 }: UsageTableBaseProps) {
   const [sort, setSort] = useState<{ key: string; direction: SortDirection } | null>(
     defaultSort ?? null
@@ -272,6 +275,7 @@ export function UsageTableBase({
             <div className="text-muted-foreground px-6 py-12 text-center">{emptyMessage}</div>
           )
         )}
+        {footer}
       </CardContent>
     </Card>
   );

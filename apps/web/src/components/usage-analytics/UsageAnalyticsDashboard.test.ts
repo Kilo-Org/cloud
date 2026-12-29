@@ -79,7 +79,15 @@ let mockTableData:
       }[];
     }
   | undefined;
-let mockLastTableProps: { columns: UsageTableColumn[]; data: UsageTableRow[] } | undefined;
+let mockLastTableProps:
+  | {
+      columns: UsageTableColumn[];
+      data: UsageTableRow[];
+      description?: React.ReactNode;
+      headerActions?: React.ReactNode;
+      footer?: React.ReactNode;
+    }
+  | undefined;
 let mockLastSeriesLabelFor: ((value: string) => string) | undefined;
 let mockLastUsersLabelFor: ((value: string) => string) | undefined;
 let mockLastToolbarLabelForDimensionValue:
@@ -450,10 +458,16 @@ jest.mock('@/components/ui/sheet', () => {
 });
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('@/components/usage/UsageTableBase', () => ({
-  UsageTableBase: (props: { columns: UsageTableColumn[]; data: UsageTableRow[] }) => {
+  UsageTableBase: (props: {
+    columns: UsageTableColumn[];
+    data: UsageTableRow[];
+    description?: React.ReactNode;
+    headerActions?: React.ReactNode;
+    footer?: React.ReactNode;
+  }) => {
     mockLastTableProps = props;
     mockPanelRenders.table += 1;
-    return null;
+    return React.createElement('div', { 'data-usage-table-footer': 'true' }, props.footer ?? null);
   },
 }));
 jest.mock('@/components/usage/UsageWarning', () => ({ UsageWarning: () => null }));
@@ -511,6 +525,7 @@ beforeEach(() => {
     mockUseUsageDashboard,
     mockUseUsageTimeseries,
     mockUseUsageTable,
+    mockLoadUsageExport,
     mockScopeQueryOptions,
     mockResolveOrgUsers,
   ]) {
@@ -542,7 +557,13 @@ beforeEach(() => {
 
 async function mountDashboard(
   props: Parameters<typeof DashboardModule.UsageAnalyticsDashboard>[0]
-): Promise<{ unmount: () => void; container: HTMLElement }> {
+): Promise<{
+  unmount: () => void;
+  container: HTMLElement;
+  rerender: (
+    nextProps: Parameters<typeof DashboardModule.UsageAnalyticsDashboard>[0]
+  ) => Promise<void>;
+}> {
   const { parseHTML } = createRequire(__filename)('linkedom') as {
     parseHTML: (html: string) => { window: typeof globalThis; document: Document };
   };
@@ -569,6 +590,12 @@ async function mountDashboard(
   });
   return {
     container: element,
+    rerender: async nextProps => {
+      await act(async () => {
+        root.render(renderDashboard(nextProps));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    },
     unmount: () => {
       act(() => root.unmount());
       for (const [key, descriptor] of previous) {
@@ -1459,6 +1486,131 @@ describe('UsageAnalyticsDashboard org scope reconciliation', () => {
     const mounted = await mountDashboard({ context: 'personal' });
     try {
       expect(mockSetDashboardState).not.toHaveBeenCalledWith({ orgScope: expect.anything() });
+    } finally {
+      mounted.unmount();
+    }
+  });
+});
+
+function usageRows(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    datetime: `2026-01-${String((index % 28) + 1).padStart(2, '0')}T00:00:00.000Z`,
+    dimensions: { model: `model-${index}` },
+    costMicrodollars: index + 1,
+    requestCount: index + 1,
+    inputTokens: index + 1,
+    outputTokens: index + 1,
+    cacheWriteTokens: 0,
+    cacheHitTokens: index,
+    errorCount: 0,
+  }));
+}
+
+function findButtonWithLabel(
+  node: React.ReactNode,
+  label: string
+): React.ReactElement<{ onClick?: () => void }> | undefined {
+  if (!React.isValidElement(node)) return undefined;
+  const props = node.props as { children?: React.ReactNode; onClick?: () => void };
+  if (props.onClick && Array.isArray(props.children) && props.children.includes(label)) {
+    return node as React.ReactElement<{ onClick?: () => void }>;
+  }
+  const children = React.Children.toArray(props.children);
+  for (const child of children) {
+    const found = findButtonWithLabel(child, label);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+describe('UsageAnalyticsDashboard table row limits and CSV export', () => {
+  it('renders at most 100 rows initially, expands to 500 on demand, and resets when filters change', async () => {
+    mockTableData = { rows: usageRows(501) };
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ limit: 101 })
+      );
+      expect(mockLastTableProps?.data).toHaveLength(100);
+      expect(mockLastTableProps?.description).toContain('Showing the latest 100 rows');
+      const expandButton = Array.from(mounted.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Show up to 500 rows')
+      );
+      if (!expandButton) throw new Error('Expand button missing');
+
+      act(() => {
+        expandButton.dispatchEvent(
+          new mounted.container.ownerDocument.defaultView!.Event('click', { bubbles: true })
+        );
+      });
+
+      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ limit: 501 })
+      );
+      expect(mockLastTableProps?.data).toHaveLength(500);
+      expect(mockLastTableProps?.description).toContain('Showing the latest 500 rows');
+      expect(
+        Array.from(mounted.container.querySelectorAll('button')).some(button =>
+          button.textContent?.includes('Show up to 500 rows')
+        )
+      ).toBe(false);
+
+      mockDashboardFilters = { ...mockEmptyFilters, models: ['other/model'] };
+      await mounted.rerender(ORG_PROPS);
+
+      expect(mockUseUsageTable.mock.calls.at(-1)?.[0]).toEqual(
+        expect.objectContaining({ limit: 101 })
+      );
+      expect(mockLastTableProps?.data).toHaveLength(100);
+      expect(
+        Array.from(mounted.container.querySelectorAll('button')).some(button =>
+          button.textContent?.includes('Show up to 500 rows')
+        )
+      ).toBe(true);
+    } finally {
+      mounted.unmount();
+    }
+  });
+
+  it('loads the full export when the initial table is truncated', async () => {
+    mockTableData = { rows: usageRows(101) };
+    mockLoadUsageExport.mockResolvedValue({ rows: [], users: [] });
+    renderToStaticMarkup(renderDashboard(ORG_PROPS));
+    const exportButton = findButtonWithLabel(mockLastTableProps?.headerActions, 'Download CSV');
+    if (!exportButton) throw new Error('Download CSV button missing');
+
+    await act(async () => {
+      exportButton.props.onClick?.();
+      await Promise.resolve();
+    });
+
+    expect(mockLoadUsageExport).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the full export when the expanded table is still truncated at 500 rows', async () => {
+    mockTableData = { rows: usageRows(501) };
+    mockLoadUsageExport.mockResolvedValue({ rows: [], users: [] });
+    const mounted = await mountDashboard(ORG_PROPS);
+    try {
+      const expandButton = Array.from(mounted.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Show up to 500 rows')
+      );
+      if (!expandButton) throw new Error('Expand button missing');
+      act(() => {
+        expandButton.dispatchEvent(
+          new mounted.container.ownerDocument.defaultView!.Event('click', { bubbles: true })
+        );
+      });
+      expect(mockLastTableProps?.data).toHaveLength(500);
+      const exportButton = findButtonWithLabel(mockLastTableProps?.headerActions, 'Download CSV');
+      if (!exportButton) throw new Error('Download CSV button missing');
+
+      await act(async () => {
+        exportButton.props.onClick?.();
+        await Promise.resolve();
+      });
+
+      expect(mockLoadUsageExport).toHaveBeenCalledTimes(1);
     } finally {
       mounted.unmount();
     }

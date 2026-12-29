@@ -34,7 +34,6 @@ import {
 
 const PAGE_SIZE = 10;
 const CAPACITY_POLL_INTERVAL_MS = 5000;
-const CAPACITY_QUERY_PARAMS = { status: 'open' as const, limit: 1, offset: 0 };
 const EMPTY_FINDINGS: SecurityFindingWithRemediation[] = [];
 
 type CardFilters = {
@@ -302,16 +301,15 @@ export function SecurityFindingsPage() {
     startingAnalysisIds,
     findingsById,
   });
-  // Keep owner-wide analysis capacity fresh with a one-row read while any
-  // analysis is running, without polling the visible findings page itself.
+  // Keep owner-wide analysis capacity fresh with a lightweight capacity read
+  // while any analysis is running, without polling the visible findings page.
   const capacityQueryEnabled = findingsEnabled && mainRunningCount + mainOptimisticAdditional > 0;
   const { data: capacityData, dataUpdatedAt: capacityUpdatedAt } = useQuery({
     ...(isOrg
-      ? trpc.organizations.securityAgent.listFindings.queryOptions({
+      ? trpc.organizations.securityAgent.getAnalysisCapacity.queryOptions({
           organizationId: organizationId ?? '',
-          ...CAPACITY_QUERY_PARAMS,
         })
-      : trpc.securityAgent.listFindings.queryOptions(CAPACITY_QUERY_PARAMS)),
+      : trpc.securityAgent.getAnalysisCapacity.queryOptions()),
     enabled: capacityQueryEnabled,
     staleTime: 0,
     refetchInterval: query => {

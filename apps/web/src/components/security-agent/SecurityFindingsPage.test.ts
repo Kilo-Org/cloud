@@ -36,6 +36,7 @@ const mockTrpc = {
     getFindingStatuses: makeProcedure('getFindingStatuses'),
     getStats: makeProcedure('getStats'),
     getLastSyncTime: makeProcedure('getLastSyncTime'),
+    getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
     listFindings: makeProcedure('listFindings'),
   },
   organizations: {
@@ -44,6 +45,7 @@ const mockTrpc = {
       getFindingStatuses: makeProcedure('getFindingStatuses'),
       getStats: makeProcedure('getStats'),
       getLastSyncTime: makeProcedure('getLastSyncTime'),
+      getAnalysisCapacity: makeProcedure('getAnalysisCapacity'),
       listFindings: makeProcedure('listFindings'),
     },
   },
@@ -113,15 +115,10 @@ jest.mock('@tanstack/react-query', () => ({
     const label =
       queryKey[0] === 'mock-trpc' ? String(queryKey[1]) : String(queryKey[0] ?? 'unknown');
     mockCapturedQueries.push({ label, options });
-    const input = queryKey[2];
-    const isCapacityRead =
-      label === 'listFindings' &&
-      typeof input === 'object' &&
-      input !== null &&
-      (input as { limit?: unknown }).limit === 1;
-    const data = isCapacityRead
-      ? (mockQueryDataByLabel.listFindingsCapacity ?? mockQueryDataByLabel[label])
-      : mockQueryDataByLabel[label];
+    const data =
+      label === 'getAnalysisCapacity'
+        ? (mockQueryDataByLabel.getAnalysisCapacity ?? mockQueryDataByLabel[label])
+        : mockQueryDataByLabel[label];
     return {
       data,
       isLoading: false,
@@ -511,22 +508,15 @@ describe('SecurityFindingsPage scoped status polling', () => {
     renderPage();
 
     const listFindingsQueries = capturedQueries('listFindings');
+    expect(listFindingsQueries).toHaveLength(1);
     expect(listFindingsQueries[0].options.refetchInterval).toBeUndefined();
     expect(enabledStatusQueries()).toHaveLength(0);
 
-    const capacityQuery = listFindingsQueries.find(query => {
-      const input = (query.options.queryKey as unknown[] | undefined)?.[2] as
-        | { limit?: number; offset?: number }
-        | undefined;
-      return input?.limit === 1 && input?.offset === 0;
-    });
-    expect(capacityQuery).toBeDefined();
-    expect(capacityQuery?.options.enabled).toBe(true);
-    expect(capacityQuery?.options.queryKey).toEqual([
-      'mock-trpc',
-      'listFindings',
-      { status: 'open', limit: 1, offset: 0 },
-    ]);
+    const capacityQueries = capturedQueries('getAnalysisCapacity');
+    expect(capacityQueries).toHaveLength(1);
+    const capacityQuery = capacityQueries[0];
+    expect(capacityQuery.options.enabled).toBe(true);
+    expect(capacityQuery.options.queryKey).toEqual(['mock-trpc', 'getAnalysisCapacity', undefined]);
     const refetchInterval = capacityQuery?.options.refetchInterval as (query: {
       state: { data?: { runningCount?: number; concurrencyLimit?: number } };
     }) => unknown;
@@ -563,21 +553,19 @@ describe('SecurityFindingsPage scoped status polling', () => {
     startAnalysis(FINDING_ID);
     expect(mockSecurityAgentState.handleStartAnalysis).toHaveBeenCalledWith(FINDING_ID, undefined);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 1,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [SECOND_FINDING_ID],
     };
     renderPage();
     expect(mockFindingsCardProps.value.runningCount).toBe(2);
 
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 2,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [FINDING_ID, SECOND_FINDING_ID],
     };
     renderPage();
@@ -596,11 +584,10 @@ describe('SecurityFindingsPage scoped status polling', () => {
       runningCount: 3,
       concurrencyLimit: 3,
     };
-    mockQueryDataByLabel.listFindingsCapacity = {
-      findings: [],
-      totalCount: 0,
+    mockQueryDataByLabel.getAnalysisCapacity = {
       runningCount: 0,
       concurrencyLimit: 3,
+      canStartAnalysis: true,
       activeAnalysisFindingIds: [],
     };
 

@@ -1,3 +1,4 @@
+// oxlint-disable max-lines
 import '@/i18n';
 import { createElement } from 'react';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
@@ -122,6 +123,42 @@ function makeEmptyUnknownPart(): ToolPart {
       output: '',
       title: '',
       metadata: {},
+      time: { start: 0, end: 1 },
+    },
+  };
+}
+
+function makeCustomOutputPart(output: string): ToolPart {
+  return {
+    id: 'custom-output-1',
+    sessionID: 'session-1',
+    messageID: 'message-1',
+    type: 'tool',
+    callID: 'custom-output-call',
+    tool: 'custom_tool',
+    state: {
+      status: 'completed',
+      input: {},
+      output,
+      title: 'custom_tool',
+      metadata: {},
+      time: { start: 0, end: 1 },
+    },
+  };
+}
+
+function makeCustomErrorPart(error: string): ToolPart {
+  return {
+    id: 'custom-error-1',
+    sessionID: 'session-1',
+    messageID: 'message-1',
+    type: 'tool',
+    callID: 'custom-error-call',
+    tool: 'custom_tool',
+    state: {
+      status: 'error',
+      input: {},
+      error,
       time: { start: 0, end: 1 },
     },
   };
@@ -280,6 +317,60 @@ describe('GenericToolCardBody mounted', () => {
 
     // The status, not the message, drives the failure line: a blank message
     // must not fall through to the success-looking `No output.` empty state.
+    const values = textValues(renderer.root);
+    expect(values).toEqual(['Failed']);
+    expect(values).not.toContain('No output.');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('normalizes ANSI escapes and carriage-return frames in generic output', async () => {
+    const renderer = await renderBody(
+      makeCustomOutputPart(
+        '\u001B[32m10%\u001B[0m\r\u001B[32m100%\u001B[0m\n\u001B[32mReady\u001B[0m'
+      )
+    );
+    const blocks = findByType(renderer.root, 'MonoScrollBlock');
+    expect(blocks).toHaveLength(1);
+    const block = blocks[0];
+    if (!block) {
+      throw new Error('output block not found');
+    }
+    expect((block.props as { content?: unknown }).content).toBe('100%\nReady');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('shows the empty state when completed output is empty after normalization', async () => {
+    const renderer = await renderBody(makeCustomOutputPart('\u001B[31m\u001B[0m\r\u001B[0m'));
+
+    expect(findByType(renderer.root, 'MonoScrollBlock')).toHaveLength(0);
+    expect(textValues(renderer.root)).toEqual(['No output.']);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('normalizes ANSI escapes and carriage-return frames in an error', async () => {
+    const renderer = await renderBody(
+      makeCustomErrorPart('\u001B[31m10%\u001B[0m\r\u001B[31mTests failed\u001B[0m')
+    );
+
+    expect(textValues(renderer.root)).toEqual(['Tests failed']);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('falls back to Failed when an error is empty after normalization', async () => {
+    const renderer = await renderBody(makeCustomErrorPart('\u001B[31m\u001B[0m\r\u001B[0m'));
+
     const values = textValues(renderer.root);
     expect(values).toEqual(['Failed']);
     expect(values).not.toContain('No output.');

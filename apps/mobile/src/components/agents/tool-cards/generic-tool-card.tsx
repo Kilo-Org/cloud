@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
+import { normalizeTerminalOutput } from '@/lib/normalize-terminal-output';
 import { ltrValueTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
@@ -50,13 +51,19 @@ export function GenericToolCardBody({
   // error message therefore still shows a failure line (falling back to a plain
   // label) rather than the `No output.` line, which would read as a successful
   // empty result.
+  const normalizedOutput =
+    detail.output === undefined ? undefined : normalizeTerminalOutput(detail.output.text);
+  const outputText = normalizedOutput === '' ? undefined : normalizedOutput;
   let errorText: string | undefined = detail.status === 'error' ? detail.error : undefined;
+  if (errorText !== undefined) {
+    errorText = normalizeTerminalOutput(errorText);
+  }
   if (errorText?.trim().length === 0) {
     errorText = t('common.failed');
   }
   const showEmptyState =
     detail.fields.length === 0 &&
-    detail.output === undefined &&
+    outputText === undefined &&
     errorText === undefined &&
     !hasAttachments &&
     detail.status !== 'pending' &&
@@ -77,8 +84,8 @@ export function GenericToolCardBody({
           </View>
         </View>
       ))}
-      {detail.output ? (
-        <MonoScrollBlock content={detail.output.text} textClassName="text-foreground" />
+      {outputText !== undefined ? (
+        <MonoScrollBlock content={outputText} textClassName="text-foreground" />
       ) : null}
       <ToolErrorText error={errorText} />
       {showEmptyState ? (

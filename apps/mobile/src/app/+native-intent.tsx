@@ -190,6 +190,12 @@ export function redirectSystemPath({
     if (partDetailFixture) {
       return `/(auth)/part-detail-transition-fixture${partDetailFixture[1] ?? ''}`;
     }
+    // Dev-only tool output fixture: the optional query selects the tool card
+    // state (`?open=bash|generic|bash-error|generic-empty`), so it is forwarded.
+    const toolOutputFixture = /(?:^|\/)dev\/tool-output-fixture\/?(\?.*)?$/.exec(path);
+    if (toolOutputFixture) {
+      return `/(auth)/tool-output-fixture${toolOutputFixture[1] ?? ''}`;
+    }
     if (/(?:^|\/)dev\/attachment-chip-fixture\/?(?:[?#].*)?$/.test(path)) {
       return '/(app)/attachment-chip-fixture';
     }

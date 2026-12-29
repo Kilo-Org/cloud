@@ -134,6 +134,18 @@ function makeCompletedPart(tool: string, input: Record<string, unknown>): ToolPa
   };
 }
 
+function makeCompletedPartWithOutput(
+  tool: string,
+  input: Record<string, unknown>,
+  output: string
+): ToolPart {
+  const part = makeCompletedPart(tool, input);
+  if (part.state.status !== 'completed') {
+    throw new Error('expected a completed part');
+  }
+  return { ...part, state: { ...part.state, output } };
+}
+
 function findAll(
   node: unknown,
   predicate: (el: React.ReactElement) => boolean
@@ -266,6 +278,38 @@ describe('tool-card output caps removed', () => {
       expect(outputBlocks).toHaveLength(1);
     }
   );
+
+  it('BashToolCardBody normalizes completed output and keeps the command verbatim', () => {
+    const part = makeCompletedPartWithOutput(
+      'bash',
+      { command: 'npm test' },
+      '\u001B[31mFAIL\u001B[0m\n10%\r50%\r100%'
+    );
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = BashToolCardBody({ part }) as unknown as React.ReactElement;
+    const blocks = findByType(root, 'MonoScrollBlock');
+    expect(blocks).toHaveLength(1);
+    const block = blocks[0];
+    if (!block) {
+      throw new Error('output block not found');
+    }
+    expect((block.props as { content?: unknown }).content).toBe('FAIL\n100%');
+    const inputs = findByType(root, 'TextInput');
+    expect(inputs.some(el => (el.props as { value?: unknown }).value === '$ npm test')).toBe(true);
+  });
+
+  it('BashToolCardBody omits the output block when normalized output is empty', () => {
+    const part = makeCompletedPartWithOutput(
+      'bash',
+      { command: 'echo hi' },
+      '\u001B[31m\u001B[0m\r\u001B[0m'
+    );
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = BashToolCardBody({ part }) as unknown as React.ReactElement;
+    expect(findByType(root, 'MonoScrollBlock')).toHaveLength(0);
+    const inputs = findByType(root, 'TextInput');
+    expect(inputs.some(el => (el.props as { value?: unknown }).value === '$ echo hi')).toBe(true);
+  });
 
   it('renders generic argument rows beside the single uncapped output block', () => {
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call

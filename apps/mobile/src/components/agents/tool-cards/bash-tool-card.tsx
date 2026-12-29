@@ -3,6 +3,7 @@ import { Terminal } from '@/components/ui/icons';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { SelectableText } from '@/components/ui/selectable-text';
+import { normalizeTerminalOutput } from '@/lib/normalize-terminal-output';
 import { codeFieldTextStyle } from '@/lib/rtl-text';
 
 import { MonoScrollBlock } from '../mono-scroll-block';
@@ -20,7 +21,8 @@ export function BashToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const command = toolInputFields(part).command ?? '';
   const commandText = `$ ${command}`;
 
-  const output = part.state.status === 'completed' ? part.state.output : undefined;
+  const output =
+    part.state.status === 'completed' ? normalizeTerminalOutput(part.state.output) : undefined;
   const error = part.state.status === 'error' ? part.state.error : undefined;
 
   return (

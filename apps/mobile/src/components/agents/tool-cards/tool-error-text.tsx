@@ -1,6 +1,7 @@
 import { i18n } from '@/i18n';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { Text } from '@/components/ui/text';
+import { normalizeTerminalOutput } from '@/lib/normalize-terminal-output';
 
 import {
   DEFAULT_MONO_SCROLL_MAX_LENGTH,
@@ -15,8 +16,12 @@ export function ToolErrorText({ error }: Readonly<{ error: string | undefined }>
   if (!error) {
     return null;
   }
+  const normalizedError = normalizeTerminalOutput(error);
+  if (normalizedError.length === 0) {
+    return null;
+  }
   const { displayText, isTruncated } = prepareMonoScrollContent(
-    error,
+    normalizedError,
     DEFAULT_MONO_SCROLL_MAX_LENGTH
   );
   return (

@@ -66,6 +66,9 @@ export function withTraceFetch(
     if (init?.headers !== undefined) {
       new Headers(init.headers).forEach((value, key) => merged.set(key, value));
     }
+    if (traceHeaderValues.tracestate === undefined) {
+      merged.delete('tracestate');
+    }
     for (const [name, value] of Object.entries(traceHeaderValues)) {
       merged.set(name, value);
     }

@@ -19,6 +19,7 @@ import { processSecurityFindingDismissal } from './dismiss.js';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import { syncOwner, releaseOwnerSyncLease } from './sync.js';
 import type * as SyncModule from './sync.js';
+import { withTraceFetch } from './trace.js';
 
 vi.mock('@kilocode/db', async importOriginal => {
   const {
@@ -147,11 +148,10 @@ function urlOf(input: RequestInfo | URL): string {
 }
 
 function headersOf(input: RequestInfo | URL, init?: RequestInit): Headers {
-  const headers = new Headers(input instanceof Request ? input.headers : undefined);
   if (init?.headers !== undefined) {
-    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+    return new Headers(init.headers);
   }
-  return headers;
+  return new Headers(input instanceof Request ? input.headers : undefined);
 }
 
 beforeEach(() => {
@@ -254,7 +254,7 @@ describe('manual route trace propagation', () => {
 
   it('omits trace_context when the inbound traceparent is malformed', async () => {
     const batches: MessageSendRequest<SecuritySyncQueueMessage>[][] = [];
-    await worker.fetch(
+    const response = await worker.fetch(
       makeRequest('/internal/manual-sync', STS_SECURITY_SYNC_MANUAL_SYNC.scope, syncPayload, {
         traceparent: `ff-${TRACE_ID}-00f067aa0ba902b7-01`,
         tracestate: TRACESTATE,
@@ -269,7 +269,11 @@ describe('manual route trace propagation', () => {
         },
       } as unknown as CloudflareEnv
     );
-    expect('trace_context' in (batches[0]?.[0]?.body ?? {})).toBe(false);
+    expect(response.status).toBe(202);
+    expect(batches).toHaveLength(1);
+    const body = batches[0]?.[0]?.body;
+    expect(body).toBeDefined();
+    expect('trace_context' in (body ?? {})).toBe(false);
   });
 });
 
@@ -315,7 +319,7 @@ describe('queue trace compatibility and continuation', () => {
       {
         messages: [
           {
-            body: dismissMessageBody(),
+            body: { ...dismissMessageBody(), trace_context: 'bad' },
             ack: dismissAck,
             retry: dismissRetry,
           },
@@ -333,6 +337,46 @@ describe('queue trace compatibility and continuation', () => {
     );
     expect(dismissAck).toHaveBeenCalledTimes(1);
     expect(dismissRetry).not.toHaveBeenCalled();
+  });
+
+  it('strips structurally invalid trace_context carriers without rejecting queued commands', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
+    const acks = [vi.fn(), vi.fn(), vi.fn()];
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            body: { ...syncMessageBody(), trace_context: 'bad' },
+            ack: acks[0],
+            retry,
+          },
+          {
+            body: { ...syncMessageBody(), trace_context: null },
+            ack: acks[1],
+            retry,
+          },
+          {
+            body: { ...syncMessageBody(), trace_context: { traceparent: 42 } },
+            ack: acks[2],
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: {} as Hyperdrive,
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    expect(syncOwner).toHaveBeenCalledTimes(3);
+    for (const ack of acks) expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    for (const call of info.mock.calls) {
+      expect(call[1] ?? {}).not.toHaveProperty('traceId');
+    }
   });
 
   it('preserves trace_context on continuation chunks and correlates logs', async () => {
@@ -447,6 +491,32 @@ describe('outbound GitHub fetch trace propagation', () => {
     expect(egressCaptured[0]?.get('traceparent')).toBe(TRACEPARENT);
     expect(egressCaptured[0]?.get('tracestate')).toBe(TRACESTATE);
     expect(egressCaptured[0]?.get('authorization')).toBe('Bearer token');
+  });
+
+  it('removes an inherited stale tracestate when the validated trace has none', async () => {
+    const captured: Headers[] = [];
+    const tracedFetch = withTraceFetch(
+      { traceparent: TRACEPARENT, traceId: TRACE_ID },
+      async (input, init) => {
+        captured.push(headersOf(input, init));
+        return Response.json({});
+      }
+    );
+
+    await tracedFetch(
+      new Request('https://api.github.com/repos/kilo/repo', {
+        headers: { tracestate: 'stale=request' },
+      })
+    );
+    await tracedFetch('https://api.github.com/repos/kilo/repo', {
+      headers: { tracestate: 'stale=init' },
+    });
+
+    expect(captured).toHaveLength(2);
+    for (const headers of captured) {
+      expect(headers.get('traceparent')).toBe(TRACEPARENT);
+      expect(headers.has('tracestate')).toBe(false);
+    }
   });
 
   async function runDismissWithFetch(
@@ -565,6 +635,122 @@ describe('queue failure trace attribution', () => {
       command_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
       error_type: 'Error',
     });
+  });
+
+  it('attributes traceId on retry exhaustion while preserving retry behavior', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(syncOwner).mockRejectedValue(new Error('github unavailable'));
+    vi.mocked(releaseOwnerSyncLease).mockResolvedValue({ released: true });
+    const ack = vi.fn();
+    const retry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 4,
+            body: syncMessageBody({ traceparent: TRACEPARENT, tracestate: TRACESTATE }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: {} as Hyperdrive,
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledTimes(1);
+    const leaseLog = info.mock.calls.find(
+      ([message]) => message === 'Security sync lease released'
+    );
+    expect(leaseLog?.[1]).toMatchObject({ reason: 'retries_exhausted', traceId: TRACE_ID });
+    const failureLog = errorLog.mock.calls.find(
+      ([message]) => message === 'Security sync queue processing failed'
+    );
+    expect(failureLog?.[1]).toMatchObject({
+      traceId: TRACE_ID,
+      attempts: 4,
+      result_code: 'QUEUE_RETRIES_EXHAUSTED',
+    });
+  });
+
+  it('attributes traceId when exhaustion recording fails or delivery is already terminal', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(syncOwner).mockRejectedValue(new Error('github unavailable'));
+    vi.mocked(releaseOwnerSyncLease).mockResolvedValue({ released: false });
+    vi.mocked(markSecurityAgentCommandRetriesExhausted).mockRejectedValueOnce(
+      new Error('db unavailable')
+    );
+    const retry = vi.fn();
+    const ack = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 4,
+            body: syncMessageBody({ traceparent: TRACEPARENT }),
+            ack,
+            retry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: {} as Hyperdrive,
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    const rejectedLog = info.mock.calls.find(
+      ([message]) => message === 'Security sync lease release rejected'
+    );
+    expect(rejectedLog?.[1]).toMatchObject({ reason: 'retries_exhausted', traceId: TRACE_ID });
+    const recordFailureLog = errorLog.mock.calls.find(
+      ([message]) => message === 'Failed to record exhausted Security Agent command'
+    );
+    expect(recordFailureLog?.[1]).toMatchObject({ traceId: TRACE_ID, attempts: 4 });
+    const queueFailureLog = errorLog.mock.calls.find(
+      ([message]) => message === 'Security sync queue processing failed'
+    );
+    expect(queueFailureLog?.[1]).toMatchObject({ traceId: TRACE_ID, attempts: 4 });
+    expect(ack).not.toHaveBeenCalled();
+    expect(retry).toHaveBeenCalledTimes(1);
+
+    vi.mocked(markSecurityAgentCommandRetriesExhausted).mockResolvedValueOnce({
+      transitioned: false,
+      command: { status: 'succeeded', result_code: 'SYNCED' },
+    } as never);
+    const terminalAck = vi.fn();
+    const terminalRetry = vi.fn();
+
+    await worker.queue(
+      {
+        messages: [
+          {
+            attempts: 4,
+            body: syncMessageBody({ traceparent: TRACEPARENT }),
+            ack: terminalAck,
+            retry: terminalRetry,
+          },
+        ],
+      } as never,
+      {
+        HYPERDRIVE: {} as Hyperdrive,
+        GIT_TOKEN_SERVICE: {},
+      } as CloudflareEnv
+    );
+
+    const terminalLog = info.mock.calls.find(
+      ([message]) => message === 'Security Agent command delivery already terminal after failure'
+    );
+    expect(terminalLog?.[1]).toMatchObject({ traceId: TRACE_ID, attempts: 4 });
+    expect(terminalAck).toHaveBeenCalledTimes(1);
+    expect(terminalRetry).not.toHaveBeenCalled();
   });
 
   it('logs traceId for dismissed command completion and keeps errors retryable', async () => {
@@ -690,17 +876,21 @@ describe('untraced and scheduled dispatch', () => {
       } as CloudflareEnv
     );
 
+    expect(queuedBatches).toHaveLength(1);
     const queuedMessage = queuedBatches[0]?.[0]?.body;
+    expect(queuedMessage).toBeDefined();
     expect('trace_context' in (queuedMessage ?? {})).toBe(false);
     const ack = vi.fn();
     await worker.queue(
       { messages: [{ body: queuedMessage, ack, retry: vi.fn() }] } as never,
       { HYPERDRIVE: { connectionString: 'postgres://worker' } } as CloudflareEnv
     );
+    expect(syncOwner).toHaveBeenCalledTimes(1);
     expect(gitHubEgressFetchForOrganization).not.toHaveBeenCalled();
     const completionLog = info.mock.calls.find(
       ([message]) => message === 'Security sync completed for owner'
     );
+    expect(completionLog).toBeDefined();
     expect(completionLog?.[1]).not.toHaveProperty('traceId');
     expect(ack).toHaveBeenCalledTimes(1);
   });

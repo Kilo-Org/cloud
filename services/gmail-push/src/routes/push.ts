@@ -109,9 +109,9 @@ pushRoute.post('/user/:userId', async c => {
     );
     gmailPushOidcEmail = null;
   } else {
-    ({ gmailPushOidcEmail } = (await emailRes.json()) as {
+    ({ gmailPushOidcEmail } = await emailRes.json<{
       gmailPushOidcEmail: string | null;
-    });
+    }>());
     if (!gmailPushOidcEmail) {
       // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
       // The watch will expire on its own; no point building a retry backlog.

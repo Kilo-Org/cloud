@@ -198,7 +198,7 @@ If you see either, check:
 ```bash
 pnpm start            # wrangler dev (local development)
 pnpm run dev          # alias for wrangler dev
-pnpm typecheck        # tsgo --noEmit
+pnpm typecheck        # tsrs --noEmit
 pnpm lint             # oxlint
 pnpm format           # oxfmt
 pnpm format:check     # oxfmt --list-different

@@ -2056,7 +2056,7 @@ test('kilo-app CI installs the closure the declaration action needs', () => {
 
 // Every job that produces the harness SDK runs only steps that read this
 // package or the root project, so all of them install the same closure. The
-// package has no workspace dependency; the root project supplies the `tsgo`
+// package has no workspace dependency; the root project supplies the `tsrs`
 // binary the action's key script runs, so it stays in the filter.
 const harnessProducerInstall =
   "pnpm install --frozen-lockfile --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo";
@@ -2250,7 +2250,7 @@ test('the tRPC declarations action probes first only when a base is provided', (
 });
 
 // The CI action runs on multi-vCPU runners while local builds stay capped for
-// sandboxes: tsgo parallelism is a CI setting, declaration maps are unused by
+// sandboxes: tsrs parallelism is a CI setting, declaration maps are unused by
 // Rollup, both bundles build concurrently, and only the two entry declarations
 // remain in dist for cache and artifacts.
 test('the tRPC declarations action builds declarations in parallel and prunes dist/tsc', () => {
@@ -2261,9 +2261,8 @@ test('the tRPC declarations action builds declarations in parallel and prunes di
     )
   );
   const build = action.runs.steps.find(step => step.name === 'Build trpc types');
-  assert.equal(build.env.GOMEMLIMIT, 'off');
-  assert.ok(build.run.includes('tsgo -p tsconfig.build.json'), 'tsgo runs the build config');
-  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsgo to one checker');
+  assert.ok(build.run.includes('tsrs -p tsconfig.build.json'), 'tsrs runs the build config');
+  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsrs to one checker');
   assert.match(build.run, /rm -rf packages\/trpc\/dist\b/, 'dist is cleaned before the build');
   assert.match(build.run, /TRPC_ROLLUP_ENTRY=index\b/, 'index bundle is selected');
   assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile\b/, 'mobile bundle is selected');
@@ -7769,9 +7768,8 @@ test('mobile-ssh-rust runs on the large runner and caches its cargo target tree'
   );
 });
 
-test('the typecheck script caps the native compiler threads per workspace', () => {
+test('the typecheck script caps the workspace concurrency', () => {
   const source = readFileSync(rootScript, 'utf8');
-  assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
   assert.match(
     source,
     /--workspace-concurrency=4/,
@@ -8980,10 +8978,10 @@ if (name === 'git') {
 } else {
   appendFileSync(process.env.COMMAND_LOG, name + ' ' + args.join(' ') + '\\n');
   if (name === 'pnpm' && args.includes('@kilocode/trpc')) process.exit(Number(process.env.BUILD_EXIT));
-  if (name === 'tsc' || name === 'tsgo') process.exit(Number(process.env.CHECK_EXIT));
+  if (name === 'tsc' || name === 'tsrs') process.exit(Number(process.env.CHECK_EXIT));
 }
 `;
-  for (const name of ['pnpm', 'tsgo', 'tsc', 'git']) {
+  for (const name of ['pnpm', 'tsrs', 'tsc', 'git']) {
     writeFileSync(join(bin, name), cli, { mode: 0o755 });
   }
   const log = join(dir, 'commands.log');
@@ -8991,7 +8989,7 @@ if (name === 'git') {
   // The suite asserts the script's default parallelism, so an inherited
   // override must not leak into the child process.
   const env = { ...process.env };
-  delete env.TSGO_CHECKERS;
+  delete env.TSRS_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -9025,13 +9023,13 @@ if (name === 'git') {
 test('standalone extension checks build tRPC before compiling', t => {
   const result = runTypecheck(t);
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsgo --noEmit']);
+  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsrs --noEmit']);
 });
 
 test('extension checks reuse tRPC built by the root script', t => {
   const result = runTypecheck(t, { built: '1' });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['tsgo --noEmit']);
+  assert.deepEqual(result.commands, ['tsrs --noEmit']);
 });
 
 test('a failed standalone tRPC build prevents extension compilation', t => {
@@ -9064,7 +9062,7 @@ test('a full run builds each prerequisite once and checks every workspace', t =>
   assert.equal(count('@kilocode/trpc'), 1);
   assert.equal(count('@kilocode/harness-sdk'), 1);
   assert.deepEqual(workspaceRuns(result), [fullWorkspaceTypecheck]);
-  assert.equal(result.commands.at(-1), 'tsgo --noEmit');
+  assert.equal(result.commands.at(-1), 'tsrs --noEmit');
 });
 
 test('a failed root tRPC build stops the typecheck', t => {
@@ -9350,8 +9348,8 @@ test('the web group checks its programs when the selection names them', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands.sort(), [
-    'tsgo --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
-    'tsgo --noEmit -p dev/tsconfig.json',
+    'tsrs --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
+    'tsrs --noEmit -p dev/tsconfig.json',
   ]);
 });
 
@@ -9363,7 +9361,7 @@ test('the storybook group checks storybook in parallel when the selection names 
   });
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands, [
-    'tsgo --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
+    'tsrs --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
   ]);
 });
 
@@ -9597,7 +9595,7 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.ok(service && wrapper);
   assert.equal(wrapper.dir, posix.join(service.dir, 'wrapper'));
   const combined = Object.entries(service.manifest.scripts)
-    .filter(([, script]) => /\btsgo\b|\btsc\b/.test(script))
+    .filter(([, script]) => /\btsrs\b|\btsc\b/.test(script))
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');

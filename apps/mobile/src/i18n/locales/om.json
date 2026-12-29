@@ -5094,7 +5094,47 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "featureAdoption": {
+      "title": "Fudhatama amalootaa",
+      "description": "Amaloota dhaabbataa kan qindaa'an yookaan itti fayyadamaniin ilaali.",
+      "featuresAdopted": "amaloota fudhataman",
+      "progressA11y": "{{percent}}% amalootaa fudhataman",
+      "emptyTitle": "Ammaaf daataan fudhatama amalootaa hin jiru",
+      "emptyDescription": "Yeroo dhaabbanni kee integraashinoota walitti hidhuu fi amaloota itti fayyadamu, fudhatamni isaanii asitti mul'ata.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Walitti makamuu to'annaa madda",
+          "description": "Kuusaawwan fi adeemsa misoomaa Kilo keessatti fiduuf GitHub yookaan GitLab walbarsiisi.",
+          "adopted": "To'annaan madda walitti hidhame",
+          "notAdopted": "To'annaan madda walitti hin hidhamne"
+        },
+        "code-reviewer": {
+          "title": "Gamaggama koodii AI",
+          "description": "Gaaffiiwwan harkisuu fi gaaffiiwwan walitti makuu irratti gamaggama AI gargaarsaadhaan hojjedhu.",
+          "adopted": "Gamaggamaan Koodii dandeessifame",
+          "notAdopted": "Gamaggamaan Koodii hin dandeessifamne"
+        },
+        "security-agent": {
+          "title": "Sakatta'uu nageenyaa",
+          "description": "Kuusaawwan bu'aa nageenyaa fi carraa sirreeffamaaf sakatta'i.",
+          "adopted": "Sakatta'iinsa nageenyaa dandeessifame",
+          "notAdopted": "Sakatta'iinsa nageenyaa hin dandeessifamne"
+        },
+        "team-integration": {
+          "title": "Walitti makamuu adeemsa garee",
+          "description": "Kilo adeemsa garee kee keessatti fiduuf Slack, Discord, yookaan Linear walbarsiisi.",
+          "adopted": "Adeemsaan garee walitti hidhame",
+          "notAdopted": "Adeemsaan garee walitti hin hidhamne"
+        },
+        "cloud-agent-used": {
+          "title": "Itti fayyadama Ajeentaa Duumessaa",
+          "description": "Hojii dhaabbataaf seeshinii Ajeentaa Duumessaa jalqabi.",
+          "adopted": "Ajeentaan Duumessaa hojiirra jira",
+          "notAdopted": "Ajeentaan Duumessaa ammaaf hin fayyadamne"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

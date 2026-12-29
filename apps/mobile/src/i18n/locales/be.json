@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боты",
     "activeBotsCount_many": "+ {{displayCount}} ботаў",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "featureAdoption": {
+      "title": "Асваенне функцый",
+      "description": "Прагледзьце, якія функцыі арганізацыі наладжаны або выкарыстоўваліся.",
+      "featuresAdopted": "функцый асвоена",
+      "progressA11y": "{{percent}}% функцый асвоена",
+      "emptyTitle": "Даных пра асваенне функцый яшчэ няма",
+      "emptyDescription": "Калі ваша арганізацыя падключыць інтэграцыі і пачне выкарыстоўваць функцыі, іх укараненне з'явіцца тут.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Інтэграцыя кантролю версій",
+          "description": "Падключыце GitHub або GitLab, каб дадаць рэпазіторыі і працэсы распрацоўкі ў Kilo.",
+          "adopted": "Кантроль версій падключаны",
+          "notAdopted": "Кантроль версій не падключаны"
+        },
+        "code-reviewer": {
+          "title": "AI-агляд кода",
+          "description": "Запускайце агляд з дапамогай AI для pull-запытаў і merge-запытаў.",
+          "adopted": "Code Reviewer уключаны",
+          "notAdopted": "Code Reviewer не ўключаны"
+        },
+        "security-agent": {
+          "title": "Сканаванне бяспекі",
+          "description": "Сканіруйце рэпазіторыі на праблемы бяспекі і магчымасці выпраўлення.",
+          "adopted": "Сканіраванне бяспекі ўключана",
+          "notAdopted": "Сканіраванне бяспекі не ўключана"
+        },
+        "team-integration": {
+          "title": "Інтэграцыя працоўнага працэсу каманды",
+          "description": "Падключыце Slack, Discord або Linear, каб убудаваць Kilo у працоўны працэс вашай каманды.",
+          "adopted": "Працоўны працэс каманды падключаны",
+          "notAdopted": "Працоўны працэс каманды не падключаны"
+        },
+        "cloud-agent-used": {
+          "title": "Выкарыстанне Cloud Agent",
+          "description": "Запусціце сеанс Cloud Agent для працы арганізацыі.",
+          "adopted": "Cloud Agent выкарыстоўваецца",
+          "notAdopted": "Cloud Agent яшчэ не выкарыстоўваўся"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Інтэграцыі",

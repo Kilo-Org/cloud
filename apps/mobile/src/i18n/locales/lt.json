@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} botas",
     "activeBotsCount_few": "+ {{displayCount}} botai",
     "activeBotsCount_many": "+ {{displayCount}} botų",
-    "activeBotsCount_other": "+ {{displayCount}} botų"
+    "activeBotsCount_other": "+ {{displayCount}} botų",
+    "featureAdoption": {
+      "title": "Funkcijų įsisavinimas",
+      "description": "Peržiūrėkite, kurios organizacijos funkcijos sukonfigūruotos arba buvo naudojamos.",
+      "featuresAdopted": "įsisavintos funkcijos",
+      "progressA11y": "{{percent}}% funkcijų įsisavinta",
+      "emptyTitle": "Funkcijų įsisavinimo duomenų dar nėra",
+      "emptyDescription": "Kai jūsų organizacija prijungs integracijas ir naudos funkcijas, čia bus rodoma, kaip jos naudojamos.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Šaltinio valdymo integracija",
+          "description": "Prijunkite GitHub arba GitLab, kad saugyklos ir kūrimo darbo srautai būtų įtraukti į Kilo.",
+          "adopted": "Šaltinio valdymas prijungtas",
+          "notAdopted": "Šaltinio valdymas neprijungtas"
+        },
+        "code-reviewer": {
+          "title": "AI kodo peržiūros",
+          "description": "Atlikite AI padedamas peržiūras ištraukimo ir sujungimo užklausoms.",
+          "adopted": "Kodo peržiūrėtojas įjungtas",
+          "notAdopted": "Kodo peržiūrėtojas neįjungtas"
+        },
+        "security-agent": {
+          "title": "Saugumo skenavimas",
+          "description": "Skenuokite saugyklas, ieškodami saugumo radinių ir taisymo galimybių.",
+          "adopted": "Saugos skenavimas įjungtas",
+          "notAdopted": "Saugos skenavimas neįjungtas"
+        },
+        "team-integration": {
+          "title": "Komandos darbo srauto integracija",
+          "description": "Prijunkite Slack, Discord arba Linear, kad Kilo būtų įtrauktas į jūsų komandos darbo srautą.",
+          "adopted": "Komandos darbo srautas prijungtas",
+          "notAdopted": "Komandos darbo srautas neprijungtas"
+        },
+        "cloud-agent-used": {
+          "title": "Debesijos agento naudojimas",
+          "description": "Paleiskite debesijos agento sesiją organizacijos darbui.",
+          "adopted": "Debesijos agentas naudojamas",
+          "notAdopted": "Debesijos agentas dar nenaudotas"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integracijos",

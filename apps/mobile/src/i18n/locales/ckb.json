@@ -5094,7 +5094,47 @@
     "activeUsers": "بەکارهێنەرانی چالاک",
     "activeBots": "بۆتەکانی چالاک",
     "activeBotsCount_one": "+ {{displayCount}} بۆت",
-    "activeBotsCount_other": "+ {{displayCount}} بۆت"
+    "activeBotsCount_other": "+ {{displayCount}} بۆت",
+    "featureAdoption": {
+      "title": "بەکارهێنانی تایبەتمەندییەکان",
+      "description": "ببینە کام تایبەتمەندییەکانی ڕێکخراو ڕێکخستراون یان بەکارهێنراون.",
+      "featuresAdopted": "تایبەتمەندی بەکارهێنراو",
+      "progressA11y": "{{percent}}% لە تایبەتمەندییەکان بەکارهێنراون",
+      "emptyTitle": "هێشتا هیچ داتای بەکارهێنانی تایبەتمەندی نییە",
+      "emptyDescription": "کاتێک ڕێکخراوەکەت یەکخستنەکان دەبەستێتەوە و تایبەتمەندییەکان بەکاردەهێنێت، بەکارهێنانیان لێرە دەردەکەوێت.",
+      "checks": {
+        "source-control-integration": {
+          "title": "یەکخستنی کۆنترۆڵی سەرچاوە",
+          "description": "GitHub یان GitLab ببەستە بۆ ئەوەی کۆگاکان و ڕەوتی کارەکانی گەشەپێدان بخەیتە ناو Kilo.",
+          "adopted": "کۆنترۆڵی سەرچاوە بەستراوە",
+          "notAdopted": "کۆنترۆڵی سەرچاوە نەبەستراوە"
+        },
+        "code-reviewer": {
+          "title": "پێداچوونەوەکانی کۆد بە AI",
+          "description": "پێداچوونەوەی یارمەتیدراو بە AI لەسەر داواکارییەکانی pull و داواکارییەکانی merge ئەنجام بدە.",
+          "adopted": "Code Reviewer چالاککراوە",
+          "notAdopted": "Code Reviewer چالاک نەکراوە"
+        },
+        "security-agent": {
+          "title": "پشکنینی ئاسایش",
+          "description": "کۆگاکان بپشکنە بۆ دۆزینەوەکانی ئاسایش و هەلەکانی چارەسەرکردن.",
+          "adopted": "پشکنینی ئاسایش چالاک کراوە",
+          "notAdopted": "پشکنینی ئاسایش چالاک نەکراوە"
+        },
+        "team-integration": {
+          "title": "یەکخستنی ڕەوتی کاری تیم",
+          "description": "Slack، Discord، یان Linear ببەستە بۆ ئەوەی Kilo بخەیتە ناو ڕەوتی کاری تیمەکەت.",
+          "adopted": "ڕەوتی کاری تیم بەستراوە",
+          "notAdopted": "ڕەوتی کاری تیم نەبەستراوە"
+        },
+        "cloud-agent-used": {
+          "title": "بەکارهێنانی Cloud Agent",
+          "description": "دانیشتنێکی Cloud Agent بۆ کاری ڕێکخراو دەست پێبکە.",
+          "adopted": "Cloud Agent بەکاردێت",
+          "notAdopted": "هێشتا Cloud Agent بەکارنەهێنراوە"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "یەکخستنەکان",

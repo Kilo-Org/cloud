@@ -5094,7 +5094,47 @@
     "activeUsers": "ንቁ ተጠቃሚዎች",
     "activeBots": "ንቁ ቦቶች",
     "activeBotsCount_one": "+ {{displayCount}} ቦት",
-    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች",
+    "featureAdoption": {
+      "title": "የባህሪ ተቀባይነት",
+      "description": "የትኞቹ የድርጅት ባህሪያት እንደተዋቀሩ ወይም ጥቅም ላይ እንደዋሉ ይመልከቱ።",
+      "featuresAdopted": "የተቀበሉ ባህሪያት",
+      "progressA11y": "{{percent}}% ባህሪያት ተቀብለዋል",
+      "emptyTitle": "እስካሁን የባህሪ ተቀባይነት መረጃ የለም",
+      "emptyDescription": "ድርጅትዎ ውህደቶችን ሲያገናኝ እና ባህሪያትን ሲጠቀም፣ ተቀባይነታቸው እዚህ ይታያል።",
+      "checks": {
+        "source-control-integration": {
+          "title": "የምንጭ ቁጥጥር ውህደት",
+          "description": "ማከማቻዎችን እና የልማት የሥራ ፍሰቶችን ወደ Kilo ለማምጣት GitHub ወይም GitLab ያገናኙ።",
+          "adopted": "የምንጭ ቁጥጥር ተገናኝቷል",
+          "notAdopted": "የምንጭ ቁጥጥር አልተገናኘም"
+        },
+        "code-reviewer": {
+          "title": "የAI ኮድ ግምገማዎች",
+          "description": "በAI የተደገፉ ግምገማዎችን በመጎተት ጥያቄዎች እና በማዋሃድ ጥያቄዎች ላይ ያካሂዱ።",
+          "adopted": "የኮድ ገምጋሚ ነቅቷል",
+          "notAdopted": "የኮድ ገምጋሚ አልነቃም"
+        },
+        "security-agent": {
+          "title": "የደህንነት መመርመር",
+          "description": "ማከማቻዎችን ለደህንነት ግኝቶች እና የማስተካከያ እድሎች ይመርምሩ።",
+          "adopted": "የደህንነት ፍተሻ ነቅቷል",
+          "notAdopted": "የደህንነት ፍተሻ አልነቃም"
+        },
+        "team-integration": {
+          "title": "የቡድን የሥራ ፍሰት ውህደት",
+          "description": "Kiloን ወደ ቡድንዎ የሥራ ፍሰት ለማምጣት Slack፣ Discord ወይም Linear ያገናኙ።",
+          "adopted": "የቡድን የሥራ ፍሰት ተገናኝቷል",
+          "notAdopted": "የቡድን የሥራ ፍሰት አልተገናኘም"
+        },
+        "cloud-agent-used": {
+          "title": "የCloud Agent አጠቃቀም",
+          "description": "ለድርጅት ሥራ የCloud Agent ክፍለ ጊዜ ይጀምሩ።",
+          "adopted": "Cloud Agent ጥቅም ላይ ነው",
+          "notAdopted": "Cloud Agent እስካሁን ጥቅም ላይ አልዋለም"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ውህደቶች",

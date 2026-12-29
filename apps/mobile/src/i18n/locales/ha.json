@@ -5094,7 +5094,47 @@
     "activeUsers": "Masu amfani masu aiki",
     "activeBots": "Robots masu aiki",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Karɓar fasaloli",
+      "description": "Duba waɗanne fasaloli na ƙungiya aka tsara ko aka yi amfani da su.",
+      "featuresAdopted": "fasalolin da aka karɓa",
+      "progressA11y": "{{percent}}% na fasalolin da aka karɓa",
+      "emptyTitle": "Babu bayanan karɓar fasaloli tukuna",
+      "emptyDescription": "Yayin da ƙungiyar ku ke haɗa haɗin kai kuma tana amfani da fasaloli, karɓuwarsu zai bayyana a nan.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Haɗin sarrafa tushen code",
+          "description": "Haɗa GitHub ko GitLab don kawo rumbun ajiya da hanyoyin aikin ci gaba zuwa Kilo.",
+          "adopted": "An haɗa sarrafa tushen code",
+          "notAdopted": "Ba a haɗa sarrafa tushen code ba"
+        },
+        "code-reviewer": {
+          "title": "Bitar code ta AI",
+          "description": "Gudanar da bita ta taimakon AI kan buƙatun ja da buƙatun haɗa.",
+          "adopted": "An kunna Mai Bitar Code",
+          "notAdopted": "Ba a kunna Mai Bitar Code ba"
+        },
+        "security-agent": {
+          "title": "Binciken tsaro",
+          "description": "Bincika rumbun ajiya don gano matsalolin tsaro da damar gyara.",
+          "adopted": "An kunna binciken tsaro",
+          "notAdopted": "Ba a kunna binciken tsaro ba"
+        },
+        "team-integration": {
+          "title": "Haɗin hanyoyin aikin ƙungiya",
+          "description": "Haɗa Slack, Discord, ko Linear don kawo Kilo cikin hanyoyin aikin ƙungiyarku.",
+          "adopted": "An haɗa hanyoyin aikin ƙungiya",
+          "notAdopted": "Ba a haɗa hanyoyin aikin ƙungiya ba"
+        },
+        "cloud-agent-used": {
+          "title": "Amfanin Wakilin Cloud",
+          "description": "Fara zaman Wakilin Cloud don aikin ƙungiya.",
+          "adopted": "Ana amfani da Wakilin Cloud",
+          "notAdopted": "Ba a yi amfani da Wakilin Cloud ba tukuna"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Haɗe-haɗe",

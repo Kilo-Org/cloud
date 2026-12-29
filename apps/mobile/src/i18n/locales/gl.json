@@ -5094,7 +5094,47 @@
     "activeUsers": "Usuarios activos",
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funcións",
+      "description": "Consulta que funcións da organización están configuradas ou xa se usaron.",
+      "featuresAdopted": "funcións adoptadas",
+      "progressA11y": "{{percent}}% das funcións adoptadas",
+      "emptyTitle": "Aínda non hai datos de adopción de funcións",
+      "emptyDescription": "A medida que a túa organización conecta integracións e usa funcións, a súa adopción aparecerá aquí.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integración do control de código fonte",
+          "description": "Conecta GitHub ou GitLab para traer repositorios e fluxos de traballo de desenvolvemento a Kilo.",
+          "adopted": "Control de código fonte conectado",
+          "notAdopted": "Control de código fonte non conectado"
+        },
+        "code-reviewer": {
+          "title": "Revisións de código con IA",
+          "description": "Executa revisións asistidas por IA en solicitudes de extracción e solicitudes de fusión.",
+          "adopted": "Code Reviewer activado",
+          "notAdopted": "Code Reviewer non activado"
+        },
+        "security-agent": {
+          "title": "Escaneo de seguridade",
+          "description": "Analiza repositorios en busca de achados de seguridade e oportunidades de remediación.",
+          "adopted": "Escaneo de seguridade activado",
+          "notAdopted": "Escaneo de seguridade non activado"
+        },
+        "team-integration": {
+          "title": "Integración de fluxos de traballo do equipo",
+          "description": "Conecta Slack, Discord ou Linear para levar Kilo ao fluxo de traballo do teu equipo.",
+          "adopted": "Fluxo de traballo do equipo conectado",
+          "notAdopted": "Fluxo de traballo do equipo non conectado"
+        },
+        "cloud-agent-used": {
+          "title": "Uso de Cloud Agent",
+          "description": "Inicia unha sesión de Cloud Agent para traballo da organización.",
+          "adopted": "Cloud Agent en uso",
+          "notAdopted": "Cloud Agent aínda non se usou"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integracións",

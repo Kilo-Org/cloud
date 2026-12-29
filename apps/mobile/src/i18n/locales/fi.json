@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktiiviset käyttäjät",
     "activeBots": "Aktiiviset botit",
     "activeBotsCount_one": "+ {{displayCount}} botti",
-    "activeBotsCount_other": "+ {{displayCount}} bottia"
+    "activeBotsCount_other": "+ {{displayCount}} bottia",
+    "featureAdoption": {
+      "title": "Ominaisuuksien käyttöönotto",
+      "description": "Katso, mitkä organisaation ominaisuudet on määritetty tai joita on käytetty.",
+      "featuresAdopted": "ominaisuutta otettu käyttöön",
+      "progressA11y": "{{percent}} % ominaisuuksista on otettu käyttöön",
+      "emptyTitle": "Ei vielä ominaisuuksien käyttöönottotietoja",
+      "emptyDescription": "Kun organisaatiosi yhdistää integraatioita ja käyttää ominaisuuksia, niiden käyttöönotto näkyy täällä.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Versionhallinnan integraatio",
+          "description": "Yhdistä GitHub tai GitLab tuodaksesi koodivarastot ja kehitystyönkulut Kiloon.",
+          "adopted": "Versionhallinta yhdistetty",
+          "notAdopted": "Versionhallintaa ei ole yhdistetty"
+        },
+        "code-reviewer": {
+          "title": "Tekoälyn koodikatselmukset",
+          "description": "Suorita tekoälyavusteisia katselmuksia pull requestille ja merge requestille.",
+          "adopted": "Code Reviewer käytössä",
+          "notAdopted": "Code Reviewer ei ole käytössä"
+        },
+        "security-agent": {
+          "title": "Tietoturvaskannaus",
+          "description": "Skannaa koodivarastot tietoturvalöydösten ja korjausmahdollisuuksien varalta.",
+          "adopted": "Tietoturvaskannaus käytössä",
+          "notAdopted": "Tietoturvaskannaus ei ole käytössä"
+        },
+        "team-integration": {
+          "title": "Tiimin työnkulun integraatio",
+          "description": "Yhdistä Slack, Discord tai Linear tuodaksesi Kilo tiimisi työnkulkuun.",
+          "adopted": "Tiimin työnkulku yhdistetty",
+          "notAdopted": "Tiimin työnkulkua ei ole yhdistetty"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agentin käyttö",
+          "description": "Aloita Cloud Agent -istunto organisaation työhön.",
+          "adopted": "Cloud Agent käytössä",
+          "notAdopted": "Cloud Agentia ei ole vielä käytetty"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integraatiot",

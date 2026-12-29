@@ -5009,7 +5009,47 @@
     "unattributed": "ບໍ່ໄດ້ລະບຸ",
     "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
     "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
-    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ",
+    "featureAdoption": {
+      "title": "ການນຳໃຊ້ຄຸນສົມບັດ",
+      "description": "ເບິ່ງວ່າຄຸນສົມບັດອົງກອນໃດຖືກຕັ້ງຄ່າ ຫຼື ຖືກນຳໃຊ້ແລ້ວ.",
+      "featuresAdopted": "ຄຸນສົມບັດທີ່ນຳໃຊ້",
+      "progressA11y": "{{percent}}% ຂອງຄຸນສົມບັດທີ່ນຳໃຊ້",
+      "emptyTitle": "ຍັງບໍ່ມີຂໍ້ມູນການນຳໃຊ້ຄຸນສົມບັດ",
+      "emptyDescription": "ເມື່ອອົງກອນຂອງທ່ານເຊື່ອມຕໍ່ກັບການເຊື່ອມໂຍງ ແລະ ໃຊ້ຄຸນສົມບັດຕ່າງໆ, ການນຳໃຊ້ຂອງພວກມັນຈະປາກົດຢູ່ບ່ອນນີ້.",
+      "checks": {
+        "source-control-integration": {
+          "title": "ການເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ",
+          "description": "ເຊື່ອມຕໍ່ GitHub ຫຼື GitLab ເພື່ອນຳເອົາ repository ແລະ ຂະບວນວຽກການພັດທະນາເຂົ້າສູ່ Kilo.",
+          "adopted": "ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນແລ້ວ",
+          "notAdopted": "ຍັງບໍ່ໄດ້ເຊື່ອມຕໍ່ການຄວບຄຸມແຫຼ່ງຂໍ້ມູນ"
+        },
+        "code-reviewer": {
+          "title": "ການກວດສອບໂຄດດ້ວຍ AI",
+          "description": "ເຮັດການກວດສອບດ້ວຍ AI ເທິງ pull request ແລະ merge request.",
+          "adopted": "ເປີດໃຊ້ Code Reviewer ແລ້ວ",
+          "notAdopted": "ຍັງບໍ່ເປີດໃຊ້ Code Reviewer"
+        },
+        "security-agent": {
+          "title": "ການສະແກນຄວາມປອດໄພ",
+          "description": "ສະແກນ repository ເພື່ອຊອກຫາບັນຫາຄວາມປອດໄພ ແລະ ໂອກາດໃນການແກ້ໄຂ.",
+          "adopted": "ການສະແກນຄວາມປອດໄພເປີດໃຊ້ງານ",
+          "notAdopted": "ການສະແກນຄວາມປອດໄພບໍ່ໄດ້ເປີດໃຊ້ງານ"
+        },
+        "team-integration": {
+          "title": "ການເຊື່ອມຕໍ່ຂະບວນວຽກຂອງທີມ",
+          "description": "ເຊື່ອມຕໍ່ Slack, Discord, ຫຼື Linear ເພື່ອນຳເອົາ Kilo ເຂົ້າສູ່ຂະບວນວຽກຂອງທີມທ່ານ.",
+          "adopted": "ເຊື່ອມຕໍ່ຂະບວນວຽກຂອງທີມແລ້ວ",
+          "notAdopted": "ຍັງບໍ່ໄດ້ເຊື່ອມຕໍ່ຂະບວນວຽກຂອງທີມ"
+        },
+        "cloud-agent-used": {
+          "title": "ການນຳໃຊ້ Cloud Agent",
+          "description": "ເລີ່ມເຊສຊັນ Cloud Agent ສຳລັບວຽກຂອງອົງກອນ.",
+          "adopted": "Cloud Agent ກຳລັງຖືກນຳໃຊ້",
+          "notAdopted": "ຍັງບໍ່ໄດ້ນຳໃຊ້ Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

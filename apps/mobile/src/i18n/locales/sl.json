@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_two": "+ {{displayCount}} robota",
     "activeBotsCount_few": "+ {{displayCount}} roboti",
-    "activeBotsCount_other": "+ {{displayCount}} robotov"
+    "activeBotsCount_other": "+ {{displayCount}} robotov",
+    "featureAdoption": {
+      "title": "Uvajanje funkcij",
+      "description": "Oglejte si, katere funkcije organizacije so konfigurirane ali so bile uporabljene.",
+      "featuresAdopted": "sprejete funkcije",
+      "progressA11y": "{{percent}} % funkcij je sprejetih",
+      "emptyTitle": "Podatkov o sprejemanju funkcij še ni",
+      "emptyDescription": "Ko vaša organizacija poveže integracije in uporablja funkcije, se bo njihova uporaba prikazala tukaj.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integracija nadzora izvorne kode",
+          "description": "Povežite GitHub ali GitLab, da v Kilo vključite repozitorije in razvojne poteke dela.",
+          "adopted": "Nadzor izvorne kode je povezan",
+          "notAdopted": "Nadzor izvorne kode ni povezan"
+        },
+        "code-reviewer": {
+          "title": "AI-pregledi kode",
+          "description": "Izvajajte preglede s pomočjo AI za pull in merge zahteve.",
+          "adopted": "Code Reviewer je omogočen",
+          "notAdopted": "Code Reviewer ni omogočen"
+        },
+        "security-agent": {
+          "title": "Varnostno skeniranje",
+          "description": "Skenirajte repozitorije za varnostne ugotovitve in možnosti za odpravo.",
+          "adopted": "Varnostno skeniranje je omogočeno",
+          "notAdopted": "Varnostno skeniranje ni omogočeno"
+        },
+        "team-integration": {
+          "title": "Integracija ekipnih potekov dela",
+          "description": "Povežite Slack, Discord ali Linear, da Kilo vključite v potek dela svoje ekipe.",
+          "adopted": "Ekipni potek dela je povezan",
+          "notAdopted": "Ekipni potek dela ni povezan"
+        },
+        "cloud-agent-used": {
+          "title": "Uporaba Cloud Agenta",
+          "description": "Zaženite sejo Cloud Agenta za delo organizacije.",
+          "adopted": "Cloud Agent je v uporabi",
+          "notAdopted": "Cloud Agent še ni bil uporabljen"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integracije",

@@ -5012,7 +5012,47 @@
     "unattributed": "A kò fi mọ́",
     "activeUsers": "Àwọn olùlò tí ń ṣiṣẹ́",
     "activeBots": "Àwọn bọ́ọ̀tì tí ń ṣiṣẹ́",
-    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì"
+    "activeBotsCount_other": "+ {{displayCount}} bọ́ọ̀tì",
+    "featureAdoption": {
+      "title": "Ìgbàṣe ẹ̀yà",
+      "description": "Wo àwọn ẹ̀yà àjọ tí a ti ṣètò tàbí tí a ti lò.",
+      "featuresAdopted": "àwọn ẹ̀yà tí a gbà",
+      "progressA11y": "{{percent}}% àwọn ẹ̀yà tí a gbà",
+      "emptyTitle": "Kò tíì sí dátà ìgbàṣe ẹ̀yà",
+      "emptyDescription": "Bí àjọ rẹ bá ń so àwọn ìsopọ̀ pọ̀ tí ó sì ń lo àwọn ẹ̀yà, ìgbàmúṣẹ́ wọn yóò hàn níbí.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Ìsopọ̀ ìṣàkóso orísun",
+          "description": "So GitHub tàbí GitLab pọ̀ láti mú àwọn ibi ìkópamọ́ àti àwọn ìṣàn iṣẹ́ ìdàgbàsókè wá sínú Kilo.",
+          "adopted": "Ìṣàkóso orísun ti sopọ̀",
+          "notAdopted": "Ìṣàkóso orísun kò tíì sopọ̀"
+        },
+        "code-reviewer": {
+          "title": "Àwọn àyẹ̀wò kóòdù AI",
+          "description": "Ṣe àwọn àyẹ̀wò tí AI ń ràn lọ́wọ́ lórí àwọn ìbéèrè ìfà àti àwọn ìbéèrè àkópọ̀.",
+          "adopted": "A ti ṣí Code Reviewer",
+          "notAdopted": "A kò tíì ṣí Code Reviewer"
+        },
+        "security-agent": {
+          "title": "Ìṣàyẹ̀wò ààbò",
+          "description": "Ṣàyẹ̀wò àwọn ibi ìkópamọ́ fún àwọn ìwárí ààbò àti àwọn àǹfààní àtúnṣe.",
+          "adopted": "Ìṣàyẹ̀wò ààbò ti ṣiṣẹ́",
+          "notAdopted": "Ìṣàyẹ̀wò ààbò kò tíì ṣiṣẹ́"
+        },
+        "team-integration": {
+          "title": "Ìsopọ̀ ìṣàn iṣẹ́ ẹgbẹ́",
+          "description": "So Slack, Discord, tàbí Linear pọ̀ láti mú Kilo wá sínú ìṣàn iṣẹ́ ẹgbẹ́ rẹ.",
+          "adopted": "Ìṣàn iṣẹ́ ẹgbẹ́ ti sopọ̀",
+          "notAdopted": "Ìṣàn iṣẹ́ ẹgbẹ́ kò tíì sopọ̀"
+        },
+        "cloud-agent-used": {
+          "title": "Ìlò Cloud Agent",
+          "description": "Bẹ̀rẹ̀ ìpàdé Cloud Agent fún iṣẹ́ àjọ.",
+          "adopted": "A ń lo Cloud Agent",
+          "notAdopted": "A kò tíì lo Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Àwọn Ìsopọ̀",

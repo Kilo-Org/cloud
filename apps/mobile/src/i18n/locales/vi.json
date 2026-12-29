@@ -5094,7 +5094,47 @@
     "activeUsers": "Người dùng đang hoạt động",
     "activeBots": "Bot đang hoạt động",
     "activeBotsCount_other": "+ {{displayCount}} bot đang hoạt động",
-    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động"
+    "activeBotsCount_one": "+ {{displayCount}} bot đang hoạt động",
+    "featureAdoption": {
+      "title": "Mức áp dụng tính năng",
+      "description": "Xem các tính năng của tổ chức đã được cấu hình hoặc đã sử dụng.",
+      "featuresAdopted": "tính năng đã áp dụng",
+      "progressA11y": "{{percent}}% tính năng đã áp dụng",
+      "emptyTitle": "Chưa có dữ liệu áp dụng tính năng",
+      "emptyDescription": "Khi tổ chức của bạn kết nối các tích hợp và sử dụng tính năng, mức độ áp dụng của chúng sẽ xuất hiện ở đây.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Tích hợp quản lý mã nguồn",
+          "description": "Kết nối GitHub hoặc GitLab để đưa kho lưu trữ và quy trình phát triển vào Kilo.",
+          "adopted": "Đã kết nối quản lý mã nguồn",
+          "notAdopted": "Chưa kết nối quản lý mã nguồn"
+        },
+        "code-reviewer": {
+          "title": "Đánh giá mã bằng AI",
+          "description": "Chạy đánh giá có AI hỗ trợ trên pull request và merge request.",
+          "adopted": "Đã bật Code Reviewer",
+          "notAdopted": "Chưa bật Code Reviewer"
+        },
+        "security-agent": {
+          "title": "Quét bảo mật",
+          "description": "Quét kho lưu trữ để tìm phát hiện bảo mật và cơ hội khắc phục.",
+          "adopted": "Đã bật quét bảo mật",
+          "notAdopted": "Chưa bật quét bảo mật"
+        },
+        "team-integration": {
+          "title": "Tích hợp quy trình làm việc nhóm",
+          "description": "Kết nối Slack, Discord hoặc Linear để đưa Kilo vào quy trình làm việc của nhóm bạn.",
+          "adopted": "Đã kết nối quy trình làm việc nhóm",
+          "notAdopted": "Chưa kết nối quy trình làm việc nhóm"
+        },
+        "cloud-agent-used": {
+          "title": "Mức sử dụng Cloud Agent",
+          "description": "Bắt đầu phiên Cloud Agent cho công việc của tổ chức.",
+          "adopted": "Đang sử dụng Cloud Agent",
+          "notAdopted": "Chưa sử dụng Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Tích hợp",

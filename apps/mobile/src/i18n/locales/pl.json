@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
     "activeBotsCount_few": "+ {{displayCount}} boty",
     "activeBotsCount_many": "+ {{displayCount}} botów",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Wdrażanie funkcji",
+      "description": "Sprawdź, które funkcje organizacji są skonfigurowane lub zostały użyte.",
+      "featuresAdopted": "wdrożone funkcje",
+      "progressA11y": "{{percent}}% wdrożonych funkcji",
+      "emptyTitle": "Brak jeszcze danych o wdrażaniu funkcji",
+      "emptyDescription": "Gdy Twoja organizacja połączy integracje i zacznie używać funkcji, ich adopcja pojawi się tutaj.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integracja z kontrolą wersji",
+          "description": "Połącz GitHub lub GitLab, aby przenieść repozytoria i przepływy pracy programowania do Kilo.",
+          "adopted": "Kontrola wersji połączona",
+          "notAdopted": "Kontrola wersji nie jest połączona"
+        },
+        "code-reviewer": {
+          "title": "Recenzje kodu AI",
+          "description": "Uruchamiaj recenzje wspomagane przez AI dla pull requestów i merge requestów.",
+          "adopted": "Code Reviewer włączony",
+          "notAdopted": "Code Reviewer nie jest włączony"
+        },
+        "security-agent": {
+          "title": "Skanowanie zabezpieczeń",
+          "description": "Skanuj repozytoria w poszukiwaniu problemów bezpieczeństwa i możliwości ich naprawy.",
+          "adopted": "Skanowanie bezpieczeństwa włączone",
+          "notAdopted": "Skanowanie bezpieczeństwa nie jest włączone"
+        },
+        "team-integration": {
+          "title": "Integracja z przepływem pracy zespołu",
+          "description": "Połącz Slack, Discord lub Linear, aby przenieść Kilo do przepływu pracy Twojego zespołu.",
+          "adopted": "Przepływ pracy zespołu połączony",
+          "notAdopted": "Przepływ pracy zespołu nie jest połączony"
+        },
+        "cloud-agent-used": {
+          "title": "Użycie Cloud Agent",
+          "description": "Rozpocznij sesję Cloud Agent na potrzeby pracy organizacji.",
+          "adopted": "Cloud Agent w użyciu",
+          "notAdopted": "Cloud Agent jeszcze nie był używany"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integracje",

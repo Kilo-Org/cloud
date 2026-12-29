@@ -5094,7 +5094,47 @@
     "activeUsers": "ਸਰਗਰਮ ਵਰਤੋਂਕਾਰ",
     "activeBots": "ਸਰਗਰਮ ਬੋਟ",
     "activeBotsCount_one": "+ {{displayCount}} ਬੋਟ",
-    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ"
+    "activeBotsCount_other": "+ {{displayCount}} ਬੋਟ",
+    "featureAdoption": {
+      "title": "ਵਿਸ਼ੇਸ਼ਤਾ ਅਪਣਾਉਣ",
+      "description": "ਦੇਖੋ ਕਿ ਕਿਹੜੀਆਂ ਸੰਗਠਨ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਕਨਫਿਗਰ ਕੀਤੀਆਂ ਗਈਆਂ ਹਨ ਜਾਂ ਵਰਤੀਆਂ ਗਈਆਂ ਹਨ।",
+      "featuresAdopted": "ਅਪਣਾਈਆਂ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ",
+      "progressA11y": "{{percent}}% ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਅਪਣਾਈਆਂ",
+      "emptyTitle": "ਹਾਲੇ ਵਿਸ਼ੇਸ਼ਤਾ ਅਪਣਾਉਣ ਦਾ ਕੋਈ ਡਾਟਾ ਨਹੀਂ",
+      "emptyDescription": "ਜਿਵੇਂ ਤੁਹਾਡਾ ਸੰਗਠਨ ਇੰਟੀਗ੍ਰੇਸ਼ਨਾਂ ਜੋੜਦਾ ਹੈ ਅਤੇ ਵਿਸ਼ੇਸ਼ਤਾਵਾਂ ਵਰਤਦਾ ਹੈ, ਉਨ੍ਹਾਂ ਦਾ ਅਪਨਾਵ ਇੱਥੇ ਦਿਖੇਗਾ।",
+      "checks": {
+        "source-control-integration": {
+          "title": "ਸੋਰਸ ਕੰਟਰੋਲ ਇੰਟੀਗ੍ਰੇਸ਼ਨ",
+          "description": "ਰਿਪੋਜ਼ਟਰੀਆਂ ਅਤੇ ਵਿਕਾਸ ਵਰਕਫਲੋ ਨੂੰ Kilo ਵਿੱਚ ਲਿਆਉਣ ਲਈ GitHub ਜਾਂ GitLab ਨਾਲ ਕਨੈਕਟ ਕਰੋ।",
+          "adopted": "ਸੋਰਸ ਕੰਟਰੋਲ ਕਨੈਕਟ ਹੈ",
+          "notAdopted": "ਸੋਰਸ ਕੰਟਰੋਲ ਕਨੈਕਟ ਨਹੀਂ ਹੈ"
+        },
+        "code-reviewer": {
+          "title": "AI ਕੋਡ ਸਮੀਖਿਆਵਾਂ",
+          "description": "ਪੁੱਲ ਰਿਕਵੈਸਟਾਂ ਅਤੇ ਮਰਜ ਰਿਕਵੈਸਟਾਂ ਤੇ AI-ਸਹਾਇਤਾ ਵਾਲੀਆਂ ਸਮੀਖਿਆਵਾਂ ਚਲਾਓ।",
+          "adopted": "ਕੋਡ ਰਿਵਿਊਅਰ ਚਾਲੂ ਹੈ",
+          "notAdopted": "ਕੋਡ ਰਿਵਿਊਅਰ ਚਾਲੂ ਨਹੀਂ ਹੈ"
+        },
+        "security-agent": {
+          "title": "ਸੁਰੱਖਿਆ ਸਕੈਨਿੰਗ",
+          "description": "ਸੁਰੱਖਿਆ ਸੰਬੰਧੀ ਖੋਜਾਂ ਅਤੇ ਸੁਧਾਰ ਦੇ ਮੌਕਿਆਂ ਲਈ ਰਿਪੋਜ਼ਟਰੀਆਂ ਸਕੈਨ ਕਰੋ।",
+          "adopted": "ਸੁਰੱਖਿਆ ਸਕੈਨਿੰਗ ਚਾਲੂ ਹੈ",
+          "notAdopted": "ਸੁਰੱਖਿਆ ਸਕੈਨਿੰਗ ਚਾਲੂ ਨਹੀਂ ਹੈ"
+        },
+        "team-integration": {
+          "title": "ਟੀਮ ਵਰਕਫਲੋ ਇੰਟੀਗ੍ਰੇਸ਼ਨ",
+          "description": "Kilo ਨੂੰ ਤੁਹਾਡੀ ਟੀਮ ਦੇ ਵਰਕਫਲੋ ਵਿੱਚ ਲਿਆਉਣ ਲਈ Slack, Discord, ਜਾਂ Linear ਨਾਲ ਕਨੈਕਟ ਕਰੋ।",
+          "adopted": "ਟੀਮ ਵਰਕਫਲੋ ਕਨੈਕਟ ਹੈ",
+          "notAdopted": "ਟੀਮ ਵਰਕਫਲੋ ਕਨੈਕਟ ਨਹੀਂ ਹੈ"
+        },
+        "cloud-agent-used": {
+          "title": "ਕਲਾਊਡ ਏਜੰਟ ਵਰਤੋਂ",
+          "description": "ਸੰਗਠਨ ਦੇ ਕੰਮ ਲਈ ਕਲਾਊਡ ਏਜੰਟ ਸੈਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ।",
+          "adopted": "ਕਲਾਊਡ ਏਜੰਟ ਵਰਤੋਂ ਵਿੱਚ ਹੈ",
+          "notAdopted": "ਕਲਾਊਡ ਏਜੰਟ ਹਾਲੇ ਵਰਤਿਆ ਨਹੀਂ ਗਿਆ"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ਇੰਟੀਗ੍ਰੇਸ਼ਨ",

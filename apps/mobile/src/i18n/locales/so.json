@@ -5094,7 +5094,47 @@
     "activeUsers": "Isticmaalayaasha firfircoon",
     "activeBots": "Botyada firfircoon",
     "activeBotsCount_one": "+ {{displayCount}} botka",
-    "activeBotsCount_other": "+ {{displayCount}} botyo"
+    "activeBotsCount_other": "+ {{displayCount}} botyo",
+    "featureAdoption": {
+      "title": "Qaadashada astaamaha",
+      "description": "Eeg astaamaha ururka ee la habeeyay ama la isticmaalay.",
+      "featuresAdopted": "astaamo la qaatay",
+      "progressA11y": "{{percent}}% astaamaha la qaatay",
+      "emptyTitle": "Weli ma jirto xog ku saabsan qaadashada astaamaha",
+      "emptyDescription": "Marka ururkaagu isku xiro isku-xirka oo uu isticmaalo astaamaha, isticmaalkooda halkan ayuu ka soo muuqan doonaa.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Isku xirka kontoroolka isha",
+          "description": "Ku xir GitHub ama GitLab si aad kaydiyada iyo socodka shaqada horumarinta ugu keento Kilo.",
+          "adopted": "Kontoroolka isha waa la xirxiray",
+          "notAdopted": "Kontoroolka isha lama xirin"
+        },
+        "code-reviewer": {
+          "title": "Dib u eegista koodhka AI",
+          "description": "Samee dib u eegisyo uu AI caawiyo codsiyada pull iyo codsiyada merge.",
+          "adopted": "Code Reviewer waa la shaqaysiiyay",
+          "notAdopted": "Code Reviewer lama shaqaysiin"
+        },
+        "security-agent": {
+          "title": "Baaritaanka amniga",
+          "description": "Baar kaydiyada si aad u ogaato natiijooyinka amniga iyo fursadaha hagaajinta.",
+          "adopted": "Baaritaanka ammaanka waa la shidday",
+          "notAdopted": "Baaritaanka ammaanka lama shidin"
+        },
+        "team-integration": {
+          "title": "Isku xirka socodka shaqada kooxda",
+          "description": "Ku xir Slack, Discord, ama Linear si aad Kilo ugu keento socodka shaqada kooxdaada.",
+          "adopted": "Socodka shaqada kooxda waa la xirxiray",
+          "notAdopted": "Socodka shaqada kooxda lama xirin"
+        },
+        "cloud-agent-used": {
+          "title": "Isticmaalka Cloud Agent",
+          "description": "Bilow fadhi Cloud Agent ah oo loogu talagalay shaqada ururka.",
+          "adopted": "Cloud Agent waa la isticmaalayaa",
+          "notAdopted": "Cloud Agent lama isticmaalin weli"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Isku-xidhka",

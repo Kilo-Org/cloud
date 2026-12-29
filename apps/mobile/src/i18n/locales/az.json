@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktiv istifadəçilər",
     "activeBots": "Aktiv botlar",
     "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funksiya mənimsənilməsi",
+      "description": "Təşkilat funksiyalarından hansılarının konfiqurasiya edildiyini və ya istifadə edildiyini görün.",
+      "featuresAdopted": "mənimsənilmiş funksiya",
+      "progressA11y": "Funksiyaların {{percent}}%-i mənimsənilib",
+      "emptyTitle": "Hələ funksiya mənimsənilməsi məlumatı yoxdur",
+      "emptyDescription": "Təşkilatınız inteqrasiyaları qoşduqca və funksiyalardan istifadə etdikcə, onların tətbiqi burada görünəcək.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Mənbə nəzarəti inteqrasiyası",
+          "description": "Repozitoriyaları və inkişaf iş axınlarını Kilo-ya gətirmək üçün GitHub və ya GitLab-i qoşun.",
+          "adopted": "Mənbə nəzarəti qoşulub",
+          "notAdopted": "Mənbə nəzarəti qoşulmayıb"
+        },
+        "code-reviewer": {
+          "title": "AI kod baxışları",
+          "description": "Pull sorğuları və merge sorğuları üzərində AI dəstəkli baxışlar aparın.",
+          "adopted": "Code Reviewer aktivdir",
+          "notAdopted": "Code Reviewer aktiv deyil"
+        },
+        "security-agent": {
+          "title": "Təhlükəsizlik skanı",
+          "description": "Repozitoriyaları təhlükəsizlik tapıntıları və aradan qaldırma imkanları üçün skan edin.",
+          "adopted": "Təhlükəsizlik skanı aktivdir",
+          "notAdopted": "Təhlükəsizlik skanı aktiv deyil"
+        },
+        "team-integration": {
+          "title": "Komanda iş axını inteqrasiyası",
+          "description": "Kilo-nu komandanızın iş axınına gətirmək üçün Slack, Discord və ya Linear-i qoşun.",
+          "adopted": "Komanda iş axını qoşulub",
+          "notAdopted": "Komanda iş axını qoşulmayıb"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent istifadəsi",
+          "description": "Təşkilat işi üçün Cloud Agent sessiyası başladın.",
+          "adopted": "Cloud Agent istifadədədir",
+          "notAdopted": "Cloud Agent hələ istifadə edilməyib"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",

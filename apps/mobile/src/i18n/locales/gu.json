@@ -5094,7 +5094,47 @@
     "activeUsers": "સક્રિય વપરાશકર્તાઓ",
     "activeBots": "સક્રિય બોટ્સ",
     "activeBotsCount_one": "+ {{displayCount}} બોટ",
-    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ"
+    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ",
+    "featureAdoption": {
+      "title": "સુવિધા અપનાવણી",
+      "description": "કઈ સંસ્થા સુવિધાઓ ગોઠવેલી છે અથવા વપરાઈ છે તે જુઓ.",
+      "featuresAdopted": "સુવિધાઓ અપનાવાઈ",
+      "progressA11y": "{{percent}}% સુવિધાઓ અપનાવાઈ",
+      "emptyTitle": "હજી સુધી કોઈ સુવિધા અપનાવણી માહિતી નથી",
+      "emptyDescription": "જેમ જેમ તમારી સંસ્થા ઇન્ટિગ્રેશન્સને જોડે છે અને સુવિધાઓનો ઉપયોગ કરે છે, તેમ તેમ તેમની અપનાવણી અહીં દેખાશે.",
+      "checks": {
+        "source-control-integration": {
+          "title": "સ્રોત નિયંત્રણ એકીકરણ",
+          "description": "રિપોઝિટરીઓ અને વિકાસ વર્કફ્લોને Kilo માં લાવવા માટે GitHub અથવા GitLab કનેક્ટ કરો.",
+          "adopted": "સ્રોત નિયંત્રણ કનેક્ટ થયેલ છે",
+          "notAdopted": "સ્રોત નિયંત્રણ કનેક્ટ નથી"
+        },
+        "code-reviewer": {
+          "title": "AI કોડ સમીક્ષાઓ",
+          "description": "પુલ વિનંતીઓ અને મર્જ વિનંતીઓ પર AI-સહાયિત સમીક્ષાઓ ચલાવો.",
+          "adopted": "કોડ સમીક્ષક સક્ષમ છે",
+          "notAdopted": "કોડ સમીક્ષક સક્ષમ નથી"
+        },
+        "security-agent": {
+          "title": "સુરક્ષા સ્કેનિંગ",
+          "description": "સુરક્ષા શોધો અને ઉપાયની તકો માટે રિપોઝિટરીઓ સ્કેન કરો.",
+          "adopted": "સુરક્ષા સ્કેનિંગ સક્ષમ છે",
+          "notAdopted": "સુરક્ષા સ્કેનિંગ સક્ષમ નથી"
+        },
+        "team-integration": {
+          "title": "ટીમ વર્કફ્લો એકીકરણ",
+          "description": "Kilo ને તમારી ટીમના વર્કફ્લોમાં લાવવા માટે Slack, Discord અથવા Linear કનેક્ટ કરો.",
+          "adopted": "ટીમ વર્કફ્લો કનેક્ટ થયેલ છે",
+          "notAdopted": "ટીમ વર્કફ્લો કનેક્ટ નથી"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud એજન્ટ વપરાશ",
+          "description": "સંસ્થાના કામ માટે Cloud એજન્ટ સત્ર શરૂ કરો.",
+          "adopted": "Cloud એજન્ટ વપરાશમાં છે",
+          "notAdopted": "Cloud એજન્ટ હજી વપરાયું નથી"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

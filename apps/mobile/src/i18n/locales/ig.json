@@ -5010,7 +5010,47 @@
     "unattributed": "Ekenyeghị",
     "activeUsers": "Ndị ọrụ na-arụ ọrụ",
     "activeBots": "Bọt ndị na-arụ ọrụ",
-    "activeBotsCount_other": "+ {{displayCount}} bọt"
+    "activeBotsCount_other": "+ {{displayCount}} bọt",
+    "featureAdoption": {
+      "title": "Nkwenye njirimara",
+      "description": "Lee njirimara nzukọ ahaziri ma ọ bụ ejirila.",
+      "featuresAdopted": "njirimara anabatara",
+      "progressA11y": "{{percent}}% nke njirimara anabatara",
+      "emptyTitle": "Enweghị data nkwenye njirimara ka a",
+      "emptyDescription": "Ka nzukọ gị na-ejikọta njikọta ma na-eji njirimara, nnabata ha ga-apụta ebe a.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Njikọ njikwa isi mmalite",
+          "description": "Jikọọ GitHub ma ọ bụ GitLab iji webata ebe nchekwa koodu na usoro ọrụ mmepe na Kilo.",
+          "adopted": "Ejikọrọ njikwa isi mmalite",
+          "notAdopted": "Ejikọghị njikwa isi mmalite"
+        },
+        "code-reviewer": {
+          "title": "Nyocha koodu AI",
+          "description": "Gbaa nyocha enyere AI aka na arịrịọ mmịfe na arịrịọ njikọta.",
+          "adopted": "Nyocha Koodu agbanyere",
+          "notAdopted": "Nyocha Koodu agbanyereghị"
+        },
+        "security-agent": {
+          "title": "Nyocha nchekwa",
+          "description": "Nyochaa ebe nchekwa koodu maka nchọpụta nchekwa na ohere idozi.",
+          "adopted": "Nyocha nchekwa agbanyere",
+          "notAdopted": "Nyocha nchekwa agbanyereghị"
+        },
+        "team-integration": {
+          "title": "Njikọ usoro ọrụ otu",
+          "description": "Jikọọ Slack, Discord, ma ọ bụ Linear iji webata Kilo na usoro ọrụ otu gị.",
+          "adopted": "Ejikọrọ usoro ọrụ otu",
+          "notAdopted": "Ejikọghị usoro ọrụ otu"
+        },
+        "cloud-agent-used": {
+          "title": "Ojiji Onye Ọrụ Igwe Ojii",
+          "description": "Malite nnọkọ Onye Ọrụ Igwe Ojii maka ọrụ nzukọ.",
+          "adopted": "A na-eji Onye Ọrụ Igwe Ojii",
+          "notAdopted": "A naghị eji Onye Ọrụ Igwe Ojii eme ihe ka"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Njikọ",

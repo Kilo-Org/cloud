@@ -5005,7 +5005,47 @@
     "unattributed": "未帰属",
     "activeUsers": "アクティブユーザー",
     "activeBots": "アクティブボット",
-    "activeBotsCount_other": "+ {{displayCount}}ボット"
+    "activeBotsCount_other": "+ {{displayCount}}ボット",
+    "featureAdoption": {
+      "title": "機能の導入状況",
+      "description": "設定済みまたは使用済みの組織機能を確認します。",
+      "featuresAdopted": "導入済みの機能",
+      "progressA11y": "機能の{{percent}}%が導入済み",
+      "emptyTitle": "機能の導入状況データはまだありません",
+      "emptyDescription": "組織が連携を接続して機能を使用すると、その導入状況がここに表示されます。",
+      "checks": {
+        "source-control-integration": {
+          "title": "ソース管理の連携",
+          "description": "GitHubまたはGitLabを接続して、リポジトリと開発ワークフローをKiloに取り込みます。",
+          "adopted": "ソース管理が接続済み",
+          "notAdopted": "ソース管理が未接続"
+        },
+        "code-reviewer": {
+          "title": "AIコードレビュー",
+          "description": "プルリクエストとマージリクエストでAI支援レビューを実行します。",
+          "adopted": "コードレビューアーが有効",
+          "notAdopted": "コードレビューアーが無効"
+        },
+        "security-agent": {
+          "title": "セキュリティスキャン",
+          "description": "リポジトリをスキャンして、セキュリティ上の検出事項と修正の機会を特定します。",
+          "adopted": "セキュリティスキャンが有効",
+          "notAdopted": "セキュリティスキャンが無効"
+        },
+        "team-integration": {
+          "title": "チームワークフローの連携",
+          "description": "Slack、Discord、またはLinearを接続して、Kiloをチームのワークフローに組み込みます。",
+          "adopted": "チームワークフローが接続済み",
+          "notAdopted": "チームワークフローが未接続"
+        },
+        "cloud-agent-used": {
+          "title": "クラウドエージェントの使用状況",
+          "description": "組織の作業用にクラウドエージェントのセッションを開始します。",
+          "adopted": "クラウドエージェントを使用中",
+          "notAdopted": "クラウドエージェントは未使用"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "連携",

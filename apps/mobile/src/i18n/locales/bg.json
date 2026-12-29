@@ -5094,7 +5094,47 @@
     "activeUsers": "Активни потребители",
     "activeBots": "Активни ботове",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботове"
+    "activeBotsCount_other": "+ {{displayCount}} ботове",
+    "featureAdoption": {
+      "title": "Възприемане на функции",
+      "description": "Вижте кои функции на организацията са конфигурирани или са били използвани.",
+      "featuresAdopted": "възприети функции",
+      "progressA11y": "{{percent}}% от функциите са възприети",
+      "emptyTitle": "Все още няма данни за възприемането на функции",
+      "emptyDescription": "Когато организацията ви свърже интеграции и използва функции, усвояването им ще се появи тук.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Интеграция за контрол на версиите",
+          "description": "Свържете GitHub или GitLab, за да внесете хранилища и работни процеси за разработка в Kilo.",
+          "adopted": "Контролът на версиите е свързан",
+          "notAdopted": "Контролът на версиите не е свързан"
+        },
+        "code-reviewer": {
+          "title": "AI прегледи на код",
+          "description": "Изпълнявайте AI-подпомогнати прегледи на pull request и merge request заявки.",
+          "adopted": "Code Reviewer е активиран",
+          "notAdopted": "Code Reviewer не е активиран"
+        },
+        "security-agent": {
+          "title": "Сканиране за сигурност",
+          "description": "Сканирайте хранилищата за открити проблеми със сигурността и възможности за отстраняване.",
+          "adopted": "Сканирането за сигурност е включено",
+          "notAdopted": "Сканирането за сигурност не е включено"
+        },
+        "team-integration": {
+          "title": "Интеграция с работния процес на екипа",
+          "description": "Свържете Slack, Discord или Linear, за да включите Kilo в работния процес на екипа си.",
+          "adopted": "Работният процес на екипа е свързан",
+          "notAdopted": "Работният процес на екипа не е свързан"
+        },
+        "cloud-agent-used": {
+          "title": "Използване на Cloud Agent",
+          "description": "Стартирайте сесия на Cloud Agent за работа на организацията.",
+          "adopted": "Cloud Agent се използва",
+          "notAdopted": "Cloud Agent все още не се използва"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

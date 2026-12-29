@@ -5006,7 +5006,47 @@
     "unattributed": "ไม่ได้ระบุ",
     "activeUsers": "ผู้ใช้ที่ใช้งานอยู่",
     "activeBots": "บอทที่ใช้งานอยู่",
-    "activeBotsCount_other": "+ {{displayCount}} บอท"
+    "activeBotsCount_other": "+ {{displayCount}} บอท",
+    "featureAdoption": {
+      "title": "การนำฟีเจอร์ไปใช้",
+      "description": "ดูว่าฟีเจอร์ใดขององค์กรได้รับการกำหนดค่าหรือถูกใช้งานแล้ว",
+      "featuresAdopted": "ฟีเจอร์ที่นำไปใช้",
+      "progressA11y": "นำฟีเจอร์ไปใช้แล้ว {{percent}}%",
+      "emptyTitle": "ยังไม่มีข้อมูลการนำฟีเจอร์ไปใช้",
+      "emptyDescription": "เมื่อองค์กรของคุณเชื่อมต่อการผสานรวมและใช้ฟีเจอร์ การนำไปใช้งานจะปรากฏที่นี่",
+      "checks": {
+        "source-control-integration": {
+          "title": "การผสานรวมระบบควบคุมซอร์ส",
+          "description": "เชื่อมต่อ GitHub หรือ GitLab เพื่อนำคลังโค้ดและเวิร์กโฟลว์การพัฒนามาสู่ Kilo",
+          "adopted": "เชื่อมต่อระบบควบคุมซอร์สแล้ว",
+          "notAdopted": "ยังไม่ได้เชื่อมต่อระบบควบคุมซอร์ส"
+        },
+        "code-reviewer": {
+          "title": "การรีวิวโค้ดด้วย AI",
+          "description": "ใช้ AI ช่วยรีวิว pull request และ merge request",
+          "adopted": "เปิดใช้งาน Code Reviewer แล้ว",
+          "notAdopted": "ยังไม่ได้เปิดใช้งาน Code Reviewer"
+        },
+        "security-agent": {
+          "title": "การสแกนความปลอดภัย",
+          "description": "สแกนคลังโค้ดเพื่อค้นหาปัญหาด้านความปลอดภัยและโอกาสในการแก้ไข",
+          "adopted": "เปิดใช้งานการสแกนความปลอดภัยแล้ว",
+          "notAdopted": "ยังไม่ได้เปิดใช้งานการสแกนความปลอดภัย"
+        },
+        "team-integration": {
+          "title": "การผสานรวมเวิร์กโฟลว์ของทีม",
+          "description": "เชื่อมต่อ Slack, Discord หรือ Linear เพื่อนำ Kilo เข้าสู่เวิร์กโฟลว์ของทีม",
+          "adopted": "เชื่อมต่อเวิร์กโฟลว์ของทีมแล้ว",
+          "notAdopted": "ยังไม่ได้เชื่อมต่อเวิร์กโฟลว์ของทีม"
+        },
+        "cloud-agent-used": {
+          "title": "การใช้งาน Cloud Agent",
+          "description": "เริ่มเซสชัน Cloud Agent สำหรับงานขององค์กร",
+          "adopted": "มีการใช้ Cloud Agent",
+          "notAdopted": "ยังไม่ได้ใช้ Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "การเชื่อมต่อ",

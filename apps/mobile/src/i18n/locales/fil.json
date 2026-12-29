@@ -5094,7 +5094,47 @@
     "activeUsers": "Mga aktibong user",
     "activeBots": "Mga aktibong bot",
     "activeBotsCount_one": "+ {{displayCount}} na bot",
-    "activeBotsCount_other": "+ {{displayCount}} mga bot"
+    "activeBotsCount_other": "+ {{displayCount}} mga bot",
+    "featureAdoption": {
+      "title": "Pag-adopt ng feature",
+      "description": "Tingnan kung aling mga feature ng organisasyon ang naka-configure o nagamit na.",
+      "featuresAdopted": "mga na-adopt na feature",
+      "progressA11y": "{{percent}}% ng mga feature ang na-adopt",
+      "emptyTitle": "Wala pang data sa pag-adopt ng feature",
+      "emptyDescription": "Habang nagkokonekta ang iyong organisasyon ng mga integrasyon at gumagamit ng mga feature, lalabas dito ang kanilang pag-adopt.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrasyon ng source control",
+          "description": "Ikonekta ang GitHub o GitLab para dalhin ang mga repository at development workflow sa Kilo.",
+          "adopted": "Nakakonekta ang source control",
+          "notAdopted": "Hindi nakakonekta ang source control"
+        },
+        "code-reviewer": {
+          "title": "Mga AI code review",
+          "description": "Magpatakbo ng mga review na tinutulungan ng AI sa mga pull request at merge request.",
+          "adopted": "Naka-enable ang Code Reviewer",
+          "notAdopted": "Hindi naka-enable ang Code Reviewer"
+        },
+        "security-agent": {
+          "title": "Pag-scan para sa seguridad",
+          "description": "I-scan ang mga repository para sa mga natuklasang isyu sa seguridad at mga oportunidad sa remediation.",
+          "adopted": "Naka-enable ang pag-scan ng seguridad",
+          "notAdopted": "Hindi naka-enable ang pag-scan ng seguridad"
+        },
+        "team-integration": {
+          "title": "Integrasyon ng workflow ng team",
+          "description": "Ikonekta ang Slack, Discord, o Linear para isama ang Kilo sa workflow ng iyong team.",
+          "adopted": "Nakakonekta ang workflow ng team",
+          "notAdopted": "Hindi nakakonekta ang workflow ng team"
+        },
+        "cloud-agent-used": {
+          "title": "Paggamit ng Cloud Agent",
+          "description": "Magsimula ng session ng Cloud Agent para sa trabaho ng organisasyon.",
+          "adopted": "Ginagamit ang Cloud Agent",
+          "notAdopted": "Hindi pa ginagamit ang Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Mga Integration",

@@ -5096,7 +5096,47 @@
     "activeUsers": "క్రియాశీల వినియోగదారులు",
     "activeBots": "క్రియాశీల బాట్‌లు",
     "activeBotsCount_one": "+ {{displayCount}} బాట్",
-    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు"
+    "activeBotsCount_other": "+ {{displayCount}} బాట్‌లు",
+    "featureAdoption": {
+      "title": "ఫీచర్ స్వీకరణ",
+      "description": "ఏ సంస్థ ఫీచర్‌లు కాన్ఫిగర్ చేయబడ్డాయి లేదా ఉపయోగించబడ్డాయి చూడండి.",
+      "featuresAdopted": "స్వీకరించిన ఫీచర్‌లు",
+      "progressA11y": "{{percent}}% ఫీచర్‌లు స్వీకరించబడ్డాయి",
+      "emptyTitle": "ఇంకా ఫీచర్ స్వీకరణ డేటా లేదు",
+      "emptyDescription": "మీ సంస్థ ఇంటిగ్రేషన్లను కనెక్ట్ చేసి ఫీచర్‌లను ఉపయోగించినప్పుడు, వాటి అడాప్షన్ ఇక్కడ కనిపిస్తుంది.",
+      "checks": {
+        "source-control-integration": {
+          "title": "సోర్స్ కంట్రోల్ ఇంటిగ్రేషన్",
+          "description": "రిపోజిటరీలు మరియు డెవలప్‌మెంట్ వర్క్‌ఫ్లోలను Kilo లోకి తీసుకురావడానికి GitHub లేదా GitLab ను కనెక్ట్ చేయండి.",
+          "adopted": "సోర్స్ కంట్రోల్ కనెక్ట్ చేయబడింది",
+          "notAdopted": "సోర్స్ కంట్రోల్ కనెక్ట్ కాలేదు"
+        },
+        "code-reviewer": {
+          "title": "AI కోడ్ రివ్యూలు",
+          "description": "పుల్ రిక్వెస్ట్‌లు మరియు మెర్జ్ రిక్వెస్ట్‌లపై AI-సహాయక రివ్యూలను అమలు చేయండి.",
+          "adopted": "Code Reviewer ప్రారంభించబడింది",
+          "notAdopted": "Code Reviewer ప్రారంభించబడలేదు"
+        },
+        "security-agent": {
+          "title": "భద్రతా స్క్యానింగ్",
+          "description": "భద్రతా ఫలితాలు మరియు పరిష్కార అవకాశాల కోసం రిపోజిటరీలను స్కాన్ చేయండి.",
+          "adopted": "భద్రతా స్కానింగ్ ఎనేబుల్ చేయబడింది",
+          "notAdopted": "భద్రతా స్కానింగ్ ఎనేబుల్ చేయబడలేదు"
+        },
+        "team-integration": {
+          "title": "టీమ్ వర్క్‌ఫ్లో ఇంటిగ్రేషన్",
+          "description": "Kilo ను మీ టీమ్ వర్క్‌ఫ్లోలోకి తీసుకురావడానికి Slack, Discord లేదా Linear ను కనెక్ట్ చేయండి.",
+          "adopted": "టీమ్ వర్క్‌ఫ్లో కనెక్ట్ చేయబడింది",
+          "notAdopted": "టీమ్ వర్క్‌ఫ్లో కనెక్ట్ కాలేదు"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent వినియోగం",
+          "description": "సంస్థ పని కోసం Cloud Agent సెషన్ ప్రారంభించండి.",
+          "adopted": "Cloud Agent ఉపయోగంలో ఉంది",
+          "notAdopted": "Cloud Agent ఇంకా ఉపయోగించబడలేదు"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ఇంటిగ్రేషన్‌లు",

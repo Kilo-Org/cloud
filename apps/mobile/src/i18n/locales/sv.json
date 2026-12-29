@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktiva användare",
     "activeBots": "Aktiva botar",
     "activeBotsCount_one": "+{{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} botar"
+    "activeBotsCount_other": "+ {{displayCount}} botar",
+    "featureAdoption": {
+      "title": "Funktionsinförande",
+      "description": "Se vilka organisationsfunktioner som är konfigurerade eller har använts.",
+      "featuresAdopted": "införda funktioner",
+      "progressA11y": "{{percent}}% av funktionerna införda",
+      "emptyTitle": "Ingen data om funktionsinförande ännu",
+      "emptyDescription": "När din organisation ansluter integrationer och använder funktioner visas deras användning här.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrering av versionshantering",
+          "description": "Anslut GitHub eller GitLab för att föra in kodförråd och utvecklingsarbetsflöden i Kilo.",
+          "adopted": "Versionshantering ansluten",
+          "notAdopted": "Versionshantering inte ansluten"
+        },
+        "code-reviewer": {
+          "title": "AI-kodgranskningar",
+          "description": "Kör AI-assisterade granskningar på pull requests och merge requests.",
+          "adopted": "Code Reviewer aktiverad",
+          "notAdopted": "Code Reviewer inte aktiverad"
+        },
+        "security-agent": {
+          "title": "Säkerhetsskanning",
+          "description": "Skanna kodförråd efter säkerhetsfynd och åtgärdsmöjligheter.",
+          "adopted": "Säkerhetsskanning aktiverad",
+          "notAdopted": "Säkerhetsskanning inte aktiverad"
+        },
+        "team-integration": {
+          "title": "Integrering av teamets arbetsflöde",
+          "description": "Anslut Slack, Discord eller Linear för att föra in Kilo i teamets arbetsflöde.",
+          "adopted": "Teamets arbetsflöde anslutet",
+          "notAdopted": "Teamets arbetsflöde inte anslutet"
+        },
+        "cloud-agent-used": {
+          "title": "Användning av Cloud Agent",
+          "description": "Starta en Cloud Agent-session för organisationens arbete.",
+          "adopted": "Cloud Agent används",
+          "notAdopted": "Cloud Agent har inte använts ännu"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

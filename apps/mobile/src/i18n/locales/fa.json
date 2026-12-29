@@ -5094,7 +5094,47 @@
     "activeUsers": "کاربران فعال",
     "activeBots": "ربات‌های فعال",
     "activeBotsCount_one": "+ {{displayCount}} ربات",
-    "activeBotsCount_other": "+ {{displayCount}} ربات"
+    "activeBotsCount_other": "+ {{displayCount}} ربات",
+    "featureAdoption": {
+      "title": "پذیرش قابلیت‌ها",
+      "description": "مشاهده کنید کدام قابلیت‌های سازمان پیکربندی شده‌اند یا استفاده شده‌اند.",
+      "featuresAdopted": "قابلیت‌های پذیرفته‌شده",
+      "progressA11y": "{{percent}}٪ از قابلیت‌ها پذیرفته شده",
+      "emptyTitle": "هنوز داده‌ای درباره پذیرش قابلیت‌ها وجود ندارد",
+      "emptyDescription": "همان‌طور که سازمان شما یکپارچه‌سازی‌ها را متصل می‌کند و از قابلیت‌ها استفاده می‌کند، میزان پذیرش آن‌ها در اینجا نمایش داده می‌شود.",
+      "checks": {
+        "source-control-integration": {
+          "title": "یکپارچه‌سازی کنترل منبع",
+          "description": "GitHub یا GitLab را متصل کنید تا مخازن و جریان‌های کاری توسعه را به Kilo وارد کنید.",
+          "adopted": "کنترل منبع متصل است",
+          "notAdopted": "کنترل منبع متصل نیست"
+        },
+        "code-reviewer": {
+          "title": "بازبینی کد با هوش مصنوعی",
+          "description": "بازبینی‌های کد با کمک هوش مصنوعی را روی Pull Requestها و Merge Requestها اجرا کنید.",
+          "adopted": "Code Reviewer فعال است",
+          "notAdopted": "Code Reviewer فعال نیست"
+        },
+        "security-agent": {
+          "title": "اسکن امنیتی",
+          "description": "مخازن را برای یافتن یافته‌های امنیتی و فرصت‌های رفع آسیب‌پذیری اسکن کنید.",
+          "adopted": "اسکن امنیتی فعال است",
+          "notAdopted": "اسکن امنیتی فعال نیست"
+        },
+        "team-integration": {
+          "title": "یکپارچه‌سازی جریان کاری تیم",
+          "description": "Slack، Discord یا Linear را متصل کنید تا Kilo را به جریان کاری تیم شما وارد کنید.",
+          "adopted": "جریان کاری تیم متصل است",
+          "notAdopted": "جریان کاری تیم متصل نیست"
+        },
+        "cloud-agent-used": {
+          "title": "استفاده از Cloud Agent",
+          "description": "برای کارهای سازمانی یک نشست Cloud Agent شروع کنید.",
+          "adopted": "Cloud Agent در حال استفاده است",
+          "notAdopted": "هنوز از Cloud Agent استفاده نشده است"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

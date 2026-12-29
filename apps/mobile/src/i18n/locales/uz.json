@@ -5094,7 +5094,47 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "featureAdoption": {
+      "title": "Funksiyalarni qo'llash",
+      "description": "Qaysi tashkilot funksiyalari sozlangan yoki ishlatilganini ko'ring.",
+      "featuresAdopted": "qo'llanilgan funksiyalar",
+      "progressA11y": "Funksiyalarning {{percent}}% qo'llanilgan",
+      "emptyTitle": "Hozircha funksiyalarni qo'llash ma'lumotlari yo'q",
+      "emptyDescription": "Tashkilotingiz integratsiyalarni ulab, funksiyalardan foydalangach, ularning qo'llanishi shu yerda ko'rinadi.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Manba nazorati integratsiyasi",
+          "description": "Repozitoriylar va ishlab chiqish jarayonlarini Kilo'ga olib kirish uchun GitHub yoki GitLab'ni ulang.",
+          "adopted": "Manba nazorati ulangan",
+          "notAdopted": "Manba nazorati ulanmagan"
+        },
+        "code-reviewer": {
+          "title": "AI kod tekshiruvlari",
+          "description": "Pull so'rovlari va merge so'rovlarida AI yordamida tekshiruvlarni ishga tushiring.",
+          "adopted": "Code Reviewer yoqilgan",
+          "notAdopted": "Code Reviewer yoqilmagan"
+        },
+        "security-agent": {
+          "title": "Xavfsizlik skanerlash",
+          "description": "Repozitoriylarni xavfsizlik kamchiliklari va tuzatish imkoniyatlari uchun skanerlang.",
+          "adopted": "Xavfsizlik skanerlash yoqilgan",
+          "notAdopted": "Xavfsizlik skanerlash yoqilmagan"
+        },
+        "team-integration": {
+          "title": "Jamoa ish jarayoni integratsiyasi",
+          "description": "Kilo'ni jamoa ish jarayoniga olib kirish uchun Slack, Discord yoki Linear'ni ulang.",
+          "adopted": "Jamoa ish jarayoni ulangan",
+          "notAdopted": "Jamoa ish jarayoni ulanmagan"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent foydalanishi",
+          "description": "Tashkilot ishi uchun Cloud Agent sessiyasini boshlang.",
+          "adopted": "Cloud Agent ishlatilmoqda",
+          "notAdopted": "Cloud Agent hozircha ishlatilmagan"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

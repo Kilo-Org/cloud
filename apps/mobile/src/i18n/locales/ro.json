@@ -5190,7 +5190,47 @@
     "activeBots": "Roboți activi",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} roboți",
-    "activeBotsCount_other": "+ {{displayCount}} roboți"
+    "activeBotsCount_other": "+ {{displayCount}} roboți",
+    "featureAdoption": {
+      "title": "Adoptarea funcțiilor",
+      "description": "Vezi ce funcții ale organizației sunt configurate sau au fost utilizate.",
+      "featuresAdopted": "funcții adoptate",
+      "progressA11y": "{{percent}}% din funcții adoptate",
+      "emptyTitle": "Încă nu există date despre adoptarea funcțiilor",
+      "emptyDescription": "Pe măsură ce organizația ta conectează integrări și folosește funcții, adoptarea acestora va apărea aici.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrarea controlului surselor",
+          "description": "Conectează GitHub sau GitLab pentru a aduce repository-urile și fluxurile de lucru de dezvoltare în Kilo.",
+          "adopted": "Controlul surselor conectat",
+          "notAdopted": "Controlul surselor neconectat"
+        },
+        "code-reviewer": {
+          "title": "Recenzii de cod cu AI",
+          "description": "Rulează recenzii asistate de AI pe pull request-uri și merge request-uri.",
+          "adopted": "Code Reviewer activat",
+          "notAdopted": "Code Reviewer neactivat"
+        },
+        "security-agent": {
+          "title": "Scanare de securitate",
+          "description": "Scanează repository-urile pentru constatări de securitate și oportunități de remediere.",
+          "adopted": "Scanarea de securitate activată",
+          "notAdopted": "Scanarea de securitate nu este activată"
+        },
+        "team-integration": {
+          "title": "Integrarea fluxului de lucru al echipei",
+          "description": "Conectează Slack, Discord sau Linear pentru a aduce Kilo în fluxul de lucru al echipei tale.",
+          "adopted": "Fluxul de lucru al echipei conectat",
+          "notAdopted": "Fluxul de lucru al echipei neconectat"
+        },
+        "cloud-agent-used": {
+          "title": "Utilizarea Cloud Agent",
+          "description": "Pornește o sesiune Cloud Agent pentru activitatea organizației.",
+          "adopted": "Cloud Agent în uz",
+          "notAdopted": "Cloud Agent nu a fost încă utilizat"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrări",

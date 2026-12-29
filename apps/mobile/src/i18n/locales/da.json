@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktive brugere",
     "activeBots": "Aktive bots",
     "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
-    "activeBotsCount_other": "+ {{displayCount}} aktive bots"
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots",
+    "featureAdoption": {
+      "title": "Ibrugtagning af funktioner",
+      "description": "Se hvilke af organisationens funktioner der er konfigureret, eller som er blevet brugt.",
+      "featuresAdopted": "funktioner taget i brug",
+      "progressA11y": "{{percent}}% af funktionerne er taget i brug",
+      "emptyTitle": "Ingen data om ibrugtagning af funktioner endnu",
+      "emptyDescription": "Når din organisation forbinder integrationer og bruger funktioner, vises deres anvendelse her.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrering med kildekodekontrol",
+          "description": "Forbind GitHub eller GitLab for at få repositorier og udviklingsarbejdsgange ind i Kilo.",
+          "adopted": "Kildekodekontrol forbundet",
+          "notAdopted": "Kildekodekontrol ikke forbundet"
+        },
+        "code-reviewer": {
+          "title": "AI-kodegennemgange",
+          "description": "Kør AI-assisterede gennemgange på pull requests og merge requests.",
+          "adopted": "Code Reviewer aktiveret",
+          "notAdopted": "Code Reviewer ikke aktiveret"
+        },
+        "security-agent": {
+          "title": "Sikkerhedsscanning",
+          "description": "Scan repositorier for sikkerhedsresultater og muligheder for udbedring.",
+          "adopted": "Sikkerhedsscanning aktiveret",
+          "notAdopted": "Sikkerhedsscanning ikke aktiveret"
+        },
+        "team-integration": {
+          "title": "Integrering af teamworkflow",
+          "description": "Forbind Slack, Discord eller Linear for at bringe Kilo ind i dit teams workflow.",
+          "adopted": "Teamworkflow forbundet",
+          "notAdopted": "Teamworkflow ikke forbundet"
+        },
+        "cloud-agent-used": {
+          "title": "Brug af Cloud Agent",
+          "description": "Start en Cloud Agent-session til organisationsarbejde.",
+          "adopted": "Cloud Agent i brug",
+          "notAdopted": "Cloud Agent ikke brugt endnu"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrationer",

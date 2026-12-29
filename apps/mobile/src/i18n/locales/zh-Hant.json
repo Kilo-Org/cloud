@@ -5005,7 +5005,47 @@
     "unattributed": "未歸屬",
     "activeUsers": "活躍使用者",
     "activeBots": "活躍機器人",
-    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "featureAdoption": {
+      "title": "功能採用",
+      "description": "查看哪些組織功能已設定或已使用。",
+      "featuresAdopted": "已採用功能",
+      "progressA11y": "已採用 {{percent}}% 的功能",
+      "emptyTitle": "尚無功能採用資料",
+      "emptyDescription": "當你的組織連接整合並使用功能後，其採用情況會顯示在這裡。",
+      "checks": {
+        "source-control-integration": {
+          "title": "版本控制整合",
+          "description": "連結 GitHub 或 GitLab，將儲存庫與開發工作流程帶入 Kilo。",
+          "adopted": "版本控制已連結",
+          "notAdopted": "版本控制未連結"
+        },
+        "code-reviewer": {
+          "title": "AI 程式碼審查",
+          "description": "對提取要求與合併要求執行 AI 輔助審查。",
+          "adopted": "Code Reviewer 已啟用",
+          "notAdopted": "Code Reviewer 未啟用"
+        },
+        "security-agent": {
+          "title": "安全性掃描",
+          "description": "掃描儲存庫以找出安全性問題與修補機會。",
+          "adopted": "已啟用安全掃描",
+          "notAdopted": "未啟用安全掃描"
+        },
+        "team-integration": {
+          "title": "團隊工作流程整合",
+          "description": "連結 Slack、Discord 或 Linear，將 Kilo 帶入團隊的工作流程。",
+          "adopted": "團隊工作流程已連結",
+          "notAdopted": "團隊工作流程未連結"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent 使用情形",
+          "description": "為組織工作啟動 Cloud Agent 工作階段。",
+          "adopted": "Cloud Agent 使用中",
+          "notAdopted": "尚未使用 Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "整合",

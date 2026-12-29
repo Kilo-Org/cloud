@@ -5094,7 +5094,47 @@
     "activeUsers": "فعال صارفین",
     "activeBots": "فعال بوٹس",
     "activeBotsCount_one": "+ {{displayCount}} بوٹ",
-    "activeBotsCount_other": "+ {{displayCount}} بوٹس"
+    "activeBotsCount_other": "+ {{displayCount}} بوٹس",
+    "featureAdoption": {
+      "title": "فیچر اپنانے کا عمل",
+      "description": "دیکھیں کہ تنظیم کے کون سے فیچرز ترتیب دیے گئے ہیں یا استعمال ہوئے ہیں۔",
+      "featuresAdopted": "اپنائے گئے فیچرز",
+      "progressA11y": "{{percent}}% فیچرز اپنائے گئے",
+      "emptyTitle": "ابھی تک فیچر اپنانے کا کوئی ڈیٹا نہیں",
+      "emptyDescription": "جیسے جیسے آپ کی تنظیم انٹیگریشنز جوڑتی اور فیچرز استعمال کرتی ہے، ان کا اپنانا یہاں نظر آئے گا۔",
+      "checks": {
+        "source-control-integration": {
+          "title": "سورس کنٹرول انٹیگریشن",
+          "description": "GitHub یا GitLab کو منسلک کریں تاکہ ریپوزٹریز اور ڈیولپمنٹ ورک فلو Kilo میں لائے جا سکیں۔",
+          "adopted": "سورس کنٹرول منسلک ہے",
+          "notAdopted": "سورس کنٹرول منسلک نہیں ہے"
+        },
+        "code-reviewer": {
+          "title": "AI کوڈ ریویوز",
+          "description": "پل ریکویسٹ اور مرج ریکویسٹ پر AI کی مدد سے ریویوز چلائیں۔",
+          "adopted": "کوڈ ریویور فعال ہے",
+          "notAdopted": "کوڈ ریویور فعال نہیں ہے"
+        },
+        "security-agent": {
+          "title": "سیکیورٹی اسکیننگ",
+          "description": "سیکیورٹی مسائل اور ازالے کے مواقع کے لیے ریپوزٹریز اسکین کریں۔",
+          "adopted": "سیکیورٹی اسکیننگ فعال ہے",
+          "notAdopted": "سیکیورٹی اسکیننگ فعال نہیں ہے"
+        },
+        "team-integration": {
+          "title": "ٹیم ورک فلو انٹیگریشن",
+          "description": "Slack، Discord یا Linear کو منسلک کریں تاکہ Kilo کو آپ کی ٹیم کے ورک فلو میں شامل کیا جا سکے۔",
+          "adopted": "ٹیم ورک فلو منسلک ہے",
+          "notAdopted": "ٹیم ورک فلو منسلک نہیں ہے"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent کا استعمال",
+          "description": "تنظیم کے کام کے لیے Cloud Agent سیشن شروع کریں۔",
+          "adopted": "Cloud Agent استعمال میں ہے",
+          "notAdopted": "Cloud Agent ابھی استعمال نہیں کیا گیا"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "انٹیگریشنز",

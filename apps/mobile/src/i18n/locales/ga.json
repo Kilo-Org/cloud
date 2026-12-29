@@ -5382,7 +5382,47 @@
     "activeBotsCount_two": "+ {{displayCount}} bhot",
     "activeBotsCount_few": "+ {{displayCount}} bhot",
     "activeBotsCount_many": "+ {{displayCount}} mbot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Glacadh le gnéithe",
+      "description": "Féach cé na gnéithe eagraíochta atá cumraithe nó a úsáideadh.",
+      "featuresAdopted": "gnéithe glactha",
+      "progressA11y": "{{percent}}% de gnéithe glactha",
+      "emptyTitle": "Níl aon sonraí faoi ghlacadh gnéithe fós",
+      "emptyDescription": "Nuair a cheanglaíonn d'eagraíocht comhtháthuithe agus a úsáideann sí gnéithe, beidh a nglacadh le feiceáil anseo.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Comhtháthú rialaithe foinse",
+          "description": "Ceangail GitHub nó GitLab chun stórais agus sreafaí oibre forbartha a thabhairt isteach i Kilo.",
+          "adopted": "Rialú foinse ceangailte",
+          "notAdopted": "Níl rialú foinse ceangailte"
+        },
+        "code-reviewer": {
+          "title": "Athbhreithnithe cóid AI",
+          "description": "Rith athbhreithnithe le cúnamh AI ar iarratais tarraingthe agus iarratais chomhtháite.",
+          "adopted": "Athbhreithneoir Cóid cumasaithe",
+          "notAdopted": "Níl Athbhreithneoir Cóid cumasaithe"
+        },
+        "security-agent": {
+          "title": "Scanadh slándála",
+          "description": "Scan stórais le haghaidh aimsithe slándála agus deiseanna leigheastha.",
+          "adopted": "Tá scanadh slándála cumasaithe",
+          "notAdopted": "Níl scanadh slándála cumasaithe"
+        },
+        "team-integration": {
+          "title": "Comhtháthú sreafa oibre foirne",
+          "description": "Ceangail Slack, Discord nó Linear chun Kilo a thabhairt isteach i sreafa oibre do fhoirne.",
+          "adopted": "Sreafa oibre foirne ceangailte",
+          "notAdopted": "Níl sreafa oibre foirne ceangailte"
+        },
+        "cloud-agent-used": {
+          "title": "Úsáid Gníomhaire Néil",
+          "description": "Cuir tús le seisiún Gníomhaire Néil le haghaidh obair na heagraíochta.",
+          "adopted": "Gníomhaire Néil in úsáid",
+          "notAdopted": "Níl Gníomhaire Néil in úsáid fós"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Comhtháthuithe",

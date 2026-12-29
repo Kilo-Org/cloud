@@ -5006,7 +5006,47 @@
     "unattributed": "Tidak dikaitkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Penerimaan ciri",
+      "description": "Lihat ciri organisasi yang telah dikonfigurasikan atau digunakan.",
+      "featuresAdopted": "ciri diterima pakai",
+      "progressA11y": "{{percent}}% ciri diterima pakai",
+      "emptyTitle": "Tiada data penerimaan ciri lagi",
+      "emptyDescription": "Apabila organisasi anda menyambungkan integrasi dan menggunakan ciri, penggunaan ciri tersebut akan dipaparkan di sini.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrasi kawalan sumber",
+          "description": "Sambungkan GitHub atau GitLab untuk membawa repositori dan aliran kerja pembangunan ke dalam Kilo.",
+          "adopted": "Kawalan sumber disambungkan",
+          "notAdopted": "Kawalan sumber tidak disambungkan"
+        },
+        "code-reviewer": {
+          "title": "Semakan kod AI",
+          "description": "Jalankan semakan berbantukan AI pada permintaan tarik dan permintaan gabungan.",
+          "adopted": "Penyemak Kod didayakan",
+          "notAdopted": "Penyemak Kod tidak didayakan"
+        },
+        "security-agent": {
+          "title": "Pengimbasan keselamatan",
+          "description": "Imbas repositori untuk penemuan keselamatan dan peluang pembaikan.",
+          "adopted": "Pengimbasan keselamatan didayakan",
+          "notAdopted": "Pengimbasan keselamatan tidak didayakan"
+        },
+        "team-integration": {
+          "title": "Integrasi aliran kerja pasukan",
+          "description": "Sambungkan Slack, Discord atau Linear untuk membawa Kilo ke dalam aliran kerja pasukan anda.",
+          "adopted": "Aliran kerja pasukan disambungkan",
+          "notAdopted": "Aliran kerja pasukan tidak disambungkan"
+        },
+        "cloud-agent-used": {
+          "title": "Penggunaan Ejen Awan",
+          "description": "Mulakan sesi Ejen Awan untuk kerja organisasi.",
+          "adopted": "Ejen Awan sedang digunakan",
+          "notAdopted": "Ejen Awan belum digunakan"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrasi",

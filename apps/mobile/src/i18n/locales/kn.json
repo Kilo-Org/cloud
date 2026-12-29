@@ -5094,7 +5094,47 @@
     "activeUsers": "ಸಕ್ರಿಯ ಬಳಕೆದಾರರು",
     "activeBots": "ಸಕ್ರಿಯ ಬಾಟ್‌ಗಳು",
     "activeBotsCount_one": "+ {{displayCount}} ಬಾಟ್",
-    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು"
+    "activeBotsCount_other": "+ {{displayCount}} ಬಾಟ್‌ಗಳು",
+    "featureAdoption": {
+      "title": "ವೈಶಿಷ್ಟ್ಯ ಅಳವಡಿಕೆ",
+      "description": "ಸಂಸ್ಥೆಯ ಯಾವ ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ಸಂರಚಿಸಲಾಗಿದೆ ಅಥವಾ ಬಳಸಲಾಗಿದೆ ಎಂಬುದನ್ನು ನೋಡಿ.",
+      "featuresAdopted": "ಅಳವಡಿಸಿಕೊಂಡ ವೈಶಿಷ್ಟ್ಯಗಳು",
+      "progressA11y": "{{percent}}% ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ಅಳವಡಿಸಿಕೊಳ್ಳಲಾಗಿದೆ",
+      "emptyTitle": "ಇನ್ನೂ ವೈಶಿಷ್ಟ್ಯ ಅಳವಡಿಕೆ ಡೇಟಾ ಇಲ್ಲ",
+      "emptyDescription": "ನಿಮ್ಮ ಸಂಸ್ಥೆಯು ಇಂಟಿಗ್ರೇಶನ್‌ಗಳನ್ನು ಸಂಪರ್ಕಿಸುತ್ತಾ ವೈಶಿಷ್ಟ್ಯಗಳನ್ನು ಬಳಸುತ್ತಿದ್ದಂತೆ, ಅವುಗಳ ಅಳವಡಿಕೆ ಇಲ್ಲಿ ಕಾಣಿಸುತ್ತದೆ.",
+      "checks": {
+        "source-control-integration": {
+          "title": "ಮೂಲ ನಿಯಂತ್ರಣ ಸಂಯೋಜನೆ",
+          "description": "ರೆಪೊಸಿಟರಿಗಳು ಮತ್ತು ಅಭಿವೃದ್ಧಿ ವರ್ಕ್‌ಫ್ಲೋಗಳನ್ನು Kilo ಗೆ ತರಲು GitHub ಅಥವಾ GitLab ಸಂಪರ್ಕಿಸಿ.",
+          "adopted": "ಮೂಲ ನಿಯಂತ್ರಣ ಸಂಪರ್ಕಗೊಂಡಿದೆ",
+          "notAdopted": "ಮೂಲ ನಿಯಂತ್ರಣ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ"
+        },
+        "code-reviewer": {
+          "title": "AI ಕೋಡ್ ವಿಮರ್ಶೆಗಳು",
+          "description": "ಪುಲ್ ವಿನಂತಿಗಳು ಮತ್ತು ಮರ್ಜ್ ವಿನಂತಿಗಳಲ್ಲಿ AI-ಸಹಾಯದ ವಿಮರ್ಶೆಗಳನ್ನು ನಡೆಸಿ.",
+          "adopted": "Code Reviewer ಸಕ್ರಿಯಗೊಳಿಸಲಾಗಿದೆ",
+          "notAdopted": "Code Reviewer ಸಕ್ರಿಯಗೊಳಿಸಲಾಗಿಲ್ಲ"
+        },
+        "security-agent": {
+          "title": "ಭದ್ರತಾ ಸ್ಕ್ಯಾನಿಂಗ್",
+          "description": "ಭದ್ರತಾ ಕಂಡುಹಿಡಿಯುವಿಕೆಗಳು ಮತ್ತು ಪರಿಹಾರ ಅವಕಾಶಗಳಿಗಾಗಿ ರೆಪೊಸಿಟರಿಗಳನ್ನು ಸ್ಕ್ಯಾನ್ ಮಾಡಿ.",
+          "adopted": "ಭದ್ರತಾ ಸ್ಕ್ಯಾನಿಂಗ್ ಸಕ್ರಿಯವಾಗಿದೆ",
+          "notAdopted": "ಭದ್ರತಾ ಸ್ಕ್ಯಾನಿಂಗ್ ಸಕ್ರಿಯವಾಗಿಲ್ಲ"
+        },
+        "team-integration": {
+          "title": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ ಸಂಯೋಜನೆ",
+          "description": "ನಿಮ್ಮ ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋಗೆ Kilo ಅನ್ನು ತರಲು Slack, Discord, ಅಥವಾ Linear ಸಂಪರ್ಕಿಸಿ.",
+          "adopted": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ ಸಂಪರ್ಕಗೊಂಡಿದೆ",
+          "notAdopted": "ತಂಡದ ವರ್ಕ್‌ಫ್ಲೋ ಸಂಪರ್ಕಗೊಂಡಿಲ್ಲ"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent ಬಳಕೆ",
+          "description": "ಸಂಸ್ಥೆಯ ಕೆಲಸಕ್ಕಾಗಿ Cloud Agent ಸೆಷನ್ ಪ್ರಾರಂಭಿಸಿ.",
+          "adopted": "Cloud Agent ಬಳಕೆಯಲ್ಲಿದೆ",
+          "notAdopted": "Cloud Agent ಇನ್ನೂ ಬಳಸಲಾಗಿಲ್ಲ"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ಏಕೀಕರಣಗಳು",

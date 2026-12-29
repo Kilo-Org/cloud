@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktív felhasználók",
     "activeBots": "Aktív botok",
     "activeBotsCount_one": "+ {{displayCount}} db bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak beállítva vagy lettek használva.",
+      "featuresAdopted": "bevezetett funkciók",
+      "progressA11y": "A funkciók {{percent}}%-a bevezetve",
+      "emptyTitle": "Még nincs funkcióbevezetési adat",
+      "emptyDescription": "Ahogy a szervezeted integrációkat kapcsol össze és funkciókat használ, azok bevezetése itt jelenik meg.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Verziókezelő-integráció",
+          "description": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilóba.",
+          "adopted": "Verziókezelő csatlakoztatva",
+          "notAdopted": "Verziókezelő nincs csatlakoztatva"
+        },
+        "code-reviewer": {
+          "title": "AI-kódellenőrzések",
+          "description": "Futtass AI-támogatású ellenőrzéseket pull requesteken és merge requesteken.",
+          "adopted": "Code Reviewer engedélyezve",
+          "notAdopted": "Code Reviewer nincs engedélyezve"
+        },
+        "security-agent": {
+          "title": "Biztonsági szkennelés",
+          "description": "Szkenneld a tárolókat biztonsági találatok és javítási lehetőségek feltárására.",
+          "adopted": "Biztonsági szkennelés engedélyezve",
+          "notAdopted": "Biztonsági szkennelés nincs engedélyezve"
+        },
+        "team-integration": {
+          "title": "Csapatmunkafolyamat-integráció",
+          "description": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilót beépítsd a csapatod munkafolyamatába.",
+          "adopted": "Csapatmunkafolyamat csatlakoztatva",
+          "notAdopted": "Csapatmunkafolyamat nincs csatlakoztatva"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent használata",
+          "description": "Indíts egy Cloud Agent-munkamenetet szervezeti munkához.",
+          "adopted": "Cloud Agent használatban",
+          "notAdopted": "Cloud Agent még nincs használatban"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrációk",

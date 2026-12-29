@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} boti",
     "activeBotsCount_many": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botů"
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "featureAdoption": {
+      "title": "Využívání funkcí",
+      "description": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
+      "featuresAdopted": "využívané funkce",
+      "progressA11y": "Využívá se {{percent}} % funkcí",
+      "emptyTitle": "Zatím žádná data o využívání funkcí",
+      "emptyDescription": "Jakmile vaše organizace připojí integrace a začne používat funkce, zobrazí se zde jejich míra využívání.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrace správy zdrojového kódu",
+          "description": "Připojte GitHub nebo GitLab, abyste do Kilo dostali repozitáře a vývojové postupy.",
+          "adopted": "Správa zdrojového kódu je připojena",
+          "notAdopted": "Správa zdrojového kódu není připojena"
+        },
+        "code-reviewer": {
+          "title": "Revize kódu s AI",
+          "description": "Spouštějte revize s asistencí AI na pull requestech a merge requestech.",
+          "adopted": "Code Reviewer je zapnutý",
+          "notAdopted": "Code Reviewer není zapnutý"
+        },
+        "security-agent": {
+          "title": "Bezpečnostní skenování",
+          "description": "Skenujte repozitáře na bezpečnostní nálezy a možnosti jejich nápravy.",
+          "adopted": "Bezpečnostní skenování zapnuto",
+          "notAdopted": "Bezpečnostní skenování není zapnuto"
+        },
+        "team-integration": {
+          "title": "Integrace pracovního postupu týmu",
+          "description": "Připojte Slack, Discord nebo Linear a zapojte Kilo do pracovního postupu svého týmu.",
+          "adopted": "Pracovní postup týmu je připojen",
+          "notAdopted": "Pracovní postup týmu není připojen"
+        },
+        "cloud-agent-used": {
+          "title": "Využití Cloud Agenta",
+          "description": "Spusťte relaci Cloud Agenta pro práci organizace.",
+          "adopted": "Cloud Agent se používá",
+          "notAdopted": "Cloud Agent se zatím nepoužívá"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrace",

@@ -5094,7 +5094,47 @@
     "activeUsers": "فعال کاروونکي",
     "activeBots": "فعال بوټان",
     "activeBotsCount_one": "+ {{displayCount}} بوټ",
-    "activeBotsCount_other": "+ {{displayCount}} بوټان"
+    "activeBotsCount_other": "+ {{displayCount}} بوټان",
+    "featureAdoption": {
+      "title": "د ځانګړنو کارول",
+      "description": "وګورئ کومې سازماني ځانګړنې ترتیب شوې یا کارول شوې دي.",
+      "featuresAdopted": "کارول شوې ځانګړنې",
+      "progressA11y": "{{percent}}% ځانګړنې کارول شوې",
+      "emptyTitle": "تر اوسه د ځانګړنو د کارولو معلومات نشته",
+      "emptyDescription": "کله چې ستاسو سازمان انټیګریشنونه وصل کړي او ځانګړنې وکاروي، د هغوی منل به دلته ښکاره شي.",
+      "checks": {
+        "source-control-integration": {
+          "title": "د سرچ کنټرول یوځای کول",
+          "description": "GitHub یا GitLab وصل کړئ ترڅو مخزنونه او د پراختیا کاري بهیرونه Kilo ته راوړئ.",
+          "adopted": "سرچ کنټرول وصل شوی",
+          "notAdopted": "سرچ کنټرول نه دی وصل شوی"
+        },
+        "code-reviewer": {
+          "title": "د AI کوډ بیاکتنې",
+          "description": "په پل ریکویسټونو او مرج ریکویسټونو باندې د AI په مرسته بیاکتنې چل کړئ.",
+          "adopted": "Code Reviewer فعال شوی",
+          "notAdopted": "Code Reviewer نه دی فعال شوی"
+        },
+        "security-agent": {
+          "title": "د امنیت سکن",
+          "description": "مخزنونه د امنیتي موندنو او د سمون فرصتونو لپاره سکن کړئ.",
+          "adopted": "امنیتي سکن فعال دی",
+          "notAdopted": "امنیتي سکن فعال نه دی"
+        },
+        "team-integration": {
+          "title": "د ټیم کاري بهیر یوځای کول",
+          "description": "Slack، Discord، یا Linear وصل کړئ ترڅو Kilo ستاسو د ټیم کاري بهیر ته راوړئ.",
+          "adopted": "د ټیم کاري بهیر وصل شوی",
+          "notAdopted": "د ټیم کاري بهیر نه دی وصل شوی"
+        },
+        "cloud-agent-used": {
+          "title": "د Cloud Agent کارول",
+          "description": "د سازمان کار لپاره د Cloud Agent سېشن پیل کړئ.",
+          "adopted": "Cloud Agent کارول کیږي",
+          "notAdopted": "Cloud Agent تر اوسه نه دی کارول شوی"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ادغامونه",

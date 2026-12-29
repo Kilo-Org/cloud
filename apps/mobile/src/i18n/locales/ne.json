@@ -5094,7 +5094,47 @@
     "activeUsers": "सक्रिय प्रयोगकर्ताहरू",
     "activeBots": "सक्रिय बोटहरू",
     "activeBotsCount_one": "+ {{displayCount}} बोट",
-    "activeBotsCount_other": "+ {{displayCount}} बोटहरू"
+    "activeBotsCount_other": "+ {{displayCount}} बोटहरू",
+    "featureAdoption": {
+      "title": "सुविधा अपनाइ",
+      "description": "कुन संगठन सुविधाहरू कन्फिगर गरिएका छन् वा प्रयोग गरिएका छन् हेर्नुहोस्।",
+      "featuresAdopted": "अपनाइएका सुविधाहरू",
+      "progressA11y": "सुविधाहरूको {{percent}}% अपनाइएको",
+      "emptyTitle": "अहिलेसम्म सुविधा अपनाइको डेटा छैन",
+      "emptyDescription": "तपाईंको संगठनले एकीकरणहरू जोडेर सुविधाहरू प्रयोग गर्दा, तिनीहरूको अपनाइ यहाँ देखिनेछ।",
+      "checks": {
+        "source-control-integration": {
+          "title": "स्रोत नियन्त्रण एकीकरण",
+          "description": "रेपोजिटरी र विकास वर्कफ्लोहरू Kilo मा ल्याउन GitHub वा GitLab जडान गर्नुहोस्।",
+          "adopted": "स्रोत नियन्त्रण जडान भएको",
+          "notAdopted": "स्रोत नियन्त्रण जडान भएको छैन"
+        },
+        "code-reviewer": {
+          "title": "AI कोड समीक्षा",
+          "description": "पुल अनुरोध र मर्ज अनुरोधहरूमा AI-सहायित समीक्षाहरू चलाउनुहोस्।",
+          "adopted": "Code Reviewer सक्षम गरिएको",
+          "notAdopted": "Code Reviewer सक्षम गरिएको छैन"
+        },
+        "security-agent": {
+          "title": "सुरक्षा स्क्यानिङ",
+          "description": "सुरक्षा समस्या र समाधानका अवसरहरूका लागि रेपोजिटरीहरू स्क्यान गर्नुहोस्।",
+          "adopted": "सुरक्षा स्क्यानिङ सक्षम गरिएको",
+          "notAdopted": "सुरक्षा स्क्यानिङ सक्षम गरिएको छैन"
+        },
+        "team-integration": {
+          "title": "टोली वर्कफ्लो एकीकरण",
+          "description": "Kilo लाई तपाईंको टोलीको वर्कफ्लोमा ल्याउन Slack, Discord, वा Linear जडान गर्नुहोस्।",
+          "adopted": "टोली वर्कफ्लो जडान भएको",
+          "notAdopted": "टोली वर्कफ्लो जडान भएको छैन"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent प्रयोग",
+          "description": "संगठनको कामका लागि Cloud Agent सत्र सुरु गर्नुहोस्।",
+          "adopted": "Cloud Agent प्रयोगमा छ",
+          "notAdopted": "Cloud Agent अहिलेसम्म प्रयोग गरिएको छैन"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "एकीकरणहरू",

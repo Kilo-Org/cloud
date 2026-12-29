@@ -5094,7 +5094,47 @@
     "activeUsers": "Abasebenzisi abakhuthele",
     "activeBots": "Amabhothi akhuthele",
     "activeBotsCount_one": "+ {{displayCount}} ibhothi",
-    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
+    "featureAdoption": {
+      "title": "Ukwamukelwa kwezici",
+      "description": "Bona ukuthi yiziphi izici zenhlangano ezilungiselelwe noma ezisetshenzisiwe.",
+      "featuresAdopted": "izici ezamukelwe",
+      "progressA11y": "{{percent}}% yezici ezamukelwe",
+      "emptyTitle": "Ayikho idatha yokwamukelwa kwezici okwamanje",
+      "emptyDescription": "Njengoba inhlangano yakho ixhumanisa izihlanganisi futhi isebenzisa izici, ukwamukelwa kwazo kuzovela lapha.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Ukuhlanganiswa kokulawulwa komthombo",
+          "description": "Xhuma i-GitHub noma i-GitLab ukuze ulethe amakhosombe nemigudu yokusebenza yokuthuthukisa ku-Kilo.",
+          "adopted": "Ukulawulwa komthombo kuxhunyiwe",
+          "notAdopted": "Ukulawulwa komthombo akuxhunywanga"
+        },
+        "code-reviewer": {
+          "title": "Ukubuyekezwa kwekhodi kwe-AI",
+          "description": "Yenza ukubuyekezwa okusizwa yi-AI kuzicelo zokudonsa nezicelo zokuhlanganisa.",
+          "adopted": "Isibuyekezi sekhodi sinikwe amandla",
+          "notAdopted": "Isibuyekezi sekhodi asinikwanga amandla"
+        },
+        "security-agent": {
+          "title": "Ukuhlola ukuphepha",
+          "description": "Hlola amakhosombe ukuze uthole okutholakele kokuphepha namathuba okulungisa.",
+          "adopted": "Ukuskena kwezokuphepha kuvunyelwe",
+          "notAdopted": "Ukuskena kwezokuphepha akuvunyelwe"
+        },
+        "team-integration": {
+          "title": "Ukuhlanganiswa komgudu wokusebenza weqembu",
+          "description": "Xhuma i-Slack, i-Discord, noma i-Linear ukuze ulethe i-Kilo emgudwini wokusebenza weqembu lakho.",
+          "adopted": "Umgudu wokusebenza weqembu uxhunyiwe",
+          "notAdopted": "Umgudu wokusebenza weqembu awuxhunywanga"
+        },
+        "cloud-agent-used": {
+          "title": "Ukusetshenziswa kwe-ejenti yefu",
+          "description": "Qalisa iseshini ye-ejenti yefu yomsebenzi wenhlangano.",
+          "adopted": "I-ejenti yefu iyasetshenziswa",
+          "notAdopted": "I-ejenti yefu ayikasetshenziswa okwamanje"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

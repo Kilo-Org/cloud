@@ -5190,7 +5190,47 @@
     "activeBots": "Robots actifs",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adoption des fonctionnalités",
+      "description": "Voir quelles fonctionnalités de l'organisation sont configurées ou ont été utilisées.",
+      "featuresAdopted": "fonctionnalités adoptées",
+      "progressA11y": "{{percent}} % des fonctionnalités adoptées",
+      "emptyTitle": "Aucune donnée d'adoption de fonctionnalités pour le moment",
+      "emptyDescription": "Une fois que votre organisation aura connecté des intégrations et utilisé des fonctionnalités, leur adoption apparaîtra ici.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Intégration du contrôle de code source",
+          "description": "Connectez GitHub ou GitLab pour intégrer les dépôts et les workflows de développement dans Kilo.",
+          "adopted": "Contrôle de code source connecté",
+          "notAdopted": "Contrôle de code source non connecté"
+        },
+        "code-reviewer": {
+          "title": "Revues de code par IA",
+          "description": "Exécutez des revues assistées par IA sur les pull requests et les merge requests.",
+          "adopted": "Code Reviewer activé",
+          "notAdopted": "Code Reviewer non activé"
+        },
+        "security-agent": {
+          "title": "Analyse de sécurité",
+          "description": "Analysez les dépôts pour détecter les problèmes de sécurité et les possibilités de remédiation.",
+          "adopted": "Analyse de sécurité activée",
+          "notAdopted": "Analyse de sécurité non activée"
+        },
+        "team-integration": {
+          "title": "Intégration du workflow d'équipe",
+          "description": "Connectez Slack, Discord ou Linear pour intégrer Kilo au workflow de votre équipe.",
+          "adopted": "Workflow d'équipe connecté",
+          "notAdopted": "Workflow d'équipe non connecté"
+        },
+        "cloud-agent-used": {
+          "title": "Utilisation de Cloud Agent",
+          "description": "Démarrez une session Cloud Agent pour les travaux de l'organisation.",
+          "adopted": "Cloud Agent utilisé",
+          "notAdopted": "Cloud Agent pas encore utilisé"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Intégrations",

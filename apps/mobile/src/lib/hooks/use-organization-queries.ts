@@ -230,6 +230,24 @@ export function useOrgUsageStats(organizationId: string | null) {
   );
 }
 
+/**
+ * Enterprise feature adoption checks for an organization. Callers gate on the
+ * Enterprise plan because every other plan receives a FORBIDDEN refusal.
+ */
+export function useOrgFeatureAdoption(organizationId: string | null, enabled = true) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.usageDetails.getFeatureAdoption.queryOptions(
+      { organizationId: organizationId ?? '' },
+      {
+        enabled: enabled && organizationId != null,
+        // A paused first read leaves the section without an exit.
+        ...SETTLE_WHILE_OFFLINE,
+      }
+    )
+  );
+}
+
 export type CreditTransaction =
   RouterOutputs['organizations']['creditTransactionsPage']['entries'][number];
 

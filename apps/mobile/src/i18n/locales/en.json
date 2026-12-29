@@ -5113,6 +5113,46 @@
       "page": "Page {{page}} · Up to 100 rows",
       "previous": "Previous",
       "next": "Next"
+    },
+    "featureAdoption": {
+      "title": "Feature adoption",
+      "description": "See which organization features are configured or have been used.",
+      "featuresAdopted": "features adopted",
+      "progressA11y": "{{percent}}% of features adopted",
+      "emptyTitle": "No feature adoption data yet",
+      "emptyDescription": "As your organization connects integrations and uses features, their adoption will appear here.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Source control integration",
+          "description": "Connect GitHub or GitLab to bring repositories and development workflows into Kilo.",
+          "adopted": "Source control connected",
+          "notAdopted": "Source control not connected"
+        },
+        "code-reviewer": {
+          "title": "AI code reviews",
+          "description": "Run AI-assisted reviews on pull requests and merge requests.",
+          "adopted": "Code Reviewer enabled",
+          "notAdopted": "Code Reviewer not enabled"
+        },
+        "security-agent": {
+          "title": "Security scanning",
+          "description": "Scan repositories for security findings and remediation opportunities.",
+          "adopted": "Security scanning enabled",
+          "notAdopted": "Security scanning not enabled"
+        },
+        "team-integration": {
+          "title": "Team workflow integration",
+          "description": "Connect Slack, Discord, or Linear to bring Kilo into your team's workflow.",
+          "adopted": "Team workflow connected",
+          "notAdopted": "Team workflow not connected"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent usage",
+          "description": "Start a Cloud Agent session for organization work.",
+          "adopted": "Cloud Agent in use",
+          "notAdopted": "Cloud Agent not used yet"
+        }
+      }
     }
   },
   "integrations": {

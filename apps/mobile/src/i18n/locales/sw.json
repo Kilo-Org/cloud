@@ -5094,7 +5094,47 @@
     "activeUsers": "Watumiaji amilifu",
     "activeBots": "Boti amilifu",
     "activeBotsCount_one": "+ {{displayCount}} boti",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Ukubalikaji wa vipengele",
+      "description": "Ona vipengele vya shirika vilivyosanidiwa au vilivyotumika.",
+      "featuresAdopted": "vipengele vilivyokubaliwa",
+      "progressA11y": "{{percent}}% ya vipengele vimekubaliwa",
+      "emptyTitle": "Bado hakuna data ya ukubalikaji wa vipengele",
+      "emptyDescription": "Shirika lako linapounganisha miunganisho na kutumia vipengele, matumizi yao yataonekana hapa.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Ujumuishaji wa udhibiti wa vyanzo",
+          "description": "Unganisha GitHub au GitLab ili kuleta hazina na mtiririko wa kazi wa maendeleo kwenye Kilo.",
+          "adopted": "Udhibiti wa vyanzo umeunganishwa",
+          "notAdopted": "Udhibiti wa vyanzo haujaunganishwa"
+        },
+        "code-reviewer": {
+          "title": "Ukaguzi wa msimbo wa AI",
+          "description": "Endesha ukaguzi unaosaidiwa na AI kwenye maombi ya kuvuta na maombi ya kuunganisha.",
+          "adopted": "Ukaguzi wa msimbo umewashwa",
+          "notAdopted": "Ukaguzi wa msimbo haujawashwa"
+        },
+        "security-agent": {
+          "title": "Uchunguzi wa usalama",
+          "description": "Chunguza hazina kwa matokeo ya usalama na fursa za kurekebisha.",
+          "adopted": "Uchunguzi wa usalama umewashwa",
+          "notAdopted": "Uchunguzi wa usalama haujawashwa"
+        },
+        "team-integration": {
+          "title": "Ujumuishaji wa mtiririko wa kazi wa timu",
+          "description": "Unganisha Slack, Discord, au Linear ili kuleta Kilo kwenye mtiririko wa kazi wa timu yako.",
+          "adopted": "Mtiririko wa kazi wa timu umeunganishwa",
+          "notAdopted": "Mtiririko wa kazi wa timu haujaunganishwa"
+        },
+        "cloud-agent-used": {
+          "title": "Matumizi ya Wakala wa Wingu",
+          "description": "Anzisha kikao cha Wakala wa Wingu kwa kazi ya shirika.",
+          "adopted": "Wakala wa Wingu anatumika",
+          "notAdopted": "Wakala wa Wingu bado hajatumika"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Miunganisho",

@@ -5094,7 +5094,47 @@
     "activeUsers": "Белсенді пайдаланушылар",
     "activeBots": "Белсенді боттар",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Функцияларды игеру",
+      "description": "Ұйым функцияларының қайсысы бапталғанын немесе пайдаланылғанын көріңіз.",
+      "featuresAdopted": "игерілген функциялар",
+      "progressA11y": "Функциялардың {{percent}}% игерілді",
+      "emptyTitle": "Функцияларды игеру деректері әзірге жоқ",
+      "emptyDescription": "Ұйымыңыз интеграцияларды қосып, функцияларды пайдаланған сайын, олардың қолданылуы осында көрсетіледі.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Бастапқы кодты басқару интеграциясы",
+          "description": "Репозиторийлер мен әзірлеу жұмыс ағындарын Kilo жүйесіне енгізу үшін GitHub немесе GitLab қосыңыз.",
+          "adopted": "Бастапқы кодты басқару қосылған",
+          "notAdopted": "Бастапқы кодты басқару қосылмаған"
+        },
+        "code-reviewer": {
+          "title": "AI көмегімен кодты шолу",
+          "description": "Pull сұраулары мен merge сұрауларына AI көмегімен шолу жүргізіңіз.",
+          "adopted": "Code Reviewer қосылған",
+          "notAdopted": "Code Reviewer қосылмаған"
+        },
+        "security-agent": {
+          "title": "Қауіпсіздікті сканерлеу",
+          "description": "Репозиторийлерді қауіпсіздік ақаулары мен оларды түзету мүмкіндіктерін анықтау үшін сканерлеңіз.",
+          "adopted": "Қауіпсіздік сканерлеуі қосылған",
+          "notAdopted": "Қауіпсіздік сканерлеуі қосылмаған"
+        },
+        "team-integration": {
+          "title": "Командалық жұмыс ағынының интеграциясы",
+          "description": "Kilo жүйесін команданың жұмыс ағынына енгізу үшін Slack, Discord немесе Linear қосыңыз.",
+          "adopted": "Командалық жұмыс ағыны қосылған",
+          "notAdopted": "Командалық жұмыс ағыны қосылмаған"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent қолданылуы",
+          "description": "Ұйым жұмысы үшін Cloud Agent сессиясын бастаңыз.",
+          "adopted": "Cloud Agent қолданылуда",
+          "notAdopted": "Cloud Agent әлі қолданылмаған"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Интеграциялар",

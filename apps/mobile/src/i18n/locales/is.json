@@ -5094,7 +5094,47 @@
     "activeUsers": "Virkir notendur",
     "activeBots": "Virkir bótar",
     "activeBotsCount_one": "+ {{displayCount}} bót",
-    "activeBotsCount_other": "+ {{displayCount}} bótar"
+    "activeBotsCount_other": "+ {{displayCount}} bótar",
+    "featureAdoption": {
+      "title": "Innleiðing eiginleika",
+      "description": "Sjá hvaða eiginleikar fyrirtækisins eru stilltir eða hafa verið notaðir.",
+      "featuresAdopted": "eiginleikar teknir í notkun",
+      "progressA11y": "{{percent}}% eiginleika teknir í notkun",
+      "emptyTitle": "Engin gögn um innleiðingu eiginleika enn",
+      "emptyDescription": "Þegar fyrirtækið þitt tengir samþættingar og notar eiginleika birtist innleiðing þeirra hér.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Samþætting útgáfustýringar",
+          "description": "Tengdu GitHub eða GitLab til að koma kóðageymslum og þróunarferlum inn í Kilo.",
+          "adopted": "Útgáfustýring tengd",
+          "notAdopted": "Útgáfustýring ekki tengd"
+        },
+        "code-reviewer": {
+          "title": "AI-kóðarýni",
+          "description": "Keyra AI-studdar yfirferðir á pull- og merge-beiðnum.",
+          "adopted": "Code Reviewer virkt",
+          "notAdopted": "Code Reviewer ekki virkt"
+        },
+        "security-agent": {
+          "title": "Öryggisskönnun",
+          "description": "Skanna kóðageymslur með tilliti til öryggisvandamála og úrbótatækifæra.",
+          "adopted": "Öryggisskönnun virkjuð",
+          "notAdopted": "Öryggisskönnun ekki virkjuð"
+        },
+        "team-integration": {
+          "title": "Samþætting teymisvinnuferla",
+          "description": "Tengdu Slack, Discord eða Linear til að koma Kilo inn í vinnuferli teymisins.",
+          "adopted": "Teymisvinnuferli tengt",
+          "notAdopted": "Teymisvinnuferli ekki tengt"
+        },
+        "cloud-agent-used": {
+          "title": "Notkun Cloud Agent",
+          "description": "Hefja Cloud Agent-lotu fyrir vinnu fyrirtækisins.",
+          "adopted": "Cloud Agent í notkun",
+          "notAdopted": "Cloud Agent ekki notað enn"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Samþættingar",

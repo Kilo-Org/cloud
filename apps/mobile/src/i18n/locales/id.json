@@ -5008,7 +5008,47 @@
     "unattributed": "Belum ditetapkan",
     "activeUsers": "Pengguna aktif",
     "activeBots": "Bot aktif",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adopsi fitur",
+      "description": "Lihat fitur organisasi mana yang telah dikonfigurasi atau digunakan.",
+      "featuresAdopted": "fitur diadopsi",
+      "progressA11y": "{{percent}}% fitur diadopsi",
+      "emptyTitle": "Belum ada data adopsi fitur",
+      "emptyDescription": "Saat organisasi Anda menghubungkan integrasi dan menggunakan fitur, adopsinya akan muncul di sini.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrasi kontrol sumber",
+          "description": "Hubungkan GitHub atau GitLab untuk membawa repositori dan alur kerja pengembangan ke Kilo.",
+          "adopted": "Kontrol sumber terhubung",
+          "notAdopted": "Kontrol sumber belum terhubung"
+        },
+        "code-reviewer": {
+          "title": "Ulasan kode AI",
+          "description": "Jalankan ulasan berbantuan AI pada pull request dan merge request.",
+          "adopted": "Code Reviewer diaktifkan",
+          "notAdopted": "Code Reviewer belum diaktifkan"
+        },
+        "security-agent": {
+          "title": "Pemindaian keamanan",
+          "description": "Pindai repositori untuk temuan keamanan dan peluang remediasi.",
+          "adopted": "Pemindaian keamanan diaktifkan",
+          "notAdopted": "Pemindaian keamanan tidak diaktifkan"
+        },
+        "team-integration": {
+          "title": "Integrasi alur kerja tim",
+          "description": "Hubungkan Slack, Discord, atau Linear untuk membawa Kilo ke alur kerja tim Anda.",
+          "adopted": "Alur kerja tim terhubung",
+          "notAdopted": "Alur kerja tim belum terhubung"
+        },
+        "cloud-agent-used": {
+          "title": "Penggunaan Cloud Agent",
+          "description": "Mulai sesi Cloud Agent untuk pekerjaan organisasi.",
+          "adopted": "Cloud Agent sedang digunakan",
+          "notAdopted": "Cloud Agent belum digunakan"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrasi",

@@ -5094,7 +5094,47 @@
     "activeUsers": "Itilizatè aktif",
     "activeBots": "Bòt aktif",
     "activeBotsCount_one": "+ {{displayCount}} bòt",
-    "activeBotsCount_other": "+ {{displayCount}} bòt"
+    "activeBotsCount_other": "+ {{displayCount}} bòt",
+    "featureAdoption": {
+      "title": "Adopsyon fonksyon",
+      "description": "Gade ki fonksyon òganizasyon yo ki konfigire oswa ki te itilize.",
+      "featuresAdopted": "fonksyon adopte",
+      "progressA11y": "{{percent}}% fonksyon adopte",
+      "emptyTitle": "Poko gen done adopsyon fonksyon",
+      "emptyDescription": "Lè òganizasyon w la konekte entegrasyon yo epi l sèvi ak fonksyon yo, adopsyon yo ap parèt isit la.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Entegrasyon kontwòl sous",
+          "description": "Konekte GitHub oswa GitLab pou mennen depo ak workflow devlopman nan Kilo.",
+          "adopted": "Kontwòl sous konekte",
+          "notAdopted": "Kontwòl sous pa konekte"
+        },
+        "code-reviewer": {
+          "title": "Revizyon kòd AI",
+          "description": "Lanse revizyon ki sipòte pa AI sou pull requests ak merge requests.",
+          "adopted": "Code Reviewer aktive",
+          "notAdopted": "Code Reviewer pa aktive"
+        },
+        "security-agent": {
+          "title": "Skann sekirite",
+          "description": "Skane depo pou jwenn pwoblèm sekirite ak opòtinite pou korije yo.",
+          "adopted": "Analiz sekirite aktive",
+          "notAdopted": "Analiz sekirite pa aktive"
+        },
+        "team-integration": {
+          "title": "Entegrasyon workflow ekip",
+          "description": "Konekte Slack, Discord, oswa Linear pou mennen Kilo nan workflow ekip ou a.",
+          "adopted": "Workflow ekip konekte",
+          "notAdopted": "Workflow ekip pa konekte"
+        },
+        "cloud-agent-used": {
+          "title": "Itilizasyon Cloud Agent",
+          "description": "Kòmanse yon sesyon Cloud Agent pou travay òganizasyon an.",
+          "adopted": "Cloud Agent itilize",
+          "notAdopted": "Cloud Agent poko itilize"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyon",

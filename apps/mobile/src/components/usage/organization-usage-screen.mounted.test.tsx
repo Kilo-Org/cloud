@@ -34,6 +34,7 @@ const organizationList = vi.hoisted(() => ({
     organizationId: string;
     organizationName?: string;
     role: string;
+    plan?: 'teams' | 'enterprise';
     inheritedChildren?: {
       organizationId: string;
       organizationName: string;
@@ -116,6 +117,10 @@ vi.mock('@/components/usage/usage-scope-picker', () => ({
   UsageScopeIndicator: 'UsageScopeIndicator',
 }));
 
+vi.mock('@/components/usage/feature-adoption-section', () => ({
+  FeatureAdoptionSection: 'FeatureAdoptionSection',
+}));
+
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: (props: { title?: string; organizationIdOverride?: string }) => {
     boundaries.rendered.push(props);
@@ -196,6 +201,7 @@ describe('organization usage route deep-linked organization', () => {
 
 describe('usage routes foreground refresh', () => {
   const KEYS = [[['usageAnalytics', 'getDashboard']], [['computeBilling', 'charges']]];
+  const ORG_KEYS = [...KEYS, [['organizations', 'usageDetails', 'getFeatureAdoption']]];
 
   it('refreshes compute charges in the personal usage route', async () => {
     const ui = await renderWithProviders(createElement(UsageRoute));
@@ -204,11 +210,37 @@ describe('usage routes foreground refresh', () => {
     ui.unmount();
   });
 
-  it('refreshes compute charges in the organization usage route', async () => {
+  it('refreshes compute charges and feature adoption in the organization usage route', async () => {
     const ui = await renderRoute();
 
-    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(KEYS);
+    expect(useRouteForegroundRefresh).toHaveBeenCalledWith(ORG_KEYS);
     ui.unmount();
+  });
+});
+
+describe('OrganizationUsageScreen feature adoption gate', () => {
+  it('renders feature adoption only for enterprise organizations', async () => {
+    organizationList.entries = [
+      { organizationId: 'org-1', organizationName: 'Acme', role: 'owner', plan: 'enterprise' },
+    ];
+    const enterprise = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(hosts(enterprise.renderer, 'FeatureAdoptionSection')).toHaveLength(1);
+    expect(host(enterprise.renderer, 'FeatureAdoptionSection').props.organizationId).toBe('org-1');
+    enterprise.unmount();
+
+    organizationList.entries = [
+      { organizationId: 'org-1', organizationName: 'Acme', role: 'owner', plan: 'teams' },
+    ];
+    const teams = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(hosts(teams.renderer, 'FeatureAdoptionSection')).toHaveLength(0);
+    teams.unmount();
+
+    organizationList.entries = [
+      { organizationId: 'org-1', organizationName: 'Acme', role: 'owner' },
+    ];
+    const noPlan = await renderWithProviders(createElement(OrganizationUsageScreen));
+    expect(hosts(noPlan.renderer, 'FeatureAdoptionSection')).toHaveLength(0);
+    noPlan.unmount();
   });
 });
 

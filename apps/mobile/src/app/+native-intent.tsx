@@ -393,6 +393,20 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only feature adoption states (`kiloapp:///dev/feature-adoption-fixture?state=happy`
+    // or `.../feature-adoption-fixture/<state>`): each link renders one fixed answer state.
+    const featureAdoptionFixture =
+      /(?:^|\/)dev\/feature-adoption-fixture(?:\/(loading|empty|error|happy))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (featureAdoptionFixture) {
+      const state = featureAdoptionFixture[1];
+      const query = featureAdoptionFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/feature-adoption-fixture?state=${state}`;
+      }
+      return `/(auth)/feature-adoption-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

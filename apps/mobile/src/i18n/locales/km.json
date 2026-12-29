@@ -5005,7 +5005,47 @@
     "unattributed": "មិនបានកំណត់ប្រភព",
     "activeUsers": "អ្នកប្រើប្រាស់សកម្ម",
     "activeBots": "បុតសកម្ម",
-    "activeBotsCount_other": "+ {{displayCount}} បុត"
+    "activeBotsCount_other": "+ {{displayCount}} បុត",
+    "featureAdoption": {
+      "title": "ការទទួលយកមុខងារ",
+      "description": "មើលថាមុខងាររបស់ស្ថាប័នណាខ្លះត្រូវបានកំណត់រចនាសម្ព័ន្ធ ឬបានប្រើប្រាស់។",
+      "featuresAdopted": "មុខងារដែលបានទទួលយក",
+      "progressA11y": "{{percent}}% នៃមុខងារត្រូវបានទទួលយក",
+      "emptyTitle": "មិនទាន់មានទិន្នន័យការទទួលយកមុខងារនៅឡើយទេ",
+      "emptyDescription": "នៅពេលស្ថាប័នរបស់អ្នកភ្ជាប់ការរួមបញ្ចូល និងប្រើប្រាស់មុខងារ ការទទួលយករបស់ពួកវានឹងបង្ហាញនៅទីនេះ។",
+      "checks": {
+        "source-control-integration": {
+          "title": "ការរួមបញ្ចូលការគ្រប់គ្រងប្រភពកូដ",
+          "description": "ភ្ជាប់ GitHub ឬ GitLab ដើម្បីនាំយកឃ្លាំងកូដ និងលំហូរការងារអភិវឌ្ឍន៍ចូលក្នុង Kilo។",
+          "adopted": "បានភ្ជាប់ការគ្រប់គ្រងប្រភពកូដ",
+          "notAdopted": "មិនបានភ្ជាប់ការគ្រប់គ្រងប្រភពកូដ"
+        },
+        "code-reviewer": {
+          "title": "ការពិនិត្យកូដដោយ AI",
+          "description": "ដំណើរការការពិនិត្យដោយជំនួយពី AI លើសំណើទាញ និងសំណើរួមបញ្ចូល។",
+          "adopted": "Code Reviewer បានបើកដំណើរការ",
+          "notAdopted": "Code Reviewer មិនបានបើកដំណើរការទេ"
+        },
+        "security-agent": {
+          "title": "ការស្កេនសន្តិសុខ",
+          "description": "ស្កេនឃ្លាំងកូដសម្រាប់ការរកឃើញបញ្ហាសន្តិសុខ និងឱកាសកែសម្រួល។",
+          "adopted": "ការស្កេនសុវត្ថិភាពបានបើក",
+          "notAdopted": "ការស្កេនសុវត្ថិភាពមិនបានបើក"
+        },
+        "team-integration": {
+          "title": "ការរួមបញ្ចូលលំហូរការងាររបស់ក្រុម",
+          "description": "ភ្ជាប់ Slack, Discord ឬ Linear ដើម្បីនាំ Kilo ចូលក្នុងលំហូរការងាររបស់ក្រុមអ្នក។",
+          "adopted": "បានភ្ជាប់លំហូរការងារក្រុម",
+          "notAdopted": "មិនបានភ្ជាប់លំហូរការងារក្រុមទេ"
+        },
+        "cloud-agent-used": {
+          "title": "ការប្រើប្រាស់ Cloud Agent",
+          "description": "ចាប់ផ្តើមសេសសិន Cloud Agent សម្រាប់ការងាររបស់ស្ថាប័ន។",
+          "adopted": "Cloud Agent កំពុងប្រើប្រាស់",
+          "notAdopted": "Cloud Agent មិនទាន់បានប្រើប្រាស់នៅឡើយទេ"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ការរួមបញ្ចូល",

@@ -5095,7 +5095,47 @@
     "activeUsers": "सक्रिय उपयोगकर्ता",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट",
+    "featureAdoption": {
+      "title": "सुविधा अपनाव",
+      "description": "देखें कि कौन सी संगठन सुविधाएँ कॉन्फ़िगर की गई हैं या उपयोग की गई हैं।",
+      "featuresAdopted": "अपनाई गई सुविधाएँ",
+      "progressA11y": "सुविधाओं का {{percent}}% अपनाया गया",
+      "emptyTitle": "अभी तक सुविधा अपनाने का कोई डेटा नहीं",
+      "emptyDescription": "जैसे ही आपका संगठन इंटीग्रेशन कनेक्ट करता है और सुविधाओं का उपयोग करता है, उनका अपनाव यहाँ दिखाई देगा।",
+      "checks": {
+        "source-control-integration": {
+          "title": "सोर्स कंट्रोल एकीकरण",
+          "description": "रिपॉज़िटरी और डेवलपमेंट वर्कफ़्लो को Kilo में लाने के लिए GitHub या GitLab कनेक्ट करें।",
+          "adopted": "सोर्स कंट्रोल कनेक्ट है",
+          "notAdopted": "सोर्स कंट्रोल कनेक्ट नहीं है"
+        },
+        "code-reviewer": {
+          "title": "AI कोड समीक्षाएँ",
+          "description": "पुल रिक्वेस्ट और मर्ज रिक्वेस्ट पर AI-सहायित समीक्षाएँ चलाएँ।",
+          "adopted": "Code Reviewer सक्षम है",
+          "notAdopted": "Code Reviewer सक्षम नहीं है"
+        },
+        "security-agent": {
+          "title": "सुरक्षा स्कैनिंग",
+          "description": "सुरक्षा संबंधी निष्कर्षों और सुधार के अवसरों के लिए रिपॉज़िटरी स्कैन करें।",
+          "adopted": "सुरक्षा स्कैनिंग सक्षम है",
+          "notAdopted": "सुरक्षा स्कैनिंग सक्षम नहीं है"
+        },
+        "team-integration": {
+          "title": "टीम वर्कफ़्लो एकीकरण",
+          "description": "Kilo को अपनी टीम के वर्कफ़्लो में लाने के लिए Slack, Discord या Linear कनेक्ट करें।",
+          "adopted": "टीम वर्कफ़्लो कनेक्ट है",
+          "notAdopted": "टीम वर्कफ़्लो कनेक्ट नहीं है"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent उपयोग",
+          "description": "संगठन के काम के लिए Cloud Agent सत्र शुरू करें।",
+          "adopted": "Cloud Agent उपयोग में है",
+          "notAdopted": "Cloud Agent अभी तक उपयोग नहीं किया गया"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "इंटीग्रेशन",

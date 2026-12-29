@@ -5094,7 +5094,47 @@
     "activeUsers": "აქტიური მომხმარებლები",
     "activeBots": "აქტიური ბოტები",
     "activeBotsCount_one": "+ {{displayCount}} ბოტი",
-    "activeBotsCount_other": "+ {{displayCount}} ბოტი"
+    "activeBotsCount_other": "+ {{displayCount}} ბოტი",
+    "featureAdoption": {
+      "title": "ფუნქციების დანერგვა",
+      "description": "ნახეთ, რომელი ორგანიზაციის ფუნქციებია კონფიგურირებული ან გამოყენებული.",
+      "featuresAdopted": "დანერგილი ფუნქციები",
+      "progressA11y": "ფუნქციების {{percent}}% დანერგილია",
+      "emptyTitle": "ფუნქციების დანერგვის მონაცემები ჯერ არ არის",
+      "emptyDescription": "როდესაც თქვენი ორგანიზაცია ინტეგრაციებს დააკავშირებს და ფუნქციებს გამოიყენებს, მათი დანერგვა აქ გამოჩნდება.",
+      "checks": {
+        "source-control-integration": {
+          "title": "წყაროს კოდის კონტროლის ინტეგრაცია",
+          "description": "დააკავშირეთ GitHub ან GitLab, რომ რეპოზიტორები და დეველოპმენტის სამუშაო ნაკადები Kilo-ში შემოიტანოთ.",
+          "adopted": "წყაროს კოდის კონტროლი დაკავშირებულია",
+          "notAdopted": "წყაროს კოდის კონტროლი არ არის დაკავშირებული"
+        },
+        "code-reviewer": {
+          "title": "AI კოდის მიმოხილვები",
+          "description": "გაუშვით AI-დამხმარე მიმოხილვები pull request-ებზე და merge request-ებზე.",
+          "adopted": "Code Reviewer ჩართულია",
+          "notAdopted": "Code Reviewer არ არის ჩართული"
+        },
+        "security-agent": {
+          "title": "უსაფრთხოების სკანირება",
+          "description": "დაასკანირეთ რეპოზიტორები უსაფრთხოების აღმოჩენებისა და გამოსწორების შესაძლებლობებისთვის.",
+          "adopted": "უსაფრთხოების სკანირება ჩართულია",
+          "notAdopted": "უსაფრთხოების სკანირება არ არის ჩართული"
+        },
+        "team-integration": {
+          "title": "გუნდის სამუშაო ნაკადის ინტეგრაცია",
+          "description": "დააკავშირეთ Slack, Discord ან Linear, რომ Kilo თქვენი გუნდის სამუშაო ნაკადში შემოიტანოთ.",
+          "adopted": "გუნდის სამუშაო ნაკადი დაკავშირებულია",
+          "notAdopted": "გუნდის სამუშაო ნაკადი არ არის დაკავშირებული"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent-ის გამოყენება",
+          "description": "დაიწყეთ Cloud Agent-ის სესია ორგანიზაციის სამუშაოსთვის.",
+          "adopted": "Cloud Agent გამოიყენება",
+          "notAdopted": "Cloud Agent ჯერ არ არის გამოყენებული"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ინტეგრაციები",

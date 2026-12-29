@@ -5094,7 +5094,47 @@
     "activeUsers": "Активни корисници",
     "activeBots": "Активни ботови",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботови"
+    "activeBotsCount_other": "+ {{displayCount}} ботови",
+    "featureAdoption": {
+      "title": "Усвојување на функции",
+      "description": "Видете кои функции на организацијата се конфигурирани или се користени.",
+      "featuresAdopted": "усвоени функции",
+      "progressA11y": "{{percent}}% од функциите се усвоени",
+      "emptyTitle": "Сè уште нема податоци за усвојување на функции",
+      "emptyDescription": "Како што вашата организација поврзува интеграции и користи функции, нивното усвојување ќе се прикаже тука.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Интеграција со контрола на изворниот код",
+          "description": "Поврзете GitHub или GitLab за да ги внесете репозиториумите и развојните работни текови во Kilo.",
+          "adopted": "Контролата на изворниот код е поврзана",
+          "notAdopted": "Контролата на изворниот код не е поврзана"
+        },
+        "code-reviewer": {
+          "title": "AI прегледи на код",
+          "description": "Извршете прегледи со помош на AI на барања за повлекување и барања за спојување.",
+          "adopted": "Code Reviewer е овозможен",
+          "notAdopted": "Code Reviewer не е овозможен"
+        },
+        "security-agent": {
+          "title": "Скенирање за безбедност",
+          "description": "Скенирајте ги репозиториумите за безбедносни наоди и можности за поправка.",
+          "adopted": "Скенирањето за безбедност е овозможено",
+          "notAdopted": "Скенирањето за безбедност не е овозможено"
+        },
+        "team-integration": {
+          "title": "Интеграција на тимскиот работен тек",
+          "description": "Поврзете Slack, Discord или Linear за да го внесете Kilo во работниот тек на вашиот тим.",
+          "adopted": "Тимскиот работен тек е поврзан",
+          "notAdopted": "Тимскиот работен тек не е поврзан"
+        },
+        "cloud-agent-used": {
+          "title": "Користење на Cloud Agent",
+          "description": "Стартувајте сесија на Cloud Agent за работа на организацијата.",
+          "adopted": "Cloud Agent се користи",
+          "notAdopted": "Cloud Agent сè уште не се користи"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

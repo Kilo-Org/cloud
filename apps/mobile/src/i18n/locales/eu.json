@@ -5094,7 +5094,47 @@
     "activeUsers": "Erabiltzaile aktiboak",
     "activeBots": "Bot aktiboak",
     "activeBotsCount_one": "+ {{displayCount}} bot bat",
-    "activeBotsCount_other": "+ {{displayCount}} botak"
+    "activeBotsCount_other": "+ {{displayCount}} botak",
+    "featureAdoption": {
+      "title": "Funtzioen adopzioa",
+      "description": "Ikusi zein erakunde-funtzio dauden konfiguratuta edo erabili diren.",
+      "featuresAdopted": "funtzio adoptatu",
+      "progressA11y": "{{percent}}% funtzio adoptatu",
+      "emptyTitle": "Oraindik ez dago funtzio-adopzio daturik",
+      "emptyDescription": "Zure erakundeak integrazioak konektatu eta funtzioak erabiltzen dituen heinean, haien adopzioa hemen agertuko da.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Iturburu-kontrolaren integrazioa",
+          "description": "Konektatu GitHub edo GitLab biltegiak eta garapen-fluxuak Kilora ekartzeko.",
+          "adopted": "Iturburu-kontrola konektatuta",
+          "notAdopted": "Iturburu-kontrola ez dago konektatuta"
+        },
+        "code-reviewer": {
+          "title": "AA bidezko kode-berrikuspenak",
+          "description": "Exekutatu AA bidez lagundutako berrikuspenak pull request eta merge requestetan.",
+          "adopted": "Kode-berrikuslea gaituta",
+          "notAdopted": "Kode-berrikuslea ez dago gaituta"
+        },
+        "security-agent": {
+          "title": "Segurtasun-eskanerra",
+          "description": "Aztertu biltegiak segurtasun-aurkikuntzak eta konponbide-aukeraak aurkitzeko.",
+          "adopted": "Segurtasun-eskaneatzea gaituta",
+          "notAdopted": "Segurtasun-eskaneatzea ez dago gaituta"
+        },
+        "team-integration": {
+          "title": "Talde-lanaren fluxuaren integrazioa",
+          "description": "Konektatu Slack, Discord edo Linear Kilo zure taldearen fluxuan txertatzeko.",
+          "adopted": "Talde-lanaren fluxua konektatuta",
+          "notAdopted": "Talde-lanaren fluxua ez dago konektatuta"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent erabilera",
+          "description": "Hasi Cloud Agent saio bat erakunde-lanetarako.",
+          "adopted": "Cloud Agent erabilian",
+          "notAdopted": "Cloud Agent oraindik ez da erabili"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrazioak",

@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktif kullanıcılar",
     "activeBots": "Aktif botlar",
     "activeBotsCount_one": "+ {{displayCount}} adet bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Özellik benimsenmesi",
+      "description": "Hangi organizasyon özelliklerinin yapılandırıldığını veya kullanıldığını görün.",
+      "featuresAdopted": "benimsenen özellik",
+      "progressA11y": "Özelliklerin %{{percent}}'i benimsendi",
+      "emptyTitle": "Henüz özellik benimsenme verisi yok",
+      "emptyDescription": "Organizasyonunuz entegrasyonları bağladıkça ve özellikleri kullandıkça, bunların benimsenmesi burada görünecek.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Kaynak kontrol entegrasyonu",
+          "description": "Depoları ve geliştirme iş akışlarını Kilo'ya getirmek için GitHub veya GitLab'ı bağlayın.",
+          "adopted": "Kaynak kontrol bağlandı",
+          "notAdopted": "Kaynak kontrol bağlanmadı"
+        },
+        "code-reviewer": {
+          "title": "Yapay zekâ kod incelemeleri",
+          "description": "Çekme istekleri ve birleştirme istekleri üzerinde yapay zekâ destekli incelemeler çalıştırın.",
+          "adopted": "Code Reviewer etkin",
+          "notAdopted": "Code Reviewer etkin değil"
+        },
+        "security-agent": {
+          "title": "Güvenlik taraması",
+          "description": "Depoları güvenlik bulguları ve düzeltme fırsatları açısından tarayın.",
+          "adopted": "Güvenlik taraması etkin",
+          "notAdopted": "Güvenlik taraması etkin değil"
+        },
+        "team-integration": {
+          "title": "Ekip iş akışı entegrasyonu",
+          "description": "Kilo'yu ekip iş akışınıza getirmek için Slack, Discord veya Linear'ı bağlayın.",
+          "adopted": "Ekip iş akışı bağlandı",
+          "notAdopted": "Ekip iş akışı bağlanmadı"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent kullanımı",
+          "description": "Organizasyon çalışması için bir Cloud Agent oturumu başlatın.",
+          "adopted": "Cloud Agent kullanılıyor",
+          "notAdopted": "Cloud Agent henüz kullanılmadı"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Entegrasyonlar",

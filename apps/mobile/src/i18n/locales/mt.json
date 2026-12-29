@@ -5382,7 +5382,47 @@
     "activeBotsCount_two": "+ {{displayCount}} botijiet",
     "activeBotsCount_few": "+ {{displayCount}} botijiet",
     "activeBotsCount_many": "+ {{displayCount}} bot",
-    "activeBotsCount_other": "+ {{displayCount}} bot"
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Adozzjoni ta' funzjonijiet",
+      "description": "Ara liema funzjonijiet tal-organizzazzjoni huma kkonfigurati jew intużaw.",
+      "featuresAdopted": "funzjonijiet adottati",
+      "progressA11y": "{{percent}}% tal-funzjonijiet adottati",
+      "emptyTitle": "Għad m'hemm l-ebda data dwar l-adozzjoni ta' funzjonijiet",
+      "emptyDescription": "Hekk kif l-organizzazzjoni tiegħek tikkonnettja l-integrazzjonijiet u tuża l-funzjonijiet, l-adozzjoni tagħhom se tidher hawn.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrazzjoni tal-kontroll tas-sors",
+          "description": "Qabbad GitHub jew GitLab biex iġġib ir-repożitorji u l-flussi tax-xogħol tal-iżvilupp f'Kilo.",
+          "adopted": "Kontroll tas-sors imqabbad",
+          "notAdopted": "Kontroll tas-sors mhux imqabbad"
+        },
+        "code-reviewer": {
+          "title": "Reviżjonijiet tal-kodiċi bl-IA",
+          "description": "Mexxi reviżjonijiet assistiti mill-IA fuq pull requests u merge requests.",
+          "adopted": "Code Reviewer attivat",
+          "notAdopted": "Code Reviewer mhux attivat"
+        },
+        "security-agent": {
+          "title": "Skannjar tas-sigurtà",
+          "description": "Skanna repożitorji għal sejbiet tas-sigurtà u opportunitajiet ta' rimedju.",
+          "adopted": "Skennjar tas-sigurtà attivat",
+          "notAdopted": "Skennjar tas-sigurtà mhux attivat"
+        },
+        "team-integration": {
+          "title": "Integrazzjoni tal-fluss tax-xogħol tat-tim",
+          "description": "Qabbad Slack, Discord, jew Linear biex iġġib Kilo fil-fluss tax-xogħol tat-tim tiegħek.",
+          "adopted": "Fluss tax-xogħol tat-tim imqabbad",
+          "notAdopted": "Fluss tax-xogħol tat-tim mhux imqabbad"
+        },
+        "cloud-agent-used": {
+          "title": "Użu tal-Cloud Agent",
+          "description": "Ibda sessjoni tal-Cloud Agent għal xogħol tal-organizzazzjoni.",
+          "adopted": "Cloud Agent qed jintuża",
+          "notAdopted": "Cloud Agent għadu ma ntużax"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrazzjonijiet",

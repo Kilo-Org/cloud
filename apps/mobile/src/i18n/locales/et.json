@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktiivsed kasutajad",
     "activeBots": "Aktiivsed robotid",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} robotit"
+    "activeBotsCount_other": "+ {{displayCount}} robotit",
+    "featureAdoption": {
+      "title": "Funktsioonide kasutuselevõtt",
+      "description": "Vaata, millised organisatsiooni funktsioonid on seadistatud või mida on kasutatud.",
+      "featuresAdopted": "kasutusele võetud funktsioonid",
+      "progressA11y": "{{percent}}% funktsioonidest kasutusele võetud",
+      "emptyTitle": "Funktsioonide kasutuselevõtu andmeid veel pole",
+      "emptyDescription": "Kui sinu organisatsioon ühendab integratsioone ja kasutab funktsioone, kuvatakse nende kasutuselevõtt siin.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Lähtekoodi halduse integratsioon",
+          "description": "Ühenda GitHub või GitLab, et tuua hoidlad ja arendusvood Kilosse.",
+          "adopted": "Lähtekoodi haldus ühendatud",
+          "notAdopted": "Lähtekoodi haldus pole ühendatud"
+        },
+        "code-reviewer": {
+          "title": "AI-koodiülevaated",
+          "description": "Käivita AI-abiga ülevaated tõmbetaotlustel ja liitmistaotlustel.",
+          "adopted": "Code Reviewer lubatud",
+          "notAdopted": "Code Reviewer pole lubatud"
+        },
+        "security-agent": {
+          "title": "Turvaskaneerimine",
+          "description": "Skaneeri hoidlaid turvaprobleemide ja parandusvõimaluste leidmiseks.",
+          "adopted": "Turvaskaneerimine on lubatud",
+          "notAdopted": "Turvaskaneerimine pole lubatud"
+        },
+        "team-integration": {
+          "title": "Meeskonna töövoo integratsioon",
+          "description": "Ühenda Slack, Discord või Linear, et tuua Kilo teie meeskonna töövoogu.",
+          "adopted": "Meeskonna töövoog ühendatud",
+          "notAdopted": "Meeskonna töövoog pole ühendatud"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agenti kasutus",
+          "description": "Käivita organisatsiooni töö jaoks Cloud Agenti sessioon.",
+          "adopted": "Cloud Agent kasutusel",
+          "notAdopted": "Cloud Agent pole veel kasutatud"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integratsioonid",

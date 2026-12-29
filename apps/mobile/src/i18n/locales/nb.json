@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktive brukere",
     "activeBots": "Aktive boter",
     "activeBotsCount_one": "+ {{displayCount}} robot",
-    "activeBotsCount_other": "+ {{displayCount}} boter"
+    "activeBotsCount_other": "+ {{displayCount}} boter",
+    "featureAdoption": {
+      "title": "Funksjonsadopsjon",
+      "description": "Se hvilke organisasjonsfunksjoner som er konfigurert eller har blitt brukt.",
+      "featuresAdopted": "funksjoner tatt i bruk",
+      "progressA11y": "{{percent}} % av funksjonene er tatt i bruk",
+      "emptyTitle": "Ingen data om funksjonsadopsjon ennå",
+      "emptyDescription": "Når organisasjonen din kobler til integrasjoner og tar i bruk funksjoner, vises adopsjonen av dem her.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Kildekontrollintegrasjon",
+          "description": "Koble til GitHub eller GitLab for å få repositorier og utviklingsarbeidsflyter inn i Kilo.",
+          "adopted": "Kildekontroll er tilkoblet",
+          "notAdopted": "Kildekontroll er ikke tilkoblet"
+        },
+        "code-reviewer": {
+          "title": "AI-kodegjennomganger",
+          "description": "Kjør AI-assisterte gjennomganger på pull requests og merge requests.",
+          "adopted": "Code Reviewer er aktivert",
+          "notAdopted": "Code Reviewer er ikke aktivert"
+        },
+        "security-agent": {
+          "title": "Sikkerhetsskanning",
+          "description": "Skann repositorier for sikkerhetsfunn og muligheter for utbedring.",
+          "adopted": "Sikkerhetsskanning er aktivert",
+          "notAdopted": "Sikkerhetsskanning er ikke aktivert"
+        },
+        "team-integration": {
+          "title": "Integrasjon for teamarbeidsflyt",
+          "description": "Koble til Slack, Discord eller Linear for å få Kilo inn i teamets arbeidsflyt.",
+          "adopted": "Teamarbeidsflyt er tilkoblet",
+          "notAdopted": "Teamarbeidsflyt er ikke tilkoblet"
+        },
+        "cloud-agent-used": {
+          "title": "Bruk av Cloud Agent",
+          "description": "Start en Cloud Agent-økt for organisasjonsarbeid.",
+          "adopted": "Cloud Agent er i bruk",
+          "notAdopted": "Cloud Agent er ikke tatt i bruk ennå"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrasjoner",

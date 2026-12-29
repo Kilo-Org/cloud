@@ -5094,7 +5094,47 @@
     "activeUsers": "सक्रिय वापरकर्ते",
     "activeBots": "सक्रिय बॉट",
     "activeBotsCount_one": "+ {{displayCount}} बॉट",
-    "activeBotsCount_other": "+ {{displayCount}} बॉट्स"
+    "activeBotsCount_other": "+ {{displayCount}} बॉट्स",
+    "featureAdoption": {
+      "title": "वैशिष्ट्य अवलंबन",
+      "description": "कोणती संस्थेची वैशिष्ट्ये कॉन्फिगर केलेली आहेत किंवा वापरलेली आहेत ते पहा.",
+      "featuresAdopted": "अवलंबित वैशिष्ट्ये",
+      "progressA11y": "वैशिष्ट्यांपैकी {{percent}}% अवलंबित",
+      "emptyTitle": "अद्याप वैशिष्ट्य अवलंबनाचा डेटा नाही",
+      "emptyDescription": "तुमची संस्था इंटिग्रेशन जोडत आणि वैशिष्ट्ये वापरत असताना, त्यांचा अवलंब येथे दिसेल.",
+      "checks": {
+        "source-control-integration": {
+          "title": "स्रोत नियंत्रण एकत्रीकरण",
+          "description": "रिपॉझिटरीज आणि विकास कार्यप्रवाह Kilo मध्ये आणण्यासाठी GitHub किंवा GitLab जोडा.",
+          "adopted": "स्रोत नियंत्रण जोडलेले आहे",
+          "notAdopted": "स्रोत नियंत्रण जोडलेले नाही"
+        },
+        "code-reviewer": {
+          "title": "AI कोड पुनरावलोकने",
+          "description": "पुल रिक्वेस्ट आणि मर्ज रिक्वेस्टवर AI-सहाय्यित पुनरावलोकने चालवा.",
+          "adopted": "Code Reviewer सक्षम आहे",
+          "notAdopted": "Code Reviewer सक्षम नाही"
+        },
+        "security-agent": {
+          "title": "सुरक्षा स्कॅनिंग",
+          "description": "सुरक्षा निष्कर्ष आणि निवारणाच्या संधींसाठी रिपॉझिटरीज स्कॅन करा.",
+          "adopted": "सुरक्षा स्कॅनिंग सक्षम",
+          "notAdopted": "सुरक्षा स्कॅनिंग सक्षम नाही"
+        },
+        "team-integration": {
+          "title": "संघ कार्यप्रवाह एकत्रीकरण",
+          "description": "Kilo ला तुमच्या संघाच्या कार्यप्रवाहात आणण्यासाठी Slack, Discord किंवा Linear जोडा.",
+          "adopted": "संघ कार्यप्रवाह जोडलेला आहे",
+          "notAdopted": "संघ कार्यप्रवाह जोडलेला नाही"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent वापर",
+          "description": "संस्थेच्या कामासाठी Cloud Agent सत्र सुरू करा.",
+          "adopted": "Cloud Agent वापरात आहे",
+          "notAdopted": "Cloud Agent चा वापर अद्याप झालेला नाही"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "इंटिग्रेशन्स",

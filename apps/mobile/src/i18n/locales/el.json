@@ -5094,7 +5094,47 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "featureAdoption": {
+      "title": "Υιοθέτηση λειτουργιών",
+      "description": "Δείτε ποιες λειτουργίες του οργανισμού έχουν ρυθμιστεί ή έχουν χρησιμοποιηθεί.",
+      "featuresAdopted": "υιοθετημένες λειτουργίες",
+      "progressA11y": "{{percent}}% των λειτουργιών έχουν υιοθετηθεί",
+      "emptyTitle": "Δεν υπάρχουν ακόμη δεδομένα υιοθέτησης λειτουργιών",
+      "emptyDescription": "Καθώς ο οργανισμός σας συνδέει ενσωματώσεις και χρησιμοποιεί λειτουργίες, η υιοθέτησή τους θα εμφανιστεί εδώ.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Ενσωμάτωση ελέγχου πηγαίου κώδικα",
+          "description": "Συνδέστε το GitHub ή το GitLab για να φέρετε αποθετήρια και ροές εργασίας ανάπτυξης στο Kilo.",
+          "adopted": "Ο έλεγχος πηγαίου κώδικα έχει συνδεθεί",
+          "notAdopted": "Ο έλεγχος πηγαίου κώδικα δεν έχει συνδεθεί"
+        },
+        "code-reviewer": {
+          "title": "Ανασκοπήσεις κώδικα με AI",
+          "description": "Εκτελέστε ανασκοπήσεις με υποστήριξη AI σε pull requests και merge requests.",
+          "adopted": "Ο Code Reviewer είναι ενεργοποιημένος",
+          "notAdopted": "Ο Code Reviewer δεν είναι ενεργοποιημένος"
+        },
+        "security-agent": {
+          "title": "Σάρωση ασφαλείας",
+          "description": "Σαρώστε αποθετήρια για ευρήματα ασφαλείας και ευκαιρίες αποκατάστασης.",
+          "adopted": "Η σάρωση ασφαλείας είναι ενεργοποιημένη",
+          "notAdopted": "Η σάρωση ασφαλείας δεν είναι ενεργοποιημένη"
+        },
+        "team-integration": {
+          "title": "Ενσωμάτωση ροής εργασίας ομάδας",
+          "description": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας.",
+          "adopted": "Η ροή εργασίας της ομάδας έχει συνδεθεί",
+          "notAdopted": "Η ροή εργασίας της ομάδας δεν έχει συνδεθεί"
+        },
+        "cloud-agent-used": {
+          "title": "Χρήση του Cloud Agent",
+          "description": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασία του οργανισμού.",
+          "adopted": "Το Cloud Agent χρησιμοποιείται",
+          "notAdopted": "Το Cloud Agent δεν έχει χρησιμοποιηθεί ακόμη"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

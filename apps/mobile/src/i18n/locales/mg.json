@@ -5094,7 +5094,47 @@
     "activeUsers": "Mpampiasa mavitrika",
     "activeBots": "Bota mavitrika",
     "activeBotsCount_one": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} bota"
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Fampiasana ny endri-javatra",
+      "description": "Jereo izay endri-javatra ao amin'ny fikambanana efa voarindra na efa nampiasaina.",
+      "featuresAdopted": "endri-javatra efa nampiasaina",
+      "progressA11y": "{{percent}}% amin'ny endri-javatra efa nampiasaina",
+      "emptyTitle": "Tsy mbola misy angona momba ny fampiasana ny endri-javatra",
+      "emptyDescription": "Rehefa mampifandray ny integration ny fikambananao sy mampiasa endri-javatra, dia hisongadina eto ny fampiasana azy ireo.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Fampifandraisana ny fifehezana loharano",
+          "description": "Ampifandraiso amin'ny GitHub na GitLab mba hitondra ny tahiry sy ny fikorianan'ny asa fampandrosoana ao amin'ny Kilo.",
+          "adopted": "Voampifandray ny fifehezana loharano",
+          "notAdopted": "Tsy voampifandray ny fifehezana loharano"
+        },
+        "code-reviewer": {
+          "title": "Fandinihana kaody amin'ny AI",
+          "description": "Ataovy fandalinana kaody ampian'ny AI amin'ny pull request sy merge request.",
+          "adopted": "Miasa ny Code Reviewer",
+          "notAdopted": "Tsy miasa ny Code Reviewer"
+        },
+        "security-agent": {
+          "title": "Fandinihana ny fiarovana",
+          "description": "Diniho ny tahiry hahitana olana amin'ny fiarovana sy fahafahana manamboatra.",
+          "adopted": "Vela ny fitiliana fiarovana",
+          "notAdopted": "Tsy vela ny fitiliana fiarovana"
+        },
+        "team-integration": {
+          "title": "Fampifandraisana amin'ny fikorianan'ny asan'ny ekipa",
+          "description": "Ampifandraiso amin'ny Slack, Discord, na Linear ny Kilo mba hampidirana azy ao amin'ny fikorianan'ny asan'ny ekipanao.",
+          "adopted": "Voampifandray ny fikorianan'ny asan'ny ekipa",
+          "notAdopted": "Tsy voampifandray ny fikorianan'ny asan'ny ekipa"
+        },
+        "cloud-agent-used": {
+          "title": "Fampiasana ny Cloud Agent",
+          "description": "Atombohy ny sesion Cloud Agent ho an'ny asan'ny fikambanana.",
+          "adopted": "Ampiasaina ny Cloud Agent",
+          "notAdopted": "Tsy mbola nampiasaina ny Cloud Agent"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Fampifandraisana",

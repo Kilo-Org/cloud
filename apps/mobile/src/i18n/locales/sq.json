@@ -5094,7 +5094,47 @@
     "activeUsers": "Përdorues aktivë",
     "activeBots": "Botë aktivë",
     "activeBotsCount_one": "+ {{displayCount}} botë",
-    "activeBotsCount_other": "+ {{displayCount}} botë"
+    "activeBotsCount_other": "+ {{displayCount}} botë",
+    "featureAdoption": {
+      "title": "Adoptimi i veçorive",
+      "description": "Shikoni cilat veçori të organizatës janë konfiguruar ose janë përdorur.",
+      "featuresAdopted": "veçori të adoptuara",
+      "progressA11y": "{{percent}}% e veçorive të adoptuara",
+      "emptyTitle": "Ende nuk ka të dhëna për adoptimin e veçorive",
+      "emptyDescription": "Ndërsa organizata juaj lidh integrimet dhe përdor veçoritë, adoptimi i tyre do të shfaqet këtu.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integrimi i kontrollit të burimit",
+          "description": "Lidhni GitHub ose GitLab për të sjellë repozitorët dhe rrjedhat e punës së zhvillimit në Kilo.",
+          "adopted": "Kontrolli i burimit është i lidhur",
+          "notAdopted": "Kontrolli i burimit nuk është i lidhur"
+        },
+        "code-reviewer": {
+          "title": "Rishikimet e kodit me AI",
+          "description": "Kryeni rishikime me ndihmën e AI në kërkesat për tërheqje dhe kërkesat për shkrirje.",
+          "adopted": "Rishikuesi i kodit është aktivizuar",
+          "notAdopted": "Rishikuesi i kodit nuk është aktivizuar"
+        },
+        "security-agent": {
+          "title": "Skanimi i sigurisë",
+          "description": "Skanoni repozitorët për gjetje sigurie dhe mundësi rregullimi.",
+          "adopted": "Skanimi i sigurisë i aktivizuar",
+          "notAdopted": "Skanimi i sigurisë nuk është i aktivizuar"
+        },
+        "team-integration": {
+          "title": "Integrimi i rrjedhës së punës së ekipit",
+          "description": "Lidhni Slack, Discord ose Linear për ta sjellë Kilo në rrjedhën e punës së ekipit tuaj.",
+          "adopted": "Rrjedha e punës së ekipit është e lidhur",
+          "notAdopted": "Rrjedha e punës së ekipit nuk është e lidhur"
+        },
+        "cloud-agent-used": {
+          "title": "Përdorimi i Agjentit të Cloud",
+          "description": "Nisni një sesion të Agjentit të Cloud për punën e organizatës.",
+          "adopted": "Agjenti i Cloud është në përdorim",
+          "notAdopted": "Agjenti i Cloud nuk është përdorur ende"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrimet",

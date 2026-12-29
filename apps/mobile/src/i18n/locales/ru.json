@@ -5286,7 +5286,47 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} бота",
     "activeBotsCount_many": "+ {{displayCount}} ботов",
-    "activeBotsCount_other": "+ {{displayCount}} ботов"
+    "activeBotsCount_other": "+ {{displayCount}} ботов",
+    "featureAdoption": {
+      "title": "Внедрение функций",
+      "description": "Просмотр функций организации, которые настроены или использовались.",
+      "featuresAdopted": "функций внедрено",
+      "progressA11y": "{{percent}}% функций внедрено",
+      "emptyTitle": "Данных о внедрении функций пока нет",
+      "emptyDescription": "Когда ваша организация подключает интеграции и использует функции, их внедрение появится здесь.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Интеграция с системой контроля версий",
+          "description": "Подключите GitHub или GitLab, чтобы добавить репозитории и рабочие процессы разработки в Kilo.",
+          "adopted": "Система контроля версий подключена",
+          "notAdopted": "Система контроля версий не подключена"
+        },
+        "code-reviewer": {
+          "title": "ИИ-ревью кода",
+          "description": "Запускайте ИИ-проверки пул-реквестов и merge-реквестов.",
+          "adopted": "Code Reviewer включён",
+          "notAdopted": "Code Reviewer не включён"
+        },
+        "security-agent": {
+          "title": "Сканирование безопасности",
+          "description": "Сканируйте репозитории на предмет проблем безопасности и возможностей их устранения.",
+          "adopted": "Сканирование безопасности включено",
+          "notAdopted": "Сканирование безопасности не включено"
+        },
+        "team-integration": {
+          "title": "Интеграция с рабочими процессами команды",
+          "description": "Подключите Slack, Discord или Linear, чтобы интегрировать Kilo в рабочие процессы вашей команды.",
+          "adopted": "Рабочий процесс команды подключён",
+          "notAdopted": "Рабочий процесс команды не подключён"
+        },
+        "cloud-agent-used": {
+          "title": "Использование Cloud Agent",
+          "description": "Запустите сеанс Cloud Agent для задач организации.",
+          "adopted": "Cloud Agent используется",
+          "notAdopted": "Cloud Agent пока не используется"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Интеграции",

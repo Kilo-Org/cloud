@@ -5094,7 +5094,47 @@
     "activeUsers": "Aktive Nutzer",
     "activeBots": "Aktive Bots",
     "activeBotsCount_one": "+ {{displayCount}} Bot",
-    "activeBotsCount_other": "+ {{displayCount}} Bots"
+    "activeBotsCount_other": "+ {{displayCount}} Bots",
+    "featureAdoption": {
+      "title": "Funktionsakzeptanz",
+      "description": "Sieh dir an, welche Organisationsfunktionen konfiguriert sind oder verwendet wurden.",
+      "featuresAdopted": "übernommene Funktionen",
+      "progressA11y": "{{percent}} % der Funktionen übernommen",
+      "emptyTitle": "Noch keine Daten zur Funktionsakzeptanz",
+      "emptyDescription": "Sobald deine Organisation Integrationen verbindet und Funktionen nutzt, wird deren Nutzung hier angezeigt.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Quellcodeverwaltung-Integration",
+          "description": "Verbinde GitHub oder GitLab, um Repositorys und Entwicklungs-Workflows in Kilo einzubinden.",
+          "adopted": "Quellcodeverwaltung verbunden",
+          "notAdopted": "Quellcodeverwaltung nicht verbunden"
+        },
+        "code-reviewer": {
+          "title": "KI-Code-Reviews",
+          "description": "Führe KI-gestützte Reviews für Pull Requests und Merge Requests aus.",
+          "adopted": "Code-Reviewer aktiviert",
+          "notAdopted": "Code-Reviewer nicht aktiviert"
+        },
+        "security-agent": {
+          "title": "Sicherheitsscans",
+          "description": "Scanne Repositorys nach Sicherheitsbefunden und Behebungsmöglichkeiten.",
+          "adopted": "Sicherheitsscan aktiviert",
+          "notAdopted": "Sicherheitsscan nicht aktiviert"
+        },
+        "team-integration": {
+          "title": "Team-Workflow-Integration",
+          "description": "Verbinde Slack, Discord oder Linear, um Kilo in den Workflow deines Teams einzubinden.",
+          "adopted": "Team-Workflow verbunden",
+          "notAdopted": "Team-Workflow nicht verbunden"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud-Agent-Nutzung",
+          "description": "Starte eine Cloud-Agent-Sitzung für Organisationsaufgaben.",
+          "adopted": "Cloud-Agent wird verwendet",
+          "notAdopted": "Cloud-Agent noch nicht verwendet"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrationen",

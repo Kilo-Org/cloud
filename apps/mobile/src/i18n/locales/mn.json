@@ -5094,7 +5094,47 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Боломжийн нэвтрэлт",
+      "description": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харах.",
+      "featuresAdopted": "нэвтрүүлсэн боломж",
+      "progressA11y": "Боломжийн {{percent}}% нь нэвтрүүлсэн",
+      "emptyTitle": "Боломжийн нэвтрэлтийн мэдээлэл хараахан байхгүй",
+      "emptyDescription": "Танай байгууллага интеграц холбож, боломжуудыг ашиглах тусам тэдгээрийн хэрэглээ энд харагдана.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Эх кодны удирдлагын интеграци",
+          "description": "Репозитор болон хөгжүүлэлтийн ажлын урсгалыг Kilo руу оруулахын тулд GitHub эсвэл GitLab-тай холбоно уу.",
+          "adopted": "Эх кодны удирдлага холбогдсон",
+          "notAdopted": "Эх кодны удирдлага холбогдоогүй"
+        },
+        "code-reviewer": {
+          "title": "AI кодын хяналт",
+          "description": "Pull болон merge хүсэлт дээр AI дэмжлэгтэй хяналт ажиллуулна.",
+          "adopted": "Code Reviewer идэвхжсэн",
+          "notAdopted": "Code Reviewer идэвхжээгүй"
+        },
+        "security-agent": {
+          "title": "Аюулгүй байдлын скан",
+          "description": "Аюулгүй байдлын илрүүлэлт болон засварын боломжийг илрүүлэхээр репозиторуудыг скан хийнэ.",
+          "adopted": "Аюулгүй байдлын скан идэвхтэй",
+          "notAdopted": "Аюулгүй байдлын скан идэвхгүй"
+        },
+        "team-integration": {
+          "title": "Багийн ажлын урсгалын интеграци",
+          "description": "Kilo-г багийнхаа ажлын урсгалд оруулахын тулд Slack, Discord эсвэл Linear-тай холбоно уу.",
+          "adopted": "Багийн ажлын урсгал холбогдсон",
+          "notAdopted": "Багийн ажлын урсгал холбогдоогүй"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent ашиглалт",
+          "description": "Байгууллагын ажилд зориулж Cloud Agent сесс эхлүүлнэ.",
+          "adopted": "Cloud Agent ашиглагдаж байна",
+          "notAdopted": "Cloud Agent хараахан ашиглагдаагүй"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

@@ -5094,7 +5094,47 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "featureAdoption": {
+      "title": "Te urunga āhuatanga",
+      "description": "Tirohia ngā āhuatanga o te whakahaere kua whirihorahia, kua whakamahia rānei.",
+      "featuresAdopted": "ngā āhuatanga kua uru",
+      "progressA11y": "{{percent}}% o ngā āhuatanga kua uru",
+      "emptyTitle": "Kāore anō he raraunga urunga āhuatanga",
+      "emptyDescription": "Ka hono tō whakahaere ki ngā whakaurunga, ka whakamahi hoki i ngā āhuatanga, ka puta te whakamahitanga o ērā ki konei.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Te whakauru whakahaere puna",
+          "description": "Tūhonoa a GitHub, a GitLab rānei kia kawea mai ai ngā pātengi me ngā rerenga mahi whanaketanga ki a Kilo.",
+          "adopted": "Kua tūhonohia te whakahaere puna",
+          "notAdopted": "Kāore anō te whakahaere puna kia tūhonohia"
+        },
+        "code-reviewer": {
+          "title": "Ngā arotake waehere AI",
+          "description": "Whakahaerehia ngā arotake āwhina AI mō ngā tono kume me ngā tono hanumi.",
+          "adopted": "Kua whakahohe te Arotake Waehere",
+          "notAdopted": "Kāore anō te Arotake Waehere kia whakahohea"
+        },
+        "security-agent": {
+          "title": "Te tirotiro haumarutanga",
+          "description": "Tirotiro i ngā pātengi mō ngā kitenga haumarutanga me ngā āheinga whakatika.",
+          "adopted": "Kua whakahohea te tirotiro haumaru",
+          "notAdopted": "Kāore i te whakahohe te tirotiro haumaru"
+        },
+        "team-integration": {
+          "title": "Te whakauru rerenga mahi ā-kapa",
+          "description": "Tūhonoa a Slack, a Discord, a Linear rānei kia kawea ai a Kilo ki roto i te rerenga mahi a tō kapa.",
+          "adopted": "Kua tūhonohia te rerenga mahi ā-kapa",
+          "notAdopted": "Kāore anō te rerenga mahi ā-kapa kia tūhonohia"
+        },
+        "cloud-agent-used": {
+          "title": "Te whakamahinga Apiha Kapua",
+          "description": "Tīmatahia he wātū Apiha Kapua mō ngā mahi a te whakahaere.",
+          "adopted": "Kei te whakamahia te Apiha Kapua",
+          "notAdopted": "Kāore anō te Apiha Kapua kia whakamahia"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

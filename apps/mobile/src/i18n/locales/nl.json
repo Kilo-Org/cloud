@@ -5094,7 +5094,47 @@
     "activeUsers": "Actieve gebruikers",
     "activeBots": "Actieve bots",
     "activeBotsCount_one": "+ {{displayCount}} actieve bot",
-    "activeBotsCount_other": "+ {{displayCount}} actieve bots"
+    "activeBotsCount_other": "+ {{displayCount}} actieve bots",
+    "featureAdoption": {
+      "title": "Functieadoptie",
+      "description": "Bekijk welke organisatiefuncties zijn geconfigureerd of gebruikt.",
+      "featuresAdopted": "geadopteerde functies",
+      "progressA11y": "{{percent}}% van de functies geadopteerd",
+      "emptyTitle": "Nog geen gegevens over functieadoptie",
+      "emptyDescription": "Zodra je organisatie integraties verbindt en functies gebruikt, verschijnt de adoptie ervan hier.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integratie met versiebeheer",
+          "description": "Verbind GitHub of GitLab om repositories en ontwikkelworkflows naar Kilo te brengen.",
+          "adopted": "Versiebeheer verbonden",
+          "notAdopted": "Versiebeheer niet verbonden"
+        },
+        "code-reviewer": {
+          "title": "AI-codebeoordelingen",
+          "description": "Voer AI-ondersteunde beoordelingen uit op pull requests en merge requests.",
+          "adopted": "Code Reviewer ingeschakeld",
+          "notAdopted": "Code Reviewer niet ingeschakeld"
+        },
+        "security-agent": {
+          "title": "Beveiligingsscan",
+          "description": "Scan repositories op beveiligingsbevindingen en herstelmogelijkheden.",
+          "adopted": "Beveiligingsscan ingeschakeld",
+          "notAdopted": "Beveiligingsscan niet ingeschakeld"
+        },
+        "team-integration": {
+          "title": "Teamworkflowintegratie",
+          "description": "Verbind Slack, Discord of Linear om Kilo in de workflow van je team te brengen.",
+          "adopted": "Teamworkflow verbonden",
+          "notAdopted": "Teamworkflow niet verbonden"
+        },
+        "cloud-agent-used": {
+          "title": "Gebruik van Cloud Agent",
+          "description": "Start een Cloud Agent-sessie voor organisatiewerk.",
+          "adopted": "Cloud Agent in gebruik",
+          "notAdopted": "Cloud Agent nog niet gebruikt"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integraties",

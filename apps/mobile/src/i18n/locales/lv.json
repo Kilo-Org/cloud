@@ -5190,7 +5190,47 @@
     "activeBots": "Aktīvie boti",
     "activeBotsCount_zero": "+ {{displayCount}} botu",
     "activeBotsCount_one": "+ {{displayCount}} bots",
-    "activeBotsCount_other": "+ {{displayCount}} boti"
+    "activeBotsCount_other": "+ {{displayCount}} boti",
+    "featureAdoption": {
+      "title": "Funkciju ieviešana",
+      "description": "Skatiet, kuras organizācijas funkcijas ir konfigurētas vai izmantotas.",
+      "featuresAdopted": "ieviestas funkcijas",
+      "progressA11y": "{{percent}}% funkciju ieviestas",
+      "emptyTitle": "Vēl nav funkciju ieviešanas datu",
+      "emptyDescription": "Kad jūsu organizācija pievieno integrācijas un izmanto funkcijas, to izplatība parādīsies šeit.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Pirmkoda kontroles integrācija",
+          "description": "Savienojiet GitHub vai GitLab, lai repozitorijus un izstrādes darbplūsmas iekļautu Kilo.",
+          "adopted": "Pirmkoda kontrole savienota",
+          "notAdopted": "Pirmkoda kontrole nav savienota"
+        },
+        "code-reviewer": {
+          "title": "AI koda recenzijas",
+          "description": "Veiciet AI atbalstītas recenzijas izvilkšanas un apvienošanas pieprasījumiem.",
+          "adopted": "Koda recenzents iespējots",
+          "notAdopted": "Koda recenzents nav iespējots"
+        },
+        "security-agent": {
+          "title": "Drošības skenēšana",
+          "description": "Skenējiet repozitorijus, lai noteiktu drošības konstatējumus un novēršanas iespējas.",
+          "adopted": "Drošības skenēšana iespējota",
+          "notAdopted": "Drošības skenēšana nav iespējota"
+        },
+        "team-integration": {
+          "title": "Komandas darbplūsmas integrācija",
+          "description": "Savienojiet Slack, Discord vai Linear, lai Kilo iekļautu jūsu komandas darbplūsmā.",
+          "adopted": "Komandas darbplūsma savienota",
+          "notAdopted": "Komandas darbplūsma nav savienota"
+        },
+        "cloud-agent-used": {
+          "title": "Mākoņa aģenta lietojums",
+          "description": "Sāciet mākoņa aģenta sesiju organizācijas darbam.",
+          "adopted": "Mākoņa aģents tiek izmantots",
+          "notAdopted": "Mākoņa aģents vēl nav izmantots"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integrācijas",

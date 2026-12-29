@@ -5003,7 +5003,47 @@
     "unattributed": "귀속되지 않음",
     "activeUsers": "활성 사용자",
     "activeBots": "활성 봇",
-    "activeBotsCount_other": "+ {{displayCount}}개 봇"
+    "activeBotsCount_other": "+ {{displayCount}}개 봇",
+    "featureAdoption": {
+      "title": "기능 채택",
+      "description": "구성되었거나 사용된 조직 기능을 확인하세요.",
+      "featuresAdopted": "채택된 기능",
+      "progressA11y": "기능 {{percent}}% 채택됨",
+      "emptyTitle": "아직 기능 채택 데이터가 없습니다",
+      "emptyDescription": "조직에서 통합을 연결하고 기능을 사용하면 여기에 도입 현황이 표시됩니다.",
+      "checks": {
+        "source-control-integration": {
+          "title": "소스 제어 통합",
+          "description": "GitHub 또는 GitLab을 연결하여 저장소와 개발 워크플로를 Kilo로 가져오세요.",
+          "adopted": "소스 제어 연결됨",
+          "notAdopted": "소스 제어 연결되지 않음"
+        },
+        "code-reviewer": {
+          "title": "AI 코드 리뷰",
+          "description": "풀 리퀘스트와 머지 리퀘스트에 대해 AI 지원 리뷰를 실행하세요.",
+          "adopted": "Code Reviewer 활성화됨",
+          "notAdopted": "Code Reviewer 활성화되지 않음"
+        },
+        "security-agent": {
+          "title": "보안 스캔",
+          "description": "저장소에서 보안 발견 항목과 해결 기회를 스캔하세요.",
+          "adopted": "보안 스캔 활성화됨",
+          "notAdopted": "보안 스캔 활성화되지 않음"
+        },
+        "team-integration": {
+          "title": "팀 워크플로 통합",
+          "description": "Slack, Discord 또는 Linear를 연결하여 Kilo를 팀 워크플로에 통합하세요.",
+          "adopted": "팀 워크플로 연결됨",
+          "notAdopted": "팀 워크플로 연결되지 않음"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent 사용",
+          "description": "조직 작업을 위한 Cloud Agent 세션을 시작하세요.",
+          "adopted": "Cloud Agent 사용 중",
+          "notAdopted": "Cloud Agent 아직 사용되지 않음"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "연동",

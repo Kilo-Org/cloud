@@ -5094,7 +5094,47 @@
     "activeUsers": "সক্রিয় ব্যবহারকারী",
     "activeBots": "সক্রিয় বট",
     "activeBotsCount_one": "+ {{displayCount}} বট",
-    "activeBotsCount_other": "+ {{displayCount}} বট"
+    "activeBotsCount_other": "+ {{displayCount}} বট",
+    "featureAdoption": {
+      "title": "ফিচার গ্রহণ",
+      "description": "কোন সংস্থার ফিচারগুলো কনফিগার করা হয়েছে বা ব্যবহার করা হয়েছে তা দেখুন।",
+      "featuresAdopted": "ফিচার গৃহীত",
+      "progressA11y": "{{percent}}% ফিচার গৃহীত",
+      "emptyTitle": "এখনও কোনো ফিচার গ্রহণের ডেটা নেই",
+      "emptyDescription": "আপনার সংস্থা ইন্টিগ্রেশন সংযুক্ত করলে এবং ফিচার ব্যবহার করলে, সেগুলোর গ্রহণযোগ্যতা এখানে দেখানো হবে।",
+      "checks": {
+        "source-control-integration": {
+          "title": "সোর্স কন্ট্রোল ইন্টিগ্রেশন",
+          "description": "রিপোজিটরি ও ডেভেলপমেন্ট ওয়ার্কফ্লো Kilo-তে আনতে GitHub বা GitLab সংযুক্ত করুন।",
+          "adopted": "সোর্স কন্ট্রোল সংযুক্ত",
+          "notAdopted": "সোর্স কন্ট্রোল সংযুক্ত নয়"
+        },
+        "code-reviewer": {
+          "title": "AI কোড রিভিউ",
+          "description": "পুল রিকোয়েস্ট ও মার্জ রিকোয়েস্টে AI-সহায়ক রিভিউ চালান।",
+          "adopted": "Code Reviewer চালু আছে",
+          "notAdopted": "Code Reviewer চালু নেই"
+        },
+        "security-agent": {
+          "title": "নিরাপত্তা স্ক্যানিং",
+          "description": "নিরাপত্তা সমস্যা ও সমাধানের সুযোগের জন্য রিপোজিটরি স্ক্যান করুন।",
+          "adopted": "নিরাপত্তা স্ক্যানিং সক্রিয়",
+          "notAdopted": "নিরাপত্তা স্ক্যানিং সক্রিয় নয়"
+        },
+        "team-integration": {
+          "title": "টিম ওয়ার্কফ্লো ইন্টিগ্রেশন",
+          "description": "Kilo-কে আপনার টিমের ওয়ার্কফ্লোতে আনতে Slack, Discord বা Linear সংযুক্ত করুন।",
+          "adopted": "টিম ওয়ার্কফ্লো সংযুক্ত",
+          "notAdopted": "টিম ওয়ার্কফ্লো সংযুক্ত নয়"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent ব্যবহার",
+          "description": "সংস্থার কাজের জন্য একটি Cloud Agent সেশন শুরু করুন।",
+          "adopted": "Cloud Agent ব্যবহারে আছে",
+          "notAdopted": "Cloud Agent এখনও ব্যবহার হয়নি"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

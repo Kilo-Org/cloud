@@ -5094,7 +5094,47 @@
     "activeUsers": "Ակտիվ օգտվողներ",
     "activeBots": "Ակտիվ բոտեր",
     "activeBotsCount_one": "+ {{displayCount}} բոտ",
-    "activeBotsCount_other": "+ {{displayCount}} բոտ"
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
+    "featureAdoption": {
+      "title": "Գործառույթների ընդունում",
+      "description": "Տեսեք, թե կազմակերպության որ գործառույթներն են կարգավորված կամ օգտագործվել։",
+      "featuresAdopted": "ընդունված գործառույթներ",
+      "progressA11y": "{{percent}}% գործառույթներ ընդունված",
+      "emptyTitle": "Գործառույթների ընդունման տվյալներ դեռ չկան",
+      "emptyDescription": "Երբ ձեր կազմակերպությունը միացնի ինտեգրումներ և օգտագործի գործառույթներ, դրանց ընդունումը կհայտնվի այստեղ։",
+      "checks": {
+        "source-control-integration": {
+          "title": "Աղբյուրի կոդի կառավարման ինտեգրում",
+          "description": "Միացրեք GitHub-ը կամ GitLab-ը՝ պահոցները և մշակման աշխատահոսքերը Kilo բերելու համար։",
+          "adopted": "Աղբյուրի կոդի կառավարումը միացված է",
+          "notAdopted": "Աղբյուրի կոդի կառավարումը միացված չէ"
+        },
+        "code-reviewer": {
+          "title": "AI կոդի ստուգումներ",
+          "description": "Գործարկեք AI-ով աջակցվող ստուգումներ՝ pull request-ների և merge request-ների համար։",
+          "adopted": "Code Reviewer-ը միացված է",
+          "notAdopted": "Code Reviewer-ը միացված չէ"
+        },
+        "security-agent": {
+          "title": "Անվտանգության սկանավորում",
+          "description": "Սկանավորեք պահոցները՝ անվտանգության հայտնաբերումների և վերացման հնարավորությունների համար։",
+          "adopted": "Անվտանգության սկանավորումը միացված է",
+          "notAdopted": "Անվտանգության սկանավորումը միացված չէ"
+        },
+        "team-integration": {
+          "title": "Թիմային աշխատահոսքի ինտեգրում",
+          "description": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատահոսքի մեջ բերելու համար։",
+          "adopted": "Թիմային աշխատահոսքը միացված է",
+          "notAdopted": "Թիմային աշխատահոսքը միացված չէ"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent-ի օգտագործում",
+          "description": "Սկսեք Cloud Agent-ի սեսիա՝ կազմակերպության աշխատանքի համար։",
+          "adopted": "Cloud Agent-ը օգտագործվում է",
+          "notAdopted": "Cloud Agent-ը դեռ չի օգտագործվել"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

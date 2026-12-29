@@ -5190,7 +5190,47 @@
     "activeBots": "בוטים פעילים",
     "activeBotsCount_one": "+ {{displayCount}} בוט",
     "activeBotsCount_two": "+ {{displayCount}} בוטים",
-    "activeBotsCount_other": "+ {{displayCount}} בוטים"
+    "activeBotsCount_other": "+ {{displayCount}} בוטים",
+    "featureAdoption": {
+      "title": "אימוץ תכונות",
+      "description": "צפה באילו תכונות ארגון הוגדרו או נעשה בהן שימוש.",
+      "featuresAdopted": "תכונות שאומצו",
+      "progressA11y": "{{percent}}% מהתכונות אומצו",
+      "emptyTitle": "אין עדיין נתוני אימוץ תכונות",
+      "emptyDescription": "כאשר הארגון שלך מחבר אינטגרציות ומשתמש בתכונות, האימוץ שלהן יופיע כאן.",
+      "checks": {
+        "source-control-integration": {
+          "title": "אינטגרציית בקרת מקור",
+          "description": "חבר את GitHub או GitLab כדי להביא מאגרי קוד ותהליכי פיתוח אל Kilo.",
+          "adopted": "בקרת המקור מחוברת",
+          "notAdopted": "בקרת המקור אינה מחוברת"
+        },
+        "code-reviewer": {
+          "title": "סקירות קוד ב-AI",
+          "description": "הפעל סקירות בסיוע AI בבקשות משיכה ובבקשות מיזוג.",
+          "adopted": "Code Reviewer מופעל",
+          "notAdopted": "Code Reviewer אינו מופעל"
+        },
+        "security-agent": {
+          "title": "סריקת אבטחה",
+          "description": "סרוק מאגרי קוד לאיתור ממצאי אבטחה והזדמנויות תיקון.",
+          "adopted": "סריקת אבטחה מופעלת",
+          "notAdopted": "סריקת אבטחה לא מופעלת"
+        },
+        "team-integration": {
+          "title": "אינטגרציה עם תהליכי צוות",
+          "description": "חבר את Slack, Discord או Linear כדי להכניס את Kilo לתהליכי העבודה של הצוות.",
+          "adopted": "תהליך העבודה של הצוות מחובר",
+          "notAdopted": "תהליך העבודה של הצוות אינו מחובר"
+        },
+        "cloud-agent-used": {
+          "title": "שימוש ב-Cloud Agent",
+          "description": "הפעל סשן של Cloud Agent לעבודת הארגון.",
+          "adopted": "Cloud Agent בשימוש",
+          "notAdopted": "Cloud Agent עדיין לא בשימוש"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "אינטגרציות",

@@ -5478,7 +5478,47 @@
     "activeBotsCount_two": "+ {{displayCount}} بوتان",
     "activeBotsCount_few": "+ {{displayCount}} بوتات",
     "activeBotsCount_many": "+ {{displayCount}} بوتًا",
-    "activeBotsCount_other": "+ {{displayCount}} بوت"
+    "activeBotsCount_other": "+ {{displayCount}} بوت",
+    "featureAdoption": {
+      "title": "تبنّي الميزات",
+      "description": "اطّلع على ميزات المؤسسة التي تم إعدادها أو استخدامها.",
+      "featuresAdopted": "ميزات تم تبنّيها",
+      "progressA11y": "تم تبنّي {{percent}}% من الميزات",
+      "emptyTitle": "لا توجد بيانات عن تبنّي الميزات بعد",
+      "emptyDescription": "عندما تربط مؤسستك التكاملات وتستخدم الميزات، سيظهر مدى اعتمادها هنا.",
+      "checks": {
+        "source-control-integration": {
+          "title": "تكامل التحكم في المصادر",
+          "description": "اربط GitHub أو GitLab لجلب المستودعات وسير عمل التطوير إلى Kilo.",
+          "adopted": "تم ربط التحكم في المصادر",
+          "notAdopted": "لم يتم ربط التحكم في المصادر"
+        },
+        "code-reviewer": {
+          "title": "مراجعات الكود بالذكاء الاصطناعي",
+          "description": "شغّل مراجعات بمساعدة الذكاء الاصطناعي على طلبات السحب وطلبات الدمج.",
+          "adopted": "تم تفعيل Code Reviewer",
+          "notAdopted": "لم يتم تفعيل Code Reviewer"
+        },
+        "security-agent": {
+          "title": "فحص الأمان",
+          "description": "افحص المستودعات بحثًا عن نتائج أمنية وفرص للمعالجة.",
+          "adopted": "تم تفعيل فحص الأمان",
+          "notAdopted": "لم يتم تفعيل فحص الأمان"
+        },
+        "team-integration": {
+          "title": "تكامل سير عمل الفريق",
+          "description": "اربط Slack أو Discord أو Linear لإدخال Kilo في سير عمل فريقك.",
+          "adopted": "تم ربط سير عمل الفريق",
+          "notAdopted": "لم يتم ربط سير عمل الفريق"
+        },
+        "cloud-agent-used": {
+          "title": "استخدام Cloud Agent",
+          "description": "ابدأ جلسة Cloud Agent لأعمال المؤسسة.",
+          "adopted": "Cloud Agent قيد الاستخدام",
+          "notAdopted": "لم يتم استخدام Cloud Agent بعد"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "التكاملات",

@@ -5478,7 +5478,47 @@
     "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
     "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
-    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar",
+    "featureAdoption": {
+      "title": "Mabwysiad nodweddion",
+      "description": "Gweld pa nodweddion sefydliad sydd wedi'u ffurfweddu neu wedi'u defnyddio.",
+      "featuresAdopted": "nodweddion wedi'u mabwysiadu",
+      "progressA11y": "{{percent}}% o nodweddion wedi'u mabwysiadu",
+      "emptyTitle": "Dim data mabwysiad nodweddion eto",
+      "emptyDescription": "Wrth i'ch sefydliad gysylltu integreiddiadau a defnyddio nodweddion, bydd eu mabwysiadu yn ymddangos yma.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integreiddio rheoli ffynhonnell",
+          "description": "Cysylltwch GitHub neu GitLab i ddod â chronfeydd a llifau gwaith datblygu i mewn i Kilo.",
+          "adopted": "Rheoli ffynhonnell wedi'i gysylltu",
+          "notAdopted": "Rheoli ffynhonnell heb ei gysylltu"
+        },
+        "code-reviewer": {
+          "title": "Adolygiadau cod AI",
+          "description": "Cynnal adolygiadau â chymorth AI ar geisiadau tynnu a cheisiadau uno.",
+          "adopted": "Adolygydd Cod wedi'i alluogi",
+          "notAdopted": "Adolygydd Cod heb ei alluogi"
+        },
+        "security-agent": {
+          "title": "Sganio diogelwch",
+          "description": "Sganiwch gronfeydd am ganfyddiadau diogelwch a chyfleoedd i unioni.",
+          "adopted": "Sganio diogelwch wedi'i alluogi",
+          "notAdopted": "Sganio diogelwch heb ei alluogi"
+        },
+        "team-integration": {
+          "title": "Integreiddio llif gwaith y tîm",
+          "description": "Cysylltwch Slack, Discord, neu Linear i ddod â Kilo i mewn i lif gwaith eich tîm.",
+          "adopted": "Llif gwaith y tîm wedi'i gysylltu",
+          "notAdopted": "Llif gwaith y tîm heb ei gysylltu"
+        },
+        "cloud-agent-used": {
+          "title": "Defnydd Asiant Cwmwl",
+          "description": "Dechreuwch sesiwn Asiant Cwmwl ar gyfer gwaith y sefydliad.",
+          "adopted": "Asiant Cwmwl yn cael ei ddefnyddio",
+          "notAdopted": "Asiant Cwmwl heb ei ddefnyddio eto"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integreiddiadau",

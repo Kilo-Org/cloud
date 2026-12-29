@@ -5094,7 +5094,47 @@
     "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
     "activeBots": "ක්‍රියාකාරී බොට්ස්",
     "activeBotsCount_one": "+ {{displayCount}} බොට්",
-    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්",
+    "featureAdoption": {
+      "title": "විශේෂාංග අනුගමනය",
+      "description": "සංවිධාන විශේෂාංග කවරේ වින්‍යාස කර ඇති හෝ භාවිත කර ඇත්දැයි බලන්න.",
+      "featuresAdopted": "අනුගමනය කළ විශේෂාංග",
+      "progressA11y": "විශේෂාංගවලින් {{percent}}%ක් අනුගමනය කර ඇත",
+      "emptyTitle": "තවම විශේෂාංග අනුගමන දත්ත නැත",
+      "emptyDescription": "ඔබගේ සංවිධානය ඒකාබද්ධතා සම්බන්ධ කර විශේෂාංග භාවිත කරන විට, ඒවායේ භාවිතය මෙහි දිස්වනු ඇත.",
+      "checks": {
+        "source-control-integration": {
+          "title": "මූලාශ්‍ර පාලන ඒකාබද්ධතාව",
+          "description": "ගබඩා සහ සංවර්ධන කාර්ය ප්‍රවාහ Kilo වෙත ගෙන ඒමට GitHub හෝ GitLab සම්බන්ධ කරන්න.",
+          "adopted": "මූලාශ්‍ර පාලනය සම්බන්ධ කර ඇත",
+          "notAdopted": "මූලාශ්‍ර පාලනය සම්බන්ධ කර නැත"
+        },
+        "code-reviewer": {
+          "title": "AI කේත සමාලෝචන",
+          "description": "pull requests සහ merge requests සඳහා AI සහාය සමාලෝචන ධාවනය කරන්න.",
+          "adopted": "Code Reviewer සක්‍රීය කර ඇත",
+          "notAdopted": "Code Reviewer සක්‍රීය කර නැත"
+        },
+        "security-agent": {
+          "title": "ආරක්ෂක පරිලෝකනය",
+          "description": "ආරක්ෂක සොයාගැනීම් සහ නිවැරදි කිරීමේ අවස්ථා සඳහා ගබඩා පරිලෝකනය කරන්න.",
+          "adopted": "ආරක්ෂක ස්කෑනිං සක්‍රීය කර ඇත",
+          "notAdopted": "ආරක්ෂක ස්කෑනිං සක්‍රීය කර නැත"
+        },
+        "team-integration": {
+          "title": "කණ්ඩායම් කාර්ය ප්‍රවාහ ඒකාබද්ධතාව",
+          "description": "Kilo ඔබේ කණ්ඩායමේ කාර්ය ප්‍රවාහයට ගෙන ඒමට Slack, Discord, හෝ Linear සම්බන්ධ කරන්න.",
+          "adopted": "කණ්ඩායම් කාර්ය ප්‍රවාහය සම්බන්ධ කර ඇත",
+          "notAdopted": "කණ්ඩායම් කාර්ය ප්‍රවාහය සම්බන්ධ කර නැත"
+        },
+        "cloud-agent-used": {
+          "title": "Cloud Agent භාවිතය",
+          "description": "සංවිධාන කාර්යය සඳහා Cloud Agent සැසියක් ආරම්භ කරන්න.",
+          "adopted": "Cloud Agent භාවිතයේ ඇත",
+          "notAdopted": "Cloud Agent තවම භාවිත කර නැත"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

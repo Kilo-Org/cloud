@@ -5190,7 +5190,47 @@
     "activeBots": "Bots actius",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adopció de funcions",
+      "description": "Consulta quines funcions de l'organització estan configurades o s'han utilitzat.",
+      "featuresAdopted": "funcions adoptades",
+      "progressA11y": "{{percent}}% de funcions adoptades",
+      "emptyTitle": "Encara no hi ha dades d'adopció de funcions",
+      "emptyDescription": "A mesura que la teva organització connecti integracions i utilitzi funcions, l'adopció d'aquestes apareixerà aquí.",
+      "checks": {
+        "source-control-integration": {
+          "title": "Integració del control de versions",
+          "description": "Connecta GitHub o GitLab per portar repositoris i fluxos de treball de desenvolupament a Kilo.",
+          "adopted": "Control de versions connectat",
+          "notAdopted": "Control de versions no connectat"
+        },
+        "code-reviewer": {
+          "title": "Revisions de codi amb IA",
+          "description": "Executa revisions assistides per IA a les sol·licituds d'extracció i les sol·licituds de fusió.",
+          "adopted": "Code Reviewer activat",
+          "notAdopted": "Code Reviewer no activat"
+        },
+        "security-agent": {
+          "title": "Escaneig de seguretat",
+          "description": "Escaneja els repositoris per detectar problemes de seguretat i oportunitats de remediació.",
+          "adopted": "Escaneig de seguretat activat",
+          "notAdopted": "Escaneig de seguretat no activat"
+        },
+        "team-integration": {
+          "title": "Integració amb el flux de treball de l'equip",
+          "description": "Connecta Slack, Discord o Linear per portar Kilo al flux de treball del teu equip.",
+          "adopted": "Flux de treball de l'equip connectat",
+          "notAdopted": "Flux de treball de l'equip no connectat"
+        },
+        "cloud-agent-used": {
+          "title": "Ús de Cloud Agent",
+          "description": "Inicia una sessió de Cloud Agent per al treball de l'organització.",
+          "adopted": "Cloud Agent en ús",
+          "notAdopted": "Cloud Agent encara no s'ha utilitzat"
+        }
+      }
+    }
   },
   "integrations": {
     "title": "Integracions",

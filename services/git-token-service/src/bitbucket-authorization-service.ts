@@ -17,7 +17,7 @@ import {
   type BitbucketOAuthCredentialRow,
   type BitbucketWorkspace,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { and, eq, exists, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, isNull, lte, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import {
   decryptGitTokenKmsEnvelope,
@@ -39,6 +39,7 @@ import {
   newRefreshLeaseAttemptId,
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
+import { isLastUsedAtFresh, lastUsedAtStaleBefore } from './lib/last-used-at.js';
 
 const BITBUCKET_PLATFORM = 'bitbucket';
 export const BITBUCKET_API_MINIMUM_VALIDITY_MS = 5 * 60 * 1000;
@@ -205,6 +206,39 @@ export function buildLiveBitbucketOAuthParentCondition(
   );
 }
 
+function liveCredentialFence(
+  db: WorkerDb | WorkerTransaction,
+  owner: BitbucketAuthorizationOwner,
+  integrationId: string,
+  credentialId: string,
+  credentialVersion: number
+) {
+  return and(
+    eq(platform_oauth_credentials.id, credentialId),
+    eq(platform_oauth_credentials.platform_integration_id, integrationId),
+    eq(platform_oauth_credentials.credential_version, credentialVersion),
+    isNull(platform_oauth_credentials.revoked_at),
+    buildLiveBitbucketOAuthParentCondition(db, owner, integrationId)
+  );
+}
+
+export function buildBitbucketOAuthCredentialUpdateCondition(
+  db: WorkerDb | WorkerTransaction,
+  owner: BitbucketAuthorizationOwner,
+  integrationId: string,
+  credentialId: string,
+  credentialVersion: number,
+  staleBefore: string
+) {
+  return and(
+    liveCredentialFence(db, owner, integrationId, credentialId, credentialVersion),
+    or(
+      isNull(platform_oauth_credentials.last_used_at),
+      lte(platform_oauth_credentials.last_used_at, staleBefore)
+    )
+  );
+}
+
 export function buildBitbucketAuthorizationQuery(
   db: WorkerDb | WorkerTransaction,
   owner: BitbucketAuthorizationOwner
@@ -303,38 +337,63 @@ export class BitbucketAuthorizationService {
       return { status: 'reconnect_required' };
     }
     const token = decrypted.token;
-    const liveParent = buildLiveBitbucketOAuthParentCondition(
-      db,
-      owner,
-      authorization.integrationId
-    );
-    const [marked] = await db
-      .update(platform_oauth_credentials)
-      .set({ last_used_at: new Date().toISOString() })
-      .where(
-        and(
-          eq(platform_oauth_credentials.id, authorization.credential.id),
-          eq(platform_oauth_credentials.platform_integration_id, authorization.integrationId),
-          eq(
-            platform_oauth_credentials.credential_version,
-            authorization.credential.credential_version
-          ),
-          isNull(platform_oauth_credentials.revoked_at),
-          liveParent
-        )
-      )
-      .returning({ id: platform_oauth_credentials.id });
-    if (!marked) {
-      const reloaded = await this.loadAuthorization(db, owner);
-      return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
-    }
-    return {
+    const release = (): BitbucketAuthorizationResult => ({
       status: 'available',
       token,
       integrationId: authorization.integrationId,
       credentialId: authorization.credential.id,
       workspace: authorization.workspace,
-    };
+    });
+    const now = Date.now();
+    if (isLastUsedAtFresh(authorization.credential.last_used_at, now)) {
+      const [live] = await db
+        .select({ id: platform_oauth_credentials.id })
+        .from(platform_oauth_credentials)
+        .where(
+          liveCredentialFence(
+            db,
+            owner,
+            authorization.integrationId,
+            authorization.credential.id,
+            authorization.credential.credential_version
+          )
+        )
+        .limit(1);
+      if (!live) {
+        const reloaded = await this.loadAuthorization(db, owner);
+        return reloaded.status === 'available' ? { status: 'temporarily_unavailable' } : reloaded;
+      }
+      return release();
+    }
+    const [marked] = await db
+      .update(platform_oauth_credentials)
+      .set({ last_used_at: new Date(now).toISOString() })
+      .where(
+        buildBitbucketOAuthCredentialUpdateCondition(
+          db,
+          owner,
+          authorization.integrationId,
+          authorization.credential.id,
+          authorization.credential.credential_version,
+          lastUsedAtStaleBefore(now)
+        )
+      )
+      .returning({ id: platform_oauth_credentials.id });
+    if (!marked) {
+      const reloaded = await this.loadAuthorization(db, owner);
+      if (reloaded.status !== 'available') return reloaded;
+      const current = reloaded.authorization;
+      if (
+        current.credential.id === authorization.credential.id &&
+        current.integrationId === authorization.integrationId &&
+        current.credential.credential_version === authorization.credential.credential_version &&
+        isLastUsedAtFresh(current.credential.last_used_at)
+      ) {
+        return release();
+      }
+      return { status: 'temporarily_unavailable' };
+    }
+    return release();
   }
 
   private async loadAuthorization(

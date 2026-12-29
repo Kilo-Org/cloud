@@ -30,7 +30,11 @@ import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gatewa
 import { fromStoredProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/stored-catalog';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { ModelAccessPolicyTarget } from './model-access.definition.client';
-import { getProviderGrants, isVirtualProviderAlone } from './providerGrants';
+import {
+  buildProviderGrantIndex,
+  getProviderGrantsFromIndex,
+  isVirtualProviderAlone,
+} from './providerGrants';
 
 const accessDescriptions = {
   default:
@@ -109,9 +113,13 @@ export function ModelAccessPolicyEditor({
     () => (byokRules ? kiloByokOnlyOfferings(byokRules.rules) : NO_KILO_BYOK_ONLY_OFFERINGS),
     [byokRules]
   );
+  const providerGrantIndex = useMemo(
+    () => buildProviderGrantIndex(providers, isKiloByokOnlyOffering),
+    [isKiloByokOnlyOffering, providers]
+  );
   const providerGrants = useMemo(
-    () => getProviderGrants(providers, selectedProviders, isKiloByokOnlyOffering),
-    [isKiloByokOnlyOffering, providers, selectedProviders]
+    () => getProviderGrantsFromIndex(providerGrantIndex, selectedProviders),
+    [providerGrantIndex, selectedProviders]
   );
 
   const preferredModels = usePreferredModels();

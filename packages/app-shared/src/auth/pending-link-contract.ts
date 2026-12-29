@@ -82,7 +82,6 @@ export const PendingLinkEmailCodeResponseSchema = z.object({
 export type PendingLinkEmailCodeResponse = z.infer<typeof PendingLinkEmailCodeResponseSchema>;
 
 export const PendingLinkVerifyResponseSchema = z.object({
-  token: z.string(),
   callbackUrl: z.string(),
   // Optional so a client built here still accepts an older server's response.
   provider: PendingLinkProviderSchema.optional(),

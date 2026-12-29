@@ -2,6 +2,7 @@ import 'server-only';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   BROWSER_SESSION_COALESCABLE_SCOPES,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   KILO_WEB_CALLBACK_PATH,
   KILO_WEB_CLIENT_ID,
@@ -527,7 +528,7 @@ async function mintSessionToken(
     input.target.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE &&
     claims.decision_binding !== undefined &&
     (input.target.readProxyMint === undefined ||
-      claims.decision_binding.action !== 'read_proxy_mint' ||
+      claims.decision_binding.action !== INTERNAL_READ_PROXY_MINT_ACTION ||
       claims.decision_binding.service !== input.target.readProxyMint.service ||
       claims.decision_binding.ttl_days !== input.target.readProxyMint.ttl_days ||
       claims.decision_binding.params_hash !== input.target.readProxyMint.params_hash)

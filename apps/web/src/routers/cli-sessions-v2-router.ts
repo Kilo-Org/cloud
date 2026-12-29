@@ -80,6 +80,7 @@ import {
   fetchSessionMessagesPage,
   fetchSessionDiff,
   type FetchedSessionDiff,
+  type SessionMessagesPageResult,
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
@@ -102,7 +103,9 @@ import {
   sessionSortBySchema,
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
+  GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS,
   getSessionMessagesPageInputSchema,
+  type KiloSdkMessageHistory,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isControlPlaneSessionId,
   workspaceAnchorSessionId,
@@ -1095,6 +1098,58 @@ type CliSessionMessagesPageSource = Pick<
   'organization_id' | 'cloud_agent_session_id' | 'cloud_agent_worktree_id' | 'parent_session_id'
 >;
 
+/** Poll cadence for a bounded server-side wait on an empty first page. */
+export const SESSION_MESSAGES_WAIT_POLL_MS = 250;
+/**
+ * Part of the upstream deadline held back for the poll that follows a wait,
+ * so the last check still fits inside the request's budget.
+ */
+const SESSION_MESSAGES_WAIT_READ_RESERVE_MS = 500;
+
+function isPageWithoutPersistedMessagesForWait(history: KiloSdkMessageHistory | null): boolean {
+  if (history === null) return true;
+  return 'messages' in history && Array.isArray(history.messages) && history.messages.length === 0;
+}
+
+function mergeWaitPageResult(
+  previous: SessionMessagesPageResult,
+  next: SessionMessagesPageResult | null
+): SessionMessagesPageResult | null {
+  if (next === null) return null;
+  if (next.sessionMetadata != null || previous.sessionMetadata == null) return next;
+  return { ...next, sessionMetadata: previous.sessionMetadata };
+}
+
+function mergeWaitStreamState(
+  previous: FirstPageStreamState,
+  next: FirstPageStreamState
+): FirstPageStreamState {
+  return {
+    watermarkEventId: next.watermarkEventId ?? previous.watermarkEventId,
+    preparationAttempts:
+      next.preparationAttempts.length > 0 ? next.preparationAttempts : previous.preparationAttempts,
+  };
+}
+
+function waitForPollDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Reads one bounded transcript page for an already-authorized session.
  * Parses the input through the procedure schema so continuation inputs keep
@@ -1116,9 +1171,11 @@ export async function readCliSessionMessagesPageForSession(
   // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
   // opted-in UTS reads fail the request rather than falling back to legacy.
   const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
-  const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
-    ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
-    : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
+  const readStreamState = (): Promise<FirstPageStreamState> =>
+    cloudAgentSessionId
+      ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
+      : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
+  const streamStatePromise = readStreamState();
 
   // One upstream deadline covers the credential mint and the transcript
   // fetch: a cold UTS mint spends the same budget as the fetch, and the two
@@ -1133,22 +1190,35 @@ export async function readCliSessionMessagesPageForSession(
     mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
   );
 
-  const pagePromise = (async () => {
-    try {
-      const credentialWork = withinBudget(
+  // One credential mint serves the initial read and every poll in an optional
+  // server-side wait, so a waiting request never repeats the authorization
+  // work it already paid for.
+  let credentialPromise:
+    | Promise<Awaited<ReturnType<typeof sessionIngestUserCredential>>>
+    | undefined;
+  const readPageOnce = async () => {
+    if (credentialPromise === undefined) {
+      credentialPromise = withinBudget(
         sessionIngestUserCredential(ctx, session.organization_id, 'read'),
         fetchDeadlineAt - Date.now(),
         'credential'
       );
-      const credential =
-        signal === undefined ? await credentialWork : await untilAborted(credentialWork, signal);
-      return await fetchSessionMessagesPage(input.session_id, credential, {
-        limit: input.limit,
-        ...(input.cursor !== undefined ? { before: input.cursor } : {}),
-        ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
-        budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
-        ...(signal === undefined ? {} : { signal }),
-      });
+    }
+    const credentialWork = credentialPromise;
+    const credential =
+      signal === undefined ? await credentialWork : await untilAborted(credentialWork, signal);
+    return await fetchSessionMessagesPage(input.session_id, credential, {
+      limit: input.limit,
+      ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+      ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+      budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  };
+
+  const pagePromise = (async () => {
+    try {
+      return await readPageOnce();
     } catch (error) {
       // A caller that gave up is not an upstream failure: answer its abort
       // as a filtered client error without logging a timeout or a defect.
@@ -1202,10 +1272,49 @@ export async function readCliSessionMessagesPageForSession(
     }
   })();
 
-  const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
-    pagePromise,
-    streamStatePromise,
-  ]);
+  const [initialResult, initialStreamState] = await Promise.all([pagePromise, streamStatePromise]);
+  let result = initialResult;
+  let streamState = initialStreamState;
+
+  const requestedWaitMs = input.waitForContentMs ?? 0;
+  if (result !== null && input.cursor === undefined && requestedWaitMs > 0) {
+    const waitDeadlineAt = Math.min(
+      Date.now() + Math.min(requestedWaitMs, GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS),
+      fetchDeadlineAt - SESSION_MESSAGES_WAIT_READ_RESERVE_MS
+    );
+    const readWaitPage = async () => {
+      try {
+        return { kind: 'page' as const, result: await readPageOnce() };
+      } catch (error) {
+        throwIfCallerAborted(signal, error);
+        return { kind: 'error' as const };
+      } finally {
+        if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
+      }
+    };
+    while (
+      result !== null &&
+      isPageWithoutPersistedMessagesForWait(result.history) &&
+      streamState.watermarkEventId === null &&
+      Date.now() < waitDeadlineAt
+    ) {
+      const delayMs = Math.min(SESSION_MESSAGES_WAIT_POLL_MS, waitDeadlineAt - Date.now());
+      try {
+        await waitForPollDelay(delayMs, signal);
+      } catch (error) {
+        throwIfCallerAborted(signal, error);
+        throw error;
+      }
+      throwIfCallerAborted(signal);
+      if (fetchDeadlineAt - Date.now() <= 0) break;
+      const streamReadPromise = readStreamState().catch(() => streamState);
+      const [pageRead, nextStreamState] = await Promise.all([readWaitPage(), streamReadPromise]);
+      throwIfCallerAborted(signal);
+      if (pageRead.kind === 'error') break;
+      streamState = mergeWaitStreamState(streamState, nextStreamState);
+      result = mergeWaitPageResult(result, pageRead.result);
+    }
+  }
 
   // The worker returns `null` only for sessions the user cannot read; the
   // router's own access check above already enforces this, so the only
@@ -1236,8 +1345,8 @@ export async function readCliSessionMessagesPageForSession(
             : []
         )
       : pageResult),
-    watermarkEventId,
-    preparationAttempts,
+    watermarkEventId: streamState.watermarkEventId,
+    preparationAttempts: streamState.preparationAttempts,
     // The access check already read the row, so the page can answer the
     // session's parent without a second full-session query. Always
     // present: `null` means a root session, and a client that opens this

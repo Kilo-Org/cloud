@@ -1720,6 +1720,36 @@ describe('receipt reconciliation', () => {
         expectedLog: { reason: 'invalid_json', usageCount: 1, traceId: TRACE_ID },
       },
       {
+        name: 'logs an aborted response body read as a failed fetch, not invalid JSON',
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+        reason: 'fetch_failed',
+        expectedLog: { reason: 'fetch_failed', usageCount: 1, traceId: TRACE_ID },
+        expectedError: 'aborted',
+      },
+      {
+        name: 'logs an interrupted response body read as a failed fetch, not invalid JSON',
+        respond: async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new TypeError('terminated'));
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          ),
+        reason: 'fetch_failed',
+        expectedLog: { reason: 'fetch_failed', usageCount: 1, traceId: TRACE_ID },
+        expectedError: 'terminated',
+      },
+      {
         name: 'logs and attributes a schema-invalid response',
         respond: async () => json({ receipts: 'not-an-array' }),
         reason: 'invalid_response',

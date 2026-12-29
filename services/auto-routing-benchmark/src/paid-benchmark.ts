@@ -1633,11 +1633,21 @@ async function readUsageReceipts(
   let body: unknown;
   try {
     body = await response.json();
-  } catch {
-    logUsageReceiptsReadFailed({
-      reason: 'invalid_json',
-      usageCount: usageIds.length,
-    });
+  } catch (error) {
+    // Only a syntax failure means the payload was present but malformed. An abort, timeout or
+    // interrupted body stream is a failed read, not invalid JSON.
+    if (error instanceof SyntaxError) {
+      logUsageReceiptsReadFailed({
+        reason: 'invalid_json',
+        usageCount: usageIds.length,
+      });
+    } else {
+      logUsageReceiptsReadFailed({
+        reason: 'fetch_failed',
+        usageCount: usageIds.length,
+        error: formatError(error).error,
+      });
+    }
     return null;
   }
   const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(body);

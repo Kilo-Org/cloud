@@ -15,7 +15,22 @@ let organizationMemberInvitedCaptureProperties: typeof DialogModule.organization
 const mutate = jest.fn();
 let inputChange: ((event: { target: { value: string } }) => void) | undefined;
 /** Seat usage the mocked hook reports; a test overrides it to fill the org. */
-let seatUsage = { usedSeats: 0, totalSeats: 1 };
+let seatUsage: { usedSeats: number; totalSeats: number } | undefined = {
+  usedSeats: 0,
+  totalSeats: 1,
+};
+/** Organization data the mocked hook reports; undefined models a pending query. */
+let organizationData:
+  | {
+      plan: string;
+      require_seats: boolean;
+      effectiveSsoPolicy: { required: boolean; source: string; domains: string[] };
+    }
+  | undefined = {
+  plan: 'teams',
+  require_seats: true,
+  effectiveSsoPolicy: { required: true, source: 'self', domains: ['example.com'] },
+};
 /** Options each mocked query hook received on its latest render. */
 let seatUsageOptions: { enabled?: boolean } | undefined;
 let organizationMembersOptions: { enabled?: boolean } | undefined;
@@ -28,13 +43,7 @@ jest.mock('@/app/api/organizations/hooks', () => ({
   },
   useOrganizationWithMembers: (_organizationId: string, options?: { enabled?: boolean }) => {
     organizationMembersOptions = options;
-    return {
-      data: {
-        plan: 'teams',
-        require_seats: true,
-        effectiveSsoPolicy: { required: true, source: 'self', domains: ['example.com'] },
-      },
-    };
+    return { data: organizationData };
   },
 }));
 jest.mock('@/components/organizations/OrganizationContext', () => ({
@@ -185,6 +194,34 @@ describe('InviteMemberDialog with required SSO', () => {
       inviteButton?.click();
     });
     expect(mutate).not.toHaveBeenCalled();
+  });
+
+  test('treats pending query data as unknown capacity, not full seats', () => {
+    const previousOrganizationData = organizationData;
+    seatUsage = undefined;
+    organizationData = undefined;
+    try {
+      const container = mountDialog();
+      act(() => inputChange?.({ target: { value: 'person@example.com' } }));
+
+      expect(container.textContent).not.toContain('All seats are in use');
+      const emailInput = container.querySelector('input');
+      const inviteButton = Array.from(container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Send Invitation')
+      );
+      expect(emailInput?.disabled).toBe(false);
+      expect(inviteButton?.disabled).toBe(false);
+      act(() => {
+        inviteButton?.click();
+      });
+      expect(mutate).toHaveBeenCalledWith(
+        { organizationId: 'org-1', email: 'person@example.com', role: 'member' },
+        expect.any(Object)
+      );
+    } finally {
+      seatUsage = { usedSeats: 0, totalSeats: 1 };
+      organizationData = previousOrganizationData;
+    }
   });
 
   test('explains a full organization and keeps the owner-row invite blocked', () => {

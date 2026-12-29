@@ -26,6 +26,7 @@ import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 import { TRIAL_ENDED_BILLING_COPY_KEY, TRIAL_ENDED_COPY_KEY } from '@/lib/trial-refusal-copy';
 import { SettingsRecoveryStatus } from './settings-recovery-status';
 import { DismissFindingScreen } from './dismiss-finding-screen';
+import { MAX_DISMISS_COMMENT_LENGTH } from './dismissal-reasons';
 
 // The security mutation hooks hoist an operation key through
 // `@/lib/operation-key`, whose expo-crypto root import loads a native binding
@@ -65,7 +66,7 @@ const nav = vi.hoisted(() => ({ focused: true }));
 type MockedFinding = Pick<
   SecurityFinding,
   'status' | 'title' | 'repo_full_name' | 'package_name' | 'package_ecosystem'
->;
+> & { analysis?: SecurityFinding['analysis'] };
 const dismiss = vi.hoisted(() => ({
   mutate: vi.fn(),
   isPending: false,
@@ -231,6 +232,34 @@ const FINDING_IDENTITY = {
   package_name: 'payments-sdk',
   package_ecosystem: 'npm',
 } as const;
+
+type FindingAnalysis = NonNullable<SecurityFinding['analysis']>;
+
+const SANDBOX_DEFAULTS_ANALYSIS = {
+  analyzedAt: '2026-06-16T12:05:00.000Z',
+  sandboxAnalysis: {
+    isExploitable: false,
+    exploitabilityReasoning: 'No vulnerable code path is reachable in this repository.',
+    usageLocations: [],
+    suggestedFix: 'No change needed.',
+    suggestedAction: 'open_pr',
+    summary: 'Dependency is not used by application code.',
+    rawMarkdown: 'Analysis details',
+    analysisAt: '2026-06-16T12:05:00.000Z',
+  },
+  triage: {
+    needsSandboxAnalysis: false,
+    needsSandboxReasoning: 'Package is only used by an inactive development tool.',
+    suggestedAction: 'dismiss',
+    confidence: 'high',
+    triageAt: '2026-06-16T12:00:00.000Z',
+  },
+} satisfies FindingAnalysis;
+
+const TRIAGE_DEFAULTS_ANALYSIS = {
+  analyzedAt: '2026-06-16T12:00:00.000Z',
+  triage: SANDBOX_DEFAULTS_ANALYSIS.triage,
+} satisfies FindingAnalysis;
 
 function renderScreen(): R {
   const ref: { current: R | undefined } = { current: undefined };
@@ -1003,6 +1032,225 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     // same unrecoverable dismissal cannot succeed, so the CTA stays down.
     selectReason();
     expect(doneDisabled()).toBe(true);
+  });
+});
+
+describe('DismissFindingScreen analysis defaults', () => {
+  beforeEach(() => {
+    dismissDraft.draft = null;
+    dismissDraft.hydrated = true;
+    dismissDraft.persist.mockClear();
+    dismissDraft.save.mockClear();
+    dismissDraft.clear.mockClear();
+    capability.canManage = true;
+    capability.status = 'allowed';
+    capability.isLoading = false;
+    capability.isFetching = false;
+    capability.isError = false;
+    capability.isPending = false;
+    capability.fetchStatus = 'idle';
+    finding.isLoading = false;
+    finding.isFetching = false;
+    finding.isError = false;
+    finding.isPending = false;
+    finding.fetchStatus = 'idle';
+    finding.error = null;
+    finding.data = { status: 'open', ...FINDING_IDENTITY };
+    currentUser.userId = 'user-1';
+    currentUser.isLoading = false;
+  });
+
+  it('prefills the sandbox recommendation and caps the comment field', () => {
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    const tree = renderScreen();
+
+    expect(doneDisabled()).toBe(false);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(
+      'No vulnerable code path is reachable in this repository.'
+    );
+    expect(findCommentInput(tree.root).props.maxLength).toBe(MAX_DISMISS_COMMENT_LENGTH);
+  });
+
+  it('prefills the triage recommendation with a truncated comment', () => {
+    const longReasoning = {
+      ...TRIAGE_DEFAULTS_ANALYSIS,
+      triage: {
+        ...TRIAGE_DEFAULTS_ANALYSIS.triage,
+        needsSandboxReasoning: 'x'.repeat(300),
+      },
+    } satisfies FindingAnalysis;
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: longReasoning,
+    };
+    const tree = renderScreen();
+
+    expect(doneDisabled()).toBe(false);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(`${'x'.repeat(279)}…`);
+  });
+
+  it('leaves the reason unselected when the finding has no recommendation', () => {
+    const tree = renderScreen();
+
+    expect(doneDisabled()).toBe(true);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe('');
+    expect(findCommentInput(tree.root).props.maxLength).toBe(MAX_DISMISS_COMMENT_LENGTH);
+  });
+
+  it('waits for the finding read before applying analysis defaults', () => {
+    finding.isLoading = true;
+    finding.data = undefined;
+    const tree = renderScreen();
+
+    expect(tree.root.findAllByType(ScrollView)).toHaveLength(0);
+
+    finding.isLoading = false;
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    act(() => {
+      tree.update(
+        createElement(DismissFindingScreen, { scope: 'personal', findingId: 'finding-1' })
+      );
+    });
+
+    expect(doneDisabled()).toBe(false);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(
+      'No vulnerable code path is reachable in this repository.'
+    );
+  });
+
+  it('waits for the capability read before applying analysis defaults', () => {
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    capability.status = 'loading';
+    capability.isLoading = true;
+    capability.canManage = false;
+    const tree = renderScreen();
+
+    expect(tree.root.findAllByType(ScrollView)).toHaveLength(0);
+
+    capability.status = 'allowed';
+    capability.isLoading = false;
+    capability.canManage = true;
+    act(() => {
+      tree.update(
+        createElement(DismissFindingScreen, { scope: 'personal', findingId: 'finding-1' })
+      );
+    });
+
+    expect(doneDisabled()).toBe(false);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(
+      'No vulnerable code path is reachable in this repository.'
+    );
+  });
+
+  it('lets a durable draft with an empty reason and comment win over analysis defaults', () => {
+    dismissDraft.draft = {
+      reason: '',
+      comment: '',
+      lastError: null,
+      lastErrorKey: null,
+      retryable: null,
+    };
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    const tree = renderScreen();
+
+    expect(doneDisabled()).toBe(true);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe('');
+  });
+
+  it('lets a durable draft value win over analysis defaults', () => {
+    dismissDraft.draft = {
+      reason: 'inaccurate',
+      comment: 'Draft note',
+      lastError: null,
+      lastErrorKey: null,
+      retryable: null,
+    };
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    const tree = renderScreen();
+
+    expect(doneDisabled()).toBe(false);
+    expect(findCommentInput(tree.root).props.defaultValue).toBe('Draft note');
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      { findingId: 'finding-1', reason: 'inaccurate', comment: 'Draft note' },
+      expect.any(Object)
+    );
+  });
+
+  it('keeps user edits when a background refetch returns another analysis', () => {
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: SANDBOX_DEFAULTS_ANALYSIS,
+    };
+    const tree = renderScreen();
+    act(() => {
+      pillGroup.onChange('inaccurate');
+    });
+    act(() => {
+      (findCommentInput(tree.root).props.onChangeText as (value: string) => void)('Edited note');
+    });
+
+    finding.data = {
+      status: 'open',
+      ...FINDING_IDENTITY,
+      analysis: TRIAGE_DEFAULTS_ANALYSIS,
+    };
+    act(() => {
+      tree.update(
+        createElement(DismissFindingScreen, { scope: 'personal', findingId: 'finding-1' })
+      );
+    });
+
+    expect(findCommentInput(tree.root).props.defaultValue).toBe(
+      'No vulnerable code path is reachable in this repository.'
+    );
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      { findingId: 'finding-1', reason: 'inaccurate', comment: 'Edited note' },
+      expect.any(Object)
+    );
+  });
+
+  it('caps typed comments at the dismissal comment limit before saving and submitting', () => {
+    const tree = renderScreen();
+    const longComment = 'x'.repeat(MAX_DISMISS_COMMENT_LENGTH + 20);
+
+    act(() => {
+      (findCommentInput(tree.root).props.onChangeText as (value: string) => void)(longComment);
+    });
+
+    const capped = 'x'.repeat(MAX_DISMISS_COMMENT_LENGTH);
+    expect(dismissDraft.save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ comment: capped })
+    );
+    selectReason();
+    submit();
+    expect(dismiss.mutate).toHaveBeenCalledWith(
+      { findingId: 'finding-1', reason: 'not_used', comment: capped },
+      expect.any(Object)
+    );
   });
 });
 

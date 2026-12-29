@@ -8,7 +8,9 @@ import { DismissSheetFrame } from '@/components/security-agent/dismiss-sheet-fra
 import {
   DISMISS_REASONS,
   type DismissReason,
+  getDismissFindingDefaults,
   isDismissReason,
+  MAX_DISMISS_COMMENT_LENGTH,
 } from '@/components/security-agent/dismissal-reasons';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
@@ -93,9 +95,13 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
   const connectivity = useCommittedConnectivityStatus();
 
   // Restore the reason and comment from the stored draft once, so a retry
-  // reopens the form with the user's last intent. The form renders only after
-  // hydration, so the first render already carries the restored values.
+  // reopens the form with the user's last intent. Without a draft, derive the
+  // suggested defaults from the finding's analysis once the finding, capability
+  // and draft hydration have all settled. Later refetches never overwrite the
+  // user's edits.
   const prefillAppliedRef = useRef(false);
+  const userEditedRef = useRef(false);
+  const initialCommentRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -104,18 +110,34 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
     };
   }, []);
   useEffect(() => {
-    if (!dismissDraft.hydrated || prefillAppliedRef.current) {
+    if (
+      prefillAppliedRef.current ||
+      !dismissDraft.hydrated ||
+      !findingQuery.data ||
+      capability.status !== 'allowed' ||
+      findingQuery.data.status !== 'open'
+    ) {
       return;
     }
     prefillAppliedRef.current = true;
+    if (userEditedRef.current) {
+      return;
+    }
     const draft = dismissDraft.draft;
     if (draft) {
       if (isDismissReason(draft.reason)) {
         setReason(draft.reason);
       }
       commentRef.current = draft.comment;
+      return;
     }
-  }, [dismissDraft.hydrated, dismissDraft.draft]);
+    const defaults = getDismissFindingDefaults(findingQuery.data.analysis);
+    if (!defaults) {
+      return;
+    }
+    setReason(defaults.reason);
+    commentRef.current = defaults.comment;
+  }, [dismissDraft.hydrated, dismissDraft.draft, findingQuery.data, capability.status]);
 
   const onSubmit = () => {
     if (!reason) {
@@ -305,6 +327,11 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
     : isSecurityTrialRefusalCopyKey(dismissDraft.draft?.lastErrorKey);
   const dismissRefusalAction = dismissIsTrialRefusal ? billingAction : undefined;
 
+  initialCommentRef.current ??= dismissDraft.draft
+    ? dismissDraft.draft.comment
+    : (getDismissFindingDefaults(finding.analysis)?.comment ?? '');
+  const initialComment = initialCommentRef.current;
+
   return (
     <View className="flex-1 bg-background">
       <SheetHeader
@@ -336,10 +363,10 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
           <Text className="text-base font-medium" direction="auto">
             {finding.title}
           </Text>
-          <Text variant="muted" className="text-xs">
+          <Text variant="muted" className="text-xs" direction="auto">
             {finding.repo_full_name}
           </Text>
-          <Text variant="muted" className="text-xs">
+          <Text variant="muted" className="text-xs" direction="auto">
             {finding.package_name} ({finding.package_ecosystem})
           </Text>
         </Card>
@@ -366,6 +393,7 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
           value={reason}
           disabled={false}
           onChange={value => {
+            userEditedRef.current = true;
             setReason(value);
             persistOnType(value, commentRef.current);
           }}
@@ -376,11 +404,14 @@ function DismissFindingScreenContent({ scope, findingId }: Readonly<DismissFindi
           multiline
           textAlignVertical="top"
           placeholder={t('securityAgent.dismiss.commentPlaceholder')}
-          defaultValue={dismissDraft.draft?.comment ?? ''}
+          defaultValue={initialComment}
+          maxLength={MAX_DISMISS_COMMENT_LENGTH}
           className="h-24 leading-[1.25rem]"
           onChangeText={value => {
-            commentRef.current = value;
-            persistOnType(reason, value);
+            userEditedRef.current = true;
+            const nextComment = value.slice(0, MAX_DISMISS_COMMENT_LENGTH);
+            commentRef.current = nextComment;
+            persistOnType(reason, nextComment);
           }}
         />
 

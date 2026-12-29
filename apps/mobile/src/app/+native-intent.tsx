@@ -137,6 +137,15 @@ export function redirectSystemPath({
     if (singleRouteFixture) {
       return singleRouteFixture;
     }
+    // Dev-only Security Agent dismiss-finding states
+    // (`kiloapp:///dev/security-agent-dismiss-fixture/<prefilled|triage|empty>`).
+    const dismissFindingFixture =
+      /(?:^|\/)dev\/security-agent-dismiss-fixture\/(prefilled|triage|empty)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (dismissFindingFixture) {
+      return `/(auth)/security-agent-dismiss-fixture?state=${dismissFindingFixture[1]}`;
+    }
     const reviewEntryFixture = /(?:^|\/)dev\/pr-review-entry-fixture\/?(\?.*)?$/.exec(path);
     if (reviewEntryFixture) {
       return `/(app)/pr-review-entry-fixture${reviewEntryFixture[1] ?? ''}`;

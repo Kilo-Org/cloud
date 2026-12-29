@@ -35,22 +35,24 @@ runs:
         fi
         source=vendor
         baked=unchecked
-        if [[ "$ENABLED" == on && "${RUNNER_ENVIRONMENT:-}" == self-hosted && "${RUNNER_NAME:-}" == kwf-spot-* &&
+        if [[ "$ENABLED" == on && "$HOME" == /home/runner && "${RUNNER_ENVIRONMENT:-}" == self-hosted &&
+              "${RUNNER_NAME:-}" == kwf-spot-* &&
               "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 && "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
           # Probe outside the checkout: the package manager must not switch versions for this project.
           baked=$(cd / && COREPACK_ENABLE_NETWORK=0 pnpm_config_offline=true "$binary" --version 2>/dev/null) || baked=unavailable
           if [[ "$baked" == "$pin" ]]; then
             if [[ "$tool" == bun ]]; then
               if mkdir -p "$bin" && ln -sT "$binary" "$bin/bun" && ln -sT "$bin/bun" "$bin/bunx"; then
+                echo '/home/runner/.bun/bin' >> "$GITHUB_PATH"
                 source=baked
               fi
             elif [[ -x "$PNPM_ROOT/$pin/bin/pnpx.mjs" ]] && mkdir -p "$bin" &&
                  ln -sT "$binary" "$bin/pnpm" && ln -sT "$binary" "$bin/pn" &&
                  ln -sT "$PNPM_ROOT/$pin/bin/pnpx.mjs" "$bin/pnpx" && ln -sT "$bin/pnpx" "$bin/pnx"; then
-              echo "PNPM_HOME=$bin" >> "$GITHUB_ENV"
+              echo 'PNPM_HOME=/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_ENV"
+              echo '/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_PATH"
               source=baked
             fi
-            if [[ "$source" == baked ]]; then echo "$bin" >> "$GITHUB_PATH"; fi
           fi
         fi
         printf 'ci-tools: %s baked=%q pinned=%q source=%s\n' "$tool" "$baked" "$pin" "$source"

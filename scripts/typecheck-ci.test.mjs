@@ -386,6 +386,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
       ['unset', { ENABLED: '' }],
       ['hosted', { RUNNER_ENVIRONMENT: 'github-hosted' }],
       ['other runner', { RUNNER_NAME: 'blacksmith' }],
+      ['other home', { HOME: '/nonstandard-home' }],
       ['other platform', { RUNNER_OS: 'macOS' }],
       ['other architecture', { RUNNER_ARCH: 'ARM64' }],
     ]) {
@@ -422,7 +423,8 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         );
         if (tool === 'pnpm') symlinkSync(executable, join(dir, 'pnpx.mjs'));
       }
-      const result = spawnSync('bash', ['-c', select.run], { cwd: root, env, encoding: 'utf8' });
+      const run = select.run.replaceAll('/home/runner', root);
+      const result = spawnSync('bash', ['-c', run], { cwd: root, env, encoding: 'utf8' });
       const label = `${tool} ${scenario}`;
       assert.equal(result.status, 0, label + result.stderr);
       const source = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split('=')[1];

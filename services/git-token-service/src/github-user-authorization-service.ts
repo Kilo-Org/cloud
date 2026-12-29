@@ -12,7 +12,7 @@ import {
   lockGitHubGrant,
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
-import { and, eq, exists, getTableColumns, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { buildGitHubRepositoryApiUrl, resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
@@ -164,7 +164,7 @@ function personalCommitSigningMembershipSelection(
   guarded: boolean
 ) {
   const membership = personalCommitSigningMembershipExists(db, kiloUserId, organizationIds);
-  if (!guarded) return membership.as('personal_commit_signing_member');
+  if (!guarded) return sql<boolean>`${membership}`.as('personal_commit_signing_member');
   return sql<boolean>`case when ${user_github_app_tokens.signing_public_key} is not null
     and (${user_github_app_tokens.signing_key_encrypted} is not null
       or ${user_github_app_tokens.signing_key_kms_key_arn} is not null)
@@ -355,30 +355,48 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         ? allowlist.organizationIds
         : undefined;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString, { statement_timeout: 10_000 });
-    const authorizationSelection = {
-      ...getTableColumns(user_github_app_tokens),
-      ...(membershipOrganizationIds === undefined
-        ? {}
-        : {
-            personalCommitSigningMember: personalCommitSigningMembershipSelection(
-              db,
-              params.userId,
-              membershipOrganizationIds,
-              true
-            ),
-          }),
+    const baseAuthorizationSelection = getTableColumns(user_github_app_tokens);
+    let membershipLookupFailed = false;
+    // Membership lookup errors must only withhold the signing grant, never
+    // fail the whole authorization selection (and its fallback path).
+    const queryAuthorization = async (
+      where: SQL | undefined
+    ): Promise<
+      Array<typeof user_github_app_tokens.$inferSelect & { personalCommitSigningMember?: boolean }>
+    > => {
+      if (membershipOrganizationIds !== undefined && !membershipLookupFailed) {
+        try {
+          return await db
+            .select({
+              ...baseAuthorizationSelection,
+              personalCommitSigningMember: personalCommitSigningMembershipSelection(
+                db,
+                params.userId,
+                membershipOrganizationIds,
+                true
+              ),
+            })
+            .from(user_github_app_tokens)
+            .where(where)
+            .limit(1);
+        } catch {
+          logPersonalCommitSigningAllowlistUnavailable('membership_lookup_failed');
+          membershipLookupFailed = true;
+        }
+      }
+      return db
+        .select(baseAuthorizationSelection)
+        .from(user_github_app_tokens)
+        .where(where)
+        .limit(1);
     };
-    let [authorization] = await db
-      .select(authorizationSelection)
-      .from(user_github_app_tokens)
-      .where(
-        and(
-          eq(user_github_app_tokens.kilo_user_id, params.userId),
-          eq(user_github_app_tokens.github_app_type, 'standard'),
-          availableKiloAccount(db, params.userId)
-        )
+    let [authorization] = await queryAuthorization(
+      and(
+        eq(user_github_app_tokens.kilo_user_id, params.userId),
+        eq(user_github_app_tokens.github_app_type, 'standard'),
+        availableKiloAccount(db, params.userId)
       )
-      .limit(1);
+    );
     if (!authorization) return { selected: false, reason: 'no_user_authorization' };
     if (
       authorization.revoked_at ||
@@ -402,16 +420,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         if (refreshResult === 'transient_failure') {
           return { selected: false, reason: 'refresh_failed' };
         }
-        const [reloaded] = await db
-          .select(authorizationSelection)
-          .from(user_github_app_tokens)
-          .where(
-            and(
-              eq(user_github_app_tokens.id, authorization.id),
-              availableKiloAccount(db, params.userId)
-            )
+        const [reloaded] = await queryAuthorization(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            availableKiloAccount(db, params.userId)
           )
-          .limit(1);
+        );
         if (!reloaded || reloaded.revoked_at) {
           this.invalidateCredentialCaches(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };

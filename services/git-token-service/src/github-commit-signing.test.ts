@@ -1104,6 +1104,31 @@ describe('GitHubUserAuthorizationService.selectUserAuthorization', () => {
     expect(database.membershipEvaluations).toBe(1);
   });
 
+  it('returns the user token without signing when the membership lookup fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    database.organizationMembership = true;
+    database.membershipQueryError = true;
+    const selection = await enroll().selectUserAuthorization({
+      userId: KILO_USER_ID,
+      githubRepo: 'acme/repo',
+      allowCommitSigning: true,
+    });
+    expect(selection.selected).toBe(true);
+    expect(selection).not.toHaveProperty('gitSigning');
+    expect(database.tokenQueries).toBe(2);
+    expect(database.tokenSelections.at(-1)).not.toHaveProperty('personalCommitSigningMember');
+    const allowlistWarnings = warn.mock.calls
+      .map(([message]) => String(message))
+      .filter(message => message.includes('github_personal_commit_signing_allowlist_unavailable'));
+    expect(allowlistWarnings).toHaveLength(1);
+    expect(JSON.parse(allowlistWarnings[0])).toEqual({
+      event: 'github_personal_commit_signing_allowlist_unavailable',
+      reason: 'membership_lookup_failed',
+    });
+    expect(allowlistWarnings[0]).not.toContain(KILO_USER_ID);
+    warn.mockRestore();
+  });
+
   it('reads no membership when the caller cannot carry signing', async () => {
     database.organizationMembership = true;
     const selection = await enroll().selectUserAuthorization({

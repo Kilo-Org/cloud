@@ -14,6 +14,7 @@ import {
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
 import { plainRpcResult } from '@kilocode/uts-contracts';
+import { extractStrictBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
 import { mintDoCapability } from '../dos/capability-auth';
@@ -67,15 +68,6 @@ function crudClientFor(
   });
   crudClients[principal] = { identityId: manager.identityId, client };
   return client;
-}
-
-function bearer(request: Request, header: string): string | null {
-  const value = request.headers.get(header);
-  if (value === null) return null;
-  // RFC 9110 §11.1: authentication schemes are case-insensitive; RFC 6750 §2.1:
-  // one or more spaces (1*SP) follow the scheme, then a non-empty token with no whitespace.
-  const match = /^Bearer +(\S+)$/i.exec(value.trim());
-  return match === null ? null : match[1];
 }
 
 async function verifyWorkloadToken(
@@ -156,8 +148,8 @@ export async function handleSecretCrudRequest(params: {
     return json(config, { status: 'not_configured' });
   }
 
-  const workloadToken = bearer(request, 'authorization');
-  const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
+  const workloadToken = extractStrictBearerToken(request.headers.get('authorization'));
+  const staffToken = extractStrictBearerToken(request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER));
   if (workloadToken === null || staffToken === null) {
     return json(config, { status: 'identity_rejected' });
   }

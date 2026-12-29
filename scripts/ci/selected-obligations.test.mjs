@@ -1316,7 +1316,7 @@ const CASES = [
   {
     name: 'renamed web file',
     event: 'merge_group',
-    mutate: ({ dir }) => {
+    mutate: ({ write, dir }) => {
       write('apps/web/src/main-renamed.ts', "export const main = 'main';\n");
       rmSync(join(dir, 'apps/web/src/main.ts'));
     },

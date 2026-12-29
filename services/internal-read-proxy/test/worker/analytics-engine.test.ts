@@ -1943,6 +1943,23 @@ describe('Analytics Engine SQL guard alias analysis', () => {
     expect(clean?.sensitiveNames).toEqual(new Set());
   });
 
+  it('does not mark outputs whose SQL expressions use subscripts', () => {
+    for (const sql of [
+      "SELECT splitByChar(',', blob1)[-1] AS last_value FROM o11y_api_metrics",
+      'SELECT arr[1:2] AS slice_value FROM o11y_api_metrics',
+      'SELECT arr[i + 1] AS next_value FROM o11y_api_metrics',
+    ]) {
+      const guarded = guardAeSql(sql);
+      expect(guarded?.kind).toBe('select');
+      expect(guarded?.sensitiveNames).toEqual(new Set());
+    }
+    const sensitive = guardAeSql(
+      "SELECT splitByChar(',', password)[-1] AS last_password FROM o11y_api_metrics"
+    );
+    expect(sensitive?.kind).toBe('select');
+    expect(sensitive?.sensitiveNames.has('last_password')).toBe(true);
+  });
+
   it('preserves unnamed, chained AS, and table-alias handling', () => {
     expect(guardAeSql('SELECT password AS 1 FROM o11y_api_metrics')).toBeNull();
     expect(guardAeSql('SELECT blob1 AS 1 FROM o11y_api_metrics')?.kind).toBe('select');

@@ -159,10 +159,12 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     const cached = converted[index];
     if (cached !== undefined) return cached;
     const token = tokens[index];
+    // SQL brackets are subscripts, not runtime field-name lookups, so they must not opt into
+    // the dynamic-field fallback shared with APL expressions.
     let mapped: ExpressionToken;
     if (token.kind === 'literal') {
       if (token.numericText !== undefined) {
-        mapped = { kind: 'other', text: token.numericText };
+        mapped = { kind: 'other', text: token.numericText, dynamic: false };
       } else {
         const inBracket =
           punctuation(tokens[index - 1]) === '[' && punctuation(tokens[index + 1]) === ']';
@@ -171,15 +173,16 @@ export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
           keyword(tokens[index - 2]) === 'COLUMN_IFEXISTS';
         mapped =
           inBracket || firstColumnIfExistsArg
-            ? { kind: 'name', text: token.text ?? '', literal: true }
-            : { kind: 'other', text: '' };
+            ? { kind: 'name', text: token.text ?? '', literal: true, dynamic: false }
+            : { kind: 'other', text: '', dynamic: false };
       }
     } else if (token.kind === 'punctuation') {
-      mapped = { kind: 'other', text: token.text };
+      mapped = { kind: 'other', text: token.text, dynamic: false };
     } else {
       mapped = {
         kind: 'name',
         text: token.text,
+        dynamic: false,
         ...(token.kind === 'identifier' ? { literal: true } : {}),
       };
     }

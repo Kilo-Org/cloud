@@ -1,7 +1,12 @@
 import { isSensitiveFieldKey } from './upstream';
 
 /** One token of a query expression: a column or function name, or anything else. */
-export type ExpressionToken = { kind: 'name' | 'other'; text: string; literal?: boolean };
+export type ExpressionToken = {
+  kind: 'name' | 'other';
+  text: string;
+  literal?: boolean;
+  dynamic?: boolean;
+};
 
 /**
  * A column a query derives: every name its value can appear under, and the expression it reads.
@@ -49,8 +54,6 @@ const TOKENS_SUFFIX_RE = /tokens$/i;
 
 type CallKind = 'counting' | 'numeric' | null;
 
-/** `pack_all()` reads every column of the row, derived ones included. */
-const ANY_COLUMN = '*';
 /** Matching is quadratic in a name's segments, so a longer name counts as sensitive. */
 const MAX_NAME_LENGTH = 256;
 /** Boundary pairs are enumerated below, so names with more segments are treated as sensitive. */
@@ -126,6 +129,7 @@ function bracketIndex(
   }
   if (close === -1) return null;
   const inner = expression.slice(open + 1, close);
+  if (inner.some(token => token.dynamic === true)) return null;
   if (inner.length === 1 && inner[0].kind === 'name' && inner[0].literal === true) {
     return { literal: inner[0].text, close };
   }
@@ -141,6 +145,9 @@ function bracketIndex(
   ) {
     return { close };
   }
+  // SQL producers mark every token non-dynamic: brackets there are subscripts, not runtime
+  // field-name lookups, so non-literal index expressions cannot select a sensitive field.
+  if (inner.length > 0 && inner.every(token => token.dynamic === false)) return { close };
   return null;
 }
 
@@ -196,9 +203,10 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
       } else if (
         text === '[' &&
         call !== 'counting' &&
-        (previous?.text === ')' || previous?.text === ']')
+        (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
+        bracketIndex(expression, i) === null
       ) {
-        if (bracketIndex(expression, i) === null) return null;
+        return null;
       }
       continue;
     }
@@ -233,7 +241,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
     i = last;
     if (next?.kind === 'other' && next.text === '(') {
       const called = parts.pop();
-      if (called?.toLowerCase() === 'pack_all') reads.add(ANY_COLUMN);
+      if (called?.toLowerCase() === 'pack_all') return null;
       if (parts.length === 0) continue;
     }
     // APL lexes `a-b` as one word, so test each side of the hyphen too.
@@ -273,7 +281,7 @@ export function sensitiveDerivedNames(columns: readonly DerivedColumn[]): Readon
   }
   for (const name of derived) {
     // Reading `a` also reads a derived `a.b`. No key in `readers` is longer than the bound.
-    const read = [ANY_COLUMN, name];
+    const read = [name];
     let dot = name.indexOf('.');
     while (dot !== -1 && dot <= MAX_NAME_LENGTH) {
       read.push(name.slice(0, dot));

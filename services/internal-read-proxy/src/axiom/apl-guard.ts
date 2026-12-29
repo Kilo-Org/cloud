@@ -137,7 +137,12 @@ function targetNames(target: readonly AplToken[]): string[] {
 /** Tokens as expression names: identifiers, `['field']` indexes and `column_ifexists` fields. */
 function expressionTokens(tokens: readonly Token[]): AplToken[] {
   return tokens.map(({ kind, text }, i) => {
-    if (kind === 'syntax') return { kind: /^[a-zA-Z_$]/.test(text) ? 'name' : 'other', text };
+    if (kind === 'syntax') {
+      if (!/^[a-zA-Z_$]/.test(text)) return { kind: 'other', text };
+      const before = tokens[i - 1]?.text;
+      const dynamic = before === '[';
+      return { kind: 'name', text, dynamic };
+    }
     const before = tokens[i - 1]?.text;
     const isField =
       (before === '[' && tokens[i + 1]?.text === ']') ||
@@ -150,7 +155,8 @@ function expressionTokens(tokens: readonly Token[]): AplToken[] {
 function fieldPath(tokens: readonly ExpressionToken[]): string[] | null {
   const parts: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
-    const { kind, text, literal } = tokens[i];
+    const { kind, text, literal, dynamic } = tokens[i];
+    if (dynamic === true) return null;
     if (kind === 'name') {
       if (tokens[i - 1]?.text === '[' && literal !== true) return null;
       parts.push(text);
@@ -198,13 +204,14 @@ function derivedItem(item: readonly AplToken[], isAggregate: boolean): DerivedCo
   }
   if (item.some(token => token.escaped)) return { names: [UNNAMED_COLUMN], expression: item };
   if (fieldPath(item) !== null) return null;
-  // `max(field)` is output as `max_field`, which still names its source.
+  // `max(field)` is output as `max_field`, which still names its source. Zero-argument calls
+  // such as `pack_all()` read every column, so they cannot use this shortcut.
+  const argumentPath =
+    isAggregate && item[1]?.text === '(' && item.at(-1)?.text === ')'
+      ? fieldPath(item.slice(2, -1))
+      : null;
   const isNamedAggregate =
-    isAggregate &&
-    item[0]?.kind === 'name' &&
-    item[1]?.text === '(' &&
-    item.at(-1)?.text === ')' &&
-    fieldPath(item.slice(2, -1)) !== null;
+    item[0]?.kind === 'name' && argumentPath !== null && argumentPath.length > 0;
   return isNamedAggregate ? null : { names: [UNNAMED_COLUMN], expression: item };
 }
 

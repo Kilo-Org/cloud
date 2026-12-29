@@ -61,6 +61,39 @@ const sessionSyncPostgresRunner =
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ (?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\}|\$\{\{ (?:github\.event_name == 'schedule' && 'blacksmith-[a-z0-9-]+'(?: \|\| \(\(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))\)(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\))?)?|(?:inputs|matrix)\.worker == 'services\/auto-routing-benchmark' && 'blacksmith-[a-z0-9-]+'|\(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && \(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)\)) \|\| \(vars\.RUNNER_DEFAULT_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\}|\$\{\{ \(github\.event_name == 'merge_group' \|\| \(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\)\) && github\.repository == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_WARM_RUNNER_LABEL\)\))(?: \|\| \(github\.event_name == 'pull_request' && github\.repository == 'Kilo-Org\/cloud' && github\.event\.pull_request\.head\.repo\.full_name == 'Kilo-Org\/cloud' && (?:(?:matrix\.workspace\.suite != 'python'|needs\.changes\.outputs\.browser_acl != 'true') && )?(?:\(\(matrix\.workspace\.fast == true && startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\)|startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL|\(\(startsWith\(vars\.KWF_PR_FAST_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_FAST_RUNNER_LABEL\) \|\| \(startsWith\(vars\.KWF_PR_WARM_RUNNER_LABEL, 'kwf-'\) && vars\.KWF_PR_WARM_RUNNER_LABEL\)\))\))? \|\| \((?:matrix\.workspace\.runner \|\| )?vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+'\) \}\})$/;
 
+const kwfFallbacks = [
+  "vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404'",
+  "vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+  "vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404'",
+  "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+];
+const kwfCanonicalGuard =
+  "(github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud'";
+const kwfPrGuard =
+  "github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'";
+const kwfTrustedFastCore =
+  "((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))";
+const kwfTrustedWarm =
+  "startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL";
+const kwfPrFastCore =
+  "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))";
+const kwfPrWarm =
+  "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL";
+const kwfMixedRunner = (tier, fallback) =>
+  tier === 'fast'
+    ? `\${{ ${kwfCanonicalGuard} && ${kwfTrustedFastCore} || (${kwfPrGuard} && ${kwfPrFastCore}) || (${fallback}) }}`
+    : `\${{ ${kwfCanonicalGuard} && ${kwfTrustedWarm} || (${kwfPrGuard} && ${kwfPrWarm}) || (${fallback}) }}`;
+const defaultFallback = kwfFallbacks[0];
+const mediumFallback = kwfFallbacks[1];
+const largeFallback = kwfFallbacks[2];
+const x64Fallback = kwfFallbacks[3];
+const canonicalKwfRunner = runner =>
+  typeof runner === 'string' &&
+  kwfFallbacks.some(fallback => {
+    const allowed = [kwfMixedRunner('fast', fallback), kwfMixedRunner('warm', fallback)];
+    return allowed.includes(runner);
+  });
+
 // The tests run synchronously (spawnSync, git, files), so concurrent node:test callbacks
 // cannot overlap them in one thread. Collect each registration and run the tests on a
 // worker-thread pool; the tests are independent and create unique temporary fixtures.
@@ -281,7 +314,8 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
           (runner !== utsWarmRunner &&
             runner !== x64Runner &&
             runner !== trufflehogRunner &&
-            !blacksmithRunner.test(runner)))
+            !blacksmithRunner.test(runner) &&
+            !canonicalKwfRunner(runner)))
       ) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
@@ -297,6 +331,140 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     if (runs.using === 'composite') inspectSteps(runs.steps, location);
   }
   assert.deepEqual(violations, []);
+});
+
+const migratedKwfJobs = [
+  ['ci', 'full-tests', 'fast', mediumFallback],
+  ['kilo-mcp-catalog', 'catalog-prepare', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-verify', 'warm', largeFallback],
+  ['kilo-mcp-catalog', 'catalog-merge', 'fast', defaultFallback],
+  ['kilo-mcp-catalog', 'catalog-index-sts', 'warm', largeFallback],
+  ['check-vercel-firewall-rules', 'verify', 'fast', mediumFallback],
+  ['validate-env-vars', 'validate', 'fast', defaultFallback],
+  ['sync-env-vars', 'detect-manifest', 'fast', defaultFallback],
+  ['publish-ci-pnpm-seed', 'publish', 'fast', defaultFallback],
+  ['codeql', 'analyze', 'warm', x64Fallback],
+];
+const kwfTestLabels = {
+  KWF_FAST_RUNNER_LABEL: 'kwf-ss-fast-16vcpu',
+  KWF_WARM_RUNNER_LABEL: 'kwf-ss-warm-16vcpu',
+  KWF_PR_FAST_RUNNER_LABEL: 'kwf-ss-pr-fast-16vcpu',
+  KWF_PR_WARM_RUNNER_LABEL: 'kwf-ss-pr-warm-16vcpu',
+};
+const disabledKwfLabels = Object.fromEntries(
+  Object.keys(kwfTestLabels).map(key => [key, 'disabled'])
+);
+const routeKwfRunner = (
+  runner,
+  {
+    event = 'push',
+    repository = 'Kilo-Org/cloud',
+    ref = 'refs/heads/main',
+    head = 'Kilo-Org/cloud',
+    vars = kwfTestLabels,
+  } = {}
+) => {
+  const template = String(runner).trim();
+  if (!template.startsWith('${{')) return template;
+  return evaluateExpression(template.replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
+    github: {
+      event_name: event,
+      repository,
+      ref,
+      event: { pull_request: { head: { repo: { full_name: head } } } },
+    },
+    vars,
+  });
+};
+
+test('migrated jobs route only allowed events to KWF pools and fail closed otherwise', () => {
+  for (const [file, name, tier, fallback] of migratedKwfJobs) {
+    const location = `${file}.yml:${name}`;
+    const job = workflow(file).jobs[name];
+    assert.ok(job, `${location} exists`);
+    const runner = job['runs-on'];
+    const trusted = tier === 'fast' ? 'kwf-ss-fast-16vcpu' : 'kwf-ss-warm-16vcpu';
+    const pr = tier === 'fast' ? 'kwf-ss-pr-fast-16vcpu' : 'kwf-ss-pr-warm-16vcpu';
+    const fallbackLabel = fallback.match(/'([^']+)'/)[1];
+    for (const event of ['push', 'merge_group']) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        trusted,
+        `${location} routes canonical ${event} runs to the KWF ${tier} pool`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', ref: 'refs/heads/feature' }),
+      fallbackLabel,
+      `${location} keeps non-main pushes on Blacksmith`
+    );
+    for (const event of [
+      'schedule',
+      'workflow_dispatch',
+      'workflow_call',
+      'workflow_run',
+      'issue_comment',
+    ]) {
+      assert.equal(
+        routeKwfRunner(runner, { event }),
+        fallbackLabel,
+        `${location} keeps ${event} runs on Blacksmith`
+      );
+    }
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'Kilo-Org/cloud' }),
+      pr,
+      `${location} routes same-repo PRs to the KWF PR ${tier} pool`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', head: 'contributor/cloud' }),
+      fallbackLabel,
+      `${location} keeps fork PRs on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'push', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's push on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'merge_group', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's merge_group on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { event: 'pull_request', repository: 'Kilo-Org/kilocode' }),
+      fallbackLabel,
+      `${location} keeps another repository's pull_request on Blacksmith`
+    );
+    assert.equal(
+      routeKwfRunner(runner, { vars: disabledKwfLabels }),
+      fallbackLabel,
+      `${location} falls back when the KWF labels are unset`
+    );
+    assert.equal(
+      routeKwfRunner(runner, {
+        event: 'pull_request',
+        head: 'Kilo-Org/cloud',
+        vars: disabledKwfLabels,
+      }),
+      fallbackLabel,
+      `${location} falls back for PRs when the KWF labels are unset`
+    );
+    if (file === 'codeql') {
+      assert.equal(
+        fallback,
+        "vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404'",
+        `${location} uses the x64 Blacksmith fallback`
+      );
+      assert.equal(
+        routeKwfRunner(runner, { event: 'schedule' }),
+        'blacksmith-4vcpu-ubuntu-2404',
+        `${location} falls back to x64 Blacksmith for schedule runs`
+      );
+    }
+    const expected = kwfMixedRunner(tier, fallback);
+    assert.equal(runner, expected, `${location} uses the canonical KWF runner expression`);
+  }
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry
@@ -5221,6 +5389,10 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     const setupPnpmStep = steps.find(step => step.name === 'Setup pnpm');
     assert.ok(setupPnpmStep?.run, `${name} must bootstrap pnpm via shell step`);
     assert.match(setupPnpmStep.run, /"\$pkg_mgr" != pnpm@\*/);
+    if (name === 'validate-env-vars') {
+      assert.match(setupPnpmStep.run, /export COREPACK_HOME="\$\{RUNNER_TEMP\}\/corepack"/);
+      assert.match(setupPnpmStep.run, /mkdir -p "\$COREPACK_HOME"/);
+    }
   }
   const declaredValidateInputs = new Set(Object.keys(validateWf.on.workflow_call.inputs));
   for (const key of Object.keys(syncWf.jobs.validate.with)) {
@@ -9157,6 +9329,13 @@ function evaluateExpression(expression, context) {
           const needle = text(disjunction()).toLowerCase();
           take(')');
           return haystack.includes(needle);
+        }
+        if (token === 'startsWith') {
+          const haystack = text(disjunction()).toLowerCase();
+          take(',');
+          const needle = text(disjunction()).toLowerCase();
+          take(')');
+          return haystack.startsWith(needle);
         }
         throw new Error(`unsupported function ${token}`);
       }

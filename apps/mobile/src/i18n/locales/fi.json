@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manuaaliset ohitukset",
       "openSettingsToReview": "Avaa Asetukset tarkistaaksesi",
       "profileSelection": "Profiilin valinta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Pinoa työtilaan",
+      "stackTriggerAccessibility": "Pinoa työtilaan: {{label}}",
+      "stackPlaceholder": "Valitse viimeaikainen työtila",
+      "stackRemove": "Poista pinottu työtila",
+      "stackLoading": "Ladataan pinottua työtilaa…",
+      "stackLoadingToStart": "Ladataan pinottua työtilaa aloittamista varten.",
+      "stackUnavailable": "Tähän työtilaan ei voi enää pinota. Valitse toinen työtila tai aloita ilman pinoamista.",
+      "stackUnsupported": "Tähän tietovarastoon ei voi pinota tästä sovelluksesta. Valitse toinen työtila tai aloita ilman pinoamista.",
+      "stackUnavailableToStart": "Valitse toinen työtila, johon pinoat, tai poista pinottu työtila.",
+      "stackReadyNote": "Uudet haarat alkavat haarasta {{branch}}.",
+      "stackPickerTitle": "Valitse työtila, johon pinoat",
+      "stackCandidatesEmptyTitle": "Ei viimeaikaisia työtiloja",
+      "stackCandidatesEmptyDescription": "Viimeistele ensin pilvi-istunto ja pinoa sitten uusi istunto sen haaraan.",
+      "stackCandidatesErrorTitle": "Viimeaikaisia työtiloja ei voitu ladata",
+      "stackCandidatesErrorDescription": "Lataa luettelo uudelleen ja yritä uudelleen."
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",

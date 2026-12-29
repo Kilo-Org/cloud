@@ -1747,7 +1747,22 @@
       "manualOverrides": "Remplacements manuels",
       "openSettingsToReview": "Ouvrez les paramètres pour vérifier",
       "profileSelection": "Sélection de profil",
-      "profileLayerAccessibility": "{{label}} : {{detail}}"
+      "profileLayerAccessibility": "{{label}} : {{detail}}",
+      "stackOnLabel": "Empiler sur l'espace de travail",
+      "stackTriggerAccessibility": "Empiler sur l'espace de travail : {{label}}",
+      "stackPlaceholder": "Choisissez un espace de travail récent",
+      "stackRemove": "Retirer l'espace de travail empilé",
+      "stackLoading": "Chargement de l'espace de travail empilé…",
+      "stackLoadingToStart": "Chargement de l'espace de travail empilé pour démarrer.",
+      "stackUnavailable": "Cet espace de travail ne peut plus être empilé. Choisissez un autre espace de travail ou démarrez sans empilement.",
+      "stackUnsupported": "Ce dépôt ne peut pas être empilé depuis cette application. Choisissez un autre espace de travail ou démarrez sans empilement.",
+      "stackUnavailableToStart": "Choisissez un autre espace de travail sur lequel empiler, ou retirez l'espace de travail empilé.",
+      "stackReadyNote": "Les nouvelles branches démarrent depuis {{branch}}.",
+      "stackPickerTitle": "Choisissez un espace de travail sur lequel empiler",
+      "stackCandidatesEmptyTitle": "Aucun espace de travail récent",
+      "stackCandidatesEmptyDescription": "Terminez d'abord une session cloud, puis empilez une nouvelle session sur sa branche.",
+      "stackCandidatesErrorTitle": "Impossible de charger les espaces de travail récents",
+      "stackCandidatesErrorDescription": "Rechargez la liste pour réessayer."
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",

@@ -1844,7 +1844,22 @@
       "manualOverrides": "Substituições manuais",
       "openSettingsToReview": "Abra Configurações para revisar",
       "profileSelection": "Seleção de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Empilhar no workspace",
+      "stackTriggerAccessibility": "Empilhar no workspace: {{label}}",
+      "stackPlaceholder": "Escolha um workspace recente",
+      "stackRemove": "Remover workspace empilhado",
+      "stackLoading": "Carregando o workspace empilhado…",
+      "stackLoadingToStart": "Carregando o workspace empilhado para iniciar.",
+      "stackUnavailable": "Não é mais possível empilhar nesse workspace. Escolha outro workspace ou inicie sem empilhar.",
+      "stackUnsupported": "Não é possível empilhar nesse repositório a partir deste app. Escolha outro workspace ou inicie sem empilhar.",
+      "stackUnavailableToStart": "Escolha outro workspace para empilhar ou remova o workspace empilhado.",
+      "stackReadyNote": "Novas branches partem de {{branch}}.",
+      "stackPickerTitle": "Escolha um workspace para empilhar",
+      "stackCandidatesEmptyTitle": "Nenhum workspace recente",
+      "stackCandidatesEmptyDescription": "Conclua primeiro uma sessão na nuvem e depois empilhe uma nova sessão no branch dela.",
+      "stackCandidatesErrorTitle": "Não foi possível carregar os workspaces recentes",
+      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente."
     },
     "environment": {
       "loadingEnvironments": "Carregando ambientes",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Ձեռքով վերասահմանումներ",
       "openSettingsToReview": "Բացեք Կարգավորումները՝ վերանայելու համար",
       "profileSelection": "Պրոֆիլի ընտրություն",
-      "profileLayerAccessibility": "{{label}}՝ {{detail}}"
+      "profileLayerAccessibility": "{{label}}՝ {{detail}}",
+      "stackOnLabel": "Շերտավորել աշխատանքային տարածքի վրա",
+      "stackTriggerAccessibility": "Շերտավորել աշխատանքային տարածքի վրա՝ {{label}}",
+      "stackPlaceholder": "Ընտրեք վերջին աշխատանքային տարածքներից մեկը",
+      "stackRemove": "Հեռացնել շերտավորված աշխատանքային տարածքը",
+      "stackLoading": "Շերտավորված աշխատանքային տարածքը բեռնվում է…",
+      "stackLoadingToStart": "Շերտավորված աշխատանքային տարածքը բեռնվում է՝ սկսելու համար։",
+      "stackUnavailable": "Այդ աշխատանքային տարածքի վրա այլևս հնարավոր չէ շերտավորել։ Ընտրեք մեկ այլ աշխատանքային տարածք կամ սկսեք առանց շերտավորման։",
+      "stackUnsupported": "Այդ պահոցի վրա հնարավոր չէ շերտավորել այս հավելվածից։ Ընտրեք մեկ այլ աշխատանքային տարածք կամ սկսեք առանց շերտավորման։",
+      "stackUnavailableToStart": "Ընտրեք մեկ այլ աշխատանքային տարածք՝ շերտավորելու համար, կամ հեռացրեք շերտավորված աշխատանքային տարածքը։",
+      "stackReadyNote": "Նոր ճյուղերը սկսվում են {{branch}}-ից։",
+      "stackPickerTitle": "Ընտրեք աշխատանքային տարածք՝ շերտավորելու համար",
+      "stackCandidatesEmptyTitle": "Վերջին աշխատանքային տարածքներ չկան",
+      "stackCandidatesEmptyDescription": "Նախ ավարտեք ամպային նստաշրջանը, ապա նոր նստաշրջանը շերտավորեք դրա ճյուղի վրա։",
+      "stackCandidatesErrorTitle": "Չհաջողվեց բեռնել վերջին աշխատանքային տարածքները",
+      "stackCandidatesErrorDescription": "Կրկին փորձելու համար վերաբեռնեք ցանկը։"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",

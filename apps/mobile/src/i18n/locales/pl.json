@@ -1878,7 +1878,22 @@
       "manualOverrides": "Ręczne nadpisania",
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Oprzyj na obszarze roboczym",
+      "stackTriggerAccessibility": "Oprzyj na obszarze roboczym: {{label}}",
+      "stackPlaceholder": "Wybierz ostatnio używany obszar roboczy",
+      "stackRemove": "Usuń obszar roboczy bazowy",
+      "stackLoading": "Wczytywanie obszaru roboczego bazowego…",
+      "stackLoadingToStart": "Wczytywanie obszaru roboczego bazowego przed rozpoczęciem.",
+      "stackUnavailable": "Nie można już oprzeć sesji na tym obszarze roboczym. Wybierz inny obszar roboczy lub rozpocznij bez obszaru bazowego.",
+      "stackUnsupported": "Nie można oprzeć sesji na tym repozytorium z tej aplikacji. Wybierz inny obszar roboczy lub rozpocznij bez obszaru bazowego.",
+      "stackUnavailableToStart": "Wybierz inny obszar roboczy, na którym chcesz oprzeć sesję, lub usuń obszar roboczy bazowy.",
+      "stackReadyNote": "Nowe gałęzie zaczynają się od {{branch}}.",
+      "stackPickerTitle": "Wybierz obszar roboczy, na którym chcesz oprzeć sesję",
+      "stackCandidatesEmptyTitle": "Brak ostatnio używanych obszarów roboczych",
+      "stackCandidatesEmptyDescription": "Najpierw zakończ sesję w chmurze, a następnie oprzyj nową sesję na jej gałęzi.",
+      "stackCandidatesErrorTitle": "Nie udało się wczytać ostatnio używanych obszarów roboczych",
+      "stackCandidatesErrorDescription": "Odśwież listę, aby spróbować ponownie."
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",

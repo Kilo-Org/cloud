@@ -1,10 +1,11 @@
-import { type RefObject } from 'react';
+import { type ReactNode, type RefObject } from 'react';
 
 import {
   type NewSessionRepository,
   type RepositoryGroup,
   type RepositoryPlatform,
 } from '@/components/agents/new-session-repository-state';
+import { type StackedWorkspaceLock } from '@/components/agents/new-session-repository-section';
 import { type CloudCreateFailure } from '@/components/agents/use-new-session-creator';
 import { type RemoteSpawnFailure } from '@/components/agents/use-remote-spawn-dispatch';
 import { type AgentMode } from '@/components/agents/mode-selector';
@@ -86,6 +87,16 @@ export type NewSessionConfigureFormProps = {
    * repository keeps the keyboard down.
    */
   autoFocusPrompt?: boolean;
+  /**
+   * The personal stacked-workspace picker, rendered above the repository
+   * section. Omitted for organization or clone sessions.
+   */
+  stackedWorkspaceSection?: ReactNode;
+  /**
+   * The resolved stacked source's locks on the repository and branch
+   * selectors. Omitted when no stacked workspace is selected.
+   */
+  stackedWorkspaceLock?: StackedWorkspaceLock | null;
   // Repository (Cloud Agent only).
   groups: RepositoryGroup[];
   isRetrying: boolean;

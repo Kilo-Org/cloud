@@ -2394,7 +2394,22 @@
       "manualOverrides": "بازنویسی‌های دستی",
       "openSettingsToReview": "برای بازبینی تنظیمات را باز کنید",
       "profileSelection": "انتخاب نمایه",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "پشته‌سازی روی فضای کاری",
+      "stackTriggerAccessibility": "پشته‌سازی روی فضای کاری: {{label}}",
+      "stackPlaceholder": "یک فضای کاری اخیر انتخاب کنید",
+      "stackRemove": "حذف فضای کاری پشته‌شده",
+      "stackLoading": "در حال بارگذاری فضای کاری پشته‌شده…",
+      "stackLoadingToStart": "در حال بارگذاری فضای کاری پشته‌شده برای شروع.",
+      "stackUnavailable": "دیگر نمی‌توان روی آن فضای کاری پشته‌سازی کرد. فضای کاری دیگری انتخاب کنید یا بدون پشته‌سازی شروع کنید.",
+      "stackUnsupported": "از این برنامه نمی‌توان روی آن مخزن پشته‌سازی کرد. فضای کاری دیگری انتخاب کنید یا بدون پشته‌سازی شروع کنید.",
+      "stackUnavailableToStart": "فضای کاری دیگری برای پشته‌سازی انتخاب کنید، یا فضای کاری پشته‌شده را حذف کنید.",
+      "stackReadyNote": "شاخه‌های جدید از {{branch}} شروع می‌شوند.",
+      "stackPickerTitle": "یک فضای کاری برای پشته‌سازی انتخاب کنید",
+      "stackCandidatesEmptyTitle": "هیچ فضای کاری اخیری وجود ندارد",
+      "stackCandidatesEmptyDescription": "ابتدا یک نشست ابری را تمام کنید، سپس نشست جدیدی را روی شاخه آن پشته‌سازی کنید.",
+      "stackCandidatesErrorTitle": "بارگذاری فضاهای کاری اخیر ممکن نشد",
+      "stackCandidatesErrorDescription": "فهرست را دوباره بارگذاری کنید تا دوباره تلاش کنید."
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "મેન્યુઅલ ઓવરરાઇડ",
       "openSettingsToReview": "સમીક્ષા કરવા માટે સેટિંગ્સ ખોલો",
       "profileSelection": "પ્રોફાઇલ પસંદગી",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "વર્કસ્પેસ પર સ્ટેક કરો",
+      "stackTriggerAccessibility": "વર્કસ્પેસ પર સ્ટેક કરો: {{label}}",
+      "stackPlaceholder": "તાજેતરનું વર્કસ્પેસ પસંદ કરો",
+      "stackRemove": "સ્ટેક કરેલું વર્કસ્પેસ દૂર કરો",
+      "stackLoading": "સ્ટેક કરેલું વર્કસ્પેસ લોડ થઈ રહ્યું છે…",
+      "stackLoadingToStart": "શરૂ કરવા માટે સ્ટેક કરેલું વર્કસ્પેસ લોડ થઈ રહ્યું છે.",
+      "stackUnavailable": "તે વર્કસ્પેસ પર હવે સ્ટેક કરી શકાતું નથી. બીજું વર્કસ્પેસ પસંદ કરો અથવા સ્ટેક કર્યા વિના શરૂ કરો.",
+      "stackUnsupported": "આ એપમાંથી તે રિપોઝિટરી પર સ્ટેક કરી શકાતું નથી. બીજું વર્કસ્પેસ પસંદ કરો અથવા સ્ટેક કર્યા વિના શરૂ કરો.",
+      "stackUnavailableToStart": "સ્ટેક કરવા માટે બીજું વર્કસ્પેસ પસંદ કરો, અથવા સ્ટેક કરેલું વર્કસ્પેસ દૂર કરો.",
+      "stackReadyNote": "નવી બ્રાન્ચો {{branch}} થી શરૂ થાય છે.",
+      "stackPickerTitle": "સ્ટેક કરવા માટે વર્કસ્પેસ પસંદ કરો",
+      "stackCandidatesEmptyTitle": "તાજેતરનાં કોઈ વર્કસ્પેસો નથી",
+      "stackCandidatesEmptyDescription": "પહેલાં ક્લાઉડ સત્ર પૂર્ણ કરો, પછી તેની બ્રાન્ચ પર નવું સત્ર સ્ટેક કરો.",
+      "stackCandidatesErrorTitle": "તાજેતરનાં વર્કસ્પેસો લોડ કરી શકાયાં નહીં",
+      "stackCandidatesErrorDescription": "ફરી પ્રયાસ કરવા માટે યાદી ફરીથી લોડ કરો."
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",

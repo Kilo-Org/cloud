@@ -2394,7 +2394,22 @@
       "manualOverrides": "Χειροκίνητες παρακάμψεις",
       "openSettingsToReview": "Άνοιξε τις Ρυθμίσεις για έλεγχο",
       "profileSelection": "Επιλογή προφίλ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Στοίβαξη σε χώρο εργασίας",
+      "stackTriggerAccessibility": "Στοίβαξη σε χώρο εργασίας: {{label}}",
+      "stackPlaceholder": "Επίλεξε πρόσφατο χώρο εργασίας",
+      "stackRemove": "Αφαίρεση στοιβαγμένου χώρου εργασίας",
+      "stackLoading": "Φόρτωση του στοιβαγμένου χώρου εργασίας…",
+      "stackLoadingToStart": "Φόρτωση του στοιβαγμένου χώρου εργασίας για έναρξη.",
+      "stackUnavailable": "Δεν είναι πλέον δυνατή η στοίβαξη σε αυτόν τον χώρο εργασίας. Επίλεξε άλλον χώρο εργασίας ή ξεκίνα χωρίς στοίβαξη.",
+      "stackUnsupported": "Δεν είναι δυνατή η στοίβαξη σε αυτό το αποθετήριο από αυτή την εφαρμογή. Επίλεξε άλλον χώρο εργασίας ή ξεκίνα χωρίς στοίβαξη.",
+      "stackUnavailableToStart": "Επίλεξε άλλον χώρο εργασίας για στοίβαξη ή αφαίρεσε τον στοιβαγμένο χώρο εργασίας.",
+      "stackReadyNote": "Οι νέοι κλάδοι ξεκινούν από το {{branch}}.",
+      "stackPickerTitle": "Επίλεξε χώρο εργασίας για στοίβαξη",
+      "stackCandidatesEmptyTitle": "Δεν υπάρχουν πρόσφατοι χώροι εργασίας",
+      "stackCandidatesEmptyDescription": "Ολοκλήρωσε πρώτα μια συνεδρία cloud και μετά στοίβαξε μια νέα συνεδρία στον κλάδο της.",
+      "stackCandidatesErrorTitle": "Δεν ήταν δυνατή η φόρτωση πρόσφατων χώρων εργασίας",
+      "stackCandidatesErrorDescription": "Φόρτωσε ξανά τη λίστα για να δοκιμάσεις ξανά."
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",

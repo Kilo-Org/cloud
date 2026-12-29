@@ -2394,7 +2394,22 @@
       "manualOverrides": "Гараар хүчингүй болгох",
       "openSettingsToReview": "Хянахын тулд Тохиргоог нээнэ үү",
       "profileSelection": "Профайлын сонголт",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ажлын талбар дээр стеклэх",
+      "stackTriggerAccessibility": "Ажлын талбар дээр стеклэх: {{label}}",
+      "stackPlaceholder": "Сүүлийн ажлын талбарыг сонгоно уу",
+      "stackRemove": "Стеклэсэн ажлын талбарыг хасах",
+      "stackLoading": "Стеклэсэн ажлын талбарыг ачаалж байна…",
+      "stackLoadingToStart": "Эхлэхийн тулд стеклэсэн ажлын талбарыг ачаалж байна.",
+      "stackUnavailable": "Тэр ажлын талбар дээр цаашид стеклэх боломжгүй. Өөр ажлын талбар сонгоно уу эсвэл стеклэхгүйгээр эхлэнэ үү.",
+      "stackUnsupported": "Тэр репозитори дээр энэ аппаас стеклэх боломжгүй. Өөр ажлын талбар сонгоно уу эсвэл стеклэхгүйгээр эхлэнэ үү.",
+      "stackUnavailableToStart": "Стеклэх өөр ажлын талбар сонгоно уу, эсвэл стеклэсэн ажлын талбарыг хасна уу.",
+      "stackReadyNote": "Шинэ салбарууд {{branch}} салбараас эхэлнэ.",
+      "stackPickerTitle": "Стеклэх ажлын талбарыг сонгоно уу",
+      "stackCandidatesEmptyTitle": "Сүүлийн ажлын талбар байхгүй",
+      "stackCandidatesEmptyDescription": "Эхлээд cloud сессийг дуусгаад, дараа нь түүний салбар дээр шинэ сессийг стеклэнэ үү.",
+      "stackCandidatesErrorTitle": "Сүүлийн ажлын талбаруудыг ачаалж чадсангүй",
+      "stackCandidatesErrorDescription": "Дахин оролдохын тулд жагсаалтыг дахин ачаална уу."
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Kézi felülírások",
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ráépítés munkaterületre",
+      "stackTriggerAccessibility": "Ráépítés munkaterületre: {{label}}",
+      "stackPlaceholder": "Válassz egy legutóbbi munkaterületet",
+      "stackRemove": "A ráépített munkaterület eltávolítása",
+      "stackLoading": "A ráépített munkaterület betöltése…",
+      "stackLoadingToStart": "A ráépített munkaterület betöltése az indításhoz.",
+      "stackUnavailable": "Erre a munkaterületre már nem lehet ráépíteni. Válassz másik munkaterületet, vagy indíts ráépítés nélkül.",
+      "stackUnsupported": "Erre a tárolóra ebből az alkalmazásból nem lehet ráépíteni. Válassz másik munkaterületet, vagy indíts ráépítés nélkül.",
+      "stackUnavailableToStart": "Válassz egy másik munkaterületet a ráépítéshez, vagy távolítsd el a ráépített munkaterületet.",
+      "stackReadyNote": "Az új ágak innen indulnak: {{branch}}.",
+      "stackPickerTitle": "Válassz munkaterületet a ráépítéshez",
+      "stackCandidatesEmptyTitle": "Nincsenek legutóbbi munkaterületek",
+      "stackCandidatesEmptyDescription": "Először fejezz be egy felhőmunkamenetet, majd építs rá egy új munkamenetet az ágára.",
+      "stackCandidatesErrorTitle": "Nem sikerült betölteni a legutóbbi munkaterületeket",
+      "stackCandidatesErrorDescription": "Töltsd újra a listát, és próbáld újra."
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

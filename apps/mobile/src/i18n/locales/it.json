@@ -1821,7 +1821,22 @@
       "manualOverrides": "Sostituzioni manuali",
       "openSettingsToReview": "Apri Impostazioni per rivedere",
       "profileSelection": "Selezione del profilo",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stack su workspace",
+      "stackTriggerAccessibility": "Stack su workspace: {{label}}",
+      "stackPlaceholder": "Scegli un workspace recente",
+      "stackRemove": "Rimuovi il workspace in stack",
+      "stackLoading": "Caricamento del workspace in stack…",
+      "stackLoadingToStart": "Caricamento del workspace in stack per iniziare.",
+      "stackUnavailable": "Non è più possibile eseguire lo stack su quel workspace. Scegli un altro workspace o inizia senza stack.",
+      "stackUnsupported": "Non è possibile eseguire lo stack su quel repository da questa app. Scegli un altro workspace o inizia senza stack.",
+      "stackUnavailableToStart": "Scegli un altro workspace su cui eseguire lo stack oppure rimuovi il workspace in stack.",
+      "stackReadyNote": "I nuovi branch partono da {{branch}}.",
+      "stackPickerTitle": "Scegli un workspace su cui eseguire lo stack",
+      "stackCandidatesEmptyTitle": "Nessun workspace recente",
+      "stackCandidatesEmptyDescription": "Completa prima una sessione cloud, poi esegui lo stack di una nuova sessione sul relativo branch.",
+      "stackCandidatesErrorTitle": "Impossibile caricare i workspace recenti",
+      "stackCandidatesErrorDescription": "Ricarica l'elenco per riprovare."
     },
     "environment": {
       "loadingEnvironments": "Caricamento degli ambienti",

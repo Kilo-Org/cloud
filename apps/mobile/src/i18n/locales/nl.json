@@ -1832,7 +1832,22 @@
       "manualOverrides": "Handmatige overschrijvingen",
       "openSettingsToReview": "Open Instellingen om te bekijken",
       "profileSelection": "Profiel selectie",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Op werkruimte stapelen",
+      "stackTriggerAccessibility": "Stapelen op werkruimte: {{label}}",
+      "stackPlaceholder": "Kies een recente werkruimte",
+      "stackRemove": "Gestapelde werkruimte verwijderen",
+      "stackLoading": "De gestapelde werkruimte wordt geladen…",
+      "stackLoadingToStart": "De gestapelde werkruimte wordt geladen om te starten.",
+      "stackUnavailable": "Je kunt niet meer op die werkruimte stapelen. Kies een andere werkruimte of start zonder te stapelen.",
+      "stackUnsupported": "Je kunt in deze app niet op die repository stapelen. Kies een andere werkruimte of start zonder te stapelen.",
+      "stackUnavailableToStart": "Kies een andere werkruimte om op te stapelen of verwijder de gestapelde werkruimte.",
+      "stackReadyNote": "Nieuwe branches starten vanaf {{branch}}.",
+      "stackPickerTitle": "Kies een werkruimte om op te stapelen",
+      "stackCandidatesEmptyTitle": "Geen recente werkruimten",
+      "stackCandidatesEmptyDescription": "Voltooi eerst een cloudsessie en stapel daarna een nieuwe sessie op de branch ervan.",
+      "stackCandidatesErrorTitle": "Recente werkruimten konden niet worden geladen",
+      "stackCandidatesErrorDescription": "Herlaad de lijst om het opnieuw te proberen."
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",

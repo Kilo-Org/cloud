@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manyèl overrides",
       "openSettingsToReview": "Louvri paramèt yo pou revize",
       "profileSelection": "Seleksyon pwofil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Anpile sou espas travay",
+      "stackTriggerAccessibility": "Anpile sou espas travay: {{label}}",
+      "stackPlaceholder": "Chwazi yon espas travay resan",
+      "stackRemove": "Retire espas travay ki anpile a",
+      "stackLoading": "N ap chaje espas travay ki anpile a…",
+      "stackLoadingToStart": "N ap chaje espas travay ki anpile a pou kòmanse.",
+      "stackUnavailable": "Ou pa ka anpile sou espas travay sa a ankò. Chwazi yon lòt espas travay oswa kòmanse san anpile.",
+      "stackUnsupported": "Aplikasyon sa a pa ka anpile sou depo sa a. Chwazi yon lòt espas travay oswa kòmanse san anpile.",
+      "stackUnavailableToStart": "Chwazi yon lòt espas travay pou anpile sou li, oswa retire espas travay ki anpile a.",
+      "stackReadyNote": "Nouvo branch yo kòmanse depi {{branch}}.",
+      "stackPickerTitle": "Chwazi yon espas travay pou anpile sou li",
+      "stackCandidatesEmptyTitle": "Pa gen espas travay resan",
+      "stackCandidatesEmptyDescription": "Fini yon sesyon cloud anvan, epi anpile yon nouvo sesyon sou branch li.",
+      "stackCandidatesErrorTitle": "Nou pa t ka chaje espas travay resan yo",
+      "stackCandidatesErrorDescription": "Rekaje lis la pou eseye ankò."
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",

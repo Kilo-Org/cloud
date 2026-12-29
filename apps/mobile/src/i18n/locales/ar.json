@@ -1924,7 +1924,22 @@
       "manualOverrides": "التجاوزات اليدوية",
       "openSettingsToReview": "افتح الإعدادات للمراجعة",
       "profileSelection": "اختيار الملف الشخصي",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "التكديس على مساحة عمل",
+      "stackTriggerAccessibility": "التكديس على مساحة عمل: {{label}}",
+      "stackPlaceholder": "اختر مساحة عمل حديثة",
+      "stackRemove": "إزالة مساحة العمل المكدّسة",
+      "stackLoading": "جارٍ تحميل مساحة العمل المكدّسة…",
+      "stackLoadingToStart": "جارٍ تحميل مساحة العمل المكدّسة للبدء.",
+      "stackUnavailable": "لم يعد من الممكن التكديس على مساحة العمل هذه. اختر مساحة عمل أخرى أو ابدأ بدون تكديس.",
+      "stackUnsupported": "لا يمكن التكديس على هذا المستودع من هذا التطبيق. اختر مساحة عمل أخرى أو ابدأ بدون تكديس.",
+      "stackUnavailableToStart": "اختر مساحة عمل أخرى للتكديس عليها، أو أزل مساحة العمل المكدّسة.",
+      "stackReadyNote": "تبدأ الفروع الجديدة من {{branch}}.",
+      "stackPickerTitle": "اختر مساحة عمل للتكديس عليها",
+      "stackCandidatesEmptyTitle": "لا توجد مساحات عمل حديثة",
+      "stackCandidatesEmptyDescription": "أكمل جلسة سحابية أولًا، ثم كدّس جلسة جديدة على فرعها.",
+      "stackCandidatesErrorTitle": "تعذّر تحميل مساحات العمل الحديثة",
+      "stackCandidatesErrorDescription": "أعد تحميل القائمة للمحاولة مرة أخرى."
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",

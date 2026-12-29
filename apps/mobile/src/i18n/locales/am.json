@@ -2394,7 +2394,22 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "stackOnLabel": "በሥራ ቦታ ላይ ማደራረቅ",
+      "stackTriggerAccessibility": "በሥራ ቦታ ላይ ማደራረቅ: {{label}}",
+      "stackPlaceholder": "የቅርብ ጊዜ የሥራ ቦታ ይምረጡ",
+      "stackRemove": "የተደራረበውን የሥራ ቦታ ያስወግዱ",
+      "stackLoading": "የተደራረበውን የሥራ ቦታ በመጫን ላይ…",
+      "stackLoadingToStart": "ለመጀመር የተደራረበውን የሥራ ቦታ በመጫን ላይ።",
+      "stackUnavailable": "ያ የሥራ ቦታ ከእንግዲህ በላዩ ላይ ማደራረቅ አይቻልም። ሌላ የሥራ ቦታ ይምረጡ ወይም ያለ ማደራረቅ ይጀምሩ።",
+      "stackUnsupported": "ያ ሪፖዚተሪ ከዚህ መተግበሪያ በላዩ ላይ ማደራረቅ አይቻልም። ሌላ የሥራ ቦታ ይምረጡ ወይም ያለ ማደራረቅ ይጀምሩ።",
+      "stackUnavailableToStart": "በላዩ ላይ ለማደራረቅ ሌላ የሥራ ቦታ ይምረጡ፣ ወይም የተደራረበውን የሥራ ቦታ ያስወግዱ።",
+      "stackReadyNote": "አዲስ ቅርንጫፎች ከ{{branch}} ይጀምራሉ።",
+      "stackPickerTitle": "በላዩ ላይ ለማደራረቅ የሥራ ቦታ ይምረጡ",
+      "stackCandidatesEmptyTitle": "የቅርብ ጊዜ የሥራ ቦታዎች የሉም",
+      "stackCandidatesEmptyDescription": "መጀመሪያ የCloud ክፍለ ጊዜ ያጠናቅቁ፣ ከዚያም በቅርንጫፉ ላይ አዲስ ክፍለ ጊዜ ያደራርቡ።",
+      "stackCandidatesErrorTitle": "የቅርብ ጊዜ የሥራ ቦታዎችን መጫን አልተቻለም",
+      "stackCandidatesErrorDescription": "እንደገና ለመሞከር ዝርዝሩን ዳግም ይጫኑ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

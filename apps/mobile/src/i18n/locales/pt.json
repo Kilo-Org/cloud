@@ -2492,7 +2492,22 @@
       "manualOverrides": "Substituições manuais",
       "openSettingsToReview": "Abra as definições para rever",
       "profileSelection": "Seleção de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Empilhar no espaço de trabalho",
+      "stackTriggerAccessibility": "Empilhar no espaço de trabalho: {{label}}",
+      "stackPlaceholder": "Escolha um espaço de trabalho recente",
+      "stackRemove": "Remover espaço de trabalho empilhado",
+      "stackLoading": "A carregar o espaço de trabalho empilhado…",
+      "stackLoadingToStart": "A carregar o espaço de trabalho empilhado para iniciar.",
+      "stackUnavailable": "Já não é possível empilhar nesse espaço de trabalho. Escolha outro espaço de trabalho ou inicie sem empilhar.",
+      "stackUnsupported": "Não é possível empilhar nesse repositório a partir desta aplicação. Escolha outro espaço de trabalho ou inicie sem empilhar.",
+      "stackUnavailableToStart": "Escolha outro espaço de trabalho onde empilhar ou remova o espaço de trabalho empilhado.",
+      "stackReadyNote": "Os novos ramos começam a partir de {{branch}}.",
+      "stackPickerTitle": "Escolha um espaço de trabalho onde empilhar",
+      "stackCandidatesEmptyTitle": "Sem espaços de trabalho recentes",
+      "stackCandidatesEmptyDescription": "Conclua primeiro uma sessão na nuvem e, em seguida, empilhe uma nova sessão no respetivo ramo.",
+      "stackCandidatesErrorTitle": "Não foi possível carregar os espaços de trabalho recentes",
+      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente."
     },
     "environment": {
       "loadingEnvironments": "A carregar ambientes",

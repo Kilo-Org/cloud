@@ -2443,7 +2443,22 @@
       "manualOverrides": "Ručna nadjačavanja",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Složi na radni prostor",
+      "stackTriggerAccessibility": "Složi na radni prostor: {{label}}",
+      "stackPlaceholder": "Odaberi nedavni radni prostor",
+      "stackRemove": "Ukloni složeni radni prostor",
+      "stackLoading": "Učitavanje složenog radnog prostora…",
+      "stackLoadingToStart": "Učitavanje složenog radnog prostora za početak.",
+      "stackUnavailable": "Na taj radni prostor više nije moguće složiti sesiju. Odaberi drugi radni prostor ili započni bez slaganja.",
+      "stackUnsupported": "Na taj repozitorij nije moguće složiti sesiju iz ove aplikacije. Odaberi drugi radni prostor ili započni bez slaganja.",
+      "stackUnavailableToStart": "Odaberi drugi radni prostor na koji ćeš složiti sesiju ili ukloni složeni radni prostor.",
+      "stackReadyNote": "Nove grane počinju od {{branch}}.",
+      "stackPickerTitle": "Odaberi radni prostor na koji ćeš složiti sesiju",
+      "stackCandidatesEmptyTitle": "Nema nedavnih radnih prostora",
+      "stackCandidatesEmptyDescription": "Najprije dovrši sesiju u oblaku, zatim složi novu sesiju na njezinu granu.",
+      "stackCandidatesErrorTitle": "Nije moguće učitati nedavne radne prostore",
+      "stackCandidatesErrorDescription": "Ponovno učitaj popis da bi pokušao ponovno."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

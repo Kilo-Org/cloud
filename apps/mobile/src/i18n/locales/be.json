@@ -2492,7 +2492,22 @@
       "manualOverrides": "Ручныя перавызначэнні",
       "openSettingsToReview": "Адкрыйце налады для прагляду",
       "profileSelection": "Выбар профілю",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Наслаіць на працоўную прастору",
+      "stackTriggerAccessibility": "Наслаіць на працоўную прастору: {{label}}",
+      "stackPlaceholder": "Выберыце нядаўнюю працоўную прастору",
+      "stackRemove": "Выдаліць наслоеную працоўную прастору",
+      "stackLoading": "Загрузка наслоенай працоўнай прасторы…",
+      "stackLoadingToStart": "Загрузка наслоенай працоўнай прасторы для запуску.",
+      "stackUnavailable": "На гэтую працоўную прастору больш нельга наслаіць. Выберыце іншую працоўную прастору або пачніце без наслаення.",
+      "stackUnsupported": "На гэты рэпазіторый нельга наслаіць з гэтай праграмы. Выберыце іншую працоўную прастору або пачніце без наслаення.",
+      "stackUnavailableToStart": "Выберыце іншую працоўную прастору для наслаення або выдаліце наслоеную працоўную прастору.",
+      "stackReadyNote": "Новыя галіны пачынаюцца з {{branch}}.",
+      "stackPickerTitle": "Выберыце працоўную прастору для наслаення",
+      "stackCandidatesEmptyTitle": "Няма нядаўніх працоўных прастор",
+      "stackCandidatesEmptyDescription": "Спачатку завяршыце хмарны сеанс, затым наслаіце новы сеанс на яго галіну.",
+      "stackCandidatesErrorTitle": "Не ўдалося загрузіць нядаўнія працоўныя прасторы",
+      "stackCandidatesErrorDescription": "Перазагрузіце спіс, каб паспрабаваць яшчэ раз."
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",

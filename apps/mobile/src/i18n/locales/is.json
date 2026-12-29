@@ -2394,7 +2394,22 @@
       "manualOverrides": "Handvirkar yfirfærslur",
       "openSettingsToReview": "Opnaðu Stillingar til að skoða",
       "profileSelection": "Prófílval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stafla ofan á vinnusvæði",
+      "stackTriggerAccessibility": "Stafla ofan á vinnusvæði: {{label}}",
+      "stackPlaceholder": "Veldu nýlegt vinnusvæði",
+      "stackRemove": "Fjarlægja staflað vinnusvæði",
+      "stackLoading": "Hleður staflaða vinnusvæðinu…",
+      "stackLoadingToStart": "Hleður staflaða vinnusvæðinu til að byrja.",
+      "stackUnavailable": "Ekki er lengur hægt að stafla ofan á það vinnusvæði. Veldu annað vinnusvæði eða byrjaðu án staflunar.",
+      "stackUnsupported": "Ekki er hægt að stafla ofan á þessa geymslu í þessu forriti. Veldu annað vinnusvæði eða byrjaðu án staflunar.",
+      "stackUnavailableToStart": "Veldu annað vinnusvæði til að stafla ofan á, eða fjarlægðu staflaða vinnusvæðið.",
+      "stackReadyNote": "Nýjar greinar byrja frá {{branch}}.",
+      "stackPickerTitle": "Veldu vinnusvæði til að stafla ofan á",
+      "stackCandidatesEmptyTitle": "Engin nýleg vinnusvæði",
+      "stackCandidatesEmptyDescription": "Ljúktu fyrst skýjalotu og staflaðu síðan nýrri lotu ofan á grein hennar.",
+      "stackCandidatesErrorTitle": "Ekki tókst að hlaða nýlegum vinnusvæðum",
+      "stackCandidatesErrorDescription": "Hladdu listanum aftur til að reyna aftur."
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",

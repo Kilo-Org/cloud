@@ -1810,7 +1810,22 @@
       "manualOverrides": "手动覆盖",
       "openSettingsToReview": "打开设置进行查看",
       "profileSelection": "配置文件选择",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "stackOnLabel": "在工作区上堆叠",
+      "stackTriggerAccessibility": "在工作区上堆叠：{{label}}",
+      "stackPlaceholder": "选择最近的工作区",
+      "stackRemove": "移除堆叠的工作区",
+      "stackLoading": "正在加载堆叠的工作区…",
+      "stackLoadingToStart": "正在加载堆叠的工作区以开始。",
+      "stackUnavailable": "该工作区已无法继续堆叠。请选择其他工作区，或不进行堆叠直接开始。",
+      "stackUnsupported": "无法从此应用在该仓库上堆叠。请选择其他工作区，或不进行堆叠直接开始。",
+      "stackUnavailableToStart": "请选择其他工作区进行堆叠，或移除堆叠的工作区。",
+      "stackReadyNote": "新分支将从 {{branch}} 开始。",
+      "stackPickerTitle": "选择要堆叠的工作区",
+      "stackCandidatesEmptyTitle": "没有最近的工作区",
+      "stackCandidatesEmptyDescription": "请先完成一个云端会话，然后在其分支上堆叠新会话。",
+      "stackCandidatesErrorTitle": "无法加载最近的工作区",
+      "stackCandidatesErrorDescription": "请重新加载列表以重试。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",

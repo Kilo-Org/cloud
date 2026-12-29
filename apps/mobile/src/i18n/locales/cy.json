@@ -2590,7 +2590,22 @@
       "manualOverrides": "Diystyru â llaw",
       "openSettingsToReview": "Agor Gosodiadau i'w hadolygu",
       "profileSelection": "Dewis proffil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Pentyrru ar weithle",
+      "stackTriggerAccessibility": "Pentyrru ar weithle: {{label}}",
+      "stackPlaceholder": "Dewiswch weithle diweddar",
+      "stackRemove": "Tynnu'r gweithle wedi'i bentyrru",
+      "stackLoading": "Yn llwytho'r gweithle wedi'i bentyrru…",
+      "stackLoadingToStart": "Yn llwytho'r gweithle wedi'i bentyrru i ddechrau.",
+      "stackUnavailable": "Ni ellir pentyrru ar y gweithle hwnnw mwyach. Dewiswch weithle arall neu dechreuwch heb bentyrru.",
+      "stackUnsupported": "Ni ellir pentyrru ar y storfa honno o'r ap hwn. Dewiswch weithle arall neu dechreuwch heb bentyrru.",
+      "stackUnavailableToStart": "Dewiswch weithle arall i bentyrru arno, neu dynnwch y gweithle wedi'i bentyrru.",
+      "stackReadyNote": "Mae canghennau newydd yn dechrau o {{branch}}.",
+      "stackPickerTitle": "Dewiswch weithle i bentyrru arno",
+      "stackCandidatesEmptyTitle": "Dim gweithleoedd diweddar",
+      "stackCandidatesEmptyDescription": "Gorffennwch sesiwn cwmwl yn gyntaf, yna pentyrrwch sesiwn newydd ar ei changen.",
+      "stackCandidatesErrorTitle": "Methu llwytho gweithleoedd diweddar",
+      "stackCandidatesErrorDescription": "Ail-lwythwch y rhestr i geisio eto."
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

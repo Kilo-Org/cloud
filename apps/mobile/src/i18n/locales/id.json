@@ -1810,7 +1810,22 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Pengaturan untuk meninjau",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Tumpuk di ruang kerja",
+      "stackTriggerAccessibility": "Tumpuk di ruang kerja: {{label}}",
+      "stackPlaceholder": "Pilih ruang kerja terbaru",
+      "stackRemove": "Hapus ruang kerja yang ditumpuk",
+      "stackLoading": "Memuat ruang kerja yang ditumpuk…",
+      "stackLoadingToStart": "Memuat ruang kerja yang ditumpuk untuk memulai.",
+      "stackUnavailable": "Ruang kerja tersebut tidak dapat lagi ditumpuk. Pilih ruang kerja lain atau mulai tanpa menumpuk.",
+      "stackUnsupported": "Repositori tersebut tidak dapat ditumpuk dari aplikasi ini. Pilih ruang kerja lain atau mulai tanpa menumpuk.",
+      "stackUnavailableToStart": "Pilih ruang kerja lain untuk ditumpuk, atau hapus ruang kerja yang ditumpuk.",
+      "stackReadyNote": "Cabang baru dimulai dari {{branch}}.",
+      "stackPickerTitle": "Pilih ruang kerja untuk ditumpuk",
+      "stackCandidatesEmptyTitle": "Tidak ada ruang kerja terbaru",
+      "stackCandidatesEmptyDescription": "Selesaikan sesi cloud terlebih dahulu, lalu tumpuk sesi baru di cabangnya.",
+      "stackCandidatesErrorTitle": "Tidak dapat memuat ruang kerja terbaru",
+      "stackCandidatesErrorDescription": "Muat ulang daftar untuk mencoba lagi."
     },
     "environment": {
       "loadingEnvironments": "Memuat lingkungan",

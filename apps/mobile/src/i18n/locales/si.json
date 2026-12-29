@@ -2394,7 +2394,22 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "වැඩබිම මත ස්ටැක් කරන්න",
+      "stackTriggerAccessibility": "වැඩබිම මත ස්ටැක් කරන්න: {{label}}",
+      "stackPlaceholder": "මෑත වැඩබිමක් තෝරන්න",
+      "stackRemove": "ස්ටැක් කළ වැඩබිම ඉවත් කරන්න",
+      "stackLoading": "ස්ටැක් කළ වැඩබිම පූරණය කරමින්…",
+      "stackLoadingToStart": "ආරම්භ කිරීමට ස්ටැක් කළ වැඩබිම පූරණය වෙමින්.",
+      "stackUnavailable": "එම වැඩබිම මත තවදුරටත් ස්ටැක් කළ නොහැක. වෙනත් වැඩබිමක් තෝරන්න හෝ ස්ටැක් නොකර ආරම්භ කරන්න.",
+      "stackUnsupported": "මෙම යෙදුමෙන් එම රෙපොසිටරිය මත ස්ටැක් කළ නොහැක. වෙනත් වැඩබිමක් තෝරන්න හෝ ස්ටැක් නොකර ආරම්භ කරන්න.",
+      "stackUnavailableToStart": "ස්ටැක් කිරීමට වෙනත් වැඩබිමක් තෝරන්න, නැතහොත් ස්ටැක් කළ වැඩබිම ඉවත් කරන්න.",
+      "stackReadyNote": "නව ශාඛා {{branch}} වෙතින් ආරම්භ වේ.",
+      "stackPickerTitle": "ස්ටැක් කිරීමට වැඩබිමක් තෝරන්න",
+      "stackCandidatesEmptyTitle": "මෑත වැඩබිම් නැත",
+      "stackCandidatesEmptyDescription": "පළමුව Cloud සැසියක් අවසන් කරන්න, ඉන්පසු එහි ශාඛාව මත නව සැසියක් ස්ටැක් කරන්න.",
+      "stackCandidatesErrorTitle": "මෑත වැඩබිම් පූරණය කළ නොහැකි විය",
+      "stackCandidatesErrorDescription": "නැවත උත්සාහ කිරීමට ලැයිස්තුව නැවත පූරණය කරන්න."
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",

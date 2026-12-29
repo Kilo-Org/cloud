@@ -2394,7 +2394,22 @@
       "manualOverrides": "Anulimet manuale",
       "openSettingsToReview": "Hapni Cilësimet për t'i rishikuar",
       "profileSelection": "Zgjedhja e profilit",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Mbivendos në hapësirën e punës",
+      "stackTriggerAccessibility": "Mbivendos në hapësirën e punës: {{label}}",
+      "stackPlaceholder": "Zgjidh një hapësirë pune e fundit",
+      "stackRemove": "Hiq hapësirën e punës e mbivendosur",
+      "stackLoading": "Duke ngarkuar hapësirën e punës e mbivendosur…",
+      "stackLoadingToStart": "Duke ngarkuar hapësirën e punës e mbivendosur për të filluar.",
+      "stackUnavailable": "Mbi këtë hapësirë pune nuk mund të mbivendoset më. Zgjidh një hapësirë tjetër pune ose fillo pa mbivendosje.",
+      "stackUnsupported": "Mbi këtë depo nuk mund të mbivendoset nga ky aplikacion. Zgjidh një hapësirë tjetër pune ose fillo pa mbivendosje.",
+      "stackUnavailableToStart": "Zgjidh një hapësirë tjetër pune për mbivendosje, ose hiq hapësirën e punës e mbivendosur.",
+      "stackReadyNote": "Degët e reja fillojnë nga {{branch}}.",
+      "stackPickerTitle": "Zgjidh një hapësirë pune ku të mbivendosesh",
+      "stackCandidatesEmptyTitle": "Nuk ka hapësira pune të fundit",
+      "stackCandidatesEmptyDescription": "Përfundo fillimisht një seancë cloud, më pas mbivendos një seancë të re në degën e saj.",
+      "stackCandidatesErrorTitle": "Nuk u ngarkuan hapësirat e punës të fundit",
+      "stackCandidatesErrorDescription": "Ringarko listën për të provuar përsëri."
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",

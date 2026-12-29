@@ -2394,7 +2394,22 @@
       "manualOverrides": "لاسي اوورډونه",
       "openSettingsToReview": "د بیاکتنې لپاره تنظیمات خلاص کړئ",
       "profileSelection": "د پروفایل انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "په کاري ځای کې ډېرول",
+      "stackTriggerAccessibility": "په کاري ځای کې ډېرول: {{label}}",
+      "stackPlaceholder": "یو وروستی کاري ځای غوره کړئ",
+      "stackRemove": "ډېر شوی کاري ځای لرې کړئ",
+      "stackLoading": "ډېر شوی کاري ځای بارېږي…",
+      "stackLoadingToStart": "د پیل لپاره ډېر شوی کاري ځای بارېږي.",
+      "stackUnavailable": "نور نو په هغه کاري ځای کې ډېرول نشي کېدای. بل کاري ځای غوره کړئ یا پرته له ډېرولو پیل وکړئ.",
+      "stackUnsupported": "له دې اپ څخه په هغه مخزن کې ډېرول نشي کېدای. بل کاري ځای غوره کړئ یا پرته له ډېرولو پیل وکړئ.",
+      "stackUnavailableToStart": "د ډېرولو لپاره بل کاري ځای غوره کړئ، یا ډېر شوی کاري ځای لرې کړئ.",
+      "stackReadyNote": "نوې څانګې له {{branch}} څخه پیلېږي.",
+      "stackPickerTitle": "د ډېرولو لپاره یو کاري ځای غوره کړئ",
+      "stackCandidatesEmptyTitle": "وروستي کاري ځایونه نشته",
+      "stackCandidatesEmptyDescription": "لومړی یوه کلاوډ ناسته بشپړه کړئ، بیا نوې ناسته د هغې پر څانګه ډېره کړئ.",
+      "stackCandidatesErrorTitle": "وروستي کاري ځایونه بار نه شول",
+      "stackCandidatesErrorDescription": "د بیا هڅه کولو لپاره لیست بیا بار کړئ."
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",

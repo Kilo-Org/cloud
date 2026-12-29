@@ -136,6 +136,8 @@ export function NewSessionConfigureForm({
   runOnInlineNote,
   isCloneEntry = false,
   autoFocusPrompt = true,
+  stackedWorkspaceSection,
+  stackedWorkspaceLock = null,
   groups,
   isRetrying,
   repositoryRegionSettled,
@@ -364,6 +366,8 @@ export function NewSessionConfigureForm({
 
       {runOnNote ? <Text className="text-sm text-muted-foreground">{runOnNote}</Text> : null}
 
+      {!isRemote ? stackedWorkspaceSection : null}
+
       {!isRemote ? (
         <NewSessionRepositorySection
           disabled={isCreating}
@@ -379,6 +383,7 @@ export function NewSessionConfigureForm({
           value={selectedRepo}
           organizationId={organizationId}
           isCloneEntry={isCloneEntry}
+          stackedWorkspaceLock={stackedWorkspaceLock}
         />
       ) : null}
 

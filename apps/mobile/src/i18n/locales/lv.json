@@ -2443,7 +2443,22 @@
       "manualOverrides": "Manuāla ignorēšana",
       "openSettingsToReview": "Lai pārskatītu, atveriet iestatījumus",
       "profileSelection": "Profila izvēle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Slāņot uz darbvietas",
+      "stackTriggerAccessibility": "Slāņot uz darbvietas: {{label}}",
+      "stackPlaceholder": "Izvēlies nesen izmantotu darbvietu",
+      "stackRemove": "Noņemt slāņoto darbvietu",
+      "stackLoading": "Ielādē slāņoto darbvietu…",
+      "stackLoadingToStart": "Ielādē slāņoto darbvietu, lai sāktu.",
+      "stackUnavailable": "Uz šo darbvietu vairs nevar slāņot. Izvēlies citu darbvietu vai sāc bez slāņošanas.",
+      "stackUnsupported": "Uz šo repozitoriju nevar slāņot no šīs lietotnes. Izvēlies citu darbvietu vai sāc bez slāņošanas.",
+      "stackUnavailableToStart": "Izvēlies citu darbvietu, uz kuras slāņot, vai noņem slāņoto darbvietu.",
+      "stackReadyNote": "Jaunas atzaras sākas no {{branch}}.",
+      "stackPickerTitle": "Izvēlies darbvietu, uz kuras slāņot",
+      "stackCandidatesEmptyTitle": "Nav nesen izmantotu darbvietu",
+      "stackCandidatesEmptyDescription": "Vispirms pabeidz mākoņa sesiju, pēc tam slāņo jaunu sesiju uz tās atzaras.",
+      "stackCandidatesErrorTitle": "Neizdevās ielādēt nesen izmantotās darbvietas",
+      "stackCandidatesErrorDescription": "Pārlādē sarakstu, lai mēģinātu vēlreiz."
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",

@@ -15,7 +15,17 @@ import {
   isStoredRepoSelectionGone,
   resetSelectedBranchOverrides,
 } from '@/components/agents/new-session-repository-state';
-import { findRepositoryBySelectionKey } from '@/lib/repo-key';
+import { StackedWorkspacePicker } from '@/components/agents/stacked-workspace-picker';
+import {
+  parseStackedWorktreeId,
+  resolveStackedWorkspacePreflight,
+  type StackedWorkspaceCandidate,
+} from '@/components/agents/stacked-workspace-state';
+import {
+  useRecentStackedWorkspaces,
+  useStackedWorkspaceSource,
+} from '@/components/agents/use-stacked-workspace-source';
+import { findRepositoryBySelectionKey, toRepositorySelectionKey } from '@/lib/repo-key';
 import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
 import {
@@ -180,7 +190,11 @@ export function NewSessionScreenBody() {
     forkSourceIsCloudAgent?: string;
     preselectRunOn?: string;
   }>();
-  const { organizationId, isCloneEntry } = useNewSessionOrganization();
+  const {
+    organizationId,
+    isCloneEntry,
+    isResolved: isOrganizationResolved,
+  } = useNewSessionOrganization();
   const shareId = parseParam(searchParams.shareId) ?? undefined;
   const cloneFromKiloSessionId = readCloneFromKiloSessionId(searchParams);
   const cloneSourceTitle = readCloneSourceTitle(searchParams);
@@ -537,13 +551,111 @@ export function NewSessionScreenBody() {
     return findRepositoryBySelectionKey(repositories, selectedRepo) ?? null;
   }, [repositories, selectedRepo]);
 
+  // Personal cloud sessions can opt into stacking on a recent workspace. The
+  // picker resolves the parent branch and repository through a preflight read;
+  // organization sessions never call the organization stacked-source route.
+  const [stackedWorkspaceTarget, setStackedWorkspaceTarget] =
+    useState<StackedWorkspaceCandidate | null>(null);
+  const stackedWorkspaceEnabled =
+    isOrganizationResolved && organizationId === undefined && !isCloneEntry;
+  const activeStackedTarget = stackedWorkspaceEnabled ? stackedWorkspaceTarget : null;
+  useEffect(() => {
+    if (!stackedWorkspaceEnabled) {
+      setStackedWorkspaceTarget(null);
+    }
+  }, [stackedWorkspaceEnabled]);
+  const {
+    candidates: recentStackedWorkspaces,
+    isLoading: isLoadingStackedWorkspaces,
+    isError: isStackedWorkspacesError,
+    refetch: refetchStackedWorkspaces,
+  } = useRecentStackedWorkspaces({ enabled: stackedWorkspaceEnabled });
+  const parsedStackedWorktreeId = activeStackedTarget
+    ? parseStackedWorktreeId(activeStackedTarget.worktreeId)
+    : null;
+  const stackedSourceQuery = useStackedWorkspaceSource({
+    worktreeId: parsedStackedWorktreeId,
+    enabled: stackedWorkspaceEnabled && parsedStackedWorktreeId !== null,
+  });
+  const stackedPreflight = resolveStackedWorkspacePreflight({
+    target: activeStackedTarget,
+    parsedWorktreeId: parsedStackedWorktreeId,
+    source: stackedSourceQuery.source,
+    isLoading:
+      stackedWorkspaceEnabled &&
+      parsedStackedWorktreeId !== null &&
+      stackedSourceQuery.isPending &&
+      !stackedSourceQuery.isError,
+    isError:
+      stackedWorkspaceEnabled && parsedStackedWorktreeId !== null && stackedSourceQuery.isError,
+    ipAllowListMessage: stackedSourceQuery.ipAllowListMessage,
+    refusalMessage: stackedSourceQuery.refusalMessage,
+    messages: {
+      unavailable: t('agentChat.newSession.stackUnavailable'),
+      unsupported: t('agentChat.newSession.stackUnsupported'),
+    },
+  });
+  const effectiveSelectedRepository = activeStackedTarget
+    ? stackedPreflight.repository
+    : selectedRepository;
+  let effectiveSelectedRepo = selectedRepo;
+  if (activeStackedTarget) {
+    effectiveSelectedRepo = stackedPreflight.repository
+      ? toRepositorySelectionKey(stackedPreflight.repository)
+      : '';
+  }
+  const stackedWorkspacePayload = useMemo(() => {
+    if (
+      activeStackedTarget === null ||
+      parsedStackedWorktreeId === null ||
+      stackedPreflight.status !== 'ready' ||
+      stackedPreflight.baseBranch === null
+    ) {
+      return undefined;
+    }
+    return { worktreeId: parsedStackedWorktreeId, baseBranch: stackedPreflight.baseBranch };
+  }, [
+    activeStackedTarget,
+    parsedStackedWorktreeId,
+    stackedPreflight.status,
+    stackedPreflight.baseBranch,
+  ]);
+  const stackedBlocksCloudStart =
+    activeStackedTarget !== null && isCloudTarget && stackedPreflight.status !== 'ready';
+  const stackedWorkspaceLock = activeStackedTarget
+    ? {
+        repositoryKey: stackedPreflight.repository
+          ? toRepositorySelectionKey(stackedPreflight.repository)
+          : null,
+        branch: stackedPreflight.status === 'ready' ? stackedPreflight.baseBranch : null,
+      }
+    : null;
+  const stackedWorkspaceSection = stackedWorkspaceEnabled ? (
+    <StackedWorkspacePicker
+      candidates={recentStackedWorkspaces}
+      isLoadingCandidates={isLoadingStackedWorkspaces}
+      isCandidatesError={isStackedWorkspacesError}
+      onRetryCandidates={() => {
+        void refetchStackedWorkspaces();
+      }}
+      preflight={stackedPreflight}
+      onSelect={candidate => {
+        setStackedWorkspaceTarget(candidate);
+      }}
+      onRemove={() => {
+        setStackedWorkspaceTarget(null);
+      }}
+      disabled={isCreating || isSubmitting}
+    />
+  ) : undefined;
+
   // The cloud environment of this repository: the environments that contain
   // it, the remembered pick among several, and each one's snapshot build. A
   // clone entry picks none (the web's Continue route picks none either), and a
   // remote target never creates a cloud session, so neither blocks on one.
   const sessionEnvironment = useSessionEnvironment({
     organizationId,
-    repository: isCloneEntry ? null : selectedRepository,
+    repository: isCloneEntry ? null : effectiveSelectedRepository,
   });
   const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
   const environmentSelection = sessionEnvironment.selection;
@@ -581,6 +693,9 @@ export function NewSessionScreenBody() {
   // must still reopen the form on the target the person had just picked.
   const handleRepoChange = useCallback(
     (next: string) => {
+      if (activeStackedTarget !== null) {
+        return;
+      }
       setSelectedRepo(next);
       if (!userId || isCloneEntry) {
         return;
@@ -588,7 +703,7 @@ export function NewSessionScreenBody() {
       saveDraft(userId, repositoryDraftKey, next);
       void flushDraft(userId, repositoryDraftKey);
     },
-    [isCloneEntry, repositoryDraftKey, setSelectedRepo, userId]
+    [activeStackedTarget, isCloneEntry, repositoryDraftKey, setSelectedRepo, userId]
   );
 
   // A selection its provider's complete list does not contain belongs to a
@@ -842,7 +957,7 @@ export function NewSessionScreenBody() {
     organizationId,
     onCreated: handleCreated,
     onCreateError: handleCloudCreateError,
-    selectedRepository,
+    selectedRepository: effectiveSelectedRepository,
     setIsCreating,
     variant: displayVariant,
     autoCommit,
@@ -855,6 +970,7 @@ export function NewSessionScreenBody() {
     setupCommands,
     todoId,
     todoTitle,
+    stackedWorkspace: stackedWorkspacePayload,
   });
 
   // Seed the route-owned prompt state from the restored draft once the load
@@ -1244,8 +1360,8 @@ export function NewSessionScreenBody() {
       isRemoteTargetSelected,
       isSubmitting,
       model: displayModel,
-      selectedRepo,
-      selectedRepositoryResolved: selectedRepository !== null,
+      selectedRepo: effectiveSelectedRepo,
+      selectedRepositoryResolved: effectiveSelectedRepository !== null,
       profileGate,
     });
   }
@@ -1253,7 +1369,8 @@ export function NewSessionScreenBody() {
   // A lapsed organization plan blocks Start exactly like a missing
   // precondition does: the explanation is already on screen, so the button
   // must not keep the primary fill over it.
-  const isStartDisabled = resolveStartDisabled() || planRefusal !== null || environmentBlocked;
+  const isStartDisabled =
+    resolveStartDisabled() || planRefusal !== null || environmentBlocked || stackedBlocksCloudStart;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
@@ -1292,9 +1409,9 @@ export function NewSessionScreenBody() {
           hasConnectableProvider,
           isLoadingRepositories,
           isRemoteTargetSelected,
-          selectedRepo,
+          selectedRepo: effectiveSelectedRepo,
           hasAttachments: attachments.attachments.length > 0,
-          selectedRepositoryResolved: selectedRepository !== null,
+          selectedRepositoryResolved: effectiveSelectedRepository !== null,
           gate: {
             attachmentsHasFailed: attachments.hasFailedAttachments,
             attachmentsIsUploading: attachments.isUploading,
@@ -1321,7 +1438,12 @@ export function NewSessionScreenBody() {
   // `connect-provider` is not mapped here: the repository section's connect card
   // already names that step and carries its own button, so the footer leaves
   // the reason empty instead of repeating the prompt.
-  if (environmentBlocked) {
+  if (stackedBlocksCloudStart) {
+    startBlockedReason =
+      stackedPreflight.status === 'loading'
+        ? t('agentChat.newSession.stackLoadingToStart')
+        : t('agentChat.newSession.stackUnavailableToStart');
+  } else if (environmentBlocked) {
     // The environment picker is part of the form, so an unchosen repository
     // environment blocks the start the same way the web's picker does. Its own
     // row states it too; the footer names the action the person must take.
@@ -1447,6 +1569,9 @@ export function NewSessionScreenBody() {
       });
       return;
     }
+    if (stackedBlocksCloudStart) {
+      return;
+    }
     // A fresh attempt replaces the previous failure with either the new
     // session or the new inline error.
     setCloudCreateError(null);
@@ -1468,6 +1593,7 @@ export function NewSessionScreenBody() {
     remoteSpawn,
     createSessionFromDraft,
     submitWithVoiceSettled,
+    stackedBlocksCloudStart,
   ]);
 
   return (
@@ -1546,6 +1672,8 @@ export function NewSessionScreenBody() {
         runOnInlineNote={runOnInlineNote}
         isCloneEntry={isCloneEntry}
         autoFocusPrompt={autoFocusPrompt}
+        stackedWorkspaceSection={stackedWorkspaceSection}
+        stackedWorkspaceLock={stackedWorkspaceLock}
         groups={groups}
         isRetrying={isRetrying}
         repositoryRegionSettled={repositoryRegionSettled}

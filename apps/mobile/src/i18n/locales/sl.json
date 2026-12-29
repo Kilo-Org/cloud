@@ -2492,7 +2492,22 @@
       "manualOverrides": "Ročne preglasitve",
       "openSettingsToReview": "Odprite nastavitve za pregled",
       "profileSelection": "Izbira profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Poveži z delovnim prostorom",
+      "stackTriggerAccessibility": "Poveži z delovnim prostorom: {{label}}",
+      "stackPlaceholder": "Izberi nedavni delovni prostor",
+      "stackRemove": "Odstrani povezani delovni prostor",
+      "stackLoading": "Nalaganje povezanega delovnega prostora…",
+      "stackLoadingToStart": "Nalaganje povezanega delovnega prostora za začetek.",
+      "stackUnavailable": "S tem delovnim prostorom se ni več mogoče povezati. Izberi drug delovni prostor ali začni brez povezovanja.",
+      "stackUnsupported": "S tem repozitorijem se v tej aplikaciji ni mogoče povezati. Izberi drug delovni prostor ali začni brez povezovanja.",
+      "stackUnavailableToStart": "Izberi drug delovni prostor za povezavo ali odstrani povezani delovni prostor.",
+      "stackReadyNote": "Nove veje izhajajo iz {{branch}}.",
+      "stackPickerTitle": "Izberi delovni prostor za povezavo",
+      "stackCandidatesEmptyTitle": "Ni nedavnih delovnih prostorov",
+      "stackCandidatesEmptyDescription": "Najprej dokončaj sejo v oblaku, nato pa poveži novo sejo z njeno vejo.",
+      "stackCandidatesErrorTitle": "Nedavnih delovnih prostorov ni bilo mogoče naložiti",
+      "stackCandidatesErrorDescription": "Ponovno naloži seznam, da poskusiš znova."
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",

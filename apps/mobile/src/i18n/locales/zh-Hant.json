@@ -1811,7 +1811,22 @@
       "manualOverrides": "手動超控",
       "openSettingsToReview": "打開設定進行查看",
       "profileSelection": "型材選擇",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "stackOnLabel": "堆疊於工作區",
+      "stackTriggerAccessibility": "堆疊於工作區：{{label}}",
+      "stackPlaceholder": "選擇最近的工作區",
+      "stackRemove": "移除堆疊的工作區",
+      "stackLoading": "正在載入堆疊的工作區…",
+      "stackLoadingToStart": "正在載入堆疊的工作區以開始。",
+      "stackUnavailable": "該工作區已無法作為堆疊基礎。請選擇其他工作區，或不使用堆疊直接開始。",
+      "stackUnsupported": "此應用程式無法在該儲存庫上進行堆疊。請選擇其他工作區，或不使用堆疊直接開始。",
+      "stackUnavailableToStart": "請選擇其他要堆疊的工作區，或移除堆疊的工作區。",
+      "stackReadyNote": "新分支會從 {{branch}} 開始。",
+      "stackPickerTitle": "選擇要堆疊的工作區",
+      "stackCandidatesEmptyTitle": "沒有最近的工作區",
+      "stackCandidatesEmptyDescription": "請先完成一個雲端工作階段，然後在其分支上堆疊新工作階段。",
+      "stackCandidatesErrorTitle": "無法載入最近的工作區",
+      "stackCandidatesErrorDescription": "請重新載入清單再試一次。"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",

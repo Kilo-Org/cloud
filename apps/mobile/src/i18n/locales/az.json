@@ -2394,7 +2394,22 @@
       "manualOverrides": "Əl ilə əvəzləmələr",
       "openSettingsToReview": "Nəzərdən keçirmək üçün Parametrləri açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "İş sahəsinin üzərinə qur",
+      "stackTriggerAccessibility": "İş sahəsinin üzərinə qur: {{label}}",
+      "stackPlaceholder": "Son iş sahəsini seç",
+      "stackRemove": "Üzərinə qurulmuş iş sahəsini çıxar",
+      "stackLoading": "Üzərinə qurulmuş iş sahəsi yüklənir…",
+      "stackLoadingToStart": "Başlamaq üçün üzərinə qurulmuş iş sahəsi yüklənir.",
+      "stackUnavailable": "Həmin iş sahəsinin üzərinə artıq qurmaq mümkün deyil. Başqa iş sahəsi seç və ya üzərinə qurmadan başla.",
+      "stackUnsupported": "Bu tətbiqdən həmin repozitoriyanın üzərinə qurmaq mümkün deyil. Başqa iş sahəsi seç və ya üzərinə qurmadan başla.",
+      "stackUnavailableToStart": "Üzərinə qurmaq üçün başqa iş sahəsi seç və ya üzərinə qurulmuş iş sahəsini çıxar.",
+      "stackReadyNote": "Yeni budaqlar {{branch}} budağından başlayır.",
+      "stackPickerTitle": "Üzərinə qurmaq üçün iş sahəsi seç",
+      "stackCandidatesEmptyTitle": "Son iş sahələri yoxdur",
+      "stackCandidatesEmptyDescription": "Əvvəlcə bulud sessiyasını tamamla, sonra onun budağının üzərinə yeni sessiya qur.",
+      "stackCandidatesErrorTitle": "Son iş sahələrini yükləmək mümkün olmadı",
+      "stackCandidatesErrorDescription": "Yenidən cəhd etmək üçün siyahını yenidən yüklə."
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",

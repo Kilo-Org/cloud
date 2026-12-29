@@ -2443,7 +2443,22 @@
       "manualOverrides": "Anul·lació manual",
       "openSettingsToReview": "Obriu Configuració per revisar-lo",
       "profileSelection": "Selecció de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Apila sobre l'espai de treball",
+      "stackTriggerAccessibility": "Apila sobre l'espai de treball: {{label}}",
+      "stackPlaceholder": "Tria un espai de treball recent",
+      "stackRemove": "Elimina l'espai de treball apilat",
+      "stackLoading": "S'està carregant l'espai de treball apilat…",
+      "stackLoadingToStart": "S'està carregant l'espai de treball apilat per començar.",
+      "stackUnavailable": "Ja no es pot apilar sobre aquest espai de treball. Tria un altre espai de treball o comença sense apilar.",
+      "stackUnsupported": "No es pot apilar sobre aquest repositori des d'aquesta aplicació. Tria un altre espai de treball o comença sense apilar.",
+      "stackUnavailableToStart": "Tria un altre espai de treball per apilar-hi, o elimina l'espai de treball apilat.",
+      "stackReadyNote": "Les noves branques parteixen de {{branch}}.",
+      "stackPickerTitle": "Tria un espai de treball per apilar-hi",
+      "stackCandidatesEmptyTitle": "No hi ha espais de treball recents",
+      "stackCandidatesEmptyDescription": "Acaba primer una sessió al núvol i després apila una sessió nova sobre la seva branca.",
+      "stackCandidatesErrorTitle": "No s'han pogut carregar els espais de treball recents",
+      "stackCandidatesErrorDescription": "Torna a carregar la llista per tornar-ho a provar."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Sauye-sauyen da aka yi da hannu",
       "openSettingsToReview": "Bude Saituna don dubawa",
       "profileSelection": "Zaɓin bayanin martaba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Haɗa a kan wurin aiki",
+      "stackTriggerAccessibility": "Haɗa a kan wurin aiki: {{label}}",
+      "stackPlaceholder": "Zaɓi wurin aiki na kwanan nan",
+      "stackRemove": "Cire wurin aikin da aka haɗa",
+      "stackLoading": "Ana loda wurin aikin da aka haɗa…",
+      "stackLoadingToStart": "Ana loda wurin aikin da aka haɗa don farawa.",
+      "stackUnavailable": "Ba za a iya haɗawa da wannan wurin aiki ba kuma. Zaɓi wani wurin aiki ko fara ba tare da haɗawa ba.",
+      "stackUnsupported": "Ba a iya haɗawa da wannan ma'ajiyar lambar daga wannan aikace-aikacen ba. Zaɓi wani wurin aiki ko fara ba tare da haɗawa ba.",
+      "stackUnavailableToStart": "Zaɓi wani wurin aiki don haɗawa, ko cire wurin aikin da aka haɗa.",
+      "stackReadyNote": "Sabbin rassa suna farawa daga {{branch}}.",
+      "stackPickerTitle": "Zaɓi wurin aiki don haɗawa",
+      "stackCandidatesEmptyTitle": "Babu wuraren aiki na kwanan nan",
+      "stackCandidatesEmptyDescription": "Kammala zaman girgije da farko, sannan haɗa sabon zama a kan reshensa.",
+      "stackCandidatesErrorTitle": "An kasa loda wuraren aiki na kwanan nan",
+      "stackCandidatesErrorDescription": "Sake loda jerin don sake gwadawa."
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

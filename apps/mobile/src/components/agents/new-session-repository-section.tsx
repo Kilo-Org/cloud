@@ -21,13 +21,26 @@ import {
   RepositoryUnavailableCard,
 } from '@/components/agents/repository-card-actions';
 import { connectCardOffer, PROVIDER_COPY } from '@/components/agents/repository-provider-copy';
+import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/tap-target';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
+import { NESTED_SECTION_GAP_CLASS } from '@/lib/layout';
 import { findRepositoryBySelectionKey, parseRepositorySelectionKey } from '@/lib/repo-key';
+import { cn } from '@/lib/utils';
 import {
   type NewSessionRepository,
   type RepositoryGroup,
   type RepositoryPlatform,
 } from './new-session-repository-state';
+
+/**
+ * The resolved stacked source's locks on the repository and branch controls.
+ * `null` on either field means the preflight has not resolved it yet; the
+ * controls stay locked even while it resolves.
+ */
+export type StackedWorkspaceLock = {
+  repositoryKey: string | null;
+  branch: string | null;
+};
 
 type NewSessionRepositorySectionProps = {
   disabled: boolean;
@@ -58,6 +71,12 @@ type NewSessionRepositorySectionProps = {
    * would show a choice the submit silently drops, so it is not rendered.
    */
   isCloneEntry: boolean;
+  /**
+   * When this session stacks on an existing workspace, the repository and
+   * branch selectors stay locked to the resolved source. Omitted for an
+   * unstacked or non-personal session.
+   */
+  stackedWorkspaceLock?: StackedWorkspaceLock | null;
   /**
    * Whether the repository region's final height is known. The provider cards
    * wait for it; the picker above them is a fixed-height control and always
@@ -127,6 +146,7 @@ export function NewSessionRepositorySection({
   organizationId,
   isCloneEntry,
   settled,
+  stackedWorkspaceLock = null,
 }: Readonly<NewSessionRepositorySectionProps>) {
   const { t } = useTranslation();
   const { collapsedCtas } = useCollapsedConnectCtas();
@@ -138,17 +158,47 @@ export function NewSessionRepositorySection({
   const hasRepos = repositories.length > 0;
   const anyLoading = groups.some(group => group.status === 'loading');
 
+  const stackedTargetActive = stackedWorkspaceLock !== null;
+  const lockedRepositoryKey = stackedWorkspaceLock?.repositoryKey ?? null;
+  const lockedBranch = stackedWorkspaceLock?.branch ?? null;
+  const repositoryValue = lockedRepositoryKey ?? (stackedTargetActive ? '' : value);
+
   // The picker reports `platform:fullName`; resolve it to the row so the branch
   // selector queries (and keys) the full repository identity. The prefill seeds
   // the same platform-qualified key, so no bare-fullName fallback is needed —
   // one would bind a same-named row on another provider.
   const selectedRepository = resolveSelectedRepository({
-    value,
+    value: repositoryValue,
     repositories,
     groups,
     settled,
     organizationId,
   });
+
+  let branchSection: ReactElement | null = null;
+  if (!isCloneEntry && stackedTargetActive && lockedBranch !== null) {
+    branchSection = (
+      <View className={cn(NESTED_SECTION_GAP_CLASS, 'gap-2')}>
+        <FormFieldLabel label={t('common.branch')} />
+        <View className={FIELD_TRIGGER_FRAME_CLASS}>
+          <View className={FIELD_TRIGGER_BODY_CLASS}>
+            <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
+              {lockedBranch}
+            </Text>
+          </View>
+        </View>
+      </View>
+    );
+  } else if (!isCloneEntry && !stackedTargetActive) {
+    branchSection = (
+      <RepositoryBranchSelector
+        repository={selectedRepository}
+        organizationId={organizationId}
+        disabled={disabled}
+        visible={settled}
+      />
+    );
+  }
 
   return (
     <View className="gap-2">
@@ -165,23 +215,16 @@ export function NewSessionRepositorySection({
         renders its repository trigger unconditionally too.
       */}
       <RepoSelector
-        value={value}
+        value={repositoryValue}
         repositories={repositories}
         recents={recents}
         isLoading={!hasRepos && anyLoading}
         organizationId={organizationId ?? null}
         onChange={onChange}
-        disabled={disabled}
+        disabled={disabled || stackedTargetActive}
       />
 
-      {!isCloneEntry ? (
-        <RepositoryBranchSelector
-          repository={selectedRepository}
-          organizationId={organizationId}
-          disabled={disabled}
-          visible={settled}
-        />
-      ) : null}
+      {branchSection}
 
       {settled
         ? groups.map(group => (

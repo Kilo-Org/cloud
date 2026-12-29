@@ -2394,7 +2394,22 @@
       "manualOverrides": "Handmatige oorheersing",
       "openSettingsToReview": "Maak Instellings oop om na te gaan",
       "profileSelection": "Profielkeuse",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stapel op werkruimte",
+      "stackTriggerAccessibility": "Stapel op werkruimte: {{label}}",
+      "stackPlaceholder": "Kies 'n onlangse werkruimte",
+      "stackRemove": "Verwyder gestapelde werkruimte",
+      "stackLoading": "Besig om die gestapelde werkruimte te laai…",
+      "stackLoadingToStart": "Besig om die gestapelde werkruimte te laai om te begin.",
+      "stackUnavailable": "Daardie werkruimte kan nie meer gestapel word nie. Kies 'n ander werkruimte of begin sonder om te stapel.",
+      "stackUnsupported": "Daardie bewaarplek kan nie vanuit hierdie toep gestapel word nie. Kies 'n ander werkruimte of begin sonder om te stapel.",
+      "stackUnavailableToStart": "Kies 'n ander werkruimte om op te stapel, of verwyder die gestapelde werkruimte.",
+      "stackReadyNote": "Nuwe takke begin vanaf {{branch}}.",
+      "stackPickerTitle": "Kies 'n werkruimte om op te stapel",
+      "stackCandidatesEmptyTitle": "Geen onlangse werkruimtes nie",
+      "stackCandidatesEmptyDescription": "Voltooi eers 'n wolksessie en stapel dan 'n nuwe sessie op sy tak.",
+      "stackCandidatesErrorTitle": "Kon nie onlangse werkruimtes laai nie",
+      "stackCandidatesErrorDescription": "Laai die lys weer om weer te probeer."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

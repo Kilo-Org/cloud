@@ -2394,7 +2394,22 @@
       "manualOverrides": "سەرپێچیکردنی دەستی",
       "openSettingsToReview": "ڕێکخستنەکان بکەرەوە بۆ پێداچوونەوە",
       "profileSelection": "هەڵبژاردنی پڕۆفایلی",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "لەسەر شوێنی کار ستاک بکە",
+      "stackTriggerAccessibility": "لەسەر شوێنی کار ستاک بکە: {{label}}",
+      "stackPlaceholder": "شوێنێکی کاری نوێ هەڵبژێرە",
+      "stackRemove": "لابردنی شوێنی کاری ستاککراو",
+      "stackLoading": "شوێنی کاری ستاککراو بار دەکرێت…",
+      "stackLoadingToStart": "شوێنی کاری ستاککراو بار دەکرێت بۆ دەستپێکردن.",
+      "stackUnavailable": "چیتر ناتوانرێت لەسەر ئەو شوێنی کارە ستاک بکرێت. شوێنێکی کاری تر هەڵبژێرە یان بەبێ ستاککردن دەست پێبکە.",
+      "stackUnsupported": "ئەم ڕیپۆزیتۆرییە ناتوانرێت لەم ئەپەوە لەسەری ستاک بکرێت. شوێنێکی کاری تر هەڵبژێرە یان بەبێ ستاککردن دەست پێبکە.",
+      "stackUnavailableToStart": "شوێنێکی کاری تر هەڵبژێرە بۆ ستاککردن لەسەری، یان شوێنی کاری ستاککراو لاببە.",
+      "stackReadyNote": "لقە نوێیەکان لە {{branch}} دەست پێدەکەن.",
+      "stackPickerTitle": "شوێنێکی کار هەڵبژێرە بۆ ستاککردن لەسەری",
+      "stackCandidatesEmptyTitle": "هیچ شوێنێکی کاری نوێ نییە",
+      "stackCandidatesEmptyDescription": "سەرەتا سێشنێکی Cloud تەواو بکە، پاشان سێشنێکی نوێ لەسەر لقەکەی ستاک بکە.",
+      "stackCandidatesErrorTitle": "نەتوانرا شوێنە کارییە نوێیەکان بار بکرێن",
+      "stackCandidatesErrorDescription": "لیستەکە دووبارە بار بکەرەوە بۆ ئەوەی دووبارە هەوڵ بدەیتەوە."
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",

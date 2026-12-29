@@ -2394,7 +2394,22 @@
       "manualOverrides": "ਮੈਨੁਅਲ ਓਵਰਰਾਈਡ",
       "openSettingsToReview": "ਸਮੀਖਿਆ ਕਰਨ ਲਈ ਸੈਟਿੰਗਾਂ ਖੋਲ੍ਹੋ",
       "profileSelection": "ਪ੍ਰੋਫਾਈਲ ਦੀ ਚੋਣ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ਵਰਕਸਪੇਸ 'ਤੇ ਸਟੈਕ ਕਰੋ",
+      "stackTriggerAccessibility": "ਵਰਕਸਪੇਸ 'ਤੇ ਸਟੈਕ ਕਰੋ: {{label}}",
+      "stackPlaceholder": "ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਚੁਣੋ",
+      "stackRemove": "ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਹਟਾਓ",
+      "stackLoading": "ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ…",
+      "stackLoadingToStart": "ਸ਼ੁਰੂ ਕਰਨ ਲਈ ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਲੋਡ ਕੀਤਾ ਜਾ ਰਿਹਾ ਹੈ।",
+      "stackUnavailable": "ਉਸ ਵਰਕਸਪੇਸ 'ਤੇ ਹੁਣ ਸਟੈਕ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਦਾ। ਕੋਈ ਹੋਰ ਵਰਕਸਪੇਸ ਚੁਣੋ ਜਾਂ ਸਟੈਕ ਕੀਤੇ ਬਿਨਾਂ ਸ਼ੁਰੂ ਕਰੋ।",
+      "stackUnsupported": "ਇਸ ਐਪ ਤੋਂ ਉਸ ਰਿਪੋਜ਼ਟਰੀ 'ਤੇ ਸਟੈਕ ਨਹੀਂ ਕੀਤਾ ਜਾ ਸਕਦਾ। ਕੋਈ ਹੋਰ ਵਰਕਸਪੇਸ ਚੁਣੋ ਜਾਂ ਸਟੈਕ ਕੀਤੇ ਬਿਨਾਂ ਸ਼ੁਰੂ ਕਰੋ।",
+      "stackUnavailableToStart": "ਸਟੈਕ ਕਰਨ ਲਈ ਕੋਈ ਹੋਰ ਵਰਕਸਪੇਸ ਚੁਣੋ, ਜਾਂ ਸਟੈਕ ਕੀਤਾ ਵਰਕਸਪੇਸ ਹਟਾਓ।",
+      "stackReadyNote": "ਨਵੀਆਂ ਬ੍ਰਾਂਚਾਂ {{branch}} ਤੋਂ ਸ਼ੁਰੂ ਹੁੰਦੀਆਂ ਹਨ।",
+      "stackPickerTitle": "ਸਟੈਕ ਕਰਨ ਲਈ ਵਰਕਸਪੇਸ ਚੁਣੋ",
+      "stackCandidatesEmptyTitle": "ਕੋਈ ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਨਹੀਂ",
+      "stackCandidatesEmptyDescription": "ਪਹਿਲਾਂ ਇੱਕ Cloud ਸੈਸ਼ਨ ਪੂਰਾ ਕਰੋ, ਫਿਰ ਉਸ ਦੀ ਬ੍ਰਾਂਚ 'ਤੇ ਨਵਾਂ ਸੈਸ਼ਨ ਸਟੈਕ ਕਰੋ।",
+      "stackCandidatesErrorTitle": "ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਲੋਡ ਨਹੀਂ ਕੀਤੇ ਜਾ ਸਕੇ",
+      "stackCandidatesErrorDescription": "ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਨ ਲਈ ਸੂਚੀ ਮੁੜ ਲੋਡ ਕਰੋ।"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",

@@ -2492,7 +2492,22 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Sluoksniuoti ant darbo srities",
+      "stackTriggerAccessibility": "Sluoksniuoti ant darbo srities: {{label}}",
+      "stackPlaceholder": "Pasirinkite naujausią darbo sritį",
+      "stackRemove": "Pašalinti sluoksniuotą darbo sritį",
+      "stackLoading": "Įkeliama sluoksniuota darbo sritis…",
+      "stackLoadingToStart": "Įkeliama sluoksniuota darbo sritis, kad būtų galima pradėti.",
+      "stackUnavailable": "Ant šios darbo srities nebegalima sluoksniuoti. Pasirinkite kitą darbo sritį arba pradėkite be sluoksniavimo.",
+      "stackUnsupported": "Šioje programoje negalima sluoksniuoti ant tos saugyklos. Pasirinkite kitą darbo sritį arba pradėkite be sluoksniavimo.",
+      "stackUnavailableToStart": "Pasirinkite kitą darbo sritį, ant kurios sluoksniuoti, arba pašalinkite sluoksniuotą darbo sritį.",
+      "stackReadyNote": "Naujos šakos prasideda nuo {{branch}}.",
+      "stackPickerTitle": "Pasirinkite darbo sritį, ant kurios sluoksniuoti",
+      "stackCandidatesEmptyTitle": "Naujausių darbo sričių nėra",
+      "stackCandidatesEmptyDescription": "Pirmiausia užbaikite debesijos sesiją, tada sluoksniuokite naują sesiją ant jos šakos.",
+      "stackCandidatesErrorTitle": "Nepavyko įkelti naujausių darbo sričių",
+      "stackCandidatesErrorDescription": "Įkelkite sąrašą iš naujo, kad bandytumėte dar kartą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

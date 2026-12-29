@@ -2350,7 +2350,22 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Tetapan untuk menyemak",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Tindan pada ruang kerja",
+      "stackTriggerAccessibility": "Tindan pada ruang kerja: {{label}}",
+      "stackPlaceholder": "Pilih ruang kerja terkini",
+      "stackRemove": "Buang ruang kerja yang ditindan",
+      "stackLoading": "Memuatkan ruang kerja yang ditindan…",
+      "stackLoadingToStart": "Memuatkan ruang kerja yang ditindan untuk bermula.",
+      "stackUnavailable": "Ruang kerja itu tidak lagi boleh ditindan. Pilih ruang kerja lain atau mulakan tanpa tindanan.",
+      "stackUnsupported": "Repositori itu tidak boleh ditindan daripada aplikasi ini. Pilih ruang kerja lain atau mulakan tanpa tindanan.",
+      "stackUnavailableToStart": "Pilih ruang kerja lain untuk ditindan, atau buang ruang kerja yang ditindan.",
+      "stackReadyNote": "Cawangan baharu bermula daripada {{branch}}.",
+      "stackPickerTitle": "Pilih ruang kerja untuk ditindan",
+      "stackCandidatesEmptyTitle": "Tiada ruang kerja terkini",
+      "stackCandidatesEmptyDescription": "Selesaikan sesi awan dahulu, kemudian tindan sesi baharu pada cawangannya.",
+      "stackCandidatesErrorTitle": "Tidak dapat memuatkan ruang kerja terkini",
+      "stackCandidatesErrorDescription": "Muat semula senarai untuk mencuba lagi."
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Eskuzko baliogabetzeak",
       "openSettingsToReview": "Ireki Ezarpenak berrikusteko",
       "profileSelection": "Profila hautatzea",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Gainjarri lan-eremuan",
+      "stackTriggerAccessibility": "Gainjarri lan-eremuan: {{label}}",
+      "stackPlaceholder": "Aukeratu azken lan-eremu bat",
+      "stackRemove": "Kendu gainjarritako lan-eremua",
+      "stackLoading": "Gainjarritako lan-eremua kargatzen…",
+      "stackLoadingToStart": "Gainjarritako lan-eremua kargatzen hasteko.",
+      "stackUnavailable": "Ezin da jada gainjarri lan-eremu horretan. Aukeratu beste lan-eremu bat edo hasi gainjarri gabe.",
+      "stackUnsupported": "Aplikazio honetatik ezin da gainjarri biltegi horretan. Aukeratu beste lan-eremu bat edo hasi gainjarri gabe.",
+      "stackUnavailableToStart": "Aukeratu beste lan-eremu bat gainjartzeko, edo kendu gainjarritako lan-eremua.",
+      "stackReadyNote": "Adar berriak {{branch}} adarretik abiatzen dira.",
+      "stackPickerTitle": "Aukeratu lan-eremu bat gainjartzeko",
+      "stackCandidatesEmptyTitle": "Ez dago azken lan-eremurik",
+      "stackCandidatesEmptyDescription": "Amaitu hodeiko saio bat lehenengo, gero gainjarri saio berri bat haren adarrean.",
+      "stackCandidatesErrorTitle": "Ezin izan dira azken lan-eremuak kargatu",
+      "stackCandidatesErrorDescription": "Kargatu zerrenda berriro saiatzeko."
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

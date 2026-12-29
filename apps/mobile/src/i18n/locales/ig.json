@@ -2353,7 +2353,22 @@
       "manualOverrides": "Mgbanwe aka",
       "openSettingsToReview": "Mepee Ntọala ka ịlele",
       "profileSelection": "Nhọrọ profaịlụ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stek na ebe ọrụ",
+      "stackTriggerAccessibility": "Stek na ebe ọrụ: {{label}}",
+      "stackPlaceholder": "Họrọ ebe ọrụ na-adịbeghị anya",
+      "stackRemove": "Wepụ ebe ọrụ a stekrị",
+      "stackLoading": "Na-ebudata ebe ọrụ a stekrị…",
+      "stackLoadingToStart": "Na-ebudata ebe ọrụ a stekrị iji bido.",
+      "stackUnavailable": "Enweghịzi ike ịstek na ebe ọrụ ahụ. Họrọ ebe ọrụ ọzọ ma ọ bụ bido na-enweghị stek.",
+      "stackUnsupported": "Enweghị ike ịstek na ebe nchekwa koodu ahụ site na ngwa a. Họrọ ebe ọrụ ọzọ ma ọ bụ bido na-enweghị stek.",
+      "stackUnavailableToStart": "Họrọ ebe ọrụ ọzọ ị ga-astak na ya, ma ọ bụ wepụ ebe ọrụ a stekrị.",
+      "stackReadyNote": "Alaka ọhụrụ na-amalite site na {{branch}}.",
+      "stackPickerTitle": "Họrọ ebe ọrụ ị ga-astak na ya",
+      "stackCandidatesEmptyTitle": "Enweghị ebe ọrụ na-adịbeghị anya",
+      "stackCandidatesEmptyDescription": "Mechie nnọkọ igwe ojii mbụ, wee stek nnọkọ ọhụrụ n'alaka ya.",
+      "stackCandidatesErrorTitle": "Enweghị ike ibudata ebe ọrụ na-adịbeghị anya",
+      "stackCandidatesErrorDescription": "Bugharia ndepụta ahụ iji nwaa ọzọ."
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",

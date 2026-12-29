@@ -2394,7 +2394,22 @@
       "manualOverrides": "म्यानुअल ओभरराइडहरू",
       "openSettingsToReview": "समीक्षा गर्न सेटिङहरू खोल्नुहोस्",
       "profileSelection": "प्रोफाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "वर्कस्पेसमा स्ट्याक गर्नुहोस्",
+      "stackTriggerAccessibility": "वर्कस्पेसमा स्ट्याक गर्नुहोस्: {{label}}",
+      "stackPlaceholder": "हालैको वर्कस्पेस छान्नुहोस्",
+      "stackRemove": "स्ट्याक गरिएको वर्कस्पेस हटाउनुहोस्",
+      "stackLoading": "स्ट्याक गरिएको वर्कस्पेस लोड गरिँदै…",
+      "stackLoadingToStart": "सुरु गर्न स्ट्याक गरिएको वर्कस्पेस लोड गरिँदै छ।",
+      "stackUnavailable": "त्यो वर्कस्पेसमा अब स्ट्याक गर्न सकिँदैन। अर्को वर्कस्पेस छान्नुहोस् वा स्ट्याक नगरी सुरु गर्नुहोस्।",
+      "stackUnsupported": "यो एपबाट त्यो रिपोजिटरीमा स्ट्याक गर्न सकिँदैन। अर्को वर्कस्पेस छान्नुहोस् वा स्ट्याक नगरी सुरु गर्नुहोस्।",
+      "stackUnavailableToStart": "स्ट्याक गर्न अर्को वर्कस्पेस छान्नुहोस्, वा स्ट्याक गरिएको वर्कस्पेस हटाउनुहोस्।",
+      "stackReadyNote": "नयाँ ब्रान्चहरू {{branch}} बाट सुरु हुन्छन्।",
+      "stackPickerTitle": "स्ट्याक गर्न वर्कस्पेस छान्नुहोस्",
+      "stackCandidatesEmptyTitle": "हालैका कुनै वर्कस्पेस छैनन्",
+      "stackCandidatesEmptyDescription": "पहिले क्लाउड सत्र सक्नुहोस्, त्यसपछि त्यसको ब्रान्चमा नयाँ सत्र स्ट्याक गर्नुहोस्।",
+      "stackCandidatesErrorTitle": "हालैका वर्कस्पेसहरू लोड गर्न सकिएन",
+      "stackCandidatesErrorDescription": "फेरि प्रयास गर्न सूची पुनः लोड गर्नुहोस्।"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",

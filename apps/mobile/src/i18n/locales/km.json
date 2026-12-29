@@ -2349,7 +2349,22 @@
       "manualOverrides": "ការជំនួសដោយដៃ",
       "openSettingsToReview": "បើកការកំណត់ដើម្បីពិនិត្យ",
       "profileSelection": "ការជ្រើសរើសកម្រងព័ត៌មាន",
-      "profileLayerAccessibility": "{{label}}៖ {{detail}}"
+      "profileLayerAccessibility": "{{label}}៖ {{detail}}",
+      "stackOnLabel": "ដាក់លើកន្លែងធ្វើការ",
+      "stackTriggerAccessibility": "ដាក់លើកន្លែងធ្វើការ៖ {{label}}",
+      "stackPlaceholder": "ជ្រើសរើសកន្លែងធ្វើការថ្មីៗ",
+      "stackRemove": "លុបកន្លែងធ្វើការដែលបានដាក់លើចេញ",
+      "stackLoading": "កំពុងផ្ទុកកន្លែងធ្វើការដែលបានដាក់លើ…",
+      "stackLoadingToStart": "កំពុងផ្ទុកកន្លែងធ្វើការដែលបានដាក់លើ ដើម្បីចាប់ផ្តើម។",
+      "stackUnavailable": "មិនអាចដាក់លើកន្លែងធ្វើការនោះបានទៀតទេ។ ជ្រើសរើសកន្លែងធ្វើការផ្សេង ឬចាប់ផ្តើមដោយមិនដាក់លើ។",
+      "stackUnsupported": "មិនអាចដាក់លើឃ្លាំងកូដនេះពីកម្មវិធីនេះបានទេ។ ជ្រើសរើសកន្លែងធ្វើការផ្សេង ឬចាប់ផ្តើមដោយមិនដាក់លើ។",
+      "stackUnavailableToStart": "ជ្រើសរើសកន្លែងធ្វើការផ្សេងដើម្បីដាក់លើ ឬលុបកន្លែងធ្វើការដែលបានដាក់លើចេញ។",
+      "stackReadyNote": "សាខាថ្មីចាប់ផ្តើមពី {{branch}}។",
+      "stackPickerTitle": "ជ្រើសរើសកន្លែងធ្វើការដើម្បីដាក់លើ",
+      "stackCandidatesEmptyTitle": "គ្មានកន្លែងធ្វើការថ្មីៗទេ",
+      "stackCandidatesEmptyDescription": "បញ្ចប់វគ្គ Cloud ជាមុនសិន រួចដាក់វគ្គថ្មីលើសាខារបស់វា។",
+      "stackCandidatesErrorTitle": "មិនអាចផ្ទុកកន្លែងធ្វើការថ្មីៗបានទេ",
+      "stackCandidatesErrorDescription": "ផ្ទុកបញ្ជីឡើងវិញ ដើម្បីព្យាយាមម្តងទៀត។"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",

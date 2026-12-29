@@ -2394,7 +2394,22 @@
       "manualOverrides": "Ukukhipha mathupha",
       "openSettingsToReview": "Vula Izilungiselelo ukuze ubuyekeze",
       "profileSelection": "Ukukhetha iphrofayela",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Hlanganisa endaweni yokusebenza",
+      "stackTriggerAccessibility": "Hlanganisa endaweni yokusebenza: {{label}}",
+      "stackPlaceholder": "Khetha indawo yokusebenza yakamuva",
+      "stackRemove": "Susa indawo yokusebenza ehlanganisiwe",
+      "stackLoading": "Kulayishwa indawo yokusebenza ehlanganisiwe…",
+      "stackLoadingToStart": "Kulayishwa indawo yokusebenza ehlanganisiwe ukuze kuqalwe.",
+      "stackUnavailable": "Leyo ndawo yokusebenza ayisakwazi ukuhlanganiswa. Khetha enye indawo yokusebenza noma uqale ngaphandle kokuhlanganisa.",
+      "stackUnsupported": "Leyo repozithri ayikwazi ukuhlanganiswa kule app. Khetha enye indawo yokusebenza noma uqale ngaphandle kokuhlanganisa.",
+      "stackUnavailableToStart": "Khetha enye indawo yokusebenza okufanele uhlanganise kuyo, noma susa indawo yokusebenza ehlanganisiwe.",
+      "stackReadyNote": "Amagatsha amasha aqala ku-{{branch}}.",
+      "stackPickerTitle": "Khetha indawo yokusebenza yokuhlanganisa kuyo",
+      "stackCandidatesEmptyTitle": "Azikho izindawo zokusebenza zakamuva",
+      "stackCandidatesEmptyDescription": "Qala uqede iseshini yefu, bese uhlanganisa iseshini entsha egatsheni layo.",
+      "stackCandidatesErrorTitle": "Asikwazanga ukulayisha izindawo zokusebenza zakamuva",
+      "stackCandidatesErrorDescription": "Layisha kabusha uhlu ukuze uzame futhi."
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",

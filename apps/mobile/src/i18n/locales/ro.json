@@ -2443,7 +2443,22 @@
       "manualOverrides": "Anulări manuale",
       "openSettingsToReview": "Deschide Setări pentru a revizui",
       "profileSelection": "Selectarea profilului",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Suprapune pe spațiul de lucru",
+      "stackTriggerAccessibility": "Suprapune pe spațiul de lucru: {{label}}",
+      "stackPlaceholder": "Alege un spațiu de lucru recent",
+      "stackRemove": "Elimină spațiul de lucru suprapus",
+      "stackLoading": "Se încarcă spațiul de lucru suprapus…",
+      "stackLoadingToStart": "Se încarcă spațiul de lucru suprapus pentru a începe.",
+      "stackUnavailable": "Acel spațiu de lucru nu mai poate fi suprapus. Alege alt spațiu de lucru sau începe fără suprapunere.",
+      "stackUnsupported": "Acest depozit nu poate fi suprapus din această aplicație. Alege alt spațiu de lucru sau începe fără suprapunere.",
+      "stackUnavailableToStart": "Alege alt spațiu de lucru pe care să-l suprapui sau elimină spațiul de lucru suprapus.",
+      "stackReadyNote": "Ramurile noi pornesc de la {{branch}}.",
+      "stackPickerTitle": "Alege un spațiu de lucru pe care să-l suprapui",
+      "stackCandidatesEmptyTitle": "Niciun spațiu de lucru recent",
+      "stackCandidatesEmptyDescription": "Finalizează mai întâi o sesiune cloud, apoi suprapune o sesiune nouă pe ramura sa.",
+      "stackCandidatesErrorTitle": "Nu s-au putut încărca spațiile de lucru recente",
+      "stackCandidatesErrorDescription": "Reîncarcă lista pentru a încerca din nou."
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

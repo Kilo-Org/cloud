@@ -2492,7 +2492,22 @@
       "manualOverrides": "Manuálne prepisy",
       "openSettingsToReview": "Ak chcete skontrolovať, otvorte Nastavenia",
       "profileSelection": "Výber profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Nadviazať na pracovný priestor",
+      "stackTriggerAccessibility": "Nadviazať na pracovný priestor: {{label}}",
+      "stackPlaceholder": "Vyber nedávny pracovný priestor",
+      "stackRemove": "Odstrániť pracovný priestor, na ktorý sa nadväzuje",
+      "stackLoading": "Načítava sa pracovný priestor, na ktorý sa nadväzuje…",
+      "stackLoadingToStart": "Načítava sa pracovný priestor na spustenie.",
+      "stackUnavailable": "Na tento pracovný priestor sa už nedá nadviazať. Vyber iný pracovný priestor alebo začni bez nadviazania.",
+      "stackUnsupported": "Na tento repozitár sa z tejto aplikácie nedá nadviazať. Vyber iný pracovný priestor alebo začni bez nadviazania.",
+      "stackUnavailableToStart": "Vyber iný pracovný priestor, na ktorý chceš nadviazať, alebo odstráň pracovný priestor, na ktorý sa nadväzuje.",
+      "stackReadyNote": "Nové vetvy začínajú od {{branch}}.",
+      "stackPickerTitle": "Vyber pracovný priestor, na ktorý chceš nadviazať",
+      "stackCandidatesEmptyTitle": "Žiadne nedávne pracovné priestory",
+      "stackCandidatesEmptyDescription": "Najprv dokonči cloudovú reláciu a potom nadviaž novú reláciu na jej vetvu.",
+      "stackCandidatesErrorTitle": "Nedávne pracovné priestory sa nepodarilo načítať",
+      "stackCandidatesErrorDescription": "Skús znova načítať zoznam."
     },
     "environment": {
       "loadingEnvironments": "Načítavajú sa prostredia",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "მექანიკური უგულებელყოფა",
       "openSettingsToReview": "გადასახედად გახსენით პარამეტრები",
       "profileSelection": "პროფილის შერჩევა",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "სამუშაო სივრცეზე დაწყობა",
+      "stackTriggerAccessibility": "სამუშაო სივრცეზე დაწყობა: {{label}}",
+      "stackPlaceholder": "აირჩიეთ ბოლოს გამოყენებული სამუშაო სივრცე",
+      "stackRemove": "დაწყობილი სამუშაო სივრცის მოცილება",
+      "stackLoading": "დაწყობილი სამუშაო სივრცე იტვირთება…",
+      "stackLoadingToStart": "დაწყებისთვის დაწყობილი სამუშაო სივრცე იტვირთება.",
+      "stackUnavailable": "ამ სამუშაო სივრცეზე აღარ შეიძლება დაწყობა. აირჩიეთ სხვა სამუშაო სივრცე ან დაიწყეთ დაწყობის გარეშე.",
+      "stackUnsupported": "ამ აპიდან ამ რეპოზიტორიზე დაწყობა შეუძლებელია. აირჩიეთ სხვა სამუშაო სივრცე ან დაიწყეთ დაწყობის გარეშე.",
+      "stackUnavailableToStart": "აირჩიეთ სხვა სამუშაო სივრცე დასაწყობად, ან მოხსენით დაწყობილი სამუშაო სივრცე.",
+      "stackReadyNote": "ახალი ტოტები იწყება {{branch}}-დან.",
+      "stackPickerTitle": "აირჩიეთ სამუშაო სივრცე დასაწყობად",
+      "stackCandidatesEmptyTitle": "ბოლოს გამოყენებული სამუშაო სივრცეები არ არის",
+      "stackCandidatesEmptyDescription": "ჯერ დაასრულეთ Cloud სესია, შემდეგ კი მის ტოტზე დააწყვეთ ახალი სესია.",
+      "stackCandidatesErrorTitle": "ბოლოს გამოყენებული სამუშაო სივრცეების ჩატვირთვა ვერ მოხერხდა",
+      "stackCandidatesErrorDescription": "სცადოთ ხელახლა სიის განახლებით."
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",

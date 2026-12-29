@@ -1832,7 +1832,22 @@
       "manualOverrides": "Ghi đè thủ công",
       "openSettingsToReview": "Mở Cài đặt để xem lại",
       "profileSelection": "Lựa chọn hồ sơ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Xếp chồng lên không gian làm việc",
+      "stackTriggerAccessibility": "Xếp chồng lên không gian làm việc: {{label}}",
+      "stackPlaceholder": "Chọn một không gian làm việc gần đây",
+      "stackRemove": "Xóa không gian làm việc đã xếp chồng",
+      "stackLoading": "Đang tải không gian làm việc đã xếp chồng…",
+      "stackLoadingToStart": "Đang tải không gian làm việc đã xếp chồng để bắt đầu.",
+      "stackUnavailable": "Không thể xếp chồng lên không gian làm việc đó nữa. Hãy chọn không gian làm việc khác hoặc bắt đầu mà không xếp chồng.",
+      "stackUnsupported": "Không thể xếp chồng lên kho lưu trữ đó từ ứng dụng này. Hãy chọn không gian làm việc khác hoặc bắt đầu mà không xếp chồng.",
+      "stackUnavailableToStart": "Hãy chọn không gian làm việc khác để xếp chồng lên, hoặc xóa không gian làm việc đã xếp chồng.",
+      "stackReadyNote": "Các nhánh mới bắt đầu từ {{branch}}.",
+      "stackPickerTitle": "Chọn một không gian làm việc để xếp chồng lên",
+      "stackCandidatesEmptyTitle": "Không có không gian làm việc gần đây",
+      "stackCandidatesEmptyDescription": "Hoàn thành một phiên đám mây trước, sau đó xếp chồng một phiên mới lên nhánh của phiên đó.",
+      "stackCandidatesErrorTitle": "Không thể tải các không gian làm việc gần đây",
+      "stackCandidatesErrorDescription": "Tải lại danh sách để thử lại."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

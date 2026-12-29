@@ -2541,7 +2541,22 @@
       "manualOverrides": "Sáruithe láimhe",
       "openSettingsToReview": "Oscail Socruithe chun athbhreithniú a dhéanamh",
       "profileSelection": "Roghnú próifíle",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stacáil ar spás oibre",
+      "stackTriggerAccessibility": "Stacáil ar spás oibre: {{label}}",
+      "stackPlaceholder": "Roghnaigh spás oibre le déanaí",
+      "stackRemove": "Bain an spás oibre stacáilte",
+      "stackLoading": "Á lódáil an spás oibre stacáilte…",
+      "stackLoadingToStart": "Á lódáil an spás oibre stacáilte chun tosú.",
+      "stackUnavailable": "Ní féidir stacáil ar an spás oibre sin a thuilleadh. Roghnaigh spás oibre eile nó tosaigh gan stacáil.",
+      "stackUnsupported": "Ní féidir stacáil ar an stóras sin ón aip seo. Roghnaigh spás oibre eile nó tosaigh gan stacáil.",
+      "stackUnavailableToStart": "Roghnaigh spás oibre eile le stacáil air, nó bain an spás oibre stacáilte.",
+      "stackReadyNote": "Tosaíonn brainsí nua ó {{branch}}.",
+      "stackPickerTitle": "Roghnaigh spás oibre le stacáil air",
+      "stackCandidatesEmptyTitle": "Níl aon spás oibre le déanaí",
+      "stackCandidatesEmptyDescription": "Críochnaigh seisiún scamall ar dtús, ansin stacáil seisiún nua ar a bhrainse.",
+      "stackCandidatesErrorTitle": "Níorbh fhéidir spásanna oibre le déanaí a lódáil",
+      "stackCandidatesErrorDescription": "Athlódáil an liosta chun triail eile a bhaint as."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",

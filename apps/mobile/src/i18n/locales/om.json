@@ -2394,7 +2394,22 @@
       "manualOverrides": "Harkaan irra darbuu",
       "openSettingsToReview": "Irra deebi'uuf Sajoo banaa",
       "profileSelection": "Filannoo piroofaayilii",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Iddoo hojii irratti stack godhi",
+      "stackTriggerAccessibility": "Iddoo hojii irratti stack godhi: {{label}}",
+      "stackPlaceholder": "Iddoo hojii dhihoo filadhu",
+      "stackRemove": "Iddoo hojii stack ta'e haqi",
+      "stackLoading": "Iddoo hojii stack ta'e fe'aa jira…",
+      "stackLoadingToStart": "Jalqabuuf iddoo hojii stack ta'e fe'aa jira.",
+      "stackUnavailable": "Iddoo hojiin sun amma irratti stack gochuun hin danda'amu. Iddoo hojii biraa filadhu yookaan stack malee jalqabi.",
+      "stackUnsupported": "Repoositooriin sun app kana irraa irratti stack gochuun hin danda'amu. Iddoo hojii biraa filadhu yookaan stack malee jalqabi.",
+      "stackUnavailableToStart": "Iratti stack gochuuf iddoo hojii biraa filadhu, yookaan iddoo hojii stack ta'e haqi.",
+      "stackReadyNote": "Damee haaraan {{branch}} irraa jalqaba.",
+      "stackPickerTitle": "Iddoo hojii irratti stack gochuuf filadhu",
+      "stackCandidatesEmptyTitle": "Iddoo hojii dhihoo hin jiru",
+      "stackCandidatesEmptyDescription": "Dura turtii cloud xumuri, sana booda damee ishee irratti turtii haaraa stack godhi.",
+      "stackCandidatesErrorTitle": "Iddoo hojii dhihoo fe'uu hin danda'amne",
+      "stackCandidatesErrorDescription": "Deebi'ii yaaluuf tarreeffama irra deebi'ii fe'i."
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

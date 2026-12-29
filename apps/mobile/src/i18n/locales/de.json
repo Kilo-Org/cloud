@@ -1832,7 +1832,22 @@
       "manualOverrides": "Manuelle Überschreibungen",
       "openSettingsToReview": "Öffne die Einstellungen, um sie zu überprüfen",
       "profileSelection": "Profilauswahl",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Auf Workspace aufsetzen",
+      "stackTriggerAccessibility": "Auf Workspace aufsetzen: {{label}}",
+      "stackPlaceholder": "Zuletzt verwendeten Workspace auswählen",
+      "stackRemove": "Aufgesetzten Workspace entfernen",
+      "stackLoading": "Aufgesetzter Workspace wird geladen…",
+      "stackLoadingToStart": "Aufgesetzter Workspace wird zum Starten geladen.",
+      "stackUnavailable": "Auf diesen Workspace kann nicht mehr aufgesetzt werden. Wähle einen anderen Workspace oder starte ohne Aufsetzen.",
+      "stackUnsupported": "Auf dieses Repository kann aus dieser App nicht aufgesetzt werden. Wähle einen anderen Workspace oder starte ohne Aufsetzen.",
+      "stackUnavailableToStart": "Wähle einen anderen Workspace zum Aufsetzen oder entferne den aufgesetzten Workspace.",
+      "stackReadyNote": "Neue Branches starten von {{branch}}.",
+      "stackPickerTitle": "Workspace zum Aufsetzen auswählen",
+      "stackCandidatesEmptyTitle": "Keine zuletzt verwendeten Workspaces",
+      "stackCandidatesEmptyDescription": "Schließe zuerst eine Cloud-Sitzung ab und setze dann eine neue Sitzung auf deren Branch auf.",
+      "stackCandidatesErrorTitle": "Zuletzt verwendete Workspaces konnten nicht geladen werden",
+      "stackCandidatesErrorDescription": "Lade die Liste neu, um es erneut zu versuchen."
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",

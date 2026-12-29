@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manuella åsidosättningar",
       "openSettingsToReview": "Öppna Inställningar för att granska",
       "profileSelection": "Profilval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stacka på arbetsyta",
+      "stackTriggerAccessibility": "Stacka på arbetsyta: {{label}}",
+      "stackPlaceholder": "Välj en nyligen använd arbetsyta",
+      "stackRemove": "Ta bort staplad arbetsyta",
+      "stackLoading": "Läser in den staplade arbetsytan…",
+      "stackLoadingToStart": "Läser in den staplade arbetsytan för att starta.",
+      "stackUnavailable": "Det går inte längre att stacka på den arbetsytan. Välj en annan arbetsyta eller starta utan att stacka.",
+      "stackUnsupported": "Det går inte att stacka på det arkivet från den här appen. Välj en annan arbetsyta eller starta utan att stacka.",
+      "stackUnavailableToStart": "Välj en annan arbetsyta att stacka på, eller ta bort den staplade arbetsytan.",
+      "stackReadyNote": "Nya grenar startar från {{branch}}.",
+      "stackPickerTitle": "Välj en arbetsyta att stacka på",
+      "stackCandidatesEmptyTitle": "Inga nyligen använda arbetsytor",
+      "stackCandidatesEmptyDescription": "Slutför en molnsession först och stacka sedan en ny session på dess gren.",
+      "stackCandidatesErrorTitle": "Det gick inte att läsa in nyligen använda arbetsytor",
+      "stackCandidatesErrorDescription": "Läs in listan på nytt för att försöka igen."
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",

@@ -2496,7 +2496,22 @@
       "manualOverrides": "Manual overrides",
       "openSettingsToReview": "Open Settings to review",
       "profileSelection": "Profile selection",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stack on workspace",
+      "stackTriggerAccessibility": "Stack on workspace: {{label}}",
+      "stackPlaceholder": "Choose a recent workspace",
+      "stackRemove": "Remove stacked workspace",
+      "stackLoading": "Loading the stacked workspace…",
+      "stackLoadingToStart": "Loading the stacked workspace to start.",
+      "stackUnavailable": "That workspace can no longer be stacked on. Pick another workspace or start without stacking.",
+      "stackUnsupported": "That repository can't be stacked on from this app. Pick another workspace or start without stacking.",
+      "stackUnavailableToStart": "Pick another workspace to stack on, or remove the stacked workspace.",
+      "stackReadyNote": "New branches start from {{branch}}.",
+      "stackPickerTitle": "Choose a workspace to stack on",
+      "stackCandidatesEmptyTitle": "No recent workspaces",
+      "stackCandidatesEmptyDescription": "Finish a cloud session first, then stack a new session on its branch.",
+      "stackCandidatesErrorTitle": "Couldn't load recent workspaces",
+      "stackCandidatesErrorDescription": "Reload the list to try again."
     },
     "environment": {
       "loadingEnvironments": "Loading environments",

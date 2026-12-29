@@ -2394,7 +2394,22 @@
       "manualOverrides": "Ръчни замени",
       "openSettingsToReview": "Отворете Настройки за преглед",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Наслагване върху работно пространство",
+      "stackTriggerAccessibility": "Наслагване върху работно пространство: {{label}}",
+      "stackPlaceholder": "Избери скорошно работно пространство",
+      "stackRemove": "Премахни наслоеното работно пространство",
+      "stackLoading": "Зареждане на наслоеното работно пространство…",
+      "stackLoadingToStart": "Зареждане на наслоеното работно пространство за стартиране.",
+      "stackUnavailable": "Върху това работно пространство вече не може да се наслагва. Избери друго работно пространство или започни без наслагване.",
+      "stackUnsupported": "Върху това хранилище не може да се наслагва от това приложение. Избери друго работно пространство или започни без наслагване.",
+      "stackUnavailableToStart": "Избери друго работно пространство за наслагване или премахни наслоеното работно пространство.",
+      "stackReadyNote": "Новите клонове започват от {{branch}}.",
+      "stackPickerTitle": "Избери работно пространство за наслагване",
+      "stackCandidatesEmptyTitle": "Няма скорошни работни пространства",
+      "stackCandidatesEmptyDescription": "Първо завърши облачна сесия, после насложи нова сесия върху нейния клон.",
+      "stackCandidatesErrorTitle": "Не успяхме да заредим скорошните работни пространства",
+      "stackCandidatesErrorDescription": "Презареди списъка, за да опиташ отново."
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",

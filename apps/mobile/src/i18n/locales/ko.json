@@ -1810,7 +1810,22 @@
       "manualOverrides": "수동 재정의",
       "openSettingsToReview": "설정을 열어 검토하세요.",
       "profileSelection": "프로필 선택",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "워크스페이스에 스택",
+      "stackTriggerAccessibility": "워크스페이스에 스택: {{label}}",
+      "stackPlaceholder": "최근 워크스페이스 선택",
+      "stackRemove": "스택된 워크스페이스 제거",
+      "stackLoading": "스택된 워크스페이스 불러오는 중…",
+      "stackLoadingToStart": "시작을 위해 스택된 워크스페이스를 불러오는 중입니다.",
+      "stackUnavailable": "해당 워크스페이스에는 더 이상 스택할 수 없습니다. 다른 워크스페이스를 선택하거나 스택 없이 시작하세요.",
+      "stackUnsupported": "이 앱에서는 해당 저장소에 스택할 수 없습니다. 다른 워크스페이스를 선택하거나 스택 없이 시작하세요.",
+      "stackUnavailableToStart": "스택할 다른 워크스페이스를 선택하거나 스택된 워크스페이스를 제거하세요.",
+      "stackReadyNote": "새 브랜치는 {{branch}}에서 시작합니다.",
+      "stackPickerTitle": "스택할 워크스페이스 선택",
+      "stackCandidatesEmptyTitle": "최근 워크스페이스 없음",
+      "stackCandidatesEmptyDescription": "먼저 클라우드 세션을 완료한 다음, 해당 브랜치에 새 세션을 스택하세요.",
+      "stackCandidatesErrorTitle": "최근 워크스페이스를 불러오지 못했습니다",
+      "stackCandidatesErrorDescription": "목록을 새로고침하여 다시 시도하세요."
     },
     "environment": {
       "loadingEnvironments": "환경 불러오는 중",

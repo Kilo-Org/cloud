@@ -2394,7 +2394,22 @@
       "manualOverrides": "Қолмен қайта анықтау",
       "openSettingsToReview": "Қарап шығу үшін Параметрлерді ашыңыз",
       "profileSelection": "Профиль таңдау",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Жұмыс кеңістігіне қабаттау",
+      "stackTriggerAccessibility": "Жұмыс кеңістігіне қабаттау: {{label}}",
+      "stackPlaceholder": "Соңғы жұмыс кеңістігін таңдаңыз",
+      "stackRemove": "Қабатталған жұмыс кеңістігін жою",
+      "stackLoading": "Қабатталған жұмыс кеңістігі жүктелуде…",
+      "stackLoadingToStart": "Бастау үшін қабатталған жұмыс кеңістігі жүктелуде.",
+      "stackUnavailable": "Бұл жұмыс кеңістігіне енді қабаттауға болмайды. Басқа жұмыс кеңістігін таңдаңыз немесе қабаттаусыз бастаңыз.",
+      "stackUnsupported": "Бұл қоймаға осы қолданбадан қабаттауға болмайды. Басқа жұмыс кеңістігін таңдаңыз немесе қабаттаусыз бастаңыз.",
+      "stackUnavailableToStart": "Қабаттау үшін басқа жұмыс кеңістігін таңдаңыз немесе қабатталған жұмыс кеңістігін жойыңыз.",
+      "stackReadyNote": "Жаңа тармақтар {{branch}} тармағынан басталады.",
+      "stackPickerTitle": "Қабаттау үшін жұмыс кеңістігін таңдаңыз",
+      "stackCandidatesEmptyTitle": "Соңғы жұмыс кеңістіктері жоқ",
+      "stackCandidatesEmptyDescription": "Алдымен бұлттық сессияны аяқтаңыз, содан кейін оның тармағына жаңа сессияны қабаттаңыз.",
+      "stackCandidatesErrorTitle": "Соңғы жұмыс кеңістіктерін жүктеу мүмкін болмады",
+      "stackCandidatesErrorDescription": "Қайталап көру үшін тізімді қайта жүктеңіз."
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",

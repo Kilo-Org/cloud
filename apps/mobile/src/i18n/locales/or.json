@@ -2394,7 +2394,22 @@
       "manualOverrides": "ମାନୁଆଲ୍ ଓଭରବ୍ରିଡ୍।",
       "openSettingsToReview": "ସମୀକ୍ଷା କରିବାକୁ ସେଟିଂସମୂହ ଖୋଲନ୍ତୁ।",
       "profileSelection": "ପ୍ରୋଫାଇଲ୍ ଚୟନ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ୱାର୍କସ୍ପେସ୍ ଉପରେ ଷ୍ଟାକ୍ କରନ୍ତୁ",
+      "stackTriggerAccessibility": "ୱାର୍କସ୍ପେସ୍ ଉପରେ ଷ୍ଟାକ୍ କରନ୍ତୁ: {{label}}",
+      "stackPlaceholder": "ଏକ ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ବାଛନ୍ତୁ",
+      "stackRemove": "ଷ୍ଟାକ୍ ହୋଇଥିବା ୱାର୍କସ୍ପେସ୍ ହଟାନ୍ତୁ",
+      "stackLoading": "ଷ୍ଟାକ୍ ହୋଇଥିବା ୱାର୍କସ୍ପେସ୍ ଲୋଡ୍ ହେଉଛି…",
+      "stackLoadingToStart": "ଆରମ୍ଭ କରିବା ପାଇଁ ଷ୍ଟାକ୍ ହୋଇଥିବା ୱାର୍କସ୍ପେସ୍ ଲୋଡ୍ ହେଉଛି।",
+      "stackUnavailable": "ସେହି ୱାର୍କସ୍ପେସ୍ ଉପରେ ଆଉ ଷ୍ଟାକ୍ କରାଯାଇପାରିବ ନାହିଁ। ଅନ୍ୟ ଏକ ୱାର୍କସ୍ପେସ୍ ବାଛନ୍ତୁ କିମ୍ବା ଷ୍ଟାକ୍ ନକରି ଆରମ୍ଭ କରନ୍ତୁ।",
+      "stackUnsupported": "ଏହି ଆପ୍ ରୁ ସେହି ରିପୋଜିଟୋରୀ ଉପରେ ଷ୍ଟାକ୍ କରାଯାଇପାରିବ ନାହିଁ। ଅନ୍ୟ ଏକ ୱାର୍କସ୍ପେସ୍ ବାଛନ୍ତୁ କିମ୍ବା ଷ୍ଟାକ୍ ନକରି ଆରମ୍ଭ କରନ୍ତୁ।",
+      "stackUnavailableToStart": "ଷ୍ଟାକ୍ କରିବାକୁ ଅନ୍ୟ ଏକ ୱାର୍କସ୍ପେସ୍ ବାଛନ୍ତୁ, କିମ୍ବା ଷ୍ଟାକ୍ ହୋଇଥିବା ୱାର୍କସ୍ପେସ୍ ହଟାନ୍ତୁ।",
+      "stackReadyNote": "ନୂଆ ବ୍ରାଞ୍ଚଗୁଡ଼ିକ {{branch}} ରୁ ଆରମ୍ଭ ହୁଏ।",
+      "stackPickerTitle": "ଷ୍ଟାକ୍ କରିବାକୁ ଏକ ୱାର୍କସ୍ପେସ୍ ବାଛନ୍ତୁ",
+      "stackCandidatesEmptyTitle": "କୌଣସି ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ନାହିଁ",
+      "stackCandidatesEmptyDescription": "ପ୍ରଥମେ ଏକ କ୍ଲାଉଡ୍ ସେସନ୍ ସମାପ୍ତ କରନ୍ତୁ, ତାପରେ ଏହାର ବ୍ରାଞ୍ଚ ଉପରେ ଏକ ନୂଆ ସେସନ୍ ଷ୍ଟାକ୍ କରନ୍ତୁ।",
+      "stackCandidatesErrorTitle": "ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
+      "stackCandidatesErrorDescription": "ପୁଣି ଚେଷ୍ଟା କରିବାକୁ ତାଲିକା ପୁନଃଲୋଡ୍ କରନ୍ତୁ।"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",

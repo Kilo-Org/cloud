@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stabl oven på arbejdsområde",
+      "stackTriggerAccessibility": "Stabl oven på arbejdsområde: {{label}}",
+      "stackPlaceholder": "Vælg et nyligt arbejdsområde",
+      "stackRemove": "Fjern det stablede arbejdsområde",
+      "stackLoading": "Indlæser det stablede arbejdsområde…",
+      "stackLoadingToStart": "Indlæser det stablede arbejdsområde for at starte.",
+      "stackUnavailable": "Der kan ikke længere stables oven på det arbejdsområde. Vælg et andet arbejdsområde, eller start uden at stable.",
+      "stackUnsupported": "Det repository kan ikke stables oven på fra denne app. Vælg et andet arbejdsområde, eller start uden at stable.",
+      "stackUnavailableToStart": "Vælg et andet arbejdsområde at stable oven på, eller fjern det stablede arbejdsområde.",
+      "stackReadyNote": "Nye branches starter fra {{branch}}.",
+      "stackPickerTitle": "Vælg et arbejdsområde at stable oven på",
+      "stackCandidatesEmptyTitle": "Ingen nylige arbejdsområder",
+      "stackCandidatesEmptyDescription": "Afslut først en cloud-session, og stabl derefter en ny session oven på dens branch.",
+      "stackCandidatesErrorTitle": "Kunne ikke indlæse nylige arbejdsområder",
+      "stackCandidatesErrorDescription": "Genindlæs listen for at prøve igen."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",

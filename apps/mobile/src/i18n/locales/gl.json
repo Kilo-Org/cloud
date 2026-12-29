@@ -2394,7 +2394,22 @@
       "manualOverrides": "Anulacións manuais",
       "openSettingsToReview": "Abre Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Apilar sobre o espazo de traballo",
+      "stackTriggerAccessibility": "Apilar sobre o espazo de traballo: {{label}}",
+      "stackPlaceholder": "Escolle un espazo de traballo recente",
+      "stackRemove": "Quitar o espazo de traballo apilado",
+      "stackLoading": "Cargando o espazo de traballo apilado…",
+      "stackLoadingToStart": "Cargando o espazo de traballo apilado para comezar.",
+      "stackUnavailable": "Xa non se pode apilar sobre ese espazo de traballo. Escolle outro espazo de traballo ou comeza sen apilar.",
+      "stackUnsupported": "Non se pode apilar sobre ese repositorio desde esta aplicación. Escolle outro espazo de traballo ou comeza sen apilar.",
+      "stackUnavailableToStart": "Escolle outro espazo de traballo sobre o que apilar, ou quita o espazo de traballo apilado.",
+      "stackReadyNote": "As ramas novas comezan desde {{branch}}.",
+      "stackPickerTitle": "Escolle un espazo de traballo sobre o que apilar",
+      "stackCandidatesEmptyTitle": "Non hai espazos de traballo recentes",
+      "stackCandidatesEmptyDescription": "Remata primeiro unha sesión na nube e despois apila unha sesión nova na súa rama.",
+      "stackCandidatesErrorTitle": "Non se puideron cargar os espazos de traballo recentes",
+      "stackCandidatesErrorDescription": "Recarga a lista para tentalo de novo."
     },
     "environment": {
       "loadingEnvironments": "Cargando contornos",

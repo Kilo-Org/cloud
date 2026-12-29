@@ -1832,7 +1832,22 @@
       "manualOverrides": "Manuel geçersiz kılmalar",
       "openSettingsToReview": "İncelemek için Ayarları açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Çalışma alanı üzerine yığ",
+      "stackTriggerAccessibility": "Çalışma alanı üzerine yığ: {{label}}",
+      "stackPlaceholder": "Son kullanılan bir çalışma alanı seç",
+      "stackRemove": "Yığılmış çalışma alanını kaldır",
+      "stackLoading": "Yığılmış çalışma alanı yükleniyor…",
+      "stackLoadingToStart": "Başlamak için yığılmış çalışma alanı yükleniyor.",
+      "stackUnavailable": "Bu çalışma alanı artık yığılamaz. Başka bir çalışma alanı seç veya yığmadan başla.",
+      "stackUnsupported": "Bu depo bu uygulamadan yığılamaz. Başka bir çalışma alanı seç veya yığmadan başla.",
+      "stackUnavailableToStart": "Yığmak için başka bir çalışma alanı seç veya yığılmış çalışma alanını kaldır.",
+      "stackReadyNote": "Yeni dallar {{branch}} dalından başlar.",
+      "stackPickerTitle": "Yığmak için bir çalışma alanı seç",
+      "stackCandidatesEmptyTitle": "Son kullanılan çalışma alanı yok",
+      "stackCandidatesEmptyDescription": "Önce bir bulut oturumunu bitir, sonra yeni bir oturumu dalına yığ.",
+      "stackCandidatesErrorTitle": "Son kullanılan çalışma alanları yüklenemedi",
+      "stackCandidatesErrorDescription": "Tekrar denemek için listeyi yenile."
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",

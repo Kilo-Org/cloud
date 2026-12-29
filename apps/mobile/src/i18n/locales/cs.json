@@ -2492,7 +2492,22 @@
       "manualOverrides": "Ruční přepsání",
       "openSettingsToReview": "Pro kontrolu otevřete Nastavení",
       "profileSelection": "Výběr profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Navázat na pracovní prostor",
+      "stackTriggerAccessibility": "Navázat na pracovní prostor: {{label}}",
+      "stackPlaceholder": "Vyberte nedávný pracovní prostor",
+      "stackRemove": "Odebrat navázaný pracovní prostor",
+      "stackLoading": "Načítá se navázaný pracovní prostor…",
+      "stackLoadingToStart": "Načítá se navázaný pracovní prostor pro spuštění.",
+      "stackUnavailable": "Na tento pracovní prostor již nelze navázat. Vyberte jiný pracovní prostor nebo spusťte bez navázání.",
+      "stackUnsupported": "Na tento repozitář nelze z této aplikace navázat. Vyberte jiný pracovní prostor nebo spusťte bez navázání.",
+      "stackUnavailableToStart": "Vyberte jiný pracovní prostor, na který se má navázat, nebo odeberte navázaný pracovní prostor.",
+      "stackReadyNote": "Nové větve vycházejí z {{branch}}.",
+      "stackPickerTitle": "Vyberte pracovní prostor, na který se má navázat",
+      "stackCandidatesEmptyTitle": "Žádné nedávné pracovní prostory",
+      "stackCandidatesEmptyDescription": "Nejprve dokončete relaci v cloudu a poté na její větev navažte novou relaci.",
+      "stackCandidatesErrorTitle": "Nedávné pracovní prostory se nepodařilo načíst",
+      "stackCandidatesErrorDescription": "Načtěte seznam znovu a zkuste to znovu."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Ubatilishaji wa mikono",
       "openSettingsToReview": "Fungua Mipangilio ili kukagua",
       "profileSelection": "Uteuzi wa wasifu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Rundika juu ya nafasi ya kazi",
+      "stackTriggerAccessibility": "Rundika juu ya nafasi ya kazi: {{label}}",
+      "stackPlaceholder": "Chagua nafasi ya kazi ya hivi karibuni",
+      "stackRemove": "Ondoa nafasi ya kazi iliyorundikwa",
+      "stackLoading": "Inapakia nafasi ya kazi iliyorundikwa…",
+      "stackLoadingToStart": "Inapakia nafasi ya kazi iliyorundikwa ili kuanza.",
+      "stackUnavailable": "Nafasi hiyo ya kazi haiwezi tena kurundikwa juu yake. Chagua nafasi nyingine ya kazi au anza bila kurundika.",
+      "stackUnsupported": "Hifadhi hiyo haiwezi kurundikwa juu yake kutoka kwenye programu hii. Chagua nafasi nyingine ya kazi au anza bila kurundika.",
+      "stackUnavailableToStart": "Chagua nafasi nyingine ya kazi ya kurundika juu yake, au ondoa nafasi ya kazi iliyorundikwa.",
+      "stackReadyNote": "Matawi mapya huanza kutoka {{branch}}.",
+      "stackPickerTitle": "Chagua nafasi ya kazi ya kurundika juu yake",
+      "stackCandidatesEmptyTitle": "Hakuna nafasi za kazi za hivi karibuni",
+      "stackCandidatesEmptyDescription": "Kamilisha kikao cha wingu kwanza, kisha rundika kikao kipya juu ya tawi lake.",
+      "stackCandidatesErrorTitle": "Imeshindikana kupakia nafasi za kazi za hivi karibuni",
+      "stackCandidatesErrorDescription": "Pakia upya orodha ili ujaribu tena."
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Рачно отфрлања",
       "openSettingsToReview": "Отворете Поставки за прегледување",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Наслони на работен простор",
+      "stackTriggerAccessibility": "Наслони на работен простор: {{label}}",
+      "stackPlaceholder": "Избери неодамнешен работен простор",
+      "stackRemove": "Отстрани го наслоениот работен простор",
+      "stackLoading": "Се вчитува наслоениот работен простор…",
+      "stackLoadingToStart": "Се вчитува наслоениот работен простор за да започне.",
+      "stackUnavailable": "Не може повеќе да се наслои на тој работен простор. Избери друг работен простор или започни без наслојување.",
+      "stackUnsupported": "Не може да се наслои на тој репозиториум од оваа апликација. Избери друг работен простор или започни без наслојување.",
+      "stackUnavailableToStart": "Избери друг работен простор за наслојување или отстрани го наслоениот работен простор.",
+      "stackReadyNote": "Новите гранки започнуваат од {{branch}}.",
+      "stackPickerTitle": "Избери работен простор за наслојување",
+      "stackCandidatesEmptyTitle": "Нема неодамнешни работни простори",
+      "stackCandidatesEmptyDescription": "Прво заврши облачна сесија, потоа наслои нова сесија на нејзината гранка.",
+      "stackCandidatesErrorTitle": "Не успеа вчитувањето на неодамнешните работни простори",
+      "stackCandidatesErrorDescription": "Превчитај ја листата за да се обидеш повторно."
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",

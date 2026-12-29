@@ -11,6 +11,7 @@
 // session an action starts is the same session the form would start.
 
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
+import { type CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 
 import { type AgentMode } from '@/components/agents/mode-normalize';
 import { cloudPrepareFailureMessage } from '@/components/agents/cloud-prepare-error-display';
@@ -67,6 +68,8 @@ export type PrepareAgentSessionInput =
       autoCommit?: boolean;
       attachments?: AgentAttachmentWire;
       organizationId?: string;
+      /** Set when this session stacks on an existing workspace branch. */
+      stackedWorkspace?: { worktreeId: CloudAgentWorktreeId; baseBranch: string };
     }
   | {
       kind: 'continue';
@@ -377,6 +380,8 @@ type PrepareSessionSharedFields = PrepareSessionRepositoryFields & {
   autoInitiate: true;
   operationKey: string;
   upstreamBranch?: string;
+  baseBranch?: string;
+  stackOnWorktreeId?: CloudAgentWorktreeId;
   profileId?: string;
   requestedEnvironment?: { id: string };
   requireEnvironmentChoice?: true;
@@ -454,6 +459,13 @@ function newIntentFingerprint(
     input.requestedEnvironment !== undefined
       ? { environmentId: input.requestedEnvironment.id }
       : {};
+  const stackedWorkspace =
+    input.stackedWorkspace !== undefined
+      ? {
+          stackOnWorktreeId: input.stackedWorkspace.worktreeId,
+          baseBranch: input.stackedWorkspace.baseBranch,
+        }
+      : {};
   return JSON.stringify({
     prompt: input.prompt,
     mode: input.mode,
@@ -467,6 +479,7 @@ function newIntentFingerprint(
     ...inlineOverrides,
     ...setupCommands,
     ...environment,
+    ...stackedWorkspace,
   });
 }
 
@@ -513,8 +526,14 @@ function prepareSessionBody(
   };
   // Carry the branch only when the shared writer actually wrote a repository
   // field, so a Bitbucket row missing its uuids sends neither field nor branch.
-  if (setRepositoryField(body, input.repository ?? null)) {
+  // A stacked session takes the parent's branch as its base and never sends an
+  // `upstreamBranch`, which the prepare schema forbids alongside stacking.
+  if (setRepositoryField(body, input.repository ?? null) && input.stackedWorkspace === undefined) {
     setUpstreamBranch(body, input.repository ?? null);
+  }
+  if (input.stackedWorkspace !== undefined) {
+    body.baseBranch = input.stackedWorkspace.baseBranch;
+    body.stackOnWorktreeId = input.stackedWorkspace.worktreeId;
   }
   if (input.profileId) {
     body.profileId = input.profileId;

@@ -498,6 +498,10 @@ vi.mock('react-native', () => ({
   View: 'View',
 }));
 
+vi.mock('@sentry/react-native', () => ({
+  captureException: vi.fn(),
+}));
+
 vi.mock('expo-router', () => ({
   useLocalSearchParams: () => ({}),
   usePreventRemove: vi.fn(),

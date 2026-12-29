@@ -2394,7 +2394,22 @@
       "manualOverrides": "Käsitsi alistamised",
       "openSettingsToReview": "Ava ülevaatamiseks Seaded",
       "profileSelection": "Profiili valik",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ladusta tööruumi peale",
+      "stackTriggerAccessibility": "Ladusta tööruumi peale: {{label}}",
+      "stackPlaceholder": "Vali hiljutine tööruum",
+      "stackRemove": "Eemalda ladustatud tööruum",
+      "stackLoading": "Laaditakse ladustatud tööruumi…",
+      "stackLoadingToStart": "Laaditakse ladustatud tööruumi alustamiseks.",
+      "stackUnavailable": "Selle tööruumi peale ei saa enam ladustada. Vali teine tööruum või alusta ilma ladustamata.",
+      "stackUnsupported": "Selle hoidla peale ei saa sellest rakendusest ladustada. Vali teine tööruum või alusta ilma ladustamata.",
+      "stackUnavailableToStart": "Vali teine tööruum, mille peale ladustada, või eemalda ladustatud tööruum.",
+      "stackReadyNote": "Uued harud algavad harust {{branch}}.",
+      "stackPickerTitle": "Vali tööruum, mille peale ladustada",
+      "stackCandidatesEmptyTitle": "Hiljutisi tööruume pole",
+      "stackCandidatesEmptyDescription": "Lõpeta esmalt pilveseanss, seejärel ladusta selle harule uus seanss.",
+      "stackCandidatesErrorTitle": "Hiljutiste tööruumide laadimine ebaõnnestus",
+      "stackCandidatesErrorDescription": "Laadi loend uuesti ja proovi veel kord."
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

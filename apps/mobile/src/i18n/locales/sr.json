@@ -2443,7 +2443,22 @@
       "manualOverrides": "Ručno zamena",
       "openSettingsToReview": "Otvorite Podešavanja za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Nadoveži se na radni prostor",
+      "stackTriggerAccessibility": "Nadoveži se na radni prostor: {{label}}",
+      "stackPlaceholder": "Izaberi nedavni radni prostor",
+      "stackRemove": "Ukloni nadovezani radni prostor",
+      "stackLoading": "Učitavanje nadovezanog radnog prostora…",
+      "stackLoadingToStart": "Učitavanje nadovezanog radnog prostora da bi sesija počela.",
+      "stackUnavailable": "Nije više moguće nadovezati se na taj radni prostor. Izaberi drugi radni prostor ili pokreni bez nadovezivanja.",
+      "stackUnsupported": "Nije moguće nadovezati se na taj repozitorijum iz ove aplikacije. Izaberi drugi radni prostor ili pokreni bez nadovezivanja.",
+      "stackUnavailableToStart": "Izaberi drugi radni prostor za nadovezivanje ili ukloni nadovezani radni prostor.",
+      "stackReadyNote": "Nove grane počinju od {{branch}}.",
+      "stackPickerTitle": "Izaberi radni prostor za nadovezivanje",
+      "stackCandidatesEmptyTitle": "Nema nedavnih radnih prostora",
+      "stackCandidatesEmptyDescription": "Prvo završi cloud sesiju, pa nadoveži novu sesiju na njenu granu.",
+      "stackCandidatesErrorTitle": "Učitavanje nedavnih radnih prostora nije uspelo",
+      "stackCandidatesErrorDescription": "Ponovo učitaj listu da pokušaš ponovo."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

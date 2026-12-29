@@ -2394,7 +2394,22 @@
       "manualOverrides": "ಹಸ್ತಚಾಲಿತ ಅತಿಕ್ರಮಿಸುತ್ತದೆ",
       "openSettingsToReview": "ಪರಿಶೀಲಿಸಲು ಸೆಟ್ಟಿಂಗ್‌ಗಳನ್ನು ತೆರೆಯಿರಿ",
       "profileSelection": "ಪ್ರೊಫೈಲ್ ಆಯ್ಕೆ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಮೇಲೆ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿ",
+      "stackTriggerAccessibility": "ವರ್ಕ್‌ಸ್ಪೇಸ್ ಮೇಲೆ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿ: {{label}}",
+      "stackPlaceholder": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಆಯ್ಕೆಮಾಡಿ",
+      "stackRemove": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ತೆಗೆದುಹಾಕಿ",
+      "stackLoading": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಲೋಡ್ ಆಗುತ್ತಿದೆ…",
+      "stackLoadingToStart": "ಪ್ರಾರಂಭಿಸಲು ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಲೋಡ್ ಆಗುತ್ತಿದೆ.",
+      "stackUnavailable": "ಆ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಮೇಲೆ ಇನ್ನು ಸ್ಟ್ಯಾಕ್ ಮಾಡಲಾಗುವುದಿಲ್ಲ. ಬೇರೆ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಸ್ಟ್ಯಾಕ್ ಮಾಡದೆ ಪ್ರಾರಂಭಿಸಿ.",
+      "stackUnsupported": "ಈ ಆ್ಯಪ್‌ನಿಂದ ಆ ರೆಪೊಸಿಟರಿ ಮೇಲೆ ಸ್ಟ್ಯಾಕ್ ಮಾಡಲಾಗುವುದಿಲ್ಲ. ಬೇರೆ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಸ್ಟ್ಯಾಕ್ ಮಾಡದೆ ಪ್ರಾರಂಭಿಸಿ.",
+      "stackUnavailableToStart": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಲು ಬೇರೆ ವರ್ಕ್‌ಸ್ಪೇಸ್ ಆಯ್ಕೆಮಾಡಿ, ಅಥವಾ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿದ ವರ್ಕ್‌ಸ್ಪೇಸ್ ತೆಗೆದುಹಾಕಿ.",
+      "stackReadyNote": "ಹೊಸ ಬ್ರಾಂಚ್‌ಗಳು {{branch}} ಇಂದ ಪ್ರಾರಂಭವಾಗುತ್ತವೆ.",
+      "stackPickerTitle": "ಸ್ಟ್ಯಾಕ್ ಮಾಡಲು ವರ್ಕ್‌ಸ್ಪೇಸ್ ಆಯ್ಕೆಮಾಡಿ",
+      "stackCandidatesEmptyTitle": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ಗಳಿಲ್ಲ",
+      "stackCandidatesEmptyDescription": "ಮೊದಲು Cloud ಸೆಶನ್ ಪೂರ್ಣಗೊಳಿಸಿ, ನಂತರ ಅದರ ಬ್ರಾಂಚ್ ಮೇಲೆ ಹೊಸ ಸೆಶನ್ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿ.",
+      "stackCandidatesErrorTitle": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
+      "stackCandidatesErrorDescription": "ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಪಟ್ಟಿಯನ್ನು ಮರುಲೋಡ್ ಮಾಡಿ."
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",

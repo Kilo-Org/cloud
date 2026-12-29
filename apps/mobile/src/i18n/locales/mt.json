@@ -2541,7 +2541,22 @@
       "manualOverrides": "Manwal overrides",
       "openSettingsToReview": "Iftaħ Settings biex tirrevedi",
       "profileSelection": "Għażla tal-profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ibni fuq spazju tax-xogħol",
+      "stackTriggerAccessibility": "Ibni fuq spazju tax-xogħol: {{label}}",
+      "stackPlaceholder": "Agħżel spazju tax-xogħol riċenti",
+      "stackRemove": "Neħħi l-ispazju tax-xogħol li fuqu qed tibni",
+      "stackLoading": "Qed jitgħabba l-ispazju tax-xogħol li fuqu qed tibni…",
+      "stackLoadingToStart": "Qed jitgħabba l-ispazju tax-xogħol li fuqu qed tibni biex tibda.",
+      "stackUnavailable": "Ma tistax tibni iktar fuq dak l-ispazju tax-xogħol. Agħżel spazju tax-xogħol ieħor jew ibda mingħajr ma tibni fuq ebda spazju tax-xogħol.",
+      "stackUnsupported": "Ma tistax tibni fuq dak ir-repo minn din l-app. Agħżel spazju tax-xogħol ieħor jew ibda mingħajr ma tibni fuq ebda spazju tax-xogħol.",
+      "stackUnavailableToStart": "Agħżel spazju tax-xogħol ieħor biex tibni fuqu, jew neħħi l-ispazju tax-xogħol li fuqu qed tibni.",
+      "stackReadyNote": "Fergħat ġodda jibdew minn {{branch}}.",
+      "stackPickerTitle": "Agħżel spazju tax-xogħol biex tibni fuqu",
+      "stackCandidatesEmptyTitle": "L-ebda spazju tax-xogħol riċenti",
+      "stackCandidatesEmptyDescription": "Lesti sessjoni cloud l-ewwel, imbagħad ibni sessjoni ġdida fuq il-fergħa tagħha.",
+      "stackCandidatesErrorTitle": "Ma setgħux jitgħabbew l-ispazji tax-xogħol riċenti",
+      "stackCandidatesErrorDescription": "Erġa' għabbi l-lista biex terġa' tipprova."
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",

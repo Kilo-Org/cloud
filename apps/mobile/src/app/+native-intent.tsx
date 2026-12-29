@@ -387,6 +387,13 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only stacked-workspace picker states
+    // (`kiloapp:///dev/stacked-workspace-fixture/<loading|empty|happy|error>`).
+    const stackedWorkspaceFixture =
+      /(?:^|\/)dev\/stacked-workspace-fixture\/(loading|empty|happy|error)\/?$/.exec(path);
+    if (stackedWorkspaceFixture) {
+      return `/(auth)/stacked-workspace-fixture?state=${stackedWorkspaceFixture[1]}`;
+    }
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

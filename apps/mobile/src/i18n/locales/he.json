@@ -1855,7 +1855,22 @@
       "manualOverrides": "עקיפות ידניות",
       "openSettingsToReview": "פתח את ההגדרות כדי לסקור",
       "profileSelection": "בחירת פרופיל",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "הערם על סביבת עבודה",
+      "stackTriggerAccessibility": "הערם על סביבת עבודה: {{label}}",
+      "stackPlaceholder": "בחר סביבת עבודה מהאחרונות",
+      "stackRemove": "הסר את סביבת העבודה המוערמת",
+      "stackLoading": "טוען את סביבת העבודה המוערמת…",
+      "stackLoadingToStart": "טוען את סביבת העבודה המוערמת כדי להתחיל.",
+      "stackUnavailable": "לא ניתן עוד להערים על סביבת העבודה הזו. בחר סביבת עבודה אחרת או התחל בלי הערמה.",
+      "stackUnsupported": "לא ניתן להערים על המאגר הזה מהאפליקציה הזו. בחר סביבת עבודה אחרת או התחל בלי הערמה.",
+      "stackUnavailableToStart": "בחר סביבת עבודה אחרת להערים עליה, או הסר את סביבת העבודה המוערמת.",
+      "stackReadyNote": "ענפים חדשים מתחילים מ-{{branch}}.",
+      "stackPickerTitle": "בחר סביבת עבודה להערים עליה",
+      "stackCandidatesEmptyTitle": "אין סביבות עבודה אחרונות",
+      "stackCandidatesEmptyDescription": "סיים קודם סשן בענן, ואז הערם סשן חדש על הענף שלו.",
+      "stackCandidatesErrorTitle": "לא ניתן היה לטעון סביבות עבודה אחרונות",
+      "stackCandidatesErrorDescription": "טען מחדש את הרשימה כדי לנסות שוב."
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",

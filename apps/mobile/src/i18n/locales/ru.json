@@ -1878,7 +1878,22 @@
       "manualOverrides": "Ручное переопределение",
       "openSettingsToReview": "Откройте настройки для просмотра",
       "profileSelection": "Выбор профиля",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Наслоить на рабочую область",
+      "stackTriggerAccessibility": "Наслоить на рабочую область: {{label}}",
+      "stackPlaceholder": "Выберите недавнюю рабочую область",
+      "stackRemove": "Удалить рабочую область из стека",
+      "stackLoading": "Загрузка наслоённой рабочей области…",
+      "stackLoadingToStart": "Загрузка наслоённой рабочей области для запуска.",
+      "stackUnavailable": "На эту рабочую область больше нельзя наслоить. Выберите другую рабочую область или запустите без наслоения.",
+      "stackUnsupported": "На этот репозиторий нельзя наслоить из этого приложения. Выберите другую рабочую область или запустите без наслоения.",
+      "stackUnavailableToStart": "Выберите другую рабочую область для наслоения или удалите наслоённую рабочую область.",
+      "stackReadyNote": "Новые ветки начинаются от {{branch}}.",
+      "stackPickerTitle": "Выберите рабочую область для наслоения",
+      "stackCandidatesEmptyTitle": "Нет недавних рабочих областей",
+      "stackCandidatesEmptyDescription": "Сначала завершите облачный сеанс, затем наслоите новый сеанс на его ветку.",
+      "stackCandidatesErrorTitle": "Не удалось загрузить недавние рабочие области",
+      "stackCandidatesErrorDescription": "Перезагрузите список, чтобы попробовать снова."
     },
     "environment": {
       "loadingEnvironments": "Загрузка окружений",

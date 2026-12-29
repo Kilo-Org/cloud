@@ -2394,7 +2394,22 @@
       "manualOverrides": "Buug-gudbiyeedka",
       "openSettingsToReview": "Fur Settings si aad dib ugu eegto",
       "profileSelection": "Doorashada astaanta",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ku dul dhis goobta shaqada",
+      "stackTriggerAccessibility": "Ku dul dhis goobta shaqada: {{label}}",
+      "stackPlaceholder": "Dooro goob shaqo oo dhawaan ah",
+      "stackRemove": "Ka saar goobta shaqada ee la dul dhisay",
+      "stackLoading": "Goobta shaqada ee la dul dhisay waa la soo shubayaa…",
+      "stackLoadingToStart": "Goobta shaqada ee la dul dhisay waa la soo shubayaa si loo bilaabo.",
+      "stackUnavailable": "Goobtaas shaqada mar dambe lama dul dhisi karo. Dooro goob shaqo kale ama bilow adoon dul dhiseyn.",
+      "stackUnsupported": "Kaydkaas lagama dul dhisi karo barnaamijkan. Dooro goob shaqo kale ama bilow adoon dul dhiseyn.",
+      "stackUnavailableToStart": "Dooro goob shaqo kale oo aad ku dul dhiso, ama ka saar goobta shaqada ee la dul dhisay.",
+      "stackReadyNote": "Laamaha cusub waxay ka bilaabmaan {{branch}}.",
+      "stackPickerTitle": "Dooro goob shaqo aad ku dul dhiso",
+      "stackCandidatesEmptyTitle": "Goobo shaqo oo dhawaan la isticmaalay ma jiraan",
+      "stackCandidatesEmptyDescription": "Marka hore dhamayso kalfadhi cloud ah, kadibna kalfadhi cusub ku dul dhis laantiisa.",
+      "stackCandidatesErrorTitle": "Goobaha shaqada ee dhawaan la isticmaalay lama soo shubi karin",
+      "stackCandidatesErrorDescription": "Dib u soo shub liiska si aad mar kale isku daydo."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

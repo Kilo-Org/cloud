@@ -2353,7 +2353,22 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ຊ້ອນເທິງພື້ນທີ່ເຮັດວຽກ",
+      "stackTriggerAccessibility": "ຊ້ອນເທິງພື້ນທີ່ເຮັດວຽກ: {{label}}",
+      "stackPlaceholder": "ເລືອກພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດ",
+      "stackRemove": "ເອົາພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນອອກ",
+      "stackLoading": "ກຳລັງໂຫຼດພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນ…",
+      "stackLoadingToStart": "ກຳລັງໂຫຼດພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນເພື່ອເລີ່ມຕົ້ນ.",
+      "stackUnavailable": "ບໍ່ສາມາດຊ້ອນເທິງພື້ນທີ່ເຮັດວຽກນັ້ນໄດ້ອີກແລ້ວ. ເລືອກພື້ນທີ່ເຮັດວຽກອື່ນ ຫຼືເລີ່ມໂດຍບໍ່ຊ້ອນ.",
+      "stackUnsupported": "ບໍ່ສາມາດຊ້ອນເທິງຄັງເກັບນັ້ນຈາກແອັບນີ້ໄດ້. ເລືອກພື້ນທີ່ເຮັດວຽກອື່ນ ຫຼືເລີ່ມໂດຍບໍ່ຊ້ອນ.",
+      "stackUnavailableToStart": "ເລືອກພື້ນທີ່ເຮັດວຽກອື່ນເພື່ອຊ້ອນ ຫຼືເອົາພື້ນທີ່ເຮັດວຽກທີ່ຊ້ອນອອກ.",
+      "stackReadyNote": "ສາຂາໃໝ່ເລີ່ມຈາກ {{branch}}.",
+      "stackPickerTitle": "ເລືອກພື້ນທີ່ເຮັດວຽກເພື່ອຊ້ອນ",
+      "stackCandidatesEmptyTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດ",
+      "stackCandidatesEmptyDescription": "ສຳເລັດເຊດຊັນ Cloud ກ່ອນ ແລ້ວຊ້ອນເຊດຊັນໃໝ່ເທິງສາຂາຂອງມັນ.",
+      "stackCandidatesErrorTitle": "ບໍ່ສາມາດໂຫຼດພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດໄດ້",
+      "stackCandidatesErrorDescription": "ໂຫຼດລາຍການໃໝ່ເພື່ອລອງອີກຄັ້ງ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",

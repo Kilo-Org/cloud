@@ -2394,7 +2394,22 @@
       "manualOverrides": "دستی اوور رائیڈز",
       "openSettingsToReview": "جائزہ لینے کے لیے ترتیبات کھولیں۔",
       "profileSelection": "پروفائل کا انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ورک اسپیس پر اسٹیک کریں",
+      "stackTriggerAccessibility": "ورک اسپیس پر اسٹیک کریں: {{label}}",
+      "stackPlaceholder": "حالیہ ورک اسپیس منتخب کریں",
+      "stackRemove": "اسٹیک شدہ ورک اسپیس ہٹائیں",
+      "stackLoading": "اسٹیک شدہ ورک اسپیس لوڈ ہو رہی ہے…",
+      "stackLoadingToStart": "شروع کرنے کے لیے اسٹیک شدہ ورک اسپیس لوڈ ہو رہی ہے۔",
+      "stackUnavailable": "اس ورک اسپیس پر اب اسٹیک نہیں کیا جا سکتا۔ کوئی دوسری ورک اسپیس منتخب کریں یا اسٹیک کے بغیر شروع کریں۔",
+      "stackUnsupported": "اس ایپ سے اس ریپوزٹری پر اسٹیک نہیں کیا جا سکتا۔ کوئی دوسری ورک اسپیس منتخب کریں یا اسٹیک کے بغیر شروع کریں۔",
+      "stackUnavailableToStart": "اسٹیک کرنے کے لیے کوئی دوسری ورک اسپیس منتخب کریں، یا اسٹیک شدہ ورک اسپیس ہٹا دیں۔",
+      "stackReadyNote": "نئی برانچیں {{branch}} سے شروع ہوتی ہیں۔",
+      "stackPickerTitle": "اسٹیک کرنے کے لیے ورک اسپیس منتخب کریں",
+      "stackCandidatesEmptyTitle": "کوئی حالیہ ورک اسپیس نہیں",
+      "stackCandidatesEmptyDescription": "پہلے کلاؤڈ سیشن مکمل کریں، پھر اس کی برانچ پر نیا سیشن اسٹیک کریں۔",
+      "stackCandidatesErrorTitle": "حالیہ ورک اسپیسز لوڈ نہیں ہو سکیں",
+      "stackCandidatesErrorDescription": "دوبارہ کوشش کرنے کے لیے فہرست دوبارہ لوڈ کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",

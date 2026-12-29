@@ -2394,7 +2394,22 @@
       "manualOverrides": "ম্যানুয়াল ওভাররাইড",
       "openSettingsToReview": "পর্যালোচনা করতে সেটিংস খুলুন",
       "profileSelection": "প্রোফাইল নির্বাচন",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ওয়ার্কস্পেসে স্ট্যাক করুন",
+      "stackTriggerAccessibility": "ওয়ার্কস্পেসে স্ট্যাক করুন: {{label}}",
+      "stackPlaceholder": "সাম্প্রতিক একটি ওয়ার্কস্পেস বেছে নিন",
+      "stackRemove": "স্ট্যাক করা ওয়ার্কস্পেস সরান",
+      "stackLoading": "স্ট্যাক করা ওয়ার্কস্পেস লোড হচ্ছে…",
+      "stackLoadingToStart": "শুরু করতে স্ট্যাক করা ওয়ার্কস্পেস লোড হচ্ছে।",
+      "stackUnavailable": "সেই ওয়ার্কস্পেসে আর স্ট্যাক করা যাবে না। অন্য একটি ওয়ার্কস্পেস বেছে নিন বা স্ট্যাক ছাড়াই শুরু করুন।",
+      "stackUnsupported": "এই অ্যাপ থেকে সেই রিপোজিটরিতে স্ট্যাক করা যায় না। অন্য একটি ওয়ার্কস্পেস বেছে নিন বা স্ট্যাক ছাড়াই শুরু করুন।",
+      "stackUnavailableToStart": "স্ট্যাক করার জন্য অন্য একটি ওয়ার্কস্পেস বেছে নিন, অথবা স্ট্যাক করা ওয়ার্কস্পেসটি সরান।",
+      "stackReadyNote": "নতুন ব্র্যাঞ্চ {{branch}} থেকে শুরু হয়।",
+      "stackPickerTitle": "স্ট্যাক করার জন্য একটি ওয়ার্কস্পেস বেছে নিন",
+      "stackCandidatesEmptyTitle": "সাম্প্রতিক কোনো ওয়ার্কস্পেস নেই",
+      "stackCandidatesEmptyDescription": "প্রথমে একটি ক্লাউড সেশন শেষ করুন, তারপর তার ব্র্যাঞ্চে একটি নতুন সেশন স্ট্যাক করুন।",
+      "stackCandidatesErrorTitle": "সাম্প্রতিক ওয়ার্কস্পেসগুলো লোড করা যায়নি",
+      "stackCandidatesErrorDescription": "আবার চেষ্টা করতে তালিকাটি পুনরায় লোড করুন।"
     },
     "environment": {
       "loadingEnvironments": "পরিবেশ লোড হচ্ছে",

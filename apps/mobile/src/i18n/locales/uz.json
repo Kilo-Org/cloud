@@ -2394,7 +2394,22 @@
       "manualOverrides": "Qo'lda bekor qilish",
       "openSettingsToReview": "Ko‘rib chiqish uchun Sozlamalarni oching",
       "profileSelection": "Profil tanlash",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Ish maydoni ustiga qo'shish",
+      "stackTriggerAccessibility": "Ish maydoni ustiga qo'shish: {{label}}",
+      "stackPlaceholder": "So'nggi ish maydonini tanlang",
+      "stackRemove": "Ustiga qo'shilgan ish maydonini olib tashlash",
+      "stackLoading": "Ustiga qo'shilgan ish maydoni yuklanmoqda…",
+      "stackLoadingToStart": "Boshlash uchun ustiga qo'shilgan ish maydoni yuklanmoqda.",
+      "stackUnavailable": "Bu ish maydoni ustiga endi qo'shib bo'lmaydi. Boshqa ish maydonini tanlang yoki ustiga qo'shmasdan boshlang.",
+      "stackUnsupported": "Bu repozitoriy ustiga ushbu ilovadan qo'shib bo'lmaydi. Boshqa ish maydonini tanlang yoki ustiga qo'shmasdan boshlang.",
+      "stackUnavailableToStart": "Ustiga qo'shish uchun boshqa ish maydonini tanlang yoki ustiga qo'shilgan ish maydonini olib tashlang.",
+      "stackReadyNote": "Yangi tarmoqlar {{branch}}dan boshlanadi.",
+      "stackPickerTitle": "Ustiga qo'shish uchun ish maydonini tanlang",
+      "stackCandidatesEmptyTitle": "So'nggi ish maydonlari yo'q",
+      "stackCandidatesEmptyDescription": "Avval bulutli sessiyani tugating, so'ngra uning tarmog'i ustiga yangi sessiyani qo'shing.",
+      "stackCandidatesErrorTitle": "So'nggi ish maydonlarini yuklab bo'lmadi",
+      "stackCandidatesErrorDescription": "Qayta urinish uchun ro'yxatni qayta yuklang."
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",

@@ -2394,7 +2394,22 @@
       "manualOverrides": "Mga manu-manong override",
       "openSettingsToReview": "Buksan ang Mga Setting para suriin",
       "profileSelection": "Pagpili ng profile",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "I-stack sa workspace",
+      "stackTriggerAccessibility": "I-stack sa workspace: {{label}}",
+      "stackPlaceholder": "Pumili ng kamakailang workspace",
+      "stackRemove": "Alisin ang naka-stack na workspace",
+      "stackLoading": "Nilo-load ang naka-stack na workspace…",
+      "stackLoadingToStart": "Nilo-load ang naka-stack na workspace para magsimula.",
+      "stackUnavailable": "Hindi na mae-stack ang workspace na iyon. Pumili ng ibang workspace o magsimula nang hindi nag-i-stack.",
+      "stackUnsupported": "Hindi maaaring i-stack ang repository na iyon mula sa app na ito. Pumili ng ibang workspace o magsimula nang hindi nag-i-stack.",
+      "stackUnavailableToStart": "Pumili ng ibang workspace na i-stack, o alisin ang naka-stack na workspace.",
+      "stackReadyNote": "Magsisimula ang mga bagong branch mula sa {{branch}}.",
+      "stackPickerTitle": "Pumili ng workspace na i-stack",
+      "stackCandidatesEmptyTitle": "Walang kamakailang workspace",
+      "stackCandidatesEmptyDescription": "Tapusin muna ang isang cloud session, pagkatapos ay i-stack ang bagong sesyon sa branch nito.",
+      "stackCandidatesErrorTitle": "Hindi ma-load ang mga kamakailang workspace",
+      "stackCandidatesErrorDescription": "I-reload ang listahan para subukang muli."
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",

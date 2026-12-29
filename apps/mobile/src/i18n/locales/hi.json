@@ -1832,7 +1832,22 @@
       "manualOverrides": "मैन्युअल ओवरराइड",
       "openSettingsToReview": "समीक्षा करने के लिए सेटिंग्स खोलें",
       "profileSelection": "प्रोफ़ाइल चयन",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "वर्कस्पेस पर स्टैक करें",
+      "stackTriggerAccessibility": "वर्कस्पेस पर स्टैक करें: {{label}}",
+      "stackPlaceholder": "हाल का वर्कस्पेस चुनें",
+      "stackRemove": "स्टैक किया गया वर्कस्पेस हटाएँ",
+      "stackLoading": "स्टैक किया गया वर्कस्पेस लोड हो रहा है…",
+      "stackLoadingToStart": "शुरू करने के लिए स्टैक किया गया वर्कस्पेस लोड हो रहा है।",
+      "stackUnavailable": "उस वर्कस्पेस पर अब स्टैक नहीं किया जा सकता। दूसरा वर्कस्पेस चुनें या बिना स्टैक किए शुरू करें।",
+      "stackUnsupported": "इस ऐप से उस रिपॉज़िटरी पर स्टैक नहीं किया जा सकता। दूसरा वर्कस्पेस चुनें या बिना स्टैक किए शुरू करें।",
+      "stackUnavailableToStart": "स्टैक करने के लिए दूसरा वर्कस्पेस चुनें या स्टैक किया गया वर्कस्पेस हटाएँ।",
+      "stackReadyNote": "नई ब्रांच {{branch}} से शुरू होती हैं।",
+      "stackPickerTitle": "स्टैक करने के लिए वर्कस्पेस चुनें",
+      "stackCandidatesEmptyTitle": "कोई हाल का वर्कस्पेस नहीं",
+      "stackCandidatesEmptyDescription": "पहले एक क्लाउड सत्र पूरा करें, फिर उसकी ब्रांच पर नया सत्र स्टैक करें।",
+      "stackCandidatesErrorTitle": "हाल के वर्कस्पेस लोड नहीं हो सके",
+      "stackCandidatesErrorDescription": "फिर से कोशिश करने के लिए सूची पुनः लोड करें।"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",

@@ -2350,7 +2350,22 @@
       "manualOverrides": "การแทนที่ด้วยตนเอง",
       "openSettingsToReview": "เปิดการตั้งค่าเพื่อตรวจสอบ",
       "profileSelection": "การเลือกโปรไฟล์",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "ซ้อนบนเวิร์กสเปซ",
+      "stackTriggerAccessibility": "ซ้อนบนเวิร์กสเปซ: {{label}}",
+      "stackPlaceholder": "เลือกเวิร์กสเปซล่าสุด",
+      "stackRemove": "นำเวิร์กสเปซที่ซ้อนออก",
+      "stackLoading": "กำลังโหลดเวิร์กสเปซที่ซ้อนอยู่…",
+      "stackLoadingToStart": "กำลังโหลดเวิร์กสเปซที่ซ้อนอยู่เพื่อเริ่มต้น",
+      "stackUnavailable": "ไม่สามารถซ้อนบนเวิร์กสเปซนั้นได้อีกต่อไป เลือกเวิร์กสเปซอื่นหรือเริ่มโดยไม่ซ้อน",
+      "stackUnsupported": "ไม่สามารถซ้อนบนรีโพซิทอรีนั้นจากแอปนี้ได้ เลือกเวิร์กสเปซอื่นหรือเริ่มโดยไม่ซ้อน",
+      "stackUnavailableToStart": "เลือกเวิร์กสเปซอื่นเพื่อซ้อน หรือนำเวิร์กสเปซที่ซ้อนออก",
+      "stackReadyNote": "สาขาใหม่จะเริ่มจาก {{branch}}",
+      "stackPickerTitle": "เลือกเวิร์กสเปซที่จะซ้อน",
+      "stackCandidatesEmptyTitle": "ไม่มีเวิร์กสเปซล่าสุด",
+      "stackCandidatesEmptyDescription": "ทำเซสชันบนคลาวด์ให้เสร็จก่อน แล้วจึงซ้อนเซสชันใหม่บนสาขาของเซสชันนั้น",
+      "stackCandidatesErrorTitle": "ไม่สามารถโหลดเวิร์กสเปซล่าสุดได้",
+      "stackCandidatesErrorDescription": "โหลดรายการใหม่เพื่อลองอีกครั้ง"
     },
     "environment": {
       "loadingEnvironments": "กำลังโหลดสภาพแวดล้อม",

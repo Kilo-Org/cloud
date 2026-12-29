@@ -2355,7 +2355,22 @@
       "manualOverrides": "Afowoyi danu",
       "openSettingsToReview": "Ṣii Eto lati ṣe ayẹwo",
       "profileSelection": "Aṣayan profaili",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Kó sórí ààyè iṣẹ́",
+      "stackTriggerAccessibility": "Kó sórí ààyè iṣẹ́: {{label}}",
+      "stackPlaceholder": "Yan ààyè iṣẹ́ kan tó ṣẹ̀ṣẹ̀ wà",
+      "stackRemove": "Yọ ààyè iṣẹ́ tí a kó sórí",
+      "stackLoading": "Ń gbé ààyè iṣẹ́ tí a kó sórí wọlé…",
+      "stackLoadingToStart": "Ń gbé ààyè iṣẹ́ tí a kó sórí wọlé láti bẹ̀rẹ̀.",
+      "stackUnavailable": "A kò lè kó sórí ààyè iṣẹ́ yẹn mọ́. Yan ààyè iṣẹ́ mìíràn tàbí bẹ̀rẹ̀ láì kó sórí.",
+      "stackUnsupported": "A kò lè kó sórí àkójọpọ̀ kóòdù yẹn láti inú áàpù yìí. Yan ààyè iṣẹ́ mìíràn tàbí bẹ̀rẹ̀ láì kó sórí.",
+      "stackUnavailableToStart": "Yan ààyè iṣẹ́ mìíràn láti kó sórí, tàbí yọ ààyè iṣẹ́ tí a kó sórí kúrò.",
+      "stackReadyNote": "Àwọn ẹ̀ka tuntun máa bẹ̀rẹ̀ láti {{branch}}.",
+      "stackPickerTitle": "Yan ààyè iṣẹ́ láti kó sórí",
+      "stackCandidatesEmptyTitle": "Kò sí ààyè iṣẹ́ tó ṣẹ̀ṣẹ̀ wà",
+      "stackCandidatesEmptyDescription": "Kọ́kọ́ parí ìgbà iṣẹ́ cloud kan, lẹ́yìn náà kó ìgbà iṣẹ́ tuntun sórí ẹ̀ka rẹ̀.",
+      "stackCandidatesErrorTitle": "A kò lè gbé àwọn ààyè iṣẹ́ tó ṣẹ̀ṣẹ̀ wà wọlé",
+      "stackCandidatesErrorDescription": "Tún àkójọ náà gbé wọlé láti gbìyànjú lẹ́ẹ̀kan sí i."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",

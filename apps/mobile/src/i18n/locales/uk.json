@@ -1878,7 +1878,22 @@
       "manualOverrides": "Ручні перевизначення",
       "openSettingsToReview": "Щоб переглянути, відкрийте налаштування",
       "profileSelection": "Вибір профілю",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Накласти на робочий простір",
+      "stackTriggerAccessibility": "Накласти на робочий простір: {{label}}",
+      "stackPlaceholder": "Виберіть нещодавній робочий простір",
+      "stackRemove": "Вилучити накладений робочий простір",
+      "stackLoading": "Завантаження накладеного робочого простору…",
+      "stackLoadingToStart": "Завантаження накладеного робочого простору для запуску.",
+      "stackUnavailable": "На цей робочий простір більше не можна накласти. Виберіть інший робочий простір або запустіть без накладання.",
+      "stackUnsupported": "На цей репозиторій не можна накласти з цього застосунку. Виберіть інший робочий простір або запустіть без накладання.",
+      "stackUnavailableToStart": "Виберіть інший робочий простір для накладання або вилучіть накладений робочий простір.",
+      "stackReadyNote": "Нові гілки починаються від {{branch}}.",
+      "stackPickerTitle": "Виберіть робочий простір для накладання",
+      "stackCandidatesEmptyTitle": "Немає нещодавніх робочих просторів",
+      "stackCandidatesEmptyDescription": "Спочатку завершіть хмарний сеанс, а потім накладіть новий сеанс на його гілку.",
+      "stackCandidatesErrorTitle": "Не вдалося завантажити нещодавні робочі простори",
+      "stackCandidatesErrorDescription": "Перезавантажте список, щоб спробувати ще раз."
     },
     "environment": {
       "loadingEnvironments": "Завантаження середовищ",

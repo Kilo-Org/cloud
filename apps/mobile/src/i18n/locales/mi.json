@@ -2394,7 +2394,22 @@
       "manualOverrides": "Whakakore a-ringa",
       "openSettingsToReview": "Whakatuwherahia nga Tautuhinga hei arotake",
       "profileSelection": "Kōwhiringa kōtaha",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Whakatāpae ki te wāhi mahi",
+      "stackTriggerAccessibility": "Whakatāpae ki te wāhi mahi: {{label}}",
+      "stackPlaceholder": "Kōwhiria tētahi wāhi mahi tata",
+      "stackRemove": "Tangohia te wāhi mahi kua whakatāpaetia",
+      "stackLoading": "Kei te uta i te wāhi mahi kua whakatāpaetia…",
+      "stackLoadingToStart": "Kei te uta i te wāhi mahi kua whakatāpaetia kia tīmata ai.",
+      "stackUnavailable": "Kāore e taea te whakatāpae atu ki tēnā wāhi mahi. Kōwhiria tētahi atu wāhi mahi, ka tīmata rānei me te kore whakatāpae.",
+      "stackUnsupported": "Kāore e taea te whakatāpae atu ki tēnā pūranga mai i tēnei taupānga. Kōwhiria tētahi atu wāhi mahi, ka tīmata rānei me te kore whakatāpae.",
+      "stackUnavailableToStart": "Kōwhiria tētahi atu wāhi mahi hei whakatāpae atu, tangohia rānei te wāhi mahi kua whakatāpaetia.",
+      "stackReadyNote": "Ka tīmata ngā peka hou mai i {{branch}}.",
+      "stackPickerTitle": "Kōwhiria tētahi wāhi mahi hei whakatāpae atu",
+      "stackCandidatesEmptyTitle": "Kāore he wāhi mahi tata",
+      "stackCandidatesEmptyDescription": "Whakaotia tuatahitia tētahi wātū kapua, kātahi ka whakatāpae i tētahi wātū hou ki tōna peka.",
+      "stackCandidatesErrorTitle": "Kāore i taea te uta i ngā wāhi mahi tata",
+      "stackCandidatesErrorDescription": "Utaina anō te rārangi kia whakamātau anō."
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",

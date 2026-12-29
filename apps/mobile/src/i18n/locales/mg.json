@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manoloana ny manual",
       "openSettingsToReview": "Sokafy ny Settings handinihana",
       "profileSelection": "Fifidianana mombamomba",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Atambatra amin'ny toeram-piasana",
+      "stackTriggerAccessibility": "Atambatra amin'ny toeram-piasana: {{label}}",
+      "stackPlaceholder": "Misafidiana toeram-piasana vao haingana",
+      "stackRemove": "Esory ny toeram-piasana natambatra",
+      "stackLoading": "Eo am-pakana ny toeram-piasana natambatra…",
+      "stackLoadingToStart": "Eo am-pakana ny toeram-piasana natambatra mba hanombohana.",
+      "stackUnavailable": "Tsy azo atambatra amin'io toeram-piasana io intsony. Misafidiana toeram-piasana hafa na manomboka tsy misy fanatambatra.",
+      "stackUnsupported": "Tsy azo atambatra amin'ity rindranasa ity io fitehirizana io. Misafidiana toeram-piasana hafa na manomboka tsy misy fanatambatra.",
+      "stackUnavailableToStart": "Misafidiana toeram-piasana hafa hatambatra, na esory ny toeram-piasana natambatra.",
+      "stackReadyNote": "Ny sampana vaovao dia manomboka avy amin'ny {{branch}}.",
+      "stackPickerTitle": "Misafidiana toeram-piasana hatambatra",
+      "stackCandidatesEmptyTitle": "Tsy misy toeram-piasana vao haingana",
+      "stackCandidatesEmptyDescription": "Vitao aloha ny fotoam-piasana ao amin'ny rahona, ary atambatra amin'ny sampanany ny fotoam-piasana vaovao.",
+      "stackCandidatesErrorTitle": "Tsy voaray ny toeram-piasana vao haingana",
+      "stackCandidatesErrorDescription": "Avereno ny lisitra hanandramana indray."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",

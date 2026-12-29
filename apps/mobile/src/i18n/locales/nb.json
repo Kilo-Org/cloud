@@ -2394,7 +2394,22 @@
       "manualOverrides": "Manuelle overstyringer",
       "openSettingsToReview": "Åpne Innstillinger for å se gjennom",
       "profileSelection": "Valg av profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "Stable på arbeidsområdet",
+      "stackTriggerAccessibility": "Stable på arbeidsområdet: {{label}}",
+      "stackPlaceholder": "Velg et nylig arbeidsområde",
+      "stackRemove": "Fjern stablet arbeidsområde",
+      "stackLoading": "Laster inn det stablede arbeidsområdet…",
+      "stackLoadingToStart": "Laster inn det stablede arbeidsområdet for å starte.",
+      "stackUnavailable": "Det er ikke lenger mulig å stable på dette arbeidsområdet. Velg et annet arbeidsområde, eller start uten å stable.",
+      "stackUnsupported": "Det er ikke mulig å stable på dette repositoriet fra denne appen. Velg et annet arbeidsområde, eller start uten å stable.",
+      "stackUnavailableToStart": "Velg et annet arbeidsområde å stable på, eller fjern det stablede arbeidsområdet.",
+      "stackReadyNote": "Nye grener starter fra {{branch}}.",
+      "stackPickerTitle": "Velg et arbeidsområde å stable på",
+      "stackCandidatesEmptyTitle": "Ingen nylige arbeidsområder",
+      "stackCandidatesEmptyDescription": "Fullfør en skyøkt først, og stable deretter en ny økt på grenen dens.",
+      "stackCandidatesErrorTitle": "Kunne ikke laste inn nylige arbeidsområder",
+      "stackCandidatesErrorDescription": "Last inn listen på nytt for å prøve igjen."
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",

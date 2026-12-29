@@ -1018,6 +1018,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getStackedWorkspaceSource: personalProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(baseGetStackedWorkspaceSourceNextSchema)
     .output(baseStackedWorkspaceSourceNextOutputSchema)
     .query(async ({ ctx, input }) => {

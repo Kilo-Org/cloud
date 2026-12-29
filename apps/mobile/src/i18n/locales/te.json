@@ -2396,7 +2396,22 @@
       "manualOverrides": "మాన్యువల్ ఓవర్‌రైడ్‌లు",
       "openSettingsToReview": "సమీక్షించడానికి సెట్టింగ్‌లను తెరవండి",
       "profileSelection": "ప్రొఫైల్ ఎంపిక",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "వర్క్‌స్పేస్‌పై స్టాక్ చేయండి",
+      "stackTriggerAccessibility": "వర్క్‌స్పేస్‌పై స్టాక్ చేయండి: {{label}}",
+      "stackPlaceholder": "ఇటీవలి వర్క్‌స్పేస్‌ను ఎంచుకోండి",
+      "stackRemove": "స్టాక్ చేసిన వర్క్‌స్పేస్‌ను తొలగించండి",
+      "stackLoading": "స్టాక్ చేసిన వర్క్‌స్పేస్‌ను లోడ్ చేస్తోంది…",
+      "stackLoadingToStart": "ప్రారంభించడానికి స్టాక్ చేసిన వర్క్‌స్పేస్‌ను లోడ్ చేస్తోంది.",
+      "stackUnavailable": "ఆ వర్క్‌స్పేస్‌పై ఇక స్టాక్ చేయడం సాధ్యం కాదు. మరో వర్క్‌స్పేస్‌ను ఎంచుకోండి లేదా స్టాక్ చేయకుండా ప్రారంభించండి.",
+      "stackUnsupported": "ఈ యాప్ నుండి ఆ రిపాజిటరీపై స్టాక్ చేయడం సాధ్యం కాదు. మరో వర్క్‌స్పేస్‌ను ఎంచుకోండి లేదా స్టాక్ చేయకుండా ప్రారంభించండి.",
+      "stackUnavailableToStart": "స్టాక్ చేయడానికి మరో వర్క్‌స్పేస్‌ను ఎంచుకోండి లేదా స్టాక్ చేసిన వర్క్‌స్పేస్‌ను తొలగించండి.",
+      "stackReadyNote": "కొత్త బ్రాంచ్‌లు {{branch}} నుండి ప్రారంభమవుతాయి.",
+      "stackPickerTitle": "స్టాక్ చేయడానికి వర్క్‌స్పేస్‌ను ఎంచుకోండి",
+      "stackCandidatesEmptyTitle": "ఇటీవలి వర్క్‌స్పేస్‌లు లేవు",
+      "stackCandidatesEmptyDescription": "మొదట క్లౌడ్ సెషన్‌ను పూర్తి చేయండి, ఆపై దాని బ్రాంచ్‌పై కొత్త సెషన్‌ను స్టాక్ చేయండి.",
+      "stackCandidatesErrorTitle": "ఇటీవలి వర్క్‌స్పేస్‌లను లోడ్ చేయలేకపోయాము",
+      "stackCandidatesErrorDescription": "మళ్లీ ప్రయత్నించడానికి జాబితాను రీలోడ్ చేయండి."
     },
     "environment": {
       "loadingEnvironments": "వాతావరణాలను లోడ్ చేస్తోంది",

@@ -1810,7 +1810,22 @@
       "manualOverrides": "手動オーバーライド",
       "openSettingsToReview": "設定を開いて確認してください",
       "profileSelection": "プロフィールの選択",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "stackOnLabel": "ワークスペースにスタック",
+      "stackTriggerAccessibility": "ワークスペースにスタック：{{label}}",
+      "stackPlaceholder": "最近のワークスペースを選択",
+      "stackRemove": "スタックしたワークスペースを削除",
+      "stackLoading": "スタックしたワークスペースを読み込み中…",
+      "stackLoadingToStart": "開始するため、スタックしたワークスペースを読み込んでいます。",
+      "stackUnavailable": "そのワークスペースにはスタックできなくなりました。別のワークスペースを選択するか、スタックせずに開始してください。",
+      "stackUnsupported": "そのリポジトリにはこのアプリからスタックできません。別のワークスペースを選択するか、スタックせずに開始してください。",
+      "stackUnavailableToStart": "スタック先の別のワークスペースを選択するか、スタックしたワークスペースを削除してください。",
+      "stackReadyNote": "新しいブランチは{{branch}}から作成されます。",
+      "stackPickerTitle": "スタック先のワークスペースを選択",
+      "stackCandidatesEmptyTitle": "最近のワークスペースはありません",
+      "stackCandidatesEmptyDescription": "先にクラウドセッションを完了してから、そのブランチに新しいセッションをスタックしてください。",
+      "stackCandidatesErrorTitle": "最近のワークスペースを読み込めませんでした",
+      "stackCandidatesErrorDescription": "リストを再読み込みして、もう一度お試しください。"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",

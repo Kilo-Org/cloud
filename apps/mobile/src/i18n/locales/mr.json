@@ -2394,7 +2394,22 @@
       "manualOverrides": "मॅन्युअल अधिलिखित",
       "openSettingsToReview": "पुनरावलोकन करण्यासाठी सेटिंग्ज उघडा",
       "profileSelection": "प्रोफाइल निवड",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "stackOnLabel": "वर्कस्पेसवर स्टॅक करा",
+      "stackTriggerAccessibility": "वर्कस्पेसवर स्टॅक करा: {{label}}",
+      "stackPlaceholder": "अलीकडील वर्कस्पेस निवडा",
+      "stackRemove": "स्टॅक केलेले वर्कस्पेस काढून टाका",
+      "stackLoading": "स्टॅक केलेले वर्कस्पेस लोड होत आहे…",
+      "stackLoadingToStart": "सुरू करण्यासाठी स्टॅक केलेले वर्कस्पेस लोड होत आहे.",
+      "stackUnavailable": "त्या वर्कस्पेसवर आता स्टॅक करता येत नाही. दुसरे वर्कस्पेस निवडा किंवा स्टॅक न करता सुरू करा.",
+      "stackUnsupported": "त्या रेपॉझिटरीवर या ॲपमधून स्टॅक करता येत नाही. दुसरे वर्कस्पेस निवडा किंवा स्टॅक न करता सुरू करा.",
+      "stackUnavailableToStart": "स्टॅक करण्यासाठी दुसरे वर्कस्पेस निवडा, किंवा स्टॅक केलेले वर्कस्पेस काढून टाका.",
+      "stackReadyNote": "नवीन ब्रांच {{branch}} पासून सुरू होतात.",
+      "stackPickerTitle": "स्टॅक करण्यासाठी वर्कस्पेस निवडा",
+      "stackCandidatesEmptyTitle": "अलीकडील वर्कस्पेस नाहीत",
+      "stackCandidatesEmptyDescription": "प्रथम क्लाऊड सत्र पूर्ण करा, नंतर त्याच्या ब्रांचवर नवीन सत्र स्टॅक करा.",
+      "stackCandidatesErrorTitle": "अलीकडील वर्कस्पेस लोड करता आले नाहीत",
+      "stackCandidatesErrorDescription": "पुन्हा प्रयत्न करण्यासाठी यादी पुन्हा लोड करा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",

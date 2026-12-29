@@ -2635,7 +2635,16 @@
       "startFreshMessageUnknown": "Týmto sa zahodí uložený snapshot pracovného priestoru, ktorý sa nepodarilo načítať. Necommitnuté zmeny z tohto pracovného priestoru sa stratia.",
       "startFreshDone": "Snapshot pracovného priestoru bol odstránený.",
       "couldNotRemoveSnapshot": "Snapshot pracovného priestoru sa nepodarilo odstrániť.",
-      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}"
+      "snapshotCaptured": "Snapshot pracovného priestoru zachytený {{when}}",
+      "snapshotCloneAndSetup": "Klonovanie a nastavenie: {{duration}}",
+      "snapshotDurationNote": "Klonovanie a nastavenie nezahŕňa spustenie sandboxu ani vytvorenie snímky.",
+      "snapshotBuildLogs": "Záznam zostavenia snímky",
+      "buildSetupBudget": "Nastavenie od začiatku trvalo {{duration}}, čo je dlhšie ako limit {{budget}} povolený pri štarte relácie. Pri reláciách bez snímky by vypršal časový limit.",
+      "buildComputePrice": "Zostavenia hostované v službe Kilo · {{standard}} bez príkazov na nastavenie, {{setup}} s príkazmi na nastavenie. Tvoj poskytovateľ účtuje zostavenia v tvojom vlastnom cloude.",
+      "buildBackoff_one": "Automatické zostavenia sú pozastavené po {{count}} neúspešnom pokuse. Ďalší pokus: {{at}}. Stále môžeš zostaviť manuálne.",
+      "buildBackoff_few": "Automatické zostavenia sú pozastavené po {{count}} neúspešných pokusoch. Ďalší pokus: {{at}}. Stále môžeš zostaviť manuálne.",
+      "buildBackoff_many": "Automatické zostavenia sú pozastavené po {{count}} neúspešných pokusoch. Ďalší pokus: {{at}}. Stále môžeš zostaviť manuálne.",
+      "buildBackoff_other": "Automatické zostavenia sú pozastavené po {{count}} neúspešných pokusoch. Ďalší pokus: {{at}}. Stále môžeš zostaviť manuálne."
     },
     "partRenderer": {
       "updatedFileCount_one": "Aktualizoval sa {{displayCount}} súbor.",

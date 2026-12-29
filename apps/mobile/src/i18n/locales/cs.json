@@ -2635,7 +2635,16 @@
       "startFreshMessageUnknown": "Tímto se zahodí uložený snapshot pracovního prostoru, který nebylo možné načíst. Necommitnuté změny z tohoto pracovního prostoru budou ztraceny.",
       "startFreshDone": "Snapshot pracovního prostoru byl odstraněn.",
       "couldNotRemoveSnapshot": "Snapshot pracovního prostoru se nepodařilo odstranit.",
-      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}"
+      "snapshotCaptured": "Snapshot pracovního prostoru pořízen {{when}}",
+      "snapshotCloneAndSetup": "Klonování a nastavení: {{duration}}",
+      "snapshotDurationNote": "Klonování a nastavení nezahrnuje spuštění sandboxu ani pořízení snímku.",
+      "snapshotBuildLogs": "Log sestavení snímku",
+      "buildSetupBudget": "Nastavení od nuly trvalo {{duration}}, což je déle než limit {{budget}} povolený při spuštění relace. Relace bez snímku by vypršely.",
+      "buildComputePrice": "Buildy hostované službou Kilo · {{standard}} bez příkazů nastavení, {{setup}} s příkazy nastavení. Váš poskytovatel účtuje buildy ve vašem vlastním cloudu.",
+      "buildBackoff_one": "Automatické buildy byly pozastaveny po {{count}} neúspěšném pokusu. Další pokus: {{at}}. Buildy můžete stále spouštět ručně.",
+      "buildBackoff_few": "Automatické buildy byly pozastaveny po {{count}} neúspěšných pokusech. Další pokus: {{at}}. Buildy můžete stále spouštět ručně.",
+      "buildBackoff_many": "Automatické buildy byly pozastaveny po {{count}} neúspěšných pokusech. Další pokus: {{at}}. Buildy můžete stále spouštět ručně.",
+      "buildBackoff_other": "Automatické buildy byly pozastaveny po {{count}} neúspěšných pokusech. Další pokus: {{at}}. Buildy můžete stále spouštět ručně."
     },
     "partRenderer": {
       "updatedFileCount_one": "Byl aktualizován {{displayCount}} soubor.",

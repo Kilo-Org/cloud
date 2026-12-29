@@ -2493,7 +2493,13 @@
       "startFreshMessageUnknown": "Nke a ga-ehichapụ snapshot oghere ọrụ e chekwara, nke a na-enweghị ike ịgụ. Mgbanwe a na-emeghị commit n'oghere ọrụ ahụ ga-efu.",
       "startFreshDone": "Ewepụla snapshot oghere ọrụ.",
       "couldNotRemoveSnapshot": "Enweghị ike iwepụ snapshot oghere ọrụ.",
-      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}"
+      "snapshotCaptured": "E weere snapshot oghere ọrụ {{when}}",
+      "snapshotCloneAndSetup": "Mepụta oyiri na nhazi: {{duration}}",
+      "snapshotDurationNote": "Mepụta oyiri na nhazi anaghị agụnye mmalite sandbox na ijide snapshot.",
+      "snapshotBuildLogs": "Ndekọ owuwu snapshot",
+      "buildSetupBudget": "Nhazi ọhụrụ were {{duration}}, ogologo karịa {{budget}} nke mmalite nnọkọ na-enye. Nnọkọ na-enweghị snapshot ga-agwụ oge.",
+      "buildComputePrice": "Owuwu ndị Kilo na-akwado · {{standard}} na-enweghị iwu nhazi, {{setup}} nwere iwu nhazi. Onye na-enye gị ọrụ na-agụ ụgwọ owuwu n'igwe ojii gị.",
+      "buildBackoff_other": "A kwụsịrị owuwu akpaka mgbe mgbalị {{count}} dara. Mgbalị ọzọ: {{at}}. Ị ka nwere ike iwulite aka."
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",

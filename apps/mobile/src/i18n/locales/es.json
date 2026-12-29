@@ -1997,7 +1997,15 @@
       "startFreshMessageUnknown": "Esto descarta el snapshot guardado del espacio de trabajo, que no se pudo leer. Se perderán los cambios sin confirmar de ese espacio de trabajo.",
       "startFreshDone": "Snapshot del espacio de trabajo eliminado.",
       "couldNotRemoveSnapshot": "No se pudo eliminar el snapshot del espacio de trabajo.",
-      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}"
+      "snapshotCaptured": "Snapshot del espacio de trabajo capturado {{when}}",
+      "snapshotCloneAndSetup": "Clonación y configuración: {{duration}}",
+      "snapshotDurationNote": "La clonación y la configuración no incluyen el inicio del sandbox ni la captura de la instantánea.",
+      "snapshotBuildLogs": "Registro de compilación de la instantánea",
+      "buildSetupBudget": "La configuración desde cero tardó {{duration}}, más que el límite de {{budget}} que permite el inicio de una sesión. Las sesiones sin la instantánea agotarían el tiempo de espera.",
+      "buildComputePrice": "Compilaciones alojadas por Kilo · {{standard}} sin comandos de configuración, {{setup}} con comandos de configuración. Tu proveedor factura las compilaciones en tu propia nube.",
+      "buildBackoff_one": "Compilaciones automáticas en pausa tras {{count}} intento fallido. Próximo intento: {{at}}. Aún puedes compilar manualmente.",
+      "buildBackoff_many": "Compilaciones automáticas en pausa tras {{count}} intentos fallidos. Próximo intento: {{at}}. Aún puedes compilar manualmente.",
+      "buildBackoff_other": "Compilaciones automáticas en pausa tras {{count}} intentos fallidos. Próximo intento: {{at}}. Aún puedes compilar manualmente."
     },
     "partRenderer": {
       "updatedFileCount_one": "Se ha actualizado {{displayCount}} archivo.",

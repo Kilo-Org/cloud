@@ -2585,7 +2585,15 @@
       "startFreshMessageUnknown": "Time se odbacuje spremljeni snapshot radnog prostora, koji nije bilo moguće pročitati. Promjene iz tog radnog prostora koje nisu commitane bit će izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Uklanjanje snapshota radnog prostora nije uspjelo.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "snapshotCloneAndSetup": "Kloniranje i postavljanje: {{duration}}",
+      "snapshotDurationNote": "Kloniranje i postavljanje ne uključuje pokretanje sandboxa i izradu snimke.",
+      "snapshotBuildLogs": "Zapisnik izrade snimke",
+      "buildSetupBudget": "Postavljanje od nule trajalo je {{duration}}, dulje od {{budget}} koliko dopušta početak sesije. Sesijama bez snimke isteklo bi vrijeme.",
+      "buildComputePrice": "Izrade koje hostira Kilo · {{standard}} bez naredbi za postavljanje, {{setup}} s naredbama za postavljanje. Tvoj pružatelj naplaćuje izrade u tvom vlastitom oblaku.",
+      "buildBackoff_one": "Automatske su izrade pauzirane nakon {{count}} neuspjelog pokušaja. Sljedeći pokušaj: {{at}}. I dalje možeš ručno pokrenuti izradu.",
+      "buildBackoff_few": "Automatske su izrade pauzirane nakon {{count}} neuspjela pokušaja. Sljedeći pokušaj: {{at}}. I dalje možeš ručno pokrenuti izradu.",
+      "buildBackoff_other": "Automatske su izrade pauzirane nakon {{count}} neuspjelih pokušaja. Sljedeći pokušaj: {{at}}. I dalje možeš ručno pokrenuti izradu."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",

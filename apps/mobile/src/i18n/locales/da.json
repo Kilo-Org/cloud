@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Dette kasserer det gemte snapshot af arbejdsområdet, som ikke kunne læses. Ikke-committede ændringer fra det arbejdsområde går tabt.",
       "startFreshDone": "Snapshot af arbejdsområdet fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne snapshottet af arbejdsområdet.",
-      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}"
+      "snapshotCaptured": "Snapshot af arbejdsområdet taget {{when}}",
+      "snapshotCloneAndSetup": "Klon og opsætning: {{duration}}",
+      "snapshotDurationNote": "Klon og opsætning omfatter ikke opstart af sandkasse og optagelse af snapshot.",
+      "snapshotBuildLogs": "Buildlog for snapshot",
+      "buildSetupBudget": "En ny opsætning tog {{duration}}, hvilket er længere end de {{budget}}, en sessionsstart tillader. Sessioner uden snapshot ville få timeout.",
+      "buildComputePrice": "Builds hostet af Kilo · {{standard}} uden opsætningskommandoer, {{setup}} med opsætningskommandoer. Din udbyder fakturerer builds i din egen cloud.",
+      "buildBackoff_one": "Automatiske builds er sat på pause efter {{count}} mislykket forsøg. Næste forsøg: {{at}}. Du kan stadig bygge manuelt.",
+      "buildBackoff_other": "Automatiske builds er sat på pause efter {{count}} mislykkede forsøg. Næste forsøg: {{at}}. Du kan stadig bygge manuelt."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",

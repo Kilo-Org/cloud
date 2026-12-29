@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Detta tar bort den sparade ögonblicksbilden av arbetsytan, som inte kunde läsas. Ändringar som inte har checkats in från den arbetsytan går förlorade.",
       "startFreshDone": "Ögonblicksbilden av arbetsytan har tagits bort.",
       "couldNotRemoveSnapshot": "Det gick inte att ta bort ögonblicksbilden av arbetsytan.",
-      "snapshotCaptured": "Ögonblicksbild av arbetsytan tagen {{when}}"
+      "snapshotCaptured": "Ögonblicksbild av arbetsytan tagen {{when}}",
+      "snapshotCloneAndSetup": "Klon och uppsättning: {{duration}}",
+      "snapshotDurationNote": "Klon och uppsättning omfattar inte start av sandlådan och fångst av ögonblicksbilden.",
+      "snapshotBuildLogs": "Ögonblicksbildens bygglogg",
+      "buildSetupBudget": "Ny uppsättning tog {{duration}}, längre än budgeten på {{budget}} som en sessionsstart tillåter. Sessioner utan ögonblicksbilden skulle nå tidsgränsen.",
+      "buildComputePrice": "Kilo-värdade byggen · {{standard}} utan uppsättningskommandon, {{setup}} med uppsättningskommandon. Din leverantör fakturerar byggen i ditt eget moln.",
+      "buildBackoff_one": "Automatiska byggen har pausats efter {{count}} misslyckat försök. Nästa försök: {{at}}. Du kan fortfarande bygga manuellt.",
+      "buildBackoff_other": "Automatiska byggen har pausats efter {{count}} misslyckade försök. Nästa försök: {{at}}. Du kan fortfarande bygga manuellt."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil har uppdaterats.",

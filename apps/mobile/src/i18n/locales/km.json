@@ -2489,7 +2489,13 @@
       "startFreshMessageUnknown": "សកម្មភាពនេះនឹងបោះបង់ Snapshot កន្លែងធ្វើការដែលបានរក្សាទុក ដែលមិនអាចអានបាន។ ការផ្លាស់ប្តូរដែលមិនទាន់ commit ពីកន្លែងធ្វើការនោះនឹងបាត់បង់។",
       "startFreshDone": "បានលុប Snapshot កន្លែងធ្វើការ។",
       "couldNotRemoveSnapshot": "មិនអាចលុប Snapshot កន្លែងធ្វើការបានទេ។",
-      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}"
+      "snapshotCaptured": "Snapshot កន្លែងធ្វើការត្រូវបានចាប់យក {{when}}",
+      "snapshotCloneAndSetup": "ចម្លង និងរៀបចំ៖ {{duration}}",
+      "snapshotDurationNote": "ការចម្លង និងការរៀបចំមិនរាប់បញ្ចូលការចាប់ផ្តើម sandbox និងការថត snapshot ទេ។",
+      "snapshotBuildLogs": "កំណត់ហេតុសាងសង់ snapshot",
+      "buildSetupBudget": "ការរៀបចំថ្មីចំណាយពេល {{duration}} ដែលយូរជាង {{budget}} ដែលការចាប់ផ្តើមវគ្គអនុញ្ញាត។ វគ្គដែលគ្មាន snapshot នឹងអស់ពេល។",
+      "buildComputePrice": "ការសាងសង់ដែលបង្ហោះដោយ Kilo · {{standard}} ដោយគ្មានពាក្យបញ្ជារៀបចំ, {{setup}} ជាមួយពាក្យបញ្ជារៀបចំ។ អ្នកផ្តល់សេវារបស់អ្នកគិតថ្លៃការសាងសង់នៅក្នុងពពករបស់អ្នក។",
+      "buildBackoff_other": "ការសាងសង់ស្វ័យប្រវត្តិត្រូវបានផ្អាកបន្ទាប់ពីការប៉ុនប៉ងបរាជ័យចំនួន {{count}} ដង។ ការប៉ុនប៉ងបន្ទាប់៖ {{at}}។ អ្នកនៅតែអាចសាងសង់ដោយដៃបាន។"
     },
     "partRenderer": {
       "updatedFileCount": "បានធ្វើបច្ចុប្បន្នភាពឯកសារ {{displayCount}}។",

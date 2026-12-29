@@ -2635,7 +2635,16 @@
       "startFreshMessageUnknown": "Isto descarta o snapshot guardado do espaço de trabalho, que não foi possível ler. As alterações sem commit desse espaço de trabalho serão perdidas.",
       "startFreshDone": "Snapshot do espaço de trabalho removido.",
       "couldNotRemoveSnapshot": "Não foi possível remover o snapshot do espaço de trabalho.",
-      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}",
+      "snapshotCloneAndSetup": "Clonar e configurar: {{duration}}",
+      "snapshotDurationNote": "Clonar e configurar exclui o arranque do sandbox e a captura do snapshot.",
+      "snapshotBuildLogs": "Registo de compilação do snapshot",
+      "buildSetupBudget": "A configuração inicial demorou {{duration}}, mais do que os {{budget}} permitidos no início de uma sessão. As sessões sem o snapshot excederiam o tempo limite.",
+      "buildComputePrice": "Compilações alojadas pelo Kilo · {{standard}} sem comandos de configuração, {{setup}} com comandos de configuração. O seu fornecedor fatura as compilações na sua própria nuvem.",
+      "buildBackoff_one": "Compilações automáticas em pausa após {{count}} tentativa falhada. Próxima tentativa: {{at}}. Ainda pode compilar manualmente.",
+      "buildBackoff_many": "Compilações automáticas em pausa após {{count}} tentativas falhadas. Próxima tentativa: {{at}}. Ainda pode compilar manualmente.",
+      "buildBackoff_other": "Compilações automáticas em pausa após {{count}} tentativas falhadas. Próxima tentativa: {{at}}. Ainda pode compilar manualmente.",
+      "buildBackoff_zero": "Compilações automáticas em pausa após {{count}} tentativas falhadas. Próxima tentativa: {{at}}. Ainda pode compilar manualmente."
     },
     "partRenderer": {
       "updatedFileCount_one": "Foi atualizado {{displayCount}} ficheiro.",

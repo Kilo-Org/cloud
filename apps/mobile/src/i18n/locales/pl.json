@@ -2021,7 +2021,16 @@
       "startFreshMessageUnknown": "Spowoduje to odrzucenie zapisanego snapshotu obszaru roboczego, którego nie udało się odczytać. Niezatwierdzone zmiany z tego obszaru roboczego zostaną utracone.",
       "startFreshDone": "Usunięto snapshot obszaru roboczego.",
       "couldNotRemoveSnapshot": "Nie udało się usunąć snapshotu obszaru roboczego.",
-      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}"
+      "snapshotCaptured": "Snapshot obszaru roboczego utworzony {{when}}",
+      "snapshotCloneAndSetup": "Klonowanie i konfiguracja: {{duration}}",
+      "snapshotDurationNote": "Klonowanie i konfiguracja nie obejmują uruchamiania sandboxa ani tworzenia migawki.",
+      "snapshotBuildLogs": "Dziennik kompilacji migawki",
+      "buildSetupBudget": "Nowa konfiguracja zajęła {{duration}}, dłużej niż {{budget}}, które dopuszcza uruchomienie sesji. Sesje bez migawki przekroczyłyby limit czasu.",
+      "buildComputePrice": "Kompilacje hostowane przez Kilo · {{standard}} bez poleceń konfiguracji, {{setup}} z poleceniami konfiguracji. Twój dostawca rozlicza kompilacje w Twojej własnej chmurze.",
+      "buildBackoff_one": "Automatyczne kompilacje wstrzymane po {{count}} nieudanej próbie. Następna próba: {{at}}. Nadal możesz kompilować ręcznie.",
+      "buildBackoff_few": "Automatyczne kompilacje wstrzymane po {{count}} nieudanych próbach. Następna próba: {{at}}. Nadal możesz kompilować ręcznie.",
+      "buildBackoff_many": "Automatyczne kompilacje wstrzymane po {{count}} nieudanych próbach. Następna próba: {{at}}. Nadal możesz kompilować ręcznie.",
+      "buildBackoff_other": "Automatyczne kompilacje wstrzymane po {{count}} nieudanej próby. Następna próba: {{at}}. Nadal możesz kompilować ręcznie."
     },
     "partRenderer": {
       "updatedFileCount_one": "Zaktualizowano {{displayCount}} plik.",

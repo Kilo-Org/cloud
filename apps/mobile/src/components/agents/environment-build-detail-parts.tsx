@@ -41,6 +41,7 @@ export function BuildStatusPending({ failed, onRetry }: { failed: boolean; onRet
 export function BuildLogSection({
   open,
   onToggle,
+  label,
   lines,
   truncated,
   isLoading,
@@ -49,6 +50,7 @@ export function BuildLogSection({
 }: {
   open: boolean;
   onToggle: () => void;
+  label?: string;
   lines: readonly { seq: number; text: string }[];
   /** The build kept only its first lines; later output was dropped. */
   truncated: boolean;
@@ -59,13 +61,14 @@ export function BuildLogSection({
   const { t } = useTranslation();
   const colors = useThemeColors();
   const { height: windowHeight } = useWindowDimensions();
+  const title = label ?? t('agentChat.environment.buildLogs');
   return (
     <>
       <Pressable
         onPress={onToggle}
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
-        accessibilityLabel={t('agentChat.environment.buildLogs')}
+        accessibilityLabel={title}
         className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-2 active:opacity-70')}
       >
         {/* A disclosure caret, not a navigation chevron: it names the state of
@@ -75,9 +78,7 @@ export function BuildLogSection({
         ) : (
           <ChevronDown size={16} color={colors.mutedForeground} />
         )}
-        <Text className="text-sm font-medium text-foreground">
-          {t('agentChat.environment.buildLogs')}
-        </Text>
+        <Text className="text-sm font-medium text-foreground">{title}</Text>
       </Pressable>
       {open ? (
         <View className="gap-2">

@@ -1987,7 +1987,16 @@
       "startFreshMessageUnknown": "Isso descarta o snapshot salvo do espaço de trabalho, que não pôde ser lido. As alterações não commitadas desse espaço de trabalho serão perdidas.",
       "startFreshDone": "Snapshot do espaço de trabalho removido.",
       "couldNotRemoveSnapshot": "Não foi possível remover o snapshot do espaço de trabalho.",
-      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espaço de trabalho capturado {{when}}",
+      "snapshotCloneAndSetup": "Clonagem e configuração: {{duration}}",
+      "snapshotDurationNote": "Clonagem e configuração não incluem a inicialização do sandbox nem a captura do snapshot.",
+      "snapshotBuildLogs": "Log de build do snapshot",
+      "buildSetupBudget": "A configuração do zero levou {{duration}}, mais do que o limite de {{budget}} permitido para iniciar uma sessão. Sessões sem o snapshot atingiriam o tempo limite.",
+      "buildComputePrice": "Builds hospedados pela Kilo · {{standard}} sem comandos de configuração, {{setup}} com comandos de configuração. Seu provedor cobra os builds na sua própria nuvem.",
+      "buildBackoff_one": "Builds automáticos pausados após {{count}} tentativa com falha. Próxima tentativa: {{at}}. Você ainda pode fazer builds manualmente.",
+      "buildBackoff_many": "Builds automáticos pausados após {{count}} tentativas com falha. Próxima tentativa: {{at}}. Você ainda pode fazer builds manualmente.",
+      "buildBackoff_other": "Builds automáticos pausados após {{count}} tentativas com falha. Próxima tentativa: {{at}}. Você ainda pode fazer builds manualmente.",
+      "buildBackoff_zero": "Builds automáticos pausados após {{count}} tentativas com falha. Próxima tentativa: {{at}}. Você ainda pode fazer builds manualmente."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} arquivo foi atualizado.",

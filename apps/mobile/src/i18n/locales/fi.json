@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Tämä hylkää tallennetun työtilan tilannevedoksen, jota ei voitu lukea. Kyseisen työtilan commitoimattomat muutokset menetetään.",
       "startFreshDone": "Työtilan tilannevedos poistettu.",
       "couldNotRemoveSnapshot": "Työtilan tilannevedoksen poistaminen epäonnistui.",
-      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}"
+      "snapshotCaptured": "Työtilan tilannevedos otettu {{when}}",
+      "snapshotCloneAndSetup": "Kloonaus ja valmistelu: {{duration}}",
+      "snapshotDurationNote": "Kloonaus ja valmistelu eivät sisällä hiekkalaatikon käynnistystä tai tilannekuvan tallennusta.",
+      "snapshotBuildLogs": "Tilannekuvan koontiloki",
+      "buildSetupBudget": "Uusi valmistelu kesti {{duration}}, mikä on pidempi kuin istunnon käynnistyksen sallima {{budget}}. Istunnot ilman tilannekuvaa aikakatkaistaisiin.",
+      "buildComputePrice": "Kilon isännöimät koontiversiot · {{standard}} ilman valmistelukomentoja, {{setup}} valmistelukomentojen kanssa. Palveluntarjoajasi laskuttaa koontiversiot omassa pilvessäsi.",
+      "buildBackoff_one": "Automaattinen koontaminen keskeytettiin {{count}} epäonnistuneen yrityksen jälkeen. Seuraava yritys: {{at}}. Voit silti koontaa manuaalisesti.",
+      "buildBackoff_other": "Automaattinen koontaminen keskeytettiin {{count}} epäonnistuneen yrityksen jälkeen. Seuraava yritys: {{at}}. Voit silti koontaa manuaalisesti."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} tiedosto päivitettiin.",

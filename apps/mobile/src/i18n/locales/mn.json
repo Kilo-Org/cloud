@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Энэ нь уншиж чадаагүй, хадгалагдсан ажлын талбарын snapshot-ыг устгана. Тэр ажлын талбарын commit хийгээгүй өөрчлөлтүүд алга болно.",
       "startFreshDone": "Ажлын талбарын snapshot устгагдлаа.",
       "couldNotRemoveSnapshot": "Ажлын талбарын snapshot-ыг устгаж чадсангүй.",
-      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}"
+      "snapshotCaptured": "Ажлын талбарын snapshot авсан: {{when}}",
+      "snapshotCloneAndSetup": "Хуулбарлах ба тохируулах: {{duration}}",
+      "snapshotDurationNote": "Хуулбарлах ба тохируулах нь sandbox эхлүүлэх болон snapshot авахыг оруулахгүй.",
+      "snapshotBuildLogs": "Snapshot бүтээлтийн лог",
+      "buildSetupBudget": "Шинээр тохируулахад {{duration}} зарцуулагдсан нь сесс эхлэхэд зөвшөөрөгдөх {{budget}}-аас урт байна. Snapshot-гүй сессүүд хугацаа хэтэрнэ.",
+      "buildComputePrice": "Kilo-д байршуулсан бүтээлтүүд · {{standard}} тохируулах командгүй, {{setup}} тохируулах командтай. Таны үйлчилгээ үзүүлэгч бүтээлтүүдийг таны өөрийн cloud-д нэхэмжилнэ.",
+      "buildBackoff_one": "Автомат бүтээлтүүд {{count}} удаагийн амжилтгүй оролдлогын дараа түр зогслоо. Дараагийн оролдлого: {{at}}. Та гараар бүтээх боломжтой хэвээр байна.",
+      "buildBackoff_other": "Автомат бүтээлтүүд {{count}} удаагийн амжилтгүй оролдлогын дараа түр зогслоо. Дараагийн оролдлого: {{at}}. Та гараар бүтээх боломжтой хэвээр байна."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файлыг шинэчиллээ.",

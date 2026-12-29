@@ -2585,7 +2585,15 @@
       "startFreshMessageUnknown": "Astfel se renunță la snapshotul salvat al spațiului de lucru, care nu a putut fi citit. Modificările necomise din acel spațiu de lucru se pierd.",
       "startFreshDone": "Snapshotul spațiului de lucru a fost eliminat.",
       "couldNotRemoveSnapshot": "Snapshotul spațiului de lucru nu a putut fi eliminat.",
-      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}"
+      "snapshotCaptured": "Snapshot al spațiului de lucru capturat {{when}}",
+      "snapshotCloneAndSetup": "Clonare și configurare: {{duration}}",
+      "snapshotDurationNote": "Clonarea și configurarea nu includ pornirea sandboxului și capturarea instantaneului.",
+      "snapshotBuildLogs": "Jurnalul de compilare al instantaneului",
+      "buildSetupBudget": "Configurarea de la zero a durat {{duration}}, mai mult decât bugetul de {{budget}} permis la pornirea unei sesiuni. Sesiunile fără instantaneu ar expira.",
+      "buildComputePrice": "Compilările găzduite de Kilo · {{standard}} fără comenzi de configurare, {{setup}} cu comenzi de configurare. Furnizorul tău facturează compilările în propriul tău cloud.",
+      "buildBackoff_one": "Compilările automate au fost suspendate după {{count}} încercare eșuată. Următoarea încercare: {{at}}. Poți compila în continuare manual.",
+      "buildBackoff_few": "Compilările automate au fost suspendate după {{count}} încercări eșuate. Următoarea încercare: {{at}}. Poți compila în continuare manual.",
+      "buildBackoff_other": "Compilările automate au fost suspendate după {{count}} de încercări eșuate. Următoarea încercare: {{at}}. Poți compila în continuare manual."
     },
     "partRenderer": {
       "updatedFileCount_one": "S-a actualizat {{displayCount}} fișier.",

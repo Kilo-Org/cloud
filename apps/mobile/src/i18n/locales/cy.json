@@ -2735,7 +2735,18 @@
       "startFreshMessageUnknown": "Bydd hyn yn dileu ciplun y gweithle a gadwyd, nad oedd modd ei ddarllen. Bydd newidiadau heb eu cyflwyno yn y gweithle hwnnw'n cael eu colli.",
       "startFreshDone": "Tynnwyd ciplun y gweithle.",
       "couldNotRemoveSnapshot": "Methu tynnu ciplun y gweithle.",
-      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}"
+      "snapshotCaptured": "Cipiwyd ciplun y gweithle {{when}}",
+      "snapshotCloneAndSetup": "Clonio a gosod: {{duration}}",
+      "snapshotDurationNote": "Nid yw clonio a gosod yn cynnwys cychwyn y blwch tywod na chipio'r ciptun.",
+      "snapshotBuildLogs": "Log adeiladu'r ciptun",
+      "buildSetupBudget": "Cymerodd gosodiad newydd {{duration}}, sy'n hirach na'r {{budget}} y mae dechrau sesiwn yn ei ganiatáu. Byddai sesiynau heb y ciptun yn mynd allan o amser.",
+      "buildComputePrice": "Adeiladau a gynhelir gan Kilo · {{standard}} heb orchmynion gosod, {{setup}} gyda gorchmynion gosod. Mae'ch darparwr yn bilio adeiladau yn eich cwmwl eich hun.",
+      "buildBackoff_zero": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw.",
+      "buildBackoff_one": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw.",
+      "buildBackoff_two": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw.",
+      "buildBackoff_few": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw.",
+      "buildBackoff_many": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw.",
+      "buildBackoff_other": "Mae adeiladau awtomatig wedi'u hoedi ar ôl {{count}} ymgais aflwyddiannus. Yr ymgais nesaf: {{at}}. Gallwch o hyd adeiladu â llaw."
     },
     "partRenderer": {
       "updatedFileCount_one": "Diweddarwyd {{displayCount}} ffeil.",

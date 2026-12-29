@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "See kustutab salvestatud tööruumi hetktõmmise, mida ei õnnestunud lugeda. Selle tööruumi kinnitamata muudatused lähevad kaotsi.",
       "startFreshDone": "Tööruumi hetktõmmis eemaldati.",
       "couldNotRemoveSnapshot": "Tööruumi hetktõmmist ei õnnestunud eemaldada.",
-      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}"
+      "snapshotCaptured": "Tööruumi hetktõmmis jäädvustati {{when}}",
+      "snapshotCloneAndSetup": "Kloonimine ja seadistamine: {{duration}}",
+      "snapshotDurationNote": "Kloonimine ja seadistamine ei hõlma liivakasti käivitamist ega hetktõmmise tegemist.",
+      "snapshotBuildLogs": "Hetktõmmise ehituslogi",
+      "buildSetupBudget": "Uus seadistus kestis {{duration}}, mis on kauem kui seansi käivitamisel lubatud {{budget}}. Ilma hetktõmmiseta seansid aeguksid.",
+      "buildComputePrice": "Kilo majutatud ehitused · {{standard}} ilma seadistuskäsudeta, {{setup}} seadistuskäskudega. Sinu teenusepakkuja arveldab ehituste eest sinu enda pilves.",
+      "buildBackoff_one": "Automaatsed ehitused peatati pärast {{count}} ebaõnnestunud katset. Järgmine katse: {{at}}. Saad siiski käsitsi ehitada.",
+      "buildBackoff_other": "Automaatsed ehitused peatati pärast {{count}} ebaõnnestunud katset. Järgmine katse: {{at}}. Saad siiski käsitsi ehitada."
     },
     "partRenderer": {
       "updatedFileCount_one": "Uuendati {{displayCount}} fail.",

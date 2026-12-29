@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Kjo heq snapshot-in e ruajtur të hapësirës së punës, i cili nuk mund të lexohej. Ndryshimet pa commit nga ajo hapësirë pune do të humbasin.",
       "startFreshDone": "Snapshot-i i hapësirës së punës u hoq.",
       "couldNotRemoveSnapshot": "Snapshot-i i hapësirës së punës nuk mund të hiqej.",
-      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}"
+      "snapshotCaptured": "Snapshot-i i hapësirës së punës u kap {{when}}",
+      "snapshotCloneAndSetup": "Klonim dhe konfigurim: {{duration}}",
+      "snapshotDurationNote": "Klonimi dhe konfigurimi nuk përfshin nisjen e sandbox-it dhe kapjen e snapshot-it.",
+      "snapshotBuildLogs": "Regjistri i ndërtimit të snapshot-it",
+      "buildSetupBudget": "Konfigurimi fillestar zgjati {{duration}}, më shumë se {{budget}} që lejon nisja e një seance. Seancat pa snapshot-in do të skadonin.",
+      "buildComputePrice": "Ndërtimet e strehuara nga Kilo · {{standard}} pa komanda konfigurimi, {{setup}} me komanda konfigurimi. Ofruesi juaj faturon ndërtimet në renë tuaj.",
+      "buildBackoff_one": "Ndërtimet automatike u pezulluan pas {{count}} përpjekjeje të dështuar. Përpjekja tjetër: {{at}}. Mund të ndërtosh ende manualisht.",
+      "buildBackoff_other": "Ndërtimet automatike u pezulluan pas {{count}} përpjekjeve të dështuara. Përpjekja tjetër: {{at}}. Mund të ndërtosh ende manualisht."
     },
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",

@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Bu o‘qib bo‘lmagan saqlangan ish maydoni snapshotini o‘chirib tashlaydi. Ushbu ish maydonidagi commit qilinmagan o‘zgarishlar yo‘qoladi.",
       "startFreshDone": "Ish maydoni snapshoti o‘chirildi.",
       "couldNotRemoveSnapshot": "Ish maydoni snapshotini o‘chirib bo‘lmadi.",
-      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}"
+      "snapshotCaptured": "Ish maydoni snapshoti olindi: {{when}}",
+      "snapshotCloneAndSetup": "Klonlash va sozlash: {{duration}}",
+      "snapshotDurationNote": "Klonlash va sozlash sandbox ishga tushishi va snapshot olishni o'z ichiga olmaydi.",
+      "snapshotBuildLogs": "Snapshot qurish jurnali",
+      "buildSetupBudget": "Yangi sozlash {{duration}} vaqt oldi, bu sessiya boshlanishiga ruxsat etilgan {{budget}} dan uzoqroq. Snapshot bo'lmagan sessiyalar vaqt tugashi bilan to'xtatiladi.",
+      "buildComputePrice": "Kilo tomonidan joylashtirilgan qurilishlar · sozlash buyruqlarisiz {{standard}}, sozlash buyruqlari bilan {{setup}}. Provayderingiz qurilishlar uchun o'z bulutingizda hisob-kitob qiladi.",
+      "buildBackoff_one": "Avtomatik qurilishlar {{count}} muvaffaqiyatsiz urinishdan keyin to'xtatib turildi. Keyingi urinish: {{at}}. Siz hali ham qo'lda qurishingiz mumkin.",
+      "buildBackoff_other": "Avtomatik qurilishlar {{count}} ta muvaffaqiyatsiz urinishdan keyin to'xtatib turildi. Keyingi urinish: {{at}}. Siz hali ham qo'lda qurishingiz mumkin."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",

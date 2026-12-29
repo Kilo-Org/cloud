@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Bu, oxuna bilməyən saxlanılmış iş sahəsi snapshot-unu silir. Həmin iş sahəsindəki commit edilməmiş dəyişikliklər itiriləcək.",
       "startFreshDone": "İş sahəsi snapshot-u silindi.",
       "couldNotRemoveSnapshot": "İş sahəsi snapshot-unu silmək mümkün olmadı.",
-      "snapshotCaptured": "İş sahəsi snapshot-u çəkilib: {{when}}"
+      "snapshotCaptured": "İş sahəsi snapshot-u çəkilib: {{when}}",
+      "snapshotCloneAndSetup": "Klonlama və quraşdırma: {{duration}}",
+      "snapshotDurationNote": "Klonlama və quraşdırma sandbox-un işə salınmasını və snapshot yaradılmasını əhatə etmir.",
+      "snapshotBuildLogs": "Snapshot qurma jurnalı",
+      "buildSetupBudget": "Sıfırdan quraşdırma {{duration}} çəkdi və bu, sessiya başlatmanın icazə verdiyi {{budget}} müddətindən uzundur. Snapshot olmayan sessiyalar vaxt aşımına uğrayardı.",
+      "buildComputePrice": "Kilo tərəfindən host edilən qurmalar · quraşdırma əmrləri olmadan {{standard}}, quraşdırma əmrləri ilə {{setup}}. Provayderiniz qurmalar üçün ödənişi sizin öz buludunuzda hesablayır.",
+      "buildBackoff_one": "Avtomatik qurmalar {{count}} uğursuz cəhddən sonra dayandırıldı. Növbəti cəhd: {{at}}. Yenə də əl ilə qura bilərsən.",
+      "buildBackoff_other": "Avtomatik qurmalar {{count}} uğursuz cəhddən sonra dayandırıldı. Növbəti cəhd: {{at}}. Yenə də əl ilə qura bilərsən."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",

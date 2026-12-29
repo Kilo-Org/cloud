@@ -1951,7 +1951,13 @@
       "startFreshMessageUnknown": "這會捨棄已儲存的工作區快照，該快照無法讀取。該工作區中未提交的變更將會遺失。",
       "startFreshDone": "已移除工作區快照。",
       "couldNotRemoveSnapshot": "無法移除工作區快照。",
-      "snapshotCaptured": "工作區快照擷取時間：{{when}}"
+      "snapshotCaptured": "工作區快照擷取時間：{{when}}",
+      "snapshotCloneAndSetup": "複製與設定：{{duration}}",
+      "snapshotDurationNote": "複製與設定不包含沙箱啟動與快照擷取。",
+      "snapshotBuildLogs": "快照建置日誌",
+      "buildSetupBudget": "全新設定耗時 {{duration}}，超過工作階段啟動允許的 {{budget}}。沒有快照的工作階段將會逾時。",
+      "buildComputePrice": "Kilo 託管建置 · 不含設定命令為 {{standard}}，含設定命令為 {{setup}}。您的供應商會在您自己的雲端中對建置計費。",
+      "buildBackoff_other": "自動建置在 {{count}} 次失敗嘗試後暫停。下次嘗試：{{at}}。您仍可手動建置。"
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 個檔案。",

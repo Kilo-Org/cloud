@@ -2685,7 +2685,17 @@
       "startFreshMessageUnknown": "Dan jarmi s-snapshot salvat tal-ispazju tax-xogħol, li ma setax jinqara. Il-bidliet mhux ikkommittjati minn dak l-ispazju tax-xogħol jintilfu.",
       "startFreshDone": "Is-snapshot tal-ispazju tax-xogħol tneħħa.",
       "couldNotRemoveSnapshot": "Is-snapshot tal-ispazju tax-xogħol ma setax jitneħħa.",
-      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}"
+      "snapshotCaptured": "Snapshot tal-ispazju tax-xogħol meħud {{when}}",
+      "snapshotCloneAndSetup": "Kklonjar u setup: {{duration}}",
+      "snapshotDurationNote": "Il-klonjar u s-setup jeskludu l-bidu tas-sandbox u l-qbid tas-snapshot.",
+      "snapshotBuildLogs": "Log tal-bini tas-snapshot",
+      "buildSetupBudget": "Setup ġdid ħa {{duration}}, itwal mill-{{budget}} li jippermetti bidu ta' sessjoni. Is-sessjonijiet mingħajr is-snapshot jiskadu.",
+      "buildComputePrice": "Bini ospitat minn Kilo · {{standard}} mingħajr kmandi ta' setup, {{setup}} b'kmandi ta' setup. Il-fornitur tiegħek jiffattura l-bini fis-sħaba tiegħek.",
+      "buildBackoff_one": "Il-bini awtomatiku ġie sospiż wara {{count}} tentattiv fallut. It-tentattiv li jmiss: {{at}}. Xorta tista' tibni manwalment.",
+      "buildBackoff_two": "Il-bini awtomatiku ġie sospiż wara {{count}} tentattivi falluti. It-tentattiv li jmiss: {{at}}. Xorta tista' tibni manwalment.",
+      "buildBackoff_few": "Il-bini awtomatiku ġie sospiż wara {{count}} tentattivi falluti. It-tentattiv li jmiss: {{at}}. Xorta tista' tibni manwalment.",
+      "buildBackoff_many": "Il-bini awtomatiku ġie sospiż wara {{count}} tentattivi falluti. It-tentattiv li jmiss: {{at}}. Xorta tista' tibni manwalment.",
+      "buildBackoff_other": "Il-bini awtomatiku ġie sospiż wara {{count}} tentattivi falluti. It-tentattiv li jmiss: {{at}}. Xorta tista' tibni manwalment."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ġie aġġornat {{displayCount}} fajl.",

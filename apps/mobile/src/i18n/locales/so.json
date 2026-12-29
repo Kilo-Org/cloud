@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Tani waxay tuuraysaa snapshot-ka goobta shaqada ee la kaydiyay, kaas oo aan la akhrin karin. Isbeddellada aan la commit-gareyn ee goobtaas shaqo way lumayaan.",
       "startFreshDone": "Snapshot-ka goobta shaqada waa la saaray.",
       "couldNotRemoveSnapshot": "Snapshot-ka goobta shaqada lama saari karin.",
-      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}"
+      "snapshotCaptured": "Snapshot-ka goobta shaqada waxaa la qaaday {{when}}",
+      "snapshotCloneAndSetup": "Nuqul iyo diyaarin: {{duration}}",
+      "snapshotDurationNote": "Nuqul iyo diyaarintu kuma darin bilowga sandbox-ka iyo qabashada snapshot-ka.",
+      "snapshotBuildLogs": "Diiwaanka dhisidda snapshot-ka",
+      "buildSetupBudget": "Diyaarinta cusubi waxay qaadatay {{duration}}, taasoo ka dheer {{budget}} ee bilowga kalfadhigu oggolaado. Kalfadhiyada aan snapshot-ka lahayn waxay ka bixi lahaayeen waqtiga.",
+      "buildComputePrice": "Dhisidda ay Kilo martigeliso · {{standard}} iyada oo aan lahayn amarrada diyaarinta, {{setup}} iyada oo leh amarrada diyaarinta. Bixiyahaagu waxa uu dhisidda kaga xisaabiyaa daruurtaada.",
+      "buildBackoff_one": "Dhisidda otomaatiga ah waa la hakiyay ka dib {{count}} isku day oo fashilmay. Isku dayga xiga: {{at}}. Weli gacanta ayaad ku dhisi kartaa.",
+      "buildBackoff_other": "Dhisidda otomaatiga ah waa la hakiyay ka dib {{count}} isku day oo fashilmay. Isku dayga xiga: {{at}}. Weli gacanta ayaad ku dhisi kartaa."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl ayaa la cusboonaysiiyay.",

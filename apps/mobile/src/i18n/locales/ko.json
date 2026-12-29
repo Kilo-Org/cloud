@@ -1950,7 +1950,13 @@
       "startFreshMessageUnknown": "읽을 수 없는 저장된 작업 공간 스냅샷이 삭제됩니다. 해당 작업 공간의 커밋되지 않은 변경 사항은 사라집니다.",
       "startFreshDone": "작업 공간 스냅샷이 제거되었습니다.",
       "couldNotRemoveSnapshot": "작업 공간 스냅샷을 제거할 수 없습니다.",
-      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨"
+      "snapshotCaptured": "작업 공간 스냅샷 {{when}} 캡처됨",
+      "snapshotCloneAndSetup": "복제 및 설정: {{duration}}",
+      "snapshotDurationNote": "복제 및 설정에는 샌드박스 시작과 스냅샷 캡처가 포함되지 않습니다.",
+      "snapshotBuildLogs": "스냅샷 빌드 로그",
+      "buildSetupBudget": "새 설정에 {{duration}}이 걸려 세션 시작에 허용된 {{budget}}보다 깁니다. 스냅샷이 없는 세션은 시간 초과됩니다.",
+      "buildComputePrice": "Kilo 호스팅 빌드 · 설정 명령 없음 {{standard}}, 설정 명령 있음 {{setup}}. 프로바이더가 사용자의 클라우드에서 빌드 비용을 청구합니다.",
+      "buildBackoff_other": "자동 빌드가 {{count}}회 실패한 후 일시 중지되었습니다. 다음 시도: {{at}}. 수동으로 빌드할 수 있습니다."
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",

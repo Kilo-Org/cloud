@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the build vocabulary suite keeps stage, failure, snapshot, warning, and price copy assertions together. */
 import { describe, expect, it } from 'vitest';
 import {
   classifyEnvironmentBuildAction,
@@ -12,14 +13,20 @@ import {
 } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import { type TFunction } from 'i18next';
 
+import { type SessionComputeRate } from '@/lib/session-compute-total';
+
 import {
+  buildBackoffWarning,
+  buildComputePriceNote,
   buildFailureText,
+  buildSetupBudgetWarning,
   buildStageLabel,
   buildSummaryLabel,
   environmentBuildAction,
   type EnvironmentBuildStatusRow,
   type EnvironmentBuildSummaryRow,
   isBuildActive,
+  publishedSnapshotSources,
 } from './environment-build-copy';
 
 /** The catalog itself is covered by the i18n check; these tests read the key. */
@@ -278,5 +285,145 @@ describe('environmentBuildAction', () => {
       );
       expect(environmentBuildAction(testCase.status, testCase.options, t)).toEqual(testCase.action);
     }
+  });
+});
+
+describe('publishedSnapshotSources', () => {
+  it('lists every repository with its short commit', () => {
+    expect(
+      publishedSnapshotSources({
+        ...published,
+        repositories: [
+          { repoFullName: 'acme/api', commit: 'abcdef1234567890abcdef1234567890abcdef12' },
+          { repoFullName: 'acme/web', commit: '1234567890abcdef1234567890abcdef12345678' },
+        ],
+      })
+    ).toEqual(['acme/api · abcdef12', 'acme/web · 12345678']);
+  });
+
+  it('falls back to the branch and commit for a single-repository snapshot', () => {
+    expect(
+      publishedSnapshotSources({
+        ...published,
+        sourceBranch: 'main',
+        sourceCommit: 'abcdef1234567890abcdef1234567890abcdef12',
+      })
+    ).toEqual(['main · abcdef12']);
+    expect(publishedSnapshotSources(published)).toEqual([]);
+  });
+});
+
+describe('buildSetupBudgetWarning', () => {
+  it('warns only when setup exceeds the session preparation budget', () => {
+    expect(buildSetupBudgetWarning(status(), t, 'en')).toBeNull();
+    expect(
+      buildSetupBudgetWarning(
+        status({
+          published: { ...published, setupDurationMs: 60_000 },
+          sessionPreparationBudgetMs: 60_000,
+        }),
+        t,
+        'en'
+      )
+    ).toBeNull();
+    expect(
+      buildSetupBudgetWarning(
+        status({
+          published: { ...published, setupDurationMs: 90_000 },
+          sessionPreparationBudgetMs: 60_000,
+        }),
+        t,
+        'en'
+      )
+    ).toBe('agentChat.environment.buildSetupBudget');
+  });
+
+  it('falls back to the latest build duration when nothing is published', () => {
+    expect(
+      buildSetupBudgetWarning(
+        status({
+          latestBuild: build({ state: 'succeeded', setupDurationMs: 90_000 }),
+          sessionPreparationBudgetMs: 60_000,
+        }),
+        t,
+        'en'
+      )
+    ).toBe('agentChat.environment.buildSetupBudget');
+    expect(
+      buildSetupBudgetWarning(
+        status({
+          latestBuild: build({ state: 'succeeded', setupDurationMs: 30_000 }),
+          sessionPreparationBudgetMs: 60_000,
+        }),
+        t,
+        'en'
+      )
+    ).toBeNull();
+  });
+});
+
+describe('buildBackoffWarning', () => {
+  it('passes the failure count and formatted next attempt time to the plural message', () => {
+    const calls: { key: string; options: Record<string, unknown> | undefined }[] = [];
+    const captureT = ((key: string, options?: Record<string, unknown>) => {
+      calls.push({ key, options });
+      return key;
+    }) as unknown as TFunction;
+    const nextAttemptAt = Date.UTC(2026, 11, 21, 12, 30);
+
+    expect(buildBackoffWarning({ revision: 2, failures: 1, nextAttemptAt }, captureT, 'en')).toBe(
+      'agentChat.environment.buildBackoff'
+    );
+    expect(buildBackoffWarning({ revision: 2, failures: 3, nextAttemptAt }, captureT, 'en')).toBe(
+      'agentChat.environment.buildBackoff'
+    );
+    expect(calls[0]?.options?.count).toBe(1);
+    expect(calls[1]?.options?.count).toBe(3);
+    expect(typeof calls[0]?.options?.at).toBe('string');
+  });
+});
+
+describe('buildComputePriceNote', () => {
+  const rates: SessionComputeRate[] = [
+    {
+      instance: 'standard-3',
+      skuId: 'cloud-agent-containers-standard-3-2026-09',
+      hourlyUsd: 1.5,
+      available: true,
+    },
+    {
+      instance: 'standard-4',
+      skuId: 'cloud-agent-containers-standard-4-2026-09',
+      hourlyUsd: 2.5,
+      available: true,
+    },
+  ];
+  const priceT = ((key: string, options?: Record<string, unknown>) => {
+    if (key === 'cloudAgent.compute.perHour') {
+      return `${String(options?.rate)}/h`;
+    }
+    return `${key}|${String(options?.standard)}|${String(options?.setup)}`;
+  }) as unknown as TFunction;
+
+  it('quotes standard-3 without setup commands and standard-4 with them', () => {
+    expect(buildComputePriceNote(rates, priceT, 'en')).toBe(
+      'agentChat.environment.buildComputePrice|$1.50/h|$2.50/h'
+    );
+  });
+
+  it('omits itself when either rate is unavailable', () => {
+    const standard = rates[0];
+    const setup = rates[1];
+    if (!standard || !setup) {
+      throw new Error('The rate fixture must contain both sizes');
+    }
+    expect(buildComputePriceNote(undefined, priceT, 'en')).toBeNull();
+    expect(buildComputePriceNote([standard], priceT, 'en')).toBeNull();
+    expect(
+      buildComputePriceNote([standard, { ...setup, available: false }], priceT, 'en')
+    ).toBeNull();
+    expect(
+      buildComputePriceNote([{ ...standard, hourlyUsd: null }, setup], priceT, 'en')
+    ).toBeNull();
   });
 });

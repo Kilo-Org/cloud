@@ -1950,7 +1950,13 @@
       "startFreshMessageUnknown": "这将丢弃已保存的工作区快照（该快照无法读取）。该工作区中未提交的更改将会丢失。",
       "startFreshDone": "工作区快照已移除。",
       "couldNotRemoveSnapshot": "无法移除工作区快照。",
-      "snapshotCaptured": "工作区快照捕获于 {{when}}"
+      "snapshotCaptured": "工作区快照捕获于 {{when}}",
+      "snapshotCloneAndSetup": "克隆与设置：{{duration}}",
+      "snapshotDurationNote": "克隆与设置不包括沙盒启动和快照捕获。",
+      "snapshotBuildLogs": "快照构建日志",
+      "buildSetupBudget": "全新设置耗时 {{duration}}，超过了会话启动允许的 {{budget}}。没有快照的会话将超时。",
+      "buildComputePrice": "Kilo 托管的构建 · 无设置命令时 {{standard}}，有设置命令时 {{setup}}。你的提供商会对你自有云中的构建计费。",
+      "buildBackoff_other": "自动构建在 {{count}} 次失败尝试后暂停。下次尝试：{{at}}。你仍可手动构建。"
     },
     "partRenderer": {
       "updatedFileCount": "已更新 {{displayCount}} 个文件。",

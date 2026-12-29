@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Sa a ap jete snapshot espas travay ki te sove a, ki pa t kapab li. Chanjman ki pa t komite nan espas travay sa a ap pèdi.",
       "startFreshDone": "Snapshot espas travay la retire.",
       "couldNotRemoveSnapshot": "Pa t kapab retire snapshot espas travay la.",
-      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}"
+      "snapshotCaptured": "Snapshot espas travay kaptire {{when}}",
+      "snapshotCloneAndSetup": "Klone epi konfigire: {{duration}}",
+      "snapshotDurationNote": "Klonaj ak konfigirasyon an pa enkli demaraj sandbox la ak kaptire snapshot la.",
+      "snapshotBuildLogs": "Jounal konstrisyon snapshot la",
+      "buildSetupBudget": "Konfigirasyon depi zewo te pran {{duration}}, pi long pase {{budget}} ke yon demaraj sesyon pèmèt. Sesyon san snapshot la t ap ekspire.",
+      "buildComputePrice": "Konstrisyon ki fèt sou sèvè Kilo · {{standard}} san kòmand konfigirasyon, {{setup}} ak kòmand konfigirasyon. Founisè w la ap faktire konstrisyon yo nan nwaj pa w la.",
+      "buildBackoff_one": "Konstrisyon otomatik yo sispann apre {{count}} tantativ ki echwe. Pwochen tantativ: {{at}}. Ou ka toujou konstrwi manyèlman.",
+      "buildBackoff_other": "Konstrisyon otomatik yo sispann apre {{count}} tantativ ki echwe. Pwochen tantativ: {{at}}. Ou ka toujou konstrwi manyèlman."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nou mete {{displayCount}} fichye ajou.",

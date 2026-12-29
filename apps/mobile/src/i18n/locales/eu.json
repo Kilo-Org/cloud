@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Honek gordetako lan-eremuaren snapshot-a baztertzen du, ezin izan baita irakurri. Lan-eremu horretako commit egin gabeko aldaketak galdu egingo dira.",
       "startFreshDone": "Lan-eremuaren snapshot-a kendu da.",
       "couldNotRemoveSnapshot": "Ezin izan da lan-eremuaren snapshot-a kendu.",
-      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}"
+      "snapshotCaptured": "Lan-eremuaren snapshot-a hartuta: {{when}}",
+      "snapshotCloneAndSetup": "Klonatu eta konfiguratu: {{duration}}",
+      "snapshotDurationNote": "Klonatzeko eta konfiguratzeko denborak ez ditu sandboxaren abiaraztea eta snapshot-a harrapatzea barne hartzen.",
+      "snapshotBuildLogs": "Snapshotaren eraikuntza-erregistroa",
+      "buildSetupBudget": "Konfigurazio berriak {{duration}} behar izan ditu, saio-hasierak onartzen duen {{budget}} baino gehiago. Snapshotik gabeko saioek denbora-muga gaindituko lukete.",
+      "buildComputePrice": "Kilok ostatutako eraikuntzak · {{standard}} konfigurazio-komandorik gabe, {{setup}} konfigurazio-komandoekin. Zure hornitzaileak zure hodeian fakturatzen ditu eraikuntzak.",
+      "buildBackoff_one": "Eraikuntza automatikoak pausatu dira huts egindako {{count}} saiakera baten ondoren. Hurrengo saiakera: {{at}}. Oraindik eskuz eraiki dezakezu.",
+      "buildBackoff_other": "Eraikuntza automatikoak pausatu dira huts egindako {{count}} saiakera ondoren. Hurrengo saiakera: {{at}}. Oraindik eskuz eraiki dezakezu."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",

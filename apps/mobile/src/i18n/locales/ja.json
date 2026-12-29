@@ -1950,7 +1950,13 @@
       "startFreshMessageUnknown": "読み取れなかった保存済みのワークスペースのスナップショットを破棄します。そのワークスペースのコミットされていない変更は失われます。",
       "startFreshDone": "ワークスペースのスナップショットを削除しました。",
       "couldNotRemoveSnapshot": "ワークスペースのスナップショットを削除できませんでした。",
-      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得"
+      "snapshotCaptured": "{{when}}にワークスペースのスナップショットを取得",
+      "snapshotCloneAndSetup": "複製とセットアップ：{{duration}}",
+      "snapshotDurationNote": "複製とセットアップには、サンドボックスの起動とスナップショットの取得は含まれません。",
+      "snapshotBuildLogs": "スナップショットのビルドログ",
+      "buildSetupBudget": "新規セットアップに{{duration}}かかり、セッション開始で許容される{{budget}}を超えています。スナップショットのないセッションはタイムアウトします。",
+      "buildComputePrice": "Kiloがホストするビルド · セットアップコマンドなしで{{standard}}、セットアップコマンドありで{{setup}}。ビルドはプロバイダーによりお客様のクラウド内で課金されます。",
+      "buildBackoff_other": "{{count}}回の試行が失敗したため、自動ビルドを一時停止しました。次回の試行：{{at}}。手動でのビルドは引き続き可能です。"
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",

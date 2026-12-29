@@ -2637,7 +2637,14 @@
       "startFreshMessageUnknown": "This discards the saved workspace snapshot, which could not be read. Uncommitted changes from that workspace are lost.",
       "startFreshDone": "Workspace snapshot removed.",
       "couldNotRemoveSnapshot": "Couldn't remove the workspace snapshot.",
-      "snapshotCaptured": "Workspace snapshot captured {{when}}"
+      "snapshotCaptured": "Workspace snapshot captured {{when}}",
+      "snapshotCloneAndSetup": "Clone and setup: {{duration}}",
+      "snapshotDurationNote": "Clone and setup excludes sandbox startup and snapshot capture.",
+      "snapshotBuildLogs": "Snapshot build log",
+      "buildSetupBudget": "Fresh setup took {{duration}}, longer than the {{budget}} a session start allows. Sessions without the snapshot would time out.",
+      "buildBackoff_one": "Automatic builds paused after {{count}} failed attempt. Next attempt: {{at}}. You can still build manually.",
+      "buildBackoff_other": "Automatic builds paused after {{count}} failed attempts. Next attempt: {{at}}. You can still build manually.",
+      "buildComputePrice": "Kilo-hosted builds · {{standard}} without setup commands, {{setup}} with setup commands. Your provider bills builds in your own cloud."
     },
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",

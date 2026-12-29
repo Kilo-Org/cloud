@@ -1963,7 +1963,15 @@
       "startFreshMessageUnknown": "Lo snapshot salvato dell'area di lavoro, che non è stato possibile leggere, verrà eliminato. Le modifiche non sottoposte a commit in quell'area di lavoro andranno perse.",
       "startFreshDone": "Snapshot dell'area di lavoro rimosso.",
       "couldNotRemoveSnapshot": "Impossibile rimuovere lo snapshot dell'area di lavoro.",
-      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}"
+      "snapshotCaptured": "Snapshot dell'area di lavoro acquisito {{when}}",
+      "snapshotCloneAndSetup": "Clonazione e setup: {{duration}}",
+      "snapshotDurationNote": "Clonazione e setup escludono l'avvio della sandbox e l'acquisizione dello snapshot.",
+      "snapshotBuildLogs": "Log di build dello snapshot",
+      "buildSetupBudget": "Il setup iniziale ha richiesto {{duration}}, più del {{budget}} consentito all'avvio di una sessione. Le sessioni senza lo snapshot andrebbero in timeout.",
+      "buildComputePrice": "Build ospitate da Kilo · {{standard}} senza comandi di setup, {{setup}} con comandi di setup. Il tuo provider addebita le build nel tuo cloud.",
+      "buildBackoff_one": "Build automatiche in pausa dopo {{count}} tentativo fallito. Prossimo tentativo: {{at}}. Puoi comunque eseguire build manuali.",
+      "buildBackoff_many": "Build automatiche in pausa dopo {{count}} tentativi falliti. Prossimo tentativo: {{at}}. Puoi comunque eseguire build manuali.",
+      "buildBackoff_other": "Build automatiche in pausa dopo {{count}} tentativi falliti. Prossimo tentativo: {{at}}. Puoi comunque eseguire build manuali."
     },
     "partRenderer": {
       "updatedFileCount_one": "È stato aggiornato {{displayCount}} file.",

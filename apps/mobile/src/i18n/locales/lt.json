@@ -2635,7 +2635,16 @@
       "startFreshMessageUnknown": "Bus atmesta išsaugota darbo srities momentinė kopija, kurios nepavyko nuskaityti. Nekomituoti tos darbo srities pakeitimai bus prarasti.",
       "startFreshDone": "Darbo srities momentinė kopija pašalinta.",
       "couldNotRemoveSnapshot": "Nepavyko pašalinti darbo srities momentinės kopijos.",
-      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}"
+      "snapshotCaptured": "Darbo srities momentinė kopija užfiksuota {{when}}",
+      "snapshotCloneAndSetup": "Klonavimas ir paruošimas: {{duration}}",
+      "snapshotDurationNote": "Klonavimas ir paruošimas neapima smėlio dėžės paleidimo ir momentinės kopijos užfiksavimo.",
+      "snapshotBuildLogs": "Momentinės kopijos kūrimo žurnalas",
+      "buildSetupBudget": "Pirminis paruošimas užtruko {{duration}}, ilgiau nei {{budget}}, kurį leidžia sesijos paleidimas. Sesijos be momentinės kopijos viršytų skirtą laiką.",
+      "buildComputePrice": "„Kilo“ talpinami kūrimai · {{standard}} be paruošimo komandų, {{setup}} su paruošimo komandomis. Jūsų teikėjas kūrimus apmokestins jūsų pačių debesyje.",
+      "buildBackoff_one": "Automatiniai kūrimai pristabdyti po {{count}} nepavykusio bandymo. Kitas bandymas: {{at}}. Rankiniu būdu vis tiek galite kurti.",
+      "buildBackoff_few": "Automatiniai kūrimai pristabdyti po {{count}} nepavykusių bandymų. Kitas bandymas: {{at}}. Rankiniu būdu vis tiek galite kurti.",
+      "buildBackoff_many": "Automatiniai kūrimai pristabdyti po {{count}} nepavykusių bandymų. Kitas bandymas: {{at}}. Rankiniu būdu vis tiek galite kurti.",
+      "buildBackoff_other": "Automatiniai kūrimai pristabdyti po {{count}} nepavykusio bandymo. Kitas bandymas: {{at}}. Rankiniu būdu vis tiek galite kurti."
     },
     "partRenderer": {
       "updatedFileCount_one": "Atnaujintas {{displayCount}} failas",

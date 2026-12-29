@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Hii itafuta snapshot ya eneo la kazi iliyohifadhiwa, ambayo haikuweza kusomwa. Mabadiliko ambayo hayajafanyiwa commit kutoka eneo hilo la kazi yatapotea.",
       "startFreshDone": "Snapshot ya eneo la kazi imeondolewa.",
       "couldNotRemoveSnapshot": "Imeshindwa kuondoa snapshot ya eneo la kazi.",
-      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}"
+      "snapshotCaptured": "Snapshot ya eneo la kazi ilinaswa {{when}}",
+      "snapshotCloneAndSetup": "Nakili na usanidi: {{duration}}",
+      "snapshotDurationNote": "Kunakili na kusanidi hakujumuishi kuanzisha sandbox na kunasa snapshot.",
+      "snapshotBuildLogs": "Logi ya ujenzi wa snapshot",
+      "buildSetupBudget": "Usanidi mpya ulichukua {{duration}}, muda mrefu kuliko {{budget}} ambayo kuanza kikao huruhusu. Vikao visivyo na snapshot vitaisha muda.",
+      "buildComputePrice": "Ujenzi unaohifadhiwa na Kilo · {{standard}} bila amri za usanidi, {{setup}} na amri za usanidi. Mtoa huduma wako hutoza ujenzi katika wingu lako mwenyewe.",
+      "buildBackoff_one": "Ujenzi wa kiotomatiki umesitishwa baada ya jaribio {{count}} lililoshindwa. Jaribio lijalo: {{at}}. Bado unaweza kujenga kwa mkono.",
+      "buildBackoff_other": "Ujenzi wa kiotomatiki umesitishwa baada ya majaribio {{count}} yaliyoshindwa. Jaribio lijalo: {{at}}. Bado unaweza kujenga kwa mkono."
     },
     "partRenderer": {
       "updatedFileCount_one": "Faili {{displayCount}} imesasishwa.",

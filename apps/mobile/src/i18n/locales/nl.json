@@ -1973,7 +1973,14 @@
       "startFreshMessageUnknown": "Hiermee wordt de opgeslagen werkruimte-snapshot verwijderd, die niet kon worden gelezen. Niet-gecommitte wijzigingen uit die werkruimte gaan verloren.",
       "startFreshDone": "Werkruimte-snapshot verwijderd.",
       "couldNotRemoveSnapshot": "Kan de werkruimte-snapshot niet verwijderen.",
-      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot vastgelegd {{when}}",
+      "snapshotCloneAndSetup": "Klonen en instellen: {{duration}}",
+      "snapshotDurationNote": "Klonen en instellen omvat niet het starten van de sandbox en het vastleggen van de snapshot.",
+      "snapshotBuildLogs": "Snapshot-buildlogboek",
+      "buildSetupBudget": "Het opnieuw opzetten duurde {{duration}}, langer dan de {{budget}} die een sessiestart toelaat. Sessies zonder de snapshot zouden een time-out krijgen.",
+      "buildComputePrice": "Door Kilo gehoste builds · {{standard}} zonder setup-opdrachten, {{setup}} met setup-opdrachten. Je provider factureert builds in je eigen cloud.",
+      "buildBackoff_one": "Automatische builds gepauzeerd na {{count}} mislukte poging. Volgende poging: {{at}}. Je kunt nog steeds handmatig builden.",
+      "buildBackoff_other": "Automatische builds gepauzeerd na {{count}} mislukte pogingen. Volgende poging: {{at}}. Je kunt nog steeds handmatig builden."
     },
     "partRenderer": {
       "updatedFileCount_one": "Er is {{displayCount}} bestand bijgewerkt.",

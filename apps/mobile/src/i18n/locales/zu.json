@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Lokhu kulahla i-snapshot yesikhala sokusebenza egciniwe, engakwazanga ukufundwa. Izinguquko ezingakenziwa commit kuleso sikhala sokusebenza zizolahleka.",
       "startFreshDone": "I-snapshot yesikhala sokusebenza isusiwe.",
       "couldNotRemoveSnapshot": "Akukwazekanga ukususa i-snapshot yesikhala sokusebenza.",
-      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}"
+      "snapshotCaptured": "I-snapshot yesikhala sokusebenza ithathwe {{when}}",
+      "snapshotCloneAndSetup": "Kopisha bese usetha: {{duration}}",
+      "snapshotDurationNote": "Ukukophisha nokusetha akubandakanyi ukuqalwa kwe-sandbox nokuthwebula isithombe sesikhashana.",
+      "snapshotBuildLogs": "Ilogi yokwakhiwa kwesithombe sesikhashana",
+      "buildSetupBudget": "Ukusetha okusha kuthathe {{duration}}, isikhathi eside kune-{{budget}} evunyelwe ukuqala kweseshini. Amaseshini angenaso isithombe sesikhashana azophela isikhathi.",
+      "buildComputePrice": "Ukwakhiwa okusingathwe yi-Kilo · {{standard}} ngaphandle kwemiyalo yokusetha, {{setup}} ngemiyalo yokusetha. Umhlinzeki wakho ukhokhisa ukwakhiwa efwini lakho.",
+      "buildBackoff_one": "Ukwakhiwa okuzenzakalelayo kumiswe ngemva komzamo ohlulekile ongu-{{count}}. Umzamo olandelayo: {{at}}. Usengakwazi ukwakha ngesandla.",
+      "buildBackoff_other": "Ukwakhiwa okuzenzakalelayo kumiswe ngemva kwemizamo engu-{{count}} ehlulekile. Umzamo olandelayo: {{at}}. Usengakwazi ukwakha ngesandla."
     },
     "partRenderer": {
       "updatedFileCount_one": "Kubuyekezwe ifayela eli-{{displayCount}}.",

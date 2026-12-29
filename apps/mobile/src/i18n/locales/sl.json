@@ -2635,7 +2635,16 @@
       "startFreshMessageUnknown": "S tem zavržete shranjeni posnetek delovnega prostora, ki ga ni bilo mogoče prebrati. Neuveljavljene spremembe iz tega delovnega prostora bodo izgubljene.",
       "startFreshDone": "Posnetek delovnega prostora je odstranjen.",
       "couldNotRemoveSnapshot": "Posnetka delovnega prostora ni bilo mogoče odstraniti.",
-      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}"
+      "snapshotCaptured": "Posnetek delovnega prostora zajet {{when}}",
+      "snapshotCloneAndSetup": "Kloniranje in nastavitev: {{duration}}",
+      "snapshotDurationNote": "Kloniranje in nastavitev ne vključujeta zagona peskovnika in zajema posnetka.",
+      "snapshotBuildLogs": "Dnevnik gradnje posnetka",
+      "buildSetupBudget": "Sveža nastavitev je trajala {{duration}}, kar je dlje od {{budget}}, ki ga dovoli začetek seje. Seje brez posnetka bi se iztekle.",
+      "buildComputePrice": "Gradnje, gostovane pri Kilu · {{standard}} brez ukazov za nastavitev, {{setup}} z ukazi za nastavitev. Tvoj ponudnik obračuna gradnje v tvojem lastnem oblaku.",
+      "buildBackoff_one": "Samodejne gradnje so začasno ustavljene po {{count}} neuspelem poskusu. Naslednji poskus: {{at}}. Še vedno lahko gradiš ročno.",
+      "buildBackoff_two": "Samodejne gradnje so začasno ustavljene po {{count}} neuspelih poskusih. Naslednji poskus: {{at}}. Še vedno lahko gradiš ročno.",
+      "buildBackoff_few": "Samodejne gradnje so začasno ustavljene po {{count}} neuspelih poskusih. Naslednji poskus: {{at}}. Še vedno lahko gradiš ročno.",
+      "buildBackoff_other": "Samodejne gradnje so začasno ustavljene po {{count}} neuspelih poskusih. Naslednji poskus: {{at}}. Še vedno lahko gradiš ročno."
     },
     "partRenderer": {
       "updatedFileCount_one": "Posodobljena je {{displayCount}} datoteka.",

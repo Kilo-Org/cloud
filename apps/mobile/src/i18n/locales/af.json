@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Dit gooi die gestoorde werkruimte-snapshot weg, wat nie gelees kon word nie. Veranderinge in daardie werkruimte wat nie gecommit is nie, gaan verlore.",
       "startFreshDone": "Werkruimte-snapshot verwyder.",
       "couldNotRemoveSnapshot": "Kon nie die werkruimte-snapshot verwyder nie.",
-      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}"
+      "snapshotCaptured": "Werkruimte-snapshot geneem {{when}}",
+      "snapshotCloneAndSetup": "Kloon en opstel: {{duration}}",
+      "snapshotDurationNote": "Kloon en opstel sluit sandbox-opstart en momentopname-vaslegging uit.",
+      "snapshotBuildLogs": "Momentopname-boulog",
+      "buildSetupBudget": "'n Vars opstel het {{duration}} geneem, langer as die {{budget}} wat 'n sessiebegin toelaat. Sessies sonder die momentopname sou tyd uitloop.",
+      "buildComputePrice": "Kilo-gehoste boue · {{standard}} sonder opstelopdragte, {{setup}} met opstelopdragte. Jou verskaffer faktureer boue in jou eie wolk.",
+      "buildBackoff_one": "Outomatiese boue is tydelik gestop ná {{count}} mislukte poging. Volgende poging: {{at}}. Jy kan steeds handmatig bou.",
+      "buildBackoff_other": "Outomatiese boue is tydelik gestop ná {{count}} mislukte pogings. Volgende poging: {{at}}. Jy kan steeds handmatig bou."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} lêer is bygewerk.",

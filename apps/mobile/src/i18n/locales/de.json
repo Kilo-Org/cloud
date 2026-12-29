@@ -1973,7 +1973,14 @@
       "startFreshMessageUnknown": "Dadurch wird der gespeicherte Workspace-Snapshot verworfen, der nicht gelesen werden konnte. Nicht committete Änderungen aus diesem Workspace gehen verloren.",
       "startFreshDone": "Workspace-Snapshot entfernt.",
       "couldNotRemoveSnapshot": "Der Workspace-Snapshot konnte nicht entfernt werden.",
-      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt"
+      "snapshotCaptured": "Workspace-Snapshot {{when}} erstellt",
+      "snapshotCloneAndSetup": "Klonen und Einrichten: {{duration}}",
+      "snapshotDurationNote": "Klonen und Einrichten beinhaltet weder den Sandbox-Start noch die Snapshot-Aufnahme.",
+      "snapshotBuildLogs": "Snapshot-Build-Protokoll",
+      "buildSetupBudget": "Die frische Einrichtung dauerte {{duration}} – länger als die {{budget}}, die ein Sitzungsstart erlaubt. Sitzungen ohne den Snapshot würden das Zeitlimit überschreiten.",
+      "buildComputePrice": "Kilo-gehostete Builds · {{standard}} ohne Setup-Befehle, {{setup}} mit Setup-Befehlen. Dein Anbieter rechnet Builds in deiner eigenen Cloud ab.",
+      "buildBackoff_one": "Automatische Builds nach {{count}} fehlgeschlagenem Versuch pausiert. Nächster Versuch: {{at}}. Du kannst weiterhin manuell bauen.",
+      "buildBackoff_other": "Automatische Builds nach {{count}} fehlgeschlagenen Versuchen pausiert. Nächster Versuch: {{at}}. Du kannst weiterhin manuell bauen."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} Datei wurde aktualisiert.",

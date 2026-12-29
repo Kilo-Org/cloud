@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Itatapon nito ang naka-save na snapshot ng workspace, na hindi mabasa. Mawawala ang mga hindi na-commit na pagbabago mula sa workspace na iyon.",
       "startFreshDone": "Naalis na ang snapshot ng workspace.",
       "couldNotRemoveSnapshot": "Hindi maalis ang snapshot ng workspace.",
-      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}"
+      "snapshotCaptured": "Kinuha ang snapshot ng workspace {{when}}",
+      "snapshotCloneAndSetup": "I-clone at i-setup: {{duration}}",
+      "snapshotDurationNote": "Hindi kasama sa pag-clone at pag-setup ang pag-start ng sandbox at pag-capture ng snapshot.",
+      "snapshotBuildLogs": "Log ng pagbuo ng snapshot",
+      "buildSetupBudget": "Tumagal ng {{duration}} ang bagong setup, mas mahaba kaysa sa {{budget}} na pinapayagan sa pagsisimula ng sesyon. Mag-time out ang mga sesyong walang snapshot.",
+      "buildComputePrice": "Mga build na naka-host sa Kilo · {{standard}} nang walang setup command, {{setup}} na may setup command. Sinisingil ng provider mo ang mga build sa sarili mong cloud.",
+      "buildBackoff_one": "Naka-pause ang mga awtomatikong build pagkatapos ng {{count}} nabigong pagtatangka. Susunod na pagtatangka: {{at}}. Maaari ka pa ring mag-build nang manu-mano.",
+      "buildBackoff_other": "Naka-pause ang mga awtomatikong build pagkatapos ng {{count}} nabigong mga pagtatangka. Susunod na pagtatangka: {{at}}. Maaari ka pa ring mag-build nang manu-mano."
     },
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",

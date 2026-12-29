@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Þetta fleygir vistaðri skyndimynd vinnusvæðisins, sem ekki var hægt að lesa. Breytingar á því vinnusvæði sem hafa ekki verið vistaðar með commit glatast.",
       "startFreshDone": "Skyndimynd vinnusvæðis fjarlægð.",
       "couldNotRemoveSnapshot": "Ekki tókst að fjarlægja skyndimynd vinnusvæðisins.",
-      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}"
+      "snapshotCaptured": "Skyndimynd vinnusvæðis tekin {{when}}",
+      "snapshotCloneAndSetup": "Klónun og uppsetning: {{duration}}",
+      "snapshotDurationNote": "Klónun og uppsetning útilokar ræsingu sandkassa og gerð skyndimyndar.",
+      "snapshotBuildLogs": "Byggingarskýrsla skyndimyndar",
+      "buildSetupBudget": "Ný uppsetning tók {{duration}}, lengur en {{budget}} sem ræsing lotu leyfir. Lotur án skyndimyndar myndu ná tímatakmarki.",
+      "buildComputePrice": "Byggingar hýstar hjá Kilo · {{standard}} án uppsetningarskipana, {{setup}} með uppsetningarskipunum. Þjónustuveitan þín rukkar fyrir byggingar í þínu eigin skýi.",
+      "buildBackoff_one": "Sjálfvirkar byggingar eru í bið eftir {{count}} misheppnaða tilraun. Næsta tilraun: {{at}}. Þú getur samt byggt handvirkt.",
+      "buildBackoff_other": "Sjálfvirkar byggingar eru í bið eftir {{count}} misheppnaðar tilraunir. Næsta tilraun: {{at}}. Þú getur samt byggt handvirkt."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} skrá var uppfærð.",

@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Kun sanaapshotii bakka hojii olkaa'ame, kan dubbifamuu hin dandeenye, ni balleessa. Jijjiiramoonni bakka hojii sanaa kan hin galmeeffamne ni badu.",
       "startFreshDone": "Sanaapshotiin bakka hojii haqameera.",
       "couldNotRemoveSnapshot": "Sanaapshotii bakka hojii haquu hin dandeenye.",
-      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera"
+      "snapshotCaptured": "Sanaapshotiin bakka hojii {{when}} qabameera",
+      "snapshotCloneAndSetup": "Kopii gochuu fi qindeessuu: {{duration}}",
+      "snapshotDurationNote": "Kopii gochuu fi qindeessuun ka'umsa saandbooxii fi suuraa fudhachuu hin dabalatu.",
+      "snapshotBuildLogs": "Galmee ijaarsa suuraa",
+      "buildSetupBudget": "Qindeessuun haaraa {{duration}} fudhate, kunis yeroo jalqaba turtiin hayyamamu {{budget}} caalaa dheeraa dha. Turtiiwwan suuraa hin qabne yeroo darbu.",
+      "buildComputePrice": "Ijaarsa Kilo keessatti keessummeeffame · {{standard}} ajaja qindeessuu malee, {{setup}} ajajoota qindeessuu waliin. Dhiyeessaan keessan ijaarsa duumessa keessan keessatti kaffaltii gaafata.",
+      "buildBackoff_one": "Ijaarsa ofumaan yaalii hin milkoofne {{count}} booda yeroof dhaabbate. Yaalii itti aanu: {{at}}. Harkaan ijaaruu amma iyyuu dandeessa.",
+      "buildBackoff_other": "Ijaarsa ofumaan yaaliiwwan hin milkoofne {{count}} booda yeroof dhaabbate. Yaalii itti aanu: {{at}}. Harkaan ijaaruu amma iyyuu dandeessa."
     },
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",

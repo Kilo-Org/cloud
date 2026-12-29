@@ -2585,7 +2585,15 @@
       "startFreshMessageUnknown": "Això descarta la instantània desada de l'espai de treball, que no s'ha pogut llegir. Es perdran els canvis no confirmats d'aquest espai de treball.",
       "startFreshDone": "S'ha eliminat la instantània de l'espai de treball.",
       "couldNotRemoveSnapshot": "No s'ha pogut eliminar la instantània de l'espai de treball.",
-      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}"
+      "snapshotCaptured": "Instantània de l'espai de treball capturada {{when}}",
+      "snapshotCloneAndSetup": "Clonació i configuració: {{duration}}",
+      "snapshotDurationNote": "La clonació i la configuració no inclouen l'inici del sandbox ni la captura de la instantània.",
+      "snapshotBuildLogs": "Registre de compilació de la instantània",
+      "buildSetupBudget": "La configuració inicial ha trigat {{duration}}, més que els {{budget}} que permet l'inici d'una sessió. Les sessions sense la instantània excedirien el temps d'espera.",
+      "buildComputePrice": "Compilacions allotjades a Kilo · {{standard}} sense ordres de configuració, {{setup}} amb ordres de configuració. El teu proveïdor factura les compilacions al teu propi núvol.",
+      "buildBackoff_one": "Les compilacions automàtiques s'han aturat després de {{count}} intent fallit. Següent intent: {{at}}. Encara pots compilar manualment.",
+      "buildBackoff_many": "Les compilacions automàtiques s'han aturat després de {{count}} intents fallits. Següent intent: {{at}}. Encara pots compilar manualment.",
+      "buildBackoff_other": "Les compilacions automàtiques s'han aturat després de {{count}} intents fallits. Següent intent: {{at}}. Encara pots compilar manualment."
     },
     "partRenderer": {
       "updatedFileCount_one": "S'ha actualitzat {{displayCount}} fitxer.",

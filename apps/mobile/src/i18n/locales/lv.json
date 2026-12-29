@@ -2585,7 +2585,15 @@
       "startFreshMessageUnknown": "Tiks atmests saglabātais darbvietas momentuzņēmums, kuru neizdevās nolasīt. Nekomitētās izmaiņas no šīs darbvietas tiks zaudētas.",
       "startFreshDone": "Darbvietas momentuzņēmums noņemts.",
       "couldNotRemoveSnapshot": "Neizdevās noņemt darbvietas momentuzņēmumu.",
-      "snapshotCaptured": "Darbvietas momentuzņēmums uzņemts {{when}}"
+      "snapshotCaptured": "Darbvietas momentuzņēmums uzņemts {{when}}",
+      "snapshotCloneAndSetup": "Klonēšana un iestatīšana: {{duration}}",
+      "snapshotDurationNote": "Klonēšana un iestatīšana neietver smilškastes palaišanu un momentuzņēmuma uzņemšanu.",
+      "snapshotBuildLogs": "Momentuzņēmuma būvēšanas žurnāls",
+      "buildSetupBudget": "Jauna iestatīšana ilga {{duration}}, kas ir ilgāk par {{budget}}, ko pieļauj sesijas palaišana. Sesijām bez momentuzņēmuma iestātos noildze.",
+      "buildComputePrice": "Kilo mitināti būvējumi · {{standard}} bez iestatīšanas komandām, {{setup}} ar iestatīšanas komandām. Tavs pakalpojumu sniedzējs par būvējumiem iekasē maksu tavā paša mākonī.",
+      "buildBackoff_zero": "Automātiskie būvējumi apturēti pēc {{count}} neveiksmīgiem mēģinājumiem. Nākamais mēģinājums: {{at}}. Vari joprojām būvēt manuāli.",
+      "buildBackoff_one": "Automātiskie būvējumi apturēti pēc {{count}} neveiksmīga mēģinājuma. Nākamais mēģinājums: {{at}}. Vari joprojām būvēt manuāli.",
+      "buildBackoff_other": "Automātiskie būvējumi apturēti pēc {{count}} neveiksmīgiem mēģinājumiem. Nākamais mēģinājums: {{at}}. Vari joprojām būvēt manuāli."
     },
     "partRenderer": {
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",

@@ -2495,7 +2495,13 @@
       "startFreshMessageUnknown": "Èyí yóò pa snapshot ibi iṣẹ́ tí a fipamọ́ rẹ́, èyí tí a kò lè kà. Àwọn àyípadà tí a kò tíì commit láti ibi iṣẹ́ náà yóò sọnù.",
       "startFreshDone": "A ti yọ snapshot ibi iṣẹ́ kúrò.",
       "couldNotRemoveSnapshot": "A kò lè yọ snapshot ibi iṣẹ́ kúrò.",
-      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}"
+      "snapshotCaptured": "A ya snapshot ibi iṣẹ́ {{when}}",
+      "snapshotCloneAndSetup": "Àdàkọ àti ìṣètò: {{duration}}",
+      "snapshotDurationNote": "Àdàkọ àti ìṣètò kò ní ìbẹ̀rẹ̀ sandbox àti gbígbà àwòrán.",
+      "snapshotBuildLogs": "Àkọsílẹ̀ ìkọ́ àwòrán",
+      "buildSetupBudget": "Ìṣètò tuntun gba {{duration}}, tó gun ju {{budget}} tí ìbẹ̀rẹ̀ ìgbà iṣẹ́ ń fàyè gbà lọ. Àwọn ìgbà iṣẹ́ tí kò ní àwòrán yóò kọjá àkókò.",
+      "buildComputePrice": "Àwọn ìkọ́ tí Kilo ń gbà · {{standard}} láìsí àwọn àṣẹ ìṣètò, {{setup}} pẹ̀lú àwọn àṣẹ ìṣètò. Olùpèsè rẹ ń gba owó fún àwọn ìkọ́ ní cloud tirẹ.",
+      "buildBackoff_other": "A ti dádúró àwọn ìkọ́ aládàáṣiṣẹ́ lẹ́yìn àwọn ìgbìyànjú {{count}} tó kùnà. Ìgbìyànjú tó ń bọ̀: {{at}}. O ṣì lè kọ́ pẹ̀lú ọwọ́."
     },
     "partRenderer": {
       "updatedFileCount": "A ti ṣe ìmúdójúìwọ̀n fáìlì {{displayCount}}.",

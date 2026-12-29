@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Ez elveti a munkaterület mentett pillanatképét, amelyet nem sikerült beolvasni. A munkaterület nem véglegesített módosításai elvesznek.",
       "startFreshDone": "Munkaterület-pillanatkép eltávolítva.",
       "couldNotRemoveSnapshot": "Nem sikerült eltávolítani a munkaterület-pillanatképet.",
-      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}"
+      "snapshotCaptured": "Munkaterület-pillanatkép rögzítve: {{when}}",
+      "snapshotCloneAndSetup": "Klónozás és beállítás: {{duration}}",
+      "snapshotDurationNote": "A klónozás és beállítás nem tartalmazza a homokozó indítását és a pillanatkép készítését.",
+      "snapshotBuildLogs": "Pillanatkép összeállítási naplója",
+      "buildSetupBudget": "A friss beállítás {{duration}} ideig tartott, ami hosszabb, mint a munkamenet indításához engedélyezett {{budget}}. A pillanatkép nélküli munkamenetek időtúllépésbe futnának.",
+      "buildComputePrice": "Kilo által üzemeltetett összeállítások · {{standard}} beállítási parancsok nélkül, {{setup}} beállítási parancsokkal. A szolgáltatód a saját felhődben számlázza az összeállításokat.",
+      "buildBackoff_one": "Az automatikus összeállítások {{count}} sikertelen próbálkozás után szünetelnek. Következő próbálkozás: {{at}}. Kézzel továbbra is összeállíthatsz.",
+      "buildBackoff_other": "Az automatikus összeállítások {{count}} sikertelen próbálkozás után szünetelnek. Következő próbálkozás: {{at}}. Kézzel továbbra is összeállíthatsz."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",

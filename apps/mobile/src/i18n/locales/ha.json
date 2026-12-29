@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Wannan zai watsar da snapshot na wurin aiki da aka adana, wanda ba a iya karanta shi ba. Canje-canjen da ba a commit ba daga wannan wurin aiki za su ɓace.",
       "startFreshDone": "An cire snapshot na wurin aiki.",
       "couldNotRemoveSnapshot": "An kasa cire snapshot na wurin aiki.",
-      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}"
+      "snapshotCaptured": "An ɗauki snapshot na wurin aiki {{when}}",
+      "snapshotCloneAndSetup": "Kwafi da saitawa: {{duration}}",
+      "snapshotDurationNote": "Kwafi da saitawa ba ya haɗa da farawa na sandbox da ɗaukar snapshot.",
+      "snapshotBuildLogs": "Log ɗin ginawa na snapshot",
+      "buildSetupBudget": "Sabuwar saitawa ta ɗauki {{duration}}, ya fi tsawon {{budget}} da farawar zama ke bayarwa. Zaman da ba su da snapshot za su ƙare lokaci.",
+      "buildComputePrice": "Ginawa da Kilo ke ɗaukar nauyi · {{standard}} ba tare da umarnin saitawa ba, {{setup}} tare da umarnin saitawa. Mai bada sabis ɗinka yana cajin ginawa a cloud ɗinka.",
+      "buildBackoff_one": "An dakatar da ginawa ta atomatik bayan ƙoƙari {{count}} ya kasa. Ƙoƙari na gaba: {{at}}. Har yanzu kana iya ginawa da hannu.",
+      "buildBackoff_other": "An dakatar da ginawa ta atomatik bayan ƙoƙari {{count}} sun kasa. Ƙoƙari na gaba: {{at}}. Har yanzu kana iya ginawa da hannu."
     },
     "partRenderer": {
       "updatedFileCount_one": "An sabunta fayil {{displayCount}}.",

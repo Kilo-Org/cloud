@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Hofafana ny snapshot voatahiry an'ny toerana fiasana, izay tsy afaka novakiana. Ho very ny fanovana tsy mbola voa-commit tao amin'io toerana fiasana io.",
       "startFreshDone": "Voafafa ny snapshot an'ny toerana fiasana.",
       "couldNotRemoveSnapshot": "Tsy afaka nofafana ny snapshot an'ny toerana fiasana.",
-      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}"
+      "snapshotCaptured": "Snapshot an'ny toerana fiasana nalaina {{when}}",
+      "snapshotCloneAndSetup": "Dika mitovy sy fanamboarana: {{duration}}",
+      "snapshotDurationNote": "Tsy ao anatin'ny dika mitovy sy fanamboarana ny fanombohana ny sandbox sy ny fakana snapshot.",
+      "snapshotBuildLogs": "Rakitra fanamboarana snapshot",
+      "buildSetupBudget": "Naharitra {{duration}} ny fanamboarana voalohany, mihoatra ny {{budget}} avelan'ny fanombohana fotoam-piasana. Ho lany fotoana ny fotoam-piasana tsy misy snapshot.",
+      "buildComputePrice": "Fanamboarana ataon'i Kilo · {{standard}} raha tsy misy toromarika fanamboarana, {{setup}} raha misy toromarika fanamboarana. Ny mpamatsy anao no mandoa ny fanamboarana ao amin'ny cloud-nao.",
+      "buildBackoff_one": "Nampiato ny fanamboarana mandeha ho azy taorian'ny andrana tsy nahomby {{count}}. Andrana manaraka: {{at}}. Mbola afaka manamboatra amin'ny tanana ianao.",
+      "buildBackoff_other": "Nampiato ny fanamboarana mandeha ho azy taorian'ny andrana tsy nahomby {{count}}. Andrana manaraka: {{at}}. Mbola afaka manamboatra amin'ny tanana ianao."
     },
     "partRenderer": {
       "updatedFileCount_one": "Nohavaozina ny rakitra {{displayCount}}.",

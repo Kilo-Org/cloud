@@ -2585,7 +2585,15 @@
       "startFreshMessageUnknown": "Ovim se odbacuje sačuvani snapshot radnog prostora, koji nije bilo moguće pročitati. Promjene iz tog radnog prostora koje nisu commitane bit će izgubljene.",
       "startFreshDone": "Snapshot radnog prostora je uklonjen.",
       "couldNotRemoveSnapshot": "Nije moguće ukloniti snapshot radnog prostora.",
-      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}"
+      "snapshotCaptured": "Snapshot radnog prostora snimljen {{when}}",
+      "snapshotCloneAndSetup": "Kloniranje i postavljanje: {{duration}}",
+      "snapshotDurationNote": "Kloniranje i postavljanje ne uključuje pokretanje sandboxa i kreiranje snimka.",
+      "snapshotBuildLogs": "Dnevnik izgradnje snimka",
+      "buildSetupBudget": "Novo postavljanje je trajalo {{duration}}, što je duže od {{budget}} koliko dopušta početak sesije. Sesije bez snimka bi prekoračile vremensko ograničenje.",
+      "buildComputePrice": "Izgradnje koje hostuje Kilo · {{standard}} bez naredbi za postavljanje, {{setup}} s naredbama za postavljanje. Tvoj provajder naplaćuje izgradnje u tvom vlastitom oblaku.",
+      "buildBackoff_one": "Automatske izgradnje su pauzirane nakon {{count}} neuspjelog pokušaja. Sljedeći pokušaj: {{at}}. Još uvijek možeš ručno pokrenuti izgradnju.",
+      "buildBackoff_few": "Automatske izgradnje su pauzirane nakon {{count}} neuspjela pokušaja. Sljedeći pokušaj: {{at}}. Još uvijek možeš ručno pokrenuti izgradnju.",
+      "buildBackoff_other": "Automatske izgradnje su pauzirane nakon {{count}} neuspjelih pokušaja. Sljedeći pokušaj: {{at}}. Još uvijek možeš ručno pokrenuti izgradnju."
     },
     "partRenderer": {
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",

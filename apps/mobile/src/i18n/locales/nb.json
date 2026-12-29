@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Dette forkaster det lagrede øyeblikksbildet av arbeidsområdet, som ikke kunne leses. Endringer som ikke er committet i det arbeidsområdet, går tapt.",
       "startFreshDone": "Øyeblikksbildet av arbeidsområdet er fjernet.",
       "couldNotRemoveSnapshot": "Kunne ikke fjerne øyeblikksbildet av arbeidsområdet.",
-      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}"
+      "snapshotCaptured": "Øyeblikksbilde av arbeidsområdet tatt {{when}}",
+      "snapshotCloneAndSetup": "Kloning og oppsett: {{duration}}",
+      "snapshotDurationNote": "Kloning og oppsett omfatter ikke oppstart av sandkassen og oppretting av øyeblikksbildet.",
+      "snapshotBuildLogs": "Byggelogg for øyeblikksbilde",
+      "buildSetupBudget": "Et nytt oppsett tok {{duration}}, lenger enn {{budget}} som en øktstart tillater. Økter uten øyeblikksbildet ville tidsavbrytes.",
+      "buildComputePrice": "Kilo-hostede bygg · {{standard}} uten oppsettskommandoer, {{setup}} med oppsettskommandoer. Leverandøren din fakturerer bygg i din egen sky.",
+      "buildBackoff_one": "Automatiske bygg er satt på pause etter {{count}} mislykket forsøk. Neste forsøk: {{at}}. Du kan fortsatt bygge manuelt.",
+      "buildBackoff_other": "Automatiske bygg er satt på pause etter {{count}} mislykkede forsøk. Neste forsøk: {{at}}. Du kan fortsatt bygge manuelt."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",

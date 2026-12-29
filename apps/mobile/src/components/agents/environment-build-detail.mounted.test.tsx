@@ -71,6 +71,10 @@ vi.mock('@/lib/trpc', () => {
       });
     },
   });
+  const withOptions = (options: Record<string, unknown> | undefined, base: object) => ({
+    ...options,
+    ...base,
+  });
   return {
     useTRPC: () => ({
       cloudAgentSettings: {
@@ -85,20 +89,30 @@ vi.mock('@/lib/trpc', () => {
       cloudEnvironments: {
         buildStatus: {
           queryKey: keyFor('buildStatus'),
-          queryOptions: (input: unknown) =>
-            queryOptions('buildStatus', keyFor('buildStatus'), input),
+          queryOptions: (input: unknown, options?: Record<string, unknown>) =>
+            withOptions(options, queryOptions('buildStatus', keyFor('buildStatus'), input)),
         },
         buildStatuses: {
           queryKey: keyFor('buildStatuses'),
-          queryOptions: (input: unknown) =>
-            queryOptions('buildStatuses', keyFor('buildStatuses'), input),
+          queryOptions: (input: unknown, options?: Record<string, unknown>) =>
+            withOptions(options, queryOptions('buildStatuses', keyFor('buildStatuses'), input)),
         },
         buildLogs: {
           queryKey: keyFor('buildLogs'),
-          queryOptions: (input: unknown) => queryOptions('buildLogs', keyFor('buildLogs'), input),
+          queryOptions: (input: unknown, options?: Record<string, unknown>) =>
+            withOptions(options, queryOptions('buildLogs', keyFor('buildLogs'), input)),
         },
         build: { mutationOptions },
         cancelBuild: { mutationOptions },
+      },
+      computeBilling: {
+        rates: {
+          queryKey: keyFor('rates'),
+          queryOptions: () => ({
+            queryKey: ['computeBilling', 'rates'],
+            queryFn: () => Promise.resolve([]),
+          }),
+        },
       },
     }),
   };
@@ -109,6 +123,7 @@ const OTHER_ENVIRONMENT_ID = '00000000-0000-4000-8000-000000000002';
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000003';
 const BUILD_ID = '00000000-0000-4000-8000-000000000004';
 const OTHER_BUILD_ID = '00000000-0000-4000-8000-000000000005';
+const PUBLISHED_BUILD_ID = '00000000-0000-4000-8000-000000000006';
 
 const ENVIRONMENT: EnvironmentSummaryRow = {
   id: ENVIRONMENT_ID,
@@ -135,6 +150,35 @@ function buildStatus(
     activeBuild,
     latestBuild: null,
     published: null,
+  } as unknown as EnvironmentBuildStatusRow;
+}
+
+function publishedStatus(): EnvironmentBuildStatusRow {
+  return {
+    ...buildStatus(ENVIRONMENT_ID, null),
+    sessionPreparationBudgetMs: 600_000,
+    published: {
+      buildId: PUBLISHED_BUILD_ID,
+      revision: 1,
+      sourceCommit: null,
+      sourceBranch: null,
+      repositories: [
+        {
+          repoFullName: 'picker-lab/private-repo',
+          commit: 'abcdef1234567890abcdef1234567890abcdef12',
+        },
+      ],
+      capturedAt: Date.UTC(2026, 0, 1, 10, 30),
+      size: null,
+      setupDurationMs: 900_000,
+      stale: null,
+      expiresAt: Date.UTC(2026, 0, 5, 10, 30),
+    },
+    automaticBackoff: {
+      revision: 1,
+      failures: 3,
+      nextAttemptAt: Date.UTC(2026, 0, 2, 12, 0),
+    },
   } as unknown as EnvironmentBuildStatusRow;
 }
 
@@ -209,16 +253,17 @@ type DetailProps = {
   environment: EnvironmentSummaryRow;
   status: EnvironmentBuildStatusRow;
   organizationId: string | undefined;
+  observeQueries?: boolean;
 };
 
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 let queryClient = createTestQueryClient();
 const noop = vi.fn<() => void>();
 
-function DetailTree({ environment, status, organizationId }: DetailProps) {
+function DetailTree({ environment, status, organizationId, observeQueries = true }: DetailProps) {
   return (
     <QueryClientProvider client={queryClient}>
-      <CachedQueriesProbe />
+      {observeQueries ? <CachedQueriesProbe /> : null}
       <EnvironmentBuildDetail
         environment={environment}
         status={status}
@@ -412,6 +457,41 @@ describe('EnvironmentBuildDetail invalidation scope', () => {
       [otherOrganization.id]: 0,
       [matchingOrganization.id]: 0,
     });
+  });
+
+  it('renders published snapshot details and warnings, and loads the snapshot log only when expanded', async () => {
+    const publishedLogs = logsQuery(ENVIRONMENT_ID, PUBLISHED_BUILD_ID);
+    configureQueries([publishedLogs]);
+    const mounted = mountDetail({
+      environment: ENVIRONMENT,
+      status: publishedStatus(),
+      organizationId: undefined,
+      observeQueries: false,
+    });
+    await flush();
+
+    const text = mounted.root.findAllByType('Text').map(node => {
+      const { children } = node.props as { children?: unknown };
+      return typeof children === 'string' ? children : '';
+    });
+    expect(text).toContain('picker-lab/private-repo · abcdef12');
+    expect(text).toContain('agentChat.environment.snapshotCloneAndSetup');
+    expect(text).toContain('agentChat.environment.snapshotDurationNote');
+    expect(text).toContain('agentChat.environment.buildSetupBudget');
+    expect(text).toContain('agentChat.environment.buildBackoff');
+
+    const logSections = mounted.root.findAllByType('BuildLogSection');
+    const publishedSection = logSections.find(
+      section => section.props.label === 'agentChat.environment.snapshotBuildLogs'
+    );
+    if (!publishedSection) {
+      throw new Error('The snapshot build log section did not render');
+    }
+    expect(state.count[publishedLogs.id]).toBe(0);
+    TestRenderer.act(() => {
+      (publishedSection.props.onToggle as () => void)();
+    });
+    await waitFor(() => state.count[publishedLogs.id] === 1);
   });
 
   it('scopes batch status invalidation to the canceled build organization', async () => {

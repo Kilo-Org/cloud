@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Ka makaia e tēnei te hopuāhua wāhi mahi kua tiakina, kāore i taea te pānui. Ka ngaro ngā panonitanga kāore anō kia tukua mai i taua wāhi mahi.",
       "startFreshDone": "Kua tangohia te hopuāhua wāhi mahi.",
       "couldNotRemoveSnapshot": "Kāore i taea te tango i te hopuāhua wāhi mahi.",
-      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}"
+      "snapshotCaptured": "I hopukina te hopuāhua wāhi mahi i te {{when}}",
+      "snapshotCloneAndSetup": "Tārua me te whakarite: {{duration}}",
+      "snapshotDurationNote": "Kāore te tārua me te whakarite e uru ki te tīmata o te pouaka one me te hopu whakaahua poto.",
+      "snapshotBuildLogs": "Rangitaki hanga whakaahua poto",
+      "buildSetupBudget": "I roa te whakaritenga hou mō {{duration}}, he roa ake i te {{budget}} e whakaaetia ana e te tīmatanga wātū. Ka hipa te wā mō ngā wātū kāore he whakaahua poto.",
+      "buildComputePrice": "Ngā hanga e whakahaerehia ana e Kilo · {{standard}} mēnā kāore he whakahau whakarite, {{setup}} mēnā he whakahau whakarite. Ka nama tō kaiwhakarato i ngā hanga i tō ake kapua.",
+      "buildBackoff_one": "Kua tārewa ngā hanga aunoa i muri i te {{count}} nganatanga i rahua. Te nganatanga e whai ake: {{at}}. Ka taea tonu te hanga ā-ringa.",
+      "buildBackoff_other": "Kua tārewa ngā hanga aunoa i muri i ngā nganatanga i rahua e {{count}}. Te nganatanga e whai ake: {{at}}. Ka taea tonu te hanga ā-ringa."
     },
     "partRenderer": {
       "updatedFileCount_one": "Te kōnae kua whakahoutia: {{displayCount}}",

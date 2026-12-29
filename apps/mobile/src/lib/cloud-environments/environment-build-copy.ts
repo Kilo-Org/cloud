@@ -10,8 +10,12 @@ import {
   type EnvironmentBuildStageCode,
   isEnvironmentBuildActive,
 } from '@kilocode/cloud-agent-sdk/environment-build-status';
+import { parseTimestamp } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { type TFunction } from 'i18next';
+
+import { formatClockTime, formatDurationIncludingZero, formatPrefixedMoney } from '@/lib/format';
+import { type SessionComputeRate } from '@/lib/session-compute-total';
 
 export type EnvironmentBuildStatusRow =
   inferRouterOutputs<MobileRouter>['cloudEnvironments']['buildStatus'];
@@ -160,4 +164,97 @@ export function environmentBuildAction(
     return { kind: 'cancel', buildId: action.buildId };
   }
   return { kind: action.kind };
+}
+
+/**
+ * The repositories and short commits a published snapshot was built from.
+ * Multi-repository snapshots list each repository; older single-repository
+ * snapshots fall back to their branch and commit.
+ */
+export function publishedSnapshotSources(
+  published: NonNullable<EnvironmentBuildStatusRow['published']>
+): string[] {
+  if (published.repositories !== undefined) {
+    return published.repositories.map(repository =>
+      repository.commit.length === 0
+        ? repository.repoFullName
+        : `${repository.repoFullName} · ${repository.commit.slice(0, 8)}`
+    );
+  }
+  const parts: string[] = [];
+  if (published.sourceBranch !== null) {
+    parts.push(published.sourceBranch);
+  }
+  if (published.sourceCommit !== null) {
+    parts.push(published.sourceCommit.slice(0, 8));
+  }
+  return parts.length === 0 ? [] : [parts.join(' · ')];
+}
+
+/**
+ * A fresh session start would time out when setup alone exceeds its budget.
+ * The published snapshot's setup duration is what a session would run; a
+ * failed or canceled latest build's duration is the next-best evidence.
+ */
+export function buildSetupBudgetWarning(
+  status: EnvironmentBuildStatusRow,
+  t: TFunction,
+  locale: string
+): string | null {
+  const duration = status.published?.setupDurationMs ?? status.latestBuild?.setupDurationMs ?? null;
+  const budget = status.sessionPreparationBudgetMs;
+  if (duration === null || !Number.isFinite(budget) || duration <= budget) {
+    return null;
+  }
+  return t('agentChat.environment.buildSetupBudget', {
+    duration: formatDurationIncludingZero(duration / 1000, locale),
+    budget: formatDurationIncludingZero(status.sessionPreparationBudgetMs / 1000, locale),
+  });
+}
+
+/** Automatic builds paused after failures; a manual build still runs. */
+export function buildBackoffWarning(
+  backoff: NonNullable<EnvironmentBuildStatusRow['automaticBackoff']>,
+  t: TFunction,
+  locale: string
+): string {
+  return t('agentChat.environment.buildBackoff', {
+    count: backoff.failures,
+    at: formatClockTime(parseTimestamp(backoff.nextAttemptAt), locale),
+  });
+}
+
+function usableHourlyUsd(rate: SessionComputeRate | undefined): number | null {
+  if (
+    rate === undefined ||
+    !rate.available ||
+    rate.hourlyUsd === null ||
+    !Number.isFinite(rate.hourlyUsd) ||
+    rate.hourlyUsd <= 0
+  ) {
+    return null;
+  }
+  return rate.hourlyUsd;
+}
+
+/**
+ * The Kilo-hosted build price note: standard-3 runs without setup commands,
+ * standard-4 runs with them. Omitted when either rate is unavailable.
+ */
+export function buildComputePriceNote(
+  rates: readonly SessionComputeRate[] | undefined,
+  t: TFunction,
+  locale: string
+): string | null {
+  const standard = usableHourlyUsd(rates?.find(rate => rate.instance === 'standard-3'));
+  const setup = usableHourlyUsd(rates?.find(rate => rate.instance === 'standard-4'));
+  if (standard === null || setup === null) {
+    return null;
+  }
+  const hourly = (hourlyUsd: number) =>
+    t('cloudAgent.compute.perHour', { rate: formatPrefixedMoney(hourlyUsd, locale) });
+  return t('agentChat.environment.buildComputePrice', {
+    standard: hourly(standard),
+    setup: hourly(setup),
+  });
 }

@@ -2493,7 +2493,13 @@
       "startFreshMessageUnknown": "ການດຳເນີນການນີ້ຈະລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກທີ່ບັນທຶກໄວ້ ເຊິ່ງບໍ່ສາມາດອ່ານໄດ້. ການປ່ຽນແປງທີ່ຍັງບໍ່ໄດ້ commit ຈາກພື້ນທີ່ເຮັດວຽກນັ້ນຈະສູນຫາຍ.",
       "startFreshDone": "ລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ.",
       "couldNotRemoveSnapshot": "ບໍ່ສາມາດລຶບ snapshot ຂອງພື້ນທີ່ເຮັດວຽກໄດ້.",
-      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}"
+      "snapshotCaptured": "ບັນທຶກ snapshot ຂອງພື້ນທີ່ເຮັດວຽກແລ້ວ {{when}}",
+      "snapshotCloneAndSetup": "ສ້າງສຳເນົາ ແລະ ຕັ້ງຄ່າ: {{duration}}",
+      "snapshotDurationNote": "ການສ້າງສຳເນົາ ແລະ ຕັ້ງຄ່າ ບໍ່ລວມການເລີ່ມຕົ້ນ sandbox ແລະ ການຈັບ snapshot.",
+      "snapshotBuildLogs": "ບັນທຶກການສ້າງ snapshot",
+      "buildSetupBudget": "ການຕັ້ງຄ່າໃໝ່ໃຊ້ເວລາ {{duration}}, ດົນກວ່າ {{budget}} ທີ່ການເລີ່ມຕົ້ນເຊດຊັນອະນຸຍາດ. ເຊດຊັນທີ່ບໍ່ມີ snapshot ຈະໝົດເວລາ.",
+      "buildComputePrice": "ການສ້າງທີ່ໂຮສໂດຍ Kilo · {{standard}} ບໍ່ມີຄຳສັ່ງຕັ້ງຄ່າ, {{setup}} ມີຄຳສັ່ງຕັ້ງຄ່າ. ຜູ້ໃຫ້ບໍລິການຂອງທ່ານຄິດໄລ່ຄ່າການສ້າງໃນ cloud ຂອງທ່ານເອງ.",
+      "buildBackoff_other": "ການສ້າງອັດຕະໂນມັດຢຸດຊົ່ວຄາວຫຼັງຈາກລອງລົ້ມເຫຼວ {{count}} ຄັ້ງ. ຄັ້ງຕໍ່ໄປ: {{at}}. ທ່ານຍັງສາມາດສ້າງດ້ວຍມືໄດ້."
     },
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",

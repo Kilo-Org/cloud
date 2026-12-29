@@ -1973,7 +1973,14 @@
       "startFreshMessageUnknown": "Bu işlem, okunamayan kayıtlı çalışma alanı anlık görüntüsünü siler. O çalışma alanındaki commit edilmemiş değişiklikler kaybolur.",
       "startFreshDone": "Çalışma alanı anlık görüntüsü kaldırıldı.",
       "couldNotRemoveSnapshot": "Çalışma alanı anlık görüntüsü kaldırılamadı.",
-      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}"
+      "snapshotCaptured": "Çalışma alanı anlık görüntüsü alındı: {{when}}",
+      "snapshotCloneAndSetup": "Kopyalama ve kurulum: {{duration}}",
+      "snapshotDurationNote": "Kopyalama ve kurulum, sandbox başlatma ve anlık görüntü almayı içermez.",
+      "snapshotBuildLogs": "Anlık görüntü derleme günlüğü",
+      "buildSetupBudget": "Sıfırdan kurulum {{duration}} sürdü; bu, oturum başlangıcının izin verdiği {{budget}} süresinden daha uzun. Anlık görüntü olmadan oturumlar zaman aşımına uğrar.",
+      "buildComputePrice": "Kilo tarafından barındırılan derlemeler · Kurulum komutları olmadan {{standard}}, kurulum komutlarıyla {{setup}}. Sağlayıcınız derlemeleri kendi bulutunuzda faturalandırır.",
+      "buildBackoff_one": "Otomatik derlemeler {{count}} başarısız denemeden sonra duraklatıldı. Sonraki deneme: {{at}}. Yine de elle derleyebilirsin.",
+      "buildBackoff_other": "Otomatik derlemeler {{count}} başarısız denemeden sonra duraklatıldı. Sonraki deneme: {{at}}. Yine de elle derleyebilirsin."
     },
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} dosya güncellendi.",

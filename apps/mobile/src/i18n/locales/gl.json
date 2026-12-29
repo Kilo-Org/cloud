@@ -2535,7 +2535,14 @@
       "startFreshMessageUnknown": "Isto descarta o snapshot gardado do espazo de traballo, que non se puido ler. Perderanse os cambios sen confirmar dese espazo de traballo.",
       "startFreshDone": "Eliminouse o snapshot do espazo de traballo.",
       "couldNotRemoveSnapshot": "Non se puido eliminar o snapshot do espazo de traballo.",
-      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}"
+      "snapshotCaptured": "Snapshot do espazo de traballo capturado {{when}}",
+      "snapshotCloneAndSetup": "Clonar e configurar: {{duration}}",
+      "snapshotDurationNote": "Clonar e configurar exclúe o inicio do sandbox e a captura da instantánea.",
+      "snapshotBuildLogs": "Rexistro de compilación da instantánea",
+      "buildSetupBudget": "A configuración desde cero tardou {{duration}}, máis do {{budget}} que permite o inicio dunha sesión. As sesións sen a instantánea esgotarían o tempo de espera.",
+      "buildComputePrice": "Compilacións aloxadas en Kilo · {{standard}} sen comandos de configuración, {{setup}} con comandos de configuración. O teu provedor factura as compilacións na túa propia nube.",
+      "buildBackoff_one": "Compilacións automáticas pausadas tras {{count}} intento fallido. Próximo intento: {{at}}. Aínda podes compilar manualmente.",
+      "buildBackoff_other": "Compilacións automáticas pausadas tras {{count}} intentos fallidos. Próximo intento: {{at}}. Aínda podes compilar manualmente."
     },
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",

@@ -1973,7 +1973,14 @@
       "startFreshMessageUnknown": "Thao tác này sẽ loại bỏ snapshot không gian làm việc đã lưu, vốn không thể đọc được. Các thay đổi chưa commit trong không gian làm việc đó sẽ bị mất.",
       "startFreshDone": "Đã xóa snapshot không gian làm việc.",
       "couldNotRemoveSnapshot": "Không thể xóa snapshot không gian làm việc.",
-      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}"
+      "snapshotCaptured": "Đã chụp snapshot không gian làm việc {{when}}",
+      "snapshotCloneAndSetup": "Sao chép và thiết lập: {{duration}}",
+      "snapshotDurationNote": "Sao chép và thiết lập không bao gồm thời gian khởi động sandbox và tạo ảnh chụp nhanh.",
+      "snapshotBuildLogs": "Nhật ký build ảnh chụp nhanh",
+      "buildSetupBudget": "Thiết lập từ đầu mất {{duration}}, lâu hơn mức {{budget}} mà thời gian bắt đầu phiên cho phép. Các phiên không có ảnh chụp nhanh sẽ bị hết thời gian chờ.",
+      "buildComputePrice": "Các bản build do Kilo lưu trữ · {{standard}} không có lệnh thiết lập, {{setup}} có lệnh thiết lập. Nhà cung cấp của bạn tính phí build trong đám mây của riêng bạn.",
+      "buildBackoff_other": "Các bản build tự động đã tạm dừng sau {{count}} lần thử thất bại. Lần thử tiếp theo: {{at}}. Bạn vẫn có thể build thủ công.",
+      "buildBackoff_one": "Các bản build tự động đã tạm dừng sau {{count}} lần thử thất bại. Lần thử tiếp theo: {{at}}. Bạn vẫn có thể build thủ công."
     },
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",

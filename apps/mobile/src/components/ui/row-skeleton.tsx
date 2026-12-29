@@ -1,6 +1,13 @@
+import { type ReactNode } from 'react';
 import { View } from 'react-native';
 
-import { ROW_FRAME_CLASS, ROW_FRAME_STACK_CLASS, ROW_TILE_CLASS } from '@/components/ui/row-frame';
+import {
+  ROW_FRAME_CLASS,
+  ROW_FRAME_COLUMN_CLASS,
+  ROW_FRAME_LINE_CLASS,
+  ROW_FRAME_STACK_CLASS,
+  ROW_TILE_CLASS,
+} from '@/components/ui/row-frame';
 import { Skeleton } from '@/components/ui/skeleton';
 import { COMPACT_CONTROL_BOX_CLASS, SWITCH_HOST_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
@@ -25,6 +32,10 @@ const EYEBROW_BAR_CLASS = 'h-2 w-24 max-w-full rounded bg-muted-soft';
 const META_BAR_CLASS = 'h-3 w-20 shrink-0 rounded bg-muted-soft';
 /** The compact box a row's trailing icon control occupies, so the loaded row is no taller than its placeholder. */
 const TRAILING_CONTROL_CLASS = 'shrink-0 rounded-lg bg-muted-soft';
+/** The 14pt disclosure chevron a navigation row ends in. */
+const TRAILING_CHEVRON_CLASS = 'h-4 w-4 shrink-0 rounded bg-muted-soft';
+/** The caption pill a row's footer carries: a 14pt caption line plus `py-0.5` (1.75pt a side). */
+const FOOTER_PILL_BAR_CLASS = 'h-5 w-16 max-w-full rounded-full bg-muted-soft';
 /**
  * The switch's own pill, painted inside {@link SWITCH_HOST_CLASS}. The host
  * reserves the loaded control's 44pt node and cancels the same overhang, so the
@@ -65,8 +76,13 @@ type RowSkeletonProps = {
   lines?: 1 | 2 | 3;
   /** Reserve the 48pt box of a trailing icon control (edit, delete, reorder). */
   trailingControl?: boolean;
-  /** Reserve the switch a preference row ends in. */
-  trailing?: 'switch';
+  /** Reserve the trailing mark: a preference row's switch or a navigation row's chevron. */
+  trailing?: 'switch' | 'chevron';
+  /**
+   * Reserve the footer line under the row's own line, matching `RowFrame`'s
+   * footer column: a caption pill with its `mt-2` spacing.
+   */
+  footer?: boolean;
   /**
    * The frame the loaded row takes in a narrow window (under 240dp) or at a
    * large font scale: the leading cell above the text block, which gets the
@@ -109,6 +125,7 @@ export function RowSkeleton({
   lines,
   trailingControl = false,
   trailing,
+  footer = false,
   stack = false,
   variant = 'row',
   last = false,
@@ -138,6 +155,34 @@ export function RowSkeleton({
     );
   }
 
+  let trailingNode: ReactNode = null;
+  if (trailing === 'switch') {
+    trailingNode = <SwitchPlaceholder />;
+  } else if (trailing === 'chevron') {
+    trailingNode = <Skeleton className={TRAILING_CHEVRON_CLASS} />;
+  } else if (trailingControl) {
+    trailingNode = <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />;
+  }
+
+  if (footer) {
+    return (
+      <View className={cn(ROW_FRAME_COLUMN_CLASS, className)}>
+        <View className={ROW_FRAME_LINE_CLASS}>
+          {tile ? <Skeleton className={cn(ROW_TILE_CLASS, 'bg-muted-soft')} /> : null}
+          <View className={cn('min-w-0 flex-1', lineGapClass)}>
+            <Skeleton className={TITLE_BAR_CLASS} />
+            {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
+            {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
+          </View>
+          {trailingNode}
+        </View>
+        <View className="mt-2 flex-row flex-wrap">
+          <Skeleton className={FOOTER_PILL_BAR_CLASS} />
+        </View>
+      </View>
+    );
+  }
+
   if (stack) {
     return (
       <View className={cn(ROW_FRAME_STACK_CLASS, className)}>
@@ -147,10 +192,7 @@ export function RowSkeleton({
           ) : (
             <View className="flex-1" />
           )}
-          {trailing === 'switch' ? <SwitchPlaceholder /> : null}
-          {trailingControl ? (
-            <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />
-          ) : null}
+          {trailingNode}
         </View>
         <View className={cn('min-w-0 w-full', lineGapClass)}>
           <Skeleton className={TITLE_BAR_CLASS} />
@@ -169,10 +211,7 @@ export function RowSkeleton({
         {lineCount > 1 ? <Skeleton className={SUBTITLE_BAR_CLASS} /> : null}
         {lineCount > 2 ? <Skeleton className={SECOND_SUBTITLE_BAR_CLASS} /> : null}
       </View>
-      {trailing === 'switch' ? <SwitchPlaceholder /> : null}
-      {trailingControl ? (
-        <Skeleton className={cn(COMPACT_CONTROL_BOX_CLASS, TRAILING_CONTROL_CLASS)} />
-      ) : null}
+      {trailingNode}
     </View>
   );
 }

@@ -465,7 +465,11 @@
         "disableConfirm": "پرووائیڈر ماڈل IDs استعمال کریں",
         "enabled": "کلید اب Kilo کیٹلاگ ماڈل IDs پیش کرتی ہے",
         "disabled": "کلید اب پرووائیڈر ماڈل IDs پیش کرتی ہے"
-      }
+      },
+      "priority": "ترجیح {{position}}",
+      "moveUp": "{{provider}} کو اوپر لے جائیں",
+      "moveDown": "{{provider}} کو نیچے لے جائیں",
+      "reordered": "{{provider}} کو {{total}} میں سے ترجیح {{position}} پر منتقل کیا گیا۔"
     },
     "dataExport": {
       "title": "آپ کا ڈیٹا",

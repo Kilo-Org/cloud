@@ -464,7 +464,11 @@
         "disableConfirm": "プロバイダーのモデルIDを使用",
         "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
         "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
-      }
+      },
+      "priority": "優先度 {{position}}",
+      "moveUp": "{{provider}} を上に移動",
+      "moveDown": "{{provider}} を下に移動",
+      "reordered": "{{provider}} を {{total}} 件中 {{position}} の優先度に移動しました。"
     },
     "dataExport": {
       "title": "あなたのデータ",

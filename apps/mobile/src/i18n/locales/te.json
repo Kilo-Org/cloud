@@ -465,7 +465,11 @@
         "disableConfirm": "ప్రొవైడర్ మోడల్ IDలను ఉపయోగించండి",
         "enabled": "కీ ఇప్పుడు Kilo కేటలాగ్ మోడల్ IDలను అందిస్తుంది",
         "disabled": "కీ ఇప్పుడు ప్రొవైడర్ మోడల్ IDలను అందిస్తుంది"
-      }
+      },
+      "priority": "ప్రాధాన్యత {{position}}",
+      "moveUp": "{{provider}}ని పైకి తరలించండి",
+      "moveDown": "{{provider}}ని కిందకి తరలించండి",
+      "reordered": "{{provider}} {{total}}లో {{position}} ప్రాధాన్యతకు తరలించబడింది."
     },
     "dataExport": {
       "title": "మీ డేటా",

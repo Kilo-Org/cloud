@@ -465,7 +465,11 @@
         "disableConfirm": "Sebenzisa ama-ID emodeli omhlinzeki",
         "enabled": "Ukhiye manje uhlinzeka ngama-ID emodeli ekhathalogi ye-Kilo",
         "disabled": "Ukhiye manje uhlinzeka ngama-ID emodeli omhlinzeki"
-      }
+      },
+      "priority": "Ukubaluleka {{position}}",
+      "moveUp": "Hambisa {{provider}} phezulu",
+      "moveDown": "Hambisa {{provider}} phansi",
+      "reordered": "{{provider}} uhambiswe ekubalulekeni {{position}} kwezingu-{{total}}."
     },
     "dataExport": {
       "title": "Idatha yakho",

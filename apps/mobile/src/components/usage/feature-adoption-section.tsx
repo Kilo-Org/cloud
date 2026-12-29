@@ -115,7 +115,7 @@ export function FeatureAdoptionView({
         </Card>
         <RowGroup leadingTile>
           {SKELETON_ROWS.map(row => (
-            <RowSkeleton key={row} tile subtitle lines={3} rowFrame trailingControl />
+            <RowSkeleton key={row} tile subtitle lines={3} rowFrame trailing="chevron" footer />
           ))}
         </RowGroup>
       </Section>

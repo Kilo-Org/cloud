@@ -465,7 +465,11 @@
         "disableConfirm": "Gebruik verskaffermodel-ID's",
         "enabled": "Sleutel bedien nou Kilo-katalogusmodel-ID's",
         "disabled": "Sleutel bedien nou verskaffermodel-ID's"
-      }
+      },
+      "priority": "Prioriteit {{position}}",
+      "moveUp": "Skuif {{provider}} op",
+      "moveDown": "Skuif {{provider}} af",
+      "reordered": "{{provider}} is na prioriteit {{position}} van {{total}} geskuif."
     },
     "dataExport": {
       "title": "Jou data",

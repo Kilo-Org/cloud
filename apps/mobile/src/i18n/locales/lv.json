@@ -466,7 +466,11 @@
         "disableConfirm": "Izmantot nodrošinātāja modeļu ID",
         "enabled": "Atslēga tagad apkalpo Kilo kataloga modeļu ID",
         "disabled": "Atslēga tagad apkalpo nodrošinātāja modeļu ID"
-      }
+      },
+      "priority": "Prioritāte {{position}}",
+      "moveUp": "Pārvietot {{provider}} uz augšu",
+      "moveDown": "Pārvietot {{provider}} uz leju",
+      "reordered": "{{provider}} pārvietots uz prioritāti {{position}} no {{total}}."
     },
     "dataExport": {
       "title": "Tavi dati",

@@ -4353,6 +4353,9 @@ export const stytch_fingerprints = pgTable(
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
     index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
     index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
+    index('idx_stytch_fingerprints_visitor_fingerprint_kilo_user_id')
+      .on(table.visitor_fingerprint, table.kilo_user_id)
+      .concurrently(),
   ]
 );
 
@@ -4550,6 +4553,10 @@ export const organizations = pgTable(
     index('IDX_organizations_live_enterprise_id')
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
+      .concurrently(),
+    index('IDX_organizations_live_created_by_kilo_user_id')
+      .on(table.created_by_kilo_user_id)
+      .where(sql`${table.deleted_at} IS NULL`)
       .concurrently(),
   ]
 );
@@ -6370,6 +6377,10 @@ export const user_github_app_tokens = pgTable(
       table.github_user_id,
       table.github_app_type
     ),
+    index('IDX_user_github_app_tokens_signing_key_kms_key_arn')
+      .on(table.signing_key_kms_key_arn)
+      .where(sql`${table.signing_key_kms_key_arn} IS NOT NULL`)
+      .concurrently(),
     check(
       'user_github_app_tokens_app_type_check',
       sql`${table.github_app_type} IN ('standard', 'lite')`

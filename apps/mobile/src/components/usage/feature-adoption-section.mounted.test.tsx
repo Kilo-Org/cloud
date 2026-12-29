@@ -223,7 +223,8 @@ describe('FeatureAdoptionSection states', () => {
         subtitle: true,
         lines: 3,
         rowFrame: true,
-        trailingControl: true,
+        trailing: 'chevron',
+        footer: true,
       });
     }
     expect(first(ui.renderer, 'RowGroup').props.leadingTile).toBe(true);

@@ -465,7 +465,11 @@
         "disableConfirm": "प्रदाता मॉडल ID का उपयोग करें",
         "enabled": "कुंजी अब Kilo कैटलॉग मॉडल ID उपलब्ध कराती है",
         "disabled": "कुंजी अब प्रदाता मॉडल ID उपलब्ध कराती है"
-      }
+      },
+      "priority": "प्राथमिकता {{position}}",
+      "moveUp": "{{provider}} को ऊपर ले जाएँ",
+      "moveDown": "{{provider}} को नीचे ले जाएँ",
+      "reordered": "{{provider}} को {{total}} में से प्राथमिकता {{position}} पर ले जाया गया।"
     },
     "dataExport": {
       "title": "आपका डेटा",

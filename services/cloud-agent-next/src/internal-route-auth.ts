@@ -4,6 +4,7 @@ import {
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
   STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
+  STS_SCOPE_WORKLOADS,
 } from '@kilocode/sts-contracts';
 import {
   INTERNAL_CALLER_HEADER,
@@ -48,7 +49,7 @@ export const INTERNAL_ROUTES = {
   /** `GET /internal/code-review/billing/:type/:id` */
   codeReviewBillingRead: {
     scope: STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope,
-    workloads: ['web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ.scope],
     legacyHeader: 'x-internal-api-key',
     family: 'code-review',
     label: 'code_review_billing_read',
@@ -56,7 +57,7 @@ export const INTERNAL_ROUTES = {
   /** `GET /internal/containers/billing/:type/:id/:instance` */
   containerBillingRead: {
     scope: STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ.scope,
-    workloads: ['web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ.scope],
     legacyHeader: 'x-internal-api-key',
     family: 'containers',
     label: 'container_billing_read',
@@ -64,7 +65,7 @@ export const INTERNAL_ROUTES = {
   /** `POST /internal/byoc/aws/setup` */
   byocAwsSetup: {
     scope: STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope,
-    workloads: ['web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP.scope],
     legacyHeader: 'x-internal-api-key',
     family: 'byoc',
     label: 'byoc_aws_setup',
@@ -72,7 +73,7 @@ export const INTERNAL_ROUTES = {
   /** `POST /internal/streams/close` */
   streamsClose: {
     scope: STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope,
-    workloads: ['web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE.scope],
     legacyHeader: 'x-internal-api-key',
     family: 'streams',
     label: 'streams_close',
@@ -80,7 +81,7 @@ export const INTERNAL_ROUTES = {
   /** `POST /internal/widgets/approval-key` */
   widgetApprovalKeyRead: {
     scope: STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope,
-    workloads: ['web'],
+    workloads: STS_SCOPE_WORKLOADS[STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ.scope],
     legacyHeader: 'x-internal-api-key',
     family: 'widgets',
     label: 'widget_approval_key_read',

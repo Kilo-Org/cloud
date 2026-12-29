@@ -465,7 +465,11 @@
         "disableConfirm": "Käytä tarjoajan mallitunnuksia",
         "enabled": "Avain tarjoaa nyt Kilo-katalogin mallitunnuksia",
         "disabled": "Avain tarjoaa nyt tarjoajan mallitunnuksia"
-      }
+      },
+      "priority": "Prioriteetti {{position}}",
+      "moveUp": "Siirrä {{provider}} ylöspäin",
+      "moveDown": "Siirrä {{provider}} alaspäin",
+      "reordered": "{{provider}} siirretty prioriteetille {{position}}/{{total}}."
     },
     "dataExport": {
       "title": "Tietosi",

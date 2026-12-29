@@ -29,6 +29,16 @@ export function requireWorkerEnvironment(value: string | undefined): StsEnvironm
 export const SecretNameSchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,127}$/);
 export type SecretName = z.infer<typeof SecretNameSchema>;
 
+/** Secret-bearing fields on a top-level STS policy document. */
+export const STS_POLICY_SECRET_FIELDS = ['secrets', 'localOnlySecrets'] as const;
+
+/** Secret-bearing fields on an STS environment grant entry. */
+export const STS_POLICY_ENV_GRANT_SECRET_FIELDS = [
+  'secrets',
+  'localOnlySecrets',
+  'aliases',
+] as const;
+
 export const BundleEtagSchema = z.string().regex(/^"[A-Za-z0-9_-]{16,96}"$/);
 
 /** Positive whole seconds a caller should wait before retrying a retryable STS refusal. */

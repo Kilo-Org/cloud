@@ -465,7 +465,11 @@
         "disableConfirm": "Sağlayıcı model kimliklerini kullan",
         "enabled": "Anahtar artık Kilo katalog model kimliklerine hizmet veriyor",
         "disabled": "Anahtar artık sağlayıcı model kimliklerine hizmet veriyor"
-      }
+      },
+      "priority": "Öncelik {{position}}",
+      "moveUp": "{{provider}} öğesini yukarı taşı",
+      "moveDown": "{{provider}} öğesini aşağı taşı",
+      "reordered": "{{provider}}, {{position}}/{{total}} önceliğine taşındı."
     },
     "dataExport": {
       "title": "Verilerin",

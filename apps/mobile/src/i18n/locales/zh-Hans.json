@@ -464,7 +464,11 @@
         "disableConfirm": "使用提供商模型 ID",
         "enabled": "密钥现使用 Kilo 目录模型 ID",
         "disabled": "密钥现使用提供商模型 ID"
-      }
+      },
+      "priority": "优先级 {{position}}",
+      "moveUp": "将 {{provider}} 上移",
+      "moveDown": "将 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至优先级第 {{position}} 位（共 {{total}} 位）。"
     },
     "dataExport": {
       "title": "你的数据",

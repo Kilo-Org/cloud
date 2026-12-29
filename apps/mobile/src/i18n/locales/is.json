@@ -465,7 +465,11 @@
         "disableConfirm": "Nota líkanaauðkenni þjónustuveitanda",
         "enabled": "Lykillinn þjónar nú auðkennum líkana úr skrá Kilo",
         "disabled": "Lykillinn þjónar nú líkanaauðkennum þjónustuveitanda"
-      }
+      },
+      "priority": "Forgangur {{position}}",
+      "moveUp": "Færa {{provider}} upp",
+      "moveDown": "Færa {{provider}} niður",
+      "reordered": "{{provider}} færðist í forgang {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Gögnin þín",

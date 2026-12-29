@@ -465,7 +465,11 @@
         "disableConfirm": "Използвай ID на модели на доставчика",
         "enabled": "Ключът вече обслужва ID на модели от каталога на Kilo",
         "disabled": "Ключът вече обслужва ID на модели на доставчика"
-      }
+      },
+      "priority": "Приоритет {{position}}",
+      "moveUp": "Премести {{provider}} нагоре",
+      "moveDown": "Премести {{provider}} надолу",
+      "reordered": "{{provider}} е преместен на приоритет {{position}} от {{total}}."
     },
     "dataExport": {
       "title": "Твоите данни",

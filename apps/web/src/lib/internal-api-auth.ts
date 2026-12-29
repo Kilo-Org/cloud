@@ -387,178 +387,113 @@ const LEGACY_CREDENTIAL_HEADERS = [
   'x-bot-callback-token',
 ] as const;
 
-const BENCHMARK = { workload: 'auto-routing-benchmark', caller: 'auto-routing-benchmark' } as const;
-const CLOUD_AGENT_NEXT = { workload: 'cloud-agent-next', caller: 'cloud-agent-next' } as const;
-const WEB_HEALTH_CHECK = { workload: 'web-health-check', caller: 'web-health-check' } as const;
+/** Builds one edge's grants from the shared scope-to-workload allowlist. */
+function grantsFor(
+  scope: string,
+  callerLabels: Readonly<Record<string, string>> = {}
+): ServiceGrant[] {
+  const workloads: readonly string[] =
+    STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+  return workloads.map(workload => ({
+    scope,
+    workload,
+    caller: callerLabels[workload] ?? workload,
+  }));
+}
 
 const RECEIVER_EDGES = {
   bot_session_callback: {
     legacyHeaders: ['x-bot-callback-token'],
-    grants: [{ scope: STS_WEB_BOT_SESSION_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+    grants: grantsFor(STS_WEB_BOT_SESSION_CALLBACK.scope),
   },
   security_analysis_callback: {
     legacyHeaders: [SECURITY_CALLBACK_TOKEN_HEADER],
-    grants: [{ scope: STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope, ...CLOUD_AGENT_NEXT }],
+    grants: grantsFor(STS_WEB_SECURITY_ANALYSIS_CALLBACK.scope),
   },
   code_review_status: {
     grants: [
-      {
-        scope: STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope,
-        workload: 'kilo-code-review-worker',
-        caller: 'kilo-code-review-worker',
-      },
-      { scope: STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope, ...CLOUD_AGENT_NEXT },
+      ...grantsFor(STS_WEB_CODE_REVIEW_STATUS_CALLBACK.scope),
+      ...grantsFor(STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope),
     ],
   },
   mcp_catalog_token: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
-    grants: STS_SCOPE_WORKLOADS[STS_WEB_MCP_CATALOG_TOKEN_MINT.scope].map(workload => ({
-      scope: STS_WEB_MCP_CATALOG_TOKEN_MINT.scope,
-      workload,
-      caller: workload,
-    })),
+    grants: grantsFor(STS_WEB_MCP_CATALOG_TOKEN_MINT.scope),
   },
   auto_routing_pool_pins: {
-    grants: [{ scope: STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope, ...BENCHMARK }],
+    grants: grantsFor(STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE.scope),
   },
   auto_routing_production_profile: {
-    grants: [{ scope: STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope, ...BENCHMARK }],
+    grants: grantsFor(STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ.scope),
   },
   usage_receipts: {
-    grants: [{ scope: STS_WEB_USAGE_RECEIPTS_READ.scope, ...BENCHMARK }],
+    grants: grantsFor(STS_WEB_USAGE_RECEIPTS_READ.scope),
   },
   byoc_credentials_read: {
     legacyHeaders: ['x-internal-api-key'],
-    grants: [{ scope: STS_WEB_BYOC_CREDENTIALS_READ.scope, ...CLOUD_AGENT_NEXT }],
+    grants: grantsFor(STS_WEB_BYOC_CREDENTIALS_READ.scope),
   },
   hosted_workspace_refresh: {
     legacyHeaders: SECRET_HEADERS,
-    grants: [{ scope: STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope, ...CLOUD_AGENT_NEXT }],
+    grants: grantsFor(STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH.scope),
   },
   glanceable_snapshot: {
     legacyHeaders: ['x-internal-secret'],
-    grants: [
-      {
-        scope: STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope,
-        workload: 'notifications',
-        caller: 'notifications',
-      },
-    ],
+    grants: grantsFor(STS_WEB_GLANCEABLE_SNAPSHOT_READ.scope),
   },
   compute_balance_alert: {
-    grants: [
-      {
-        scope: STS_WEB_COMPUTE_BALANCE_ALERT.scope,
-        workload: 'container-usage-meter',
-        caller: 'container-usage-meter',
-      },
-    ],
+    grants: grantsFor(STS_WEB_COMPUTE_BALANCE_ALERT.scope),
   },
   scim_sync: {
     legacyHeaders: SECRET_HEADERS,
-    grants: [
-      { scope: STS_WEB_SCIM_SYNC.scope, workload: 'cloudflare-scim-sync', caller: 'scim-sync' },
-    ],
+    grants: grantsFor(STS_WEB_SCIM_SYNC.scope, { 'cloudflare-scim-sync': 'scim-sync' }),
   },
   user_data_exports_ready: {
-    grants: [
-      {
-        scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
-        workload: 'user-data-export',
-        caller: 'user-data-export',
-      },
-    ],
+    grants: grantsFor(STS_WEB_USER_DATA_EXPORT_READY.scope),
   },
   internal_read_proxy_eligibility: {
-    grants: [
-      {
-        scope: STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
-        workload: 'internal-read-proxy',
-        caller: 'internal-read-proxy',
-      },
-    ],
+    grants: grantsFor(STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope),
   },
   operator: {
-    grants: [
-      {
-        scope: STS_WEB_OPERATOR_READ.scope,
-        workload: 'ci-prod-operator-read',
-        caller: 'ci-prod-operator-read',
-      },
-      {
-        scope: STS_WEB_OPERATOR_WRITE.scope,
-        workload: 'ci-prod-operator-write',
-        caller: 'ci-prod-operator-write',
-      },
-    ],
+    grants: [...grantsFor(STS_WEB_OPERATOR_READ.scope), ...grantsFor(STS_WEB_OPERATOR_WRITE.scope)],
   },
   models_health: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
-    grants: [
-      {
-        scope: STS_WEB_MODELS_HEALTH_READ.scope,
-        workload: 'models-health-check',
-        caller: 'models-health-check',
-      },
-    ],
+    grants: grantsFor(STS_WEB_MODELS_HEALTH_READ.scope),
   },
   uptime_probe: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     dualPhase: true,
-    grants: [{ scope: STS_WEB_UPTIME_READ.scope, ...WEB_HEALTH_CHECK }],
+    grants: grantsFor(STS_WEB_UPTIME_READ.scope),
   },
   code_review_health: {
     legacyHeaders: ['authorization'],
     bearerSecret: true,
     dualPhase: true,
-    grants: [{ scope: STS_WEB_CODE_REVIEWS_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+    grants: grantsFor(STS_WEB_CODE_REVIEWS_HEALTH_READ.scope),
   },
   dispatch_health: {
-    grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+    grants: grantsFor(STS_WEB_DISPATCH_HEALTH_READ.scope),
   },
   kiloclaw_billing_side_effects: {
-    grants: [
-      {
-        scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
-        workload: 'kiloclaw-billing',
-        caller: 'kiloclaw-billing',
-      },
-    ],
+    grants: grantsFor(STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope),
   },
   kiloclaw_instance_ready: {
-    grants: [
-      {
-        scope: STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope,
-        workload: 'kiloclaw',
-        caller: 'kiloclaw',
-      },
-    ],
+    grants: grantsFor(STS_WEB_KILOCLAW_INSTANCE_READY_WRITE.scope),
   },
   kiloclaw_scheduled_action_side_effects: {
-    grants: [
-      {
-        scope: STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope,
-        workload: 'kiloclaw',
-        caller: 'kiloclaw',
-      },
-    ],
+    grants: grantsFor(STS_WEB_KILOCLAW_SCHEDULED_ACTIONS_WRITE.scope),
   },
   security_notifications: {
     legacyHeaders: SECRET_HEADERS,
     grants: [
-      {
-        scope: STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope,
-        workload: 'cloudflare-security-sync',
-        caller: 'security-sync',
-      },
-      {
-        scope: STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope,
-        workload: 'security-auto-analysis',
-        caller: 'security-auto-analysis',
-      },
+      ...grantsFor(STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH.scope, {
+        'cloudflare-security-sync': 'security-sync',
+      }),
+      ...grantsFor(STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE.scope),
     ],
   },
 } as const satisfies Record<string, ReceiverEdge>;

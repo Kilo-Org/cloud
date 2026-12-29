@@ -466,7 +466,11 @@
         "disableConfirm": "Utilitza els IDs de model del proveïdor",
         "enabled": "La clau ara serveix IDs de model del catàleg de Kilo",
         "disabled": "La clau ara serveix IDs de model del proveïdor"
-      }
+      },
+      "priority": "Prioritat {{position}}",
+      "moveUp": "Mou {{provider}} amunt",
+      "moveDown": "Mou {{provider}} avall",
+      "reordered": "{{provider}} s'ha mogut a la prioritat {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Les teves dades",

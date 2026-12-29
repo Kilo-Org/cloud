@@ -94,7 +94,7 @@ secrets:
   - KWF_MCP_KEYS
   - KWF_SLACK_BOT_TOKEN
 scopes:
-  - uts:token-exchange
+  - uts:grants.live.read
 `;
 
 const CLOUD_WORKFLOW_PREFIX = 'Kilo-Org/cloud/.github/workflows/';
@@ -911,7 +911,7 @@ describe('policy files', () => {
           environments: ['production'],
           identity: `gcp-oidc|${KWF_EMAIL}|${KWF_SUBJECT}`,
           audiences: ['uts'],
-          scopes: ['uts:token-exchange'],
+          scopes: ['uts:grants.live.read'],
           secrets: KWF_SECRETS,
         },
       ]);

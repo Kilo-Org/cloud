@@ -466,7 +466,11 @@
         "disableConfirm": "Usar IDs de modelos del proveedor",
         "enabled": "La clave ahora sirve IDs de modelos del catálogo de Kilo",
         "disabled": "La clave ahora sirve IDs de modelos del proveedor"
-      }
+      },
+      "priority": "Prioridad {{position}}",
+      "moveUp": "Mover {{provider}} arriba",
+      "moveDown": "Mover {{provider}} abajo",
+      "reordered": "{{provider}} se movió a la prioridad {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Tus datos",

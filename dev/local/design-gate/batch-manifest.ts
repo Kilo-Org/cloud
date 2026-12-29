@@ -470,6 +470,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
     /^dev\/code-reviewer-excluded-branches-fixture\//,
     '(auth)/code-reviewer-excluded-branches-fixture',
   ],
+  [/^dev\/byok-priority-fixture\//, '(auth)/byok-priority-fixture'],
   [/^dev\/feature-adoption-fixture/, '(auth)/feature-adoption-fixture'],
 ];
 

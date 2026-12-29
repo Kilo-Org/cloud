@@ -100,6 +100,37 @@ describe('RowSkeleton', () => {
     );
   });
 
+  it('reserves the 14pt disclosure chevron a navigation row ends in', () => {
+    const bars = skeletons(renderSkeleton({ trailing: 'chevron' }));
+    const chevron = first(bars.at(-1));
+
+    expect(classesOf(first(chevron))).toEqual(expect.arrayContaining(['h-4', 'w-4', 'shrink-0']));
+  });
+
+  it('reserves the footer column and its caption pill line', () => {
+    const root = renderSkeleton({
+      tile: true,
+      subtitle: true,
+      lines: 3,
+      rowFrame: true,
+      trailing: 'chevron',
+      footer: true,
+    });
+    const frame = classesOf(frameOf(root));
+
+    expect(frame).toEqual(expect.arrayContaining(['min-h-[48px]', 'px-4', 'py-3']));
+    expect(frame).not.toContain('flex-row');
+    const bars = skeletons(root);
+    // Leading tile, title, two subtitle lines, the 14pt chevron, and the footer pill.
+    expect(bars).toHaveLength(6);
+    expect(classesOf(first(bars.at(-1)))).toEqual(
+      expect.arrayContaining(['h-5', 'rounded-full', 'bg-muted-soft'])
+    );
+    expect(classesOf(first(first(bars.at(-1)).parent ?? undefined))).toEqual(
+      expect.arrayContaining(['mt-2', 'flex-row'])
+    );
+  });
+
   it('reserves the switch a preference row ends in, on the loaded control frame', () => {
     const root = renderSkeleton({ trailing: 'switch' });
     const toggle = first(skeletons(root).at(-1));

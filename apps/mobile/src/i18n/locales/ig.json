@@ -464,7 +464,11 @@
         "disableConfirm": "Jiri ID model nke onye na-enye ya",
         "enabled": "Igodo a na-ejere ID model ndepụta Kilo ozi ugbu a",
         "disabled": "Igodo a na-ejere ID model nke onye na-enye ya ozi ugbu a"
-      }
+      },
+      "priority": "Mkpa {{position}}",
+      "moveUp": "Kwaga {{provider}} elu",
+      "moveDown": "Kwaga {{provider}} ala",
+      "reordered": "{{provider}} kwagara na mkpa {{position}} n'ime {{total}}."
     },
     "dataExport": {
       "title": "Data gị",

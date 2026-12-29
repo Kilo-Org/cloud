@@ -467,7 +467,11 @@
         "disableConfirm": "Naudoti teikėjo modelių ID",
         "enabled": "Raktas dabar naudoja Kilo katalogo modelių ID",
         "disabled": "Raktas dabar naudoja teikėjo modelių ID"
-      }
+      },
+      "priority": "Prioritetas {{position}}",
+      "moveUp": "Perkelti {{provider}} aukštyn",
+      "moveDown": "Perkelti {{provider}} žemyn",
+      "reordered": "{{provider}} perkeltas į prioritetą {{position}} iš {{total}}."
     },
     "dataExport": {
       "title": "Jūsų duomenys",

@@ -66,6 +66,11 @@ vars:
     production: 'shadow'
     targets:
       - github:repo
+  CI_PACK_TESTS:
+    description: Pack workspace test matrix rows into bounded bins on pull requests and merge groups ('off' keeps one job per row).
+    production: 'off'
+    targets:
+      - github:repo
   CI_EXECUTION_RECORDS:
     description: Emit bounded per-file CI execution records to job logs ('0' disables).
     production: '1'

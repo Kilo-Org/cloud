@@ -3282,6 +3282,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Вынік абрэзаны."
+    },
+    "runtimeContinuation": {
+      "title": "Працягнута аўтаматычна",
+      "interrupted": "Папярэдні адказ быў перапынены.",
+      "restarted": "Сервер перазапусціўся, пакуль агент працаваў.",
+      "outputLimit": "Адказ дасягнуў ліміту токенаў вываду."
     }
   },
   "bootstrap": {

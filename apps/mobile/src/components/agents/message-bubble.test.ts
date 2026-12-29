@@ -11,6 +11,7 @@ import type * as React from 'react';
 
 import type * as PartTypes from './part-types';
 import { type MessageDeliveryStatement } from './message-failure-state';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 import {
   assistantMessage,
@@ -135,6 +136,9 @@ vi.mock('./part-renderer', () => ({
 }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({
   PreparationGroup: 'PreparationGroup',
@@ -1453,6 +1457,99 @@ describe('MessageBubble child session callbacks', () => {
       }
       (copy.props.onPress as () => void)();
       expect(onCopyToComposer).toHaveBeenCalledWith(expected);
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+});
+
+describe('MessageBubble runtime continuations', () => {
+  function continuationMessage(
+    id: string,
+    text: string,
+    options: { partSynthetic: boolean; messageSynthetic?: boolean }
+  ): StoredMessage {
+    const message = userMessage(id);
+    if (options.messageSynthetic === true && message.info.role === 'user') {
+      const info: Extract<StoredMessage['info'], { role: 'user' }> = {
+        ...message.info,
+        synthetic: true,
+      };
+      message.info = info;
+    }
+    message.parts = [
+      {
+        id: `${id}-text`,
+        sessionID: 'ses_1',
+        messageID: id,
+        type: 'text',
+        text,
+        ...(options.partSynthetic ? { synthetic: true } : {}),
+      },
+    ] as typeof message.parts;
+    return message;
+  }
+
+  it('renders a synthetic automatic continuation as a status card instead of a user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = continuationMessage(
+        'm-runtime-continuation',
+        RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        { partSynthetic: true }
+      );
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      const card = findElementByType(tree, 'RuntimeContinuationCard');
+      expect(card).not.toBeNull();
+      expect(card?.props.continuation).toEqual({
+        reason: 'interrupted',
+        text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+      });
+      expect(findElementByTypeFn(tree, MockBubble)).toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps a typed prompt matching a continuation instruction in the user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = continuationMessage(
+        'm-runtime-typed',
+        RUNTIME_CONTINUATION_PROMPTS.restarted,
+        { partSynthetic: false }
+      );
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
+    } finally {
+      vi.mocked(isTextPart).mockReturnValue(false);
+    }
+  });
+
+  it('keeps an unconfirmed synthetic user message in the user bubble', async () => {
+    const actual = await vi.importActual<typeof PartTypes>('./part-types');
+    const { isTextPart } = await import('./part-types');
+    vi.mocked(isTextPart).mockImplementation(actual.isTextPart);
+    try {
+      const message = continuationMessage(
+        'm-runtime-unconfirmed',
+        RUNTIME_CONTINUATION_PROMPTS['output-limit'],
+        { partSynthetic: true, messageSynthetic: true }
+      );
+      const tree = await renderBubbleWithHandlers(message);
+      const { Bubble: MockBubble } = await import('@/components/ui/bubble');
+
+      expect(findElementByType(tree, 'RuntimeContinuationCard')).toBeNull();
+      expect(findElementByTypeFn(tree, MockBubble)).not.toBeNull();
     } finally {
       vi.mocked(isTextPart).mockReturnValue(false);
     }

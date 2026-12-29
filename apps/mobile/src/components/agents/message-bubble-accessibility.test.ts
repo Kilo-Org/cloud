@@ -5,6 +5,7 @@ import type * as ReactI18next from 'react-i18next';
 import { describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
+import { RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
 import {
   assistantMessage,
   findElementByType,
@@ -55,6 +56,9 @@ vi.mock('./file-part-renderer', () => ({ FilePartRenderer: 'FilePartRenderer' })
 vi.mock('./part-renderer', () => ({ PartRenderer: 'PartRenderer' }));
 vi.mock('./child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
+}));
+vi.mock('./runtime-continuation-card', () => ({
+  RuntimeContinuationCard: 'RuntimeContinuationCard',
 }));
 vi.mock('./preparation-group', () => ({ PreparationGroup: 'PreparationGroup' }));
 // The condensed-row module pulls `fixed-part-row` → `activity-indicator` →
@@ -223,6 +227,44 @@ describe('MessageBubble child session callback copy', () => {
     // eslint-disable-next-line new-cap
     const tree = MessageBubble.type({ message });
     expect(findElementByType(tree, 'View', isActionsOverlayProps)).toBeNull();
+  });
+});
+
+describe('MessageBubble runtime continuation copy', () => {
+  it('renders the status card and exposes details without Copy', async () => {
+    const message = userMessage('continuation-copy');
+    message.parts = [
+      {
+        id: 'continuation-copy-text',
+        sessionID: 'ses_1',
+        messageID: message.info.id,
+        type: 'text',
+        text: RUNTIME_CONTINUATION_PROMPTS.interrupted,
+        synthetic: true,
+      },
+    ];
+    const selected: StoredMessage[] = [];
+    const { MessageBubble } = await import('./message-bubble');
+    // eslint-disable-next-line new-cap
+    const tree = MessageBubble.type({
+      message,
+      onLongPressDetails: value => {
+        selected.push(value);
+      },
+    });
+    expect(findElementByType(tree, 'RuntimeContinuationCard')).not.toBeNull();
+    const host = findElementByType(tree, 'View', isActionsOverlayProps);
+    const exposed = host?.props.accessibilityActions as { name: string }[];
+    expect(exposed.map(action => action.name)).toEqual(['details']);
+    const invoke = host?.props.onAccessibilityAction as (
+      event: Pick<AccessibilityActionEvent, 'nativeEvent'>
+    ) => void;
+    invoke({ nativeEvent: { actionName: 'details' } });
+    expect(selected).toEqual([message]);
+    clipboard.text = 'unchanged';
+    invoke({ nativeEvent: { actionName: 'copy' } });
+    await Promise.resolve();
+    expect(clipboard.text).toBe('unchanged');
   });
 });
 

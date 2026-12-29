@@ -3158,6 +3158,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Az eredmény csonkolva."
+    },
+    "runtimeContinuation": {
+      "title": "Automatikus folytatás",
+      "interrupted": "Az előző válasz megszakadt.",
+      "restarted": "A kiszolgáló újraindult, miközben az ügynök dolgozott.",
+      "outputLimit": "A válasz elérte a kimeneti tokenkorlátot."
     }
   },
   "bootstrap": {

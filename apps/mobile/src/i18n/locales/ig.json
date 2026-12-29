@@ -3105,6 +3105,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Ebelatara nsonaazụ ya."
+    },
+    "runtimeContinuation": {
+      "title": "A gara n'ihu na-akpaghị aka",
+      "interrupted": "A kwụsịrị nzaghachi gara aga.",
+      "restarted": "Sava ahụ malitegharịrị ka onye nnọchiteanya na-arụ ọrụ.",
+      "outputLimit": "Nzaghachi ruru oke token mmepụta."
     }
   },
   "bootstrap": {

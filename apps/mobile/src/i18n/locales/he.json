@@ -2632,6 +2632,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "התוצאה קוצרה."
+    },
+    "runtimeContinuation": {
+      "title": "המשך אוטומטי",
+      "interrupted": "התשובה הקודמת הופסקה.",
+      "restarted": "השרת הופעל מחדש בזמן שהסוכן עבד.",
+      "outputLimit": "התשובה הגיעה למגבלת האסימונים של הפלט."
     }
   },
   "bootstrap": {

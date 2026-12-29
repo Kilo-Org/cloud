@@ -2596,6 +2596,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "परिणाम छोटा कर दिया गया।"
+    },
+    "runtimeContinuation": {
+      "title": "स्वचालित रूप से जारी रखा गया",
+      "interrupted": "पिछली प्रतिक्रिया बाधित हो गई थी।",
+      "restarted": "एजेंट के कार्य करते समय सर्वर पुनः आरंभ हो गया।",
+      "outputLimit": "प्रतिक्रिया आउटपुट टोकन सीमा तक पहुँच गई।"
     }
   },
   "bootstrap": {

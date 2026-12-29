@@ -3158,6 +3158,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Το αποτέλεσμα περικόπηκε."
+    },
+    "runtimeContinuation": {
+      "title": "Συνεχίστηκε αυτόματα",
+      "interrupted": "Η προηγούμενη απάντηση διακόπηκε.",
+      "restarted": "Ο διακομιστής επανεκκινήθηκε ενώ ο πράκτορας εργαζόταν.",
+      "outputLimit": "Η απάντηση έφτασε στο όριο token εξόδου."
     }
   },
   "bootstrap": {

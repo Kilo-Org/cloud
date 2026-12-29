@@ -2740,6 +2740,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "runtimeContinuation": {
+      "title": "تمت المتابعة تلقائيًا",
+      "interrupted": "انقطع الرد السابق.",
+      "restarted": "أُعيد تشغيل الخادم أثناء عمل الوكيل.",
+      "outputLimit": "بلغ الرد حد رموز الإخراج."
     }
   },
   "bootstrap": {

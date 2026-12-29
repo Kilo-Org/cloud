@@ -3158,6 +3158,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Tulemus on kärbitud."
+    },
+    "runtimeContinuation": {
+      "title": "Jätkati automaatselt",
+      "interrupted": "Eelmine vastus katkestati.",
+      "restarted": "Server käivitus uuesti, kui agent töötas.",
+      "outputLimit": "Vastus jõudis väljundtokenite piirini."
     }
   },
   "bootstrap": {

@@ -358,6 +358,21 @@ export function redirectSystemPath({
       }
       return `/(auth)/child-session-callback-fixture${query ? `?${query}` : ''}`;
     }
+    // Dev-only runtime continuation card states
+    // (`kiloapp:///dev/runtime-continuation-fixture/<state>`): the fixture
+    // renders the interrupted, restarted, or output-limit card without a backend.
+    const runtimeContinuationFixture =
+      /(?:^|\/)dev\/runtime-continuation-fixture(?:\/(interrupted|restarted|output-limit))?\/?(?:\?([^#]*))?(?:#.*)?$/.exec(
+        path
+      );
+    if (runtimeContinuationFixture) {
+      const state = runtimeContinuationFixture[1];
+      const query = runtimeContinuationFixture[2];
+      if (state !== undefined) {
+        return `/(auth)/runtime-continuation-fixture?state=${state}`;
+      }
+      return `/(auth)/runtime-continuation-fixture${query ? `?${query}` : ''}`;
+    }
     // Dev-only Coding Plans list states (`kiloapp:///dev/coding-plans-fixture?state=happy`
     // or `.../coding-plans-fixture/<state>`): the fixture renders each fixed answer state.
     const codingPlansFixture =

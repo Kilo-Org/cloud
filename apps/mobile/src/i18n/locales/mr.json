@@ -3158,6 +3158,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "निकाल छोटा केला."
+    },
+    "runtimeContinuation": {
+      "title": "स्वयंचलितपणे सुरू ठेवले",
+      "interrupted": "मागील प्रतिसाद खंडित झाला.",
+      "restarted": "एजंट काम करत असताना सर्व्हर पुन्हा सुरू झाला.",
+      "outputLimit": "प्रतिसादाने आउटपुट टोकन मर्यादा गाठली."
     }
   },
   "bootstrap": {

@@ -2562,6 +2562,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复已中断。",
+      "restarted": "服务器在代理工作期间重启了。",
+      "outputLimit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {

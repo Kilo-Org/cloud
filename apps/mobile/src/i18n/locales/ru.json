@@ -2668,6 +2668,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Результат обрезан."
+    },
+    "runtimeContinuation": {
+      "title": "Продолжено автоматически",
+      "interrupted": "Предыдущий ответ был прерван.",
+      "restarted": "Сервер был перезапущен, пока агент работал.",
+      "outputLimit": "Ответ достиг лимита токенов вывода."
     }
   },
   "bootstrap": {

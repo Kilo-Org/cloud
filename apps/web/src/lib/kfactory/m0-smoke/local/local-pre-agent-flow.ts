@@ -566,16 +566,16 @@ export async function runLocalPreAgentFlow(ctx: LocalFlowContext): Promise<void>
       const users = await env.postgresQuery<{
         id: string;
         can_access_factory: boolean;
-        is_admin: boolean;
-        is_super_admin: boolean;
+        staff_admin_flag: boolean;
+        super_admin_flag: boolean;
       }>(
         'cloud',
-        'select id, can_access_factory, is_admin, is_super_admin from kilocode_users where id = any($1::text[]) order by id',
+        'select id, can_access_factory, is_admin as staff_admin_flag, is_super_admin as super_admin_flag from kilocode_users where id = any($1::text[]) order by id',
         [[seeded.a.id, seeded.b.id]]
       );
       for (const user of users) {
         assertSmokeEqual(user.can_access_factory, true, 'A/B grant missing');
-        assertSmokeEqual(user.is_admin, false, 'A/B unexpectedly became admin');
+        assertSmokeEqual(user.staff_admin_flag, false, 'A/B unexpectedly became admin');
       }
       const notes = await env.postgresQuery<{ kilo_user_id: string; note_content: string }>(
         'cloud',

@@ -8,8 +8,8 @@ export type LocalIdentity = {
   id: string;
   email: string;
   name: string;
-  isAdmin: boolean;
-  isSuperAdmin: boolean;
+  adminFlag: boolean;
+  superAdminFlag: boolean;
 };
 
 export type LocalIdentitySet = {
@@ -154,8 +154,8 @@ export class LocalIdentities {
           ? `kf-${tag}-${key}@admin.example.com`
           : `kf-${tag}-${key}@example.com`,
       name,
-      isAdmin: options?.admin ?? false,
-      isSuperAdmin: options?.superadmin ?? false,
+      adminFlag: options?.admin ?? false,
+      superAdminFlag: options?.superadmin ?? false,
     });
     const a = identity('a', 'Synthetic Granted A');
     const b = identity('b', 'Synthetic Granted B');
@@ -180,8 +180,8 @@ export class LocalIdentities {
           user.name,
           'https://example.com/avatar.png',
           `cus_local_${tag}_${user.key}`,
-          user.isAdmin,
-          user.isSuperAdmin,
+          user.adminFlag,
+          user.superAdminFlag,
           randomUUID(),
           randomUUID(),
         ]

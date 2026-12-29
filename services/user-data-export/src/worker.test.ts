@@ -2123,6 +2123,135 @@ describe('v2 session transcript export', () => {
     );
     expect(cancelled).toBe(true);
   });
+  it.each<{
+    name: string;
+    response: () => Promise<Response>;
+    options: { sessionIngest?: boolean; sts?: boolean };
+    expected: { errorCode: string; reason: string; statusCode?: number };
+  }>([
+    {
+      name: 'non-200 response with canary body',
+      response: async () =>
+        new Response('CANARY_FAILURE_BODY_PII', {
+          status: 503,
+          statusText: 'CANARY_FAILURE_TEXT_PII',
+        }),
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_HTTP_ERROR',
+        reason: 'http_status',
+        statusCode: 503,
+      },
+    },
+    {
+      name: 'unexpected 404 payload',
+      response: async () =>
+        Response.json({ error: 'CANARY_UNEXPECTED_404_TELEMETRY_PII' }, { status: 404 }),
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_UNEXPECTED_404',
+        reason: 'unexpected_not_found',
+        statusCode: 404,
+      },
+    },
+    {
+      name: 'missing transcript service binding',
+      response: async () => Response.json({}),
+      options: { sessionIngest: false },
+      expected: {
+        errorCode: 'TRANSCRIPT_BINDING_MISSING',
+        reason: 'binding_unavailable',
+      },
+    },
+    {
+      name: 'unavailable STS credential',
+      response: async () => Response.json({}),
+      options: { sts: false },
+      expected: {
+        errorCode: 'TRANSCRIPT_CREDENTIAL_UNAVAIL',
+        reason: 'sts_binding_missing',
+      },
+    },
+    {
+      name: 'thrown fetch timeout',
+      response: async () => {
+        throw new DOMException('CANARY_TIMEOUT_DETAIL_PII', 'TimeoutError');
+      },
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_TIMEOUT',
+        reason: 'timeout',
+      },
+    },
+    {
+      name: 'thrown fetch connection failure',
+      response: async () => {
+        throw new TypeError('fetch failed: CANARY_CONNECTION_DETAIL_PII');
+      },
+      options: {},
+      expected: {
+        errorCode: 'TRANSCRIPT_FETCH_FAILED',
+        reason: 'connection',
+      },
+    },
+  ])(
+    'emits bounded source-failure telemetry for $name',
+    async ({ response, options, expected }) => {
+      const canaries = [
+        'CANARY_FAILURE_BODY_PII',
+        'CANARY_FAILURE_TEXT_PII',
+        'CANARY_UNEXPECTED_404_TELEMETRY_PII',
+        'CANARY_TIMEOUT_DETAIL_PII',
+        'CANARY_CONNECTION_DETAIL_PII',
+      ];
+      const { env } = transcriptEnvironment(response, options);
+      const warnings: string[] = [];
+      vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+        warnings.push(args.map(String).join(' '));
+      });
+      const spanAttributes = new Map<string, string>();
+      vi.spyOn(tracing, 'enterSpan').mockImplementation(((
+        name: string,
+        callback: (span: unknown) => unknown
+      ) =>
+        callback({
+          isTraced: true,
+          setAttribute: (key: string, value: unknown) => {
+            spanAttributes.set(`${name}:${key}`, String(value));
+          },
+        })) as unknown as typeof tracing.enterSpan);
+
+      const { result } = await streamAdapter(transcriptAdapter(env), (source, cause) => {
+        logExportEvent('warn', 'export_source_failed', {
+          exportId: 'export-failure-telemetry',
+          source,
+          ...safeError(cause),
+        });
+      });
+
+      expect(result.failedSources).toEqual(['cli_sessions_v2']);
+      expect(warnings).toHaveLength(1);
+      expect(JSON.parse(warnings[0]!)).toEqual({
+        event: 'export_source_failed',
+        service: 'user-data-export',
+        exportId: 'export-failure-telemetry',
+        source: 'cli_sessions_v2',
+        errorName: 'SessionTranscriptFetchError',
+        ...expected,
+      });
+      expect(spanAttributes.get('export_source_page:export.page.failed')).toBe('true');
+      expect(spanAttributes.get('export_source_page:errorName')).toBe(
+        'SessionTranscriptFetchError'
+      );
+      expect(spanAttributes.get('export_source_page:errorCode')).toBe(expected.errorCode);
+      expect(spanAttributes.get('export_source_page:reason')).toBe(expected.reason);
+      expect(spanAttributes.get('export_source_page:statusCode')).toBe(
+        expected.statusCode === undefined ? undefined : String(expected.statusCode)
+      );
+      const telemetry = [...warnings, ...spanAttributes.values()].join('\n');
+      for (const canary of canaries) expect(telemetry).not.toContain(canary);
+    }
+  );
 
   it('passes a timeout signal to the transcript request', async () => {
     const { env, requests } = transcriptEnvironment(async () => Response.json({ ok: true }));

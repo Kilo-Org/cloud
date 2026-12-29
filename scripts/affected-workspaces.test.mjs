@@ -17,9 +17,11 @@ import {
   packageTypecheckGroups,
   packageTypecheckGroupsForRepository,
   parseWorkspacePatterns,
+  relativeReferences,
   selectAffected,
   selectGroups,
   workspaceDirectories,
+  workspaceDirs,
 } from './affected-workspaces.mjs';
 
 test('the --full command line keeps the real base and its validity', () => {
@@ -1763,6 +1765,92 @@ test('a blacksmith dependency keyed to a test file runs only that test', t => {
   assert.deepEqual(page.dirs, ['apps/web']);
   assert.deepEqual(page.test_only_dirs, []);
   assert.deepEqual(page.test_only_files, []);
+});
+
+test('a blacksmith dependency keyed to a test file after a spread runs only that test', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'affected-workspaces-blacksmith-spread-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (path, content) => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('package.json', '{"name":"fixture-root","private":true}\n');
+  write('pnpm-workspace.yaml', 'packages:\n  - "apps/*"\n');
+  write('apps/web/package.json', '{"name":"web","private":true,"scripts":{"test":"vitest run"}}\n');
+  write('apps/web/tsconfig.json', '{}\n');
+  write('apps/web/src/app/page.ts', 'export const page = 1;\n');
+  write('apps/web/tests/mobile-mermaid-host/diagram.spec.ts', 'export const spec = 1;\n');
+  write(
+    'apps/mobile/package.json',
+    '{"name":"kilo-app","private":true,"scripts":{"test":"vitest run"}}\n'
+  );
+  write(
+    'apps/mobile/vitest.config.ts',
+    "import blacksmith from '@useblacksmith/vitest';\n" +
+      'const buildDeps = () => ({});\n' +
+      'export default { plugins: [blacksmith({ dependencies: { ' +
+      "'**': ['../../patches/**'], ...buildDeps(), " +
+      "'src/mermaid.test.ts': ['src/**', '../../apps/web/tests/mobile-mermaid-host/**'] } })] };\n"
+  );
+  write('apps/mobile/src/mermaid.test.ts', 'export const mermaid = 1;\n');
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' });
+  const commit = message => {
+    git('add', '-A');
+    git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', message);
+  };
+  git('init', '-q');
+  commit('initial');
+  const detector = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+  const select = from =>
+    JSON.parse(execFileSync(process.execPath, [detector, from], { cwd: dir, encoding: 'utf8' }));
+
+  let base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/tests/mobile-mermaid-host/diagram.spec.ts', 'export const spec = 2;\n');
+  commit('mermaid fixture edit');
+  const fixture = select(base);
+  assert.deepEqual(fixture.dirs, ['apps/web']);
+  assert.deepEqual(fixture.test_only_dirs, ['apps/mobile']);
+  assert.deepEqual(fixture.test_only_files, ['apps/mobile/src/mermaid.test.ts']);
+
+  base = git('rev-parse', 'HEAD').trim();
+  write('apps/web/src/app/page.ts', 'export const page = 2;\n');
+  commit('unrelated web edit');
+  const unrelated = select(base);
+  assert.deepEqual(unrelated.dirs, ['apps/web']);
+  assert.deepEqual(unrelated.test_only_dirs, []);
+  assert.deepEqual(unrelated.test_only_files, []);
+});
+
+test('real repo: mobile and auto-routing-contracts vitest configs attribute apps/web globs to single test files', () => {
+  const refs = relativeReferences(workspaceDirs());
+  const mobileConfigWebRefs = refs.filter(
+    ([reader, target]) =>
+      reader === 'apps/mobile/vitest.config.ts' &&
+      (target === 'apps/web' || target.startsWith('apps/web/'))
+  );
+  assert.deepEqual(
+    mobileConfigWebRefs,
+    [],
+    'apps/mobile/vitest.config.ts must not create a whole-workspace config edge into apps/web'
+  );
+  assert.ok(
+    refs.some(
+      ([reader, target]) =>
+        reader === 'apps/mobile/src/components/agents/markdown-mermaid-host.test.ts' &&
+        target === 'apps/web/tests/mobile-mermaid-host'
+    ),
+    'markdown-mermaid-host.test.ts must still track apps/web/tests/mobile-mermaid-host'
+  );
+  const autoRoutingConfigWebRefs = refs.filter(
+    ([reader, target]) =>
+      reader === 'packages/auto-routing-contracts/vitest.config.ts' &&
+      (target === 'apps/web' || target.startsWith('apps/web/'))
+  );
+  assert.deepEqual(
+    autoRoutingConfigWebRefs,
+    [],
+    'packages/auto-routing-contracts/vitest.config.ts must attribute web fixture globs to prompt-text-equivalence.test.ts'
+  );
 });
 
 test('a blacksmith glob dependency key stays on the config', t => {

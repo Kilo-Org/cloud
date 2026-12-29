@@ -9,6 +9,9 @@ import {
   CANONICAL_WORKFLOW_PATH,
   DEPLOY_GATE_JOB_NAME,
   ENFORCING_MARKER_STEP,
+  GRAPHQL_PAGE_SIZE,
+  MAX_POSITIONS,
+  MAX_REST_REQUESTS,
   VERDICT_JOB_NAME,
   collectEvidence,
   decideAdmission,
@@ -22,7 +25,7 @@ const B = 'b'.repeat(40);
 const C = 'c'.repeat(40);
 const D = 'd'.repeat(40);
 const CHAIN = [D, C, B, A];
-const WORKFLOW = { id: 4242, path: CANONICAL_WORKFLOW_PATH };
+const WORKFLOW = { id: 4242, node_id: 'W4242', path: CANONICAL_WORKFLOW_PATH };
 
 function markerStep(overrides = {}) {
   return { name: ENFORCING_MARKER_STEP, status: 'completed', conclusion: 'success', ...overrides };
@@ -68,6 +71,8 @@ function run(sha, conclusion, overrides = {}) {
     ...(conclusion === 'success' || conclusion === 'cancelled' ? { jobs: gateJobs() } : {}),
     ...overrides,
   };
+  row.node_id ??= `R${row.id}`;
+  row.check_suite_node_id ??= `S${row.id}`;
   if (row.jobs) {
     row.jobs = row.jobs.map((job, index) => ({
       id: index + 1,
@@ -409,8 +414,79 @@ function fakeResponse(payload, status = 200) {
   return { status, json: async () => payload };
 }
 
+function canonicalish(row) {
+  return (
+    row?.workflow_id === WORKFLOW.id &&
+    row?.path === CANONICAL_WORKFLOW_PATH &&
+    row?.event === 'push' &&
+    row?.head_branch === 'main' &&
+    row?.repository?.full_name === 'Kilo-Org/cloud' &&
+    row?.head_repository?.full_name === 'Kilo-Org/cloud' &&
+    typeof row?.node_id === 'string' &&
+    typeof row?.check_suite_node_id === 'string'
+  );
+}
+
 function adapter(rows, respond, options = {}) {
   const calls = [];
+  const state = { tip: CHAIN[0], graphqlActive: 0, graphqlPeak: 0 };
+  const graphqlFetch = async init => {
+    state.graphqlActive++;
+    state.graphqlPeak = Math.max(state.graphqlPeak, state.graphqlActive);
+    await Promise.resolve();
+    try {
+      const body = JSON.parse(init.body);
+      options.beforeGraphql?.(body);
+      if (options.graphqlStatus)
+        return fakeResponse({ message: 'bad gateway' }, options.graphqlStatus);
+      if (options.graphqlErrors)
+        return fakeResponse({ data: null, errors: [{ type: 'INTERNAL', message: 'boom' }] });
+      if (body.query.includes('checkRuns')) {
+        const nodes = body.variables.ids.map(id => {
+          const row = rows.find(candidate => candidate.check_suite_node_id === id);
+          if (!row) return null;
+          return {
+            id,
+            commit: { oid: row.head_sha },
+            workflowRun: { id: row.node_id, runAttempt: row.run_attempt },
+            checkRuns: { totalCount: options.checkCount?.(row) ?? row.jobs?.length ?? 0 },
+          };
+        });
+        const data = { rateLimit: { cost: 1 }, nodes };
+        options.onGraphql?.(data, body.query);
+        return fakeResponse({ data });
+      }
+      const oids = [...body.query.matchAll(/object\(oid:"([0-9a-f]{40})"\)/g)].map(m => m[1]);
+      const repository = { ref: { target: { oid: options.tip ?? state.tip } } };
+      for (const [index, oid] of oids.entries()) {
+        const matching = rows.filter(row => row.head_sha === oid && canonicalish(row));
+        repository['c' + index] = {
+          oid,
+          checkSuites: {
+            nodes: matching.map(row => ({
+              id: row.check_suite_node_id,
+              branch: { name: 'main' },
+              status: String(row.status).toUpperCase(),
+              conclusion: row.conclusion ? String(row.conclusion).toUpperCase() : null,
+              workflowRun: {
+                id: row.node_id,
+                event: 'push',
+                runAttempt: row.run_attempt,
+                workflow: { id: WORKFLOW.node_id },
+              },
+            })),
+            totalCount: matching.length,
+            pageInfo: { hasNextPage: false },
+          },
+        };
+      }
+      const data = { rateLimit: { cost: 1 }, repository };
+      options.onGraphql?.(data, body.query);
+      return fakeResponse({ data });
+    } finally {
+      state.graphqlActive--;
+    }
+  };
   const fetchFn = async (url, init) => {
     const { origin, pathname, searchParams } = new URL(url);
     calls.push(url);
@@ -418,15 +494,17 @@ function adapter(rows, respond, options = {}) {
     assert.equal(init.redirect, 'error');
     assert.ok(init.signal instanceof AbortSignal);
     assert.equal(init.headers.authorization, 'Bearer test-token');
+    if (pathname === '/graphql') return graphqlFetch(init);
     if (pathname.endsWith('/actions/workflows/ci.yml')) return fakeResponse(WORKFLOW);
     if (pathname.endsWith(`/actions/workflows/${WORKFLOW.id}/runs`)) {
       assert.equal(searchParams.get('branch'), 'main');
       assert.equal(searchParams.get('event'), 'push');
       if (!searchParams.has('head_sha')) {
-        assert.equal(searchParams.get('page'), '1');
+        const perPage = Number(searchParams.get('per_page') ?? 100);
+        const page = Number(searchParams.get('page') ?? 1);
         return fakeResponse({
           total_count: options.total ?? rows.length,
-          workflow_runs: structuredClone(rows),
+          workflow_runs: structuredClone(rows.slice((page - 1) * perPage, page * perPage)),
         });
       }
     }
@@ -434,14 +512,17 @@ function adapter(rows, respond, options = {}) {
   };
   return {
     calls,
-    collect: args =>
-      collectEvidence({
+    state,
+    collect: args => {
+      state.tip = args?.firstParentChain?.[0] ?? options.tip ?? CHAIN[0];
+      return collectEvidence({
         fetchFn,
         repository: 'Kilo-Org/cloud',
         token: 'test-token',
         firstParentChain: CHAIN,
         ...args,
-      }),
+      });
+    },
   };
 }
 
@@ -449,35 +530,27 @@ test('40,000-run history settles at the tip without jobs from unrelated or older
   const tip = run(D, 'success');
   const { jobs, ...listed } = tip;
   const rows = [listed, run(C, 'success'), run(B, 'cancelled'), run(A, 'failure')];
-  while (rows.length < 100) rows.push({ event: 'pull_request', head_repository: null });
-  const api = adapter(
-    rows,
-    (path, params) => {
-      if (params.get('head_sha') === D) return { total_count: 1, workflow_runs: [listed] };
-      assert.ok(path.endsWith(`/runs/${tip.id}/attempts/1/jobs`));
-      return { total_count: jobs.length, jobs };
-    },
-    { total: 40_000 }
-  );
+  while (rows.length < 99) rows.push({ event: 'pull_request', head_repository: null });
+  const api = adapter(rows, path => {
+    assert.ok(path.endsWith(`/runs/${tip.id}/attempts/1/jobs`));
+    return { total_count: jobs.length, jobs };
+  });
   const collected = await api.collect();
   assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: collected }).sha, D);
   assert.ok(api.calls.length <= 6);
 });
 
-test('exact pagination finds a same-SHA red beyond the visible history prefix', async () => {
+test('discovery pagination finds a same-SHA red beyond the first page', async () => {
   const green = run(D, 'success');
-  const page = [green, ...Array.from({ length: 99 }, () => run(D, null, { status: 'queued' }))];
-  const api = adapter(
-    page,
-    (path, params) => {
-      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-      return {
-        total_count: 101,
-        workflow_runs: params.get('page') === '1' ? page : [run(D, 'failure')],
-      };
-    },
-    { total: 40_000 }
-  );
+  const page = [
+    green,
+    ...Array.from({ length: 99 }, () => run(D, null, { status: 'queued' })),
+    run(D, 'failure'),
+  ];
+  const api = adapter(page, path => {
+    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+    assert.fail(`unexpected rest path ${path}`);
+  });
   assert.equal(
     decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).kind,
     'held'
@@ -553,7 +626,9 @@ test('a same-SHA red settles the window without fetching sibling jobs', async ()
   const api = adapter([run(D, 'success'), run(D, 'failure')], () => assert.fail('unneeded jobs'));
   const collected = await api.collect({ sha: D });
   assert.equal(admit(D, [], { evidence: collected }).kind, 'held');
-  assert.equal(api.calls.length, 2);
+  assert.equal(api.calls.filter(url => !url.includes('/graphql')).length, 2);
+  assert.equal(collected.counts.restRequests, 2);
+  assert.equal(collected.counts.graphqlRequests, 2);
 });
 
 test('a pending rerun cannot authorize from a prior green or mix attempt identities', async () => {
@@ -593,18 +668,32 @@ test('job pagination rejects changing totals, mixed attempts and repeated IDs ac
   }
 });
 
-test('request cap and total deadline stop unbounded evidence collection', async () => {
-  const api = adapter(
-    [run(D, null, { status: 'queued' })],
-    () => ({ total_count: 0, workflow_runs: [] }),
-    { total: 1000 }
-  );
+test('request budgets and total deadline stop unbounded evidence collection', async () => {
+  const pendingApi = adapter([run(D, null, { status: 'queued' })], () => ({
+    total_count: 0,
+    workflow_runs: [],
+  }));
   const chain = Array.from({ length: 110 }, (_, i) => i.toString(16).padStart(40, '0'));
   chain.push(D);
-  await assert.rejects(api.collect({ firstParentChain: chain, deadline: 0 }), /deadline/);
-  assert.equal(api.calls.length, 0);
+  await assert.rejects(pendingApi.collect({ firstParentChain: chain, deadline: 0 }), /deadline/);
+  assert.equal(pendingApi.calls.length, 0);
+  const green = run(D, 'success');
+  const api = adapter([green], (_path, params) => {
+    const page = Number(params.get('page'));
+    const jobs = Array.from({ length: 30 }, (_, i) => ({
+      id: (page - 1) * 30 + i + 100,
+      name: `other-${page}-${i}`,
+      status: 'completed',
+      conclusion: 'success',
+      run_id: green.id,
+      run_attempt: 1,
+      head_sha: D,
+      steps: [],
+    }));
+    return { total_count: 1_000_000, jobs };
+  });
   await assert.rejects(api.collect({ firstParentChain: chain }), /request-limit/);
-  assert.equal(api.calls.length, 100);
+  assert.equal(api.calls.length, MAX_REST_REQUESTS);
 });
 
 test('missing identity on an otherwise matching red is indeterminate in both windows', async () => {
@@ -620,18 +709,8 @@ test('missing identity on an otherwise matching red is indeterminate in both win
     const red = run(D, 'failure');
     delete red[field];
     assert.equal(admit(C, [red, green]).kind, 'error');
-    for (const truncated of [true, false]) {
-      const api = adapter(
-        truncated ? [green] : [red, green],
-        (path, params) => {
-          if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-          const matches = [red, green].filter(row => row.head_sha === params.get('head_sha'));
-          return { total_count: matches.length, workflow_runs: matches };
-        },
-        truncated ? { total: 40_000 } : {}
-      );
-      await assert.rejects(api.collect({ sha: C }), /incomplete-run-identity/);
-    }
+    const api = adapter([red, green], () => assert.fail('unneeded jobs'));
+    await assert.rejects(api.collect({ sha: C }), /incomplete-run-identity/);
   }
 });
 
@@ -682,27 +761,31 @@ test('window refresh catches red, membership and attempt changes while jobs load
   }
 });
 
-test('a tip failure between closing batches blocks both commands at the final main-push snapshot', async () => {
+test('a tip failure after the cut blocks both commands after one restart', async () => {
   const chain = ['e'.repeat(40), ...CHAIN];
   for (const sha of [null, A]) {
     const rows = chain.map(head =>
       run(head, head === A ? 'success' : null, head === A ? {} : { status: 'queued' })
     );
-    let candidateReads = 0;
+    let mutated = false;
     const api = adapter(
       rows,
-      (path, params) => {
+      path => {
         if (path.endsWith('/jobs')) return { total_count: 2, jobs: rows.at(-1).jobs };
-        const head = params.get('head_sha');
-        if (head === A && ++candidateReads === 2) {
-          Object.assign(rows[0], { status: 'completed', conclusion: 'failure' });
-        }
-        return { total_count: 1, workflow_runs: rows.filter(row => row.head_sha === head) };
+        assert.fail(`unexpected rest path ${path}`);
       },
-      { total: 40_000 }
+      {
+        beforeGraphql(body) {
+          if (!mutated && body.query.includes('checkSuites')) {
+            mutated = true;
+            Object.assign(rows[0], { status: 'completed', conclusion: 'failure' });
+          }
+        },
+      }
     );
     const collected = await api.collect({ sha, firstParentChain: chain });
-    assert.equal(candidateReads, 2);
+    assert.equal(mutated, true);
+    assert.ok(collected.counts.restarts >= 1);
     const decision = sha
       ? admit(A, [], { evidence: collected })
       : decideLatestAdmitted({ mode: 'enforce', evidence: collected });
@@ -710,18 +793,22 @@ test('a tip failure between closing batches blocks both commands at the final ma
   }
 });
 
-test('one closing page must cover all exact run IDs or admission holds', async () => {
+test('persistent post-cut membership disagreement is an evidence error, never admission', async () => {
   const green = run(C, 'success');
-  const extra = run(D, null, { status: 'queued' });
+  const rows = [green];
   const api = adapter(
-    [green],
-    (path, params) => {
+    rows,
+    path => {
       if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-      return { total_count: 1, workflow_runs: [params.get('head_sha') === D ? extra : green] };
+      assert.fail(`unexpected rest path ${path}`);
     },
-    { total: 40_000 }
+    {
+      beforeGraphql(body) {
+        if (body.query.includes('checkSuites')) rows.push(run(D, null, { status: 'queued' }));
+      },
+    }
   );
-  await assert.rejects(api.collect({ sha: C }), /run-window-uncovered/);
+  await assert.rejects(api.collect({ sha: C }), /run-window-changed/);
 });
 
 test('three queued runs starting during a read admit an older green within one window', async () => {
@@ -748,33 +835,40 @@ test('three queued runs starting during a read admit an older green within one w
     const collected = await api.collect({ sha: A });
     assert.equal(admit(A, [], { evidence: collected }).kind, 'admitted');
     assert.equal(jobReads, 1);
+    assert.equal(collected.counts.restarts, 0);
     const last = new URL(api.calls.at(-1));
-    assert.ok(last.pathname.endsWith('/runs'));
-    assert.equal(last.searchParams.has('head_sha'), false);
+    assert.equal(last.pathname, '/graphql');
   }
 });
 
-test('inconsistent prefix and exact row restart the window; persistent drift never admits', async () => {
+test('inconsistent post-cut row restarts the window; persistent drift never admits', async () => {
   const green = run(D, 'success');
   for (const persistent of [false, true]) {
-    let count = 0;
+    let closings = 0;
     const api = adapter(
       [green],
-      (path, params) => {
+      path => {
         if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
-        if (params.get('head_sha') !== D) return { total_count: 0, workflow_runs: [] };
-        count++;
-        return {
-          total_count: 1,
-          workflow_runs: [persistent || count === 1 ? { ...green, id: 9999 } : green],
-        };
+        assert.fail(`unexpected rest path ${path}`);
       },
-      { total: 40_000 }
+      {
+        onGraphql(data, query) {
+          if (!query.includes('checkSuites')) return;
+          closings++;
+          if (persistent || closings === 1) {
+            const suite = data.repository.c0.checkSuites.nodes[0];
+            suite.workflowRun.id = 'R9999';
+          }
+        },
+      }
     );
     if (persistent) await assert.rejects(api.collect(), /run-window-changed/);
-    else
-      assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence: await api.collect() }).sha, D);
-    assert.ok(count > 1);
+    else {
+      const evidence = await api.collect();
+      assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, D);
+      assert.equal(evidence.counts.restarts, 1);
+    }
+    assert.ok(closings > 1);
   }
 });
 
@@ -827,35 +921,21 @@ test('large rerun uses bounded concurrent thirty-job pages, including its last v
   assert.ok(peak >= 2 && peak <= 4);
 });
 
-test('forty newer queued commits fit the budget with bounded concurrent exact queries', async () => {
-  const chain = Array.from({ length: 40 }, (_, i) => i.toString(16).padStart(40, '0'));
+test('sixty newer queued commits fit the budget with bounded concurrent closing pages', async () => {
+  const chain = Array.from({ length: 60 }, (_, i) => i.toString(16).padStart(40, '0'));
   const rows = chain.map(sha => run(sha, null, { status: 'queued' }));
   chain.push(C);
   const green = run(C, 'success');
   rows.push(green);
-  let active = 0;
-  let peak = 0;
-  const api = adapter(
-    rows,
-    async (path, params) => {
-      if (path.endsWith('/jobs')) {
-        assert.ok(peak >= 2 && peak <= 4);
-        return { total_count: 2, jobs: green.jobs };
-      }
-      peak = Math.max(peak, ++active);
-      await Promise.resolve();
-      active--;
-      return {
-        total_count: 1,
-        workflow_runs: rows.filter(row => row.head_sha === params.get('head_sha')),
-      };
-    },
-    { total: 40_000 }
-  );
+  const api = adapter(rows, path => {
+    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+    assert.fail(`unexpected rest path ${path}`);
+  });
   const collected = await api.collect({ firstParentChain: chain, sha: C });
   assert.equal(admit(C, [], { evidence: collected }).kind, 'admitted');
-  assert.ok(peak >= 2 && peak <= 4);
-  assert.ok(api.calls.length <= 100);
+  assert.equal(api.state.graphqlPeak, 2);
+  assert.ok(collected.counts.peakConcurrency <= 4);
+  assert.ok(collected.counts.restRequests <= MAX_REST_REQUESTS);
 });
 
 test('baseline bounds job reads even if older positions have completed successes', async () => {
@@ -876,6 +956,31 @@ test('the total deadline includes the final response body', async t => {
   });
   await assert.rejects(api.collect({ deadline: 1000, sha: D }), /deadline-exceeded/);
 });
+
+const GRAPHQL_MOCK = `
+function gql(rows, tip, init) {
+  const body = JSON.parse(init.body);
+  if (body.query.includes('checkRuns')) {
+    return { status: 200, json: async () => ({ data: { rateLimit: { cost: 1 }, nodes: body.variables.ids.map(id => {
+      const r = rows.find(x => x.check_suite_node_id === id);
+      return r ? { id, commit: { oid: r.head_sha }, workflowRun: { id: r.node_id, runAttempt: r.run_attempt }, checkRuns: { totalCount: r.jobs ? r.jobs.length : 0 } } : null;
+    }) } }) };
+  }
+  const oids = [...body.query.matchAll(/object\\(oid:"([0-9a-f]{40})"\\)/g)].map(m => m[1]);
+  const repository = { ref: { target: { oid: tip } } };
+  oids.forEach((oid, i) => {
+    const nodes = rows.filter(r => r.head_sha === oid && r.workflow_id === 4242 && r.path === '.github/workflows/ci.yml' && r.event === 'push' && r.head_branch === 'main' && r.repository && r.repository.full_name === 'Kilo-Org/cloud' && r.head_repository && r.head_repository.full_name === 'Kilo-Org/cloud' && typeof r.node_id === 'string').map(r => ({
+      id: r.check_suite_node_id,
+      branch: { name: 'main' },
+      status: String(r.status).toUpperCase(),
+      conclusion: r.conclusion ? String(r.conclusion).toUpperCase() : null,
+      workflowRun: { id: r.node_id, event: 'push', runAttempt: r.run_attempt, workflow: { id: 'W4242' } },
+    }));
+    repository['c' + i] = { oid, checkSuites: { nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false } } };
+  });
+  return { status: 200, json: async () => ({ data: { rateLimit: { cost: 1 }, repository } }) };
+}
+`;
 
 test('a stale checkout sees a newer main red and fails closed on a moving live tip', () => {
   const cwd = mkdtempSync(join(tmpdir(), 'deploy-live-'));
@@ -910,7 +1015,9 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       writeFileSync(
         join(cwd, 'api.mjs'),
         `
-        globalThis.fetch = async url => {
+        ${GRAPHQL_MOCK}
+        globalThis.fetch = async (url, init) => {
+          if (url.endsWith('/graphql')) return gql([${JSON.stringify(newer)},${JSON.stringify(green)}], '${tip}', init);
           const body = url.endsWith('ci.yml') ? ${JSON.stringify(WORKFLOW)}
             : url.includes('/runs?') ? ${JSON.stringify({ total_count: 2, workflow_runs: [newer, green] })}
             : url.includes('/jobs?') ? ${JSON.stringify({ total_count: 2, jobs: green.jobs })}
@@ -981,7 +1088,9 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
     ]) {
       writeFileSync(
         join(cwd, 'api.mjs'),
-        `globalThis.fetch=async url=>{
+        `${GRAPHQL_MOCK}
+        globalThis.fetch=async (url,init)=>{
+        if(url.endsWith('/graphql'))return gql(${JSON.stringify(rows)},'${live}',init);
         if(url.endsWith('/attempts/1'))return {status:200,json:async()=>(${JSON.stringify({ ...retry, status: 'completed', run_attempt: 1, conclusion: previous })})};
         const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({ total_count: rows.length, workflow_runs: rows })}:url.includes('/jobs?')?${JSON.stringify({ total_count: green.jobs.length, jobs: green.jobs })}:{object:{sha:'${live}'}};
         return {status:200,json:async()=>body};}`
@@ -1017,9 +1126,11 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       const jobs = scenario === 'shadow' ? [{ ...current.jobs[0], name: 'legacy' }] : current.jobs;
       writeFileSync(
         join(cwd, 'api.mjs'),
-        `globalThis.fetch=async url=>{
+        `${GRAPHQL_MOCK}
+        globalThis.fetch=async (url,init)=>{
         if('${scenario}'==='rate-limit')return {status:429};
         if('${scenario}'==='malformed')return {};
+        if(url.endsWith('/graphql'))return gql(${JSON.stringify(rows)},'${live}',init);
         const body=url.endsWith('ci.yml')?${JSON.stringify(WORKFLOW)}:url.includes('/runs?')?${JSON.stringify({ total_count: rows.length, workflow_runs: rows })}:url.includes('/jobs?')?${JSON.stringify({ total_count: jobs.length, jobs })}:{object:{sha:'${live}'}};
         return {status:200,json:async()=>body};}`
       );
@@ -1050,15 +1161,20 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
       writeFileSync(
         join(cwd, 'api.mjs'),
         `
+        ${GRAPHQL_MOCK}
         let checks = 0;
-        globalThis.fetch = async url => {
+        globalThis.fetch = async (url, init) => {
+          if (url.endsWith('/graphql')) {
+            const gqlTip = ++checks === 1 ? '${pinned}' : '${live}';
+            if (checks === 1) process.stderr.write('moved\\n');
+            if (checks === 2) process.stderr.write('refreshed\\n');
+            if (checks === 2) process.stderr.write('snapshot-after-tip\\n');
+            return gql([${JSON.stringify(green)}], gqlTip, init);
+          }
           const body = url.endsWith('ci.yml') ? ${JSON.stringify(WORKFLOW)}
             : url.includes('/runs?') ? ${JSON.stringify({ total_count: 1, workflow_runs: [green] })}
             : url.includes('/jobs?') ? ${scenario === 'limit' ? '{ total_count: 4000, jobs: Array(30).fill({}) }' : JSON.stringify({ total_count: 2, jobs: green.jobs })}
-            : {object: {sha: ++checks === 1 ? '${pinned}' : '${live}'}};
-          if (checks === 1) process.stderr.write('moved\\n');
-          if (checks === 2) process.stderr.write('refreshed\\n');
-          if (checks === 2 && url.includes('/runs?')) process.stderr.write('snapshot-after-tip\\n');
+            : {object: {sha: '${live}'}};
           return {status: 200, json: async () => body};
         };`
       );
@@ -1081,10 +1197,240 @@ test('a stale checkout sees a newer main red and fails closed on a moving live t
   }
 });
 
+function deepChain(size) {
+  return Array.from({ length: size }, (_, i) => i.toString(16).padStart(40, '0'));
+}
+
+for (const depth of [31, 61, 141, 301]) {
+  test(`deep window of ${depth} positions admits the tip green within budgets`, async () => {
+    const chain = deepChain(depth);
+    const green = run(chain[0], 'success');
+    const rows = [green, ...chain.slice(1).map(sha => run(sha, 'success'))];
+    const api = adapter(rows, path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    });
+    const evidence = await api.collect({ firstParentChain: chain, sha: chain[0] });
+    assert.equal(admit(chain[0], [], { evidence }).kind, 'admitted');
+    assert.equal(evidence.counts.restRequests, 3);
+    assert.equal(evidence.counts.graphqlRequests, 2);
+    assert.equal(evidence.counts.graphqlPoints, 2);
+    assert.ok(evidence.counts.peakConcurrency <= 4);
+    assert.equal(evidence.counts.restarts, 0);
+  });
+}
+
+test('a deep latest window with gaps and active runs covers every position', async () => {
+  const chain = deepChain(141);
+  const rows = [];
+  for (const [index, sha] of chain.entries()) {
+    if (index % 2 === 1 && index !== chain.length - 1) continue;
+    rows.push(
+      index === chain.length - 1 ? run(sha, 'success') : run(sha, null, { status: 'queued' })
+    );
+  }
+  const green = rows.at(-1);
+  const api = adapter(rows, path => {
+    assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+    return { total_count: 2, jobs: green.jobs };
+  });
+  const evidence = await api.collect({ firstParentChain: chain });
+  assert.equal(decideLatestAdmitted({ mode: 'enforce', evidence }).sha, chain.at(-1));
+  assert.equal(evidence.counts.coveredPositions, 141);
+  assert.equal(evidence.counts.graphqlRequests, Math.ceil(141 / GRAPHQL_PAGE_SIZE) + 1);
+  assert.ok(evidence.counts.restRequests <= 5);
+  assert.equal(api.state.graphqlPeak, 2);
+});
+
+test('grouped pushes at one SHA admit the green sibling and ignore the active sibling', async () => {
+  const green = run(D, 'success');
+  const rows = [run(D, null, { status: 'queued' }), green, run(C, 'success')];
+  const api = adapter(rows, path => {
+    assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+    return { total_count: 2, jobs: green.jobs };
+  });
+  const evidence = await api.collect({ sha: D });
+  assert.equal(admit(D, [], { evidence }).kind, 'admitted');
+  assert.equal(evidence.counts.coveredPositions, 1);
+});
+
+test('a change on the first or last closing page restarts and then converges', async () => {
+  for (const pageIndex of [0, 1]) {
+    const chain = deepChain(61);
+    const rows = chain.map((sha, i) =>
+      i === 60 ? run(sha, 'success') : run(sha, null, { status: 'queued' })
+    );
+    const green = rows.at(-1);
+    let fraudUsed = false;
+    const api = adapter(
+      rows,
+      path => {
+        assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+        return { total_count: 2, jobs: green.jobs };
+      },
+      {
+        onGraphql(data, query) {
+          if (fraudUsed || !query.includes('checkSuites')) return;
+          const firstSha = pageIndex === 0 ? chain[0] : chain[50];
+          if (!query.includes(firstSha)) return;
+          const alias = 'c0';
+          const suite = data.repository[alias].checkSuites.nodes[0];
+          if (suite) {
+            fraudUsed = true;
+            suite.workflowRun.id = 'R9999';
+          }
+        },
+      }
+    );
+    const evidence = await api.collect({ firstParentChain: chain, sha: chain.at(-1) });
+    assert.equal(evidence.counts.restarts, 1, `page ${pageIndex}`);
+    assert.equal(admit(chain.at(-1), [], { evidence }).kind, 'admitted');
+  }
+});
+
+test('an active run completing red after the cut restarts to a hold, never an admission', async () => {
+  const active = run(D, null, { status: 'queued' });
+  const green = run(C, 'success');
+  const rows = [active, green];
+  const api = adapter(rows, path => {
+    if (path.endsWith('/jobs')) {
+      Object.assign(active, { status: 'completed', conclusion: 'failure' });
+      return { total_count: 2, jobs: green.jobs };
+    }
+    assert.fail(`unexpected rest path ${path}`);
+  });
+  const evidence = await api.collect({ sha: C });
+  assert.equal(evidence.counts.restarts, 1);
+  assert.equal(admit(C, [], { evidence }).kind, 'held');
+});
+
+test('an attempt change after the cut restarts and retains the prior red', async () => {
+  const active = run(D, null, { status: 'queued' });
+  const green = run(C, 'success');
+  const rows = [active, green];
+  const api = adapter(rows, path => {
+    if (path.endsWith(`/runs/${green.id}/attempts/1/jobs`)) {
+      active.run_attempt = 2;
+      return { total_count: 2, jobs: green.jobs };
+    }
+    if (path.endsWith(`/runs/${active.id}/attempts/1`)) return run(D, 'failure', { id: active.id });
+    assert.fail(`unexpected rest path ${path}`);
+  });
+  const evidence = await api.collect({ sha: C });
+  assert.equal(admit(C, [], { evidence }).kind, 'held');
+});
+
+test('missing run node identity in the window is an evidence error', async () => {
+  const active = run(D, null, { status: 'queued' });
+  delete active.node_id;
+  const green = run(C, 'success');
+  const api = adapter([active, green], path => {
+    if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+    assert.fail(`unexpected rest path ${path}`);
+  });
+  await assert.rejects(api.collect({ sha: C }), /missing-run-node-identity/);
+});
+
+test('incomplete GraphQL connections and transport failures are evidence errors', async () => {
+  const green = run(D, 'success');
+  const jobs = path => {
+    assert.ok(path.endsWith('/jobs'));
+    return { total_count: 2, jobs: green.jobs };
+  };
+  const incomplete = adapter([green], jobs, {
+    onGraphql(data, query) {
+      if (query.includes('checkSuites')) data.repository.c0.checkSuites.pageInfo.hasNextPage = true;
+    },
+  });
+  await assert.rejects(incomplete.collect({ sha: D }), /suites-incomplete/);
+  const withErrors = adapter([green], jobs, { graphqlErrors: true });
+  await assert.rejects(withErrors.collect({ sha: D }), /graphql-errors/);
+  const badGateway = adapter([green], jobs, { graphqlStatus: 502 });
+  await assert.rejects(badGateway.collect({ sha: D }), /status-502/);
+});
+
+test('a cancelled first attempt with zero checks needs no job fetch; nonzero checks take the job path', async () => {
+  const startedJob = {
+    name: 'test',
+    status: 'completed',
+    conclusion: 'cancelled',
+    runner_id: 3,
+    started_at: null,
+    steps: [],
+  };
+  const cancelled = run(D, 'cancelled', { jobs: [startedJob] });
+  const green = run(C, 'success');
+  const zero = adapter(
+    [cancelled, green],
+    path => {
+      assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    { checkCount: () => 0 }
+  );
+  const zeroEvidence = await zero.collect({ sha: C });
+  assert.equal(admit(C, [], { evidence: zeroEvidence }).kind, 'admitted');
+  const nonzero = adapter([cancelled, green], path => {
+    if (path.endsWith(`/runs/${cancelled.id}/attempts/1/jobs`))
+      return { total_count: cancelled.jobs.length, jobs: cancelled.jobs };
+    assert.ok(path.endsWith(`/runs/${green.id}/attempts/1/jobs`));
+    return { total_count: 2, jobs: green.jobs };
+  });
+  const nonzeroEvidence = await nonzero.collect({ sha: C });
+  assert.equal(admit(C, [], { evidence: nonzeroEvidence }).kind, 'held');
+});
+
+test('zero-check counts must bind suite, commit, run and attempt', async () => {
+  const cancelled = run(D, 'cancelled', { jobs: [] });
+  const green = run(C, 'success');
+  const api = adapter(
+    [cancelled, green],
+    path => {
+      if (path.endsWith('/jobs')) return { total_count: 2, jobs: green.jobs };
+      assert.fail(`unexpected rest path ${path}`);
+    },
+    {
+      checkCount: () => 0,
+      onGraphql(data, query) {
+        if (query.includes('checkRuns')) data.nodes[0].workflowRun.runAttempt = 99;
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: C }), /check-counts-mismatch/);
+});
+
+test('a failed final ref query is an evidence error after bounded restarts', async () => {
+  const green = run(D, 'success');
+  const api = adapter(
+    [green],
+    path => {
+      assert.ok(path.endsWith('/jobs'));
+      return { total_count: 2, jobs: green.jobs };
+    },
+    {
+      onGraphql(data, query) {
+        if (query.includes('ref(qualifiedName') && !query.includes('object(oid'))
+          data.repository.ref.target.oid = A;
+      },
+    }
+  );
+  await assert.rejects(api.collect({ sha: D }), /main-tip-changed/);
+});
+
+test('beyond the maximum window without a definitive result is an evidence error', async () => {
+  const chain = deepChain(MAX_POSITIONS + 49);
+  const rows = [run(chain.at(-1), 'success')];
+  const green = rows[0];
+  const api = adapter(rows, path => {
+    assert.ok(path.endsWith('/jobs'));
+    return { total_count: 2, jobs: green.jobs };
+  });
+  await assert.rejects(api.collect({ firstParentChain: chain }), /window-exhausted/);
+});
+
 test('the adapter fails closed on incomplete pages, foreign hosts and non-200 responses', async () => {
   const incomplete = async url => {
-    if (url.endsWith('/actions/workflows/ci.yml'))
-      return fakeResponse({ id: WORKFLOW.id, path: CANONICAL_WORKFLOW_PATH });
+    if (url.endsWith('/actions/workflows/ci.yml')) return fakeResponse(WORKFLOW);
     return fakeResponse({ total_count: 500, workflow_runs: [] });
   };
   await assert.rejects(

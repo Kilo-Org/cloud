@@ -386,6 +386,7 @@ test('missing, malformed, duplicate or leaky inventory lines are unchecked and p
           '\n'
         ),
         [line('infra/gcp', 'clean'), ...INV_CLEAN, INV_CLEAN[0]].join('\n'),
+        [line('infra/gcp', 'clean'), 'inventory d1 clean undeclared=1', ...INV_CLEAN].join('\n'),
       ];
       for (const text of cases) {
         const result = await run(webhookArgs('infra/gcp', text), {
@@ -394,10 +395,9 @@ test('missing, malformed, duplicate or leaky inventory lines are unchecked and p
         assert.equal(result.status, 0, result.stderr);
       }
       const messages = slackTexts(requests);
-      assert.equal(messages.length, 3);
-      assert.match(messages[0], /^d1: unchecked \(error=missing_result\)$/m);
-      assert.match(messages[1], /^d1: unchecked \(error=missing_result\)$/m);
-      assert.match(messages[2], /^d1: unchecked \(error=missing_result\)$/m);
+      assert.equal(messages.length, 4);
+      for (const message of messages)
+        assert.match(message, /^d1: unchecked \(error=missing_result\)$/m);
       const leaky = [
         line('infra/gcp', 'clean'),
         'inventory d1 drift undeclared=1 canary-secret-name',
@@ -406,7 +406,10 @@ test('missing, malformed, duplicate or leaky inventory lines are unchecked and p
         TEST_WEBHOOK: `${base}/services/hook`,
       });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(slackTexts(requests).at(-1).includes('canary-secret-name'), false);
+      const all = slackTexts(requests);
+      assert.equal(all.length, 5);
+      assert.match(all[4], /^d1: unchecked \(error=missing_result\)$/m);
+      assert.equal(all[4].includes('canary-secret-name'), false);
     }
   );
 });

@@ -91,14 +91,12 @@ function validInventory(key, state, detail) {
 
 function parseInventory(raw, types) {
   const found = new Map();
-  const poisoned = new Set();
   for (const line of String(raw || '').split(/\r?\n/)) {
-    const m = /^inventory (\S+) (clean|drift|unchecked) (\S+)$/.exec(line.trim());
+    const m = /^inventory (\S+)(?: (clean|drift|unchecked) (\S+)$)?/.exec(line.trim());
     if (!m || !types.includes(m[1])) continue;
-    if (found.has(m[1])) poisoned.add(m[1]);
-    else if (validInventory(m[1], m[2], m[3])) found.set(m[1], { state: m[2], detail: m[3] });
+    const ok = !found.has(m[1]) && m[2] && validInventory(m[1], m[2], m[3]);
+    found.set(m[1], ok ? { state: m[2], detail: m[3] } : null);
   }
-  for (const key of poisoned) found.delete(key);
   return types.map(key => ({
     key,
     ...(found.get(key) || { state: 'unchecked', detail: 'error=missing_result' }),

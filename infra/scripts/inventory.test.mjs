@@ -99,6 +99,10 @@ function handler(db, seen) {
       const jur = req.headers['cf-r2-jurisdiction'] || 'default';
       const items = db.r2[jur] || [];
       const start = Number(url.searchParams.get('cursor') || 0);
+      if (db.repeatCursor && jur === 'default' && start > 0) {
+        const cursor = url.searchParams.get('cursor');
+        return ok({ buckets: [] }, { total_count: items.length, per_page: db.r2PageSize, cursor });
+      }
       const slice = items.slice(start, start + db.r2PageSize);
       const next = start + db.r2PageSize;
       const info = { total_count: items.length, per_page: db.r2PageSize };
@@ -270,6 +274,20 @@ test('persistent 500 is unchecked after retries', async () => {
   const r = await runInventory({ db });
   assert.equal(r.status, 1, r.text);
   assert.equal(line(r.text, 'queues'), 'inventory queues unchecked error=http_500');
+  assert.equal(r.seen.filter(s => s.url.endsWith('/queues')).length, 3);
+});
+
+test('repeated r2 cursor is unchecked malformed_response without spinning', async () => {
+  const db = baseDb();
+  db.r2PageSize = 1;
+  db.r2.default.push({ name: 'r2-b' });
+  db.repeatCursor = true;
+  const r = await runInventory({ db });
+  assert.equal(line(r.text, 'r2'), 'inventory r2 unchecked error=malformed_response');
+  assert.equal(
+    r.seen.filter(s => s.url.endsWith('/r2/buckets') && s.jurisdiction === 'default').length,
+    2
+  );
 });
 
 test('jurisdiction: EU buckets are read with the jurisdiction header', async () => {

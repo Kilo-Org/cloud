@@ -113,6 +113,7 @@ async function fetchResult(path, headers = {}, allow404 = false, attempt = 0) {
   } catch {
     res = null;
   }
+  if (!res?.ok) await res?.body?.cancel().catch(() => {});
   if (res && (res.status === 401 || res.status === 403)) throw new InvError('denied');
   if (allow404 && res?.status === 404) return null;
   const retryable = !res || res.status === 429 || res.status >= 500;
@@ -157,8 +158,11 @@ async function listItems([key, , suffix, idField, nameField], a) {
       for (const x of found)
         if (isR2) add(`${jur}:${x?.name}`, x?.name);
         else add(x?.[idField], x?.[nameField]);
-      if (isR2) next = isStr(body.result_info.cursor) ? body.result_info.cursor : null;
-      else next = found.length && items.length < total ? next + 1 : null;
+      if (isR2) {
+        const cursor = isStr(body.result_info.cursor) ? body.result_info.cursor : null;
+        need(cursor === null || cursor !== next);
+        next = cursor;
+      } else next = found.length && items.length < total ? next + 1 : null;
     }
     need(items.length - before === total); // a cut list must never look complete
   }

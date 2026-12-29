@@ -104,6 +104,7 @@ if [[ "$1" == *"inventory.mjs"* ]]; then
   else
     printf 'inventory d1 clean undeclared=0\\ninventory kv clean undeclared=0\\ninventory r2 clean undeclared=0\\ninventory queues clean undeclared=0\\ninventory hyperdrive clean undeclared=0\\ninventory r2-retention clean mismatches=0\\n'
   fi
+  exit \${INVENTORY_CODE:-0}
 else
   printf 'root: %s\\nstate: clean\\ncounts: import=0\\nnot in plan: 1\\nrestapi_object.f: update [etag]\\n' "$4"
 fi
@@ -166,6 +167,17 @@ test('drift plan gives each provider token only to its own root', () => {
   });
   for (const token of Object.values(TOKENS)) assert.equal(run.log.includes(token), false);
   assert.ok(run.log.includes('not in plan: 1\nrestapi_object.f: update [etag]\n'));
+  assert.deepEqual(run.summary, [
+    'infra/gcp clean import=0',
+    'infra/vercel clean import=0',
+    'infra clean import=0',
+    ...INV_CLEAN_LINES,
+  ]);
+});
+
+test('a non-zero inventory exit fails the job even when all roots are clean', () => {
+  const run = runDriftPlan({ ...TOKENS, INVENTORY_CODE: '2' });
+  assert.equal(run.status, 1, run.log);
   assert.deepEqual(run.summary, [
     'infra/gcp clean import=0',
     'infra/vercel clean import=0',

@@ -519,7 +519,7 @@ describe('handleQueue', () => {
     expect(msg.retry).not.toHaveBeenCalled();
     expect(queueSend).not.toHaveBeenCalled();
     expect(consoleWarn.mock.calls).toEqual([
-      [`[gmail-push] Controller returned redirect 302 for user ${TEST_USER}, dropping`],
+      [`[gmail-push] Controller returned redirect 302 for user ${TEST_USER}, dropping`, {}],
     ]);
   });
 
@@ -716,7 +716,7 @@ describe('handleQueue', () => {
     expect(msg.retry).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledOnce();
     expect(consoleError.mock.calls).toEqual([
-      [`[gmail-push] Error delivering to user ${TEST_USER}`],
+      [`[gmail-push] Error delivering to user ${TEST_USER}`, {}],
     ]);
   });
 
@@ -919,7 +919,8 @@ describe('handleQueue', () => {
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
     expect(consoleWarn).toHaveBeenCalledWith(
-      `[gmail-push] Failed to report historyId for user ${TEST_USER}`
+      `[gmail-push] Failed to report historyId for user ${TEST_USER}`,
+      {}
     );
   });
 
@@ -973,7 +974,7 @@ describe('handleQueue', () => {
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(consoleWarn.mock.calls).toEqual([
-      [`[gmail-push] Failed to report historyId for user ${TEST_USER}`],
+      [`[gmail-push] Failed to report historyId for user ${TEST_USER}`, {}],
     ]);
   });
 
@@ -1161,6 +1162,124 @@ describe('handleQueue', () => {
         expect.objectContaining({ delaySeconds: 60 })
       );
     });
+
+    it('emits the validated traceId on controller delivery failure and retry exhaustion logs', async () => {
+      const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
+      const { env, queueSend } = createMockEnv(kiloclawFetch);
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('error', { status: 500 }));
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(consoleError).toHaveBeenCalledWith(
+        `[gmail-push] Controller returned 500 for user ${TEST_USER}`,
+        { traceId: TRACE_ID }
+      );
+      const logged = JSON.stringify(consoleError.mock.calls);
+      expect(logged).not.toContain(TRACEPARENT);
+      expect(logged).not.toContain(TRACESTATE);
+      expect(msg.ack).toHaveBeenCalledOnce();
+      expect(queueSend).toHaveBeenCalledOnce();
+
+      consoleError.mockClear();
+      const dropped = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        attempt: 6,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([dropped]), env);
+
+      expect(consoleError).toHaveBeenCalledWith(
+        `[gmail-push] Max retries (6) exceeded for message ${TEST_MESSAGE_ID}, dropping`,
+        { traceId: TRACE_ID }
+      );
+      expect(dropped.ack).toHaveBeenCalledOnce();
+    });
+
+    it('emits the validated traceId on queue processing and retry failure logs', async () => {
+      const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+      const retryError = new Error('queue unavailable');
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const idempotencyStub = {
+        checkAndMark: vi.fn().mockRejectedValue(new Error('DO unavailable')),
+      };
+      const { env, queueSend } = createMockEnv(vi.fn(), idempotencyStub);
+      queueSend.mockRejectedValue(retryError);
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        trace_context: { traceparent: TRACEPARENT, tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(consoleError).toHaveBeenCalledWith(
+        `[gmail-push] Idempotency check failed for user ${TEST_USER}`,
+        expect.any(Error),
+        { traceId: TRACE_ID }
+      );
+      expect(consoleError).toHaveBeenCalledWith(
+        '[gmail-push] Queue message processing failed, retrying message',
+        retryError,
+        { traceId: TRACE_ID }
+      );
+      expect(consoleError).toHaveBeenCalledWith(
+        '[gmail-push] Failed to retry queue message',
+        retryError,
+        { traceId: TRACE_ID }
+      );
+      expect(msg.ack).not.toHaveBeenCalled();
+    });
+
+    it('emits no traceId and logs no raw trace headers when queue trace context is malformed', async () => {
+      const kiloclawFetch = mockKiloclawResponses(
+        {
+          flyAppName: 'test-app',
+          flyMachineId: 'machine-abc',
+          status: 'running',
+          gmailNotificationsEnabled: true,
+        },
+        'gw-token-xyz'
+      );
+      const { env } = createMockEnv(kiloclawFetch);
+      globalThis.fetch = vi.fn().mockResolvedValue(new Response('error', { status: 500 }));
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const msg = createMockMessage({
+        userId: TEST_USER,
+        pubSubBody: TEST_PUBSUB_BODY,
+        messageId: TEST_MESSAGE_ID,
+        trace_context: { traceparent: 'bad-traceparent', tracestate: TRACESTATE },
+      });
+
+      await handleQueue(createBatch([msg]), env);
+
+      expect(consoleError.mock.calls[0]).toEqual([
+        `[gmail-push] Controller returned 500 for user ${TEST_USER}`,
+        {},
+      ]);
+      const logged = JSON.stringify(consoleError.mock.calls);
+      expect(logged).not.toContain('bad-traceparent');
+      expect(logged).not.toContain(TRACESTATE);
+    });
   });
 
   describe('exponential backoff', () => {
@@ -1300,7 +1419,8 @@ describe('handleQueue', () => {
       expect(globalThis.fetch).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining('Idempotency check failed'),
-        idempotencyError
+        idempotencyError,
+        {}
       );
     });
   });
@@ -1324,7 +1444,8 @@ describe('handleQueue', () => {
 
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining('Queue message processing failed'),
-        processingError
+        processingError,
+        {}
       );
       expect(queueSend).toHaveBeenCalledTimes(2);
       expect(queueSend).toHaveBeenLastCalledWith(
@@ -1352,7 +1473,8 @@ describe('handleQueue', () => {
       await expect(handleQueue(createBatch([msg]), env)).resolves.toBeUndefined();
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining('Failed to retry queue message'),
-        retryError
+        retryError,
+        {}
       );
       expect(msg.ack).not.toHaveBeenCalled();
     });
@@ -1487,7 +1609,7 @@ describe('handleQueue', () => {
           expect.objectContaining({ attempt: 1, messageId: TEST_MESSAGE_ID }),
           { delaySeconds: 60 }
         );
-        expect(error).toHaveBeenCalledWith(expect.stringContaining(reason));
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(reason), {});
         expect(msg.ack).toHaveBeenCalledOnce();
         expect(msg.retry).not.toHaveBeenCalled();
         expect(sts.getBundle).not.toHaveBeenCalled();
@@ -1545,7 +1667,7 @@ describe('handleQueue', () => {
       await handleQueue(createBatch([msg]), env, ctx as unknown as ExecutionContext);
       await Promise.all((ctx.waitUntil.mock.calls as Array<[Promise<void>]>).map(([task]) => task));
 
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('token_denied'));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('token_denied'), {});
       expect(msg.ack).toHaveBeenCalledOnce();
       expect(msg.retry).not.toHaveBeenCalled();
       expect(queueSend).not.toHaveBeenCalled();

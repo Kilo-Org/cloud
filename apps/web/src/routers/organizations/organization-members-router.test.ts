@@ -39,6 +39,7 @@ import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/ad
 import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
@@ -2417,25 +2418,23 @@ describe('organizations members trpc router', () => {
         const demoted = Promise.withResolvers<number>();
         const allowCompletion = Promise.withResolvers<void>();
         const rollbackError = new Error('Demotion rolled back');
-        const demotion = db
-          .transaction(async tx => {
-            await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
-            const result = await tx.execute<{ pid: number }>(
-              sql`SELECT pg_backend_pid()::int AS pid`
-            );
-            const pid = result.rows[0]?.pid;
-            if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
-            demoted.resolve(pid);
-            await allowCompletion.promise;
-            if (outcome === 'rollback') throw rollbackError;
-          })
-          .then(
-            value => ({ value }),
-            (error: unknown) => {
-              demoted.reject(error);
-              return { error };
-            }
+        const demotion = withWebAuthorityWriter(async tx => {
+          await updateUserRoleInOrganization(child.id, memberUser.id, 'member', { tx });
+          const result = await tx.execute<{ pid: number }>(
+            sql`SELECT pg_backend_pid()::int AS pid`
           );
+          const pid = result.rows[0]?.pid;
+          if (pid === undefined) throw new Error('PostgreSQL backend pid unavailable');
+          demoted.resolve(pid);
+          await allowCompletion.promise;
+          if (outcome === 'rollback') throw rollbackError;
+        }).then(
+          value => ({ value }),
+          (error: unknown) => {
+            demoted.reject(error);
+            return { error };
+          }
+        );
         const holderPid = await demoted.promise;
         let requestFinished = false;
         const attempt = caller.organizations.members

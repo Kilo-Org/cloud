@@ -92,8 +92,8 @@ describe('Exa usage-log index operator', () => {
                   {
                     schema_name: 'public',
                     index_name: indexName,
-                    partition_schema_name: 'public',
-                    partition_name: 'exa_usage_log_2026_06',
+                    table_schema_name: 'public',
+                    table_name: 'exa_usage_log_2026_06',
                     is_valid: true,
                     is_ready: true,
                   },
@@ -168,8 +168,8 @@ describe('Exa usage-log index operator', () => {
                     {
                       schema_name: 'public',
                       index_name: indexName,
-                      partition_schema_name: 'public',
-                      partition_name: 'exa_usage_log_2026_06',
+                      table_schema_name: 'public',
+                      table_name: 'exa_usage_log_2026_06',
                       is_valid: state === 'valid',
                       is_ready: state === 'valid',
                     },
@@ -219,8 +219,8 @@ describe('Exa usage-log index operator', () => {
                   {
                     schema_name: 'public',
                     index_name: 'exa_usage_log_2026_06_charged_created_at_idx',
-                    partition_schema_name: 'public',
-                    partition_name: 'exa_usage_log_2026_06',
+                    table_schema_name: 'public',
+                    table_name: 'exa_usage_log_2026_06',
                     is_valid: false,
                     is_ready: true,
                   },

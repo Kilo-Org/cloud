@@ -3434,6 +3434,7 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'RUNNER_MEDIUM_LABEL',
     'RUNNER_LARGE_LABEL',
     'VERCEL_FIREWALL_OIDC_POLICY_ID',
+    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
     'VERCEL_ORG_ID',
     'VERCEL_PROJECT_ID',
     'VERCEL_PROJECT_ID_AI_GATEWAY',
@@ -3460,7 +3461,6 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
     'STS_WATCH_ALLOWED_TOKEN_IDS',
     'STS_WATCH_EXPECTED_SCRIPT_TAG',
     'STS_WATCH_ZONE_ID',
-    'VERCEL_FIREWALL_PR_OIDC_POLICY_ID',
   ]);
   // Variables of a protected GitHub environment, which only an admin can set: a job in a missing
   // or auto-created environment gets no value and fails closed. They must never be repository

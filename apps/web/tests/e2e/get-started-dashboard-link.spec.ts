@@ -1,5 +1,5 @@
 import { test, expect } from '@chromatic-com/playwright';
-import { randomUUID } from 'crypto';
+import { createE2eUser, signInAs } from '../uts/session';
 
 function isSignedInDestination(url: URL) {
   return url.pathname === '/profile' || url.pathname.startsWith('/organizations/');
@@ -19,23 +19,7 @@ test.describe('/get-started auth-aware router', () => {
   });
 
   test('keeps signed-in users in the app', async ({ page }) => {
-    const uniqueId = randomUUID().slice(0, 8);
-    const testEmail = `test-get-started-${uniqueId}+stytchpass@example.com`;
-
-    await page.goto(`/users/sign_in?fakeUser=${encodeURIComponent(testEmail)}`);
-    await page.waitForURL(
-      url => url.pathname === '/customer-source-survey' || isSignedInDestination(url),
-      { timeout: 30000, waitUntil: 'networkidle' }
-    );
-
-    if (new URL(page.url()).pathname === '/customer-source-survey') {
-      await page.getByRole('button', { name: 'Skip' }).click();
-      await page.waitForURL(url => isSignedInDestination(url), {
-        timeout: 15000,
-        waitUntil: 'networkidle',
-      });
-    }
-
+    await signInAs(page.context(), await createE2eUser('test-get-started'));
     await page.goto('/get-started');
     await page.waitForURL(url => isSignedInDestination(url), {
       timeout: 15000,

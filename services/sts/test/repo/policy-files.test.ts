@@ -220,6 +220,17 @@ describe('policy files', () => {
     expect(() => parsePolicySources(sources)).toThrow();
   });
 
+  it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
+    const sources = {
+      'owner.yaml': `workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n`,
+      'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+      'plan.yaml': derivedPlan('middle'),
+    };
+    expect(() => parsePolicySources(sources)).toThrow(
+      /scriptTagsFrom cannot chain through derived workload middle/
+    );
+  });
+
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
     const sources = shippedPolicySources();
     const source = sources['ci-deploy-sts.yaml'];
@@ -969,6 +980,37 @@ describe('lazy policy index', () => {
     );
     expect(await mintPolicyIdentityDigest(unprotected)).not.toBe(
       await mintPolicyIdentityDigest(protectedPolicy)
+    );
+  });
+
+  it('includes runnerEnvironments in mintPolicyIdentityDigest without changing policyIdentityDigest', async () => {
+    const base = loadPolicyDocuments(compiledPolicies, { lazy: true })
+      .all()
+      .find(policy => policy.identity.kind === 'github-oidc');
+    if (base === undefined || base.identity.kind !== 'github-oidc') {
+      throw new Error('missing github-oidc fixture policy');
+    }
+    const withRunners = (
+      runnerEnvironments: Array<'github-hosted' | 'self-hosted'> | undefined
+    ) => ({
+      ...base,
+      identity: { ...base.identity, runnerEnvironments },
+    });
+    const unpinned = withRunners(undefined);
+    const githubHosted = withRunners(['github-hosted']);
+    const selfHosted = withRunners(['self-hosted']);
+    const bothOrdered = withRunners(['github-hosted', 'self-hosted']);
+    const bothReversed = withRunners(['self-hosted', 'github-hosted']);
+
+    expect(await policyIdentityDigest(unpinned)).toBe(await policyIdentityDigest(githubHosted));
+    expect(await mintPolicyIdentityDigest(unpinned)).not.toBe(
+      await mintPolicyIdentityDigest(githubHosted)
+    );
+    expect(await mintPolicyIdentityDigest(githubHosted)).not.toBe(
+      await mintPolicyIdentityDigest(selfHosted)
+    );
+    expect(await mintPolicyIdentityDigest(bothOrdered)).toBe(
+      await mintPolicyIdentityDigest(bothReversed)
     );
   });
 

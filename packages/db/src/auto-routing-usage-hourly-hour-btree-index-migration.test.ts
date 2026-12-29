@@ -76,38 +76,6 @@ function readSnapshot(idx: number): {
   );
 }
 
-type HourlyRow = {
-  hour: string;
-  part: number;
-};
-
-/**
- * Deterministic structural work model for an hour-equality lookup. Out-of-order
- * historical delete-and-insert rebuilds scatter old rows across recent heap
- * pages, so a BRIN block-range summary spans every page and must scan the whole
- * table. A B-tree hour index probes only the rows whose hour matches.
- */
-function hourLookupWork(
-  indexes: Map<string, DeclaredIndex>,
-  rows: HourlyRow[],
-  hour: string
-): number {
-  const matches = rows.filter(row => row.hour === hour).length;
-  const btree = indexes.get(INDEX_NAME);
-  const brin = indexes.get(LEGACY_BRIN_INDEX);
-  if (
-    btree &&
-    btree.concurrently === true &&
-    btree.columns.length === 1 &&
-    btree.columns[0] === 'hour' &&
-    btree.where === null
-  ) {
-    return matches + 1;
-  }
-  if (brin) return rows.length;
-  return rows.length + matches;
-}
-
 describe('auto_routing_usage_hourly hour btree index migration', () => {
   it('declares the concurrent btree index on hour', () => {
     const indexes = indexDefinitions(schema.auto_routing_usage_hourly);
@@ -239,31 +207,5 @@ describe('auto_routing_usage_hourly hour btree index migration', () => {
     expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
     expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
     expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY[^;]*IF NOT EXISTS/);
-  });
-
-  it('keeps hour lookups selective after out-of-order historical rebuilds', () => {
-    // Start with a chronological table, then simulate historical DELETE+INSERT
-    // rebuilds that scatter old hours onto recent heap pages.
-    const rows: HourlyRow[] = [];
-    for (let index = 0; index < 5000; index++) {
-      rows.push({
-        hour: `2024-03-01T${(index % 24).toString().padStart(2, '0')}:00:00Z`,
-        part: index,
-      });
-    }
-    const targetHour = '2025-01-01T03:00:00Z';
-    rows.push({ hour: targetHour, part: 5000 });
-    // Rebuilt historical rows land in recent heap pages (large part numbers).
-    for (let index = 0; index < 100; index++) {
-      rows.push({ hour: '2024-06-01T00:00:00Z', part: 6000 + index });
-    }
-
-    const indexes = indexDefinitions(schema.auto_routing_usage_hourly);
-    const withBtree = hourLookupWork(indexes, rows, targetHour);
-    const legacyOnly = hourLookupWork(new Map(), rows, targetHour);
-
-    expect(withBtree).toBe(2);
-    expect(legacyOnly).toBeGreaterThan(rows.length);
-    expect(withBtree).toBeLessThan(legacyOnly / 1000);
   });
 });

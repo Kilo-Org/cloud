@@ -26,7 +26,10 @@ const STREAM_INFO_DATA = {
   agentVersion: 'v2',
 };
 
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockAuth = { user: { id: 'user-1' }, authFailedResponse: null };
+const mockGetServerComponentAuth = jest.fn<() => Promise<unknown>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
@@ -76,6 +79,9 @@ jest.mock('@trpc/tanstack-react-query', () => ({
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: mockCreateTRPCContext,
 }));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
+}));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: mockOrganizationByPageLayout,
 }));
@@ -118,6 +124,7 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockAuthorized = true;
+    mockGetServerComponentAuth.mockResolvedValue(mockAuth);
     mockHeaders.mockResolvedValue(new Headers());
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   });
@@ -126,7 +133,9 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
     const { content } = await renderPage();
 
     expect(mockOrganizationByPageLayout).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentAuth).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: mockAuth });
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(hydratedQueryData(content, DETAIL_QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);

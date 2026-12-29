@@ -5,6 +5,7 @@ import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
 import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { rootRouter } from '@/routers/root-router';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
@@ -47,7 +48,9 @@ export async function createReviewDetailQueryClient(reviewId: string): Promise<Q
   let timedOut = false;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
+      const auth = await getServerComponentAuth();
+      if (timedOut) return;
+      const ctx = await createTRPCContext({ resolvedAuth: auth });
       if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const detailOptions = trpc.codeReviews.get.queryOptions({ reviewId });

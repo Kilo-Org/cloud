@@ -5,6 +5,7 @@ import {
   CANONICAL_REPOSITORY,
   CANONICAL_WORKFLOW_PATH,
   collectEvidence,
+  decideAdmission,
   decideLatestAdmitted,
   firstParentChainFromGit,
   isSha,
@@ -171,9 +172,16 @@ export function projectRequests(rows, back) {
   if (previous) return Math.ceil((previous.rest * (back + 1)) / (previous.stoppedAt + 1));
 }
 
-async function latest(http, report, back, chain, ordinary) {
+export function readerFailureReason(error, failure) {
+  if (failure) return failure;
+  const message = error instanceof Error ? error.message : '';
+  return /^[a-z0-9-]+$/.test(message) ? message : 'reader-failed';
+}
+
+async function integrated(http, rows, back, chain, ordinary, exact) {
   const row = {
     back,
+    mode: exact ? 'exact' : 'latest',
     rest: 0,
     graphql: 0,
     graphqlPoints: 0,
@@ -183,7 +191,7 @@ async function latest(http, report, back, chain, ordinary) {
     restarts: 0,
     coveredPositions: null,
   };
-  report.latest.push(row);
+  rows.push(row);
   const start = performance.now();
   let failure;
   try {
@@ -191,7 +199,7 @@ async function latest(http, report, back, chain, ordinary) {
       token: process.env.GITHUB_TOKEN,
       repository: CANONICAL_REPOSITORY,
       deadline: start + 45_000,
-      baselineSha: chain[back],
+      ...(exact ? { sha: chain[back] } : { baselineSha: chain[back] }),
       fetchFn: async (url, options) => {
         try {
           if (url === api + '/graphql') {
@@ -209,7 +217,7 @@ async function latest(http, report, back, chain, ordinary) {
           row.byEndpoint[name] = (row.byEndpoint[name] ?? 0) + 1;
           const body = await http.rest(
             url.slice(repo.length),
-            'latest-' + back + '-' + name,
+            `${exact ? 'exact' : 'latest'}-${back}-${name}`,
             options.signal
           );
           return { status: 200, json: async () => body };
@@ -224,11 +232,9 @@ async function latest(http, report, back, chain, ordinary) {
     row.graphqlPoints = evidence.counts.graphqlPoints;
     row.restarts = evidence.counts.restarts;
     row.coveredPositions = evidence.counts.coveredPositions;
-    const decision = decideLatestAdmitted({
-      mode: 'enforce',
-      baselineSha: chain[back],
-      evidence,
-    });
+    const decision = exact
+      ? decideAdmission({ mode: 'enforce', sha: chain[back], evidence })
+      : decideLatestAdmitted({ mode: 'enforce', baselineSha: chain[back], evidence });
     row.result = decision.kind;
     if (decision.kind === 'admitted')
       row.admittedDistance = evidence.firstParentChain.indexOf(decision.sha);
@@ -238,16 +244,19 @@ async function latest(http, report, back, chain, ordinary) {
     if (distance >= 0) row.ordinarySuccessDistance = distance;
   } catch (error) {
     row.result = 'error';
-    row.reason =
-      failure ??
-      (/^(github-[a-z-]+|decision-deadline-exceeded|deploy-window-exhausted)$/.test(error.message)
-        ? error.message
-        : 'reader-failed');
+    if (error.counts) {
+      row.rest = error.counts.restRequests;
+      row.graphql = error.counts.graphqlRequests;
+      row.graphqlPoints = error.counts.graphqlPoints;
+      row.restarts = error.counts.restarts;
+      row.coveredPositions = error.counts.coveredPositions;
+    }
+    row.reason = readerFailureReason(error, failure);
   } finally {
     row.seconds = elapsed(start);
     row.over45s = row.seconds > 45;
     if (row.result === 'error') Object.assign(row, walkExtent(back, [], chain[back], row));
-    if (!row.reachedBaseline) row.linearProjection = projectRequests(report.latest, back);
+    if (!exact && !row.reachedBaseline) row.linearProjection = projectRequests(rows, back);
   }
 }
 
@@ -661,10 +670,17 @@ async function runMain(http, report) {
   const access = report.access.suites.complete && report.access.checks.complete;
   appendFileSync(process.env.GITHUB_OUTPUT, `sample=${JSON.stringify({ sample, access })}\n`);
   report.closures = [];
+  for (const size of [31, 61, 141, 301])
+    report.closures.push(await closure(http, chain.slice(0, size), found, true));
+  report.closuresWithMovedTip = report.closures.filter(row => row.tipMoved).length;
+  report.closuresWithActiveChanges = report.closures.filter(row => row.activeChanges > 0).length;
   report.cancellations = {};
   await measure(report.cancellations, () => cancellations(http, report, found));
+  report.exact = [];
+  for (const back of [20, 60, 140, 300])
+    await integrated(http, report.exact, back, chain, ordinary, true);
   report.latest = [];
-  for (const back of [20, 60, 140, 300]) await latest(http, report, back, chain, ordinary);
+  for (const back of [20, 60]) await integrated(http, report.latest, back, chain, ordinary, false);
 }
 
 export function assess(report) {
@@ -697,9 +713,15 @@ export function assess(report) {
     diagnostics.push('no-first-parent-gaps-sampled');
   if (!report.cancellations.complete)
     diagnostics.push(`cancellations: ${report.cancellations.error}`);
+  for (const row of report.exact ?? []) {
+    if (row.result === 'error') diagnostics.push(`exact ${row.back}: ${row.reason}`);
+  }
   for (const row of report.latest) {
     if (row.result === 'error') diagnostics.push(`reader ${row.back}: ${row.reason}`);
   }
+  const integratedRows = [...(report.exact ?? []), ...report.latest];
+  if (integratedRows.length && integratedRows.every(row => row.result === 'error'))
+    required.push('all-integrated-reads-failed');
   return {
     error: required.length ? required.join('; ') : undefined,
     diagnostics,

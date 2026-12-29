@@ -11,6 +11,7 @@ import {
   compare,
   discoverMain,
   projectRequests,
+  readerFailureReason,
   walkExtent,
 } from './deploy-reader-probe.mjs';
 
@@ -147,6 +148,7 @@ test('single-query timeouts do not hide other failures or invalidate complete pa
     access: { checks: { complete: true }, suites: { complete: true } },
     closures: [{ form: 'single', size: 301, complete: false, calls: [timeout] }, paged],
     cancellations: { complete: false, error: 'cancelled-job-count-mismatch' },
+    exact: [{ back: 140, result: 'held' }],
     latest: [{ back: 140, result: 'error', reason: 'probe-deadline' }],
   };
   const result = assess(report);
@@ -167,6 +169,33 @@ test('single-query timeouts do not hide other failures or invalidate complete pa
   assert.match(failed.error, /suites: graphql-FORBIDDEN/);
   assert.match(failed.error, /paged 301: http-502/);
   assert.deepEqual(failed.diagnostics, result.diagnostics);
+});
+
+test('assess fails the job when every integrated read failed', () => {
+  const report = {
+    rates: { core: {}, graphql: {} },
+    access: { checks: { complete: true }, suites: { complete: true } },
+    closures: [],
+    cancellations: { complete: true },
+    exact: [{ back: 20, result: 'error', reason: 'main-tip-changed' }],
+    latest: [{ back: 20, result: 'error', reason: 'decision-deadline-exceeded' }],
+  };
+  const result = assess(report);
+  assert.match(result.error, /all-integrated-reads-failed/);
+  assert.deepEqual(result.diagnostics, [
+    'exact 20: main-tip-changed',
+    'reader 20: decision-deadline-exceeded',
+  ]);
+});
+
+test('integrated failure reasons pass through token messages', () => {
+  assert.equal(readerFailureReason(new Error('main-tip-changed')), 'main-tip-changed');
+  assert.equal(
+    readerFailureReason(new Error('run-outside-main-history')),
+    'run-outside-main-history'
+  );
+  assert.equal(readerFailureReason(new Error('boom {detail}')), 'reader-failed');
+  assert.equal(readerFailureReason(new Error('main-tip-changed'), 'http-502'), 'http-502');
 });
 
 test('a throwing second page stays incomplete even when the final tip read succeeds', async () => {

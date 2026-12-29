@@ -350,11 +350,11 @@ function pageRows(payload, key) {
   return rows;
 }
 
-// Only an attempt's jobs or one exact SHA require a complete, stable list.
+// Only an attempt's jobs require a complete, stable list.
 // Never require a stable total across the repository's entire push history.
 async function completeList(get, url, key) {
-  const size = key === 'jobs' ? 30 : 100;
-  const width = key === 'jobs' ? CONCURRENCY : 1;
+  const size = 30;
+  const width = CONCURRENCY;
   const fetchPage = page => get(`${url}per_page=${size}&page=${page}`);
   const first = await fetchPage(1);
   const rows = pageRows(first, key);
@@ -432,7 +432,7 @@ function closingQuery(shas) {
     ref(qualifiedName:"refs/heads/main"){target{oid}}
     ${shas.map((sha, i) => `c${i}:object(oid:"${sha}"){... on Commit {...Evidence}}`).join('\n')}
   }} fragment Evidence on Commit {
-    oid checkSuites(first:100,filterBy:{appId:${GITHUB_ACTIONS_APP_ID}}){ totalCount pageInfo{hasNextPage} nodes{
+    oid checkSuites(first:100,filterBy:{appId:${GITHUB_ACTIONS_APP_ID}}){ totalCount pageInfo{hasNextPage endCursor} nodes{
       id branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
     }}
   }`;
@@ -530,67 +530,108 @@ async function zeroCheckRunIds(post, groups, chain, bound) {
   return zero;
 }
 
-function comparePage(data, page, chainTip, workflow, groupedWindow) {
-  const repository = data?.repository;
+function compareSuites(sha, nodes, workflow, groupedWindow) {
+  const expected = new Map();
+  for (const run of groupedWindow.get(sha) ?? []) {
+    if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
+      throw new Error('missing-run-node-identity');
+    }
+    if (expected.has(run.node_id)) throw new Error('duplicate-run-id');
+    expected.set(run.node_id, run);
+  }
+  for (const suite of nodes) {
+    if (!isNodeId(suite?.id)) throw new Error('github-graphql-suite-invalid');
+    const run = suite?.workflowRun;
+    if (
+      !isRecord(run) ||
+      !isNodeId(run?.id) ||
+      !isNodeId(run?.workflow?.id) ||
+      typeof run?.event !== 'string'
+    ) {
+      throw new Error('github-graphql-suite-invalid');
+    }
+    if (run.workflow.id !== workflow.node_id || run.event !== 'push') continue;
+    if (typeof suite?.branch?.name !== 'string' || !suite.branch.name) {
+      throw new Error('github-graphql-suite-invalid');
+    }
+    if (suite.branch.name !== 'main') continue;
+    const rest = expected.get(run.id);
+    if (
+      !rest ||
+      rest.head_sha !== sha ||
+      suite.id !== rest.check_suite_node_id ||
+      run.runAttempt !== rest.run_attempt
+    ) {
+      throw new WindowChanged('github-api-run-window-changed');
+    }
+    const restVerdict = verdictOf(rest.status, rest.conclusion);
+    const graphVerdict = verdictOf(suite.status, suite.conclusion);
+    const restCompleted = restVerdict.status === 'COMPLETED';
+    const graphCompleted = graphVerdict.status === 'COMPLETED';
+    if (restCompleted !== graphCompleted) throw new WindowChanged('github-api-run-window-changed');
+    if (restCompleted && restVerdict.conclusion !== graphVerdict.conclusion) {
+      throw new WindowChanged('github-api-run-window-changed');
+    }
+    expected.delete(run.id);
+  }
+  if (expected.size !== 0) throw new WindowChanged('github-api-run-window-changed');
+}
+
+function checkRef(repository, chainTip) {
   const tip = repository?.ref?.target?.oid;
   if (!isSha(tip)) throw new Error('github-graphql-ref-invalid');
   if (tip !== chainTip) throw new WindowChanged('main-tip-changed');
+}
+
+function suitePageQuery(sha) {
+  return `query($cursor:String) { rateLimit { cost } repository(owner:"Kilo-Org",name:"cloud") {
+    ref(qualifiedName:"refs/heads/main"){target{oid}}
+    c0:object(oid:"${sha}"){... on Commit {
+      oid checkSuites(first:100, after:$cursor, filterBy:{appId:${GITHUB_ACTIONS_APP_ID}}){ totalCount pageInfo{hasNextPage endCursor} nodes{
+        id branch{name} status conclusion workflowRun{id event runAttempt workflow{id}}
+      }}
+    }}
+  }}`;
+}
+
+async function comparePage(post, data, page, chainTip, workflow, groupedWindow) {
+  checkRef(data?.repository, chainTip);
   for (const [index, sha] of page.entries()) {
-    const commit = repository['c' + index];
+    const commit = data.repository['c' + index];
     if (commit?.oid !== sha) throw new Error('github-graphql-commit-invalid');
     const suites = commit?.checkSuites;
-    if (
-      !Array.isArray(suites?.nodes) ||
-      suites?.pageInfo?.hasNextPage !== false ||
-      suites?.totalCount !== suites.nodes.length
-    ) {
+    if (!Array.isArray(suites?.nodes) || typeof suites?.pageInfo?.hasNextPage !== 'boolean') {
       throw new Error('github-graphql-suites-incomplete');
     }
-    const expected = new Map();
-    for (const run of groupedWindow.get(sha) ?? []) {
-      if (!isNodeId(run.node_id) || !isNodeId(run.check_suite_node_id)) {
-        throw new Error('missing-run-node-identity');
-      }
-      if (expected.has(run.node_id)) throw new Error('duplicate-run-id');
-      expected.set(run.node_id, run);
+    const nodes = [...suites.nodes];
+    const total = suites.totalCount;
+    if (!Number.isSafeInteger(total) || total < nodes.length) {
+      throw new Error('github-graphql-suites-incomplete');
     }
-    for (const suite of suites.nodes) {
-      if (!isNodeId(suite?.id)) throw new Error('github-graphql-suite-invalid');
-      const run = suite?.workflowRun;
+    let hasNextPage = suites.pageInfo.hasNextPage;
+    let cursor = suites.pageInfo.endCursor;
+    while (hasNextPage) {
+      if (typeof cursor !== 'string' || !cursor) {
+        throw new Error('github-graphql-suites-incomplete');
+      }
+      const next = await post(suitePageQuery(sha), { cursor });
+      checkRef(next?.repository, chainTip);
+      const follow = next?.repository?.c0;
+      if (follow?.oid !== sha) throw new Error('github-graphql-commit-invalid');
+      const followSuites = follow?.checkSuites;
       if (
-        !isRecord(run) ||
-        !isNodeId(run?.id) ||
-        !isNodeId(run?.workflow?.id) ||
-        typeof run?.event !== 'string'
+        !Array.isArray(followSuites?.nodes) ||
+        typeof followSuites?.pageInfo?.hasNextPage !== 'boolean' ||
+        followSuites.totalCount !== total
       ) {
-        throw new Error('github-graphql-suite-invalid');
+        throw new Error('github-graphql-suites-incomplete');
       }
-      if (run.workflow.id !== workflow.node_id || run.event !== 'push') continue;
-      if (typeof suite?.branch?.name !== 'string' || !suite.branch.name) {
-        throw new Error('github-graphql-suite-invalid');
-      }
-      if (suite.branch.name !== 'main') continue;
-      const rest = expected.get(run.id);
-      if (
-        !rest ||
-        rest.head_sha !== sha ||
-        suite.id !== rest.check_suite_node_id ||
-        run.runAttempt !== rest.run_attempt
-      ) {
-        throw new WindowChanged('github-api-run-window-changed');
-      }
-      const restVerdict = verdictOf(rest.status, rest.conclusion);
-      const graphVerdict = verdictOf(suite.status, suite.conclusion);
-      const restCompleted = restVerdict.status === 'COMPLETED';
-      const graphCompleted = graphVerdict.status === 'COMPLETED';
-      if (restCompleted !== graphCompleted)
-        throw new WindowChanged('github-api-run-window-changed');
-      if (restCompleted && restVerdict.conclusion !== graphVerdict.conclusion) {
-        throw new WindowChanged('github-api-run-window-changed');
-      }
-      expected.delete(run.id);
+      nodes.push(...followSuites.nodes);
+      hasNextPage = followSuites.pageInfo.hasNextPage;
+      cursor = followSuites.pageInfo.endCursor;
     }
-    if (expected.size !== 0) throw new WindowChanged('github-api-run-window-changed');
+    if (nodes.length !== total) throw new Error('github-graphql-suites-incomplete');
+    compareSuites(sha, nodes, workflow, groupedWindow);
   }
 }
 
@@ -622,8 +663,11 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
       decision = decidePosition(group, candidate);
     }
   }
-  if (!decision && bound === MAX_POSITIONS - 1 && chain.length > MAX_POSITIONS) {
+  if (!decision && bound === MAX_POSITIONS - 1 && wanted > bound) {
     throw new Error('deploy-window-exhausted');
+  }
+  if (decision?.reason === 'newer-or-equal-main-run-is-red') {
+    return { runs, coveredPositions: groupedWindow.size };
   }
   const windowShas = [...groupedWindow.keys()];
   const pages = [];
@@ -634,7 +678,7 @@ async function readWindow(get, post, workflow, chain, sha, baselineSha) {
     await Promise.all(
       pages.slice(offset, offset + GRAPHQL_CONCURRENCY).map(async page => {
         const data = await post(closingQuery(page), {});
-        comparePage(data, page, chain[0], workflow, groupedWindow);
+        await comparePage(post, data, page, chain[0], workflow, groupedWindow);
       })
     );
   }
@@ -768,6 +812,9 @@ export async function collectEvidence({
         },
       };
     } catch (caught) {
+      if (caught instanceof Error) {
+        caught.counts = { ...counts, restarts: attempt - 1 };
+      }
       if (attempt >= MAX_WINDOWS || !(caught instanceof WindowChanged)) throw caught;
     }
   }

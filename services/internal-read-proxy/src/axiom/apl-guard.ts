@@ -201,13 +201,14 @@ function derivedItem(item: readonly AplToken[], isAggregate: boolean): DerivedCo
   }
   if (item.some(token => token.escaped)) return { names: [UNNAMED_COLUMN], expression: item };
   if (fieldPath(item) !== null) return null;
-  // `max(field)` is output as `max_field`, which still names its source.
+  // `max(field)` is output as `max_field`, which still names its source. Zero-argument calls
+  // such as `pack_all()` read every column, so they cannot use this shortcut.
+  const argumentPath =
+    isAggregate && item[1]?.text === '(' && item.at(-1)?.text === ')'
+      ? fieldPath(item.slice(2, -1))
+      : null;
   const isNamedAggregate =
-    isAggregate &&
-    item[0]?.kind === 'name' &&
-    item[1]?.text === '(' &&
-    item.at(-1)?.text === ')' &&
-    fieldPath(item.slice(2, -1)) !== null;
+    item[0]?.kind === 'name' && argumentPath !== null && argumentPath.length > 0;
   return isNamedAggregate ? null : { names: [UNNAMED_COLUMN], expression: item };
 }
 

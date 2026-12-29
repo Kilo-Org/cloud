@@ -102,6 +102,18 @@ function readableNames(name: string): string[] | null {
   return names;
 }
 
+/**
+ * Whether the bracket at `open` is a runtime field lookup. A producer can set `dynamic: false`
+ * on tokens whose brackets are only indexing (such as SQL subscripts), opting out of the
+ * multi-token fallback.
+ */
+function isDynamicSubscript(expression: readonly ExpressionToken[], open: number): boolean {
+  const first = expression[open + 1];
+  return (
+    first?.dynamic === true || (first?.dynamic !== false && expression[open + 2]?.text !== ']')
+  );
+}
+
 /** The path `a.b`, `a['b']` or `a[0].b` that starts at `start`, and the index of its last token. */
 function readPath(
   expression: readonly ExpressionToken[],
@@ -113,9 +125,7 @@ function readPath(
     const at = expression[last + 1]?.text === ']' ? last + 2 : last + 1;
     const next = expression[at + 1];
     const isMember = expression[at]?.text === '.' && next?.kind === 'name';
-    const isDynamic =
-      expression[at]?.text === '[' &&
-      (expression[at + 1]?.dynamic === true || expression[at + 2]?.text !== ']');
+    const isDynamic = expression[at]?.text === '[' && isDynamicSubscript(expression, at);
     const isIndex = expression[at]?.text === '[' && expression[at + 2]?.text === ']';
     if (isDynamic || (!isMember && !isIndex)) return { parts, last };
     if (next?.kind === 'name') parts.push(next.text);
@@ -147,7 +157,7 @@ function readNames(expression: readonly ExpressionToken[]): ReadonlySet<string> 
         text === '[' &&
         call !== 'counting' &&
         (previous?.kind === 'name' || previous?.text === ']' || previous?.text === ')') &&
-        (expression[i + 1]?.dynamic === true || expression[i + 2]?.text !== ']')
+        isDynamicSubscript(expression, i)
       ) {
         return null;
       }

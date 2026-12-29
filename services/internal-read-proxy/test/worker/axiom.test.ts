@@ -341,6 +341,7 @@ describe('Axiom APL query route', () => {
     "extend b = password | project ['\\u0062']",
     "extend b = password | summarize max(['\\u0062'])",
     'project pack_all()',
+    'summarize pack_all()',
     'project request[k]',
   ])('refuses %s, whose sensitive output has no explicit alias', async stages => {
     const fetchImpl = vi.fn<typeof fetch>();

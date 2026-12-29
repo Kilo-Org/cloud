@@ -21,6 +21,7 @@ describe('AnimatedLogo', () => {
     const html = renderToStaticMarkup(<AnimatedLogo />);
 
     expect(html).toContain('src="/kilo-anim.mp4"');
+    expect(html).toContain('poster="/kilo-v1.svg"');
     expect(html).toContain('preload="none"');
     expect(html).not.toContain('preload="auto"');
   });

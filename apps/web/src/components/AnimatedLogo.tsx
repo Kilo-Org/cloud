@@ -38,6 +38,7 @@ export function AnimatedLogo() {
       <video
         ref={videoRef}
         src="/kilo-anim.mp4"
+        poster="/kilo-v1.svg"
         width={48}
         height={48}
         className="mr-2"

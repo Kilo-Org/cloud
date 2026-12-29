@@ -15,7 +15,7 @@ import { click, clickButton, mount } from './linkedom-test-utils';
 Object.assign(globalThis, { React });
 
 let mockEnvironment: EnvironmentResponse;
-let mockProfiles: Array<{ id: string; isDefault?: boolean }>;
+let mockProfiles: Array<{ id: string; name: string; isDefault?: boolean }>;
 let mockBindings: Array<{ platform: string; repoFullName: string; profileId: string }>;
 let mockBaseProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
 let mockTopProfile: { id: string; name: string; vars: Array<{ key: string; value?: string }> };
@@ -73,8 +73,13 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
     isError: false,
     refetch: async () => undefined,
   }),
-  useProfile: (profileId: string) => ({
-    data: profileId === 'base' ? mockBaseProfile : profileId === 'top' ? mockTopProfile : undefined,
+  useProfileVars: (profileId: string) => ({
+    data:
+      profileId === 'base'
+        ? mockBaseProfile.vars
+        : profileId === 'top'
+          ? mockTopProfile.vars
+          : undefined,
     isPending: false,
     isError: false,
     refetch: async () => undefined,
@@ -399,7 +404,10 @@ const topProfile = {
 beforeEach(() => {
   jest.clearAllMocks();
   mockEnvironment = environmentDetail;
-  mockProfiles = [{ id: 'top', isDefault: true }];
+  mockProfiles = [
+    { id: 'base', name: baseProfile.name, isDefault: false },
+    { id: 'top', name: topProfile.name, isDefault: true },
+  ];
   mockBindings = [{ platform: 'github', repoFullName: 'Kilo-Org/kilocode', profileId: 'base' }];
   mockBaseProfile = baseProfile;
   mockTopProfile = topProfile;
@@ -580,7 +588,10 @@ describe('environment editor parsing and profile impact work', () => {
     const mounted = mount(React.createElement(Probe, { tick: 0 }));
     try {
       const first = snapshots[snapshots.length - 1];
-      expect(first).toEqual([baseProfile, topProfile]);
+      expect(first).toEqual([
+        { id: 'base', name: 'Repo profile', vars: [{ key: 'NEW_VAR' }] },
+        { id: 'top', name: 'Personal profile', vars: [{ key: 'NET_TOKEN' }] },
+      ]);
 
       mounted.rerender(React.createElement(Probe, { tick: 1 }));
       expect(snapshots[snapshots.length - 1]).toBe(first);
@@ -590,10 +601,17 @@ describe('environment editor parsing and profile impact work', () => {
         name: 'Updated profile',
         vars: [{ key: 'NET_TOKEN', value: 'updated' }],
       };
+      mockProfiles = [
+        { id: 'base', name: baseProfile.name, isDefault: false },
+        { id: 'top', name: mockTopProfile.name, isDefault: true },
+      ];
       mounted.rerender(React.createElement(Probe, { tick: 2 }));
       const afterTopChange = snapshots[snapshots.length - 1];
       expect(afterTopChange).not.toBe(first);
-      expect(afterTopChange).toEqual([baseProfile, mockTopProfile]);
+      expect(afterTopChange).toEqual([
+        { id: 'base', name: 'Repo profile', vars: [{ key: 'NEW_VAR' }] },
+        { id: 'top', name: 'Updated profile', vars: [{ key: 'NET_TOKEN' }] },
+      ]);
 
       mockBaseProfile = {
         ...baseProfile,
@@ -602,7 +620,10 @@ describe('environment editor parsing and profile impact work', () => {
       mounted.rerender(React.createElement(Probe, { tick: 3 }));
       const afterBaseChange = snapshots[snapshots.length - 1];
       expect(afterBaseChange).not.toBe(afterTopChange);
-      expect(afterBaseChange).toEqual([mockBaseProfile, mockTopProfile]);
+      expect(afterBaseChange).toEqual([
+        { id: 'base', name: 'Repo profile', vars: [{ key: 'ANOTHER_VAR' }] },
+        { id: 'top', name: 'Updated profile', vars: [{ key: 'NET_TOKEN' }] },
+      ]);
     } finally {
       mounted.cleanup();
     }

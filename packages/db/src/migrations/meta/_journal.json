@@ -4327,6 +4327,13 @@
       "when": 1798470464954,
       "tag": "0617_credit_transactions_ledger_and_paid_summary_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 618,
+      "version": "7",
+      "when": 1798471464954,
+      "tag": "0618_organization_service_accounts_active_name_user_index",
+      "breakpoints": true
     }
   ]
 }

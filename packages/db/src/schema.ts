@@ -5575,6 +5575,14 @@ export const organization_service_accounts = pgTable(
     index('IDX_organization_service_accounts_org_active')
       .on(table.organization_id)
       .where(sql`${table.deleted_at} IS NULL`),
+    // Serves the org-picker service-account ranking query
+    // (`row_number() OVER (PARTITION BY organization_id ORDER BY name, kilo_user_id)`)
+    // for active, non-deleted service accounts. Built concurrently because the
+    // table is indexed in-place during rollouts.
+    index('IDX_organization_service_accounts_org_active_name_user')
+      .on(table.organization_id, table.name, table.kilo_user_id)
+      .where(sql`${table.status} = 'active' AND ${table.deleted_at} IS NULL`)
+      .concurrently(),
     check(
       'CHK_organization_service_accounts_status',
       sql`${table.status} IN ('active', 'suspended')`

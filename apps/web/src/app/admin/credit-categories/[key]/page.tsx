@@ -1,3 +1,5 @@
+import * as Sentry from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { CreditCategoryUsersTable } from '../CreditCategoryUsers';
 import { CreditCategoryStats } from './CreditCategoryStats';
 import { getPromoCreditCategory } from '@kilocode/web-shared/lib/promoCreditCategories';
@@ -15,8 +17,10 @@ import {
 } from '@/components/ui/breadcrumb';
 import { requireAdminPage, AdminStepUpGate } from '@/lib/admin/require-admin-page';
 import {
+  getCachedCreditCategoryStats,
   PAID_CREDIT_CATEGORY_KEY,
   PAID_CREDIT_CATEGORY_METADATA,
+  toGuiCreditCategoryStatistics,
 } from '@/lib/admin/credit-category-stats';
 
 interface CreditCategoryDetailPageProps {
@@ -36,7 +40,32 @@ export default async function CreditCategoryDetailPage({ params }: CreditCategor
   const categoryKey = decodeURIComponent(key);
 
   const isPaidCreditCategory = categoryKey === PAID_CREDIT_CATEGORY_KEY;
-  const category = isPaidCreditCategory ? undefined : await getPromoCreditCategory(categoryKey);
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+
+  const loadStats = async () => {
+    try {
+      return await getCachedCreditCategoryStats(categoryKey);
+    } catch (error) {
+      // Prefetch failures are non-fatal: the client query still fetches and retries.
+      Sentry.captureException(error);
+      return null;
+    }
+  };
+
+  const [category, statsRows] = await Promise.all([
+    isPaidCreditCategory ? Promise.resolve(undefined) : getPromoCreditCategory(categoryKey),
+    loadStats(),
+  ]);
+
+  if (statsRows !== null) {
+    const stats =
+      statsRows.length === 1
+        ? toGuiCreditCategoryStatistics(statsRows[0], isPaidCreditCategory ? undefined : category)
+        : null;
+    queryClient.setQueryData(['credit-category-stats', categoryKey], stats);
+  }
 
   const breadcrumbs = (
     <>
@@ -51,33 +80,35 @@ export default async function CreditCategoryDetailPage({ params }: CreditCategor
   );
 
   return (
-    <AdminPage breadcrumbs={breadcrumbs}>
-      <div className="space-y-6">
-        {/* Credit Category Summary */}
-        <div className="space-y-4">
-          {isPaidCreditCategory ? (
-            <div>
-              <h2 className="text-xl font-semibold">
-                {PAID_CREDIT_CATEGORY_METADATA.adminUI_label}
-              </h2>
-              <p className="text-muted-foreground mt-2 text-sm">
-                {PAID_CREDIT_CATEGORY_METADATA.description}
-              </p>
-            </div>
-          ) : (
-            category && (
-              <div className="prose prose-sm prose-invert max-w-none">
-                <ReactMarkdown>
-                  {formatCategoryAsMarkdown(toGuiCreditCategory(category))}
-                </ReactMarkdown>
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <AdminPage breadcrumbs={breadcrumbs}>
+        <div className="space-y-6">
+          {/* Credit Category Summary */}
+          <div className="space-y-4">
+            {isPaidCreditCategory ? (
+              <div>
+                <h2 className="text-xl font-semibold">
+                  {PAID_CREDIT_CATEGORY_METADATA.adminUI_label}
+                </h2>
+                <p className="text-muted-foreground mt-2 text-sm">
+                  {PAID_CREDIT_CATEGORY_METADATA.description}
+                </p>
               </div>
-            )
-          )}
-        </div>
-        <CreditCategoryStats creditCategoryKey={categoryKey} />
+            ) : (
+              category && (
+                <div className="prose prose-sm prose-invert max-w-none">
+                  <ReactMarkdown>
+                    {formatCategoryAsMarkdown(toGuiCreditCategory(category))}
+                  </ReactMarkdown>
+                </div>
+              )
+            )}
+          </div>
+          <CreditCategoryStats creditCategoryKey={categoryKey} />
 
-        <CreditCategoryUsersTable creditCategoryKey={categoryKey} />
-      </div>
-    </AdminPage>
+          <CreditCategoryUsersTable creditCategoryKey={categoryKey} />
+        </div>
+      </AdminPage>
+    </HydrationBoundary>
   );
 }

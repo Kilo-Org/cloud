@@ -206,7 +206,8 @@ export function useAdminOrganizationHierarchy(organizationId: string, enabled: b
 export function useSearchAdminOrganizations(
   search: string,
   limit = 10,
-  childOfOrganizationId?: string
+  childOfOrganizationId?: string,
+  enabled = true
 ) {
   const trpc = useTRPC();
   return useQuery(
@@ -216,7 +217,7 @@ export function useSearchAdminOrganizations(
         limit,
         childOfOrganizationId,
       },
-      { enabled: search.trim().length > 0 }
+      { enabled: enabled && search.trim().length > 0 }
     )
   );
 }

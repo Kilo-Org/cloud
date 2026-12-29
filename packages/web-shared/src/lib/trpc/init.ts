@@ -504,6 +504,9 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     tokenSource,
     cloudAgentAuthority,
+    cloudAgentRuntimeProxied,
+    credential: authCredential,
+    botId,
     internalApiUse,
     webSessionId,
     webSessionPepper,
@@ -561,6 +564,35 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
   if (refusal !== null || !user) throw refusal;
   if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
+  const credential = deriveContextCredential({
+    authViaToken,
+    tokenSource,
+    internalApiUse,
+    cloudAgentAuthority,
+    browserSessionFamily,
+  });
+  // Interactive credentials lacking a web session id (legacy Kilo API tokens
+  // and legacy NextAuth sessions) still answer to the target organization's
+  // live SSO policy. Browser sessions carry their verified provenance; legacy
+  // human bearers fail closed with no proof. Verified non-interactive
+  // credentials and UTS bearers keep their grant-based admission.
+  const browserSsoFields =
+    userBearerFamily === 'uts'
+      ? {}
+      : isBrowserSessionCredential(credential)
+        ? browserSsoContextFromProvenance({
+            ssoSourceOrganizationId,
+            browserSessionSsoOrganization,
+          })
+        : !user.is_bot &&
+            botId === undefined &&
+            cloudAgentAuthority === undefined &&
+            cloudAgentRuntimeProxied !== true &&
+            internalApiUse !== true &&
+            credential !== 'service_assertion' &&
+            authCredential !== 'service_assertion'
+          ? { browserSso: {} }
+          : {};
   const signedOrganizationId =
     authSignedOrganizationId ??
     (opts?.uts !== undefined && 'scope' in opts.uts && opts.uts.organizationId !== undefined
@@ -571,13 +603,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     deviceSessionId,
     cloudAgentAuthority,
     authViaToken,
-    credential: deriveContextCredential({
-      authViaToken,
-      tokenSource,
-      internalApiUse,
-      cloudAgentAuthority,
-      browserSessionFamily,
-    }),
+    credential,
     internalApiUse,
     tokenSource: tokenSource ?? null,
     webSessionId,
@@ -595,12 +621,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
     ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
-    ...(webSessionId !== undefined &&
-      userBearerFamily !== 'uts' &&
-      browserSsoContextFromProvenance({
-        ssoSourceOrganizationId,
-        browserSessionSsoOrganization,
-      })),
+    ...browserSsoFields,
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),

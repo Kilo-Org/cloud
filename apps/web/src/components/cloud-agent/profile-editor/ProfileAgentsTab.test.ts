@@ -6,9 +6,10 @@ import type * as ProfileAgentsTabModule from './ProfileAgentsTab';
 import type { ProfileAgent } from '@/hooks/useCloudAgentProfiles';
 
 const mockMutations = {};
+const mockUseProfileMutations = jest.fn(() => mockMutations);
 
 jest.mock('@/hooks/useCloudAgentProfiles', () => ({
-  useProfileMutations: () => mockMutations,
+  useProfileMutations: () => mockUseProfileMutations(),
 }));
 
 const { ProfileAgentsTab } = require('./ProfileAgentsTab') as typeof ProfileAgentsTabModule;
@@ -39,7 +40,19 @@ function renderTab(agents: ProfileAgent[]): string {
 }
 
 describe('ProfileAgentsTab slug chip', () => {
+  it('allocates the mutation bundle once per tab regardless of agent count', () => {
+    mockUseProfileMutations.mockClear();
+    renderTab([
+      agent('a', 'One', 'one'),
+      agent('b', 'Two', 'two'),
+      agent('c', 'Three', 'three'),
+      agent('d', 'Four', 'four'),
+    ]);
+    expect(mockUseProfileMutations).toHaveBeenCalledTimes(1);
+  });
+
   it('leaves out the slug of an agent whose name it only repeats', () => {
+    mockUseProfileMutations.mockClear();
     const html = renderTab([
       agent('a', 'Reviewer', 'reviewer'),
       agent('b', 'Code Reviewer', 'code-reviewer'),

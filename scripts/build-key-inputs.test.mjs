@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -237,6 +237,29 @@ test('an unresolvable package widens the closure to the whole lockfile', () => {
     console.error = original;
   }
   assert.match(errors.at(-1), /^Cannot hash the packages\/harness-sdk package closure/);
+});
+
+test('the Cloudflare Workers types catalog pin matches its patch and lockfile', () => {
+  const workspace = load(readFileSync(new URL('../pnpm-workspace.yaml', import.meta.url), 'utf8'));
+  const lock = load(readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8'));
+  const version = workspace.catalog['@cloudflare/workers-types'];
+  assert.equal(typeof version, 'string');
+
+  const patchPath = workspace.patchedDependencies?.[`@cloudflare/workers-types@${version}`];
+  assert.ok(patchPath, `expected a patch for @cloudflare/workers-types@${version}`);
+  assert.ok(existsSync(new URL(`../${patchPath}`, import.meta.url)));
+
+  const patch = readFileSync(new URL(`../${patchPath}`, import.meta.url), 'utf8');
+  assert.match(patch, /^-  Buffer: any;\n^-  process: any;/m);
+  assert.match(patch, /^-declare var Buffer: any;\n^-declare var process: any;/m);
+
+  assert.equal(lock.catalogs.default['@cloudflare/workers-types'].specifier, version);
+  assert.equal(lock.catalogs.default['@cloudflare/workers-types'].version, version);
+  assert.match(
+    lock.patchedDependencies?.[`@cloudflare/workers-types@${version}`] ?? '',
+    /^[0-9a-f]{64}$/
+  );
+  assert.ok(lock.packages[`@cloudflare/workers-types@${version}`]);
 });
 
 test('the repository lockfile keys on its closures, and keeps them when an unrelated importer appears', () => {

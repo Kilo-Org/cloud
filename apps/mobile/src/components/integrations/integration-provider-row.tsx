@@ -224,7 +224,14 @@ export function IntegrationProviderRow({
     !row.webManaged &&
     row.canDisconnectNatively &&
     canDisconnect;
+  // An installed Bitbucket row opens the app's own connection details from its
+  // body, whether or not the viewer also gets a trailing Disconnect or Retry.
+  // Read-only viewers have no trailing cell, so the whole row is the press.
+  const opensBitbucketDetails = row.provider === 'bitbucket' && row.installed && !row.actionPending;
   const manageRowName = [t('common.manageOnWeb'), label, subtitle]
+    .filter(Boolean)
+    .join(t('common.sentenceJoiner'));
+  const bitbucketDetailsName = [t('integrations.bitbucketDetails.openDetails'), label, subtitle]
     .filter(Boolean)
     .join(t('common.sentenceJoiner'));
   // A row the viewer's role leaves without a control still carries a press: it
@@ -232,19 +239,26 @@ export function IntegrationProviderRow({
   // roles that can change them. That press leaves the app for the browser, as
   // Connect already does, so the hub reads as a list of destinations rather than
   // a list of labels. Its name repeats the subtitle, because the row's own name
-  // replaces its visible text. Bitbucket's page is the app's own connect sheet,
-  // so its name claims no browser trip.
+  // replaces its visible text. Bitbucket's destinations are the app's own
+  // screens, so their names claim no browser trip.
   const opensProviderPage = action === undefined;
-  const blockedRowName = (
-    row.provider === 'bitbucket' ? [label, subtitle] : [t('common.openInBrowser'), label, subtitle]
-  ).join(t('common.sentenceJoiner'));
+  let blockedRowName = bitbucketDetailsName;
+  if (!opensBitbucketDetails) {
+    blockedRowName =
+      row.provider === 'bitbucket'
+        ? [label, subtitle].join(t('common.sentenceJoiner'))
+        : [t('common.openInBrowser'), label, subtitle].join(t('common.sentenceJoiner'));
+  }
+  const hasRowBodyPress = managesGitHubInShell || opensBitbucketDetails;
+  const contentPress = managesGitHubInShell || (opensBitbucketDetails && action !== undefined);
+  const contentRowName = opensBitbucketDetails ? bitbucketDetailsName : manageRowName;
   return (
     <ConfigureRow
       icon={PROVIDER_ICONS[row.provider]}
       title={label}
       subtitle={subtitle}
       subtitleNumberOfLines={1}
-      titleBadge={managesGitHubInShell ? <RowChevron /> : undefined}
+      titleBadge={contentPress ? <RowChevron /> : undefined}
       trailing={action === undefined ? undefined : renderRowTrailing(action)}
       // The cell must reach the platform target in a stacked row, so a stacked
       // frame must host it there: an outline cell reaches it through its
@@ -253,9 +267,9 @@ export function IntegrationProviderRow({
       trailingIsTarget={
         action?.kind === 'action' || (action?.kind === 'node' && action.target === true)
       }
-      pressTarget={managesGitHubInShell ? 'content' : undefined}
-      contentAccessibilityLabel={managesGitHubInShell ? manageRowName : undefined}
-      onPress={opensProviderPage || managesGitHubInShell ? onOpenOnWeb : undefined}
+      pressTarget={contentPress ? 'content' : undefined}
+      contentAccessibilityLabel={contentPress ? contentRowName : undefined}
+      onPress={opensProviderPage || hasRowBodyPress ? onOpenOnWeb : undefined}
       accessibilityLabel={opensProviderPage ? blockedRowName : undefined}
     />
   );

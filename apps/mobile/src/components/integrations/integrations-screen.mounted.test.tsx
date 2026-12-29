@@ -506,11 +506,13 @@ describe('IntegrationsScreen', () => {
     for (const title of ['GitHub', 'Slack', 'GitLab', 'Bitbucket']) {
       const row = rowTitled(root, title);
       expect(actionOf(row)).toBeNull();
-      // Bitbucket's press opens the app's own connect sheet, so its name claims
-      // no browser trip; the other rows open the provider's web page.
+      // Bitbucket's press opens the app's own connection details, so its name
+      // claims no browser trip; the other rows open the provider's web page.
       const expectedName =
         title === 'Bitbucket'
-          ? `Bitbucket. ${row.props.subtitle}`
+          ? [i18n.t('integrations.bitbucketDetails.openDetails'), title, row.props.subtitle].join(
+              i18n.t('common.sentenceJoiner')
+            )
           : `Open in browser. ${title}. ${row.props.subtitle}`;
       expect(row.props.accessibilityLabel).toBe(expectedName);
     }
@@ -525,11 +527,11 @@ describe('IntegrationsScreen', () => {
       expect.objectContaining({ page: 'integration', platform: 'gitlab', organizationId: 'org-1' })
     );
 
-    // A blocked Bitbucket row's press opens the app's own connect sheet, which
-    // states the connection's state and the roles that may change it.
+    // A blocked installed Bitbucket row's full-row press opens the app's own
+    // connection details screen.
     press(rowTitled(root, 'Bitbucket'));
     expect(calls.push).toHaveBeenCalledWith({
-      pathname: '/(app)/bitbucket-connect',
+      pathname: '/(app)/bitbucket-integration',
       params: { scope: 'org-1' },
     });
   });
@@ -545,8 +547,18 @@ describe('IntegrationsScreen', () => {
 
     expect(findOne(root, 'RowMock').every(row => actionOf(row) != null)).toBe(true);
     // A row that offers its control does not also open the page on press: one
-    // row, one action.
-    expect(findOne(root, 'RowMock').every(row => row.props.onPress == null)).toBe(true);
+    // row, one action. An installed Bitbucket row is the exception: its body
+    // opens the app's details screen while the trailing cell disconnects.
+    expect(rowTitled(root, 'Slack').props.onPress).toBeUndefined();
+    const bitbucket = rowTitled(root, 'Bitbucket');
+    expect(bitbucket.props.pressTarget).toBe('content');
+    expect(bitbucket.props.onPress).toBeTypeOf('function');
+    expect(bitbucket.findAllByType('RowChevron')).toHaveLength(1);
+    press(bitbucket);
+    expect(calls.push).toHaveBeenCalledWith({
+      pathname: '/(app)/bitbucket-integration',
+      params: { scope: 'org-1' },
+    });
     expect(sharedNotes(root)).toEqual([]);
   });
 

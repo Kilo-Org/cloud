@@ -322,7 +322,7 @@ describe('IntegrationProviderRow action cell', () => {
     }
   );
 
-  it('keeps non-managed installed rows without a row-body press or chevron', () => {
+  it('keeps web-managed and pending installed rows without a row-body press or chevron', () => {
     const managedOnWeb = renderRow({
       row: integrationRow({
         installed: true,
@@ -334,24 +334,6 @@ describe('IntegrationProviderRow action cell', () => {
     expect(sharedRow(managedOnWeb).props.pressTarget).toBeUndefined();
     expect(sharedRow(managedOnWeb).props.onPress).toBeUndefined();
     expect(managedOnWeb.findAllByType('RowChevron')).toHaveLength(0);
-    act(() => {
-      renderer?.unmount();
-    });
-
-    const nonGitHub = renderRow({
-      row: integrationRow({
-        provider: 'bitbucket',
-        installed: true,
-        accountLabel: 'workspace',
-        disconnectIntegrationId: 'bitbucket-1',
-        canDisconnectNatively: true,
-      }),
-      scope: 'organization',
-      role: 'owner',
-    });
-    expect(sharedRow(nonGitHub).props.pressTarget).toBeUndefined();
-    expect(sharedRow(nonGitHub).props.onPress).toBeUndefined();
-    expect(nonGitHub.findAllByType('RowChevron')).toHaveLength(0);
     act(() => {
       renderer?.unmount();
     });
@@ -388,6 +370,74 @@ describe('IntegrationProviderRow action cell', () => {
     );
     expect(blocked.findAllByType('RowChevron')).toHaveLength(0);
     press(sharedRow(blocked));
+    expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+    expect(calls.disconnect).not.toHaveBeenCalled();
+  });
+
+  it('opens installed Bitbucket details from the row body while keeping the trailing control', () => {
+    const root = renderRow({
+      row: integrationRow({
+        provider: 'bitbucket',
+        installed: true,
+        accountLabel: 'workspace',
+        disconnectIntegrationId: 'bitbucket-1',
+        canDisconnectNatively: true,
+      }),
+      scope: 'organization',
+      role: 'owner',
+    });
+
+    const row = sharedRow(root);
+    expect(row.props.pressTarget).toBe('content');
+    expect(row.props.onPress).toBeTypeOf('function');
+    expect(row.props.contentAccessibilityLabel).toBe(
+      [
+        i18n.t('integrations.bitbucketDetails.openDetails'),
+        'Bitbucket',
+        'Connected to workspace',
+      ].join(i18n.t('common.sentenceJoiner'))
+    );
+    expect(root.findAllByType('RowChevron')).toHaveLength(1);
+    const disconnect = root.findAll(node => Object.is(node.type, 'Button'))[0];
+    expect(disconnect?.props.accessibilityLabel).toBe('Bitbucket, Disconnect');
+
+    press(row);
+    expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+    expect(calls.disconnect).not.toHaveBeenCalled();
+    const control = root.findAll(node => Object.is(node.type, 'Button'))[0];
+    if (!control) {
+      throw new Error('the installed Bitbucket row rendered no trailing control');
+    }
+    press(control);
+    expect(calls.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('opens installed read-only Bitbucket details from the full row without a trailing cell', () => {
+    const root = renderRow({
+      row: integrationRow({
+        provider: 'bitbucket',
+        installed: true,
+        accountLabel: 'workspace',
+        disconnectIntegrationId: 'bitbucket-1',
+        canDisconnectNatively: true,
+      }),
+      scope: 'organization',
+      role: 'member',
+    });
+
+    const row = sharedRow(root);
+    expect(row.props.pressTarget).toBeUndefined();
+    expect(row.props.onPress).toBeTypeOf('function');
+    expect(row.props.accessibilityLabel).toBe(
+      [
+        i18n.t('integrations.bitbucketDetails.openDetails'),
+        'Bitbucket',
+        'Connected to workspace',
+      ].join(i18n.t('common.sentenceJoiner'))
+    );
+    expect(root.findAllByType('RowChevron')).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, 'Button'))).toHaveLength(0);
+    press(row);
     expect(calls.manageOnWeb).toHaveBeenCalledOnce();
     expect(calls.disconnect).not.toHaveBeenCalled();
   });

@@ -27,7 +27,7 @@ import {
   useIntegrationStatuses,
 } from '@/lib/hooks/use-integrations';
 import { useBitbucketIntegrationStatus } from '@/lib/hooks/use-bitbucket';
-import { bitbucketConnectHref } from '@/lib/bitbucket-connect-navigation';
+import { bitbucketConnectHref, bitbucketIntegrationHref } from '@/lib/bitbucket-connect-navigation';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
@@ -186,23 +186,27 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
 
   // A GitHub row whose installations the hub cannot name is the only row with a
   // web management link, and it opens the app-shell integration page through a
-  // one-time hand-off. A Bitbucket row has no web page here: its connect sheet
-  // is the app's own surface for that provider, and it states the connection's
-  // state and the roles that may change it for a viewer without them.
-  const manageRowOnWeb = (provider: IntegrationProvider) => {
-    if (provider === 'bitbucket') {
+  // one-time hand-off. A Bitbucket row opens the app's own surfaces instead: an
+  // installed connection opens its details screen, while an uninstalled one
+  // opens the connect sheet.
+  const manageRowOnWeb = (row: IntegrationRow) => {
+    if (row.provider === 'bitbucket') {
       if (organizationId) {
-        pushOnce(bitbucketConnectHref(organizationId));
+        pushOnce(
+          row.installed && !row.actionPending
+            ? bitbucketIntegrationHref(organizationId)
+            : bitbucketConnectHref(organizationId)
+        );
       }
       return;
     }
     void openAppShellHandoff(
       {
         page: 'integration',
-        platform: provider,
+        platform: row.provider,
         ...(organizationId ? { organizationId } : {}),
       },
-      { label: t(providerLabelKey(provider)) }
+      { label: t(providerLabelKey(row.provider)) }
     );
   };
 
@@ -266,7 +270,7 @@ export function IntegrationsScreen({ organizationId, settingsTarget }: Integrati
                       requestDisconnect(row);
                     }}
                     onOpenOnWeb={() => {
-                      manageRowOnWeb(row.provider);
+                      manageRowOnWeb(row);
                     }}
                     onRetryConnection={() => void bitbucket.refetch()}
                     retryingConnection={bitbucket.isFetching}

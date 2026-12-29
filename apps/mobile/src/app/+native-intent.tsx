@@ -120,6 +120,13 @@ export function redirectSystemPath({
     if (githubManageFixture) {
       return `/(auth)/integrations-github-manage-fixture${githubManageFixture[1] ?? ''}`;
     }
+    // Dev-only Bitbucket connection details states
+    // (`kiloapp:///dev/bitbucket-integration-fixture/<state>`).
+    const bitbucketIntegrationFixture =
+      /(?:^|\/)dev\/bitbucket-integration-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (bitbucketIntegrationFixture) {
+      return `/(auth)/bitbucket-integration-fixture?state=${bitbucketIntegrationFixture[1]}`;
+    }
     // Dev-only chat conversation in a fixed state (`dev/chat-fixture/<state>`).
     const chatFixture = /(?:^|\/)dev\/chat-fixture\/([a-z]+)\/?(?:[?#].*)?$/.exec(path);
     if (chatFixture) {

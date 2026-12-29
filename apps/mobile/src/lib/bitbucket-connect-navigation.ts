@@ -8,3 +8,12 @@ import { type Href } from 'expo-router';
 export function bitbucketConnectHref(scope: string): Href {
   return { pathname: '/(app)/bitbucket-connect', params: { scope } };
 }
+
+/**
+ * The Bitbucket connection details screen (`app/(app)/bitbucket-integration.tsx`),
+ * pushed from an installed row in the integrations hub for readers who may see
+ * the connection's workspace and repository cache.
+ */
+export function bitbucketIntegrationHref(scope: string): Href {
+  return { pathname: '/(app)/bitbucket-integration', params: { scope } };
+}

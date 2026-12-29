@@ -46,6 +46,9 @@ const ALWAYS_ISOLATED = new Set([
 // Every other measured heavy row is at most 51s at cap 4.
 export const UNPACKED_CAPPED = new Set(['cloudflare-uts#repo-script']);
 
+// Timing-sensitive in a packed merge group: a 10s hook timeout fired once while packed (evidence in the change that added this entry).
+export const UNPACKED_TIMING_SENSITIVE = new Set(['auto-routing-benchmark#vitest-3']);
+
 // Measured successful command-step durations (seconds) from the broad run.
 export const WEIGHTS = {};
 {
@@ -261,6 +264,7 @@ export function isPackable(member, ctx = {}) {
   if (ALWAYS_ISOLATED.has(member.name)) return false;
   if (member.name === 'cloudflare-session-ingest' && ctx.heartbeatResponsible) return false;
   if (UNPACKED_CAPPED.has(logicalId(member))) return false;
+  if (UNPACKED_TIMING_SENSITIVE.has(logicalId(member))) return false;
   const suites = SPECIAL_SUITES[member.name];
   if (suites) {
     if (!member.suite || !suites.includes(member.suite)) return false;

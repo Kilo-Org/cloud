@@ -203,6 +203,30 @@ test('repository-only STS and UTS selections never widen', () => {
   assert.deepEqual(ids(flat(matrix)), ids(rows));
 });
 
+test('the timing-sensitive benchmark shard stays unpacked and out of the receipts', () => {
+  const { matrix, expected } = packMatrix(broad(), {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  });
+  const row = matrix.find(r => logicalId(r) === 'auto-routing-benchmark#vitest-3');
+  assert.ok(row && !row.bin, 'vitest-3 keeps its own legacy job');
+  assert.ok(
+    !Object.values(expected).some(ids => ids.split(',').includes('auto-routing-benchmark#vitest-3')),
+    'no bin receipt expects vitest-3'
+  );
+  assert.equal(
+    matrix.filter(r => r.bin).length,
+    Object.keys(expected).length,
+    'every bin in the matrix has exactly one expected receipt'
+  );
+  // Its sibling shards still pack.
+  assert.ok(
+    flat(matrix.filter(r => r.bin)).some(m => logicalId(m) === 'auto-routing-benchmark#vitest-1'),
+    'other benchmark shards still pack'
+  );
+});
+
 test('isolated profiles retain their original runner and suite', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   const iso = matrix.filter(r => !r.bin);

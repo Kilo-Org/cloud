@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
+import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
 
 const MODEL = 'example/model';
 const LARGE_MODEL = 'example/large';
@@ -22,32 +23,68 @@ jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useSetModelContextLimitsMutation: () => ({ isPending: false, mutate: mockMutate }),
 }));
 
+const mockCatalog = {
+  data: [
+    { id: MODEL, name: 'Example', context_length: 32_000 },
+    { id: LARGE_MODEL, name: 'Large', context_length: 12_000_000 },
+    { id: SMALL_MODEL, name: 'Small', context_length: 512 },
+  ],
+};
+const mockModelSelectorListCalls: Array<{
+  organizationId?: string;
+  enabled?: boolean;
+  audience?: string;
+  cacheOptions?: { staleTime: number; gcTime: number };
+}> = [];
+
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({
-    data: {
-      data: [
-        { id: MODEL, name: 'Example', context_length: 32_000 },
-        { id: LARGE_MODEL, name: 'Large', context_length: 12_000_000 },
-        { id: SMALL_MODEL, name: 'Small', context_length: 512 },
-      ],
-    },
-    isLoading: false,
-  }),
+  useModelSelectorList: (
+    organizationId: string | undefined,
+    enabled = true,
+    audience = 'member',
+    cacheOptions?: { staleTime: number; gcTime: number }
+  ) => {
+    mockModelSelectorListCalls.push({ organizationId, enabled, audience, cacheOptions });
+    return {
+      data: mockCatalog,
+      isLoading: false,
+    };
+  },
+}));
+
+jest.mock('@/components/shared/model-option', () => ({
+  catalogModelToOption: jest.fn((model: { id: string; name: string }) => ({
+    id: model.id,
+    name: model.name,
+  })),
 }));
 
 jest.mock('@/components/shared/ModelCombobox', () => ({
   ModelCombobox: ({
     models,
     onValueChange,
+    onLoadModels,
     triggerAriaLabel,
   }: {
     models: ModelOption[];
     onValueChange: (id: string) => void;
+    onLoadModels?: () => void;
     triggerAriaLabel: string;
   }) =>
     React.createElement(
       'div',
       { role: 'group', 'aria-label': triggerAriaLabel },
+      onLoadModels
+        ? React.createElement(
+            'button',
+            {
+              type: 'button',
+              'aria-label': `${triggerAriaLabel} load`,
+              onClick: onLoadModels,
+            },
+            'Load models'
+          )
+        : null,
       models.map(({ id }) =>
         React.createElement(
           'button',
@@ -72,6 +109,7 @@ describe('ModelContextLimitsSection', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockModelSelectorListCalls.length = 0;
     const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
     document.oninput = null;
     const globals = {
@@ -140,6 +178,62 @@ describe('ModelContextLimitsSection', () => {
       button.dispatchEvent(new Event('click', { bubbles: true }));
     });
   }
+
+  it('defers the model catalog until the add-model picker signals load intent', async () => {
+    await render();
+
+    expect(mockModelSelectorListCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      enabled: false,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+
+    click('[aria-label="Add a model context limit load"]');
+
+    expect(mockModelSelectorListCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      enabled: true,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+  });
+
+  it('enables the model catalog immediately when saved limits exist', async () => {
+    await render({ [MODEL]: 30_000 });
+
+    expect(mockModelSelectorListCalls.at(-1)).toEqual({
+      organizationId: undefined,
+      enabled: true,
+      audience: 'member',
+      cacheOptions: {
+        staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+        gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      },
+    });
+  });
+
+  it('maps the eligible catalog once when limits are edited', async () => {
+    const { catalogModelToOption } = jest.requireMock('@/components/shared/model-option') as {
+      catalogModelToOption: jest.Mock<(model: { id: string; name: string }) => ModelOption>;
+    };
+    const mapModel = jest.mocked(catalogModelToOption);
+    await render({ [MODEL]: 30_000 });
+    expect(mapModel).toHaveBeenCalledTimes(2);
+
+    edit('31999');
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+
+    click(`[aria-label="Remove context limit for ${MODEL}"]`);
+    expect(mockMutate).toHaveBeenCalledTimes(2);
+    expect(mapModel).toHaveBeenCalledTimes(2);
+  });
 
   it.each([
     [MODEL, 32_000],

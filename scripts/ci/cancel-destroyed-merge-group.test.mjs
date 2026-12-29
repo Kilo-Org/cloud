@@ -58,7 +58,10 @@ test('cancel-destroyed-merge-group workflow contract and ci-wiring registration'
   const job = workflow.jobs.cancel;
   assert.equal(job.if, undefined);
   assert.equal(job['timeout-minutes'], 5);
-  assert.match(job['runs-on'], /blacksmith-2vcpu-ubuntu-2404/);
+  assert.equal(
+    job['runs-on'],
+    "${{ (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (github.event_name != 'pull_request' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}"
+  );
   assert.equal(job.steps.length, 1);
   const step = job.steps[0];
   assert.equal(step.env.HEAD_SHA, '${{ github.event.merge_group.head_sha }}');

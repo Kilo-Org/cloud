@@ -1,6 +1,5 @@
 import React, { act } from 'react';
 import { createRequire } from 'node:module';
-import { renderToStaticMarkup } from 'react-dom/server';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import { CloudAgentSettingsButton } from './CloudAgentSettingsButton';
 
@@ -45,12 +44,48 @@ const mockReplaceState = jest.fn((state: unknown, _unused: string, url: string) 
   mockLocationHref = new URL(url, mockLocationHref).href;
 });
 const mockDialogProps: DialogProps[] = [];
+const mockDynamicLoadCount = { value: 0 };
 
 jest.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParams,
   usePathname: () => mockPathname,
   useRouter: () => ({ replace: mockReplace }),
 }));
+
+jest.mock('next/dynamic', () => {
+  const react = jest.requireActual<typeof React>('react');
+  type DynamicComponent = React.ComponentType<Record<string, unknown>>;
+  return {
+    __esModule: true,
+    default: (loader: () => Promise<unknown>, options?: { loading?: React.ComponentType }) =>
+      function MockDynamic(props: Record<string, unknown>) {
+        const [Component, setComponent] = react.useState<DynamicComponent | null>(null);
+        react.useEffect(() => {
+          let cancelled = false;
+          void Promise.resolve()
+            .then(() => loader())
+            .then(result => {
+              if (cancelled) return;
+              const resolved =
+                typeof result === 'function'
+                  ? (result as DynamicComponent)
+                  : (result as { default?: DynamicComponent }).default;
+              if (!resolved) return;
+              mockDynamicLoadCount.value += 1;
+              setComponent(() => resolved);
+            });
+          return () => {
+            cancelled = true;
+          };
+        }, []);
+        if (!Component) {
+          const Loading = options?.loading;
+          return Loading ? react.createElement(Loading) : null;
+        }
+        return react.createElement(Component, props);
+      },
+  };
+});
 
 jest.mock('lucide-react', () => ({ Settings: () => null }));
 
@@ -78,14 +113,6 @@ jest.mock('./CloudAgentSettingsDialog', () => ({
     return null;
   },
 }));
-
-function renderButton(organizationId?: string): DialogProps {
-  mockDialogProps.length = 0;
-  renderToStaticMarkup(React.createElement(CloudAgentSettingsButton, { organizationId }));
-  const props = mockDialogProps[0];
-  if (!props) throw new Error('CloudAgentSettingsDialog was not rendered');
-  return props;
-}
 
 function setSearchParams(search: string): void {
   mockSearchParams = new URLSearchParams(search);
@@ -122,14 +149,46 @@ function installWindowMock(): void {
 }
 
 describe('CloudAgentSettingsButton deep links', () => {
+  let root: Root;
+  let container: HTMLElement;
+
   beforeEach(() => {
     mockReplace.mockReset();
     mockReplaceState.mockClear();
     mockPathname = '/cloud';
     mockLocationHref = 'https://example.test/cloud';
     mockHistoryState = { navigation: 'state' };
+    mockDynamicLoadCount.value = 0;
+    mockDialogProps.length = 0;
     installWindowMock();
+    container = domDocument.createElement('div');
+    domDocument.body.appendChild(container);
+    act(() => {
+      root = createRoot(container);
+    });
   });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  async function settle(): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function renderButton(organizationId?: string): Promise<DialogProps | undefined> {
+    mockDialogProps.length = 0;
+    await act(async () => {
+      root.render(React.createElement(CloudAgentSettingsButton, { organizationId }));
+    });
+    await settle();
+    return mockDialogProps.at(-1);
+  }
 
   it.each([
     ['?settings', 'general'],
@@ -138,68 +197,70 @@ describe('CloudAgentSettingsButton deep links', () => {
     ['?settings=environments', 'environments'],
     ['?settings=sidebar', 'sidebar'],
     ['?settings=preferences', 'preferences'],
-  ] as const)('opens %s on the %s section', (search, section) => {
+  ] as const)('opens %s on the %s section', async (search, section) => {
     setSearchParams(search);
 
-    const props = renderButton();
+    const props = await renderButton();
 
-    expect(props.open).toBe(true);
-    expect(props.initialSection).toBe(section);
+    expect(props?.open).toBe(true);
+    expect(props?.initialSection).toBe(section);
+    expect(mockDynamicLoadCount.value).toBe(1);
   });
 
-  it('opens personal profiles for the personal profiles deep link', () => {
+  it('opens personal profiles for the personal profiles deep link', async () => {
     setSearchParams('?settings=profiles');
 
-    const props = renderButton();
+    const props = await renderButton();
 
-    expect(props.open).toBe(true);
-    expect(props.initialSection).toBe('profiles');
-    expect(props.organizationId).toBeUndefined();
+    expect(props?.open).toBe(true);
+    expect(props?.initialSection).toBe('profiles');
+    expect(props?.organizationId).toBeUndefined();
   });
 
-  it('opens profiles for a profiles deep link in organization scope', () => {
+  it('opens profiles for a profiles deep link in organization scope', async () => {
     setSearchParams('?settings=profiles');
 
-    const props = renderButton('org-1');
+    const props = await renderButton('org-1');
 
-    expect(props.open).toBe(true);
-    expect(props.initialSection).toBe('profiles');
-    expect(props.organizationId).toBe('org-1');
+    expect(props?.open).toBe(true);
+    expect(props?.initialSection).toBe('profiles');
+    expect(props?.organizationId).toBe('org-1');
   });
 
-  it('keeps opening organization compute from the compute deep link', () => {
+  it('keeps opening organization compute from the compute deep link', async () => {
     setSearchParams('?settings=compute');
 
-    const props = renderButton('org-1');
+    const props = await renderButton('org-1');
 
-    expect(props.open).toBe(true);
-    expect(props.initialSection).toBe('compute');
+    expect(props?.open).toBe(true);
+    expect(props?.initialSection).toBe('compute');
   });
 
-  it('opens compute in personal scope', () => {
+  it('opens compute in personal scope', async () => {
     setSearchParams('?settings=compute');
 
-    const props = renderButton();
+    const props = await renderButton();
 
-    expect(props.open).toBe(true);
-    expect(props.initialSection).toBe('compute');
+    expect(props?.open).toBe(true);
+    expect(props?.initialSection).toBe('compute');
   });
 
-  it('stays closed without a settings query', () => {
+  it('stays closed without a settings query and does not load the dialog', async () => {
     setSearchParams('');
 
-    const props = renderButton();
+    const props = await renderButton();
 
-    expect(props.open).toBe(false);
-    expect(props.initialSection).toBe('general');
+    expect(props).toBeUndefined();
+    expect(mockDynamicLoadCount.value).toBe(0);
+    expect(container.querySelector('button[aria-label="Cloud Agent settings"]')).not.toBeNull();
   });
 
-  it('writes the active section to the URL without router navigation', () => {
-    setSearchParams('?foo=bar');
-    setLocation('/cloud?foo=bar');
-    const props = renderButton();
+  it('writes the active section to the URL without router navigation', async () => {
+    setSearchParams('?settings=general');
+    setLocation('/cloud?foo=bar&settings=general');
+    const props = await renderButton();
 
-    props.onSectionChange?.('environments');
+    props?.onSectionChange?.('environments');
 
     expect(mockReplaceState).toHaveBeenCalledWith(
       { navigation: 'state' },
@@ -209,12 +270,12 @@ describe('CloudAgentSettingsButton deep links', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('preserves the hash when switching sections', () => {
-    setSearchParams('?foo=bar');
-    setLocation('/cloud?foo=bar#profiles');
-    const props = renderButton();
+  it('preserves the hash when switching sections', async () => {
+    setSearchParams('?settings=general');
+    setLocation('/cloud?foo=bar&settings=general#profiles');
+    const props = await renderButton();
 
-    props.onSectionChange?.('compute');
+    props?.onSectionChange?.('compute');
 
     expect(mockReplaceState).toHaveBeenCalledWith(
       { navigation: 'state' },
@@ -223,13 +284,13 @@ describe('CloudAgentSettingsButton deep links', () => {
     );
   });
 
-  it('accumulates rapid section switches from the current location', () => {
-    setSearchParams('');
-    setLocation('/cloud?foo=bar');
-    const props = renderButton();
+  it('accumulates rapid section switches from the current location', async () => {
+    setSearchParams('?settings=general');
+    setLocation('/cloud?foo=bar&settings=general');
+    const props = await renderButton();
 
-    props.onSectionChange?.('environments');
-    props.onSectionChange?.('profiles');
+    props?.onSectionChange?.('environments');
+    props?.onSectionChange?.('profiles');
 
     expect(mockReplaceState).toHaveBeenLastCalledWith(
       { navigation: 'state' },
@@ -239,23 +300,23 @@ describe('CloudAgentSettingsButton deep links', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('clears the settings query when the dialog closes without router navigation', () => {
+  it('clears the settings query when the dialog closes without router navigation', async () => {
     setSearchParams('?settings=general');
     setLocation('/cloud?settings=general');
-    const props = renderButton();
+    const props = await renderButton();
 
-    props.onOpenChange?.(false);
+    props?.onOpenChange?.(false);
 
     expect(mockReplaceState).toHaveBeenCalledWith({ navigation: 'state' }, '', '/cloud');
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('keeps other query params and hash when clearing settings on close', () => {
+  it('keeps other query params and hash when clearing settings on close', async () => {
     setSearchParams('?settings=environments&foo=bar');
     setLocation('/cloud?settings=environments&foo=bar#preferences');
-    const props = renderButton();
+    const props = await renderButton();
 
-    props.onOpenChange?.(false);
+    props?.onOpenChange?.(false);
 
     expect(mockReplaceState).toHaveBeenCalledWith(
       { navigation: 'state' },
@@ -265,13 +326,13 @@ describe('CloudAgentSettingsButton deep links', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('updates all query params across interleaved switches and close', () => {
-    setSearchParams('?foo=bar');
-    setLocation('/cloud?foo=bar');
-    const props = renderButton();
+  it('updates all query params across interleaved switches and close', async () => {
+    setSearchParams('?foo=bar&settings=general');
+    setLocation('/cloud?foo=bar&settings=general');
+    const props = await renderButton();
 
-    props.onSectionChange?.('environments');
-    props.onOpenChange?.(false);
+    props?.onSectionChange?.('environments');
+    props?.onOpenChange?.(false);
 
     expect(mockReplaceState).toHaveBeenLastCalledWith(
       { navigation: 'state' },
@@ -280,23 +341,31 @@ describe('CloudAgentSettingsButton deep links', () => {
     );
   });
 
-  it('does not write history when closing without settings in the URL', () => {
+  it('does not write history when closing without settings in the URL', async () => {
+    setSearchParams('?settings=general');
+    setLocation('/cloud?settings=general');
+    const props = await renderButton();
     setSearchParams('?foo=bar');
     setLocation('/cloud?foo=bar');
-    const props = renderButton();
 
-    props.onOpenChange?.(false);
+    props?.onOpenChange?.(false);
 
     expect(mockReplaceState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('writes settings=general when an open request arrives from a closed dialog', () => {
+  it('writes settings=general when the closed settings button is clicked', async () => {
     setSearchParams('?foo=bar');
     setLocation('/cloud?foo=bar#section');
-    const props = renderButton();
+    await renderButton();
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cloud Agent settings"]'
+    );
+    if (!button) throw new Error('Cloud Agent settings button was not rendered');
 
-    props.onOpenChange?.(true);
+    await act(async () => {
+      button.click();
+    });
 
     expect(mockReplaceState).toHaveBeenCalledWith(
       { navigation: 'state' },
@@ -306,12 +375,12 @@ describe('CloudAgentSettingsButton deep links', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  it('does not rewrite the URL when an open request arrives for an open dialog', () => {
+  it('does not rewrite the URL when an open request arrives for an open dialog', async () => {
     setSearchParams('?settings=environments');
     setLocation('/cloud?settings=environments');
-    const props = renderButton();
+    const props = await renderButton();
 
-    props.onOpenChange?.(true);
+    props?.onOpenChange?.(true);
 
     expect(mockReplaceState).not.toHaveBeenCalled();
     expect(mockReplace).not.toHaveBeenCalled();
@@ -328,6 +397,8 @@ describe('CloudAgentSettingsButton mounted navigation', () => {
     mockPathname = '/cloud';
     mockLocationHref = 'https://example.test/cloud';
     mockHistoryState = { navigation: 'state' };
+    mockDynamicLoadCount.value = 0;
+    mockDialogProps.length = 0;
     installWindowMock();
     container = domDocument.createElement('div');
     domDocument.body.appendChild(container);
@@ -341,38 +412,49 @@ describe('CloudAgentSettingsButton mounted navigation', () => {
     container.remove();
   });
 
-  function renderMounted(organizationId?: string): DialogProps {
-    act(() => {
-      root.render(React.createElement(CloudAgentSettingsButton, { organizationId }));
-    });
-    const props = mockDialogProps[mockDialogProps.length - 1];
-    if (!props) throw new Error('CloudAgentSettingsDialog was not rendered');
-    return props;
+  async function settle(): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
   }
 
-  it('follows URL query changes after mount', () => {
+  async function renderMounted(organizationId?: string): Promise<DialogProps | undefined> {
+    mockDialogProps.length = 0;
+    await act(async () => {
+      root.render(React.createElement(CloudAgentSettingsButton, { organizationId }));
+    });
+    await settle();
+    return mockDialogProps.at(-1);
+  }
+
+  it('follows URL query changes after mount', async () => {
     setSearchParams('?foo=bar');
-    expect(renderMounted().open).toBe(false);
+    expect(await renderMounted()).toBeUndefined();
 
     setSearchParams('?foo=bar&settings=environments');
-    const opened = renderMounted();
-    expect(opened.open).toBe(true);
-    expect(opened.initialSection).toBe('environments');
+    const opened = await renderMounted();
+    expect(opened?.open).toBe(true);
+    expect(opened?.initialSection).toBe('environments');
 
     setSearchParams('?foo=bar');
-    const closed = renderMounted();
-    expect(closed.open).toBe(false);
-    expect(closed.initialSection).toBe('general');
+    expect(await renderMounted()).toBeUndefined();
+    expect(mockDynamicLoadCount.value).toBe(1);
   });
 
-  it('writes settings=general when the settings button opens the dialog', () => {
+  it('writes settings=general when the settings button opens the dialog', async () => {
     setSearchParams('?foo=bar');
     setLocation('/cloud?foo=bar#section');
-    renderMounted();
-    const button = container.querySelector('button');
+    await renderMounted();
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Cloud Agent settings"]'
+    );
     if (!button) throw new Error('Cloud Agent settings button was not rendered');
 
-    act(() => button.click());
+    await act(async () => {
+      button.click();
+    });
 
     expect(mockReplaceState).toHaveBeenCalledWith(
       { navigation: 'state' },

@@ -1,11 +1,16 @@
 'use client';
 
 import { useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { Settings } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { CloudAgentSettingsDialog } from './CloudAgentSettingsDialog';
 import { useCloudAgentSettingsDeepLink } from './useCloudAgentSettingsDeepLink';
+
+const CloudAgentSettingsDialog = dynamic(
+  () => import('./CloudAgentSettingsDialog').then(module => module.CloudAgentSettingsDialog),
+  { ssr: false, loading: () => null }
+);
 
 /**
  * Topbar button that opens the Cloud Agent settings dialog.
@@ -62,14 +67,16 @@ export function CloudAgentSettingsButton({
         </TooltipTrigger>
         <TooltipContent side="bottom">Settings</TooltipContent>
       </Tooltip>
-      <CloudAgentSettingsDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={initialSection}
-        onSectionChange={setSection}
-        open={open}
-        onOpenChange={handleOpenChange}
-      />
+      {open && (
+        <CloudAgentSettingsDialog
+          organizationId={organizationId}
+          currentUserId={currentUserId}
+          initialSection={initialSection}
+          onSectionChange={setSection}
+          open={open}
+          onOpenChange={handleOpenChange}
+        />
+      )}
     </>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useMemo, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import {
   Layers,
   ChevronDown,
@@ -24,7 +25,11 @@ import {
 import type { ProfileOwnerType, ProfileSummaryWithOwner } from '@/hooks/useCloudAgentProfiles';
 import { useSessionProfileLayers } from '@/hooks/useSessionProfileLayers';
 import { useCloudAgentSettingsDeepLink } from '@/components/cloud-agent-next/settings/useCloudAgentSettingsDeepLink';
-import { ProfilesListDialog } from './ProfilesListDialog';
+
+const ProfilesListDialog = dynamic(
+  () => import('./ProfilesListDialog').then(module => module.ProfilesListDialog),
+  { ssr: false, loading: () => null }
+);
 
 type ProfilesSection = 'profiles' | 'personal-profiles';
 
@@ -213,26 +218,28 @@ export function ProfilePickerPopover({
         </PopoverContent>
       </Popover>
 
-      <ProfilesListDialog
-        organizationId={organizationId}
-        currentUserId={currentUserId}
-        initialSection={targetSection}
-        open={showManageProfiles}
-        onOpenChange={nextOpen => {
-          if (nextOpen) {
-            openManageProfiles(targetSection);
-            return;
-          }
-          closeManageProfiles();
-        }}
-        onSectionChange={setSection}
-        onProfileSelect={id => {
-          onOverrideProfileSelect(id);
-          closeManageProfiles();
-        }}
-        openToNewProfile={openToNewProfile}
-        initialSelectedProfileId={editProfileId}
-      />
+      {showManageProfiles && (
+        <ProfilesListDialog
+          organizationId={organizationId}
+          currentUserId={currentUserId}
+          initialSection={targetSection}
+          open={showManageProfiles}
+          onOpenChange={nextOpen => {
+            if (nextOpen) {
+              openManageProfiles(targetSection);
+              return;
+            }
+            closeManageProfiles();
+          }}
+          onSectionChange={setSection}
+          onProfileSelect={id => {
+            onOverrideProfileSelect(id);
+            closeManageProfiles();
+          }}
+          openToNewProfile={openToNewProfile}
+          initialSelectedProfileId={editProfileId}
+        />
+      )}
     </>
   );
 }

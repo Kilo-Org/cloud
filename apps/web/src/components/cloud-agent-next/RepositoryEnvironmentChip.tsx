@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { Boxes, Check, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -10,13 +11,17 @@ import {
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
 import { useCloudAgentSettingsCanManage } from '@/hooks/useCloudAgentSettings';
-import { EnvironmentDialog } from './EnvironmentDialog';
 import { additionalEnvironmentMembers } from './environment-display';
 import {
   contextSegmentClassName,
   interactiveContextSegmentClassName,
   SegmentText,
 } from './session-context-segments';
+
+const EnvironmentDialog = dynamic(
+  () => import('./EnvironmentDialog').then(module => module.EnvironmentDialog),
+  { ssr: false, loading: () => null }
+);
 
 type RepositoryEnvironmentChipProps = {
   organizationId?: string;
@@ -177,18 +182,20 @@ export function RepositoryEnvironmentChip({
           {label}
         </button>
       )}
-      <EnvironmentDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        repository={repository}
-        repositoryLabel={repositoryLabel}
-        environmentId={environment?.id ?? null}
-        selectedProfileId={selectedProfileId}
-        canManage={canManage}
-        onSaved={() => setDialogOpen(false)}
-        onDeleted={() => setDialogOpen(false)}
-      />
+      {dialogOpen && (
+        <EnvironmentDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          organizationId={organizationId}
+          repository={repository}
+          repositoryLabel={repositoryLabel}
+          environmentId={environment?.id ?? null}
+          selectedProfileId={selectedProfileId}
+          canManage={canManage}
+          onSaved={() => setDialogOpen(false)}
+          onDeleted={() => setDialogOpen(false)}
+        />
+      )}
     </>
   );
 }

@@ -1,6 +1,16 @@
 import { describe, expect, it } from '@jest/globals';
 import type { RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import { partitionRepositories, repositoryOptionKey } from './repository-partitions';
+import {
+  buildRepositoryLookup,
+  buildRepositoryPickerGroups,
+  buildRepositoryPickerLayout,
+  filterRepositoryPickerGroups,
+  findPromptRepositoryMatch,
+  findRepositoryForUrl,
+  partitionRepositories,
+  repositoryOptionKey,
+  resolvePromptRepositoryMatch,
+} from './repository-partitions';
 
 function repo(overrides: Partial<RepositoryOption> & { id: string }): RepositoryOption {
   return {
@@ -115,5 +125,90 @@ describe('partitionRepositories', () => {
     expect(result.bitbucketRepos).toEqual([bitbucket]);
     expect(result.otherRepos).toEqual([other]);
     expect(result.filteredUnifiedRepos).toEqual([github, gitlab, bitbucket, other, lateGithub]);
+  });
+});
+
+describe('repository lookup and prompt matching', () => {
+  it('matches case-insensitively and filters by provider', () => {
+    const github = repo({ id: '1', fullName: 'Acme/Widgets', platform: 'github' });
+    const gitlab = repo({
+      id: '2',
+      fullName: 'Acme/Widgets',
+      platform: 'gitlab',
+      platformIntegrationId: 'integration-2',
+    });
+    const lookup = buildRepositoryLookup([github, gitlab]);
+
+    expect(findRepositoryForUrl(lookup, 'https://github.com/acme/widgets')).toBe(github);
+    expect(findRepositoryForUrl(lookup, 'https://gitlab.com/ACME/widgets')).toBe(gitlab);
+    expect(findRepositoryForUrl(lookup, 'https://github.com/acme/missing')).toBeUndefined();
+  });
+
+  it('treats duplicate provider/account matches as ambiguous and falls through to a later unique URL', () => {
+    const first = repo({
+      id: '1',
+      fullName: 'acme/dup',
+      platformAccountLogin: 'alice',
+      platformIntegrationId: 'integration-1',
+    });
+    const second = repo({
+      id: '2',
+      fullName: 'acme/dup',
+      platformAccountLogin: 'bob',
+      platformIntegrationId: 'integration-2',
+    });
+    const unique = repo({ id: '3', fullName: 'acme/unique', platformAccountLogin: 'alice' });
+    const lookup = buildRepositoryLookup([first, second, unique]);
+
+    expect(findRepositoryForUrl(lookup, 'https://github.com/acme/dup')).toBeUndefined();
+    expect(
+      findPromptRepositoryMatch(
+        lookup,
+        'https://github.com/acme/dup https://github.com/acme/unique'
+      )?.repository
+    ).toBe(unique);
+  });
+
+  it('reuses a matching URL prefix until the prefix, boundary, or lookup changes', () => {
+    const target = repo({ id: '1', fullName: 'acme/target' });
+    const lookup = buildRepositoryLookup([target]);
+    const url = 'https://github.com/acme/target';
+    const initial = resolvePromptRepositoryMatch(lookup, `check ${url} `, undefined);
+    expect(initial?.repository).toBe(target);
+
+    expect(resolvePromptRepositoryMatch(lookup, `check ${url} now`, initial)).toBe(initial);
+    expect(resolvePromptRepositoryMatch(lookup, `prefix check ${url} more`, initial)).not.toBe(
+      initial
+    );
+    expect(resolvePromptRepositoryMatch(lookup, `check ${url}now`, initial)).not.toBe(initial);
+
+    const rebuilt = buildRepositoryLookup([target]);
+    expect(resolvePromptRepositoryMatch(rebuilt, `check ${url} now`, initial)).not.toBe(initial);
+  });
+});
+
+describe('repository picker groups and windowing layout', () => {
+  it('preserves recent and group ordering and filters before laying out the full result', () => {
+    const recent = repo({ id: 'recent', fullName: 'acme/recent', platformAccountLogin: 'alice' });
+    const first = repo({ id: '1', fullName: 'acme/alpha', platformAccountLogin: 'alice' });
+    const second = repo({ id: '2', fullName: 'acme/beta', platformAccountLogin: 'bob' });
+    const recentRepos = [recent];
+    const partitions = partitionRepositories([recent, first, second], recentRepos);
+    const groups = buildRepositoryPickerGroups(partitions, recentRepos, true);
+
+    expect(groups.map(group => group.heading)).toEqual(['Recently used', 'alice', 'bob']);
+
+    const filtered = filterRepositoryPickerGroups(groups, 'beta');
+    expect(filtered.map(group => group.heading)).toEqual(['bob']);
+    expect(filtered[0]?.repositories).toEqual([second]);
+
+    const layout = buildRepositoryPickerLayout(groups, '');
+    expect(layout.options.map(option => option.repo.fullName)).toEqual([
+      'acme/recent',
+      'acme/alpha',
+      'acme/beta',
+    ]);
+    expect(layout.entries.filter(entry => entry.type === 'heading')).toHaveLength(3);
+    expect(layout.totalHeight).toBeGreaterThan(0);
   });
 });

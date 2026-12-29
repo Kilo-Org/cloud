@@ -22,10 +22,13 @@ const mockSelection = {
   },
   options: [],
 };
+let mockQueryOptions: { __kind?: string; enabled?: boolean }[] = [];
 
 jest.mock('@tanstack/react-query', () => ({
-  useQuery: (options: { __kind?: string }) =>
-    options.__kind === 'rates' ? { data: mockRates } : { data: mockSelection },
+  useQuery: (options: { __kind?: string; enabled?: boolean }) => {
+    mockQueryOptions.push(options);
+    return options.__kind === 'rates' ? { data: mockRates } : { data: mockSelection };
+  },
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -48,11 +51,12 @@ const { NewSessionComputePrice } = require('./NewSessionComputePrice') as {
   NewSessionComputePrice: typeof NewSessionComputePriceComponent;
 };
 
-function render(): string {
+function render(enabled?: boolean): string {
   return renderToStaticMarkup(
     createElement(NewSessionComputePrice, {
       repository: undefined,
       environment: null,
+      enabled,
     })
   );
 }
@@ -61,6 +65,12 @@ describe('NewSessionComputePrice', () => {
   beforeEach(() => {
     mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
+    mockQueryOptions = [];
+  });
+
+  it('defers the sandbox selection request and hides the price while disabled', () => {
+    expect(render(false)).toBe('');
+    expect(mockQueryOptions.find(options => options.__kind === 'selection')?.enabled).toBe(false);
   });
 
   it('stays hidden while rates or policy are pending', () => {

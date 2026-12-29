@@ -35,6 +35,11 @@ jest.mock('@/components/cloud-agent/ProfilesListDialog', () => ({
   ProfilesListDialog: () => null,
 }));
 
+jest.mock('next/dynamic', () => ({
+  __esModule: true,
+  default: () => () => null,
+}));
+
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
   usePathname: () => '/cloud',

@@ -10,6 +10,7 @@ const mockSetSection = jest.fn();
 const mockClearSection = jest.fn();
 const mockProfilesListDialogProps: React.ComponentProps<typeof ProfilesListDialog>[] = [];
 const mockTopProfile = jest.fn<() => ProfileSummaryWithOwner | null>();
+const mockDynamicLoadCount = { value: 0 };
 
 jest.mock('@/components/cloud-agent-next/settings/useCloudAgentSettingsDeepLink', () => ({
   useCloudAgentSettingsDeepLink: () => ({
@@ -46,6 +47,41 @@ jest.mock('@/components/ui/popover', () => {
     ({ children }: { children?: React.ReactNode }) =>
       createElement(tag, null, children);
   return { Popover: block('div'), PopoverTrigger: block('div'), PopoverContent: block('div') };
+});
+
+jest.mock('next/dynamic', () => {
+  const react = jest.requireActual<typeof React>('react');
+  type DynamicComponent = React.ComponentType<Record<string, unknown>>;
+  return {
+    __esModule: true,
+    default: (loader: () => Promise<unknown>, options?: { loading?: React.ComponentType }) =>
+      function MockDynamic(props: Record<string, unknown>) {
+        const [Component, setComponent] = react.useState<DynamicComponent | null>(null);
+        react.useEffect(() => {
+          let cancelled = false;
+          void Promise.resolve()
+            .then(() => loader())
+            .then(result => {
+              if (cancelled) return;
+              const resolved =
+                typeof result === 'function'
+                  ? (result as DynamicComponent)
+                  : (result as { default?: DynamicComponent }).default;
+              if (!resolved) return;
+              mockDynamicLoadCount.value += 1;
+              setComponent(() => resolved);
+            });
+          return () => {
+            cancelled = true;
+          };
+        }, []);
+        if (!Component) {
+          const Loading = options?.loading;
+          return Loading ? react.createElement(Loading) : null;
+        }
+        return react.createElement(Component, props);
+      },
+  };
 });
 
 type LinkedomParseHtml = (html: string) => { window: typeof globalThis; document: Document };
@@ -93,6 +129,7 @@ describe('ProfilePickerPopover settings deep link', () => {
     mockClearSection.mockReset();
     mockTopProfile.mockReset().mockReturnValue(null);
     mockProfilesListDialogProps.length = 0;
+    mockDynamicLoadCount.value = 0;
     const container = domDocument.getElementById('root');
     if (!container) throw new Error('Missing profile picker test root');
     act(() => {
@@ -105,26 +142,46 @@ describe('ProfilePickerPopover settings deep link', () => {
     act(() => root.unmount());
   });
 
-  it('forwards the signed-in user id to the profiles dialog', () => {
-    renderPicker('org-1', 'user-1');
-
-    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
-      currentUserId: 'user-1',
+  async function flushDynamic() {
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
     });
-  });
+  }
 
-  it('writes the profiles section when Manage profiles is opened', () => {
+  function findManageButton(): HTMLButtonElement {
     const manage = Array.from(domDocument.querySelectorAll('button')).find(button =>
       button.textContent?.includes('Manage profiles...')
     );
     if (!manage) throw new Error('Missing Manage profiles button');
+    return manage as HTMLButtonElement;
+  }
 
-    act(() => manage.click());
-
-    expect(mockSetSection).toHaveBeenCalledWith('profiles');
+  it('does not load the profiles dialog before it is requested', () => {
+    expect(mockDynamicLoadCount.value).toBe(0);
+    expect(mockProfilesListDialogProps).toHaveLength(0);
   });
 
-  it('opens Personal profiles to edit a personal profile in an organization workspace', () => {
+  it('forwards the signed-in user id to the profiles dialog', async () => {
+    renderPicker('org-1', 'user-1');
+    act(() => findManageButton().click());
+    await flushDynamic();
+
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
+      currentUserId: 'user-1',
+      organizationId: 'org-1',
+      open: true,
+    });
+  });
+
+  it('writes the profiles section when Manage profiles is opened', async () => {
+    act(() => findManageButton().click());
+    await flushDynamic();
+
+    expect(mockSetSection).toHaveBeenCalledWith('profiles');
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({ open: true });
+  });
+
+  it('opens Personal profiles to edit a personal profile in an organization workspace', async () => {
     mockTopProfile.mockReturnValue({
       id: 'personal-profile',
       name: 'My Profile',
@@ -146,6 +203,7 @@ describe('ProfilePickerPopover settings deep link', () => {
     if (!edit) throw new Error('Missing Edit profile button');
 
     act(() => edit.click());
+    await flushDynamic();
 
     expect(mockSetSection).toHaveBeenCalledWith('personal-profiles');
     expect(mockProfilesListDialogProps.at(-1)).toMatchObject({
@@ -155,12 +213,17 @@ describe('ProfilePickerPopover settings deep link', () => {
     });
   });
 
-  it('clears the settings query when the profile dialog closes', () => {
-    const dialog = mockProfilesListDialogProps[0];
+  it('clears the settings query when the profile dialog closes and can reopen', async () => {
+    act(() => findManageButton().click());
+    await flushDynamic();
+    const dialog = mockProfilesListDialogProps.at(-1);
     if (!dialog) throw new Error('Missing ProfilesListDialog');
 
     act(() => dialog.onOpenChange(false));
-
     expect(mockClearSection).toHaveBeenCalled();
+
+    act(() => findManageButton().click());
+    await flushDynamic();
+    expect(mockProfilesListDialogProps.at(-1)).toMatchObject({ open: true });
   });
 });

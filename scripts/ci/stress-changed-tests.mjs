@@ -16,13 +16,8 @@ const SCRIPT_ENTRY = {
 };
 
 // Only verified workspaces with a single default Vitest (or node --test) runner are listed.
+// apps/mobile is omitted until the workflow builds the harness-sdk dist its vitest config imports.
 const WORKSPACE_ENTRIES = [
-  {
-    pattern: /^apps\/mobile\/(?:[^/]+\/)*[^/]+\.test\.tsx?$/,
-    workspaceDir: 'apps/mobile',
-    packageName: 'kilo-app',
-    config: null,
-  },
   {
     pattern: /^services\/sts\/test\/worker\/(?:[^/]+\/)*[^/]+\.test\.ts$/,
     workspaceDir: 'services/sts',
@@ -107,7 +102,7 @@ export function selectStressFiles(changedFiles, { limit = DEFAULT_LIMIT } = {}) 
 
 export function installFiltersFor(selectedFiles) {
   if (selectedFiles.length === 0) return '';
-  const dirs = ['.'];
+  const dirs = ['{.}'];
   for (const raw of selectedFiles) {
     const entry = entryForFile(normalizeFilePath(raw));
     if (entry !== undefined && entry.workspaceDir !== '.') dirs.push(`./${entry.workspaceDir}...`);
@@ -130,7 +125,7 @@ export function resolveRunner(file, root = process.cwd()) {
 }
 
 export function gitChangedFiles(base, cwd = process.cwd()) {
-  return execFileSync('git', ['diff', '--name-only', '--diff-filter=AM', `${base}...HEAD`], {
+  return execFileSync('git', ['diff', '--name-only', '--diff-filter=AMR', `${base}...HEAD`], {
     cwd,
     encoding: 'utf8',
   });
@@ -174,27 +169,21 @@ export function runStress({
       const elapsed = now() - started;
       if (completed > 0) {
         const avgRunMs = elapsed / completed;
-        if (elapsed + avgRunMs > budgetMs) {
+        if (elapsed + avgRunMs * 1.5 > budgetMs) {
           budgetReached = true;
           break;
         }
       }
-      const remaining = Math.max(1, budgetMs - elapsed);
       const runner = resolve(file);
       const result = spawn(runner.command, runner.args, {
         cwd: runner.cwd,
         env: { ...process.env, ...runner.env, BLACKSMITH_TEST_SELECTION: '0' },
         encoding: 'utf8',
-        timeout: remaining,
+        timeout: Math.max(budgetMs, DEFAULT_BUDGET_MS),
         maxBuffer: 16 * 1024 * 1024,
       });
       const failed = Boolean(result.error) || result.status !== 0 || Boolean(result.signal);
       if (failed) {
-        const timedOut = result.error?.code === 'ETIMEDOUT';
-        if (timedOut && completed > 0 && remaining < (elapsed / completed) * 2) {
-          budgetReached = true;
-          break;
-        }
         stdout.write(
           formatFailure({
             file,

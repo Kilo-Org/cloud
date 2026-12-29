@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -58,7 +59,6 @@ test('selection keeps pure unit tests under verified runner roots', () => {
     'services/sts/test/worker/mint-core.test.ts',
     'services/sts/test/repo/policy-files.test.ts',
     'services/internal-read-proxy/test/worker/handler.test.ts',
-    'apps/mobile/src/lib/session.test.tsx',
   ];
   for (const file of allowed) assert.equal(isPureUnitTestFile(file), true, file);
   assert.deepEqual(selectStressFiles(allowed, { limit: allowed.length }), allowed);
@@ -67,6 +67,7 @@ test('selection keeps pure unit tests under verified runner roots', () => {
 test('selection rejects infrastructure, unmapped, integration and out-of-scope tests', () => {
   const denied = [
     'apps/web/src/lib/format.test.ts',
+    'apps/mobile/src/lib/session.test.tsx',
     'services/sts/test/repo/db-migration-lease-pg17.test.ts',
     'services/sts/test/runtime/runtime.test.ts',
     'services/unmapped/test/worker/a.test.ts',
@@ -102,11 +103,11 @@ test('install filters cover the root project and each selected workspace once', 
     'scripts/ci/a.test.mjs',
     'services/sts/test/worker/a.test.ts',
     'services/sts/test/repo/b.test.ts',
-    'apps/mobile/src/lib/c.test.tsx',
+    'packages/app-shared/src/c.test.ts',
   ];
   assert.equal(
     installFiltersFor(selected),
-    '--filter . --filter ./services/sts... --filter ./apps/mobile...'
+    '--filter {.} --filter ./services/sts... --filter ./packages/app-shared...'
   );
   assert.equal(installFiltersFor([]), '');
 });
@@ -185,10 +186,10 @@ test('a flaky test fails fast on the first failing run with output', () => {
   assert.doesNotMatch(output.stdout, /services\/sts\/test\/worker\/b\.test\.ts/);
 });
 
-test('the per-file wall budget stops repeated runs after passing', () => {
+test('a healthy ten-second test stops cleanly after three runs on the wall budget', () => {
   const { output, stdout, stderr } = capture();
   const calls = [];
-  const { spawn, now } = okSpawn(calls, 15_000);
+  const { spawn, now } = okSpawn(calls, 10_000);
   const result = runStress({
     changedFiles: ['scripts/ci/slow.test.mjs'],
     root: '/tmp/repo',
@@ -199,23 +200,22 @@ test('the per-file wall budget stops repeated runs after passing', () => {
     stderr,
   });
   assert.equal(result.exitCode, 0);
-  assert.equal(calls.length, 2);
-  assert.equal(result.results[0].completed, 2);
+  assert.equal(calls.length, 3);
+  assert.equal(result.results[0].completed, 3);
   assert.equal(result.results[0].budgetReached, true);
-  assert.match(output.stdout, /^PASS 2\/10 \(budget reached\) scripts\/ci\/slow\.test\.mjs\n$/);
+  assert.match(output.stdout, /^PASS 3\/10 \(budget reached\) scripts\/ci\/slow\.test\.mjs\n$/);
 });
 
-test('a run cut off by the remaining wall budget reports budget reached, not FLAKE', () => {
+test('a started run that hangs past the per-run timeout reports FLAKE', () => {
   const { output, stdout, stderr } = capture();
   const calls = [];
   let elapsed = 0;
   const spawn = (_command, _args, options = {}) => {
     calls.push(options.timeout);
     if (calls.length === 1) {
-      elapsed += 16_000;
+      elapsed += 10_000;
       return { status: 0, signal: null, stdout: '', stderr: '' };
     }
-    elapsed += options.timeout;
     return {
       status: null,
       signal: 'SIGTERM',
@@ -233,12 +233,13 @@ test('a run cut off by the remaining wall budget reports budget reached, not FLA
     stdout,
     stderr,
   });
-  assert.equal(result.exitCode, 0);
-  assert.equal(result.results[0].completed, 1);
-  assert.equal(result.results[0].budgetReached, true);
-  assert.equal(calls[1], 19_000);
-  assert.doesNotMatch(output.stdout, /FLAKE/);
-  assert.match(output.stdout, /^PASS 1\/10 \(budget reached\) scripts\/ci\/slow\.test\.mjs\n$/);
+  assert.equal(result.exitCode, 1);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1], 35_000);
+  assert.match(
+    output.stdout,
+    /FLAKE scripts\/ci\/slow\.test\.mjs failed on run 2\/10 \(timed out, signal SIGTERM\):/
+  );
 });
 
 test('runner selection maps each explicit root to its verified runner', () => {
@@ -286,12 +287,6 @@ test('runner selection maps each explicit root to its verified runner', () => {
       env: {},
     }
   );
-  assert.deepEqual(resolveRunner('apps/mobile/src/lib/session.test.tsx', root), {
-    command: 'pnpm',
-    args: ['--filter', 'kilo-app', 'exec', 'vitest', 'run', 'src/lib/session.test.tsx'],
-    cwd: root,
-    env: {},
-  });
   assert.deepEqual(resolveRunner('packages/app-shared/src/agent-briefing.test.ts', root), {
     command: 'pnpm',
     args: [
@@ -324,6 +319,29 @@ test('runner selection maps each explicit root to its verified runner', () => {
     env: {},
   });
   assert.throws(() => resolveRunner('services/unmapped/test/worker/a.test.ts', root));
+  assert.throws(() => resolveRunner('apps/mobile/src/lib/session.test.tsx', root));
+});
+
+test('renamed test files are part of the changed-file selection', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'stress-rename-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-q');
+  git('config', 'user.email', 'fixture@example.com');
+  git('config', 'user.name', 'Fixture');
+  mkdirSync(join(repo, 'scripts/ci'), { recursive: true });
+  writeFileSync(join(repo, 'scripts/ci/old.test.mjs'), "import test from 'node:test';\n");
+  git('add', 'scripts/ci/old.test.mjs');
+  git('commit', '-qm', 'add old test');
+  const base = git('rev-parse', 'HEAD').trim();
+  git('mv', 'scripts/ci/old.test.mjs', 'scripts/ci/renamed.test.mjs');
+  git('commit', '-qm', 'rename test');
+  const { output, stdout, stderr } = capture();
+  const code = main(['--plan', '--root', repo, '--base', base], { stdout, stderr });
+  assert.equal(code, 0);
+  assert.equal(output.stderr, '');
+  assert.match(output.stdout, /^scripts\/ci\/renamed\.test\.mjs\n$/);
 });
 
 test('plan mode writes selection count and install filters without running tests', t => {
@@ -335,7 +353,7 @@ test('plan mode writes selection count and install filters without running tests
     stdout,
     stderr,
     gitChangedFiles: () =>
-      'README.md\nscripts/ci/a.test.mjs\nservices/sts/test/worker/a.test.ts\napps/mobile/src/b.test.ts\n',
+      'README.md\nscripts/ci/a.test.mjs\nservices/sts/test/worker/a.test.ts\npackages/app-shared/src/b.test.ts\n',
     spawn: () => {
       throw new Error('plan mode must not spawn');
     },
@@ -343,11 +361,11 @@ test('plan mode writes selection count and install filters without running tests
   assert.equal(code, 0);
   assert.match(
     output.stdout,
-    /^scripts\/ci\/a\.test\.mjs\nservices\/sts\/test\/worker\/a\.test\.ts\napps\/mobile\/src\/b\.test\.ts\n$/
+    /^scripts\/ci\/a\.test\.mjs\nservices\/sts\/test\/worker\/a\.test\.ts\npackages\/app-shared\/src\/b\.test\.ts\n$/
   );
   assert.equal(
     readFileSync(outputPath, 'utf8'),
-    'count=3\ninstall_filters=--filter . --filter ./services/sts... --filter ./apps/mobile...\n'
+    'count=3\ninstall_filters=--filter {.} --filter ./services/sts... --filter ./packages/app-shared...\n'
   );
 
   const scriptsOnly = join(root, 'github-output-scripts');
@@ -357,7 +375,7 @@ test('plan mode writes selection count and install filters without running tests
     gitChangedFiles: () => 'scripts/ci/a.test.mjs\n',
   });
   assert.equal(scriptsCode, 0);
-  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=--filter .\n');
+  assert.equal(readFileSync(scriptsOnly, 'utf8'), 'count=1\ninstall_filters=--filter {.}\n');
 
   const none = join(root, 'github-output-none');
   const noneCode = main(['--plan', '--base', 'a'.repeat(40), '--github-output', none], {

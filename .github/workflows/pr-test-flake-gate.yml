@@ -28,41 +28,41 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      - name: Setup pnpm
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
+
+      - name: Mount pnpm store
+        uses: ./.github/actions/pnpm-store
+
+      - name: Setup Node
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+        with:
+          node-version-file: '.nvmrc'
+
       - name: Resolve diff base
         id: base
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: printf 'sha=%s\n' "$(node scripts/ci/resolve-base-sha.mjs)" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          sha=$(node scripts/ci/resolve-base-sha.mjs)
+          test -n "$sha"
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
 
       - name: Select changed pure unit tests
         id: select
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
+          set -euo pipefail
           if [ -z "$BASE_SHA" ]; then
-            echo "No resolved diff base; skipping flake stress gate."
-            echo "count=0" >> "$GITHUB_OUTPUT"
-            echo "install_filters=" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "Failed to resolve diff base SHA" >&2
+            exit 1
           fi
           node scripts/ci/stress-changed-tests.mjs --base "$BASE_SHA" --plan --github-output "$GITHUB_OUTPUT"
-
-      - name: Setup pnpm
-        if: steps.select.outputs.count != '0'
-        uses: ./.github/actions/ci-tools
-        with:
-          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
-
-      - name: Mount pnpm store
-        if: steps.select.outputs.count != '0'
-        uses: ./.github/actions/pnpm-store
-
-      - name: Setup Node
-        if: steps.select.outputs.count != '0'
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
-        with:
-          node-version-file: '.nvmrc'
 
       - name: Install dependencies
         if: steps.select.outputs.count != '0'

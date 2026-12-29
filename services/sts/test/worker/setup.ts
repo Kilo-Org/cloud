@@ -7,9 +7,9 @@ import { config, env } from './test-env';
 // fetch (`installManager({ latencyMs: 50 })` in bundle-do.test.ts) re-arms after that fetch, and
 // tracking active work waits for it without sleeping on every unrelated test.
 const ACTIVE_POLL_MS = 5;
-// One event-loop turn lets a bundle read's background `checkRefresher` enter the object before
-// teardown decides no refresher work is pending.
-const INACTIVE_POLL_MS = 1;
+// Two 5 ms quiet checks bound queued DO RPCs on loaded workers while giving back most of the old
+// 60 ms per-test settle wait.
+const INACTIVE_POLL_MS = 5;
 // A handler in flight can take much longer on a loaded worker; this bounds only a stuck loop and
 // stays below the hook timeout in vitest.config.ts.
 const SETTLE_DEADLINE_MS = 15_000;

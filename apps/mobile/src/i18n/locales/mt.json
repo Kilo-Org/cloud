@@ -1723,6 +1723,19 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "guidelineSources": {
+      "title": "Repożitorji sors tal-linji gwida",
+      "description": "Permetti l-importazzjonijiet ta' extends ta' REVIEW.md minn dawn ir-repożitorji ta' GitHub. Daħħal owner/repo wieħed għal kull linja. Kull sors irid ikun tal-istess kont ta' GitHub bħar-repożitorju rivedut, u l-installazzjoni tal-app ta' GitHub trid ikollha aċċess għalih. Lista vojta timblokka l-importazzjonijiet kollha.",
+      "fieldLabel": "Repożitorji permessi",
+      "placeholder": "eż. acme/review-guidelines",
+      "emptyHint": "M'hemm l-ebda repożitorju sors tal-linji gwida. Żid owner/repo fuq linja waħidha tiegħu biex tippermetti l-importazzjonijiet ta' REVIEW.md minnu.",
+      "tooMany_one": "Daħħalt {{count}} repożitorju. Neħħi l-entrati sakemm ikun hemm {{max}} jew inqas.",
+      "tooMany_two": "Daħħalt {{count}} repożitorji. Neħħi l-entrati sakemm ikun hemm {{max}} jew inqas.",
+      "tooMany_few": "Daħħalt {{count}} repożitorji. Neħħi l-entrati sakemm ikun hemm {{max}} jew inqas.",
+      "tooMany_many": "Daħħalt {{count}} repożitorji. Neħħi l-entrati sakemm ikun hemm {{max}} jew inqas.",
+      "tooMany_other": "Daħħalt {{count}} repożitorji. Neħħi l-entrati sakemm ikun hemm {{max}} jew inqas.",
+      "invalid": "\"{{repository}}\" mhuwiex repożitorju validu. Uża l-format sid/repo muri fil-placeholder."
     }
   },
   "securityAgent": {

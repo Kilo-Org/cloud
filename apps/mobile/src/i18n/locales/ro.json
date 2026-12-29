@@ -1663,6 +1663,17 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "guidelineSources": {
+      "title": "Depozite sursă pentru linii directoare",
+      "description": "Permite importurile REVIEW.md prin extends din aceste depozite GitHub. Introdu câte un owner/repo pe rând. Fiecare sursă trebuie să aparțină aceluiași cont GitHub ca și depozitul revizuit, iar instalarea aplicației GitHub trebuie să aibă acces la aceasta. O listă goală blochează toate importurile.",
+      "fieldLabel": "Depozite permise",
+      "placeholder": "acme/linii-directoare-de-revizuire",
+      "emptyHint": "Nu există depozite sursă pentru linii directoare. Adaugă un owner/repo pe un rând separat pentru a permite importurile REVIEW.md din acesta.",
+      "tooMany_one": "Ai introdus {{count}} depozit. Elimină intrările până rămân {{max}} sau mai puține.",
+      "tooMany_few": "Ai introdus {{count}} depozite. Elimină intrările până rămân {{max}} sau mai puține.",
+      "tooMany_other": "Ai introdus {{count}} depozite. Elimină intrările până rămân {{max}} sau mai puține.",
+      "invalid": "„{{repository}}” nu este un depozit valid. Folosește formatul owner/repo afișat în substituent."
     }
   },
   "securityAgent": {

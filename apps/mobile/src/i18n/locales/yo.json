@@ -1609,6 +1609,15 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "guidelineSources": {
+      "title": "Àwọn ibi ìpamọ́ orísun ìtọ́sọ́nà",
+      "description": "Gbà láàyè fún àwọn ìgbéwọlé REVIEW.md extends láti àwọn ibi ìpamọ́ GitHub wọ̀nyí. Tẹ̀ owner/repo kan sí orí ìlà kan. Orísun kọ̀ọ̀kan gbọ́dọ̀ jẹ́ ti àkàùntì GitHub kan náà bí ibi ìpamọ́ tí a ṣàtúnyẹ̀wò, àti fífi ohun èlò GitHub sórí náà gbọ́dọ̀ ní àṣẹ ìwọlé sí i. Àkójọ òfó yóò dènà gbogbo àwọn ìgbéwọlé.",
+      "fieldLabel": "Àwọn ibi ìpamọ́ tí a gbà láàyè",
+      "placeholder": "àpẹẹrẹ/àwọn-ìtọ́sọ́nà-àtúnyẹ̀wò",
+      "emptyHint": "Kò sí àwọn ibi ìpamọ́ orísun ìtọ́sọ́nà. Fi owner/repo kan sí orí ìlà tirẹ̀ láti gbà àwọn ìgbéwọlé REVIEW.md láàyè láti inú rẹ̀.",
+      "tooMany_other": "O ti tẹ̀ àwọn ibi ìpamọ́ {{count}} sínú. Yọ àwọn ìtẹ̀sí kúrò títí àkójọ náà yóò fi ní {{max}} tàbí díẹ̀ sí i.",
+      "invalid": "\"{{repository}}\" kì í ṣe ibi ìpamọ́ tó wà ní ẹ̀tọ́. Lo ọ̀nà owner/repo tí a fihàn nínú ibi àyè náà."
     }
   },
   "securityAgent": {

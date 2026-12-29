@@ -1071,6 +1071,16 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "guidelineSources": {
+      "title": "Bronrepositories voor richtlijnen",
+      "description": "Sta REVIEW.md extends-imports toe vanuit deze GitHub-repositories. Voer één eigenaar/repo per regel in. Elke bron moet tot hetzelfde GitHub-account behoren als de beoordeelde repository, en de installatie van de GitHub-app moet er toegang toe hebben. Een lege lijst blokkeert alle imports.",
+      "fieldLabel": "Toegestane repositories",
+      "placeholder": "acme/review-richtlijnen",
+      "emptyHint": "Geen bronrepositories voor richtlijnen. Voeg een eigenaar/repo op een aparte regel toe om REVIEW.md-imports ervan toe te staan.",
+      "tooMany_one": "Je hebt {{count}} repository ingevoerd. Verwijder vermeldingen totdat er {{max}} of minder overblijven.",
+      "tooMany_other": "Je hebt {{count}} repositories ingevoerd. Verwijder vermeldingen totdat er {{max}} of minder overblijven.",
+      "invalid": "\"{{repository}}\" is geen geldige repository. Gebruik de indeling eigenaar/repository zoals weergegeven in de placeholder."
     }
   },
   "securityAgent": {

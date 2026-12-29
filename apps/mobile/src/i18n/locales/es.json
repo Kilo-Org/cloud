@@ -1075,6 +1075,17 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "guidelineSources": {
+      "title": "Repositorios de origen de directrices",
+      "description": "Permite las importaciones mediante extends de REVIEW.md desde estos repositorios de GitHub. Introduce un propietario/repositorio por línea. Cada fuente debe pertenecer a la misma cuenta de GitHub que el repositorio revisado y la instalación de la aplicación de GitHub debe tener acceso a ella. Una lista vacía bloquea todas las importaciones.",
+      "fieldLabel": "Repositorios permitidos",
+      "placeholder": "acme/directrices-de-revision",
+      "emptyHint": "No hay repositorios de origen de directrices. Añade un propietario/repositorio en su propia línea para permitir las importaciones de REVIEW.md desde él.",
+      "tooMany_one": "Has introducido {{count}} repositorio. Elimina entradas hasta que queden {{max}} o menos.",
+      "tooMany_many": "Has introducido {{count}} repositorios. Elimina entradas hasta que queden {{max}} o menos.",
+      "tooMany_other": "Has introducido {{count}} repositorios. Elimina entradas hasta que queden {{max}} o menos.",
+      "invalid": "\"{{repository}}\" no es un repositorio válido. Usa el formato propietario/repositorio que se muestra en el marcador de posición."
     }
   },
   "securityAgent": {

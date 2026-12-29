@@ -1633,6 +1633,16 @@
       "title": "Lutasin ang mga naayos na thread ng pagsusuri",
       "githubSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Kasama rito ang manu-manong pagsusuri na inilalathala sa pull request. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya.",
       "gitlabSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Tanging awtomatikong pagsusuri ang naglulutas ng mga thread; hinahayaan ng manu-manong pagsusuri na manatiling bukas ang mga ito. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya."
+    },
+    "guidelineSources": {
+      "title": "Mga repository na pinagkukunan ng gabay",
+      "description": "Pahintulutan ang mga import ng REVIEW.md extends mula sa mga GitHub repository na ito. Maglagay ng isang owner/repo sa bawat linya. Dapat na kabilang ang bawat source sa parehong GitHub account tulad ng sinusuring repository, at dapat na may access dito ang pag-install ng GitHub App. Hinaharangan ng walang laman na listahan ang lahat ng import.",
+      "fieldLabel": "Mga pinahihintulutang repository",
+      "placeholder": "acme/mga-gabay-sa-pagsusuri",
+      "emptyHint": "Walang mga repository na pinagkukunan ng gabay. Magdagdag ng owner/repo sa sarili nitong linya upang pahintulutan ang mga import ng REVIEW.md mula dito.",
+      "tooMany_one": "Naglagay ka ng {{count}} repository. Mag-alis ng mga entry hanggang sa {{max}} o mas kaunti na lang ang natitira.",
+      "tooMany_other": "Naglagay ka ng {{count}} mga repository. Mag-alis ng mga entry hanggang sa {{max}} o mas kaunti na lang ang natitira.",
+      "invalid": "Hindi valid na repository ang \"{{repository}}\". Gamitin ang format na owner/repo na ipinapakita sa placeholder."
     }
   },
   "securityAgent": {

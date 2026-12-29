@@ -1753,6 +1753,20 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "guidelineSources": {
+      "title": "Ystorfeydd ffynhonnell canllawiau",
+      "description": "Caniatewch i fewforion estyniadau REVIEW.md ddod o'r ystorfeydd GitHub hyn. Rhowch un perchennog/ystorfa fesul llinell. Rhaid i bob ffynhonnell fod yn eiddo i'r un cyfrif GitHub â'r ystorfa a adolygir, a rhaid i osodiad yr ap GitHub gael mynediad iddi. Mae rhestr wag yn blocio pob mewnforiad.",
+      "fieldLabel": "Ystorfeydd a ganiateir",
+      "placeholder": "acme/canllawiau-adolygu",
+      "emptyHint": "Dim ystorfeydd ffynhonnell canllawiau. Ychwanegwch perchennog/ystorfa ar linell ar wahân i ganiatáu mewnforion REVIEW.md ohoni.",
+      "tooMany_zero": "Rydych wedi cofnodi {{count}} ystorfeydd. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "tooMany_one": "Rydych wedi cofnodi {{count}} ystorfa. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "tooMany_two": "Rydych wedi cofnodi {{count}} ystorfeydd. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "tooMany_few": "Rydych wedi cofnodi {{count}} ystorfeydd. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "tooMany_many": "Rydych wedi cofnodi {{count}} ystorfeydd. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "tooMany_other": "Rydych wedi cofnodi {{count}} ystorfeydd. Tynnwch gofnodion nes bod {{max}} neu lai.",
+      "invalid": "Nid yw \"{{repository}}\" yn ystorfa ddilys. Defnyddiwch y fformat perchnogyn/repo a ddangosir yn y lle dalfwst."
     }
   },
   "securityAgent": {

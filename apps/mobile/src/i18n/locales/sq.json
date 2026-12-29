@@ -1633,6 +1633,16 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "guidelineSources": {
+      "title": "Depo burimore të udhëzimeve",
+      "description": "Lejo importet e REVIEW.md përmes extends nga këto depo të GitHub. Fut një owner/repo për rresht. Çdo burim duhet të jetë në të njëjtën llogari GitHub si depoja e shqyrtuar, dhe instalimi i aplikacionit GitHub duhet të ketë qasje në të. Një listë bosh bllokon të gjitha importet.",
+      "fieldLabel": "Depo të lejuara",
+      "placeholder": "acme/udhëzime-shqyrtimi",
+      "emptyHint": "Nuk ka depo burimore të udhëzimeve. Shto një owner/repo në rreshtin e vet për të lejuar importet e REVIEW.md nga ajo depo.",
+      "tooMany_one": "Ke futur {{count}} depo. Hiq hyrje derisa të ketë {{max}} ose më pak.",
+      "tooMany_other": "Ke futur {{count}} depo. Hiq hyrje derisa të ketë {{max}} ose më pak.",
+      "invalid": "\"{{repository}}\" nuk është një depo e vlefshme. Përdor formatin pronar/depo siç tregohet në tekstin udhëzues."
     }
   },
   "securityAgent": {

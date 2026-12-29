@@ -1633,6 +1633,16 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "guidelineSources": {
+      "title": "Ma'ajiyoyin tushen ƙa'idodi",
+      "description": "Bada izinin shigar da REVIEW.md extends daga waɗannan ma'ajiyoyin GitHub. Shigar da owner/repo ɗaya a kowace layi. Kowace tushe dole ne ya kasance na asusun GitHub ɗaya da na ma'ajiyar da ake bitarta, kuma shigarwar GitHub App dole ne ta sami damar shiga gare ta. Jerin da babu komai a ciki yana toshe duk shigarwa.",
+      "fieldLabel": "Ma'ajiyoyin da aka yarda da su",
+      "placeholder": "acme/ƙa'idodin-bita",
+      "emptyHint": "Babu ma'ajiyoyin tushen ƙa'idodi. Ƙara owner/repo a nasa layi don ba da izinin shigar da REVIEW.md daga gare ta.",
+      "tooMany_one": "Ka shigar da {{count}} ma'ajiya. Cire shigarwa har sai adadin ya kai {{max}} ko ƙasa da haka.",
+      "tooMany_other": "Ka shigar da {{count}} ma'ajiyoyi. Cire shigarwa har sai adadin ya kai {{max}} ko ƙasa da haka.",
+      "invalid": "\"{{repository}}\" ba ingantaccen ma'ajiya ba ne. Yi amfani da tsarin owner/repo da aka nuna a cikin filin misali."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,16 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "guidelineSources": {
+      "title": "Kuusaawwan koodii madda qajeelfama",
+      "description": "Kuusaawwan koodii GitHub kanneen irraa REVIEW.md extends galfachiisuu hayyami. Sarara tokkoon owner/repo tokko galchi. Maddi hunduu kuusaa koodii kan sakatta'amaa jiru wajjin herrega GitHub tokko qabaachuu qaba, fe'iinsi appilikeeshinii GitHub immoo isa argachuu danda'uu qaba. Tarree duwwaa galfachiisuu hunda hambisa.",
+      "fieldLabel": "Kuusaawwan koodii hayyama qaban",
+      "placeholder": "acme/qajeelfamoota-sakattaa",
+      "emptyHint": "Kuusaawwan koodii madda qajeelfama hin argaman. REVIEW.md isaa irraa galfachiisuu hayyamuuf owner/repo tokko sarara mataa isaa irratti dabali.",
+      "tooMany_one": "Kuusaa koodii {{count}} galchite. Galteewwan {{max}} ykn isaa gadi hamma ta'anitti hir'isi.",
+      "tooMany_other": "Kuusaawwan koodii {{count}} galchite. Galteewwan {{max}} ykn isaa gadi hamma ta'anitti hir'isi.",
+      "invalid": "\"{{repository}}\" kuusaa koodii sirrii miti. Akkaataa owner/repo bakka duwwaa keessatti agarsiifametti fayyadami."
     }
   },
   "securityAgent": {

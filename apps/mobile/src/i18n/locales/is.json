@@ -1633,6 +1633,16 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "guidelineSources": {
+      "title": "Upprunageymslur leiðbeininga",
+      "description": "Leyfa innflutning með REVIEW.md extends úr þessum GitHub-geymslum. Sláðu inn einn eiganda/geymslu í hverja línu. Hver uppruni verður að vera á sama GitHub-reikningi og geymslan sem er yfirfarin, og uppsetning GitHub-forritsins verður að hafa aðgang að honum. Tómur listi lokar fyrir allan innflutning.",
+      "fieldLabel": "Leyfðar geymslur",
+      "placeholder": "acme/rýnileiðbeiningar",
+      "emptyHint": "Engar upprunageymslur leiðbeininga. Bættu eiganda/geymslu á sína eigin línu til að leyfa REVIEW.md-innflutning úr henni.",
+      "tooMany_one": "Þú slóst inn {{count}} geymslu. Fjarlægðu færslur þar til {{max}} eða færri eru eftir.",
+      "tooMany_other": "Þú slóst inn {{count}} geymslur. Fjarlægðu færslur þar til {{max}} eða færri eru eftir.",
+      "invalid": "\"{{repository}}\" er ekki gild geymsla. Notaðu sniðið eigandi/geymsla eins og sýnt er í dæmitextanum."
     }
   },
   "securityAgent": {

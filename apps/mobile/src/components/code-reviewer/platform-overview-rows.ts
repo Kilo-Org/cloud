@@ -1,5 +1,6 @@
 import {
   Brain,
+  FileSearch,
   FileSliders,
   FolderGit2,
   Gauge,
@@ -44,6 +45,7 @@ export function buildOverviewRows({
   modelsLoading,
   onOpenModelPicker,
   onOpenReviewMemory,
+  onOpenGuidelineSources,
   onOpenCouncil,
 }: {
   data: ReviewConfigData;
@@ -52,6 +54,11 @@ export function buildOverviewRows({
   modelsLoading: boolean;
   onOpenModelPicker: () => void;
   onOpenReviewMemory?: () => void;
+  /**
+   * Wired on GitHub only: guideline source repositories configure which GitHub
+   * repositories REVIEW.md extends imports may read from.
+   */
+  onOpenGuidelineSources?: () => void;
   /**
    * Wired whenever the build supports council for this scope (the rollout flag
    * on an organization); the plan check is not the caller's question, because
@@ -94,6 +101,20 @@ export function buildOverviewRows({
         ? i18n.t('codeReviewer.overview.set')
         : i18n.t('codeReviewer.overview.notSet'),
     },
+    ...(onOpenGuidelineSources
+      ? [
+          {
+            field: 'guideline-sources',
+            icon: FileSearch,
+            title: i18n.t('codeReviewer.guidelineSources.title'),
+            subtitle:
+              data.reviewGuidelineSourceRepositories.length > 0
+                ? i18n.t('codeReviewer.overview.set')
+                : i18n.t('codeReviewer.overview.notSet'),
+            onPress: onOpenGuidelineSources,
+          },
+        ]
+      : []),
     {
       field: 'model',
       icon: FileSliders,

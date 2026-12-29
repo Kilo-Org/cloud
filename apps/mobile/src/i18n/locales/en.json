@@ -1396,6 +1396,16 @@
       "clearTitle": "Remove custom instructions?",
       "clearMessage": "Saving an empty field deletes the custom instructions stored for this reviewer."
     },
+    "guidelineSources": {
+      "title": "Guideline source repositories",
+      "description": "Allow REVIEW.md extends imports from these GitHub repositories. Enter one owner/repo per line. Each source must belong to the same GitHub account as the reviewed repository, and the GitHub App installation must have access to it. An empty list blocks all imports.",
+      "fieldLabel": "Allowed repositories",
+      "placeholder": "acme/review-guidelines",
+      "emptyHint": "No guideline source repositories. Add an owner/repo on its own line to allow REVIEW.md imports from it.",
+      "tooMany_one": "You entered {{count}} repository. Remove entries until there are {{max}} or fewer.",
+      "tooMany_other": "You entered {{count}} repositories. Remove entries until there are {{max}} or fewer.",
+      "invalid": "\"{{repository}}\" is not a valid repository. Use the owner/repo format shown in the placeholder."
+    },
     "repos": {
       "manageAccess": "Manage access",
       "bitbucketNoRepositoriesDescription": "No repositories are available in this Bitbucket workspace.",

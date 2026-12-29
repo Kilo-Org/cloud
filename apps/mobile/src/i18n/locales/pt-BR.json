@@ -1045,6 +1045,18 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isso inclui uma revisão manual que publica no PR. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Somente revisões automáticas resolvem threads; uma revisão manual as deixa abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "guidelineSources": {
+      "title": "Repositórios de origem das diretrizes",
+      "description": "Permita importações via extends do REVIEW.md a partir destes repositórios do GitHub. Insira um owner/repo por linha. Cada origem deve pertencer à mesma conta do GitHub do repositório revisado, e a instalação do app do GitHub deve ter acesso a ela. Uma lista vazia bloqueia todas as importações.",
+      "fieldLabel": "Repositórios permitidos",
+      "placeholder": "acme/diretrizes-de-revisão",
+      "emptyHint": "Nenhum repositório de origem das diretrizes. Adicione um owner/repo em sua própria linha para permitir importações do REVIEW.md a partir dele.",
+      "tooMany_one": "Você inseriu {{count}} repositório. Remova entradas até restarem {{max}} ou menos.",
+      "tooMany_many": "Você inseriu {{count}} repositórios. Remova entradas até restarem {{max}} ou menos.",
+      "tooMany_other": "Você inseriu {{count}} repositórios. Remova entradas até restarem {{max}} ou menos.",
+      "invalid": "\"{{repository}}\" não é um repositório válido. Use o formato proprietário/repositório mostrado no espaço reservado.",
+      "tooMany_zero": "Você inseriu {{count}} repositórios. Remova entradas até restarem {{max}} ou menos."
     }
   },
   "securityAgent": {

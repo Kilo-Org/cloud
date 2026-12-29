@@ -1633,6 +1633,16 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "guidelineSources": {
+      "title": "Ko'rsatma manba repozitoriyalari",
+      "description": "Ushbu GitHub repozitoriyalaridan REVIEW.md extends importlariga ruxsat bering. Har bir qatorda bitta owner/repo kiriting. Har bir manba ko'rib chiqilayotgan repozitoriya bilan bir xil GitHub hisobiga tegishli bo'lishi kerak va o'rnatilgan GitHub ilovasi unga kirish huquqiga ega bo'lishi kerak. Bo'sh ro'yxat barcha importlarni bloklaydi.",
+      "fieldLabel": "Ruxsat etilgan repozitoriyalar",
+      "placeholder": "acme/tekshiruv-qoidalari",
+      "emptyHint": "Ko'rsatma manba repozitoriyalari yo'q. Undan REVIEW.md importlariga ruxsat berish uchun bitta owner/repo yozuvini alohida qatorda qo'shing.",
+      "tooMany_one": "Siz {{count}} ta repozitoriya kiritdingiz. Soni {{max}} ta yoki undan kam bo'lguncha yozuvlarni olib tashlang.",
+      "tooMany_other": "Siz {{count}} ta repozitoriya kiritdingiz. Soni {{max}} ta yoki undan kam bo'lguncha yozuvlarni olib tashlang.",
+      "invalid": "\"{{repository}}\" yaroqli repozitoriya emas. To‘ldirish maydonida ko‘rsatilgan owner/repo formatidan foydalaning."
     }
   },
   "securityAgent": {

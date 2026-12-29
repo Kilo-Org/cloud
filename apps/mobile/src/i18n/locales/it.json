@@ -1041,6 +1041,17 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "guidelineSources": {
+      "title": "Repository di origine delle linee guida",
+      "description": "Consenti le importazioni tramite extends in REVIEW.md da questi repository GitHub. Inserisci un proprietario/repository per riga. Ogni origine deve appartenere allo stesso account GitHub del repository esaminato e l'installazione dell'app GitHub deve avere accesso a essa. Un elenco vuoto blocca tutte le importazioni.",
+      "fieldLabel": "Repository consentiti",
+      "placeholder": "acme/linee-guida-di-revisione",
+      "emptyHint": "Nessun repository di origine delle linee guida. Aggiungi un proprietario/repository su una riga separata per consentire le importazioni di REVIEW.md da esso.",
+      "tooMany_one": "Hai inserito {{count}} repository. Rimuovi le voci finché non ce ne sono {{max}} o meno.",
+      "tooMany_many": "Hai inserito {{count}} repository. Rimuovi le voci finché non ce ne sono {{max}} o meno.",
+      "tooMany_other": "Hai inserito {{count}} repository. Rimuovi le voci finché non ce ne sono {{max}} o meno.",
+      "invalid": "\"{{repository}}\" non è un repository valido. Usa il formato owner/repo mostrato nel testo di esempio."
     }
   },
   "securityAgent": {

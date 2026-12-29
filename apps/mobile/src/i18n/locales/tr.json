@@ -1071,6 +1071,16 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "guidelineSources": {
+      "title": "Kılavuz kaynak depoları",
+      "description": "Bu GitHub depolarından REVIEW.md extends içe aktarmalarına izin ver. Her satıra bir owner/repo gir. Her kaynak, incelenen depoyla aynı GitHub hesabına ait olmalı ve GitHub uygulaması kurulumunun bu kaynağa erişimi olmalıdır. Boş bir liste tüm içe aktarmaları engeller.",
+      "fieldLabel": "İzin verilen depolar",
+      "placeholder": "ornek/inceleme-kilavuzlari",
+      "emptyHint": "Kılavuz kaynak deposu yok. REVIEW.md içe aktarmalarına izin vermek için ayrı satıra bir owner/repo ekle.",
+      "tooMany_one": "{{count}} depo girdin. {{max}} veya daha az kalana kadar girişleri kaldır.",
+      "tooMany_other": "{{count}} depo girdin. {{max}} veya daha az kalana kadar girişleri kaldır.",
+      "invalid": "\"{{repository}}\" geçerli bir depo değil. Yer tutucuda gösterilen sahip/depo biçimini kullan."
     }
   },
   "securityAgent": {

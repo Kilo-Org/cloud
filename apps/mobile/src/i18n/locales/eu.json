@@ -1633,6 +1633,16 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "guidelineSources": {
+      "title": "Jarraibideen iturri-biltegiak",
+      "description": "Baimendu GitHub biltegi hauetako REVIEW.md extends inportazioak. Sartu jabe/biltegi bat lerro bakoitzean. Iturri bakoitza berrikusitako biltegiaren GitHub kontu beraren parte izan behar da, eta GitHub aplikazioaren instalazioak hari sarbidea izan behar du. Zerrenda huts batek inportazio guztiak blokeatzen ditu.",
+      "fieldLabel": "Baimendutako biltegiak",
+      "placeholder": "acme/berrikuspen-jarraibideak",
+      "emptyHint": "Ez dago jarraibideen iturri-biltegirik. Gehitu jabe/biltegi bat bere lerroan, hortik REVIEW.md inportazioak baimendu daitezen.",
+      "tooMany_one": "{{count}} biltegi sartu duzu. Kendu sarrerak {{max}} edo gutxiago egon arte.",
+      "tooMany_other": "{{count}} biltegi sartu dituzu. Kendu sarrerak {{max}} edo gutxiago egon arte.",
+      "invalid": "\"{{repository}}\" ez da baliozko biltegia. Erabili eremuko adibidean erakutsitako jabea/biltegia formatua."
     }
   },
   "securityAgent": {

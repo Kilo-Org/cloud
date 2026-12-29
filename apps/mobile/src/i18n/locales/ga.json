@@ -1723,6 +1723,19 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "guidelineSources": {
+      "title": "Stórtha foinse treoirlínte",
+      "description": "Ceadaigh síneadh REVIEW.md a iompórtáil ó na stórtha GitHub seo. Cuir úinéir/stór amháin isteach in aghaidh na líne. Caithfidh gach foinse a bheith sa chuntas GitHub céanna leis an stór atá á athbhreithniú, agus caithfidh rochtain a bheith ag suiteáil Aip GitHub uirthi. Blocálann liosta folamh gach iompórtáil.",
+      "fieldLabel": "Stórtha ceadaithe",
+      "placeholder": "acme/treoirlínte-athbhreithnithe",
+      "emptyHint": "Níl aon stór foinse treoirlínte. Cuir úinéir/stór isteach ar a líne féin chun iompórtálacha REVIEW.md ón stór sin a cheadú.",
+      "tooMany_one": "Chuir tú isteach {{count}} stór. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "tooMany_two": "Chuir tú isteach {{count}} stórtha. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "tooMany_few": "Chuir tú isteach {{count}} stórtha. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "tooMany_many": "Chuir tú isteach {{count}} stórtha. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "tooMany_other": "Chuir tú isteach {{count}} stórtha. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "invalid": "Ní stór bailí é \"{{repository}}\". Bain úsáid as an bhformáid úinéir/stór a thaispeántar san áit choinneála."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,16 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "guidelineSources": {
+      "title": "Irányelvforrás-kódtárak",
+      "description": "Engedélyezd a REVIEW.md extends importjait ezekből a GitHub-kódtárakból. Soronként egy owner/repo értéket adj meg. Minden forrásnak és az ellenőrzött kódtárnak ugyanahhoz a GitHub-fiókhoz kell tartoznia, és a GitHub-alkalmazás telepítésének hozzáféréssel kell rendelkeznie. Az üres lista minden importot letilt.",
+      "fieldLabel": "Engedélyezett kódtárak",
+      "placeholder": "acme/ellenőrzési-irányelvek",
+      "emptyHint": "Nincsenek irányelvforrás-kódtárak. Adj hozzá egy owner/repo értéket önálló sorban, hogy engedélyezd a REVIEW.md importjait belőle.",
+      "tooMany_one": "{{count}} kódtárat adtál meg. Távolíts el bejegyzéseket, amíg {{max}} vagy kevesebb nem marad.",
+      "tooMany_other": "{{count}} kódtárat adtál meg. Távolíts el bejegyzéseket, amíg {{max}} vagy kevesebb nem marad.",
+      "invalid": "„{{repository}}” nem érvényes kódtár. Használd a helyőrzőben látható tulajdonos/kódtár formátumot."
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,16 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "guidelineSources": {
+      "title": "Riglynbronbewaarplekke",
+      "description": "Laat REVIEW.md extends-invoere uit hierdie GitHub-bewaarplekke toe. Voer een eienaar/bewaarplek per reël in. Elke bron moet aan dieselfde GitHub-rekening as die hersiende bewaarplek behoort, en die GitHub-appinstallasie moet toegang daartoe hê. 'n Leë lys blokkeer alle invoere.",
+      "fieldLabel": "Toegelate bewaarplekke",
+      "placeholder": "acme/hersieningsriglyne",
+      "emptyHint": "Geen riglynbronbewaarplekke nie. Voeg 'n eienaar/bewaarplek op sy eie reël by om REVIEW.md-invoere daaruit toe te laat.",
+      "tooMany_one": "Jy het {{count}} bewaarplek ingevoer. Verwyder inskrywings totdat daar {{max}} of minder is.",
+      "tooMany_other": "Jy het {{count}} bewaarplekke ingevoer. Verwyder inskrywings totdat daar {{max}} of minder is.",
+      "invalid": "\"{{repository}}\" is nie 'n geldige bewaarplek nie. Gebruik die eienaar/bewaarplek-formaat wat in die plekhouer gewys word."
     }
   },
   "securityAgent": {

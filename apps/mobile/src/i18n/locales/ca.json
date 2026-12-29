@@ -1663,6 +1663,17 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "guidelineSources": {
+      "title": "Repositoris d'origen de pautes",
+      "description": "Permet les importacions extends de REVIEW.md des d'aquests repositoris de GitHub. Introdueix un owner/repo per línia. Cada origen ha de pertànyer al mateix compte de GitHub que el repositori revisat, i la instal·lació de l'aplicació de GitHub hi ha de tenir accés. Una llista buida bloqueja totes les importacions.",
+      "fieldLabel": "Repositoris permesos",
+      "placeholder": "acme/pautes-de-revisió",
+      "emptyHint": "No hi ha cap repositori d'origen de pautes. Afegeix un owner/repo en una línia pròpia per permetre les importacions de REVIEW.md des d'aquell repositori.",
+      "tooMany_one": "Has introduït {{count}} repositori. Elimina entrades fins que n'hi hagi {{max}} o menys.",
+      "tooMany_many": "Has introduït {{count}} repositoris. Elimina entrades fins que n'hi hagi {{max}} o menys.",
+      "tooMany_other": "Has introduït {{count}} repositoris. Elimina entrades fins que n'hi hagi {{max}} o menys.",
+      "invalid": "\"{{repository}}\" no és un repositori vàlid. Fes servir el format propietari/repositori que es mostra al marcador de posició."
     }
   },
   "securityAgent": {

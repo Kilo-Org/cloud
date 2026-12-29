@@ -1693,6 +1693,18 @@
       "title": "Vyřešit opravená vlákna kontroly",
       "githubSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. To zahrnuje i ruční kontrolu, která se zveřejní v pull requestu. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená.",
       "gitlabSubtitle": "Když pozdější kontrola potvrdí, že dřívější nález Kilo byl opraven, vyřešte dané vlákno kontroly. Vlákna řeší pouze automatické kontroly; ruční kontrola je ponechá otevřená. Vlákna s odpověďmi, vlákna od jiných autorů a nálezy bez jednoznačných důkazů zůstanou otevřená."
+    },
+    "guidelineSources": {
+      "title": "Zdrojové repozitáře pokynů",
+      "description": "Povolte importy příkazu extends v souboru REVIEW.md z těchto repozitářů služby GitHub. Zadejte jeden záznam ve formátu owner/repo na řádek. Každý zdroj musí patřit ke stejnému účtu GitHub jako kontrolovaný repozitář a instalace aplikace GitHub k němu musí mít přístup. Prázdný seznam blokuje všechny importy.",
+      "fieldLabel": "Povolené repozitáře",
+      "placeholder": "acme/pokyny-pro-kontrolu",
+      "emptyHint": "Žádné zdrojové repozitáře pokynů. Přidejte owner/repo na samostatný řádek, abyste povolili importy REVIEW.md z tohoto repozitáře.",
+      "tooMany_one": "Zadali jste {{count}} repozitář. Odeberte položky, dokud jejich počet nebude {{max}} nebo méně.",
+      "tooMany_few": "Zadali jste {{count}} repozitáře. Odeberte položky, dokud jejich počet nebude {{max}} nebo méně.",
+      "tooMany_many": "Zadali jste {{count}} repozitáře. Odeberte položky, dokud jejich počet nebude {{max}} nebo méně.",
+      "tooMany_other": "Zadali jste {{count}} repozitářů. Odeberte položky, dokud jejich počet nebude {{max}} nebo méně.",
+      "invalid": "\"{{repository}}\" není platný repozitář. Použijte formát owner/repo uvedený v zástupném textu."
     }
   },
   "securityAgent": {

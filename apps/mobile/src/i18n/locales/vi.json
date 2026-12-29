@@ -1071,6 +1071,16 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "guidelineSources": {
+      "title": "Các kho lưu trữ nguồn hướng dẫn",
+      "description": "Cho phép REVIEW.md nhập extends từ các kho lưu trữ GitHub này. Nhập mỗi owner/repo trên một dòng. Mỗi nguồn phải thuộc cùng tài khoản GitHub với kho lưu trữ được rà soát, và ứng dụng GitHub đã cài đặt phải có quyền truy cập vào nguồn đó. Danh sách trống sẽ chặn mọi lệnh nhập.",
+      "fieldLabel": "Các kho lưu trữ được phép",
+      "placeholder": "công-ty-mẫu/hướng-dẫn-rà-soát",
+      "emptyHint": "Chưa có kho lưu trữ nguồn hướng dẫn nào. Hãy thêm một owner/repo trên một dòng riêng để cho phép REVIEW.md nhập từ kho lưu trữ đó.",
+      "tooMany_other": "Bạn đã nhập {{count}} kho lưu trữ. Hãy xóa bớt các mục cho đến khi còn tối đa {{max}} mục.",
+      "invalid": "\"{{repository}}\" không phải là một kho lưu trữ hợp lệ. Hãy dùng định dạng owner/repo được hiển thị trong ví dụ.",
+      "tooMany_one": "Bạn đã nhập {{count}} kho lưu trữ. Hãy xóa bớt các mục cho đến khi còn tối đa {{max}} mục."
     }
   },
   "securityAgent": {

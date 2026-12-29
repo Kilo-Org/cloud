@@ -1693,6 +1693,18 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "guidelineSources": {
+      "title": "Gairių šaltinio saugyklos",
+      "description": "Leisk REVIEW.md extends importus iš šių GitHub saugyklų. Įvesk po vieną owner/repo kiekvienoje eilutėje. Kiekvienas šaltinis turi priklausyti tai pačiai GitHub paskyrai kaip ir peržiūrima saugykla, o įdiegta GitHub programėlė turi turėti prieigą prie jo. Tuščias sąrašas blokuoja visus importus.",
+      "fieldLabel": "Leidžiamos saugyklos",
+      "placeholder": "acme/peržiūros-gairės",
+      "emptyHint": "Nėra gairių šaltinio saugyklų. Pridėk owner/repo atskiroje eilutėje, kad būtų leidžiama importuoti REVIEW.md iš tos saugyklos.",
+      "tooMany_one": "Įvedei {{count}} saugyklą. Pašalink įrašus, kol liks ne daugiau kaip {{max}}.",
+      "tooMany_few": "Įvedei {{count}} saugyklas. Pašalink įrašus, kol liks ne daugiau kaip {{max}}.",
+      "tooMany_many": "Įvedei {{count}} saugyklų. Pašalink įrašus, kol liks ne daugiau kaip {{max}}.",
+      "tooMany_other": "Įvedei {{count}} saugyklų. Pašalink įrašus, kol liks ne daugiau kaip {{max}}.",
+      "invalid": "„{{repository}}“ nėra galiojanti saugykla. Naudokite formatą savininkas/saugykla, parodytą įvesties laukelyje."
     }
   },
   "securityAgent": {

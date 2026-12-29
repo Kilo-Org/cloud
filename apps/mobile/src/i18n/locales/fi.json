@@ -1633,6 +1633,16 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "guidelineSources": {
+      "title": "Ohjeiden lähdekoodivarastot",
+      "description": "Salli REVIEW.md-tiedoston extends-tuonnit näistä GitHub-koodivarastoista. Syötä yksi omistaja/koodivarasto riviä kohden. Jokaisen lähteen on kuuluttava samaan GitHub-tiliin kuin katselmoitava koodivarasto, ja GitHub-sovelluksen asennuksella on oltava siihen käyttöoikeus. Tyhjä luettelo estää kaikki tuonnit.",
+      "fieldLabel": "Sallitut koodivarastot",
+      "placeholder": "acme/katselmointiohjeet",
+      "emptyHint": "Ei ohjeiden lähdekoodivarastoja. Lisää omistaja/koodivarasto omalle rivilleen salliaksesi REVIEW.md-tuonnit siitä.",
+      "tooMany_one": "Syötit {{count}} koodivaraston. Poista merkintöjä, kunnes niitä on enintään {{max}}.",
+      "tooMany_other": "Syötit {{count}} koodivarastoa. Poista merkintöjä, kunnes niitä on enintään {{max}}.",
+      "invalid": "\"{{repository}}\" ei ole kelvollinen koodivarasto. Käytä paikkamerkissä näkyvää omistaja/repo-muotoa."
     }
   },
   "securityAgent": {

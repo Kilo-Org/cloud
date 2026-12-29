@@ -1633,6 +1633,16 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "guidelineSources": {
+      "title": "Juhiste allikahoidlad",
+      "description": "Luba REVIEW.md extends-import nendest GitHubi hoidlatest. Sisesta iga rea kohta üks omanik/hoidla. Iga allikas peab kuuluma samale GitHubi kontole nagu ülevaadeldav hoidla ja GitHubi rakenduse paigaldusel peab olema sellele juurdepääs. Tühi loend blokeerib kõik impordid.",
+      "fieldLabel": "Lubatud hoidlad",
+      "placeholder": "acme/ülevaatusjuhised",
+      "emptyHint": "Juhiste allikahoidlad puuduvad. Lisa omanik/hoidla eraldi reale, et lubada REVIEW.md importi sellest hoidlast.",
+      "tooMany_one": "Sisestasid {{count}} hoidla. Eemalda kirjeid, kuni neid on {{max}} või vähem.",
+      "tooMany_other": "Sisestasid {{count}} hoidlat. Eemalda kirjeid, kuni neid on {{max}} või vähem.",
+      "invalid": "\"{{repository}}\" ei ole kehtiv hoidla. Kasuta kohatäites näidatud vormingut omanik/repo."
     }
   },
   "securityAgent": {

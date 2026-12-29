@@ -1067,6 +1067,15 @@
       "title": "解決已修正的審查討論串",
       "githubSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。這包括會發佈至 PR 的手動審查。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。",
       "gitlabSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。只有自動審查會解決討論串；手動審查會讓討論串保持開啟。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。"
+    },
+    "guidelineSources": {
+      "title": "準則來源存放庫",
+      "description": "允許從這些 GitHub 存放庫匯入 REVIEW.md 的 extends 內容。請每行輸入一個 owner/repo。每個來源必須與受審查的存放庫屬於同一個 GitHub 帳戶，且 GitHub App 安裝必須能夠存取該來源。清單為空將封鎖所有匯入。",
+      "fieldLabel": "允許的存放庫",
+      "placeholder": "acme/審查準則",
+      "emptyHint": "沒有準則來源存放庫。請單獨於一行輸入 owner/repo，以允許從該存放庫匯入 REVIEW.md。",
+      "tooMany_other": "你輸入了 {{count}} 個存放庫。請移除項目，直到剩下 {{max}} 個或更少為止。",
+      "invalid": "「{{repository}}」不是有效的存放庫。請使用預留位置中顯示的擁有者/存放庫格式。"
     }
   },
   "securityAgent": {

@@ -1633,6 +1633,16 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "guidelineSources": {
+      "title": "Hazina za vyanzo vya miongozo",
+      "description": "Ruhusu uingizaji wa extends wa REVIEW.md kutoka kwenye hazina hizi za GitHub. Ingiza mmiliki/hazina moja kwa kila mstari. Kila chanzo lazima kiwe cha akaunti ile ile ya GitHub kama hazina inayokaguliwa, na usakinishaji wa programu ya GitHub lazima uwe na ufikiaji kwake. Orodha tupu huzuia uingizaji wote.",
+      "fieldLabel": "Hazina zilizoruhusiwa",
+      "placeholder": "acme/miongozo-ya-ukaguzi",
+      "emptyHint": "Hakuna hazina za vyanzo vya miongozo. Ongeza mmiliki/hazina kwa mstari wake mwenyewe ili kuruhusu uingizaji wa REVIEW.md kutoka kwake.",
+      "tooMany_one": "Uliingiza hazina {{count}}. Ondoa vipengele hadi vibaki {{max}} au pungufu.",
+      "tooMany_other": "Uliingiza hazina {{count}}. Ondoa vipengele hadi vibaki {{max}} au pungufu.",
+      "invalid": "\"{{repository}}\" si hazina halali. Tumia umbizo la mmiliki/hazina linaloonyeshwa kwenye kishika nafasi."
     }
   },
   "securityAgent": {

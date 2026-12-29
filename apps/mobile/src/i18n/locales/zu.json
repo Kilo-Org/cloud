@@ -1633,6 +1633,16 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "guidelineSources": {
+      "title": "Izinqolobane zekhodi zomthombo wemihlahlandlela",
+      "description": "Vumela ukungeniswa kwe-REVIEW.md okusebenzisa i-extends kusuka kulezi zinqolobane zekhodi ze-GitHub. Faka umnikazi/inqolobane yekhodi eyodwa ngomugqa ngamunye. Umthombo ngamunye kufanele ube se-akhawunti efanayo ye-GitHub nenqolobane yekhodi ehlolwayo, futhi ukufakwa kohlelo lokusebenza lwe-GitHub kufanele kube nokufinyelela kuyo. Uhlu olungenalutho luvimba konke ukungeniswa.",
+      "fieldLabel": "Izinqolobane zekhodi ezivunyelwe",
+      "placeholder": "acme/imihlahlandlela-yokuhlola",
+      "emptyHint": "Azikho izinqolobane zekhodi zomthombo wemihlahlandlela. Faka umnikazi/inqolobane yekhodi emgqeni wayo ukuze uvumele ukungeniswa kwe-REVIEW.md kusuka kuyo.",
+      "tooMany_one": "Ufake inqolobane yekhodi engu-{{count}}. Susa okufakiwe kuze kube ngu-{{max}} noma ngaphansi.",
+      "tooMany_other": "Ufake izinqolobane zekhodi ezingu-{{count}}. Susa okufakiwe kuze kube ngu-{{max}} noma ngaphansi.",
+      "invalid": "\"{{repository}}\" akuyona isinqolobane sekhodi evumelekile. Sebenzisa ifomethi ye-owner/repo ekhonjiswe endaweni yokubhala."
     }
   },
   "securityAgent": {

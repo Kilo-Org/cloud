@@ -394,6 +394,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer guideline source repositories states
+    // (`kiloapp:///dev/code-reviewer-guideline-sources-fixture/<state>`).
+    const codeReviewerGuidelineSourcesFixture =
+      /(?:^|\/)dev\/code-reviewer-guideline-sources-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerGuidelineSourcesFixture) {
+      return `/(auth)/code-reviewer-guideline-sources-fixture?state=${codeReviewerGuidelineSourcesFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

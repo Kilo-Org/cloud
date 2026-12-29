@@ -1633,6 +1633,16 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "guidelineSources": {
+      "title": "Depo sous direktiv yo",
+      "description": "Pèmèt enpòtasyon extends REVIEW.md yo apati depo GitHub sa yo. Antre yon owner/repo sou chak liy. Chak sous dwe fè pati menm kont GitHub ak depo ki revize a, epi enstalasyon aplikasyon GitHub la dwe gen aksè nan li. Yon lis vid bloke tout enpòtasyon yo.",
+      "fieldLabel": "Depo ki otorize yo",
+      "placeholder": "acme/direktiv-revizyon",
+      "emptyHint": "Pa gen depo sous direktiv. Ajoute yon owner/repo sou yon liy a pa l pou pèmèt enpòtasyon REVIEW.md yo apati li.",
+      "tooMany_one": "Ou te antre {{count}} depo. Retire antre yo jiskaske gen {{max}} oswa mwens.",
+      "tooMany_other": "Ou te antre {{count}} depo yo. Retire antre yo jiskaske gen {{max}} oswa mwens.",
+      "invalid": "\"{{repository}}\" pa yon depo ki valid. Sèvi ak fòma owner/repo ki montre nan placeholder la."
     }
   },
   "securityAgent": {

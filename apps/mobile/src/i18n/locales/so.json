@@ -1633,6 +1633,16 @@
       "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
       "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
       "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "guidelineSources": {
+      "title": "Kaydadka ilaha tilmaamaha",
+      "description": "U oggolow soo-dejinta extends ee REVIEW.md ee kaydadkan GitHub. Geli hal owner/repo safkiiba. Il kasta waa inuu ka tirsan yahay isla xiriirka GitHub ee uu leeyahay kaydka dib loo eegayo, iyo rakibidda Abka GitHub waa inuu heli karo gelitaankiisa. Liis madhan wuxuu xannibaa dhammaan soo-dejinta.",
+      "fieldLabel": "Kaydadka la oggol yahay",
+      "placeholder": "acme/tilmaamaha-dib-u-eegista",
+      "emptyHint": "Ma jiraan kaydad ilo tilmaameed ah. Ku dar owner/repo safkiisa gaarka ah si aad u oggolaato soo-dejinta REVIEW.md ee kaydkaas.",
+      "tooMany_one": "Waxaad gelisay {{count}} kayd. Ka saar xubnaha ilaa ay noqdaan {{max}} ama ka yar.",
+      "tooMany_other": "Waxaad gelisay {{count}} oo kaydad ah. Ka saar xubnaha ilaa ay noqdaan {{max}} ama ka yar.",
+      "invalid": "\"{{repository}}\" ma aha kayd sax ah. Isticmaal qaabka owner/repo ee lagu muujiyay meesha qoraalka."
     }
   },
   "securityAgent": {

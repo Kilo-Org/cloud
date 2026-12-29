@@ -1663,6 +1663,17 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "guidelineSources": {
+      "title": "Repozitoriji izvornih smjernica",
+      "description": "Dozvoli da REVIEW.md extends uvozi iz ovih GitHub repozitorija. Unesi jedan owner/repo u svakom redu. Svaki izvor mora pripadati istom GitHub računu kao i pregledani repozitorij, a instalacija GitHub aplikacije mora imati pristup njemu. Prazan spisak blokira sve uvoze.",
+      "fieldLabel": "Dozvoljeni repozitoriji",
+      "placeholder": "acme/smjernice-za-pregled",
+      "emptyHint": "Nema repozitorija izvornih smjernica. Dodaj owner/repo u zasebnom redu da omogućiš da REVIEW.md uvozi iz njega.",
+      "tooMany_one": "Unio si {{count}} repozitorij. Ukloni unose dok ih ne bude {{max}} ili manje.",
+      "tooMany_few": "Unio si {{count}} repozitorija. Ukloni unose dok ih ne bude {{max}} ili manje.",
+      "tooMany_other": "Unio si {{count}} repozitorija. Ukloni unose dok ih ne bude {{max}} ili manje.",
+      "invalid": "„{{repository}}“ nije važeći repozitorij. Koristi format vlasnik/repozitorij prikazan u polju."
     }
   },
   "securityAgent": {

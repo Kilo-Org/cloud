@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
 import { formatNumber } from '@/lib/format';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
-import { buildOverviewRows } from './platform-overview-rows';
+import { buildOverviewRows, resolveRowOnPress } from './platform-overview-rows';
 
 import { i18n } from '@/i18n';
 
@@ -16,6 +16,7 @@ import { i18n } from '@/i18n';
 // `import typeof` syntax), and the icons are irrelevant to row building.
 vi.mock('@/components/ui/icons', () => ({
   Brain: 'Brain',
+  FileSearch: 'FileSearch',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -37,6 +38,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    reviewGuidelineSourceRepositories: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -154,6 +156,53 @@ describe('buildOverviewRows instructions row', () => {
     expect(instructionsRow(makeConfig({ customInstructions: 'Prefer small diffs' })).subtitle).toBe(
       'Set'
     );
+  });
+});
+
+describe('buildOverviewRows guideline source repositories row', () => {
+  function guidelineRow(config: ReviewConfigData, onOpenGuidelineSources?: () => void) {
+    return buildOverviewRows({
+      data: config,
+      capabilities,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+      onOpenGuidelineSources,
+    }).find(candidate => candidate.field === 'guideline-sources');
+  }
+
+  it('is omitted when the platform does not wire it', () => {
+    expect(guidelineRow(makeConfig())).toBeUndefined();
+  });
+
+  it('shows the set and not-set states using the overview labels', () => {
+    const handlers = { onOpenGuidelineSources: () => undefined };
+    expect(
+      guidelineRow(
+        makeConfig({ reviewGuidelineSourceRepositories: [] }),
+        handlers.onOpenGuidelineSources
+      )?.subtitle
+    ).toBe('Not set');
+    const row = guidelineRow(
+      makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] }),
+      handlers.onOpenGuidelineSources
+    );
+    expect(row?.title).toBe(i18n.t('codeReviewer.guidelineSources.title'));
+    expect(row?.subtitle).toBe('Set');
+    expect(row?.onPress).toBe(handlers.onOpenGuidelineSources);
+  });
+
+  it('is non-interactive for a read-only viewer', () => {
+    const row = guidelineRow(
+      makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] }),
+      () => undefined
+    );
+    expect(row).toBeDefined();
+    if (!row) {
+      return;
+    }
+    expect(resolveRowOnPress(row, false, () => undefined)).toBeUndefined();
+    expect(resolveRowOnPress(row, true, () => undefined)).toBe(row.onPress);
   });
 });
 

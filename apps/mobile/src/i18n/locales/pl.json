@@ -1079,6 +1079,18 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "guidelineSources": {
+      "title": "Repozytoria źródłowe wytycznych",
+      "description": "Zezwól na importy extends z pliku REVIEW.md z tych repozytoriów GitHub. Wpisz po jednej pozycji właściciel/repo w wierszu. Każde źródło musi należeć do tego samego konta GitHub co repozytorium poddawane przeglądowi, a instalacja aplikacji GitHub musi mieć do niego dostęp. Pusta lista blokuje wszystkie importy.",
+      "fieldLabel": "Dozwolone repozytoria",
+      "placeholder": "acme/wytyczne-przegladu",
+      "emptyHint": "Brak repozytoriów źródłowych wytycznych. Dodaj pozycję właściciel/repo w osobnym wierszu, aby zezwolić na importy REVIEW.md z tego repozytorium.",
+      "tooMany_one": "Wprowadzono {{count}} repozytorium. Usuń wpisy, aż pozostanie ich {{max}} lub mniej.",
+      "tooMany_few": "Wprowadzono {{count}} repozytoria. Usuń wpisy, aż pozostanie ich {{max}} lub mniej.",
+      "tooMany_many": "Wprowadzono {{count}} repozytoriów. Usuń wpisy, aż pozostanie ich {{max}} lub mniej.",
+      "tooMany_other": "Wprowadzono {{count}} repozytorium. Usuń wpisy, aż pozostanie ich {{max}} lub mniej.",
+      "invalid": "\"{{repository}}\" nie jest prawidłowym repozytorium. Użyj formatu właściciel/repozytorium pokazanego w podpowiedzi."
     }
   },
   "securityAgent": {

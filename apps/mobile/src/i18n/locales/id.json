@@ -1067,6 +1067,15 @@
       "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
       "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
       "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
+    },
+    "guidelineSources": {
+      "title": "Repositori sumber panduan",
+      "description": "Izinkan impor extends REVIEW.md dari repositori GitHub ini. Masukkan satu owner/repo per baris. Setiap sumber harus dimiliki oleh akun GitHub yang sama dengan repositori yang ditinjau, dan instalasi aplikasi GitHub harus memiliki akses ke sumber tersebut. Daftar kosong memblokir semua impor.",
+      "fieldLabel": "Repositori yang diizinkan",
+      "placeholder": "acme/panduan-tinjauan",
+      "emptyHint": "Tidak ada repositori sumber panduan. Tambahkan owner/repo di baris tersendiri untuk mengizinkan impor REVIEW.md darinya.",
+      "tooMany_other": "Kamu telah memasukkan {{count}} repositori. Hapus entri hingga tersisa {{max}} atau lebih sedikit.",
+      "invalid": "\"{{repository}}\" bukan repositori yang valid. Gunakan format owner/repo seperti yang ditunjukkan di placeholder."
     }
   },
   "securityAgent": {

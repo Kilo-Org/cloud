@@ -192,6 +192,7 @@ vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CheckCheck: 'CheckCheck',
   Brain: 'Brain',
+  FileSearch: 'FileSearch',
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
@@ -293,6 +294,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
+    reviewGuidelineSourceRepositories: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
     autoResolveFixedThreads: false,
@@ -817,6 +819,52 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     expect(texts).toContain(
       'Only organization owners, admins, and billing managers can change these settings.'
     );
+  });
+});
+
+describe('PlatformOverviewScreen guideline source repositories row', () => {
+  it('opens the GitHub guideline editor from the overview row', async () => {
+    config.data = makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] });
+
+    const renderer = await render('personal', 'github');
+    const row = configureRows.find(
+      candidate => candidate.title === i18n.t('codeReviewer.guidelineSources.title')
+    );
+
+    expect(row?.subtitle).toBe(i18n.t('codeReviewer.overview.set'));
+    expect(row?.onPress).toBeTypeOf('function');
+    row?.onPress?.();
+    expect(routerPush).toHaveBeenCalledWith(
+      '/(app)/code-reviewer/personal/github/guideline-sources'
+    );
+    renderer.unmount();
+  });
+
+  it('omits the row on GitLab', async () => {
+    config.data = makeConfig({ reviewGuidelineSourceRepositories: ['acme/guidelines'] });
+
+    const renderer = await render('personal', 'gitlab');
+
+    expect(
+      configureRows.some(
+        candidate => candidate.title === i18n.t('codeReviewer.guidelineSources.title')
+      )
+    ).toBe(false);
+    renderer.unmount();
+  });
+
+  it('keeps the row non-interactive for a read-only viewer', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig({ reviewGuidelineSourceRepositories: [] });
+
+    const renderer = await render('personal', 'github');
+    const row = configureRows.find(
+      candidate => candidate.title === i18n.t('codeReviewer.guidelineSources.title')
+    );
+
+    expect(row?.subtitle).toBe(i18n.t('codeReviewer.overview.notSet'));
+    expect(row?.onPress).toBeUndefined();
+    renderer.unmount();
   });
 });
 

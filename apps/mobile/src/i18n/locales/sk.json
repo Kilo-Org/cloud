@@ -1693,6 +1693,18 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "guidelineSources": {
+      "title": "Zdrojové repozitáre pokynov",
+      "description": "Povoľte importy extends zo súboru REVIEW.md z týchto repozitárov na GitHub. Zadajte jeden owner/repo na každý riadok. Každý zdroj musí patriť k rovnakému účtu GitHub ako kontrolovaný repozitár a inštalácia aplikácie GitHub k nemu musí mať prístup. Prázdny zoznam zablokuje všetky importy.",
+      "fieldLabel": "Povolené repozitáre",
+      "placeholder": "acme/pokyny-na-kontrolu",
+      "emptyHint": "Žiadne zdrojové repozitáre pokynov. Pridajte owner/repo na samostatný riadok, aby ste povolili importy zo súboru REVIEW.md z tohto repozitára.",
+      "tooMany_one": "Zadali ste {{count}} repozitár. Odstráňte položky, kým ich nebude {{max}} alebo menej.",
+      "tooMany_few": "Zadali ste {{count}} repozitáre. Odstráňte položky, kým ich nebude {{max}} alebo menej.",
+      "tooMany_many": "Zadali ste {{count}} repozitárov. Odstráňte položky, kým ich nebude {{max}} alebo menej.",
+      "tooMany_other": "Zadali ste {{count}} repozitárov. Odstráňte položky, kým ich nebude {{max}} alebo menej.",
+      "invalid": "\"{{repository}}\" nie je platný repozitár. Použite formát owner/repo zobrazený v zástupnom texte."
     }
   },
   "securityAgent": {

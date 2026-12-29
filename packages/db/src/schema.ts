@@ -3216,17 +3216,18 @@ export type AutoTopUpConfig = typeof auto_top_up_configs.$inferSelect;
  * whitespace, lowercases, splits at the last `@`, strips a `+tag` only after a
  * non-empty local prefix, removes dots from Gmail local parts without collapsing
  * a dot-only local part, and maps `googlemail.com` to `gmail.com`.
+ *
+ * Each intermediate is referenced through a shallow expression tree: a deeply
+ * nested `sql` fragment set expands into a parse tree that exceeds PostgreSQL's
+ * 8 KiB catalog tuple limit for `pg_index.indexprs` on PostgreSQL 16.
  */
 export function normalizedEmailSql(emailColumn: AnyPgColumn): SQL<string> {
   const trimmed = sql`lower(btrim(${emailColumn}, chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))`;
-  const atFromEnd = sql`strpos(reverse(${trimmed}), '@')`;
-  const local = sql`left(${trimmed}, length(${trimmed}) - ${atFromEnd})`;
-  const domain = sql`right(${trimmed}, ${atFromEnd} - 1)`;
-  const plus = sql`strpos(${local}, '+')`;
-  const withoutTag = sql`case when ${plus} > 1 then left(${local}, ${plus} - 1) else ${local} end`;
-  const gmailMailbox = sql`replace(${withoutTag}, '.', '')`;
-  const canonicalGmailLocal = sql`case when ${gmailMailbox} = '' then ${withoutTag} else ${gmailMailbox} end`;
-  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when ${domain} in ('gmail.com', 'googlemail.com') then ${canonicalGmailLocal} || '@gmail.com' else ${withoutTag} || '@' || ${domain} end)`;
+  const domain = sql`split_part(${trimmed}, '@', -1)`;
+  const local = sql`left(${trimmed}, length(${trimmed}) - length(${domain}) - 1)`;
+  const withoutTag = sql`(case when left(${local}, 1) = '+' then ${local} else split_part(${local}, '+', 1) end)`;
+  const gmailMailbox = sql`regexp_replace(${withoutTag}, '^(\\.+)$|\\.', '\\1', 'g')`;
+  return sql`(case when strpos(${trimmed}, '@') = 0 then ${trimmed} when ${domain} in ('gmail.com', 'googlemail.com') then ${gmailMailbox} || '@gmail.com' else ${withoutTag} || '@' || ${domain} end)`;
 }
 
 export const user_auth_provider = pgTable(

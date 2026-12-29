@@ -165,10 +165,9 @@ describe('account recovery indexes migration', () => {
       "'googlemail.com'",
       "'gmail.com'",
       'strpos(',
-      'reverse(',
+      'split_part(',
+      'regexp_replace(',
       "'+'",
-      'replace(',
-      "'.'",
     ]) {
       expect(expression.sql).toContain(token);
     }
@@ -306,7 +305,7 @@ describe('account recovery indexes migration', () => {
       'chr(13)',
       'chr(32)',
       "'googlemail.com'",
-      'then case when replace(',
+      'then regexp_replace(',
       "'@gmail.com'",
       'WHERE "magic_link_tokens"."consumed_at" IS NULL;',
     ]) {

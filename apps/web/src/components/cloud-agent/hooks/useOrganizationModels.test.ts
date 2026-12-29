@@ -17,8 +17,19 @@ type SelectorCall = {
   cacheOptions: { staleTime: number; gcTime: number } | undefined;
 };
 
+type MockSelectorModel = { id: string; name: string };
+
+const DEFAULT_SELECTOR_DATA: { data: MockSelectorModel[] } = {
+  data: [
+    { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
+    { id: 'openai/gpt-5', name: 'GPT-5' },
+  ],
+};
+
 let mockSelectorCalls: SelectorCall[] = [];
 let mockSelectorLoading = false;
+let mockSelectorData: { data: MockSelectorModel[] } | undefined = DEFAULT_SELECTOR_DATA;
+let mockSelectorError: Error | undefined;
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   useModelSelectorList: (
@@ -29,13 +40,9 @@ jest.mock('@/lib/hooks/use-openrouter-models', () => ({
   ) => {
     mockSelectorCalls.push({ organizationId, enabled, audience, cacheOptions });
     return {
-      data: {
-        data: [
-          { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' },
-          { id: 'openai/gpt-5', name: 'GPT-5' },
-        ],
-      },
+      data: mockSelectorData,
       isLoading: mockSelectorLoading,
+      error: mockSelectorError,
     };
   },
 }));
@@ -85,6 +92,8 @@ describe('useOrganizationModels', () => {
   beforeEach(() => {
     mockSelectorCalls = [];
     mockSelectorLoading = false;
+    mockSelectorData = DEFAULT_SELECTOR_DATA;
+    mockSelectorError = undefined;
   });
 
   it('preserves defaults, passes the audience, and uses long-lived catalog cache options', () => {
@@ -125,5 +134,20 @@ describe('useOrganizationModels', () => {
     mockSelectorLoading = true;
     const result = renderResult({ enabled: true });
     expect(result.isLoadingModels).toBe(true);
+  });
+
+  it('reports loading until catalog data has loaded when enabled', () => {
+    mockSelectorData = undefined;
+    mockSelectorLoading = false;
+
+    expect(renderResult({ enabled: true }).isLoadingModels).toBe(true);
+    expect(renderResult({ enabled: false }).isLoadingModels).toBe(false);
+  });
+
+  it('does not report loading after the catalog request fails', () => {
+    mockSelectorData = undefined;
+    mockSelectorError = new Error('Failed to load catalog');
+
+    expect(renderResult({ enabled: true }).isLoadingModels).toBe(false);
   });
 });

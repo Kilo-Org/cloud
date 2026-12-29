@@ -28,12 +28,11 @@ export function useOrganizationModels(
   audience: OrganizationModelAudience = 'member',
   enabled = true
 ): UseOrganizationModelsReturn {
-  const { data: openRouterModels, isLoading: isLoadingOpenRouter } = useModelSelectorList(
-    organizationId,
-    enabled,
-    audience,
-    MODEL_CATALOG_CACHE_OPTIONS
-  );
+  const {
+    data: openRouterModels,
+    isLoading: isLoadingOpenRouter,
+    error: catalogError,
+  } = useModelSelectorList(organizationId, enabled, audience, MODEL_CATALOG_CACHE_OPTIONS);
 
   const { data: defaultsData } = useOrganizationDefaults(organizationId);
 
@@ -43,7 +42,9 @@ export function useOrganizationModels(
 
   return {
     modelOptions,
-    isLoadingModels: enabled && isLoadingOpenRouter,
+    // Before React Query starts fetching, isLoading can still be false while data is absent.
+    isLoadingModels:
+      enabled && (isLoadingOpenRouter || (openRouterModels === undefined && !catalogError)),
     defaultModel: defaultsData?.defaultModel,
   };
 }

@@ -25,6 +25,7 @@ type CatalogResult = PrivateProviderCatalogModelIds | null;
 let mockRequests: CatalogInput[] = [];
 let mockHandler: (input: CatalogInput) => string[] | Promise<string[]> = input => input.modelIds;
 let mockLatest: CatalogResult = null;
+let mockLatestBySlot: Record<string, CatalogResult> = {};
 
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
@@ -45,12 +46,18 @@ jest.mock('@/lib/trpc/utils', () => ({
   }),
 }));
 
-function Probe(props: { organizationId: string; modelIds: string[]; enabled: boolean }) {
+function Probe(props: {
+  organizationId: string;
+  modelIds: string[];
+  enabled: boolean;
+  slot?: string;
+}) {
   mockLatest = usePrivateProviderCatalogModelIds(
     props.organizationId,
     props.modelIds,
     props.enabled
   );
+  mockLatestBySlot[props.slot ?? 'default'] = mockLatest;
   return null;
 }
 
@@ -91,13 +98,17 @@ function installDom() {
   return container;
 }
 
-function snapshot() {
-  return mockLatest
+function snapshotOf(result: CatalogResult) {
+  return result
     ? {
-        checked: [...mockLatest.checked].sort(),
-        served: [...mockLatest.served].sort(),
+        checked: [...result.checked].sort(),
+        served: [...result.served].sort(),
       }
     : null;
+}
+
+function snapshot() {
+  return snapshotOf(mockLatest);
 }
 
 describe('usePrivateProviderCatalogModelIds', () => {
@@ -113,6 +124,7 @@ describe('usePrivateProviderCatalogModelIds', () => {
     jest.useFakeTimers();
     mockRequests = [];
     mockLatest = null;
+    mockLatestBySlot = {};
     mockHandler = input => input.modelIds;
     container = installDom();
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -238,6 +250,68 @@ describe('usePrivateProviderCatalogModelIds', () => {
     await advance(0);
     expect(mockRequests[1]).toEqual({ organizationId: 'org-1', modelIds: ['a', 'b'] });
     expect(snapshot()).toEqual({ checked: ['a', 'b'], served: ['a', 'b'] });
+  });
+
+  it('retries an unchanged batch after a failed request', async () => {
+    let attempts = 0;
+    mockHandler = input => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('Network request failed');
+      return input.modelIds;
+    };
+    await render({ organizationId: 'org-1', modelIds: ['a'], enabled: true });
+    await advance(0);
+    expect(mockRequests).toHaveLength(1);
+    expect(snapshot()).toBeNull();
+
+    await advance(2000);
+    await advance(0);
+    expect(mockRequests).toHaveLength(2);
+    expect(snapshot()).toEqual({ checked: ['a'], served: ['a'] });
+  });
+
+  it('does not clear a sibling instance cache when another instance unmounts', async () => {
+    mockHandler = input => input.modelIds;
+    const renderInstances = async (slots: string[]) => {
+      if (!root) root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient as QueryClient },
+            createElement(
+              'div',
+              null,
+              slots.map(slot =>
+                createElement(Probe, {
+                  key: slot,
+                  slot,
+                  organizationId: 'org-1',
+                  modelIds: ['a', 'b'],
+                  enabled: true,
+                })
+              )
+            )
+          )
+        );
+      });
+    };
+
+    await renderInstances(['manager', 'form']);
+    await advance(0);
+    expect(mockRequests).toHaveLength(2);
+    expect(snapshotOf(mockLatestBySlot.manager)).toEqual({
+      checked: ['a', 'b'],
+      served: ['a', 'b'],
+    });
+
+    await renderInstances(['manager']);
+    await advance(0);
+    expect(mockRequests).toHaveLength(2);
+    expect(snapshotOf(mockLatestBySlot.manager)).toEqual({
+      checked: ['a', 'b'],
+      served: ['a', 'b'],
+    });
   });
 
   it('ignores a superseded response so it cannot contaminate a later result', async () => {

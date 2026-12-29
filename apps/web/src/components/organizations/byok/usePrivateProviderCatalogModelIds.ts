@@ -13,6 +13,8 @@ export type PrivateProviderCatalogModelIds = {
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const CACHE_MAX_ENTRIES = 5_000;
 const DEBOUNCE_MS = 400;
+const RETRY_DELAY_MS = 2_000;
+const MAX_RETRY_ATTEMPTS = 3;
 
 let nextQueryInstanceId = 0;
 
@@ -51,6 +53,10 @@ function keyMatchesPrefix(key: readonly unknown[], prefix: readonly unknown[]): 
   return prefix.every((part, index) => sameKeyPart(part, key[index]));
 }
 
+function keyMatchesExact(key: readonly unknown[], target: readonly unknown[]): boolean {
+  return key.length === target.length && keyMatchesPrefix(key, target);
+}
+
 function selectorListPrefix(trpc: ReturnType<typeof useTRPC>): readonly unknown[] | null {
   const models = (trpc as unknown as { models?: { selectorList?: { pathKey?: () => unknown } } })
     .models;
@@ -87,6 +93,7 @@ export function usePrivateProviderCatalogModelIds(
   const scopeRef = useRef({ organizationId, generation: 0 });
   const requestSeqRef = useRef(0);
   const requestedBatchRef = useRef<string | null>(null);
+  const retryAttemptRef = useRef(0);
   const instanceIdRef = useRef<number | null>(null);
   if (instanceIdRef.current === null) instanceIdRef.current = ++nextQueryInstanceId;
 
@@ -98,6 +105,7 @@ export function usePrivateProviderCatalogModelIds(
     cacheRef.current = new Map();
     requestSeqRef.current += 1;
     requestedBatchRef.current = null;
+    retryAttemptRef.current = 0;
   }
 
   const enabledRef = useRef(enabled);
@@ -154,6 +162,7 @@ export function usePrivateProviderCatalogModelIds(
     staleTime: 0,
     gcTime: CACHE_TTL_MS,
     refetchOnWindowFocus: false,
+    retry: false,
     queryFn: async (context: QueryFunctionContext) => {
       if (typeof rawQueryFn !== 'function') {
         throw new Error('Catalog model id query is unavailable');
@@ -195,6 +204,7 @@ export function usePrivateProviderCatalogModelIds(
     cacheRef.current = new Map();
     requestSeqRef.current += 1;
     requestedBatchRef.current = null;
+    retryAttemptRef.current = 0;
   }, [enabled, organizationId]);
 
   useEffect(() => {
@@ -223,7 +233,7 @@ export function usePrivateProviderCatalogModelIds(
     const selectorPrefix = selectorListPrefix(trpc);
     return queryClient.getQueryCache().subscribe(event => {
       if (event.type === 'removed') {
-        if (!keyMatchesPrefix(event.query.queryKey, catalogPrefix)) return;
+        if (!keyMatchesExact(event.query.queryKey, stableKey)) return;
       } else if (event.type === 'updated') {
         if (event.action.type !== 'invalidate') return;
         const key = event.query.queryKey;
@@ -240,9 +250,10 @@ export function usePrivateProviderCatalogModelIds(
       cacheRef.current = new Map();
       requestSeqRef.current += 1;
       requestedBatchRef.current = null;
+      retryAttemptRef.current = 0;
       setRevision(value => value + 1);
     });
-  }, [catalogPrefix, enabled, organizationId, queryClient, trpc]);
+  }, [catalogPrefix, enabled, organizationId, queryClient, stableKey, trpc]);
 
   const pendingKey = pendingIds.join('\n');
   const previousPendingKeyRef = useRef('');
@@ -251,18 +262,42 @@ export function usePrivateProviderCatalogModelIds(
       previousPendingKeyRef.current = pendingKey;
       requestSeqRef.current += 1;
       requestedBatchRef.current = null;
+      retryAttemptRef.current = 0;
     }
     if (!enabled || pendingIds.length === 0) return;
     if (requestedBatchRef.current === pendingKey) return;
     requestedBatchRef.current = pendingKey;
     let active = true;
+    let retryTimeout: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
       await queryClient.cancelQueries({ queryKey: stableKey, exact: true });
       if (!active) return;
-      await refetch();
+      let failed = false;
+      try {
+        const queryResult = await refetch();
+        failed = Boolean(queryResult?.error) || queryResult?.status === 'error';
+      } catch {
+        failed = true;
+      }
+      if (!active) return;
+      if (!failed) {
+        retryAttemptRef.current = 0;
+        return;
+      }
+      requestedBatchRef.current = null;
+      const attempt = retryAttemptRef.current;
+      if (attempt >= MAX_RETRY_ATTEMPTS) return;
+      retryAttemptRef.current = attempt + 1;
+      retryTimeout = setTimeout(
+        () => {
+          if (active) setRevision(value => value + 1);
+        },
+        RETRY_DELAY_MS * 2 ** attempt
+      );
     })();
     return () => {
       active = false;
+      if (retryTimeout !== undefined) clearTimeout(retryTimeout);
     };
   }, [enabled, pendingIds, pendingKey, queryClient, refetch, stableKey]);
 
@@ -275,6 +310,7 @@ export function usePrivateProviderCatalogModelIds(
       cacheRef.current = new Map();
       requestSeqRef.current += 1;
       requestedBatchRef.current = null;
+      retryAttemptRef.current = 0;
       queryClient.removeQueries({ queryKey: stableKey, exact: true });
     };
   }, [queryClient, stableKey]);

@@ -162,12 +162,114 @@ describe('GET /admin/api/oss-sponsorships/export', () => {
   });
 
   it('rejects invalid tier, sort, filter, and cursor query values', async () => {
+    const encodeCursor = (cursor: Record<string, string>) =>
+      Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+    const validId = '00000000-0000-4000-8000-000000000000';
+    const validCreatedAt = '2026-04-01 12:00:00.123456+00';
     const invalidParams: Array<Record<string, string>> = [
       { tier: '9' },
       { sortField: 'unknown' },
       { sortDirection: 'sideways' },
       { hasKiloAccount: 'maybe' },
       { cursor: 'not-a-cursor' },
+      {
+        cursor: encodeCursor({ sortKey: validCreatedAt, createdAt: 'not-a-date', id: validId }),
+      },
+      {
+        cursor: encodeCursor({
+          sortKey: validCreatedAt,
+          createdAt: validCreatedAt,
+          id: 'not-a-uuid',
+        }),
+      },
+      {
+        sortField: 'hasKiloAccount',
+        cursor: encodeCursor({
+          sortKey: 'not-an-integer',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'tier',
+        cursor: encodeCursor({
+          sortKey: 'not-a-number',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: 'not-a-timestamp',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'createdAt',
+        cursor: encodeCursor({
+          sortKey: '2026-02-30 00:00:00+00',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: '2026-04-01 12:00:00+99:99',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: '2026-04-01 12:00:00+16:00',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: '2026-04-01 12:00:00+00:60',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: '2026-04-01Z',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'lastCodeReviewDate',
+        cursor: encodeCursor({
+          sortKey: '2026-04-01+00',
+          createdAt: validCreatedAt,
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'createdAt',
+        cursor: encodeCursor({
+          sortKey: validCreatedAt,
+          createdAt: '2026-04-01Z',
+          id: validId,
+        }),
+      },
+      {
+        sortField: 'createdAt',
+        cursor: encodeCursor({
+          sortKey: validCreatedAt,
+          createdAt: '0000-01-01 00:00:00+00',
+          id: validId,
+        }),
+      },
     ];
     for (const params of invalidParams) {
       const response = await GET(makeRequest(params));

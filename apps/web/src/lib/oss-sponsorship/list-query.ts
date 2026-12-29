@@ -300,6 +300,69 @@ export function buildOssSponsorshipKeysetCondition(params: {
   )`;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INTEGER_PATTERN = /^-?\d+$/;
+const NUMERIC_PATTERN = /^-?\d+(?:\.\d+)?$/;
+const TIMESTAMPTZ_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+function isValidTimestamptz(value: string): boolean {
+  const match = TIMESTAMPTZ_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tzHour = match[9] === undefined ? 0 : Number(match[9]);
+  const tzMinute = match[10] === undefined ? 0 : Number(match[10]);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 15 ||
+    tzMinute > 59
+  ) {
+    return false;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day >= 1 && day <= daysInMonth;
+}
+
+function isValidInteger(value: string): boolean {
+  if (!INTEGER_PATTERN.test(value)) return false;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= -2147483648 && parsed <= 2147483647;
+}
+
+function isValidSortKey(sortField: OssSponsorshipSortField, value: string): boolean {
+  switch (OSS_SPONSORSHIP_SORT_PG_TYPES[sortField]) {
+    case 'text':
+      return true;
+    case 'integer':
+      return isValidInteger(value);
+    case 'numeric':
+      return NUMERIC_PATTERN.test(value);
+    case 'timestamptz':
+      return isValidTimestamptz(value);
+  }
+}
+
+export function isValidOssSponsorshipKeysetCursor(
+  cursor: OssSponsorshipKeysetCursor,
+  sortField: OssSponsorshipSortField
+): boolean {
+  return (
+    UUID_PATTERN.test(cursor.id) &&
+    isValidTimestamptz(cursor.createdAt) &&
+    isValidSortKey(sortField, cursor.sortKey)
+  );
+}
+
 export function encodeOssSponsorshipKeysetCursor(cursor: OssSponsorshipKeysetCursor): string {
   return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
 }

@@ -6,6 +6,7 @@ import {
   OSS_SPONSORSHIP_SORT_FIELDS,
   decodeOssSponsorshipKeysetCursor,
   fetchOssSponsorshipKeysetPage,
+  isValidOssSponsorshipKeysetCursor,
   type OssSponsorshipItem,
   type OssSponsorshipKeysetCursor,
   type OssSponsorshipListFilters,
@@ -19,6 +20,10 @@ import {
 } from '@/app/admin/oss/export-csv';
 
 const EXPORT_BATCH_SIZE = 200;
+
+// Streaming exports can outlive the default 30s function timeout, which would
+// truncate the CSV mid-stream. Match the sibling admin streaming exports.
+export const maxDuration = 1800;
 
 function jsonError(error: string, status: number): NextResponse<{ error: string }> {
   return NextResponse.json({ error }, { status });
@@ -101,7 +106,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const rawCursor = searchParams.get('cursor');
   if (rawCursor) {
     cursor = decodeOssSponsorshipKeysetCursor(rawCursor);
-    if (!cursor) {
+    if (!cursor || !isValidOssSponsorshipKeysetCursor(cursor, sortField)) {
       return jsonError('Invalid cursor', 400);
     }
   }

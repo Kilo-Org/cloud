@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import type { createRoot as createReactRoot, Root } from 'react-dom/client';
 import type OssSponsorshipPageComponent from './page';
 import { sponsorshipsCsv } from './export-csv';
+import { registerStepUpHandler } from '@/lib/trpc/step-up-link';
 
 type MockSponsorship = {
   organizationName: string;
@@ -287,6 +288,7 @@ describe('OssSponsorshipPage organization search', () => {
   });
 
   afterEach(() => {
+    registerStepUpHandler(null);
     act(() => root?.unmount());
     cleanup?.();
   });
@@ -361,6 +363,35 @@ describe('OssSponsorshipPage organization search', () => {
     expect(csv).toContain(
       'Acme Corp,org_normal,hello@example.com,user_normal,Yes,Yes,Yes,Yes,Yes,Yes,2026-01-02T00:00:00.000Z,Growth,100.00,75.00,2026-01-01T00:00:00.000Z'
     );
+  });
+
+  it('retries the CSV export after completing an admin step-up challenge', async () => {
+    mockTotal = 1;
+    render();
+    registerStepUpHandler(async () => true);
+    let calls = 0;
+    mockFetchHandler = () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ error: 'MFA_REQUIRED', stepUp: { code: 'MFA_REQUIRED' } }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(sponsorshipsCsv([]), { status: 200 });
+    };
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+
+    expect(mockFetchCalls).toHaveLength(2);
+    expect(downloadedBlobs).toHaveLength(1);
   });
 
   it('neutralizes formula characters and quotes CSV fields in the skipped-rows export', async () => {

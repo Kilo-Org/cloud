@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
 import { downloadCsv, parseCsvRecords } from '@/lib/admin-csv';
+import { adminFetch } from '@/lib/admin/admin-fetch';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -704,7 +705,7 @@ function SponsorshipsTable() {
       params.set('sortField', sortField);
       params.set('sortDirection', sortDirection);
 
-      const response = await fetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
+      const response = await adminFetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
       if (!response.ok) {
         let message = `Failed to export CSV (${response.status})`;
         try {

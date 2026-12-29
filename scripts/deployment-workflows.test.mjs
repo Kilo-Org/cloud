@@ -1030,8 +1030,14 @@ test('firewall verifier retries bounded setup once before requesting credentials
   // exceeds the 480s job limit and then fails closed as cancelled; what must
   // always fit is the retry itself: two attempts at 60s plus stop grace.
   const jobSeconds = verifyJob['timeout-minutes'] * 60;
-  const retryWorstSeconds = checkout.reduce((sum, step) => sum + step['timeout-minutes'] * 60 + 10, 0);
-  assert.ok(retryWorstSeconds < jobSeconds, `checkout retry worst case ${retryWorstSeconds}s fits the ${jobSeconds}s job limit`);
+  const retryWorstSeconds = checkout.reduce(
+    (sum, step) => sum + step['timeout-minutes'] * 60 + 10,
+    0
+  );
+  assert.ok(
+    retryWorstSeconds < jobSeconds,
+    `checkout retry worst case ${retryWorstSeconds}s fits the ${jobSeconds}s job limit`
+  );
   const manifest = steps.find(step => step.env?.SOURCE_SHA);
   const exchange = steps.find(step => step.uses === './.github/actions/vercel-oidc-token');
   const verify = steps.find(step => step.env?.MANIFEST_PATH);

@@ -3881,7 +3881,14 @@
       "notFound": "Deze groep bestaat niet meer.",
       "permissionDenied": "Alleen een eigenaar of beheerder van de organisatie kan de groepen wijzigen.",
       "searchMembers": "Leden zoeken",
-      "selectAllVisible": "Iedereen die wordt getoond selecteren"
+      "selectAllVisible": "Iedereen die wordt getoond selecteren",
+      "defaultsDescription": "Modeltoegang voor leden die geen toegang krijgen via een groep.",
+      "defaultsSection": "Standaardtoegang",
+      "defaultsTitle": "Organisatiestandaarden",
+      "listSection": "Alle groepen",
+      "modelAccessDescription": "Kies welke modellen en providers leden van deze groep kunnen gebruiken.",
+      "modelAccessLabel": "Modeltoegang",
+      "policiesLabel": "Beleid"
     },
     "kiloPass": {
       "activating": "Wordt geactiveerd",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "policy": {
+      "descriptionDefault": "Leden kunnen een model gebruiken als het model of een van de providers ervan hier is ingeschakeld. Dit stelt hun standaardtoegang in en groepsbeleid kan daar iets aan toevoegen.",
+      "descriptionGroup": "Leden van deze groep kunnen een model gebruiken als het model of een van de providers ervan hier is ingeschakeld. Dit komt boven op alle toegang die ze hebben via het standaardbeleid en hun andere groepen.",
+      "emptyDescription": "De modelcatalogus bevat geen modellen of providers om uit te kiezen.",
+      "emptyTitle": "Geen modellen of providers beschikbaar",
+      "listsAccessibilityLabel": "Modeltoegangslijsten",
+      "modeAccessibilityLabel": "Modeltoegangsmodus",
+      "modeAll": "Alle toegang",
+      "modeAllSpoken": "Alle door de organisatie goedgekeurde modellen",
+      "modeDefault": "Standaardwaarden",
+      "modeDefaultNoneSpoken": "Geen modeltoegang",
+      "modeDefaultSpoken": "Standaardwaarden van de organisatie gebruiken",
+      "modeGroupNoneSpoken": "Geen extra toegang",
+      "modeNone": "Geen toegang",
+      "modeSelected": "Specifiek",
+      "modeSelectedSpoken": "Specifieke modellen en providers",
+      "permissionDenied": "Alleen een eigenaar, beheerder of factuurbeheerder van een organisatie kan modeltoegang bekijken.",
+      "readOnly": "Alleen een eigenaar of beheerder van een organisatie kan modeltoegang wijzigen.",
+      "subtitleDefault": "Standaardbeleid van de organisatie",
+      "title": "Modeltoegangsbeleid",
+      "unlistedNote": "Items buiten de huidige catalogus blijven behouden wanneer je opslaat.",
+      "virtualProviderWarning": "Virtual biedt alleen routers. Schakel een andere provider in om ze toe te kennen."
+    }
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

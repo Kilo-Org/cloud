@@ -3881,7 +3881,14 @@
       "notFound": "Nhóm này không còn tồn tại.",
       "permissionDenied": "Chỉ chủ sở hữu hoặc quản trị viên tổ chức mới có thể thay đổi các nhóm của tổ chức.",
       "searchMembers": "Tìm kiếm thành viên",
-      "selectAllVisible": "Chọn tất cả người hiển thị"
+      "selectAllVisible": "Chọn tất cả người hiển thị",
+      "defaultsDescription": "Quyền truy cập mô hình cho những thành viên không được một nhóm cấp quyền truy cập.",
+      "defaultsSection": "Quyền truy cập mặc định",
+      "defaultsTitle": "Mặc định của tổ chức",
+      "listSection": "Tất cả nhóm",
+      "modelAccessDescription": "Chọn mô hình và nhà cung cấp mà thành viên của nhóm này có thể sử dụng.",
+      "modelAccessLabel": "Quyền truy cập mô hình",
+      "policiesLabel": "Chính sách"
     },
     "kiloPass": {
       "activating": "Đang kích hoạt",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "policy": {
+      "descriptionDefault": "Thành viên có thể sử dụng một mô hình nếu mô hình hoặc một trong các nhà cung cấp của nó được bật tại đây. Điều này đặt quyền truy cập mặc định của họ và các chính sách nhóm có thể bổ sung thêm.",
+      "descriptionGroup": "Thành viên của nhóm này có thể sử dụng một mô hình nếu mô hình hoặc một trong các nhà cung cấp của nó được bật tại đây. Điều này bổ sung vào bất kỳ quyền truy cập nào họ có từ chính sách mặc định và các nhóm khác của họ.",
+      "emptyDescription": "Danh mục mô hình không có mô hình hoặc nhà cung cấp nào để chọn.",
+      "emptyTitle": "Không có mô hình hoặc nhà cung cấp nào",
+      "listsAccessibilityLabel": "Danh sách quyền truy cập mô hình",
+      "modeAccessibilityLabel": "Chế độ truy cập mô hình",
+      "modeAll": "Tất cả quyền truy cập",
+      "modeAllSpoken": "Tất cả các mô hình được tổ chức phê duyệt",
+      "modeDefault": "Mặc định",
+      "modeDefaultNoneSpoken": "Không có quyền truy cập mô hình",
+      "modeDefaultSpoken": "Sử dụng mặc định của tổ chức",
+      "modeGroupNoneSpoken": "Không có quyền truy cập bổ sung",
+      "modeNone": "Không có quyền truy cập",
+      "modeSelected": "Cụ thể",
+      "modeSelectedSpoken": "Mô hình và nhà cung cấp cụ thể",
+      "permissionDenied": "Chỉ chủ sở hữu, quản trị viên và người quản lý thanh toán của tổ chức mới có thể xem quyền truy cập mô hình.",
+      "readOnly": "Chỉ chủ sở hữu và quản trị viên của tổ chức mới có thể thay đổi quyền truy cập mô hình.",
+      "subtitleDefault": "Chính sách mặc định của tổ chức",
+      "title": "Chính sách quyền truy cập mô hình",
+      "unlistedNote": "Các mục nằm ngoài danh mục hiện tại sẽ được giữ lại khi bạn lưu.",
+      "virtualProviderWarning": "Virtual chỉ cung cấp các bộ định tuyến. Hãy bật một nhà cung cấp khác để cấp quyền cho chúng."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

@@ -3877,7 +3877,14 @@
       "notFound": "Bu guruh endi mavjud emas.",
       "permissionDenied": "Faqat tashkilot egasi yoki administrator guruhlarni o‘zgartira oladi.",
       "searchMembers": "A'zolarni qidirish",
-      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash"
+      "selectAllVisible": "Ko‘rsatilgan a'zolarning barchasini tanlash",
+      "defaultsDescription": "Guruh tomonidan kirish huquqi berilmagan a'zolar uchun modelga kirish.",
+      "defaultsSection": "Standart kirish",
+      "defaultsTitle": "Tashkilot standartlari",
+      "listSection": "Barcha guruhlar",
+      "modelAccessDescription": "Bu guruh a'zolari qaysi modellar va provayderlardan foydalanishi mumkinligini tanlang.",
+      "modelAccessLabel": "Modelga kirish",
+      "policiesLabel": "Qoidalar"
     },
     "hub": {
       "renameTitle": "Tashkilot nomini o'zgartirish",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "policy": {
+      "descriptionDefault": "A'zolar modeldan foydalanishi mumkin, agar model yoki uning provayderlaridan biri bu yerda yoqilgan bo'lsa. Bu ularning standart kirish huquqini belgilaydi va guruh qoidalari unga qo'shimcha qilishi mumkin.",
+      "descriptionGroup": "Bu guruh a'zolari modeldan foydalanishi mumkin, agar model yoki uning provayderlaridan biri bu yerda yoqilgan bo'lsa. Bu ularning standart qoidadan va boshqa guruhlaridan olgan kirish huquqlariga qo'shiladi.",
+      "emptyDescription": "Model katalogida tanlash uchun modellar yoki provayderlar yo'q.",
+      "emptyTitle": "Mavjud modellar yoki provayderlar yo'q",
+      "listsAccessibilityLabel": "Modelga kirish ro'yxatlari",
+      "modeAccessibilityLabel": "Modelga kirish rejimi",
+      "modeAll": "To'liq kirish",
+      "modeAllSpoken": "Tashkilot tasdiqlagan barcha modellar",
+      "modeDefault": "Standartlar",
+      "modeDefaultNoneSpoken": "Modelga kirish yo'q",
+      "modeDefaultSpoken": "Tashkilot standartlaridan foydalanish",
+      "modeGroupNoneSpoken": "Qo'shimcha kirish yo'q",
+      "modeNone": "Kirish yo'q",
+      "modeSelected": "Muayyan",
+      "modeSelectedSpoken": "Muayyan modellar va provayderlar",
+      "permissionDenied": "Modelga kirishni faqat tashkilot egalari, administratorlari va to'lov menejerlari ko'ra oladi.",
+      "readOnly": "Modelga kirishni faqat tashkilot egalari va administratorlari o'zgartira oladi.",
+      "subtitleDefault": "Tashkilotning standart qoidasi",
+      "title": "Modelga kirish qoidasi",
+      "unlistedNote": "Saqlaganingizda joriy katalogdan tashqaridagi yozuvlar saqlanib qoladi.",
+      "virtualProviderWarning": "Virtual faqat marshrutizatorlarni taqdim etadi. Ularni taqdim etish uchun boshqa provayderni yoqing."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

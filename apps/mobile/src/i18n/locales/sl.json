@@ -4017,7 +4017,14 @@
       "notFound": "Ta skupina ne obstaja več.",
       "permissionDenied": "Samo lastnik ali skrbnik organizacije lahko spreminja njene skupine.",
       "searchMembers": "Išči člane",
-      "selectAllVisible": "Izberi vse prikazane"
+      "selectAllVisible": "Izberi vse prikazane",
+      "defaultsDescription": "Dostop do modelov za člane, ki jim dostopa ne odobri skupina.",
+      "defaultsSection": "Privzeti dostop",
+      "defaultsTitle": "Privzeti dostop organizacije",
+      "listSection": "Vse skupine",
+      "modelAccessDescription": "Izberite, katere modele in ponudnike lahko uporabljajo člani te skupine.",
+      "modelAccessLabel": "Dostop do modelov",
+      "policiesLabel": "Pravilniki"
     },
     "hub": {
       "renameTitle": "Preimenuj organizacijo",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "policy": {
+      "descriptionDefault": "Člani lahko uporabljajo model, če je tukaj omogočen model ali eden od njegovih ponudnikov. To določa njihov privzeti dostop, pravilniki skupin pa lahko k temu dodajo dostop.",
+      "descriptionGroup": "Člani te skupine lahko uporabljajo model, če je tukaj omogočen model ali eden od njegovih ponudnikov. To se doda dostopu, ki ga imajo iz privzetega pravilnika in njihovih drugih skupin.",
+      "emptyDescription": "Katalog modelov nima modelov ali ponudnikov, med katerimi bi lahko izbirali.",
+      "emptyTitle": "Ni na voljo modelov ali ponudnikov",
+      "listsAccessibilityLabel": "Seznami dostopa do modelov",
+      "modeAccessibilityLabel": "Način dostopa do modelov",
+      "modeAll": "Ves dostop",
+      "modeAllSpoken": "Vsi modeli, ki jih je odobrila organizacija",
+      "modeDefault": "Privzeto",
+      "modeDefaultNoneSpoken": "Ni dostopa do modelov",
+      "modeDefaultSpoken": "Uporabi privzete nastavitve organizacije",
+      "modeGroupNoneSpoken": "Brez dodatnega dostopa",
+      "modeNone": "Brez dostopa",
+      "modeSelected": "Določeno",
+      "modeSelectedSpoken": "Določeni modeli in ponudniki",
+      "permissionDenied": "Dostop do modelov lahko vidijo samo lastniki organizacije, skrbniki in skrbniki obračunavanja.",
+      "readOnly": "Dostop do modelov lahko spremenijo samo lastniki in skrbniki organizacije.",
+      "subtitleDefault": "Privzeti pravilnik organizacije",
+      "title": "Pravilnik dostopa do modelov",
+      "unlistedNote": "Vnosi, ki niso v trenutnem katalogu, se ob shranjevanju ohranijo.",
+      "virtualProviderWarning": "Virtualni ponudnik ponuja samo usmerjevalnike. Če želite omogočiti dostop do njih, omogočite drugega ponudnika."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

@@ -389,6 +389,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   setPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(SetPolicyInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await setOrganizationGroupPolicy({
@@ -401,6 +402,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   removePolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(RemovePolicyInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await removeOrganizationGroupPolicy({
@@ -449,6 +451,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   getPolicySettings: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema)
     .query(async ({ input }) => {
       const settings = await getOrganizationGroupPolicySettings(input.organizationId);
@@ -456,6 +459,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   getPolicyEditorData: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(OrganizationIdInputSchema.extend({ policyType: ModelPolicyTypeSchema }).strict())
     .query(async ({ input }) => getModelAccessPolicyEditorData(input.organizationId)),
 
@@ -477,6 +481,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   setDefaultPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(SetDefaultPolicyInputSchema)
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await setDefaultOrganizationGroupPolicy({
@@ -488,6 +493,7 @@ export const organizationGroupsRouter = createTRPCRouter({
     }),
 
   removeDefaultPolicy: organizationAdminMutationProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsWrite, utsOrganizationBound: true })
     .input(OrganizationIdInputSchema.extend({ policyType: ModelPolicyTypeSchema }).strict())
     .mutation(async ({ input, ctx }) => {
       const { result, policyRevision } = await removeDefaultOrganizationGroupPolicy({

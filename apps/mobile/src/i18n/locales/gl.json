@@ -3877,7 +3877,14 @@
       "notFound": "Este grupo xa non existe.",
       "permissionDenied": "Só un propietario ou administrador da organización pode cambiar os seus grupos.",
       "searchMembers": "Buscar membros",
-      "selectAllVisible": "Seleccionar todos os mostrados"
+      "selectAllVisible": "Seleccionar todos os mostrados",
+      "defaultsDescription": "Acceso aos modelos para os membros que non teñen acceso concedido por un grupo.",
+      "defaultsSection": "Acceso predeterminado",
+      "defaultsTitle": "Valores predeterminados da organización",
+      "listSection": "Todos os grupos",
+      "modelAccessDescription": "Escolle que modelos e provedores poden usar os membros deste grupo.",
+      "modelAccessLabel": "Acceso aos modelos",
+      "policiesLabel": "Políticas"
     },
     "hub": {
       "renameTitle": "Renomear organización",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "policy": {
+      "descriptionDefault": "Os membros poden usar un modelo se o modelo ou un dos seus provedores está habilitado aquí. Isto establece o seu acceso predeterminado e as políticas de grupo poden amplialo.",
+      "descriptionGroup": "Os membros deste grupo poden usar un modelo se o modelo ou un dos seus provedores está habilitado aquí. Isto engádese a calquera acceso que teñan pola política predeterminada e polos seus outros grupos.",
+      "emptyDescription": "O catálogo de modelos non ten modelos nin provedores para escoller.",
+      "emptyTitle": "Non hai modelos nin provedores dispoñibles",
+      "listsAccessibilityLabel": "Listas de acceso aos modelos",
+      "modeAccessibilityLabel": "Modo de acceso aos modelos",
+      "modeAll": "Acceso total",
+      "modeAllSpoken": "Todos os modelos aprobados pola organización",
+      "modeDefault": "Predeterminados",
+      "modeDefaultNoneSpoken": "Sen acceso aos modelos",
+      "modeDefaultSpoken": "Usar os valores predeterminados da organización",
+      "modeGroupNoneSpoken": "Sen acceso adicional",
+      "modeNone": "Sen acceso",
+      "modeSelected": "Específico",
+      "modeSelectedSpoken": "Modelos e provedores específicos",
+      "permissionDenied": "Só os propietarios, administradores e xestores de facturación da organización poden ver o acceso aos modelos.",
+      "readOnly": "Só os propietarios e administradores da organización poden cambiar o acceso aos modelos.",
+      "subtitleDefault": "Política predeterminada da organización",
+      "title": "Política de acceso aos modelos",
+      "unlistedNote": "As entradas fóra do catálogo actual consérvanse ao gardar.",
+      "virtualProviderWarning": "Virtual ofrece só routers. Habilita outro provedor para concederllos."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

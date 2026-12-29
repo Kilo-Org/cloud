@@ -24,10 +24,14 @@ import { OrgFormActions } from '@/components/organization/org-form-actions';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { ScreenHeader } from '@/components/screen-header';
 import { TabScreenScrollView } from '@/components/tab-screen';
+import { ConfigureRow } from '@/components/ui/configure-row';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { FormField } from '@/components/ui/form-field';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
+import { SlidersHorizontal } from '@/components/ui/icons';
+import { RowGroup } from '@/components/ui/row-group';
 import { SearchField } from '@/components/ui/search-field';
+import { Section } from '@/components/ui/section';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
@@ -46,6 +50,7 @@ import { type FormDraftState, useFormDraft } from '@/lib/persist/use-form-draft'
 
 const GROUPS_LIST_PATH = '/(app)/(tabs)/(3_profile)/organization/groups' as const;
 const GROUP_FORM_PATH = '/(app)/(tabs)/(3_profile)/organization/group-form' as const;
+const POLICY_PATH = '/(app)/(tabs)/(3_profile)/organization/group-model-access-policy' as const;
 
 /**
  * The route name the Groups list registers in the profile tab's Stack. Expo
@@ -510,6 +515,25 @@ function GroupFormBody({ organizationId, canManageBilling, group, draft }: Group
               editValues();
             }}
           />
+
+          {group === undefined ? null : (
+            <Section label={t('organization.groups.policiesLabel')}>
+              <RowGroup leadingTile>
+                <ConfigureRow
+                  icon={SlidersHorizontal}
+                  title={t('organization.groups.modelAccessLabel')}
+                  subtitle={t('organization.groups.modelAccessDescription')}
+                  subtitleNumberOfLines={2}
+                  onPress={() => {
+                    router.push({
+                      pathname: POLICY_PATH,
+                      params: { groupId: group.id },
+                    });
+                  }}
+                />
+              </RowGroup>
+            </Section>
+          )}
 
           {group === undefined ? null : (
             <View className="gap-2">

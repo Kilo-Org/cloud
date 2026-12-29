@@ -3951,7 +3951,14 @@
       "notFound": "הקבוצה הזו כבר לא קיימת.",
       "permissionDenied": "רק בעלים או מנהל של ארגון יכולים לשנות את הקבוצות שלו.",
       "searchMembers": "חיפוש חברים",
-      "selectAllVisible": "בחרו את כל המוצגים"
+      "selectAllVisible": "בחרו את כל המוצגים",
+      "defaultsDescription": "גישה למודלים עבור חברים שלא קיבלו גישה מקבוצה.",
+      "defaultsSection": "גישת ברירת מחדל",
+      "defaultsTitle": "ברירות המחדל של הארגון",
+      "listSection": "כל הקבוצות",
+      "modelAccessDescription": "בחרו את המודלים והספקים שחברי הקבוצה יכולים להשתמש בהם.",
+      "modelAccessLabel": "גישה למודלים",
+      "policiesLabel": "מדיניות"
     },
     "kiloPass": {
       "activating": "בתהליך הפעלה",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "policy": {
+      "descriptionDefault": "חברים יכולים להשתמש במודל אם המודל או אחד מהספקים שלו מופעל כאן. זה מגדיר את גישת ברירת המחדל שלהם, ומדיניות קבוצות יכולה להוסיף לכך.",
+      "descriptionGroup": "חברי קבוצה זו יכולים להשתמש במודל אם המודל או אחד מהספקים שלו מופעל כאן. זה מתווסף לכל גישה שיש להם ממדיניות ברירת המחדל ומהקבוצות האחרות שלהם.",
+      "emptyDescription": "בקטלוג המודלים אין מודלים או ספקים לבחירה.",
+      "emptyTitle": "אין מודלים או ספקים זמינים",
+      "listsAccessibilityLabel": "רשימות גישה למודלים",
+      "modeAccessibilityLabel": "מצב גישה למודלים",
+      "modeAll": "גישה מלאה",
+      "modeAllSpoken": "כל המודלים המאושרים על ידי הארגון",
+      "modeDefault": "ברירות מחדל",
+      "modeDefaultNoneSpoken": "אין גישה למודלים",
+      "modeDefaultSpoken": "שימוש בברירות המחדל של הארגון",
+      "modeGroupNoneSpoken": "אין גישה נוספת",
+      "modeNone": "אין גישה",
+      "modeSelected": "ספציפי",
+      "modeSelectedSpoken": "מודלים וספקים ספציפיים",
+      "permissionDenied": "רק בעלים, מנהלים ומנהלי חיובים של הארגון יכולים לצפות בגישה למודלים.",
+      "readOnly": "רק בעלים ומנהלים של הארגון יכולים לשנות את הגישה למודלים.",
+      "subtitleDefault": "מדיניות ברירת המחדל של הארגון",
+      "title": "מדיניות גישה למודלים",
+      "unlistedNote": "רשומות מחוץ לקטלוג הנוכחי נשמרות בעת השמירה.",
+      "virtualProviderWarning": "Virtual מציע רק נתבים. הפעל ספק אחר כדי להעניק גישה אליהם."
+    }
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

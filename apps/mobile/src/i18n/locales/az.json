@@ -3877,7 +3877,14 @@
       "notFound": "Bu qrup artıq mövcud deyil.",
       "permissionDenied": "Təşkilatın qruplarını yalnız təşkilat sahibi və ya inzibatçı dəyişə bilər.",
       "searchMembers": "Üzvləri axtar",
-      "selectAllVisible": "Göstərilən hər kəsi seç"
+      "selectAllVisible": "Göstərilən hər kəsi seç",
+      "defaultsDescription": "Qrup tərəfindən giriş verilməyən üzvlər üçün model girişi.",
+      "defaultsSection": "Standart giriş",
+      "defaultsTitle": "Təşkilat standartları",
+      "listSection": "Bütün qruplar",
+      "modelAccessDescription": "Bu qrupun üzvlərinin hansı modellərdən və provayderlərdən istifadə edə biləcəyini seçin.",
+      "modelAccessLabel": "Model girişi",
+      "policiesLabel": "Siyasətlər"
     },
     "hub": {
       "renameTitle": "Təşkilatın adını dəyiş",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "policy": {
+      "descriptionDefault": "Üzvlər burada model və ya onun provayderlərindən biri aktivləşdirilibsə, həmin modeldən istifadə edə bilərlər. Bu, onların standart girişini təyin edir və qrup siyasətləri buna əlavə edə bilər.",
+      "descriptionGroup": "Bu qrupun üzvləri burada model və ya onun provayderlərindən biri aktivləşdirilibsə, həmin modeldən istifadə edə bilərlər. Bu, onların standart siyasətdən və digər qruplarından əldə etdikləri hər hansı girişə əlavə edir.",
+      "emptyDescription": "Model kataloqunda seçim üçün model və ya provayder yoxdur.",
+      "emptyTitle": "Mövcud model və ya provayder yoxdur",
+      "listsAccessibilityLabel": "Model girişi siyahıları",
+      "modeAccessibilityLabel": "Model girişi rejimi",
+      "modeAll": "Bütün giriş",
+      "modeAllSpoken": "Təşkilat tərəfindən təsdiqlənmiş bütün modellər",
+      "modeDefault": "Standartlar",
+      "modeDefaultNoneSpoken": "Model girişi yoxdur",
+      "modeDefaultSpoken": "Təşkilat standartlarından istifadə et",
+      "modeGroupNoneSpoken": "Əlavə giriş yoxdur",
+      "modeNone": "Giriş yoxdur",
+      "modeSelected": "Xüsusi",
+      "modeSelectedSpoken": "Xüsusi modellər və provayderlər",
+      "permissionDenied": "Model girişini yalnız təşkilatın sahibləri, inzibatçıları və ödəniş menecerləri görə bilər.",
+      "readOnly": "Model girişini yalnız təşkilatın sahibləri və inzibatçıları dəyişə bilər.",
+      "subtitleDefault": "Təşkilatın standart siyasəti",
+      "title": "Model girişi siyasəti",
+      "unlistedNote": "Cari kataloqdan kənar qeydlər yadda saxladığınız zaman saxlanılır.",
+      "virtualProviderWarning": "Virtual yalnız routerlər təklif edir. Onlara giriş vermək üçün başqa provayderi aktivləşdirin."
+    }
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

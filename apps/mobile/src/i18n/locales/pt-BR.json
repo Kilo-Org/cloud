@@ -4021,7 +4021,14 @@
       "notFound": "Este grupo não existe mais.",
       "permissionDenied": "Somente um proprietário ou administrador da organização pode alterar os grupos.",
       "searchMembers": "Pesquisar membros",
-      "selectAllVisible": "Selecionar todos os exibidos"
+      "selectAllVisible": "Selecionar todos os exibidos",
+      "defaultsDescription": "Acesso a modelos para membros que não recebem acesso por meio de um grupo.",
+      "defaultsSection": "Acesso padrão",
+      "defaultsTitle": "Padrões da organização",
+      "listSection": "Todos os grupos",
+      "modelAccessDescription": "Escolha quais modelos e provedores os membros deste grupo podem usar.",
+      "modelAccessLabel": "Acesso a modelos",
+      "policiesLabel": "Políticas"
     },
     "kiloPass": {
       "activating": "Ativando",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "policy": {
+      "descriptionDefault": "Os membros podem usar um modelo se o modelo ou um de seus provedores estiver habilitado aqui. Isso define o acesso padrão deles, e as políticas de grupo podem ampliá-lo.",
+      "descriptionGroup": "Os membros deste grupo podem usar um modelo se o modelo ou um de seus provedores estiver habilitado aqui. Isso se soma a qualquer acesso que eles tenham pela política padrão e pelos outros grupos.",
+      "emptyDescription": "O catálogo de modelos não tem modelos nem provedores para escolher.",
+      "emptyTitle": "Nenhum modelo ou provedor disponível",
+      "listsAccessibilityLabel": "Listas de acesso a modelos",
+      "modeAccessibilityLabel": "Modo de acesso a modelos",
+      "modeAll": "Acesso total",
+      "modeAllSpoken": "Todos os modelos aprovados pela organização",
+      "modeDefault": "Padrões",
+      "modeDefaultNoneSpoken": "Sem acesso a modelos",
+      "modeDefaultSpoken": "Usar padrões da organização",
+      "modeGroupNoneSpoken": "Sem acesso adicional",
+      "modeNone": "Sem acesso",
+      "modeSelected": "Específicos",
+      "modeSelectedSpoken": "Modelos e provedores específicos",
+      "permissionDenied": "Somente proprietários, administradores e gerentes de cobrança da organização podem ver o acesso a modelos.",
+      "readOnly": "Somente proprietários e administradores da organização podem alterar o acesso a modelos.",
+      "subtitleDefault": "Política padrão da organização",
+      "title": "Política de acesso aos modelos",
+      "unlistedNote": "Entradas fora do catálogo atual são mantidas ao salvar.",
+      "virtualProviderWarning": "Ofertas virtuais usam apenas roteadores. Habilite outro provedor para concedê-las."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

@@ -3877,7 +3877,14 @@
       "notFound": "Denne gruppe findes ikke længere.",
       "permissionDenied": "Kun en ejer eller administrator af organisationen kan ændre dens grupper.",
       "searchMembers": "Søg medlemmer",
-      "selectAllVisible": "Vælg alle viste"
+      "selectAllVisible": "Vælg alle viste",
+      "defaultsDescription": "Modeladgang for medlemmer, der ikke får adgang via en gruppe.",
+      "defaultsSection": "Standardadgang",
+      "defaultsTitle": "Organisationens standarder",
+      "listSection": "Alle grupper",
+      "modelAccessDescription": "Vælg, hvilke modeller og udbydere medlemmerne af denne gruppe kan bruge.",
+      "modelAccessLabel": "Modeladgang",
+      "policiesLabel": "Politikker"
     },
     "hub": {
       "renameTitle": "Omdøb organisation",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "policy": {
+      "descriptionDefault": "Medlemmer kan bruge en model, hvis modellen eller en af dens udbydere er aktiveret her. Dette fastlægger deres standardadgang, og gruppepolitikker kan udvide den.",
+      "descriptionGroup": "Medlemmer af denne gruppe kan bruge en model, hvis modellen eller en af dens udbydere er aktiveret her. Dette lægges til den adgang, de har fra standardpolitikken og deres øvrige grupper.",
+      "emptyDescription": "Modelkataloget har ingen modeller eller udbydere at vælge imellem.",
+      "emptyTitle": "Ingen modeller eller udbydere tilgængelige",
+      "listsAccessibilityLabel": "Lister over modeladgang",
+      "modeAccessibilityLabel": "Tilstand for modeladgang",
+      "modeAll": "Al adgang",
+      "modeAllSpoken": "Alle organisationsgodkendte modeller",
+      "modeDefault": "Standard",
+      "modeDefaultNoneSpoken": "Ingen modeladgang",
+      "modeDefaultSpoken": "Brug organisationens standarder",
+      "modeGroupNoneSpoken": "Ingen yderligere adgang",
+      "modeNone": "Ingen adgang",
+      "modeSelected": "Specifik",
+      "modeSelectedSpoken": "Specifikke modeller og udbydere",
+      "permissionDenied": "Kun ejere, administratorer og faktureringsansvarlige i organisationen kan se modeladgang.",
+      "readOnly": "Kun organisationens ejere og administratorer kan ændre modeladgang.",
+      "subtitleDefault": "Organisationens standardpolitik",
+      "title": "Modeladgangspolitik",
+      "unlistedNote": "Poster uden for det aktuelle katalog bevares, når du gemmer.",
+      "virtualProviderWarning": "Virtual tilbyder kun routere. Aktivér en anden udbyder for at give adgang til dem."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

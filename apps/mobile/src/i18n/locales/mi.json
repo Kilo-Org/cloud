@@ -3877,7 +3877,14 @@
       "notFound": "Kua kore tēnei kāhui.",
       "permissionDenied": "Mā te rangatira, mā te kaiwhakahaere rānei o te whakahaere anake e taea te huri i ōna kāhui.",
       "searchMembers": "Rapua ngā mema",
-      "selectAllVisible": "Kōwhiria te katoa e kitea ana"
+      "selectAllVisible": "Kōwhiria te katoa e kitea ana",
+      "defaultsDescription": "Te uru tauira mō ngā mema kāore i whakaaetia e tētahi kāhui kia uru.",
+      "defaultsSection": "Uru taunga",
+      "defaultsTitle": "Ngā taunoa o te rōpū",
+      "listSection": "Ngā kāhui katoa",
+      "modelAccessDescription": "Kōwhiria ngā tauira me ngā kaiwhakarato ka taea e ngā mema o tēnei kāhui te whakamahi.",
+      "modelAccessLabel": "Uru tauira",
+      "policiesLabel": "Ngā kaupapa here"
     },
     "hub": {
       "renameTitle": "Whakaingoatia anō te rōpū",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "policy": {
+      "descriptionDefault": "Ka taea e ngā mema te whakamahi i tētahi tauira mēnā kua whakahohehia te tauira, tētahi rānei o ōna kaiwhakarato ki konei. Ka whakatau tēnei i tō rātou uru taunoa, ā, ka taea e ngā kaupapa here ā-kāhui te tāpiri atu ki tērā.",
+      "descriptionGroup": "Ka taea e ngā mema o tēnei kāhui te whakamahi i tētahi tauira mēnā kua whakahohehia te tauira, tētahi rānei o ōna kaiwhakarato ki konei. Ka tāpiri tēnei ki tā rātou uru kua whiwhi mā te kaupapa here taunoa me ō rātou atu kāhui.",
+      "emptyDescription": "Kāore he tauira, he kaiwhakarato rānei i roto i te rārangi tauira hei kōwhiri.",
+      "emptyTitle": "Kāore he tauira, he kaiwhakarato rānei e wātea ana",
+      "listsAccessibilityLabel": "Ngā rārangi uru tauira",
+      "modeAccessibilityLabel": "Aratau uru tauira",
+      "modeAll": "Uru katoa",
+      "modeAllSpoken": "Ngā tauira katoa kua whakaaetia e te rōpū",
+      "modeDefault": "Ngā taunoa",
+      "modeDefaultNoneSpoken": "Kāore he uru tauira",
+      "modeDefaultSpoken": "Whakamahia ngā taunga o te rōpū",
+      "modeGroupNoneSpoken": "Kāore he uru tāpiri",
+      "modeNone": "Kāore he uru",
+      "modeSelected": "Motuhake",
+      "modeSelectedSpoken": "Ngā tauira me ngā kaiwhakarato motuhake",
+      "permissionDenied": "Mā ngā rangatira, ngā kaiwhakahaere, me ngā kaiwhakahaere utu o te rōpū anake e taea te tiro i te uru tauira.",
+      "readOnly": "Mā ngā rangatira me ngā kaiwhakahaere o te rōpū anake e taea te whakarerekē i te uru tauira.",
+      "subtitleDefault": "Kaupapa here taunga o te rōpū",
+      "title": "Kaupapa here uru tauira",
+      "unlistedNote": "Ka tiakina ngā tūnga kei waho o te rārangi tauira o nāianei ina tiaki koe.",
+      "virtualProviderWarning": "Ka whakarato a Virtual i ngā pouara anake. Whakahohehia tētahi atu kaiwhakarato ki te whakaahei i aua pouara."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

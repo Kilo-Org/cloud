@@ -4087,7 +4087,14 @@
       "notFound": "Dan il-grupp m'għadux jeżisti.",
       "permissionDenied": "Sid jew amministratur tal-organizzazzjoni biss jistgħu jibdlu l-gruppi tagħha.",
       "searchMembers": "Fittex membri",
-      "selectAllVisible": "Agħżel kull min jidher"
+      "selectAllVisible": "Agħżel kull min jidher",
+      "defaultsDescription": "Aċċess għall-mudelli għall-membri li ma jingħatawx aċċess minn grupp.",
+      "defaultsSection": "Aċċess prestabbilit",
+      "defaultsTitle": "Prestabbiliti tal-organizzazzjoni",
+      "listSection": "Il-gruppi kollha",
+      "modelAccessDescription": "Agħżel liema mudelli u fornituri jistgħu jużaw il-membri ta' dan il-grupp.",
+      "modelAccessLabel": "Aċċess għall-mudelli",
+      "policiesLabel": "Politiki"
     },
     "hub": {
       "renameTitle": "Ibdel l-isem tal-organizzazzjoni",
@@ -5644,7 +5651,30 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "policy": {
+      "descriptionDefault": "Il-membri jistgħu jużaw mudell jekk il-mudell jew wieħed mill-fornituri tiegħu jkunu attivati hawn. Dan jistabbilixxi l-aċċess prestabbilit tagħhom, u l-politiki tal-gruppi jistgħu jżidu miegħu.",
+      "descriptionGroup": "Il-membri ta' dan il-grupp jistgħu jużaw mudell jekk il-mudell jew wieħed mill-fornituri tiegħu jkunu attivati hawn. Dan iżid ma' kull aċċess li għandhom mill-politika prestabbilita u mill-gruppi l-oħra tagħhom.",
+      "emptyDescription": "Il-katalgu tal-mudelli m'għandu l-ebda mudelli jew fornituri minn fejn tagħżel.",
+      "emptyTitle": "L-ebda mudelli jew fornituri disponibbli",
+      "listsAccessibilityLabel": "Listi tal-aċċess għall-mudelli",
+      "modeAccessibilityLabel": "Modalità tal-aċċess għall-mudelli",
+      "modeAll": "L-aċċess kollu",
+      "modeAllSpoken": "Il-mudelli kollha approvati mill-organizzazzjoni",
+      "modeDefault": "Prestabbiliti",
+      "modeDefaultNoneSpoken": "L-ebda aċċess għall-mudelli",
+      "modeDefaultSpoken": "Uża l-prestabbiliti tal-organizzazzjoni",
+      "modeGroupNoneSpoken": "L-ebda aċċess addizzjonali",
+      "modeNone": "L-ebda aċċess",
+      "modeSelected": "Speċifiku",
+      "modeSelectedSpoken": "Mudelli u fornituri speċifiċi",
+      "permissionDenied": "Biss sidien, amministraturi u maniġers tal-ħlasijiet tal-organizzazzjoni jistgħu jaraw l-aċċess għall-mudelli.",
+      "readOnly": "Biss sidien u amministraturi tal-organizzazzjoni jistgħu jbiddlu l-aċċess għall-mudelli.",
+      "subtitleDefault": "Politika prestabbilita tal-organizzazzjoni",
+      "title": "Politika tal-aċċess għall-mudelli",
+      "unlistedNote": "L-entrati barra mill-katalgu attwali jinżammu meta tiffranka.",
+      "virtualProviderWarning": "Virtual joffri biss routers. Attiva fornitur ieħor biex tawtorizzahom."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

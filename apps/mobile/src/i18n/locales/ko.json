@@ -3815,7 +3815,14 @@
       "notFound": "이 그룹은 더 이상 존재하지 않습니다.",
       "permissionDenied": "조직 소유자 또는 관리자만 그룹을 변경할 수 있습니다.",
       "searchMembers": "멤버 검색",
-      "selectAllVisible": "표시된 모든 멤버 선택"
+      "selectAllVisible": "표시된 모든 멤버 선택",
+      "defaultsDescription": "그룹으로 액세스 권한이 부여되지 않은 멤버의 모델 액세스입니다.",
+      "defaultsSection": "기본 액세스",
+      "defaultsTitle": "조직 기본값",
+      "listSection": "모든 그룹",
+      "modelAccessDescription": "이 그룹의 멤버가 사용할 수 있는 모델과 제공자를 선택하세요.",
+      "modelAccessLabel": "모델 액세스",
+      "policiesLabel": "정책"
     },
     "kiloPass": {
       "activating": "활성화 중",
@@ -5265,7 +5272,30 @@
     "autoRoutingModeDescription": "달러당 최고 정확도, 최고 정확도 또는 최저 비용을 선택하거나 각 구성원의 모드를 상속하세요.",
     "customRoutersTitle": "사용자 지정 라우터",
     "customRoutersDescription": "선택한 모델 풀을 통해 요청을 라우팅하고 항목 상태와 벤치마크 진행 상황을 확인할 수 있습니다",
-    "openAutoRouting": "자동 라우팅 열기"
+    "openAutoRouting": "자동 라우팅 열기",
+    "policy": {
+      "descriptionDefault": "여기에서 모델 또는 해당 모델의 제공자 중 하나를 활성화하면 멤버가 그 모델을 사용할 수 있습니다. 이는 기본 액세스를 설정하며, 그룹 정책으로 액세스를 추가할 수 있습니다.",
+      "descriptionGroup": "이 그룹의 멤버는 모델 또는 해당 모델의 제공자 중 하나가 여기에서 활성화된 경우 해당 모델을 사용할 수 있습니다. 이는 기본 정책 및 다른 그룹에서 부여받은 액세스에 추가됩니다.",
+      "emptyDescription": "모델 카탈로그에 선택할 수 있는 모델이나 제공자가 없습니다.",
+      "emptyTitle": "사용 가능한 모델 또는 제공자 없음",
+      "listsAccessibilityLabel": "모델 액세스 목록",
+      "modeAccessibilityLabel": "모델 액세스 모드",
+      "modeAll": "모든 액세스",
+      "modeAllSpoken": "조직에서 승인한 모든 모델",
+      "modeDefault": "기본값",
+      "modeDefaultNoneSpoken": "모델 액세스 없음",
+      "modeDefaultSpoken": "조직 기본값 사용",
+      "modeGroupNoneSpoken": "추가 액세스 없음",
+      "modeNone": "액세스 없음",
+      "modeSelected": "특정",
+      "modeSelectedSpoken": "특정 모델 및 제공자",
+      "permissionDenied": "조직 소유자, 관리자 및 결제 관리자만 모델 액세스를 볼 수 있습니다.",
+      "readOnly": "조직 소유자 및 관리자만 모델 액세스를 변경할 수 있습니다.",
+      "subtitleDefault": "조직 기본 정책",
+      "title": "모델 액세스 정책",
+      "unlistedNote": "현재 카탈로그에 없는 항목은 저장할 때 유지됩니다.",
+      "virtualProviderWarning": "Virtual은 라우터만 제공합니다. 이를 부여하려면 다른 제공자를 활성화하세요."
+    }
   },
   "settingsSearch": {
     "placeholder": "환경설정 검색",

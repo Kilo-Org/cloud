@@ -3877,7 +3877,14 @@
       "notFound": "Kooxdan mar dambe ma jirto.",
       "permissionDenied": "Kaliya mulkiilaha ururka ama maamule ayaa beddeli kara kooxihiisa.",
       "searchMembers": "Raadi xubnaha",
-      "selectAllVisible": "Dooro dhammaan kuwa la muujiyay"
+      "selectAllVisible": "Dooro dhammaan kuwa la muujiyay",
+      "defaultsDescription": "Helitaanka moodelka ee xubnaha aan helin helitaan koox.",
+      "defaultsSection": "Helitaanka caadiga ah",
+      "defaultsTitle": "Caadiyada ururka",
+      "listSection": "Dhammaan kooxaha",
+      "modelAccessDescription": "Dooro moodellada iyo bixiyeyaasha ay xubnaha kooxdan isticmaali karaan.",
+      "modelAccessLabel": "Helitaanka moodelka",
+      "policiesLabel": "Siyaasadaha"
     },
     "hub": {
       "renameTitle": "Beddel magaca ururka",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "policy": {
+      "descriptionDefault": "Xubnaha waxay isticmaali karaan moodel haddii moodelka ama mid ka mid ah bixiyeyaashiisa halkan lagu shiddey. Tani waxay dejinaysaa helitaankooda caadiga ah, siyaasadaha kooxduna waxay ku dari karaan.",
+      "descriptionGroup": "Xubnaha kooxdan waxay isticmaali karaan moodel haddii moodelka ama mid ka mid ah bixiyeyaashiisa halkan lagu shiddey. Tani waxay ku daraysaa helitaan kasta oo ay ka helaan siyaasadda caadiga ah iyo kooxahooda kale.",
+      "emptyDescription": "Kataloogga moodellada ma laha moodello ama bixiyeyaal la dooran karo.",
+      "emptyTitle": "Ma jiraan moodello ama bixiyeyaal la heli karo",
+      "listsAccessibilityLabel": "Liisaska helitaanka moodelka",
+      "modeAccessibilityLabel": "Qaabka helitaanka moodelka",
+      "modeAll": "Dhammaan helitaanka",
+      "modeAllSpoken": "Dhammaan moodellada uu ururku ansixiyay",
+      "modeDefault": "Caadiyada",
+      "modeDefaultNoneSpoken": "Ma jiro helitaan moodel",
+      "modeDefaultSpoken": "Isticmaal caadiyada ururka",
+      "modeGroupNoneSpoken": "Ma jiro helitaan dheeraad ah",
+      "modeNone": "Ma jiro helitaan",
+      "modeSelected": "Gaar ah",
+      "modeSelectedSpoken": "Moodello iyo bixiyeyaal gaar ah",
+      "permissionDenied": "Kaliya milkiilayaasha ururka, maamulayaasha, iyo maareeyayaasha biilasha ayaa arki kara helitaanka moodelka.",
+      "readOnly": "Kaliya milkiilayaasha ururka iyo maamulayaasha ayaa beddeli kara helitaanka moodelka.",
+      "subtitleDefault": "Siyaasadda caadiga ah ee ururka",
+      "title": "Siyaasadda helitaanka moodelka",
+      "unlistedNote": "Qoraallada ka baxsan kataloogga hadda waa la hayaa marka aad kaydiso.",
+      "virtualProviderWarning": "Virtual waxay bixisaa oo kaliya rautarro. Daji bixiye kale si aad u siiso iyaga."
+    }
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

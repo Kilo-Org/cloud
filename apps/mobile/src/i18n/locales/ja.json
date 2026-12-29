@@ -3818,7 +3818,14 @@
       "notFound": "このグループは存在しません。",
       "permissionDenied": "組織のオーナーまたは管理者のみがグループを変更できます。",
       "searchMembers": "メンバーを検索",
-      "selectAllVisible": "表示されている全員を選択"
+      "selectAllVisible": "表示されている全員を選択",
+      "defaultsDescription": "グループでアクセスが付与されていないメンバーのモデルアクセスです。",
+      "defaultsSection": "デフォルトのアクセス",
+      "defaultsTitle": "組織のデフォルト",
+      "listSection": "すべてのグループ",
+      "modelAccessDescription": "このグループのメンバーが使用できるモデルとプロバイダーを選択してください。",
+      "modelAccessLabel": "モデルアクセス",
+      "policiesLabel": "ポリシー"
     },
     "kiloPass": {
       "activating": "有効化中",
@@ -5267,7 +5274,30 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "policy": {
+      "descriptionDefault": "モデル自体またはそのプロバイダーのいずれかがここで有効になっている場合、メンバーはそのモデルを使用できます。これはメンバーのデフォルトのアクセスを設定し、グループポリシーでアクセスを追加できます。",
+      "descriptionGroup": "モデル自体またはそのプロバイダーのいずれかがここで有効になっている場合、このグループのメンバーはそのモデルを使用できます。これはデフォルトポリシーおよび他のグループから得られるアクセスに追加されます。",
+      "emptyDescription": "モデルカタログに選択できるモデルまたはプロバイダーがありません。",
+      "emptyTitle": "利用可能なモデルまたはプロバイダーがありません",
+      "listsAccessibilityLabel": "モデルアクセスリスト",
+      "modeAccessibilityLabel": "モデルアクセスモード",
+      "modeAll": "すべてのアクセス",
+      "modeAllSpoken": "組織で承認されたすべてのモデル",
+      "modeDefault": "デフォルト",
+      "modeDefaultNoneSpoken": "モデルアクセスなし",
+      "modeDefaultSpoken": "組織のデフォルトを使用",
+      "modeGroupNoneSpoken": "追加のアクセスなし",
+      "modeNone": "アクセスなし",
+      "modeSelected": "特定",
+      "modeSelectedSpoken": "特定のモデルとプロバイダー",
+      "permissionDenied": "モデルアクセスを表示できるのは、組織のオーナー、管理者、および請求管理者のみです。",
+      "readOnly": "モデルアクセスを変更できるのは、組織のオーナーと管理者のみです。",
+      "subtitleDefault": "組織のデフォルトポリシー",
+      "title": "モデルアクセスポリシー",
+      "unlistedNote": "現在のカタログにないエントリは保存時に保持されます。",
+      "virtualProviderWarning": "仮想プロバイダーはルーターのみを提供します。これらを付与するには別のプロバイダーを有効にしてください。"
+    }
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

@@ -28,6 +28,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
 const GROUP_FORM_PATH = '/(app)/(tabs)/(3_profile)/organization/group-form' as const;
+const POLICY_PATH = '/(app)/(tabs)/(3_profile)/organization/group-model-access-policy' as const;
 
 function GroupsSkeleton() {
   return (
@@ -63,6 +64,10 @@ export function OrganizationGroupsScreen() {
     });
   };
 
+  const openDefaultModelAccess = () => {
+    router.push({ pathname: POLICY_PATH });
+  };
+
   if (isResolving || organizationId == null || org == null) {
     return <OrganizationBoundary title={t('organization.settingsOnWeb.groups')} />;
   }
@@ -79,9 +84,7 @@ export function OrganizationGroupsScreen() {
   const wholeSurface =
     !enterprise ||
     errorView !== null ||
-    (!groupsQuery.isPending &&
-      memberGroups === null &&
-      (managerGroups === null || managerGroups.length === 0));
+    (!groupsQuery.isPending && memberGroups === null && managerGroups === null);
 
   let body: ReactNode = null;
   if (!enterprise) {
@@ -122,48 +125,64 @@ export function OrganizationGroupsScreen() {
         )}
       </Section>
     );
-  } else if (managerGroups === null || managerGroups.length === 0) {
+  } else if (managerGroups !== null) {
     body = (
-      <EmptyState
-        icon={Users}
-        title={t('organization.groups.emptyTitle')}
-        description={t('organization.groups.emptyDescription')}
-        action={
-          canManage ? (
-            <StateAction
-              label={t('organization.groups.create')}
-              icon={Plus}
-              onPress={() => {
-                openGroupForm();
-              }}
+      <>
+        <Section label={t('organization.groups.defaultsSection')}>
+          <RowGroup>
+            <OrgRecordRow
+              title={t('organization.groups.defaultsTitle')}
+              description={t('organization.groups.defaultsDescription')}
+              accessibilityLabel={t('organization.groups.defaultsTitle')}
+              onPress={openDefaultModelAccess}
             />
-          ) : undefined
-        }
-      />
-    );
-  } else {
-    body = (
-      <RowGroup>
-        {managerGroups.map(group => (
-          <OrgRecordRow
-            key={group.id}
-            title={group.name}
-            meta={t('organization.groups.memberCount', {
-              count: group.memberIds.length,
-              displayCount: formatNumber(group.memberIds.length, i18n.language),
-            })}
-            description={group.description ?? undefined}
-            accessibilityLabel={group.name}
-            onPress={
-              canManage
-                ? () => {
-                    openGroupForm(group.id);
-                  }
-                : undefined
+          </RowGroup>
+        </Section>
+        {managerGroups.length === 0 ? (
+          <EmptyState
+            icon={Users}
+            title={t('organization.groups.emptyTitle')}
+            description={t('organization.groups.emptyDescription')}
+            placement="top"
+            inset="none"
+            action={
+              canManage ? (
+                <StateAction
+                  label={t('organization.groups.create')}
+                  icon={Plus}
+                  onPress={() => {
+                    openGroupForm();
+                  }}
+                />
+              ) : undefined
             }
           />
-        ))}
-      </RowGroup>
+        ) : (
+          <Section label={t('organization.groups.listSection')}>
+            <RowGroup>
+              {managerGroups.map(group => (
+                <OrgRecordRow
+                  key={group.id}
+                  title={group.name}
+                  meta={t('organization.groups.memberCount', {
+                    count: group.memberIds.length,
+                    displayCount: formatNumber(group.memberIds.length, i18n.language),
+                  })}
+                  description={group.description ?? undefined}
+                  accessibilityLabel={group.name}
+                  onPress={
+                    canManage
+                      ? () => {
+                          openGroupForm(group.id);
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </RowGroup>
+          </Section>
+        )}
+      </>
     );
   }
 

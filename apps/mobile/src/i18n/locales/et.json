@@ -3877,7 +3877,14 @@
       "notFound": "Seda gruppi enam ei ole.",
       "permissionDenied": "Ainult organisatsiooni omanik või administraator saab gruppe muuta.",
       "searchMembers": "Otsi liikmeid",
-      "selectAllVisible": "Vali kõik kuvatud liikmed"
+      "selectAllVisible": "Vali kõik kuvatud liikmed",
+      "defaultsDescription": "Mudelipääs liikmetele, kellele grupp ei ole juurdepääsu andnud.",
+      "defaultsSection": "Vaikimisi juurdepääs",
+      "defaultsTitle": "Organisatsiooni vaikeväärtused",
+      "listSection": "Kõik grupid",
+      "modelAccessDescription": "Valige, milliseid mudeleid ja teenusepakkujaid selle grupi liikmed saavad kasutada.",
+      "modelAccessLabel": "Mudelipääs",
+      "policiesLabel": "Poliitikad"
     },
     "hub": {
       "renameTitle": "Nimeta organisatsioon ümber",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "policy": {
+      "descriptionDefault": "Liikmed saavad mudelit kasutada, kui see mudel või üks selle teenusepakkujatest on siin lubatud. See määrab nende vaikimisi juurdepääsu ja grupi poliitikad võivad seda täiendada.",
+      "descriptionGroup": "Selle grupi liikmed saavad mudelit kasutada, kui see mudel või üks selle teenusepakkujatest on siin lubatud. See lisandub nende vaikepoliitikast ja teistest gruppidest saadud juurdepääsule.",
+      "emptyDescription": "Mudelikataloogis pole valimiseks mudeleid ega teenusepakkujaid.",
+      "emptyTitle": "Mudeleid ega teenusepakkujaid pole saadaval",
+      "listsAccessibilityLabel": "Mudelipääsu loendid",
+      "modeAccessibilityLabel": "Mudelipääsu režiim",
+      "modeAll": "Täielik juurdepääs",
+      "modeAllSpoken": "Kõik organisatsiooni heakskiidetud mudelid",
+      "modeDefault": "Vaikeväärtused",
+      "modeDefaultNoneSpoken": "Mudelipääs puudub",
+      "modeDefaultSpoken": "Kasuta organisatsiooni vaikeväärtusi",
+      "modeGroupNoneSpoken": "Täiendav juurdepääs puudub",
+      "modeNone": "Juurdepääs puudub",
+      "modeSelected": "Konkreetsed",
+      "modeSelectedSpoken": "Konkreetsed mudelid ja teenusepakkujad",
+      "permissionDenied": "Mudelipääsu saavad vaadata ainult organisatsiooni omanikud, administraatorid ja arveldushaldurid.",
+      "readOnly": "Mudelipääsu saavad muuta ainult organisatsiooni omanikud ja administraatorid.",
+      "subtitleDefault": "Organisatsiooni vaikepoliitika",
+      "title": "Mudelite juurdepääsupoliitika",
+      "unlistedNote": "Praegusest kataloogist väljaspool olevad kirjed säilitatakse salvestamisel.",
+      "virtualProviderWarning": "Virtual pakub ainult ruutereid. Nende võimaldamiseks lubage mõni teine teenusepakkuja."
+    }
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

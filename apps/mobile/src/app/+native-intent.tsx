@@ -295,6 +295,15 @@ export function redirectSystemPath({
       const state = organizationInvoicesFixture[1] ?? 'listed';
       return `/(app)/(tabs)/(3_profile)/organization/invoices-fixture?state=${state}`;
     }
+    // Dev-only group and organization default model access policy states
+    // (`dev/group-model-access-policy-fixture/<state>`).
+    const groupModelAccessPolicyFixture =
+      /(?:^|\/)dev\/group-model-access-policy-fixture\/(happy|default|readonly|loading|empty|error)\/?$/.exec(
+        path
+      );
+    if (groupModelAccessPolicyFixture) {
+      return `/(auth)/group-model-access-policy-fixture?state=${groupModelAccessPolicyFixture[1]}`;
+    }
     // Dev-only personal invoices screen against fixed Stripe answers
     // (`dev/personal-invoices-fixture/<listed|empty|error>`): the personal list
     // is a Stripe read a local stack cannot serve, so every capture state routes

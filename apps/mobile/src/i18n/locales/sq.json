@@ -3877,7 +3877,14 @@
       "notFound": "Ky grup nuk ekziston më.",
       "permissionDenied": "Vetëm një pronar ose administrator i organizatës mund të ndryshojë grupet e saj.",
       "searchMembers": "Kërko anëtarë",
-      "selectAllVisible": "Zgjidh të gjithë të shfaqurit"
+      "selectAllVisible": "Zgjidh të gjithë të shfaqurit",
+      "defaultsDescription": "Aksesi në modele për anëtarët që nuk u jepet akses nga një grup.",
+      "defaultsSection": "Qasja e parazgjedhur",
+      "defaultsTitle": "Parazgjedhjet e organizatës",
+      "listSection": "Të gjitha grupet",
+      "modelAccessDescription": "Zgjidhni cilat modele dhe ofrues mund të përdorin anëtarët e këtij grupi.",
+      "modelAccessLabel": "Aksesi në modele",
+      "policiesLabel": "Politikat"
     },
     "hub": {
       "renameTitle": "Riemërto organizatën",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "policy": {
+      "descriptionDefault": "Anëtarët mund të përdorin një model nëse modeli ose një prej ofruesve të tij është aktivizuar këtu. Kjo përcakton aksesin e tyre të parazgjedhur dhe politikat e grupit mund t'i shtojnë asaj.",
+      "descriptionGroup": "Anëtarët e këtij grupi mund të përdorin një model nëse modeli ose një prej ofruesve të tij është aktivizuar këtu. Kjo i shtohet çdo aksesi që kanë nga politika e parazgjedhur dhe grupet e tyre të tjera.",
+      "emptyDescription": "Katalogu i modeleve nuk ka modele ose ofrues për të zgjedhur.",
+      "emptyTitle": "Nuk ka modele ose ofrues të disponueshëm",
+      "listsAccessibilityLabel": "Listat e aksesit në modele",
+      "modeAccessibilityLabel": "Mënyra e aksesit në modele",
+      "modeAll": "Qasje e plotë",
+      "modeAllSpoken": "Të gjitha modelet e miratuara nga organizata",
+      "modeDefault": "Parazgjedhjet",
+      "modeDefaultNoneSpoken": "Pa akses në modele",
+      "modeDefaultSpoken": "Përdor parazgjedhjet e organizatës",
+      "modeGroupNoneSpoken": "Pa akses shtesë",
+      "modeNone": "Pa qasje",
+      "modeSelected": "Specifike",
+      "modeSelectedSpoken": "Modele dhe ofrues specifikë",
+      "permissionDenied": "Vetëm pronarët, administratorët dhe menaxherët e faturimit të organizatës mund të shohin aksesin në modele.",
+      "readOnly": "Vetëm pronarët dhe administratorët e organizatës mund të ndryshojnë aksesin në modele.",
+      "subtitleDefault": "Politika e parazgjedhur e organizatës",
+      "title": "Politika e qasjes në modelet",
+      "unlistedNote": "Zërat jashtë katalogut aktual ruhen kur ruani.",
+      "virtualProviderWarning": "Ofertat virtuale ofrojnë vetëm ruterë. Aktivizoni një ofrues tjetër për t'u dhënë atyre akses."
+    }
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

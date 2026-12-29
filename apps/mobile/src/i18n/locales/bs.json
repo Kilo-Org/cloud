@@ -3947,7 +3947,14 @@
       "notFound": "Ova grupa više ne postoji.",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može mijenjati njene grupe.",
       "searchMembers": "Pretraži članove",
-      "selectAllVisible": "Odaberi sve prikazane članove"
+      "selectAllVisible": "Odaberi sve prikazane članove",
+      "defaultsDescription": "Pristup modelima za članove kojima pristup nije dodijeljen kroz grupu.",
+      "defaultsSection": "Zadani pristup",
+      "defaultsTitle": "Zadane postavke organizacije",
+      "listSection": "Sve grupe",
+      "modelAccessDescription": "Odaberite koje modele i provajdere članovi ove grupe mogu koristiti.",
+      "modelAccessLabel": "Pristup modelima",
+      "policiesLabel": "Politike"
     },
     "hub": {
       "renameTitle": "Preimenuj organizaciju",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Odaberite najbolju tačnost po dolaru, najbolju tačnost ili najjeftinije, ili naslijedite način usmjeravanja svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmjeravajte zahtjeve kroz skup modela koji odaberete, sa statusom stavke i napretkom benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "policy": {
+      "descriptionDefault": "Članovi mogu koristiti model ako je model ili jedan od njegovih provajdera ovdje omogućen. Ovo postavlja njihov zadani pristup, a politike grupa mogu mu dodati pristup.",
+      "descriptionGroup": "Članovi ove grupe mogu koristiti model ako je model ili jedan od njegovih provajdera ovdje omogućen. Ovo se dodaje pristupu koji imaju iz zadane politike i svojih drugih grupa.",
+      "emptyDescription": "Katalog modela nema modela ni provajdera za odabir.",
+      "emptyTitle": "Nema dostupnih modela ni provajdera",
+      "listsAccessibilityLabel": "Liste pristupa modelima",
+      "modeAccessibilityLabel": "Način pristupa modelima",
+      "modeAll": "Sav pristup",
+      "modeAllSpoken": "Svi modeli odobreni od organizacije",
+      "modeDefault": "Zadano",
+      "modeDefaultNoneSpoken": "Nema pristupa modelima",
+      "modeDefaultSpoken": "Koristi zadane postavke organizacije",
+      "modeGroupNoneSpoken": "Nema dodatnog pristupa",
+      "modeNone": "Nema pristupa",
+      "modeSelected": "Specifično",
+      "modeSelectedSpoken": "Određeni modeli i provajderi",
+      "permissionDenied": "Samo vlasnici organizacije, administratori i menadžeri za naplatu mogu vidjeti pristup modelima.",
+      "readOnly": "Samo vlasnici organizacije i administratori mogu mijenjati pristup modelima.",
+      "subtitleDefault": "Zadana politika organizacije",
+      "title": "Politika pristupa modelima",
+      "unlistedNote": "Stavke izvan trenutnog kataloga se čuvaju kada sačuvate.",
+      "virtualProviderWarning": "Virtualno nudi samo rutere. Omogućite drugog provajdera da biste im dodijelili pristup."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

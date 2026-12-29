@@ -3877,7 +3877,14 @@
       "notFound": "Tsy misy intsony ity vondrona ity.",
       "permissionDenied": "Ny tompon'ny fikambanana na ny mpitantana ihany no afaka manova ny vondrona ao aminy.",
       "searchMembers": "Karohy ny mpikambana",
-      "selectAllVisible": "Safidio izay rehetra aseho"
+      "selectAllVisible": "Safidio izay rehetra aseho",
+      "defaultsDescription": "Fahazoana maodely ho an'ny mpikambana izay tsy omen'ny vondrona fahazoana.",
+      "defaultsSection": "Fahazoana mahazatra",
+      "defaultsTitle": "Fahazoana mahazatra amin'ny fikambanana",
+      "listSection": "Vondrona rehetra",
+      "modelAccessDescription": "Safidio izay maodely sy mpamatsy azon'ny mpikamban'ity vondrona ity ampiasaina.",
+      "modelAccessLabel": "Fahazoana maodely",
+      "policiesLabel": "Fitsipika"
     },
     "hub": {
       "renameTitle": "Ovao ny anaran'ny fikambanana",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "policy": {
+      "descriptionDefault": "Afaka mampiasa maodely ny mpikambana raha velona eto ny maodely na ny iray amin'ireo mpamatsy azy. Izany no mamaritra ny fahazoana mahazatra azy, ary ny fitsipiky ny vondrona dia afaka manampy amin'izany.",
+      "descriptionGroup": "Afaka mampiasa maodely ny mpikamban'ity vondrona ity raha velona eto ny maodely na ny iray amin'ireo mpamatsy azy. Izany dia manampy amin'ny fahazoana ananany avy amin'ny fitsipika mahazatra sy ny vondrony hafa.",
+      "emptyDescription": "Tsy misy maodely na mpamatsy azo safidina ao amin'ny katalogen'ny maodely.",
+      "emptyTitle": "Tsy misy maodely na mpamatsy azo ampiasaina",
+      "listsAccessibilityLabel": "Lisitry ny fahazoana maodely",
+      "modeAccessibilityLabel": "Fomba fahazoana maodely",
+      "modeAll": "Fahazoana rehetra",
+      "modeAllSpoken": "Maodely rehetra nankatoavin'ny fikambanana",
+      "modeDefault": "Mahazatra",
+      "modeDefaultNoneSpoken": "Tsy misy fahazoana maodely",
+      "modeDefaultSpoken": "Ampiasao ny mahazatra amin'ny fikambanana",
+      "modeGroupNoneSpoken": "Tsy misy fahazoana fanampiny",
+      "modeNone": "Tsy misy fahazoana",
+      "modeSelected": "Manokana",
+      "modeSelectedSpoken": "Maodely sy mpamatsy manokana",
+      "permissionDenied": "Ny tompon'ny fikambanana, ny mpitantana ary ny mpitantana ny faktiora ihany no afaka mijery ny fahazoana maodely.",
+      "readOnly": "Ny tompon'ny fikambanana sy ny mpitantana ihany no afaka manova ny fahazoana maodely.",
+      "subtitleDefault": "Fitsipika mahazatra amin'ny fikambanana",
+      "title": "Fitsipiky ny fahazoana maodely",
+      "unlistedNote": "Tazonina ireo singa ivelan'ny kataloga ankehitriny rehefa mitahiry ianao.",
+      "virtualProviderWarning": "Ny virtoaly dia manome routeur ihany. Velomy ny mpamatsy hafa mba hanomezana azy ireo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

@@ -3877,7 +3877,14 @@
       "notFound": "Wala na ang grupong ito.",
       "permissionDenied": "May-ari o admin lamang ng organisasyon ang makakabago ng mga grupo nito.",
       "searchMembers": "Maghanap ng mga miyembro",
-      "selectAllVisible": "Piliin ang lahat ng nakikita"
+      "selectAllVisible": "Piliin ang lahat ng nakikita",
+      "defaultsDescription": "Pag-access sa modelo para sa mga miyembrong hindi nabigyan ng access ng isang grupo.",
+      "defaultsSection": "Default na access",
+      "defaultsTitle": "Mga default ng organisasyon",
+      "listSection": "Lahat ng grupo",
+      "modelAccessDescription": "Piliin kung aling mga modelo at provider ang maaaring gamitin ng mga miyembro ng grupong ito.",
+      "modelAccessLabel": "Access sa modelo",
+      "policiesLabel": "Mga patakaran"
     },
     "hub": {
       "renameTitle": "Palitan ang pangalan ng organisasyon",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "policy": {
+      "descriptionDefault": "Maaaring gumamit ang mga miyembro ng isang modelo kung naka-enable dito ang modelo o isa sa mga provider nito. Itinakda nito ang kanilang default na access, at maaaring magdagdag ang mga patakaran ng grupo dito.",
+      "descriptionGroup": "Maaaring gumamit ang mga miyembro ng grupong ito ng isang modelo kung naka-enable dito ang modelo o isa sa mga provider nito. Nagdadagdag ito sa anumang access na mayroon sila mula sa default na patakaran at sa kanilang iba pang mga grupo.",
+      "emptyDescription": "Walang mga modelo o provider na mapipili sa catalog ng modelo.",
+      "emptyTitle": "Walang available na modelo o provider",
+      "listsAccessibilityLabel": "Mga listahan ng access sa modelo",
+      "modeAccessibilityLabel": "Mode ng access sa modelo",
+      "modeAll": "Lahat ng access",
+      "modeAllSpoken": "Lahat ng modelong inaprubahan ng organisasyon",
+      "modeDefault": "Mga default",
+      "modeDefaultNoneSpoken": "Walang access sa modelo",
+      "modeDefaultSpoken": "Gamitin ang mga default ng organisasyon",
+      "modeGroupNoneSpoken": "Walang karagdagang access",
+      "modeNone": "Walang access",
+      "modeSelected": "Partikular",
+      "modeSelectedSpoken": "Partikular na mga modelo at provider",
+      "permissionDenied": "Tanging mga may-ari, admin, at tagapamahala ng pagsingil ng organisasyon lang ang puwedeng makita ang access sa modelo.",
+      "readOnly": "Tanging mga may-ari at admin ng organisasyon lang ang puwedeng magbago ng access sa modelo.",
+      "subtitleDefault": "Default na patakaran ng organisasyon",
+      "title": "Patakaran sa access sa modelo",
+      "unlistedNote": "Pinapanatili ang mga entry na wala sa kasalukuyang catalog kapag nag-save ka.",
+      "virtualProviderWarning": "Mga router lang ang inaalok ng virtual provider. Mag-enable ng ibang provider para mabigyan sila ng access."
+    }
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

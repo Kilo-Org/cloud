@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the two allow lists share their frame, search/filter header, and bulk action handling in one module. */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -38,9 +39,10 @@ const listContentStyle = {
   paddingBottom: TAB_SCREEN_TRAILING_GAP,
 } satisfies ViewStyle;
 
-/** The search field and filter row both lists carry above their rows. */
+/** The search field, filter toggle and bulk actions both lists carry above their rows. */
 function ListHeader({
   description,
+  showDescription = true,
   searchPlaceholder,
   search,
   onSearchChange,
@@ -49,29 +51,34 @@ function ListHeader({
   showControls = true,
 }: Readonly<{
   description: string;
+  /** `false` drops the intro copy when the owning screen already explains the policy. */
+  showDescription?: boolean;
   searchPlaceholder: string;
   search: string;
   onSearchChange: (next: string) => void;
   filter?: ReactNode;
-  bulk: ReactNode;
+  bulk?: ReactNode;
   /** `false` renders the description alone, for a list with nothing to search. */
   showControls?: boolean;
 }>) {
   return (
-    <View className="gap-3 pt-3 pb-3">
-      <Text variant="muted">{description}</Text>
+    <View className="gap-2 pt-2 pb-2">
+      {showDescription ? <Text variant="muted">{description}</Text> : null}
       {showControls ? (
         <>
-          <SearchField
-            defaultValue={search}
-            placeholder={searchPlaceholder}
-            hasText={search !== ''}
-            onChangeText={onSearchChange}
-          />
-          <View className="flex-row flex-wrap items-center gap-2">
+          <View className="flex-row items-center gap-2">
+            <SearchField
+              className="flex-1"
+              defaultValue={search}
+              placeholder={searchPlaceholder}
+              hasText={search !== ''}
+              onChangeText={onSearchChange}
+            />
             {filter}
-            {bulk}
           </View>
+          {bulk === null || bulk === undefined ? null : (
+            <View className="flex-row flex-wrap items-center gap-2">{bulk}</View>
+          )}
         </>
       ) : null}
     </View>
@@ -107,12 +114,17 @@ export function ProviderAllowList({
   draft,
   onChange,
   disabled,
+  showDescription = true,
+  reserveBottomBand = true,
 }: Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  showDescription?: boolean;
+  /** A list above a pinned footer lets the footer own the bottom band. */
+  reserveBottomBand?: boolean;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -175,7 +187,11 @@ export function ProviderAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <View
+      className="flex-1"
+      style={reserveBottomBand ? frameStyle : undefined}
+      onLayout={reserveBottomBand ? measureFrame : undefined}
+    >
       <FlashList
         data={shown}
         keyExtractor={provider => provider}
@@ -187,33 +203,36 @@ export function ProviderAllowList({
         ListHeaderComponent={
           <ListHeader
             description={t('organizationModelAccess.providersDescription')}
+            showDescription={showDescription}
             searchPlaceholder={t('profile.providerKeys.searchProviders')}
             search={search}
             onSearchChange={setSearch}
             showControls={showControls}
             bulk={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, true));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
+              disabled ? null : (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              )
             }
           />
         }
@@ -239,11 +258,16 @@ export function ModelAllowList({
   draft,
   onChange,
   disabled,
+  showDescription = true,
+  reserveBottomBand = true,
 }: Readonly<{
   models: readonly ModelRow[];
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  showDescription?: boolean;
+  /** A list above a pinned footer lets the footer own the bottom band. */
+  reserveBottomBand?: boolean;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -304,7 +328,11 @@ export function ModelAllowList({
     // The frame reserves the tab-bar band, or the IME band while the keyboard
     // is up, so a filtered result's empty state stays above the keyboard. The
     // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+    <View
+      className="flex-1"
+      style={reserveBottomBand ? frameStyle : undefined}
+      onLayout={reserveBottomBand ? measureFrame : undefined}
+    >
       <FlashList
         data={shown}
         keyExtractor={model => model.id}
@@ -316,6 +344,7 @@ export function ModelAllowList({
         ListHeaderComponent={
           <ListHeader
             description={t('organizationModelAccess.modelsDescription')}
+            showDescription={showDescription}
             searchPlaceholder={t('common.searchModels')}
             search={search}
             onSearchChange={setSearch}
@@ -323,34 +352,37 @@ export function ModelAllowList({
               <FilterChip
                 label={t('organizationModelAccess.modelsDeniedOnly')}
                 selected={deniedOnly}
+                quiet
                 onPress={() => {
                   setDeniedOnly(current => !current);
                 }}
               />
             }
             bulk={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shownIds.length === 0}
-                  onPress={() => {
-                    onChange(setModelsAllowed(draft, shownIds, true));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shownIds.length === 0}
-                  onPress={() => {
-                    onChange(setModelsAllowed(draft, shownIds, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
+              disabled ? null : (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={shownIds.length === 0}
+                    onPress={() => {
+                      onChange(setModelsAllowed(draft, shownIds, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={shownIds.length === 0}
+                    onPress={() => {
+                      onChange(setModelsAllowed(draft, shownIds, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              )
             }
           />
         }

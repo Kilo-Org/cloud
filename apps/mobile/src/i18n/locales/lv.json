@@ -3947,7 +3947,14 @@
       "notFound": "Šī grupa vairs neeksistē.",
       "permissionDenied": "Tikai organizācijas īpašnieks vai administrators var mainīt tās grupas.",
       "searchMembers": "Meklēt dalībniekus",
-      "selectAllVisible": "Atlasīt visus redzamos"
+      "selectAllVisible": "Atlasīt visus redzamos",
+      "defaultsDescription": "Modeļu piekļuve dalībniekiem, kuriem piekļuvi nepiešķir grupa.",
+      "defaultsSection": "Noklusējuma piekļuve",
+      "defaultsTitle": "Organizācijas noklusējumi",
+      "listSection": "Visas grupas",
+      "modelAccessDescription": "Izvēlieties, kurus modeļus un pakalpojumu sniedzējus šīs grupas dalībnieki var izmantot.",
+      "modelAccessLabel": "Modeļu piekļuve",
+      "policiesLabel": "Politikas"
     },
     "hub": {
       "renameTitle": "Pārdēvēt organizāciju",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "policy": {
+      "descriptionDefault": "Dalībnieki var izmantot modeli, ja modelis vai viens no tā pakalpojumu sniedzējiem ir iespējots šeit. Tas nosaka viņu noklusējuma piekļuvi, un grupu politikas var to papildināt.",
+      "descriptionGroup": "Šīs grupas dalībnieki var izmantot modeli, ja modelis vai viens no tā pakalpojumu sniedzējiem ir iespējots šeit. Tas papildina jebkuru piekļuvi, kas viņiem ir no noklusējuma politikas un viņu citām grupām.",
+      "emptyDescription": "Modeļu katalogā nav modeļu vai pakalpojumu sniedzēju, ko izvēlēties.",
+      "emptyTitle": "Nav pieejamu modeļu vai pakalpojumu sniedzēju",
+      "listsAccessibilityLabel": "Modeļu piekļuves saraksti",
+      "modeAccessibilityLabel": "Modeļu piekļuves režīms",
+      "modeAll": "Pilna piekļuve",
+      "modeAllSpoken": "Visi organizācijas apstiprinātie modeļi",
+      "modeDefault": "Noklusējumi",
+      "modeDefaultNoneSpoken": "Nav modeļu piekļuves",
+      "modeDefaultSpoken": "Izmantot organizācijas noklusējumus",
+      "modeGroupNoneSpoken": "Nav papildu piekļuves",
+      "modeNone": "Nav piekļuves",
+      "modeSelected": "Konkrēti",
+      "modeSelectedSpoken": "Konkrēti modeļi un pakalpojumu sniedzēji",
+      "permissionDenied": "Tikai organizācijas īpašnieki, administratori un norēķinu pārvaldnieki var skatīt modeļu piekļuvi.",
+      "readOnly": "Tikai organizācijas īpašnieki un administratori var mainīt modeļu piekļuvi.",
+      "subtitleDefault": "Organizācijas noklusējuma politika",
+      "title": "Modeļu piekļuves politika",
+      "unlistedNote": "Ieraksti, kas nav pašreizējā katalogā, tiek saglabāti, kad saglabājat.",
+      "virtualProviderWarning": "Virtuālais piedāvā tikai maršrutētājus. Iespējojiet citu pakalpojumu sniedzēju, lai tos piešķirtu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

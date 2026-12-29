@@ -3877,7 +3877,14 @@
       "notFound": "Hierdie groep bestaan nie meer nie.",
       "permissionDenied": "Slegs 'n eienaar of administrateur van die organisasie kan sy groepe verander.",
       "searchMembers": "Soek lede",
-      "selectAllVisible": "Kies almal wat gewys word"
+      "selectAllVisible": "Kies almal wat gewys word",
+      "defaultsDescription": "Modeltoegang vir lede aan wie geen toegang deur 'n groep verleen word nie.",
+      "defaultsSection": "Verstektoegang",
+      "defaultsTitle": "Organisasie-verstekke",
+      "listSection": "Alle groepe",
+      "modelAccessDescription": "Kies watter modelle en verskaffers lede van hierdie groep kan gebruik.",
+      "modelAccessLabel": "Modeltoegang",
+      "policiesLabel": "Beleide"
     },
     "hub": {
       "renameTitle": "Hernoem organisasie",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "policy": {
+      "descriptionDefault": "Lede kan 'n model gebruik as die model of een van sy verskaffers hier geaktiveer is. Dit stel hul verstektoegang in, en groepsbeleide kan daarby voeg.",
+      "descriptionGroup": "Lede van hierdie groep kan 'n model gebruik as die model of een van sy verskaffers hier geaktiveer is. Dit voeg by enige toegang wat hulle uit die verstekbeleid en hul ander groepe het.",
+      "emptyDescription": "Die modelkatalogus het geen modelle of verskaffers om uit te kies nie.",
+      "emptyTitle": "Geen modelle of verskaffers beskikbaar nie",
+      "listsAccessibilityLabel": "Modeltoeganglyste",
+      "modeAccessibilityLabel": "Modeltoegangmodus",
+      "modeAll": "Alle toegang",
+      "modeAllSpoken": "Alle organisasiegoedgekeurde modelle",
+      "modeDefault": "Verstekke",
+      "modeDefaultNoneSpoken": "Geen modeltoegang nie",
+      "modeDefaultSpoken": "Gebruik organisasie-verstekke",
+      "modeGroupNoneSpoken": "Geen bykomende toegang nie",
+      "modeNone": "Geen toegang nie",
+      "modeSelected": "Spesifiek",
+      "modeSelectedSpoken": "Spesifieke modelle en verskaffers",
+      "permissionDenied": "Slegs organisasie-eienaars, -administrateurs en -faktureringsbestuurders kan modeltoegang sien.",
+      "readOnly": "Slegs organisasie-eienaars en -administrateurs kan modeltoegang verander.",
+      "subtitleDefault": "Organisasie-verstekbeleid",
+      "title": "Modeltoegangsbeleid",
+      "unlistedNote": "Inskrywings buite die huidige katalogus word behou wanneer jy stoor.",
+      "virtualProviderWarning": "Virtueel bied slegs routers. Aktiveer 'n ander verskaffer om hulle toe te ken."
+    }
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

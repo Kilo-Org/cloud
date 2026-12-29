@@ -3819,7 +3819,14 @@
       "notFound": "Ẹgbẹ́ yìí kò sí mọ́.",
       "permissionDenied": "Ẹni tó ni àjọ tàbí alákòóso nìkan ni ó lè yí àwọn ẹgbẹ́ rẹ̀ padà.",
       "searchMembers": "Wá àwọn ọmọ ẹgbẹ́",
-      "selectAllVisible": "Yan gbogbo ẹni tó hàn"
+      "selectAllVisible": "Yan gbogbo ẹni tó hàn",
+      "defaultsDescription": "Ìwọlé sí awoṣe fún àwọn ọmọ ẹgbẹ́ tí a kò fún ní ìwọlé nípasẹ̀ ẹgbẹ́ kan.",
+      "defaultsSection": "Ìwọlé ìpilẹ̀",
+      "defaultsTitle": "Àwọn ìpilẹ̀ àjọ",
+      "listSection": "Gbogbo ẹgbẹ́",
+      "modelAccessDescription": "Yan àwọn awoṣe àti olùpèsè tí àwọn ọmọ ẹgbẹ́ yìí lè lò.",
+      "modelAccessLabel": "Ìwọlé sí awoṣe",
+      "policiesLabel": "Àwọn ìlànà"
     },
     "hub": {
       "renameTitle": "Yí orúkọ àjọ padà",
@@ -5274,7 +5281,30 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "policy": {
+      "descriptionDefault": "Àwọn ọmọ ẹgbẹ́ lè lo awoṣe kan tí awoṣe náà tàbí ọ̀kan lára àwọn olùpèsè rẹ̀ bá ti mú ṣiṣẹ́ níbí. Èyí ń ṣètò ìwọlé ìpilẹ̀ wọn, àwọn ìlànà ẹgbẹ́ sì lè fi kún un.",
+      "descriptionGroup": "Àwọn ọmọ ẹgbẹ́ yìí lè lo awoṣe kan tí awoṣe náà tàbí ọ̀kan lára àwọn olùpèsè rẹ̀ bá ti mú ṣiṣẹ́ níbí. Èyí ń fi kún ìwọlé èyíkéyìí tí wọ́n ní láti ìlànà ìpilẹ̀ àti àwọn ẹgbẹ́ wọn mìíràn.",
+      "emptyDescription": "Kàtálọ́gì awoṣe kò ní awoṣe tàbí olùpèsè láti yan.",
+      "emptyTitle": "Kò sí awoṣe tàbí olùpèsè tó wà",
+      "listsAccessibilityLabel": "Àwọn àkójọ ìwọlé sí awoṣe",
+      "modeAccessibilityLabel": "Ipò ìwọlé sí awoṣe",
+      "modeAll": "Gbogbo ìwọlé",
+      "modeAllSpoken": "Gbogbo àwọn awoṣe tí àjọ fọwọ́ sí",
+      "modeDefault": "Àwọn ìpilẹ̀",
+      "modeDefaultNoneSpoken": "Kò sí ìwọlé sí awoṣe",
+      "modeDefaultSpoken": "Lo àwọn ìpilẹ̀ àjọ",
+      "modeGroupNoneSpoken": "Kò sí ìwọlé àfikún",
+      "modeNone": "Kò sí ìwọlé",
+      "modeSelected": "Pàtó",
+      "modeSelectedSpoken": "Àwọn awoṣe àti olùpèsè pàtó",
+      "permissionDenied": "Àwọn ẹni tó ni àjọ, alákòóso àti olùṣàkóso ìsanwó nìkan ló lè wo ìwọlé sí awoṣe.",
+      "readOnly": "Àwọn ẹni tó ni àjọ àti alákòóso nìkan ló lè yí ìwọlé sí awoṣe padà.",
+      "subtitleDefault": "Ìlànà ìpilẹ̀ àjọ",
+      "title": "Ìlànà ìwọlé àwòṣe",
+      "unlistedNote": "A máa pa àwọn àkọsílẹ̀ tí kò sí nínú kàtálọ́gì lọ́wọ́ mọ́ nígbà tí o bá fipamọ́.",
+      "virtualProviderWarning": "Virtual ń pèsè àwọn olùtọ́sọ́nà nìkan. Mú olùpèsè mìíràn ṣiṣẹ́ láti fún wọn ní ìwọlé."
+    }
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

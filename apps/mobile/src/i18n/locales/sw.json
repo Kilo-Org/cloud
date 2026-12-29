@@ -3877,7 +3877,14 @@
       "notFound": "Kikundi hiki hakipo tena.",
       "permissionDenied": "Mmiliki au msimamizi wa shirika pekee anaweza kubadilisha vikundi vyake.",
       "searchMembers": "Tafuta wanachama",
-      "selectAllVisible": "Chagua wote wanaoonyeshwa"
+      "selectAllVisible": "Chagua wote wanaoonyeshwa",
+      "defaultsDescription": "Ufikiaji wa modeli kwa wanachama ambao hawajapewa ufikiaji na kikundi.",
+      "defaultsSection": "Ufikiaji chaguo-msingi",
+      "defaultsTitle": "Chaguo-msingi za shirika",
+      "listSection": "Vikundi vyote",
+      "modelAccessDescription": "Chagua modeli na watoa huduma ambazo wanachama wa kikundi hiki wanaweza kutumia.",
+      "modelAccessLabel": "Ufikiaji wa modeli",
+      "policiesLabel": "Sera"
     },
     "hub": {
       "renameTitle": "Badilisha jina la shirika",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "policy": {
+      "descriptionDefault": "Wanachama wanaweza kutumia modeli ikiwa modeli au mmoja wa watoa huduma wake amewezeshwa hapa. Hii huweka ufikiaji wao wa chaguo-msingi, na sera za vikundi zinaweza kuongeza juu yake.",
+      "descriptionGroup": "Wanachama wa kikundi hiki wanaweza kutumia modeli ikiwa modeli au mmoja wa watoa huduma wake amewezeshwa hapa. Hii huongeza kwenye ufikiaji wowote wanaoupata kutoka kwa sera chaguo-msingi na vikundi vyao vingine.",
+      "emptyDescription": "Katalogi ya modeli haina modeli au watoa huduma wa kuchagua.",
+      "emptyTitle": "Hakuna modeli au watoa huduma wanaopatikana",
+      "listsAccessibilityLabel": "Orodha za ufikiaji wa modeli",
+      "modeAccessibilityLabel": "Hali ya ufikiaji wa modeli",
+      "modeAll": "Ufikiaji wote",
+      "modeAllSpoken": "Modeli zote zilizoidhinishwa na shirika",
+      "modeDefault": "Chaguo-msingi",
+      "modeDefaultNoneSpoken": "Hakuna ufikiaji wa modeli",
+      "modeDefaultSpoken": "Tumia chaguo-msingi za shirika",
+      "modeGroupNoneSpoken": "Hakuna ufikiaji wa ziada",
+      "modeNone": "Hakuna ufikiaji",
+      "modeSelected": "Mahususi",
+      "modeSelectedSpoken": "Modeli na watoa huduma mahususi",
+      "permissionDenied": "Ni wamiliki, wasimamizi, na wasimamizi wa bili wa shirika pekee wanaoweza kuona ufikiaji wa modeli.",
+      "readOnly": "Ni wamiliki na wasimamizi wa shirika pekee wanaoweza kubadilisha ufikiaji wa modeli.",
+      "subtitleDefault": "Sera chaguo-msingi ya shirika",
+      "title": "Sera ya ufikiaji wa modeli",
+      "unlistedNote": "Maingizo yaliyo nje ya katalogi ya sasa yanahifadhiwa unapohifadhi.",
+      "virtualProviderWarning": "Ofa pepe ina ruta pekee. Wezesha mtoa huduma mwingine ili kuziruhusu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

@@ -3951,7 +3951,14 @@
       "notFound": "Ce groupe n'existe plus.",
       "permissionDenied": "Seul un propriétaire ou un administrateur de l'organisation peut modifier les groupes.",
       "searchMembers": "Rechercher des membres",
-      "selectAllVisible": "Sélectionner tous les membres affichés"
+      "selectAllVisible": "Sélectionner tous les membres affichés",
+      "defaultsDescription": "Accès aux modèles pour les membres qui ne bénéficient pas d'un accès accordé par un groupe.",
+      "defaultsSection": "Accès par défaut",
+      "defaultsTitle": "Valeurs par défaut de l'organisation",
+      "listSection": "Tous les groupes",
+      "modelAccessDescription": "Choisissez les modèles et fournisseurs que les membres de ce groupe peuvent utiliser.",
+      "modelAccessLabel": "Accès aux modèles",
+      "policiesLabel": "Politiques"
     },
     "kiloPass": {
       "activating": "Activation en cours",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "policy": {
+      "descriptionDefault": "Les membres peuvent utiliser un modèle si le modèle ou l'un de ses fournisseurs est activé ici. Cela définit leur accès par défaut, et les politiques de groupe peuvent y ajouter des accès.",
+      "descriptionGroup": "Les membres de ce groupe peuvent utiliser un modèle si le modèle ou l'un de ses fournisseurs est activé ici. Cela s'ajoute à tout accès dont ils disposent via la politique par défaut et leurs autres groupes.",
+      "emptyDescription": "Le catalogue de modèles ne contient aucun modèle ni fournisseur à sélectionner.",
+      "emptyTitle": "Aucun modèle ni fournisseur disponible",
+      "listsAccessibilityLabel": "Listes d'accès aux modèles",
+      "modeAccessibilityLabel": "Mode d'accès aux modèles",
+      "modeAll": "Accès total",
+      "modeAllSpoken": "Tous les modèles approuvés par l'organisation",
+      "modeDefault": "Par défaut",
+      "modeDefaultNoneSpoken": "Aucun accès aux modèles",
+      "modeDefaultSpoken": "Utiliser les paramètres par défaut de l'organisation",
+      "modeGroupNoneSpoken": "Aucun accès supplémentaire",
+      "modeNone": "Aucun accès",
+      "modeSelected": "Spécifiques",
+      "modeSelectedSpoken": "Modèles et fournisseurs spécifiques",
+      "permissionDenied": "Seuls les propriétaires, administrateurs et responsables de la facturation de l'organisation peuvent consulter l'accès aux modèles.",
+      "readOnly": "Seuls les propriétaires et administrateurs de l'organisation peuvent modifier l'accès aux modèles.",
+      "subtitleDefault": "Politique par défaut de l'organisation",
+      "title": "Politique d'accès aux modèles",
+      "unlistedNote": "Les entrées ne figurant pas dans le catalogue actuel sont conservées lorsque vous enregistrez.",
+      "virtualProviderWarning": "Les offres virtuelles ne proposent que des routeurs. Activez un autre fournisseur pour leur accorder l'accès."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

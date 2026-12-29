@@ -3814,7 +3814,14 @@
       "notFound": "Kumpulan ini tidak lagi wujud.",
       "permissionDenied": "Hanya pemilik atau pentadbir organisasi boleh mengubah kumpulannya.",
       "searchMembers": "Cari ahli",
-      "selectAllVisible": "Pilih semua yang dipaparkan"
+      "selectAllVisible": "Pilih semua yang dipaparkan",
+      "defaultsDescription": "Akses model untuk ahli yang tidak diberikan akses oleh kumpulan.",
+      "defaultsSection": "Akses lalai",
+      "defaultsTitle": "Lalai organisasi",
+      "listSection": "Semua kumpulan",
+      "modelAccessDescription": "Pilih model dan penyedia yang boleh digunakan oleh ahli kumpulan ini.",
+      "modelAccessLabel": "Akses model",
+      "policiesLabel": "Dasar"
     },
     "hub": {
       "renameTitle": "Namakan semula organisasi",
@@ -5268,7 +5275,30 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "policy": {
+      "descriptionDefault": "Ahli boleh menggunakan model jika model atau salah satu penyedianya didayakan di sini. Ini menetapkan akses lalai mereka, dan dasar kumpulan boleh menambahnya.",
+      "descriptionGroup": "Ahli kumpulan ini boleh menggunakan model jika model atau salah satu penyedianya didayakan di sini. Ini menambah pada sebarang akses yang mereka miliki daripada dasar lalai dan kumpulan lain mereka.",
+      "emptyDescription": "Katalog model tiada model atau penyedia untuk dipilih.",
+      "emptyTitle": "Tiada model atau penyedia tersedia",
+      "listsAccessibilityLabel": "Senarai akses model",
+      "modeAccessibilityLabel": "Mod akses model",
+      "modeAll": "Semua akses",
+      "modeAllSpoken": "Semua model yang diluluskan organisasi",
+      "modeDefault": "Lalai",
+      "modeDefaultNoneSpoken": "Tiada akses model",
+      "modeDefaultSpoken": "Guna lalai organisasi",
+      "modeGroupNoneSpoken": "Tiada akses tambahan",
+      "modeNone": "Tiada akses",
+      "modeSelected": "Tertentu",
+      "modeSelectedSpoken": "Model dan penyedia tertentu",
+      "permissionDenied": "Hanya pemilik, pentadbir dan pengurus pengebilan organisasi boleh melihat akses model.",
+      "readOnly": "Hanya pemilik dan pentadbir organisasi boleh mengubah akses model.",
+      "subtitleDefault": "Dasar lalai organisasi",
+      "title": "Dasar akses model",
+      "unlistedNote": "Entri di luar katalog semasa dikekalkan apabila anda menyimpan.",
+      "virtualProviderWarning": "Virtual hanya menawarkan penghala. Dayakan penyedia lain untuk memberikannya."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

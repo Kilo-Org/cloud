@@ -3877,7 +3877,14 @@
       "notFound": "Leli qembu alisekho.",
       "permissionDenied": "Umnikazi wenhlangano noma umlawuli kuphela ongashintsha amaqembu ayo.",
       "searchMembers": "Sesha amalungu",
-      "selectAllVisible": "Khetha wonke umuntu obonisiwe"
+      "selectAllVisible": "Khetha wonke umuntu obonisiwe",
+      "defaultsDescription": "Ukufinyelela kumamodeli kumalungu anganikwanga ukufinyelela yiqembu.",
+      "defaultsSection": "Ukufinyelela okujwayelekile",
+      "defaultsTitle": "Okujwayelekile kwenhlangano",
+      "listSection": "Wonke amaqembu",
+      "modelAccessDescription": "Khetha ukuthi yimaphi amamodeli nabahlinzeki amalungu aleli qembu angawasebenzisa.",
+      "modelAccessLabel": "Ukufinyelela kumamodeli",
+      "policiesLabel": "Izinqubomgomo"
     },
     "hub": {
       "renameTitle": "Qamba kabusha inhlangano",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "policy": {
+      "descriptionDefault": "Amalungu angasebenzisa imodeli uma imodeli noma omunye wabahlinzeki bayo kuvunyelwe lapha. Lokhu kubeka ukufinyelela kwawo okujwayelekile, futhi izinqubomgomo zeqembu zingangeza kulokho.",
+      "descriptionGroup": "Amalungu aleli qembu angasebenzisa imodeli uma imodeli noma omunye wabahlinzeki bayo kuvunyelwe lapha. Lokhu kwengeza kunoma yikuphi ukufinyelela abanakho okuvela kunqubomgomo ejwayelekile nakwamanye amaqembu abo.",
+      "emptyDescription": "Ikhathalogi yamamodeli ayinamodeli noma abahlinzeki ongakhetha kubo.",
+      "emptyTitle": "Awekho amamodeli noma abahlinzeki abatholakalayo",
+      "listsAccessibilityLabel": "Izinhlu zokufinyelela kumamodeli",
+      "modeAccessibilityLabel": "Imodi yokufinyelela kumamodeli",
+      "modeAll": "Konke ukufinyelela",
+      "modeAllSpoken": "Wonke amamodeli avunyiwe yinhlangano",
+      "modeDefault": "Okujwayelekile",
+      "modeDefaultNoneSpoken": "Akukho kufinyelela kumamodeli",
+      "modeDefaultSpoken": "Sebenzisa okujwayelekile kwenhlangano",
+      "modeGroupNoneSpoken": "Akukho kufinyelela okwengeziwe",
+      "modeNone": "Akukho kufinyelela",
+      "modeSelected": "Okuqondile",
+      "modeSelectedSpoken": "Amamodeli nabahlinzeki abathile",
+      "permissionDenied": "Kuphela abanikazi benhlangano, abalawuli nabaphathi bokukhokha abangabuka ukufinyelela kumamodeli.",
+      "readOnly": "Kuphela abanikazi benhlangano nabalawuli abangashintsha ukufinyelela kumamodeli.",
+      "subtitleDefault": "Inqubomgomo ejwayelekile yenhlangano",
+      "title": "Inqubomgomo yokufinyelela kumamodeli",
+      "unlistedNote": "Izinto ezifakiwe ezingaphandle kwekhathalogi yamanje ziyagcinwa lapho ugcina.",
+      "virtualProviderWarning": "I-Virtual inikeza ama-router kuphela. Nikeza amandla omunye umhlinzeki ukuze uwavumele."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

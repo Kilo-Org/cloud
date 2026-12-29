@@ -3877,7 +3877,14 @@
       "notFound": "Gwoup sa a pa egziste ankò.",
       "permissionDenied": "Se sèlman yon pwopriyetè oswa yon administratè òganizasyon ki ka chanje gwoup li yo.",
       "searchMembers": "Chèche manm",
-      "selectAllVisible": "Seleksyone tout moun ki parèt"
+      "selectAllVisible": "Seleksyone tout moun ki parèt",
+      "defaultsDescription": "Aksè a modèl pou manm yo ki pa jwenn aksè pa yon gwoup.",
+      "defaultsSection": "Aksè pa defo",
+      "defaultsTitle": "Defo òganizasyon an",
+      "listSection": "Tout gwoup yo",
+      "modelAccessDescription": "Chwazi ki modèl ak founisè manm gwoup sa a ka itilize.",
+      "modelAccessLabel": "Aksè a modèl",
+      "policiesLabel": "Politik yo"
     },
     "hub": {
       "renameTitle": "Chanje non òganizasyon",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "policy": {
+      "descriptionDefault": "Manm yo ka itilize yon modèl si modèl la oswa youn nan founisè li yo aktive isit la. Sa etabli aksè pa defo yo, epi politik gwoup yo ka ajoute sou li.",
+      "descriptionGroup": "Manm gwoup sa a ka itilize yon modèl si modèl la oswa youn nan founisè li yo aktive isit la. Sa ajoute sou nenpòt aksè yo genyen nan politik pa defo a ak lòt gwoup yo.",
+      "emptyDescription": "Katalòg modèl la pa gen okenn modèl oswa founisè pou chwazi.",
+      "emptyTitle": "Pa gen modèl oswa founisè ki disponib",
+      "listsAccessibilityLabel": "Lis aksè a modèl yo",
+      "modeAccessibilityLabel": "Mòd aksè a modèl",
+      "modeAll": "Tout aksè",
+      "modeAllSpoken": "Tout modèl òganizasyon an apwouve yo",
+      "modeDefault": "Defo",
+      "modeDefaultNoneSpoken": "Pa gen aksè a modèl",
+      "modeDefaultSpoken": "Sèvi ak defo òganizasyon an",
+      "modeGroupNoneSpoken": "Pa gen aksè anplis",
+      "modeNone": "Pa gen aksè",
+      "modeSelected": "Espesifik",
+      "modeSelectedSpoken": "Modèl ak founisè espesifik yo",
+      "permissionDenied": "Se sèlman pwopriyetè òganizasyon yo, administratè yo, ak responsab faktirasyon yo ki ka wè aksè a modèl.",
+      "readOnly": "Se sèlman pwopriyetè òganizasyon yo ak administratè yo ki ka chanje aksè a modèl.",
+      "subtitleDefault": "Politik pa defo òganizasyon an",
+      "title": "Politik aksè a modèl",
+      "unlistedNote": "Antre ki andeyò katalòg aktyèl la ap kenbe lè w anrejistre.",
+      "virtualProviderWarning": "Virtual ofri sèlman routè yo. Aktive yon lòt founisè pou akòde yo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

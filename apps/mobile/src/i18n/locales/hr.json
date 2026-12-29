@@ -3947,7 +3947,14 @@
       "notFound": "Ova grupa više ne postoji.",
       "permissionDenied": "Samo vlasnik ili administrator organizacije može mijenjati njezine grupe.",
       "searchMembers": "Pretraži članove",
-      "selectAllVisible": "Odaberi sve prikazane"
+      "selectAllVisible": "Odaberi sve prikazane",
+      "defaultsDescription": "Pristup modelima za članove kojima pristup nije dodijeljen putem grupe.",
+      "defaultsSection": "Zadani pristup",
+      "defaultsTitle": "Zadane postavke organizacije",
+      "listSection": "Sve grupe",
+      "modelAccessDescription": "Odaberite koje modele i pružatelje članovi ove grupe mogu koristiti.",
+      "modelAccessLabel": "Pristup modelima",
+      "policiesLabel": "Pravila"
     },
     "hub": {
       "renameTitle": "Preimenuj organizaciju",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "policy": {
+      "descriptionDefault": "Članovi mogu koristiti model ako je ovdje omogućen model ili jedan od njegovih pružatelja. Ovo postavlja njihov zadani pristup, a pravila grupa mogu dodati dodatni pristup.",
+      "descriptionGroup": "Članovi ove grupe mogu koristiti model ako je ovdje omogućen model ili jedan od njegovih pružatelja. Ovo se dodaje svakom pristupu koji imaju iz zadanog pravila i ostalih grupa.",
+      "emptyDescription": "U katalogu modela nema modela ni pružatelja za odabir.",
+      "emptyTitle": "Nema dostupnih modela ni pružatelja",
+      "listsAccessibilityLabel": "Popisi pristupa modelima",
+      "modeAccessibilityLabel": "Način pristupa modelima",
+      "modeAll": "Sav pristup",
+      "modeAllSpoken": "Svi modeli koje je organizacija odobrila",
+      "modeDefault": "Zadano",
+      "modeDefaultNoneSpoken": "Nema pristupa modelima",
+      "modeDefaultSpoken": "Koristi zadani pristup organizacije",
+      "modeGroupNoneSpoken": "Nema dodatnog pristupa",
+      "modeNone": "Nema pristupa",
+      "modeSelected": "Određeno",
+      "modeSelectedSpoken": "Određeni modeli i pružatelji",
+      "permissionDenied": "Samo vlasnik organizacije, administrator i upravitelj naplate mogu vidjeti pristup modelima.",
+      "readOnly": "Samo vlasnik organizacije i administrator mogu mijenjati pristup modelima.",
+      "subtitleDefault": "Zadano pravilo organizacije",
+      "title": "Pravilo pristupa modelima",
+      "unlistedNote": "Stavke izvan trenutačnog kataloga zadržavaju se prilikom spremanja.",
+      "virtualProviderWarning": "Virtual nudi samo usmjerivače. Omogućite drugog pružatelja kako biste im dodijelili pristup."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

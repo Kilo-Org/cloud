@@ -178,7 +178,12 @@ vi.mock('@/components/ui/text', async () => {
   const { createContext } = await import('react');
   return { Text: 'Text', TextClassContext: createContext(undefined) };
 });
-vi.mock('@/components/ui/icons', () => ({ Search: 'Search', X: 'X' }));
+vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
+vi.mock('@/components/ui/icons', () => ({
+  Search: 'Search',
+  SlidersHorizontal: 'SlidersHorizontal',
+  X: 'X',
+}));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 // The icon barrels reach `react-native-svg`, whose Flow-derived ESM output the
 // Node transform cannot parse; the suite reads icons through host elements.

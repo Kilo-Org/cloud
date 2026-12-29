@@ -3881,7 +3881,14 @@
       "notFound": "Bu grup artık mevcut değil.",
       "permissionDenied": "Kuruluşun gruplarını yalnızca kuruluş sahibi veya yönetici değiştirebilir.",
       "searchMembers": "Üyelerde ara",
-      "selectAllVisible": "Görünen herkesi seç"
+      "selectAllVisible": "Görünen herkesi seç",
+      "defaultsDescription": "Bir grup tarafından erişim verilmeyen üyeler için model erişimi.",
+      "defaultsSection": "Varsayılan erişim",
+      "defaultsTitle": "Kuruluş varsayılanları",
+      "listSection": "Tüm gruplar",
+      "modelAccessDescription": "Bu gruptaki üyelerin hangi modelleri ve sağlayıcıları kullanabileceğini seçin.",
+      "modelAccessLabel": "Model erişimi",
+      "policiesLabel": "Politikalar"
     },
     "kiloPass": {
       "activating": "Etkinleştiriliyor",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "policy": {
+      "descriptionDefault": "Üyeler, burada model veya sağlayıcılarından biri etkinleştirilmişse bir modeli kullanabilir. Bu, varsayılan erişimlerini belirler ve grup politikaları buna ekleme yapabilir.",
+      "descriptionGroup": "Bu gruptaki üyeler, burada model veya sağlayıcılarından biri etkinleştirilmişse bir modeli kullanabilir. Bu, varsayılan politikadan ve diğer gruplarından aldıkları tüm erişimlere eklenir.",
+      "emptyDescription": "Model kataloğunda seçilebilecek model veya sağlayıcı yok.",
+      "emptyTitle": "Kullanılabilir model veya sağlayıcı yok",
+      "listsAccessibilityLabel": "Model erişim listeleri",
+      "modeAccessibilityLabel": "Model erişim modu",
+      "modeAll": "Tüm erişim",
+      "modeAllSpoken": "Kuruluş tarafından onaylanan tüm modeller",
+      "modeDefault": "Varsayılanlar",
+      "modeDefaultNoneSpoken": "Model erişimi yok",
+      "modeDefaultSpoken": "Kuruluş varsayılanlarını kullan",
+      "modeGroupNoneSpoken": "Ek erişim yok",
+      "modeNone": "Erişim yok",
+      "modeSelected": "Belirli",
+      "modeSelectedSpoken": "Belirli modeller ve sağlayıcılar",
+      "permissionDenied": "Model erişimini yalnızca kuruluş sahipleri, yöneticiler ve faturalandırma yöneticileri görüntüleyebilir.",
+      "readOnly": "Model erişimini yalnızca kuruluş sahipleri ve yöneticiler değiştirebilir.",
+      "subtitleDefault": "Kuruluş varsayılan politikası",
+      "title": "Model erişim politikası",
+      "unlistedNote": "Geçerli katalog dışındaki girişler kaydettiğinizde korunur.",
+      "virtualProviderWarning": "Sanal sağlayıcı yalnızca yönlendiriciler sunar. Bunlara erişim vermek için başka bir sağlayıcıyı etkinleştirin."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

@@ -4017,7 +4017,14 @@
       "notFound": "Táto skupina už neexistuje.",
       "permissionDenied": "Skupiny organizácie môže meniť iba vlastník alebo správca.",
       "searchMembers": "Hľadať členov",
-      "selectAllVisible": "Vybrať všetkých zobrazených"
+      "selectAllVisible": "Vybrať všetkých zobrazených",
+      "defaultsDescription": "Prístup k modelom pre členov, ktorým nie je udelený prístup skupinou.",
+      "defaultsSection": "Predvolený prístup",
+      "defaultsTitle": "Predvolené nastavenia organizácie",
+      "listSection": "Všetky skupiny",
+      "modelAccessDescription": "Vyberte, ktoré modely a poskytovateľov môžu členovia tejto skupiny používať.",
+      "modelAccessLabel": "Prístup k modelom",
+      "policiesLabel": "Pravidlá"
     },
     "hub": {
       "renameTitle": "Premenovať organizáciu",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "policy": {
+      "descriptionDefault": "Členovia môžu používať model, ak je tu povolený daný model alebo niektorý z jeho poskytovateľov. Tým sa nastaví ich predvolený prístup a pravidlá skupín ho môžu rozšíriť.",
+      "descriptionGroup": "Členovia tejto skupiny môžu používať model, ak je tu povolený daný model alebo niektorý z jeho poskytovateľov. Toto sa pridá k prístupu, ktorý majú z predvoleného pravidla a svojich ďalších skupín.",
+      "emptyDescription": "Katalóg modelov neobsahuje žiadne modely ani poskytovateľov na výber.",
+      "emptyTitle": "Nie sú dostupné žiadne modely ani poskytovatelia",
+      "listsAccessibilityLabel": "Zoznamy prístupu k modelom",
+      "modeAccessibilityLabel": "Režim prístupu k modelom",
+      "modeAll": "Úplný prístup",
+      "modeAllSpoken": "Všetky modely schválené organizáciou",
+      "modeDefault": "Predvolené",
+      "modeDefaultNoneSpoken": "Žiadny prístup k modelom",
+      "modeDefaultSpoken": "Použiť predvolené nastavenia organizácie",
+      "modeGroupNoneSpoken": "Žiadny dodatočný prístup",
+      "modeNone": "Žiadny prístup",
+      "modeSelected": "Konkrétne",
+      "modeSelectedSpoken": "Konkrétne modely a poskytovatelia",
+      "permissionDenied": "Prístup k modelom si môžu prezerať iba vlastníci, správcovia a správcovia fakturácie organizácie.",
+      "readOnly": "Prístup k modelom môžu meniť iba vlastníci a správcovia organizácie.",
+      "subtitleDefault": "Predvolené pravidlo organizácie",
+      "title": "Pravidlo prístupu k modelom",
+      "unlistedNote": "Položky mimo aktuálneho katalógu sa pri uložení zachovajú.",
+      "virtualProviderWarning": "Virtuálna ponuka obsahuje iba smerovače. Povoľte iného poskytovateľa, aby ste ich mohli udeliť."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

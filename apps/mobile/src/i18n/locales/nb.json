@@ -3877,7 +3877,14 @@
       "notFound": "Denne gruppen finnes ikke lenger.",
       "permissionDenied": "Bare en eier eller administrator i organisasjonen kan endre gruppene.",
       "searchMembers": "Søk etter medlemmer",
-      "selectAllVisible": "Velg alle som vises"
+      "selectAllVisible": "Velg alle som vises",
+      "defaultsDescription": "Modelltilgang for medlemmer som ikke får tilgang via en gruppe.",
+      "defaultsSection": "Standardtilgang",
+      "defaultsTitle": "Organisasjonsstandarder",
+      "listSection": "Alle grupper",
+      "modelAccessDescription": "Velg hvilke modeller og leverandører medlemmene av denne gruppen kan bruke.",
+      "modelAccessLabel": "Modelltilgang",
+      "policiesLabel": "Policyer"
     },
     "hub": {
       "renameTitle": "Gi organisasjonen nytt navn",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "policy": {
+      "descriptionDefault": "Medlemmer kan bruke en modell hvis modellen eller en av leverandørene er aktivert her. Dette angir standardtilgangen deres, og gruppepolicyer kan utvide den.",
+      "descriptionGroup": "Medlemmer av denne gruppen kan bruke en modell hvis modellen eller en av leverandørene er aktivert her. Dette kommer i tillegg til tilgangen de har fra standardpolicyen og andre grupper.",
+      "emptyDescription": "Modellkatalogen har ingen modeller eller leverandører å velge mellom.",
+      "emptyTitle": "Ingen modeller eller leverandører tilgjengelig",
+      "listsAccessibilityLabel": "Modelltilgangslister",
+      "modeAccessibilityLabel": "Modus for modelltilgang",
+      "modeAll": "All tilgang",
+      "modeAllSpoken": "Alle organisasjonsgodkjente modeller",
+      "modeDefault": "Standarder",
+      "modeDefaultNoneSpoken": "Ingen modelltilgang",
+      "modeDefaultSpoken": "Bruk organisasjonens standarder",
+      "modeGroupNoneSpoken": "Ingen ekstra tilgang",
+      "modeNone": "Ingen tilgang",
+      "modeSelected": "Spesifikke",
+      "modeSelectedSpoken": "Spesifikke modeller og leverandører",
+      "permissionDenied": "Bare eiere, administratorer og faktureringsansvarlige i organisasjonen kan se modelltilgang.",
+      "readOnly": "Bare eiere og administratorer i organisasjonen kan endre modelltilgang.",
+      "subtitleDefault": "Organisasjonens standardpolicy",
+      "title": "Policy for modelltilgang",
+      "unlistedNote": "Oppføringer utenfor gjeldende katalog beholdes når du lagrer.",
+      "virtualProviderWarning": "Virtual tilbyr bare rutere. Aktiver en annen leverandør for å gi tilgang."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

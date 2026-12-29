@@ -3877,7 +3877,14 @@
       "notFound": "Gareen kun amma hin jiru.",
       "permissionDenied": "Abbaa dhaabbataa ykn bulchaan dhaabbataa qofa gareewwan isaa jijjiiruu danda'a.",
       "searchMembers": "Miseensota barbaadi",
-      "selectAllVisible": "Hunda mul'atan filadhu"
+      "selectAllVisible": "Hunda mul'atan filadhu",
+      "defaultsDescription": "Argannoo moodelaa miseensota gareen argannoo hin kennineef.",
+      "defaultsSection": "Argannaa durtii",
+      "defaultsTitle": "Durtiiwwan dhaabbataa",
+      "listSection": "Gareewwan hunda",
+      "modelAccessDescription": "Moodeloota fi dhiyeessitoota miseensonni garee kanaa fayyadamuu danda'an filadhu.",
+      "modelAccessLabel": "Argannoo moodelaa",
+      "policiesLabel": "Imaammatawwan"
     },
     "hub": {
       "renameTitle": "Maqaa dhaabbataa jijjiiri",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "policy": {
+      "descriptionDefault": "Miseensonni moodela fayyadamuu danda'u yoo moodelli ykn dhiyeessitoota isaa keessaa tokko asitti dandeessifame. Kun argannoo durtii isaanii qindeessa, imaammatawwan garee immoo itti dabaluu danda'u.",
+      "descriptionGroup": "Miseensonni garee kanaa moodela fayyadamuu danda'u yoo moodelli ykn dhiyeessitoota isaa keessaa tokko asitti dandeessifame. Kun argannoo imaammata durtii fi gareewwan isaanii biroo irraa qabanitti dabalata.",
+      "emptyDescription": "Katalogiin moodelaa moodeloota ykn dhiyeessitoota filachuuf danda'aman hin qabu.",
+      "emptyTitle": "Moodeloonni ykn dhiyeessitoonni hin argaman",
+      "listsAccessibilityLabel": "Tarreewwan argannoo moodelaa",
+      "modeAccessibilityLabel": "Haala argannoo moodelaa",
+      "modeAll": "Argannaa guutuu",
+      "modeAllSpoken": "Moodeloota hunda kan dhaabbataan mirkanaa'an",
+      "modeDefault": "Durtiiwwan",
+      "modeDefaultNoneSpoken": "Argannoon moodelaa hin jiru",
+      "modeDefaultSpoken": "Durtii dhaabbataa fayyadami",
+      "modeGroupNoneSpoken": "Argannoon dabalataa hin jiru",
+      "modeNone": "Argannaa hin jiru",
+      "modeSelected": "Addaa",
+      "modeSelectedSpoken": "Moodeloota fi dhiyeessitoota addaa",
+      "permissionDenied": "Argannoo moodelaa abbaa dhaabbataa, bulchaa fi bulchaa kaffaltii qofa ilaaluu danda'u.",
+      "readOnly": "Argannoo moodelaa abbaa dhaabbataa fi bulchaa qofa jijjiiruu danda'u.",
+      "subtitleDefault": "Imaammata durtii dhaabbataa",
+      "title": "Imaammata argannaa moodelii",
+      "unlistedNote": "Galmeewwan katalogii ammaa ala jiran yeroo olkaa'itu ni turu.",
+      "virtualProviderWarning": "Virtual dhiyeessaa routeroota qofa dhiyeessa. Isaani kennuuf dhiyeessaa biraa dandeessisi."
+    }
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

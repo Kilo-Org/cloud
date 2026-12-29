@@ -4017,7 +4017,14 @@
       "notFound": "Šios grupės nebėra.",
       "permissionDenied": "Tik organizacijos savininkas arba administratorius gali keisti jos grupes.",
       "searchMembers": "Ieškoti narių",
-      "selectAllVisible": "Pasirinkti visus rodomus"
+      "selectAllVisible": "Pasirinkti visus rodomus",
+      "defaultsDescription": "Modelių prieiga nariams, kuriems grupė nesuteikė prieigos.",
+      "defaultsSection": "Numatytoji prieiga",
+      "defaultsTitle": "Organizacijos numatytieji nustatymai",
+      "listSection": "Visos grupės",
+      "modelAccessDescription": "Pasirinkite, kuriuos modelius ir tiekėjus šios grupės nariai gali naudoti.",
+      "modelAccessLabel": "Modelių prieiga",
+      "policiesLabel": "Politikos"
     },
     "hub": {
       "renameTitle": "Pervadinti organizaciją",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "policy": {
+      "descriptionDefault": "Nariai gali naudoti modelį, jei modelis arba vienas iš jo tiekėjų čia įjungtas. Tai nustato jų numatytąją prieigą, o grupių politikos gali ją papildyti.",
+      "descriptionGroup": "Šios grupės nariai gali naudoti modelį, jei modelis arba vienas iš jo tiekėjų čia įjungtas. Tai papildo bet kokią prieigą, kurią jie turi pagal numatytąją politiką ir kitas savo grupes.",
+      "emptyDescription": "Modelių kataloge nėra modelių ar tiekėjų, iš kurių būtų galima rinktis.",
+      "emptyTitle": "Nėra prieinamų modelių ar tiekėjų",
+      "listsAccessibilityLabel": "Modelių prieigos sąrašai",
+      "modeAccessibilityLabel": "Modelių prieigos režimas",
+      "modeAll": "Pilna prieiga",
+      "modeAllSpoken": "Visi organizacijos patvirtinti modeliai",
+      "modeDefault": "Numatytieji",
+      "modeDefaultNoneSpoken": "Nėra modelių prieigos",
+      "modeDefaultSpoken": "Naudoti organizacijos numatytuosius nustatymus",
+      "modeGroupNoneSpoken": "Nėra papildomos prieigos",
+      "modeNone": "Prieigos nėra",
+      "modeSelected": "Konkretūs",
+      "modeSelectedSpoken": "Konkretūs modeliai ir tiekėjai",
+      "permissionDenied": "Modelių prieigą gali peržiūrėti tik organizacijos savininkai, administratoriai ir atsiskaitymų administratoriai.",
+      "readOnly": "Modelių prieigą keisti gali tik organizacijos savininkai ir administratoriai.",
+      "subtitleDefault": "Organizacijos numatytoji politika",
+      "title": "Modelių prieigos politika",
+      "unlistedNote": "Įrašai, kurių nėra dabartiniame kataloge, išlaikomi išsaugojus.",
+      "virtualProviderWarning": "Virtualūs pasiūlymai apima tik maršrutizatorius. Įjunkite kitą tiekėją, kad galėtumėte juos suteikti."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

@@ -3818,7 +3818,14 @@
       "notFound": "Ìgwè a adịkwaghị.",
       "permissionDenied": "Naanị onye nwe òtù nzukọ ma ọ bụ onye nchịkwa nwere ike ịgbanwe ìgwè ya.",
       "searchMembers": "Chọọ ndị otu",
-      "selectAllVisible": "Họrọ onye ọ bụla egosiri"
+      "selectAllVisible": "Họrọ onye ọ bụla egosiri",
+      "defaultsDescription": "Ohere ụdị maka ndị otu a na-enyeghị ohere site na òtù.",
+      "defaultsSection": "Ohere ndabara",
+      "defaultsTitle": "Ndabara òtù",
+      "listSection": "Òtù niile",
+      "modelAccessDescription": "Họrọ ụdị na ndị na-enye ọrụ nke ndị otu òtù a nwere ike iji.",
+      "modelAccessLabel": "Ohere ụdị",
+      "policiesLabel": "Amụma"
     },
     "hub": {
       "renameTitle": "Gbanwee aha òtù",
@@ -5272,7 +5279,30 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "policy": {
+      "descriptionDefault": "Ndị otu nwere ike iji ụdị ma ọ bụrụ na agbanyere ụdị ahụ ma ọ bụ otu n'ime ndị na-enye ya ọrụ ebe a. Nke a na-edobe ohere ndabara ha, amụma òtù nwere ike ịgbakwunye na ya.",
+      "descriptionGroup": "Ndị otu òtù a nwere ike iji ụdị ma ọ bụrụ na agbanyere ụdị ahụ ma ọ bụ otu n'ime ndị na-enye ya ọrụ ebe a. Nke a na-agbakwunye na ohere ọ bụla ha nwere site na amụma ndabara na òtù ndị ọzọ ha.",
+      "emptyDescription": "Ndekọ ụdị enweghị ụdị ma ọ bụ ndị na-enye ọrụ ịhọrọ.",
+      "emptyTitle": "Enweghị ụdị ma ọ bụ ndị na-enye ọrụ dịnụ",
+      "listsAccessibilityLabel": "Ndepụta ohere ụdị",
+      "modeAccessibilityLabel": "Ọnọdụ ohere ụdị",
+      "modeAll": "Ohere niile",
+      "modeAllSpoken": "Ụdị niile òtù kwadoro",
+      "modeDefault": "Ndabara",
+      "modeDefaultNoneSpoken": "Enweghị ohere ụdị",
+      "modeDefaultSpoken": "Jiri ndabara òtù",
+      "modeGroupNoneSpoken": "Enweghị ohere ọzọ",
+      "modeNone": "Enweghị ohere",
+      "modeSelected": "Akọwapụtara",
+      "modeSelectedSpoken": "Ụdị na ndị na-enye ọrụ akọwapụtara",
+      "permissionDenied": "Naanị ndị nwe òtù, ndị nchịkwa na ndị njikwa ịgba ụgwọ nwere ike lelee ohere ụdị.",
+      "readOnly": "Naanị ndị nwe òtù na ndị nchịkwa nwere ike ịgbanwe ohere ụdị.",
+      "subtitleDefault": "Amụma ndabara òtù",
+      "title": "Amụma ohere ụdị",
+      "unlistedNote": "A na-edebe ndenye ndị na-abụghị ndekọ ugbu a mgbe ị chekwara.",
+      "virtualProviderWarning": "Virtual na-enye naanị router. Gbanye onye na-enye ọrụ ọzọ iji nye ha ohere."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

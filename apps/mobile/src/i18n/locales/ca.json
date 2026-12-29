@@ -3947,7 +3947,14 @@
       "notFound": "Aquest grup ja no existeix.",
       "permissionDenied": "Només un propietari o administrador de l'organització pot canviar-ne els grups.",
       "searchMembers": "Cerca membres",
-      "selectAllVisible": "Selecciona tothom qui es mostra"
+      "selectAllVisible": "Selecciona tothom qui es mostra",
+      "defaultsDescription": "Accés als models per als membres que no reben accés de cap grup.",
+      "defaultsSection": "Accés predeterminat",
+      "defaultsTitle": "Valors predeterminats de l'organització",
+      "listSection": "Tots els grups",
+      "modelAccessDescription": "Trieu quins models i proveïdors poden utilitzar els membres d'aquest grup.",
+      "modelAccessLabel": "Accés als models",
+      "policiesLabel": "Polítiques"
     },
     "hub": {
       "renameTitle": "Reanomena l'organització",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "policy": {
+      "descriptionDefault": "Els membres poden utilitzar un model si el model o un dels seus proveïdors està habilitat aquí. Això estableix el seu accés predeterminat i les polítiques de grup hi poden afegir accés.",
+      "descriptionGroup": "Els membres d'aquest grup poden utilitzar un model si el model o un dels seus proveïdors està habilitat aquí. Això s'afegeix a qualsevol accés que tinguin per la política predeterminada i els altres grups.",
+      "emptyDescription": "El catàleg de models no té cap model ni proveïdor per triar.",
+      "emptyTitle": "No hi ha models ni proveïdors disponibles",
+      "listsAccessibilityLabel": "Llistes d'accés als models",
+      "modeAccessibilityLabel": "Mode d'accés als models",
+      "modeAll": "Accés complet",
+      "modeAllSpoken": "Tots els models aprovats per l'organització",
+      "modeDefault": "Predeterminats",
+      "modeDefaultNoneSpoken": "Sense accés als models",
+      "modeDefaultSpoken": "Utilitza l'accés predeterminat de l'organització",
+      "modeGroupNoneSpoken": "Sense accés addicional",
+      "modeNone": "Sense accés",
+      "modeSelected": "Específics",
+      "modeSelectedSpoken": "Models i proveïdors específics",
+      "permissionDenied": "Només els propietaris, administradors i gestors de facturació de l'organització poden veure l'accés als models.",
+      "readOnly": "Només els propietaris i administradors de l'organització poden canviar l'accés als models.",
+      "subtitleDefault": "Política predeterminada de l'organització",
+      "title": "Política d'accés als models",
+      "unlistedNote": "Les entrades fora del catàleg actual es conserven en desar.",
+      "virtualProviderWarning": "Virtual només ofereix routers. Habiliteu un altre proveïdor per concedir-los."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

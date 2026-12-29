@@ -3877,7 +3877,14 @@
       "notFound": "Wannan rukunin ba ya wanzu kuma.",
       "permissionDenied": "Mai ƙungiya ko mai gudanarwa ne kawai zai iya canza rukunoninta.",
       "searchMembers": "Bincika membobi",
-      "selectAllVisible": "Zaɓi duk waɗanda aka nuna"
+      "selectAllVisible": "Zaɓi duk waɗanda aka nuna",
+      "defaultsDescription": "Damar samun samfura ga membobin da ba a ba su dama ta wata ƙungiya ba.",
+      "defaultsSection": "Damar tsoho",
+      "defaultsTitle": "Tsoho na ƙungiya",
+      "listSection": "Dukan ƙungiyoyi",
+      "modelAccessDescription": "Zaɓi waɗanne samfura da masu bayarwa membobin wannan ƙungiya za su iya amfani da su.",
+      "modelAccessLabel": "Damar samfuri",
+      "policiesLabel": "Manufofi"
     },
     "hub": {
       "renameTitle": "Canza sunan ƙungiya",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "policy": {
+      "descriptionDefault": "Membobi za su iya amfani da samfuri idan an kunna samfurin ko ɗaya daga cikin masu bayar da shi a nan. Wannan yana saita damarsu ta tsoho, kuma manufofin ƙungiya na iya ƙarawa a kai.",
+      "descriptionGroup": "Membobin wannan ƙungiya za su iya amfani da samfuri idan an kunna samfurin ko ɗaya daga cikin masu bayar da shi a nan. Wannan yana ƙarawa ga duk wata dama da suke da ita daga manufar tsoho da sauran ƙungiyoyinsu.",
+      "emptyDescription": "Katalojin samfura ba shi da samfuri ko masu bayarwa da za a zaɓa.",
+      "emptyTitle": "Babu samfuri ko masu bayarwa da ake da su",
+      "listsAccessibilityLabel": "Jerin damar samfuri",
+      "modeAccessibilityLabel": "Yanayin damar samfuri",
+      "modeAll": "Duk dama",
+      "modeAllSpoken": "Dukan samfuran da ƙungiya ta amince da su",
+      "modeDefault": "Tsoho",
+      "modeDefaultNoneSpoken": "Babu damar samfuri",
+      "modeDefaultSpoken": "Yi amfani da tsoho na ƙungiya",
+      "modeGroupNoneSpoken": "Babu ƙarin dama",
+      "modeNone": "Babu dama",
+      "modeSelected": "Takamaimai",
+      "modeSelectedSpoken": "Takamaiman samfura da masu bayarwa",
+      "permissionDenied": "Masu ƙungiya, masu gudanarwa, da manajojin biyan kuɗi ne kaɗai za su iya duba damar samfuri.",
+      "readOnly": "Masu ƙungiya da masu gudanarwa ne kaɗai za su iya canza damar samfuri.",
+      "subtitleDefault": "Manufar tsoho ta ƙungiya",
+      "title": "Manufar damar samfuri",
+      "unlistedNote": "Ana kiyaye shigarwar da ba su cikin katalojin yanzu idan ka adana.",
+      "virtualProviderWarning": "Virtual yana ba da masu turawa ne kawai. Kunna wani mai bayarwa don ba su dama."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

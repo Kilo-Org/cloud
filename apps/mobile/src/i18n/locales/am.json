@@ -3877,7 +3877,14 @@
       "notFound": "ይህ ቡድን ከእንግዲህ የለም።",
       "permissionDenied": "የድርጅቱ ባለቤት ወይም አስተዳዳሪ ብቻ ቡድኖቹን መቀየር ይችላል።",
       "searchMembers": "አባላትን ፈልግ",
-      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ"
+      "selectAllVisible": "የሚታዩትን ሁሉ ምረጥ",
+      "defaultsDescription": "በቡድን መዳረሻ ላልተሰጣቸው አባላት የሞዴል መዳረሻ።",
+      "defaultsSection": "ነባሪ መዳረሻ",
+      "defaultsTitle": "የድርጅት ነባሪዎች",
+      "listSection": "ሁሉም ቡድኖች",
+      "modelAccessDescription": "የዚህ ቡድን አባላት ሊጠቀሙባቸው የሚችሉትን ሞዴሎች እና አቅራቢዎች ይምረጡ።",
+      "modelAccessLabel": "የሞዴል መዳረሻ",
+      "policiesLabel": "ፖሊሲዎች"
     },
     "hub": {
       "renameTitle": "የድርጅቱን ስም ይቀይሩ",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "policy": {
+      "descriptionDefault": "አባላት ሞዴሉ ወይም ከአቅራቢዎቹ አንዱ እዚህ ከተነቃ ሞዴሉን መጠቀም ይችላሉ። ይህ ነባሪ መዳረሻቸውን ያዘጋጃል፣ የቡድን ፖሊሲዎችም ሊጨምሩበት ይችላሉ።",
+      "descriptionGroup": "የዚህ ቡድን አባላት ሞዴሉ ወይም ከአቅራቢዎቹ አንዱ እዚህ ከተነቃ ሞዴሉን መጠቀም ይችላሉ። ይህ ነባሪው ፖሊሲ እና ሌሎች ቡድኖቻቸው ከሚሰጡት መዳረሻ ጋር ይጨመራል።",
+      "emptyDescription": "የሞዴል ካታሎግ የሚመረጡ ሞዴሎች ወይም አቅራቢዎች የሉትም።",
+      "emptyTitle": "ምንም ሞዴሎች ወይም አቅራቢዎች አይገኙም",
+      "listsAccessibilityLabel": "የሞዴል መዳረሻ ዝርዝሮች",
+      "modeAccessibilityLabel": "የሞዴል መዳረሻ ሁነታ",
+      "modeAll": "ሙሉ መዳረሻ",
+      "modeAllSpoken": "በድርጅቱ የጸደቁ ሞዴሎች ሁሉ",
+      "modeDefault": "ነባሪዎች",
+      "modeDefaultNoneSpoken": "ምንም የሞዴል መዳረሻ የለም",
+      "modeDefaultSpoken": "የድርጅት ነባሪዎችን ተጠቀም",
+      "modeGroupNoneSpoken": "ተጨማሪ መዳረሻ የለም",
+      "modeNone": "መዳረሻ የለም",
+      "modeSelected": "ተወሰነ",
+      "modeSelectedSpoken": "ተወሰኑ ሞዴሎች እና አቅራቢዎች",
+      "permissionDenied": "የሞዴል መዳረሻን ማየት የሚችሉት የድርጅቱ ባለቤቶች፣ አስተዳዳሪዎች እና የክፍያ አስተዳዳሪዎች ብቻ ናቸው።",
+      "readOnly": "የሞዴል መዳረሻን መቀየር የሚችሉት የድርጅቱ ባለቤቶች እና አስተዳዳሪዎች ብቻ ናቸው።",
+      "subtitleDefault": "የድርጅት ነባሪ ፖሊሲ",
+      "title": "የሞዴል መዳረሻ ፖሊሲ",
+      "unlistedNote": "ከአሁኑ ካታሎግ ውጭ ያሉ ግቤቶች ሲያስቀምጡ ይጠበቃሉ።",
+      "virtualProviderWarning": "ቨርቹዋል የሚያቀርበው ራውተሮችን ብቻ ነው። እነሱን ለመስጠት ሌላ አቅራቢ ያንቃ።"
+    }
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

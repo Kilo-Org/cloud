@@ -24,14 +24,34 @@ import { cn } from '@/lib/utils';
  * kept, with `selected` set from this component so the announced state always
  * matches the painted one.
  */
+function chipBorderClassName(selected: boolean, quiet: boolean): string {
+  if (selected) {
+    return 'border-selection';
+  }
+  return quiet ? 'border-border' : 'border-input';
+}
+
+function chipLabelClassName(selected: boolean, quiet: boolean): string | undefined {
+  if (selected) {
+    return 'text-selection-foreground';
+  }
+  return quiet ? 'text-muted-foreground' : undefined;
+}
+
 export function FilterChip({
   selected,
   label,
   className,
+  quiet = false,
   accessibilityState,
   ...props
 }: Readonly<
-  Omit<ButtonProps, 'variant' | 'size' | 'children'> & { selected: boolean; label: string }
+  Omit<ButtonProps, 'variant' | 'size' | 'children'> & {
+    selected: boolean;
+    label: string;
+    /** A secondary filter beside a search field stays quieter than a selected chip until picked. */
+    quiet?: boolean;
+  }
 >) {
   return (
     <Button
@@ -43,12 +63,9 @@ export function FilterChip({
     >
       <View
         pointerEvents="none"
-        className={cn(
-          'absolute inset-0 rounded-md border',
-          selected ? 'border-selection' : 'border-input'
-        )}
+        className={cn('absolute inset-0 rounded-md border', chipBorderClassName(selected, quiet))}
       />
-      <Text className={selected ? 'text-selection-foreground' : undefined}>{label}</Text>
+      <Text className={chipLabelClassName(selected, quiet)}>{label}</Text>
     </Button>
   );
 }

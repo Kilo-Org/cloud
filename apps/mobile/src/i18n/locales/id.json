@@ -3820,7 +3820,14 @@
       "notFound": "Grup ini sudah tidak ada.",
       "permissionDenied": "Hanya pemilik atau admin organisasi yang dapat mengubah grupnya.",
       "searchMembers": "Cari anggota",
-      "selectAllVisible": "Pilih semua yang ditampilkan"
+      "selectAllVisible": "Pilih semua yang ditampilkan",
+      "defaultsDescription": "Akses model untuk anggota yang tidak diberi akses oleh grup.",
+      "defaultsSection": "Akses default",
+      "defaultsTitle": "Default organisasi",
+      "listSection": "Semua grup",
+      "modelAccessDescription": "Pilih model dan penyedia mana yang dapat digunakan anggota grup ini.",
+      "modelAccessLabel": "Akses model",
+      "policiesLabel": "Kebijakan"
     },
     "kiloPass": {
       "activating": "Mengaktifkan",
@@ -5270,7 +5277,30 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "policy": {
+      "descriptionDefault": "Anggota dapat menggunakan model jika model atau salah satu penyedianya diaktifkan di sini. Ini menetapkan akses default mereka, dan kebijakan grup dapat menambahkannya.",
+      "descriptionGroup": "Anggota grup ini dapat menggunakan model jika model atau salah satu penyedianya diaktifkan di sini. Ini menambah akses apa pun yang mereka miliki dari kebijakan default dan grup lainnya.",
+      "emptyDescription": "Katalog model tidak memiliki model atau penyedia untuk dipilih.",
+      "emptyTitle": "Tidak ada model atau penyedia yang tersedia",
+      "listsAccessibilityLabel": "Daftar akses model",
+      "modeAccessibilityLabel": "Mode akses model",
+      "modeAll": "Semua akses",
+      "modeAllSpoken": "Semua model yang disetujui organisasi",
+      "modeDefault": "Default",
+      "modeDefaultNoneSpoken": "Tidak ada akses model",
+      "modeDefaultSpoken": "Gunakan default organisasi",
+      "modeGroupNoneSpoken": "Tidak ada akses tambahan",
+      "modeNone": "Tidak ada akses",
+      "modeSelected": "Spesifik",
+      "modeSelectedSpoken": "Model dan penyedia spesifik",
+      "permissionDenied": "Hanya pemilik, admin, dan manajer penagihan organisasi yang dapat melihat akses model.",
+      "readOnly": "Hanya pemilik dan admin organisasi yang dapat mengubah akses model.",
+      "subtitleDefault": "Kebijakan default organisasi",
+      "title": "Kebijakan akses model",
+      "unlistedNote": "Entri di luar katalog saat ini tetap disimpan saat Anda menyimpan.",
+      "virtualProviderWarning": "Virtual hanya menawarkan router. Aktifkan penyedia lain untuk memberikannya."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

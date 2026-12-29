@@ -3881,7 +3881,14 @@
       "notFound": "Diese Gruppe existiert nicht mehr.",
       "permissionDenied": "Nur ein Inhaber oder Admin einer Organisation kann deren Gruppen ändern.",
       "searchMembers": "Mitglieder suchen",
-      "selectAllVisible": "Alle angezeigten auswählen"
+      "selectAllVisible": "Alle angezeigten auswählen",
+      "defaultsDescription": "Modellzugriff für Mitglieder, denen kein Zugriff durch eine Gruppe gewährt wird.",
+      "defaultsSection": "Standardzugriff",
+      "defaultsTitle": "Organisationsstandards",
+      "listSection": "Alle Gruppen",
+      "modelAccessDescription": "Wählen Sie aus, welche Modelle und Anbieter Mitglieder dieser Gruppe verwenden können.",
+      "modelAccessLabel": "Modellzugriff",
+      "policiesLabel": "Richtlinien"
     },
     "kiloPass": {
       "activating": "Wird aktiviert",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "policy": {
+      "descriptionDefault": "Mitglieder können ein Modell verwenden, wenn das Modell oder einer seiner Anbieter hier aktiviert ist. Dies legt ihren Standardzugriff fest; Gruppenrichtlinien können zusätzlichen Zugriff gewähren.",
+      "descriptionGroup": "Mitglieder dieser Gruppe können ein Modell verwenden, wenn das Modell oder einer seiner Anbieter hier aktiviert ist. Dies ergänzt jeden Zugriff, den sie über die Standardrichtlinie und ihre anderen Gruppen haben.",
+      "emptyDescription": "Im Modellkatalog gibt es keine Modelle oder Anbieter zur Auswahl.",
+      "emptyTitle": "Keine Modelle oder Anbieter verfügbar",
+      "listsAccessibilityLabel": "Modellzugriffslisten",
+      "modeAccessibilityLabel": "Modellzugriffsmodus",
+      "modeAll": "Vollzugriff",
+      "modeAllSpoken": "Alle von der Organisation genehmigten Modelle",
+      "modeDefault": "Standard",
+      "modeDefaultNoneSpoken": "Kein Modellzugriff",
+      "modeDefaultSpoken": "Organisationsstandards verwenden",
+      "modeGroupNoneSpoken": "Kein zusätzlicher Zugriff",
+      "modeNone": "Kein Zugriff",
+      "modeSelected": "Spezifisch",
+      "modeSelectedSpoken": "Bestimmte Modelle und Anbieter",
+      "permissionDenied": "Nur Inhaber, Admins und Abrechnungsmanager einer Organisation können den Modellzugriff ansehen.",
+      "readOnly": "Nur Inhaber und Admins einer Organisation können den Modellzugriff ändern.",
+      "subtitleDefault": "Standardrichtlinie der Organisation",
+      "title": "Modellzugriffsrichtlinie",
+      "unlistedNote": "Einträge außerhalb des aktuellen Katalogs bleiben beim Speichern erhalten.",
+      "virtualProviderWarning": "Virtual bietet nur Router. Aktivieren Sie einen anderen Anbieter, um sie zu gewähren."
+    }
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

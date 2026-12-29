@@ -3877,7 +3877,14 @@
       "notFound": "Talde hau ez da jada existitzen.",
       "permissionDenied": "Erakundearen jabeak edo administratzaileak soilik alda ditzake erakundearen taldeak.",
       "searchMembers": "Kideak bilatu",
-      "selectAllVisible": "Hautatu erakutsitako guztiak"
+      "selectAllVisible": "Hautatu erakutsitako guztiak",
+      "defaultsDescription": "Talde batek sarbidea eman ez dien kideentzako modelo-sarbidea.",
+      "defaultsSection": "Sarbide lehenetsia",
+      "defaultsTitle": "Erakundearen balio lehenetsiak",
+      "listSection": "Talde guztiak",
+      "modelAccessDescription": "Aukeratu talde honetako kideek zein modelo eta hornitzaile erabil ditzaketen.",
+      "modelAccessLabel": "Modelo-sarbidea",
+      "policiesLabel": "Politikak"
     },
     "hub": {
       "renameTitle": "Berrizendatu erakundea",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Aukeratu Zehaztasunik onena dolar bakoitzeko, Zehaztasunik onena edo Merkeena, edo heredatu kide bakoitzaren modua.",
     "customRoutersTitle": "Bideratzaile pertsonalizatuak",
     "customRoutersDescription": "Bideratu eskaerak aukeratzen dituzun eredu-multzo baten artean, sarrera-egoerarekin eta benchmarkaren aurrerapenarekin.",
-    "openAutoRouting": "Ireki bideratze automatikoa"
+    "openAutoRouting": "Ireki bideratze automatikoa",
+    "policy": {
+      "descriptionDefault": "Kideek modelo bat erabil dezakete modelo hori edo haren hornitzaileetako bat hemen gaituta badago. Honek haien sarbide lehenetsia ezartzen du, eta talde-politikek horri gehi diezaiokete.",
+      "descriptionGroup": "Talde honetako kideek modelo bat erabil dezakete modelo hori edo haren hornitzaileetako bat hemen gaituta badago. Hau politika lehenetsitik eta beren beste talde batzuetatik duten sarbideari gehitzen zaio.",
+      "emptyDescription": "Modelo-katalogoak ez du aukeratzeko modelorik edo hornitzailerik.",
+      "emptyTitle": "Ez dago modelo edo hornitzailerik erabilgarri",
+      "listsAccessibilityLabel": "Modelo-sarbideen zerrendak",
+      "modeAccessibilityLabel": "Modelo-sarbidearen modua",
+      "modeAll": "Sarbide osoa",
+      "modeAllSpoken": "Erakundeak onartutako modelo guztiak",
+      "modeDefault": "Lehenetsiak",
+      "modeDefaultNoneSpoken": "Ez dago modelo-sarbiderik",
+      "modeDefaultSpoken": "Erabili erakundearen balio lehenetsiak",
+      "modeGroupNoneSpoken": "Ez dago sarbide gehigarririk",
+      "modeNone": "Sarbiderik ez",
+      "modeSelected": "Espezifikoa",
+      "modeSelectedSpoken": "Modelo eta hornitzaile espezifikoak",
+      "permissionDenied": "Erakundeko jabeek, administratzaileek eta fakturazio-kudeatzaileek soilik ikus dezakete modelo-sarbidea.",
+      "readOnly": "Erakundeko jabeek eta administratzaileek soilik alda dezakete modelo-sarbidea.",
+      "subtitleDefault": "Erakundearen politika lehenetsia",
+      "title": "Modelo-sarbidearen politika",
+      "unlistedNote": "Katalogo honetatik kanpoko sarrerak mantendu egiten dira gordetzean.",
+      "virtualProviderWarning": "Virtualek routerrak soilik eskaintzen ditu. Gaitu beste hornitzaile bat haiek emateko."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hobespenen bilaketa",

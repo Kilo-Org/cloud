@@ -3947,7 +3947,14 @@
       "notFound": "Acest grup nu mai există.",
       "permissionDenied": "Numai un proprietar sau administrator al organizației poate modifica grupurile acesteia.",
       "searchMembers": "Caută membri",
-      "selectAllVisible": "Selectează toți membrii afișați"
+      "selectAllVisible": "Selectează toți membrii afișați",
+      "defaultsDescription": "Accesul la modele pentru membrii cărora nu li se acordă acces printr-un grup.",
+      "defaultsSection": "Acces implicit",
+      "defaultsTitle": "Valori implicite ale organizației",
+      "listSection": "Toate grupurile",
+      "modelAccessDescription": "Alegeți ce modele și furnizori pot utiliza membrii acestui grup.",
+      "modelAccessLabel": "Acces la modele",
+      "policiesLabel": "Politici"
     },
     "hub": {
       "renameTitle": "Redenumește organizația",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "policy": {
+      "descriptionDefault": "Membrii pot utiliza un model dacă modelul sau unul dintre furnizorii săi este activat aici. Aceasta stabilește accesul lor implicit, iar politicile de grup îl pot extinde.",
+      "descriptionGroup": "Membrii acestui grup pot utiliza un model dacă modelul sau unul dintre furnizorii săi este activat aici. Acest lucru se adaugă la orice acces pe care îl au din politica implicită și din celelalte grupuri ale lor.",
+      "emptyDescription": "Catalogul de modele nu are modele sau furnizori din care să alegeți.",
+      "emptyTitle": "Niciun model sau furnizor disponibil",
+      "listsAccessibilityLabel": "Liste de acces la modele",
+      "modeAccessibilityLabel": "Mod de acces la modele",
+      "modeAll": "Acces complet",
+      "modeAllSpoken": "Toate modelele aprobate de organizație",
+      "modeDefault": "Implicite",
+      "modeDefaultNoneSpoken": "Fără acces la modele",
+      "modeDefaultSpoken": "Utilizează valorile implicite ale organizației",
+      "modeGroupNoneSpoken": "Fără acces suplimentar",
+      "modeNone": "Fără acces",
+      "modeSelected": "Specifice",
+      "modeSelectedSpoken": "Modele și furnizori specifici",
+      "permissionDenied": "Doar proprietarul, administratorii și managerii de facturare ai organizației pot vizualiza accesul la modele.",
+      "readOnly": "Doar proprietarul și administratorii organizației pot modifica accesul la modele.",
+      "subtitleDefault": "Politică implicită a organizației",
+      "title": "Politică de acces la modele",
+      "unlistedNote": "Intrările din afara catalogului actual sunt păstrate la salvare.",
+      "virtualProviderWarning": "Virtual oferă doar routere. Activați alt furnizor pentru a le acorda."
+    }
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

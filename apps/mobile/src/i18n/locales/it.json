@@ -3951,7 +3951,14 @@
       "notFound": "Questo gruppo non esiste più.",
       "permissionDenied": "Solo un proprietario o un amministratore dell'organizzazione può modificare i gruppi.",
       "searchMembers": "Cerca membri",
-      "selectAllVisible": "Seleziona tutti quelli mostrati"
+      "selectAllVisible": "Seleziona tutti quelli mostrati",
+      "defaultsDescription": "Accesso ai modelli per i membri che non ricevono accesso da un gruppo.",
+      "defaultsSection": "Accesso predefinito",
+      "defaultsTitle": "Predefiniti dell'organizzazione",
+      "listSection": "Tutti i gruppi",
+      "modelAccessDescription": "Scegli quali modelli e provider i membri di questo gruppo possono usare.",
+      "modelAccessLabel": "Accesso ai modelli",
+      "policiesLabel": "Criteri"
     },
     "kiloPass": {
       "activating": "Attivazione in corso",
@@ -5452,7 +5459,30 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "policy": {
+      "descriptionDefault": "I membri possono usare un modello se qui è abilitato il modello o uno dei suoi provider. Questo imposta l'accesso predefinito e i criteri dei gruppi possono aggiungervi ulteriore accesso.",
+      "descriptionGroup": "I membri di questo gruppo possono usare un modello se qui è abilitato il modello o uno dei suoi provider. Questo si aggiunge a qualsiasi accesso abbiano dal criterio predefinito e dagli altri loro gruppi.",
+      "emptyDescription": "Il catalogo dei modelli non contiene modelli o provider tra cui scegliere.",
+      "emptyTitle": "Nessun modello o provider disponibile",
+      "listsAccessibilityLabel": "Elenchi di accesso ai modelli",
+      "modeAccessibilityLabel": "Modalità di accesso ai modelli",
+      "modeAll": "Accesso completo",
+      "modeAllSpoken": "Tutti i modelli approvati dall'organizzazione",
+      "modeDefault": "Predefiniti",
+      "modeDefaultNoneSpoken": "Nessun accesso ai modelli",
+      "modeDefaultSpoken": "Usa i predefiniti dell'organizzazione",
+      "modeGroupNoneSpoken": "Nessun accesso aggiuntivo",
+      "modeNone": "Nessun accesso",
+      "modeSelected": "Specifici",
+      "modeSelectedSpoken": "Modelli e provider specifici",
+      "permissionDenied": "Solo i proprietari, gli amministratori e i responsabili della fatturazione dell'organizzazione possono visualizzare l'accesso ai modelli.",
+      "readOnly": "Solo i proprietari e gli amministratori dell'organizzazione possono modificare l'accesso ai modelli.",
+      "subtitleDefault": "Criterio predefinito dell'organizzazione",
+      "title": "Criterio di accesso ai modelli",
+      "unlistedNote": "Le voci al di fuori del catalogo attuale vengono mantenute quando salvi.",
+      "virtualProviderWarning": "Virtual offre solo router. Abilita un altro provider per concedere l'accesso ai router."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

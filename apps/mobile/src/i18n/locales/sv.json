@@ -3877,7 +3877,14 @@
       "notFound": "Den här gruppen finns inte längre.",
       "permissionDenied": "Endast en ägare eller administratör för organisationen kan ändra dess grupper.",
       "searchMembers": "Sök medlemmar",
-      "selectAllVisible": "Välj alla som visas"
+      "selectAllVisible": "Välj alla som visas",
+      "defaultsDescription": "Modellåtkomst för medlemmar som inte beviljas åtkomst av en grupp.",
+      "defaultsSection": "Standardåtkomst",
+      "defaultsTitle": "Organisationens standardvärden",
+      "listSection": "Alla grupper",
+      "modelAccessDescription": "Välj vilka modeller och leverantörer medlemmarna i den här gruppen kan använda.",
+      "modelAccessLabel": "Modellåtkomst",
+      "policiesLabel": "Policyer"
     },
     "hub": {
       "renameTitle": "Byt namn på organisation",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "policy": {
+      "descriptionDefault": "Medlemmar kan använda en modell om modellen eller en av dess leverantörer är aktiverad här. Detta anger deras standardåtkomst, och gruppolicyer kan utöka den.",
+      "descriptionGroup": "Medlemmar i den här gruppen kan använda en modell om modellen eller en av dess leverantörer är aktiverad här. Detta läggs till den åtkomst de har från standardpolicyn och sina andra grupper.",
+      "emptyDescription": "Modellkatalogen har inga modeller eller leverantörer att välja mellan.",
+      "emptyTitle": "Inga modeller eller leverantörer tillgängliga",
+      "listsAccessibilityLabel": "Listor för modellåtkomst",
+      "modeAccessibilityLabel": "Läge för modellåtkomst",
+      "modeAll": "All åtkomst",
+      "modeAllSpoken": "Alla modeller som organisationen har godkänt",
+      "modeDefault": "Standardvärden",
+      "modeDefaultNoneSpoken": "Ingen modellåtkomst",
+      "modeDefaultSpoken": "Använd organisationens standardvärden",
+      "modeGroupNoneSpoken": "Ingen ytterligare åtkomst",
+      "modeNone": "Ingen åtkomst",
+      "modeSelected": "Specifika",
+      "modeSelectedSpoken": "Specifika modeller och leverantörer",
+      "permissionDenied": "Endast organisationens ägare, administratörer och faktureringsansvariga kan visa modellåtkomst.",
+      "readOnly": "Endast organisationens ägare och administratörer kan ändra modellåtkomst.",
+      "subtitleDefault": "Organisationens standardpolicy",
+      "title": "Policy för modellåtkomst",
+      "unlistedNote": "Poster utanför den aktuella katalogen behålls när du sparar.",
+      "virtualProviderWarning": "Virtuella erbjudanden innehåller endast routrar. Aktivera en annan leverantör för att ge åtkomst till dem."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

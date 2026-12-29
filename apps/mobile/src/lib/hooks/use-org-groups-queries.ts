@@ -5,6 +5,7 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { orgAuditLogQueryKey } from '@/lib/hooks/use-org-billing-queries';
 import { reconcileFirstPage, withInfiniteRetention } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
+import { type ModelAccessPolicy } from '@/lib/organization/group-model-access-policy';
 import { organizationErrorMessage } from '@/lib/server-error-copy';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
@@ -161,6 +162,94 @@ export function useOrgGroupMutations(organizationId: string, canManageBilling = 
     remove: useMutation({
       mutationFn: (input: { groupId: string }) =>
         trpcClient.organizations.groups.delete.mutate({ organizationId, groupId: input.groupId }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+  };
+}
+
+/** The organization's default group policy settings, including its model-access policy. */
+export function useOrgGroupPolicySettings(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.getPolicySettings.queryOptions(
+      { organizationId: organizationId ?? '' },
+      { enabled: enabled && organizationId != null, ...SETTLE_WHILE_OFFLINE }
+    )
+  );
+}
+
+/** The model and provider catalog the group model-access policy editor selects from. */
+export function useOrgGroupPolicyEditorData(organizationId: string | null, enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.organizations.groups.getPolicyEditorData.queryOptions(
+      { organizationId: organizationId ?? '', policyType: 'model_access' },
+      { enabled: enabled && organizationId != null, ...SETTLE_WHILE_OFFLINE }
+    )
+  );
+}
+
+/**
+ * Set and remove model-access policies for one group or for the organization's
+ * defaults. Every procedure is an `organizationAdminMutationProcedure`, so the
+ * policy screen enables these for an owner or admin only.
+ */
+export function useOrgGroupPolicyMutations(organizationId: string, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const groupsFilter = trpc.organizations.groups.pathFilter();
+  const modelsFilter = trpc.models.pathFilter();
+  const scope = { id: `organization-group-policy:${organizationId}` };
+  const onError = (error: unknown) => {
+    announcingToast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+  };
+  const onSuccess = () => {
+    void queryClient.invalidateQueries(groupsFilter);
+    void queryClient.invalidateQueries(modelsFilter);
+    void reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId));
+  };
+
+  return {
+    setPolicy: useMutation({
+      mutationFn: (input: { groupId: string; policy: ModelAccessPolicy }) =>
+        trpcClient.organizations.groups.setPolicy.mutate({
+          organizationId,
+          groupId: input.groupId,
+          policy: input.policy,
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    removePolicy: useMutation({
+      mutationFn: (input: { groupId: string }) =>
+        trpcClient.organizations.groups.removePolicy.mutate({
+          organizationId,
+          groupId: input.groupId,
+          policyType: 'model_access',
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    setDefaultPolicy: useMutation({
+      mutationFn: (input: { policy: ModelAccessPolicy }) =>
+        trpcClient.organizations.groups.setDefaultPolicy.mutate({
+          organizationId,
+          policy: input.policy,
+        }),
+      onSuccess,
+      onError,
+      scope,
+    }),
+    removeDefaultPolicy: useMutation({
+      mutationFn: () =>
+        trpcClient.organizations.groups.removeDefaultPolicy.mutate({
+          organizationId,
+          policyType: 'model_access',
+        }),
       onSuccess,
       onError,
       scope,

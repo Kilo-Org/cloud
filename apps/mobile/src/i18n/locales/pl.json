@@ -4021,7 +4021,14 @@
       "notFound": "Ta grupa już nie istnieje.",
       "permissionDenied": "Tylko właściciel lub administrator organizacji może zmieniać jej grupy.",
       "searchMembers": "Szukaj członków",
-      "selectAllVisible": "Zaznacz wszystkich widocznych"
+      "selectAllVisible": "Zaznacz wszystkich widocznych",
+      "defaultsDescription": "Dostęp do modeli dla członków, którym dostęp nie został przyznany przez grupę.",
+      "defaultsSection": "Dostęp domyślny",
+      "defaultsTitle": "Domyślne ustawienia organizacji",
+      "listSection": "Wszystkie grupy",
+      "modelAccessDescription": "Wybierz, z których modeli i dostawców mogą korzystać członkowie tej grupy.",
+      "modelAccessLabel": "Dostęp do modeli",
+      "policiesLabel": "Zasady"
     },
     "kiloPass": {
       "activating": "Aktywacja",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "policy": {
+      "descriptionDefault": "Członkowie mogą korzystać z modelu, jeśli model lub jeden z jego dostawców jest tu włączony. Określa to ich domyślny dostęp, a zasady grup mogą go rozszerzyć.",
+      "descriptionGroup": "Członkowie tej grupy mogą korzystać z modelu, jeśli model lub jeden z jego dostawców jest tu włączony. Dodaje to do każdego dostępu, jaki mają z domyślnej zasady i innych grup.",
+      "emptyDescription": "Katalog modeli nie zawiera modeli ani dostawców do wyboru.",
+      "emptyTitle": "Brak dostępnych modeli lub dostawców",
+      "listsAccessibilityLabel": "Listy dostępu do modeli",
+      "modeAccessibilityLabel": "Tryb dostępu do modeli",
+      "modeAll": "Pełny dostęp",
+      "modeAllSpoken": "Wszystkie modele zatwierdzone przez organizację",
+      "modeDefault": "Domyślne",
+      "modeDefaultNoneSpoken": "Brak dostępu do modeli",
+      "modeDefaultSpoken": "Użyj domyślnych ustawień organizacji",
+      "modeGroupNoneSpoken": "Brak dodatkowego dostępu",
+      "modeNone": "Brak dostępu",
+      "modeSelected": "Konkretne",
+      "modeSelectedSpoken": "Konkretne modele i dostawcy",
+      "permissionDenied": "Tylko właściciele, administratorzy i osoby zarządzające rozliczeniami organizacji mogą wyświetlać dostęp do modeli.",
+      "readOnly": "Tylko właściciele i administratorzy organizacji mogą zmieniać dostęp do modeli.",
+      "subtitleDefault": "Domyślna zasada organizacji",
+      "title": "Zasada dostępu do modeli",
+      "unlistedNote": "Po zapisaniu wpisy spoza bieżącego katalogu zostaną zachowane.",
+      "virtualProviderWarning": "Virtual oferuje tylko routery. Włącz innego dostawcę, aby przyznać do nich dostęp."
+    }
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

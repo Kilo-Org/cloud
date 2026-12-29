@@ -4161,7 +4161,14 @@
       "notFound": "هذه المجموعة لم تعد موجودة.",
       "permissionDenied": "يمكن لمالك المؤسسة أو مشرفها فقط تغيير مجموعاتها.",
       "searchMembers": "بحث عن الأعضاء",
-      "selectAllVisible": "تحديد كل المعروضين"
+      "selectAllVisible": "تحديد كل المعروضين",
+      "defaultsDescription": "الوصول إلى النماذج للأعضاء الذين لا تمنحهم أي مجموعة صلاحية الوصول.",
+      "defaultsSection": "الوصول الافتراضي",
+      "defaultsTitle": "الإعدادات الافتراضية للمؤسسة",
+      "listSection": "جميع المجموعات",
+      "modelAccessDescription": "اختر النماذج والمزوّدين الذين يمكن لأعضاء هذه المجموعة استخدامهم.",
+      "modelAccessLabel": "الوصول إلى النماذج",
+      "policiesLabel": "السياسات"
     },
     "kiloPass": {
       "activating": "جارٍ التفعيل",
@@ -5740,7 +5747,30 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "policy": {
+      "descriptionDefault": "يمكن للأعضاء استخدام نموذج إذا كان النموذج أو أحد مزوّديه مفعّلًا هنا. يحدّد هذا وصولهم الافتراضي، ويمكن لسياسات المجموعات أن تضيف إليه.",
+      "descriptionGroup": "يمكن لأعضاء هذه المجموعة استخدام نموذج إذا كان النموذج أو أحد مزوّديه مفعّلًا هنا. يضيف هذا إلى أي وصول لديهم من السياسة الافتراضية ومجموعاتهم الأخرى.",
+      "emptyDescription": "لا يحتوي كتالوج النماذج على نماذج أو مزوّدين للاختيار من بينها.",
+      "emptyTitle": "لا توجد نماذج أو مزوّدون متاحون",
+      "listsAccessibilityLabel": "قوائم الوصول إلى النماذج",
+      "modeAccessibilityLabel": "وضع الوصول إلى النماذج",
+      "modeAll": "الوصول الكامل",
+      "modeAllSpoken": "جميع النماذج المعتمدة من المؤسسة",
+      "modeDefault": "الإعدادات الافتراضية",
+      "modeDefaultNoneSpoken": "لا يوجد وصول إلى النماذج",
+      "modeDefaultSpoken": "استخدام الإعدادات الافتراضية للمؤسسة",
+      "modeGroupNoneSpoken": "لا يوجد وصول إضافي",
+      "modeNone": "بدون وصول",
+      "modeSelected": "محدّد",
+      "modeSelectedSpoken": "نماذج ومزوّدون محدّدون",
+      "permissionDenied": "يمكن فقط لمالكي المؤسسة ومشرفيها ومديري الفوترة فيها عرض الوصول إلى النماذج.",
+      "readOnly": "يمكن فقط لمالكي المؤسسة ومشرفيها تغيير الوصول إلى النماذج.",
+      "subtitleDefault": "سياسة المؤسسة الافتراضية",
+      "title": "سياسة الوصول إلى النماذج",
+      "unlistedNote": "يتم الاحتفاظ بالإدخالات خارج الكتالوج الحالي عند الحفظ.",
+      "virtualProviderWarning": "يقدّم Virtual الموجّهات فقط. فعّل مزوّدًا آخر لمنحها."
+    }
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

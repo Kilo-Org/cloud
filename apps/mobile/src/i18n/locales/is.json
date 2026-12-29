@@ -3877,7 +3877,14 @@
       "notFound": "Þessi hópur er ekki lengur til.",
       "permissionDenied": "Aðeins eigandi eða stjórnandi stofnunar getur breytt hópum hennar.",
       "searchMembers": "Leita að meðlimum",
-      "selectAllVisible": "Velja alla sem sýndir eru"
+      "selectAllVisible": "Velja alla sem sýndir eru",
+      "defaultsDescription": "Líkanaaðgangur fyrir meðlimi sem fá ekki aðgang í gegnum hóp.",
+      "defaultsSection": "Sjálfgefinn aðgangur",
+      "defaultsTitle": "Sjálfgefin gildi félagsins",
+      "listSection": "Allir hópar",
+      "modelAccessDescription": "Veldu hvaða líkön og veitendur meðlimir þessa hóps geta notað.",
+      "modelAccessLabel": "Líkanaaðgangur",
+      "policiesLabel": "Stefnur"
     },
     "hub": {
       "renameTitle": "Endurnefna félag",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "policy": {
+      "descriptionDefault": "Meðlimir geta notað líkan ef líkanið eða einn af veitendum þess er virkjaður hér. Þetta stillir sjálfgefinn aðgang þeirra og hópstefnur geta bætt við hann.",
+      "descriptionGroup": "Meðlimir þessa hóps geta notað líkan ef líkanið eða einn af veitendum þess er virkjaður hér. Þetta bætist við þann aðgang sem þeir hafa frá sjálfgefnu stefnunni og öðrum hópum sínum.",
+      "emptyDescription": "Líkanskráin inniheldur engin líkön eða veitendur til að velja úr.",
+      "emptyTitle": "Engin líkön eða veitendur tiltæk",
+      "listsAccessibilityLabel": "Listar yfir líkanaaðgang",
+      "modeAccessibilityLabel": "Hamur líkanaaðgangs",
+      "modeAll": "Fullur aðgangur",
+      "modeAllSpoken": "Öll líkön samþykkt af félaginu",
+      "modeDefault": "Sjálfgefið",
+      "modeDefaultNoneSpoken": "Enginn líkanaaðgangur",
+      "modeDefaultSpoken": "Nota sjálfgefnar stillingar félagsins",
+      "modeGroupNoneSpoken": "Enginn viðbótaraðgangur",
+      "modeNone": "Enginn aðgangur",
+      "modeSelected": "Sértækt",
+      "modeSelectedSpoken": "Sértæk líkön og veitendur",
+      "permissionDenied": "Aðeins eigendur, stjórnendur og innheimtustjórar félagsins geta skoðað líkanaaðgang.",
+      "readOnly": "Aðeins eigendur og stjórnendur félagsins geta breytt líkanaaðgangi.",
+      "subtitleDefault": "Sjálfgefin stefna félagsins",
+      "title": "Stefna um aðgang að líkönum",
+      "unlistedNote": "Færslur utan núverandi líkanskrár eru geymdar þegar þú vistar.",
+      "virtualProviderWarning": "Sýndarveitandi býður aðeins upp á beina. Virkjaðu annan veitanda til að veita þá."
+    }
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

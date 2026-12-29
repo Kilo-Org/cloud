@@ -4157,7 +4157,14 @@
       "notFound": "Nid yw'r grŵp hwn yn bodoli mwyach.",
       "permissionDenied": "Dim ond perchennog neu weinyddwr y sefydliad all newid ei grwpiau.",
       "searchMembers": "Chwilio am aelodau",
-      "selectAllVisible": "Dewiswch bawb a ddangosir"
+      "selectAllVisible": "Dewiswch bawb a ddangosir",
+      "defaultsDescription": "Mynediad model ar gyfer aelodau nad ydynt yn cael mynediad gan grŵp.",
+      "defaultsSection": "Mynediad diofyn",
+      "defaultsTitle": "Diofynion sefydliad",
+      "listSection": "Pob grŵp",
+      "modelAccessDescription": "Dewiswch pa fodelau a darparwyr y gall aelodau'r grŵp hwn eu defnyddio.",
+      "modelAccessLabel": "Mynediad model",
+      "policiesLabel": "Polisïau"
     },
     "hub": {
       "renameTitle": "Ailenwi'r sefydliad",
@@ -5740,7 +5747,30 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "policy": {
+      "descriptionDefault": "Gall aelodau ddefnyddio model os yw'r model neu un o'i ddarparwyr wedi'i alluogi yma. Mae hyn yn gosod eu mynediad diofyn, a gall polisïau grŵp ychwanegu ato.",
+      "descriptionGroup": "Gall aelodau'r grŵp hwn ddefnyddio model os yw'r model neu un o'i ddarparwyr wedi'i alluogi yma. Mae hyn yn ychwanegu at unrhyw fynediad sydd ganddynt o'r polisi diofyn a'u grwpiau eraill.",
+      "emptyDescription": "Nid oes gan y catalog modelau unrhyw fodelau na darparwyr i ddewis ohonynt.",
+      "emptyTitle": "Dim modelau na darparwyr ar gael",
+      "listsAccessibilityLabel": "Rhestrau mynediad model",
+      "modeAccessibilityLabel": "Modd mynediad model",
+      "modeAll": "Pob mynediad",
+      "modeAllSpoken": "Pob model a gymeradwywyd gan y sefydliad",
+      "modeDefault": "Diofynion",
+      "modeDefaultNoneSpoken": "Dim mynediad model",
+      "modeDefaultSpoken": "Defnyddio diofynion y sefydliad",
+      "modeGroupNoneSpoken": "Dim mynediad ychwanegol",
+      "modeNone": "Dim mynediad",
+      "modeSelected": "Penodol",
+      "modeSelectedSpoken": "Modelau a darparwyr penodol",
+      "permissionDenied": "Dim ond perchnogion, gweinyddwyr a rheolwyr bilio sefydliad all weld mynediad model.",
+      "readOnly": "Dim ond perchnogion a gweinyddwyr sefydliad all newid mynediad model.",
+      "subtitleDefault": "Polisi diofyn y sefydliad",
+      "title": "Polisi mynediad model",
+      "unlistedNote": "Bydd cofnodion y tu allan i'r catalog cyfredol yn cael eu cadw pan fyddwch yn arbed.",
+      "virtualProviderWarning": "Mae'r darparwr rhithwir ond yn cynnig llwybryddion. Galluogwch ddarparwr arall i'w caniatáu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

@@ -4017,7 +4017,14 @@
       "notFound": "Tato skupina už neexistuje.",
       "permissionDenied": "Pouze vlastník organizace nebo správce může měnit její skupiny.",
       "searchMembers": "Hledat členy",
-      "selectAllVisible": "Vybrat všechny zobrazené"
+      "selectAllVisible": "Vybrat všechny zobrazené",
+      "defaultsDescription": "Přístup k modelům pro členy, kterým žádná skupina nepřidělila přístup.",
+      "defaultsSection": "Výchozí přístup",
+      "defaultsTitle": "Výchozí nastavení organizace",
+      "listSection": "Všechny skupiny",
+      "modelAccessDescription": "Vyberte, které modely a poskytovatele mohou členové této skupiny používat.",
+      "modelAccessLabel": "Přístup k modelům",
+      "policiesLabel": "Zásady"
     },
     "hub": {
       "renameTitle": "Přejmenovat organizaci",
@@ -5548,7 +5555,30 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "policy": {
+      "descriptionDefault": "Členové mohou model používat, pokud je zde povolen samotný model nebo některý z jeho poskytovatelů. Tím se nastaví jejich výchozí přístup a zásady skupin k němu mohou přidat další.",
+      "descriptionGroup": "Členové této skupiny mohou model používat, pokud je zde povolen samotný model nebo některý z jeho poskytovatelů. Přidává se to k přístupu, který mají z výchozí zásady a ostatních skupin.",
+      "emptyDescription": "Katalog modelů neobsahuje žádné modely ani poskytovatele k výběru.",
+      "emptyTitle": "Nejsou k dispozici žádné modely ani poskytovatelé",
+      "listsAccessibilityLabel": "Seznamy přístupu k modelům",
+      "modeAccessibilityLabel": "Režim přístupu k modelům",
+      "modeAll": "Veškerý přístup",
+      "modeAllSpoken": "Všechny modely schválené organizací",
+      "modeDefault": "Výchozí",
+      "modeDefaultNoneSpoken": "Žádný přístup k modelům",
+      "modeDefaultSpoken": "Použít výchozí nastavení organizace",
+      "modeGroupNoneSpoken": "Žádný další přístup",
+      "modeNone": "Žádný přístup",
+      "modeSelected": "Konkrétní",
+      "modeSelectedSpoken": "Konkrétní modely a poskytovatelé",
+      "permissionDenied": "Přístup k modelům si mohou prohlížet jen vlastníci organizace, správci a správci fakturace.",
+      "readOnly": "Přístup k modelům mohou měnit jen vlastníci organizace a správci.",
+      "subtitleDefault": "Výchozí zásada organizace",
+      "title": "Zásada přístupu k modelům",
+      "unlistedNote": "Položky mimo aktuální katalog se při uložení zachovají.",
+      "virtualProviderWarning": "Virtual nabízí pouze routery. Chcete-li k nim udělit přístup, povolte jiného poskytovatele."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

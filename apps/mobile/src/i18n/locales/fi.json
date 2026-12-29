@@ -3877,7 +3877,14 @@
       "notFound": "Tätä ryhmää ei enää ole.",
       "permissionDenied": "Vain organisaation omistaja tai ylläpitäjä voi muuttaa sen ryhmiä.",
       "searchMembers": "Hae jäseniä",
-      "selectAllVisible": "Valitse kaikki näkyvät"
+      "selectAllVisible": "Valitse kaikki näkyvät",
+      "defaultsDescription": "Mallipääsy jäsenille, joille mikään ryhmä ei myönnä pääsyä.",
+      "defaultsSection": "Oletuskäyttöoikeus",
+      "defaultsTitle": "Organisaation oletukset",
+      "listSection": "Kaikki ryhmät",
+      "modelAccessDescription": "Valitse, mitä malleja ja tarjoajia tämän ryhmän jäsenet voivat käyttää.",
+      "modelAccessLabel": "Mallipääsy",
+      "policiesLabel": "Käytännöt"
     },
     "hub": {
       "renameTitle": "Nimeä organisaatio uudelleen",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "policy": {
+      "descriptionDefault": "Jäsenet voivat käyttää mallia, jos malli tai jokin sen tarjoajista on käytössä tässä. Tämä asettaa heidän oletuspääsynsä, ja ryhmäkäytännöt voivat lisätä siihen.",
+      "descriptionGroup": "Tämän ryhmän jäsenet voivat käyttää mallia, jos malli tai jokin sen tarjoajista on käytössä tässä. Tämä lisää heidän oletuskäytännöstään ja muista ryhmistään saamaansa pääsyä.",
+      "emptyDescription": "Malliluettelossa ei ole valittavia malleja tai tarjoajia.",
+      "emptyTitle": "Malleja tai tarjoajia ei ole saatavilla",
+      "listsAccessibilityLabel": "Mallipääsyluettelot",
+      "modeAccessibilityLabel": "Mallipääsytila",
+      "modeAll": "Täysi käyttöoikeus",
+      "modeAllSpoken": "Kaikki organisaation hyväksymät mallit",
+      "modeDefault": "Oletukset",
+      "modeDefaultNoneSpoken": "Ei mallipääsyä",
+      "modeDefaultSpoken": "Käytä organisaation oletuksia",
+      "modeGroupNoneSpoken": "Ei lisäpääsyä",
+      "modeNone": "Ei käyttöoikeutta",
+      "modeSelected": "Tietyt",
+      "modeSelectedSpoken": "Tietyt mallit ja tarjoajat",
+      "permissionDenied": "Vain organisaation omistajat, ylläpitäjät ja laskutusvastaavat voivat tarkastella mallipääsyä.",
+      "readOnly": "Vain organisaation omistajat ja ylläpitäjät voivat muuttaa mallipääsyä.",
+      "subtitleDefault": "Organisaation oletuskäytäntö",
+      "title": "Mallin käyttöoikeuskäytäntö",
+      "unlistedNote": "Nykyisen luettelon ulkopuoliset merkinnät säilytetään, kun tallennat.",
+      "virtualProviderWarning": "Virtuaalitarjonta sisältää vain reitittimet. Ota toinen tarjoaja käyttöön myöntääksesi ne."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

@@ -3877,7 +3877,14 @@
       "notFound": "Ez a csoport már nem létezik.",
       "permissionDenied": "Csak a szervezet tulajdonosa vagy adminisztrátora módosíthatja a csoportokat.",
       "searchMembers": "Tagok keresése",
-      "selectAllVisible": "Az összes megjelenített kijelölése"
+      "selectAllVisible": "Az összes megjelenített kijelölése",
+      "defaultsDescription": "Modellhozzáférés azon tagok számára, akik csoporttól nem kapnak hozzáférést.",
+      "defaultsSection": "Alapértelmezett hozzáférés",
+      "defaultsTitle": "Szervezeti alapértelmezések",
+      "listSection": "Összes csoport",
+      "modelAccessDescription": "Válassza ki, mely modelleket és szolgáltatókat használhatják a csoport tagjai.",
+      "modelAccessLabel": "Modellhozzáférés",
+      "policiesLabel": "Házirendek"
     },
     "hub": {
       "renameTitle": "Szervezet átnevezése",
@@ -5356,7 +5363,30 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "policy": {
+      "descriptionDefault": "A tagok akkor használhatnak egy modellt, ha az adott modell vagy annak valamelyik szolgáltatója itt engedélyezve van. Ez állítja be az alapértelmezett hozzáférésüket, amelyet a csoportházirendek tovább bővíthetnek.",
+      "descriptionGroup": "A csoport tagjai akkor használhatnak egy modellt, ha az adott modell vagy annak valamelyik szolgáltatója itt engedélyezve van. Ez hozzáadódik ahhoz a hozzáféréshez, amelyet az alapértelmezett házirendből és a többi csoportjukból kapnak.",
+      "emptyDescription": "A modellkatalógusban nincsenek kiválasztható modellek vagy szolgáltatók.",
+      "emptyTitle": "Nincsenek elérhető modellek vagy szolgáltatók",
+      "listsAccessibilityLabel": "Modellhozzáférési listák",
+      "modeAccessibilityLabel": "Modellhozzáférési mód",
+      "modeAll": "Teljes hozzáférés",
+      "modeAllSpoken": "Minden szervezet által jóváhagyott modell",
+      "modeDefault": "Alapértelmezések",
+      "modeDefaultNoneSpoken": "Nincs modellhozzáférés",
+      "modeDefaultSpoken": "Szervezeti alapértelmezések használata",
+      "modeGroupNoneSpoken": "Nincs további hozzáférés",
+      "modeNone": "Nincs hozzáférés",
+      "modeSelected": "Konkrét",
+      "modeSelectedSpoken": "Konkrét modellek és szolgáltatók",
+      "permissionDenied": "A modellhozzáférést csak a szervezet tulajdonosai, adminisztrátorai és számlázási felelősei tekinthetik meg.",
+      "readOnly": "A modellhozzáférést csak a szervezet tulajdonosai és adminisztrátorai módosíthatják.",
+      "subtitleDefault": "Szervezeti alapértelmezett házirend",
+      "title": "Modellhozzáférési házirend",
+      "unlistedNote": "A mentéskor megmaradnak az aktuális katalóguson kívüli bejegyzések.",
+      "virtualProviderWarning": "A Virtual csak útválasztókat kínál. Engedélyezzen egy másik szolgáltatót, hogy hozzáférést adjon ezekhez."
+    }
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

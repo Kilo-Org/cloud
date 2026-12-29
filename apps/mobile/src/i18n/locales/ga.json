@@ -4087,7 +4087,14 @@
       "notFound": "Níl an grúpa seo ann a thuilleadh.",
       "permissionDenied": "Ní féidir ach le húinéir nó le riarthóir eagraíochta grúpaí na heagraíochta a athrú.",
       "searchMembers": "Cuardaigh baill",
-      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil"
+      "selectAllVisible": "Roghnaigh gach duine atá le feiceáil",
+      "defaultsDescription": "Rochtain samhail do bhaill nach dtugann grúpa rochtain dóibh.",
+      "defaultsSection": "Rochtain réamhshocraithe",
+      "defaultsTitle": "Réamhshocruithe na heagraíochta",
+      "listSection": "Gach grúpa",
+      "modelAccessDescription": "Roghnaigh cé na samhlacha agus na soláthraithe is féidir le baill an ghrúpa seo a úsáid.",
+      "modelAccessLabel": "Rochtain ar shamhlacha",
+      "policiesLabel": "Beartais"
     },
     "hub": {
       "renameTitle": "Athainmnigh an eagraíocht",
@@ -5644,7 +5651,30 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "policy": {
+      "descriptionDefault": "Is féidir le baill samhail a úsáid má tá an tsamhail nó ceann dá soláthraithe cumasaithe anseo. Socraíonn sé seo a rochtain réamhshocraithe, agus féadann beartais ghrúpa cur leis.",
+      "descriptionGroup": "Is féidir le baill an ghrúpa seo samhail a úsáid má tá an tsamhail nó ceann dá soláthraithe cumasaithe anseo. Cuireann sé seo le haon rochtain atá acu ón mbeartas réamhshocraithe agus óna ngrupaí eile.",
+      "emptyDescription": "Níl aon samhlacha ná soláthraithe le roghnú sa chatalóg samhlacha.",
+      "emptyTitle": "Níl aon samhlacha ná soláthraithe ar fáil",
+      "listsAccessibilityLabel": "Liostaí rochtana ar shamhlacha",
+      "modeAccessibilityLabel": "Mód rochtana ar shamhlacha",
+      "modeAll": "Rochtain iomlán",
+      "modeAllSpoken": "Gach samhail atá ceadaithe ag an eagraíocht",
+      "modeDefault": "Réamhshocruithe",
+      "modeDefaultNoneSpoken": "Gan rochtain ar shamhlacha",
+      "modeDefaultSpoken": "Úsáid réamhshocruithe na heagraíochta",
+      "modeGroupNoneSpoken": "Gan rochtain bhreise",
+      "modeNone": "Gan rochtain",
+      "modeSelected": "Sonrach",
+      "modeSelectedSpoken": "Samhlacha agus soláthraithe sonracha",
+      "permissionDenied": "Ní féidir ach le húinéirí, riarthóirí agus bainisteoirí billeála eagraíochta rochtain ar shamhlacha a fheiceáil.",
+      "readOnly": "Ní féidir ach le húinéirí agus riarthóirí eagraíochta rochtain ar shamhlacha a athrú.",
+      "subtitleDefault": "Beartas réamhshocraithe na heagraíochta",
+      "title": "Beartas rochtana ar shamhlacha",
+      "unlistedNote": "Coinnítear iontrálacha lasmuigh den chatalóg reatha nuair a shábhálann tú.",
+      "virtualProviderWarning": "Ní thairgeann Virtual ach ródaitheoirí. Cumasaigh soláthraí eile chun iad a dheonú."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

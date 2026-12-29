@@ -47,19 +47,28 @@ function scopedEnvelopeData<T>(envelope: FullEnvelope<T> | undefined, scopeKey: 
   return envelope?.scopeKey === scopeKey ? envelope.data : undefined;
 }
 
+type QueryResultWithPromise<TData, TError> = UseQueryResult<TData, TError> & {
+  promise?: Promise<UseQueryResult<TData, TError>>;
+};
+
 function mapQueryResult<TData, TMapped, TError>(
   query: UseQueryResult<TData, TError>,
   map: (data: TData | undefined) => TMapped | undefined
 ): UseQueryResult<TMapped, TError> {
-  const refetch = query.refetch;
-  return {
-    ...query,
-    data: map(query.data),
-    refetch: async (...args: Parameters<typeof refetch>) => {
-      const result = await refetch(...args);
-      return { ...result, data: map(result.data) } as unknown as typeof result;
-    },
-  } as unknown as UseQueryResult<TMapped, TError>;
+  const mapResult = (result: UseQueryResult<TData, TError>): UseQueryResult<TMapped, TError> => {
+    const refetch = result.refetch;
+    const mapped = {
+      ...result,
+      data: map(result.data),
+      refetch: async (...args: Parameters<typeof refetch>) => mapResult(await refetch(...args)),
+    } as unknown as QueryResultWithPromise<TMapped, TError>;
+    const promise = (result as QueryResultWithPromise<TData, TError>).promise;
+    if (promise) {
+      mapped.promise = promise.then(resolved => mapResult(resolved));
+    }
+    return mapped;
+  };
+  return mapResult(query);
 }
 
 type BaseQueryOptions<T> = {

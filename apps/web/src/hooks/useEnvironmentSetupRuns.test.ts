@@ -508,6 +508,94 @@ describe('environment setup run read hooks', () => {
     expect(listData).toEqual([{ id: 'run-1', status: 'running' }]);
   });
 
+  it('maps promise and refetch promise results to unwrapped setup run data', async () => {
+    type RawQueryResult = Record<string, unknown>;
+    type PromiseBearingResult = { promise?: Promise<{ data?: unknown }> };
+    type QueryObserverInstance = {
+      getCurrentResult: () => RawQueryResult;
+      trackProp: (key: string | symbol) => void;
+      refetch: (...args: unknown[]) => Promise<RawQueryResult>;
+    };
+    const { QueryObserver } = requireFromHere('@tanstack/query-core') as {
+      QueryObserver: {
+        prototype: {
+          trackResult: (result: RawQueryResult) => RawQueryResult;
+          refetch: QueryObserverInstance['refetch'];
+        };
+      };
+    };
+    const originalTrackResult = QueryObserver.prototype.trackResult;
+    const originalRefetch = QueryObserver.prototype.refetch;
+    const resolvePendingPromises: Array<() => void> = [];
+    const trackedPromises = new WeakMap<object, Promise<RawQueryResult>>();
+    QueryObserver.prototype.trackResult = function (
+      this: QueryObserverInstance,
+      result: RawQueryResult
+    ) {
+      let promise = trackedPromises.get(result);
+      if (!promise) {
+        promise = new Promise<RawQueryResult>(resolve => {
+          resolvePendingPromises.push(() => resolve(this.getCurrentResult()));
+        });
+        trackedPromises.set(result, promise);
+      }
+      return new Proxy(result, {
+        get: (target, key, receiver) => {
+          this.trackProp(key);
+          if (key === 'promise') return promise;
+          return Reflect.get(target, key, receiver);
+        },
+      });
+    } as typeof QueryObserver.prototype.trackResult;
+    QueryObserver.prototype.refetch = async function (
+      this: QueryObserverInstance,
+      ...args: unknown[]
+    ) {
+      const result = await originalRefetch.apply(this, args);
+      return { ...result, promise: Promise.resolve(result) };
+    } as QueryObserverInstance['refetch'];
+
+    mockData.listForEnvironment = [{ id: 'run-1', status: 'running' }];
+    let single:
+      | (ReturnType<typeof useEnvironmentSetupRunBySession> & PromiseBearingResult)
+      | undefined;
+    let list:
+      | (ReturnType<typeof useEnvironmentSetupRunsForEnvironment> & PromiseBearingResult)
+      | undefined;
+    try {
+      mount(() => {
+        single = useEnvironmentSetupRunBySession('session-1', {
+          organizationId: 'org-1',
+          liveState: activeLive,
+        });
+        list = useEnvironmentSetupRunsForEnvironment('environment-1', { organizationId: 'org-1' });
+      });
+      await flush();
+      let singleData: unknown;
+      let listData: unknown;
+      let refetchedSingleData: unknown;
+      let refetchedListData: unknown;
+      await act(async () => {
+        for (const resolve of resolvePendingPromises.splice(0)) resolve();
+        singleData = (await single?.promise)?.data;
+        listData = (await list?.promise)?.data;
+        const refetchedSingle = (await single?.refetch()) as PromiseBearingResult | undefined;
+        for (const resolve of resolvePendingPromises.splice(0)) resolve();
+        refetchedSingleData = (await refetchedSingle?.promise)?.data;
+        const refetchedList = (await list?.refetch()) as PromiseBearingResult | undefined;
+        for (const resolve of resolvePendingPromises.splice(0)) resolve();
+        refetchedListData = (await refetchedList?.promise)?.data;
+      });
+      expect(singleData).toEqual(completedRun);
+      expect(listData).toEqual([{ id: 'run-1', status: 'running' }]);
+      expect(refetchedSingleData).toEqual(completedRun);
+      expect(refetchedListData).toEqual([{ id: 'run-1', status: 'running' }]);
+    } finally {
+      QueryObserver.prototype.trackResult = originalTrackResult;
+      QueryObserver.prototype.refetch = originalRefetch;
+    }
+  });
+
   it('resolves refetch with null data from the compact-absent branch', async () => {
     mockData.getBySessionCompact = null;
     let query: ReturnType<typeof useEnvironmentSetupRunBySession> | undefined;

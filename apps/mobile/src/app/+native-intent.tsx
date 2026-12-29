@@ -425,10 +425,20 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only runtime continuation card states
+    // (`kiloapp:///dev/runtime-continuation-fixture/<state>`).
+    const runtimeContinuationFixture =
+      /(?:^|\/)dev\/runtime-continuation-fixture\/(interrupted|restarted|output-limit)\/?$/.exec(
+        path
+      );
+    if (runtimeContinuationFixture) {
+      return `/(auth)/runtime-continuation-fixture?state=${runtimeContinuationFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
-    // `dev/byok-kilo-credits-fallback-fixture/<state>` and
-    // `dev/code-reviewer-auto-resolve-fixture/<state>`).
+    // `dev/byok-kilo-credits-fallback-fixture/<state>`,
+    // `dev/code-reviewer-auto-resolve-fixture/<state>` and
+    // `dev/runtime-continuation-fixture/<state>`).
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;

@@ -3132,6 +3132,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "नतिजा छोट्याइयो।"
+    },
+    "runtimeContinuation": {
+      "title": "स्वचालित रूपमा जारी राखियो",
+      "interrupted": "अघिल्लो प्रतिक्रिया बीचमै रोकियो।",
+      "restarted": "एजेन्टले काम गर्दा सर्भर पुनः सुरु भयो।",
+      "output-limit": "प्रतिक्रिया आउटपुट टोकन सीमासम्म पुग्यो।"
     }
   },
   "bootstrap": {

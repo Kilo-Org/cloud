@@ -3132,6 +3132,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Niðurstaðan var styfð."
+    },
+    "runtimeContinuation": {
+      "title": "Hélt áfram sjálfkrafa",
+      "interrupted": "Fyrri svörun var rofin.",
+      "restarted": "Þjónninn var endurræstur meðan umboðsmaðurinn var að vinna.",
+      "output-limit": "Svörunin náði úttakstáknmörkum."
     }
   },
   "bootstrap": {

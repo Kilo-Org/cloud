@@ -3077,6 +3077,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Keputusan dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Diteruskan secara automatik",
+      "interrupted": "Respons sebelumnya telah terganggu.",
+      "restarted": "Pelayan dimulakan semula semasa ejen sedang bekerja.",
+      "output-limit": "Respons telah mencapai had token output."
     }
   },
   "bootstrap": {

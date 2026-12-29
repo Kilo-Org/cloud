@@ -3256,6 +3256,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Rezultatas sutrumpintas."
+    },
+    "runtimeContinuation": {
+      "title": "Tęsiama automatiškai",
+      "interrupted": "Ankstesnis atsakymas buvo nutrauktas.",
+      "restarted": "Agentui dirbant, serveris buvo paleistas iš naujo.",
+      "output-limit": "Atsakymas pasiekė išvesties žetonų limitą."
     }
   },
   "bootstrap": {

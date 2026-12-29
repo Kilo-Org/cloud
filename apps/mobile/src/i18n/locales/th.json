@@ -3077,6 +3077,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "ผลลัพธ์ถูกตัดทอน"
+    },
+    "runtimeContinuation": {
+      "title": "ดำเนินการต่อโดยอัตโนมัติ",
+      "interrupted": "การตอบกลับก่อนหน้าถูกขัดจังหวะ",
+      "restarted": "เซิร์ฟเวอร์รีสตาร์ทขณะที่เอเจนต์กำลังทำงาน",
+      "output-limit": "การตอบกลับถึงขีดจำกัดโทเค็นเอาต์พุต"
     }
   },
   "bootstrap": {

@@ -2536,6 +2536,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "결과가 잘렸습니다."
+    },
+    "runtimeContinuation": {
+      "title": "자동으로 계속됨",
+      "interrupted": "이전 응답이 중단되었습니다.",
+      "restarted": "에이전트가 작업하는 동안 서버가 재시작되었습니다.",
+      "output-limit": "응답이 출력 토큰 한도에 도달했습니다."
     }
   },
   "bootstrap": {

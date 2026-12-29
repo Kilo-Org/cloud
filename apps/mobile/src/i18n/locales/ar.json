@@ -2714,6 +2714,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "تم اقتطاع النتيجة."
+    },
+    "runtimeContinuation": {
+      "title": "استُكمل تلقائيًا",
+      "interrupted": "تمت مقاطعة الرد السابق.",
+      "restarted": "أُعيد تشغيل الخادم بينما كان الوكيل يعمل.",
+      "output-limit": "بلغ الرد الحد الأقصى لرموز الإخراج."
     }
   },
   "bootstrap": {

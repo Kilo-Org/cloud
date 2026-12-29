@@ -2606,6 +2606,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuado automáticamente",
+      "interrupted": "La respuesta anterior se interrumpió.",
+      "restarted": "El servidor se reinició mientras el agente estaba trabajando.",
+      "output-limit": "La respuesta alcanzó el límite de tokens de salida."
     }
   },
   "bootstrap": {

@@ -2538,6 +2538,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Hasil dipotong."
+    },
+    "runtimeContinuation": {
+      "title": "Dilanjutkan otomatis",
+      "interrupted": "Respons sebelumnya terputus.",
+      "restarted": "Server dimulai ulang saat agen sedang bekerja.",
+      "output-limit": "Respons mencapai batas token keluaran."
     }
   },
   "bootstrap": {

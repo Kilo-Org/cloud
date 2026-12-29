@@ -2536,6 +2536,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "结果已截断。"
+    },
+    "runtimeContinuation": {
+      "title": "已自动继续",
+      "interrupted": "上一条回复被中断。",
+      "restarted": "代理工作期间服务器已重启。",
+      "output-limit": "回复已达到输出 token 上限。"
     }
   },
   "bootstrap": {

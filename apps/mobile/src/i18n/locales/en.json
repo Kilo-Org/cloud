@@ -2972,6 +2972,12 @@
     "childSessionCallback": {
       "resultTruncated": "Result truncated."
     },
+    "runtimeContinuation": {
+      "title": "Continued automatically",
+      "interrupted": "The previous response was interrupted.",
+      "restarted": "The server restarted while the agent was working.",
+      "output-limit": "The response reached the output token limit."
+    },
     "childSessionSheet": {
       "couldNotLoad": "Could not load subagent session",
       "historyTooLarge": "This sub-agent's history is too large to load.",

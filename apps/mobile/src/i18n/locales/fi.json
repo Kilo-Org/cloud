@@ -5328,7 +5328,11 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "enableNewModels": "Ota uudet mallit oletuksena käyttöön",
+    "enableNewModelsNote": "Jäsenet voivat käyttää uusia malleja heti, kun käytössä oleva palveluntarjoaja tarjoaa niitä.",
+    "disableNewModelsNote": "Uudet mallit pysyvät poissa käytöstä, kunnes ylläpitäjä ottaa ne käyttöön Mallit-välilehdellä. Jokainen uusi malli kirjataan tarkastuslokiin.",
+    "newModelsAutoTierRefusal": "Korvaa kaikki reittinä tai varareittinä käytetyt organisaation automaattiset tasot ennen kuin poistat uudet mallit oletuksena käytöstä."
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

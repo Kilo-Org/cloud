@@ -5328,7 +5328,11 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "enableNewModels": "Nieuwe modellen standaard inschakelen",
+    "enableNewModelsNote": "Leden kunnen nieuwe modellen gebruiken zodra een ingeschakelde aanbieder ze aanbiedt.",
+    "disableNewModelsNote": "Nieuwe modellen blijven uitgeschakeld totdat een beheerder ze inschakelt op het tabblad Modellen. Elk nieuw model wordt in het auditlog vermeld.",
+    "newModelsAutoTierRefusal": "Vervang elk Organisatie Auto-niveau dat als route of terugvaloptie wordt gebruikt voordat je nieuwe modellen standaard uitschakelt."
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

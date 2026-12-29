@@ -5242,7 +5242,11 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "enableNewModels": "Hidupkan model baharu secara lalai",
+    "enableNewModelsNote": "Ahli boleh menggunakan model baharu sebaik sahaja pembekal yang dihidupkan menawarkannya.",
+    "disableNewModelsNote": "Model baharu kekal dimatikan sehingga pentadbir menghidupkannya pada tab Model. Setiap model baharu disenaraikan dalam log audit.",
+    "newModelsAutoTierRefusal": "Gantikan mana-mana tier Auto Organisasi yang digunakan sebagai laluan atau sandaran sebelum mematikan model baharu secara lalai."
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

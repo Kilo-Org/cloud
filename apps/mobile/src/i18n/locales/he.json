@@ -5422,7 +5422,11 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "enableNewModels": "הפעל מודלים חדשים כברירת מחדל",
+    "enableNewModelsNote": "חברים יכולים להשתמש במודלים חדשים ברגע שספק מופעל מציע אותם.",
+    "disableNewModelsNote": "מודלים חדשים יישארו מושבתים עד שמנהל יפעיל אותם בלשונית מודלים. כל מודל חדש נרשם ביומן הביקורת.",
+    "newModelsAutoTierRefusal": "החלף כל שכבת Organization Auto שמשמשת כנתיב או כגיבוי לפני השבתת מודלים חדשים כברירת מחדל."
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

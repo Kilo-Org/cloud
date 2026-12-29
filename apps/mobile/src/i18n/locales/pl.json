@@ -5516,7 +5516,11 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "enableNewModels": "Domyślnie włączaj nowe modele",
+    "enableNewModelsNote": "Członkowie mogą używać nowych modeli, gdy tylko udostępni je dozwolony dostawca.",
+    "disableNewModelsNote": "Nowe modele pozostają wyłączone, dopóki administrator nie włączy ich na karcie Modele. Każdy nowy model jest odnotowywany w dzienniku audytu.",
+    "newModelsAutoTierRefusal": "Zastąp każdy poziom Automatyczny organizacji używany jako trasa lub trasa zapasowa, zanim wyłączysz domyślne włączanie nowych modeli."
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

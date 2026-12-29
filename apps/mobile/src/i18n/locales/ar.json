@@ -5704,7 +5704,11 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "enableNewModels": "تفعيل النماذج الجديدة افتراضيًا",
+    "enableNewModelsNote": "يمكن للأعضاء استخدام النماذج الجديدة بمجرد أن يوفّرها مزوّد مفعّل.",
+    "disableNewModelsNote": "تبقى النماذج الجديدة معطّلة حتى يفعّلها أحد المشرفين من تبويب النماذج. يُدرج كل نموذج جديد في سجل التدقيق.",
+    "newModelsAutoTierRefusal": "استبدل أي مستوى Organization Auto يُستخدم كمسار أو بديل قبل إيقاف تفعيل النماذج الجديدة افتراضيًا."
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

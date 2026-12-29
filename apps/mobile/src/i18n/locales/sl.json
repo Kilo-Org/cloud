@@ -5516,7 +5516,11 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "enableNewModels": "Privzeto omogoči nove modele",
+    "enableNewModelsNote": "Člani lahko nove modele uporabljajo takoj, ko jih ponudi omogočen ponudnik.",
+    "disableNewModelsNote": "Novi modeli ostanejo onemogočeni, dokler jih skrbnik ne omogoči v zavihku Modeli. Vsak nov model je naveden v revizijskem dnevniku.",
+    "newModelsAutoTierRefusal": "Zamenjajte vsak razred Organization Auto, ki se uporablja kot pot ali nadomestna pot, preden privzeto onemogočite nove modele."
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

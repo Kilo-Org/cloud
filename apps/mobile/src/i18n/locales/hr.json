@@ -5422,7 +5422,11 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "enableNewModels": "Omogući nove modele prema zadanim postavkama",
+    "enableNewModelsNote": "Članovi mogu koristiti nove modele čim ih omogućeni pružatelj ponudi.",
+    "disableNewModelsNote": "Novi modeli ostaju onemogućeni dok ih administrator ne omogući na kartici Modeli. Svaki novi model naveden je u revizijskom zapisu.",
+    "newModelsAutoTierRefusal": "Zamijenite bilo koju organizacijsku automatsku razinu korištenu kao rutu ili rezervnu opciju prije nego što onemogućite nove modele prema zadanim postavkama."
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

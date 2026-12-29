@@ -5328,7 +5328,11 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "enableNewModels": "Moodeloota haaraa durtiidhaan bani",
+    "enableNewModelsNote": "Miseensonni moodeloota haaraa yeroo dhiyeessaan baname tokko isaanii dhiyeessu itti fayyadamuu danda'u.",
+    "disableNewModelsNote": "Moodeloonni haaraan hanga bulchaan taba Moodeloota irratti isaan banutti cufamanii turu. Moodelaan haaraan hundi galmee sakatta'ummaa keessatti tarreeffama.",
+    "newModelsAutoTierRefusal": "Moodeloota haaraa durtiidhaan cufuu dura sadarkaa Ofumaa Dhaabbataa karaa yookaan bakka bu'aa godhame kamiyyuu jijjiiri."
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

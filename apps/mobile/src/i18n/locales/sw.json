@@ -5328,7 +5328,11 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "enableNewModels": "Washa modeli mpya kwa chaguo-msingi",
+    "enableNewModelsNote": "Wanachama wanaweza kutumia modeli mpya mara tu mtoa huduma aliyewashwa anapozitoa.",
+    "disableNewModelsNote": "Modeli mpya hubaki zimezimwa hadi msimamizi azishe kwenye kichupo cha Modeli. Kila modeli mpya huorodheshwa katika kumbukumbu za ukaguzi.",
+    "newModelsAutoTierRefusal": "Badilisha kiwango chochote cha Organization Auto kinachotumika kama njia au mbadala kabla ya kuzima modeli mpya kwa chaguo-msingi."
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

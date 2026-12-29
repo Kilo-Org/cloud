@@ -72,6 +72,7 @@ function renderRow(props: {
   accessibilityLabel?: string;
   inactiveSubtitle?: string;
   testID?: string;
+  icon?: LucideIcon;
 }) {
   act(() => {
     const element = createElement(PreferenceRow, {
@@ -426,6 +427,25 @@ describe('PreferenceRow', () => {
     expect(tiles).toHaveLength(1);
     expect(tiles[0]?.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(1);
     expect(tiles[0]?.findAll(node => Object.is(node.type, Icon))).toHaveLength(0);
+  });
+
+  it('keeps an iconless busy row aligned by placing the spinner beside its switch', () => {
+    const root = renderRow({
+      value: true,
+      busy: true,
+      disabled: true,
+      icon: undefined,
+      onValueChange: () => undefined,
+    });
+    const tiles = root.findAll(
+      node => typeof node.type === 'string' && String(node.props.className).includes('h-[30px]')
+    );
+
+    expect(tiles).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, 'ActivityIndicator'))).toHaveLength(1);
+    const toggle = root.find(node => Object.is(node.type, 'Switch'));
+    expect(toggle.props.disabled).toBe(true);
+    expect(toggle.props.accessibilityState).toMatchObject({ busy: true, checked: true });
   });
 
   it('keeps the light off switch at 3:1 against the row it sits on', () => {

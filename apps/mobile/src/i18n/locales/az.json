@@ -1645,6 +1645,28 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "repoSkippedBranches": {
+      "title": "Atlanılan əsas budaqlar",
+      "description": "Seçilmiş repozitoriyalarda müəyyən budaqlara yönələn PR-lər üçün avtomatik yoxlamaları atla.",
+      "sheetTitle": "Atlanmış budaqlar",
+      "sheetDescription": "Avtomatik yoxlamalar bu repozitoriya üçün bu budaqlara yönələn PR-ləri atlayır.",
+      "noSkippedBranches": "Atlanılan budaq yoxdur",
+      "emptyTitle": "Atlanılan əsas budaq yoxdur",
+      "emptyDescription": "Budaq adı əlavə et ki, ona yönələn avtomatik yoxlamalar atlansın.",
+      "addLabel": "Budaq adı",
+      "addPlaceholder": "məs. main",
+      "addAction": "Budaq əlavə et",
+      "removeLabel": "{{branch}} budağını sil",
+      "rowChangeHint": "Atlanılan əsas budaqları açır",
+      "saveFailed": "Atlanılan əsas budaqları yadda saxlamaq mümkün olmadı. Yenidən cəhd et.",
+      "errorBlank": "Budaq adı daxil et.",
+      "errorInvalid": "1-255 simvoldan ibarət, boşluq və nəzarət simvolları olmayan budaq adı istifadə et.",
+      "errorDuplicate": "Bu budaq bu repozitoriya üçün artıq atlanılıb.",
+      "errorBranchLimit": "Hər repozitoriya üçün ən çox 100 budaq atlaya bilərsən.",
+      "errorRepositoryLimit": "Atlanılan əsas budaqları ən çox 1.000 repozitoriya üçün istifadə edə bilərsən.",
+      "branchCount_one": "{{displayCount}} budaq atlanılıb",
+      "branchCount_other": "{{displayCount}} budaq atlanılıb"
     }
   },
   "securityAgent": {

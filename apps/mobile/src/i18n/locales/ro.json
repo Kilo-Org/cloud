@@ -1675,6 +1675,29 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "repoSkippedBranches": {
+      "title": "Ramuri de bază omise",
+      "description": "Omite revizuirile automate pentru pull request-urile care vizează ramuri specifice din depozitele selectate.",
+      "sheetTitle": "Ramuri omise",
+      "sheetDescription": "Revizuirile automate omit pull request-urile care vizează aceste ramuri pentru acest depozit.",
+      "noSkippedBranches": "Nicio ramură omisă",
+      "emptyTitle": "Nu există ramuri de bază omise",
+      "emptyDescription": "Adaugă numele unei ramuri pentru a omite revizuirile automate care o vizează.",
+      "addLabel": "Numele ramurii",
+      "addPlaceholder": "de ex. main",
+      "addAction": "Adaugă ramura",
+      "removeLabel": "Elimină {{branch}}",
+      "rowChangeHint": "Deschide ramurile de bază omise",
+      "saveFailed": "Nu s-au putut salva ramurile de bază omise. Încearcă din nou.",
+      "errorBlank": "Introdu numele unei ramuri.",
+      "errorInvalid": "Folosește un nume de ramură de 1-255 de caractere, fără spații sau caractere de control.",
+      "errorDuplicate": "Această ramură este deja omisă pentru acest depozit.",
+      "errorBranchLimit": "Poți omite până la 100 de ramuri per depozit.",
+      "errorRepositoryLimit": "Poți folosi ramuri de bază omise pentru până la 1.000 de depozite.",
+      "branchCount_one": "{{displayCount}} ramură omisă",
+      "branchCount_few": "{{displayCount}} ramuri omise",
+      "branchCount_other": "{{displayCount}} de ramuri omise"
     }
   },
   "securityAgent": {

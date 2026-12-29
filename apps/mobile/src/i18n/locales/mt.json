@@ -1735,6 +1735,31 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "repoSkippedBranches": {
+      "title": "Fergħat bażi li nqabżu",
+      "description": "Aqbeż reviżjonijiet awtomatiċi għal talbiet pull li jimmirraw fergħat speċifiċi f'repożitorji magħżula.",
+      "sheetTitle": "Fergħat maqbużin",
+      "sheetDescription": "Ir-reviżjonijiet awtomatiċi jaqbużu talbiet pull li jimmirraw dawn il-fergħat għal dan ir-repożitorju.",
+      "noSkippedBranches": "L-ebda fergħa maqbuża",
+      "emptyTitle": "L-ebda fergħa bażi maqbuża",
+      "emptyDescription": "Żid isem ta' fergħa biex taqbeż ir-reviżjonijiet awtomatiċi mmirati lejha.",
+      "addLabel": "Isem tal-fergħa",
+      "addPlaceholder": "eż. main",
+      "addAction": "Żid fergħa",
+      "removeLabel": "Neħħi {{branch}}",
+      "rowChangeHint": "Jiftaħ il-fergħat bażi li nqabżu",
+      "saveFailed": "Ma setgħux jiġu salvati l-fergħat bażi li nqabżu. Erġa' pprova.",
+      "errorBlank": "Daħħal isem ta' fergħa.",
+      "errorInvalid": "Uża isem ta' fergħa ta' 1-255 karattru mingħajr spazji jew karattri ta' kontroll.",
+      "errorDuplicate": "Din il-fergħa diġà nqabżet għal dan ir-repożitorju.",
+      "errorBranchLimit": "Tista' taqbeż sa 100 fergħa għal kull repożitorju.",
+      "errorRepositoryLimit": "Tista' tuża fergħat bażi li nqabżu għal sa 1,000 repożitorju.",
+      "branchCount_one": "{{displayCount}} fergħa li nqabżet",
+      "branchCount_two": "{{displayCount}} fergħat li nqabżu",
+      "branchCount_few": "{{displayCount}} fergħat li nqabżu",
+      "branchCount_many": "{{displayCount}} fergħat li nqabżu",
+      "branchCount_other": "{{displayCount}} fergħat li nqabżu"
     }
   },
   "securityAgent": {

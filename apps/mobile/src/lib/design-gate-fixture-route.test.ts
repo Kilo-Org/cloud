@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['list', 'sheet-empty', 'sheet-happy', 'sheet-error', 'sheet-saving'])(
+    'routes the Code Reviewer branch-exclusions fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/code-reviewer-branch-exclusions-fixture/${state}`)).toBe(
+        `/(auth)/code-reviewer-branch-exclusions-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

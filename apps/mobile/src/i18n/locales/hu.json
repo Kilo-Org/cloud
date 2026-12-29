@@ -1645,6 +1645,28 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "repoSkippedBranches": {
+      "title": "Kihagyott alapágak",
+      "description": "Automatikus ellenőrzések kihagyása a kiválasztott kódtárak adott ágaira irányuló pull requestjei esetén.",
+      "sheetTitle": "Kihagyott ágak",
+      "sheetDescription": "Az automatikus ellenőrzések ennél a kódtárnál kihagyják az ezekre az ágakra irányuló pull requesteket.",
+      "noSkippedBranches": "Nincs kihagyott ág",
+      "emptyTitle": "Nincsenek kihagyott alapágak",
+      "emptyDescription": "Adj hozzá egy ágnevet, hogy kihagyd az arra irányuló automatikus ellenőrzéseket.",
+      "addLabel": "Ág neve",
+      "addPlaceholder": "pl. main",
+      "addAction": "Ág hozzáadása",
+      "removeLabel": "{{branch}} eltávolítása",
+      "rowChangeHint": "Megnyitja a kihagyott alapágakat",
+      "saveFailed": "Nem sikerült menteni a kihagyott alapágakat. Próbáld újra.",
+      "errorBlank": "Adj meg egy ágnevet.",
+      "errorInvalid": "Használj 1–255 karakteres ágnevet szóközök és vezérlőkarakterek nélkül.",
+      "errorDuplicate": "Ez az ág már ki van hagyva ennél a kódtárnál.",
+      "errorBranchLimit": "Kódtáranként legfeljebb 100 ágat hagyhatsz ki.",
+      "errorRepositoryLimit": "Legfeljebb 1 000 kódtárnál használhatsz kihagyott alapágakat.",
+      "branchCount_one": "{{displayCount}} ág kihagyva",
+      "branchCount_other": "{{displayCount}} ág kihagyva"
     }
   },
   "securityAgent": {

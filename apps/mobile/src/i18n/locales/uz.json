@@ -1645,6 +1645,28 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "repoSkippedBranches": {
+      "title": "O‘tkazib yuborilgan asosiy tarmoqlar",
+      "description": "Tanlangan repozitoriyalarda muayyan tarmoqlarga qaratilgan PRlar uchun avtomatik ko‘rib chiqishni o‘tkazib yuboring.",
+      "sheetTitle": "O‘tkazib yuborilgan tarmoqlar",
+      "sheetDescription": "Avtomatik ko‘rib chiqish ushbu repozitoriya uchun bu tarmoqlarga qaratilgan PRlarni o‘tkazib yuboradi.",
+      "noSkippedBranches": "O‘tkazib yuborilgan tarmoqlar yo‘q",
+      "emptyTitle": "O‘tkazib yuborilgan asosiy tarmoqlar yo‘q",
+      "emptyDescription": "Unga qaratilgan avtomatik ko‘rib chiqishni o‘tkazib yuborish uchun tarmoq nomini qo‘shing.",
+      "addLabel": "Tarmoq nomi",
+      "addPlaceholder": "masalan, main",
+      "addAction": "Tarmoq qo‘shish",
+      "removeLabel": "{{branch}}ni olib tashlash",
+      "rowChangeHint": "O‘tkazib yuborilgan asosiy tarmoqlarni ochadi",
+      "saveFailed": "O‘tkazib yuborilgan asosiy tarmoqlarni saqlab bo‘lmadi. Qayta urinib ko‘ring.",
+      "errorBlank": "Tarmoq nomini kiriting.",
+      "errorInvalid": "1-255 ta belgidan iborat va bo‘sh joy yoki boshqaruv belgilarisiz tarmoq nomidan foydalaning.",
+      "errorDuplicate": "Bu tarmoq ushbu repozitoriya uchun allaqachon o‘tkazib yuborilgan.",
+      "errorBranchLimit": "Har bir repozitoriyada 100 tagacha tarmoqni o‘tkazib yuborishingiz mumkin.",
+      "errorRepositoryLimit": "O‘tkazib yuborilgan asosiy tarmoqlarni 1 000 tagacha repozitoriyada ishlatishingiz mumkin.",
+      "branchCount_one": "{{displayCount}} ta tarmoq o‘tkazib yuborilgan",
+      "branchCount_other": "{{displayCount}} ta tarmoq o‘tkazib yuborilgan"
     }
   },
   "securityAgent": {

@@ -1735,6 +1735,31 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "repoSkippedBranches": {
+      "title": "Brainsí bunáite sciptha",
+      "description": "Scipeáil athbhreithnithe uathoibríocha d'iarachtaí tarraingthe atá dírithe ar bhrainsí ar leith i stórtha roghnaithe.",
+      "sheetTitle": "Brainsí a scipeáladh",
+      "sheetDescription": "Scipeann athbhreithnithe uathoibríocha iarrachtaí tarraingthe atá dírithe ar na brainsí seo sa stór seo.",
+      "noSkippedBranches": "Níl aon bhrainsí sciptha",
+      "emptyTitle": "Níl aon bhrainsí bunáite sciptha ann",
+      "emptyDescription": "Cuir ainm brainse leis chun athbhreithnithe uathoibríocha atá dírithe air a scipeáil.",
+      "addLabel": "Ainm an bhrainse",
+      "addPlaceholder": "m.sh. main",
+      "addAction": "Cuir brainse leis",
+      "removeLabel": "Bain {{branch}}",
+      "rowChangeHint": "Osclaíonn sé brainsí bunáite sciptha",
+      "saveFailed": "Níorbh fhéidir brainsí bunáite sciptha a shábháil. Bain triail eile as.",
+      "errorBlank": "Cuir isteach ainm brainse.",
+      "errorInvalid": "Úsáid ainm brainse de 1-255 carachtar gan aon spás bán ná carachtair rialaithe.",
+      "errorDuplicate": "Tá an brainse seo sciptha cheana féin don stór seo.",
+      "errorBranchLimit": "Is féidir leat suas le 100 brainse a shcipeáil i ngach stór.",
+      "errorRepositoryLimit": "Is féidir leat brainsí bunáite sciptha a úsáid do suas le 1,000 stór.",
+      "branchCount_one": "{{displayCount}} bhrainse sciptha",
+      "branchCount_two": "{{displayCount}} bhrainse sciptha",
+      "branchCount_few": "{{displayCount}} bhrainse sciptha",
+      "branchCount_many": "{{displayCount}} mbrainsí sciptha",
+      "branchCount_other": "{{displayCount}} brainsí sciptha"
     }
   },
   "securityAgent": {

@@ -1645,6 +1645,28 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "repoSkippedBranches": {
+      "title": "Sleppt grunngreinar",
+      "description": "Sleppa sjálfvirkum yfirferðum fyrir pull-beiðnir sem beinast að tilteknum greinum í völdum geymslum.",
+      "sheetTitle": "Sleppt greinum",
+      "sheetDescription": "Sjálfvirkar yfirferðir sleppa pull-beiðnum sem beinast að þessum greinum í þessari geymslu.",
+      "noSkippedBranches": "Engum greinum sleppt",
+      "emptyTitle": "Engar grunngreinar sleppt",
+      "emptyDescription": "Bættu við heiti greinar til að sleppa sjálfvirkum yfirferðum sem beinast að henni.",
+      "addLabel": "Heiti greinar",
+      "addPlaceholder": "t.d. main",
+      "addAction": "Bæta við grein",
+      "removeLabel": "Fjarlægja {{branch}}",
+      "rowChangeHint": "Opnar umsjón með slepptum grunngreinum",
+      "saveFailed": "Ekki tókst að vista slepptar grunngreinar. Reyndu aftur.",
+      "errorBlank": "Sláðu inn heiti greinar.",
+      "errorInvalid": "Notaðu heiti greinar með 1–255 stafi, án bila eða stýristafra.",
+      "errorDuplicate": "Þessari grein er þegar sleppt í þessari geymslu.",
+      "errorBranchLimit": "Þú getur sleppt allt að 100 greinum í hverri geymslu.",
+      "errorRepositoryLimit": "Þú getur notað slepptar grunngreinar fyrir allt að 1.000 geymslur.",
+      "branchCount_one": "{{displayCount}} grein sleppt",
+      "branchCount_other": "{{displayCount}} greinum sleppt"
     }
   },
   "securityAgent": {

@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
   reposError: false,
   resync: vi.fn(() => Promise.resolve()),
   resyncing: false,
+  saveMutate: vi.fn(),
+  saveMutateAsync: vi.fn<(patch: unknown) => Promise<void>>(() => Promise.resolve()),
   readinessRefetch: vi.fn(),
   readinessFetching: false,
   readiness: null as unknown,
@@ -243,7 +245,11 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   PERSONAL_SCOPE: 'personal',
   isPersonal: (scope: string) => scope === 'personal',
   useReviewConfig: () => state.config,
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useSaveReviewConfig: () => ({
+    mutate: state.saveMutate,
+    mutateAsync: state.saveMutateAsync,
+    isPending: false,
+  }),
   useGitHubRepositories: () => ({
     isLoading: state.reposLoading,
     // A paused read is pending with nothing in flight, so the mock reports the
@@ -328,6 +334,9 @@ vi.mock('@/lib/hooks/use-reviewer-models', () => ({
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
 }));
+vi.mock('@/components/code-reviewer/repository-skipped-branches', () => ({
+  RepositorySkippedBranches: 'RepositorySkippedBranches',
+}));
 // The screen's busy states draw the shared ActivityIndicator, whose
 // reduced-motion read loads `expo-battery` and the Expo runtime with it; Node
 // has no `__DEV__` for that module.
@@ -398,6 +407,8 @@ beforeEach(() => {
   state.reposError = false;
   state.resync.mockClear();
   state.resyncing = false;
+  state.saveMutate.mockClear();
+  state.saveMutateAsync.mockClear();
   state.readinessRefetch.mockClear();
   state.readinessFetching = false;
   state.readiness = null;
@@ -919,6 +930,66 @@ describe('all repositories mode body', () => {
     expect(texts(renderer)).not.toContain(ORGANIZATION_EXPLANATION);
     expect(texts(renderer)).not.toContain(PERSONAL_EXPLANATION);
     expect(button(renderer, 'Refresh')).toBeUndefined();
+    unmount();
+  });
+});
+
+describe('repository skipped base branches wiring', () => {
+  it('passes selected repositories and stored exclusions to the section and saves only the per-repository patch', async () => {
+    const selectedId = REPOSITORIES[0]?.id ?? 0;
+    const exclusions = [
+      {
+        repositoryId: selectedId,
+        repoFullName: 'acme/acme-repo-1',
+        branches: ['main'],
+      },
+    ];
+    state.config.data = {
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: [selectedId],
+      excludedBaseBranches: ['global-skip'],
+      repositoryExcludedBaseBranches: exclusions,
+    };
+    const { renderer, unmount } = await renderWithProviders(createElement(ReposRoute));
+
+    await waitFor(
+      () =>
+        renderer.root.findAll(node => String(node.type) === 'RepositorySkippedBranches').length ===
+        1
+    );
+    const [section] = renderer.root.findAll(
+      node => String(node.type) === 'RepositorySkippedBranches'
+    );
+    if (!section) {
+      throw new Error('RepositorySkippedBranches did not render');
+    }
+    const props = section.props as {
+      repositories: { id: number | string; fullName: string }[];
+      exclusions: { repositoryId: number | string; repoFullName: string; branches: string[] }[];
+      onSave: (
+        next: { repositoryId: number | string; repoFullName: string; branches: string[] }[]
+      ) => Promise<void>;
+    };
+
+    expect(props.repositories).toEqual([{ id: selectedId, fullName: 'acme/acme-repo-1' }]);
+    expect(props.exclusions).toEqual(exclusions);
+
+    const next = [
+      {
+        repositoryId: selectedId,
+        repoFullName: 'acme/acme-repo-1',
+        branches: ['main', 'release'],
+      },
+    ];
+    await act(async () => {
+      await props.onSave(next);
+    });
+
+    expect(state.saveMutateAsync).toHaveBeenCalledWith({
+      repositoryExcludedBaseBranches: next,
+    });
+    const sent = state.saveMutateAsync.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(sent).not.toHaveProperty('excludedBaseBranches');
     unmount();
   });
 });

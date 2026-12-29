@@ -1083,6 +1083,28 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "repoSkippedBranches": {
+      "title": "Atlanan temel dallar",
+      "description": "Seçili depolarda belirli dalları hedefleyen PR'lar için otomatik incelemeleri atla.",
+      "sheetTitle": "Atlanan dallar",
+      "sheetDescription": "Otomatik incelemeler bu depoda bu dalları hedefleyen PR'ları atlar.",
+      "noSkippedBranches": "Atlanan dal yok",
+      "emptyTitle": "Atlanan temel dal yok",
+      "emptyDescription": "Bu dalı hedefleyen otomatik incelemeleri atlamak için bir dal adı ekle.",
+      "addLabel": "Dal adı",
+      "addPlaceholder": "örn. main",
+      "addAction": "Dal ekle",
+      "removeLabel": "{{branch}} dalını kaldır",
+      "rowChangeHint": "Atlanan temel dalları açar",
+      "saveFailed": "Atlanan temel dallar kaydedilemedi. Tekrar dene.",
+      "errorBlank": "Bir dal adı gir.",
+      "errorInvalid": "Boşluk veya denetim karakteri içermeyen 1-255 karakterlik bir dal adı kullan.",
+      "errorDuplicate": "Bu dal bu depo için zaten atlanıyor.",
+      "errorBranchLimit": "Depo başına en fazla 100 dal atlayabilirsin.",
+      "errorRepositoryLimit": "Atlanan temel dalları en fazla 1.000 depoda kullanabilirsin.",
+      "branchCount_one": "{{displayCount}} dal atlandı",
+      "branchCount_other": "{{displayCount}} dal atlandı"
     }
   },
   "securityAgent": {

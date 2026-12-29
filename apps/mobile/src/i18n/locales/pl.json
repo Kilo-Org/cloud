@@ -1091,6 +1091,30 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "repoSkippedBranches": {
+      "title": "Pominięte gałęzie bazowe",
+      "description": "Pomijaj automatyczne przeglądy żądań scalenia skierowanych do określonych gałęzi w wybranych repozytoriach.",
+      "sheetTitle": "Pominięte gałęzie",
+      "sheetDescription": "Automatyczne przeglądy pomijają żądania scalenia skierowane do tych gałęzi w tym repozytorium.",
+      "noSkippedBranches": "Brak pominiętych gałęzi",
+      "emptyTitle": "Brak pominiętych gałęzi bazowych",
+      "emptyDescription": "Dodaj nazwę gałęzi, aby pomijać automatyczne przeglądy skierowane do niej.",
+      "addLabel": "Nazwa gałęzi",
+      "addPlaceholder": "np. main",
+      "addAction": "Dodaj gałąź",
+      "removeLabel": "Usuń {{branch}}",
+      "rowChangeHint": "Otwiera pominięte gałęzie bazowe",
+      "saveFailed": "Nie udało się zapisać pominiętych gałęzi bazowych. Spróbuj ponownie.",
+      "errorBlank": "Wprowadź nazwę gałęzi.",
+      "errorInvalid": "Użyj nazwy gałęzi o długości 1–255 znaków, bez białych znaków i znaków sterujących.",
+      "errorDuplicate": "Ta gałąź jest już pominięta w tym repozytorium.",
+      "errorBranchLimit": "Możesz pominąć maksymalnie 100 gałęzi na repozytorium.",
+      "errorRepositoryLimit": "Możesz używać pominiętych gałęzi bazowych w maksymalnie 1000 repozytoriach.",
+      "branchCount_one": "Pominięto {{displayCount}} gałąź",
+      "branchCount_few": "Pominięto {{displayCount}} gałęzie",
+      "branchCount_many": "Pominięto {{displayCount}} gałęzi",
+      "branchCount_other": "Pominięto {{displayCount}} gałęzi"
     }
   },
   "securityAgent": {

@@ -1705,6 +1705,30 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "repoSkippedBranches": {
+      "title": "Praleistos bazinės šakos",
+      "description": "Praleisti automatinę peržiūrą PR, skirtiems konkrečioms šakoms pasirinktose saugyklose.",
+      "sheetTitle": "Praleistos šakos",
+      "sheetDescription": "Automatinės peržiūros praleidžia PR, skirtus šioms šakoms šioje saugykloje.",
+      "noSkippedBranches": "Nėra praleistų šakų",
+      "emptyTitle": "Nėra praleistų bazinių šakų",
+      "emptyDescription": "Pridėk šakos pavadinimą, kad būtų praleistos jai skirtos automatinės peržiūros.",
+      "addLabel": "Šakos pavadinimas",
+      "addPlaceholder": "pvz., main",
+      "addAction": "Pridėti šaką",
+      "removeLabel": "Pašalinti {{branch}}",
+      "rowChangeHint": "Atidaro praleistų bazinių šakų sritį",
+      "saveFailed": "Nepavyko išsaugoti praleistų bazinių šakų. Bandyk dar kartą.",
+      "errorBlank": "Įvesk šakos pavadinimą.",
+      "errorInvalid": "Naudok 1–255 simbolių šakos pavadinimą be tarpų ar valdymo simbolių.",
+      "errorDuplicate": "Ši šaka šioje saugykloje jau praleista.",
+      "errorBranchLimit": "Vienoje saugykloje galima praleisti iki 100 šakų.",
+      "errorRepositoryLimit": "Praleistas bazines šakas galima naudoti iki 1 000 saugyklų.",
+      "branchCount_one": "{{displayCount}} šaka praleista",
+      "branchCount_few": "{{displayCount}} šakos praleistos",
+      "branchCount_many": "{{displayCount}} šakų praleista",
+      "branchCount_other": "{{displayCount}} šakų praleista"
     }
   },
   "securityAgent": {

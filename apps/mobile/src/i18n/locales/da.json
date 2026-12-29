@@ -1645,6 +1645,28 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "repoSkippedBranches": {
+      "title": "Fravalgte basisgrene",
+      "description": "Spring automatiske gennemgange over for pull requests rettet mod bestemte grene i valgte kodelagre.",
+      "sheetTitle": "Udeladte grene",
+      "sheetDescription": "Automatiske gennemgange springer pull requests over, der er rettet mod disse grene i dette kodelager.",
+      "noSkippedBranches": "Ingen grene fravalgt",
+      "emptyTitle": "Ingen fravalgte basisgrene",
+      "emptyDescription": "Tilføj et grennavn for at springe automatiske gennemgange over, der er rettet mod den.",
+      "addLabel": "Grennavn",
+      "addPlaceholder": "f.eks. main",
+      "addAction": "Tilføj gren",
+      "removeLabel": "Fjern {{branch}}",
+      "rowChangeHint": "Åbner fravalgte basisgrene",
+      "saveFailed": "Kunne ikke gemme fravalgte basisgrene. Prøv igen.",
+      "errorBlank": "Indtast et grennavn.",
+      "errorInvalid": "Brug et grennavn på 1-255 tegn uden mellemrum eller kontroltegn.",
+      "errorDuplicate": "Denne gren er allerede fravalgt for dette kodelager.",
+      "errorBranchLimit": "Du kan fravælge op til 100 grene pr. kodelager.",
+      "errorRepositoryLimit": "Du kan bruge fravalgte basisgrene for op til 1.000 kodelagre.",
+      "branchCount_one": "{{displayCount}} gren fravalgt",
+      "branchCount_other": "{{displayCount}} grene fravalgt"
     }
   },
   "securityAgent": {

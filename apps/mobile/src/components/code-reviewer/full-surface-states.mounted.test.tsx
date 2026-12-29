@@ -267,7 +267,7 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   useReviewConfig: () => ({
     data: { repositorySelectionMode: 'selected', selectedRepositoryIds: [] },
   }),
-  useSaveReviewConfig: () => ({ mutate: vi.fn() }),
+  useSaveReviewConfig: () => ({ mutate: vi.fn(), mutateAsync: vi.fn() }),
   useGitHubRepositories: () => state.repositories,
   useGitLabRepositories: () => state.repositories,
   useBitbucketReadiness: () => state.bitbucket,
@@ -349,6 +349,9 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
 }));
 vi.mock('@/components/code-reviewer/repository-model-overrides', () => ({
   RepositoryModelOverrides: 'RepositoryModelOverrides',
+}));
+vi.mock('@/components/code-reviewer/repository-skipped-branches', () => ({
+  RepositorySkippedBranches: 'RepositorySkippedBranches',
 }));
 vi.mock('@/components/code-reviewer/review-memory-analyze-section', () => ({
   ReviewMemoryAnalyzeSection: 'ReviewMemoryAnalyzeSection',

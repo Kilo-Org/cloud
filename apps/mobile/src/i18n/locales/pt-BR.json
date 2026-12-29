@@ -1057,6 +1057,30 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isso inclui uma revisão manual que publica no PR. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Somente revisões automáticas resolvem threads; uma revisão manual as deixa abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "repoSkippedBranches": {
+      "title": "Branches base ignoradas",
+      "description": "Ignore revisões automáticas de pull requests direcionados a branches específicas nos repositórios selecionados.",
+      "sheetTitle": "Branches ignorados",
+      "sheetDescription": "As revisões automáticas ignoram pull requests direcionados a estas branches neste repositório.",
+      "noSkippedBranches": "Nenhuma branch ignorada",
+      "emptyTitle": "Nenhuma branch base ignorada",
+      "emptyDescription": "Adicione o nome de uma branch para ignorar revisões automáticas destinadas a ela.",
+      "addLabel": "Nome da branch",
+      "addPlaceholder": "ex.: main",
+      "addAction": "Adicionar branch",
+      "removeLabel": "Remover {{branch}}",
+      "rowChangeHint": "Abre branches base ignoradas",
+      "saveFailed": "Não foi possível salvar as branches base ignoradas. Tente novamente.",
+      "errorBlank": "Digite um nome de branch.",
+      "errorInvalid": "Use um nome de branch com 1 a 255 caracteres, sem espaços em branco nem caracteres de controle.",
+      "errorDuplicate": "Esta branch já está ignorada neste repositório.",
+      "errorBranchLimit": "Você pode ignorar até 100 branches por repositório.",
+      "errorRepositoryLimit": "Você pode usar branches base ignoradas em até 1.000 repositórios.",
+      "branchCount_one": "{{displayCount}} branch ignorada",
+      "branchCount_many": "{{displayCount}} branches ignoradas",
+      "branchCount_other": "{{displayCount}} branches ignoradas",
+      "branchCount_zero": "{{displayCount}} branches ignoradas"
     }
   },
   "securityAgent": {

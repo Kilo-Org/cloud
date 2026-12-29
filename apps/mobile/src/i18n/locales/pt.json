@@ -1705,6 +1705,30 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "repoSkippedBranches": {
+      "title": "Ramos de base ignorados",
+      "description": "Ignorar revisões automáticas de pull requests que têm como destino ramos específicos nos repositórios selecionados.",
+      "sheetTitle": "Ramos ignorados",
+      "sheetDescription": "As revisões automáticas ignoram pull requests que têm como destino estes ramos neste repositório.",
+      "noSkippedBranches": "Nenhum ramo ignorado",
+      "emptyTitle": "Nenhum ramo de base ignorado",
+      "emptyDescription": "Adiciona um nome de ramo para ignorar revisões automáticas que têm como destino esse ramo.",
+      "addLabel": "Nome do ramo",
+      "addPlaceholder": "ex.: main",
+      "addAction": "Adicionar ramo",
+      "removeLabel": "Remover {{branch}}",
+      "rowChangeHint": "Abre os ramos de base ignorados",
+      "saveFailed": "Não foi possível guardar os ramos de base ignorados. Tenta novamente.",
+      "errorBlank": "Introduz um nome de ramo.",
+      "errorInvalid": "Usa um nome de ramo com 1 a 255 caracteres, sem espaços em branco nem caracteres de controlo.",
+      "errorDuplicate": "Este ramo já está ignorado neste repositório.",
+      "errorBranchLimit": "Podes ignorar até 100 ramos por repositório.",
+      "errorRepositoryLimit": "Podes usar ramos de base ignorados em até 1 000 repositórios.",
+      "branchCount_one": "{{displayCount}} ramo ignorado",
+      "branchCount_many": "{{displayCount}} ramos ignorados",
+      "branchCount_other": "{{displayCount}} ramos ignorados",
+      "branchCount_zero": "{{displayCount}} ramos ignorados"
     }
   },
   "securityAgent": {

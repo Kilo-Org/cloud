@@ -1645,6 +1645,28 @@
       "title": "Resolver os fíos de revisión corrixidos",
       "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
       "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "repoSkippedBranches": {
+      "title": "Ramas base omitidas",
+      "description": "Omite as revisións automáticas das solicitudes de extracción dirixidas a ramas específicas en repositorios seleccionados.",
+      "sheetTitle": "Ramas omitidas",
+      "sheetDescription": "As revisións automáticas omiten as solicitudes de extracción dirixidas a estas ramas neste repositorio.",
+      "noSkippedBranches": "Non hai ramas omitidas",
+      "emptyTitle": "Non hai ramas base omitidas",
+      "emptyDescription": "Engade un nome de rama para omitir as revisións automáticas dirixidas a ela.",
+      "addLabel": "Nome da rama",
+      "addPlaceholder": "p. ex. main",
+      "addAction": "Engadir rama",
+      "removeLabel": "Eliminar {{branch}}",
+      "rowChangeHint": "Abre as ramas base omitidas",
+      "saveFailed": "Non se puideron gardar as ramas base omitidas. Téntao de novo.",
+      "errorBlank": "Introduce un nome de rama.",
+      "errorInvalid": "Usa un nome de rama de 1-255 caracteres sen espazos en branco nin caracteres de control.",
+      "errorDuplicate": "Esta rama xa está omitida neste repositorio.",
+      "errorBranchLimit": "Podes omitir ata 100 ramas por repositorio.",
+      "errorRepositoryLimit": "Podes usar ramas base omitidas en ata 1.000 repositorios.",
+      "branchCount_one": "{{displayCount}} rama omitida",
+      "branchCount_other": "{{displayCount}} ramas omitidas"
     }
   },
   "securityAgent": {

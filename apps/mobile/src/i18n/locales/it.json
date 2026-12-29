@@ -1053,6 +1053,29 @@
       "title": "Risolvi i thread di revisione corretti",
       "githubSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Questo include una revisione manuale pubblicata sulla pull request. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti.",
       "gitlabSubtitle": "Quando una revisione successiva conferma che una precedente segnalazione di Kilo è stata risolta, risolvi quel thread di revisione. Solo le revisioni automatiche risolvono i thread; una revisione manuale li lascia aperti. I thread con risposte, i thread di altri autori e le segnalazioni senza prove certe restano aperti."
+    },
+    "repoSkippedBranches": {
+      "title": "Rami di base saltati",
+      "description": "Salta le revisioni automatiche per le pull request destinate a rami specifici nei repository selezionati.",
+      "sheetTitle": "Branch esclusi",
+      "sheetDescription": "Le revisioni automatiche saltano le pull request destinate a questi rami per questo repository.",
+      "noSkippedBranches": "Nessun ramo saltato",
+      "emptyTitle": "Nessun ramo di base saltato",
+      "emptyDescription": "Aggiungi un nome di ramo per saltare le revisioni automatiche a esso destinate.",
+      "addLabel": "Nome del ramo",
+      "addPlaceholder": "ad esempio: main",
+      "addAction": "Aggiungi ramo",
+      "removeLabel": "Rimuovi {{branch}}",
+      "rowChangeHint": "Apre i rami di base saltati",
+      "saveFailed": "Impossibile salvare i rami di base saltati. Riprova.",
+      "errorBlank": "Inserisci un nome di ramo.",
+      "errorInvalid": "Usa un nome di ramo di 1-255 caratteri senza spazi né caratteri di controllo.",
+      "errorDuplicate": "Questo ramo è già saltato per questo repository.",
+      "errorBranchLimit": "Puoi saltare fino a 100 rami per repository.",
+      "errorRepositoryLimit": "Puoi usare i rami di base saltati per un massimo di 1.000 repository.",
+      "branchCount_one": "{{displayCount}} ramo saltato",
+      "branchCount_many": "{{displayCount}} rami saltati",
+      "branchCount_other": "{{displayCount}} rami saltati"
     }
   },
   "securityAgent": {

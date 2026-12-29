@@ -1087,6 +1087,29 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "repoSkippedBranches": {
+      "title": "Ramas base omitidas",
+      "description": "Omite las revisiones automáticas de los PR dirigidos a ramas específicas en los repositorios seleccionados.",
+      "sheetTitle": "Ramas omitidas",
+      "sheetDescription": "Las revisiones automáticas omiten los PR dirigidos a estas ramas en este repositorio.",
+      "noSkippedBranches": "No hay ramas omitidas",
+      "emptyTitle": "No hay ramas base omitidas",
+      "emptyDescription": "Añade un nombre de rama para omitir las revisiones automáticas dirigidas a ella.",
+      "addLabel": "Nombre de la rama",
+      "addPlaceholder": "p. ej. main",
+      "addAction": "Añadir rama",
+      "removeLabel": "Quitar {{branch}}",
+      "rowChangeHint": "Abre las ramas base omitidas",
+      "saveFailed": "No se pudieron guardar las ramas base omitidas. Inténtalo de nuevo.",
+      "errorBlank": "Introduce un nombre de rama.",
+      "errorInvalid": "Usa un nombre de rama de 1 a 255 caracteres sin espacios en blanco ni caracteres de control.",
+      "errorDuplicate": "Esta rama ya está omitida para este repositorio.",
+      "errorBranchLimit": "Puedes omitir hasta 100 ramas por repositorio.",
+      "errorRepositoryLimit": "Puedes usar ramas base omitidas para hasta 1.000 repositorios.",
+      "branchCount_one": "{{displayCount}} rama omitida",
+      "branchCount_many": "{{displayCount}} ramas omitidas",
+      "branchCount_other": "{{displayCount}} ramas omitidas"
     }
   },
   "securityAgent": {

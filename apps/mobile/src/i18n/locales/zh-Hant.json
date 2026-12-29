@@ -1079,6 +1079,27 @@
       "title": "解決已修正的審查討論串",
       "githubSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。這包括會發佈至 PR 的手動審查。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。",
       "gitlabSubtitle": "當後續審查確認先前的 Kilo 發現項目已修正時，解決該審查討論串。只有自動審查會解決討論串；手動審查會讓討論串保持開啟。含有回覆的討論串、其他作者建立的討論串，以及缺乏確定證據的發現項目，都會保持開啟狀態。"
+    },
+    "repoSkippedBranches": {
+      "title": "略過的基底分支",
+      "description": "在選取的存放庫中，略過以特定分支為目標的 PR 自動審查。",
+      "sheetTitle": "略過的分支",
+      "sheetDescription": "自動審查會略過此存放庫中以這些分支為目標的 PR。",
+      "noSkippedBranches": "未略過任何分支",
+      "emptyTitle": "沒有略過的基底分支",
+      "emptyDescription": "新增分支名稱，以略過以該分支為目標的自動審查。",
+      "addLabel": "分支名稱",
+      "addPlaceholder": "例如：main",
+      "addAction": "新增分支",
+      "removeLabel": "移除 {{branch}}",
+      "rowChangeHint": "開啟略過的基底分支",
+      "saveFailed": "無法儲存略過的基底分支。請再試一次。",
+      "errorBlank": "請輸入分支名稱。",
+      "errorInvalid": "請使用長度為 1 至 255 個字元、不含空白或控制字元的分支名稱。",
+      "errorDuplicate": "此存放庫已略過此分支。",
+      "errorBranchLimit": "每個存放庫最多可略過 100 個分支。",
+      "errorRepositoryLimit": "最多可在 1,000 個存放庫中使用略過的基底分支。",
+      "branchCount_other": "已略過 {{displayCount}} 個分支"
     }
   },
   "securityAgent": {

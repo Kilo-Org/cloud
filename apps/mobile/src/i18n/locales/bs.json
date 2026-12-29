@@ -1675,6 +1675,29 @@
       "title": "Riješi ispravljene niti pregleda",
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
+    },
+    "repoSkippedBranches": {
+      "title": "Preskočene bazne grane",
+      "description": "Preskoči automatske preglede za pull requestove koji ciljaju određene grane u odabranim repozitorijima.",
+      "sheetTitle": "Preskočene grane",
+      "sheetDescription": "Automatski pregledi preskaču pull requestove koji ciljaju ove grane u ovom repozitoriju.",
+      "noSkippedBranches": "Nema preskočenih grana",
+      "emptyTitle": "Nema preskočenih baznih grana",
+      "emptyDescription": "Dodaj naziv grane da preskočiš automatske preglede za tu granu.",
+      "addLabel": "Naziv grane",
+      "addPlaceholder": "npr. main",
+      "addAction": "Dodaj granu",
+      "removeLabel": "Ukloni {{branch}}",
+      "rowChangeHint": "Otvara preskočene bazne grane",
+      "saveFailed": "Nije moguće sačuvati preskočene bazne grane. Pokušaj ponovo.",
+      "errorBlank": "Unesi naziv grane.",
+      "errorInvalid": "Naziv grane mora imati 1-255 znakova i ne smije sadržavati razmake ni kontrolne znakove.",
+      "errorDuplicate": "Ova grana je već preskočena u ovom repozitoriju.",
+      "errorBranchLimit": "Možeš preskočiti najviše 100 grana po repozitoriju.",
+      "errorRepositoryLimit": "Možeš koristiti preskočene bazne grane za najviše 1.000 repozitorija.",
+      "branchCount_one": "{{displayCount}} grana preskočena",
+      "branchCount_few": "{{displayCount}} grane preskočene",
+      "branchCount_other": "{{displayCount}} grana preskočeno"
     }
   },
   "securityAgent": {

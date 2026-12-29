@@ -1083,6 +1083,28 @@
       "title": "Reviewthreads voor opgeloste bevindingen als opgelost markeren",
       "githubSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Dit geldt ook voor een handmatige review die op de pull request wordt gepubliceerd. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open.",
       "gitlabSubtitle": "Wanneer een latere review bevestigt dat een eerdere bevinding van Kilo is opgelost, wordt die reviewthread als opgelost gemarkeerd. Alleen automatische reviews lossen threads op; een handmatige review laat ze open. Threads met antwoorden, threads van andere auteurs en bevindingen zonder zeker bewijs blijven open."
+    },
+    "repoSkippedBranches": {
+      "title": "Overgeslagen basisbranches",
+      "description": "Sla automatische reviews over voor pull requests die zijn gericht op specifieke branches in geselecteerde repositories.",
+      "sheetTitle": "Overgeslagen branches",
+      "sheetDescription": "Automatische reviews slaan pull requests over die op deze branches zijn gericht voor deze repository.",
+      "noSkippedBranches": "Geen branches overgeslagen",
+      "emptyTitle": "Geen overgeslagen basisbranches",
+      "emptyDescription": "Voeg een branchnaam toe om automatische reviews die daarop zijn gericht over te slaan.",
+      "addLabel": "Branchnaam",
+      "addPlaceholder": "bijv. main",
+      "addAction": "Branch toevoegen",
+      "removeLabel": "{{branch}} verwijderen",
+      "rowChangeHint": "Opent overgeslagen basisbranches",
+      "saveFailed": "Kon overgeslagen basisbranches niet opslaan. Probeer het opnieuw.",
+      "errorBlank": "Voer een branchnaam in.",
+      "errorInvalid": "Gebruik een branchnaam van 1-255 tekens zonder witruimte of stuurtekens.",
+      "errorDuplicate": "Deze branch is al overgeslagen voor deze repository.",
+      "errorBranchLimit": "Je kunt maximaal 100 branches per repository overslaan.",
+      "errorRepositoryLimit": "Je kunt overgeslagen basisbranches gebruiken voor maximaal 1.000 repositories.",
+      "branchCount_one": "{{displayCount}} branch overgeslagen",
+      "branchCount_other": "{{displayCount}} branches overgeslagen"
     }
   },
   "securityAgent": {

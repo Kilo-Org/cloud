@@ -1645,6 +1645,28 @@
       "title": "Whakaotia ngā whenu arotake kua whakatikahia",
       "githubSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Kei roto i tēnei he arotake ā-ringa ka whakaputa ki te PR. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika.",
       "gitlabSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Mā ngā arotake aunoa anake ngā whenu e whakaoti; ka waiho e te arotake ā-ringa kia tuwhera. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika."
+    },
+    "repoSkippedBranches": {
+      "title": "Ngā peka turanga kua kapea",
+      "description": "Pekehia ngā arotake aunoa mō ngā tono kume e aro ana ki ētahi peka motuhake i roto i ngā pūranga kua tīpakohia.",
+      "sheetTitle": "Ngā peka kua pekehia",
+      "sheetDescription": "Ka kape ngā arotake aunoa i ngā tono kume e aro ana ki ēnei peka mō tēnei pūranga.",
+      "noSkippedBranches": "Kāore he peka i kapea",
+      "emptyTitle": "Kāore he peka turanga i kapea",
+      "emptyDescription": "Tāpirihia he ingoa peka hei kape i ngā arotake aunoa e aro ana ki taua peka.",
+      "addLabel": "Ingoa peka",
+      "addPlaceholder": "hei tauira, main",
+      "addAction": "Tāpiri peka",
+      "removeLabel": "Tangohia {{branch}}",
+      "rowChangeHint": "Ka whakatuwhera i ngā peka turanga kua kapea",
+      "saveFailed": "Kāore i taea te penapena i ngā peka turanga kua kapea. Whakamātau anō.",
+      "errorBlank": "Whakauruhia he ingoa peka.",
+      "errorInvalid": "Whakamahia he ingoa peka, 1-255 pūāhua te roa, kāore he mokowā, he pūāhua whakahaere rānei.",
+      "errorDuplicate": "Kua kapea kē tēnei peka mō tēnei pūranga.",
+      "errorBranchLimit": "Ka taea te kape kia tae atu ki te 100 peka mō ia pūranga.",
+      "errorRepositoryLimit": "Ka taea te whakamahi peka turanga kua kapea mō kia tae atu ki te 1,000 pūranga.",
+      "branchCount_one": "{{displayCount}} peka kua kapea",
+      "branchCount_other": "{{displayCount}} peka kua kapea"
     }
   },
   "securityAgent": {

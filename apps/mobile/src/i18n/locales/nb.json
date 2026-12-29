@@ -1645,6 +1645,28 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "repoSkippedBranches": {
+      "title": "Basisgrener som hoppes over",
+      "description": "Hopp over automatiske gjennomganger for pull-forespørsler som er rettet mot bestemte grener i valgte kodelagre.",
+      "sheetTitle": "Overhoppede grener",
+      "sheetDescription": "Automatiske gjennomganger hopper over pull-forespørsler som er rettet mot disse grenene for dette kodelageret.",
+      "noSkippedBranches": "Ingen grener hoppes over",
+      "emptyTitle": "Ingen basisgrener hoppes over",
+      "emptyDescription": "Legg til et grennavn for å hoppe over automatiske gjennomganger som er rettet mot den.",
+      "addLabel": "Grennavn",
+      "addPlaceholder": "f.eks. main",
+      "addAction": "Legg til gren",
+      "removeLabel": "Fjern {{branch}}",
+      "rowChangeHint": "Åpner basisgrener som hoppes over",
+      "saveFailed": "Kunne ikke lagre basisgrener som hoppes over. Prøv på nytt.",
+      "errorBlank": "Skriv inn et grennavn.",
+      "errorInvalid": "Bruk et grennavn på 1–255 tegn uten mellomrom eller kontrolltegn.",
+      "errorDuplicate": "Denne grenen hoppes allerede over for dette kodelageret.",
+      "errorBranchLimit": "Du kan hoppe over opptil 100 grener per kodelager.",
+      "errorRepositoryLimit": "Du kan bruke basisgrener som hoppes over for opptil 1 000 kodelagre.",
+      "branchCount_one": "{{displayCount}} gren hoppes over",
+      "branchCount_other": "{{displayCount}} grener hoppes over"
     }
   },
   "securityAgent": {

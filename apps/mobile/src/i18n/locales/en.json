@@ -1689,6 +1689,28 @@
       "resetLabel": "Reset model for {{repository}}",
       "changeHint": "Opens the model picker"
     },
+    "repoSkippedBranches": {
+      "title": "Skipped base branches",
+      "description": "Skip automatic reviews for pull requests targeting specific branches in selected repositories.",
+      "sheetTitle": "Skipped branches",
+      "sheetDescription": "Automatic reviews skip pull requests targeting these branches for this repository.",
+      "branchCount_one": "{{displayCount}} branch skipped",
+      "branchCount_other": "{{displayCount}} branches skipped",
+      "noSkippedBranches": "No branches skipped",
+      "emptyTitle": "No skipped base branches",
+      "emptyDescription": "Add a branch name to skip automatic reviews targeting it.",
+      "addLabel": "Branch name",
+      "addPlaceholder": "e.g. main",
+      "addAction": "Add branch",
+      "removeLabel": "Remove {{branch}}",
+      "rowChangeHint": "Opens skipped base branches",
+      "saveFailed": "Couldn't save skipped base branches. Try again.",
+      "errorBlank": "Enter a branch name.",
+      "errorInvalid": "Use a branch name of 1-255 characters with no whitespace or control characters.",
+      "errorDuplicate": "This branch is already skipped for this repository.",
+      "errorBranchLimit": "You can skip up to 100 branches per repository.",
+      "errorRepositoryLimit": "You can use skipped base branches for up to 1,000 repositories."
+    },
     "analytics": {
       "title": "Analytics",
       "trackedReviews": "Reviews tracked",

@@ -1645,6 +1645,28 @@
       "title": "Xalli dunaha dib-u-eegista ee la hagaajiyay",
       "githubSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Tan waxaa ku jira dib-u-eegis gacan ah oo lagu daabaco codsiga isku-daridda. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin.",
       "gitlabSubtitle": "Marka dib-u-eegis dambe uu xaqiijiyo in natiijo Kilo hore la hagaajiyay, xalli dunta dib-u-eegistaas. Kaliya dib-u-eegisyo otomaatig ah ayaa xalliya dunaha; dib-u-eegis gacan ah ayaa iyaga furan ka dhigta. Dunaha leh jawaabo, dunaha ka yimid qorayaal kale, iyo natiijooyin aan caddayn la hubin lahayn way sii furan yihiin."
+    },
+    "repoSkippedBranches": {
+      "title": "Laamoodka saldhigga ee la booday",
+      "description": "Ka bood dib-u-eegisyada otomaatiga ah ee codsiyada PR ee bartilmaameedsanaya laamo gaar ah oo ku jira kaydadka la doortay.",
+      "sheetTitle": "Laamaha la dhaafay",
+      "sheetDescription": "Dib-u-eegisyada otomaatiga ah waxay ka boodaan codsiyada PR ee bartilmaameedsanaya laamoodkan kaydkan.",
+      "noSkippedBranches": "Laamo la booday ma jiraan",
+      "emptyTitle": "Laamo saldhig ah oo la booday ma jiraan",
+      "emptyDescription": "Ku dar magaca laanta si aad uga booddo dib-u-eegisyada otomaatiga ah ee bartilmaameedsanaya iyada.",
+      "addLabel": "Magaca laanta",
+      "addPlaceholder": "tusaale: main",
+      "addAction": "Ku dar laanta",
+      "removeLabel": "Ka saar {{branch}}",
+      "rowChangeHint": "Waxay furtaa laamoodka saldhigga ee la booday",
+      "saveFailed": "Lama kaydin karin laamoodka saldhigga ee la booday. Isku day mar kale.",
+      "errorBlank": "Geli magaca laanta.",
+      "errorInvalid": "Isticmaal magac laan oo 1-255 xaraf ah oo aan lahayn meel bannaan ama xarfo kontorool.",
+      "errorDuplicate": "Laantan kaydkan horay ayaa looga booday.",
+      "errorBranchLimit": "Waxaad ka boodi kartaa ilaa 100 laamood kayd kasta.",
+      "errorRepositoryLimit": "Waxaad isticmaali kartaa laamoodka saldhigga ee la booday ilaa 1,000 kayd.",
+      "branchCount_one": "{{displayCount}} laan la booday",
+      "branchCount_other": "{{displayCount}} laamo la booday"
     }
   },
   "securityAgent": {

@@ -1621,6 +1621,27 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "repoSkippedBranches": {
+      "title": "Àwọn ẹ̀ka ìpìlẹ̀ tí a fòójú",
+      "description": "Fòójú àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ fún àwọn PR tí ń tọ́ka sí àwọn ẹ̀ka pàtó nínú àwọn ibi ìpamọ́ tí a yàn.",
+      "sheetTitle": "Àwọn ẹ̀ka tí a fò",
+      "sheetDescription": "Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ yóò fòójú àwọn PR tí ń tọ́ka sí àwọn ẹ̀ka wọ̀nyí fún ibi ìpamọ́ yìí.",
+      "noSkippedBranches": "Kò sí ẹ̀ka tí a fòójú",
+      "emptyTitle": "Kò sí ẹ̀ka ìpìlẹ̀ tí a fòójú",
+      "emptyDescription": "Fi orúkọ ẹ̀ka kún un láti fòójú àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ tí ń tọ́ka sí i.",
+      "addLabel": "Orúkọ ẹ̀ka",
+      "addPlaceholder": "àpẹẹrẹ: main",
+      "addAction": "Fi ẹ̀ka kún un",
+      "removeLabel": "Yọ {{branch}} kúrò",
+      "rowChangeHint": "Ṣí àwọn ẹ̀ka ìpìlẹ̀ tí a fòójú",
+      "saveFailed": "A kò lè fi àwọn ẹ̀ka ìpìlẹ̀ tí a fòójú pamọ́. Tún gbìyànjú.",
+      "errorBlank": "Tẹ orúkọ ẹ̀ka sí.",
+      "errorInvalid": "Lo orúkọ ẹ̀ka tí ó ní àwọn àmì 1-255 láìsí ààyè tàbí àwọn àmì ìṣàkóso.",
+      "errorDuplicate": "A ti fòójú ẹ̀ka yìí tẹ́lẹ̀ fún ibi ìpamọ́ yìí.",
+      "errorBranchLimit": "O lè fòójú àwọn ẹ̀ka títí dé 100 fún ibi ìpamọ́ kọ̀ọ̀kan.",
+      "errorRepositoryLimit": "O lè lo àwọn ẹ̀ka ìpìlẹ̀ tí a fòójú fún títí dé 1,000 ibi ìpamọ́.",
+      "branchCount_other": "{{displayCount}} ẹ̀ka tí a fòójú"
     }
   },
   "securityAgent": {

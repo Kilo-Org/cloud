@@ -1705,6 +1705,30 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "repoSkippedBranches": {
+      "title": "Preskočene osnovne veje",
+      "description": "Preskoči samodejne preglede za PR-je, ki ciljajo določene veje v izbranih skladiščih.",
+      "sheetTitle": "Preskočene veje",
+      "sheetDescription": "Samodejni pregledi preskočijo PR-je, ki ciljajo te veje v tem skladišču.",
+      "noSkippedBranches": "Nobena veja ni preskočena",
+      "emptyTitle": "Ni preskočenih osnovnih vej",
+      "emptyDescription": "Dodaj ime veje, da preskočiš samodejne preglede zanjo.",
+      "addLabel": "Ime veje",
+      "addPlaceholder": "npr. main",
+      "addAction": "Dodaj vejo",
+      "removeLabel": "Odstrani {{branch}}",
+      "rowChangeHint": "Odpre preskočene osnovne veje",
+      "saveFailed": "Preskočenih osnovnih vej ni bilo mogoče shraniti. Poskusi znova.",
+      "errorBlank": "Vnesi ime veje.",
+      "errorInvalid": "Uporabi ime veje z 1–255 znaki brez presledkov ali kontrolnih znakov.",
+      "errorDuplicate": "Ta veja je v tem skladišču že preskočena.",
+      "errorBranchLimit": "V vsakem skladišču lahko preskočiš do 100 vej.",
+      "errorRepositoryLimit": "Preskočene osnovne veje lahko uporabljaš za do 1.000 skladišč.",
+      "branchCount_one": "{{displayCount}} veja preskočena",
+      "branchCount_two": "{{displayCount}} veji preskočeni",
+      "branchCount_few": "{{displayCount}} veje preskočene",
+      "branchCount_other": "{{displayCount}} vej preskočenih"
     }
   },
   "securityAgent": {

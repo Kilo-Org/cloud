@@ -1645,6 +1645,28 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "repoSkippedBranches": {
+      "title": "Rassan tushe da aka tsallake",
+      "description": "Tsallake bita ta atomatik ga buƙatun ja da ke nufi takamaiman rassa a cikin ma'ajiyoyin da aka zaɓa.",
+      "sheetTitle": "Rassan da aka tsallake",
+      "sheetDescription": "Bita ta atomatik na tsallake buƙatun ja da ke nufi waɗannan rassa don wannan ma'ajiya.",
+      "noSkippedBranches": "Babu rassan da aka tsallake",
+      "emptyTitle": "Babu rassan tushe da aka tsallake",
+      "emptyDescription": "Ƙara sunan reshe domin a tsallake bita ta atomatik da ke nufi shi.",
+      "addLabel": "Sunan reshe",
+      "addPlaceholder": "misali, main",
+      "addAction": "Ƙara reshe",
+      "removeLabel": "Cire {{branch}}",
+      "rowChangeHint": "Yana buɗe rassan tushe da aka tsallake",
+      "saveFailed": "An kasa adana rassan tushe da aka tsallake. Sake gwadawa.",
+      "errorBlank": "Shigar da sunan reshe.",
+      "errorInvalid": "Yi amfani da sunan reshe mai haruffa 1-255 ba tare da sarari ko haruffan sarrafawa ba.",
+      "errorDuplicate": "An riga an tsallake wannan reshe don wannan ma'ajiya.",
+      "errorBranchLimit": "Za ka iya tsallake har zuwa rassa 100 a kowace ma'ajiya.",
+      "errorRepositoryLimit": "Za ka iya amfani da rassan tushe da aka tsallake don har zuwa ma'ajiyoyi 1,000.",
+      "branchCount_one": "{{displayCount}} reshe da aka tsallake",
+      "branchCount_other": "{{displayCount}} rassa da aka tsallake"
     }
   },
   "securityAgent": {

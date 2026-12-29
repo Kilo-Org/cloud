@@ -1675,6 +1675,29 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "repoSkippedBranches": {
+      "title": "Branques base omeses",
+      "description": "Omet les revisions automàtiques de les PR que apunten a branques específiques en els repositoris seleccionats.",
+      "sheetTitle": "Branques omeses",
+      "sheetDescription": "Les revisions automàtiques ometen les PR que apunten a aquestes branques en aquest repositori.",
+      "noSkippedBranches": "No s'ha omès cap branca",
+      "emptyTitle": "No hi ha branques base omeses",
+      "emptyDescription": "Afegeix un nom de branca per ometre les revisions automàtiques que hi apunten.",
+      "addLabel": "Nom de la branca",
+      "addPlaceholder": "p. ex., main",
+      "addAction": "Afegeix branca",
+      "removeLabel": "Elimina {{branch}}",
+      "rowChangeHint": "Obre les branques base omeses",
+      "saveFailed": "No s'han pogut desar les branques base omeses. Torna-ho a provar.",
+      "errorBlank": "Introdueix un nom de branca.",
+      "errorInvalid": "Utilitza un nom de branca d'1 a 255 caràcters sense espais en blanc ni caràcters de control.",
+      "errorDuplicate": "Aquesta branca ja està omesa per a aquest repositori.",
+      "errorBranchLimit": "Pots ometre fins a 100 branques per repositori.",
+      "errorRepositoryLimit": "Pots utilitzar branques base omeses en fins a 1.000 repositoris.",
+      "branchCount_one": "{{displayCount}} branca omesa",
+      "branchCount_many": "{{displayCount}} branques omeses",
+      "branchCount_other": "{{displayCount}} branques omeses"
     }
   },
   "securityAgent": {

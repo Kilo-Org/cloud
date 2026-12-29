@@ -1645,6 +1645,28 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "repoSkippedBranches": {
+      "title": "Amagatsha ayisisekelo akweqiwe",
+      "description": "Kweqa ukuhlolwa okuzenzakalelayo kwama-PR akhomba amagatsha athile ezinqolobaneni zekhodi ezikhethiwe.",
+      "sheetTitle": "Amagatsha eqiwe",
+      "sheetDescription": "Ukuhlolwa okuzenzakalelayo kweqa ama-PR akhomba lawa magatsha kule nqolobane yekhodi.",
+      "noSkippedBranches": "Awekho amagatsha akweqiwe",
+      "emptyTitle": "Awekho amagatsha ayisisekelo akweqiwe",
+      "emptyDescription": "Engeza igama legatsha ukuze weqe ukuhlolwa okuzenzakalelayo okukhomba lona.",
+      "addLabel": "Igama legatsha",
+      "addPlaceholder": "isb. main",
+      "addAction": "Engeza igatsha",
+      "removeLabel": "Susa {{branch}}",
+      "rowChangeHint": "Ivula amagatsha ayisisekelo akweqiwe",
+      "saveFailed": "Asikwazanga ukugcina amagatsha ayisisekelo akweqiwe. Zama futhi.",
+      "errorBlank": "Faka igama legatsha.",
+      "errorInvalid": "Sebenzisa igama legatsha elinezinhlamvu ezingu-1-255 ngaphandle kwezikhala noma izinhlamvu zokulawula.",
+      "errorDuplicate": "Leli gatsha selivele likweqiwe kule nqolobane yekhodi.",
+      "errorBranchLimit": "Ungakweqa amagatsha angafika ku-100 kunqolobane yekhodi ngayinye.",
+      "errorRepositoryLimit": "Ungasebenzisa amagatsha ayisisekelo akweqiwe ezinqolobaneni zekhodi ezingafika ku-1,000.",
+      "branchCount_one": "{{displayCount}} igatsha likweqiwe",
+      "branchCount_other": "{{displayCount}} amagatsha akweqiwe"
     }
   },
   "securityAgent": {

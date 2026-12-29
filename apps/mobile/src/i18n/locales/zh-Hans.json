@@ -1079,6 +1079,27 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "repoSkippedBranches": {
+      "title": "已跳过的基础分支",
+      "description": "对所选仓库中目标为特定分支的 PR 跳过自动审查。",
+      "sheetTitle": "已跳过的分支",
+      "sheetDescription": "自动审查会跳过此仓库中目标为这些分支的 PR。",
+      "noSkippedBranches": "未跳过任何分支",
+      "emptyTitle": "没有已跳过的基础分支",
+      "emptyDescription": "添加分支名称以跳过针对该分支的自动审查。",
+      "addLabel": "分支名称",
+      "addPlaceholder": "例如 main",
+      "addAction": "添加分支",
+      "removeLabel": "移除 {{branch}}",
+      "rowChangeHint": "打开已跳过的基础分支",
+      "saveFailed": "无法保存已跳过的基础分支。请重试。",
+      "errorBlank": "请输入分支名称。",
+      "errorInvalid": "请使用 1-255 个字符、不含空白或控制字符的分支名称。",
+      "errorDuplicate": "此仓库已跳过该分支。",
+      "errorBranchLimit": "每个仓库最多可跳过 100 个分支。",
+      "errorRepositoryLimit": "最多可为 1,000 个仓库设置跳过的基础分支。",
+      "branchCount_other": "已跳过 {{displayCount}} 个分支"
     }
   },
   "securityAgent": {

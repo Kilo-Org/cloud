@@ -1053,6 +1053,29 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "repoSkippedBranches": {
+      "title": "Branches de base ignorées",
+      "description": "Ignorer les revues automatiques pour les pull requests ciblant certaines branches dans les dépôts sélectionnés.",
+      "sheetTitle": "Branches ignorées",
+      "sheetDescription": "Les revues automatiques ignorent les pull requests ciblant ces branches dans ce dépôt.",
+      "noSkippedBranches": "Aucune branche ignorée",
+      "emptyTitle": "Aucune branche de base ignorée",
+      "emptyDescription": "Ajoutez un nom de branche pour ignorer les revues automatiques qui ciblent cette branche.",
+      "addLabel": "Nom de la branche",
+      "addPlaceholder": "ex. : main",
+      "addAction": "Ajouter la branche",
+      "removeLabel": "Supprimer {{branch}}",
+      "rowChangeHint": "Ouvre les branches de base ignorées",
+      "saveFailed": "Impossible d'enregistrer les branches de base ignorées. Réessayez.",
+      "errorBlank": "Saisissez un nom de branche.",
+      "errorInvalid": "Utilisez un nom de branche de 1 à 255 caractères sans espace ni caractère de contrôle.",
+      "errorDuplicate": "Cette branche est déjà ignorée pour ce dépôt.",
+      "errorBranchLimit": "Vous pouvez ignorer jusqu'à 100 branches par dépôt.",
+      "errorRepositoryLimit": "Vous pouvez utiliser les branches de base ignorées pour un maximum de 1 000 dépôts.",
+      "branchCount_one": "{{displayCount}} branche ignorée",
+      "branchCount_many": "{{displayCount}} branches ignorées",
+      "branchCount_other": "{{displayCount}} branches ignorées"
     }
   },
   "securityAgent": {

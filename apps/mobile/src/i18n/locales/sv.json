@@ -1645,6 +1645,28 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "repoSkippedBranches": {
+      "title": "Överhoppade basgrenar",
+      "description": "Hoppa över automatiska granskningar för pull-begäranden som riktar sig mot specifika grenar i valda kodarkiv.",
+      "sheetTitle": "Överhoppade grenar",
+      "sheetDescription": "Automatiska granskningar hoppar över pull-begäranden som riktar sig mot dessa grenar i det här kodarkivet.",
+      "noSkippedBranches": "Inga grenar hoppas över",
+      "emptyTitle": "Inga överhoppade basgrenar",
+      "emptyDescription": "Lägg till ett grennamn för att hoppa över automatiska granskningar som riktar sig mot det.",
+      "addLabel": "Grennamn",
+      "addPlaceholder": "t.ex. main",
+      "addAction": "Lägg till gren",
+      "removeLabel": "Ta bort {{branch}}",
+      "rowChangeHint": "Öppnar överhoppade basgrenar",
+      "saveFailed": "Det gick inte att spara överhoppade basgrenar. Försök igen.",
+      "errorBlank": "Ange ett grennamn.",
+      "errorInvalid": "Använd ett grennamn på 1–255 tecken utan blanksteg eller styrtecken.",
+      "errorDuplicate": "Den här grenen hoppas redan över för det här kodarkivet.",
+      "errorBranchLimit": "Du kan hoppa över upp till 100 grenar per kodarkiv.",
+      "errorRepositoryLimit": "Du kan använda överhoppade basgrenar för upp till 1 000 kodarkiv.",
+      "branchCount_one": "{{displayCount}} gren hoppas över",
+      "branchCount_other": "{{displayCount}} grenar hoppas över"
     }
   },
   "securityAgent": {

@@ -1619,6 +1619,27 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "repoSkippedBranches": {
+      "title": "Cabang asas yang dilangkau",
+      "description": "Langkau semakan automatik untuk PR yang menyasarkan cabang tertentu dalam repositori terpilih.",
+      "sheetTitle": "Cabang dilangkau",
+      "sheetDescription": "Semakan automatik melangkau PR yang menyasarkan cabang ini untuk repositori ini.",
+      "noSkippedBranches": "Tiada cabang dilangkau",
+      "emptyTitle": "Tiada cabang asas dilangkau",
+      "emptyDescription": "Tambah nama cabang untuk melangkau semakan automatik yang menyasarkannya.",
+      "addLabel": "Nama cabang",
+      "addPlaceholder": "cth. main",
+      "addAction": "Tambah cabang",
+      "removeLabel": "Buang {{branch}}",
+      "rowChangeHint": "Membuka cabang asas yang dilangkau",
+      "saveFailed": "Tidak dapat menyimpan cabang asas yang dilangkau. Cuba lagi.",
+      "errorBlank": "Masukkan nama cabang.",
+      "errorInvalid": "Gunakan nama cabang 1-255 aksara tanpa ruang putih atau aksara kawalan.",
+      "errorDuplicate": "Cabang ini sudah dilangkau untuk repositori ini.",
+      "errorBranchLimit": "Anda boleh melangkau sehingga 100 cabang setiap repositori.",
+      "errorRepositoryLimit": "Anda boleh menggunakan cabang asas yang dilangkau untuk sehingga 1,000 repositori.",
+      "branchCount_other": "{{displayCount}} cabang dilangkau"
     }
   },
   "securityAgent": {

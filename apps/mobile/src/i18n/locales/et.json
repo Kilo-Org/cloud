@@ -1645,6 +1645,28 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "repoSkippedBranches": {
+      "title": "Vahele jäetud baasharud",
+      "description": "Jätab valitud hoidlates kindlatele harudele suunatud PR-ide automaatsed ülevaatused vahele.",
+      "sheetTitle": "Vahele jäetud harud",
+      "sheetDescription": "Automaatsed ülevaatused jätavad selles hoidlas vahele PR-id, mille siht on need harud.",
+      "noSkippedBranches": "Ühtegi haru ei jäeta vahele",
+      "emptyTitle": "Vahele jäetud baasharusid pole",
+      "emptyDescription": "Lisa haru nimi, et jätta sellele suunatud automaatsed ülevaatused vahele.",
+      "addLabel": "Haru nimi",
+      "addPlaceholder": "nt main",
+      "addAction": "Lisa haru",
+      "removeLabel": "Eemalda {{branch}}",
+      "rowChangeHint": "Avab vahele jäetud baasharud",
+      "saveFailed": "Vahele jäetud baasharusid ei õnnestunud salvestada. Proovi uuesti.",
+      "errorBlank": "Sisesta haru nimi.",
+      "errorInvalid": "Kasuta 1–255 tähemärgiga haru nime, milles pole tühikuid ega juhtimismärke.",
+      "errorDuplicate": "See haru on selles hoidlas juba vahele jäetud.",
+      "errorBranchLimit": "Saad hoidla kohta vahele jätta kuni 100 haru.",
+      "errorRepositoryLimit": "Saad vahele jäetud baasharusid kasutada kuni 1000 hoidlas.",
+      "branchCount_one": "{{displayCount}} haru vahele jäetud",
+      "branchCount_other": "{{displayCount}} haru vahele jäetud"
     }
   },
   "securityAgent": {

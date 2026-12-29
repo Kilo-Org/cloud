@@ -1079,6 +1079,27 @@
       "title": "수정된 리뷰 스레드 해결",
       "githubSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 여기에는 PR에 게시되는 수동 리뷰도 포함됩니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다.",
       "gitlabSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 자동 리뷰만 스레드를 해결하며, 수동 리뷰는 스레드를 열린 상태로 둡니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다."
+    },
+    "repoSkippedBranches": {
+      "title": "건너뛴 기준 브랜치",
+      "description": "선택한 저장소에서 특정 브랜치를 대상으로 하는 풀 리퀘스트의 자동 리뷰를 건너뜁니다.",
+      "sheetTitle": "건너뛴 브랜치",
+      "sheetDescription": "자동 리뷰는 이 저장소에서 다음 브랜치를 대상으로 하는 풀 리퀘스트를 건너뜁니다.",
+      "noSkippedBranches": "건너뛴 브랜치 없음",
+      "emptyTitle": "건너뛴 기준 브랜치 없음",
+      "emptyDescription": "해당 브랜치를 대상으로 하는 자동 리뷰를 건너뛰려면 브랜치 이름을 추가하세요.",
+      "addLabel": "브랜치 이름",
+      "addPlaceholder": "예: main",
+      "addAction": "브랜치 추가",
+      "removeLabel": "{{branch}} 제거",
+      "rowChangeHint": "건너뛴 기준 브랜치 열기",
+      "saveFailed": "건너뛴 기준 브랜치를 저장하지 못했습니다. 다시 시도하세요.",
+      "errorBlank": "브랜치 이름을 입력하세요.",
+      "errorInvalid": "공백이나 제어 문자 없이 1-255자의 브랜치 이름을 사용하세요.",
+      "errorDuplicate": "이 저장소에서 이미 건너뛴 브랜치입니다.",
+      "errorBranchLimit": "저장소당 최대 100개의 브랜치를 건너뛸 수 있습니다.",
+      "errorRepositoryLimit": "최대 1,000개의 저장소에서 건너뛴 기준 브랜치를 사용할 수 있습니다.",
+      "branchCount_other": "{{displayCount}}개 브랜치 건너뜀"
     }
   },
   "securityAgent": {

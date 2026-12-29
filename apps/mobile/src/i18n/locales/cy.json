@@ -1765,6 +1765,32 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "repoSkippedBranches": {
+      "title": "Canghennau sylfaen wedi'u hepgor",
+      "description": "Hepgor adolygiadau awtomatig ar gyfer ceisiadau tynnu sy'n targedu canghennau penodol mewn ystorfeydd a ddewiswyd.",
+      "sheetTitle": "Canghennau wedi'u hepgor",
+      "sheetDescription": "Mae adolygiadau awtomatig yn hepgor ceisiadau tynnu sy'n targedu'r canghennau hyn ar gyfer yr ystorfa hon.",
+      "noSkippedBranches": "Dim canghennau wedi'u hepgor",
+      "emptyTitle": "Dim canghennau sylfaen wedi'u hepgor",
+      "emptyDescription": "Ychwanegwch enw cangen i hepgor adolygiadau awtomatig sy'n targedu'r gangen honno.",
+      "addLabel": "Enw cangen",
+      "addPlaceholder": "e.e. main",
+      "addAction": "Ychwanegu cangen",
+      "removeLabel": "Tynnu {{branch}}",
+      "rowChangeHint": "Yn agor canghennau sylfaen wedi'u hepgor",
+      "saveFailed": "Ni ellid cadw canghennau sylfaen wedi'u hepgor. Rhowch gynnig arall arni.",
+      "errorBlank": "Rhowch enw cangen.",
+      "errorInvalid": "Defnyddiwch enw cangen o 1-255 o nodau heb fylchau gwyn na nodau rheoli.",
+      "errorDuplicate": "Mae'r gangen hon eisoes wedi'i hepgor ar gyfer yr ystorfa hon.",
+      "errorBranchLimit": "Gallwch hepgor hyd at 100 o ganghennau fesul ystorfa.",
+      "errorRepositoryLimit": "Gallwch ddefnyddio canghennau sylfaen wedi'u hepgor ar gyfer hyd at 1,000 o ystorfeydd.",
+      "branchCount_zero": "{{displayCount}} cangen wedi'u hepgor",
+      "branchCount_one": "{{displayCount}} cangen wedi'i hepgor",
+      "branchCount_two": "{{displayCount}} gangen wedi'u hepgor",
+      "branchCount_few": "{{displayCount}} cangen wedi'u hepgor",
+      "branchCount_many": "{{displayCount}} cangen wedi'u hepgor",
+      "branchCount_other": "{{displayCount}} cangen wedi'u hepgor"
     }
   },
   "securityAgent": {

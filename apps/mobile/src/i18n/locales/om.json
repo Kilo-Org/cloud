@@ -1645,6 +1645,28 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "repoSkippedBranches": {
+      "title": "Dameewwan bu'uuraa darbaman",
+      "description": "Kuusaawwan koodii filataman keessatti, gaaffiiwwan PR dameewwan addaa kan karoorfatan irratti sakatta'a ofumaa darbi.",
+      "sheetTitle": "Dameewwan dhiifaman",
+      "sheetDescription": "Sakatta'aan ofumaa kuusaa koodii kanaaf gaaffiiwwan PR dameewwan kana kan karoorfatan darba.",
+      "noSkippedBranches": "Damee darbame hin jiru",
+      "emptyTitle": "Dameewwan bu'uuraa darbaman hin jiran",
+      "emptyDescription": "Maqaa damee dabaliitii sakatta'a ofumaa kan isa karoorfatu darbi.",
+      "addLabel": "Maqaa damee",
+      "addPlaceholder": "fkn. main",
+      "addAction": "Damee dabali",
+      "removeLabel": "{{branch}} haqi",
+      "rowChangeHint": "Dameewwan bu'uuraa darbaman bana",
+      "saveFailed": "Dameewwan bu'uuraa darbaman kuusuu hin danda'amne. Irra deebi'ii yaali.",
+      "errorBlank": "Maqaa damee galchi.",
+      "errorInvalid": "Maqaa damee qubee 1-255 qabu, kan bakka duwwaa ykn qubee to'annoo hin qabne fayyadami.",
+      "errorDuplicate": "Dameen kun kuusaa koodii kanaaf duraan darbameera.",
+      "errorBranchLimit": "Kuusaa koodii tokkoof dameewwan hanga 100 darbuu dandeessa.",
+      "errorRepositoryLimit": "Kuusaawwan koodii hanga 1,000'f dameewwan bu'uuraa darbaman fayyadamuu dandeessa.",
+      "branchCount_one": "{{displayCount}} damee darbame",
+      "branchCount_other": "{{displayCount}} dameewwan darbaman"
     }
   },
   "securityAgent": {

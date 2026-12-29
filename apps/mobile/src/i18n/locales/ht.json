@@ -1645,6 +1645,28 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "repoSkippedBranches": {
+      "title": "Branch baz yo ki sote",
+      "description": "Sote revizyon otomatik pou PR ki vize branch espesifik nan depo ou chwazi yo.",
+      "sheetTitle": "Branch ki sote yo",
+      "sheetDescription": "Revizyon otomatik yo sote PR ki vize branch sa yo pou depo sa a.",
+      "noSkippedBranches": "Pa gen branch ki sote",
+      "emptyTitle": "Pa gen branch baz ki sote",
+      "emptyDescription": "Ajoute yon non branch pou sote revizyon otomatik ki vize li.",
+      "addLabel": "Non branch",
+      "addPlaceholder": "pa egzanp: main",
+      "addAction": "Ajoute branch",
+      "removeLabel": "Retire {{branch}}",
+      "rowChangeHint": "Louvri branch baz ki sote yo",
+      "saveFailed": "Nou pa t ka anrejistre branch baz ki sote yo. Eseye ankò.",
+      "errorBlank": "Antre yon non branch.",
+      "errorInvalid": "Sèvi ak yon non branch 1-255 karaktè san espas vid oswa karaktè kontwòl.",
+      "errorDuplicate": "Branch sa a deja sote pou depo sa a.",
+      "errorBranchLimit": "Ou ka sote jiska 100 branch pou chak depo.",
+      "errorRepositoryLimit": "Ou ka sèvi ak branch baz ki sote yo pou jiska 1,000 depo.",
+      "branchCount_one": "{{displayCount}} branch sote",
+      "branchCount_other": "{{displayCount}} branch sote"
     }
   },
   "securityAgent": {

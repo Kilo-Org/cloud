@@ -1083,6 +1083,28 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "repoSkippedBranches": {
+      "title": "Übersprungene Basisbranches",
+      "description": "Automatische Reviews für Pull Requests überspringen, die in ausgewählten Repositorys auf bestimmte Branches abzielen.",
+      "sheetTitle": "Übersprungene Branches",
+      "sheetDescription": "Automatische Reviews überspringen Pull Requests, die für dieses Repository auf diese Branches abzielen.",
+      "noSkippedBranches": "Keine Branches übersprungen",
+      "emptyTitle": "Keine übersprungenen Basisbranches",
+      "emptyDescription": "Füge einen Branchnamen hinzu, um automatische Reviews zu überspringen, die auf diesen Branch abzielen.",
+      "addLabel": "Branchname",
+      "addPlaceholder": "z. B. main",
+      "addAction": "Branch hinzufügen",
+      "removeLabel": "{{branch}} entfernen",
+      "rowChangeHint": "Öffnet übersprungene Basisbranches",
+      "saveFailed": "Übersprungene Basisbranches konnten nicht gespeichert werden. Versuche es erneut.",
+      "errorBlank": "Gib einen Branchnamen ein.",
+      "errorInvalid": "Verwende einen Branchnamen mit 1–255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
+      "errorDuplicate": "Dieser Branch wird für dieses Repository bereits übersprungen.",
+      "errorBranchLimit": "Du kannst bis zu 100 Branches pro Repository überspringen.",
+      "errorRepositoryLimit": "Du kannst übersprungene Basisbranches für bis zu 1.000 Repositorys verwenden.",
+      "branchCount_one": "{{displayCount}} Branch übersprungen",
+      "branchCount_other": "{{displayCount}} Branches übersprungen"
     }
   },
   "securityAgent": {

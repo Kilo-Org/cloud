@@ -1645,6 +1645,28 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "repoSkippedBranches": {
+      "title": "Oorgeslane basis-takke",
+      "description": "Slaan outomatiese hersienings oor vir PR's wat op spesifieke takke in geselekteerde bewaarplekke gerig is.",
+      "sheetTitle": "Oorgeslane takke",
+      "sheetDescription": "Outomatiese hersienings slaan PR's oor wat op hierdie takke in hierdie bewaarplek gerig is.",
+      "noSkippedBranches": "Geen takke oorgeslaan nie",
+      "emptyTitle": "Geen oorgeslane basis-takke nie",
+      "emptyDescription": "Voeg 'n taknaam by om outomatiese hersienings wat op daardie tak gerig is, oor te slaan.",
+      "addLabel": "Taknaam",
+      "addPlaceholder": "bv. main",
+      "addAction": "Voeg tak by",
+      "removeLabel": "Verwyder {{branch}}",
+      "rowChangeHint": "Maak oorgeslane basis-takke oop",
+      "saveFailed": "Kon nie oorgeslane basis-takke stoor nie. Probeer weer.",
+      "errorBlank": "Voer 'n taknaam in.",
+      "errorInvalid": "Gebruik 'n taknaam van 1-255 karakters sonder spasies of kontrolekarakters.",
+      "errorDuplicate": "Hierdie tak word reeds vir hierdie bewaarplek oorgeslaan.",
+      "errorBranchLimit": "Jy kan tot 100 takke per bewaarplek oorslaan.",
+      "errorRepositoryLimit": "Jy kan oorgeslane basis-takke vir tot 1 000 bewaarplekke gebruik.",
+      "branchCount_one": "{{displayCount}} tak oorgeslaan",
+      "branchCount_other": "{{displayCount}} takke oorgeslaan"
     }
   },
   "securityAgent": {

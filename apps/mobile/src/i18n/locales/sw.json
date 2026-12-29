@@ -1645,6 +1645,28 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "repoSkippedBranches": {
+      "title": "Matawi ya msingi yaliyorukwa",
+      "description": "Ruka ukaguzi wa kiotomatiki kwa PR zinazolenga matawi mahususi katika hazina zilizochaguliwa.",
+      "sheetTitle": "Matawi yaliyorukwa",
+      "sheetDescription": "Ukaguzi wa kiotomatiki huruka PR zinazolenga matawi haya kwa hazina hii.",
+      "noSkippedBranches": "Hakuna matawi yaliyorukwa",
+      "emptyTitle": "Hakuna matawi ya msingi yaliyorukwa",
+      "emptyDescription": "Ongeza jina la tawi ili kuruka ukaguzi wa kiotomatiki unaolenga tawi hilo.",
+      "addLabel": "Jina la tawi",
+      "addPlaceholder": "mf. main",
+      "addAction": "Ongeza tawi",
+      "removeLabel": "Ondoa {{branch}}",
+      "rowChangeHint": "Hufungua matawi ya msingi yaliyorukwa",
+      "saveFailed": "Imeshindikana kuhifadhi matawi ya msingi yaliyorukwa. Jaribu tena.",
+      "errorBlank": "Weka jina la tawi.",
+      "errorInvalid": "Tumia jina la tawi lenye herufi 1-255 bila nafasi wala herufi za udhibiti.",
+      "errorDuplicate": "Tawi hili tayari limerukwa kwa hazina hii.",
+      "errorBranchLimit": "Unaweza kuruka hadi matawi 100 kwa kila hazina.",
+      "errorRepositoryLimit": "Unaweza kutumia matawi ya msingi yaliyorukwa kwa hadi hazina 1,000.",
+      "branchCount_one": "Tawi {{displayCount}} limerukwa",
+      "branchCount_other": "Matawi {{displayCount}} yamerukwa"
     }
   },
   "securityAgent": {

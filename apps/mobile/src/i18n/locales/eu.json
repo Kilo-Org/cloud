@@ -1645,6 +1645,28 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "repoSkippedBranches": {
+      "title": "Oinarrizko adar saltatuak",
+      "description": "Saltatu berrikuspen automatikoak biltegi hautatuetan adar zehatzetara zuzendutako PRetan.",
+      "sheetTitle": "Saltatutako adarrak",
+      "sheetDescription": "Berrikuspen automatikoek biltegi honetan adar hauetara zuzendutako PRak saltatzen dituzte.",
+      "noSkippedBranches": "Ez dago adar saltaturik",
+      "emptyTitle": "Ez dago oinarrizko adar saltaturik",
+      "emptyDescription": "Gehitu adar-izen bat, hara zuzendutako berrikuspen automatikoak saltatzeko.",
+      "addLabel": "Adar-izena",
+      "addPlaceholder": "adib.: main",
+      "addAction": "Gehitu adarra",
+      "removeLabel": "Kendu {{branch}}",
+      "rowChangeHint": "Oinarrizko adar saltatuak irekitzen ditu",
+      "saveFailed": "Ezin izan dira oinarrizko adar saltatuak gorde. Saiatu berriro.",
+      "errorBlank": "Sartu adar-izen bat.",
+      "errorInvalid": "Erabili 1-255 karaktere bitarteko adar-izena, zuriunerik eta kontrol-karaktererik gabe.",
+      "errorDuplicate": "Adar hau jada saltatuta dago biltegi honetarako.",
+      "errorBranchLimit": "Gehienez 100 adar saltatu ditzakezu biltegi bakoitzeko.",
+      "errorRepositoryLimit": "Gehienez 1.000 biltegitan erabil ditzakezu oinarrizko adar saltatuak.",
+      "branchCount_one": "{{displayCount}} adar saltatuta",
+      "branchCount_other": "{{displayCount}} adar saltatuta"
     }
   },
   "securityAgent": {

@@ -1,4 +1,8 @@
-import { type RepositoryModelOverrideInput } from '@kilocode/app-shared/code-review';
+/* eslint-disable max-lines -- the repository settings route composes selection, overrides and skipped branches */
+import {
+  type RepositoryExcludedBaseBranchesInput,
+  type RepositoryModelOverrideInput,
+} from '@kilocode/app-shared/code-review';
 import { type Href } from 'expo-router';
 import { FolderGit2, ShieldCheck } from '@/components/ui/icons';
 import { type ReactNode, useMemo } from 'react';
@@ -14,6 +18,7 @@ import {
   type RepositoryRow,
   RepositoryRowsList,
 } from '@/components/code-reviewer/repository-rows-list';
+import { RepositorySkippedBranches } from '@/components/code-reviewer/repository-skipped-branches';
 import { RepositorySyncFooter } from '@/components/code-reviewer/repository-sync-footer';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
@@ -50,6 +55,7 @@ const EMPTY_REPOSITORY_ROWS: RepositoryRow[] = [];
 const EMPTY_SELECTED_IDS: readonly (number | string)[] = [];
 const EMPTY_OVERRIDABLE_REPOSITORIES: readonly OverridableRepository[] = [];
 const EMPTY_MODEL_OVERRIDES: RepositoryModelOverrideInput[] = [];
+const EMPTY_REPOSITORY_EXCLUDED_BASE_BRANCHES: RepositoryExcludedBaseBranchesInput[] = [];
 
 export default function ReposRoute() {
   const params = useReviewerRouteParams();
@@ -306,6 +312,15 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
     () => repositoryModelOverrideHandlers(repositoryModelOverrides, save.mutate),
     [repositoryModelOverrides, save.mutate]
   );
+  const repositoryExcludedBaseBranches =
+    data?.repositoryExcludedBaseBranches ?? EMPTY_REPOSITORY_EXCLUDED_BASE_BRANCHES;
+  const handleSaveRepositoryExcludedBranches = useMemo(
+    () =>
+      async (nextExclusions: RepositoryExcludedBaseBranchesInput[]): Promise<void> => {
+        await save.mutateAsync({ repositoryExcludedBaseBranches: nextExclusions });
+      },
+    [save]
+  );
 
   const listFooter = (
     <>
@@ -331,6 +346,14 @@ function ReposScreen({ scope, platform }: Readonly<{ scope: string; platform: Re
           disabled={save.isPending}
           onSet={handleSetRepositoryOverride}
           onRemove={handleRemoveRepositoryOverride}
+        />
+      )}
+      {overridableRepositories.length > 0 && (
+        <RepositorySkippedBranches
+          repositories={overridableRepositories}
+          exclusions={repositoryExcludedBaseBranches}
+          disabled={save.isPending}
+          onSave={handleSaveRepositoryExcludedBranches}
         />
       )}
       <View style={{ height: TAB_SCREEN_TRAILING_GAP }} pointerEvents="none" />

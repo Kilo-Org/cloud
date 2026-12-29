@@ -1083,6 +1083,28 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "repoSkippedBranches": {
+      "title": "Nhánh cơ sở được bỏ qua",
+      "description": "Bỏ qua rà soát tự động cho các PR nhắm tới những nhánh cụ thể trong các kho lưu trữ đã chọn.",
+      "sheetTitle": "Nhánh được bỏ qua",
+      "sheetDescription": "Rà soát tự động sẽ bỏ qua các PR nhắm tới những nhánh này trong kho lưu trữ này.",
+      "noSkippedBranches": "Không có nhánh nào được bỏ qua",
+      "emptyTitle": "Không có nhánh cơ sở nào được bỏ qua",
+      "emptyDescription": "Thêm tên nhánh để bỏ qua rà soát tự động nhắm tới nhánh đó.",
+      "addLabel": "Tên nhánh",
+      "addPlaceholder": "ví dụ: main",
+      "addAction": "Thêm nhánh",
+      "removeLabel": "Xóa {{branch}}",
+      "rowChangeHint": "Mở nhánh cơ sở được bỏ qua",
+      "saveFailed": "Không thể lưu nhánh cơ sở được bỏ qua. Hãy thử lại.",
+      "errorBlank": "Hãy nhập tên nhánh.",
+      "errorInvalid": "Dùng tên nhánh dài 1-255 ký tự, không có khoảng trắng hoặc ký tự điều khiển.",
+      "errorDuplicate": "Nhánh này đã được bỏ qua cho kho lưu trữ này.",
+      "errorBranchLimit": "Bạn có thể bỏ qua tối đa 100 nhánh cho mỗi kho lưu trữ.",
+      "errorRepositoryLimit": "Bạn có thể dùng nhánh cơ sở được bỏ qua cho tối đa 1.000 kho lưu trữ.",
+      "branchCount_other": "Đã bỏ qua {{displayCount}} nhánh",
+      "branchCount_one": "Đã bỏ qua {{displayCount}} nhánh"
     }
   },
   "securityAgent": {

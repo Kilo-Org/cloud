@@ -1705,6 +1705,30 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "repoSkippedBranches": {
+      "title": "Preskočené základné vetvy",
+      "description": "Preskočiť automatické kontroly pull requestov cielených na konkrétne vetvy vo vybraných repozitároch.",
+      "sheetTitle": "Preskočené vetvy",
+      "sheetDescription": "Automatické kontroly preskočia pull requesty cielené na tieto vetvy v tomto repozitári.",
+      "noSkippedBranches": "Žiadne vetvy nie sú preskočené",
+      "emptyTitle": "Žiadne preskočené základné vetvy",
+      "emptyDescription": "Pridajte názov vetvy, aby sa preskočili automatické kontroly cielené na ňu.",
+      "addLabel": "Názov vetvy",
+      "addPlaceholder": "napr. main",
+      "addAction": "Pridať vetvu",
+      "removeLabel": "Odstrániť {{branch}}",
+      "rowChangeHint": "Otvára preskočené základné vetvy",
+      "saveFailed": "Nepodarilo sa uložiť preskočené základné vetvy. Skúste to znova.",
+      "errorBlank": "Zadajte názov vetvy.",
+      "errorInvalid": "Použite názov vetvy s dĺžkou 1 – 255 znakov bez medzier alebo riadiacich znakov.",
+      "errorDuplicate": "Táto vetva je už v tomto repozitári preskočená.",
+      "errorBranchLimit": "V jednom repozitári môžete preskočiť až 100 vetiev.",
+      "errorRepositoryLimit": "Preskočené základné vetvy môžete použiť až pre 1 000 repozitárov.",
+      "branchCount_one": "{{displayCount}} vetva preskočená",
+      "branchCount_few": "{{displayCount}} vetvy preskočené",
+      "branchCount_many": "{{displayCount}} vetiev preskočených",
+      "branchCount_other": "{{displayCount}} vetiev preskočených"
     }
   },
   "securityAgent": {

@@ -1645,6 +1645,28 @@
       "title": "Ratkaise korjatut katselmointisäikeet",
       "githubSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Tämä koskee myös manuaalista katselmointia, joka julkaistaan PR:ään. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi.",
       "gitlabSubtitle": "Kun myöhempi katselmointi vahvistaa, että aiempi Kilon havainto on korjattu, ratkaise kyseinen katselmointisäie. Vain automaattiset katselmoinnit ratkaisevat säikeitä; manuaalinen katselmointi jättää ne avoimiksi. Säikeet, joihin on vastattu, muiden tekijöiden säikeet ja havainnot ilman varmaa näyttöä jäävät avoimiksi."
+    },
+    "repoSkippedBranches": {
+      "title": "Ohitetut perushaarat",
+      "description": "Ohita automaattiset katselmoinnit pull-pyynnöistä, jotka kohdistuvat tiettyihin haaroihin valituissa koodivarastoissa.",
+      "sheetTitle": "Ohitetut haarat",
+      "sheetDescription": "Automaattiset katselmoinnit ohittavat pull-pyynnöt, jotka kohdistuvat näihin haaroihin tässä koodivarastossa.",
+      "noSkippedBranches": "Ei ohitettuja haaroja",
+      "emptyTitle": "Ei ohitettuja perushaaroja",
+      "emptyDescription": "Lisää haaran nimi ohittaaksesi automaattiset katselmoinnit, jotka kohdistuvat siihen.",
+      "addLabel": "Haaran nimi",
+      "addPlaceholder": "esim. main",
+      "addAction": "Lisää haara",
+      "removeLabel": "Poista {{branch}}",
+      "rowChangeHint": "Avaa ohitetut perushaarat",
+      "saveFailed": "Ohitettujen perushaarojen tallentaminen epäonnistui. Yritä uudelleen.",
+      "errorBlank": "Anna haaran nimi.",
+      "errorInvalid": "Käytä haaran nimeä, jossa on 1–255 merkkiä eikä välilyöntejä tai ohjausmerkkejä.",
+      "errorDuplicate": "Tämä haara on jo ohitettu tässä koodivarastossa.",
+      "errorBranchLimit": "Voit ohittaa enintään 100 haaraa koodivarastoa kohden.",
+      "errorRepositoryLimit": "Voit käyttää ohitettuja perushaaroja enintään 1 000 koodivarastossa.",
+      "branchCount_one": "{{displayCount}} haara ohitettu",
+      "branchCount_other": "{{displayCount}} haaraa ohitettu"
     }
   },
   "securityAgent": {

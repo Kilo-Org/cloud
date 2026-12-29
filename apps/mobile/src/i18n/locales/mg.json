@@ -1645,6 +1645,28 @@
       "title": "Vahao ny kofehy fanamarinana efa voamboatra",
       "githubSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ao anatin'izany ny fanamarinana atao an-tanana izay mamoaka amin'ny fangatahana fisintonana. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra.",
       "gitlabSubtitle": "Raha misy fanamarinana taty aoriana manamarina fa voamboatra ny fahitana Kilo teo aloha, dia vahao io kofehy fanamarinana io. Ny fanamarinana mandeha ho azy ihany no mamaha kofehy; ny fanamarinana atao an-tanana dia mamela azy ireo ho misokatra. Ny kofehy misy valiny, ny kofehy avy amin'ny mpanoratra hafa, ary ny fahitana tsy misy porofo azo antoka dia mijanona ho misokatra."
+    },
+    "repoSkippedBranches": {
+      "title": "Sampana fototra tsy hohamarinina",
+      "description": "Aza manao fanamarinana ho azy ho an'ny PR mikendry sampana manokana ao amin'ny tahirin-kaody voafantina.",
+      "sheetTitle": "Sampana tsy nojerena",
+      "sheetDescription": "Tsy hohamarinina ho azy ny PR mikendry ireto sampana ireto amin'ity tahirin-kaody ity.",
+      "noSkippedBranches": "Tsy misy sampana tsy hohamarinina",
+      "emptyTitle": "Tsy misy sampana fototra tsy hohamarinina",
+      "emptyDescription": "Ampio anarana sampana mba tsy hanaovana fanamarinana ho azy ny PR mikendry azy.",
+      "addLabel": "Anaran'ny sampana",
+      "addPlaceholder": "ohatra: main",
+      "addAction": "Ampio ny sampana",
+      "removeLabel": "Esory {{branch}}",
+      "rowChangeHint": "Manokatra ny sampana fototra tsy hohamarinina",
+      "saveFailed": "Tsy afaka nitahiry ny sampana fototra tsy hohamarinina. Andramo indray.",
+      "errorBlank": "Ampidiro anarana sampana.",
+      "errorInvalid": "Ampiasao anarana sampana misy tarehintsoratra 1-255 tsy misy banga na tarehintsoratra fanaraha-maso.",
+      "errorDuplicate": "Efa tsy hohamarinina ity sampana ity amin'ity tahirin-kaody ity.",
+      "errorBranchLimit": "Afaka manamarika sampana hatramin'ny 100 ho tsy hohamarinina isaky ny tahirin-kaody ianao.",
+      "errorRepositoryLimit": "Afaka mampiasa sampana fototra tsy hohamarinina ho an'ny tahirin-kaody hatramin'ny 1,000 ianao.",
+      "branchCount_one": "{{displayCount}} sampana tsy hohamarinina",
+      "branchCount_other": "{{displayCount}} sampana tsy hohamarinina"
     }
   },
   "securityAgent": {

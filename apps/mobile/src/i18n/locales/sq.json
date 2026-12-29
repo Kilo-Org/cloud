@@ -1645,6 +1645,28 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "repoSkippedBranches": {
+      "title": "Degë bazë të anashkaluara",
+      "description": "Anashkalo shqyrtimet automatike për kërkesat për bashkim që synojnë degë të caktuara në depot e zgjedhura.",
+      "sheetTitle": "Degët e anashkaluara",
+      "sheetDescription": "Shqyrtimet automatike anashkalojnë kërkesat për bashkim që synojnë këto degë për këtë depo.",
+      "noSkippedBranches": "Asnjë degë e anashkaluar",
+      "emptyTitle": "Asnjë degë bazë e anashkaluar",
+      "emptyDescription": "Shto një emër dege për të anashkaluar shqyrtimet automatike që synojnë atë.",
+      "addLabel": "Emri i degës",
+      "addPlaceholder": "p.sh. main",
+      "addAction": "Shto degë",
+      "removeLabel": "Hiq {{branch}}",
+      "rowChangeHint": "Hap degët bazë të anashkaluara",
+      "saveFailed": "Nuk u ruajtën degët bazë të anashkaluara. Provo përsëri.",
+      "errorBlank": "Fut një emër dege.",
+      "errorInvalid": "Përdor një emër dege me 1-255 karaktere pa hapësira bosh ose karaktere kontrolli.",
+      "errorDuplicate": "Kjo degë është tashmë e anashkaluar për këtë depo.",
+      "errorBranchLimit": "Mund të anashkalosh deri në 100 degë për çdo depo.",
+      "errorRepositoryLimit": "Mund të përdorësh degë bazë të anashkaluara për deri në 1.000 depo.",
+      "branchCount_one": "{{displayCount}} degë e anashkaluar",
+      "branchCount_other": "{{displayCount}} degë të anashkaluara"
     }
   },
   "securityAgent": {

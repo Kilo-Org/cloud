@@ -25,6 +25,14 @@ Declarative infrastructure-as-code for Kilo-Org/cloud platform resources using [
 | Database schema & RLS | Drizzle migrations (`packages/db/src/migrations/`) | Never manage tables, schemas, or RLS in OpenTofu |
 | Worker deploys & bindings | `services/*/wrangler.jsonc` + `.github/workflows/deploy-workers.yml` | OpenTofu owns backing resources (D1, R2, KV, Queues, Hyperdrive), not Worker script uploads |
 
+## Envelope encryption (`infra/gcp`)
+
+`kms.tf` declares the `kilo-envelopes` ring and its five keys. `kms_iam.tf` declares
+individual grants, not whole policies. Daily drift checks cover these resources,
+but do not detect additional grants or inherited access. Use the
+[read-only permission check](../docs/security/gcp-cloud-kms-migration.md#3-verification)
+to test what each service account can actually do.
+
 ## Vercel root (`infra/vercel`)
 
 The root declares five projects with their crons, rolling releases, analytics and domains, plus the team settings. `infra-apply.yml` signs in without a stored key: it exchanges the job's GitHub OIDC token through one Vercel OIDC policy.

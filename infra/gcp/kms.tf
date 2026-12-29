@@ -1,4 +1,50 @@
-# KMS key rings and keys not managed by kilo-workflow or the envelope provisioning script.
+# KMS key rings and keys not managed by kilo-workflow.
+locals {
+  envelope_key_ring_id = "projects/kilocode/locations/europe-west3/keyRings/kilo-envelopes"
+  envelope_key_ids = {
+    for name in ["scm-oauth", "slack-oauth", "byoc-credentials", "cloud-agent-env", "kiloclaw-env"] :
+    name => "${local.envelope_key_ring_id}/cryptoKeys/${name}"
+  }
+}
+
+import {
+  to = google_kms_key_ring.europe_west3_kilo_envelopes
+  id = local.envelope_key_ring_id
+}
+
+resource "google_kms_key_ring" "europe_west3_kilo_envelopes" {
+  project  = "kilocode"
+  name     = "kilo-envelopes"
+  location = "europe-west3"
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
+import {
+  for_each = local.envelope_key_ids
+  to       = google_kms_crypto_key.europe_west3_envelopes[each.key]
+  id       = each.value
+}
+
+resource "google_kms_crypto_key" "europe_west3_envelopes" {
+  for_each                   = local.envelope_key_ids
+  name                       = each.key
+  key_ring                   = google_kms_key_ring.europe_west3_kilo_envelopes.id
+  purpose                    = "ENCRYPT_DECRYPT"
+  rotation_period            = "7776000s"
+  destroy_scheduled_duration = "2592000s"
+  version_template {
+    algorithm        = "GOOGLE_SYMMETRIC_ENCRYPTION"
+    protection_level = "SOFTWARE"
+  }
+
+  lifecycle {
+    prevent_destroy = true
+  }
+}
+
 import {
   to = google_kms_key_ring.us_central1_kilo_gcs_cmek
   id = "projects/kilocode/locations/us-central1/keyRings/kilo-gcs-cmek"

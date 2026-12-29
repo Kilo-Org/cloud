@@ -219,7 +219,13 @@ jest.mock('@/components/ui/dropdown-menu', () => {
 
 jest.mock('@/components/ui/tooltip', () => {
   const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
-  return { Tooltip: PassThrough, TooltipTrigger: PassThrough, TooltipContent: PassThrough };
+  return {
+    Tooltip: PassThrough,
+    TooltipRoot: PassThrough,
+    TooltipProvider: PassThrough,
+    TooltipTrigger: PassThrough,
+    TooltipContent: PassThrough,
+  };
 });
 
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));

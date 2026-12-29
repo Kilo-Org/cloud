@@ -50,7 +50,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  TooltipContent,
+  TooltipProvider,
+  TooltipRoot,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { MAX_PERMISSION_POLICY_RULES } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { cn } from '@/lib/utils';
 import {
@@ -117,6 +122,18 @@ type DragPreviewState<RuleType extends PatternRule = Rule> = {
   destination: PermissionPatternRow<RuleType> | null;
   offsetY: number;
 };
+type OsMenuRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+type OsMenuState<RuleType extends PatternRule = Rule> = {
+  row: PermissionPatternRow<RuleType>;
+  position: number;
+  trigger: HTMLButtonElement;
+  rect: OsMenuRect;
+};
 type PatternRuleRowActions<RuleType extends PatternRule> = {
   change: (row: PermissionPatternRow<RuleType>, nextRule: RuleType) => void;
   changeOs: (
@@ -130,6 +147,11 @@ type PatternRuleRowActions<RuleType extends PatternRule> = {
   dragEnd: (event: PointerEvent<HTMLButtonElement>, drop: boolean) => void;
   keyDown: (event: KeyboardEvent<HTMLButtonElement>, row: PermissionPatternRow<RuleType>) => void;
   setInputRef: (rule: RuleType, element: HTMLInputElement | null) => void;
+  openOsMenu: (
+    row: PermissionPatternRow<RuleType>,
+    position: number,
+    trigger: HTMLButtonElement
+  ) => void;
 };
 function measureDragBounds<RuleType extends PatternRule>(
   table: HTMLTableElement,
@@ -273,7 +295,7 @@ function RuleIconButton({
   ...props
 }: Omit<ButtonProps, 'size' | 'variant' | 'type' | 'title'> & { tooltip: string }) {
   return (
-    <Tooltip delayDuration={250} disableHoverableContent>
+    <TooltipRoot>
       <TooltipTrigger asChild>
         <Button
           type="button"
@@ -289,50 +311,37 @@ function RuleIconButton({
       >
         {tooltip}
       </TooltipContent>
-    </Tooltip>
+    </TooltipRoot>
   );
 }
 
 function OsCell({
   target,
   os,
-  onOsChange,
   disabled,
+  isMenuOpen,
+  onOpenMenu,
 }: {
   target: string;
   os: PermissionScope;
-  onOsChange: (value: PermissionScope) => void;
   disabled: boolean;
+  isMenuOpen: boolean;
+  onOpenMenu: (trigger: HTMLButtonElement) => void;
 }) {
   return (
     <TableCell className={controlCell}>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <RuleIconButton
-            aria-label={`Operating system for ${target}: ${osLabels[os]}`}
-            tooltip={`Change operating system (${osLabels[os]})`}
-            disabled={disabled}
-          >
-            <OsIcon os={os} />
-          </RuleIconButton>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="center" className="z-[70]">
-          <DropdownMenuRadioGroup
-            value={os}
-            onValueChange={value => {
-              const next = scopes.find(os => os === value);
-              if (next && next !== os) onOsChange(next);
-            }}
-          >
-            {scopes.map(os => (
-              <DropdownMenuRadioItem key={os} value={os}>
-                <OsIcon os={os} />
-                {osLabels[os]}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      <RuleIconButton
+        aria-label={`Operating system for ${target}: ${osLabels[os]}`}
+        aria-haspopup="menu"
+        aria-expanded={isMenuOpen}
+        tooltip={`Change operating system (${osLabels[os]})`}
+        disabled={disabled}
+        onClick={event => {
+          if (!disabled) onOpenMenu(event.currentTarget);
+        }}
+      >
+        <OsIcon os={os} />
+      </RuleIconButton>
     </TableCell>
   );
 }
@@ -609,30 +618,32 @@ export function PermissionTable({
   bottomBorder?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        embedded ? bottomBorder && 'border-border border-b' : 'border-border rounded-md border',
-        secondaryColumn && 'overflow-x-auto'
-      )}
-    >
-      <Table
-        aria-label={`${name} rules`}
+    <TooltipProvider delayDuration={250} disableHoverableContent>
+      <div
         className={cn(
-          'table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border',
-          secondaryColumn && 'min-w-[42rem]'
+          embedded ? bottomBorder && 'border-border border-b' : 'border-border rounded-md border',
+          secondaryColumn && 'overflow-x-auto'
         )}
       >
-        <colgroup>
-          <col />
-          {secondaryColumn && <col className="w-[38%]" />}
-          <col className="w-10 pointer-coarse:w-[45px]" />
-          <col className="w-26 pointer-coarse:w-[133px]" />
-          <col className="w-10 pointer-coarse:w-[45px]" />
-        </colgroup>
-        {header && <TableHeader>{header}</TableHeader>}
-        <TableBody>{children}</TableBody>
-      </Table>
-    </div>
+        <Table
+          aria-label={`${name} rules`}
+          className={cn(
+            'table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border',
+            secondaryColumn && 'min-w-[42rem]'
+          )}
+        >
+          <colgroup>
+            <col />
+            {secondaryColumn && <col className="w-[38%]" />}
+            <col className="w-10 pointer-coarse:w-[45px]" />
+            <col className="w-26 pointer-coarse:w-[133px]" />
+            <col className="w-10 pointer-coarse:w-[45px]" />
+          </colgroup>
+          {header && <TableHeader>{header}</TableHeader>}
+          <TableBody>{children}</TableBody>
+        </Table>
+      </div>
+    </TooltipProvider>
   );
 }
 
@@ -720,6 +731,7 @@ type PatternRuleRowProps<RuleType extends PatternRule> = {
   disabled: boolean;
   canReorder: boolean;
   isDragging: boolean;
+  isOsMenuOpen: boolean;
   actions: PatternRuleRowActions<RuleType>;
 };
 
@@ -734,6 +746,7 @@ function PatternRuleRowComponent<RuleType extends PatternRule>({
   disabled,
   canReorder,
   isDragging,
+  isOsMenuOpen,
   actions,
 }: PatternRuleRowProps<RuleType>) {
   const { rule, os, index: osIndex } = row;
@@ -827,7 +840,8 @@ function PatternRuleRowComponent<RuleType extends PatternRule>({
         target={target}
         os={os}
         disabled={disabled}
-        onOsChange={destination => actions.changeOs(row, position, destination)}
+        isMenuOpen={isOsMenuOpen}
+        onOpenMenu={trigger => actions.openOsMenu(row, position, trigger)}
       />
       <TableCell className={controlCell}>
         <RuleActions
@@ -870,6 +884,7 @@ function arePatternRuleRowPropsEqual<RuleType extends PatternRule>(
     previous.disabled === next.disabled &&
     previous.canReorder === next.canReorder &&
     previous.isDragging === next.isDragging &&
+    previous.isOsMenuOpen === next.isOsMenuOpen &&
     previous.actions === next.actions
   );
 }
@@ -935,6 +950,9 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   const detachDragListeners = useRef<(() => void) | null>(null);
   const [dragPreview, setDragPreview] = useState<DragPreviewState<RuleType> | null>(null);
   const [reorderStatus, setReorderStatus] = useState('');
+  const [osMenu, setOsMenu] = useState<OsMenuState<RuleType> | null>(null);
+  const osMenuRef = useRef<OsMenuState<RuleType> | null>(null);
+  osMenuRef.current = osMenu;
 
   const positions = useMemo(
     () => new Map(order.map((rule, index) => [ruleIdentities?.get(rule) ?? rule, index] as const)),
@@ -1342,6 +1360,47 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
     }
   }, []);
 
+  const openOsMenu = useCallback(
+    (row: PermissionPatternRow<RuleType>, position: number, trigger: HTMLButtonElement) => {
+      const rect = trigger.getBoundingClientRect();
+      const next: OsMenuState<RuleType> = {
+        row,
+        position,
+        trigger,
+        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      };
+      osMenuRef.current = next;
+      setOsMenu(next);
+    },
+    []
+  );
+
+  const closeOsMenu = useCallback((restoreFocus: boolean) => {
+    const current = osMenuRef.current;
+    if (!current) return;
+    osMenuRef.current = null;
+    setOsMenu(null);
+    if (restoreFocus && current.trigger.isConnected) {
+      current.trigger.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!osMenu) return;
+    const view = osMenu.trigger.ownerDocument.defaultView ?? window;
+    const close = () => closeOsMenu(false);
+    view.addEventListener('scroll', close, true);
+    view.addEventListener('resize', close);
+    return () => {
+      view.removeEventListener('scroll', close, true);
+      view.removeEventListener('resize', close);
+    };
+  }, [osMenu, closeOsMenu]);
+
+  useEffect(() => {
+    if (disabled) closeOsMenu(false);
+  }, [disabled, closeOsMenu]);
+
   const rowActions = useMemo<PatternRuleRowActions<RuleType>>(
     () => ({
       change,
@@ -1352,8 +1411,9 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       dragEnd: finishDrag,
       keyDown,
       setInputRef,
+      openOsMenu,
     }),
-    [change, changeOs, remove, dragStart, dragMove, finishDrag, keyDown, setInputRef]
+    [change, changeOs, remove, dragStart, dragMove, finishDrag, keyDown, setInputRef, openOsMenu]
   );
 
   const tableHeader = headers ? (
@@ -1398,11 +1458,57 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
               disabled={disabled}
               canReorder={!disabled && siblings.length > 1}
               isDragging={dragPreview?.drag.row.rule === row.rule}
+              isOsMenuOpen={osMenu?.position === position}
               actions={rowActions}
             />
           );
         })}
       </PermissionTable>
+      {osMenu && (
+        <DropdownMenu
+          open
+          onOpenChange={open => {
+            if (!open) closeOsMenu(true);
+          }}
+        >
+          <DropdownMenuTrigger asChild>
+            <span
+              aria-hidden="true"
+              data-os-menu-anchor=""
+              style={{
+                position: 'fixed',
+                left: osMenu.rect.left,
+                top: osMenu.rect.top,
+                width: osMenu.rect.width,
+                height: osMenu.rect.height,
+                pointerEvents: 'none',
+              }}
+            />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="center" className="z-[70]">
+            <DropdownMenuRadioGroup
+              value={osMenu.row.os}
+              onValueChange={value => {
+                const next = scopes.find(os => os === value);
+                if (!next || next === osMenu.row.os) {
+                  closeOsMenu(true);
+                  return;
+                }
+                const { row, position } = osMenu;
+                rowActions.changeOs(row, position, next);
+                closeOsMenu(true);
+              }}
+            >
+              {scopes.map(os => (
+                <DropdownMenuRadioItem key={os} value={os}>
+                  <OsIcon os={os} />
+                  {osLabels[os]}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
       {dragPreview && (
         <RuleDragOverlay
           drag={dragPreview.drag}

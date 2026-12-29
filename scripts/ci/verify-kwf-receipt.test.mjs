@@ -9,11 +9,13 @@ const BASE_SHA = 'b'.repeat(40);
 const TRAILER_BASE = 'c'.repeat(40);
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
-const WEB_SCOPES = [
-  ...STATIC_SCOPES,
-  'package.json#web:dependency-cycle-check',
-  'apps/web/package.json#test',
+const WEB_SCOPES = [...STATIC_SCOPES, 'apps/web/package.json#test'];
+// Includes the retired build/dependency-cycle scopes so a pre-fix verifier would
+// accept these receipts; sensitive-path tests then fail only on the new guard.
+const BASE_WEB_SCOPES = [
+  ...WEB_SCOPES,
   'apps/web/package.json#build',
+  'package.json#web:dependency-cycle-check',
 ];
 const UTS_SCOPES = [
   ...STATIC_SCOPES,
@@ -123,7 +125,7 @@ function makeFetch(overrides = {}) {
   };
 }
 
-test('reuses a verified KWF receipt for web (including diverged main), extension, mobile, and uts workspaces', async () => {
+test('reuses a verified KWF receipt for web (including diverged main) and self-contained workspaces', async () => {
   const seenBases = [];
   const webRes = await verifyKwfReceipt(
     baseEnv,
@@ -152,7 +154,18 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
       [...STATIC_SCOPES, 'apps/extension/package.json#test'],
     ],
     ['apps/mobile', 'apps/mobile/src/App.tsx', [...STATIC_SCOPES, 'apps/mobile/package.json#test']],
-    ['services/uts', 'services/uts/src/worker.ts', UTS_SCOPES],
+    ...[
+      'services/kilo-mcp',
+      'services/o11y',
+      'services/audit-relay',
+      'services/notifications',
+      'services/kiloclaw',
+      'services/event-service',
+      'services/gmail-push',
+      'services/code-review-infra',
+      'services/latency-ingest',
+      'services/uts-feed',
+    ].map(dir => [dir, `${dir}/src/index.ts`, [...STATIC_SCOPES, `${dir}/package.json#test`]]),
   ]) {
     const out = await verifyKwfReceipt(
       baseEnv,
@@ -166,6 +179,38 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
     );
     assert.equal(out.reused, true, dir);
   }
+
+  // Cross-workspace reader selections stay covered by explicit scopes.
+  const readerSelections = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: {
+        dirs: [
+          'apps/storybook',
+          'apps/web',
+          'packages/trpc',
+          'packages/web-shared',
+          'services/auto-routing',
+          'services/uts',
+        ],
+        test_only_dirs: [],
+      },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/web/src/components/foo.tsx' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: web\n\n${trailer([
+              ...WEB_SCOPES,
+              'services/auto-routing/package.json#test',
+              ...UTS_SCOPES,
+            ])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(readerSelections.reused, true);
 
   // Realistic affected-workspaces.mjs outputs:
   // - apps/web with packages/db in test_only_dirs + apps/storybook + packages/trpc succeeds when all scopes are attested.
@@ -271,6 +316,119 @@ test('reuses a verified KWF receipt for web (including diverged main), extension
     })
   );
   assert.equal(realisticMobile.reused, true);
+});
+
+test('reuses real-shape KWF web and mobile PRs with workspace test plus static scopes', async () => {
+  const webScopes = [
+    'apps/web/package.json#test',
+    'package.json#format:check',
+    'package.json#lint',
+    'package.json#typecheck',
+  ];
+  const web = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['apps/web'], test_only_dirs: [] },
+      fetchOverrides: {
+        filesPages: [
+          [
+            { filename: 'apps/web/src/components/chat/message-list.tsx' },
+            { filename: 'apps/web/src/components/chat/message-list.test.tsx' },
+          ],
+        ],
+        commits: [makeCommit(HEAD_SHA, `fix(web): render rows\n\n${trailer(webScopes)}\n`)],
+      },
+    })
+  );
+  assert.equal(web.reused, true);
+  assert.equal(web.reason, 'verified-kwf-receipt');
+  for (const scope of webScopes) assert.ok(web.scopes.includes(scope), scope);
+
+  const mobileScopes = [
+    'apps/mobile/package.json#test',
+    'package.json#format:check',
+    'package.json#lint',
+    'package.json#typecheck',
+  ];
+  const mobile = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['apps/mobile'], test_only_dirs: [] },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'apps/mobile/src/components/chat/message-list.tsx' }]],
+        commits: [makeCommit(HEAD_SHA, `fix(mobile): render rows\n\n${trailer(mobileScopes)}\n`)],
+      },
+    })
+  );
+  assert.equal(mobile.reused, true);
+  assert.equal(mobile.reason, 'verified-kwf-receipt');
+  for (const scope of mobileScopes) assert.ok(mobile.scopes.includes(scope), scope);
+
+  // Lookalike names are not sensitive tokens and still reuse.
+  for (const filename of [
+    'apps/web/src/components/author.tsx',
+    'apps/web/src/components/pass-through.tsx',
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        affected: { dirs: ['apps/web'], test_only_dirs: [] },
+        fetchOverrides: {
+          filesPages: [[{ filename }]],
+          commits: [makeCommit(HEAD_SHA, `fix: ${filename}\n\n${trailer(WEB_SCOPES)}\n`)],
+        },
+      })
+    );
+    assert.equal(out.reused, true, filename);
+  }
+});
+
+test('fails closed on sensitive paths even with a valid GPG-signed receipt and full scopes', async () => {
+  const fullScopes = [...BASE_WEB_SCOPES, ...UTS_SCOPES];
+  for (const [filename, expectedReason] of [
+    ['apps/web/src/lib/auth/index.ts', 'sensitive-path'],
+    ['apps/web/src/routers/billing/router.ts', 'sensitive-path'],
+    ['apps/web/src/lib/payments/stripe.ts', 'sensitive-path'],
+    ['apps/web/src/lib/session-store.ts', 'sensitive-path'],
+    ['apps/web/src/lib/tokens.ts', 'sensitive-path'],
+    ['apps/web/src/lib/credentials.ts', 'sensitive-path'],
+    ['apps/web/src/lib/policy.ts', 'sensitive-path'],
+    ['apps/web/src/lib/kilo-pass/state.ts', 'sensitive-path'],
+    ['apps/web/src/lib/top-up/checkout.ts', 'sensitive-path'],
+    ['services/uts/src/foo.ts', 'sensitive-path'],
+    ['services/kiloclaw/migrations/0001.sql', 'sensitive-path'],
+    ['drizzle/0001_init.sql', 'sensitive-path'],
+    ['config/env/github.yaml', 'sensitive-path'],
+    ['infra/terraform/main.tf', 'sensitive-path'],
+    ['packages/db/src/migrations/001.sql', 'filter-gated-path:test_scripts'],
+    ['packages/db/src/schema/users.ts', 'filter-gated-path:test_scripts'],
+    ['services/sts/src/foo.ts', 'filter-gated-path:sts_db_lease'],
+    ['.github/workflows/ci.yml', 'filter-gated-path:wiring'],
+    ['pnpm-workspace.yaml', 'filter-gated-path:wiring'],
+    ['package.json', 'filter-gated-path:wiring'],
+    ['scripts/ci/verify-kwf-receipt.mjs', 'filter-gated-path:wiring'],
+    ['patches/abc.patch', 'filter-gated-path:wiring'],
+  ]) {
+    const out = await verifyKwfReceipt(
+      baseEnv,
+      makeDeps({
+        affected: { dirs: ['apps/web', 'services/uts'], test_only_dirs: [] },
+        fetchOverrides: {
+          filesPages: [[{ filename }]],
+          commits: [makeCommit(HEAD_SHA, `feat: change\n\n${trailer(fullScopes)}\n`)],
+        },
+      })
+    );
+    assert.equal(out.reused, false, filename);
+    assert.equal(out.reason, expectedReason, filename);
+  }
+});
+
+test('merge_group and push events never reuse a receipt', async () => {
+  for (const eventName of ['merge_group', 'push']) {
+    const out = await verifyKwfReceipt({ ...baseEnv, eventName }, makeDeps());
+    assert.deepEqual(out, { reused: false, reason: 'not-pull-request' });
+  }
 });
 
 test('paginates /pulls/{n}/files across multiple pages and enforces >=300 cap and rename checks', async () => {

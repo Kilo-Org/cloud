@@ -23,6 +23,80 @@ const FILES_PER_PAGE = 100;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
 
+// Paths that must always run full PR CI, never reuse a KWF receipt: auth/SSO/
+// session/token/credential/OIDC/policy code, billing/payments/credits/Stripe/
+// subscriptions, DB schema/migrations/drizzle, and CI/env/infra/security
+// configuration or manifests. Checked before any receipt is accepted; the
+// merge queue still runs full CI regardless of receipt state.
+const SENSITIVE_PATH_PATTERNS = [
+  /^\.github\//,
+  /^config\/env\//,
+  /^scripts\/ci\//,
+  /^infra\//,
+  /^patches\//,
+  /^(?:pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json)$/,
+  /(?:^|\/)package\.json$/,
+  /^services\/(?:sts|uts|git-token-service)\//,
+  /^packages\/(?:uts-contracts|sts-contracts)\//,
+  /^packages\/db\/src\/(?:schema|migrations)(?:\/|\.|$)/,
+  /(?:^|\/)drizzle(?:\/|$)/,
+  /(?:^|\/)migrations(?:\/|$)/,
+];
+const SENSITIVE_PATH_TOKENS = new Set([
+  'auth',
+  'authenticate',
+  'authentication',
+  'authorize',
+  'authorization',
+  'sso',
+  'oauth',
+  'oauth2',
+  'oidc',
+  'session',
+  'sessions',
+  'token',
+  'tokens',
+  'secret',
+  'secrets',
+  'credential',
+  'credentials',
+  'policy',
+  'policies',
+  'signin',
+  'billing',
+  'payment',
+  'payments',
+  'credit',
+  'credits',
+  'stripe',
+  'subscription',
+  'subscriptions',
+  'migration',
+  'migrations',
+  'drizzle',
+  'topup',
+]);
+
+function pathTokens(file) {
+  return file
+    .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function isSensitivePath(file) {
+  const normalized = file.toLowerCase();
+  if (SENSITIVE_PATH_PATTERNS.some(pattern => pattern.test(normalized))) return true;
+  const tokens = pathTokens(file);
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (SENSITIVE_PATH_TOKENS.has(tokens[index])) return true;
+    const phrase = `${tokens[index]}-${tokens[index + 1] ?? ''}`;
+    if (phrase === 'kilo-pass' || phrase === 'top-up') return true;
+  }
+  return false;
+}
+
 // Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs.
 // Any changed path matching one fails closed to full PR CI.
 const FAIL_CLOSED_FILTERS = [
@@ -43,16 +117,24 @@ const FAIL_CLOSED_FILTERS = [
 // Self-contained workspaces whose full PR CI requirements are represented by
 // explicit scope IDs. Any affected workspace (including cross-workspace readers
 // returned by scripts/affected-workspaces.mjs) outside this map fails closed.
+// Sensitive workspaces stay mapped only so a reader selection is still covered
+// with explicit scopes; any changed path under them is rejected by
+// isSensitivePath before this map is consulted.
 const WORKSPACE_SCOPES = {
-  'apps/web': [
-    'apps/web/package.json#test',
-    'apps/web/package.json#build',
-    'package.json#web:dependency-cycle-check',
-  ],
+  // `apps/web/package.json#build` is retired from PR CI. A reused receipt sets
+  // SKIP_HEAVY=true, so match-path-filters emits kilocode_backend=false and
+  // affected-workspaces returns packages=[], which makes dependency-cycle-check's
+  // `if` false on this PR; merge_group never reuses a receipt and runs both
+  // checks before landing on main.
+  'apps/web': ['apps/web/package.json#test'],
   'apps/extension': ['apps/extension/package.json#test'],
   'apps/mobile': ['apps/mobile/package.json#test'],
   // No package test suite; covered by STATIC_SCOPES (typecheck + lint).
   'apps/storybook': [],
+  // apps/web/jest.config.ts roots include packages/web-shared, so web Jest runs
+  // its tests.
+  'packages/web-shared': ['apps/web/package.json#test'],
+  // No package test script; its router declarations are typechecked and linted.
   'packages/trpc': [],
   'services/latency-ingest': ['services/latency-ingest/package.json#test'],
   'services/uts': [
@@ -62,6 +144,17 @@ const WORKSPACE_SCOPES = {
     'services/uts/package.json#test:issuance-receipts',
   ],
   'services/uts-feed': ['services/uts-feed/package.json#test'],
+  'services/auto-routing': ['services/auto-routing/package.json#test'],
+  'services/kilo-mcp': ['services/kilo-mcp/package.json#test'],
+  'services/o11y': ['services/o11y/package.json#test'],
+  'services/audit-relay': ['services/audit-relay/package.json#test'],
+  'services/notifications': ['services/notifications/package.json#test'],
+  'services/kiloclaw': ['services/kiloclaw/package.json#test'],
+  'services/event-service': ['services/event-service/package.json#test'],
+  'services/gmail-push': ['services/gmail-push/package.json#test'],
+  // Package name is kilo-code-review-worker; its workspace directory is
+  // services/code-review-infra.
+  'services/code-review-infra': ['services/code-review-infra/package.json#test'],
 };
 
 // Workspaces allowed only when they appear strictly in affected.test_only_dirs
@@ -359,6 +452,9 @@ export async function verifyKwfReceipt(
         if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
           return { reused: false, reason: `filter-gated-path:${filterName}` };
         }
+      }
+      if (isSensitivePath(file)) {
+        return { reused: false, reason: 'sensitive-path' };
       }
       for (const [filterName, workspaceDir] of WORKSPACE_FILTERS) {
         if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {

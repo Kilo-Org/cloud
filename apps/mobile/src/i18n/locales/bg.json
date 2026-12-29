@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO и домейн",
       "dataCollection": "Събиране на данни",
       "auditLogs": "Одитни журнали",
-      "requestLogs": "Журнали на заявките"
+      "requestLogs": "Журнали на заявките",
+      "serviceAccounts": "Сервизни акаунти"
     },
     "requestLogs": {
       "older": "По-ранен час",

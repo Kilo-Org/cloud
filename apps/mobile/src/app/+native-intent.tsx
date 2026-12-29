@@ -428,6 +428,16 @@ export function redirectSystemPath({
     const patFixture = /(?:^|\/)dev\/personal-access-tokens-fixture\/?(?:[?#].*)?$/.test(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (patFixture) return '/(auth)/personal-access-tokens-fixture';
+    // Dev-only organization service-account settings states
+    // (`kiloapp:///dev/org-service-accounts-fixture/<state>`).
+    const orgServiceAccountsFixture =
+      /(?:^|\/)dev\/org-service-accounts-fixture\/(enterprise-admin|teams-admin|member)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgServiceAccountsFixture) {
+      return `/(auth)/org-service-accounts-fixture?state=${orgServiceAccountsFixture[1]}`;
+    }
     const memberChildOrgsFixture =
       /(?:^|\/)dev\/member-child-orgs-fixture\/(happy|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget

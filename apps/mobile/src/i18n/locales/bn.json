@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO ও ডোমেইন",
       "dataCollection": "ডেটা সংগ্রহ",
       "auditLogs": "অডিট লগ",
-      "requestLogs": "রিকোয়েস্ট লগ"
+      "requestLogs": "রিকোয়েস্ট লগ",
+      "serviceAccounts": "সার্ভিস অ্যাকাউন্ট"
     },
     "requestLogs": {
       "older": "আগের ঘণ্টা",

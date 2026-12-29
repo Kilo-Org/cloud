@@ -3718,7 +3718,8 @@
       "ssoAndDomain": "SSO និងដែន",
       "dataCollection": "ការប្រមូលទិន្នន័យ",
       "auditLogs": "កំណត់ហេតុសវនកម្ម",
-      "requestLogs": "កំណត់ហេតុសំណើ"
+      "requestLogs": "កំណត់ហេតុសំណើ",
+      "serviceAccounts": "គណនីសេវាកម្ម"
     },
     "requestLogs": {
       "older": "ម៉ោងមុន",

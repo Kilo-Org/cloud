@@ -3783,7 +3783,8 @@
       "ssoAndDomain": "SSO und Domain",
       "dataCollection": "Datenerfassung",
       "auditLogs": "Audit-Logs",
-      "requestLogs": "Anfrage-Logs"
+      "requestLogs": "Anfrage-Logs",
+      "serviceAccounts": "Dienstkonten"
     },
     "requestLogs": {
       "older": "Frühere Stunde",

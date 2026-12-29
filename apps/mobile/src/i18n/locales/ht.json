@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO ak domèn",
       "dataCollection": "Koleksyon done",
       "auditLogs": "Jounal odit",
-      "requestLogs": "Jounal demann"
+      "requestLogs": "Jounal demann",
+      "serviceAccounts": "Kont sèvis"
     },
     "requestLogs": {
       "older": "Èdtan anvan",

@@ -3783,7 +3783,8 @@
       "ssoAndDomain": "SSO en domein",
       "dataCollection": "Gegevensverzameling",
       "auditLogs": "Auditlogboeken",
-      "requestLogs": "Verzoeklogboeken"
+      "requestLogs": "Verzoeklogboeken",
+      "serviceAccounts": "Serviceaccounts"
     },
     "requestLogs": {
       "older": "Eerder uur",

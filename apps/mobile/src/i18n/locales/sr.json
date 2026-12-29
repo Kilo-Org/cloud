@@ -3847,7 +3847,8 @@
       "ssoAndDomain": "SSO i domen",
       "dataCollection": "Prikupljanje podataka",
       "auditLogs": "Dnevnici revizije",
-      "requestLogs": "Dnevnici zahteva"
+      "requestLogs": "Dnevnici zahteva",
+      "serviceAccounts": "Servisni nalozi"
     },
     "requestLogs": {
       "older": "Prethodni sat",

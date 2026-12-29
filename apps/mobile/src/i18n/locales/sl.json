@@ -3915,7 +3915,8 @@
       "ssoAndDomain": "SSO in domena",
       "dataCollection": "Zbiranje podatkov",
       "auditLogs": "Revizijski dnevniki",
-      "requestLogs": "Dnevniki zahtev"
+      "requestLogs": "Dnevniki zahtev",
+      "serviceAccounts": "Servisni računi"
     },
     "requestLogs": {
       "older": "Prejšnja ura",

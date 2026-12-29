@@ -65,9 +65,10 @@ import { WEB_BASE_URL } from '@/lib/config';
  * screen from the members card, so the hub names none of them and links nowhere
  * for them.
  */
-type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection';
+type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection' | 'serviceAccounts';
 
 export type OrgSettingsGate = Readonly<{
+  role?: OrganizationRole;
   plan: 'teams' | 'enterprise';
 }>;
 
@@ -130,11 +131,14 @@ type OrgSettingsRowSpec = Readonly<{
       }
     | {
         /**
-         * The shell page that owns this card. The full web shows these two only
+         * The shell page that owns this card. The full web shows these cards only
          * inside the app shell, so the row hands off to that page instead of a
          * full-web path.
          */
-        readonly shellPage: 'organization-sso' | 'organization-data-collection';
+        readonly shellPage:
+          | 'organization-sso'
+          | 'organization-data-collection'
+          | 'organization-service-accounts';
       }
   );
 
@@ -158,11 +162,20 @@ const ROW_SPECS: readonly OrgSettingsRowSpec[] = [
     shellPage: 'organization-data-collection',
     visible: gate => gate.plan === 'teams',
   },
+  // Service accounts: the web sidebar and page admit only owners and admins,
+  // on either plan, and the app shell owns their credential management.
+  {
+    area: 'serviceAccounts',
+    icon: KeyRound,
+    shellPage: 'organization-service-accounts',
+    visible: gate => canManageOrganization(gate.role),
+  },
 ];
 
 const TITLE_KEYS = {
   ssoAndDomain: 'organization.settingsOnWeb.ssoAndDomain',
   dataCollection: 'organization.settingsOnWeb.dataCollection',
+  serviceAccounts: 'organization.settingsOnWeb.serviceAccounts',
 } satisfies Record<OrgSettingsArea, string>;
 
 /**

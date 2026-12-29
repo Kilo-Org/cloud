@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO iyo domain",
       "dataCollection": "Ururinta xogta",
       "auditLogs": "Diiwaannada hubinta",
-      "requestLogs": "Diiwaannada codsiyada"
+      "requestLogs": "Diiwaannada codsiyada",
+      "serviceAccounts": "Akoonnada adeegga"
     },
     "requestLogs": {
       "older": "Saacaddii hore",

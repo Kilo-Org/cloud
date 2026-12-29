@@ -85,6 +85,8 @@ export function buildAppShellTargetPath(target: AppShellTarget): string {
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/data-collection`;
     case 'organization-auto-routing':
       return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/auto-routing`;
+    case 'organization-service-accounts':
+      return `${APP_SHELL_PREFIX}/organizations/${target.organizationId}/service-accounts`;
   }
 }
 

@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO و دۆمەین",
       "dataCollection": "کۆکردنەوەی داتا",
       "auditLogs": "تۆمارەکانی وردبینی",
-      "requestLogs": "تۆمارەکانی داواکاری"
+      "requestLogs": "تۆمارەکانی داواکاری",
+      "serviceAccounts": "هەژمارەکانی خزمەتگوزاری"
     },
     "requestLogs": {
       "older": "کاتژمێری کۆنتر",

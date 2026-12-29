@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO en domein",
       "dataCollection": "Data-insameling",
       "auditLogs": "Ouditlogs",
-      "requestLogs": "Versoeklogs"
+      "requestLogs": "Versoeklogs",
+      "serviceAccounts": "Diensrekeninge"
     },
     "requestLogs": {
       "older": "Vroeër uur",

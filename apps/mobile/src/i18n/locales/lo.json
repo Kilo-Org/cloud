@@ -3721,7 +3721,8 @@
       "ssoAndDomain": "SSO ແລະ ໂດເມນ",
       "dataCollection": "ການເກັບກຳຂໍ້ມູນ",
       "auditLogs": "ບັນທຶກການກວດສອບ",
-      "requestLogs": "ບັນທຶກຄຳຮ້ອງຂໍ"
+      "requestLogs": "ບັນທຶກຄຳຮ້ອງຂໍ",
+      "serviceAccounts": "ບັນຊີບໍລິການ"
     },
     "requestLogs": {
       "older": "ຊົ່ວໂມງກ່ອນໜ້າ",

@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO dhe domeni",
       "dataCollection": "Mbledhja e të dhënave",
       "auditLogs": "Regjistrat e auditimit",
-      "requestLogs": "Regjistrat e kërkesave"
+      "requestLogs": "Regjistrat e kërkesave",
+      "serviceAccounts": "Llogaritë e shërbimit"
     },
     "requestLogs": {
       "older": "Ora e mëparshme",

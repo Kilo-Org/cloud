@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO och domän",
       "dataCollection": "Datainsamling",
       "auditLogs": "Granskningsloggar",
-      "requestLogs": "Förfrågningsloggar"
+      "requestLogs": "Förfrågningsloggar",
+      "serviceAccounts": "Tjänstekonton"
     },
     "requestLogs": {
       "older": "Tidigare timme",

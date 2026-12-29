@@ -85,6 +85,27 @@ describe('visibleOrgSettingsRows', () => {
       target: { page: 'organization-data-collection', organizationId: 'org_1' },
     });
   });
+
+  it('shows the service accounts hand-off to owners and admins on both plans', () => {
+    for (const plan of ['enterprise', 'teams'] as const) {
+      for (const role of ['owner', 'admin'] as const) {
+        const rows = visibleOrgSettingsRows(gate({ plan, role }), 'org_1');
+        expect(rows.map(row => row.area)).toContain('serviceAccounts');
+        expect(rows.find(row => row.area === 'serviceAccounts')?.target).toEqual({
+          kind: 'app-shell',
+          target: { page: 'organization-service-accounts', organizationId: 'org_1' },
+        });
+      }
+    }
+  });
+
+  it('hides the service accounts hand-off from members and billing managers', () => {
+    for (const plan of ['enterprise', 'teams'] as const) {
+      for (const role of ['member', 'billing_manager', undefined] as const) {
+        expect(areas({ plan, role })).not.toContain('serviceAccounts');
+      }
+    }
+  });
 });
 
 describe('visibleInAppSettingsRows', () => {

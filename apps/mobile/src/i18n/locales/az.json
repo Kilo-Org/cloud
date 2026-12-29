@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO və domen",
       "dataCollection": "Məlumat toplanması",
       "auditLogs": "Audit jurnalları",
-      "requestLogs": "Sorğu jurnalları"
+      "requestLogs": "Sorğu jurnalları",
+      "serviceAccounts": "Xidmət hesabları"
     },
     "requestLogs": {
       "older": "Əvvəlki saat",

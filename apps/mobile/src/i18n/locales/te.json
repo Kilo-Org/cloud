@@ -3781,7 +3781,8 @@
       "ssoAndDomain": "SSO మరియు డొమైన్",
       "dataCollection": "డేటా సేకరణ",
       "auditLogs": "ఆడిట్ లాగ్‌లు",
-      "requestLogs": "రిక్వెస్ట్ లాగ్‌లు"
+      "requestLogs": "రిక్వెస్ట్ లాగ్‌లు",
+      "serviceAccounts": "సేవా ఖాతాలు"
     },
     "requestLogs": {
       "older": "మునుపటి గంట",

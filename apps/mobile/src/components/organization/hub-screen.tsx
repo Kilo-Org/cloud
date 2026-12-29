@@ -298,7 +298,7 @@ export function OrganizationHubScreen({ organizationIdOverride }: OrganizationHu
   const settingsRows =
     orgWithMembers.data == null && !membershipUnavailable
       ? null
-      : visibleOrgSettingsRows({ plan: org.plan }, organizationId);
+      : visibleOrgSettingsRows({ role, plan: org.plan }, organizationId);
 
   return (
     <View className="flex-1 bg-background">

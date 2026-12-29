@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO және домен",
       "dataCollection": "Деректер жинау",
       "auditLogs": "Аудит журналдары",
-      "requestLogs": "Сұраныс журналдары"
+      "requestLogs": "Сұраныс журналдары",
+      "serviceAccounts": "Қызметтік тіркелгілер"
     },
     "requestLogs": {
       "older": "Ертерек сағат",

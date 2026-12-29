@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO og lén",
       "dataCollection": "Gagnasöfnun",
       "auditLogs": "Endurskoðunarskrár",
-      "requestLogs": "Beiðnaskrár"
+      "requestLogs": "Beiðnaskrár",
+      "serviceAccounts": "Þjónustureikningar"
     },
     "requestLogs": {
       "older": "Fyrri klukkustund",

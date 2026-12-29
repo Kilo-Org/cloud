@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "SSO र डोमेन",
       "dataCollection": "डेटा सङ्कलन",
       "auditLogs": "अडिट लगहरू",
-      "requestLogs": "अनुरोध लगहरू"
+      "requestLogs": "अनुरोध लगहरू",
+      "serviceAccounts": "सेवा खाताहरू"
     },
     "requestLogs": {
       "older": "अघिल्लो घण्टा",

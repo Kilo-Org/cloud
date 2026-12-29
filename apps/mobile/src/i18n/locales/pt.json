@@ -3915,7 +3915,8 @@
       "ssoAndDomain": "SSO e domínio",
       "dataCollection": "Recolha de dados",
       "auditLogs": "Registos de auditoria",
-      "requestLogs": "Registos de pedidos"
+      "requestLogs": "Registos de pedidos",
+      "serviceAccounts": "Contas de serviço"
     },
     "requestLogs": {
       "older": "Hora anterior",

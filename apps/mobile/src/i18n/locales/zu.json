@@ -3779,7 +3779,8 @@
       "ssoAndDomain": "I-SSO nesizinda",
       "dataCollection": "Ukuqoqwa kwedatha",
       "auditLogs": "Amarekhodi okucwaninga",
-      "requestLogs": "Amarekhodi ezicelo"
+      "requestLogs": "Amarekhodi ezicelo",
+      "serviceAccounts": "Ama-akhawunti esevisi"
     },
     "requestLogs": {
       "older": "Ihora elidlule",

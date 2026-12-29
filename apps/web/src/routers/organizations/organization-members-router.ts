@@ -19,6 +19,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import { InviteEmailSchema } from '@/lib/organizations/invite-email';
 import {
@@ -967,6 +968,9 @@ export const organizationsMembersRouter = createTRPCRouter({
               })
             )
           );
+          if (added.length > 0 || removed.length > 0) {
+            invalidateProfileRedirectPathCache(memberId);
+          }
           if (removed.length > 0) {
             invalidateOpenAiChatGptConnectorCache(memberId);
             await runAfterResponse(async () => {

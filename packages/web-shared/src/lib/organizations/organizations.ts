@@ -109,6 +109,7 @@ import {
   latestBillingOrganizationSeatPurchaseStatus,
 } from '@kilocode/db/organization-entitlement';
 import { invalidateOrganizationEntitlementCache } from './organization-entitlement-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import type {
   OrganizationEntitlementOrganization,
   OrganizationEntitlementSettings,
@@ -689,7 +690,9 @@ export async function createOrganization(
   };
 
   if (!userId || !addUserAsOwner) return db.transaction(create);
-  return withWebAuthorityWriter(create);
+  const organization = await withWebAuthorityWriter(create);
+  invalidateProfileRedirectPathCache(userId);
+  return organization;
 }
 
 /**
@@ -795,10 +798,17 @@ export async function addUserToOrganization(
   txn?: DrizzleTransaction,
   options?: { skipGroupPolicyRevision?: boolean }
 ): Promise<boolean> {
-  if (txn) return insertOrganizationMembership(txn, { organizationId, userId, role }, options);
-  return withWebAuthorityWriter(tx =>
+  if (txn) {
+    // The caller owns the commit boundary: invalidating here could let a
+    // concurrent lookup reread the pre-commit state and cache it after commit.
+    // Callers that pass a transaction invalidate after it commits.
+    return insertOrganizationMembership(txn, { organizationId, userId, role }, options);
+  }
+  const added = await withWebAuthorityWriter(tx =>
     insertOrganizationMembership(tx, { organizationId, userId, role }, options)
   );
+  if (added) invalidateProfileRedirectPathCache(userId);
+  return added;
 }
 
 export async function clearOrganizationMembershipRemoval(
@@ -1054,11 +1064,17 @@ export async function addSsoUserToOrganization(
   };
 
   if (options?.tx) return join(options.tx);
-  if (!webAuthorityEnabled()) return db.transaction(join);
+  if (!webAuthorityEnabled()) {
+    const added = await db.transaction(join);
+    if (added) invalidateProfileRedirectPathCache(userId);
+    return added;
+  }
   // Skip opening a Web authority writer transaction for no-op sign-ins. Recheck under
   // the membership lock after admission because membership or eligibility can change.
   if (!(await db.transaction(canJoin))) return false;
-  return withWebAuthorityWriter(join);
+  const added = await withWebAuthorityWriter(join);
+  if (added) invalidateProfileRedirectPathCache(userId);
+  return added;
 }
 
 export class OrganizationRoleUpdateLimitError extends Error {

@@ -24,6 +24,7 @@ import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { revokeInviteEmail } from '@kilocode/db/external-side-effect-outbox';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { invalidateOpenAiChatGptConnectorCache } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector-cache';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
@@ -461,6 +462,7 @@ export async function removeUserFromOrganization(
   // transaction above.
   if (result.rowCount > 0) {
     invalidateOpenAiChatGptConnectorCache(userId);
+    invalidateProfileRedirectPathCache(userId);
     await invalidateMemberSessionAccess(organizationId, userId);
     for (const revokedOrganizationId of result.revokedOrganizationIds ?? []) {
       if (revokedOrganizationId !== organizationId) {

@@ -75,6 +75,7 @@ import {
   hasPendingWorkosRestorationInvite,
   lockOrganizationMembershipMutation,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import {
   ASCII_SSO_DOMAIN,
@@ -1013,8 +1014,9 @@ async function reconcileWorkosSignIn(
               .where(eq(users.id, locked.id));
           }
         }
+        let membershipAdded = false;
         if (!restoring) {
-          await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+          membershipAdded = await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
             isNewUser: false,
             tx,
           });
@@ -1033,6 +1035,7 @@ async function reconcileWorkosSignIn(
           outcome: 'settled',
           id: locked.id,
           linked,
+          membershipAdded,
           admission: restoring ? 'pending_workos_invite' : 'member',
         } as const;
       },
@@ -1040,6 +1043,7 @@ async function reconcileWorkosSignIn(
     );
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
+    if (settled.membershipAdded) invalidateProfileRedirectPathCache(settled.id);
     if (settled.linked) {
       await releaseWorkosSettlement(settled.linked);
       await announceWorkosSettlement(

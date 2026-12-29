@@ -1,5 +1,15 @@
-import { beforeAll, describe, test, expect } from '@jest/globals';
+import { beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  clearProfileRedirectPathCache,
+  invalidateProfileRedirectPathCache,
+  invalidateProfileRedirectPathCacheForOrganization,
+  PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES,
+  PROFILE_REDIRECT_PATH_CACHE_TTL_MS,
+  resolveCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
+import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -20,6 +30,10 @@ async function getRedirectAndSelectCount(user: User) {
 const hardExpiredAt = () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
 describe('getProfileRedirectPath', () => {
+  beforeEach(() => {
+    clearProfileRedirectPathCache();
+  });
+
   let hardExpiredUser: User;
   let hardExpiredOrganization: Organization;
   let pastDueUser: User;
@@ -71,6 +85,14 @@ describe('getProfileRedirectPath', () => {
     const { path, selectCalls } = await getRedirectAndSelectCount(hardExpiredUser);
     expect(path).toBe('/profile');
     expect(selectCalls).toBe(1);
+  });
+
+  test('serves repeated redirect lookups from cache without querying the database', async () => {
+    const first = await getRedirectAndSelectCount(hardExpiredUser);
+    expect(first).toEqual({ path: '/profile', selectCalls: 1 });
+
+    const second = await getRedirectAndSelectCount(hardExpiredUser);
+    expect(second).toEqual({ path: '/profile', selectCalls: 0 });
   });
 
   test('keeps past-due seat purchase organizations on their organization page', async () => {
@@ -239,5 +261,275 @@ describe('getProfileRedirectPath', () => {
       expect(path).toBe('/connected-accounts');
       expect(selectCalls).toBe(1);
     });
+  });
+});
+
+describe('profile redirect path cache', () => {
+  beforeEach(() => {
+    clearProfileRedirectPathCache();
+  });
+
+  test('separates cache keys by personal_account_disabled', async () => {
+    let loads = 0;
+    const load = (disabled: boolean) => async () => {
+      loads += 1;
+      return disabled ? '/connected-accounts' : '/profile';
+    };
+
+    expect(
+      await resolveCachedProfileRedirectPath(
+        { id: 'user-1', personal_account_disabled: false },
+        load(false)
+      )
+    ).toBe('/profile');
+    expect(
+      await resolveCachedProfileRedirectPath(
+        { id: 'user-1', personal_account_disabled: true },
+        load(true)
+      )
+    ).toBe('/connected-accounts');
+    expect(
+      await resolveCachedProfileRedirectPath(
+        { id: 'user-1', personal_account_disabled: false },
+        load(false)
+      )
+    ).toBe('/profile');
+    expect(loads).toBe(2);
+  });
+
+  test('invalidateProfileRedirectPathCache clears both account modes for a user', async () => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return '/profile';
+    };
+    const enabled = { id: 'user-1', personal_account_disabled: false };
+    const disabled = { id: 'user-1', personal_account_disabled: true };
+
+    await resolveCachedProfileRedirectPath(enabled, load);
+    await resolveCachedProfileRedirectPath(disabled, load);
+    expect(loads).toBe(2);
+
+    invalidateProfileRedirectPathCache('USER-1');
+
+    await resolveCachedProfileRedirectPath(enabled, load);
+    await resolveCachedProfileRedirectPath(disabled, load);
+    expect(loads).toBe(4);
+  });
+
+  test('organization invalidation clears targeted organization and fallback entries', async () => {
+    let loads = 0;
+    const load = (path: string) => async () => {
+      loads += 1;
+      return path;
+    };
+    const orgOne = { id: 'org-1-user', personal_account_disabled: false };
+    const fallback = { id: 'fallback-user', personal_account_disabled: false };
+    const orgTwo = { id: 'org-2-user', personal_account_disabled: false };
+
+    await resolveCachedProfileRedirectPath(orgOne, load('/organizations/org-1'));
+    await resolveCachedProfileRedirectPath(fallback, load('/profile'));
+    await resolveCachedProfileRedirectPath(orgTwo, load('/organizations/org-2'));
+    expect(loads).toBe(3);
+
+    invalidateProfileRedirectPathCacheForOrganization('ORG-1');
+
+    await resolveCachedProfileRedirectPath(orgOne, load('/organizations/org-1'));
+    await resolveCachedProfileRedirectPath(fallback, load('/profile'));
+    await resolveCachedProfileRedirectPath(orgTwo, load('/organizations/org-2'));
+    expect(loads).toBe(5);
+  });
+
+  test('organization entitlement invalidation also clears profile redirect entries', async () => {
+    let loads = 0;
+    const load = (path: string) => async () => {
+      loads += 1;
+      return path;
+    };
+    const orgOne = { id: 'org-1-user', personal_account_disabled: false };
+    const fallback = { id: 'fallback-user', personal_account_disabled: false };
+    const orgTwo = { id: 'org-2-user', personal_account_disabled: false };
+
+    await resolveCachedProfileRedirectPath(orgOne, load('/organizations/org-1'));
+    await resolveCachedProfileRedirectPath(fallback, load('/profile'));
+    await resolveCachedProfileRedirectPath(orgTwo, load('/organizations/org-2'));
+
+    invalidateOrganizationEntitlementCache('org-1');
+
+    await resolveCachedProfileRedirectPath(orgOne, load('/organizations/org-1'));
+    await resolveCachedProfileRedirectPath(fallback, load('/profile'));
+    await resolveCachedProfileRedirectPath(orgTwo, load('/organizations/org-2'));
+    expect(loads).toBe(5);
+  });
+
+  test('does not invalidate a cached landing path before a caller-owned transaction commits', async () => {
+    const owner = await insertTestUser({
+      google_user_name: 'Caller Tx Owner',
+    });
+    const user = await insertTestUser({
+      google_user_name: 'Caller Tx Member',
+    });
+    const organization = await createTestOrganization('Caller Tx Org', owner.id, 100_000);
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return '/profile';
+    };
+    const cachedUser = { id: user.id, personal_account_disabled: false };
+
+    await expect(resolveCachedProfileRedirectPath(cachedUser, load)).resolves.toBe('/profile');
+    expect(loads).toBe(1);
+
+    await expect(
+      db.transaction(async tx => {
+        await addUserToOrganization(organization.id, user.id, 'member', tx);
+        await expect(resolveCachedProfileRedirectPath(cachedUser, load)).resolves.toBe('/profile');
+        expect(loads).toBe(1);
+        throw new Error('rollback caller transaction');
+      })
+    ).rejects.toThrow('rollback caller transaction');
+
+    await expect(resolveCachedProfileRedirectPath(cachedUser, load)).resolves.toBe('/profile');
+    expect(loads).toBe(1);
+  });
+
+  test('invalidates a cached landing path after a direct membership insert commits', async () => {
+    const owner = await insertTestUser({
+      google_user_name: 'Direct Insert Owner',
+    });
+    const user = await insertTestUser({
+      google_user_name: 'Direct Insert Member',
+    });
+    const organization = await createTestOrganization('Direct Insert Org', owner.id, 100_000);
+    let loads = 0;
+    const cachedUser = { id: user.id, personal_account_disabled: false };
+
+    await resolveCachedProfileRedirectPath(cachedUser, async () => {
+      loads += 1;
+      return '/profile';
+    });
+    expect(loads).toBe(1);
+
+    await expect(addUserToOrganization(organization.id, user.id, 'member')).resolves.toBe(true);
+
+    await expect(
+      resolveCachedProfileRedirectPath(cachedUser, async () => {
+        loads += 1;
+        return `/organizations/${organization.id}`;
+      })
+    ).resolves.toBe(`/organizations/${organization.id}`);
+    expect(loads).toBe(2);
+  });
+
+  test('never caches a rejected load', async () => {
+    let loads = 0;
+    const user = { id: 'user-1', personal_account_disabled: false };
+
+    await expect(
+      resolveCachedProfileRedirectPath(user, async () => {
+        loads += 1;
+        throw new Error('load failed');
+      })
+    ).rejects.toThrow('load failed');
+
+    const result = await resolveCachedProfileRedirectPath(user, async () => {
+      loads += 1;
+      return '/profile';
+    });
+    expect(result).toBe('/profile');
+    expect(loads).toBe(2);
+  });
+
+  test('deduplicates concurrent in-flight loads', async () => {
+    let loads = 0;
+    let resolveLoad: (path: string) => void = () => {};
+    const user = { id: 'user-1', personal_account_disabled: false };
+    const load = () => {
+      loads += 1;
+      return new Promise<string>(resolve => {
+        resolveLoad = resolve;
+      });
+    };
+
+    const first = resolveCachedProfileRedirectPath(user, load);
+    const second = resolveCachedProfileRedirectPath(user, load);
+    expect(loads).toBe(1);
+
+    resolveLoad('/profile');
+    await expect(Promise.all([first, second])).resolves.toEqual(['/profile', '/profile']);
+  });
+
+  test('does not let a pre-invalidation in-flight load repopulate the cache', async () => {
+    let loads = 0;
+    let resolveFirst: (path: string) => void = () => {};
+    const user = { id: 'user-1', personal_account_disabled: false };
+
+    const first = resolveCachedProfileRedirectPath(user, () => {
+      loads += 1;
+      return new Promise<string>(resolve => {
+        resolveFirst = resolve;
+      });
+    });
+    invalidateProfileRedirectPathCache(user.id);
+    resolveFirst('/profile');
+    await expect(first).resolves.toBe('/profile');
+
+    const second = await resolveCachedProfileRedirectPath(user, async () => {
+      loads += 1;
+      return '/organizations/org-1';
+    });
+    expect(second).toBe('/organizations/org-1');
+    expect(loads).toBe(2);
+  });
+
+  test('expires entries after the TTL', async () => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return '/profile';
+    };
+    const user = { id: 'user-1', personal_account_disabled: false };
+    let now = 1_000_000;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      await resolveCachedProfileRedirectPath(user, load);
+      await resolveCachedProfileRedirectPath(user, load);
+      expect(loads).toBe(1);
+
+      now += PROFILE_REDIRECT_PATH_CACHE_TTL_MS;
+
+      await resolveCachedProfileRedirectPath(user, load);
+      expect(loads).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  test('evicts the least-recently-used entry when the cache is full', async () => {
+    let loads = 0;
+    const load = async () => {
+      loads += 1;
+      return '/profile';
+    };
+
+    for (let i = 0; i <= PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES; i++) {
+      await resolveCachedProfileRedirectPath(
+        { id: `user-${i}`, personal_account_disabled: false },
+        load
+      );
+    }
+    expect(loads).toBe(PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES + 1);
+
+    await resolveCachedProfileRedirectPath(
+      { id: `user-${PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES}`, personal_account_disabled: false },
+      load
+    );
+    expect(loads).toBe(PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES + 1);
+
+    await resolveCachedProfileRedirectPath(
+      { id: 'user-0', personal_account_disabled: false },
+      load
+    );
+    expect(loads).toBe(PROFILE_REDIRECT_PATH_CACHE_MAX_ENTRIES + 2);
   });
 });

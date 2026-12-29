@@ -58,6 +58,7 @@ import {
   addSsoUserToOrganization,
   lockOrganizationMembershipMutation,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { invalidateProfileRedirectPathCache } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
 import {
   resolveSsoAuthorityForDomain,
@@ -1902,6 +1903,7 @@ export async function createOrUpdateUser(
     return txResult;
   }
   const savedUser = txResult.user;
+  invalidateProfileRedirectPathCache(savedUser.id);
   console.info('[auth] Signup creation outcome', {
     operationId,
     outcome: 'created',

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/organization-entitlement';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { resolveCachedProfileRedirectPath } from '@kilocode/web-shared/lib/user/profile-redirect-path-cache';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   defaultOrganizationOrderBy,
@@ -39,6 +40,10 @@ async function resolvePersonalAccountDisabledLandingPath(userId: User['id']): Pr
 // the org page will be redirected to if the user is a member of exactly one organization
 // or if the org is SSO org
 export async function getProfileRedirectPath(user: User) {
+  return resolveCachedProfileRedirectPath(user, () => loadProfileRedirectPath(user));
+}
+
+async function loadProfileRedirectPath(user: User): Promise<string> {
   // Users whose personal account is disabled have no personal surface;
   // always send them into an organization regardless of org count.
   if (user.personal_account_disabled) {

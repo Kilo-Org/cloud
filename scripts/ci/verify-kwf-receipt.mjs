@@ -36,9 +36,9 @@ const SENSITIVE_PATH_PATTERNS = [
   /^patches\//,
   /^(?:pnpm-lock\.yaml|pnpm-workspace\.yaml|package\.json)$/,
   /(?:^|\/)package\.json$/,
-  /^services\/(?:sts|uts|git-token-service)\//,
-  /^packages\/(?:uts-contracts|sts-contracts)\//,
-  /^packages\/db\/src\/(?:schema|migrations)(?:\/|\.|$)/,
+  /^services\/(?:sts|uts|git-token-service|scim-sync)\//,
+  /^packages\/(?:uts-contracts|sts-contracts|scim-contracts|encryption)\//,
+  /^packages\/db\/src\/schema[^/]*(?:\/|$)/,
   /(?:^|\/)drizzle(?:\/|$)/,
   /(?:^|\/)migrations(?:\/|$)/,
 ];
@@ -63,6 +63,23 @@ const SENSITIVE_PATH_TOKENS = new Set([
   'policy',
   'policies',
   'signin',
+  'workos',
+  'scim',
+  'passkey',
+  'webauthn',
+  'login',
+  'authenticated',
+  'authority',
+  'refund',
+  'refunds',
+  'invoice',
+  'invoices',
+  'checkout',
+  'migrate',
+  'kms',
+  'encryption',
+  'stepup',
+  'utsbff',
   'billing',
   'payment',
   'payments',
@@ -76,9 +93,11 @@ const SENSITIVE_PATH_TOKENS = new Set([
   'drizzle',
   'topup',
 ]);
+const SENSITIVE_PATH_PHRASES = new Set(['kilo-pass', 'top-up', 'step-up', 'sign-in', 'uts-bff']);
 
 function pathTokens(file) {
   return file
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -92,7 +111,7 @@ export function isSensitivePath(file) {
   for (let index = 0; index < tokens.length; index += 1) {
     if (SENSITIVE_PATH_TOKENS.has(tokens[index])) return true;
     const phrase = `${tokens[index]}-${tokens[index + 1] ?? ''}`;
-    if (phrase === 'kilo-pass' || phrase === 'top-up') return true;
+    if (SENSITIVE_PATH_PHRASES.has(phrase)) return true;
   }
   return false;
 }
@@ -145,7 +164,10 @@ const WORKSPACE_SCOPES = {
   ],
   'services/uts-feed': ['services/uts-feed/package.json#test'],
   'services/auto-routing': ['services/auto-routing/package.json#test'],
-  'services/kilo-mcp': ['services/kilo-mcp/package.json#test'],
+  'services/kilo-mcp': [
+    'services/kilo-mcp/package.json#test',
+    'services/kilo-mcp/package.json#conformance',
+  ],
   'services/o11y': ['services/o11y/package.json#test'],
   'services/audit-relay': ['services/audit-relay/package.json#test'],
   'services/notifications': ['services/notifications/package.json#test'],

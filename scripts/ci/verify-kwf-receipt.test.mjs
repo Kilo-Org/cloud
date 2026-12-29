@@ -165,7 +165,17 @@ test('reuses a verified KWF receipt for web (including diverged main) and self-c
       'services/code-review-infra',
       'services/latency-ingest',
       'services/uts-feed',
-    ].map(dir => [dir, `${dir}/src/index.ts`, [...STATIC_SCOPES, `${dir}/package.json#test`]]),
+    ].map(dir => [
+      dir,
+      `${dir}/src/index.ts`,
+      dir === 'services/kilo-mcp'
+        ? [
+            ...STATIC_SCOPES,
+            'services/kilo-mcp/package.json#test',
+            'services/kilo-mcp/package.json#conformance',
+          ]
+        : [...STATIC_SCOPES, `${dir}/package.json#test`],
+    ]),
   ]) {
     const out = await verifyKwfReceipt(
       baseEnv,
@@ -179,6 +189,23 @@ test('reuses a verified KWF receipt for web (including diverged main) and self-c
     );
     assert.equal(out.reused, true, dir);
   }
+
+  const missingKiloMcpConformance = await verifyKwfReceipt(
+    baseEnv,
+    makeDeps({
+      affected: { dirs: ['services/kilo-mcp'], test_only_dirs: [] },
+      fetchOverrides: {
+        filesPages: [[{ filename: 'services/kilo-mcp/src/index.ts' }]],
+        commits: [
+          makeCommit(
+            HEAD_SHA,
+            `feat: mcp\n\n${trailer([...STATIC_SCOPES, 'services/kilo-mcp/package.json#test'])}\n`
+          ),
+        ],
+      },
+    })
+  );
+  assert.equal(missingKiloMcpConformance.reason, 'missing-required-scope');
 
   // Cross-workspace reader selections stay covered by explicit scopes.
   const readerSelections = await verifyKwfReceipt(
@@ -395,6 +422,29 @@ test('fails closed on sensitive paths even with a valid GPG-signed receipt and f
     ['apps/web/src/lib/policy.ts', 'sensitive-path'],
     ['apps/web/src/lib/kilo-pass/state.ts', 'sensitive-path'],
     ['apps/web/src/lib/top-up/checkout.ts', 'sensitive-path'],
+    ['apps/web/src/lib/workos.ts', 'sensitive-path'],
+    ['apps/web/src/lib/organizations/workos-authority.ts', 'sensitive-path'],
+    ['apps/web/src/components/organizations/SSOSignupCard.tsx', 'sensitive-path'],
+    ['apps/web/src/components/profile/ResetAPITokenDialog.tsx', 'sensitive-path'],
+    ['apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts', 'sensitive-path'],
+    ['apps/web/src/routers/step-up-router.ts', 'sensitive-path'],
+    ['apps/web/src/hooks/usePasskeySignIn.ts', 'sensitive-path'],
+    ['apps/web/src/lib/service-fees/refunds.ts', 'sensitive-path'],
+    ['apps/mobile/src/components/login-screen.tsx', 'sensitive-path'],
+    ['services/scim-sync/src/index.ts', 'sensitive-path'],
+    ['packages/web-shared/src/lib/uts-bff/web-authority-hold.ts', 'filter-gated-path:ai_gateway'],
+    ['packages/web-shared/src/lib/admin/step-up-guard.ts', 'filter-gated-path:ai_gateway'],
+    ['packages/db/src/schema-types.ts', 'filter-gated-path:test_scripts'],
+    ['packages/scim-contracts/src/index.ts', 'filter-gated-path:ai_gateway'],
+    ['packages/encryption/src/index.ts', 'filter-gated-path:test_scripts_db'],
+    ['apps/web/src/lib/webauthn.ts', 'sensitive-path'],
+    ['apps/web/src/lib/invoices.ts', 'sensitive-path'],
+    ['apps/web/src/lib/checkout.ts', 'sensitive-path'],
+    ['apps/web/src/lib/migrate.ts', 'sensitive-path'],
+    ['apps/web/src/lib/kms.ts', 'sensitive-path'],
+    ['apps/web/src/lib/encryption.ts', 'sensitive-path'],
+    ['apps/web/src/lib/stepUp.ts', 'sensitive-path'],
+    ['apps/web/src/lib/sign-in.ts', 'sensitive-path'],
     ['services/uts/src/foo.ts', 'sensitive-path'],
     ['services/kiloclaw/migrations/0001.sql', 'sensitive-path'],
     ['drizzle/0001_init.sql', 'sensitive-path'],

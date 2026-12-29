@@ -802,6 +802,7 @@ function makeFixtureRepo(root) {
   git(['commit', '--quiet', '-m', 'base']);
   const originDir = join(root, 'origin.git');
   git(['init', '--bare', '--quiet', originDir]);
+  execFileSync('git', ['-C', originDir, 'config', 'uploadpack.allowAnySHA1InWant', 'true']);
   git(['remote', 'add', 'origin', originDir]);
   git(['push', '--quiet', 'origin', 'main']);
   git(['fetch', '--quiet', 'origin']);
@@ -912,6 +913,9 @@ function runCase(fixture, scratchDir, caseDef) {
   git(['add', '-A']);
   git(['commit', '--quiet', '--allow-empty', '-m', caseDef.name]);
   const headSha = git(['rev-parse', 'HEAD']).trim();
+  // Merge-group base resolution fetches the case HEAD sha from origin;
+  // publish it under a side ref while origin/main stays at the base.
+  git(['push', '--quiet', 'origin', '+HEAD:refs/heads/case-head']);
   const changedFiles = git(['diff', '--no-renames', '--name-only', '-z', base, headSha])
     .split('\0')
     .filter(Boolean);
@@ -1543,6 +1547,13 @@ const CASES = [
     name: 'one web source',
     event: 'merge_group',
     mutate: mutateText('apps/web/src/main.ts', 'export const main2 = 2;\n'),
+    spot: ({ doc }) => {
+      assert.equal(
+        rowsByFamily(doc, 'mobile').length,
+        0,
+        'merge-group mobile detection diffs the case and selects nothing'
+      );
+    },
   },
   {
     name: 'one web source',

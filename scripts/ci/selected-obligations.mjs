@@ -11,8 +11,9 @@
 // full run, an invalid base or an unknown event ignore caller-supplied
 // narrow plans (filters, groups, Cloud Agent plan, db suites) and emit the
 // full sets. When the mobile or extension selection is not supplied, all
-// identities are emitted (a real superset) unless the main tree was reused;
-// the affected-package lists alone never prove those workflows select
+// identities are emitted (a real superset); companion reuse is verified
+// per workflow and shows in a supplied selection, never in this fallback.
+// The affected-package lists alone never prove those workflows select
 // nothing, because both companion workflows also select by path. The
 // full-inventory authority in full-inventory.mjs is a separate document and
 // stays untouched.

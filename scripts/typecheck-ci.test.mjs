@@ -1675,6 +1675,11 @@ test('path-gated jobs run only when their changed inputs need them', () => {
     firewall.if,
     /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
   );
+  assert.equal(
+    firewall.with.source_sha,
+    '${{ github.sha }}',
+    'the verifier reads the manifest from the tree that would merge'
+  );
   assert.equal(ciJobs.changes.outputs.browser_acl, '${{ steps.filters.outputs.browser_acl }}');
   assert.equal(
     ciJobs.changes.outputs.vercel_firewall_rules,

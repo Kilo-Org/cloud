@@ -1245,6 +1245,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `UTS_STAFF_ACCOUNT_IDS` | `worker:uts` | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `UTS_STAFF_ACCOUNT_IDS`. |
 | `UTS_TURNSTILE_SITE_KEY` | `worker:uts` | — | `0x4AAAAAAGf6ms6rusQO-TwK` | Cloudflare Worker Wrangler non-secret variable `UTS_TURNSTILE_SITE_KEY`. |
 | `VERCEL_FIREWALL_OIDC_POLICY_ID` | `github:repo` | — | `pol_d0ece356-de3e-496a-8720-1692b9ae8ed3` | Vercel firewall OIDC policy identifier used by deploy workflows. |
+| `VERCEL_FIREWALL_PR_OIDC_POLICY_ID` | `github:repo` | — | `pol_1f6d73f8-6fba-401b-8acc-d5c9dd272136` | Read-only Vercel OIDC policy used by the pull-request and merge-queue firewall rule check. |
 | `VERCEL_ORG_ID` | `github:repo` | — | `team_ItxRShuUkJaEd9GmXMEEgunb` | Vercel team ID for the Kilo organization. |
 | `VERCEL_PROJECT_ID` | `github:repo` | — | `prj_iGmNl2t9tMQbxzsO6beeTn4LLIwg` | Default Vercel project ID used by deployment workflows. |
 | `VERCEL_PROJECT_ID_AI_GATEWAY` | `github:repo` | — | `prj_cFtsRYRBCm4qa8D35LC2j183FohC` | Vercel project ID for kilocode-ai-gateway. |

@@ -116,8 +116,26 @@ jest.mock('./OrganizationTopupSuccessHeader', () => ({
     ),
 }));
 jest.mock('./OrganizationChildOrganizationsCard', () => ({
-  OrganizationChildOrganizationsCard: () =>
-    createElement('output', { 'data-card': 'child-organizations' }),
+  OrganizationChildOrganizationsCardView: ({
+    organizationId,
+    childOrganizations,
+    isLoading,
+  }: {
+    organizationId: string;
+    childOrganizations: { id: string; name: string }[];
+    isLoading: boolean;
+  }) =>
+    createElement(
+      'output',
+      {
+        'data-card': 'child-organizations',
+        'data-organization-id': organizationId,
+        'data-loading': String(isLoading),
+      },
+      ...childOrganizations.map(child =>
+        createElement('span', { key: child.id, 'data-child-id': child.id }, child.name)
+      )
+    ),
 }));
 jest.mock('./OrgActiveKiloclawsCard', () => ({ OrgActiveKiloclawsCard: () => null }));
 jest.mock('./LockableContainer', () => ({
@@ -358,9 +376,30 @@ describe('OrganizationDashboard server-provided organization metadata', () => {
       parentOrganizationId: null,
     });
 
-    expect(html).toContain('data-card="child-organizations"');
+    expect(html).toContain('data-card="child-organizations" data-organization-id="org_123"');
+    expect(html).toContain('data-loading="true"');
     expect(html).toContain('data-card="providers" data-readonly="false"');
     expect(html).toContain('data-card="kilopass"');
+  });
+
+  it('renders the child organizations from the organization metadata response', () => {
+    mockUseOrganizationWithMembers.mockReturnValue({
+      data: {
+        ...mockOrganization,
+        childOrganizations: [
+          { id: 'child_alpha', name: 'Child Alpha' },
+          { id: 'child_beta', name: 'Child Beta' },
+        ],
+      },
+    });
+
+    const html = renderDashboard('owner');
+
+    expect(html).toContain('data-loading="false"');
+    expect(html).toContain('data-child-id="child_alpha"');
+    expect(html).toContain('data-child-id="child_beta"');
+    expect(html).toContain('Child Alpha');
+    expect(html).toContain('Child Beta');
   });
 
   it('does not mount child or kilopass cards for sub-organizations while pending', () => {

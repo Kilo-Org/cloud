@@ -31,7 +31,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
 import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
-import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
+import { OrganizationChildOrganizationsCardView } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
 import { OrganizationGuardrailsCard } from '@/components/organizations/guardrails/OrganizationGuardrailsCard';
@@ -90,7 +90,8 @@ export function OrganizationDashboard({
     organizationId: string;
     topupKey: string;
   } | null>(null);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: organizationData, isLoading: isOrganizationLoading } =
+    useOrganizationWithMembers(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const effectivePlan = organizationData?.plan ?? plan;
@@ -204,7 +205,11 @@ export function OrganizationDashboard({
               <OrganizationInfoCard organizationId={organizationId} />
             </LockableContainer>
             {canBilling && effectiveParentOrganizationId === null && (
-              <OrganizationChildOrganizationsCard organizationId={organizationId} />
+              <OrganizationChildOrganizationsCardView
+                organizationId={organizationId}
+                childOrganizations={organizationData?.childOrganizations ?? []}
+                isLoading={isOrganizationLoading || organizationData === undefined}
+              />
             )}
             {effectivePlan !== undefined && (
               <>

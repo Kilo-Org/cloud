@@ -22070,6 +22070,39 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "IDX_impact_referrals_referrer_product_created_id": {
+          "name": "IDX_impact_referrals_referrer_product_created_id",
+          "columns": [
+            {
+              "expression": "referrer_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "product",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -29780,22 +29813,6 @@
           ],
           "isUnique": true,
           "where": "\"magic_link_tokens\".\"challenge_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_magic_link_tokens_unconsumed_normalized_email": {
-          "name": "IDX_magic_link_tokens_unconsumed_normalized_email",
-          "columns": [
-            {
-              "expression": "(case when strpos(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), '@') = 0 then lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))) when right(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@') - 1) in ('gmail.com', 'googlemail.com') then case when replace(case when strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') > 1 then left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') - 1) else left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')) end, '.', '') = '' then case when strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') > 1 then left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') - 1) else left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')) end else replace(case when strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') > 1 then left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') - 1) else left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')) end, '.', '') end || '@gmail.com' else case when strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') > 1 then left(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), strpos(left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')), '+') - 1) else left(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), length(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))) - strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@')) end || '@' || right(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32))), strpos(reverse(lower(btrim(\"email\", chr(9) || chr(10) || chr(11) || chr(12) || chr(13) || chr(32)))), '@') - 1) end)",
-              "isExpression": true,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"magic_link_tokens\".\"consumed_at\" IS NULL",
           "concurrently": true,
           "method": "btree",
           "with": {}
@@ -49977,22 +49994,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "IDX_user_auth_provider_email_lower_btrim_account": {
-          "name": "IDX_user_auth_provider_email_lower_btrim_account",
-          "columns": [
-            {
-              "expression": "lower(btrim(\"provider_account_id\"))",
-              "isExpression": true,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"user_auth_provider\".\"provider\" = 'email'",
           "concurrently": true,
           "method": "btree",
           "with": {}

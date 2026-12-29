@@ -297,7 +297,9 @@ jobs:
       # pnpm, its store mount and the root install all skip on normal source PRs.
       - name: Setup pnpm
         if: steps.filters.outputs.manifests == 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         if: steps.filters.outputs.manifests == 'true'
@@ -650,7 +652,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -912,7 +916,9 @@ jobs:
 
       - name: Setup pnpm (Blacksmith)
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store (Blacksmith)
         if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
@@ -1011,7 +1017,9 @@ jobs:
 
       - name: Setup pnpm (warm)
         if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store (warm)
         if: ${{ startsWith(runner.name, 'kwf-spot-') && steps.plan.outputs.any == 'true' }}
@@ -1276,7 +1284,9 @@ jobs:
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -1462,7 +1472,9 @@ jobs:
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Install dependencies
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -1600,7 +1612,9 @@ jobs:
 
       - name: Setup pnpm
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         if: ${{ steps.oxfmt_cache.outputs.hit != 'true' || steps.oxfmt_cache.outputs.bin == '' }}
@@ -1707,7 +1721,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -1872,7 +1888,9 @@ jobs:
           node-version-file: '.nvmrc'
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       # The shards run one Jest suite, and that suite reads four projects: web,
       # its web-shared and db dependencies, and ai-gateway, whose src is one of
@@ -1999,7 +2017,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -2147,7 +2167,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -2278,7 +2300,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -2463,7 +2487,9 @@ jobs:
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -2617,7 +2643,9 @@ jobs:
 
       - name: Setup pnpm
         if: steps.check_cache.outputs.cache-hit != 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         if: steps.check_cache.outputs.cache-hit != 'true'
@@ -2760,7 +2788,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -2882,7 +2912,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -2894,8 +2926,9 @@ jobs:
 
       - name: Setup Bun
         if: ${{ matrix.part == 'other' || startsWith(matrix.part, 'unit-') || startsWith(matrix.part, 'wrapper-') }}
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: ./.github/actions/ci-tools
         with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
           bun-version: 1.4.4
 
       # Only the closures these parts run plus the root project, as the deploy
@@ -3011,7 +3044,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3065,7 +3100,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3205,7 +3242,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3504,7 +3543,9 @@ jobs:
           fi
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3678,7 +3719,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3860,7 +3903,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -3992,7 +4037,9 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Mount pnpm store
         uses: ./.github/actions/pnpm-store
@@ -4284,7 +4331,9 @@ jobs:
 
       - name: Setup pnpm (packed)
         if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       - name: Install packed dependencies
         if: ${{ matrix.workspace.bin && steps.packed_prepare.outputs.install_required == 'true' }}
@@ -4401,7 +4450,9 @@ jobs:
 
       - name: Setup pnpm
         if: ${{ !matrix.workspace.bin && (!startsWith(runner.name, 'kwf-spot-') || matrix.workspace.name != 'kilo-extension' || github.event_name == 'merge_group') && steps.check_cache.outputs.cache-hit != 'true' }}
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
 
       # Only the workspace's dependency closure and the root project are
       # installed; a full workspace install links every unrelated project.

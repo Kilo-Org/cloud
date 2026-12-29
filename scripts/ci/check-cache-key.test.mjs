@@ -618,20 +618,14 @@ test('lint-only root inputs change lint keys without moving typecheck or test ke
     }
   }
 
-  // The workflow defines every check kind's cache wiring, so editing it moves
-  // every kind's key, including typecheck and test.
-  const sharedKeys = {};
-  for (const kind of kinds) {
-    sharedKeys[kind] = run(repo.root, argsFor('@t/b', kind)).key;
-  }
-  repo.write('.github/workflows/ci.yml', 'name: CI\n# edit\n');
-  repo.commit('edit .github/workflows/ci.yml');
-  for (const kind of kinds) {
-    assert.notEqual(
-      run(repo.root, argsFor('@t/b', kind)).key,
-      sharedKeys[kind],
-      `.github/workflows/ci.yml changes the ${kind} key`
-    );
+  for (const file of ['.github/workflows/ci.yml', '.github/actions/ci-tools/action.yml']) {
+    repo.write(file, 'name: CI\n# edit\n');
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const after = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(after, keys[kind].at(-1), `${file} changes the ${kind} key`);
+      keys[kind].push(after);
+    }
   }
 });
 

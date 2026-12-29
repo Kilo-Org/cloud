@@ -12,9 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0631_account_recovery_indexes';
+const MIGRATION_TAG = '0633_account_recovery_indexes';
 const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-const PREVIOUS_WHEN = 1798483464954;
+const PREVIOUS_WHEN = 1798552614437;
 const MAILBOX_INDEX = 'IDX_user_auth_provider_email_lower_btrim_account';
 const TOKEN_INDEX = 'IDX_magic_link_tokens_unconsumed_normalized_email';
 const GMAIL_DOMAIN = ['gmail', 'com'].join('.');
@@ -185,7 +185,7 @@ describe('account recovery indexes migration', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(631);
+    expect(entry.idx).toBe(633);
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
 

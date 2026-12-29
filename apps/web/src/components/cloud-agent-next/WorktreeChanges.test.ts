@@ -639,7 +639,7 @@ describe('WorktreeChangesButton', () => {
     );
     renderView(true);
     await settle();
-    expect(dom.container.textContent).not.toContain('2 comments');
+    expect(dom.container.querySelector('[aria-label="2 comments"]')).toBeNull();
 
     act(() =>
       root.render(

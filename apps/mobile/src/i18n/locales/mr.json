@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} फाइल अद्ययावत केली.",
       "updatedFileCount": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
-      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या."
+      "updatedFileCount_other": "{{displayCount}} फाइल्स अद्ययावत केल्या.",
+      "subtask": "उपकार्य",
+      "subtaskPrompt": "प्रॉम्प्ट: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} साधन, {{status}}",

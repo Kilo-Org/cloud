@@ -2457,7 +2457,9 @@
     "partRenderer": {
       "updatedFileCount": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
       "updatedFileCount_other": "ဖိုင် {{displayCount}} ခုကို မွမ်းမံပြီးပါပြီ။",
-      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။"
+      "updatedFileCount_one": "ဖိုင် {{displayCount}} ခုကို ပြင်ဆင်ပြီးပါပြီ။",
+      "subtask": "လုပ်ငန်းခွဲ",
+      "subtaskPrompt": "ပရောမ့်: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ကိရိယာ၊ {{status}}",

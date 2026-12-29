@@ -2648,7 +2648,9 @@
       "updatedFileCount_other": "Nuashonraíodh {{displayCount}} comhad.",
       "updatedFileCount_two": "Nuashonraíodh {{displayCount}} chomhad.",
       "updatedFileCount_few": "Nuashonraíodh {{displayCount}} chomhad.",
-      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad."
+      "updatedFileCount_many": "Nuashonraíodh {{displayCount}} gcomhad.",
+      "subtask": "Fotasc",
+      "subtaskPrompt": "Leid: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "uirlis {{label}}, {{status}}",

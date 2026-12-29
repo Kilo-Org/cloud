@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",
       "updatedFileCount": "{{displayCount}} fájl frissítése megtörtént.",
-      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént."
+      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént.",
+      "subtask": "Részfeladat",
+      "subtaskPrompt": "Utasítás: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} eszköz, {{status}}",

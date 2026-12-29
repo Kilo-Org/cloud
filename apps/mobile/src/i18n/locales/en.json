@@ -2600,7 +2600,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Updated {{displayCount}} file",
       "updatedFileCount": "Updated {{displayCount}} files",
-      "updatedFileCount_other": "Updated {{displayCount}} files"
+      "updatedFileCount_other": "Updated {{displayCount}} files",
+      "subtask": "Subtask",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tool, {{status}}",

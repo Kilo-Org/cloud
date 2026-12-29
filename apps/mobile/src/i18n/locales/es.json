@@ -1960,7 +1960,9 @@
       "updatedFileCount_one": "Se ha actualizado {{displayCount}} archivo.",
       "updatedFileCount": "Se han actualizado {{displayCount}} archivos.",
       "updatedFileCount_other": "Se han actualizado {{displayCount}} archivos.",
-      "updatedFileCount_many": "Se han actualizado {{displayCount}} archivos."
+      "updatedFileCount_many": "Se han actualizado {{displayCount}} archivos.",
+      "subtask": "Subtarea",
+      "subtaskPrompt": "Indicación: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Herramienta {{label}}, {{status}}",

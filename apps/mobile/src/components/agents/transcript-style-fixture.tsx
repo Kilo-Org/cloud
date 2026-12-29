@@ -1,9 +1,10 @@
-import { View } from 'react-native';
+import { I18nManager, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
+import { type Part, type PreparationAttempt, type StoredMessage } from '@kilocode/cloud-agent-sdk';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { ScreenHeader } from '@/components/screen-header';
+import { isolateBidiText } from '@/lib/bidi';
 import { askedMessageId, asMessages } from '@/lib/chat/turns';
 import { type AddCreditsDestination } from '@/lib/credits/add-credits-destination';
 
@@ -14,6 +15,15 @@ import { SessionContextMetrics } from './session-context-metrics';
 // Development-only visual fixture, opened through the development fixture path.
 // Uses the Quick Chat adapter and the shared transcript renderer; sends no requests.
 const SESSION = 'transcript-style-fixture';
+
+/**
+ * The fixture's English assistant reply keeps its left-to-right run in an RTL
+ * interface but sits on the interface's start edge, so the transcript does not
+ * zig-zag against the right-aligned prompt and failure footer.
+ */
+function interfaceAlignedContent(text: string): string {
+  return I18nManager.isRTL ? `\u200F${isolateBidiText(text)}` : text;
+}
 
 const transcriptTurns = [
   {
@@ -38,7 +48,11 @@ const transcriptTurns = [
         kind: 'reasoning',
         body: 'Convert the clock result to Tokyo time.',
       },
-      { id: 'answer-text', kind: 'text', body: 'It is Thursday afternoon in Tokyo.' },
+      {
+        id: 'answer-text',
+        kind: 'text',
+        body: interfaceAlignedContent('It is Thursday afternoon in Tokyo.'),
+      },
     ],
   },
   {
@@ -71,6 +85,28 @@ const turns = asMessages({
   waiting: [],
   turns: [...transcriptTurns],
 });
+
+/**
+ * The delegated subtask part the transcript draws from the assistant turn that
+ * delegated it, the same way the web transcript renders it.
+ */
+const subtaskPart: Extract<Part, { type: 'subtask' }> = {
+  id: 'subtask-part',
+  sessionID: SESSION,
+  messageID: 'answer',
+  type: 'subtask',
+  agent: 'explore',
+  description: 'Check how Tokyo time is represented',
+  prompt: 'Inspect the time zone database and report the current Tokyo offset.',
+};
+
+function withSubtask(messages: readonly StoredMessage[]): StoredMessage[] {
+  return messages.map(message =>
+    message.info.id === 'answer' ? { ...message, parts: [...message.parts, subtaskPart] } : message
+  );
+}
+
+const turnsWithSubtask = withSubtask(turns);
 
 /** The error payload of the failed turn the fixture draws. */
 type AssistantFailure = NonNullable<Extract<StoredMessage['info'], { role: 'assistant' }>['error']>;
@@ -114,8 +150,8 @@ function failedAnswerWith(error: AssistantFailure): StoredMessage {
   };
 }
 
-const retryableMessages = [...turns, failedAnswer(true)];
-const terminalMessages = [...turns, failedAnswer(false)];
+const retryableMessages = [...turnsWithSubtask, failedAnswer(true)];
+const terminalMessages = [...turnsWithSubtask, failedAnswer(false)];
 
 /**
  * The question whose answer failed, drawn the way the chat screen draws it: the
@@ -125,14 +161,16 @@ const terminalMessages = [...turns, failedAnswer(false)];
  * chat screen restores a failure as `null`, so this state cannot be opened by a
  * link afterwards; the fixture is how the design gate measures it in each cell.
  */
-const executionFailureMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const executionFailureMessages = withSubtask(
+  asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  })
+);
 
 const EXECUTION_FAILURE = { status: 'failed', error: '', reason: 'execution' } as const;
 
@@ -144,14 +182,16 @@ const EXECUTION_FAILURE = { status: 'failed', error: '', reason: 'execution' } a
  * chat from its stored records, so this state cannot be opened by a link
  * afterwards; the fixture is how the design gate measures it in each cell.
  */
-const creditsDeliveryMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const creditsDeliveryMessages = withSubtask(
+  asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  })
+);
 
 const CREDITS_DELIVERY_FAILURE = { status: 'failed', error: '', reason: 'credits' } as const;
 
@@ -164,14 +204,16 @@ const CREDITS_DELIVERY_FAILURE = { status: 'failed', error: '', reason: 'credits
  * cannot be re-opened by a link afterwards; the fixture is how the design gate
  * measures it in each cell.
  */
-const preparationFailureMessages = asMessages({
-  sessionId: SESSION,
-  asked: 'And what time is it in Lisbon?',
-  askedImages: [],
-  answering: [],
-  waiting: [],
-  turns: [...transcriptTurns],
-});
+const preparationFailureMessages = withSubtask(
+  asMessages({
+    sessionId: SESSION,
+    asked: 'And what time is it in Lisbon?',
+    askedImages: [],
+    answering: [],
+    waiting: [],
+    turns: [...transcriptTurns],
+  })
+);
 
 const PREPARATION_FAILURE = { status: 'failed', error: '', reason: 'execution' } as const;
 
@@ -255,7 +297,7 @@ const MESSAGES_BY_FAILURE = {
   creditsDelivery: creditsDeliveryMessages,
   execution: executionFailureMessages,
   preparation: preparationFailureMessages,
-  undelivered: turns,
+  undelivered: turnsWithSubtask,
 } satisfies Record<FixtureFailure, readonly StoredMessage[]>;
 
 export function TranscriptStyleFixture({

@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ഫയൽ അപ്ഡേറ്റ് ചെയ്തു.",
       "updatedFileCount": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
-      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി."
+      "updatedFileCount_other": "{{displayCount}} ഫയലുകൾ പുതുക്കി.",
+      "subtask": "ഉപചുമതല",
+      "subtaskPrompt": "പ്രോംപ്റ്റ്: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} ടൂൾ, {{status}}",

@@ -2698,7 +2698,9 @@
       "updatedFileCount_zero": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_two": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_few": "Diweddarwyd {{displayCount}} ffeil.",
-      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil."
+      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil.",
+      "subtask": "Is-dasg",
+      "subtaskPrompt": "Anogiad: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Offeryn {{label}}, {{status}}",

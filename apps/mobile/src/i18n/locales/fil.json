@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Na-update ang {{displayCount}} na file.",
       "updatedFileCount": "Na-update ang {{displayCount}} na payl.",
-      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl."
+      "updatedFileCount_other": "Na-update ang {{displayCount}} na payl.",
+      "subtask": "Subgawain",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Kagamitang {{label}}, {{status}}",

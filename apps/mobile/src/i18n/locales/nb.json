@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er oppdatert.",
       "updatedFileCount": "{{displayCount}} filer er oppdatert.",
-      "updatedFileCount_other": "{{displayCount}} filer er oppdatert."
+      "updatedFileCount_other": "{{displayCount}} filer er oppdatert.",
+      "subtask": "Underoppgave",
+      "subtaskPrompt": "Ledetekst: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktøyet {{label}}, {{status}}",

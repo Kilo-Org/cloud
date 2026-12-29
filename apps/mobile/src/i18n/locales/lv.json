@@ -2548,7 +2548,9 @@
       "updatedFileCount_one": "Atjaunināts {{displayCount}} fails.",
       "updatedFileCount": "Atjaunināti {{displayCount}} faili.",
       "updatedFileCount_other": "Atjaunināti {{displayCount}} faili.",
-      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu."
+      "updatedFileCount_zero": "Atjaunināts {{displayCount}} failu.",
+      "subtask": "Apakšuzdevums",
+      "subtaskPrompt": "Uzvedne: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Rīks {{label}}, {{status}}",

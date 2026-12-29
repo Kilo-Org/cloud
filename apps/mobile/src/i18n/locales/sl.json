@@ -2598,7 +2598,9 @@
       "updatedFileCount": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_other": "Posodobljenih je {{displayCount}} datotek.",
       "updatedFileCount_two": "Posodobljeni sta {{displayCount}} datoteki.",
-      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke."
+      "updatedFileCount_few": "Posodobljene so {{displayCount}} datoteke.",
+      "subtask": "Podnaloga",
+      "subtaskPrompt": "Poziv: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Orodje {{label}}, {{status}}",

@@ -1936,7 +1936,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Đã cập nhật {{displayCount}} tệp.",
       "updatedFileCount": "Đã cập nhật {{displayCount}} tệp.",
-      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp."
+      "updatedFileCount_other": "Đã cập nhật {{displayCount}} tệp.",
+      "subtask": "Tác vụ con",
+      "subtaskPrompt": "Lời nhắc: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "công cụ {{label}}, {{status}}",

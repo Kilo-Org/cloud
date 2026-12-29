@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ενημερώθηκε {{displayCount}} αρχείο.",
       "updatedFileCount": "Ενημερώθηκαν {{displayCount}} αρχεία.",
-      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία."
+      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία.",
+      "subtask": "Υποεργασία",
+      "subtaskPrompt": "Προτροπή: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Εργαλείο {{label}}, {{status}}",

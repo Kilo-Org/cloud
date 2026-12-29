@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",
       "updatedFileCount": "{{displayCount}} fayl yeniləndi.",
-      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi."
+      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi.",
+      "subtask": "Alt tapşırıq",
+      "subtaskPrompt": "Sorğu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aləti, {{status}}",

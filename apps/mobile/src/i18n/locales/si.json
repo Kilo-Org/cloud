@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",
       "updatedFileCount": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
-      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත."
+      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
+      "subtask": "උප කාර්යය",
+      "subtaskPrompt": "ප්‍රොම්ප්ට්: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} මෙවලම, {{status}}",

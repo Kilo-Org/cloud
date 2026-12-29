@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",

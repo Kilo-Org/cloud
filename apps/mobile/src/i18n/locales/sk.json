@@ -2598,7 +2598,9 @@
       "updatedFileCount": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_other": "Počet aktualizovaných súborov: {{displayCount}}.",
       "updatedFileCount_few": "Aktualizovali sa {{displayCount}} súbory.",
-      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru."
+      "updatedFileCount_many": "Aktualizovalo sa {{displayCount}} súboru.",
+      "subtask": "Podúloha",
+      "subtaskPrompt": "Zadanie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Nástroj {{label}}, {{status}}",

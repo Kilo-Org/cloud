@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "U përditësua {{displayCount}} skedar.",
       "updatedFileCount": "U përditësuan {{displayCount}} skedarë.",
-      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë."
+      "updatedFileCount_other": "U përditësuan {{displayCount}} skedarë.",
+      "subtask": "Nëndetyrë",
+      "subtaskPrompt": "Udhëzim: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Mjeti {{label}}, {{status}}",

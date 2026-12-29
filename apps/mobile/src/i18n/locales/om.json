@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",
       "updatedFileCount": "Faayiloonni {{displayCount}} haaromfamaniiru.",
-      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru."
+      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru.",
+      "subtask": "Hojii xiqqaa",
+      "subtaskPrompt": "Gaaffii: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Meeshaa {{label}}, {{status}}",

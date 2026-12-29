@@ -1984,7 +1984,9 @@
       "updatedFileCount": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_other": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_few": "Zaktualizowano {{displayCount}} pliki.",
-      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików."
+      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików.",
+      "subtask": "Podzadanie",
+      "subtaskPrompt": "Polecenie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Narzędzie {{label}}, {{status}}",

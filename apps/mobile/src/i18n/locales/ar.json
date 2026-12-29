@@ -2032,7 +2032,9 @@
       "updatedFileCount_zero": "عدد الملفات التي حُدّثت: {{displayCount}}.",
       "updatedFileCount_two": "تم تحديث ملفين.",
       "updatedFileCount_few": "تم تحديث {{displayCount}} ملفات.",
-      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا."
+      "updatedFileCount_many": "تم تحديث {{displayCount}} ملفًا.",
+      "subtask": "مهمة فرعية",
+      "subtaskPrompt": "المطالبة: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "أداة {{label}}، {{status}}",

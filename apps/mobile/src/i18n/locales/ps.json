@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",
       "updatedFileCount": "{{displayCount}} فایلونه تازه شول.",
-      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول."
+      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول.",
+      "subtask": "فرعي دنده",
+      "subtaskPrompt": "پرامپټ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} وسیله، {{status}}",

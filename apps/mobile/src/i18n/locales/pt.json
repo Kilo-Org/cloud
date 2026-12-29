@@ -2598,7 +2598,9 @@
       "updatedFileCount": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_other": "{{displayCount}} ficheiros foram atualizados.",
       "updatedFileCount_zero": "{{displayCount}} ficheiros foram atualizados.",
-      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros."
+      "updatedFileCount_many": "Foram atualizados {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",

@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",
       "updatedFileCount": "Ажурирани се {{displayCount}} датотеки.",
-      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки."
+      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Упатство: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Алатка {{label}}, {{status}}",

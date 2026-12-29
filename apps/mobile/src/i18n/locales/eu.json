@@ -2498,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fitxategi eguneratu da.",
       "updatedFileCount": "{{displayCount}} fitxategi eguneratu dira.",
-      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira."
+      "updatedFileCount_other": "{{displayCount}} fitxategi eguneratu dira.",
+      "subtask": "Azpizeregina",
+      "subtaskPrompt": "Gonbita: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} tresna, {{status}}",

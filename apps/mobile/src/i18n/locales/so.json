@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "networkSecrets": {
+      "title": "Sirro shabakadeed",
+      "description": "Kilo wuxuu sir kasta ku daraa codsiyada domain-yada aad doorato. Amarradu waxay arkaan meel-qabad, ma aha qiimaha.",
+      "empty": "Weli sirro shabakadeed ma jiraan",
+      "add": "Ku dar sir shabakadeed",
+      "editTitle": "Beddel sir shabakadeed",
+      "variableNameLabel": "Magaca doorsoomaha",
+      "variableNamePlaceholder": "tusaale. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Geli qiimaha sirta",
+      "allowedHostsLabel": "Domain-yada la oggol yahay",
+      "allowedHostsPlaceholder": "tusaale.com, us.tusaale.com",
+      "allowedHostsHelp": "Domain-yada ku kala sooc koma. Kilo qiimaha wuxuu u diraa oo keliya domain-yadan. Codsi domain kale u diraya waa la xannibaa.",
+      "deleteNamed": "Tirtir sirta {{key}}",
+      "editNamed": "Beddel sirta shabakadda {{key}}",
+      "deleteTitle": "Tirtir sirta shabakadda {{key}}?",
+      "deleteMessage": "Kalfadhiyada cusub ee isticmaala profile-kan hadda dambe ma helaan sirtaan. Tan lama celin karo.",
+      "deleteConfirm": "Tirtir sirta shabakadda",
+      "saveFailed": "Ma kaydin kari waayay sirta shabakadda",
+      "deleteFailed": "Waa la tirtiri waayay sirta shabakadda",
+      "limitReached": "Profile-ku wuxuu qaadi karaa ilaa {{max}} sirro shabakadeed.",
+      "formDescription": "Sir shabakadeed waxaa loo diraa sida madaxa codsiga. Amarradu waxay arkaan meel-qabad, ma aha qiimaha.",
+      "errors": {
+        "keyEmpty": "Magaca doorsoomaha waa loo baahan yahay.",
+        "keyTooLong": "Magaca doorsoomaha waa inuu ahaado {{max}} xarfo ama ka yar.",
+        "keyInvalid": "Isticmaal xuruuf, tirooyin, iyo hoos-xariiqyo, oo ku bilaab xaraf ama hoos-xariiq.",
+        "keyScm": "Dooroomahan wuxuu ka tirsan yahay SCM-ga maamulan. Isticmaal magac kale, sida NPM_TOKEN.",
+        "valueEmpty": "Qiimaha waa loo baahan yahay.",
+        "valueTooLong": "Qiimaha waa inuu ahaado {{max}} xarfo ama ka yar.",
+        "valueInvalid": "Sir shabakadeed ma ku jiri karto xariiq cusub ama NUL.",
+        "hostsEmpty": "Geli ugu yaraan hal domain oo la oggol yahay.",
+        "hostsTooMany": "Geli ugu badnaan {{max}} domain-yada la oggol yahay.",
+        "hostTooLong": "Domain-yada la oggol yahay waa inay ahaadaan 253 xarfo ama ka yar.",
+        "hostInvalid": "Geli magac domain oo sax ah, sida tusaale.com.",
+        "hostForbidden": "Sirro shabakadeed waxay u baahan yihiin domain dadweyne oo ka baxsan Kilo iyo martigeliyayaasha SCM-ga maamulan",
+        "duplicate": "Magaca doorsoomahan hore ayuu ugu jiraa profile-ka."
+      }
+    }
   },
   "credits": {
     "history": {

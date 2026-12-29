@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "networkSecrets": {
+      "title": "Sareko sekretuak",
+      "description": "Kilok sekretu bakoitza zuk aukeratutako domeinuetarako eskaeretan gehitzen du. Komandoek leku-euslea ikusten dute, ez balioa.",
+      "empty": "Oraindik ez dago sareko sekreturik",
+      "add": "Gehitu sareko sekretua",
+      "editTitle": "Ordezkatu sareko sekretua",
+      "variableNameLabel": "Aldagaiaren izena",
+      "variableNamePlaceholder": "adib. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Sartu sekretuaren balioa",
+      "allowedHostsLabel": "Baimendutako domeinuak",
+      "allowedHostsPlaceholder": "adib. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Banatu domeinuak komaz. Kilok balioa domeinu hauetara bakarrik bidaltzen du. Beste domeinu batera bidaltzen duen eskaera bat blokeatu egiten da.",
+      "deleteNamed": "Ezabatu {{key}} sekretua",
+      "editNamed": "Ordezkatu {{key}} sareko sekretua",
+      "deleteTitle": "Ezabatu {{key}} sareko sekretua?",
+      "deleteMessage": "Profil hau erabiltzen duten saio berriek ez dute sekretu hau gehiago jasotzen. Hau ezin da desegin.",
+      "deleteConfirm": "Ezabatu sareko sekretua",
+      "saveFailed": "Ezin izan da sareko sekretua gorde",
+      "deleteFailed": "Ezin izan da sareko sekretua ezabatu",
+      "limitReached": "Profil batek gehienez {{max}} sareko sekretu eduki ditzake.",
+      "formDescription": "Sareko sekretu bat eskaeraren goiburuko gisa bidaltzen da. Komandoek leku-euslea ikusten dute, ez balioa.",
+      "errors": {
+        "keyEmpty": "Aldagaiaren izena beharrezkoa da.",
+        "keyTooLong": "Aldagaiaren izenak gehienez {{max}} karaktere izan behar ditu.",
+        "keyInvalid": "Erabili letrak, zenbakiak eta azpimarrak, letra edo azpimarra batekin hasita.",
+        "keyScm": "Aldagai hau kudeatutako SCMkoa da. Erabili beste izen bat, adibidez NPM_TOKEN.",
+        "valueEmpty": "Balioa beharrezkoa da.",
+        "valueTooLong": "Balioak gehienez {{max}} karaktere izan behar ditu.",
+        "valueInvalid": "Sareko sekretu batek ezin du lerro-berririk edo NULik eduki.",
+        "hostsEmpty": "Sartu gutxienez baimendutako domeinu bat.",
+        "hostsTooMany": "Sartu gehienez {{max}} baimendutako domeinu.",
+        "hostTooLong": "Baimendutako domeinuek gehienez 253 karaktere izan behar dute.",
+        "hostInvalid": "Sartu baliozko domeinu-izena, adibidez example.com.",
+        "hostForbidden": "Sareko sekretuek Kilo eta kudeatutako SCM ostalarietatik kanpoko domeinu publiko bat behar dute",
+        "duplicate": "Aldagaiaren izen hau dagoeneko badago profilean."
+      }
+    }
   },
   "credits": {
     "history": {

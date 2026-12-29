@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "networkSecrets": {
+      "title": "Hálózati titkos kulcsok",
+      "description": "A Kilo minden titkos kulcsot hozzáad az Ön által kiválasztott tartományokhoz tartozó kérésekhez. A parancsok helyőrzőt látnak, nem az értéket.",
+      "empty": "Még nincsenek hálózati titkos kulcsok",
+      "add": "Hálózati titkos kulcs hozzáadása",
+      "editTitle": "Hálózati titkos kulcs cseréje",
+      "variableNameLabel": "Változó neve",
+      "variableNamePlaceholder": "pl. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Adja meg a titkos kulcs értékét",
+      "allowedHostsLabel": "Engedélyezett tartományok",
+      "allowedHostsPlaceholder": "example.hu, us.example.hu",
+      "allowedHostsHelp": "Válassza el a tartományokat vesszővel. A Kilo az értéket csak ezeknek a tartományoknak küldi el. A rendszer blokkolja azt a kérést, amely másik tartományba küldi.",
+      "deleteNamed": "{{key}} titkos kulcs törlése",
+      "editNamed": "{{key}} hálózati titkos kulcs cseréje",
+      "deleteTitle": "{{key}} hálózati titkos kulcs törlése?",
+      "deleteMessage": "Azok az új munkamenetek, amelyek ezt a profilt használják, már nem kapják meg ezt a titkos kulcsot. Ezt nem lehet visszavonni.",
+      "deleteConfirm": "Hálózati titkos kulcs törlése",
+      "saveFailed": "Nem sikerült menteni a hálózati titkos kulcsot",
+      "deleteFailed": "Nem sikerült törölni a hálózati titkos kulcsot",
+      "limitReached": "Egy profil legfeljebb {{max}} hálózati titkos kulcsot tartalmazhat.",
+      "formDescription": "A hálózati titkos kulcs kérési fejlécként kerül elküldésre. A parancsok helyőrzőt látnak, nem az értéket.",
+      "errors": {
+        "keyEmpty": "A változó neve kötelező.",
+        "keyTooLong": "A változó neve legfeljebb {{max}} karakter lehet.",
+        "keyInvalid": "Használjon betűket, számokat és aláhúzásokat, és betűvel vagy aláhúzással kezdje.",
+        "keyScm": "Ez a változó a felügyelt SCM-hez tartozik. Használjon másik nevet, például NPM_TOKEN.",
+        "valueEmpty": "Az érték kötelező.",
+        "valueTooLong": "Az érték legfeljebb {{max}} karakter lehet.",
+        "valueInvalid": "A hálózati titkos kulcs nem tartalmazhat újsort vagy NUL karaktert.",
+        "hostsEmpty": "Adjon meg legalább egy engedélyezett tartományt.",
+        "hostsTooMany": "Adjon meg legfeljebb {{max}} engedélyezett tartományt.",
+        "hostTooLong": "Az engedélyezett tartományok legfeljebb 253 karakter hosszúságúak lehetnek.",
+        "hostInvalid": "Adjon meg egy érvényes tartománynevet, például example.hu.",
+        "hostForbidden": "A hálózati titkos kulcsok nyilvános tartományt igényelnek a Kilon és a felügyelt SCM-gazdagépeken kívül",
+        "duplicate": "Ez a változó neve már létezik a profilban."
+      }
+    }
   },
   "credits": {
     "history": {

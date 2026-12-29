@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Whakaurua {{name}} ki te kawemai",
     "importConfigOverwriteTitle": "Me whakakapi i ngā whakamāramatanga tīariari?",
     "importConfigOverwriteMessage": "Ka whakakapia ngā whakamāramatanga kei tēnei kōtaha e ngā mea ka tīpakohia e te kawemai. Ka noho tonu ngā mea katoa atu.",
-    "importConfigApplied": "Kua kawemai te whirihoranga"
+    "importConfigApplied": "Kua kawemai te whirihoranga",
+    "networkSecrets": {
+      "title": "Ngā muna whatunga",
+      "description": "Ka tāpiri a Kilo i ia muna ki ngā tono mō ngā rohe ka kōwhiri koe. Ka kite ngā whakahau i te wāhi kāpā, ehara i te uara.",
+      "empty": "Kāore anō he muna whatunga",
+      "add": "Tāpiri muna whatunga",
+      "editTitle": "Whakakapi muna whatunga",
+      "variableNameLabel": "Ingoa taurangi",
+      "variableNamePlaceholder": "hei tauira SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Whakauruhia te uara muna",
+      "allowedHostsLabel": "Ngā rohe whakaaetia",
+      "allowedHostsPlaceholder": "hei tauira sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Wehe ngā rohe ki ngā koma. Ka tukuna e Kilo te uara ki ēnei rohe anake. Ka āraiia tētahi tono e tukuna ana ki tētahi atu rohe.",
+      "deleteNamed": "Mukua te muna {{key}}",
+      "editNamed": "Whakakapi muna whatunga {{key}}",
+      "deleteTitle": "Mukua te muna whatunga {{key}}?",
+      "deleteMessage": "Kāore ngā wātū hou e whakamahi ana i tēnei kōtaha e whiwhi anō i tēnei muna. Kāore e taea te whakakore i tēnei.",
+      "deleteConfirm": "Mukua te muna whatunga",
+      "saveFailed": "Kāore i taea te tiaki i te muna whatunga",
+      "deleteFailed": "Kāore i taea te muku muna whatunga",
+      "limitReached": "Ka taea e tētahi kōtaha te pupuri tae atu ki te {{max}} muna whatunga.",
+      "formDescription": "Ka tukuna tētahi muna whatunga hei pane tono. Ka kite ngā whakahau i te wāhi kāpā, ehara i te uara.",
+      "errors": {
+        "keyEmpty": "Whakauruhia he ingoa taurangi.",
+        "keyTooLong": "Me karekau te ingoa taurangi e nui atu i te {{max}} pūāhua.",
+        "keyInvalid": "Whakamahia ngā reta, ngā tau, me ngā kōpāpaku, me tīmata ki te reta, ki te kōpāpaku rānei.",
+        "keyScm": "Nā te SCM whakahaere tēnei taurangi. Whakamahia tētahi atu ingoa, pēnei i te NPM_TOKEN.",
+        "valueEmpty": "Whakauruhia he uara.",
+        "valueTooLong": "Me karekau te uara e nui atu i te {{max}} pūāhua.",
+        "valueInvalid": "Kāore e āhei tētahi muna whatunga ki te whai raina hou, NUL rānei.",
+        "hostsEmpty": "Whakauruhia kia kotahi te iti rawa o ngā rohe whakaaetia.",
+        "hostsTooMany": "Whakauruhia kia karekau e nui atu i te {{max}} rohe whakaaetia.",
+        "hostTooLong": "Me karekau ngā rohe whakaaetia e nui atu i te 253 pūāhua.",
+        "hostInvalid": "Whakauruhia he ingoa rohe whaimana, pēnei i te example.com.",
+        "hostForbidden": "Me whai ngā muna whatunga i tētahi rohe tūmatanui i waho o Kilo me ngā host SCM whakahaere",
+        "duplicate": "Kua whakaurua kē tēnei ingoa taurangi ki te kōtaha."
+      }
+    }
   },
   "credits": {
     "history": {

@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Overskrive eksisterende definisjoner?",
     "importConfigOverwriteMessage": "Definisjoner som allerede finnes på denne profilen, erstattes av dem importen velger. Alt annet forblir som det er.",
-    "importConfigApplied": "Konfigurasjonen er importert"
+    "importConfigApplied": "Konfigurasjonen er importert",
+    "networkSecrets": {
+      "title": "Nettverkshemmeligheter",
+      "description": "Kilo legger til hver hemmelighet i forespørsler til domenene du velger. Kommandoer ser en plassholder, ikke verdien.",
+      "empty": "Ingen nettverkshemmeligheter ennå",
+      "add": "Legg til nettverkshemmelighet",
+      "editTitle": "Erstatt nettverkshemmelighet",
+      "variableNameLabel": "Variabelnavn",
+      "variableNamePlaceholder": "f.eks. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Skriv inn den hemmelige verdien",
+      "allowedHostsLabel": "Tillatte domener",
+      "allowedHostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Skill domener med komma. Kilo sender verdien kun til disse domenene. En forespørsel som sender den til et annet domene, blokkeres.",
+      "deleteNamed": "Slett hemmeligheten {{key}}",
+      "editNamed": "Erstatt nettverkshemmeligheten {{key}}",
+      "deleteTitle": "Slett nettverkshemmeligheten {{key}}?",
+      "deleteMessage": "Nye økter som bruker denne profilen, mottar ikke lenger denne hemmeligheten. Dette kan ikke angres.",
+      "deleteConfirm": "Slett nettverkshemmelighet",
+      "saveFailed": "Kunne ikke lagre nettverkshemmeligheten",
+      "deleteFailed": "Kunne ikke slette nettverkshemmeligheten",
+      "limitReached": "En profil kan inneholde opptil {{max}} nettverkshemmeligheter.",
+      "formDescription": "En nettverkshemmelighet sendes som en forespørselsheader. Kommandoer ser en plassholder, ikke verdien.",
+      "errors": {
+        "keyEmpty": "Variabelnavn er påkrevd.",
+        "keyTooLong": "Variabelnavnet må være {{max}} tegn eller færre.",
+        "keyInvalid": "Bruk bokstaver, tall og understreker, og start med en bokstav eller en understrek.",
+        "keyScm": "Denne variabelen tilhører administrert SCM. Bruk et annet navn, for eksempel NPM_TOKEN.",
+        "valueEmpty": "Verdi er påkrevd.",
+        "valueTooLong": "Verdien må være {{max}} tegn eller færre.",
+        "valueInvalid": "En nettverkshemmelighet kan ikke inneholde linjeskift eller NUL.",
+        "hostsEmpty": "Skriv inn minst ett tillatt domene.",
+        "hostsTooMany": "Skriv inn maksimalt {{max}} tillatte domener.",
+        "hostTooLong": "Tillatte domener må være 253 tegn eller færre.",
+        "hostInvalid": "Skriv inn et gyldig domenenavn, for eksempel example.com.",
+        "hostForbidden": "Nettverkshemmeligheter krever et offentlig domene utenfor Kilo og administrerte SCM-verter",
+        "duplicate": "Dette variabelnavnet finnes allerede i profilen."
+      }
+    }
   },
   "credits": {
     "history": {

@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "networkSecrets": {
+      "title": "Şəbəkə sirləri",
+      "description": "Kilo hər sirri seçdiyiniz domenlər üçün sorğulara əlavə edir. Əmrlər dəyər əvəzinə yer tutanı görür.",
+      "empty": "Hələ şəbəkə sirləri yoxdur",
+      "add": "Şəbəkə sirri əlavə edin",
+      "editTitle": "Şəbəkə sirrini əvəz edin",
+      "variableNameLabel": "Dəyişən adı",
+      "variableNamePlaceholder": "məs. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Sirrin dəyərini daxil edin",
+      "allowedHostsLabel": "İcazə verilən domenlər",
+      "allowedHostsPlaceholder": "misal.io, us.misal.io",
+      "allowedHostsHelp": "Domenləri vergüllə ayırın. Kilo dəyəri yalnız bu domenlərə göndərir. Onu başqa domenə göndərən sorğu bloklanır.",
+      "deleteNamed": "{{key}} sirrini silin",
+      "editNamed": "{{key}} şəbəkə sirrini əvəz edin",
+      "deleteTitle": "{{key}} şəbəkə sirrini silmək istəyirsiniz?",
+      "deleteMessage": "Bu profildən istifadə edən yeni sessiyalar artıq bu sirri almayacaq. Bu geri qaytarıla bilməz.",
+      "deleteConfirm": "Şəbəkə sirrini sil",
+      "saveFailed": "Şəbəkə sirrini yadda saxlamaq mümkün olmadı",
+      "deleteFailed": "Şəbəkə sirrini silmək mümkün olmadı",
+      "limitReached": "Profil {{max}} şəbəkə sirrinə qədər saxlaya bilər.",
+      "formDescription": "Şəbəkə sirri sorğu başlığı kimi göndərilir. Əmrlər dəyər əvəzinə yer tutanı görür.",
+      "errors": {
+        "keyEmpty": "Dəyişən adı tələb olunur.",
+        "keyTooLong": "Dəyişən adı {{max}} simvoldan çox olmamalıdır.",
+        "keyInvalid": "Hərflərdən, rəqəmlərdən və alt xətt simvollarından istifadə edin, hərf və ya alt xətt simvolu ilə başlayın.",
+        "keyScm": "Bu dəyişən idarə olunan SCM-ə aiddir. NPM_TOKEN kimi başqa addan istifadə edin.",
+        "valueEmpty": "Dəyər tələb olunur.",
+        "valueTooLong": "Dəyər {{max}} simvoldan çox olmamalıdır.",
+        "valueInvalid": "Şəbəkə sirri yeni sətir və ya NUL ehtiva edə bilməz.",
+        "hostsEmpty": "Ən azı bir icazə verilən domen daxil edin.",
+        "hostsTooMany": "Ən çoxu {{max}} icazə verilən domen daxil edin.",
+        "hostTooLong": "İcazə verilən domenlər 253 simvoldan çox olmamalıdır.",
+        "hostInvalid": "misal.com kimi etibarlı domen adı daxil edin.",
+        "hostForbidden": "Şəbəkə sirləri Kilo və idarə olunan SCM hostlarından kənar ictimai domen tələb edir",
+        "duplicate": "Bu dəyişən adı artıq profildə mövcuddur."
+      }
+    }
   },
   "credits": {
     "history": {

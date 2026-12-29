@@ -5032,7 +5032,44 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "networkSecrets": {
+      "title": "Cyfrinachau rhwydwaith",
+      "description": "Mae Kilo yn ychwanegu pob cyfrinach i'r ceisiadau ar gyfer y parthau rydych chi'n eu dewis. Mae gorchmynion yn gweld llelen, nid y gwerth.",
+      "empty": "Dim cyfrinachau rhwydwaith eto",
+      "add": "Ychwanegu cyfrinach rhwydwaith",
+      "editTitle": "Amnewid cyfrinach rhwydwaith",
+      "variableNameLabel": "Enw'r newidyn",
+      "variableNamePlaceholder": "e.e. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Rhowch werth y gyfrinach",
+      "allowedHostsLabel": "Parthau a ganiateir",
+      "allowedHostsPlaceholder": "e.e. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Gwahanwch y parthau gan ddefnyddio commata. Mae Kilo yn anfon y gwerth i'r parthau hyn yn unig. Caiff cais sy'n ei anfon i barth arall ei rwystro.",
+      "deleteNamed": "Dileu cyfrinach {{key}}",
+      "editNamed": "Amnewid cyfrinach rhwydwaith {{key}}",
+      "deleteTitle": "Dileu cyfrinach rhwydwaith {{key}}?",
+      "deleteMessage": "Ni fydd sesiynau newydd sy'n defnyddio'r proffil hwn yn derbyn y gyfrinach hon mwyach. Ni ellir dadwneud hyn.",
+      "deleteConfirm": "Dileu cyfrinach rhwydwaith",
+      "saveFailed": "Methu cadw cyfrinach rhwydwaith",
+      "deleteFailed": "Methu dileu cyfrinach rhwydwaith",
+      "limitReached": "Gall proffil ddal hyd at {{max}} o gyfrinachau rhwydwaith.",
+      "formDescription": "Anfonir cyfrinach rhwydwaith fel pennawd cais. Mae gorchmynion yn gweld llelen, nid y gwerth.",
+      "errors": {
+        "keyEmpty": "Mae enw'r newidyn yn ofynnol.",
+        "keyTooLong": "Rhaid i enw'r newidyn fod yn {{max}} o nodau neu lai.",
+        "keyInvalid": "Defnyddiwch lythyrau, rhifau, a thanlinellau, gan ddechrau â llythyren neu danlinell.",
+        "keyScm": "Mae'r newidyn hwn yn perthyn i'r SCM rheoledig. Defnyddiwch enw arall, megis NPM_TOKEN.",
+        "valueEmpty": "Mae'r gwerth yn ofynnol.",
+        "valueTooLong": "Rhaid i'r gwerth fod yn {{max}} o nodau neu lai.",
+        "valueInvalid": "Ni chaiff cyfrinach rhwydwaith gynnwys llinell newydd neu NUL.",
+        "hostsEmpty": "Rhowch o leiaf un parth a ganiateir.",
+        "hostsTooMany": "Rhowch hyd at {{max}} o barthau a ganiateir.",
+        "hostTooLong": "Rhaid i'r parthau a ganiateir fod yn 253 o nodau neu lai.",
+        "hostInvalid": "Rhowch enw parth dilys, megis example.com.",
+        "hostForbidden": "Mae cyfrinachau rhwydwaith yn gofyn am barth cyhoeddus y tu allan i Kilo a gwesteiwyr yr SCM rheoledig",
+        "duplicate": "Mae enw'r newidyn hwn eisoes yn y proffil."
+      }
+    }
   },
   "credits": {
     "history": {

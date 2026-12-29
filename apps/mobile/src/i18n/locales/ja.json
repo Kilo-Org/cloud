@@ -4614,7 +4614,44 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "networkSecrets": {
+      "title": "ネットワークシークレット",
+      "description": "Kiloは、選択したドメインへのリクエストに各シークレットを追加します。コマンドには値ではなくプレースホルダーが表示されます。",
+      "empty": "まだネットワークシークレットはありません",
+      "add": "ネットワークシークレットを追加",
+      "editTitle": "ネットワークシークレットを置き換え",
+      "variableNameLabel": "変数名",
+      "variableNamePlaceholder": "例えば SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "シークレットの値を入力してください",
+      "allowedHostsLabel": "許可するドメイン",
+      "allowedHostsPlaceholder": "sentry.io、us.sentry.io",
+      "allowedHostsHelp": "ドメインはカンマで区切って入力してください。Kiloは値をこれらのドメインにのみ送信します。値を別のドメインへ送信しようとするリクエストはブロックされます。",
+      "deleteNamed": "シークレット {{key}} を削除",
+      "editNamed": "ネットワークシークレット {{key}} を置き換え",
+      "deleteTitle": "ネットワークシークレット {{key}} を削除しますか？",
+      "deleteMessage": "このプロフィールを使用する新しいセッションでは、このシークレットは受け取れなくなります。これを元に戻すことはできません。",
+      "deleteConfirm": "ネットワークシークレットを削除",
+      "saveFailed": "ネットワークシークレットを保存できませんでした",
+      "deleteFailed": "ネットワークシークレットを削除できませんでした",
+      "limitReached": "プロフィールには最大 {{max}} 件のネットワークシークレットを設定できます。",
+      "formDescription": "ネットワークシークレットはリクエストヘッダーとして送信されます。コマンドには値ではなくプレースホルダーが表示されます。",
+      "errors": {
+        "keyEmpty": "変数名は必須です。",
+        "keyTooLong": "変数名は {{max}} 文字以下にしてください。",
+        "keyInvalid": "英字、数字、アンダースコアを使用し、英字またはアンダースコアで始めてください。",
+        "keyScm": "この変数はマネージド SCM に属しています。NPM_TOKEN のような別の名前を使用してください。",
+        "valueEmpty": "値は必須です。",
+        "valueTooLong": "値は {{max}} 文字以下にしてください。",
+        "valueInvalid": "ネットワークシークレットには改行や NUL を含めることはできません。",
+        "hostsEmpty": "少なくとも1つの許可ドメインを入力してください。",
+        "hostsTooMany": "許可ドメインは最大 {{max}} 件まで入力してください。",
+        "hostTooLong": "許可ドメインは253文字以下にしてください。",
+        "hostInvalid": "example.com のような有効なドメイン名を入力してください。",
+        "hostForbidden": "ネットワークシークレットには、Kilo とマネージド SCM のホスト以外の公開ドメインが必要です",
+        "duplicate": "この変数名はプロフィールに既に存在します。"
+      }
+    }
   },
   "credits": {
     "history": {

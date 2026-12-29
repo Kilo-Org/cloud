@@ -4862,7 +4862,44 @@
     "importConfigIncludeSection": "Zahrnúť {{name}} do importu",
     "importConfigOverwriteTitle": "Prepísať existujúce definície?",
     "importConfigOverwriteMessage": "Definície, ktoré už na tomto profile sú, sa nahradia tými, ktoré vyberie import. Všetko ostatné zostane tak, ako je.",
-    "importConfigApplied": "Konfigurácia importovaná"
+    "importConfigApplied": "Konfigurácia importovaná",
+    "networkSecrets": {
+      "title": "Sieťové tajomstvá",
+      "description": "Kilo pridáva každé tajomstvo do požiadaviek pre domény, ktoré vyberiete. Príkazy vidia zástupný symbol, nie hodnotu.",
+      "empty": "Zatiaľ žiadne sieťové tajomstvá",
+      "add": "Pridať sieťové tajomstvo",
+      "editTitle": "Nahradiť sieťové tajomstvo",
+      "variableNameLabel": "Názov premennej",
+      "variableNamePlaceholder": "napr. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Zadajte hodnotu tajomstva",
+      "allowedHostsLabel": "Povolené domény",
+      "allowedHostsPlaceholder": "napr. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Domény oddeľte čiarkami. Kilo odosiela hodnotu len do týchto domén. Požiadavka, ktorá hodnotu odošle do inej domény, sa zablokuje.",
+      "deleteNamed": "Odstrániť tajomstvo {{key}}",
+      "editNamed": "Nahradiť sieťové tajomstvo {{key}}",
+      "deleteTitle": "Odstrániť sieťové tajomstvo {{key}}?",
+      "deleteMessage": "Nové relácie, ktoré používajú tento profil, už toto tajomstvo nedostanú. Túto akciu nie je možné vrátiť späť.",
+      "deleteConfirm": "Odstrániť sieťové tajomstvo",
+      "saveFailed": "Sieťové tajomstvo sa nepodarilo uložiť",
+      "deleteFailed": "Sieťové tajomstvo sa nepodarilo odstrániť",
+      "limitReached": "Profil môže obsahovať až {{max}} sieťových tajomstiev.",
+      "formDescription": "Sieťové tajomstvo sa odosiela ako hlavička požiadavky. Príkazy vidia zástupný symbol, nie hodnotu.",
+      "errors": {
+        "keyEmpty": "Názov premennej je povinný.",
+        "keyTooLong": "Názov premennej môže mať najviac {{max}} znakov.",
+        "keyInvalid": "Používajte písmená, čísla a podčiarkovníky a začínajte písmenom alebo podčiarkovníkom.",
+        "keyScm": "Táto premenná patrí spravovanému SCM. Použite iný názov, napríklad NPM_TOKEN.",
+        "valueEmpty": "Hodnota je povinná.",
+        "valueTooLong": "Hodnota môže mať najviac {{max}} znakov.",
+        "valueInvalid": "Sieťové tajomstvo nemôže obsahovať nový riadok ani NUL.",
+        "hostsEmpty": "Zadajte aspoň jednu povolenú doménu.",
+        "hostsTooMany": "Zadajte najviac {{max}} povolených domén.",
+        "hostTooLong": "Povolené domény môžu mať najviac 253 znakov.",
+        "hostInvalid": "Zadajte platný názov domény, napríklad example.com.",
+        "hostForbidden": "Sieťové tajomstvá vyžadujú verejnú doménu mimo Kilo a hostiteľov spravovaného SCM",
+        "duplicate": "Tento názov premennej už existuje v profile."
+      }
+    }
   },
   "credits": {
     "history": {

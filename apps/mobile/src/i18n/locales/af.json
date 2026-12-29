@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Sluit {{name}} by die invoer in",
     "importConfigOverwriteTitle": "Oorskryf bestaande definisies?",
     "importConfigOverwriteMessage": "Definisies wat reeds op hierdie profiel is, word vervang deur dié wat die invoer kies. Alles anders bly soos dit is.",
-    "importConfigApplied": "Konfigurasie ingevoer"
+    "importConfigApplied": "Konfigurasie ingevoer",
+    "networkSecrets": {
+      "title": "Netwerkgeheimenisse",
+      "description": "Kilo voeg elke geheim by versoeke vir die domeine wat jy kies. Opdragte sien 'n plekhouer, nie die waarde nie.",
+      "empty": "Nog geen netwerkgeheimenisse nie",
+      "add": "Voeg netwerkgeheim by",
+      "editTitle": "Vervang netwerkgeheim",
+      "variableNameLabel": "Veranderlikenaam",
+      "variableNamePlaceholder": "bv. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Voer die geheimwaarde in",
+      "allowedHostsLabel": "Toegelate domeine",
+      "allowedHostsPlaceholder": "bv. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Skei domeine met kommas. Kilo stuur die waarde slegs na hierdie domeine. 'n Versoek wat dit na 'n ander domein stuur, word geblok.",
+      "deleteNamed": "Vee geheim {{key}} uit",
+      "editNamed": "Vervang netwerkgeheim {{key}}",
+      "deleteTitle": "Vee netwerkgeheim {{key}} uit?",
+      "deleteMessage": "Nuwe sessies wat hierdie profiel gebruik, ontvang nie meer hierdie geheim nie. Dit kan nie ongedaan gemaak word nie.",
+      "deleteConfirm": "Vee netwerkgeheim uit",
+      "saveFailed": "Kon nie netwerkgeheim stoor nie",
+      "deleteFailed": "Kon nie netwerkgeheim uitvee nie",
+      "limitReached": "'n Profiel kan tot {{max}} netwerkgeheimenisse hou.",
+      "formDescription": "'n Netwerkgeheim word as 'n versoekopskrif gestuur. Opdragte sien 'n plekhouer, nie die waarde nie.",
+      "errors": {
+        "keyEmpty": "Veranderlikenaam is vereis.",
+        "keyTooLong": "Veranderlikenaam moet {{max}} karakters of minder wees.",
+        "keyInvalid": "Gebruik letters, syfers en onderstrepings, begin met 'n letter of onderstreping.",
+        "keyScm": "Hierdie veranderlike behoort aan bestuurde SCM. Gebruik 'n ander naam, soos NPM_TOKEN.",
+        "valueEmpty": "Waarde is vereis.",
+        "valueTooLong": "Waarde moet {{max}} karakters of minder wees.",
+        "valueInvalid": "'n Netwerkgeheim kan nie 'n nuwe reël of NUL bevat nie.",
+        "hostsEmpty": "Voer ten minste een toegelate domein in.",
+        "hostsTooMany": "Voer hoogstens {{max}} toegelate domeine in.",
+        "hostTooLong": "Toegelate domeine moet 253 karakters of minder wees.",
+        "hostInvalid": "Voer 'n geldige domeinnaam in, soos example.com.",
+        "hostForbidden": "Netwerkgeheimenisse vereis 'n publieke domein buite Kilo en bestuurde SCM-gashere",
+        "duplicate": "Hierdie veranderlikenaam bestaan reeds in die profiel."
+      }
+    }
   },
   "credits": {
     "history": {

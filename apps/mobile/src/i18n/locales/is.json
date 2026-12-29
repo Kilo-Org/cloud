@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "networkSecrets": {
+      "title": "Netleyndarmál",
+      "description": "Kilo bætir hverju leyndarmáli við beiðnir til léna sem þú velur. Skipanir sjá staðgengil, ekki gildið.",
+      "empty": "Engin netleyndarmál ennþá",
+      "add": "Bæta við netleyndarmáli",
+      "editTitle": "Skipta út netleyndarmáli",
+      "variableNameLabel": "Nafn breytu",
+      "variableNamePlaceholder": "t.d. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Sláðu inn gildi leyndarmálsins",
+      "allowedHostsLabel": "Leyfð lén",
+      "allowedHostsPlaceholder": "dæmi.is, annað.dæmi.is",
+      "allowedHostsHelp": "Notaðu komma til að aðskilja lénin. Kilo sendir gildið aðeins til þessara léna. Beiðni sem sendir það til annars léns er blokkuð.",
+      "deleteNamed": "Eyða leyndarmáli {{key}}",
+      "editNamed": "Skipta út netleyndarmáli {{key}}",
+      "deleteTitle": "Eyða netleyndarmáli {{key}}?",
+      "deleteMessage": "Nýjar lotur sem nota þennan prófíl fá ekki lengur þetta leyndarmál. Þetta er ekki hægt að afturkalla.",
+      "deleteConfirm": "Eyða netleyndarmáli",
+      "saveFailed": "Ekki tókst að vista netleyndarmálið",
+      "deleteFailed": "Ekki tókst að eyða netleyndarmálinu",
+      "limitReached": "Prófíll getur innihaldið í mesta lagi {{max}} netleyndarmál.",
+      "formDescription": "Netleyndarmál er sent sem beiðnarhaus. Skipanir sjá staðgengil, ekki gildið.",
+      "errors": {
+        "keyEmpty": "Nafn breytu er nauðsynlegt.",
+        "keyTooLong": "Nafn breytu má vera í mesta lagi {{max}} stafir.",
+        "keyInvalid": "Notaðu stafi, tölur og undirstrikanir og byrjaðu á stafi eða undirstrikun.",
+        "keyScm": "Þessi breyta tilheyrir stýrðu SCM. Notaðu annað nafn, t.d. NPM_TOKEN.",
+        "valueEmpty": "Gildi er nauðsynlegt.",
+        "valueTooLong": "Gildi má vera í mesta lagi {{max}} stafir.",
+        "valueInvalid": "Netleyndarmál má ekki innihalda nýja línu eða NUL.",
+        "hostsEmpty": "Sláðu inn að minnsta kosti eitt leyft lén.",
+        "hostsTooMany": "Sláðu inn í mesta lagi {{max}} leyfð lén.",
+        "hostTooLong": "Leyfð lén mega vera í mesta lagi 253 stafir.",
+        "hostInvalid": "Sláðu inn gilt lénnafn, t.d. dæmi.com.",
+        "hostForbidden": "Netleyndarmál þurfa opinbert lén utan Kilo og gestgjafa stýrðs SCM",
+        "duplicate": "Þetta nafn breytu er þegar til í prófílnum."
+      }
+    }
   },
   "credits": {
     "history": {

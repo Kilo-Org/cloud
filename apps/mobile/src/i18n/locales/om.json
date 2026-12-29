@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "networkSecrets": {
+      "title": "Icciitiiwwan networkii",
+      "description": "Kilo icciitii hunda gaaffiiwwan doomeenota ati filatteef dabala. Ajajoonni bakka bu'aa argannu, gatii miti.",
+      "empty": "Ammatti icciitiiwwan networkii hin jiran",
+      "add": "Icciitii networkii dabali",
+      "editTitle": "Icciitii networkii jijjiiri",
+      "variableNameLabel": "Maqaa jijjiirama",
+      "variableNamePlaceholder": "fkn. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Gatii icciitii galchi",
+      "allowedHostsLabel": "Doomeenota hayyamaman",
+      "allowedHostsPlaceholder": "fkn. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Doomeenota komaan adda baasi. Kilo gatii kana doomeenota kanneen qofaaf erga. Gaaffiin isa gara doomeenii biraatti ergu ni dhorkama.",
+      "deleteNamed": "Icciitii {{key}} balleessi",
+      "editNamed": "Icciitii networkii {{key}} jijjiiri",
+      "deleteTitle": "Icciitii networkii {{key}} haquu?",
+      "deleteMessage": "Turtiin haaraan profaayilii kana fayyadamu icciitii kana argachuu hin danda'u. Kun duubatti deebi’uu hin danda’u.",
+      "deleteConfirm": "Icciitii networkii balleessi",
+      "saveFailed": "Icciitii networkii qusachuu hin dandeenye",
+      "deleteFailed": "Icciitii networkii haquu hin dandeenye",
+      "limitReached": "Profaayilii tokko hanga {{max}} icciitiiwwan networkii qabachuu danda'a.",
+      "formDescription": "Icciitiin networkii akka mata-duree gaaffiitti ergameera. Ajajoonni bakka bu'aa argannu, gatii miti.",
+      "errors": {
+        "keyEmpty": "Maqaa jijjiirama barbaachisaadha.",
+        "keyTooLong": "Maqaa jijjiirama {{max}} qubee ykn gadi ta'uu qaba.",
+        "keyInvalid": "Qubeewwan, lakkoofsawwan, fi jala sararawwan fayyadami, qubee ykn jala sararaan jalqabi.",
+        "keyScm": "Jijjiiramni kun kan SCM bulfameeti. Maqaa biraa, fkn. NPM_TOKEN fayyadami.",
+        "valueEmpty": "Gatii barbaachisaadha.",
+        "valueTooLong": "Gatii {{max}} qubee ykn gadi ta'uu qaba.",
+        "valueInvalid": "Icciitiin networkii sarara haaraa ykn NUL qabaachuu hin danda'u.",
+        "hostsEmpty": "Yoo xiqqaate doomeenii hayyamamaa tokko galchi.",
+        "hostsTooMany": "Doomeenota hayyamaman hanga {{max}} galchi.",
+        "hostTooLong": "Doomeenota hayyamaman 253 qubee ykn gadi ta'uu qabu.",
+        "hostInvalid": "Maqaa doomeenii sirrii galchi, fkn. example.com.",
+        "hostForbidden": "Icciitiiwwan networkii doomeenii ummataa Kilo fi hostoota SCM bulfaman alaa ta'e barbaadu",
+        "duplicate": "Maqaan jijjiirama kun profaayilii keessatti duraan jira."
+      }
+    }
   },
   "credits": {
     "history": {

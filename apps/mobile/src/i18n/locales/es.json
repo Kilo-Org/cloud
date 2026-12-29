@@ -4777,7 +4777,44 @@
     "importConfigIncludeSection": "Incluir {{name}} en la importación",
     "importConfigOverwriteTitle": "¿Sobrescribir definiciones existentes?",
     "importConfigOverwriteMessage": "Las definiciones que ya existen en este perfil se sustituyen por las que selecciona la importación. Todo lo demás permanece tal como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "networkSecrets": {
+      "title": "Secretos de red",
+      "description": "Kilo añade cada secreto a las solicitudes para los dominios que elijas. Los comandos ven un marcador de posición, no el valor.",
+      "empty": "Aún no hay secretos de red",
+      "add": "Añadir secreto de red",
+      "editTitle": "Reemplazar secreto de red",
+      "variableNameLabel": "Nombre de la variable",
+      "variableNamePlaceholder": "p.ej. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Introduce el valor del secreto",
+      "allowedHostsLabel": "Dominios permitidos",
+      "allowedHostsPlaceholder": "p.ej. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Separa los dominios con comas. Kilo envía el valor solo a estos dominios. Una solicitud que lo envíe a otro dominio será bloqueada.",
+      "deleteNamed": "Eliminar secreto {{key}}",
+      "editNamed": "Reemplazar secreto de red {{key}}",
+      "deleteTitle": "¿Eliminar secreto de red {{key}}?",
+      "deleteMessage": "Las nuevas sesiones que usen este perfil ya no recibirán este secreto. Esto no se puede deshacer.",
+      "deleteConfirm": "Eliminar secreto de red",
+      "saveFailed": "No se pudo guardar el secreto de red",
+      "deleteFailed": "No se pudo eliminar el secreto de red",
+      "limitReached": "Un perfil puede contener hasta {{max}} secretos de red.",
+      "formDescription": "Un secreto de red se envía como encabezado de solicitud. Los comandos ven un marcador de posición, no el valor.",
+      "errors": {
+        "keyEmpty": "El nombre de la variable es obligatorio.",
+        "keyTooLong": "El nombre de la variable debe tener {{max}} caracteres o menos.",
+        "keyInvalid": "Usa letras, números y guiones bajos, comenzando con una letra o un guion bajo.",
+        "keyScm": "Esta variable pertenece a SCM gestionado. Usa otro nombre, como NPM_TOKEN.",
+        "valueEmpty": "El valor es obligatorio.",
+        "valueTooLong": "El valor debe tener {{max}} caracteres o menos.",
+        "valueInvalid": "Un secreto de red no puede contener un salto de línea ni NUL.",
+        "hostsEmpty": "Introduce al menos un dominio permitido.",
+        "hostsTooMany": "Introduce como máximo {{max}} dominios permitidos.",
+        "hostTooLong": "Los dominios permitidos deben tener 253 caracteres o menos.",
+        "hostInvalid": "Introduce un nombre de dominio válido, como ejemplo.com.",
+        "hostForbidden": "Los secretos de red requieren un dominio público fuera de Kilo y de los hosts de SCM gestionado",
+        "duplicate": "Este nombre de variable ya existe en el perfil."
+      }
+    }
   },
   "credits": {
     "history": {

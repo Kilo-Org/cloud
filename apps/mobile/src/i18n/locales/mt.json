@@ -4947,7 +4947,44 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "networkSecrets": {
+      "title": "Sigrieti tan-netwerk",
+      "description": "Kilo jżid kull sigriet mat-talbiet għad-dominji li tagħżel. Il-kmandi jaraw placeholder, mhux il-valur.",
+      "empty": "Għadu l-ebda sigriet tan-netwerk",
+      "add": "Żid sigriet tan-netwerk",
+      "editTitle": "Ibdel is-sigriet tan-netwerk",
+      "variableNameLabel": "Isem tal-varjabbli",
+      "variableNamePlaceholder": "eż. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Daħħal il-valur tas-sigriet",
+      "allowedHostsLabel": "Dominji permessi",
+      "allowedHostsPlaceholder": "eż. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Ispara d-dominji b'virgoli. Kilo jibgħat il-valur biss lil dawn id-dominji. Talba li tibgħat il-valur lil dominju ieħor tiġi mblokkata.",
+      "deleteNamed": "Ħassar is-sigriet {{key}}",
+      "editNamed": "Ibdel is-sigriet tan-netwerk {{key}}",
+      "deleteTitle": "Ħassar is-sigriet tan-netwerk {{key}}?",
+      "deleteMessage": "Sessjonijiet ġodda li jużaw dan il-profil m'għadhomx jirċievu dan is-sigriet. Dan ma jistax jiġi annullat.",
+      "deleteConfirm": "Ħassar is-sigriet tan-netwerk",
+      "saveFailed": "Ma setgħetx tissalva s-sigriet tan-netwerk",
+      "deleteFailed": "Ma setgħetx tħassar is-sigriet tan-netwerk",
+      "limitReached": "Profil jista' jżomm sa {{max}} sigrieti tan-netwerk.",
+      "formDescription": "Sigriet tan-netwerk jintbagħat bħala header tat-talba. Il-kmandi jaraw placeholder, mhux il-valur.",
+      "errors": {
+        "keyEmpty": "Isem tal-varjabbli huwa meħtieġ.",
+        "keyTooLong": "Isem tal-varjabbli jrid ikun {{max}} karattri jew inqas.",
+        "keyInvalid": "Uża ittri, numri, u sottolinji, billi l-isem jibda b'ittra jew sottolinja.",
+        "keyScm": "Din il-varjabbli tappartjeni għall-SCM ġestit. Uża isem ieħor, bħal NPM_TOKEN.",
+        "valueEmpty": "Il-valur huwa meħtieġ.",
+        "valueTooLong": "Il-valur jrid ikun {{max}} karattri jew inqas.",
+        "valueInvalid": "Sigriet tan-netwerk ma jistax ikollu linja ġdida jew NUL.",
+        "hostsEmpty": "Daħħal mill-inqas dominju wieħed permess.",
+        "hostsTooMany": "Daħħal mhux aktar minn {{max}} dominji permessi.",
+        "hostTooLong": "Id-dominji permessi jridu jkunu 253 karattri jew inqas.",
+        "hostInvalid": "Daħħal isem ta' dominju validu, bħal example.com.",
+        "hostForbidden": "Is-sigrieti tan-netwerk jeħtieġu dominju pubbliku barra Kilo u l-hosts tal-SCM ġestit",
+        "duplicate": "Dan l-isem tal-varjabbli diġà jeżisti fil-profil."
+      }
+    }
   },
   "credits": {
     "history": {

@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "networkSecrets": {
+      "title": "Sekrè rezo yo",
+      "description": "Kilo ajoute chak sekrè nan demann yo pou domèn ou chwazi yo. Kòmandman yo wè yon plasdetan, pa valè a.",
+      "empty": "Pa gen sekrè rezo ankò",
+      "add": "Ajoute sekrè rezo",
+      "editTitle": "Ranplase sekrè rezo",
+      "variableNameLabel": "Non varyab la",
+      "variableNamePlaceholder": "pa egzanp SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Antre valè sekrè a",
+      "allowedHostsLabel": "Domèn otorize yo",
+      "allowedHostsPlaceholder": "egzanp.io, us.egzanp.io",
+      "allowedHostsHelp": "Separe domèn yo ak vigil. Kilo voye valè a sèlman bay domèn sa yo. Yo bloke nenpòt demann ki voye l bay yon lòt domèn.",
+      "deleteNamed": "Efase sekrè {{key}}",
+      "editNamed": "Ranplase sekrè rezo {{key}}",
+      "deleteTitle": "Efase sekrè rezo {{key}}?",
+      "deleteMessage": "Nouvo sesyon ki itilize pwofil sa a pa resevwa sekrè sa a ankò. Sa a pa ka defèt.",
+      "deleteConfirm": "Efase sekrè rezo",
+      "saveFailed": "Pa t 'kapab sove sekrè rezo a",
+      "deleteFailed": "Pa t 'kapab efase sekrè rezo a",
+      "limitReached": "Yon pwofil ka genyen jiska {{max}} sekrè rezo.",
+      "formDescription": "Yo voye yon sekrè rezo kòm yon antèt demann. Kòmandman yo wè yon plasdetan, pa valè a.",
+      "errors": {
+        "keyEmpty": "Non varyab la obligatwa.",
+        "keyTooLong": "Non varyab la dwe gen {{max}} karaktè oswa mwens.",
+        "keyInvalid": "Itilize lèt, nimewo, ak souliye, kòmanse ak yon lèt oswa yon souliye.",
+        "keyScm": "Varyab sa a fè pati SCM jere a. Itilize yon lòt non, tankou NPM_TOKEN.",
+        "valueEmpty": "Valè a obligatwa.",
+        "valueTooLong": "Valè a dwe gen {{max}} karaktè oswa mwens.",
+        "valueInvalid": "Yon sekrè rezo pa ka gen yon nouvo liy oswa yon NUL.",
+        "hostsEmpty": "Antre omwen yon domèn otorize.",
+        "hostsTooMany": "Antre pa plis pase {{max}} domèn otorize.",
+        "hostTooLong": "Domèn otorize yo dwe gen 253 karaktè oswa mwens.",
+        "hostInvalid": "Antre yon non domèn ki valab, tankou egzanp.com.",
+        "hostForbidden": "Sekrè rezo yo mande yon domèn piblik deyò Kilo ak sèvè SCM jere yo",
+        "duplicate": "Non varyab sa a deja egziste nan pwofil la."
+      }
+    }
   },
   "credits": {
     "history": {

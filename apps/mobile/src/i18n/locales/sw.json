@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "networkSecrets": {
+      "title": "Siri za mtandao",
+      "description": "Kilo huongeza kila siri kwenye maombi ya vikoa unavyochagua. Amri huona kigezo mbadala, si thamani.",
+      "empty": "Bado hakuna siri za mtandao",
+      "add": "Ongeza siri ya mtandao",
+      "editTitle": "Badilisha siri ya mtandao",
+      "variableNameLabel": "Jina la kigezo",
+      "variableNamePlaceholder": "k.m. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Ingiza thamani ya siri",
+      "allowedHostsLabel": "Vikoa vilivyoidhinishwa",
+      "allowedHostsPlaceholder": "mfano.com, us.mfano.com",
+      "allowedHostsHelp": "Tenganisha vikoa kwa koma. Kilo hutuma thamani kwa vikoa hivi tu. Ombi linalotuma thamani kwa kikoa kingine huzuiwa.",
+      "deleteNamed": "Futa siri {{key}}",
+      "editNamed": "Badilisha siri ya mtandao {{key}}",
+      "deleteTitle": "Futa siri ya mtandao {{key}}?",
+      "deleteMessage": "Vipindi vipya vinavyotumia wasifu huu havipokei tena siri hii. Hili haliwezi kutenduliwa.",
+      "deleteConfirm": "Futa siri ya mtandao",
+      "saveFailed": "Haikuweza kuhifadhi siri ya mtandao",
+      "deleteFailed": "Haikuweza kufuta siri ya mtandao",
+      "limitReached": "Wasifu unaweza kuwa na hadi siri {{max}} za mtandao.",
+      "formDescription": "Siri ya mtandao hutumwa kama kichwa cha ombi. Amri huona kigezo mbadala, si thamani.",
+      "errors": {
+        "keyEmpty": "Jina la kigezo linahitajika.",
+        "keyTooLong": "Jina la kigezo lazima liwe na herufi {{max}} au chache.",
+        "keyInvalid": "Tumia herufi, nambari na vibari vya chini, ukianza na herufi au kibari cha chini.",
+        "keyScm": "Kigezo hiki ni cha SCM inayosimamiwa. Tumia jina lingine, kama vile NPM_TOKEN.",
+        "valueEmpty": "Thamani inahitajika.",
+        "valueTooLong": "Thamani lazima iwe na herufi {{max}} au chache.",
+        "valueInvalid": "Siri ya mtandao haiwezi kuwa na mstari mpya au NUL.",
+        "hostsEmpty": "Ingiza angalau kikoa kimoja kilichoidhinishwa.",
+        "hostsTooMany": "Ingiza hadi vikoa {{max}} vilivyoidhinishwa.",
+        "hostTooLong": "Vikoa vilivyoidhinishwa lazima viwe na herufi 253 au chache.",
+        "hostInvalid": "Ingiza jina halali la kikoa, kama vile mfano.com.",
+        "hostForbidden": "Siri za mtandao zinahitaji kikoa cha umma kilicho nje ya Kilo na vikoa vya SCM inayosimamiwa",
+        "duplicate": "Jina hili la kigezo tayari lipo kwenye wasifu."
+      }
+    }
   },
   "credits": {
     "history": {

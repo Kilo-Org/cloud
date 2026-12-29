@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Ampidiro ao amin'ny fanafarana ny {{name}}",
     "importConfigOverwriteTitle": "Hisolo ny famaritana efa misy?",
     "importConfigOverwriteMessage": "Nosoloin'ny safidina ao amin'ny fanafarana ny famaritana efa ao amin'ity mombamomba ity. Mijanona tsy miova ny zavatra hafa rehetra.",
-    "importConfigApplied": "Voadika ny config"
+    "importConfigApplied": "Voadika ny config",
+    "networkSecrets": {
+      "title": "Tsiambaratelon'ny tambajotra",
+      "description": "Manampy ny tsiambaratelo tsirairay amin'ny fangatahana ho an'ireo sehatra fidinao i Kilo. Mahita toerana fanolo ny baiko, fa tsy ny sanda.",
+      "empty": "Tsy mbola misy tsiambaratelo amin'ny tambajotra",
+      "add": "Ampio ny tsiambaratelo amin'ny tambajotra",
+      "editTitle": "Soloina ny tsiambaratelo amin'ny tambajotra",
+      "variableNameLabel": "Anaran'ny miovaova",
+      "variableNamePlaceholder": "oh. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Ampidiro ny sandan'ny tsiambaratelo",
+      "allowedHostsLabel": "Sehatra azo atao",
+      "allowedHostsPlaceholder": "oh. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Saraho amin'ny faingo ny sehatra. Alefan'i Kilo amin'ireto sehatra ireto ihany ny sanda. Sakanana ny fangatahana mandefa izany amin'ny sehatra hafa.",
+      "deleteNamed": "Fafao ny tsiambaratelo {{key}}",
+      "editNamed": "Soloina ny tsiambaratelo amin'ny tambajotra {{key}}",
+      "deleteTitle": "Fafao ny tsiambaratelo amin'ny tambajotra {{key}}?",
+      "deleteMessage": "Tsy mahazo io tsiambaratelo io intsony ny fivoriana vaovao mampiasa ity mombamomba ity. Tsy azo averina izany.",
+      "deleteConfirm": "Fafao ny tsiambaratelo amin'ny tambajotra",
+      "saveFailed": "Tsy afaka nitahiry ny tsiambaratelo amin'ny tambajotra",
+      "deleteFailed": "Tsy afaka namafa ny tsiambaratelo amin'ny tambajotra",
+      "limitReached": "Ny mombamomba iray dia afaka mitahiry tsiambaratelo amin'ny tambajotra hatramin'ny {{max}}.",
+      "formDescription": "Alefa amin'ny lohatenin'ny fangatahana ny tsiambaratelo amin'ny tambajotra. Mahita toerana fanolo ny baiko, fa tsy ny sanda.",
+      "errors": {
+        "keyEmpty": "Ilaina ny anaran'ny miovaova.",
+        "keyTooLong": "Tsy maintsy {{max}} tarehi-soratra na latsaka ny anaran'ny miovaova.",
+        "keyInvalid": "Ampiasao ny tarehi-soratra, ny isa, ary ny tsipika ambany, manomboka amin'ny tarehi-soratra na tsipika ambany.",
+        "keyScm": "An'ny SCM tantana ity miovaova ity. Ampiasao anarana hafa, toy ny NPM_TOKEN.",
+        "valueEmpty": "Ilaina ny sanda.",
+        "valueTooLong": "Tsy maintsy {{max}} tarehi-soratra na latsaka ny sanda.",
+        "valueInvalid": "Ny tsiambaratelo amin'ny tambajotra dia tsy afaka misy tsipika vaovao na NUL.",
+        "hostsEmpty": "Ampidiro farafahakeliny sehatra azo atao iray.",
+        "hostsTooMany": "Ampidiro sehatra azo atao hatramin'ny {{max}} ihany.",
+        "hostTooLong": "Tsy maintsy 253 tarehi-soratra na latsaka ny sehatra azo atao.",
+        "hostInvalid": "Ampidiro anaran-sehatra marina, toy ny example.com.",
+        "hostForbidden": "Ny tsiambaratelon'ny tambajotra dia mitaky sehatra ampahibemaso any ivelan'i Kilo sy ireo mpampiantrano SCM tantana",
+        "duplicate": "Efa misy ao amin'ny mombamomba ity anaran'ny miovaova ity."
+      }
+    }
   },
   "credits": {
     "history": {

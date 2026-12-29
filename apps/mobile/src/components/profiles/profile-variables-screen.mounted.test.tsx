@@ -57,6 +57,19 @@ const h = vi.hoisted(() => ({
 /** The role sentence a member reads in the action's place. */
 const ROLE_SENTENCE = 'Only organization owners and admins can change organization profiles.';
 
+type TestNetworkVar = {
+  key: string;
+  value: string;
+  isSecret: boolean;
+  delivery?: 'env' | 'network';
+  allowedHosts?: string[] | null;
+};
+
+/** The shared harness types plain env rows; network rows extend the same shape. */
+function networkVars(vars: TestNetworkVar[]): TestVars {
+  return vars;
+}
+
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
   useOrganizationProfilePermission: () => h.permission,
 }));
@@ -78,6 +91,69 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
   Switch: 'Switch',
 }));
+vi.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock('@/components/ui/sheet', async () => {
+  const React = await import('react');
+  return {
+    Sheet: (props: { visible?: boolean; children?: ReactNode }) =>
+      props.visible === false ? null : React.createElement('Sheet', null, props.children),
+  };
+});
+vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
+vi.mock('@/components/ui/section', async () => {
+  const React = await import('react');
+  return {
+    Section: (props: {
+      label?: string;
+      actionLabel?: string;
+      actionHidden?: boolean;
+      actionDisabled?: boolean;
+      onActionPress?: () => void;
+      notice?: ReactNode;
+      children?: ReactNode;
+    }) =>
+      React.createElement(
+        'Section',
+        { label: props.label },
+        props.actionLabel !== undefined && !props.actionHidden
+          ? React.createElement('Pressable', {
+              accessibilityLabel: props.actionLabel,
+              disabled: props.actionDisabled ?? false,
+              onPress: props.onActionPress,
+            })
+          : null,
+        props.notice ?? null,
+        props.children
+      ),
+  };
+});
+vi.mock('@/components/ui/row-frame', async () => {
+  const React = await import('react');
+  return {
+    ROW_FRAME_CLASS: 'min-h-[48px] flex-row items-center justify-between gap-3 px-4 py-3',
+    ROW_FRAME_STACK_CLASS: 'min-h-[48px] gap-2 px-4 py-3',
+    ROW_TILE_CLASS: 'h-[30px] w-[30px] shrink-0 rounded-lg',
+    RowFrame: (props: {
+      title?: string;
+      onPress?: () => void;
+      contentAccessibilityLabel?: string;
+      trailing?: { kind?: string; node?: ReactNode };
+    }) =>
+      React.createElement(
+        'RowFrame',
+        props,
+        props.onPress
+          ? React.createElement('Pressable', {
+              accessibilityLabel: props.contentAccessibilityLabel ?? props.title,
+              onPress: props.onPress,
+            })
+          : null,
+        props.trailing?.kind === 'node' ? props.trailing.node : null
+      ),
+  };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({
     mutedForeground: '#000000',
@@ -105,10 +181,11 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
   Eye: 'Eye',
   EyeOff: 'EyeOff',
+  Globe: 'Globe',
   KeyRound: 'KeyRound',
   Lock: 'Lock',
-  Trash2: 'Trash2',
   Plus: 'Plus',
+  Trash2: 'Trash2',
 }));
 
 describe('ProfileVariablesScreen', () => {
@@ -720,7 +797,9 @@ describe('ProfileVariablesScreen', () => {
       rerenderScreen(renderer, queryClient);
       await Promise.resolve();
     });
-    expect(findAll(renderer.root, 'Pressable')).toHaveLength(0);
+    expect(
+      findAll(renderer.root, 'Pressable').some(node => node.props.accessibilityLabel === 'API_KEY')
+    ).toBe(false);
 
     unmount();
   });
@@ -1070,6 +1149,193 @@ describe('ProfileVariablesScreen delete confirmation', () => {
       key: VARIABLE_KEY,
     });
 
+    unmount();
+  });
+});
+
+describe('ProfileVariablesScreen network secrets', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
+    h.connectivity = 'online';
+    Object.assign(h.query, {
+      data: undefined,
+      error: undefined,
+      isError: false,
+      isPending: false,
+      isRefetching: false,
+    });
+    Object.assign(h.mutations.setVar, {
+      mutateAsync: vi.fn().mockResolvedValue({ success: true }),
+      isPending: false,
+    });
+    Object.assign(h.mutations.deleteVar, {
+      mutateAsync: vi.fn().mockResolvedValue({ success: true }),
+      isPending: false,
+    });
+  });
+
+  const networkRow = {
+    key: 'NPM_TOKEN',
+    value: '***',
+    isSecret: true,
+    delivery: 'network' as const,
+    allowedHosts: ['registry.npmjs.org'],
+  };
+
+  it('renders network secrets alongside environment variables', async () => {
+    h.query.data = networkVars([
+      { key: 'API_KEY', value: 'plain', isSecret: false, delivery: 'env' },
+      networkRow,
+    ]);
+
+    const { renderer, unmount } = await mountScreen();
+    expect(findPressable(renderer.root, 'API_KEY')).toBeDefined();
+    expect(findOne(renderer.root, 'RowFrame').props.title).toBe('NPM_TOKEN');
+    expect(findOne(renderer.root, 'RowFrame').props.subtitle).toMatchObject({
+      text: 'registry.npmjs.org',
+    });
+    unmount();
+  });
+
+  it('shows the network secrets empty copy when only env rows exist', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
+
+    const { renderer, unmount } = await mountScreen();
+    const titles = findAll(renderer.root, 'EmptyState').map(node => node.props.title);
+    expect(titles).toContain(i18n.t('profiles.networkSecrets.empty'));
+    unmount();
+  });
+
+  it('adds a network secret through setVar with its host policy', async () => {
+    h.query.data = testVars();
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, i18n.t('profiles.networkSecrets.add'));
+    changeText(
+      renderer.root,
+      i18n.t('profiles.networkSecrets.variableNameLabel'),
+      'SENTRY_AUTH_TOKEN'
+    );
+    changeText(renderer.root, i18n.t('profiles.valueLabel'), 's3cret');
+    changeText(
+      renderer.root,
+      i18n.t('profiles.networkSecrets.allowedHostsLabel'),
+      'sentry.io, API.Example.com, sentry.io'
+    );
+    pressButton(renderer.root, i18n.t('common.save'));
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'SENTRY_AUTH_TOKEN',
+      value: 's3cret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['api.example.com', 'sentry.io'],
+        locations: ['header'],
+      },
+    });
+    await waitFor(() => findAll(renderer.root, 'FormField').length === 0);
+    unmount();
+  });
+
+  it('replaces a stored network secret under its existing key', async () => {
+    h.query.data = networkVars([networkRow]);
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, `Replace network secret ${networkRow.key}`);
+    expect(
+      findField(renderer.root, i18n.t('profiles.networkSecrets.variableNameLabel')).props
+    ).toMatchObject({ disabled: true, defaultValue: 'NPM_TOKEN' });
+    expect(
+      findField(renderer.root, i18n.t('profiles.networkSecrets.allowedHostsLabel')).props
+    ).toMatchObject({ defaultValue: 'registry.npmjs.org' });
+    changeText(renderer.root, i18n.t('profiles.valueLabel'), 'new-secret');
+    pressButton(renderer.root, i18n.t('common.save'));
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'NPM_TOKEN',
+      value: 'new-secret',
+      isSecret: true,
+      networkSecret: {
+        allowedHosts: ['registry.npmjs.org'],
+        locations: ['header'],
+      },
+    });
+    unmount();
+  });
+
+  it('refuses a forbidden host inline without calling setVar', async () => {
+    h.query.data = testVars();
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, i18n.t('profiles.networkSecrets.add'));
+    changeText(
+      renderer.root,
+      i18n.t('profiles.networkSecrets.variableNameLabel'),
+      'SENTRY_AUTH_TOKEN'
+    );
+    changeText(renderer.root, i18n.t('profiles.valueLabel'), 's3cret');
+    changeText(renderer.root, i18n.t('profiles.networkSecrets.allowedHostsLabel'), 'github.com');
+    pressButton(renderer.root, i18n.t('common.save'));
+
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(
+      findField(renderer.root, i18n.t('profiles.networkSecrets.allowedHostsLabel')).props.error
+    ).toBe(i18n.t('profiles.networkSecrets.errors.hostForbidden'));
+    unmount();
+  });
+
+  it('confirms before deleting a network secret, then calls deleteVar', async () => {
+    h.query.data = networkVars([networkRow]);
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(
+      renderer.root,
+      i18n.t('profiles.networkSecrets.deleteNamed', { key: networkRow.key })
+    );
+
+    expect(h.mutations.deleteVar.mutateAsync).not.toHaveBeenCalled();
+    const request = h.confirm.mock.calls[0]?.[0] as ConfirmRequest | undefined;
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.networkSecrets.deleteTitle', {
+        key: isolateLtrBidiText(networkRow.key),
+      }),
+      message: i18n.t('profiles.networkSecrets.deleteMessage'),
+      confirmLabel: i18n.t('profiles.networkSecrets.deleteConfirm'),
+    });
+    await act(async () => {
+      confirmRequest(h.confirm as TestConfirmMock);
+      await Promise.resolve();
+    });
+
+    await waitFor(() => h.mutations.deleteVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.deleteVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: networkRow.key,
+    });
+    unmount();
+  });
+
+  it('read-only hides network add, replace and delete controls', async () => {
+    h.permission = 'read-only';
+    h.query.data = networkVars([networkRow]);
+
+    const { renderer, unmount } = await mountScreen();
+    const labels = findAll(renderer.root, 'Pressable').map(node => node.props.accessibilityLabel);
+    expect(labels).not.toContain(i18n.t('profiles.networkSecrets.add'));
+    expect(labels).not.toContain(
+      i18n.t('profiles.networkSecrets.editNamed', { key: networkRow.key })
+    );
+    expect(labels).not.toContain(
+      i18n.t('profiles.networkSecrets.deleteNamed', { key: networkRow.key })
+    );
+    expect(findOne(renderer.root, 'RowFrame').props.onPress).toBeUndefined();
+    expect(findOne(renderer.root, 'RowFrame').props.trailing).toBeUndefined();
     unmount();
   });
 });

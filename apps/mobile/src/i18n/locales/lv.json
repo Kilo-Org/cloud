@@ -4777,7 +4777,44 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "networkSecrets": {
+      "title": "Tīkla noslēpumi",
+      "description": "Kilo pievieno katru noslēpumu jūsu izvēlēto domēnu pieprasījumiem. Komandas redz aizstājējvārdu, nevis vērtību.",
+      "empty": "Vēl nav neviena tīkla noslēpuma",
+      "add": "Pievienot tīkla noslēpumu",
+      "editTitle": "Aizstāt tīkla noslēpumu",
+      "variableNameLabel": "Mainīgā nosaukums",
+      "variableNamePlaceholder": "piem. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Ievadiet noslēpuma vērtību",
+      "allowedHostsLabel": "Atļautie domēni",
+      "allowedHostsPlaceholder": "piem. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Atdaliet domēnus ar komatiem. Kilo nosūta vērtību tikai šiem domēniem. Pieprasījums, kas to nosūta uz citu domēnu, tiek bloķēts.",
+      "deleteNamed": "Dzēst noslēpumu {{key}}",
+      "editNamed": "Aizstāt tīkla noslēpumu {{key}}",
+      "deleteTitle": "Dzēst tīkla noslēpumu {{key}}?",
+      "deleteMessage": "Jaunas sesijas, kas izmanto šo profilu, vairs nesaņem šo noslēpumu. To nevar atsaukt.",
+      "deleteConfirm": "Dzēst tīkla noslēpumu",
+      "saveFailed": "Nevarēja saglabāt tīkla noslēpumu",
+      "deleteFailed": "Nevarēja dzēst tīkla noslēpumu",
+      "limitReached": "Profilā var būt līdz {{max}} tīkla noslēpumiem.",
+      "formDescription": "Tīkla noslēpums tiek nosūtīts kā pieprasījuma galvene. Komandas redz aizstājējvārdu, nevis vērtību.",
+      "errors": {
+        "keyEmpty": "Mainīgā nosaukums ir obligāts.",
+        "keyTooLong": "Mainīgā nosaukums nedrīkst pārsniegt {{max}} rakstzīmes.",
+        "keyInvalid": "Izmantojiet burtus, ciparus un pasvītrojumus, sākot ar burtu vai pasvītrojumu.",
+        "keyScm": "Šis mainīgais pieder pārvaldītajam SCM. Izmantojiet citu nosaukumu, piemēram, NPM_TOKEN.",
+        "valueEmpty": "Vērtība ir obligāta.",
+        "valueTooLong": "Vērtība nedrīkst pārsniegt {{max}} rakstzīmes.",
+        "valueInvalid": "Tīkla noslēpums nedrīkst saturēt rindas pāreju vai NUL rakstzīmi.",
+        "hostsEmpty": "Ievadiet vismaz vienu atļauto domēnu.",
+        "hostsTooMany": "Ievadiet ne vairāk kā {{max}} atļautos domēnus.",
+        "hostTooLong": "Atļautie domēni nedrīkst pārsniegt 253 rakstzīmes.",
+        "hostInvalid": "Ievadiet derīgu domēna nosaukumu, piemēram, example.com.",
+        "hostForbidden": "Tīkla noslēpumiem nepieciešams publisks domēns ārpus Kilo un pārvaldīto SCM resursdatoru",
+        "duplicate": "Šāds mainīgā nosaukums šajā profilā jau pastāv."
+      }
+    }
   },
   "credits": {
     "history": {

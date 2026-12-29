@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "networkSecrets": {
+      "title": "Tarmoq sirlari",
+      "description": "Kilo har bir sirni siz tanlagan domenlar uchun so'rovlarga qo'shadi. Buyruqlar qiymatni emas, o'rinbosarni ko'radi.",
+      "empty": "Hozircha tarmoq sirlari yo'q",
+      "add": "Tarmoq sirini qo'shish",
+      "editTitle": "Tarmoq sirini almashtirish",
+      "variableNameLabel": "O'zgaruvchi nomi",
+      "variableNamePlaceholder": "masalan. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Sir qiymatini kiriting",
+      "allowedHostsLabel": "Ruxsat etilgan domenlar",
+      "allowedHostsPlaceholder": "misol.com, us.misol.com",
+      "allowedHostsHelp": "Domenlarni vergul bilan ajrating. Kilo qiymatni faqat shu domenlarga yuboradi. Uni boshqa domenga yuboradigan so'rov bloklanadi.",
+      "deleteNamed": "{{key}} sirini o'chirish",
+      "editNamed": "{{key}} tarmoq sirini almashtirish",
+      "deleteTitle": "{{key}} tarmoq sirini o'chirish?",
+      "deleteMessage": "Bu profildan foydalanadigan yangi seanslar endi bu sirni olmaydi. Buni ortga qaytarib bo'lmaydi.",
+      "deleteConfirm": "Tarmoq sirini o'chirish",
+      "saveFailed": "Tarmoq sirini saqlab bo'lmadi",
+      "deleteFailed": "Tarmoq sirini o'chirib bo'lmadi",
+      "limitReached": "Profil {{max}} tagacha tarmoq sirini o'z ichiga olishi mumkin.",
+      "formDescription": "Tarmoq siri so'rov sarlavhasi sifatida yuboriladi. Buyruqlar qiymatni emas, o'rinbosarni ko'radi.",
+      "errors": {
+        "keyEmpty": "O'zgaruvchi nomi kiritilishi shart.",
+        "keyTooLong": "O'zgaruvchi nomi {{max}} belgidan ko'p bo'lmasligi kerak.",
+        "keyInvalid": "Harf yoki tag chiziq bilan boshlang, harflar, raqamlar va tag chiziqlardan foydalaning.",
+        "keyScm": "Bu o'zgaruvchi boshqariladigan SCM ga tegishli. Boshqa nom ishlating, masalan NPM_TOKEN.",
+        "valueEmpty": "Qiymat kiritilishi shart.",
+        "valueTooLong": "Qiymat {{max}} belgidan ko'p bo'lmasligi kerak.",
+        "valueInvalid": "Tarmoq siri yangi qator yoki NUL belgisini o'z ichiga ololmaydi.",
+        "hostsEmpty": "Kamida bitta ruxsat etilgan domen kiriting.",
+        "hostsTooMany": "Ko'pi bilan {{max}} ta ruxsat etilgan domen kiriting.",
+        "hostTooLong": "Ruxsat etilgan domenlar 253 belgidan ko'p bo'lmasligi kerak.",
+        "hostInvalid": "Yaroqli domen nomini kiriting, masalan example.com.",
+        "hostForbidden": "Tarmoq sirlari Kilo va boshqariladigan SCM hostlariga tegishli bo'lmagan ommaviy domenni talab qiladi",
+        "duplicate": "Bu o'zgaruvchi nomi profilda allaqachon mavjud."
+      }
+    }
   },
   "credits": {
     "history": {

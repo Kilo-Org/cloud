@@ -4614,7 +4614,44 @@
     "importConfigIncludeSection": "匯入時包含 {{name}}",
     "importConfigOverwriteTitle": "要覆寫現有定義嗎？",
     "importConfigOverwriteMessage": "此設定檔上已有的定義將由匯入所選的定義取代。其餘內容維持不變。",
-    "importConfigApplied": "設定已匯入"
+    "importConfigApplied": "設定已匯入",
+    "networkSecrets": {
+      "title": "網路機密",
+      "description": "Kilo 會將每個機密加入您選擇的網域請求中。命令看到的是佔位符，而非實際值。",
+      "empty": "還沒有網路機密",
+      "add": "新增網路機密",
+      "editTitle": "取代網路機密",
+      "variableNameLabel": "變數名稱",
+      "variableNamePlaceholder": "例如 SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "輸入機密值",
+      "allowedHostsLabel": "允許的網域",
+      "allowedHostsPlaceholder": "例如 sentry.io、us.sentry.io",
+      "allowedHostsHelp": "請使用逗號分隔網域。Kilo 只會將值傳送到這些網域。若請求將其傳送到其他網域，則會遭到封鎖。",
+      "deleteNamed": "刪除機密 {{key}}",
+      "editNamed": "取代網路機密 {{key}}",
+      "deleteTitle": "刪除網路機密 {{key}}？",
+      "deleteMessage": "使用此設定檔的新會話將不再接收此機密。此操作無法撤銷。",
+      "deleteConfirm": "刪除網路機密",
+      "saveFailed": "無法儲存網路機密",
+      "deleteFailed": "無法刪除網路機密",
+      "limitReached": "一個設定檔最多可包含 {{max}} 個網路機密。",
+      "formDescription": "網路機密會以請求標頭形式傳送。命令看到的是佔位符，而非實際值。",
+      "errors": {
+        "keyEmpty": "變數名稱為必填。",
+        "keyTooLong": "變數名稱最多只能有 {{max}} 個字元。",
+        "keyInvalid": "請使用字母、數字和底線，且必須以字母或底線開頭。",
+        "keyScm": "此變數屬於受管理的 SCM。請改用其他名稱，例如 NPM_TOKEN。",
+        "valueEmpty": "值為必填。",
+        "valueTooLong": "值最多只能有 {{max}} 個字元。",
+        "valueInvalid": "網路機密不能包含換行或 NUL。",
+        "hostsEmpty": "請至少輸入一個允許的網域。",
+        "hostsTooMany": "請最多輸入 {{max}} 個允許的網域。",
+        "hostTooLong": "允許的網域必須為 253 個字元或以下。",
+        "hostInvalid": "請輸入有效的網域名稱，例如 example.com。",
+        "hostForbidden": "網路機密必須使用 Kilo 與受管理的 SCM 主機以外的公用網域",
+        "duplicate": "此變數名稱已經存在於設定檔中。"
+      }
+    }
   },
   "credits": {
     "history": {

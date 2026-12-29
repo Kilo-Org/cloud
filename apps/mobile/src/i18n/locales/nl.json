@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "networkSecrets": {
+      "title": "Netwerkgeheimen",
+      "description": "Kilo voegt elk geheim toe aan verzoeken voor de domeinen die je kiest. Opdrachten zien een plaatsaanduiding, niet de waarde.",
+      "empty": "Nog geen netwerkgeheimen",
+      "add": "Netwerkgeheim toevoegen",
+      "editTitle": "Netwerkgeheim vervangen",
+      "variableNameLabel": "Variabelenaam",
+      "variableNamePlaceholder": "bijv. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Voer de geheime waarde in",
+      "allowedHostsLabel": "Toegestane domeinen",
+      "allowedHostsPlaceholder": "voorbeeld.com, api.voorbeeld.com",
+      "allowedHostsHelp": "Scheid domeinen met komma's. Kilo stuurt de waarde alleen naar deze domeinen. Een verzoek dat de waarde naar een ander domein stuurt, wordt geblokkeerd.",
+      "deleteNamed": "Geheim {{key}} verwijderen",
+      "editNamed": "Netwerkgeheim {{key}} vervangen",
+      "deleteTitle": "Netwerkgeheim {{key}} verwijderen?",
+      "deleteMessage": "Nieuwe sessies die dit profiel gebruiken, ontvangen dit geheim niet meer. Dit kan niet ongedaan worden gemaakt.",
+      "deleteConfirm": "Netwerkgeheim verwijderen",
+      "saveFailed": "Kan netwerkgeheim niet opslaan",
+      "deleteFailed": "Kan netwerkgeheim niet verwijderen",
+      "limitReached": "Een profiel kan maximaal {{max}} netwerkgeheimen bevatten.",
+      "formDescription": "Een netwerkgeheim wordt als header in een verzoek verzonden. Opdrachten zien een plaatsaanduiding, niet de waarde.",
+      "errors": {
+        "keyEmpty": "Variabelenaam is vereist.",
+        "keyTooLong": "Variabelenaam mag maximaal {{max}} tekens bevatten.",
+        "keyInvalid": "Gebruik letters, cijfers en onderstrepingstekens, beginnend met een letter of een onderstrepingsteken.",
+        "keyScm": "Deze variabele wordt beheerd door SCM. Gebruik een andere naam, zoals NPM_TOKEN.",
+        "valueEmpty": "Waarde is vereist.",
+        "valueTooLong": "Waarde mag maximaal {{max}} tekens bevatten.",
+        "valueInvalid": "Een netwerkgeheim mag geen regeleinde of NUL bevatten.",
+        "hostsEmpty": "Voer ten minste één toegestaan domein in.",
+        "hostsTooMany": "Voer maximaal {{max}} toegestane domeinen in.",
+        "hostTooLong": "Toegestane domeinen mogen maximaal 253 tekens lang zijn.",
+        "hostInvalid": "Voer een geldige domeinnaam in, zoals voorbeeld.com.",
+        "hostForbidden": "Netwerkgeheimen vereisen een openbaar domein buiten Kilo en door SCM beheerde hosts",
+        "duplicate": "Deze variabelenaam bestaat al in het profiel."
+      }
+    }
   },
   "credits": {
     "history": {

@@ -4777,7 +4777,44 @@
     "importConfigIncludeSection": "Inclou {{name}} a la importació",
     "importConfigOverwriteTitle": "Vols sobreescriure les definicions existents?",
     "importConfigOverwriteMessage": "Les definicions que ja hi ha en aquest perfil se substitueixen per les que selecciona la importació. La resta es manté tal com és.",
-    "importConfigApplied": "Configuració importada"
+    "importConfigApplied": "Configuració importada",
+    "networkSecrets": {
+      "title": "Secrets de xarxa",
+      "description": "Kilo afegeix cada secret a les sol·licituds dels dominis que trieu. Les ordres veuen un marcador de posició, no el valor.",
+      "empty": "Encara no hi ha secrets de xarxa",
+      "add": "Afegeix un secret de xarxa",
+      "editTitle": "Substitueix el secret de xarxa",
+      "variableNameLabel": "Nom de la variable",
+      "variableNamePlaceholder": "p. ex. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Introduïu el valor del secret",
+      "allowedHostsLabel": "Dominis permesos",
+      "allowedHostsPlaceholder": "exemple.com, subdomini.exemple.com",
+      "allowedHostsHelp": "Separeu els dominis amb comes. Kilo envia el valor només a aquests dominis. Una sol·licitud que l'enviï a un altre domini es bloqueja.",
+      "deleteNamed": "Elimina el secret {{key}}",
+      "editNamed": "Substitueix el secret de xarxa {{key}}",
+      "deleteTitle": "Elimina el secret de xarxa {{key}}?",
+      "deleteMessage": "Les noves sessions que utilitzin aquest perfil ja no rebran aquest secret. Això no es pot desfer.",
+      "deleteConfirm": "Elimina el secret de xarxa",
+      "saveFailed": "No s'ha pogut desar el secret de xarxa",
+      "deleteFailed": "No s'ha pogut eliminar el secret de xarxa",
+      "limitReached": "Un perfil pot contenir fins a {{max}} secrets de xarxa.",
+      "formDescription": "Un secret de xarxa s'envia com a capçalera de sol·licitud. Les ordres veuen un marcador de posició, no el valor.",
+      "errors": {
+        "keyEmpty": "El nom de la variable és obligatori.",
+        "keyTooLong": "El nom de la variable ha de tenir {{max}} caràcters o menys.",
+        "keyInvalid": "Utilitzeu lletres, xifres i guions baixos, i comenceu amb una lletra o un guió baix.",
+        "keyScm": "Aquesta variable pertany a l'SCM gestionat. Utilitzeu un altre nom, com ara NPM_TOKEN.",
+        "valueEmpty": "El valor és obligatori.",
+        "valueTooLong": "El valor ha de tenir {{max}} caràcters o menys.",
+        "valueInvalid": "Un secret de xarxa no pot contenir un salt de línia ni un caràcter NUL.",
+        "hostsEmpty": "Introduïu almenys un domini permès.",
+        "hostsTooMany": "Introduïu un màxim de {{max}} dominis permesos.",
+        "hostTooLong": "Els dominis permesos han de tenir 253 caràcters o menys.",
+        "hostInvalid": "Introduïu un nom de domini vàlid, com ara exemple.com.",
+        "hostForbidden": "Els secrets de xarxa requereixen un domini públic fora de Kilo i dels hostes de l'SCM gestionat",
+        "duplicate": "Aquest nom de variable ja existeix en el perfil."
+      }
+    }
   },
   "credits": {
     "history": {

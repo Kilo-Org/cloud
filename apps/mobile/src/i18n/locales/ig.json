@@ -4619,7 +4619,44 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "networkSecrets": {
+      "title": "Nzuzo netwọk",
+      "description": "Kilo na-etinye nzuzo ọ bụla na arịrịọ maka ngalaba ị họọrọ. Iwu na-ahụ ebe njide, ọ bụghị uru ahụ.",
+      "empty": "Enweghị nzuzo netwọk ọ bụla ruo ugbu a",
+      "add": "Tinye nzuzo netwọk",
+      "editTitle": "Dochie nzuzo netwọk",
+      "variableNameLabel": "Aha mgbanwe",
+      "variableNamePlaceholder": "eg. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Tinye uru nzuzo ahụ",
+      "allowedHostsLabel": "Ngalaba enyere ikike",
+      "allowedHostsPlaceholder": "ngalaba-gị.com, ngalaba-ọzọ.com",
+      "allowedHostsHelp": "Jiri kọma kewaa ngalaba. Kilo na-ezigara uru ahụ naanị na ngalaba ndị a. A na-egbochi arịrịọ ọ bụla nke na-eziga ya na ngalaba ọzọ.",
+      "deleteNamed": "Hichapụ nzuzo {{key}}",
+      "editNamed": "Dochie nzuzo netwọk {{key}}",
+      "deleteTitle": "Hichapụ nzuzo netwọk {{key}}?",
+      "deleteMessage": "Nnọkọ ọhụrụ ndị na-eji profaịlụ a agaghịzi-anata nzuzo a. Enweghị ike ịkagbu nke a.",
+      "deleteConfirm": "Hichapụ nzuzo netwọk",
+      "saveFailed": "Enweghị ike ịchekwa nzuzo netwọk",
+      "deleteFailed": "Enweghị ike ihichapụ nzuzo netwọk",
+      "limitReached": "Profaịlụ nwere ike ijide ruo {{max}} nzuzo netwọk.",
+      "formDescription": "A na-eziga nzuzo netwọk dị ka nkụnye isi arịrịọ. Iwu na-ahụ ebe njide, ọ bụghị uru ahụ.",
+      "errors": {
+        "keyEmpty": "Aha mgbanwe dị mkpa.",
+        "keyTooLong": "Aha mgbanwe ekwesịrị ka ọ bụrụ mkpụrụedemede {{max}} ma ọ bụ nke pere mpe.",
+        "keyInvalid": "Jiri mkpụrụedemede, ọnụọgụgụ, na ahịrị dị n'okpuru, na-amalite na mkpụrụedemede ma ọ bụ ahịrị dị n'okpuru.",
+        "keyScm": "Mgbanwe a bụ nke SCM a na-achịkwa. Jiri aha ọzọ, dị ka NPM_TOKEN.",
+        "valueEmpty": "Uru ahụ dị mkpa.",
+        "valueTooLong": "Uru ahụ ekwesịrị ka ọ bụrụ mkpụrụedemede {{max}} ma ọ bụ nke pere mpe.",
+        "valueInvalid": "Nzuzo netwọk enweghị ike ịnwe ahịrị ọhụrụ ma ọ bụ NUL.",
+        "hostsEmpty": "Tinye opekata mpe otu ngalaba enyere ikike.",
+        "hostsTooMany": "Tinye ngalaba enyere ikike {{max}} ma ọ bụ nke pere mpe.",
+        "hostTooLong": "Ngalaba enyere ikike ekwesịrị ka ọ bụrụ mkpụrụedemede 253 ma ọ bụ nke pere mpe.",
+        "hostInvalid": "Tinye aha ngalaba ziri ezi, dị ka example.com.",
+        "hostForbidden": "Nzuzo netwọk chọrọ ngalaba ọha na eze dị n'èzí Kilo na ngalaba ọbịa SCM a na-achịkwa",
+        "duplicate": "Aha mgbanwe a adịlarị na profaịlụ ahụ."
+      }
+    }
   },
   "credits": {
     "history": {

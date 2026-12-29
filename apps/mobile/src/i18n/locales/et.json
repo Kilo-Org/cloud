@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "networkSecrets": {
+      "title": "Võrgusaladused",
+      "description": "Kilo lisab iga saladuse teie valitud domeenidele suunatud päringutesse. Käsud näevad väärtuse asemel kohatäidet.",
+      "empty": "Võrgusaladused veel puuduvad",
+      "add": "Lisa võrgusaladus",
+      "editTitle": "Asenda võrgusaladus",
+      "variableNameLabel": "Muutuja nimi",
+      "variableNamePlaceholder": "nt. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Sisesta saladuse väärtus",
+      "allowedHostsLabel": "Lubatud domeenid",
+      "allowedHostsPlaceholder": "nt. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Eralda domeenid komadega. Kilo saadab väärtuse ainult neile domeenidele. Päring, mis saadab selle teisele domeenile, blokeeritakse.",
+      "deleteNamed": "Kustuta saladus {{key}}",
+      "editNamed": "Asenda võrgusaladus {{key}}",
+      "deleteTitle": "Kustuta võrgusaladus {{key}}?",
+      "deleteMessage": "Uued seansid, mis seda profiili kasutavad, ei saa enam seda saladust. Seda ei saa tagasi võtta.",
+      "deleteConfirm": "Kustuta võrgusaladus",
+      "saveFailed": "Võrgusaladust ei saanud salvestada",
+      "deleteFailed": "Võrgusaladust ei saanud kustutada",
+      "limitReached": "Profiil mahutab kuni {{max}} võrgusaladust.",
+      "formDescription": "Võrgusaladus saadetakse päringu päisena. Käsud näevad väärtuse asemel kohatäidet.",
+      "errors": {
+        "keyEmpty": "Muutuja nimi on kohustuslik.",
+        "keyTooLong": "Muutuja nimi tohib olla kuni {{max}} tähemärki.",
+        "keyInvalid": "Kasuta tähti, numbreid ja allakriipse, alustades tähest või allakriipsust.",
+        "keyScm": "See muutuja kuulub hallatavale SCM-ile. Kasuta teist nime, näiteks NPM_TOKEN.",
+        "valueEmpty": "Väärtus on kohustuslik.",
+        "valueTooLong": "Väärtus tohib olla kuni {{max}} tähemärki.",
+        "valueInvalid": "Võrgusaladus ei tohi sisaldada reavahetust ega NUL-i.",
+        "hostsEmpty": "Sisesta vähemalt üks lubatud domeen.",
+        "hostsTooMany": "Sisesta kõige rohkem {{max}} lubatud domeeni.",
+        "hostTooLong": "Lubatud domeenid tohivad olla kuni 253 tähemärki.",
+        "hostInvalid": "Sisesta kehtiv domeeninimi, näiteks example.com.",
+        "hostForbidden": "Võrgusaladused nõuavad avalikku domeeni väljaspool Kilot ja hallatavaid SCM-hoste",
+        "duplicate": "See muutuja nimi on juba profiilis olemas."
+      }
+    }
   },
   "credits": {
     "history": {

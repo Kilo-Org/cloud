@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Medtag {{name}} i importen",
     "importConfigOverwriteTitle": "Overskriv eksisterende definitioner?",
     "importConfigOverwriteMessage": "Definitioner, der allerede findes på denne profil, erstattes af dem, importen vælger. Alt andet forbliver, som det er.",
-    "importConfigApplied": "Konfiguration importeret"
+    "importConfigApplied": "Konfiguration importeret",
+    "networkSecrets": {
+      "title": "Netværkshemmeligheder",
+      "description": "Kilo tilføjer hver hemmelighed til anmodninger til de domæner, du vælger. Kommandoer ser en pladsholder, ikke værdien.",
+      "empty": "Ingen netværkshemmeligheder endnu",
+      "add": "Tilføj netværkshemmelighed",
+      "editTitle": "Erstat netværkshemmelighed",
+      "variableNameLabel": "Variabelnavn",
+      "variableNamePlaceholder": "f.eks. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Indtast hemmelighedsværdien",
+      "allowedHostsLabel": "Tilladte domæner",
+      "allowedHostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Adskil domæner med kommaer. Kilo sender kun værdien til disse domæner. En anmodning, der sender den til et andet domæne, blokeres.",
+      "deleteNamed": "Slet hemmelighed {{key}}",
+      "editNamed": "Erstat netværkshemmelighed {{key}}",
+      "deleteTitle": "Slet netværkshemmelighed {{key}}?",
+      "deleteMessage": "Nye sessioner, der bruger denne profil, modtager ikke længere denne hemmelighed. Dette kan ikke fortrydes.",
+      "deleteConfirm": "Slet netværkshemmelighed",
+      "saveFailed": "Netværkshemmeligheden kunne ikke gemmes",
+      "deleteFailed": "Netværkshemmeligheden kunne ikke slettes",
+      "limitReached": "En profil kan indeholde op til {{max}} netværkshemmeligheder.",
+      "formDescription": "En netværkshemmelighed sendes som en header i anmodningen. Kommandoer ser en pladsholder, ikke værdien.",
+      "errors": {
+        "keyEmpty": "Variabelnavn er påkrævet.",
+        "keyTooLong": "Variabelnavnet må højst være {{max}} tegn.",
+        "keyInvalid": "Brug bogstaver, tal og understreger, og start med et bogstav eller en understreg.",
+        "keyScm": "Denne variabel tilhører administreret SCM. Brug et andet navn, såsom NPM_TOKEN.",
+        "valueEmpty": "Værdi er påkrævet.",
+        "valueTooLong": "Værdien må højst være {{max}} tegn.",
+        "valueInvalid": "En netværkshemmelighed må ikke indeholde et linjeskift eller NUL.",
+        "hostsEmpty": "Indtast mindst ét tilladt domæne.",
+        "hostsTooMany": "Indtast højst {{max}} tilladte domæner.",
+        "hostTooLong": "Tilladte domæner må højst være 253 tegn.",
+        "hostInvalid": "Indtast et gyldigt domænenavn, såsom example.com.",
+        "hostForbidden": "Netværkshemmeligheder kræver et offentligt domæne uden for Kilo og administrerede SCM-værter",
+        "duplicate": "Dette variabelnavn findes allerede i profilen."
+      }
+    }
   },
   "credits": {
     "history": {

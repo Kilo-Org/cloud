@@ -4862,7 +4862,44 @@
     "importConfigIncludeSection": "Incluir {{name}} na importação",
     "importConfigOverwriteTitle": "Substituir definições existentes?",
     "importConfigOverwriteMessage": "As definições já existentes neste perfil serão substituídas pelas que a importação selecionar. Todo o resto permanece como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "networkSecrets": {
+      "title": "Segredos de rede",
+      "description": "O Kilo adiciona cada segredo aos pedidos para os domínios que escolher. Os comandos veem um marcador de posição, não o valor.",
+      "empty": "Ainda não há segredos de rede",
+      "add": "Adicionar segredo de rede",
+      "editTitle": "Substituir segredo de rede",
+      "variableNameLabel": "Nome da variável",
+      "variableNamePlaceholder": "ex.: SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Introduza o valor do segredo",
+      "allowedHostsLabel": "Domínios permitidos",
+      "allowedHostsPlaceholder": "ex.: sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Separe os domínios com vírgulas. O Kilo envia o valor apenas para estes domínios. Um pedido que o envie para outro domínio é bloqueado.",
+      "deleteNamed": "Eliminar segredo {{key}}",
+      "editNamed": "Substituir segredo de rede {{key}}",
+      "deleteTitle": "Eliminar segredo de rede {{key}}?",
+      "deleteMessage": "As novas sessões que utilizam este perfil deixam de receber este segredo. Isto não pode ser anulado.",
+      "deleteConfirm": "Eliminar segredo de rede",
+      "saveFailed": "Não foi possível guardar o segredo de rede",
+      "deleteFailed": "Não foi possível eliminar o segredo de rede",
+      "limitReached": "Um perfil pode ter até {{max}} segredos de rede.",
+      "formDescription": "Um segredo de rede é enviado como cabeçalho do pedido. Os comandos veem um marcador de posição, não o valor.",
+      "errors": {
+        "keyEmpty": "O nome da variável é obrigatório.",
+        "keyTooLong": "O nome da variável deve ter {{max}} caracteres ou menos.",
+        "keyInvalid": "Utilize letras, números e traços inferiores, começando por uma letra ou um traço inferior.",
+        "keyScm": "Esta variável pertence ao SCM gerido. Utilize outro nome, como NPM_TOKEN.",
+        "valueEmpty": "O valor é obrigatório.",
+        "valueTooLong": "O valor deve ter {{max}} caracteres ou menos.",
+        "valueInvalid": "Um segredo de rede não pode conter uma quebra de linha nem NUL.",
+        "hostsEmpty": "Introduza pelo menos um domínio permitido.",
+        "hostsTooMany": "Introduza no máximo {{max}} domínios permitidos.",
+        "hostTooLong": "Os domínios permitidos devem ter 253 caracteres ou menos.",
+        "hostInvalid": "Introduza um nome de domínio válido, como exemplo.com.",
+        "hostForbidden": "Os segredos de rede exigem um domínio público fora do Kilo e dos hosts SCM geridos",
+        "duplicate": "Este nome de variável já existe no perfil."
+      }
+    }
   },
   "credits": {
     "history": {

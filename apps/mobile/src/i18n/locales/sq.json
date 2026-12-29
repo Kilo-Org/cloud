@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Përfshi {{name}} në importim",
     "importConfigOverwriteTitle": "Të mbishkruhen përkufizimet ekzistuese?",
     "importConfigOverwriteMessage": "Përkufizimet që ndodhen tashmë në këtë profil zëvendësohen nga ato që zgjedh importimi. Gjithçka tjetër mbetet ashtu si është.",
-    "importConfigApplied": "Konfigurimi u importua"
+    "importConfigApplied": "Konfigurimi u importua",
+    "networkSecrets": {
+      "title": "Sekretet e rrjetit",
+      "description": "Kilo shton çdo sekret në kërkesat për domenet që zgjidhni. Komandat shohin një vendmbajtës, jo vlerën.",
+      "empty": "Nuk ka ende sekrete rrjeti",
+      "add": "Shto një sekret rrjeti",
+      "editTitle": "Zëvendëso sekretin e rrjetit",
+      "variableNameLabel": "Emri i variablit",
+      "variableNamePlaceholder": "p.sh. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Futni vlerën e sekretit",
+      "allowedHostsLabel": "Domenet e lejuara",
+      "allowedHostsPlaceholder": "shembull.io, us.shembull.io",
+      "allowedHostsHelp": "Ndani domenet me presje. Kilo e dërgon vlerën vetëm në këto domene. Një kërkesë që e dërgon atë në një domen tjetër bllokohet.",
+      "deleteNamed": "Fshi sekretin {{key}}",
+      "editNamed": "Zëvendëso sekretin e rrjetit {{key}}",
+      "deleteTitle": "Fshi sekretin e rrjetit {{key}}?",
+      "deleteMessage": "Sesione të reja që përdorin këtë profil nuk e marrin më këtë sekret. Kjo nuk mund të zhbëhet.",
+      "deleteConfirm": "Fshi sekretin e rrjetit",
+      "saveFailed": "Sekreti i rrjetit nuk mund të ruhej",
+      "deleteFailed": "Sekreti i rrjetit nuk mund të fshihej",
+      "limitReached": "Një profil mund të përmbajë deri në {{max}} sekrete rrjeti.",
+      "formDescription": "Një sekret rrjeti dërgohet si header i kërkesës. Komandat shohin një vendmbajtës, jo vlerën.",
+      "errors": {
+        "keyEmpty": "Emri i variablit është i detyrueshëm.",
+        "keyTooLong": "Emri i variablit duhet të jetë {{max}} karaktere ose më pak.",
+        "keyInvalid": "Përdorni shkronja, numra dhe nënvizë, duke filluar me një shkronjë ose nënvizë.",
+        "keyScm": "Ky variabël i përket SCM të menaxhuar. Përdorni një emër tjetër, si p.sh. NPM_TOKEN.",
+        "valueEmpty": "Vlera është e detyrueshme.",
+        "valueTooLong": "Vlera duhet të jetë {{max}} karaktere ose më pak.",
+        "valueInvalid": "Një sekret rrjeti nuk mund të përmbajë një rresht të ri ose NUL.",
+        "hostsEmpty": "Futni të paktën një domen të lejuar.",
+        "hostsTooMany": "Futni më së shumti {{max}} domene të lejuara.",
+        "hostTooLong": "Domenet e lejuara duhet të jenë 253 karaktere ose më pak.",
+        "hostInvalid": "Futni një emër të vlefshëm domeni, si p.sh. shembull.com.",
+        "hostForbidden": "Sekretet e rrjetit kërkojnë një domen publik jashtë Kilo dhe hosteve të menaxhuara të SCM",
+        "duplicate": "Ky emër variabli ekziston tashmë në profil."
+      }
+    }
   },
   "credits": {
     "history": {

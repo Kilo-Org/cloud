@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} in den Import einbeziehen",
     "importConfigOverwriteTitle": "Vorhandene Definitionen überschreiben?",
     "importConfigOverwriteMessage": "Bereits auf diesem Profil vorhandene Definitionen werden durch die ersetzt, die der Import auswählt. Alles andere bleibt unverändert.",
-    "importConfigApplied": "Config importiert"
+    "importConfigApplied": "Config importiert",
+    "networkSecrets": {
+      "title": "Netzwerkgeheimnisse",
+      "description": "Kilo fügt jedes Geheimnis zu Anfragen für die von dir gewählten Domains hinzu. Befehle sehen einen Platzhalter, nicht den Wert.",
+      "empty": "Noch keine Netzwerkgeheimnisse",
+      "add": "Netzwerkgeheimnis hinzufügen",
+      "editTitle": "Netzwerkgeheimnis ersetzen",
+      "variableNameLabel": "Variablenname",
+      "variableNamePlaceholder": "z.B. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Gib den Geheimniswert ein",
+      "allowedHostsLabel": "Zulässige Domains",
+      "allowedHostsPlaceholder": "sentry.io, de.sentry.io",
+      "allowedHostsHelp": "Trenne Domains durch Kommas. Kilo sendet den Wert nur an diese Domains. Eine Anfrage, die ihn an eine andere Domain sendet, wird blockiert.",
+      "deleteNamed": "Geheimnis {{key}} löschen",
+      "editNamed": "Netzwerkgeheimnis {{key}} ersetzen",
+      "deleteTitle": "Netzwerkgeheimnis {{key}} löschen?",
+      "deleteMessage": "Neue Sitzungen, die dieses Profil verwenden, erhalten dieses Geheimnis nicht mehr. Dies kann nicht rückgängig gemacht werden.",
+      "deleteConfirm": "Netzwerkgeheimnis löschen",
+      "saveFailed": "Netzwerkgeheimnis konnte nicht gespeichert werden",
+      "deleteFailed": "Netzwerkgeheimnis konnte nicht gelöscht werden",
+      "limitReached": "Ein Profil kann bis zu {{max}} Netzwerkgeheimnisse enthalten.",
+      "formDescription": "Ein Netzwerkgeheimnis wird als Anfrage-Header gesendet. Befehle sehen einen Platzhalter, nicht den Wert.",
+      "errors": {
+        "keyEmpty": "Variablenname ist erforderlich.",
+        "keyTooLong": "Der Variablenname darf höchstens {{max}} Zeichen lang sein.",
+        "keyInvalid": "Verwende Buchstaben, Zahlen und Unterstriche, beginnend mit einem Buchstaben oder Unterstrich.",
+        "keyScm": "Diese Variable gehört zum verwalteten SCM. Verwende einen anderen Namen, z.B. NPM_TOKEN.",
+        "valueEmpty": "Wert ist erforderlich.",
+        "valueTooLong": "Der Wert darf höchstens {{max}} Zeichen lang sein.",
+        "valueInvalid": "Ein Netzwerkgeheimnis darf keinen Zeilenumbruch oder NUL enthalten.",
+        "hostsEmpty": "Gib mindestens eine zulässige Domain ein.",
+        "hostsTooMany": "Gib höchstens {{max}} zulässige Domains ein.",
+        "hostTooLong": "Zulässige Domains dürfen höchstens 253 Zeichen lang sein.",
+        "hostInvalid": "Gib eine gültige Domain ein, z.B. example.com.",
+        "hostForbidden": "Netzwerkgeheimnisse erfordern eine öffentliche Domain außerhalb von Kilo und den verwalteten SCM-Hosts",
+        "duplicate": "Dieser Variablenname ist bereits im Profil vorhanden."
+      }
+    }
   },
   "credits": {
     "history": {

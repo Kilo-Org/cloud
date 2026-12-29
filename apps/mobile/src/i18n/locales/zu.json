@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Faka {{name}} ekungenisweni",
     "importConfigOverwriteTitle": "Ungabhalisa phezu kwezincazelo ezikhona?",
     "importConfigOverwriteMessage": "Izincazelo ezivele zikule phrofayela zithathelwa indawo yilezo ezikhethwa ukungenisa. Konke okunye kuhlala njengoba kunjalo.",
-    "importConfigApplied": "Ikhonsifigi ingenisiwe"
+    "importConfigApplied": "Ikhonsifigi ingenisiwe",
+    "networkSecrets": {
+      "title": "Izimfihlo zenethiwekhi",
+      "description": "I-Kilo yengeza imfihlo ngayinye ezicelweni zezizinda ozikhethayo. Imiyalo ibona isibambi sendawo, hhayi inani.",
+      "empty": "Azikho izimfihlo zenethiwekhi okwamanje",
+      "add": "Engeza imfihlo yenethiwekhi",
+      "editTitle": "Faka esikhundleni imfihlo yenethiwekhi",
+      "variableNameLabel": "Igama lokuguquguqukayo",
+      "variableNamePlaceholder": "isib. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Faka inani lemfihlo",
+      "allowedHostsLabel": "Izizinda ezivumelekile",
+      "allowedHostsPlaceholder": "isib. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Hlukanisa izizinda ngamakhoma. I-Kilo ithumela inani kuphela kulezi zizinda. Isicelo esithumela inani kwesinye isizinda sivinjelwa.",
+      "deleteNamed": "Susa imfihlo {{key}}",
+      "editNamed": "Faka esikhundleni imfihlo yenethiwekhi {{key}}",
+      "deleteTitle": "Susa imfihlo yenethiwekhi {{key}}?",
+      "deleteMessage": "Izikhathi ezintsha ezisebenzisa le phrofayela azisatholi le mfihlo. Lokhu akukwazi ukuhlehliswa.",
+      "deleteConfirm": "Susa imfihlo yenethiwekhi",
+      "saveFailed": "Ayikwazanga ukulondoloza imfihlo yenethiwekhi",
+      "deleteFailed": "Ayikwazanga ukususa imfihlo yenethiwekhi",
+      "limitReached": "Iphrofayela ingabamba izimfihlo zenethiwekhi ezingafika ku-{{max}}.",
+      "formDescription": "Imfihlo yenethiwekhi ithunyelwa njengesihloko sesicelo. Imiyalo ibona isibambi sendawo, hhayi inani.",
+      "errors": {
+        "keyEmpty": "Igama lokuguquguqukayo liyadingeka.",
+        "keyTooLong": "Igama lokuguquguqukayo kufanele libe izinhlamvu ezingafika ku-{{max}}.",
+        "keyInvalid": "Sebenzisa izinhlamvu, izinombolo, nemigqa engaphansi, uqale ngenhlamvu noma umugqa ongaphansi.",
+        "keyScm": "Lokhu okuguquguqukayo kungokwe-SCM elawulwayo. Sebenzisa elinye igama, njenge NPM_TOKEN.",
+        "valueEmpty": "Inani liyadingeka.",
+        "valueTooLong": "Inani kufanele libe izinhlamvu ezingafika ku-{{max}}.",
+        "valueInvalid": "Imfihlo yenethiwekhi ayikwazi ukuqukatha umugqa omusha noma i-NUL.",
+        "hostsEmpty": "Faka okungenani isizinda esivumelekile esisodwa.",
+        "hostsTooMany": "Faka izizinda ezivumelekile ezingafika ku-{{max}}.",
+        "hostTooLong": "Izizinda ezivumelekile kufanele zibe izinhlamvu ezingafika ku-253.",
+        "hostInvalid": "Faka igama lesizinda elivumelekile, njenge example.com.",
+        "hostForbidden": "Izimfihlo zenethiwekhi zidinga isizinda somphakathi esingaphandle kwe-Kilo namahhosti alawulwayo e-SCM",
+        "duplicate": "Leli gama lokuguquguqukayo sele likhona kuphrofayela."
+      }
+    }
   },
   "credits": {
     "history": {

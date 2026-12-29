@@ -4615,7 +4615,44 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam import",
     "importConfigOverwriteTitle": "Tulis ganti definisi sedia ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada pada profil ini akan digantikan oleh definisi yang dipilih oleh import. Semua yang lain kekal seperti sedia ada.",
-    "importConfigApplied": "Konfigurasi diimport"
+    "importConfigApplied": "Konfigurasi diimport",
+    "networkSecrets": {
+      "title": "Rahsia rangkaian",
+      "description": "Kilo menambah setiap rahsia pada permintaan untuk domain yang anda pilih. Perintah melihat pemegang tempat, bukan nilai tersebut.",
+      "empty": "Tiada rahsia rangkaian lagi",
+      "add": "Tambah rahsia rangkaian",
+      "editTitle": "Gantikan rahsia rangkaian",
+      "variableNameLabel": "Nama pembolehubah",
+      "variableNamePlaceholder": "cth. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Masukkan nilai rahsia",
+      "allowedHostsLabel": "Domain yang dibenarkan",
+      "allowedHostsPlaceholder": "cth. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Pisahkan domain menggunakan koma. Kilo menghantar nilai tersebut hanya kepada domain ini. Permintaan yang menghantarnya ke domain lain akan disekat.",
+      "deleteNamed": "Padam rahsia {{key}}",
+      "editNamed": "Gantikan rahsia rangkaian {{key}}",
+      "deleteTitle": "Padam rahsia rangkaian {{key}}?",
+      "deleteMessage": "Sesi baharu yang menggunakan profil ini tidak lagi menerima rahsia ini. Ini tidak boleh dibuat asal.",
+      "deleteConfirm": "Padam rahsia rangkaian",
+      "saveFailed": "Tidak dapat menyimpan rahsia rangkaian",
+      "deleteFailed": "Tidak dapat memadamkan rahsia rangkaian",
+      "limitReached": "Profil boleh menyimpan sehingga {{max}} rahsia rangkaian.",
+      "formDescription": "Rahsia rangkaian dihantar sebagai pengepala permintaan. Perintah melihat pemegang tempat, bukan nilai tersebut.",
+      "errors": {
+        "keyEmpty": "Nama pembolehubah diperlukan.",
+        "keyTooLong": "Nama pembolehubah mesti tidak melebihi {{max}} aksara.",
+        "keyInvalid": "Gunakan huruf, nombor dan garis bawah, bermula dengan huruf atau garis bawah.",
+        "keyScm": "Pembolehubah ini adalah milik SCM terurus. Gunakan nama lain, seperti NPM_TOKEN.",
+        "valueEmpty": "Nilai diperlukan.",
+        "valueTooLong": "Nilai mesti tidak melebihi {{max}} aksara.",
+        "valueInvalid": "Rahsia rangkaian tidak boleh mengandungi baris baharu atau NUL.",
+        "hostsEmpty": "Masukkan sekurang-kurangnya satu domain yang dibenarkan.",
+        "hostsTooMany": "Masukkan maksimum {{max}} domain yang dibenarkan.",
+        "hostTooLong": "Domain yang dibenarkan mesti tidak melebihi 253 aksara.",
+        "hostInvalid": "Masukkan nama domain yang sah, seperti example.com.",
+        "hostForbidden": "Rahsia rangkaian memerlukan domain awam di luar Kilo dan hos SCM terurus",
+        "duplicate": "Nama pembolehubah ini telah wujud dalam profil."
+      }
+    }
   },
   "credits": {
     "history": {

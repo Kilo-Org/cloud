@@ -83,6 +83,7 @@ const ALLOWED_NON_DISPLAY: Readonly<Record<string, string>> = {
   'components/agents/tool-list-model.ts': 'status-note comparison',
   'components/profiles/agent-form-sheet.tsx': 'agent-slug normalization',
   'components/profiles/profile-agents-model.ts': 'agent-slug comparison',
+  'components/profiles/profile-variables-model.ts': 'network-secret allowed-host DNS normalization',
   'components/profiles/kilo-command-form-sheet.tsx': 'slash-command name normalization',
   'components/profiles/repo-bindings-model.ts': 'repository full-name search and comparison',
   'lib/share-payload.ts': 'share source path and authority comparison',

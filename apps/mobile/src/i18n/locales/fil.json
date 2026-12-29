@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "networkSecrets": {
+      "title": "Mga network secret",
+      "description": "Idinadagdag ng Kilo ang bawat secret sa mga request para sa mga domain na pipiliin mo. Nakikita ng mga utos ang placeholder, hindi ang value.",
+      "empty": "Wala pang mga network secret",
+      "add": "Magdagdag ng network secret",
+      "editTitle": "Palitan ang network secret",
+      "variableNameLabel": "Pangalan ng variable",
+      "variableNamePlaceholder": "hal. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Ilagay ang value ng secret",
+      "allowedHostsLabel": "Mga pinapayagang domain",
+      "allowedHostsPlaceholder": "hal. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Ihiwalay ang mga domain gamit ang mga kuwit. Ipinapadala lang ng Kilo ang value sa mga domain na ito. Hinaharang ang request na nagpapadala nito sa ibang domain.",
+      "deleteNamed": "Tanggalin ang secret na {{key}}",
+      "editNamed": "Palitan ang network secret na {{key}}",
+      "deleteTitle": "Tanggalin ang network secret na {{key}}?",
+      "deleteMessage": "Hindi na makakatanggap ang mga bagong session na gumagamit sa profile na ito ng secret na ito. Hindi na ito maaaring bawiin.",
+      "deleteConfirm": "Burahin ang network secret",
+      "saveFailed": "Hindi ma-save ang network secret",
+      "deleteFailed": "Hindi matanggal ang network secret",
+      "limitReached": "Maaaring maglaman ang profile ng hanggang {{max}} network secret.",
+      "formDescription": "Ipinapadala ang network secret bilang header ng request. Nakikita ng mga utos ang placeholder, hindi ang value.",
+      "errors": {
+        "keyEmpty": "Kinakailangan ang pangalan ng variable.",
+        "keyTooLong": "Ang pangalan ng variable ay dapat {{max}} karakter o mas kaunti.",
+        "keyInvalid": "Gumamit ng mga titik, numero, at underscore, na nagsisimula sa isang titik o underscore.",
+        "keyScm": "Ang variable na ito ay kabilang sa managed SCM. Gumamit ng ibang pangalan, tulad ng NPM_TOKEN.",
+        "valueEmpty": "Kinakailangan ang value.",
+        "valueTooLong": "Ang value ay dapat {{max}} karakter o mas kaunti.",
+        "valueInvalid": "Hindi maaaring maglaman ang network secret ng newline o NUL.",
+        "hostsEmpty": "Maglagay ng kahit isang pinapayagang domain.",
+        "hostsTooMany": "Maglagay ng hanggang {{max}} pinapayagang domain.",
+        "hostTooLong": "Ang mga pinapayagang domain ay dapat 253 karakter o mas kaunti.",
+        "hostInvalid": "Maglagay ng wastong domain name, gaya ng example.com.",
+        "hostForbidden": "Ang mga network secret ay nangangailangan ng pampublikong domain sa labas ng Kilo at mga managed SCM host",
+        "duplicate": "Umiiral na sa profile ang pangalan ng variable na ito."
+      }
+    }
   },
   "credits": {
     "history": {

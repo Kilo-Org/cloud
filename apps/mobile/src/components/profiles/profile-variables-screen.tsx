@@ -1,5 +1,6 @@
+/* eslint-disable max-lines -- the environment variables editor and network secrets section share one profile variables screen */
 import { type Href } from 'expo-router';
-import { type ReactNode, useCallback } from 'react';
+import { type ReactNode, useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
@@ -9,11 +10,19 @@ import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import {
+  NETWORK_SECRET_MAX_SECRETS,
+  type NetworkSecretRow,
+  networkSecretRows,
   type ProfileVarSource,
   type VariableEdit,
   type VariableRow,
   variableRows,
 } from '@/components/profiles/profile-variables-model';
+import {
+  type NetworkSecretSaveInput,
+  ProfileNetworkSecretSheet,
+  ProfileNetworkSecretsSection,
+} from '@/components/profiles/profile-network-secrets-sheet';
 import {
   VariableEditForm,
   VariableRowView,
@@ -94,8 +103,12 @@ export function ProfileVariablesScreen({
     'editingKey',
     null
   );
+  // `null` = closed, `'new'` = the add sheet, a row = the secret being replaced.
+  const [networkSheet, setNetworkSheet] = useState<NetworkSecretRow | 'new' | null>(null);
 
   const rows = variableRows(vars);
+  const networkRows = networkSecretRows(vars);
+  const atNetworkSecretCap = networkRows.length >= NETWORK_SECRET_MAX_SECRETS;
   // A restored edit whose row is gone, e.g. deleted on another device while
   // this screen was away, must not leave the screen with no way back to the
   // add control: it reads as closed, so the form and the add button render.
@@ -123,7 +136,12 @@ export function ProfileVariablesScreen({
     clearFormDraft(draftScope);
   }, [draftScope, setEditingKey]);
 
-  useCloseEditorOnDeniedPermission(permission, closeForm);
+  const closeEditors = useCallback(() => {
+    closeForm();
+    setNetworkSheet(null);
+  }, [closeForm]);
+
+  useCloseEditorOnDeniedPermission(permission, closeEditors);
 
   const saveEdit = async (edit: VariableEdit): Promise<boolean> => {
     const isNewKey = !vars.some(variable => variable.key === edit.key);
@@ -163,6 +181,65 @@ export function ProfileVariablesScreen({
     }
   };
 
+  const saveNetworkSecret = async (
+    input: NetworkSecretSaveInput,
+    replacing: boolean
+  ): Promise<boolean> => {
+    const isNewKey = !vars.some(variable => variable.key === input.key);
+    if (isNewKey && atVariableCap) {
+      toast.error(t('profiles.variableLimitReached', { max: MAX_PROFILE_VARS }));
+      return false;
+    }
+    if (!replacing && atNetworkSecretCap) {
+      toast.error(t('profiles.networkSecrets.limitReached', { max: NETWORK_SECRET_MAX_SECRETS }));
+      return false;
+    }
+    try {
+      await setVar.mutateAsync({
+        profileId,
+        key: input.key,
+        value: input.value,
+        isSecret: true,
+        networkSecret: { allowedHosts: [...input.allowedHosts], locations: ['header'] },
+      });
+    } catch (error) {
+      if (!hasUsableMessage(error)) {
+        toast.error(t('profiles.networkSecrets.saveFailed'));
+      }
+      return false;
+    }
+    setNetworkSheet(null);
+    return true;
+  };
+
+  const runDeleteNetworkSecret = async (key: string) => {
+    if (deleteVar.isPending) {
+      return;
+    }
+    try {
+      await deleteVar.mutateAsync({ profileId, key });
+    } catch (error) {
+      if (!hasUsableMessage(error)) {
+        toast.error(t('profiles.networkSecrets.deleteFailed'));
+      }
+      return;
+    }
+  };
+
+  const confirmDeleteNetworkSecret = (row: NetworkSecretRow) => {
+    if (deleteVar.isPending) {
+      return;
+    }
+    confirm({
+      title: t('profiles.networkSecrets.deleteTitle', { key: isolateLtrBidiText(row.key) }),
+      message: t('profiles.networkSecrets.deleteMessage'),
+      confirmLabel: t('profiles.networkSecrets.deleteConfirm'),
+      onConfirm: () => {
+        void runDeleteNetworkSecret(row.key);
+      },
+    });
+  };
+
   const confirmDelete = (key: string) => {
     if (deleteVar.isPending) {
       return;
@@ -192,11 +269,9 @@ export function ProfileVariablesScreen({
     />
   );
 
-  let content: ReactNode = null;
-  if (varsQuery.isPending) {
-    content = <VariablesSkeleton />;
-  } else if (rows.length === 0 && !isAdding) {
-    content = (
+  let envContent: ReactNode = null;
+  if (rows.length === 0 && !isAdding) {
+    envContent = (
       <EmptyState
         icon={KeyRound}
         title={t('profiles.variablesEmpty')}
@@ -235,7 +310,7 @@ export function ProfileVariablesScreen({
     // and below keep their order around it, and each run of rows stays one
     // `RowGroup` because the form block is not a row.
     const editedIndex = rows.findIndex(row => isEditing && row.key === editingKey);
-    content = (
+    envContent = (
       <View className="gap-3">
         {editedIndex === -1 ? (
           <RowGroup>{rows.map(row => renderRow(row))}</RowGroup>
@@ -271,6 +346,27 @@ export function ProfileVariablesScreen({
     );
   }
 
+  const content: ReactNode = varsQuery.isPending ? (
+    <VariablesSkeleton />
+  ) : (
+    <>
+      {envContent}
+      <ProfileNetworkSecretsSection
+        rows={networkRows}
+        canManage={canManage}
+        atVariableCap={atVariableCap}
+        isDeleting={deleteVar.isPending}
+        onAdd={() => {
+          setNetworkSheet('new');
+        }}
+        onEdit={row => {
+          setNetworkSheet(row);
+        }}
+        onDelete={confirmDeleteNetworkSecret}
+      />
+    </>
+  );
+
   return (
     <View className="flex-1 bg-background">
       <ProfileSectionHeader
@@ -302,6 +398,17 @@ export function ProfileVariablesScreen({
         </TabScreenScrollView>
       )}
 
+      <ProfileNetworkSecretSheet
+        visible={networkSheet !== null}
+        secret={networkSheet !== null && networkSheet !== 'new' ? networkSheet : null}
+        existingKeys={vars.map(variable => variable.key)}
+        networkSecretCount={networkRows.length}
+        isSaving={setVar.isPending}
+        onClose={() => {
+          setNetworkSheet(null);
+        }}
+        onSave={saveNetworkSecret}
+      />
       {dialog}
     </View>
   );

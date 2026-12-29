@@ -4862,7 +4862,44 @@
     "importConfigIncludeSection": "Vključi {{name}} v uvoz",
     "importConfigOverwriteTitle": "Prepisati obstoječe definicije?",
     "importConfigOverwriteMessage": "Definicije, ki so že na tem profilu, se nadomestijo s tistimi, ki jih izbere uvoz. Vse ostalo ostane nespremenjeno.",
-    "importConfigApplied": "Konfiguracija uvožena"
+    "importConfigApplied": "Konfiguracija uvožena",
+    "networkSecrets": {
+      "title": "Omrežne skrivnosti",
+      "description": "Kilo vsako skrivnost doda zahtevam za izbrane domene. Ukazi vidijo nadomestno vrednost, ne vrednosti.",
+      "empty": "Še ni omrežnih skrivnosti",
+      "add": "Dodaj omrežno skrivnost",
+      "editTitle": "Zamenjaj omrežno skrivnost",
+      "variableNameLabel": "Ime spremenljivke",
+      "variableNamePlaceholder": "npr. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Vnesite vrednost skrivnosti",
+      "allowedHostsLabel": "Dovoljene domene",
+      "allowedHostsPlaceholder": "npr. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Ločite domene z vejicami. Kilo vrednost pošlje samo tem domenam. Zahteva, ki jo pošlje drugi domeni, je blokirana.",
+      "deleteNamed": "Izbriši skrivnost {{key}}",
+      "editNamed": "Zamenjaj omrežno skrivnost {{key}}",
+      "deleteTitle": "Ali želite izbrisati omrežno skrivnost {{key}}?",
+      "deleteMessage": "Nove seje, ki uporabljajo ta profil, te skrivnosti več ne prejmejo. Tega ni mogoče razveljaviti.",
+      "deleteConfirm": "Izbriši omrežno skrivnost",
+      "saveFailed": "Omrežne skrivnosti ni bilo mogoče shraniti",
+      "deleteFailed": "Omrežne skrivnosti ni bilo mogoče izbrisati",
+      "limitReached": "Profil lahko vsebuje do {{max}} omrežnih skrivnosti.",
+      "formDescription": "Omrežna skrivnost se pošlje kot glava zahteve. Ukazi vidijo nadomestno vrednost, ne vrednosti.",
+      "errors": {
+        "keyEmpty": "Ime spremenljivke je obvezno.",
+        "keyTooLong": "Ime spremenljivke mora imeti največ {{max}} znakov.",
+        "keyInvalid": "Uporabite črke, številke in podčrtaje, pri čemer začnite s črko ali podčrtajem.",
+        "keyScm": "Ta spremenljivka je del upravljanega SCM. Uporabite drugo ime, na primer NPM_TOKEN.",
+        "valueEmpty": "Vrednost je obvezna.",
+        "valueTooLong": "Vrednost mora imeti največ {{max}} znakov.",
+        "valueInvalid": "Omrežna skrivnost ne sme vsebovati preloma vrstice ali NUL.",
+        "hostsEmpty": "Vnesite vsaj eno dovoljeno domeno.",
+        "hostsTooMany": "Vnesite največ {{max}} dovoljenih domen.",
+        "hostTooLong": "Dovoljene domene morajo imeti največ 253 znakov.",
+        "hostInvalid": "Vnesite veljavno domensko ime, na primer primer.com.",
+        "hostForbidden": "Omrežne skrivnosti zahtevajo javno domeno zunaj Kilo in gostiteljev upravljanega SCM",
+        "duplicate": "To ime spremenljivke v profilu že obstaja."
+      }
+    }
   },
   "credits": {
     "history": {

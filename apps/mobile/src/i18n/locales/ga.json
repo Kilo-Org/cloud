@@ -4947,7 +4947,44 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "networkSecrets": {
+      "title": "Rúin líonra",
+      "description": "Cuireann Kilo gach rún le hiarratais do na fearainn a roghnaíonn tú. Feiceann orduithe coinneadóir áite, ní an luach.",
+      "empty": "Níl aon rúin líonra ann fós",
+      "add": "Cuir rún líonra leis",
+      "editTitle": "Athsholáthair rún líonra",
+      "variableNameLabel": "Ainm athróige",
+      "variableNamePlaceholder": "m.sh. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Iontráil luach an rúin",
+      "allowedHostsLabel": "Fearainn a cheadaítear",
+      "allowedHostsPlaceholder": "m.sh. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Scar fearainn le camóga. Seolann Kilo an luach chuig na fearainn seo amháin. Blocálfar aon iarratas a sheolann é chuig fearann eile.",
+      "deleteNamed": "Scrios rún {{key}}",
+      "editNamed": "Athsholáthair rún líonra {{key}}",
+      "deleteTitle": "An scriosfaidh tú an rún líonra {{key}}?",
+      "deleteMessage": "Ní fhaigheann seisiúin nua a úsáideann an phróifíl seo an rún seo a thuilleadh. Ní féidir é seo a chur ar ais.",
+      "deleteConfirm": "Scrios an rún líonra",
+      "saveFailed": "Níorbh fhéidir an rún líonra a shábháil",
+      "deleteFailed": "Níorbh fhéidir an rún líonra a scriosadh",
+      "limitReached": "Is féidir le próifíl suas le {{max}} rún líonra a choinneáil.",
+      "formDescription": "Seoltar rún líonra mar cheanntásc iarratais. Feiceann orduithe coinneadóir áite, ní an luach.",
+      "errors": {
+        "keyEmpty": "Tá ainm athróige ag teastáil.",
+        "keyTooLong": "Caithfidh ainm athróige a bheith {{max}} carachtar nó níos lú.",
+        "keyInvalid": "Úsáid litreacha, uimhreacha, agus foíslínte, ag tosú le litir nó le foíslíne.",
+        "keyScm": "Baineann an athróg seo le SCM bainistithe. Úsáid ainm eile, mar shampla NPM_TOKEN.",
+        "valueEmpty": "Tá luach ag teastáil.",
+        "valueTooLong": "Caithfidh an luach a bheith {{max}} carachtar nó níos lú.",
+        "valueInvalid": "Ní féidir carachtar líne nua nó NUL a bheith i rún líonra.",
+        "hostsEmpty": "Iontráil fearann ceadaithe amháin ar a laghad.",
+        "hostsTooMany": "Iontráil suas le {{max}} fearann ceadaithe.",
+        "hostTooLong": "Caithfidh fearainn a bheith 253 carachtar nó níos lú.",
+        "hostInvalid": "Iontráil ainm fearainn bailí, mar shampla example.com.",
+        "hostForbidden": "Éilíonn rúin líonra fearann poiblí lasmuigh de Kilo agus de óstachai SCM bainistithe",
+        "duplicate": "Tá an t-ainm athróige seo ann cheana sa phróifíl."
+      }
+    }
   },
   "credits": {
     "history": {

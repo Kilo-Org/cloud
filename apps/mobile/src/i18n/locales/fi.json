@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "networkSecrets": {
+      "title": "Verkkosalaisuudet",
+      "description": "Kilo lisää kunkin salaisuuden valitsemiesi verkkotunnusten pyyntöihin. Komennot näkevät paikkamerkin, eivät arvoa.",
+      "empty": "Ei vielä verkkosalaisuuksia",
+      "add": "Lisää verkkosalaisuus",
+      "editTitle": "Korvaa verkkosalaisuus",
+      "variableNameLabel": "Muuttujan nimi",
+      "variableNamePlaceholder": "esim. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Anna salaisuuden arvo",
+      "allowedHostsLabel": "Sallitut verkkotunnukset",
+      "allowedHostsPlaceholder": "esimerkki.fi, toinen.esimerkki.fi",
+      "allowedHostsHelp": "Erota verkkotunnukset pilkuilla. Kilo lähettää arvon vain näille verkkotunnuksille. Pyyntö, joka lähettäisi sen toiseen verkkotunnukseen, estetään.",
+      "deleteNamed": "Poista salaisuus {{key}}",
+      "editNamed": "Korvaa verkkosalaisuus {{key}}",
+      "deleteTitle": "Poistetaanko verkkosalaisuus {{key}}?",
+      "deleteMessage": "Uudet istunnot, jotka käyttävät tätä profiilia, eivät enää saa tätä salaisuutta. Tätä ei voi kumota.",
+      "deleteConfirm": "Poista verkkosalaisuus",
+      "saveFailed": "Verkkosalaisuutta ei voitu tallentaa",
+      "deleteFailed": "Verkkosalaisuutta ei voitu poistaa",
+      "limitReached": "Profiiliin mahtuu enintään {{max}} verkkosalaisuutta.",
+      "formDescription": "Verkkosalaisuus lähetetään pyynnön otsikkona. Komennot näkevät paikkamerkin, eivät arvoa.",
+      "errors": {
+        "keyEmpty": "Muuttujan nimi vaaditaan.",
+        "keyTooLong": "Muuttujan nimi saa olla enintään {{max}} merkkiä.",
+        "keyInvalid": "Käytä kirjaimia, numeroita ja alaviivoja ja aloita kirjaimella tai alaviivalla.",
+        "keyScm": "Tämä muuttuja kuuluu hallitulle SCM:lle. Käytä toista nimeä, kuten NPM_TOKEN.",
+        "valueEmpty": "Arvo vaaditaan.",
+        "valueTooLong": "Arvo saa olla enintään {{max}} merkkiä.",
+        "valueInvalid": "Verkkosalaisuus ei saa sisältää rivinvaihtoa tai NUL-merkkiä.",
+        "hostsEmpty": "Anna vähintään yksi sallittu verkkotunnus.",
+        "hostsTooMany": "Anna enintään {{max}} sallittua verkkotunnusta.",
+        "hostTooLong": "Sallitut verkkotunnukset saavat olla enintään 253 merkkiä.",
+        "hostInvalid": "Anna kelvollinen verkkotunnuksen nimi, kuten esimerkki.fi.",
+        "hostForbidden": "Verkkosalaisuudet vaativat julkisen verkkotunnuksen Kilon ja hallittujen SCM-isäntien ulkopuolelta",
+        "duplicate": "Tämä muuttujan nimi on jo olemassa profiilissa."
+      }
+    }
   },
   "credits": {
     "history": {

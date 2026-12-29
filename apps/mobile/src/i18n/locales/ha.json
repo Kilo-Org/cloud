@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "networkSecrets": {
+      "title": "Asirai na cibiyar sadarwa",
+      "description": "Kilo yana ƙara kowane asiri ga buƙatun yankunan da ka zaɓa. Umarnin suna ganin madadin wuri, ba ƙimar ba.",
+      "empty": "Babu asirai na cibiyar sadarwa tukuna",
+      "add": "Ƙara asirin cibiyar sadarwa",
+      "editTitle": "Sauya asirin cibiyar sadarwa",
+      "variableNameLabel": "Sunan mai canji",
+      "variableNamePlaceholder": "misali SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Shigar da ƙimar asirin",
+      "allowedHostsLabel": "Yankunan da aka yarda",
+      "allowedHostsPlaceholder": "misali sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Raba yankuna da waƙafi. Kilo yana aika ƙimar zuwa waɗannan yankuna kaɗai. Ana toshe buƙatar da ke aika ƙimar zuwa wani yanki.",
+      "deleteNamed": "Share asirin {{key}}",
+      "editNamed": "Sauya asirin cibiyar sadarwa {{key}}",
+      "deleteTitle": "Share asirin cibiyar sadarwa {{key}}?",
+      "deleteMessage": "Sababbin zaman da ke amfani da wannan bayanin martaba ba za su sake karɓar wannan asirin ba. Ba za a iya soke wannan ba.",
+      "deleteConfirm": "Share asirin cibiyar sadarwa",
+      "saveFailed": "An kasa ajiye asirin cibiyar sadarwa",
+      "deleteFailed": "An kasa share asirin cibiyar sadarwa",
+      "limitReached": "Bayanin martaba zai iya ɗaukar har {{max}} asirai na cibiyar sadarwa.",
+      "formDescription": "Ana aika asirin cibiyar sadarwa a matsayin taken buƙata. Umarnin suna ganin madadin wuri, ba ƙimar ba.",
+      "errors": {
+        "keyEmpty": "Ana buƙatar sunan mai canji.",
+        "keyTooLong": "Sunan mai canji dole ne ya zama haruffa {{max}} ko ƙasa da haka.",
+        "keyInvalid": "Yi amfani da haruffa, lambobi, da layukan ƙasa, farawa da harafi ko layin ƙasa.",
+        "keyScm": "Wannan mai canji mallakar SCM da aka sarrafa ne. Yi amfani da wani suna, kamar NPM_TOKEN.",
+        "valueEmpty": "Ana buƙatar ƙimar.",
+        "valueTooLong": "Dole ne ƙimar ta zama haruffa {{max}} ko ƙasa da haka.",
+        "valueInvalid": "Asirin cibiyar sadarwa ba zai iya ƙunsar sabuwar layi ko NUL ba.",
+        "hostsEmpty": "Shigar da aƙalla yanki ɗaya da aka yarda.",
+        "hostsTooMany": "Shigar da har {{max}} yankuna da aka yarda.",
+        "hostTooLong": "Yankunan da aka yarda dole ne su zama haruffa 253 ko ƙasa da haka.",
+        "hostInvalid": "Shigar da sunan yanki mai inganci, kamar example.com.",
+        "hostForbidden": "Asirai na cibiyar sadarwa suna buƙatar yanki na jama'a a wajen Kilo da yankunan SCM da aka sarrafa",
+        "duplicate": "Wannan sunan mai canji ya riga ya wanzu a cikin bayanin martaba."
+      }
+    }
   },
   "credits": {
     "history": {

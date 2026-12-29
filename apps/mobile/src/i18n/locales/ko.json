@@ -4612,7 +4612,44 @@
     "importConfigIncludeSection": "가져오기에 {{name}} 포함",
     "importConfigOverwriteTitle": "기존 정의를 덮어쓸까요?",
     "importConfigOverwriteMessage": "이 프로필에 이미 있는 정의는 가져오기에서 선택한 정의로 대체됩니다. 나머지는 그대로 유지됩니다.",
-    "importConfigApplied": "Config를 가져왔습니다"
+    "importConfigApplied": "Config를 가져왔습니다",
+    "networkSecrets": {
+      "title": "네트워크 시크릿",
+      "description": "Kilo는 선택한 도메인으로 보내는 요청에 각 시크릿을 추가합니다. 명령에는 값이 아닌 플레이스홀더가 표시됩니다.",
+      "empty": "아직 네트워크 시크릿이 없습니다",
+      "add": "네트워크 시크릿 추가",
+      "editTitle": "네트워크 시크릿 교체",
+      "variableNameLabel": "변수 이름",
+      "variableNamePlaceholder": "예를 들어 SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "시크릿 값을 입력하세요",
+      "allowedHostsLabel": "허용 도메인",
+      "allowedHostsPlaceholder": "예시: sentry.io, us.sentry.io",
+      "allowedHostsHelp": "도메인은 쉼표로 구분하세요. Kilo는 이러한 도메인에만 값을 보냅니다. 다른 도메인으로 값을 보내는 요청은 차단됩니다.",
+      "deleteNamed": "{{key}} 시크릿 삭제",
+      "editNamed": "{{key}} 네트워크 시크릿 교체",
+      "deleteTitle": "{{key}} 네트워크 시크릿을 삭제하시겠습니까?",
+      "deleteMessage": "이 프로필을 사용하는 새 세션에는 더 이상 이 시크릿이 제공되지 않습니다. 이 작업은 취소할 수 없습니다.",
+      "deleteConfirm": "네트워크 시크릿 삭제",
+      "saveFailed": "네트워크 시크릿을 저장할 수 없습니다",
+      "deleteFailed": "네트워크 시크릿을 삭제할 수 없습니다",
+      "limitReached": "프로필에는 최대 {{max}}개의 네트워크 시크릿을 저장할 수 있습니다.",
+      "formDescription": "네트워크 시크릿은 요청 헤더로 전송됩니다. 명령에는 값이 아닌 플레이스홀더가 표시됩니다.",
+      "errors": {
+        "keyEmpty": "변수 이름은 필수입니다.",
+        "keyTooLong": "변수 이름은 {{max}}자 이하여야 합니다.",
+        "keyInvalid": "문자나 밑줄로 시작해 문자, 숫자, 밑줄을 사용하세요.",
+        "keyScm": "이 변수는 관리형 SCM에 속합니다. NPM_TOKEN과 같은 다른 이름을 사용하세요.",
+        "valueEmpty": "값은 필수입니다.",
+        "valueTooLong": "값은 {{max}}자 이하여야 합니다.",
+        "valueInvalid": "네트워크 시크릿에는 줄바꿈이나 NUL을 포함할 수 없습니다.",
+        "hostsEmpty": "허용 도메인을 하나 이상 입력하세요.",
+        "hostsTooMany": "허용 도메인은 최대 {{max}}개까지 입력하세요.",
+        "hostTooLong": "허용 도메인은 253자 이하여야 합니다.",
+        "hostInvalid": "example.com과 같은 유효한 도메인 이름을 입력하세요.",
+        "hostForbidden": "네트워크 시크릿에는 Kilo 및 관리형 SCM 호스트 외부의 공개 도메인이 필요합니다",
+        "duplicate": "이 변수 이름은 프로필에 이미 존재합니다."
+      }
+    }
   },
   "credits": {
     "history": {

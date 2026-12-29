@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} په راوړلو کې شامل کړه",
     "importConfigOverwriteTitle": "موجود تعریفونه بېرته ولیکل شي؟",
     "importConfigOverwriteMessage": "دې پروفایل ته د لا دمخه شته تعریفونه هغه تعریفونو ته بدل شي چې واردات یې غوره کوي. نور هر څه هماغسې پاتې کېږي.",
-    "importConfigApplied": "ترتیبات راوړل شول"
+    "importConfigApplied": "ترتیبات راوړل شول",
+    "networkSecrets": {
+      "title": "د شبکې رازونه",
+      "description": "Kilo هر راز هغه ډومینونو ته چې تاسو یې ټاکئ د غوښتنو سره زیاتوي. امرونه یو ځای نیوونکی ګوري، نه ارزښت.",
+      "empty": "تر اوسه هیڅ د شبکې راز نشته",
+      "add": "د شبکې راز زیات کړئ",
+      "editTitle": "د شبکې راز بدل کړئ",
+      "variableNameLabel": "د متغیر نوم",
+      "variableNamePlaceholder": "د مثال په توګه SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "د راز ارزښت دننه کړئ",
+      "allowedHostsLabel": "اجازه لرونکي ډومینونه",
+      "allowedHostsPlaceholder": "sentry.io، us.sentry.io",
+      "allowedHostsHelp": "ډومینونه په کامې سره جلا کړئ. Kilo ارزښت یوازې دې ډومینونو ته لېږي. هغه غوښتنه چې دا بل ډومین ته ولېږي بندېږي.",
+      "deleteNamed": "د {{key}} راز ړنګ کړئ",
+      "editNamed": "د شبکې راز {{key}} بدل کړئ",
+      "deleteTitle": "د شبکې راز {{key}} ړنګ کړئ؟",
+      "deleteMessage": "نوې ناستې چې دا پروفایل کاروي نور دا راز نه ترلاسه کوي. دا بېرته نه شي راګرځول کېدای.",
+      "deleteConfirm": "د شبکې راز ړنګ کړئ",
+      "saveFailed": "د شبکې راز خوندي نه شو کړای",
+      "deleteFailed": "د شبکې راز ړنګ نه شو",
+      "limitReached": "یو پروفایل تر {{max}} د شبکې رازونو پورې ساتلی شي.",
+      "formDescription": "د شبکې راز د غوښتنې د سرلیک په توګه لېږل کېږي. امرونه یو ځای نیوونکی ګوري، نه ارزښت.",
+      "errors": {
+        "keyEmpty": "د متغیر نوم اړین دی.",
+        "keyTooLong": "د متغیر نوم باید {{max}} توري یا لږ وي.",
+        "keyInvalid": "توري، عددونه، او لاندې کرښې وکاروئ، چې د یو توري یا لاندې کرښې څخه پیل شي.",
+        "keyScm": "دا متغیر د مدیریت شوي SCM پورې اړه لري. بل نوم وکاروئ، لکه NPM_TOKEN.",
+        "valueEmpty": "ارزښت اړین دی.",
+        "valueTooLong": "ارزښت باید {{max}} توري یا لږ وي.",
+        "valueInvalid": "د شبکې راز نه شي کولی نوی کرښه یا NUL ولري.",
+        "hostsEmpty": "لږ تر لږه یو اجازه لرونکی ډومین دننه کړئ.",
+        "hostsTooMany": "تر {{max}} اجازه لرونکو ډومینونو پورې دننه کړئ.",
+        "hostTooLong": "اجازه لرونکي ډومینونه باید 253 توري یا لږ ولري.",
+        "hostInvalid": "یو سم ډومین نوم دننه کړئ، لکه example.com.",
+        "hostForbidden": "د شبکې رازونه یو عامه ډومین غواړي چې د Kilo او مدیریت شوي SCM کوربه څخه بهر وي",
+        "duplicate": "دا د متغیر نوم لا دمخه په پروفایل کې شتون لري."
+      }
+    }
   },
   "credits": {
     "history": {

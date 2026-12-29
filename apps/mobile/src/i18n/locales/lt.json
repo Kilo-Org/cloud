@@ -4862,7 +4862,44 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "networkSecrets": {
+      "title": "Tinklo paslaptys",
+      "description": "Kilo kiekvieną paslaptį prideda prie jūsų pasirinktiems domenams siunčiamų užklausų. Komandos mato pakaitalą, o ne pačią reikšmę.",
+      "empty": "Dar nėra tinklo paslapčių",
+      "add": "Pridėti tinklo paslaptį",
+      "editTitle": "Pakeisti tinklo paslaptį",
+      "variableNameLabel": "Kintamojo pavadinimas",
+      "variableNamePlaceholder": "pvz. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Įveskite paslapties reikšmę",
+      "allowedHostsLabel": "Leidžiami domenai",
+      "allowedHostsPlaceholder": "pvz. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Domenus skirkite kableliais. Kilo reikšmę siunčia tik šiems domenams. Užklausa, kuri ją siunčia į kitą domeną, blokuojama.",
+      "deleteNamed": "Ištrinti paslaptį {{key}}",
+      "editNamed": "Pakeisti tinklo paslaptį {{key}}",
+      "deleteTitle": "Ištrinti tinklo paslaptį {{key}}?",
+      "deleteMessage": "Nauji seansai, kurie naudoja šį profilį, šios paslapties nebegaus. To negalima atšaukti.",
+      "deleteConfirm": "Ištrinti tinklo paslaptį",
+      "saveFailed": "Nepavyko išsaugoti tinklo paslapties",
+      "deleteFailed": "Nepavyko ištrinti tinklo paslapties",
+      "limitReached": "Profile gali turėti iki {{max}} tinklo paslapčių.",
+      "formDescription": "Tinklo paslaptis siunčiama kaip užklausos antraštė. Komandos mato pakaitalą, o ne reikšmę.",
+      "errors": {
+        "keyEmpty": "Kintamojo pavadinimas yra privalomas.",
+        "keyTooLong": "Kintamojo pavadinimas turi būti ne ilgesnis kaip {{max}} simbolių.",
+        "keyInvalid": "Naudokite raides, skaičius ir pabraukimus, pradedant raide arba pabraukimu.",
+        "keyScm": "Šis kintamasis priklauso valdomai SCM sistemai. Naudokite kitą pavadinimą, pavyzdžiui, NPM_TOKEN.",
+        "valueEmpty": "Reikšmė yra privaloma.",
+        "valueTooLong": "Reikšmė turi būti ne ilgesnė kaip {{max}} simbolių.",
+        "valueInvalid": "Tinklo paslaptis negali turėti naujos eilutės arba NUL.",
+        "hostsEmpty": "Įveskite bent vieną leidžiamą domeną.",
+        "hostsTooMany": "Įveskite ne daugiau kaip {{max}} leidžiamų domenų.",
+        "hostTooLong": "Leidžiami domenai turi būti ne ilgesni kaip 253 simbolių.",
+        "hostInvalid": "Įveskite tinkamą domeno pavadinimą, pavyzdžiui, example.com.",
+        "hostForbidden": "Tinklo paslaptims reikia viešo domeno, esančio už Kilo ir valdomų SCM prieglobų ribų",
+        "duplicate": "Šis kintamojo pavadinimas šiame profilyje jau naudojamas."
+      }
+    }
   },
   "credits": {
     "history": {

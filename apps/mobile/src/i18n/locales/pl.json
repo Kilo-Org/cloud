@@ -4862,7 +4862,44 @@
     "importConfigIncludeSection": "Uwzględnij {{name}} w imporcie",
     "importConfigOverwriteTitle": "Nadpisać istniejące definicje?",
     "importConfigOverwriteMessage": "Definicje już obecne w tym profilu zostaną zastąpione tymi wybranymi do importu. Wszystko inne pozostaje bez zmian.",
-    "importConfigApplied": "Konfiguracja zaimportowana"
+    "importConfigApplied": "Konfiguracja zaimportowana",
+    "networkSecrets": {
+      "title": "Sekrety sieciowe",
+      "description": "Kilo dodaje każdy sekret do żądań dla wybranych przez ciebie domen. Polecenia widzą symbol zastępczy, a nie wartość.",
+      "empty": "Nie ma jeszcze sekretów sieciowych",
+      "add": "Dodaj sekret sieciowy",
+      "editTitle": "Zamień sekret sieciowy",
+      "variableNameLabel": "Nazwa zmiennej",
+      "variableNamePlaceholder": "np. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Wprowadź wartość sekretu",
+      "allowedHostsLabel": "Dozwolone domeny",
+      "allowedHostsPlaceholder": "przyklad.pl, us.przyklad.pl",
+      "allowedHostsHelp": "Oddzielaj domeny przecinkami. Kilo wysyła wartość tylko do tych domen. Żądanie, które wysyła ją do innej domeny, jest blokowane.",
+      "deleteNamed": "Usuń sekret {{key}}",
+      "editNamed": "Zamień sekret sieciowy {{key}}",
+      "deleteTitle": "Usunąć sekret sieciowy {{key}}?",
+      "deleteMessage": "Nowe sesje, które używają tego profilu, nie otrzymają już tego sekretu. Nie można tego cofnąć.",
+      "deleteConfirm": "Usuń sekret sieciowy",
+      "saveFailed": "Nie udało się zapisać sekretu sieciowego",
+      "deleteFailed": "Nie udało się usunąć sekretu sieciowego",
+      "limitReached": "Profil może zawierać maksymalnie {{max}} sekretów sieciowych.",
+      "formDescription": "Sekret sieciowy jest wysyłany jako nagłówek żądania. Polecenia widzą symbol zastępczy, a nie wartość.",
+      "errors": {
+        "keyEmpty": "Nazwa zmiennej jest wymagana.",
+        "keyTooLong": "Nazwa zmiennej musi mieć co najwyżej {{max}} znaków.",
+        "keyInvalid": "Używaj liter, cyfr i znaków podkreślenia, zaczynając od litery lub znaku podkreślenia.",
+        "keyScm": "Ta zmienna należy do zarządzanego SCM. Wybierz inną nazwę, np. NPM_TOKEN.",
+        "valueEmpty": "Wartość jest wymagana.",
+        "valueTooLong": "Wartość musi mieć co najwyżej {{max}} znaków.",
+        "valueInvalid": "Sekret sieciowy nie może zawierać znaku nowej linii ani znaku NUL.",
+        "hostsEmpty": "Wprowadź co najmniej jedną dozwoloną domenę.",
+        "hostsTooMany": "Wprowadź maksymalnie {{max}} dozwolonych domen.",
+        "hostTooLong": "Dozwolone domeny muszą mieć co najwyżej 253 znaków.",
+        "hostInvalid": "Wprowadź prawidłową nazwę domeny, np. przyklad.com.",
+        "hostForbidden": "Sekrety sieciowe wymagają publicznej domeny spoza Kilo i zarządzanych hostów SCM",
+        "duplicate": "Ta nazwa zmiennej już istnieje w profilu."
+      }
+    }
   },
   "credits": {
     "history": {

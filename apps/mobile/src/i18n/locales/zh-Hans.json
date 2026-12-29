@@ -4613,7 +4613,44 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "networkSecrets": {
+      "title": "网络机密",
+      "description": "Kilo 会将每个网络机密添加到您所选域名的请求中。命令只能看到占位符，而不是实际值。",
+      "empty": "还没有网络机密",
+      "add": "添加网络机密",
+      "editTitle": "替换网络机密",
+      "variableNameLabel": "变量名称",
+      "variableNamePlaceholder": "例如 SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "输入机密值",
+      "allowedHostsLabel": "允许的域名",
+      "allowedHostsPlaceholder": "例如 sentry.io、us.sentry.io",
+      "allowedHostsHelp": "用逗号分隔域名。Kilo 仅向这些域名发送该值。将该值发送到其他域名的请求将被阻止。",
+      "deleteNamed": "删除机密“{{key}}”",
+      "editNamed": "替换网络机密“{{key}}”",
+      "deleteTitle": "删除网络机密“{{key}}”？",
+      "deleteMessage": "使用此配置文件的新会话将不再收到此机密。此操作无法撤消。",
+      "deleteConfirm": "删除网络机密",
+      "saveFailed": "无法保存网络机密",
+      "deleteFailed": "无法删除网络机密",
+      "limitReached": "一个配置文件最多可包含 {{max}} 个网络机密。",
+      "formDescription": "网络机密会作为请求头发送。命令只能看到占位符，而不是实际值。",
+      "errors": {
+        "keyEmpty": "变量名称为必填项。",
+        "keyTooLong": "变量名称长度不能超过 {{max}} 个字符。",
+        "keyInvalid": "使用字母、数字和下划线，并以字母或下划线开头。",
+        "keyScm": "此变量属于托管的 SCM。请改用其他名称，例如 NPM_TOKEN。",
+        "valueEmpty": "值为必填项。",
+        "valueTooLong": "值长度不能超过 {{max}} 个字符。",
+        "valueInvalid": "网络机密不能包含换行符或 NUL。",
+        "hostsEmpty": "至少输入一个允许的域名。",
+        "hostsTooMany": "最多可输入 {{max}} 个允许的域名。",
+        "hostTooLong": "允许的域名长度不能超过 253 个字符。",
+        "hostInvalid": "输入有效的域名，例如 example.com。",
+        "hostForbidden": "网络机密要求使用 Kilo 和托管的 SCM 主机之外的公共域名",
+        "duplicate": "此变量名称已存在于该配置文件中。"
+      }
+    }
   },
   "credits": {
     "history": {

@@ -4777,7 +4777,44 @@
     "importConfigIncludeSection": "כלילת {{name}} בייבוא",
     "importConfigOverwriteTitle": "להחליף הגדרות קיימות?",
     "importConfigOverwriteMessage": "ההגדרות שכבר קיימות בפרופיל זה יוחלפו באלו שהייבוא בוחר. כל השאר יישאר כפי שהוא.",
-    "importConfigApplied": "ההגדרות יובאו"
+    "importConfigApplied": "ההגדרות יובאו",
+    "networkSecrets": {
+      "title": "סודות רשת",
+      "description": "Kilo מוסיף כל סוד לבקשות לדומיינים שנבחרים. הפקודות רואות מציין מיקום, לא את הערך.",
+      "empty": "עדיין אין סודות רשת",
+      "add": "הוסף סוד רשת",
+      "editTitle": "החלף סוד רשת",
+      "variableNameLabel": "שם משתנה",
+      "variableNamePlaceholder": "למשל SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "הזן את ערך הסוד",
+      "allowedHostsLabel": "דומיינים מותרים",
+      "allowedHostsPlaceholder": "למשל sentry.io, us.sentry.io",
+      "allowedHostsHelp": "יש להפריד בין דומיינים בפסיקים. Kilo שולח את הערך רק לדומיינים אלה. בקשה ששולחת אותו לדומיין אחר נחסמת.",
+      "deleteNamed": "מחק סוד {{key}}",
+      "editNamed": "החלף סוד רשת {{key}}",
+      "deleteTitle": "מחק סוד רשת {{key}}?",
+      "deleteMessage": "הפעלות חדשות שמשתמשות בפרופיל זה לא יקבלו עוד את הסוד הזה. לא ניתן לבטל פעולה זו.",
+      "deleteConfirm": "מחק סוד רשת",
+      "saveFailed": "לא ניתן היה לשמור את סוד הרשת",
+      "deleteFailed": "לא ניתן היה למחוק את סוד הרשת",
+      "limitReached": "פרופיל יכול להכיל עד {{max}} סודות רשת.",
+      "formDescription": "סוד רשת נשלח ככותרת של בקשה. הפקודות רואות מציין מיקום, לא את הערך.",
+      "errors": {
+        "keyEmpty": "שם המשתנה נדרש.",
+        "keyTooLong": "שם המשתנה חייב להכיל {{max}} תווים או פחות.",
+        "keyInvalid": "יש להשתמש באותיות, במספרים ובקווים תחתונים, ולהתחיל באות או בקו תחתון.",
+        "keyScm": "משתנה זה שייך ל-SCM מנוהל. השתמש בשם אחר, למשל NPM_TOKEN.",
+        "valueEmpty": "הערך נדרש.",
+        "valueTooLong": "הערך חייב להכיל {{max}} תווים או פחות.",
+        "valueInvalid": "סוד רשת לא יכול להכיל תו מעבר שורה או NUL.",
+        "hostsEmpty": "הזן לפחות דומיין מותר אחד.",
+        "hostsTooMany": "הזן לכל היותר {{max}} דומיינים מותרים.",
+        "hostTooLong": "דומיינים מותרים חייבים להיות בני 253 תווים או פחות.",
+        "hostInvalid": "הזן שם דומיין תקין, למשל example.com.",
+        "hostForbidden": "סודות רשת דורשים דומיין ציבורי מחוץ ל-Kilo ולמארחי SCM מנוהלים",
+        "duplicate": "שם משתנה זה כבר קיים בפרופיל."
+      }
+    }
   },
   "credits": {
     "history": {

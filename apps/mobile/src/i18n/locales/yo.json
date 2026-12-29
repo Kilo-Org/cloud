@@ -4620,7 +4620,44 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "networkSecrets": {
+      "title": "Awọn aṣiri nẹtiwọọki",
+      "description": "Kilo n fi aṣiri kọọkan kun awọn ibeere fun awọn agbegbe ti o yan. Awọn pipaṣẹ n ri ibi-itọkasi, kii ṣe iye naa.",
+      "empty": "Ko si awọn aṣiri nẹtiwọọki sibẹsibẹ",
+      "add": "Fi aṣiri nẹtiwọọki kun",
+      "editTitle": "Rọpo aṣiri nẹtiwọọki",
+      "variableNameLabel": "Orukọ oniyipada",
+      "variableNamePlaceholder": "f.eks. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Tẹ iye aṣiri sii",
+      "allowedHostsLabel": "Awọn agbegbe ti a gba laaye",
+      "allowedHostsPlaceholder": "f.eks. sentry.io, us.sentry.io",
+      "allowedHostsHelp": "Ya awọn agbegbe sọtọ pẹlu awọn kọma. Kilo n fi iye naa ranṣẹ si awọn agbegbe wọnyi nikan. A dina ibeere ti o firanṣẹ si agbegbe miiran.",
+      "deleteNamed": "Pa aṣiri {{key}}",
+      "editNamed": "Rọpo aṣiri nẹtiwọọki {{key}}",
+      "deleteTitle": "Pa aṣiri nẹtiwọọki {{key}}?",
+      "deleteMessage": "Awọn akoko tuntun ti o lo profaili yii kii yoo gba aṣiri yii mọ. Eyi ko le ṣe atunṣe.",
+      "deleteConfirm": "Pa aṣiri nẹtiwọọki",
+      "saveFailed": "Ko le fi aṣiri nẹtiwọọki pamọ",
+      "deleteFailed": "Ko le pa aṣiri nẹtiwọọki",
+      "limitReached": "Profaili kan le ni to {{max}} awọn aṣiri nẹtiwọọki.",
+      "formDescription": "A n fi aṣiri nẹtiwọọki ranṣẹ bi akori ibeere. Awọn pipaṣẹ n ri ibi-itọkasi, kii ṣe iye naa.",
+      "errors": {
+        "keyEmpty": "A nilo orukọ oniyipada.",
+        "keyTooLong": "Orukọ oniyipada ko le ju {{max}} lẹta lọ.",
+        "keyInvalid": "Lo awọn lẹta, awọn nọmba, ati awọn ami abẹlẹ, ti o bẹrẹ pẹlu lẹta tabi ami abẹlẹ.",
+        "keyScm": "Oniyipada yii jẹ ti SCM ti a n ṣakoso. Lo orukọ miiran, bii NPM_TOKEN.",
+        "valueEmpty": "A nilo iye.",
+        "valueTooLong": "Iye ko le ju {{max}} lẹta lọ.",
+        "valueInvalid": "Aṣiri nẹtiwọọki kii le ni ami ila tuntun tabi NUL.",
+        "hostsEmpty": "Tẹ o kere ju agbegbe kan ti a gba laaye sii.",
+        "hostsTooMany": "Tẹ awọn agbegbe ti a gba laaye to {{max}} nikan sii.",
+        "hostTooLong": "Awọn agbegbe ti a gba laaye ko le ju lẹta 253 lọ.",
+        "hostInvalid": "Tẹ orukọ agbegbe ti o tọ sii, bii example.com.",
+        "hostForbidden": "Awọn aṣiri nẹtiwọọki nilo agbegbe gbogbogbo ti o wa ni ita Kilo ati awọn agbalejo SCM ti a n ṣakoso",
+        "duplicate": "Orukọ oniyipada yii ti wa tẹlẹ ninu profaili naa."
+      }
+    }
   },
   "credits": {
     "history": {

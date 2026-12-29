@@ -4777,7 +4777,44 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "networkSecrets": {
+      "title": "Secrete de rețea",
+      "description": "Kilo adaugă fiecare secret la cererile pentru domeniile pe care le alegeți. Comenzile văd un substituent, nu valoarea.",
+      "empty": "Niciun secret de rețea încă",
+      "add": "Adăugați un secret de rețea",
+      "editTitle": "Înlocuiți secretul de rețea",
+      "variableNameLabel": "Numele variabilei",
+      "variableNamePlaceholder": "de ex. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Introduceți valoarea secretului",
+      "allowedHostsLabel": "Domenii permise",
+      "allowedHostsPlaceholder": "exemplu.com, subdomeniu.exemplu.com",
+      "allowedHostsHelp": "Separați domeniile cu virgule. Kilo trimite valoarea numai către aceste domenii. O cerere care trimite valoarea către un alt domeniu este blocată.",
+      "deleteNamed": "Ștergeți secretul {{key}}",
+      "editNamed": "Înlocuiți secretul de rețea {{key}}",
+      "deleteTitle": "Ștergeți secretul de rețea {{key}}?",
+      "deleteMessage": "Sesiunile noi care utilizează acest profil nu mai primesc acest secret. Acțiunea nu poate fi anulată.",
+      "deleteConfirm": "Ștergeți secretul de rețea",
+      "saveFailed": "Nu s-a putut salva secretul de rețea",
+      "deleteFailed": "Nu s-a putut șterge secretul de rețea",
+      "limitReached": "Un profil poate conține până la {{max}} secrete de rețea.",
+      "formDescription": "Un secret de rețea este trimis ca antet al cererii. Comenzile văd un substituent, nu valoarea.",
+      "errors": {
+        "keyEmpty": "Numele variabilei este obligatoriu.",
+        "keyTooLong": "Numele variabilei trebuie să aibă cel mult {{max}} caractere.",
+        "keyInvalid": "Utilizați litere, cifre și caractere de subliniere, începând cu o literă sau un caracter de subliniere.",
+        "keyScm": "Această variabilă aparține SCM gestionat. Utilizați un alt nume, cum ar fi NPM_TOKEN.",
+        "valueEmpty": "Valoarea este obligatorie.",
+        "valueTooLong": "Valoarea trebuie să aibă cel mult {{max}} caractere.",
+        "valueInvalid": "Un secret de rețea nu poate conține un rând nou sau NUL.",
+        "hostsEmpty": "Introduceți cel puțin un domeniu permis.",
+        "hostsTooMany": "Introduceți cel mult {{max}} domenii permise.",
+        "hostTooLong": "Domeniile permise trebuie să aibă cel mult 253 de caractere.",
+        "hostInvalid": "Introduceți un nume de domeniu valid, cum ar fi exemplu.com.",
+        "hostForbidden": "Secretele de rețea necesită un domeniu public în afara Kilo și a gazdelor SCM gestionate",
+        "duplicate": "Acest nume de variabilă există deja în profil."
+      }
+    }
   },
   "credits": {
     "history": {

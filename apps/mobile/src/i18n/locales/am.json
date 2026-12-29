@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "networkSecrets": {
+      "title": "የአውታረ መረብ ምስጢሮች",
+      "description": "ኪሎ እያንዳንዱን ምስጢር ለምትመርጧቸው ጎራዎች ጥያቄዎች ላይ ይጨምራል። ትዕዛዞች እሴቱን ሳይሆን ተካሽን ያያሉ።",
+      "empty": "እስካሁን ምንም የአውታረ መረብ ምስጢሮች የሉም",
+      "add": "የአውታረ መረብ ምስጢር ያክሉ",
+      "editTitle": "የአውታረ መረብ ምስጢር ይተኩ",
+      "variableNameLabel": "የተለዋዋጭ ስም",
+      "variableNamePlaceholder": "ለምሳሌ. SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "የምስጢሩን እሴት ያስገቡ",
+      "allowedHostsLabel": "የተፈቀዱ ጎራዎች",
+      "allowedHostsPlaceholder": "sentry.io፣ us.sentry.io",
+      "allowedHostsHelp": "ጎራዎችን በኮማዎች ይለዩ። ኪሎ እሴቱን ለእነዚህ ጎራዎች ብቻ ይልካል። ወደ ሌላ ጎራ የሚልክ ጥያቄ ይታገዳል።",
+      "deleteNamed": "ምስጢሩን {{key}} ሰርዝ",
+      "editNamed": "የአውታረ መረብ ምስጢር {{key}} ይተኩ",
+      "deleteTitle": "የአውታረ መረብ ምስጢር {{key}} ሰርዝ?",
+      "deleteMessage": "ይህንን መገለጫ የሚጠቀሙ አዳዲስ ክፍለ-ጊዜዎች ይህንን ምስጢር አሁን አይቀበሉም። ይህ ሊቀለበስ አይችልም።",
+      "deleteConfirm": "ይህን የአውታረ መረብ ምስጢር ሰርዝ",
+      "saveFailed": "የአውታረ መረብ ምስጢር ማስቀመጥ አልተቻለም",
+      "deleteFailed": "የአውታረ መረብ ምስጢርን መሰረዝ አልተቻለም",
+      "limitReached": "መገለጫ እስከ {{max}} የአውታረ መረብ ምስጢሮች ሊይዝ ይችላል።",
+      "formDescription": "የአውታረ መረብ ምስጢር እንደ ጥያቄ ርዕስ ይላካል። ትዕዛዞች እሴቱን ሳይሆን ተካሽን ያያሉ።",
+      "errors": {
+        "keyEmpty": "የተለዋዋጭ ስም ያስፈልጋል።",
+        "keyTooLong": "የተለዋዋጭ ስም {{max}} ቁምፊዎች ወይም ያነሱ ብቻ መሆን አለበት።",
+        "keyInvalid": "ፊደሎችን፣ ቁጥሮችን እና የታች መስመሮችን ይጠቀሙ፣ በፊደል ወይም በታች መስመር በመጀመር።",
+        "keyScm": "ይህ ተለዋዋጭ በሚተዳደር SCM ስር ይገኛል። እንደ NPM_TOKEN ያለ ሌላ ስም ይጠቀሙ።",
+        "valueEmpty": "እሴት ያስፈልጋል።",
+        "valueTooLong": "እሴቱ {{max}} ቁምፊዎች ወይም ያነሱ ብቻ መሆን አለበት።",
+        "valueInvalid": "የአውታረ መረብ ምስጢር አዲስ መስመር ወይም NUL ሊይዝ አይችልም።",
+        "hostsEmpty": "ቢያንስ አንድ የተፈቀደ ጎራ ያስገቡ።",
+        "hostsTooMany": "{{max}} ወይም ያነሱ የተፈቀዱ ጎራዎችን ብቻ ያስገቡ።",
+        "hostTooLong": "የተፈቀዱ ጎራዎች 253 ቁምፊዎች ወይም ያነሱ ብቻ መሆን አለባቸው።",
+        "hostInvalid": "እንደ example.com ያለ ትክክለኛ የጎራ ስም ያስገቡ።",
+        "hostForbidden": "የአውታረ መረብ ምስጢሮች ከኪሎ እና ከተስተዳደር SCM አስተናጋጆች ውጭ ያለ የህዝብ ጎራ ያስፈልጋቸዋል",
+        "duplicate": "ይህ የተለዋዋጭ ስም በመገለጫው ውስጥ አስቀድሞ አለ።"
+      }
+    }
   },
   "credits": {
     "history": {

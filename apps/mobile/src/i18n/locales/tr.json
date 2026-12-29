@@ -4692,7 +4692,44 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "networkSecrets": {
+      "title": "Ağ gizli bilgileri",
+      "description": "Kilo, seçtiğiniz alan adlarına yapılan isteklere her gizli bilgiyi ekler. Komutlar değeri değil, bir yer tutucuyu görür.",
+      "empty": "Henüz ağ gizli bilgisi yok",
+      "add": "Ağ gizli bilgisi ekle",
+      "editTitle": "Ağ gizli bilgisini değiştir",
+      "variableNameLabel": "Değişken adı",
+      "variableNamePlaceholder": "örneğin SENTRY_AUTH_TOKEN",
+      "valuePlaceholder": "Gizli bilgi değerini girin",
+      "allowedHostsLabel": "İzin verilen alan adları",
+      "allowedHostsPlaceholder": "ornek.com, tr.ornek.com",
+      "allowedHostsHelp": "Alan adlarını virgülle ayırın. Kilo değeri yalnızca bu alan adlarına gönderir. Değeri başka bir alan adına gönderen bir istek engellenir.",
+      "deleteNamed": "{{key}} gizli bilgisini sil",
+      "editNamed": "{{key}} ağ gizli bilgisini değiştir",
+      "deleteTitle": "{{key}} ağ gizli bilgisi silinsin mi?",
+      "deleteMessage": "Bu profili kullanan yeni oturumlar artık bu gizli bilgiyi almaz. Bu geri alınamaz.",
+      "deleteConfirm": "Ağ gizli bilgisini sil",
+      "saveFailed": "Ağ gizli bilgisi kaydedilemedi",
+      "deleteFailed": "Ağ gizli bilgisi silinemedi",
+      "limitReached": "Bir profil en fazla {{max}} ağ gizli bilgisi içerebilir.",
+      "formDescription": "Ağ gizli bilgisi bir istek başlığı olarak gönderilir. Komutlar değeri değil, bir yer tutucuyu görür.",
+      "errors": {
+        "keyEmpty": "Değişken adı zorunludur.",
+        "keyTooLong": "Değişken adı en fazla {{max}} karakter olmalıdır.",
+        "keyInvalid": "Bir harf veya alt çizgiyle başlayarak harfleri, rakamları ve alt çizgileri kullanın.",
+        "keyScm": "Bu değişken yönetilen SCM'ye aittir. NPM_TOKEN gibi başka bir ad kullanın.",
+        "valueEmpty": "Değer zorunludur.",
+        "valueTooLong": "Değer en fazla {{max}} karakter olmalıdır.",
+        "valueInvalid": "Ağ gizli bilgisi yeni satır veya NUL içeremez.",
+        "hostsEmpty": "En az bir izin verilen alan adı girin.",
+        "hostsTooMany": "En fazla {{max}} izin verilen alan adı girin.",
+        "hostTooLong": "İzin verilen alan adları en fazla 253 karakter olmalıdır.",
+        "hostInvalid": "Geçerli bir alan adı girin, örneğin ornek.com.",
+        "hostForbidden": "Ağ gizli bilgileri, Kilo ve yönetilen SCM hostlarının dışındaki genel bir alan adı gerektirir",
+        "duplicate": "Bu değişken adı profilde zaten mevcut."
+      }
+    }
   },
   "credits": {
     "history": {

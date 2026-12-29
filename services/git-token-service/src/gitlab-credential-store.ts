@@ -8,7 +8,8 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
-import { and, eq, exists, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, exists, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm';
+import type { SelectedFields } from 'drizzle-orm/pg-core';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   hasGitLabForgeGrantKey,
@@ -18,7 +19,13 @@ import {
   DEFAULT_GITLAB_INSTANCE_URL,
   normalizeGitLabInstanceUrl,
 } from '@kilocode/worker-utils/gitlab-url';
-import { GitLabLookupService, type GitLabLookupParams } from './gitlab-lookup-service.js';
+import {
+  GitLabLookupService,
+  authorizedGitLabIntegrationConditions,
+  isValidGitLabOrgId,
+  parseAuthorizedGitLabIntegration,
+  type GitLabLookupParams,
+} from './gitlab-lookup-service.js';
 import { availableAccountCondition } from './account-availability';
 import type {
   GitLabCredentialActor,
@@ -341,6 +348,126 @@ export function buildGitLabAccessTokenFenceConditions(db: WorkerDb, fence: GitLa
   return conditions;
 }
 
+type FindGitLabCredentialInput = Parameters<GitLabCredentialStore['findCredential']>[0];
+
+type FindGitLabCredentialRow = {
+  id: string;
+  integration_type: string;
+  platform_account_id: string | null;
+  platform_account_login: string | null;
+  metadata: unknown;
+  credential?: unknown;
+  oauthCredential?: unknown;
+  accessTokenCredential?: unknown;
+  projectSelected?: boolean | null;
+};
+
+const integrationSelection = {
+  id: platform_integrations.id,
+  integration_type: platform_integrations.integration_type,
+  platform_account_id: platform_integrations.platform_account_id,
+  platform_account_login: platform_integrations.platform_account_login,
+  metadata: platform_integrations.metadata,
+};
+
+function authorizedIntegrationQuery(
+  db: WorkerDb,
+  actor: GitLabLookupParams,
+  selection: SelectedFields
+) {
+  return db
+    .select(selection)
+    .from(platform_integrations)
+    .leftJoin(
+      organization_memberships,
+      and(
+        eq(
+          platform_integrations.owned_by_organization_id,
+          organization_memberships.organization_id
+        ),
+        eq(organization_memberships.kilo_user_id, actor.userId)
+      )
+    )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
+    .innerJoin(
+      kilocode_users,
+      and(eq(kilocode_users.id, actor.userId), availableAccountCondition())
+    );
+}
+
+function normalizeJoinedCredential(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) return null;
+  const id = (value as { id?: unknown }).id;
+  return typeof id === 'string' && id.length > 0 ? value : null;
+}
+
+export function buildFindGitLabCredentialQuery(db: WorkerDb, input: FindGitLabCredentialInput) {
+  const conditions = authorizedGitLabIntegrationConditions(
+    input.actor,
+    input.selector.integrationId
+  );
+
+  if (input.selector.credential === 'project-exact') {
+    const { projectId } = input.selector;
+    const credentialJoin = and(
+      eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id),
+      eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
+      eq(platform_access_token_credentials.provider_resource_id, projectId)
+    );
+    if (input.workflowGrantId === undefined && Number.isSafeInteger(Number(projectId))) {
+      return authorizedIntegrationQuery(db, input.actor, {
+        ...integrationSelection,
+        credential: platform_access_token_credentials,
+        projectSelected: sql<boolean>`COALESCE(${gitLabProjectSelectedSql(projectId)}, false)`,
+      })
+        .leftJoin(platform_access_token_credentials, credentialJoin)
+        .leftJoin(
+          agent_configs,
+          and(
+            input.actor.orgId === undefined
+              ? eq(agent_configs.owned_by_user_id, input.actor.userId)
+              : eq(agent_configs.owned_by_organization_id, input.actor.orgId),
+            eq(agent_configs.agent_type, 'code_review'),
+            eq(agent_configs.platform, 'gitlab'),
+            eq(agent_configs.is_enabled, true)
+          )
+        )
+        .where(and(...conditions))
+        .limit(1);
+    }
+    return authorizedIntegrationQuery(db, input.actor, {
+      ...integrationSelection,
+      credential: platform_access_token_credentials,
+    })
+      .leftJoin(platform_access_token_credentials, credentialJoin)
+      .where(and(...conditions))
+      .limit(1);
+  }
+
+  return authorizedIntegrationQuery(db, input.actor, {
+    ...integrationSelection,
+    oauthCredential: platform_oauth_credentials,
+    accessTokenCredential: platform_access_token_credentials,
+  })
+    .leftJoin(
+      platform_oauth_credentials,
+      and(
+        eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id),
+        eq(platform_integrations.integration_type, 'oauth')
+      )
+    )
+    .leftJoin(
+      platform_access_token_credentials,
+      and(
+        eq(platform_access_token_credentials.platform_integration_id, platform_integrations.id),
+        ne(platform_integrations.integration_type, 'oauth'),
+        isNull(platform_access_token_credentials.provider_resource_id)
+      )
+    )
+    .where(and(...conditions))
+    .limit(1);
+}
+
 export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   private lookupService: GitLabLookupService;
 
@@ -349,90 +476,42 @@ export class DrizzleGitLabCredentialStore implements GitLabCredentialStore {
   }
 
   async findCredential(input: Parameters<GitLabCredentialStore['findCredential']>[0]) {
-    const integration = await this.lookupService.findGitLabIntegration(
-      input.actor,
-      input.selector.integrationId
-    );
-    if (!integration.success) {
-      if (integration.reason === 'database_not_configured') {
-        throw new Error('GitLab credential database is unavailable');
-      }
+    if (!this.env.HYPERDRIVE) {
+      throw new Error('GitLab credential database is unavailable');
+    }
+    if (input.actor.orgId !== undefined && !isValidGitLabOrgId(input.actor.orgId)) {
       return null;
     }
 
+    const db = this.getDb();
+    const [row] = (await buildFindGitLabCredentialQuery(
+      db,
+      input
+    )) as unknown as FindGitLabCredentialRow[];
+    if (!row) return null;
+
+    const integration = parseAuthorizedGitLabIntegration({
+      id: row.id,
+      integration_type: row.integration_type,
+      platform_account_id: row.platform_account_id,
+      platform_account_login: row.platform_account_login,
+      metadata: row.metadata,
+    });
     const providerBaseUrl = normalizeGitLabInstanceUrl(
       integration.metadata.gitlab_instance_url ?? DEFAULT_GITLAB_INSTANCE_URL
     );
-    const db = this.getDb();
-    let credential: unknown = null;
-    if (input.selector.credential === 'project-exact') {
-      [credential] = await db
-        .select()
-        .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(
-              platform_access_token_credentials.platform_integration_id,
-              integration.integrationId
-            ),
-            eq(platform_access_token_credentials.provider_credential_type, 'project_access_token'),
-            eq(platform_access_token_credentials.provider_resource_id, input.selector.projectId)
-          )
-        )
-        .limit(1);
-    } else if (integration.integrationType === 'oauth') {
-      [credential] = await db
-        .select()
-        .from(platform_oauth_credentials)
-        .where(eq(platform_oauth_credentials.platform_integration_id, integration.integrationId))
-        .limit(1);
-    } else {
-      [credential] = await db
-        .select()
-        .from(platform_access_token_credentials)
-        .where(
-          and(
-            eq(
-              platform_access_token_credentials.platform_integration_id,
-              integration.integrationId
-            ),
-            isNull(platform_access_token_credentials.provider_resource_id)
-          )
-        )
-        .limit(1);
-    }
-
     const organizationId = input.actor.orgId;
-    let projectSelected: boolean | undefined;
-    if (input.workflowGrantId === undefined && input.selector.credential === 'project-exact') {
-      const projectId = Number(input.selector.projectId);
-      projectSelected = false;
-      if (Number.isSafeInteger(projectId)) {
-        const [config] = await db
-          .select({
-            selected: sql<boolean>`COALESCE(
-              (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::numeric)
-              OR (${agent_configs.config} -> 'selected_repository_ids') @> jsonb_build_array(${projectId}::text)
-              OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::numeric))
-              OR (${agent_configs.config} -> 'manually_added_repositories') @> jsonb_build_array(jsonb_build_object('id', ${projectId}::text)),
-              false
-            )`,
-          })
-          .from(agent_configs)
-          .where(
-            and(
-              organizationId === undefined
-                ? eq(agent_configs.owned_by_user_id, input.actor.userId)
-                : eq(agent_configs.owned_by_organization_id, organizationId),
-              eq(agent_configs.agent_type, 'code_review'),
-              eq(agent_configs.platform, 'gitlab'),
-              eq(agent_configs.is_enabled, true)
-            )
-          )
-          .limit(1);
-        projectSelected = config?.selected === true;
-      }
-    }
+    const credential = normalizeJoinedCredential(
+      input.selector.credential === 'project-exact'
+        ? row.credential
+        : integration.integrationType === 'oauth'
+          ? row.oauthCredential
+          : row.accessTokenCredential
+    );
+    const projectSelected =
+      input.selector.credential === 'project-exact' && input.workflowGrantId === undefined
+        ? row.projectSelected === true
+        : undefined;
 
     return {
       parent: {

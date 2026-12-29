@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { createDrizzleClient, getWorkerDb } from '@kilocode/db/client';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDrizzleClient, getWorkerDb, pg } from '@kilocode/db/client';
 import {
   agent_configs,
   kilocode_users,
@@ -11,6 +11,7 @@ import {
 import { and, eq } from 'drizzle-orm';
 import {
   DrizzleGitLabCredentialStore,
+  buildFindGitLabCredentialQuery,
   buildGitLabAccessTokenFenceConditions,
   buildGitLabOAuthFenceConditions,
 } from './gitlab-credential-store.js';
@@ -19,6 +20,215 @@ import type { GitLabCredentialFence } from './gitlab-credential-service.js';
 const databaseUrl = process.env.GITHUB_IDENTITY_TEST_POSTGRES_URL;
 const now = '2026-07-13T12:00:00.000Z';
 const staleBefore = '2026-07-13T11:55:00.000Z';
+const queryOrgId = '123e4567-e89b-12d3-a456-426614174030';
+const queryIntegrationId = '123e4567-e89b-12d3-a456-426614174031';
+
+describe('GitLab credential find query shape and query count', () => {
+  const db = getWorkerDb('postgres://query-builder');
+  const personalActor = { userId: 'user-1' };
+  const orgActor = { userId: 'member-1', orgId: queryOrgId };
+
+  function queryFor(input: Parameters<typeof buildFindGitLabCredentialQuery>[1]) {
+    return buildFindGitLabCredentialQuery(db, input).toSQL();
+  }
+
+  it('merges project-exact credential and selected-project lookups for a personal safe-integer project id', () => {
+    const query = queryFor({
+      actor: personalActor,
+      selector: { credential: 'project-exact', integrationId: queryIntegrationId, projectId: '42' },
+    });
+
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).toContain(
+      '"platform_access_token_credentials"."provider_credential_type" = $'
+    );
+    expect(query.params).toContain('project_access_token');
+    expect(query.sql).toContain('"platform_access_token_credentials"."provider_resource_id" = $');
+    expect(query.params).toContain('42');
+    expect(query.sql).toContain('left join "agent_configs"');
+    expect(query.sql).toContain('COALESCE(');
+    expect(query.sql).toContain('selected_repository_ids');
+    expect(query.sql).toContain('"agent_configs"."owned_by_user_id" =');
+    expect(query.sql).toContain('"platform_integrations"."owned_by_user_id" =');
+    expect(query.sql).not.toContain('"platform_oauth_credentials"');
+    expect(query.params).toContain(personalActor.userId);
+  });
+
+  it('keeps organization authorization and enables the selected-project join for organization ownership', () => {
+    const query = queryFor({
+      actor: orgActor,
+      selector: { credential: 'project-exact', integrationId: queryIntegrationId, projectId: '42' },
+    });
+
+    expect(query.sql).toContain('"platform_integrations"."owned_by_organization_id" = $');
+    expect(query.sql).toContain('::uuid');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('"organization_memberships"."id" is not null');
+    expect(query.sql).toContain('"agent_configs"."owned_by_organization_id" =');
+    expect(query.sql).toContain('left join "agent_configs"');
+    expect(query.params).toContain(queryOrgId);
+    expect(query.params).toContain(orgActor.userId);
+  });
+
+  it('skips the agent_configs join for project-exact reads without a safe-integer project id', () => {
+    const query = queryFor({
+      actor: personalActor,
+      selector: {
+        credential: 'project-exact',
+        integrationId: queryIntegrationId,
+        projectId: '9007199254740993',
+      },
+    });
+
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).not.toContain('"agent_configs"');
+    expect(query.sql).not.toContain('selected_repository_ids');
+  });
+
+  it('skips the agent_configs join for workflow-grant project-exact reads', () => {
+    const query = queryFor({
+      actor: personalActor,
+      selector: { credential: 'project-exact', integrationId: queryIntegrationId, projectId: '42' },
+      workflowGrantId: '123e4567-e89b-12d3-a456-426614174032',
+    });
+
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).not.toContain('"agent_configs"');
+    expect(query.sql).not.toContain('selected_repository_ids');
+  });
+
+  it('conditionally joins OAuth and integration-level PAT credentials for integration reads', () => {
+    const query = queryFor({
+      actor: personalActor,
+      selector: { credential: 'integration', integrationId: queryIntegrationId },
+    });
+
+    expect(query.sql).toContain('left join "platform_oauth_credentials"');
+    expect(query.sql).toContain('left join "platform_access_token_credentials"');
+    expect(query.sql).toContain('"platform_integrations"."integration_type" = $');
+    expect(query.sql).toContain('"platform_integrations"."integration_type" <> $');
+    expect(query.sql).toContain(
+      '"platform_access_token_credentials"."provider_resource_id" is null'
+    );
+    expect(query.params).toContain('oauth');
+    expect(query.sql).not.toContain('"agent_configs"');
+  });
+
+  it('executes exactly one query per findCredential call and validates before opening a pool', async () => {
+    const executedSql: string[] = [];
+    const connectSpy = vi.spyOn(pg.Pool.prototype, 'connect').mockImplementation(((
+      callback?: unknown
+    ) => {
+      const client = {
+        query: (config: unknown, values: unknown, queryCallback: unknown) => {
+          let callback = queryCallback;
+          if (typeof values === 'function') {
+            callback = values;
+          }
+          executedSql.push(
+            typeof config === 'string'
+              ? config
+              : ((config as { text?: string; name?: string }).text ?? '')
+          );
+          const result = { rows: [], fields: [], command: 'SELECT', rowCount: 0, oid: 0 };
+          if (typeof callback === 'function') {
+            (callback as (error: unknown, result: unknown) => void)(null, result);
+            return undefined;
+          }
+          return Promise.resolve(result);
+        },
+        release: () => {},
+        on: () => {},
+        once: () => {},
+        removeListener: () => {},
+      };
+      if (typeof callback === 'function') {
+        (callback as (error: unknown, client: unknown, release: () => void) => void)(
+          null,
+          client,
+          () => {}
+        );
+        return undefined;
+      }
+      return Promise.resolve(client);
+    }) as never);
+
+    try {
+      const store = new DrizzleGitLabCredentialStore({
+        HYPERDRIVE: { connectionString: 'postgres://mock' },
+      } as never);
+      const inputs: Array<Parameters<typeof buildFindGitLabCredentialQuery>[1]> = [
+        {
+          actor: personalActor,
+          selector: {
+            credential: 'project-exact',
+            integrationId: queryIntegrationId,
+            projectId: '42',
+          },
+        },
+        {
+          actor: orgActor,
+          selector: {
+            credential: 'project-exact',
+            integrationId: queryIntegrationId,
+            projectId: '42',
+          },
+        },
+        {
+          actor: personalActor,
+          selector: {
+            credential: 'project-exact',
+            integrationId: queryIntegrationId,
+            projectId: '9007199254740993',
+          },
+        },
+        {
+          actor: personalActor,
+          selector: {
+            credential: 'project-exact',
+            integrationId: queryIntegrationId,
+            projectId: '42',
+          },
+          workflowGrantId: '123e4567-e89b-12d3-a456-426614174032',
+        },
+        {
+          actor: personalActor,
+          selector: { credential: 'integration', integrationId: queryIntegrationId },
+        },
+        {
+          actor: orgActor,
+          selector: { credential: 'integration', integrationId: queryIntegrationId },
+        },
+      ];
+
+      for (const input of inputs) {
+        executedSql.length = 0;
+        await expect(store.findCredential(input)).resolves.toBeNull();
+        expect(executedSql).toHaveLength(1);
+      }
+
+      executedSql.length = 0;
+      await expect(
+        store.findCredential({
+          actor: { userId: 'user-1', orgId: 'not-a-uuid' },
+          selector: { credential: 'integration', integrationId: queryIntegrationId },
+        })
+      ).resolves.toBeNull();
+      expect(executedSql).toHaveLength(0);
+
+      const unconfigured = new DrizzleGitLabCredentialStore({} as never);
+      await expect(
+        unconfigured.findCredential({
+          actor: personalActor,
+          selector: { credential: 'integration', integrationId: queryIntegrationId },
+        })
+      ).rejects.toThrow(new Error('GitLab credential database is unavailable'));
+      expect(executedSql).toHaveLength(0);
+    } finally {
+      connectSpy.mockRestore();
+    }
+  });
+});
 
 describe('GitLab credential fence SQL guards', () => {
   const db = getWorkerDb('postgres://query-builder');

@@ -2,6 +2,16 @@ import { z } from 'zod';
 import { agentVisibilityModeSchema } from './agent-permissions';
 
 /**
+ * Canonical sandbox egress modes, shared by the database, Cloud Agent worker,
+ * setup service, and web routers.
+ */
+export const EGRESS_MODES = ['unrestricted', 'allowlist'] as const;
+
+export const egressModeSchema = z.enum(EGRESS_MODES);
+
+export type EgressMode = z.infer<typeof egressModeSchema>;
+
+/**
  * Canonical Cloud Agent execution statuses, shared by the Cloud Agent worker
  * and web routers.
  */
@@ -208,7 +218,7 @@ export const CloudAgentSessionOutputSchema = z.object({
     .describe('The most recent workspace preparation attempt'),
   egress: z
     .object({
-      mode: z.enum(['unrestricted', 'allowlist']),
+      mode: egressModeSchema,
       allowlist: z.array(z.string()).optional(),
       audit: z.boolean(),
     })

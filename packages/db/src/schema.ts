@@ -84,7 +84,9 @@ import {
 import { isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { matchesUsageIdTimeSql } from './manual-request-label-time';
 import * as z from 'zod';
+import { EGRESS_MODES } from '@kilocode/session-ingest-contracts';
 import type {
+  EgressMode,
   RuntimeHarness,
   SessionLiveSummary,
   WorktreeSessionManifestEntry,
@@ -11382,6 +11384,8 @@ export type AgentEnvironmentProfileCommand = typeof agent_environment_profile_co
 // lowercased repo path, GitLab the canonical credential-free clone URL, and
 // Bitbucket the workspace/repository UUID pair.
 
+const EGRESS_MODE_SQL = sql.raw(EGRESS_MODES.map(mode => `'${mode}'`).join(', '));
+
 export const cloud_agent_environments = pgTable(
   'cloud_agent_environments',
   {
@@ -11423,7 +11427,7 @@ export const cloud_agent_environments = pgTable(
     // Saved network egress policy. Both null keeps the legacy unrestricted
     // behavior. `unrestricted` also has no list. `allowlist` always has a list,
     // where an empty list permits only the server-owned Kilo/Git baseline.
-    egress_mode: text({ enum: ['unrestricted', 'allowlist'] }),
+    egress_mode: text().$type<EgressMode>(),
     egress_allowlist: text().array(),
     // Draft rows are written by an environment setup run and are invisible to
     // session matching, lists and builds until they are published.
@@ -11530,7 +11534,7 @@ export const cloud_agent_environments = pgTable(
       sql`(
         (
           (${table.egress_mode} IS NULL AND ${table.egress_allowlist} IS NULL) OR
-          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN ('unrestricted', 'allowlist'))
+          (${table.egress_mode} IS NOT NULL AND ${table.egress_mode} IN (${EGRESS_MODE_SQL}))
         ) AND
         (${table.egress_mode} IS DISTINCT FROM 'unrestricted' OR ${table.egress_allowlist} IS NULL) AND
         (${table.egress_mode} IS DISTINCT FROM 'allowlist' OR ${table.egress_allowlist} IS NOT NULL)

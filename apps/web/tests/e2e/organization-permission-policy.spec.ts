@@ -169,11 +169,13 @@ async function openPolicyCreator(page: Page, kind: NamedPolicyKind) {
 
 async function openPolicyJson(drawer: Locator) {
   const tab = drawer.getByRole('tab', { name: 'JSON', exact: true });
+  const json = drawer.getByLabel('Policy JSON', { exact: true });
+  await expect(tab.or(json)).toBeVisible();
   if (await tab.count()) {
     await tab.click();
     await expect(tab).toHaveAttribute('aria-selected', 'true');
   }
-  return drawer.getByLabel('Policy JSON', { exact: true });
+  return json;
 }
 
 async function createNamedPolicy(

@@ -121,32 +121,120 @@ function serializeStep(step: StepResult<ToolSet>, stepNumberOffset: number): Bot
 const CONVERSATION_QUALIFIER_SOURCE =
   'this|that|these|those|the|a|an|all|both|previous|earlier|prior|above|preceding|aforementioned|our|your|current|existing|recent|whole|entire|full|following|other|any|every|last|past|few|several|some|two|three';
 
-const CONVERSATION_NOUN_SOURCE = 'thread|conversation|discussion|comments?|messages?|chat';
+const CONVERSATION_NOUN_SOURCE = 'threads?|conversations?|discussions?|comments?|messages?|chats?';
 
-const CONVERSATION_CODE_NOUN_SUFFIX =
-  'queue|queues|handler|handlers|component|components|service|services|model|models|type|types|schema|schemas|store|stores|controller|controllers|helper|helpers|util|utils|function|functions|class|classes|interface|interfaces|object|objects|map|maps|array|arrays|table|tables|column|columns|field|fields|builder|builders|factory|factories|parser|parsers|renderer|renderers|view|views|page|pages|route|routes|layout|layouts|style|styles|props|api|endpoint|endpoints|implementation|implementations';
+const CONVERSATION_QUALIFIER_WORDS = new Set(CONVERSATION_QUALIFIER_SOURCE.split('|'));
+const CONVERSATION_NOUN_WORDS = new Set([
+  'thread',
+  'threads',
+  'conversation',
+  'conversations',
+  'discussion',
+  'discussions',
+  'comment',
+  'comments',
+  'message',
+  'messages',
+  'chat',
+  'chats',
+]);
+const CONVERSATION_TRAILING_WORDS = new Set([
+  'please',
+  'pls',
+  'now',
+  'then',
+  'too',
+  'as',
+  'well',
+  'first',
+  'briefly',
+  'quickly',
+  'concisely',
+  'thoroughly',
+  'carefully',
+  'fully',
+  'here',
+  'for',
+  'about',
+  'on',
+  'in',
+  'from',
+  'to',
+  'with',
+  'and',
+  'or',
+  'regarding',
+  'covering',
+  'including',
+  'but',
+  'so',
+  'before',
+  'after',
+  'above',
+  'below',
+  'only',
+  'again',
+  'instead',
+  'today',
+  'later',
+]);
 
-const CONVERSATION_PHRASE_SOURCE = `(?:${CONVERSATION_QUALIFIER_SOURCE})\\s+(?:(?:${CONVERSATION_QUALIFIER_SOURCE})\\s+)*(?:${CONVERSATION_NOUN_SOURCE})\\b(?!\\s+(?:${CONVERSATION_CODE_NOUN_SUFFIX})\\b)`;
+function tokenizeConversationText(text: string): string[] {
+  return text.toLowerCase().match(/[a-z0-9_]+(?:[-'][a-z0-9_]+)*|[^\s\w]+/g) ?? [];
+}
 
-const CONVERSATION_REFERENCE_PATTERN = new RegExp(`\\b${CONVERSATION_PHRASE_SOURCE}`);
+function isConversationPhraseEnd(tokens: string[], index: number): boolean {
+  const next = tokens[index];
+  return next === undefined || !/^[a-z0-9_]/i.test(next) || CONVERSATION_TRAILING_WORDS.has(next);
+}
 
-const CONVERSATION_REVIEW_PATTERN = new RegExp(
-  `^(?:explain|describe|review|analy[sz]e|audit|check|read|summari[sz]e)\\s+${CONVERSATION_PHRASE_SOURCE}`
-);
+function hasConversationReference(text: string): boolean {
+  const tokens = tokenizeConversationText(text);
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (!token || !CONVERSATION_NOUN_WORDS.has(token)) continue;
+    const previous = tokens[index - 1];
+    if (!previous || !CONVERSATION_QUALIFIER_WORDS.has(previous)) continue;
+    if (isConversationPhraseEnd(tokens, index + 1)) return true;
+  }
+  return false;
+}
+
+function startsWithConversationReview(text: string): boolean {
+  const tokens = tokenizeConversationText(text);
+  const first = tokens[0];
+  if (
+    !first ||
+    !/^(?:explain|describe|review|analy[sz]e|audit|check|read|summari[sz]e)$/.test(first)
+  ) {
+    return false;
+  }
+  let index = 1;
+  const firstQualifier = tokens[index];
+  if (!firstQualifier || !CONVERSATION_QUALIFIER_WORDS.has(firstQualifier)) return false;
+  while (index < tokens.length) {
+    const qualifier = tokens[index];
+    if (!qualifier || !CONVERSATION_QUALIFIER_WORDS.has(qualifier)) break;
+    index++;
+  }
+  const noun = tokens[index];
+  if (!noun || !CONVERSATION_NOUN_WORDS.has(noun)) return false;
+  return isConversationPhraseEnd(tokens, index + 1);
+}
 
 const SUMMARY_STRONG_NOUN_SOURCE = 'summary|recap|tldr';
 
 const SUMMARY_WEAK_NOUN_SOURCE = 'overview|description|explanation|answer|response|list';
 
 const SUMMARY_CODE_OBJECT_SUFFIX_SOURCE =
-  'queue|queues|handler|handlers|component|components|service|services|model|models|type|types|schema|schemas|store|stores|controller|controllers|helper|helpers|util|utils|function|functions|class|classes|interface|interfaces|object|objects|map|maps|array|arrays|table|tables|column|columns|field|fields|header|headers|body|payload|endpoint|endpoints|route|routes|view|views|page|pages|layout|layouts|style|styles|props|file|files|module|modules|method|methods|api|apis|request|requests|response|responses|query|queries|migration|migrations|test|tests|build|parser|parsers|renderer|renderers|builder|builders|factory|factories|implementation|implementations|bug|bugs|error|errors|issue|issues|pr|pull\\s+requests?';
+  'queue|queues|handler|handlers|component|components|service|services|model|models|type|types|schema|schemas|store|stores|controller|controllers|helper|helpers|util|utils|function|functions|class|classes|interface|interfaces|object|objects|map|maps|array|arrays|table|tables|column|columns|field|fields|header|headers|body|payload|endpoint|endpoints|route|routes|view|views|page|pages|layout|layouts|style|styles|props|file|files|module|modules|method|methods|api|apis|request|requests|response|responses|query|queries|migration|migrations|test|tests|build|parser|parsers|renderer|renderers|builder|builders|factory|factories|implementation|implementations|bug|bugs|error|errors|issue|issues|pr|pull\\s+requests?|logic|widget|widgets|panel|panels|dialog|dialogs|modal|modals|toolbar|toolbars|form|forms|input|inputs|output|outputs|label|labels|button|buttons|icon|icons|section|sections|card|cards|menu|menus|tab|tabs|sidebar|footer|tooltip|tooltips|pool|pools';
 
 const SUMMARY_OBJECT_PATTERN = new RegExp(
   `^((?:(?:[a-z0-9][a-z0-9-]*)[\\s,]+){0,8}?)((?:${SUMMARY_STRONG_NOUN_SOURCE}|${SUMMARY_WEAK_NOUN_SOURCE}))\\b(.*)$`
 );
 
 const SUMMARY_CONVERSATION_SUFFIX_PATTERN = new RegExp(
-  `^\\s*(?:of|for|about|on|in|from|to|covering|summari[sz]ing|describing|showing|explaining)\\s+(?:(?:the|this|that|these|those|our|your|all|recent|previous|earlier|current|whole|entire)\\s+)*(?:${CONVERSATION_NOUN_SOURCE}|changes?|updates?|modifications?|diffs?|differences?|commits?|pull\\s+requests?|pr|issues?|tickets?|what\\s+changed|what\\s+happened|work|codebase)\\b(?!\\s+(?:${CONVERSATION_CODE_NOUN_SUFFIX})\\b)`
+  `^\\s*(?:of|for|about|on|in|from|covering|summari[sz]ing|describing|showing|explaining)\\s+(?:(?:the|this|that|these|those|our|your|all|recent|previous|earlier|current|whole|entire)\\s+)*(?:${CONVERSATION_NOUN_SOURCE}|changes?|updates?|modifications?|diffs?|differences?|commits?|pull\\s+requests?|pr|issues?|tickets?|what\\s+changed|what\\s+happened|work|codebase)\\b`
 );
 
 const SUMMARY_LIST_SUFFIX_PATTERN =
@@ -161,10 +249,10 @@ const CODE_VERB_PATTERN =
   /^(?:fix|implement|add|update|change|modify|refactor|create|make|write|edit|patch|remove|delete|rename|move|replace|rewrite|introduce|build|generate|convert|migrate|upgrade|improve|optimi[sz]e|correct|repair|resolve|address|complete|finish|apply|configure|adjust|revert|merge|rebase|scaffold|bump|pin|extract|split|enable|disable|document|expose)\b/;
 
 const CONDITIONAL_CODE_VERB_PATTERN =
-  /^(?:open|handle|ensure|allow|validate|clean|simplify|switch|hide|prevent|avoid)\b/;
+  /^(?:open|handle|ensure|allow|validate|clean|simplify|switch|hide|prevent|avoid|support|use|log|return|verify|confirm)\b/;
 
 const CODE_CONTEXT_PATTERN =
-  /\b(?:api|apis|endpoint|endpoints|route|routes|handler|handlers|component|components|module|modules|function|functions|method|methods|class|classes|interface|interfaces|type|types|schema|schemas|query|queries|request|requests|response|responses|header|headers|body|payload|test|tests|build|parser|parsers|bug|bugs|error|errors|exception|exceptions|null|import|imports|export|exports|config|configuration|auth|login|password|passwords|token|tokens|session|sessions|database|db|table|tables|column|columns|migration|migrations|cache|queue|queues|worker|workers|hook|hooks|webhook|webhooks|middleware|validator|validation|form|forms|input|inputs|field|fields|props|state|store|reducer|service|services|client|clients|server|servers|model|models|controller|controllers|view|views|page|pages|layout|layouts|style|styles|css|html|json|yaml|typescript|javascript|code|behavior|behaviour|feature|features|array|arrays|repo|repositories?|pull\s+request|pr|issue|branch|commit|diff|dependency|dependencies|package|packages)\b/;
+  /\b(?:api|apis|endpoint|endpoints|route|routes|handler|handlers|component|components|module|modules|function|functions|method|methods|class|classes|interface|interfaces|type|types|schema|schemas|query|queries|request|requests|response|responses|header|headers|body|payload|test|tests|build|parser|parsers|bug|bugs|error|errors|exception|exceptions|null|import|imports|export|exports|config|configuration|auth|login|password|passwords|token|tokens|session|sessions|database|db|table|tables|column|columns|migration|migrations|cache|queue|queues|worker|workers|hook|hooks|webhook|webhooks|middleware|validator|validation|form|forms|input|inputs|field|fields|props|state|store|reducer|service|services|client|clients|server|servers|model|models|controller|controllers|view|views|page|pages|layout|layouts|style|styles|css|html|json|yaml|typescript|javascript|code|behavior|behaviour|feature|features|array|arrays|repo|repositories?|pull\s+request|pr|issue|branch|commit|diff|dependency|dependencies|package|packages|file|files|log|logs|id|ids|status(?:\s+code)?|pool|pools|delivery|guarantee|widget|widgets|logic|[1-5]\d\d)\b/;
 
 const ASK_VERB_PATTERN =
   /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|run|execute|list|show\s+me|show|take\s+a\s+look(?:\s+(?:at|into|over))?|have\s+a\s+look(?:\s+(?:at|into|over))?|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
@@ -174,23 +262,44 @@ const READ_ONLY_CODE_PATTERN = ASK_VERB_PATTERN;
 const QUESTION_OR_GREETING_PATTERN =
   /^(?:what|how|why|who|whom|whose|when|where|which|is|are|was|were|can|could|should|would|will|may|might|hi|hello|hey|thanks|thank\s+you|ok|okay|sure|great|nice|awesome|sounds\s+good|looks\s+good|got\s+it|no\s+problem)\b/;
 
-const AUXILIARY_QUESTION_PATTERN =
-  /^(?:(?:does|did|has|had)\s+|(?:do|have)\s+(?!the\b|a\b|an\b|not\b|start\b|spawn\b|launch\b|open\b|begin\b|run\b|use\b|create\b|fix\b|implement\b|add\b|update\b|change\b|modify\b|refactor\b|handle\b|ensure\b|allow\b|support\b|validate\b|clean\b|review\b|check\b|debug\b|investigate\b))/;
+const AUXILIARY_QUESTION_PATTERN = /^(?:does|did|has|had)\s+/;
+
+const IMPERATIVE_AFTER_DO_OR_HAVE_PATTERN =
+  /^(?:do\s+(?:this|that|these|those|the|a|an)\s+.*|do\s+(?:start|spawn|launch|open|begin|run|use|create|fix|implement|add|update|change|modify|refactor|handle|ensure|allow|support|validate|clean|review|check|debug|investigate)\b|have\s+(?:a|an)\s+look\b|have\s+(?:someone|somebody|them|him|her|us|someone['’]s|the\s+team)\b)/;
+
+const DO_QUESTION_PATTERN =
+  /^do\s+(?:the|these|those|my|our|any)\s+\S+(?:\s+\S+)*?\s+(?:show|pass|fail|indicate|contain|have|include|need|support|work|return|throw|produce|give|look|seem|mean|require|use|run|detect|break|cover|exist|match|differ|help|change)\b/;
 
 const LEADING_NEGATION_PATTERN =
   /^(?:not|do\s+not|don['’]?t|cannot|can['’]?t|never|refuse\s+to|decline\s+to)(?![-_\w])/;
 
 const NO_CHANGE_PATTERN =
-  /^(?:change\s+(?:nothing|zero)|(?:make|do|apply|perform|propose)\s+(?:no|zero)\s+(?:changes?|edits?|modifications?)|(?:no|zero)\s+(?:code\s+)?changes?\b|no\s+edits?\b)/;
+  /^(?:(?:ensure|make\s+sure|confirm|verify)\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:(?:make|apply|do|perform|propose)\s+)?(?:no|zero)\s+(?:code\s+)?(?:changes?|edits?|modifications?)\b|change\s+(?:nothing|zero)|(?:make|do|apply|perform|propose)\s+(?:no|zero)\s+(?:changes?|edits?|modifications?)|(?:no|zero)\s+(?:code\s+)?changes?\b|no\s+edits?\b)/;
 
 const NEGATED_REQUEST_PATTERN =
-  /^(?:(?:make|be)\s+sure\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:not\s+to|do\s+not|don['’]?t|never|to\s+not)\b|(?:ensure|make\s+sure|confirm|verify)\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:do\s+not|don['’]?t|never|not)\b|(?:make|be)\s+sure\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:ensure|confirm|verify)\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:should|shall|must|would|could|can|will|do|does|did)\s+(?:(?:we|i|you|they|it|he|she)\s+)?(?:not|never|avoid|skip|refuse)\b|(?:avoid|avoiding|prevent|preventing|skip|skipping|stop|stopping|cancel|canceling|cancelling|refuse|refusing)\s+(?:to\s+)?(?:making|any|using|starting|spawning|launching|changing|modifying|editing|fixing|creating|opening|running|executing|applying|touching|deleting|removing|altering|affecting|updating|writing|adding)\b|not\s+to\s+(?:change|modify|fix|edit|write|create|add|update|delete|remove|use|start|spawn|launch|run|touch|make|apply|implement|do)\b)/;
+  /^(?:(?:make|be)\s+sure\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:not\s+to|do\s+not|don['’]?t|never|to\s+not)(?![-_\w])|(?:ensure|make\s+sure|confirm|verify)\s+(?:that\s+)?(?:(?:we|i|you|they|it)\s+)?(?:do\s+not|don['’]?t|never|not)(?![-_\w])|(?:make|be)\s+sure\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:ensure|confirm|verify)\s+(?:that\s+)?nothing\s+(?:is|gets|will\s+be)\s+(?:changed|modified|edited|deleted|removed|touched)\b|(?:should|shall|must|would|could|can|will|do|does|did)\s+(?:(?:we|i|you|they|it|he|she)\s+)?(?:not|never|avoid|skip|refuse)(?![-_\w])|not\s+to\s+(?:change|modify|fix|edit|write|create|add|update|delete|remove|use|start|spawn|launch|run|touch|make|apply|implement|do)(?![-_\w]))/;
 
-const NEGATED_SESSION_LAUNCH_PATTERN =
-  /\bwithout\s+(?:starting|spawning|launching|creating|opening|running|using|invoking)\s+(?:a\s+|an\s+|the\s+|any\s+)?(?:cloud[\s-]agent|agent\s+session|session|agent|code\s*mode)\b|\b(?:avoid|avoiding|prevent|preventing|skip|skipping|stop|stopping|cancel|canceling|cancelling|refuse|refusing)\s+(?:to\s+)?(?:start(?:ing)?|spawn(?:ing)?|launch(?:ing)?|open(?:ing)?|run(?:ning)?|creat(?:e|ing)|us(?:e|ing)|invok(?:e|ing))\s+(?:a\s+|an\s+|the\s+|any\s+)?(?:cloud[\s-]agent|agent\s+session|session|agent|code\s*mode)\b|(?:^|[;,:.!?\n]\s*)(?:do\s+not|don['’]?t|never|cannot|can['’]?t)\s+(?:start(?:ing)?|spawn(?:ing)?|launch(?:ing)?|open(?:ing)?|run(?:ning)?|creat(?:e|ing)|us(?:e|ing))\s+(?:a\s+|an\s+|the\s+|any\s+)?(?:cloud[\s-]agent|agent\s+session|session|agent|code\s*mode)\b/;
+const META_CHANGE_NEGATION_PATTERN =
+  /^(?:avoid|avoiding|prevent|preventing|skip|skipping|stop|stopping|cancel|canceling|cancelling|refuse|refusing)\s+(?:to\s+)?(?:making|any|using|starting|spawning|launching|changing|modifying|editing|fixing|creating|opening|running|executing|applying|touching|deleting|removing|altering|affecting|updating|refactoring|migrating|rewriting|renaming|moving)(?![-_\w])\b/;
+
+const SESSION_LAUNCH_TARGET_SOURCE =
+  '(?:cloud[\\s-]agent(?:\\s+(?:session|task|run|job))?|agent\\s+session|agent|session|code[\\s-]*mode)';
+
+const SESSION_LAUNCH_TARGET_END_SOURCE =
+  '(?=\\s*(?:$|[;,:.!?)]|\\s+(?:for|to|in|on|with|when|after|before|and|or|then|from|by|please|now|at|of)\\b))';
+
+const SESSION_LAUNCH_VERB_SOURCE =
+  '(?:start(?:ing)?|spawn(?:ing)?|launch(?:ing)?|open(?:ing)?|run(?:ning)?|creat(?:e|ing)|us(?:e|ing)|invok(?:e|ing)|begin(?:ning)?)';
+
+const SESSION_PROHIBITION_PREFIX_SOURCE =
+  "(?:(?:do\\s+not|don['’]?t|never|avoid(?:ing)?|skip(?:ping)?|stop(?:ping)?|cancel(?:ing|ling)?|refuse(?:ing)?)\\s+(?:to\\s+)?|(?:should|shall|must|would|could|can|will|do|does|did)\\s+(?:(?:we|i|you|they|it|he|she)\\s+)?(?:not|never)\\s+)";
+
+const NEGATED_SESSION_LAUNCH_PATTERN = new RegExp(
+  `\\bwithout\\s+${SESSION_LAUNCH_VERB_SOURCE}\\s+(?:(?:a|an|the|any|new)\\s+)*${SESSION_LAUNCH_TARGET_SOURCE}${SESSION_LAUNCH_TARGET_END_SOURCE}|(?:^|[,;:.!?\\n]|\\b(?:and|then)\\b)\\s*${SESSION_PROHIBITION_PREFIX_SOURCE}${SESSION_LAUNCH_VERB_SOURCE}\\s+(?:(?:a|an|the|any|new)\\s+)*${SESSION_LAUNCH_TARGET_SOURCE}${SESSION_LAUNCH_TARGET_END_SOURCE}`
+);
 
 const REPOSITORY_EXCLUSION_KEYWORD_PATTERN =
-  /(?<![-_\w])(?:do\s+not|don['’]?t|cannot|can['’]?t|instead\s+of|rather\s+than|other\s+than|apart\s+from|without|never|ignoring|ignore|ignored|excepting|except|excluding|exclude|disallow|avoiding|avoid|skipping|skip|stopping|stop|canceling|cancelling|cancel|refusing|refuse|preventing|prevent|omitting|omit|besides|not|no)(?![-_\w])\s+/gi;
+  /(?<![-_\w])(?:do\s+not|don['’]?t|cannot|can['’]?t|instead\s+of|rather\s+than|other\s+than|apart\s+from|without|never|ignoring|ignore|ignored|excepting|except|excluding|excluded|excludes|exclude|disallow|avoiding|avoid|skipping|skip|stopping|stop|canceling|cancelling|cancel|refusing|refuse|preventing|prevent|omitting|omit|besides|not|no)(?![-_\w])\s+/gi;
 
 const REPOSITORY_POSTFIX_EXCLUSION_PATTERN =
   /^(?:(?:is|are)\s+)?(?:excluded|not\s+allowed|not\s+included|not\s+permitted|disallowed|forbidden|off[- ]limits|out\s+of\s+scope|not\s+in\s+scope)\b/i;
@@ -216,12 +325,19 @@ const REPOSITORY_EXCLUSION_BRIDGE_WORDS = new Set([
   'changing',
   'work',
   'working',
+  'handle',
   'handling',
+  'select',
   'selecting',
+  'choose',
   'choosing',
+  'update',
   'updating',
+  'fix',
   'fixing',
+  'review',
   'reviewing',
+  'make',
   'making',
   'on',
   'to',
@@ -292,7 +408,12 @@ function normalizeTriggerClause(rawClause: string): string {
       .replace(/^(?:go\s+ahead\s+and|help\s+me(?:\s+to)?)\b[\s,:-]*/, '')
       .replace(/^(?:i\s+(?:want|need|would\s+like)|i['’]d\s+like)(?:\s+you)?\s+to\b[\s,:-]*/, '')
       .replace(/^i\s+(?:will|should|must|have\s+to)\b[\s,:-]*/, '')
+      .replace(/^do\s+the\s+/, '')
       .replace(/^do\s+(?:this|that|these|those)\s+/, '')
+      .replace(
+        /^have\s+(?:someone|somebody|them|him|her|us)\s+(?=(?:fix|implement|add|update|change|modify|refactor|create|make|write|edit|patch|remove|delete|rename|move|replace|rewrite|introduce|build|generate|convert|migrate|upgrade|improve|optimi[sz]e|correct|repair|resolve|address|complete|finish|apply|configure|adjust|revert|merge|rebase|scaffold|bump|pin|extract|split|enable|disable|document|expose)\b)/,
+        ''
+      )
       .replace(
         /^do\s+(?=(?:the|a|an|start|spawn|launch|open|begin|run|use|create|fix|implement|add|update|change|modify|refactor|handle|ensure|allow|support|validate|clean|review|check|debug|investigate)\b)/,
         ''
@@ -315,9 +436,15 @@ function normalizeTaskText(task: string): string {
 }
 
 function isCodeVerbClause(clause: string): boolean {
-  if (LEADING_NEGATION_PATTERN.test(clause) || NO_CHANGE_PATTERN.test(clause)) return false;
-  if (NEGATED_REQUEST_PATTERN.test(clause)) return false;
+  if (hasNegatedRequest(clause)) return false;
   if (/^update\s+me\b/.test(clause)) return false;
+  if (/^return\s+values?\b/.test(clause)) return false;
+  if (
+    /^use\b/.test(clause) &&
+    /\bto\s+(?:answer|respond\s+to|reply\s+to|explain|describe)\b/.test(clause)
+  ) {
+    return false;
+  }
   if (
     /^(?:open)\s+(?!.*\b(?:pr|pull\s+request|mr|merge\s+request|issue|branch|file)\b).*/.test(
       clause
@@ -347,20 +474,43 @@ function matchesCodeVerb(task: string): boolean {
   });
 }
 
+const SUMMARY_CODE_OBJECT_HEAD_PATTERN = new RegExp(
+  `^(?:${SUMMARY_CODE_OBJECT_SUFFIX_SOURCE}|parameters?|args?|options?|flags?|values?)\\b`
+);
+
 function isSummaryObjectTail(rest: string): boolean {
   const trimmed = rest.trim();
   if (!trimmed) return true;
   if (/^[,.;:!?]/.test(trimmed)) return true;
   if (SUMMARY_CONVERSATION_SUFFIX_PATTERN.test(rest)) return true;
   if (SUMMARY_LIST_SUFFIX_PATTERN.test(rest)) return true;
-  return /^(?:with|to|that|which|containing|including|as)\b/.test(trimmed);
+  if (SUMMARY_CODE_OBJECT_HEAD_PATTERN.test(trimmed)) return false;
+  if (
+    /^to\s+(?:change|work|include|return|handle|use|support|accept|allow|prevent|avoid|update|add|remove|delete|set|send|receive|create|make|fix|resolve|respond|render|display|show|pass|take|run|apply|process|store|read|write|load|parse|validate|check)\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  if (
+    /^(?:that|which)\b/i.test(trimmed) &&
+    /\b(?:returns?|throws?|sends?|receives?|handles?|accepts?|allows?|includes?|adds?|sets?|reads?|writes?|renders?|displays?|responds?|status|json|body|payload|\d{3})\b/i.test(
+      trimmed
+    )
+  ) {
+    return false;
+  }
+  if (/^with\b/i.test(trimmed) && CODE_CONTEXT_PATTERN.test(trimmed)) return false;
+  return /^(?:of|for|about|on|in|from|to|covering|summari[sz]ing|describing|showing|explaining|containing|including|as|with|that|which|please|pls|now|briefly|here|again|too)\b/i.test(
+    trimmed
+  );
 }
 
 function isSummaryClause(clause: string): boolean {
   const trimmed = clause.trim();
   if (!trimmed) return false;
   if (/^(?:summari[sz]e|summari[sz]ing|recap|recapping)\b/.test(trimmed)) return true;
-  if (CONVERSATION_REVIEW_PATTERN.test(trimmed)) return true;
+  if (startsWithConversationReview(trimmed)) return true;
   if (
     /^(?:what(?:'s| is| was)\s+(?:the\s+)?(?:summary|recap|overview|tldr)\b|what\s+happened\b|what(?:'s| is)\s+going\s+on\b)/.test(
       trimmed
@@ -376,6 +526,14 @@ function isSummaryClause(clause: string): boolean {
     return true;
   }
 
+  const nounFirstMatch = trimmed.match(/^(?:summary|recap|tldr)\b(.*)$/);
+  if (nounFirstMatch) {
+    const rest = nounFirstMatch[1]?.trim() ?? '';
+    if (!rest || /^[,.;:!?]/.test(rest)) return true;
+    if (SUMMARY_CODE_OBJECT_HEAD_PATTERN.test(rest)) return false;
+    return isSummaryObjectTail(rest) || !/^(?:is|are|was|were|has|have)\b/.test(rest);
+  }
+
   const productionMatch = trimmed.match(SUMMARY_PRODUCTION_VERB_PATTERN);
   const modificationMatch = trimmed.match(SUMMARY_MODIFICATION_VERB_PATTERN);
   const verbMatch = productionMatch ?? modificationMatch;
@@ -389,23 +547,26 @@ function isSummaryClause(clause: string): boolean {
   const prefix = objectMatch[1]?.trim() ?? '';
   const noun = objectMatch[2] ?? '';
   const rest = objectMatch[3] ?? '';
-  if (!isSummaryObjectTail(rest)) return false;
 
   const prefixWords = prefix
     .split(/[\s,]+/)
     .map(word => word.trim())
     .filter(Boolean);
   const hasModifier = prefixWords.length > 0;
-  const suffixIsSummaryCue = SUMMARY_CONVERSATION_SUFFIX_PATTERN.test(rest);
+  const isStrongNoun = SUMMARY_STRONG_NOUN_SOURCE.split('|').includes(noun);
 
   if (noun === 'list') {
     return SUMMARY_LIST_SUFFIX_PATTERN.test(rest);
   }
-  if (SUMMARY_STRONG_NOUN_SOURCE.split('|').includes(noun)) return true;
+  if (isStrongNoun) {
+    const trimmedRest = rest.trim();
+    if (trimmedRest && SUMMARY_CODE_OBJECT_HEAD_PATTERN.test(trimmedRest)) return false;
+    return true;
+  }
   if (hasModifier && CODE_CONTEXT_PATTERN.test(prefix)) return false;
-  if (isProductionVerb && hasModifier) return true;
-  if (hasModifier) return true;
-  return suffixIsSummaryCue;
+  if (!isSummaryObjectTail(rest)) return false;
+  if (!isProductionVerb && hasModifier && CODE_CONTEXT_PATTERN.test(remainder)) return false;
+  return true;
 }
 
 function normalizeLeadingGerund(task: string): string[] {
@@ -423,21 +584,28 @@ function normalizeLeadingGerund(task: string): string[] {
 function hasSummaryTaskObject(task: string): boolean {
   const normalized = normalizeTriggerClause(task);
   if (!normalized) return false;
-  if (isSummaryClause(normalized)) return true;
-  if (normalizeLeadingGerund(normalized).some(candidate => isSummaryClause(candidate))) {
-    return true;
+  const unqualified = normalized.replace(
+    /^(?:(?:in|using|with)\s+)?(?:code|coding)[- ](?:mode|session|agent|task|run)\b(?:\s+(?:to|for)\b)?\s*/,
+    ''
+  );
+  for (const candidate of [normalized, unqualified]) {
+    if (candidate && isSummaryClause(candidate)) return true;
+    if (candidate && normalizeLeadingGerund(candidate).some(gerund => isSummaryClause(gerund))) {
+      return true;
+    }
   }
-  if (/\b(?:summari[sz]ing|recapping)\b/.test(normalized)) return true;
+  if (/\b(?:to\s+)?(?:summari[sz]e|summari[sz]ing|recap|recapping)\b/.test(unqualified))
+    return true;
   const strongObjectPattern = new RegExp(
     `\\b(?:${SUMMARY_STRONG_NOUN_SOURCE})\\b(?!\\s+(?:${SUMMARY_CODE_OBJECT_SUFFIX_SOURCE})\\b)`
   );
-  if (strongObjectPattern.test(normalized)) return true;
+  if (strongObjectPattern.test(unqualified)) return true;
   const listObjectPattern = new RegExp(
     `\\b(?:list)\\b\\s*of\\s+(?:the\\s+)?(?:changes|updates|modifications|diffs?|differences|commits|what\\s+changed)\\b`
   );
-  if (listObjectPattern.test(normalized)) return true;
+  if (listObjectPattern.test(unqualified)) return true;
   const weakObjectPattern = new RegExp(
-    `\\b(?:overview|description|explanation|answer|response)\\b(?:\\s+(?:of|for|about|on|in|from|to)\\s+(?:(?:the|this|that|these|those|our|your|all|recent|previous|earlier|current|whole|entire)\\s+)*(?:${CONVERSATION_NOUN_SOURCE}|changes?|updates?|modifications?|diffs?|differences?|commits?|pull\\s+requests?|pr|issues?|tickets?|what\\s+changed|what\\s+happened|work|codebase)\\b(?!\\s+(?:${CONVERSATION_CODE_NOUN_SUFFIX})\\b))`
+    `\\b(?:overview|description|explanation|answer|response)\\b(?:\\s+(?:of|for|about|on|in|from)\\s+(?:(?:the|this|that|these|those|our|your|all|recent|previous|earlier|current|whole|entire)\\s+)*(?:${CONVERSATION_NOUN_SOURCE}|changes?|updates?|modifications?|diffs?|differences?|commits?|pull\\s+requests?|pr|issues?|tickets?|what\\s+changed|what\\s+happened|work|codebase)\\b(?!\\s+(?:${SUMMARY_CODE_OBJECT_SUFFIX_SOURCE})\\b))`
   );
   return weakObjectPattern.test(normalized);
 }
@@ -484,16 +652,34 @@ function triggerHasSummaryRequest(normalizedText: string): boolean {
   return collectNormalizedTriggerUnits(normalizedText).some(unit => isSummaryClause(unit));
 }
 
+function hasMetaChangeProhibition(clause: string): boolean {
+  const match = clause.match(META_CHANGE_NEGATION_PATTERN);
+  if (!match) return false;
+  const remainder = clause.slice(match[0].length);
+  return !/\b(?:when|whenever|if|while|after|before)\b/.test(remainder);
+}
+
+function hasSessionLaunchProhibition(text: string): boolean {
+  return NEGATED_SESSION_LAUNCH_PATTERN.test(text);
+}
+
 function hasNegatedRequest(clause: string): boolean {
   return (
     LEADING_NEGATION_PATTERN.test(clause) ||
     NO_CHANGE_PATTERN.test(clause) ||
-    NEGATED_REQUEST_PATTERN.test(clause)
+    NEGATED_REQUEST_PATTERN.test(clause) ||
+    hasMetaChangeProhibition(clause)
   );
 }
 
 function isQuestionClause(clause: string): boolean {
-  return QUESTION_OR_GREETING_PATTERN.test(clause) || AUXILIARY_QUESTION_PATTERN.test(clause);
+  if (QUESTION_OR_GREETING_PATTERN.test(clause) || AUXILIARY_QUESTION_PATTERN.test(clause)) {
+    return true;
+  }
+  if (DO_QUESTION_PATTERN.test(clause)) return true;
+  if (/^do\s+/.test(clause)) return !IMPERATIVE_AFTER_DO_OR_HAVE_PATTERN.test(clause);
+  if (/^have\s+/.test(clause)) return !IMPERATIVE_AFTER_DO_OR_HAVE_PATTERN.test(clause);
+  return false;
 }
 
 function isExplicitCodeModeRequest(clause: string): boolean {
@@ -506,7 +692,7 @@ function isExplicitCodeModeRequest(clause: string): boolean {
   ) {
     return true;
   }
-  return /^(?:the\s+)?(?:[a-z0-9-]+\s+){0,3}(?:fix|implementation|change|update|refactor|task|work|session|job)\s+(?:in|using|with)\s+(?:code|coding)[- ](?:mode|session|agent|task|run)\b/.test(
+  return /^(?!(?:the|a|an|this|that|these|those)\b)(?:[a-z0-9-]+\s+){0,3}(?:fix|implementation|change|update|refactor|task|work|session|job)\s+(?:in|using|with)\s+(?:code|coding)[- ](?:mode|session|agent|task|run)\b\s*[.!?]*\s*$/.test(
     clause
   );
 }
@@ -567,16 +753,23 @@ function evaluateTriggerClause(clause: string, intent: TriggerIntent): void {
   }
 
   if (ASK_VERB_PATTERN.test(clause)) {
-    if (EXPLICIT_CODE_MODE_PATTERN.test(clause)) return;
+    if (
+      EXPLICIT_CODE_MODE_PATTERN.test(clause) &&
+      /^(?:explain|describe|review|analy[sz]e|check|read|summari[sz]e)\s+(?:how|what|whether|if|why)\b/.test(
+        clause
+      )
+    ) {
+      return;
+    }
     const referencesConversation =
       /^(?:review|analy[sz]e|audit|explain|describe|check|read|test)\b/.test(clause);
-    if (referencesConversation && CONVERSATION_REFERENCE_PATTERN.test(clause)) {
+    if (referencesConversation && hasConversationReference(clause)) {
       return;
     }
     if (/^(?:run|execute)\b/.test(clause) && !/\b(?:tests?|checks?|lint|suite)\b/.test(clause)) {
       return;
     }
-    if (READ_ONLY_CODE_PATTERN.test(clause) && CONVERSATION_REFERENCE_PATTERN.test(clause)) {
+    if (READ_ONLY_CODE_PATTERN.test(clause) && hasConversationReference(clause)) {
       return;
     }
     intent.allowAsk = true;
@@ -606,13 +799,7 @@ function isSummaryTriggerMessage(triggerText: string): boolean {
 function isNegatedTriggerMessage(triggerText: string): boolean {
   const normalized = stripTriggerDecorations(triggerText).toLowerCase();
   if (!normalized) return false;
-  const clauses = splitTriggerSentences(normalized)
-    .map(clause => normalizeTriggerClause(clause))
-    .filter(Boolean);
-  return (
-    clauses.some(clause => hasNegatedRequest(clause)) ||
-    NEGATED_SESSION_LAUNCH_PATTERN.test(normalized)
-  );
+  return hasSessionLaunchProhibition(normalized);
 }
 
 function isQuestionTriggerMessage(triggerText: string): boolean {
@@ -633,10 +820,46 @@ function triggerNamesRepository(triggerText: string, fullName: string): boolean 
   );
 }
 
+const REPOSITORY_BRIDGE_TRIM_CHARS = new Set([
+  ' ',
+  '\t',
+  '\n',
+  ',',
+  ';',
+  '`',
+  '"',
+  "'",
+  '(',
+  ')',
+  '[',
+  ']',
+  '<',
+  '>',
+  '|',
+  '-',
+  ':',
+]);
+
+function stripRepositoryBridgeChars(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end) {
+    const char = value[start];
+    if (!char || !REPOSITORY_BRIDGE_TRIM_CHARS.has(char)) break;
+    start++;
+  }
+  while (end > start) {
+    const char = value[end - 1];
+    if (!char || !REPOSITORY_BRIDGE_TRIM_CHARS.has(char)) break;
+    end--;
+  }
+  return value.slice(start, end);
+}
+
 function isRepositoryExclusionBridge(bridge: string): boolean {
   const parts = bridge.toLowerCase().split(/\s+/).filter(Boolean);
   for (const part of parts) {
-    const word = part.replace(/^[,(`"']+|[),(`"']+$/g, '');
+    const word = stripRepositoryBridgeChars(part);
     if (!word) continue;
     if (!REPOSITORY_EXCLUSION_BRIDGE_WORDS.has(word)) return false;
   }
@@ -644,13 +867,18 @@ function isRepositoryExclusionBridge(bridge: string): boolean {
 }
 
 function isRepositoryListSeparator(segment: string): boolean {
-  let rest = segment.toLowerCase().trim();
+  let rest = stripRepositoryBridgeChars(segment.toLowerCase());
   let previous = '';
   while (rest !== previous) {
     previous = rest;
-    rest = rest.replace(/^[\s,;`"'()[\]-]+/, '').replace(/[\s,;`"'()[\]-]+$/, '');
-    rest = rest.replace(/^(?:and|or|plus)\b/, '');
-    rest = rest.replace(/^&/, '');
+    const next = rest
+      .replace(/^(?:and|or|plus|nor)\b(?:\s+also\b)?/, '')
+      .replace(/^&/, '')
+      .replace(/^as\s+well\s+as\b/, '')
+      .replace(/^along\s+with\b/, '')
+      .replace(/^also\b/, '');
+    rest = stripRepositoryBridgeChars(next);
+    if (next === rest && rest === previous) break;
   }
   return rest.length === 0;
 }
@@ -661,7 +889,7 @@ function isRepositoryNoBridge(bridge: string): boolean {
     .split(/[\s,]+/)
     .filter(Boolean);
   return parts.every(part => {
-    const word = part.replace(/^[,(`"']+|[),(`"']+$/g, '');
+    const word = stripRepositoryBridgeChars(part);
     if (!word) return true;
     return (
       word === 'the' ||

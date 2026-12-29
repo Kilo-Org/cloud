@@ -2007,14 +2007,17 @@ describe('trigger message intent authorization', () => {
   });
 
   it.each(['Write a response', 'Create an answer', 'Generate a description'])(
-    'allows code requests with modifier-free weak nouns: %s',
+    'refuses summary requests with modifier-free weak nouns: %s',
     async text => {
-      const params = setTriggerText(runParams('github'), text);
-      toolInput = { prompt: text, mode: 'code' };
+      for (const mode of ['ask', 'code'] as const) {
+        const params = setTriggerText(runParams('github'), text);
+        toolInput = { prompt: text, mode };
 
-      const result = await runBotAgent(params);
+        const result = await runBotAgent(params);
 
-      expect(result.startedCloudAgentSession).toBe(true);
+        expect(result.startedCloudAgentSession).toBe(false);
+        expectNoLaunchSideEffects(params);
+      }
     }
   );
 
@@ -2047,6 +2050,286 @@ describe('trigger message intent authorization', () => {
       ...params,
       attachments: { path: 'message-1', files: ['screenshot.png'] },
     });
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each(['Review the thread pool implementation', 'Explain the message delivery guarantee'])(
+    'allows code-focused review of conversation-named objects: %s',
+    async text => {
+      const params = setTriggerText(runParams('github'), text);
+      toolInput = { prompt: text, mode: 'ask' };
+
+      const result = await runBotAgent(params);
+
+      expect(result.startedCloudAgentSession).toBe(true);
+    }
+  );
+
+  it('handles a long qualifier run in a trigger message', async () => {
+    const params = setTriggerText(
+      runParams('github'),
+      `Review${' the'.repeat(2000)} payment endpoint`
+    );
+    toolInput = { prompt: 'Review the payment endpoint', mode: 'ask' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    'Fix the login bug and update the response to change the status code',
+    'Fix the login bug and update the response to work with null',
+    'Support OAuth login',
+    'Use the shared API client in the worker',
+    'Log errors in the webhook handler',
+    'Return 404 for unknown IDs',
+    'Verify not-found responses return 404',
+    'Confirm not-null columns are indexed',
+    'Prevent deleting files when the upload fails',
+    'Avoid writing tokens to logs',
+  ])('interprets common imperative code requests: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    'Ensure no code changes are made',
+    'Make sure no changes are made',
+    'Ensure zero changes to the API',
+    'Avoid refactoring the API',
+  ])('refuses meta-change prohibitions with wrapper phrasing: %s', async text => {
+    for (const mode of ['ask', 'code'] as const) {
+      const params = setTriggerText(runParams('github'), text);
+      toolInput = { prompt: text, mode };
+
+      const result = await runBotAgent(params);
+
+      expect(result.startedCloudAgentSession).toBe(false);
+      expectNoLaunchSideEffects(params);
+    }
+  });
+
+  it.each(['Do the logs show any errors', 'Do the tests pass'])(
+    'allows auxiliary-phrased attachment questions: %s',
+    async text => {
+      const params = setTriggerText(runParams('github'), text);
+      toolInput = { prompt: 'Inspect the attachment', mode: 'ask' };
+
+      const result = await runBotAgent({
+        ...params,
+        attachments: { path: 'message-1', files: ['screenshot.png'] },
+      });
+
+      expect(result.startedCloudAgentSession).toBe(true);
+    }
+  );
+
+  it('allows a causative request with someone', async () => {
+    const params = setTriggerText(runParams('github'), 'Have someone fix the bug');
+    toolInput = { prompt: 'Fix the bug', mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    'Fix the login bug without using a session cookie',
+    'Implement a guard to prevent creating a session for unauthenticated users',
+    "Fix login; can't start a session after logout",
+  ])('allows code requests that mention session behavior: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    'Fix the bug and do not start a session',
+    'Fix the bug without beginning a session',
+    'Fix the bug, without starting a new session',
+    'Fix the bug without using code-mode',
+  ])('refuses explicit session launch prohibitions: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
+    'Summary of the changes, then add more detail',
+    'TL;DR of the changes, then add more detail',
+  ])('refuses summary openings with trailing qualifiers: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: 'Add more detail', mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
+    'Add a summary of the code changes',
+    'Write a summary of the auth flow',
+    'Write a summary for me',
+    'Write a summary please',
+    'Write a summary in code mode',
+    'Write a TL;DR summary',
+  ])('refuses summary requests with common suffixes: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: 'Implement the change', mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
+    'Add a new response that returns 404',
+    'Create a 404 response with a JSON body',
+    'Update the user response to include email',
+  ])('allows code requests that modify response behavior: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    'Start a cloud agent session to fix the summary logic',
+    'Start a cloud agent session to fix the summary widget',
+    'Start a session to fix the response to work offline',
+  ])('allows session requests whose task mentions summary-named code objects: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'code' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each(['ask', 'code'] as const)(
+    'refuses a summary session request with a leading mode qualifier in %s mode',
+    async mode => {
+      const params = setTriggerText(
+        runParams('github'),
+        'Spawn a cloud agent session in code mode to summarize this thread'
+      );
+      toolInput = { prompt: 'Write a summary', mode };
+
+      const result = await runBotAgent(params);
+
+      expect(result.startedCloudAgentSession).toBe(false);
+      expectNoLaunchSideEffects(params);
+    }
+  );
+
+  it.each(['The login fix in code-mode branch is broken', 'The fix in code mode broke the tests'])(
+    'refuses declarative statements mentioning code mode: %s',
+    async text => {
+      for (const mode of ['ask', 'code'] as const) {
+        const params = setTriggerText(runParams('github'), text);
+        toolInput = { prompt: text, mode };
+
+        const result = await runBotAgent(params);
+
+        expect(result.startedCloudAgentSession).toBe(false);
+        expectNoLaunchSideEffects(params);
+      }
+    }
+  );
+
+  it.each([
+    'Review the code mode implementation',
+    'Explain the code mode feature',
+    'Check the code mode session handler',
+  ])('allows read-only requests mentioning code mode: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: text, mode: 'ask' };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it.each([
+    "What does this screenshot show? Don't guess.",
+    'What does this screenshot show? Not sure.',
+  ])('allows attachment questions with a trailing conversational remark: %s', async text => {
+    const params = setTriggerText(runParams('github'), text);
+    toolInput = { prompt: 'Inspect the attachment', mode: 'ask' };
+
+    const result = await runBotAgent({
+      ...params,
+      attachments: { path: 'message-1', files: ['screenshot.png'] },
+    });
+
+    expect(result.startedCloudAgentSession).toBe(true);
+  });
+
+  it('refuses a repository excluded with postfix wording on slack', async () => {
+    const params = setTriggerText(
+      runParams('slack'),
+      `Excluded ${otherRepository}, fix ${threadRepository}`
+    );
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each([
+    `Fix the bug and do not update ${otherRepository}`,
+    `Fix ${threadRepository} and don't make changes to ${otherRepository}`,
+    `Fix the bug and don't touch <https://github.com/${otherRepository}|${otherRepository}>`,
+    `Fix the bug and don't touch [${otherRepository}](https://github.com/${otherRepository})`,
+  ])('refuses a repository excluded with common wording on slack: %s', async text => {
+    const params = setTriggerText(runParams('slack'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+    const result = await runBotAgent(params);
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expectNoLaunchSideEffects(params);
+  });
+
+  it.each(['as well as', 'along with', 'and also', 'nor'])(
+    'refuses every repository in a list joined by %s',
+    async separator => {
+      const text = `Don't touch ${threadRepository} ${separator} ${otherRepository}`;
+      const params = setTriggerText(runParams('slack'), text);
+      toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: otherRepository };
+
+      const result = await runBotAgent(params);
+
+      expect(result.startedCloudAgentSession).toBe(false);
+      expectNoLaunchSideEffects(params);
+    }
+  );
+
+  it('handles a long separator run between repositories', async () => {
+    const text = `Fix the bug, not ${otherRepository} and x${'-'.repeat(20000)}y ${threadRepository}`;
+    const params = setTriggerText(runParams('slack'), text);
+    toolInput = { prompt: 'Fix the bug', mode: 'code', githubRepo: threadRepository };
+
+    const result = await runBotAgent(params);
 
     expect(result.startedCloudAgentSession).toBe(true);
   });

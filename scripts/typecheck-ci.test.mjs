@@ -4170,6 +4170,9 @@ test('the extension verify filter covers the tRPC closure and ignores web UI edi
     'services/cloud-agent-next/src/shared/slash-commands.ts',
     'pnpm-lock.yaml',
     '.github/actions/trpc-declarations/action.yml',
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/ci/trpc-program-probe.mjs',
     '.github/workflows/extension-ci.yml',
   ]) {
     assert.equal(matches('extension', path), true, `extension closure input: ${path}`);

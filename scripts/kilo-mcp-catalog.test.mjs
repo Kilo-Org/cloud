@@ -135,6 +135,11 @@ const mergeChangeGate = "needs.catalog-prepare.outputs.catalog == 'true'";
 // tooling change always also runs the catalog dump.
 const prChangeGate = "steps.catalog_changes.outputs.catalog == 'true'";
 const prToolingGate = "steps.catalog_changes.outputs.tooling == 'true'";
+// Tooling paths must stay an exact subset of the catalog regex: broad
+// `kilo-mcp-catalog.*` wildcards would match sibling files the catalog
+// pattern does not.
+const prToolingPattern =
+  '^apps/web/src/scripts/mcp-catalog/|^\\.github/workflows/kilo-mcp-catalog\\.yml$|^\\.github/workflows/kilo-mcp-catalog-publish\\.yml$|^scripts/kilo-mcp-catalog\\.test\\.mjs$|^scripts/kilo-mcp-catalog-runtime\\.test\\.mjs$|^scripts/catalog-pr-publish(_test)?\\.py$';
 // Same-repo PRs always take the normal warm lane (21 GiB, full host pnpm
 // seed); the fast lane must never run the web-tRPC dump. Forks fall back to
 // the large Blacksmith runner.
@@ -724,17 +729,11 @@ function validate(workflow) {
     detectionPattern(gate, detectJobName),
     `${prJobName}: the PR and push detection share the exact narrowed catalog pattern`
   );
-  for (const fragment of [
-    'kilo-mcp-catalog.*',
-    'scripts/kilo-mcp-catalog.*',
-    'scripts/catalog-pr-publish.*',
-    'apps/web/src/scripts/mcp-catalog/',
-  ]) {
-    assert.ok(
-      prPatterns[1].includes(fragment),
-      `${prJobName}: the tooling pattern must recognise ${fragment}`
-    );
-  }
+  assert.equal(
+    prPatterns[1],
+    prToolingPattern,
+    `${prJobName}: the tooling pattern must list the exact catalog-tooling files, never broader wildcards`
+  );
   for (const step of pr.steps.slice(release + 1)) {
     const condition = step.if ?? '';
     assert.ok(
@@ -1315,6 +1314,51 @@ test('change detection covers every workspace a catalog source reads', () => {
   );
 });
 
+test('catalog tooling pattern is a strict subset of the catalog pattern', () => {
+  const workflow = readWorkflow();
+  const detectStep = findStep(
+    workflow.jobs[detectJobName],
+    step => step.id === 'catalog_changes',
+    'detect'
+  );
+  const prStep = findStep(
+    workflow.jobs[prJobName],
+    step => step.id === 'catalog_changes',
+    'PR detect'
+  );
+  const catalogText = detectionPattern(detectStep, detectJobName);
+  const [prCatalogText, toolingText] = detectionPatterns(prStep, prJobName);
+  assert.equal(prCatalogText, catalogText, 'PR and push catalog patterns stay identical');
+  assert.equal(toolingText, prToolingPattern);
+  const catalog = new RegExp(catalogText);
+  const tooling = new RegExp(toolingText);
+  for (const path of [
+    'apps/web/src/scripts/mcp-catalog/dump.ts',
+    'apps/web/src/scripts/mcp-catalog/skill.ts',
+    'apps/web/src/scripts/mcp-catalog/nested/file.ts',
+    '.github/workflows/kilo-mcp-catalog.yml',
+    '.github/workflows/kilo-mcp-catalog-publish.yml',
+    'scripts/kilo-mcp-catalog.test.mjs',
+    'scripts/kilo-mcp-catalog-runtime.test.mjs',
+    'scripts/catalog-pr-publish.py',
+    'scripts/catalog-pr-publish_test.py',
+  ]) {
+    assert.equal(tooling.test(path), true, `tooling input: ${path}`);
+    assert.equal(catalog.test(path), true, `tooling input also matches catalog: ${path}`);
+  }
+  for (const path of [
+    '.github/workflows/kilo-mcp-catalog-extra.yml',
+    '.github/workflows/kilo-mcp-catalog-publish-extra.yml',
+    'scripts/kilo-mcp-catalog-helper.mjs',
+    'scripts/kilo-mcp-catalog-live.mjs',
+    'scripts/catalog-pr-publish-extra.py',
+    'apps/web/src/scripts/mcp-catalog-extra/file.ts',
+    'services/kilo-mcp/catalog.json',
+  ]) {
+    assert.equal(tooling.test(path), false, `not a tooling input: ${path}`);
+  }
+});
+
 test('narrowed detection covers every apps/web file the catalog source closure reads', () => {
   const workflow = readWorkflow();
   const patterns = [
@@ -1717,6 +1761,16 @@ for (const [name, defect] of [
     workflow => {
       const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
       step.run = step.run.replace('^services/kilo-mcp/', '^services/other/');
+    },
+  ],
+  [
+    'the tooling pattern uses broader wildcards than catalog',
+    workflow => {
+      const step = workflow.jobs[prJobName].steps.find(item => item.id === 'catalog_changes');
+      step.run = step.run.replace(
+        '^scripts/kilo-mcp-catalog\\.test\\.mjs$',
+        '^scripts/kilo-mcp-catalog.*\\.mjs$'
+      );
     },
   ],
   [

@@ -415,7 +415,7 @@ jobs:
           else
             echo "catalog=true" >> "$GITHUB_OUTPUT"
           fi
-          if matches=$(printf '%s\n' "$changed" | { grep -E '^\.github/workflows/kilo-mcp-catalog.*\.yml$|^scripts/kilo-mcp-catalog.*\.mjs$|^scripts/catalog-pr-publish.*\.py$|^apps/web/src/scripts/mcp-catalog/' || [ $? -eq 1 ]; }); then
+          if matches=$(printf '%s\n' "$changed" | { grep -E '^apps/web/src/scripts/mcp-catalog/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
             if [ -n "$matches" ]; then echo "tooling=true" >> "$GITHUB_OUTPUT"; else echo "tooling=false" >> "$GITHUB_OUTPUT"; fi
           else
             echo "tooling=true" >> "$GITHUB_OUTPUT"

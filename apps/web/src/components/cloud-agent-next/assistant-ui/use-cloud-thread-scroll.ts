@@ -17,6 +17,7 @@ import {
   planResumeAttempt,
   resumeAnchorForTranscript,
   sendTakesOverResume,
+  type ResumeAnchor,
 } from '../resume-anchor';
 import { useTranscriptAutoScroll } from '../transcript-auto-scroll';
 const MAX_RESUME_OLDER_PAGES = 8;
@@ -37,14 +38,6 @@ type ResumeState = {
   done: boolean;
 };
 
-/** The rendered element carrying `messageId`, when it is in the DOM. */
-function findMessageElement(container: HTMLElement, messageId: string): HTMLElement | null {
-  for (const element of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
-    if (element.dataset.messageId === messageId) return element;
-  }
-  return null;
-}
-
 /**
  * The scroll target for a resolved anchor: the first of the anchor's candidate
  * ids that is in the DOM. A group can render no element at all — an
@@ -52,16 +45,73 @@ function findMessageElement(container: HTMLElement, messageId: string): HTMLElem
  * design, so the anchor falls to the nearest rendered group after it instead of
  * looking like an unloaded message. Every probed group is already in the loaded
  * window, so a hit never needs an older page.
+ *
+ * Scan `[data-message-id]` once and resolve every candidate against the map,
+ * keeping the first element per id in document order.
  */
-function findAnchorElement(
+export function findAnchorElement(
   container: HTMLElement,
   selectorIds: readonly string[]
 ): HTMLElement | null {
+  const byMessageId = new Map<string, HTMLElement>();
+  for (const element of container.querySelectorAll<HTMLElement>('[data-message-id]')) {
+    const messageId = element.dataset.messageId;
+    if (messageId && !byMessageId.has(messageId)) {
+      byMessageId.set(messageId, element);
+    }
+  }
   for (const selectorId of selectorIds) {
-    const element = findMessageElement(container, selectorId);
+    const element = byMessageId.get(selectorId);
     if (element) return element;
   }
   return null;
+}
+
+export type ResumeAnchorCache = {
+  readonly staticMessages: readonly StoredMessage[];
+  readonly dynamicMessages: readonly StoredMessage[];
+  readonly preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>;
+  readonly commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>;
+  readonly anchorMessageId: string | null;
+  readonly anchor: ResumeAnchor | null;
+};
+
+/**
+ * Single-entry memo for the resume-anchor resolution: reuse the cached anchor
+ * only while every input that shapes transcript grouping is referentially
+ * unchanged, and recompute otherwise.
+ */
+export function cachedResumeAnchorForTranscript(
+  cached: ResumeAnchorCache | null,
+  staticMessages: readonly StoredMessage[],
+  dynamicMessages: readonly StoredMessage[],
+  preparationByMessageId: ReadonlyMap<string, readonly PreparationAttempt[]>,
+  commitsAfterMessage: ReadonlyMap<string, readonly SessionCommit[]>,
+  anchorMessageId: string | null
+): ResumeAnchorCache {
+  if (
+    cached &&
+    cached.anchorMessageId === anchorMessageId &&
+    cached.staticMessages === staticMessages &&
+    cached.dynamicMessages === dynamicMessages &&
+    cached.preparationByMessageId === preparationByMessageId &&
+    cached.commitsAfterMessage === commitsAfterMessage
+  ) {
+    return cached;
+  }
+  return {
+    staticMessages,
+    dynamicMessages,
+    preparationByMessageId,
+    commitsAfterMessage,
+    anchorMessageId,
+    anchor: resumeAnchorForTranscript(
+      [...staticMessages, ...dynamicMessages],
+      preparationByMessageId,
+      commitsAfterMessage,
+      anchorMessageId
+    ),
+  };
 }
 
 type CloudThreadScrollInput = {
@@ -109,6 +159,7 @@ export function useCloudThreadScroll({
   const olderArrivalNewestKeyRef = useRef<string | null>(null);
   const [olderArrivalAnnouncement, setOlderArrivalAnnouncement] = useState('');
   const resumeStateRef = useRef<ResumeState | null>(null);
+  const resumeAnchorCacheRef = useRef<ResumeAnchorCache | null>(null);
 
   const setTranscriptFollow = useCallback(
     (follow: boolean) => setChatUI({ shouldAutoScroll: follow }),
@@ -198,6 +249,7 @@ export function useCloudThreadScroll({
     olderArrivalInitializedRef.current = false;
     olderArrivalCountRef.current = 0;
     olderArrivalNewestKeyRef.current = null;
+    resumeAnchorCacheRef.current = null;
     setOlderArrivalAnnouncement('');
     setShowScrollButton(false);
   }, [
@@ -320,13 +372,18 @@ export function useCloudThreadScroll({
 
     // Group exactly as the transcript renders (same preparation rows and commit
     // anchors), or the anchor resolves against boundaries the renderer does not
-    // have and lands on an earlier rendered group.
-    const anchor = resumeAnchorForTranscript(
-      [...staticMessages, ...dynamicMessages],
+    // have and lands on an earlier rendered group. Reuse the previous anchor
+    // while those grouping inputs are unchanged.
+    const anchorCache = cachedResumeAnchorForTranscript(
+      resumeAnchorCacheRef.current,
+      staticMessages,
+      dynamicMessages,
       preparationByMessageId,
       commitsAfterMessage,
       anchorMessageIdFromParams
     );
+    resumeAnchorCacheRef.current = anchorCache;
+    const anchor = anchorCache.anchor;
     const container = scrollContainerRef.current;
     const element = anchor && container ? findAnchorElement(container, anchor.selectorIds) : null;
     if (!element && !transcriptReady) return;

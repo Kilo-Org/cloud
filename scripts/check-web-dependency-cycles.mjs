@@ -50,24 +50,102 @@ function stripJsonComments(text) {
     }
     output += char;
   }
-  return output.replace(/,(\s*[}\]])/g, '$1');
+  return stripTrailingCommas(output);
+}
+
+function stripTrailingCommas(text) {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (inString) {
+      output += char;
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+    if (char === ',') {
+      let next = i + 1;
+      while (next < text.length && /\s/.test(text[next])) next++;
+      if (text[next] === '}' || text[next] === ']') continue;
+    }
+    output += char;
+  }
+  return output;
+}
+
+function readTsconfig(configPath) {
+  return JSON.parse(stripJsonComments(readFileSync(configPath, 'utf8')));
+}
+
+function resolveExtendsPath(configPath, specifier) {
+  if (typeof specifier !== 'string' || !specifier) return null;
+  if (!specifier.startsWith('.') && !specifier.startsWith('/')) return null;
+  const base = resolve(dirname(configPath), specifier);
+  for (const candidate of [base, `${base}.json`, join(base, 'tsconfig.json')]) {
+    try {
+      if (statSync(candidate).isFile()) return candidate;
+    } catch {
+      // Try the next candidate name.
+    }
+  }
+  throw new Error(`cannot resolve tsconfig extends ${specifier} from ${configPath}`);
+}
+
+function loadTsconfigPaths(configPath, stack = new Set(), cache = new Map()) {
+  if (cache.has(configPath)) return cache.get(configPath);
+  if (stack.has(configPath)) throw new Error(`circular tsconfig extends at ${configPath}`);
+  stack.add(configPath);
+  const config = readTsconfig(configPath);
+  const pathsByPattern = new Map();
+  let inheritedBaseUrl;
+  const extendsList = Array.isArray(config.extends)
+    ? config.extends
+    : config.extends
+      ? [config.extends]
+      : [];
+  for (const extended of extendsList) {
+    const extendedPath = resolveExtendsPath(configPath, extended);
+    if (!extendedPath) continue;
+    const loaded = loadTsconfigPaths(extendedPath, stack, cache);
+    for (const [pattern, entry] of loaded.pathsByPattern) pathsByPattern.set(pattern, entry);
+    inheritedBaseUrl = loaded.baseUrl ?? inheritedBaseUrl;
+  }
+  const compilerOptions = config.compilerOptions ?? {};
+  const ownBaseUrl =
+    typeof compilerOptions.baseUrl === 'string'
+      ? resolve(dirname(configPath), compilerOptions.baseUrl)
+      : undefined;
+  const baseUrl = ownBaseUrl ?? inheritedBaseUrl;
+  const pathsBaseDir = ownBaseUrl ?? inheritedBaseUrl ?? dirname(configPath);
+  for (const [pattern, targets] of Object.entries(compilerOptions.paths ?? {})) {
+    if (!Array.isArray(targets)) continue;
+    pathsByPattern.set(pattern, {
+      baseDir: pathsBaseDir,
+      targets: targets.filter(target => typeof target === 'string'),
+    });
+  }
+  const loaded = { pathsByPattern, baseUrl };
+  stack.delete(configPath);
+  cache.set(configPath, loaded);
+  return loaded;
 }
 
 function loadTsconfigAliases(tsconfigPath) {
-  const config = JSON.parse(stripJsonComments(readFileSync(tsconfigPath, 'utf8')));
-  const compilerOptions = config.compilerOptions ?? {};
-  const baseDir = compilerOptions.baseUrl
-    ? resolve(dirname(tsconfigPath), compilerOptions.baseUrl)
-    : dirname(tsconfigPath);
+  const { pathsByPattern } = loadTsconfigPaths(tsconfigPath);
   const aliases = [];
-  for (const [pattern, targets] of Object.entries(compilerOptions.paths ?? {})) {
-    if (!Array.isArray(targets)) continue;
+  for (const [pattern, { baseDir, targets }] of pathsByPattern) {
     const wildcard = pattern.indexOf('*');
     const prefix = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
     const suffix = wildcard === -1 ? '' : pattern.slice(wildcard + 1);
-    for (const target of targets) {
-      if (typeof target === 'string') aliases.push({ pattern, prefix, suffix, target, baseDir });
-    }
+    for (const target of targets) aliases.push({ pattern, prefix, suffix, target, baseDir });
   }
   // TypeScript prefers the pattern with the longest literal prefix.
   return aliases.sort(
@@ -301,6 +379,7 @@ function createParserPool(size, aliases) {
         workerData: { role: WORKER_ROLE, aliases },
       })
   );
+  let closing = false;
   const parse = files =>
     new Promise((resolveBatch, rejectBatch) => {
       if (files.length === 0) {
@@ -310,9 +389,20 @@ function createParserPool(size, aliases) {
       const results = new Map();
       let next = 0;
       let completed = 0;
+      let settled = false;
+      const resolveOnce = value => {
+        if (settled) return;
+        settled = true;
+        resolveBatch(value);
+      };
+      const rejectOnce = error => {
+        if (settled) return;
+        settled = true;
+        rejectBatch(error);
+      };
       const fail = error => {
         for (const worker of workers) worker.removeAllListeners();
-        rejectBatch(error);
+        rejectOnce(error);
       };
       const dispatch = worker => {
         if (next >= files.length) return;
@@ -323,17 +413,18 @@ function createParserPool(size, aliases) {
         worker.on('message', result => {
           results.set(result.file, result);
           completed += 1;
-          if (completed === files.length) resolveBatch(results);
+          if (completed === files.length) resolveOnce(results);
           else dispatch(worker);
         });
         worker.on('error', fail);
         worker.on('exit', code => {
-          if (code !== 0) fail(new Error(`parser worker exited with code ${code}`));
+          if (!closing && !settled) fail(new Error(`parser worker exited with code ${code}`));
         });
         dispatch(worker);
       }
     });
   const close = async () => {
+    closing = true;
     for (const worker of workers) worker.removeAllListeners();
     await Promise.all(workers.map(worker => worker.terminate()));
   };

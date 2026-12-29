@@ -8,12 +8,13 @@ import { fileURLToPath } from 'node:url';
 
 import { findDependencyCycles } from './check-web-dependency-cycles.mjs';
 
-function fixture(files, { paths = { '@/*': ['./src/*'] } } = {}) {
+function fixture(files, { paths = { '@/*': ['./src/*'] }, tsconfig = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-'));
   mkdirSync(join(root, 'src'), { recursive: true });
   writeFileSync(
     join(root, 'tsconfig.json'),
-    `{\n  // Generated fixture with a JSONC comment.\n  "compilerOptions": { "paths": ${JSON.stringify(paths)} }\n}\n`
+    tsconfig ??
+      `{\n  // Generated fixture with a JSONC comment.\n  "compilerOptions": { "paths": ${JSON.stringify(paths)} }\n}\n`
   );
   for (const [name, source] of Object.entries(files)) {
     const path = join(root, 'src', name);
@@ -109,6 +110,101 @@ test('fails closed when the source directory is missing', async () => {
     assert.equal(run.status, 1);
     assert.match(run.stderr, /check-web-dependency-cycles:.*ENOENT/);
     assert.doesNotMatch(run.stdout, /0 cycles/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('keeps JSONC string literals containing ,} and ,] intact', async () => {
+  const { root, cleanup } = fixture(
+    {
+      'a.ts': "import { b } from '@/b';\nexport const a = b;\n",
+      'b.ts': "import { a } from '@/a';\nexport const b = a;\n",
+    },
+    {
+      tsconfig: `{
+  // JSONC comment mentioning ,}
+  "compilerOptions": {
+    "note": "literal ,} and ,] stay intact",
+    "paths": {
+      "@/*": ["./src/*",],
+    },
+  },
+}
+`,
+    }
+  );
+  try {
+    const result = await findDependencyCycles({ webDir: root });
+    assert.equal(result.parseErrors.length, 0);
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['src/a.ts', 'src/b.ts']);
+  } finally {
+    cleanup();
+  }
+});
+
+test('inherits path aliases through a relative tsconfig extends chain', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-extends-'));
+  try {
+    mkdirSync(join(root, 'web/src'), { recursive: true });
+    mkdirSync(join(root, 'shared'), { recursive: true });
+    writeFileSync(
+      join(root, 'tsconfig.base.json'),
+      JSON.stringify({
+        compilerOptions: { paths: { '@base/*': ['./shared/*'], '@/*': ['./shared/*'] } },
+      })
+    );
+    writeFileSync(
+      join(root, 'web/tsconfig.json'),
+      JSON.stringify({
+        extends: '../tsconfig.base.json',
+        compilerOptions: { paths: { '@/*': ['./src/*'] } },
+      })
+    );
+    writeFileSync(
+      join(root, 'web/src/a.ts'),
+      "import { v } from '@base/value';\nexport const a = v;\n"
+    );
+    writeFileSync(join(root, 'shared/value.ts'), "import { a } from '@/a';\nexport const v = a;\n");
+    const result = await findDependencyCycles({ webDir: join(root, 'web') });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['../shared/value.ts', 'src/a.ts']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('array extends merge in order with later and child paths overriding', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'web-dependency-cycles-extends-array-'));
+  try {
+    mkdirSync(join(root, 'web/src'), { recursive: true });
+    mkdirSync(join(root, 'one'), { recursive: true });
+    mkdirSync(join(root, 'two'), { recursive: true });
+    writeFileSync(
+      join(root, 'base1.json'),
+      JSON.stringify({ compilerOptions: { paths: { '@shared/*': ['./one/*'] } } })
+    );
+    writeFileSync(
+      join(root, 'base2.json'),
+      JSON.stringify({ compilerOptions: { paths: { '@shared/*': ['./two/*'] } } })
+    );
+    writeFileSync(
+      join(root, 'web/tsconfig.json'),
+      JSON.stringify({
+        extends: ['../base1.json', '../base2.json'],
+        compilerOptions: { paths: { '@/*': ['./src/*'] } },
+      })
+    );
+    writeFileSync(
+      join(root, 'web/src/a.ts'),
+      "import { v } from '@shared/value';\nexport const a = v;\n"
+    );
+    writeFileSync(join(root, 'one/value.ts'), 'export const v = 1;\n');
+    writeFileSync(join(root, 'two/value.ts'), "import { a } from '@/a';\nexport const v = a;\n");
+    const result = await findDependencyCycles({ webDir: join(root, 'web') });
+    assert.equal(result.cycles.length, 1);
+    assert.deepEqual([...result.cycles[0]].sort(), ['../two/value.ts', 'src/a.ts']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

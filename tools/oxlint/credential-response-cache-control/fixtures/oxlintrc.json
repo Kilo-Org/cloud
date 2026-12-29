@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "credential-response-cache-control", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "credential-response-cache-control/require-no-store-header": "error" }
+}

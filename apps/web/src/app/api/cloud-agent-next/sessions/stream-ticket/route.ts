@@ -191,7 +191,8 @@ async function postStreamTicketHandler(request: Request) {
                   utsGrantExpiresAt: auth.utsGrant.expiresAt,
                   utsGrantKid: auth.utsGrant.kid,
                 }),
-          })
+          }),
+          { headers: { 'Cache-Control': 'no-store' } }
         );
       }
       return NextResponse.json(

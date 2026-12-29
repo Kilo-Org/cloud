@@ -924,7 +924,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               workloadLedger.releaseWorkloadLease(
@@ -934,6 +935,7 @@ async function handleRequestWithTrace(
                   service: workloadService,
                   notAfterMs: workloadAuth.expiresAtMs,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...workloadClock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
               )
@@ -1082,7 +1084,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               ledger.releaseConcurrencyLease(
@@ -1093,6 +1096,7 @@ async function handleRequestWithTrace(
                   tokenId: authToken.tokenId,
                   permissionGeneration: authToken.permissionGeneration,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, ledger, 'releaseConcurrencyLease')
               )

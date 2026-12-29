@@ -3,7 +3,7 @@ import { AlarmClock } from 'lucide-react';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
 import { normalizeTerminalOutput } from './normalize-terminal-output';
-import { scheduledTaskTitle } from './scheduled-task-title';
+import { isWakeupListInput, scheduledTaskTitle } from './scheduled-task-title';
 import type { ToolPart } from './types';
 
 const MAX_LIST_ROWS = 20;
@@ -443,9 +443,9 @@ function parseOutput(tool: string, input: Record<string, unknown>, output: strin
     case 'cron_delete':
       return deleteConfirmation(output) ?? { leftover: output.trim() };
     case 'cancel_wakeup':
-      return text(input.action) === 'cancel'
-        ? (cancelConfirmation(output) ?? { leftover: output.trim() })
-        : listRows(output, 'wakeup');
+      return isWakeupListInput(input)
+        ? listRows(output, 'wakeup')
+        : (cancelConfirmation(output) ?? { leftover: output.trim() });
     case 'cron_list':
       return listRows(output, 'cron');
     default:

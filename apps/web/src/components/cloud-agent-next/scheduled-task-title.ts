@@ -4,13 +4,17 @@ function text(value: unknown): string | undefined {
   return undefined;
 }
 
+export function isWakeupListInput(input: Record<string, unknown>): boolean {
+  return text(input.action) === 'list';
+}
+
 export function scheduledTaskTitle(
   tool: string,
   input: Record<string, unknown>
 ): string | undefined {
   switch (tool) {
     case 'cancel_wakeup':
-      return text(input.action) === 'cancel' ? 'Cancel wakeup' : 'List wakeups';
+      return isWakeupListInput(input) ? 'List wakeups' : 'Cancel wakeup';
     case 'schedule_wakeup':
       return 'Schedule wakeup';
     case 'cron_create':

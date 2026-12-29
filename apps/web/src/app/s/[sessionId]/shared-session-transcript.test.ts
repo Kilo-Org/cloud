@@ -281,6 +281,114 @@ describe('SharedSessionTranscript', () => {
     expect(mockDetailsRenders).not.toHaveBeenCalled();
   });
 
+  it('renders compaction details in part order with server-safe fallback content', () => {
+    const message = makeAssistantMessage();
+    message.parts = [
+      {
+        id: 'compaction_part',
+        sessionID: 'ses_1',
+        messageID: 'assistant_1',
+        type: 'compaction',
+        auto: true,
+      },
+      {
+        id: 'tool_part',
+        sessionID: 'ses_1',
+        messageID: 'assistant_1',
+        type: 'tool',
+        callID: 'call_1',
+        tool: 'cancel_wakeup',
+        state: {
+          status: 'completed',
+          input: { id: 'wku_1' },
+          output: 'Cancelled wakeup wku_1 (due 2026-09-30T22:05:43.781Z).',
+          title: 'cancel_wakeup',
+          metadata: {},
+          time: { start: 1, end: 2 },
+        },
+      },
+      {
+        id: 'middle_text',
+        sessionID: 'ses_1',
+        messageID: 'assistant_1',
+        type: 'text',
+        text: 'Middle text.',
+      },
+      {
+        id: 'reasoning_part',
+        sessionID: 'ses_1',
+        messageID: 'assistant_1',
+        type: 'reasoning',
+        text: 'Reasoning after text.',
+        time: { start: 3, end: 4 },
+      },
+      {
+        id: 'final_text',
+        sessionID: 'ses_1',
+        messageID: 'assistant_1',
+        type: 'text',
+        text: 'Final text.',
+      },
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(SharedSessionTranscript, { messages: [message] })
+    );
+
+    expect(html).not.toContain('Loading details');
+    expect(html).toContain('Cancel wakeup');
+    expect(html).not.toContain('List wakeups');
+    expect(html).toContain('Reasoning after text.');
+    const toolIndex = html.indexOf('Cancel wakeup');
+    const middleIndex = html.indexOf('Middle text.');
+    const reasoningIndex = html.indexOf('Reasoning after text.');
+    const finalIndex = html.indexOf('Final text.');
+    expect(toolIndex).toBeGreaterThan(-1);
+    expect(middleIndex).toBeGreaterThan(toolIndex);
+    expect(reasoningIndex).toBeGreaterThan(middleIndex);
+    expect(finalIndex).toBeGreaterThan(reasoningIndex);
+    expect(mockDetailsModuleLoads).not.toHaveBeenCalled();
+  });
+
+  it('isolates a failing user message from the rest of the transcript', async () => {
+    const dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: (callback: FrameRequestCallback) => {
+          callback(0);
+          return 0;
+        },
+        cancelAnimationFrame: () => undefined,
+      },
+    });
+    const root = createRoot(dom.container);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const failingUser = makeUserMessage();
+      failingUser.parts = [
+        {
+          id: 'failing_text',
+          sessionID: 'ses_1',
+          messageID: 'user_1',
+          type: 'text',
+          text: 'throw review',
+        },
+      ];
+      await act(async () => {
+        root.render(
+          React.createElement(SharedSessionTranscript, {
+            messages: [failingUser, makeAssistantMessage()],
+          })
+        );
+      });
+
+      expect(dom.container.textContent).toContain('Failed to render message');
+      expect(dom.container.textContent).toContain('The file looks fine.');
+    } finally {
+      consoleError.mockRestore();
+      await act(async () => root.unmount());
+      dom.cleanup();
+    }
+  });
+
   it('loads agent-work details only when a group opens', async () => {
     const dom = installLinkedom({
       globals: {
@@ -392,7 +500,14 @@ describe('SharedSessionTranscript', () => {
 });
 
 jest.mock('@/components/cloud-agent-next/worktree-review', () => ({
-  parseWorktreeReviewMessage: () => null,
+  parseWorktreeReviewMessage: (text: string) =>
+    text === 'throw review' ? { marker: 'throw' } : null,
+}));
+jest.mock('@/components/cloud-agent-next/WorktreeReviewMessageCard', () => ({
+  WorktreeReviewMessageCard: ({ review }: { review: { marker?: string } }) => {
+    if (review.marker === 'throw') throw new Error('Card render failed');
+    return null;
+  },
 }));
 jest.mock('react-markdown', () => ({
   __esModule: true,

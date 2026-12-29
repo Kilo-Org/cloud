@@ -37,7 +37,6 @@ import {
   isCompactionPart,
   isFilePart,
   isTextPart,
-  isToolPart,
   type Part,
   type StoredMessage,
 } from '@/components/cloud-agent-next/types';
@@ -76,22 +75,61 @@ function inputRecord(part: Extract<Part, { type: 'tool' }>): Record<string, unkn
   return input && typeof input === 'object' ? (input as Record<string, unknown>) : {};
 }
 
+function StaticTranscriptDetailFallback({ part }: { part: Part }) {
+  switch (part.type) {
+    case 'reasoning': {
+      const text = part.text.trim();
+      return text ? (
+        <div className="text-muted-foreground text-xs whitespace-pre-wrap">
+          <span hidden data-scroll-anchor={part.id} />
+          {text}
+        </div>
+      ) : null;
+    }
+    case 'subtask':
+      return (
+        <div className="bg-muted/30 border-muted rounded-md border px-3 py-2 text-xs">
+          <span hidden data-scroll-anchor={part.id} />
+          <p className="font-medium">Subtask{part.agent ? `: ${part.agent}` : ''}</p>
+          {part.description && <p className="text-muted-foreground mt-1">{part.description}</p>}
+          {part.prompt && (
+            <p className="text-muted-foreground mt-1">
+              Prompt: {part.prompt.length > 100 ? `${part.prompt.slice(0, 100)}...` : part.prompt}
+            </p>
+          )}
+        </div>
+      );
+    case 'tool': {
+      const title = scheduledTaskTitle(part.tool, inputRecord(part)) ?? part.tool;
+      return (
+        <div className="text-muted-foreground text-xs">
+          <span hidden data-scroll-anchor={part.id} />
+          {title}
+        </div>
+      );
+    }
+    case 'text':
+    case 'file':
+      return <SharedChatPart part={part} />;
+    case 'step-start':
+    case 'step-finish':
+    case 'patch':
+      return null;
+    default:
+      return (
+        <div className="text-muted-foreground text-xs">
+          Unknown part type: {(part as { type: string }).type}
+        </div>
+      );
+  }
+}
+
 function TranscriptDetailsFallback({ parts }: { parts: Part[] }) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="text-muted-foreground flex items-center gap-2 px-2 py-1 text-xs"
-    >
-      <span>Loading details…</span>
-      {parts.filter(isToolPart).map(part => {
-        const title = scheduledTaskTitle(part.tool, inputRecord(part));
-        return title ? (
-          <span key={part.id} hidden>
-            {title}
-          </span>
-        ) : null;
-      })}
+    <div className="space-y-1 px-2 py-1">
+      {parts.map(part => (
+        <StaticTranscriptDetailFallback key={part.id} part={part} />
+      ))}
     </div>
   );
 }
@@ -139,19 +177,29 @@ function SharedChatPart({ part }: { part: Part }) {
 }
 
 function CompactionParts({ parts }: { parts: Part[] }) {
-  const inlineParts: Part[] = [];
-  const detailParts: Part[] = [];
+  const runs: Array<{ kind: 'inline' | 'detail'; parts: Part[] }> = [];
   for (const part of parts) {
-    if (isTextPart(part) || isFilePart(part)) inlineParts.push(part);
-    else detailParts.push(part);
+    const kind = isTextPart(part) || isFilePart(part) ? 'inline' : 'detail';
+    const previous = runs.at(-1);
+    if (previous?.kind === kind) previous.parts.push(part);
+    else runs.push({ kind, parts: [part] });
   }
   return (
     <>
-      {inlineParts.map(part => (
-        <SharedChatPart key={part.id} part={part} />
-      ))}
-      {detailParts.length > 0 && (
-        <LazyTranscriptDetailsRegion parts={detailParts} deferUntilClient />
+      {runs.map((run, index) =>
+        run.kind === 'inline' ? (
+          <React.Fragment key={run.parts[0]?.id ?? `inline-${index}`}>
+            {run.parts.map(part => (
+              <SharedChatPart key={part.id} part={part} />
+            ))}
+          </React.Fragment>
+        ) : (
+          <LazyTranscriptDetailsRegion
+            key={run.parts[0]?.id ?? `detail-${index}`}
+            parts={run.parts}
+            deferUntilClient
+          />
+        )
       )}
     </>
   );
@@ -344,7 +392,9 @@ export const SharedSessionTranscript = React.memo(function SharedSessionTranscri
   return (
     <div>
       {groups.map((group, index) => (
-        <SharedMessage key={group[0]?.info.id ?? `group-${index}`} sources={group} />
+        <MessageErrorBoundary key={group[0]?.info.id ?? `group-${index}`}>
+          <SharedMessage sources={group} />
+        </MessageErrorBoundary>
       ))}
     </div>
   );

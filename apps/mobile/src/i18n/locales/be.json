@@ -5264,7 +5264,13 @@
     },
     "topProjects": "Топ праектаў",
     "topUsers": "Топ карыстальнікаў",
-    "unattributed": "Без прызначэння"
+    "unattributed": "Без прызначэння",
+    "activeUsers": "Актыўныя карыстальнікі",
+    "activeBots": "Актыўныя боты",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_few": "+ {{displayCount}} боты",
+    "activeBotsCount_many": "+ {{displayCount}} ботаў",
+    "activeBotsCount_other": "+ {{displayCount}} бота"
   },
   "integrations": {
     "title": "Інтэграцыі",

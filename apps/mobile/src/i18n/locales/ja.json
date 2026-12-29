@@ -4989,7 +4989,10 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット"
   },
   "integrations": {
     "title": "連携",

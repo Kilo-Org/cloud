@@ -5076,7 +5076,11 @@
     },
     "topProjects": "پروژه‌های پرکاربرد",
     "topUsers": "کاربران پرکاربرد",
-    "unattributed": "تخصیص‌نیافته"
+    "unattributed": "تخصیص‌نیافته",
+    "activeUsers": "کاربران فعال",
+    "activeBots": "ربات‌های فعال",
+    "activeBotsCount_one": "+ {{displayCount}} ربات",
+    "activeBotsCount_other": "+ {{displayCount}} ربات"
   },
   "integrations": {
     "title": "یکپارچه‌سازی‌ها",

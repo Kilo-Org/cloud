@@ -5076,7 +5076,11 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "activeUsers": "Fayyadamtoota hojiirra jiran",
+    "activeBots": "Bootoota hojiirra jiran",
+    "activeBotsCount_one": "+ {{displayCount}} bootii",
+    "activeBotsCount_other": "+ {{displayCount}} bootoota"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

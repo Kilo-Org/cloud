@@ -5076,7 +5076,11 @@
     },
     "topProjects": "শীর্ষ প্রকল্প",
     "topUsers": "শীর্ষ ব্যবহারকারী",
-    "unattributed": "অনির্ধারিত"
+    "unattributed": "অনির্ধারিত",
+    "activeUsers": "সক্রিয় ব্যবহারকারী",
+    "activeBots": "সক্রিয় বট",
+    "activeBotsCount_one": "+ {{displayCount}} বট",
+    "activeBotsCount_other": "+ {{displayCount}} বট"
   },
   "integrations": {
     "title": "ইন্টিগ্রেশন",

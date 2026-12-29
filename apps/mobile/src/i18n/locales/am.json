@@ -5076,7 +5076,11 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "activeUsers": "ንቁ ተጠቃሚዎች",
+    "activeBots": "ንቁ ቦቶች",
+    "activeBotsCount_one": "+ {{displayCount}} ቦት",
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
   },
   "integrations": {
     "title": "ውህደቶች",

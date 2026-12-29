@@ -4994,7 +4994,10 @@
     },
     "topProjects": "ထိပ်တန်း ပရောဂျက်များ",
     "topUsers": "ထိပ်တန်း အသုံးပြုသူများ",
-    "unattributed": "မသတ်မှတ်ထားသော"
+    "unattributed": "မသတ်မှတ်ထားသော",
+    "activeUsers": "တက်ကြွ အသုံးပြုသူများ",
+    "activeBots": "တက်ကြွ ဘော့များ",
+    "activeBotsCount_other": "+ {{displayCount}} ဘော့များ"
   },
   "integrations": {
     "title": "ပေါင်းစပ်မှုများ",

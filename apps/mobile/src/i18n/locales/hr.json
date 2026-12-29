@@ -5170,7 +5170,12 @@
     },
     "topProjects": "Najkorišteniji projekti",
     "topUsers": "Najaktivniji korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+{{displayCount}} bot",
+    "activeBotsCount_few": "+{{displayCount}} bota",
+    "activeBotsCount_other": "+{{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

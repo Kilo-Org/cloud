@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 
 import { PartDetailSheet } from './part-detail-sheet';
+import { getPartDetailTitle } from './part-detail-model';
 import { type ToolDetailScope } from './tool-part-detail-state';
 import { ToolDetailScopeContext } from './tool-detail-scope-context';
 import { UntrustedTranscriptContext } from './untrusted-transcript-context';
@@ -97,7 +98,10 @@ const defaultScope: ToolDetailScope = {
 };
 const marker = { version: 1, revision: 7, omitted: ['output'], omittedCount: 1, omittedBytes: 9 };
 
-function tool(output: string, options: { tool?: string; cloudDetail?: unknown } = {}): ToolPart {
+function tool(
+  output: string,
+  options: { tool?: string; cloudDetail?: unknown; command?: string } = {}
+): ToolPart {
   return {
     id: 'prt_1',
     messageID: 'msg_1',
@@ -107,7 +111,7 @@ function tool(output: string, options: { tool?: string; cloudDetail?: unknown } 
     tool: options.tool ?? 'bash',
     state: {
       status: 'completed',
-      input: { command: 'cat big.log' },
+      input: { command: options.command ?? 'cat big.log' },
       output,
       title: 'cat',
       metadata: {},
@@ -401,5 +405,28 @@ describe('PartDetailSheet tool detail loader', () => {
     const rendered = body(renderer);
     expect(rendered?.part).toEqual(completeGlob);
     expect(rendered?.resultModel?.rows).toHaveLength(2);
+  });
+
+  it('derives the sheet header title from the resolved complete part', async () => {
+    const previewBash = tool('preview', {
+      cloudDetail: marker,
+      command: 'cat preview.log',
+    });
+    const completeBash = tool('complete output', { command: 'cat complete.log' });
+    personalQuery.mockResolvedValue({
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 7,
+      part: completeBash,
+    });
+    const renderer = await mountTree(sheetTree(previewBash));
+    const header = nodes(renderer.root, 'SheetHeader')[0];
+    if (!header) {
+      throw new Error('SheetHeader was not rendered');
+    }
+    const title = getPartDetailTitle(completeBash);
+    const expected = title.prefix ? `${title.prefix}: ${title.text}` : title.text;
+    expect((header.props as { title?: string }).title).toBe(expected);
+    expect(expected).toContain('cat complete.log');
   });
 });

@@ -39,7 +39,7 @@ type ToolDetailContextValue = {
 };
 
 /** The preview state of the enclosing tool part, or null for complete data. */
-export const ToolDetailContext = createContext<ToolDetailContextValue | null>(null);
+const ToolDetailContext = createContext<ToolDetailContextValue | null>(null);
 
 function useToolDetail(): ToolDetailContextValue | null {
   return useContext(ToolDetailContext);
@@ -162,20 +162,24 @@ export function ToolDetailNotice() {
   }
   const { state, retry } = detail;
   return (
-    <View className="min-h-9 flex-row flex-wrap items-center gap-2">
+    <View className="min-h-9 flex-row items-center gap-3">
       {state.status === 'loading' ? (
         <>
           <ActivityIndicator size="small" />
           <AccessibleStatus
             tone="status"
-            className="shrink text-xs"
+            className="min-w-0 flex-1 text-sm leading-[1.25rem]"
             message={t('agentChat.partDetail.loadingFullOutput')}
           />
         </>
       ) : null}
       {state.status === 'unavailable' || state.status === 'error' ? (
         <>
-          <AccessibleStatus tone="status" className="shrink text-xs" message={state.message} />
+          <AccessibleStatus
+            tone="status"
+            className="min-w-0 flex-1 text-sm leading-[1.25rem]"
+            message={state.message}
+          />
           {state.status === 'error' ? (
             <Button variant="outline" size="sm" onPress={retry}>
               <Text>{t('common.retry')}</Text>

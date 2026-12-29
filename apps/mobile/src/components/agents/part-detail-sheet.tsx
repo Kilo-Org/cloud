@@ -89,9 +89,52 @@ export function PartDetailSheet({
   onClose,
   onDismiss,
 }: Readonly<PartDetailSheetProps>) {
+  const untrusted = useIsUntrustedTranscript();
+  if (part !== null && isToolPart(part) && readToolDetailMarker(part) !== undefined) {
+    return (
+      <ToolPartDetailBoundary part={part} visible={visible} untrusted={untrusted}>
+        {resolved => (
+          <PartDetailSheetFrame
+            visible={visible}
+            part={resolved}
+            previewed
+            untrusted={untrusted}
+            onClose={onClose}
+            onDismiss={onDismiss}
+          />
+        )}
+      </ToolPartDetailBoundary>
+    );
+  }
+  return (
+    <PartDetailSheetFrame
+      visible={visible}
+      part={part}
+      previewed={false}
+      untrusted={untrusted}
+      onClose={onClose}
+      onDismiss={onDismiss}
+    />
+  );
+}
+
+function PartDetailSheetFrame({
+  visible,
+  part,
+  previewed,
+  untrusted,
+  onClose,
+  onDismiss,
+}: Readonly<{
+  visible: boolean;
+  part: Part | null;
+  previewed: boolean;
+  untrusted: boolean;
+  onClose: () => void;
+  onDismiss?: () => void;
+}>) {
   const insets = useSafeAreaInsets();
   const { t } = useTranslation();
-  const untrusted = useIsUntrustedTranscript();
   const detailTitle = useMemo(
     () => (part ? getPartDetailTitle(part) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the language snapshot is a real input: getPartDetailTitle resolves its copy through i18n, so the title must re-derive when the app language changes
@@ -134,9 +177,9 @@ export function PartDetailSheet({
       // block is the whole body, so it must not sit in a second CenteredState.
       return <VanishedPartState />;
     }
-    const renderResolved = (resolved: Part, previewed: boolean): ReactNode => (
+    return (
       <PartDetailSheetBody
-        part={resolved}
+        part={part}
         previewed={previewed}
         untrusted={untrusted}
         textMode={textMode}
@@ -146,14 +189,6 @@ export function PartDetailSheet({
         autoFollow={autoFollow}
       />
     );
-    if (isToolPart(part) && readToolDetailMarker(part) !== undefined) {
-      return (
-        <ToolPartDetailBoundary part={part} visible={visible} untrusted={untrusted}>
-          {resolved => renderResolved(resolved, true)}
-        </ToolPartDetailBoundary>
-      );
-    }
-    return renderResolved(part, false);
   };
 
   return (

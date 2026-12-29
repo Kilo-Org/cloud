@@ -1,36 +1,31 @@
 /* eslint-disable max-lines -- the signed-out fixture renders both transition and diagnostics detail states with one harness. */
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Directory, File, Paths } from 'expo-file-system';
 import { type StoredMessage, type ToolPart } from '@kilocode/cloud-agent-sdk';
-import { useEffect, useMemo } from 'react';
-import { ScrollView, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { KeyboardFollowPane } from '@/components/keyboard-follow-pane';
 import { ScreenHeader } from '@/components/screen-header';
-import { SheetHeader } from '@/components/sheet-header';
-import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { cn } from '@/lib/utils';
 
 import { ChatComposer } from './chat-composer';
 import { MessageBubble } from './message-bubble';
-import { MonoScrollSheetProvider } from './mono-scroll-block';
 import { useOpenPartDetail } from './open-part-detail-context';
-import { getPartDetailTitle } from './part-detail-model';
 import { PartDetailSheetHost } from './part-detail-sheet-host';
 import { SessionMessageList } from './session-message-list';
-import { SessionPageSheet } from './session-page-sheet';
 import { cacheToolAttachment, clearToolCardImageCache } from './tool-card-image-cache';
-import { ToolDetailContext, ToolDetailNotice } from './tool-part-detail-boundary';
-import { ToolPartDetailBody } from './tool-part-detail-body';
-import { type ToolDetailState } from './tool-part-detail-state';
+import { ToolDetailScopeContext } from './tool-detail-scope-context';
+import { toolDetailQueryKey, type ToolDetailScope } from './tool-part-detail-state';
 
 const SESSION = 'part-detail-transition-fixture';
 const PART = 'part-detail-transition-file';
 const MEDIA_PART = 'part-detail-transition-image';
 const EDIT_DIAGNOSTICS_PART = 'part-detail-transition-edit-diagnostics';
 const WRITE_DIAGNOSTICS_PART = 'part-detail-transition-write-diagnostics';
-const TOOL_DETAIL_PART = 'part-detail-transition-tool-detail';
+const TOOL_DETAIL_PART = 'prt_part_detail_tool_detail';
+const TOOL_DETAIL_MESSAGE = 'msg_part_detail_tool_detail';
 const TOOL_DETAIL_MARKER = {
   version: 1 as const,
   revision: 4,
@@ -38,16 +33,17 @@ const TOOL_DETAIL_MARKER = {
   omittedCount: 1,
   omittedBytes: 4096,
 };
-const FIXTURE_SHEET_CONTEXT = {
-  mode: 'wrap' as const,
-  track: () => () => undefined,
+const TOOL_DETAIL_SCOPE: ToolDetailScope = {
+  userId: 'part-detail-transition-fixture-user',
+  organizationId: null,
+  cloudAgentSessionId: 'workspace_00000000-0000-4000-8000-000000000001',
 };
 
 function makeToolDetailPart(output: string, withMarker = false): ToolPart {
   const part: ToolPart = {
     id: TOOL_DETAIL_PART,
     sessionID: SESSION,
-    messageID: 'tool-detail-answer',
+    messageID: TOOL_DETAIL_MESSAGE,
     type: 'tool',
     callID: 'tool-detail-call',
     tool: 'bash',
@@ -270,7 +266,7 @@ const writeDiagnosticsPart: ToolPart = {
   },
 };
 
-function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
+function buildMessages(part: ToolPart, reply: string, messageId = 'file-answer'): StoredMessage[] {
   return [
     ...Array.from({ length: 6 }, (_, index) =>
       userMessage(`history-${index}`, 'Earlier message in the conversation.')
@@ -278,7 +274,7 @@ function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
     userMessage('file-question', 'Generate a random file and send it to me'),
     {
       info: {
-        id: 'file-answer',
+        id: messageId,
         sessionID: SESSION,
         role: 'assistant',
         time: { created: 0, completed: 1 },
@@ -294,9 +290,9 @@ function buildMessages(part: ToolPart, reply: string): StoredMessage[] {
       parts: [
         part,
         {
-          id: 'file-answer-text',
+          id: `${messageId}-text`,
           sessionID: SESSION,
-          messageID: 'file-answer',
+          messageID: messageId,
           type: 'text',
           text: reply,
         },
@@ -313,6 +309,11 @@ const editDiagnosticsMessages = buildMessages(editDiagnosticsPart, 'Edited src/d
 const writeDiagnosticsMessages = buildMessages(
   writeDiagnosticsPart,
   'Created src/new-diagnostics.ts.'
+);
+const toolDetailMessages = buildMessages(
+  toolDetailPreviewPart,
+  'Read the build log.',
+  TOOL_DETAIL_MESSAGE
 );
 const unavailableCommand = () => Promise.resolve(false);
 const ignoreAction = () => undefined;
@@ -368,55 +369,65 @@ function seedMediaState(media: 'loaded' | 'failed' | 'superseded'): void {
   }
 }
 
-function ToolDetailFixtureSheet({
+function seedToolDetailQuery(
+  client: QueryClient,
+  toolDetail: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete'
+): void {
+  const queryKey = toolDetailQueryKey(
+    TOOL_DETAIL_SCOPE,
+    toolDetailPreviewPart,
+    TOOL_DETAIL_MARKER.revision
+  );
+  if (toolDetail === 'loading') {
+    // Leave the real query in flight in the cache so the loader shows its
+    // loading state without issuing a signed-out request.
+    void client.fetchQuery({
+      queryKey,
+      queryFn: () => new Promise<never>(() => undefined),
+      staleTime: Infinity,
+    });
+    return;
+  }
+  const wire = (() => {
+    if (toolDetail === 'too-large') {
+      return { kind: 'too_large' as const, bytes: TOOL_DETAIL_MARKER.omittedBytes };
+    }
+    if (toolDetail === 'unavailable') {
+      return { kind: 'not_found' as const };
+    }
+    if (toolDetail === 'error') {
+      // The loader derives its retryable error state from a malformed answer;
+      // Retry then runs the real request path.
+      return { kind: 'unexpected' as const };
+    }
+    return {
+      kind: 'found' as const,
+      source: { version: 'v1' as const },
+      revision: TOOL_DETAIL_MARKER.revision,
+      part: toolDetailCompletePart,
+    };
+  })();
+  client.setQueryData(queryKey, wire);
+}
+
+function ToolDetailFixture({
   toolDetail,
 }: Readonly<{
   toolDetail: 'loading' | 'too-large' | 'unavailable' | 'error' | 'complete';
 }>) {
-  const { t } = useTranslation();
-  const { bottom } = useSafeAreaInsets();
-  const part = toolDetail === 'complete' ? toolDetailCompletePart : toolDetailPreviewPart;
-  const state: ToolDetailState = (() => {
-    if (toolDetail === 'loading') {
-      return { status: 'loading' };
-    }
-    if (toolDetail === 'too-large') {
-      return { status: 'unavailable', message: t('agentChat.partDetail.fullOutputTooLarge') };
-    }
-    if (toolDetail === 'unavailable') {
-      return { status: 'unavailable', message: t('agentChat.partDetail.fullOutputUnavailable') };
-    }
-    if (toolDetail === 'error') {
-      return { status: 'error', message: t('agentChat.partDetail.fullOutputFailed') };
-    }
-    return { status: 'complete' };
-  })();
-  const detailTitle = getPartDetailTitle(part);
-  const shownTitle = detailTitle.prefix
-    ? `${detailTitle.prefix}: ${detailTitle.text}`
-    : detailTitle.text;
-  const contextValue = useMemo(
-    () => ({ marker: TOOL_DETAIL_MARKER, state, retry: ignoreAction }),
-    [state]
-  );
+  const [queryClient] = useState(() => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    seedToolDetailQuery(client, toolDetail);
+    return client;
+  });
   return (
-    <SessionPageSheet visible onClose={ignoreAction} dismissible>
-      <SheetHeader
-        title={shownTitle}
-        onDone={ignoreAction}
-        doneLabel={t('common.done')}
-        topInset="ios-page-sheet"
-      />
-      <ScrollView className="flex-1" contentContainerClassName={cn(SCREEN_BODY_CLASS, 'pb-6')}>
-        <ToolDetailContext.Provider value={contextValue}>
-          <ToolDetailNotice />
-          <MonoScrollSheetProvider value={FIXTURE_SHEET_CONTEXT}>
-            <ToolPartDetailBody part={part} />
-          </MonoScrollSheetProvider>
-        </ToolDetailContext.Provider>
-      </ScrollView>
-      <View style={{ height: bottom }} className="bg-background" />
-    </SessionPageSheet>
+    <QueryClientProvider client={queryClient}>
+      <ToolDetailScopeContext.Provider value={TOOL_DETAIL_SCOPE}>
+        <PartDetailSheetHost messages={toolDetailMessages}>
+          <OpenInitialPart partId={TOOL_DETAIL_PART} />
+        </PartDetailSheetHost>
+      </ToolDetailScopeContext.Provider>
+    </QueryClientProvider>
   );
 }
 
@@ -478,7 +489,7 @@ export function PartDetailTransitionFixture({
     }
   }, [media]);
   if (toolDetail !== undefined) {
-    return <ToolDetailFixtureSheet toolDetail={toolDetail} />;
+    return <ToolDetailFixture toolDetail={toolDetail} />;
   }
   let shownMessages = messages;
   if (state === 'running') {

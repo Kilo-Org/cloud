@@ -48,6 +48,11 @@ export type RouteExecutionOutput = (
   httpStatus: number;
   retryAfterSeconds: number | undefined;
   encodedBody: Uint8Array;
+  /**
+   * Bounded transport teardown scheduled to outlive the response. Callers holding a concurrency
+   * lease must keep it until this settles.
+   */
+  teardown?: Promise<unknown>;
 };
 
 const ENCODER = new TextEncoder();
@@ -245,12 +250,18 @@ function dbRoute<Body extends { sql: string }>(
           async connect(env, deps, waitUntil) {
             const connectionString = env.DB_REPLICA?.connectionString;
             if (!connectionString) return DB_REPLICA_UNAVAILABLE;
-            return async ({ hardDeadlineMs }) =>
-              await runWithOptions(deps, connectionString, body, {
+            return async ({ hardDeadlineMs }) => {
+              let teardown: Promise<unknown> | undefined;
+              const output = await runWithOptions(deps, connectionString, body, {
                 hardDeadlineMs,
                 preNormalized: getAnalyzed().normalized,
                 waitUntil,
+                onTeardown: promise => {
+                  teardown = promise;
+                },
               });
+              return teardown === undefined ? output : { ...output, teardown };
+            };
           },
         },
       };

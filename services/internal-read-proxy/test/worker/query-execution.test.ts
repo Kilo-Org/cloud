@@ -925,4 +925,84 @@ describe('post-query teardown scheduling', () => {
     await executor({ hardDeadlineMs: Date.now() + 10_000 });
     expect(capturedOptions?.waitUntil).toBe(waitUntil);
   });
+
+  it('returns DB teardown with the route output so lease release can wait for it', async () => {
+    const route = findRoute(INTERNAL_READ_PROXY_PATHS.dbQuery);
+    if (route === undefined) throw new Error('expected DB query route');
+    const parsed = route.parse({ sql: 'SELECT 1' });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const executor = await parsed.request.connect(
+      { DB_REPLICA: { connectionString } } as never,
+      {
+        executeQuery: async (_connectionString, _body, options) => {
+          options?.onTeardown?.(teardown.promise);
+          options?.waitUntil?.(teardown.promise);
+          return {
+            status: 'ok',
+            columns: [],
+            rows: [],
+            rowCount: 0,
+            truncated: false,
+            durationMs: 1,
+          };
+        },
+      },
+      promise => scheduled.push(promise),
+      { kind: 'workload', workload: 'test' } as never
+    );
+    expect(typeof executor).toBe('function');
+    if (typeof executor !== 'function') return;
+    const output = await executor({ hardDeadlineMs: Date.now() + 10_000 });
+    expect(output.teardown).toBe(teardown.promise);
+    expect(scheduled).toEqual([teardown.promise]);
+    teardown.resolve();
+    await teardown.promise;
+  });
+
+  it('keeps the concurrency lease held until teardown settles, then releases it via waitUntil', async () => {
+    const teardown = createDeferred();
+    const scheduled: Promise<unknown>[] = [];
+    const releaseCalls: Array<{ event: AuditEvent | null; retainLease?: boolean }> = [];
+    const responsePromise = runAdmittedQuery({
+      config,
+      service: 'db',
+      operation: 'query',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: {
+        kind: 'ready',
+        executor: async () => ({
+          ...encodeRouteOutput(payload),
+          teardown: teardown.promise,
+        }),
+        requestAttributes: REQUEST_ATTRIBUTES,
+      },
+      recordAudit: async () => undefined,
+      releaseLease: async (event, options) => {
+        releaseCalls.push({ event, retainLease: options?.retainLease });
+        return { outcomeRecorded: options?.retainLease === true, live: true };
+      },
+      waitUntil: promise => scheduled.push(promise),
+    });
+
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(payload);
+    expect(releaseCalls).toHaveLength(1);
+    expect(releaseCalls[0]?.event).not.toBeNull();
+    expect(releaseCalls[0]?.retainLease).toBe(true);
+    expect(scheduled).toHaveLength(1);
+
+    await flushMacrotask();
+    expect(releaseCalls).toHaveLength(1);
+
+    teardown.resolve();
+    await scheduled[0];
+    expect(releaseCalls).toHaveLength(2);
+    expect(releaseCalls[1]).toEqual({ event: null, retainLease: undefined });
+  });
 });

@@ -449,9 +449,11 @@ async function withReadOnlyClient<R>(options: {
         hardDeadline.disarm();
       }
     })();
+    const teardownComplete = teardown.catch(() => undefined);
+    options.executeOptions.onTeardown?.(teardownComplete);
     const waitUntil = options.executeOptions.waitUntil;
     if (waitUntil !== undefined) {
-      waitUntil(teardown.catch(() => undefined));
+      waitUntil(teardownComplete);
     } else {
       await teardown;
     }
@@ -476,6 +478,8 @@ export type ExecuteQueryOptions = {
   preNormalized?: NormalizedSqlResult;
   /** Lets Worker routes finish bounded teardown after the response is returned. */
   waitUntil?: (promise: Promise<unknown>) => void;
+  /** Exposes the bounded teardown promise so callers can hold resources until it settles. */
+  onTeardown?: (promise: Promise<unknown>) => void;
 };
 
 type ExecutedDbQueryInternal = {

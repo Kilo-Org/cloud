@@ -5548,7 +5548,13 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "defaultModel": "Predvolený model organizácie",
+    "defaultModelDescription": "Členovia predvolene používajú tento model, ak si lokálne nevyberú iný model.",
+    "defaultModelGlobal": "Použiť globálny predvolený",
+    "defaultModelOrganizationAutoNotice": "Automatická voľba organizácie je momentálne predvolená. Vyberte konkrétny model alebo obnovte globálne predvolené.",
+    "defaultModelEmptyDescription": "Najprv skontrolujte nastavenia prístupu k modelom organizácie.",
+    "defaultModelSaved": "Predvolený model bol uložený"
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

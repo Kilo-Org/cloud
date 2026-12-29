@@ -5274,7 +5274,13 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "defaultModel": "Àwòṣe àìpẹ́ àjọ",
+    "defaultModelDescription": "Àwọn ọmọ ẹgbẹ́ máa ń lo àwòṣe yìí ní àìpẹ́ àyàfi tí wọ́n bá yan àwòṣe mìíràn ní ẹ̀rọ wọn.",
+    "defaultModelGlobal": "Lo àìpẹ́ àgbáyé",
+    "defaultModelOrganizationAutoNotice": "Aládàáṣe àjọ ni àìpẹ́ lọ́wọ́lọ́wọ́. Yan àwòṣe kan pàtó tàbí tún padà sí àìpẹ́ àgbáyé.",
+    "defaultModelEmptyDescription": "Ṣàyẹ̀wò àwọn ètò ìráyè àwòṣe àjọ náà ní àkọ́kọ́.",
+    "defaultModelSaved": "A ti fipamọ́ àwòṣe àìpẹ́"
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

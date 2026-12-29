@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "defaultModel": "Mô hình mặc định của tổ chức",
+    "defaultModelDescription": "Các thành viên dùng mô hình này theo mặc định trừ khi họ chọn mô hình khác cục bộ.",
+    "defaultModelGlobal": "Dùng mặc định toàn cầu",
+    "defaultModelOrganizationAutoNotice": "Tự động của tổ chức hiện là mặc định. Hãy chọn một mô hình cụ thể hoặc đặt lại về mặc định toàn cầu.",
+    "defaultModelEmptyDescription": "Hãy kiểm tra cài đặt quyền truy cập mô hình của tổ chức trước.",
+    "defaultModelSaved": "Đã lưu mô hình mặc định"
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

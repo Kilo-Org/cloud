@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "defaultModel": "Organisasjonens standardmodell",
+    "defaultModelDescription": "Medlemmer bruker denne modellen som standard med mindre de velger en annen modell lokalt.",
+    "defaultModelGlobal": "Bruk global standard",
+    "defaultModelOrganizationAutoNotice": "Organisasjon Auto er for øyeblikket standard. Velg en spesifikk modell eller tilbakestill til global standard.",
+    "defaultModelEmptyDescription": "Sjekk organisasjonens innstillinger for modelltilgang først.",
+    "defaultModelSaved": "Standardmodellen er lagret"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

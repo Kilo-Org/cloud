@@ -5452,7 +5452,13 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "defaultModel": "Model predeterminat de l'organització",
+    "defaultModelDescription": "Els membres utilitzen aquest model de manera predeterminada tret que en seleccionin un altre localment.",
+    "defaultModelGlobal": "Utilitza el predeterminat global",
+    "defaultModelOrganizationAutoNotice": "L'Automàtic de l'organització és actualment el predeterminat. Tria un model específic o restableix el predeterminat global.",
+    "defaultModelEmptyDescription": "Comprova primer la configuració d'accés als models de l'organització.",
+    "defaultModelSaved": "Model predeterminat desat"
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "defaultModel": "Organisaation oletusmalli",
+    "defaultModelDescription": "Jäsenet käyttävät tätä mallia oletuksena, elleivät he valitse toista mallia paikallisesti.",
+    "defaultModelGlobal": "Käytä yleistä oletusta",
+    "defaultModelOrganizationAutoNotice": "Organisaation Automaattinen on tällä hetkellä oletus. Valitse tietty malli tai palauta yleinen oletus.",
+    "defaultModelEmptyDescription": "Tarkista ensin organisaation mallien käyttöasetukset.",
+    "defaultModelSaved": "Oletusmalli tallennettu"
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

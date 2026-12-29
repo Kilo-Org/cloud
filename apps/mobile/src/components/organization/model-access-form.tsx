@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one form owns the draft, both list policies and the leave guard; the Providers tab's display names add a prop to that whole, and splitting it would duplicate the shared state. */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -78,6 +78,7 @@ export function ModelAccessForm({
   gatewayIsError,
   gatewayIsFetching,
   onRetryGateway,
+  defaultModelSection,
 }: Readonly<{
   organizationId: string;
   canEdit: boolean;
@@ -107,6 +108,7 @@ export function ModelAccessForm({
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
   onRetryGateway: () => void;
+  defaultModelSection?: ReactNode;
 }>) {
   const { t } = useTranslation();
   // The lists take the tab-screen frame, which also carries the window side
@@ -473,6 +475,7 @@ export function ModelAccessForm({
           draft={draft}
           onChange={onDraftChange}
           disabled={!canEdit || saving}
+          defaultModelSection={defaultModelSection}
         />
       ) : null}
       {/* An empty row set shows the screen-level notice above instead of a list

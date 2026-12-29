@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "defaultModel": "Modèl pa defo òganizasyon an",
+    "defaultModelDescription": "Manm yo itilize modèl sa a pa defo, sof si yo chwazi yon lòt modèl lokalman.",
+    "defaultModelGlobal": "Sèvi ak default mondyal la",
+    "defaultModelOrganizationAutoNotice": "Organization Auto se pa defo aktyèl la. Chwazi yon modèl espesifik oswa remèt li sou default mondyal la.",
+    "defaultModelEmptyDescription": "Tcheke paramèt aksè modèl òganizasyon an anvan.",
+    "defaultModelSaved": "Modèl pa defo a anrejistre"
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "defaultModel": "Təşkilatın standart modeli",
+    "defaultModelDescription": "Üzvlər lokal olaraq başqa model seçməsələr, standart olaraq bu modeli istifadə edirlər.",
+    "defaultModelGlobal": "Qlobal standartdan istifadə et",
+    "defaultModelOrganizationAutoNotice": "Hazırda standart olaraq Təşkilat Avtomatik təyin edilib. Konkret model seçin və ya qlobal standarta sıfırlayın.",
+    "defaultModelEmptyDescription": "Əvvəlcə təşkilatın model icazə ayarlarını yoxlayın.",
+    "defaultModelSaved": "Standart model yadda saxlanıldı"
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

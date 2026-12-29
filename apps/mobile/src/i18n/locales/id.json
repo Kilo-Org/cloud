@@ -5270,7 +5270,13 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "defaultModel": "Model bawaan organisasi",
+    "defaultModelDescription": "Anggota menggunakan model ini secara bawaan kecuali mereka memilih model lain secara lokal.",
+    "defaultModelGlobal": "Gunakan bawaan global",
+    "defaultModelOrganizationAutoNotice": "Saat ini Otomatis Organisasi menjadi bawaan. Pilih model tertentu atau atur ulang ke bawaan global.",
+    "defaultModelEmptyDescription": "Periksa pengaturan akses model organisasi terlebih dahulu.",
+    "defaultModelSaved": "Model bawaan disimpan"
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

@@ -5548,7 +5548,13 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "defaultModel": "Privzeti model organizacije",
+    "defaultModelDescription": "Člani privzeto uporabljajo ta model, razen če lokalno izberejo drug model.",
+    "defaultModelGlobal": "Uporabi globalno privzeto",
+    "defaultModelOrganizationAutoNotice": "Samodejno za organizacijo je trenutno privzeto. Izberite določen model ali ponastavite na globalno privzeto.",
+    "defaultModelEmptyDescription": "Najprej preverite nastavitve dostopa do modelov organizacije.",
+    "defaultModelSaved": "Privzeti model je shranjen"
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

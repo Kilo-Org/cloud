@@ -5740,7 +5740,13 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "defaultModel": "النموذج الافتراضي للمؤسسة",
+    "defaultModelDescription": "يستخدم الأعضاء هذا النموذج افتراضيًا ما لم يختاروا نموذجًا آخر محليًا.",
+    "defaultModelGlobal": "استخدام الافتراضي العام",
+    "defaultModelOrganizationAutoNotice": "تلقائي المؤسسة هو الافتراضي حاليًا. اختر نموذجًا محددًا أو أعد التعيين إلى الافتراضي العام.",
+    "defaultModelEmptyDescription": "تحقق من إعدادات وصول المؤسسة إلى النماذج أولًا.",
+    "defaultModelSaved": "تم حفظ النموذج الافتراضي"
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

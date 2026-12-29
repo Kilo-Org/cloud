@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
     "customRoutersTitle": "ځانګړي روټرونه",
     "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
-    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ",
+    "defaultModel": "د سازمان ډیفالټ ماډل",
+    "defaultModelDescription": "غړي په ډیفالټ ډول دا ماډل کاروي، پرته له دې چې په محلي ډول بل ماډل وټاکي.",
+    "defaultModelGlobal": "نړیوال ډیفالټ وکاروئ",
+    "defaultModelOrganizationAutoNotice": "د سازمان اتوماتیک اوس مهال ډیفالټ دی. یو ځانګړی ماډل وټاکئ یا نړیوال ډیفالټ ته بیا تنظیم کړئ.",
+    "defaultModelEmptyDescription": "لومړی د سازمان د ماډل لاسرسي تنظیمات وګورئ.",
+    "defaultModelSaved": "ډیفالټ ماډل خوندي شو"
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

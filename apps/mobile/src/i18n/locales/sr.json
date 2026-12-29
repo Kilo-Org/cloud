@@ -5452,7 +5452,13 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "defaultModel": "Podrazumevani model organizacije",
+    "defaultModelDescription": "Članovi podrazumevano koriste ovaj model osim ako lokalno izaberu drugi model.",
+    "defaultModelGlobal": "Koristi globalno podrazumevano",
+    "defaultModelOrganizationAutoNotice": "Automatski režim organizacije je trenutno podrazumevani. Izaberite određeni model ili vratite na globalno podrazumevano.",
+    "defaultModelEmptyDescription": "Prvo proverite podešavanja pristupa modelima organizacije.",
+    "defaultModelSaved": "Podrazumevani model je sačuvan"
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

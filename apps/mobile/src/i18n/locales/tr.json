@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "defaultModel": "Kuruluş varsayılan modeli",
+    "defaultModelDescription": "Üyeler yerel olarak başka bir model seçmedikçe varsayılan olarak bu modeli kullanır.",
+    "defaultModelGlobal": "Küresel varsayılanı kullan",
+    "defaultModelOrganizationAutoNotice": "Kuruluş Otomatik şu anda varsayılan. Belirli bir model seçin veya küresel varsayılana sıfırlayın.",
+    "defaultModelEmptyDescription": "Önce kuruluşun model erişim ayarlarını kontrol edin.",
+    "defaultModelSaved": "Varsayılan model kaydedildi"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

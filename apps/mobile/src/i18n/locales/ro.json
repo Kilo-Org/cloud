@@ -5452,7 +5452,13 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "defaultModel": "Modelul implicit al organizației",
+    "defaultModelDescription": "Membrii folosesc acest model în mod implicit, cu excepția cazului în care selectează alt model la nivel local.",
+    "defaultModelGlobal": "Folosiți valoarea implicită globală",
+    "defaultModelOrganizationAutoNotice": "Auto pentru organizație este în prezent valoarea implicită. Alegeți un model specific sau resetați la valoarea implicită globală.",
+    "defaultModelEmptyDescription": "Verificați mai întâi setările organizației privind accesul la modele.",
+    "defaultModelSaved": "Modelul implicit a fost salvat"
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

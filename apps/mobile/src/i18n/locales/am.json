@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "defaultModel": "የድርጅት ነባሪ ሞዴል",
+    "defaultModelDescription": "አባላት በአካባቢያቸው ሌላ ሞዴል ካልመረጡ በነባሪነት ይህን ሞዴል ይጠቀማሉ።",
+    "defaultModelGlobal": "ዓለም አቀፍ ነባሪን ተጠቀም",
+    "defaultModelOrganizationAutoNotice": "የድርጅት ራስ-ሰር በአሁኑ ጊዜ ነባሪ ነው። አንድ የተወሰነ ሞዴል ይምረጡ ወይም ወደ ዓለም አቀፍ ነባሪ ይመልሱ።",
+    "defaultModelEmptyDescription": "በመጀመሪያ የድርጅቱን የሞዴል መዳረሻ ቅንብሮች ያረጋግጡ።",
+    "defaultModelSaved": "ነባሪ ሞዴል ተቀምጧል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

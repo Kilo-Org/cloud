@@ -5272,7 +5272,13 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "defaultModel": "Ihe nlere ndabara nke nzukọ",
+    "defaultModelDescription": "Ndị otu na-eji ihe nlere a na ndabara belụsọ ma ha họrọ ihe nlere ọzọ na ngwaọrụ ha.",
+    "defaultModelGlobal": "Jiri ndabara ụwa niile",
+    "defaultModelOrganizationAutoNotice": "Akpaaka nke nzukọ bụ ndabara ugbu a. Họrọ otu ihe nlere ma ọ bụ tọgharịa gaa na ndabara ụwa niile.",
+    "defaultModelEmptyDescription": "Lelee ntọala nnweta ihe nlere nke nzukọ mbụ.",
+    "defaultModelSaved": "Echekwara ihe nlere ndabara"
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

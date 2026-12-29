@@ -5268,7 +5268,13 @@
     "autoRoutingModeDescription": "เลือกความแม่นยำสูงสุดต่อค่าใช้จ่าย, ความแม่นยำสูงสุด หรือประหยัดที่สุด หรือสืบทอดโหมดของสมาชิกแต่ละราย",
     "customRoutersTitle": "เราเตอร์กำหนดเอง",
     "customRoutersDescription": "กำหนดเส้นทางคำขอผ่านกลุ่มโมเดลที่คุณเลือก พร้อมสถานะรายการและความคืบหน้าของการทดสอบประสิทธิภาพ",
-    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ"
+    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ",
+    "defaultModel": "โมเดลเริ่มต้นขององค์กร",
+    "defaultModelDescription": "สมาชิกใช้โมเดลนี้เป็นค่าเริ่มต้น เว้นแต่จะเลือกโมเดลอื่นในเครื่อง",
+    "defaultModelGlobal": "ใช้ค่าเริ่มต้นส่วนกลาง",
+    "defaultModelOrganizationAutoNotice": "ขณะนี้ Organization Auto เป็นค่าเริ่มต้น เลือกโมเดลที่ระบุหรือรีเซ็ตเป็นค่าเริ่มต้นส่วนกลาง",
+    "defaultModelEmptyDescription": "ตรวจสอบการตั้งค่าการเข้าถึงโมเดลขององค์กรก่อน",
+    "defaultModelSaved": "บันทึกโมเดลเริ่มต้นแล้ว"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

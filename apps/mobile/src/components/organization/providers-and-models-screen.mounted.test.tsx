@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
         model_allow_list: ['anthropic/claude'],
         model_deny_list: [],
         disable_new_models: false,
+        default_model: 'anthropic/claude',
       },
     } as unknown,
     isError: false,
@@ -67,6 +68,10 @@ vi.mock('react-i18next', () => ({
 }));
 vi.mock('@kilocode/app-shared/organizations', () => ({ canManageOrganization: () => true }));
 vi.mock('react-native', () => ({ View: 'View' }));
+vi.mock('@/components/organization/default-model-sheet', () => ({
+  DefaultModelRow: 'DefaultModelRow',
+  DefaultModelSheet: 'DefaultModelSheet',
+}));
 vi.mock('@/components/organization/model-access-form', () => ({
   ModelAccessForm: 'ModelAccessForm',
 }));
@@ -89,6 +94,7 @@ vi.mock('@/components/ui/segmented-control', () => ({
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/lib/screen-insets', () => ({ useSideInsetStyle: () => ({}) }));
 vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
+  useConfigureOrgDefaultBehavior: () => ({ mutateAsync: () => Promise.resolve() }),
   useOrgAvailableModels: () => ({ ...h.models, refetch: h.refetch }),
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
@@ -132,6 +138,7 @@ beforeEach(() => {
       model_allow_list: ['anthropic/claude'],
       model_deny_list: [],
       disable_new_models: false,
+      default_model: 'anthropic/claude',
     },
   };
   h.membership.isError = false;
@@ -246,5 +253,39 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
       'organization.settingsOnWeb.providersAndModels'
     );
     expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
+  });
+
+  it('passes the organization default-model row into the Models tab', () => {
+    const root = mount();
+    const form = root.findByType('ModelAccessForm' as never);
+    const section = form.props.defaultModelSection as {
+      type: string;
+      props: Record<string, unknown>;
+    };
+
+    expect(section.type).toBe('DefaultModelRow');
+    expect(section.props.currentModel).toBe('anthropic/claude');
+    expect(section.props.canEdit).toBe(true);
+    expect(section.props.models).toEqual([
+      { id: 'anthropic/claude', name: 'Claude', inference_provider_ids: ['anthropic'] },
+    ]);
+  });
+
+  it('opens the default-model sheet from the row', () => {
+    const root = mount();
+    const form = root.findByType('ModelAccessForm' as never);
+    const section = form.props.defaultModelSection as {
+      props: { onPress: () => void };
+    };
+    expect(root.findByType('DefaultModelSheet' as never).props.visible).toBe(false);
+
+    act(() => {
+      section.props.onPress();
+    });
+    if (!renderer) {
+      throw new Error('Missing screen renderer');
+    }
+
+    expect(renderer.root.findByType('DefaultModelSheet' as never).props.visible).toBe(true);
   });
 });

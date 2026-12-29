@@ -166,3 +166,38 @@ export function useSaveOrgGatewaySettings(organizationId: string | null, canMana
     })
   );
 }
+
+/**
+ * Changes the organization's default model to a concrete model or resets it
+ * to the global default. The write is an organizationAdmin procedure, so the
+ * refusal copy names the billing destination for a money role instead of
+ * claiming an owner must act.
+ */
+export function useConfigureOrgDefaultBehavior(
+  organizationId: string | null,
+  canManageBilling = false
+) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.configureOrganizationDefaultBehavior.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.list.queryKey(),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}

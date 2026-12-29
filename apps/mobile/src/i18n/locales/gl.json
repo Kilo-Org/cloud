@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "defaultModel": "Modelo predeterminado da organización",
+    "defaultModelDescription": "Os membros usan este modelo de forma predeterminada a menos que seleccionen outro modelo localmente.",
+    "defaultModelGlobal": "Usar o predeterminado global",
+    "defaultModelOrganizationAutoNotice": "Auto da organización é actualmente o predeterminado. Escolle un modelo específico ou restablece o predeterminado global.",
+    "defaultModelEmptyDescription": "Comproba primeiro os axustes de acceso aos modelos da organización.",
+    "defaultModelSaved": "Modelo predeterminado gardado"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "defaultModel": "Samfurin tsoho na ƙungiya",
+    "defaultModelDescription": "Mambobi suna amfani da wannan samfurin ta tsoho sai dai idan sun zaɓi wani samfur a cikin gida.",
+    "defaultModelGlobal": "Yi amfani da tsoho na duniya",
+    "defaultModelOrganizationAutoNotice": "A halin yanzu Atomati na Ƙungiya shi ne tsoho. Zaɓi takamaiman samfur ko sake saita zuwa tsoho na duniya.",
+    "defaultModelEmptyDescription": "Da farko duba saitunan samun damar samfura na ƙungiya.",
+    "defaultModelSaved": "An adana samfurin tsoho"
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

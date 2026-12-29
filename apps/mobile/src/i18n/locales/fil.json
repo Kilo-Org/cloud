@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "defaultModel": "Default na modelo ng organisasyon",
+    "defaultModelDescription": "Ginagamit ng mga miyembro ang modelong ito bilang default maliban kung pumili sila ng ibang modelo nang lokal.",
+    "defaultModelGlobal": "Gamitin ang global na default",
+    "defaultModelOrganizationAutoNotice": "Kasalukuyang default ang Organization Auto. Pumili ng partikular na modelo o i-reset sa global na default.",
+    "defaultModelEmptyDescription": "Tingnan muna ang mga setting ng access sa modelo ng organisasyon.",
+    "defaultModelSaved": "Na-save ang default na modelo"
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

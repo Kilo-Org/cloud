@@ -5452,7 +5452,13 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "defaultModel": "Modelo predeterminado de la organización",
+    "defaultModelDescription": "Los miembros usan este modelo de forma predeterminada a menos que seleccionen otro modelo localmente.",
+    "defaultModelGlobal": "Usar el predeterminado global",
+    "defaultModelOrganizationAutoNotice": "Actualmente, Auto de la organización es el predeterminado. Elige un modelo específico o restablece al predeterminado global.",
+    "defaultModelEmptyDescription": "Primero revisa la configuración de acceso a modelos de la organización.",
+    "defaultModelSaved": "Modelo predeterminado guardado"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

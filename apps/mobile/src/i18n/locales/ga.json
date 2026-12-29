@@ -5644,7 +5644,13 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "defaultModel": "Samhail réamhshocraithe na heagraíochta",
+    "defaultModelDescription": "Úsáideann comhaltaí an tsamhail seo de réir réamhshocraithe mura roghnaíonn siad samhail eile go háitiúil.",
+    "defaultModelGlobal": "Úsáid an réamhshocrú domhanda",
+    "defaultModelOrganizationAutoNotice": "Tá Uathoibríoch na heagraíochta mar réamhshocrú faoi láthair. Roghnaigh samhail shonrach nó athshocraigh chuig an réamhshocrú domhanda.",
+    "defaultModelEmptyDescription": "Seiceáil socruithe rochtana na heagraíochta ar shamhlacha ar dtús.",
+    "defaultModelSaved": "Sábháladh an tsamhail réamhshocraithe"
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

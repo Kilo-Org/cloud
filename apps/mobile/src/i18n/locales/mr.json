@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "सर्वोत्तम अचूकता प्रति डॉलर, सर्वोत्तम अचूकता किंवा सर्वात स्वस्त निवडा, किंवा प्रत्येक सदस्याचा मोड इनहेरिट करा.",
     "customRoutersTitle": "सानुकूल राउटर",
     "customRoutersDescription": "तुम्ही निवडलेल्या मॉडेलच्या पूलमध्ये विनंत्या राउट करा, एंट्री स्थिती आणि बेंचमार्क प्रगतीसह.",
-    "openAutoRouting": "ऑटो राउटिंग उघडा"
+    "openAutoRouting": "ऑटो राउटिंग उघडा",
+    "defaultModel": "संस्थेचे डीफॉल्ट मॉडेल",
+    "defaultModelDescription": "सदस्य स्थानिक पातळीवर दुसरे मॉडेल निवडल्याशिवाय डीफॉल्टनुसार हे मॉडेल वापरतात.",
+    "defaultModelGlobal": "जागतिक डीफॉल्ट वापरा",
+    "defaultModelOrganizationAutoNotice": "संस्था ऑटो सध्या डीफॉल्ट आहे. एक विशिष्ट मॉडेल निवडा किंवा जागतिक डीफॉल्टवर रीसेट करा.",
+    "defaultModelEmptyDescription": "प्रथम संस्थेच्या मॉडेल प्रवेश सेटिंग्ज तपासा.",
+    "defaultModelSaved": "डीफॉल्ट मॉडेल जतन केले"
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

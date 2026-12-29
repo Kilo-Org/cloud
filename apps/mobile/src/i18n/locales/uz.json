@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "defaultModel": "Tashkilot standart modeli",
+    "defaultModelDescription": "A'zolar mahalliy ravishda boshqa modelni tanlamaguncha, bu modelni standart sifatida ishlatadilar.",
+    "defaultModelGlobal": "Global standartdan foydalanish",
+    "defaultModelOrganizationAutoNotice": "Hozirda standart sifatida Tashkilot avtomatik rejimi tanlangan. Aniq modelni tanlang yoki global standartga qaytaring.",
+    "defaultModelEmptyDescription": "Avval tashkilotning modellarga kirish sozlamalarini tekshiring.",
+    "defaultModelSaved": "Standart model saqlandi"
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

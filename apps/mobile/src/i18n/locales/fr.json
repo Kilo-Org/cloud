@@ -5452,7 +5452,13 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "defaultModel": "Modèle par défaut de l'organisation",
+    "defaultModelDescription": "Les membres utilisent ce modèle par défaut, sauf s'ils sélectionnent un autre modèle localement.",
+    "defaultModelGlobal": "Utiliser la valeur par défaut globale",
+    "defaultModelOrganizationAutoNotice": "Auto de l'organisation est actuellement la valeur par défaut. Choisissez un modèle spécifique ou revenez à la valeur par défaut globale.",
+    "defaultModelEmptyDescription": "Vérifiez d'abord les paramètres d'accès aux modèles de l'organisation.",
+    "defaultModelSaved": "Modèle par défaut enregistré"
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

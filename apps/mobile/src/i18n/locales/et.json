@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "defaultModel": "Organisatsiooni vaikimisi mudel",
+    "defaultModelDescription": "Liikmed kasutavad vaikimisi seda mudelit, kui nad ei vali lokaalselt teist mudelit.",
+    "defaultModelGlobal": "Kasuta globaalset vaikimisi mudelit",
+    "defaultModelOrganizationAutoNotice": "Organisatsiooni Auto on praegu vaikimisi valitud. Vali konkreetne mudel või lähtesta globaalsele vaikimisi mudelile.",
+    "defaultModelEmptyDescription": "Kontrolli esmalt organisatsiooni mudelijuurdepääsu sätteid.",
+    "defaultModelSaved": "Vaikimisi mudel salvestatud"
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

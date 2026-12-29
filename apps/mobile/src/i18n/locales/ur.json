@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
     "customRoutersTitle": "حسب ضرورت روٹرز",
     "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
-    "openAutoRouting": "خودکار روٹنگ کھولیں"
+    "openAutoRouting": "خودکار روٹنگ کھولیں",
+    "defaultModel": "تنظیم کا ڈیفالٹ ماڈل",
+    "defaultModelDescription": "ممبرز بطور ڈیفالٹ یہی ماڈل استعمال کرتے ہیں جب تک وہ مقامی طور پر کوئی دوسرا ماڈل منتخب نہ کریں۔",
+    "defaultModelGlobal": "عالمی ڈیفالٹ استعمال کریں",
+    "defaultModelOrganizationAutoNotice": "تنظیم کا خودکار موڈ فی الوقت ڈیفالٹ ہے۔ کوئی مخصوص ماڈل منتخب کریں یا عالمی ڈیفالٹ پر ری سیٹ کریں۔",
+    "defaultModelEmptyDescription": "پہلے تنظیم کی ماڈل رسائی کی ترتیبات چیک کریں۔",
+    "defaultModelSaved": "ڈیفالٹ ماڈل محفوظ ہو گیا"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

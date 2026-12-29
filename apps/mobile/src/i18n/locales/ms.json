@@ -5268,7 +5268,13 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "defaultModel": "Model lalai organisasi",
+    "defaultModelDescription": "Ahli menggunakan model ini secara lalai melainkan mereka memilih model lain secara setempat.",
+    "defaultModelGlobal": "Gunakan lalai sejagat",
+    "defaultModelOrganizationAutoNotice": "Auto organisasi ialah lalai pada masa ini. Pilih model tertentu atau tetapkan semula kepada lalai sejagat.",
+    "defaultModelEmptyDescription": "Semak tetapan akses model organisasi terlebih dahulu.",
+    "defaultModelSaved": "Model lalai disimpan"
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

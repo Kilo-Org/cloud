@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "defaultModel": "Sjálfgefið líkan samtakanna",
+    "defaultModelDescription": "Meðlimir nota þetta líkan sjálfgefið nema þeir velji annað líkan staðbundið.",
+    "defaultModelGlobal": "Nota alheimssjálfgefið",
+    "defaultModelOrganizationAutoNotice": "Sjálfvirk leiðsla samtakanna er nú sjálfgefin. Veldu tiltekið líkan eða endurstilltu í alheimssjálfgefið.",
+    "defaultModelEmptyDescription": "Athugaðu fyrst stillingar samtakanna fyrir aðgang að líkönum.",
+    "defaultModelSaved": "Sjálfgefið líkan vistað"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

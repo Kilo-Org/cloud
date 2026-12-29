@@ -1,9 +1,10 @@
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
+import { DefaultModelRow, DefaultModelSheet } from '@/components/organization/default-model-sheet';
 import { ModelAccessForm } from '@/components/organization/model-access-form';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { QueryError } from '@/components/query-error';
@@ -15,6 +16,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
+  useConfigureOrgDefaultBehavior,
   useOrgAvailableModels,
   useOrgGatewaySettings,
   useOrgModelCatalog,
@@ -73,6 +75,8 @@ export function OrganizationProvidersAndModelsScreen() {
   const catalog = useOrgModelCatalog(enterprise);
   const gateway = useOrgGatewaySettings(organizationId, enterprise);
   const providerNameRows = useProviderDisplayNames(enterprise);
+  const configureDefaultModel = useConfigureOrgDefaultBehavior(organizationId, isMoneyRole(role));
+  const [defaultModelOpen, setDefaultModelOpen] = useState(false);
   // The Providers tab titles each row with the gateway's display name, so the
   // rows look their name up by the slug they store.
   const providerNames = useMemo(
@@ -172,15 +176,19 @@ export function OrganizationProvidersAndModelsScreen() {
   // do not need: the organization's own models and both saved lists come from
   // the membership and available-models payloads. When it fails, the form still
   // opens on what the phone already has and offers a retry for the rest.
+  const canEdit = canManageOrganization(role);
+  const currentDefaultModel = membership.data.settings.default_model;
+  const availableModels = models.data.data;
+
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t(titleKey)} />
       <ModelAccessForm
         key={organizationId}
         organizationId={organizationId}
-        canEdit={canManageOrganization(role)}
+        canEdit={canEdit}
         canManageBilling={isMoneyRole(role)}
-        models={models.data.data}
+        models={availableModels}
         catalog={catalog.data ?? []}
         catalogIsPending={catalog.isPending}
         catalogUnavailable={
@@ -197,6 +205,33 @@ export function OrganizationProvidersAndModelsScreen() {
         gatewayIsError={gateway.isError}
         gatewayIsFetching={gateway.isFetching}
         onRetryGateway={() => void gateway.refetch()}
+        defaultModelSection={
+          <DefaultModelRow
+            currentModel={currentDefaultModel}
+            models={availableModels}
+            canEdit={canEdit}
+            onPress={() => {
+              setDefaultModelOpen(true);
+            }}
+          />
+        }
+      />
+      <DefaultModelSheet
+        visible={defaultModelOpen}
+        onClose={() => {
+          setDefaultModelOpen(false);
+        }}
+        currentModel={currentDefaultModel}
+        models={availableModels}
+        loading={models.isPending}
+        error={models.isError}
+        onRetry={() => void models.refetch()}
+        isRetrying={models.isFetching}
+        canEdit={canEdit}
+        canManageBilling={isMoneyRole(role)}
+        onSave={async update => {
+          await configureDefaultModel.mutateAsync({ organizationId, ...update });
+        }}
       />
     </View>
   );

@@ -5740,7 +5740,13 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "defaultModel": "Model rhagosodedig y sefydliad",
+    "defaultModelDescription": "Mae aelodau'n defnyddio'r model hwn yn rhagosodedig oni bai eu bod yn dewis model arall yn lleol.",
+    "defaultModelGlobal": "Defnyddio'r rhagosodiad byd-eang",
+    "defaultModelOrganizationAutoNotice": "Mae Awtomatig y Sefydliad yn rhagosodedig ar hyn o bryd. Dewiswch fodel penodol neu ailosodwch i'r rhagosodiad byd-eang.",
+    "defaultModelEmptyDescription": "Gwiriwch osodiadau mynediad modelau'r sefydliad yn gyntaf.",
+    "defaultModelSaved": "Model rhagosodedig wedi'i gadw"
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

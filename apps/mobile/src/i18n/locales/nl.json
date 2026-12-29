@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "defaultModel": "Standaardmodel van de organisatie",
+    "defaultModelDescription": "Leden gebruiken dit model standaard, tenzij ze lokaal een ander model selecteren.",
+    "defaultModelGlobal": "Algemene standaard gebruiken",
+    "defaultModelOrganizationAutoNotice": "Organisatie Auto is momenteel de standaard. Kies een specifiek model of zet terug naar de algemene standaard.",
+    "defaultModelEmptyDescription": "Controleer eerst de instellingen voor modeltoegang van de organisatie.",
+    "defaultModelSaved": "Standaardmodel opgeslagen"
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

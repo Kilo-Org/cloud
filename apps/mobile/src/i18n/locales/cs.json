@@ -5548,7 +5548,13 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "defaultModel": "Výchozí model organizace",
+    "defaultModelDescription": "Členové ve výchozím stavu používají tento model, pokud si místně nevyberou jiný model.",
+    "defaultModelGlobal": "Použít globální výchozí nastavení",
+    "defaultModelOrganizationAutoNotice": "Automatický režim organizace je momentálně výchozí. Vyberte konkrétní model nebo obnovte globální výchozí nastavení.",
+    "defaultModelEmptyDescription": "Nejprve zkontrolujte nastavení přístupu k modelům v organizaci.",
+    "defaultModelSaved": "Výchozí model byl uložen"
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

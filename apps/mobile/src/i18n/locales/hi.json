@@ -5357,7 +5357,13 @@
     "autoRoutingModeDescription": "प्रति डॉलर सर्वश्रेष्ठ सटीकता, सर्वश्रेष्ठ सटीकता, या सबसे सस्ता चुनें, या प्रत्येक सदस्य का मोड इनहेरिट करें।",
     "customRoutersTitle": "कस्टम राउटर",
     "customRoutersDescription": "आपके चुने गए मॉडलों के पूल में अनुरोध रूट करें, जिसमें एंट्री स्थिति और बेंचमार्क प्रगति शामिल है।",
-    "openAutoRouting": "ऑटो रूटिंग खोलें"
+    "openAutoRouting": "ऑटो रूटिंग खोलें",
+    "defaultModel": "संगठन डिफ़ॉल्ट मॉडल",
+    "defaultModelDescription": "सदस्य डिफ़ॉल्ट रूप से इस मॉडल का उपयोग करते हैं जब तक वे स्थानीय रूप से कोई अन्य मॉडल नहीं चुनते।",
+    "defaultModelGlobal": "वैश्विक डिफ़ॉल्ट का उपयोग करें",
+    "defaultModelOrganizationAutoNotice": "संगठन ऑटो वर्तमान में डिफ़ॉल्ट है। कोई विशिष्ट मॉडल चुनें या वैश्विक डिफ़ॉल्ट पर रीसेट करें।",
+    "defaultModelEmptyDescription": "पहले संगठन की मॉडल एक्सेस सेटिंग्स जांचें।",
+    "defaultModelSaved": "डिफ़ॉल्ट मॉडल सहेजा गया"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

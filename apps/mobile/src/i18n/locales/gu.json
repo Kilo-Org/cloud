@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "શ્રેષ્ઠ ચોકસાઈ પ્રતિ ડોલર, શ્રેષ્ઠ ચોકસાઈ અથવા સૌથી સસ્તું પસંદ કરો, અથવા દરેક સભ્યનો મોડ વારસામાં લો.",
     "customRoutersTitle": "કસ્ટમ રાઉટર્સ",
     "customRoutersDescription": "તમે પસંદ કરો તે મોડેલોના પૂલમાં વિનંતીઓ રૂટ કરો, એન્ટ્રી સ્ટેટસ અને બેન્ચમાર્ક પ્રગતિ સાથે.",
-    "openAutoRouting": "ઓટો રૂટિંગ ખોલો"
+    "openAutoRouting": "ઓટો રૂટિંગ ખોલો",
+    "defaultModel": "સંસ્થાનું ડિફોલ્ટ મોડેલ",
+    "defaultModelDescription": "સભ્યો ડિફોલ્ટ રૂપે આ મોડેલનો ઉપયોગ કરે છે, સિવાય કે તેઓ સ્થાનિક રીતે બીજું મોડેલ પસંદ કરે.",
+    "defaultModelGlobal": "વૈશ્વિક ડિફોલ્ટનો ઉપયોગ કરો",
+    "defaultModelOrganizationAutoNotice": "સંસ્થા ઓટો હાલમાં ડિફોલ્ટ છે. ચોક્કસ મોડેલ પસંદ કરો અથવા વૈશ્વિક ડિફોલ્ટ પર રીસેટ કરો.",
+    "defaultModelEmptyDescription": "પહેલાં સંસ્થાની મોડેલ ઍક્સેસ સેટિંગ્સ તપાસો.",
+    "defaultModelSaved": "ડિફોલ્ટ મોડેલ સાચવ્યું"
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

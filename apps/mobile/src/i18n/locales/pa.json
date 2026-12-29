@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
     "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
     "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
-    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ",
+    "defaultModel": "ਸੰਗਠਨ ਡਿਫਾਲਟ ਮਾਡਲ",
+    "defaultModelDescription": "ਮੈਂਬਰ ਇਸ ਮਾਡਲ ਨੂੰ ਡਿਫਾਲਟ ਵਜੋਂ ਵਰਤਦੇ ਹਨ ਜਦੋਂ ਤੱਕ ਉਹ ਸਥਾਨਕ ਤੌਰ 'ਤੇ ਕੋਈ ਹੋਰ ਮਾਡਲ ਨਹੀਂ ਚੁਣਦੇ।",
+    "defaultModelGlobal": "ਵਿਸ਼ਵਵਿਆਪੀ ਡਿਫਾਲਟ ਵਰਤੋ",
+    "defaultModelOrganizationAutoNotice": "ਸੰਗਠਨ ਆਟੋ ਵਰਤਮਾਨ ਵਿੱਚ ਡਿਫਾਲਟ ਹੈ। ਕੋਈ ਵਿਸ਼ੇਸ਼ ਮਾਡਲ ਚੁਣੋ ਜਾਂ ਵਿਸ਼ਵਵਿਆਪੀ ਡਿਫਾਲਟ 'ਤੇ ਰੀਸੈਟ ਕਰੋ।",
+    "defaultModelEmptyDescription": "ਪਹਿਲਾਂ ਸੰਗਠਨ ਦੀਆਂ ਮਾਡਲ ਪਹੁੰਚ ਸੈਟਿੰਗਾਂ ਜਾਂਚੋ।",
+    "defaultModelSaved": "ਡਿਫਾਲਟ ਮਾਡਲ ਸੰਭਾਲਿਆ ਗਿਆ"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

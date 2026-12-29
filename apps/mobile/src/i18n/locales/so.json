@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "defaultModel": "Moodelka caadiga ah ee ururka",
+    "defaultModelDescription": "Xubnuhu waxay si caadi ah u isticmaalaan moodelkan haddii aanay moodel kale si maxalli ah u dooran.",
+    "defaultModelGlobal": "Isticmaal caadiga caalamiga ah",
+    "defaultModelOrganizationAutoNotice": "Otomaatiga ururka ayaa hadda caadi ah. Dooro moodel gaar ah ama dib u celi caadiga caalamiga ah.",
+    "defaultModelEmptyDescription": "Marka hore hubi dejinta gelitaanka moodeelada ee ururka.",
+    "defaultModelSaved": "Moodelka caadiga ah waa la keydiyay"
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

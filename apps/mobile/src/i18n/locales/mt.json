@@ -5644,7 +5644,13 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "defaultModel": "Mudell default tal-organizzazzjoni",
+    "defaultModelDescription": "Il-membri jużaw dan il-mudell b'mod predefinit sakemm ma jagħżlu mudell ieħor lokalment.",
+    "defaultModelGlobal": "Uża l-default globali",
+    "defaultModelOrganizationAutoNotice": "Auto tal-Organizzazzjoni bħalissa huwa l-predefinit. Agħżel mudell speċifiku jew irreżetta għall-predefinit globali.",
+    "defaultModelEmptyDescription": "Iċċekkja l-ewwel l-impostazzjonijiet tal-aċċess għall-mudelli tal-organizzazzjoni.",
+    "defaultModelSaved": "Il-mudell predefinit ġie salvat"
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

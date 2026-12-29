@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- both policies and the shared header live in one list module. */
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -40,6 +41,7 @@ const listContentStyle = {
 
 /** The search field and filter row both lists carry above their rows. */
 function ListHeader({
+  leading,
   description,
   searchPlaceholder,
   search,
@@ -48,6 +50,7 @@ function ListHeader({
   bulk,
   showControls = true,
 }: Readonly<{
+  leading?: ReactNode;
   description: string;
   searchPlaceholder: string;
   search: string;
@@ -59,6 +62,7 @@ function ListHeader({
 }>) {
   return (
     <View className="gap-3 pt-3 pb-3">
+      {leading}
       <Text variant="muted">{description}</Text>
       {showControls ? (
         <>
@@ -239,11 +243,13 @@ export function ModelAllowList({
   draft,
   onChange,
   disabled,
+  defaultModelSection,
 }: Readonly<{
   models: readonly ModelRow[];
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  defaultModelSection?: ReactNode;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
@@ -315,6 +321,7 @@ export function ModelAllowList({
         keyboardShouldPersistTaps="handled"
         ListHeaderComponent={
           <ListHeader
+            leading={defaultModelSection}
             description={t('organizationModelAccess.modelsDescription')}
             searchPlaceholder={t('common.searchModels')}
             search={search}

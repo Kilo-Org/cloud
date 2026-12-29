@@ -5356,7 +5356,13 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "defaultModel": "Modeli i parazgjedhur i organizatës",
+    "defaultModelDescription": "Anëtarët e përdorin këtë model si parazgjedhje, përveçse kur zgjedhin një model tjetër lokalisht.",
+    "defaultModelGlobal": "Përdor parazgjedhjen globale",
+    "defaultModelOrganizationAutoNotice": "Organization Auto është aktualisht parazgjedhja. Zgjidhni një model specifik ose rikthejeni te parazgjedhja globale.",
+    "defaultModelEmptyDescription": "Kontrolloni fillimisht cilësimet e aksesit të modeleve të organizatës.",
+    "defaultModelSaved": "Modeli i parazgjedhur u ruajt"
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

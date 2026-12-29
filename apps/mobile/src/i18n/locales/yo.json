@@ -3731,7 +3731,8 @@
       "ssoAndDomain": "SSO àti dómèènì",
       "dataCollection": "Gbígba dátà",
       "auditLogs": "Àwọn àkọsílẹ̀ àyẹ̀wò",
-      "requestLogs": "Àwọn àkọsílẹ̀ ìbéèrè"
+      "requestLogs": "Àwọn àkọsílẹ̀ ìbéèrè",
+      "serviceAccounts": "Àwọn àkọọlẹ́ iṣẹ́"
     },
     "requestLogs": {
       "older": "Wákàtí tó ṣáájú",

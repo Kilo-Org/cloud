@@ -3923,7 +3923,8 @@
       "ssoAndDomain": "SSO a doména",
       "dataCollection": "Zber údajov",
       "auditLogs": "Protokoly auditu",
-      "requestLogs": "Protokoly požiadaviek"
+      "requestLogs": "Protokoly požiadaviek",
+      "serviceAccounts": "Servisné účty"
     },
     "requestLogs": {
       "older": "Staršia hodina",

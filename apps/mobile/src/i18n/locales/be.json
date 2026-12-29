@@ -3923,7 +3923,8 @@
       "ssoAndDomain": "SSO і дамен",
       "dataCollection": "Збор даных",
       "auditLogs": "Журналы аўдыту",
-      "requestLogs": "Журналы запытаў"
+      "requestLogs": "Журналы запытаў",
+      "serviceAccounts": "Сэрвісныя ўліковыя запісы"
     },
     "requestLogs": {
       "older": "Папярэдняя гадзіна",

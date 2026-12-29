@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO او ډومېن",
       "dataCollection": "د معلوماتو راټولول",
       "auditLogs": "د پلټنې لاګونه",
-      "requestLogs": "د غوښتنو لاګونه"
+      "requestLogs": "د غوښتنو لاګونه",
+      "serviceAccounts": "د خدمت حسابونه"
     },
     "requestLogs": {
       "older": "پخوانی ساعت",

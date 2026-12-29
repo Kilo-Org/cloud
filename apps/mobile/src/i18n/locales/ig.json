@@ -3730,7 +3730,8 @@
       "ssoAndDomain": "SSO na domain",
       "dataCollection": "Nchịkọta data",
       "auditLogs": "Ndekọ nyocha",
-      "requestLogs": "Ndekọ arịrịọ"
+      "requestLogs": "Ndekọ arịrịọ",
+      "serviceAccounts": "Akaụntụ ọrụ"
     },
     "requestLogs": {
       "older": "Awa gara aga",

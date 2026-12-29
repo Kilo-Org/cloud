@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO மற்றும் டொமைன்",
       "dataCollection": "தரவு சேகரிப்பு",
       "auditLogs": "தணிக்கைப் பதிவுகள்",
-      "requestLogs": "கோரிக்கைப் பதிவுகள்"
+      "requestLogs": "கோரிக்கைப் பதிவுகள்",
+      "serviceAccounts": "சேவை கணக்குகள்"
     },
     "requestLogs": {
       "older": "முந்தைய மணிநேரம்",

@@ -3927,7 +3927,8 @@
       "ssoAndDomain": "SSO и домен",
       "dataCollection": "Сбор данных",
       "auditLogs": "Журналы аудита",
-      "requestLogs": "Журналы запросов"
+      "requestLogs": "Журналы запросов",
+      "serviceAccounts": "Сервисные аккаунты"
     },
     "requestLogs": {
       "older": "Предыдущий час",

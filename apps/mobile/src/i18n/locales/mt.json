@@ -3991,7 +3991,8 @@
       "ssoAndDomain": "SSO u dominju",
       "dataCollection": "Ġbir tad-data",
       "auditLogs": "Reġistri tal-awditjar",
-      "requestLogs": "Reġistri tat-talbiet"
+      "requestLogs": "Reġistri tat-talbiet",
+      "serviceAccounts": "Kontijiet tas-servizz"
     },
     "requestLogs": {
       "older": "Siegħa qabel",

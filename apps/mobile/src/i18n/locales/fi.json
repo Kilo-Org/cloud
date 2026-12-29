@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO ja verkkotunnus",
       "dataCollection": "Tiedonkeruu",
       "auditLogs": "Tarkastuslokit",
-      "requestLogs": "Pyyntölokit"
+      "requestLogs": "Pyyntölokit",
+      "serviceAccounts": "Palvelutilit"
     },
     "requestLogs": {
       "older": "Edellinen tunti",

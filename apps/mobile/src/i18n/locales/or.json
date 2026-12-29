@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO ଏବଂ ଡୋମେନ୍",
       "dataCollection": "ଡାଟା ସଂଗ୍ରହ",
       "auditLogs": "ଅଡିଟ୍ ଲଗ୍",
-      "requestLogs": "ଅନୁରୋଧ ଲଗ୍"
+      "requestLogs": "ଅନୁରୋଧ ଲଗ୍",
+      "serviceAccounts": "ସର୍ଭିସ୍ ଆକାଉଣ୍ଟ୍"
     },
     "requestLogs": {
       "older": "ପୂର୍ବ ଘଣ୍ଟା",

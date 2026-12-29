@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO va domen",
       "dataCollection": "Ma'lumotlar yig'ish",
       "auditLogs": "Audit jurnallari",
-      "requestLogs": "So'rovlar jurnallari"
+      "requestLogs": "So'rovlar jurnallari",
+      "serviceAccounts": "Xizmat hisoblari"
     },
     "requestLogs": {
       "older": "Oldingi soat",

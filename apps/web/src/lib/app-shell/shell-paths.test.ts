@@ -55,6 +55,12 @@ describe('buildAppShellTargetPath', () => {
         organizationId: ORGANIZATION_ID,
       })
     ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/data-collection`);
+    expect(
+      buildAppShellTargetPath({
+        page: 'organization-service-accounts',
+        organizationId: ORGANIZATION_ID,
+      })
+    ).toBe(`/app-shell/organizations/${ORGANIZATION_ID}/service-accounts`);
   });
 
   it('produces only paths the shell owns', () => {
@@ -68,6 +74,7 @@ describe('buildAppShellTargetPath', () => {
       { page: 'personal-access-tokens' },
       { page: 'organization-sso', organizationId: ORGANIZATION_ID },
       { page: 'organization-data-collection', organizationId: ORGANIZATION_ID },
+      { page: 'organization-service-accounts', organizationId: ORGANIZATION_ID },
     ];
 
     for (const target of targets) {

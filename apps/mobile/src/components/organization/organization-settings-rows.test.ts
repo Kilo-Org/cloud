@@ -12,6 +12,7 @@ import { i18n } from '@/i18n';
 // The row table carries icon components; the pure node project cannot load the
 // native icon package, and the icons are not what this suite asserts.
 vi.mock('@/components/ui/icons', () => ({
+  Bot: 'Bot',
   Cpu: 'Cpu',
   KeyRound: 'KeyRound',
   LineChart: 'LineChart',
@@ -36,6 +37,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 function gate(overrides: Partial<OrgSettingsGate> = {}): OrgSettingsGate {
   return {
     plan: 'enterprise',
+    role: 'owner',
     ...overrides,
   };
 }
@@ -57,20 +59,33 @@ function inAppAreas(overrides: Partial<OrgInAppSettingsGate> = {}) {
 }
 
 describe('visibleOrgSettingsRows', () => {
-  it('lists the shell card an enterprise organization shows', () => {
-    expect(areas()).toEqual(['ssoAndDomain']);
+  it('lists the shell cards an enterprise organization shows to an owner', () => {
+    expect(areas()).toEqual(['ssoAndDomain', 'serviceAccounts']);
   });
 
   it('shows the teams data collection card where enterprise shows providers and models', () => {
     // Data collection is the teams dashboard card the shell hosts, so it
     // replaces the enterprise card rather than joining it.
-    expect(areas({ plan: 'teams' })).toEqual(['dataCollection']);
+    expect(areas({ plan: 'teams' })).toEqual(['dataCollection', 'serviceAccounts']);
+  });
+
+  it('shows the service accounts row only to owners and admins', () => {
+    for (const role of ['owner', 'admin'] as const) {
+      for (const plan of ['enterprise', 'teams'] as const) {
+        expect(areas({ role, plan })).toContain('serviceAccounts');
+      }
+    }
+    for (const role of ['billing_manager', 'member', undefined] as const) {
+      for (const plan of ['enterprise', 'teams'] as const) {
+        expect(areas({ role, plan })).not.toContain('serviceAccounts');
+      }
+    }
   });
 
   it('hands every remaining row off to the shell page that owns it', () => {
     // Providers and models, guardrails, request logs and the sub-organization
     // areas are in-app destinations or absent, so no web page row is left: the
-    // two dashboard cards the app shell owns are the whole group.
+    // dashboard cards and service accounts the app shell owns are the group.
     for (const plan of ['enterprise', 'teams'] as const) {
       for (const row of visibleOrgSettingsRows(gate({ plan }), 'org_1')) {
         expect(row.target.kind).toBe('app-shell');
@@ -83,6 +98,15 @@ describe('visibleOrgSettingsRows', () => {
     expect(visibleOrgSettingsRows(gate({ plan: 'teams' }), 'org_1')[0]?.target).toEqual({
       kind: 'app-shell',
       target: { page: 'organization-data-collection', organizationId: 'org_1' },
+    });
+    const serviceAccounts = visibleOrgSettingsRows(gate({ plan: 'teams' }), 'org_1').find(
+      row => row.area === 'serviceAccounts'
+    );
+    expect(serviceAccounts?.title).toBe(i18n.t('organization.settingsOnWeb.serviceAccounts'));
+    expect(serviceAccounts?.icon).toBe('Bot');
+    expect(serviceAccounts?.target).toEqual({
+      kind: 'app-shell',
+      target: { page: 'organization-service-accounts', organizationId: 'org_1' },
     });
   });
 });

@@ -3727,7 +3727,8 @@
       "ssoAndDomain": "SSO 및 도메인",
       "dataCollection": "데이터 수집",
       "auditLogs": "감사 로그",
-      "requestLogs": "요청 로그"
+      "requestLogs": "요청 로그",
+      "serviceAccounts": "서비스 계정"
     },
     "requestLogs": {
       "older": "이전 1시간",

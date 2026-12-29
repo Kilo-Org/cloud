@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO ಮತ್ತು ಡೊಮೇನ್",
       "dataCollection": "ಡೇಟಾ ಸಂಗ್ರಹಣೆ",
       "auditLogs": "ಆಡಿಟ್ ಲಾಗ್‌ಗಳು",
-      "requestLogs": "ವಿನಂತಿ ಲಾಗ್‌ಗಳು"
+      "requestLogs": "ವಿನಂತಿ ಲಾಗ್‌ಗಳು",
+      "serviceAccounts": "ಸೇವಾ ಖಾತೆಗಳು"
     },
     "requestLogs": {
       "older": "ಹಿಂದಿನ ಗಂಟೆ",

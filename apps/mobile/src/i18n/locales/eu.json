@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO eta domeinua",
       "dataCollection": "Datu-bilketa",
       "auditLogs": "Ikuskaritza-erregistroak",
-      "requestLogs": "Eskaeren erregistroak"
+      "requestLogs": "Eskaeren erregistroak",
+      "serviceAccounts": "Zerbitzu-kontuak"
     },
     "requestLogs": {
       "older": "Aurreko ordua",

@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO आणि डोमेन",
       "dataCollection": "डेटा संकलन",
       "auditLogs": "ऑडिट लॉग",
-      "requestLogs": "विनंती लॉग"
+      "requestLogs": "विनंती लॉग",
+      "serviceAccounts": "सेवा खाती"
     },
     "requestLogs": {
       "older": "मागील तास",

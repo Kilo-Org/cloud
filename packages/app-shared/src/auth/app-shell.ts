@@ -49,6 +49,10 @@ export const appShellTargetSchema = z.discriminatedUnion('page', [
     organizationId: organizationIdSchema,
   }),
   z.object({ page: z.literal('organization-auto-routing'), organizationId: organizationIdSchema }),
+  z.object({
+    page: z.literal('organization-service-accounts'),
+    organizationId: organizationIdSchema,
+  }),
 ]);
 
 export type AppShellTarget = z.infer<typeof appShellTargetSchema>;

@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO fi doomeenii",
       "dataCollection": "Funaansa daataa",
       "auditLogs": "Galmeewwan odiitii",
-      "requestLogs": "Galmeewwan gaaffii"
+      "requestLogs": "Galmeewwan gaaffii",
+      "serviceAccounts": "Herrega tajaajilaa"
     },
     "requestLogs": {
       "older": "Sa'aatii darbe",

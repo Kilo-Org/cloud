@@ -3730,7 +3730,8 @@
       "ssoAndDomain": "SSO နှင့် ဒိုမိန်း",
       "dataCollection": "ဒေတာစုဆောင်းမှု",
       "auditLogs": "စစ်ဆေးမှုမှတ်တမ်းများ",
-      "requestLogs": "တောင်းဆိုမှုမှတ်တမ်းများ"
+      "requestLogs": "တောင်းဆိုမှုမှတ်တမ်းများ",
+      "serviceAccounts": "ဝန်ဆောင်မှု အကောင့်များ"
     },
     "requestLogs": {
       "older": "ယခင် တစ်နာရီ",

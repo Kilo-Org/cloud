@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO me te rohe",
       "dataCollection": "Kohinga raraunga",
       "auditLogs": "Ngā rangitaki arotake",
-      "requestLogs": "Ngā pūkete tono"
+      "requestLogs": "Ngā pūkete tono",
+      "serviceAccounts": "Ngā pūkete ratonga"
     },
     "requestLogs": {
       "older": "Haora o mua",

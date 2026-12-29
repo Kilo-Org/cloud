@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO na kikoa",
       "dataCollection": "Ukusanyaji wa data",
       "auditLogs": "Kumbukumbu za ukaguzi",
-      "requestLogs": "Kumbukumbu za maombi"
+      "requestLogs": "Kumbukumbu za maombi",
+      "serviceAccounts": "Akaunti za huduma"
     },
     "requestLogs": {
       "older": "Saa iliyotangulia",

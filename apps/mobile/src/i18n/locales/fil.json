@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO at domain",
       "dataCollection": "Pangongolekta ng data",
       "auditLogs": "Mga audit log",
-      "requestLogs": "Mga request log"
+      "requestLogs": "Mga request log",
+      "serviceAccounts": "Mga service account"
     },
     "requestLogs": {
       "older": "Mas lumang oras",

@@ -3923,7 +3923,8 @@
       "ssoAndDomain": "SSO ir domenas",
       "dataCollection": "Duomenų rinkimas",
       "auditLogs": "Audito žurnalai",
-      "requestLogs": "Užklausų žurnalai"
+      "requestLogs": "Užklausų žurnalai",
+      "serviceAccounts": "Paslaugų paskyros"
     },
     "requestLogs": {
       "older": "Ankstesnė valanda",

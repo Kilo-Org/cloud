@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO og domene",
       "dataCollection": "Datainnsamling",
       "auditLogs": "Revisjonslogger",
-      "requestLogs": "Forespørselslogger"
+      "requestLogs": "Forespørselslogger",
+      "serviceAccounts": "Tjenestekontoer"
     },
     "requestLogs": {
       "older": "Eldre time",

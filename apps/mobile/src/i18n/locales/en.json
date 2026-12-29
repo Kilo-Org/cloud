@@ -3908,6 +3908,7 @@
       "byok": "Bring your own key",
       "ssoAndDomain": "SSO and domain",
       "dataCollection": "Data collection",
+      "serviceAccounts": "Service accounts",
       "auditLogs": "Audit logs",
       "requestLogs": "Request logs"
     },

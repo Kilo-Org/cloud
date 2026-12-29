@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO-യും ഡൊമെയ്‌നും",
       "dataCollection": "ഡാറ്റ ശേഖരണം",
       "auditLogs": "ഓഡിറ്റ് ലോഗുകൾ",
-      "requestLogs": "അഭ്യർത്ഥന ലോഗുകൾ"
+      "requestLogs": "അഭ്യർത്ഥന ലോഗുകൾ",
+      "serviceAccounts": "സേവന അക്കൗണ്ടുകൾ"
     },
     "requestLogs": {
       "older": "മുമ്പത്തെ മണിക്കൂർ",

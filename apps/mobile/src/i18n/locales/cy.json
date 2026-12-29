@@ -4059,7 +4059,8 @@
       "ssoAndDomain": "SSO a pharth",
       "dataCollection": "Casglu data",
       "auditLogs": "Logiau archwilio",
-      "requestLogs": "Logiau ceisiadau"
+      "requestLogs": "Logiau ceisiadau",
+      "serviceAccounts": "Cyfrifon gwasanaeth"
     },
     "requestLogs": {
       "older": "Awr gynharach",

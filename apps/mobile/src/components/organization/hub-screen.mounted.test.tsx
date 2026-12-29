@@ -232,6 +232,7 @@ vi.mock('@/components/ui/directional-icons', () => ({
 // row table resolves them at module scope, so a missing export fails collection.
 vi.mock('@/components/ui/icons', () => ({
   Bell: 'Bell',
+  Bot: 'Bot',
   Building2: 'Building2',
   Cpu: 'Cpu',
   CreditCard: 'CreditCard',
@@ -1384,6 +1385,46 @@ describe('Organization hub settings rows on the app shell', () => {
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     unmount();
   });
+
+  it.each(['owner', 'admin'] as const)(
+    'hands the service accounts row off to its shell page for %s',
+    async role => {
+      boundary.role = role;
+      const { renderer, unmount } = await renderHub();
+
+      const title = i18n.t('organization.settingsOnWeb.serviceAccounts');
+      act(() => {
+        (rowTitled(renderer, title).props.onPress as () => void)();
+      });
+
+      expect(openAppShellHandoffMock).toHaveBeenCalledWith(
+        { page: 'organization-service-accounts', organizationId: 'org-1' },
+        { label: title }
+      );
+      expect(rowTitled(renderer, title).props.icon).toBe('Bot');
+      expect(openExternalUrlMock).not.toHaveBeenCalled();
+      unmount();
+    }
+  );
+
+  const hiddenServiceAccountRoles = (['teams', 'enterprise'] as const).flatMap(plan =>
+    (['billing_manager', 'member', undefined] as const).map(role => ({ plan, role }))
+  );
+
+  it.each(hiddenServiceAccountRoles)(
+    'hides the service accounts row from $role on $plan',
+    async ({ plan, role }) => {
+      boundary.plan = plan;
+      boundary.role = role as unknown as string;
+      const { renderer, unmount } = await renderHub();
+
+      const titles = renderer.root
+        .findAllByType('ConfigureRow')
+        .map(node => String(node.props.title));
+      expect(titles).not.toContain(i18n.t('organization.settingsOnWeb.serviceAccounts'));
+      unmount();
+    }
+  );
 });
 
 describe('Organization hub Kilo Pass icon tile', () => {

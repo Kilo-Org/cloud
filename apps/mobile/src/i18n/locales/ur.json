@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO اور ڈومین",
       "dataCollection": "ڈیٹا کا حصول",
       "auditLogs": "آڈٹ لاگز",
-      "requestLogs": "درخواست لاگز"
+      "requestLogs": "درخواست لاگز",
+      "serviceAccounts": "سروس اکاؤنٹس"
     },
     "requestLogs": {
       "older": "پچھلا گھنٹہ",

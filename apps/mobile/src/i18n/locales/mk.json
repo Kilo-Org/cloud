@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO и домен",
       "dataCollection": "Собирање податоци",
       "auditLogs": "Дневници за ревизија",
-      "requestLogs": "Дневници на барања"
+      "requestLogs": "Дневници на барања",
+      "serviceAccounts": "Сервисни сметки"
     },
     "requestLogs": {
       "older": "Претходен час",

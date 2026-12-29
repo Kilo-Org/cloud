@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO და დომენი",
       "dataCollection": "მონაცემთა შეგროვება",
       "auditLogs": "აუდიტის ჟურნალები",
-      "requestLogs": "მოთხოვნების ჟურნალები"
+      "requestLogs": "მოთხოვნების ჟურნალები",
+      "serviceAccounts": "სერვის ანგარიშები"
     },
     "requestLogs": {
       "older": "წინა საათი",

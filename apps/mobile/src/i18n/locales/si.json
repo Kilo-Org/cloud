@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO සහ වසම",
       "dataCollection": "දත්ත එකතු කිරීම",
       "auditLogs": "විගණන ලොග",
-      "requestLogs": "ඉල්ලීම් ලොග"
+      "requestLogs": "ඉල්ලීම් ලොග",
+      "serviceAccounts": "සේවා ගිණුම්"
     },
     "requestLogs": {
       "older": "පෙර පැය",

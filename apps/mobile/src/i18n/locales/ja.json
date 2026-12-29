@@ -3730,7 +3730,8 @@
       "ssoAndDomain": "SSOとドメイン",
       "dataCollection": "データ収集",
       "auditLogs": "監査ログ",
-      "requestLogs": "リクエストログ"
+      "requestLogs": "リクエストログ",
+      "serviceAccounts": "サービスアカウント"
     },
     "requestLogs": {
       "older": "前の1時間",

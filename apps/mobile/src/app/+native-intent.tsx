@@ -418,6 +418,15 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only organization service-account hand-off group states
+    // (`dev/org-service-accounts-fixture/<enterprise-owner|teams-owner|enterprise-member|teams-member>`).
+    const orgServiceAccountsFixture =
+      /(?:^|\/)dev\/org-service-accounts-fixture\/(enterprise-owner|teams-owner|enterprise-member|teams-member)\/?(?:[?#].*)?$/.exec(
+        path
+      );
+    if (orgServiceAccountsFixture) {
+      return `/(auth)/org-service-accounts-fixture?state=${orgServiceAccountsFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

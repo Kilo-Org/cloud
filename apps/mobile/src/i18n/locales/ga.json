@@ -3991,7 +3991,8 @@
       "ssoAndDomain": "SSO agus fearann",
       "dataCollection": "Bailiú sonraí",
       "auditLogs": "Logaí iniúchta",
-      "requestLogs": "Logaí iarratas"
+      "requestLogs": "Logaí iarratas",
+      "serviceAccounts": "Cuntais seirbhíse"
     },
     "requestLogs": {
       "older": "Uair níos luaithe",

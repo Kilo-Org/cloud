@@ -3787,7 +3787,8 @@
       "ssoAndDomain": "SSO da yanki",
       "dataCollection": "Tattara bayanai",
       "auditLogs": "Rajistun bincike",
-      "requestLogs": "Rajistun buƙatu"
+      "requestLogs": "Rajistun buƙatu",
+      "serviceAccounts": "Asusun sabis"
     },
     "requestLogs": {
       "older": "Awa ta baya",

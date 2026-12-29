@@ -9,6 +9,7 @@ import { type Href } from 'expo-router';
 
 import { DirectionalLogs } from '@/components/ui/directional-icons';
 import {
+  Bot,
   Cpu,
   KeyRound,
   LineChart,
@@ -65,10 +66,11 @@ import { WEB_BASE_URL } from '@/lib/config';
  * screen from the members card, so the hub names none of them and links nowhere
  * for them.
  */
-type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection';
+type OrgSettingsArea = 'ssoAndDomain' | 'dataCollection' | 'serviceAccounts';
 
 export type OrgSettingsGate = Readonly<{
   plan: 'teams' | 'enterprise';
+  role: OrganizationRole | undefined;
 }>;
 
 /** Where a row opens: a full-web page, or a shell page reached by hand-off. */
@@ -134,7 +136,10 @@ type OrgSettingsRowSpec = Readonly<{
          * inside the app shell, so the row hands off to that page instead of a
          * full-web path.
          */
-        readonly shellPage: 'organization-sso' | 'organization-data-collection';
+        readonly shellPage:
+          | 'organization-sso'
+          | 'organization-data-collection'
+          | 'organization-service-accounts';
       }
   );
 
@@ -158,11 +163,21 @@ const ROW_SPECS: readonly OrgSettingsRowSpec[] = [
     shellPage: 'organization-data-collection',
     visible: gate => gate.plan === 'teams',
   },
+  // Service accounts: the web page and the credentials routes require an
+  // organization owner or admin, so the row follows the same role gate and
+  // omits the hand-off for billing managers, members, and unresolved roles.
+  {
+    area: 'serviceAccounts',
+    icon: Bot,
+    shellPage: 'organization-service-accounts',
+    visible: gate => canManageOrganization(gate.role),
+  },
 ];
 
 const TITLE_KEYS = {
   ssoAndDomain: 'organization.settingsOnWeb.ssoAndDomain',
   dataCollection: 'organization.settingsOnWeb.dataCollection',
+  serviceAccounts: 'organization.settingsOnWeb.serviceAccounts',
 } satisfies Record<OrgSettingsArea, string>;
 
 /**

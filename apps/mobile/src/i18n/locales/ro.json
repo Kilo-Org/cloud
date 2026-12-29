@@ -3855,7 +3855,8 @@
       "ssoAndDomain": "SSO și domeniu",
       "dataCollection": "Colectarea datelor",
       "auditLogs": "Jurnale de audit",
-      "requestLogs": "Jurnale de cereri"
+      "requestLogs": "Jurnale de cereri",
+      "serviceAccounts": "Conturi de serviciu"
     },
     "requestLogs": {
       "older": "Ora anterioară",

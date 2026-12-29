@@ -11,7 +11,7 @@ import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-
 import { z } from 'zod';
 
 import { checkWidgetGrantRevocations } from '../auth';
-import { stsBrokerProof, readNotificationsSecret, secretsSource } from '../secrets';
+import { stsBrokerProof, readNotificationsSecret, secretRefusal, secretsSource } from '../secrets';
 import { sanitizeTraceContext, traceHeaders, type TraceContext } from '../trace';
 import { withDiagnosticStage } from './diagnostic-error';
 import { canonicalizeApnsDeviceToken } from './apns-device-token';
@@ -783,8 +783,10 @@ async function readApnsCredentials(
   let privateKeyPem: string;
   try {
     privateKeyPem = await readNotificationsSecret(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', ctx);
-  } catch {
-    console.warn('APNs Live Activity private key read failed; skipping Live Activity delivery');
+  } catch (error) {
+    console.warn('APNs Live Activity private key read failed; skipping Live Activity delivery', {
+      reason: secretRefusal(env, 'NOTIFICATIONS_APNS_PRIVATE_KEY', error),
+    });
     return null;
   }
   if (!privateKeyPem) {

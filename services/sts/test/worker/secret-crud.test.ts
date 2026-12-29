@@ -62,6 +62,9 @@ import { loadPolicies } from '../../src/policy/load';
 import { PublicTokenJwkSchema, type TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
 import type * as SecretCrudHttpModule from '../../src/secret-crud/http';
+import type * as SecretCrudServeModule from '../../src/secret-crud/serve';
+import type * as DosStubsModule from '../../src/dos/stubs';
+import type * as StaffTokenModule from '../../src/secret-crud/staff-token';
 import type * as AxiomModule from '../../src/secret-crud/axiom';
 import type * as ConstantsModule from '../../src/constants';
 import {
@@ -1468,7 +1471,7 @@ describe('axiom delete gate', () => {
   it('logs bounded diagnostics for HTTP errors without leaking response details', async () => {
     const clean = fetcherFor(0, NOW - 60_000);
     const sentinel = 'SECRET_RESPONSE_BODY_SENTINEL';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(
         checkAxiomZeroReads({
@@ -1489,28 +1492,29 @@ describe('axiom delete gate', () => {
           now: NOW,
         })
       ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
-        environment: 'production',
-        query: 'reads',
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith('sts: secret-crud delete gate dependency failed', {
+        dependency: 'axiom',
+        stage: 'reads',
         outcome: 'http_error',
-        errorClass: 'AxiomQueryError',
         status: 503,
+        reason: 'AxiomQueryError',
+        stsEnvironment: 'production',
       });
-      const serialized = JSON.stringify(errorSpy.mock.calls);
+      const serialized = JSON.stringify(warnSpy.mock.calls);
       expect(serialized).not.toContain(sentinel);
       expect(serialized).not.toContain('secret-token');
       expect(serialized).not.toContain('SECRET_KEY');
       expect(serialized).not.toContain('axiom.test');
     } finally {
-      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 
   it('logs bounded diagnostics for rejected fetches without leaking error messages', async () => {
     const clean = fetcherFor(0, NOW - 60_000);
     const sentinel = 'SECRET_FETCH_MESSAGE_SENTINEL';
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(
         checkAxiomZeroReads({
@@ -1529,22 +1533,22 @@ describe('axiom delete gate', () => {
           now: NOW,
         })
       ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
-      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
-        environment: 'production',
-        query: 'reads',
+      expect(warnSpy).toHaveBeenCalledWith('sts: secret-crud delete gate dependency failed', {
+        dependency: 'axiom',
+        stage: 'reads',
         outcome: 'fetch_failed',
-        errorClass: 'TypeError',
-        status: null,
+        reason: 'TypeError',
+        stsEnvironment: 'production',
       });
-      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(sentinel);
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(sentinel);
     } finally {
-      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 
   it('logs deadline exhaustion without calling the fetcher', async () => {
     const fetcher = vi.fn<typeof fetch>();
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(
         checkAxiomZeroReads({
@@ -1559,21 +1563,21 @@ describe('axiom delete gate', () => {
         })
       ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
       expect(fetcher).not.toHaveBeenCalled();
-      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
-        environment: 'production',
-        query: 'reads',
+      expect(warnSpy).toHaveBeenCalledWith('sts: secret-crud delete gate dependency failed', {
+        dependency: 'axiom',
+        stage: 'reads',
         outcome: 'deadline_exceeded',
-        errorClass: 'AxiomQueryError',
-        status: null,
+        reason: 'AxiomQueryError',
+        stsEnvironment: 'production',
       });
     } finally {
-      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 
   it('classifies fetch TimeoutError as deadline_exceeded', async () => {
     const clean = fetcherFor(0, NOW - 60_000);
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(
         checkAxiomZeroReads({
@@ -1596,15 +1600,15 @@ describe('axiom delete gate', () => {
           now: NOW,
         })
       ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
-      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
-        environment: 'production',
-        query: 'reads',
+      expect(warnSpy).toHaveBeenCalledWith('sts: secret-crud delete gate dependency failed', {
+        dependency: 'axiom',
+        stage: 'reads',
         outcome: 'deadline_exceeded',
-        errorClass: 'TimeoutError',
-        status: null,
+        reason: 'TimeoutError',
+        stsEnvironment: 'production',
       });
     } finally {
-      errorSpy.mockRestore();
+      warnSpy.mockRestore();
     }
   });
 
@@ -1615,7 +1619,7 @@ describe('axiom delete gate', () => {
     const traceparent = `00-${traceId}-${'5'.repeat(16)}-01`;
     const tracestate = 'congo=t61rcWkgMzE';
     let observedTraceparent: string | null = null;
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(
         runWithTraceContext({ traceparent, tracestate, traceId }, () =>
@@ -1640,17 +1644,316 @@ describe('axiom delete gate', () => {
         )
       ).resolves.toEqual({ ok: false, reason: 'axiom_unavailable' });
       expect(observedTraceparent).toBe(traceparent);
-      expect(errorSpy).toHaveBeenCalledWith('sts: secret-crud axiom query failed', {
-        environment: 'production',
-        query: 'reads',
+      expect(warnSpy).toHaveBeenCalledWith('sts: secret-crud delete gate dependency failed', {
+        dependency: 'axiom',
+        stage: 'reads',
         outcome: 'invalid_json',
-        errorClass: 'SyntaxError',
+        reason: 'SyntaxError',
         status: 200,
+        stsEnvironment: 'production',
         traceId,
       });
-      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(sentinel);
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(sentinel);
     } finally {
-      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('logs structured, redacted attribution for every axiom_unavailable exit', async () => {
+    const run = async (params: Partial<Parameters<typeof checkAxiomZeroReads>[0]>) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        const result = await checkAxiomZeroReads({
+          endpoint: 'https://axiom.test/v1/query/_apl',
+          token: 't',
+          folder: '/shared',
+          key: 'K',
+          stsEnvironment: 'production',
+          now: NOW,
+          ...params,
+        } as Parameters<typeof checkAxiomZeroReads>[0]);
+        const logs = warn.mock.calls.map(call => call[1] as Record<string, unknown>);
+        return { result, logs, raw: JSON.stringify(warn.mock.calls) };
+      } finally {
+        warn.mockRestore();
+      }
+    };
+    const clean = fetcherFor(0, NOW - 60_000);
+    const failReads =
+      (makeResponse: () => Response) => async (_input: string, init?: RequestInit) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('summarize reads')) return makeResponse();
+        return clean('', init);
+      };
+
+    const httpError = await run({
+      token: 't',
+      fetcher: failReads(
+        () => new Response('top-secret-upstream-detail', { status: 429 })
+      ) as never,
+    });
+    expect(httpError.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(httpError.logs).toContainEqual(
+      expect.objectContaining({
+        dependency: 'axiom',
+        stage: 'reads',
+        outcome: 'http_error',
+        status: 429,
+        reason: 'AxiomQueryError',
+        stsEnvironment: 'production',
+      })
+    );
+    expect(httpError.raw).not.toContain('top-secret-upstream-detail');
+
+    const fetchFailed = await run({
+      token: 't',
+      fetcher: failReads(() => {
+        throw new TypeError('secret-endpoint-token');
+      }) as never,
+    });
+    expect(fetchFailed.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(fetchFailed.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'fetch_failed',
+        reason: 'TypeError',
+      })
+    );
+    expect(fetchFailed.raw).not.toContain('secret-endpoint-token');
+
+    const timeout = await run({
+      token: 't',
+      fetcher: failReads(() => {
+        throw Object.assign(new Error('secret-timeout-detail'), { name: 'TimeoutError' });
+      }) as never,
+    });
+    expect(timeout.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'deadline_exceeded',
+        reason: 'TimeoutError',
+      })
+    );
+    expect(timeout.raw).not.toContain('secret-timeout-detail');
+
+    const invalidJson = await run({
+      token: 't',
+      fetcher: failReads(() => new Response('{secret-body', { status: 200 })) as never,
+    });
+    expect(invalidJson.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'invalid_json',
+        status: 200,
+        reason: 'SyntaxError',
+      })
+    );
+    expect(invalidJson.raw).not.toContain('secret-body');
+
+    const deadline = await run({
+      token: 't',
+      deadlineMs: Date.now() - 1,
+      fetcher: fetcherFor(0, NOW - 60_000) as never,
+    });
+    expect(deadline.logs).toContainEqual(
+      expect.objectContaining({
+        stage: 'reads',
+        outcome: 'deadline_exceeded',
+        reason: 'AxiomQueryError',
+      })
+    );
+
+    const missingToken = await run({ token: null, fetcher: fetcherFor(0, NOW - 60_000) as never });
+    expect(missingToken.logs).toContainEqual(
+      expect.objectContaining({
+        dependency: 'axiom',
+        stage: 'token',
+        outcome: 'missing_token',
+        stsEnvironment: 'production',
+      })
+    );
+
+    for (const body of [
+      '{}',
+      JSON.stringify({
+        status: { isPartial: true },
+        tables: [],
+      }),
+    ]) {
+      const malformed = await run({
+        token: 't',
+        fetcher: failReads(() => new Response(body, { status: 200 })) as never,
+      });
+      expect(malformed.logs).toContainEqual(
+        expect.objectContaining({ stage: 'reads', outcome: 'invalid_response' })
+      );
+    }
+
+    const malformedMaxSeq = await run({
+      token: 't',
+      workloads: ['fly-app'],
+      fetcher: (async (_input: string, init?: RequestInit) => {
+        const body: unknown = JSON.parse(typeof init?.body === 'string' ? init.body : '{}');
+        const apl =
+          typeof body === 'object' && body !== null && 'apl' in body ? String(body.apl) : '';
+        if (apl.includes('axiom_max_seq')) return new Response('{}', { status: 200 });
+        return clean('', init);
+      }) as never,
+    });
+    expect(malformedMaxSeq.result).toEqual({ ok: false, reason: 'axiom_unavailable' });
+    expect(malformedMaxSeq.logs).toContainEqual(
+      expect.objectContaining({ stage: 'axiom_max_seq', outcome: 'invalid_response' })
+    );
+
+    const stale = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 16 * 60_000) as never,
+    });
+    expect(stale.logs).toContainEqual(
+      expect.objectContaining({ stage: 'watermark', outcome: 'stale_watermark' })
+    );
+
+    const signals = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 60_000, 1) as never,
+    });
+    expect(signals.logs).toContainEqual(
+      expect.objectContaining({ stage: 'relay_signals', outcome: 'signals_present' })
+    );
+
+    const sweep = await run({
+      token: 't',
+      fetcher: fetcherFor(0, NOW - 60_000, 0, 0) as never,
+    });
+    expect(sweep.logs).toContainEqual(
+      expect.objectContaining({ stage: 'relay_sweep', outcome: 'unclean_sweep' })
+    );
+  });
+
+  it('logs structured RPC failure attribution for BundleDO and RefresherDO delete-gate callbacks', async () => {
+    const { privateKey, publicKey } = await generateKeyPair('EdDSA', {
+      crv: 'Ed25519',
+      extractable: true,
+    });
+    const exported = await exportJWK(publicKey);
+    const kid = 'sts-delete-gate-logging-1';
+    const workloadJwk = PublicTokenJwkSchema.parse({ ...exported, kid, alg: 'EdDSA', use: 'sig' });
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const workloadToken = await new SignJWT({
+      iss: config.issuer,
+      aud: STS_SECRET_CRUD.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      scope: STS_SECRET_CRUD.scope,
+      env: config.environment,
+      iat: nowSeconds,
+      exp: nowSeconds + 120,
+      jti: 'delete-gate-logging',
+    })
+      .setProtectedHeader({ alg: 'EdDSA', typ: ACCESS_TOKEN_TYPE, kid })
+      .sign(privateKey);
+
+    const actualServe = await vi.importActual<typeof SecretCrudServeModule>(
+      '../../src/secret-crud/serve'
+    );
+    const actualStubs = await vi.importActual<typeof DosStubsModule>('../../src/dos/stubs');
+    const actualStaffToken = await vi.importActual<typeof StaffTokenModule>(
+      '../../src/secret-crud/staff-token'
+    );
+    vi.doMock('../../src/secret-crud/serve', () => ({
+      ...actualServe,
+      serveSecretCrud: async (
+        _path: unknown,
+        _body: unknown,
+        _staff: unknown,
+        deps: {
+          knownWorkloads: () => Promise<unknown>;
+          deliveryTail: (...args: unknown[]) => Promise<unknown>;
+        }
+      ) => {
+        await deps.knownWorkloads();
+        await deps.deliveryTail('fly-app', 'KEY', 1, true);
+        return { status: 'unavailable', retryAfterSeconds: 30 };
+      },
+    }));
+    vi.doMock('../../src/secret-crud/staff-token', () => ({
+      ...actualStaffToken,
+      verifyUtsStaffToken: async () => ({ ok: true, staff: { sub: 'staff-logging' } }),
+    }));
+    vi.doMock('../../src/dos/capability-auth', () => ({
+      mintDoCapability: async () => 'capability',
+    }));
+    vi.doMock('../../src/dos/stubs', () => ({
+      ...actualStubs,
+      getSecretCrudStub: () => ({}),
+      getBundleStub: () => ({
+        secretCrudDeliveryTail: async () => {
+          throw new RangeError('bundle secret detail');
+        },
+      }),
+      getRefresherStub: () => ({
+        knownWorkloads: async () => {
+          throw new TypeError('refresher secret detail');
+        },
+      }),
+    }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const staffAuthorization = ['Bearer', 'staff-token'].join(' ');
+    try {
+      const moduleSpecifier = '../../src/secret-crud/http?delete-gate-logging';
+      const { handleSecretCrudRequest: mockedHandleSecretCrudRequest } = (await import(
+        /* @vite-ignore */ moduleSpecifier
+      )) as typeof SecretCrudHttpModule;
+      const response = await mockedHandleSecretCrudRequest({
+        request: new Request(`${config.issuer}${STS_SECRET_CRUD_LIST_METADATA_PATH}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${workloadToken}`,
+            'x-uts-staff-authorization': staffAuthorization,
+          },
+          body: '{}',
+        }),
+        env,
+        config,
+        policies: loadPolicies({}),
+        loadTokenJwks: async () => [workloadJwk],
+        readBody: async () => ({ status: 'ok', text: '{}' }),
+        waitUntil: () => undefined,
+      });
+      expect(response.status).toBe(503);
+      const logs = warn.mock.calls.map(call => call[1] as Record<string, unknown>);
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          dependency: 'bundle_do',
+          stage: 'delivery_tail',
+          outcome: 'rpc_failed',
+          workload: 'fly-app',
+          reason: 'RangeError',
+          stsEnvironment: config.environment,
+        })
+      );
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          dependency: 'refresher_do',
+          stage: 'known_workloads',
+          outcome: 'rpc_failed',
+          reason: 'TypeError',
+          stsEnvironment: config.environment,
+        })
+      );
+      const known = logs.find(entry => entry.stage === 'known_workloads');
+      expect(known).not.toHaveProperty('workload');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('secret detail');
+    } finally {
+      warn.mockRestore();
+      vi.doUnmock('../../src/secret-crud/serve');
+      vi.doUnmock('../../src/secret-crud/staff-token');
+      vi.doUnmock('../../src/dos/capability-auth');
+      vi.doUnmock('../../src/dos/stubs');
     }
   });
 });

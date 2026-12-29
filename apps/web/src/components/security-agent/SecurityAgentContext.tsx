@@ -1,6 +1,7 @@
 'use client';
 
 import { createContext, use, useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { usePathname } from 'next/navigation';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import {
@@ -57,14 +58,20 @@ import {
 } from './security-agent-active-command-state';
 import {
   getSecurityAgentBasePath,
+  selectSecurityAgentRouteQueryScope,
   selectSecurityAgentSetupState,
+  type SecurityAgentRouteQueryScope,
+  type SecurityAgentRouteQueryScopeInput,
   type SecurityAgentSetupState,
   type SecurityAgentSetupStateInput,
 } from './security-agent-setup-state';
 
 export {
   getSecurityAgentBasePath,
+  selectSecurityAgentRouteQueryScope,
   selectSecurityAgentSetupState,
+  type SecurityAgentRouteQueryScope,
+  type SecurityAgentRouteQueryScopeInput,
   type SecurityAgentSetupState,
   type SecurityAgentSetupStateInput,
 };
@@ -124,6 +131,7 @@ type SecurityAgentContextValue = {
   refetchConfig: () => Promise<unknown>;
 
   // Repositories
+  isLoadingRepositories: boolean;
   allRepositories: Array<{
     id: number;
     fullName: string;
@@ -722,24 +730,43 @@ function useSecurityAgentProviderValue(
     retryDelay: 0,
   });
 
-  // Repositories query
-  const { data: reposData } = useQuery(
-    isOrg
-      ? trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId })
-      : trpc.securityAgent.getRepositories.queryOptions()
+  const pathname = usePathname();
+  const { shouldQueryRepositories, shouldQueryActiveCommands } = selectSecurityAgentRouteQueryScope(
+    {
+      isOrg,
+      organizationId,
+      hasIntegration: permissionData?.hasIntegration ?? false,
+      isLoadingPermission,
+      isLoadingConfig,
+      permissionError: permissionData ? null : rawPermissionError,
+      configError: configData ? null : rawConfigError,
+      isEnabled: configData ? configData.isEnabled : undefined,
+      hasConfig: configData?.hasConfig ?? false,
+      pathname,
+    }
   );
+
+  // Repositories query
+  const { data: reposData, isLoading: isLoadingRepositories } = useQuery({
+    ...(isOrg
+      ? trpc.organizations.securityAgent.getRepositories.queryOptions({ organizationId })
+      : trpc.securityAgent.getRepositories.queryOptions()),
+    enabled: shouldQueryRepositories,
+  });
 
   const { data: activeCommandsData } = useQuery({
     ...(isOrg
       ? trpc.organizations.securityAgent.listActiveCommands.queryOptions({ organizationId })
       : trpc.securityAgent.listActiveCommands.queryOptions()),
-    refetchInterval: getActiveCommandsRefetchInterval,
+    enabled: shouldQueryActiveCommands,
+    refetchInterval: shouldQueryActiveCommands ? getActiveCommandsRefetchInterval : false,
   });
 
+  const scopedActiveCommandsData = shouldQueryActiveCommands ? activeCommandsData : undefined;
   const commandIdsToPollRef = useRef<Set<string> | null>(null);
   const commandIdsToPoll = useMemo(() => {
     const next = new Set(providerState.trackedCommandIds);
-    for (const command of activeCommandsData ?? []) next.add(command.id);
+    for (const command of scopedActiveCommandsData ?? []) next.add(command.id);
     const previous = commandIdsToPollRef.current;
     if (
       previous &&
@@ -750,9 +777,13 @@ function useSecurityAgentProviderValue(
     }
     commandIdsToPollRef.current = next;
     return next;
-  }, [activeCommandsData, providerState.trackedCommandIds]);
+  }, [scopedActiveCommandsData, providerState.trackedCommandIds]);
 
   useEffect(() => {
+    // While the active-command query is scoped off or still loading, its cached
+    // list may contain commands that already settled. Retain their processed
+    // ids so navigating back does not settle them a second time.
+    if (!shouldQueryActiveCommands || activeCommandsData === undefined) return;
     if (
       [...providerState.processedTerminalCommandIds].some(
         commandId => !commandIdsToPoll.has(commandId)
@@ -763,7 +794,12 @@ function useSecurityAgentProviderValue(
         polledCommandIds: commandIdsToPoll,
       });
     }
-  }, [commandIdsToPoll, providerState.processedTerminalCommandIds]);
+  }, [
+    shouldQueryActiveCommands,
+    activeCommandsData,
+    commandIdsToPoll,
+    providerState.processedTerminalCommandIds,
+  ]);
 
   const commandStatusQueryOptions = useMemo(
     () =>
@@ -784,14 +820,14 @@ function useSecurityAgentProviderValue(
   });
   const activeCommandsRef = useRef<SecurityAgentCommand[] | null>(null);
   const activeCommands = useMemo(() => {
-    const next = mergeSecurityAgentActiveCommands(activeCommandsData ?? [], polledCommands);
+    const next = mergeSecurityAgentActiveCommands(scopedActiveCommandsData ?? [], polledCommands);
     const previous = activeCommandsRef.current;
     if (previous && areSecurityAgentCommandsEqual(previous, next)) {
       return previous;
     }
     activeCommandsRef.current = next;
     return next;
-  }, [activeCommandsData, polledCommands]);
+  }, [scopedActiveCommandsData, polledCommands]);
   const activeCommandState = useMemo(
     () =>
       getSecurityAgentActiveCommandState(
@@ -1350,6 +1386,7 @@ function useSecurityAgentProviderValue(
       hasConfig,
       configData: normalizedConfigData,
       refetchConfig,
+      isLoadingRepositories,
       allRepositories,
       filteredRepositories,
       trackUiInteraction,
@@ -1391,6 +1428,7 @@ function useSecurityAgentProviderValue(
       hasConfig,
       normalizedConfigData,
       refetchConfig,
+      isLoadingRepositories,
       allRepositories,
       filteredRepositories,
       trackUiInteraction,

@@ -25,6 +25,7 @@ import {
 
 import { getSessionAccessCacheDO, type CachedScopedChildAccess } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
+import { parseTraceContext } from '../trace';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
@@ -745,6 +746,7 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   const ssoRefusal = await enforceLegacyOrganizationSso(c, accessibleSession.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
+  const traceContext = parseTraceContext(c.req.raw.headers);
   const result = await handleDirectIngestRequest({
     env: c.env,
     body: getRequestBodyStream(c.req.raw),
@@ -758,6 +760,7 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
       expectedOrganizationId: legacyOrganizationId,
     }),
     executionContext: getOptionalExecutionContext(c),
+    ...(traceContext !== undefined && { traceContext }),
   });
 
   return c.json(result.body, result.status, result.headers);
@@ -837,6 +840,7 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   const ssoRefusal = await enforceLegacyOrganizationSso(c, assertion.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
+  const traceContext = parseTraceContext(c.req.raw.headers);
   const result = await handleDirectIngestRequest({
     env: c.env,
     body: getRequestBodyStream(c.req.raw),
@@ -850,6 +854,7 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
       expectedOrganizationId: legacyOrganizationId,
     }),
     executionContext: getOptionalExecutionContext(c),
+    ...(traceContext !== undefined && { traceContext }),
   });
 
   return c.json(result.body, result.status, result.headers);

@@ -5,6 +5,7 @@ import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as TrpcInit from '@kilocode/web-shared/lib/trpc/init';
 import type * as AccessModule from '@/lib/cloud-agent/environment-setup/access';
 import type * as DiffModule from '@/lib/cloud-agent/environment-setup/diff';
+import type * as ReadModule from '@/lib/cloud-agent/environment-setup/read';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 
 const mockRequireReadOwner = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -13,6 +14,9 @@ const mockGetEnvironments = jest.fn<(...args: unknown[]) => Promise<Map<string, 
 const mockListSetupRunsForEnvironment =
   jest.fn<(...args: unknown[]) => Promise<CloudAgentEnvironmentSetupRun[]>>();
 const mockListOpenSetupRunsForOwner = jest.fn<(...args: unknown[]) => Promise<unknown[]>>();
+const mockSetupRunCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSetupRunBySessionCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockSetupRunsForEnvironmentCompact = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockBuildSetupRunDiff = jest.fn<(...args: unknown[]) => null>();
 const mockUtsRead = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockLegacyMint = jest.fn<(...args: unknown[]) => Promise<unknown>>();
@@ -59,6 +63,16 @@ jest.mock('@kilocode/cloud-agent-profile', () => {
     getEnvironments: (...args: unknown[]) => mockGetEnvironments(...args),
     listSetupRunsForEnvironment: (...args: unknown[]) => mockListSetupRunsForEnvironment(...args),
     listOpenSetupRunsForOwner: (...args: unknown[]) => mockListOpenSetupRunsForOwner(...args),
+  };
+});
+jest.mock('@/lib/cloud-agent/environment-setup/read', () => {
+  const actual = jest.requireActual<typeof ReadModule>('@/lib/cloud-agent/environment-setup/read');
+  return {
+    ...actual,
+    setupRunCompact: (...args: unknown[]) => mockSetupRunCompact(...args),
+    setupRunBySessionCompact: (...args: unknown[]) => mockSetupRunBySessionCompact(...args),
+    setupRunsForEnvironmentCompact: (...args: unknown[]) =>
+      mockSetupRunsForEnvironmentCompact(...args),
   };
 });
 
@@ -131,6 +145,28 @@ beforeEach(() => {
       publishedEnvironmentId: null,
     },
   ]);
+  mockSetupRunCompact.mockResolvedValue({
+    id: 'run-1',
+    status: 'running',
+    draftEnvironmentId: 'draft-1',
+    targetEnvironmentId: null,
+    publishedEnvironmentId: null,
+    cloudAgentSessionId: 'session-1',
+    token: 'compact-token',
+  });
+  mockSetupRunBySessionCompact.mockResolvedValue({
+    id: 'run-1',
+    status: 'running',
+    draftEnvironmentId: 'draft-1',
+    targetEnvironmentId: null,
+    publishedEnvironmentId: null,
+    cloudAgentSessionId: 'session-1',
+    token: 'compact-token',
+  });
+  mockSetupRunsForEnvironmentCompact.mockResolvedValue({
+    token: 'list-token',
+    runs: [],
+  });
   mockGetEnvironmentNames.mockResolvedValue(new Map([['draft-1', 'Draft One']]));
   mockGetEnvironments.mockResolvedValue(
     new Map([
@@ -188,6 +224,54 @@ test('listOpen returns lightweight open summaries scoped to the read owner', asy
       publishedEnvironmentId: null,
     },
   ]);
+});
+
+const compactRunId = '00000000-0000-4000-8000-000000000021';
+
+test('compact procedures use the same read owner and avoid full reads, diffs and session lookup', async () => {
+  const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
+
+  await expect(caller.getCompact({ runId: compactRunId })).resolves.toMatchObject({
+    id: 'run-1',
+    token: 'compact-token',
+  });
+  await expect(
+    caller.getBySessionCompact({ cloudAgentSessionId: 'session-1' })
+  ).resolves.toMatchObject({ id: 'run-1', token: 'compact-token' });
+  await expect(
+    caller.listForEnvironmentCompact({ environmentId: inputEnvironmentId })
+  ).resolves.toEqual({ token: 'list-token', runs: [] });
+
+  expect(mockRequireReadOwner).toHaveBeenCalledTimes(3);
+  expect(mockRequireReadOwner).toHaveBeenCalledWith(expect.objectContaining({ user }), undefined);
+  expect(mockSetupRunCompact).toHaveBeenCalledWith(compactRunId, owner);
+  expect(mockSetupRunBySessionCompact).toHaveBeenCalledWith('session-1', owner);
+  expect(mockSetupRunsForEnvironmentCompact).toHaveBeenCalledWith(inputEnvironmentId, owner);
+  expect(mockListSetupRunsForEnvironment).not.toHaveBeenCalled();
+  expect(mockGetEnvironments).not.toHaveBeenCalled();
+  expect(mockGetEnvironmentNames).not.toHaveBeenCalled();
+  expect(mockBuildSetupRunDiff).not.toHaveBeenCalled();
+  expect(mockUtsRead).not.toHaveBeenCalled();
+  expect(mockLegacyGetSession).not.toHaveBeenCalled();
+});
+
+test('compact procedures reject a reader that is not allowed to read', async () => {
+  const { TRPCError } = await import('@trpc/server');
+  mockRequireReadOwner.mockRejectedValue(new TRPCError({ code: 'FORBIDDEN' }));
+  const caller = callerFactory({ user } as TRPCContext).cloudEnvironmentSetupRouter;
+
+  await expect(caller.getCompact({ runId: compactRunId })).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
+  await expect(
+    caller.getBySessionCompact({ cloudAgentSessionId: 'session-1' })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    caller.listForEnvironmentCompact({ environmentId: inputEnvironmentId })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(mockSetupRunCompact).not.toHaveBeenCalled();
+  expect(mockSetupRunBySessionCompact).not.toHaveBeenCalled();
+  expect(mockSetupRunsForEnvironmentCompact).not.toHaveBeenCalled();
 });
 
 test('listForEnvironment reads environment names without loading vars or computing diffs', async () => {

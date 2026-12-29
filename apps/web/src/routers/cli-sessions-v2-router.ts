@@ -80,6 +80,7 @@ import {
   fetchSessionMessagesPage,
   fetchSessionDiff,
   type FetchedSessionDiff,
+  type SessionMessagesPageResult,
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
@@ -102,7 +103,9 @@ import {
   sessionSortBySchema,
   projectPrivateWorktreePaths,
   projectKnownCloudAgentPath,
+  GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS,
   getSessionMessagesPageInputSchema,
+  type KiloSdkMessageHistory,
   CLI_SESSION_VERSION_BY_RUNTIME_HARNESS,
   isControlPlaneSessionId,
   workspaceAnchorSessionId,
@@ -192,8 +195,7 @@ import {
   type SessionPrFields,
 } from '@/lib/session-associated-pr';
 import {
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
+  createSessionAssociatedPr,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
 } from '@kilocode/db';
@@ -226,6 +228,7 @@ import {
   getHostedSessionSummaries,
   hostedSummariesConfigured,
   logHostedSummaryFallback,
+  lookupHostedSessionSummary,
 } from '@/lib/cloud-agent/session-sync-summaries';
 import {
   readLatestSessionRuns,
@@ -408,7 +411,7 @@ export {
 
 /**
  * Flat aliases for the session's own stored PR link, produced by
- * `commonSessionFieldsWithPr`.
+ * `sessionFieldsWithPr`.
  */
 type SessionPrRow = {
   session_pr_platform: string | null;
@@ -527,26 +530,70 @@ const commonSessionFields = {
 } as const;
 
 /**
- * Common session fields plus the per-tenant PR cache columns. Used for the
- * list/search endpoints that LEFT JOIN LATERAL `sessionAssociatedPr` so each
- * row can carry an `associatedPr` summary.
+ * Live cloud-agent worktree join matching a session's own worktree. The
+ * worktree primary key makes the LEFT JOIN at most one row per session, and
+ * `deletion_started_at IS NULL` keeps deleting worktrees from matching a
+ * workspace PR. Used by the session PR readers together with a joined,
+ * tenant-specialized lateral PR lookup.
  */
-const commonSessionFieldsWithPr = {
-  ...commonSessionFields,
-  ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
-  // Session's own stored PR link (distinct names so they never collide with
-  // the cache aliases above).
-  session_pr_platform: cli_sessions_v2.platform,
-  session_pr_url: cli_sessions_v2.pr_url,
-  session_pr_number: cli_sessions_v2.pr_number,
-  session_pr_head_ref: cli_sessions_v2.pr_head_ref,
-  session_pr_head_sha: cli_sessions_v2.pr_head_sha,
-  session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
-  total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
-} as const;
+const liveWorktreeJoin = and(
+  eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
+  isNull(cloud_agent_worktrees.deletion_started_at)
+);
+
+const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'user',
+});
+const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'organization',
+});
+const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'mixed',
+});
+const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
+  workspaceMatch: 'joined',
+  tenant: 'mixed',
+  rawObservations: true,
+});
+
+type SessionAssociatedPrQuery = ReturnType<typeof createSessionAssociatedPr>;
+
+function sessionAssociatedPrForTenants(
+  tenants: readonly (string | null)[]
+): SessionAssociatedPrQuery {
+  if (tenants.length === 1) {
+    return tenants[0] === null
+      ? joinedUserSessionAssociatedPr
+      : joinedOrganizationSessionAssociatedPr;
+  }
+  return joinedMixedSessionAssociatedPr;
+}
 
 /**
- * Strip the flat `pr_*` columns produced by `commonSessionFieldsWithPr` and
+ * Common session fields plus the per-tenant PR cache columns joined through
+ * `alias`. Each query must LEFT JOIN the same `alias` with `sql\`true\``.
+ */
+function sessionFieldsWithPr(alias: SessionAssociatedPrQuery) {
+  return {
+    ...commonSessionFields,
+    ...selectSessionAssociatedPrColumns(alias),
+    // Session's own stored PR link (distinct names so they never collide with
+    // the cache aliases above).
+    session_pr_platform: cli_sessions_v2.platform,
+    session_pr_url: cli_sessions_v2.pr_url,
+    session_pr_number: cli_sessions_v2.pr_number,
+    session_pr_head_ref: cli_sessions_v2.pr_head_ref,
+    session_pr_head_sha: cli_sessions_v2.pr_head_sha,
+    session_pr_verified_at: cli_sessions_v2.pr_link_verified_at,
+    total_cost_microdollars: cli_sessions_v2.total_cost_microdollars,
+  } as const;
+}
+
+/**
+ * Strip the flat `pr_*` columns produced by `sessionFieldsWithPr` and
  * fold them into a single `associatedPr` field on each row.
  */
 export function projectAssociatedPr<
@@ -817,10 +864,11 @@ export async function loadCliSessionWithMetadata(sessionId: string, userId: stri
     .select({
       session: cli_sessions_v2,
       ...latestRunFields,
-      ...selectSessionAssociatedPrColumns(sessionAssociatedPr),
+      ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPr),
     })
     .from(cli_sessions_v2)
-    .leftJoinLateral(sessionAssociatedPr, sql`true`)
+    .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+    .leftJoinLateral(joinedMixedSessionAssociatedPr, sql`true`)
     .where(and(eq(cli_sessions_v2.session_id, sessionId), eq(cli_sessions_v2.kilo_user_id, userId)))
     .limit(1);
   return row;
@@ -1095,6 +1143,58 @@ type CliSessionMessagesPageSource = Pick<
   'organization_id' | 'cloud_agent_session_id' | 'cloud_agent_worktree_id' | 'parent_session_id'
 >;
 
+/** Poll cadence for a bounded server-side wait on an empty first page. */
+export const SESSION_MESSAGES_WAIT_POLL_MS = 250;
+/**
+ * Part of the upstream deadline held back for the poll that follows a wait,
+ * so the last check still fits inside the request's budget.
+ */
+const SESSION_MESSAGES_WAIT_READ_RESERVE_MS = 500;
+
+function isPageWithoutPersistedMessagesForWait(history: KiloSdkMessageHistory | null): boolean {
+  if (history === null) return true;
+  return 'messages' in history && Array.isArray(history.messages) && history.messages.length === 0;
+}
+
+function mergeWaitPageResult(
+  previous: SessionMessagesPageResult,
+  next: SessionMessagesPageResult | null
+): SessionMessagesPageResult | null {
+  if (next === null) return null;
+  if (next.sessionMetadata != null || previous.sessionMetadata == null) return next;
+  return { ...next, sessionMetadata: previous.sessionMetadata };
+}
+
+function mergeWaitStreamState(
+  previous: FirstPageStreamState,
+  next: FirstPageStreamState
+): FirstPageStreamState {
+  return {
+    watermarkEventId: next.watermarkEventId ?? previous.watermarkEventId,
+    preparationAttempts:
+      next.preparationAttempts.length > 0 ? next.preparationAttempts : previous.preparationAttempts,
+  };
+}
+
+function waitForPollDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /**
  * Reads one bounded transcript page for an already-authorized session.
  * Parses the input through the procedure schema so continuation inputs keep
@@ -1116,9 +1216,11 @@ export async function readCliSessionMessagesPageForSession(
   // Cursor pages skip Cloud Agent. Legacy reads fall back to empty values;
   // opted-in UTS reads fail the request rather than falling back to legacy.
   const cloudAgentSessionId = !input.cursor ? session.cloud_agent_session_id : null;
-  const streamStatePromise: Promise<FirstPageStreamState> = cloudAgentSessionId
-    ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
-    : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
+  const readStreamState = (): Promise<FirstPageStreamState> =>
+    cloudAgentSessionId
+      ? readFirstPageStreamState(ctx, session.organization_id, cloudAgentSessionId)
+      : Promise.resolve({ watermarkEventId: null, preparationAttempts: [] });
+  const streamStatePromise = readStreamState();
 
   // One upstream deadline covers the credential mint and the transcript
   // fetch: a cold UTS mint spends the same budget as the fetch, and the two
@@ -1133,22 +1235,35 @@ export async function readCliSessionMessagesPageForSession(
     mobileReadBudgetMs === null ? Number.POSITIVE_INFINITY : Date.now() + mobileReadBudgetMs
   );
 
-  const pagePromise = (async () => {
-    try {
-      const credentialWork = withinBudget(
+  // One credential mint serves the initial read and every poll in an optional
+  // server-side wait, so a waiting request never repeats the authorization
+  // work it already paid for.
+  let credentialPromise:
+    | Promise<Awaited<ReturnType<typeof sessionIngestUserCredential>>>
+    | undefined;
+  const readPageOnce = async () => {
+    if (credentialPromise === undefined) {
+      credentialPromise = withinBudget(
         sessionIngestUserCredential(ctx, session.organization_id, 'read'),
         fetchDeadlineAt - Date.now(),
         'credential'
       );
-      const credential =
-        signal === undefined ? await credentialWork : await untilAborted(credentialWork, signal);
-      return await fetchSessionMessagesPage(input.session_id, credential, {
-        limit: input.limit,
-        ...(input.cursor !== undefined ? { before: input.cursor } : {}),
-        ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
-        budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
-        ...(signal === undefined ? {} : { signal }),
-      });
+    }
+    const credentialWork = credentialPromise;
+    const credential =
+      signal === undefined ? await credentialWork : await untilAborted(credentialWork, signal);
+    return await fetchSessionMessagesPage(input.session_id, credential, {
+      limit: input.limit,
+      ...(input.cursor !== undefined ? { before: input.cursor } : {}),
+      ...(ctx.controlPlaneProgress && { progress: ctx.controlPlaneProgress }),
+      budgetMs: Math.max(0, fetchDeadlineAt - Date.now()),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  };
+
+  const pagePromise = (async () => {
+    try {
+      return await readPageOnce();
     } catch (error) {
       // A caller that gave up is not an upstream failure: answer its abort
       // as a filtered client error without logging a timeout or a defect.
@@ -1202,10 +1317,49 @@ export async function readCliSessionMessagesPageForSession(
     }
   })();
 
-  const [result, { watermarkEventId, preparationAttempts }] = await Promise.all([
-    pagePromise,
-    streamStatePromise,
-  ]);
+  const [initialResult, initialStreamState] = await Promise.all([pagePromise, streamStatePromise]);
+  let result = initialResult;
+  let streamState = initialStreamState;
+
+  const requestedWaitMs = input.waitForContentMs ?? 0;
+  if (result !== null && input.cursor === undefined && requestedWaitMs > 0) {
+    const waitDeadlineAt = Math.min(
+      Date.now() + Math.min(requestedWaitMs, GET_SESSION_MESSAGES_PAGE_MAX_WAIT_MS),
+      fetchDeadlineAt - SESSION_MESSAGES_WAIT_READ_RESERVE_MS
+    );
+    const readWaitPage = async () => {
+      try {
+        return { kind: 'page' as const, result: await readPageOnce() };
+      } catch (error) {
+        throwIfCallerAborted(signal, error);
+        return { kind: 'error' as const };
+      } finally {
+        if (ctx.controlPlaneProgress) ctx.controlPlaneProgress.pendingPhase = undefined;
+      }
+    };
+    while (
+      result !== null &&
+      isPageWithoutPersistedMessagesForWait(result.history) &&
+      streamState.watermarkEventId === null &&
+      Date.now() < waitDeadlineAt
+    ) {
+      const delayMs = Math.min(SESSION_MESSAGES_WAIT_POLL_MS, waitDeadlineAt - Date.now());
+      try {
+        await waitForPollDelay(delayMs, signal);
+      } catch (error) {
+        throwIfCallerAborted(signal, error);
+        throw error;
+      }
+      throwIfCallerAborted(signal);
+      if (fetchDeadlineAt - Date.now() <= 0) break;
+      const streamReadPromise = readStreamState().catch(() => streamState);
+      const [pageRead, nextStreamState] = await Promise.all([readWaitPage(), streamReadPromise]);
+      throwIfCallerAborted(signal);
+      if (pageRead.kind === 'error') break;
+      streamState = mergeWaitStreamState(streamState, nextStreamState);
+      result = mergeWaitPageResult(result, pageRead.result);
+    }
+  }
 
   // The worker returns `null` only for sessions the user cannot read; the
   // router's own access check above already enforces this, so the only
@@ -1236,8 +1390,8 @@ export async function readCliSessionMessagesPageForSession(
             : []
         )
       : pageResult),
-    watermarkEventId,
-    preparationAttempts,
+    watermarkEventId: streamState.watermarkEventId,
+    preparationAttempts: streamState.preparationAttempts,
     // The access check already read the row, so the page can answer the
     // session's parent without a second full-session query. Always
     // present: `null` means a root session, and a client that opens this
@@ -2231,6 +2385,22 @@ async function mapWithConcurrency<T, R>(
 }
 
 /**
+ * The columns the resume redirect needs: session identity, ownership and the
+ * tenant scope. Kept narrow so the resume path does not pay for a full session
+ * row or the latest-run subqueries.
+ */
+export const resumeTargetSessionFields = {
+  session_id: cli_sessions_v2.session_id,
+  kilo_user_id: cli_sessions_v2.kilo_user_id,
+  organization_id: cli_sessions_v2.organization_id,
+  cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
+} as const;
+
+export function buildResumeTarget(session: { session_id: string; organization_id: string | null }) {
+  return { session_id: session.session_id, organization_id: session.organization_id };
+}
+
+/**
  * Router for cli_sessions_v2 table operations.
  * Used by cloud-agent-next for session storage and retrieval.
  *
@@ -2289,6 +2459,10 @@ export const cliSessionsV2Router = createTRPCRouter({
       cloud_agent_worktrees.worktree_id,
       cli_sessions_v2.cloud_agent_worktree_id
     );
+    const sessionAssociatedPr =
+      input.organizationId === null
+        ? joinedUserSessionAssociatedPr
+        : joinedOrganizationSessionAssociatedPr;
 
     const [firstSessions, prRows, activityRows] = await Promise.all([
       db
@@ -2314,9 +2488,12 @@ export const cliSessionsV2Router = createTRPCRouter({
           asc(cli_sessions_v2.session_id)
         ),
       db
-        .selectDistinctOn([cli_sessions_v2.cloud_agent_worktree_id], commonSessionFieldsWithPr)
+        .selectDistinctOn(
+          [cli_sessions_v2.cloud_agent_worktree_id],
+          sessionFieldsWithPr(sessionAssociatedPr)
+        )
         .from(cli_sessions_v2)
-        .leftJoin(cloud_agent_worktrees, metadataJoin)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(
           and(
@@ -2817,6 +2994,7 @@ export const cliSessionsV2Router = createTRPCRouter({
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
       throwIfCallerAborted(signal);
+      const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -2887,8 +3065,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       }
 
       const pgResults = await db
-        .select(commonSessionFieldsWithPr)
+        .select(sessionFieldsWithPr(sessionAssociatedPr))
         .from(cli_sessions_v2)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(and(...whereConditions))
         .orderBy(desc(orderColumn))
@@ -2981,6 +3160,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       const orderColumn = sessionOrderColumn(orderBy);
 
       const tenants = await resolveSessionTenants(ctx, organizationId);
+      const sessionAssociatedPr = sessionAssociatedPrForTenants(tenants);
       const whereConditions: SQL[] = [
         eq(cli_sessions_v2.kilo_user_id, ctx.user.id),
         tenantCondition(cli_sessions_v2.organization_id, tenants),
@@ -3077,8 +3257,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A merged page needs every row from both sources, so the legacy arm reads from the start
       // and the page is sliced after the sort. Without Session Sync it keeps offset paging.
       const rawResults = await db
-        .select(commonSessionFieldsWithPr)
+        .select(sessionFieldsWithPr(sessionAssociatedPr))
         .from(cli_sessions_v2)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
         .leftJoinLateral(sessionAssociatedPr, sql`true`)
         .where(baseWhere)
         .orderBy(desc(orderColumn))
@@ -3267,6 +3448,72 @@ export const cliSessionsV2Router = createTRPCRouter({
       await assertCliSessionTenant(ctx, session.organization_id);
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
+    }),
+
+  /**
+   * Resolve the identity and tenant scope a universal session resume link needs
+   * to build its chat destination. Keeps the same access refusals and hosted
+   * resolution as `get` without selecting the full session row or its latest-run
+   * subqueries. Withheld from the MCP catalog: this narrow lookup serves the web
+   * resume redirect, while MCP callers read sessions through `get`.
+   */
+  getResumeTarget: sessionLookupProcedure
+    .meta({
+      uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead,
+      utsOrganizationBound: true,
+      mcpExcluded: true,
+    })
+    .query(async ({ ctx, input }) => {
+      const { session_id } = input;
+      const sessions = await db
+        .select(resumeTargetSessionFields)
+        .from(cli_sessions_v2)
+        .where(eq(cli_sessions_v2.session_id, session_id));
+
+      const session = sessions.find(row => row.kilo_user_id === ctx.user.id);
+
+      if (
+        hostedSummariesConfigured() &&
+        (session === undefined || session.cloud_agent_session_id !== null)
+      ) {
+        const read = await lookupHostedSessionSummary(
+          { userId: ctx.user.id, organizationId: null },
+          { sessionId: session_id }
+        );
+        const summary = read.ok ? read.value : null;
+        if (summary !== null && summary.cloudAgentSessionId !== null) {
+          const organizationId = summary.tenant.type === 'organization' ? summary.tenant.id : null;
+          await assertCliSessionTenant(ctx, organizationId);
+          return buildResumeTarget({
+            session_id: summary.sessionID,
+            organization_id: organizationId,
+          });
+        }
+        if (session !== undefined && session.cloud_agent_session_id !== null) {
+          logHostedSummaryFallback('session_get', {
+            userId: ctx.user.id,
+            organizationId: session.organization_id,
+          });
+        }
+      }
+
+      if (!session) {
+        throw new TRPCError(
+          sessions.length > 0
+            ? {
+                code: 'UNAUTHORIZED',
+                message: 'You do not have access to this session',
+              }
+            : {
+                code: 'NOT_FOUND',
+                message: 'Session not found',
+              }
+        );
+      }
+
+      await assertCliSessionTenant(ctx, session.organization_id);
+
+      return buildResumeTarget(session);
     }),
 
   /**
@@ -3572,11 +3819,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       const [row] = await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+        .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             eq(cli_sessions_v2.session_id, sessionId),
@@ -3646,11 +3894,12 @@ export const cliSessionsV2Router = createTRPCRouter({
       const rows = (await db
         .select({
           session: cli_sessions_v2,
-          ...selectSessionAssociatedPrColumns(sessionAssociatedPrRefresh),
-          ...selectSessionAssociatedPrRefreshColumns(sessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrColumns(joinedMixedSessionAssociatedPrRefresh),
+          ...selectSessionAssociatedPrRefreshColumns(joinedMixedSessionAssociatedPrRefresh),
         })
         .from(cli_sessions_v2)
-        .leftJoinLateral(sessionAssociatedPrRefresh, sql`true`)
+        .leftJoin(cloud_agent_worktrees, liveWorktreeJoin)
+        .leftJoinLateral(joinedMixedSessionAssociatedPrRefresh, sql`true`)
         .where(
           and(
             inArray(cli_sessions_v2.session_id, sessionIds),

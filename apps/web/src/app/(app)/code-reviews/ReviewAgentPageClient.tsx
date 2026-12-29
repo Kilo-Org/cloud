@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { ReviewConfigForm } from '@/components/code-reviews/ReviewConfigForm';
 import { CodeReviewActionRequiredAlert } from '@/components/code-reviews/CodeReviewActionRequiredAlert';
@@ -30,7 +30,6 @@ import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { type PersonalReviewPlatform } from '@kilocode/app-shared/code-review';
 import { CODE_REVIEW_MD_CONVERSION_FLAG } from '@kilocode/app-shared/feature-flags';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import { GitLabLogo } from '@/components/auth/GitLabLogo';
 import { GitHubLogo } from '@/components/auth/GitHubLogo';
@@ -289,8 +288,11 @@ export function ReviewAgentPageClient({
   localCodeReviewDevelopmentEnabled = false,
 }: ReviewAgentPageClientProps) {
   const trpc = useTRPC();
-  const router = useRouter();
-  const selectedPlatform = initialPlatform;
+  const [selectedPlatform, setSelectedPlatform] = useState<Platform>(initialPlatform);
+
+  useEffect(() => {
+    setSelectedPlatform(initialPlatform);
+  }, [initialPlatform]);
 
   // Gates the Custom Instructions -> REVIEW.md conversion button/dialog (route enforces the same
   // flag server-side; this just hides the entry point).
@@ -298,12 +300,18 @@ export function ReviewAgentPageClient({
   const conversionUiEnabled = localCodeReviewDevelopmentEnabled || !!conversionFlagEnabled;
 
   const handlePlatformChange = (platform: Platform) => {
+    setSelectedPlatform(platform);
     const params = new URLSearchParams();
     if (platform !== 'github') {
       params.set('platform', platform);
     }
     const queryString = params.toString();
-    router.push(`/code-reviews${queryString ? `?${queryString}` : ''}`);
+    const url = `/code-reviews${queryString ? `?${queryString}` : ''}`;
+    try {
+      window.history.replaceState(null, '', url);
+    } catch {
+      // Keep the client-side state usable when history updates are unavailable.
+    }
   };
 
   // Fetch GitHub App installation status

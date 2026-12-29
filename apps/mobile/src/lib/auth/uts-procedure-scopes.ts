@@ -108,6 +108,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'credits.getMobileStoreProducts': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getBillingHistory': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getCreditHistory': KILO_API_UTS_SCOPES.billingRead,
+  'kiloPass.getReferralRewardSummary': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getScheduledChange': KILO_API_UTS_SCOPES.billingRead,
   'kiloPass.getState': KILO_API_UTS_SCOPES.billingRead,
   'usageAnalytics.getBreakdown': KILO_API_UTS_SCOPES.billingRead,
@@ -136,6 +137,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:byok.write
   'byok.create': KILO_API_UTS_SCOPES.byokWrite,
   'byok.delete': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.reorder': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.setCatalogMode': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setEnabled': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setKiloCreditsFallback': KILO_API_UTS_SCOPES.byokWrite,
   'byok.testApiKey': KILO_API_UTS_SCOPES.byokWrite,
@@ -311,6 +314,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.bitbucket.disconnect': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.refreshRepositories': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.replaceToken': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
+  'organizations.bitbucket.selectWorkspace': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'slack.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   // kilo-api:organizations.members.write
   'organizations.members.deleteInvite': KILO_API_UTS_SCOPES.organizationsMembersWrite,
@@ -335,6 +339,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.seats': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.settings.getGatewaySettings': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.settings.listAvailableModels': KILO_API_UTS_SCOPES.organizationsRead,
+  'organizations.usageDetails.getFeatureAdoption': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.usageStats': KILO_API_UTS_SCOPES.organizationsRead,
   'organizations.withMembers': KILO_API_UTS_SCOPES.organizationsRead,
   'platformIntegrations.listSetupStatus': KILO_API_UTS_SCOPES.organizationsRead,

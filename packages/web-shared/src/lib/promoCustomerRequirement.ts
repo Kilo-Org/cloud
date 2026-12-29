@@ -9,7 +9,8 @@ import {
   successResult,
 } from '@kilocode/web-shared/lib/maybe-result';
 import { and, eq } from 'drizzle-orm';
-import type { Awaitable } from 'next-auth';
+
+type Awaitable<T> = T | PromiseLike<T>;
 
 export type CustomerRequirement = (customerInfo: CustomerInfo) => Awaitable<OptionalError<string>>;
 export type SyncCustomerRequirement = (customerInfo: CustomerInfo) => OptionalError<string>;

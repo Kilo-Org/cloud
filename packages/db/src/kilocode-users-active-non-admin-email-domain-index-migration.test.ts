@@ -5,6 +5,7 @@
  * generated files and schema definitions only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -19,9 +20,9 @@ import {
 import { unblockedAccountSql } from './account-blocked';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0613_kilocode_users_active_non_admin_email_domain_index';
-const PREVIOUS_TAG = '0612_cloud_agent_code_review_attempts_created_at_index';
-const PREVIOUS_WHEN = 1798465464954;
+const MIGRATION_TAG = '0636_kilocode_users_active_non_admin_email_domain_index';
+const PREVIOUS_TAG = '0635_external_side_effect_outbox_retention_indexes';
+const PREVIOUS_WHEN = 1798554614439;
 const INDEX_NAME = 'IDX_kilocode_users_active_non_admin_email_domain_email';
 const INDEX_WHERE =
   `"kilocode_users"."blocked_at" IS NULL AND (` +
@@ -115,6 +116,33 @@ function predicateColumns(sqlText: string): string[] {
 }
 
 /**
+ * Compiles the literal `sql` template returned by `blockableUserCondition`
+ * without dynamic evaluation. Only `kilocode_users` column interpolations and
+ * literal SQL are accepted, so a bound parameter cannot satisfy the predicate
+ * match the partial index relies on.
+ */
+function compileBlockableCondition(expression: string): SQL {
+  const template = /^sql`([\s\S]*)`$/.exec(expression.trim())?.[1];
+  if (template === undefined) throw new Error(`Unsupported SQL expression: ${expression}`);
+  const columns = new Map(getTableConfig(schema.kilocode_users).columns.map(c => [c.name, c]));
+  const parts: SQL[] = [];
+  let lastIndex = 0;
+  for (const match of template.matchAll(/\$\{kilocode_users\.([a-z_]+)\}/g)) {
+    const literal = template.slice(lastIndex, match.index);
+    if (literal.includes('${')) throw new Error(`Unsupported interpolation in: ${template}`);
+    if (literal.length > 0) parts.push(sql.raw(literal));
+    const column = columns.get(match[1] ?? '');
+    if (!column) throw new Error(`Unsupported column in: ${template}`);
+    parts.push(sql`${column}`);
+    lastIndex = match.index + match[0].length;
+  }
+  const tail = template.slice(lastIndex);
+  if (tail.includes('${')) throw new Error(`Unsupported interpolation in: ${template}`);
+  if (tail.length > 0) parts.push(sql.raw(tail));
+  return sql.join(parts);
+}
+
+/**
  * Deterministic structural work model for `findBlacklistedEmailHosts`. The
  * query reads `email_domain` and `google_user_email`, filters by unblocked
  * status, non-admin status, and a local part in `google_user_email`, and
@@ -167,12 +195,18 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     const normalizedPredicate = index.where.sql.toLowerCase().replace(/\s+/g, ' ');
     const normalizedUnblocked = unblocked.sql.slice(1, -1).toLowerCase().replace(/\s+/g, ' ');
     expect(normalizedPredicate).toContain(normalizedUnblocked);
-    expect(normalizedPredicate.endsWith('"kilocode_users"."is_admin" = false')).toBe(true);
 
     const blockSource = readWebSource('abuse', 'block-blacklisted-domains.ts');
-    expect(blockSource).toMatch(
-      /export function blockableUserCondition\(\): SQL \{\s*return eq\(kilocode_users\.is_admin, false\);\s*\}/
-    );
+    const blockableExpression =
+      /export function blockableUserCondition\(\): SQL \{\s*return ([^;]+);\s*\}/.exec(
+        blockSource
+      )?.[1];
+    if (!blockableExpression) throw new Error('missing blockableUserCondition');
+    const compiledBlockable = dialect.sqlToQuery(compileBlockableCondition(blockableExpression));
+    const normalizedBlockable = compiledBlockable.sql.toLowerCase().replace(/\s+/g, ' ');
+    expect(compiledBlockable.params).toEqual([]);
+    expect(normalizedBlockable).toBe('"kilocode_users"."is_admin" = false');
+    expect(normalizedPredicate.endsWith(normalizedBlockable.trim())).toBe(true);
     expect(readWebSource('user', 'block.ts')).toContain(
       'export const unblockedUserCondition = unblockedAccountSql();'
     );
@@ -221,7 +255,7 @@ describe('kilocode_users active non-admin email_domain covering index migration'
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
-    expect(entry.idx).toBe(613);
+    expect(entry.idx).toBe(636);
     expect(entry.when).toBeGreaterThan(PREVIOUS_WHEN);
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');

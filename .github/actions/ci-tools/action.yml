@@ -1,0 +1,84 @@
+name: Set up CI tools
+description: Use an exact local tool on warm runners, otherwise run the pinned installer.
+inputs:
+  baked-tools:
+    description: Only on enables the local tool check.
+    required: true
+  bun-version:
+    description: Set up this Bun version instead of the repository's pnpm.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Select tool source
+      id: select
+      shell: bash
+      env:
+        ENABLED: ${{ inputs.baked-tools }}
+        BUN_VERSION: ${{ inputs.bun-version }}
+        PNPM_ROOT: /usr/local/corepack/v1/pnpm
+        BUN_BINARY: /opt/tools/bun
+      run: |
+        set -euo pipefail
+        tool=pnpm
+        if [[ -n "$BUN_VERSION" ]]; then
+          tool=bun
+          pin=$BUN_VERSION
+          binary=$BUN_BINARY
+          bin=$HOME/.bun/bin
+        else
+          pin=$(jq -er '.packageManager | capture("^pnpm@(?<version>[0-9]+[.][0-9]+[.][0-9]+)$").version' package.json 2>/dev/null) || pin=unknown
+          binary=$PNPM_ROOT/$pin/bin/pnpm.mjs
+          bin=$HOME/setup-pnpm/node_modules/.bin
+        fi
+        install_links() (
+          local name target
+          [[ $(realpath -m "$bin") == "$bin" ]] || return 1
+          mkdir -p "$bin" && cd -P "$bin" && [[ "$PWD" == "$bin" ]] || return 1
+          for name; do
+            [[ ! -e "$name" || -L "$name" || -f "$name" ]] || return 1
+          done
+          for name; do
+            case "$name" in
+              pnpx|pnx) target=$PNPM_ROOT/$pin/bin/pnpx.mjs ;;
+              *) target=$binary ;;
+            esac
+            if [[ -L "$name" && $(readlink "$name") == "$target" ]]; then continue; fi
+            ln -sfT "$target" "$name" || return 1
+          done
+        )
+        source=vendor
+        baked=unchecked
+        if [[ "$ENABLED" == on && "$HOME" == /home/runner && "${RUNNER_ENVIRONMENT:-}" == self-hosted &&
+              "${RUNNER_NAME:-}" == kwf-spot-* &&
+              "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 && "$pin" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          # Probe outside the checkout: the package manager must not switch versions for this project.
+          baked=$(cd / && COREPACK_ENABLE_NETWORK=0 pnpm_config_offline=true "$binary" --version 2>/dev/null) || baked=unavailable
+          if [[ "$baked" == "$pin" ]]; then
+            if [[ "$tool" == bun ]]; then
+              if install_links bun bunx; then
+                echo '/home/runner/.bun/bin' >> "$GITHUB_PATH"
+                source=baked
+              fi
+            elif [[ -x "$PNPM_ROOT/$pin/bin/pnpx.mjs" ]] && install_links pnpm pn pnpx pnx; then
+              echo 'PNPM_HOME=/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_ENV"
+              echo '/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_PATH"
+              source=baked
+            fi
+          fi
+        fi
+        printf 'ci-tools: %s baked=%q pinned=%q source=%s\n' "$tool" "$baked" "$pin" "$source"
+        echo "source=$source" >> "$GITHUB_OUTPUT"
+
+    # The runner downloads direct remote actions before checking their conditions.
+    - name: Install pnpm
+      if: steps.select.outputs.source == 'vendor' && inputs.bun-version == ''
+      uses: ./.github/actions/ci-tools/pnpm
+
+    - name: Install Bun
+      if: steps.select.outputs.source == 'vendor' && inputs.bun-version != ''
+      uses: ./.github/actions/ci-tools/bun
+      with:
+        bun-version: ${{ inputs.bun-version }}

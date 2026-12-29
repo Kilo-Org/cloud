@@ -32,6 +32,8 @@ const mockUserGetCreditSummary = jest.fn();
 const mockUserGetCreditSummaryQueryOptions = jest.fn();
 const mockUserGetPaidCreditPolicy = jest.fn();
 const mockUserGetPaidCreditPolicyQueryOptions = jest.fn();
+const mockUserGetAutoTopUpPaymentMethod = jest.fn();
+const mockUserGetAutoTopUpPaymentMethodQueryOptions = jest.fn();
 
 function collectPropsByType(node: React.ReactNode, type: unknown, out: unknown[] = []): unknown[] {
   if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return out;
@@ -128,6 +130,7 @@ jest.mock('next/link', () => ({
     React.createElement('a', { href }, children),
 }));
 jest.mock('@/components/profile/DeleteAccountDialog', () => ({ DeleteAccountDialog: () => null }));
+jest.mock('@/components/profile/ResetAPITokenDialog', () => ({ ResetAPITokenDialog: () => null }));
 jest.mock('@/lib/user', () => ({ getOAuthDisplayNames: mockGetOAuthDisplayNames }));
 jest.mock('@/lib/organizations/server-component-organizations', () => ({
   getRequestUserOrganizationsWithSeats: mockGetUserOrganizationsWithSeats,
@@ -173,6 +176,11 @@ describe('ProfilePage', () => {
       creditExpiryPolicy: 'one_year',
       passExpiryPolicy: 'one_year',
     });
+    mockUserGetAutoTopUpPaymentMethod.mockResolvedValue({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
     mockCreateTRPCOptionsProxy.mockImplementation(() => ({
       kiloPass: {
         getState: {
@@ -210,6 +218,15 @@ describe('ProfilePage', () => {
             return {
               queryKey: ['user', 'getPaidCreditPolicy'],
               queryFn: mockUserGetPaidCreditPolicy,
+            };
+          },
+        },
+        getAutoTopUpPaymentMethod: {
+          queryOptions: () => {
+            mockUserGetAutoTopUpPaymentMethodQueryOptions();
+            return {
+              queryKey: ['user', 'getAutoTopUpPaymentMethod'],
+              queryFn: mockUserGetAutoTopUpPaymentMethod,
             };
           },
         },
@@ -402,7 +419,6 @@ describe('ProfilePage', () => {
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
     expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
-    expect(mockGenerateApiToken).toHaveBeenCalled();
     expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
     expect(mockGetOAuthDisplayNames).toHaveBeenCalledWith(user.id);
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith(user.id);
@@ -521,7 +537,7 @@ describe('ProfilePage', () => {
     }
   });
 
-  it('prefetches credit summary and credit policy alongside Kilo Pass state', async () => {
+  it('prefetches credit summary, credit policy, and auto top-up alongside Kilo Pass state', async () => {
     const user = { id: 'profile-user', personal_account_disabled: false };
     const auth = { user };
     mockCredentialIssuance.mockResolvedValue(auth);
@@ -538,6 +554,8 @@ describe('ProfilePage', () => {
     expect(mockUserGetCreditSummaryQueryOptions).toHaveBeenCalledWith({});
     expect(mockUserGetPaidCreditPolicy).toHaveBeenCalledTimes(1);
     expect(mockUserGetPaidCreditPolicyQueryOptions).toHaveBeenCalledTimes(1);
+    expect(mockUserGetAutoTopUpPaymentMethod).toHaveBeenCalledTimes(1);
+    expect(mockUserGetAutoTopUpPaymentMethodQueryOptions).toHaveBeenCalledTimes(1);
     const boundary = collectPropsByType(page, HydrationBoundary)[0] as
       | { state: Parameters<typeof hydrate>[1] }
       | undefined;
@@ -552,6 +570,41 @@ describe('ProfilePage', () => {
       creditExpiryPolicy: 'one_year',
       passExpiryPolicy: 'one_year',
     });
+    expect(client.getQueryData(['user', 'getAutoTopUpPaymentMethod'])).toEqual({
+      enabled: true,
+      amountCents: 2000,
+      paymentMethod: null,
+    });
+  });
+
+  it('renders other hydrated prefetches when the auto top-up payment method query fails', async () => {
+    const user = { id: 'profile-user', personal_account_disabled: false };
+    const auth = { user };
+    const failure = new Error('stripe unavailable');
+    mockCredentialIssuance.mockResolvedValue(auth);
+    mockGetCredentialCardReference.mockResolvedValue(null);
+    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
+    mockUserGetAutoTopUpPaymentMethod.mockRejectedValue(failure);
+    const { default: ProfilePage } = await import('./page');
+
+    const page = await ProfilePage({
+      params: Promise.resolve(undefined),
+      searchParams: Promise.resolve({}),
+    });
+
+    const boundary = collectPropsByType(page, HydrationBoundary)[0] as
+      | { state: Parameters<typeof hydrate>[1] }
+      | undefined;
+    if (!boundary) throw new Error('missing HydrationBoundary');
+    const client = new QueryClient();
+    hydrate(client, boundary.state);
+    expect(client.getQueryData(['user', 'getAutoTopUpPaymentMethod'])).toBeUndefined();
+    expect(client.getQueryData(['user', 'getCreditSummary', {}])).toEqual({
+      totalBalance_mUsd: 1_234_567,
+      expiringCreditGroups: [],
+    });
+    expect(mockCaptureException).toHaveBeenCalledWith(failure);
+    expect(collectPropsByType(page, mockProfileKiloPassSection)).toHaveLength(1);
   });
 
   it('prefetches state and recommendation in one query for a non-subscriber', async () => {
@@ -867,26 +920,23 @@ describe('ProfilePage', () => {
       }
       collectCards(page);
 
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(cards).toEqual([
         {
-          kiloToken: 'legacy-profile-token',
           ideName: 'VS Code',
           logoSrc: undefined,
           isProminent: !!source,
-          legacyApiKey: true,
           downloadActionVariant: 'secondary',
         },
       ]);
       expect(credentialCards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
-        },
+        }),
       ]);
       expect(customRoutersCards).toBe(1);
     }
@@ -925,18 +975,17 @@ describe('ProfilePage', () => {
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
-        {
+        expect.objectContaining({
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: {
             personal: false,
             organizations: [{ id: 'org-1', name: 'Example organization' }],
           },
           sessionRef: 'render-session-reference',
-        },
+        }),
       ]);
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(legacyLinks).toEqual([]);
     } finally {
       environment.restore();
@@ -1078,14 +1127,15 @@ describe('ProfilePage', () => {
     });
 
     expect(collectPropsByType(page, mockAccountCredentialsCard)).toEqual([
-      {
+      expect.objectContaining({
         sessionRef: null,
         canSignIn: true,
+        personalAccountDisabled: false,
         sandboxAccess: {
           personal: false,
           organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],
         },
-      },
+      }),
     ]);
     expect(collectPropsByType(page, mockCreditPurchaseOptions)).toEqual([
       { isFirstPurchase: true, showOrganizationWarning: false, purchaseActionVariant: 'secondary' },

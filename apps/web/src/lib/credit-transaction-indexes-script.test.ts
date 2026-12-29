@@ -46,7 +46,8 @@ describe('Credit transaction index operator', () => {
         const compiled = dialect.sqlToQuery(query);
         statements.push(compiled.sql);
         if (compiled.sql.includes('FROM pg_catalog.pg_index')) {
-          const indexName = String(compiled.params[0]);
+          expect(compiled.params[0]).toBe('public');
+          const indexName = String(compiled.params[1]);
           return {
             rows: validIndexes.has(indexName)
               ? [
@@ -96,7 +97,8 @@ describe('Credit transaction index operator', () => {
         const compiled = dialect.sqlToQuery(query);
         statements.push(compiled.sql);
         if (compiled.sql.includes('FROM pg_catalog.pg_index')) {
-          const queriedIndexName = String(compiled.params[0]);
+          expect(compiled.params[0]).toBe('public');
+          const queriedIndexName = String(compiled.params[1]);
           if (queriedIndexName !== indexName) {
             return {
               rows: [

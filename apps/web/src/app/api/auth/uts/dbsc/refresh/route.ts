@@ -5,6 +5,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   DBSC_CHALLENGE_HEADER,
+  DBSC_REFRESH_PATH,
   DBSC_RESPONSE_HEADER,
   DBSC_SESSION_ID_HEADER,
   dbscChallengeHeader,
@@ -21,6 +22,37 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { checkScopedUtsBrowserSession } from '@kilocode/web-shared/lib/user/server';
+import { captureException } from '@sentry/nextjs';
+
+const ROUTE = DBSC_REFRESH_PATH;
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+
+type RefreshOperation =
+  | 'read_secret'
+  | 'open_session'
+  | 'mint_challenge'
+  | 'verify_proof'
+  | 'verify_challenge'
+  | 'check_session'
+  | 'issue_cookie';
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+/** One structured line per unexpected refresh exception: bounded operation and error name only. */
+function reportRefreshError(operation: RefreshOperation, error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.dbsc.refresh.error',
+      route: ROUTE,
+      operation,
+      errorName: sanitizedErrorName(error),
+    })
+  );
+  captureException(error, { tags: { route: ROUTE, operation } });
+}
 
 /**
  * The DBSC refresh endpoint. Without a proof over a live challenge it answers 403 with a fresh
@@ -44,19 +76,23 @@ export async function POST(request: Request): Promise<Response> {
   }
   const terminate = () =>
     browserSessionResponse({ status: 200, json: dbscTermination(sessionIdentifier) });
+  let operation: RefreshOperation = 'read_secret';
   try {
     const secret = await readNextAuthSecret();
+    operation = 'open_session';
     const bound = openDbscSessionIdentifier(secret, setup.appOrigin, sessionIdentifier);
     if (bound === null || !request.headers.has('cookie')) return terminate();
     const scope = dbscRefreshScope(setup.appOrigin, sessionIdentifier);
     const challenge = () => {
       const response = browserSessionResponse({ status: 403 });
+      operation = 'mint_challenge';
       response.headers.set(
         DBSC_CHALLENGE_HEADER,
         dbscChallengeHeader(mintDbscChallenge(secret, scope), sessionIdentifier)
       );
       return response;
     };
+    operation = 'verify_proof';
     const header = request.headers.get(DBSC_RESPONSE_HEADER);
     if (header === null) return challenge();
     const proof = readDbscHeaderString(header);
@@ -66,7 +102,9 @@ export async function POST(request: Request): Promise<Response> {
       return browserSessionResponse({ status: 400, json: { error: 'invalid_proof' } });
     }
     // An expired or foreign challenge is not a forgery: ask again rather than end the session.
+    operation = 'verify_challenge';
     if (!verifyDbscChallenge(secret, verified.challenge, scope)) return challenge();
+    operation = 'check_session';
     const session = await checkScopedUtsBrowserSession(request.headers.get('cookie'));
     if (session.status === 'unavailable') {
       return browserSessionResponse({
@@ -76,12 +114,14 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
     if (session.status !== 'active' || session.generation !== bound.generation) return terminate();
+    operation = 'issue_cookie';
     return browserSessionResponse({
       status: 200,
       json: dbscSessionInstructions(setup.appOrigin, sessionIdentifier),
       setCookies: [dbscCookie(secret, setup.appOrigin, session.generation)],
     });
-  } catch {
+  } catch (error) {
+    reportRefreshError(operation, error);
     return browserSessionResponse({ status: 503, json: { error: 'unavailable' } });
   }
 }

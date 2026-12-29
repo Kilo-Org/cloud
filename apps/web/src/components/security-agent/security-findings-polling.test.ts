@@ -72,15 +72,23 @@ type HarnessProps = {
   activeIds: readonly string[];
   findings: readonly SecurityFindingWithRemediation[];
   enabled: boolean;
+  keepPollingWhileEnabled?: boolean;
   onInvalidate: (invalidation: FindingStatusInvalidation) => void;
 };
 
-function Harness({ activeIds, findings, enabled, onInvalidate }: HarnessProps) {
+function Harness({
+  activeIds,
+  findings,
+  enabled,
+  keepPollingWhileEnabled,
+  onInvalidate,
+}: HarnessProps) {
   useScopedFindingStatusPolling({
     activeIds,
     findings,
     enabled,
     queryOptions: STATUS_QUERY_OPTIONS,
+    keepPollingWhileEnabled,
     onInvalidate,
   });
   return null;
@@ -287,5 +295,40 @@ describe('useScopedFindingStatusPolling effects', () => {
     expect(invalidations).toHaveLength(2);
     advance(30000);
     expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps polling terminal snapshots while keeping polling and stops when disabled', () => {
+    const findings = [makeFinding({ analysis_status: 'completed' })];
+    const renderStatus = (enabled: boolean) =>
+      render({
+        activeIds: enabled ? [FINDING_ID] : [],
+        findings,
+        enabled,
+        keepPollingWhileEnabled: true,
+      });
+
+    renderStatus(true);
+    setQueryData([makeSnapshot({ analysisStatus: 'completed' })], 1);
+    renderStatus(true);
+    expect(invalidations).toEqual([]);
+
+    advance(5000);
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+
+    setQueryData([makeSnapshot({ analysisStatus: 'completed' })], 2);
+    renderStatus(true);
+    advance(9999);
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+    advance(1);
+    expect(mockRefetch).toHaveBeenCalledTimes(2);
+
+    render({
+      activeIds: [FINDING_ID],
+      findings,
+      enabled: false,
+      keepPollingWhileEnabled: true,
+    });
+    advance(120000);
+    expect(mockRefetch).toHaveBeenCalledTimes(2);
   });
 });

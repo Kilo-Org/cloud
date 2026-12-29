@@ -13,6 +13,7 @@ import { BackfillPacing, maxBackfillBatches, RUN_BUDGET_MS } from '@/lib/usage-b
 import { createBackfillTelemetry, type BackfillTelemetry } from '@/lib/usage-backfill-telemetry';
 
 export const SETTLE_INTERVAL = sql`interval '1 hour'`;
+const HEALTH_RECHECK_MS = 20_000;
 
 type Cursor = { cursor_at: string; cursor_id: string | null; end_at: string };
 type CopyResult = {
@@ -233,7 +234,15 @@ export async function runUsageBackfill(db: DrizzleDatabase, telemetry = createBa
       const stop = await safeToCopy(db, telemetry);
       // Only operators change paused. End this run and probe again next minute.
       if (stop) return { status: 'unsafe', stop, ...progress };
-      nextProbe = Math.min(Date.now() + 20_000, ingest.expiresAt);
+      // Pull the last recheck forward to the start of the final safety window.
+      // Even a 10s pacing interval then leaves room for the full 8s ingest probe.
+      const checkedAt = Date.now();
+      const finalWindow = deadline - HEALTH_RECHECK_MS;
+      nextProbe = Math.min(
+        checkedAt + HEALTH_RECHECK_MS,
+        checkedAt < finalWindow ? finalWindow : deadline,
+        ingest.expiresAt
+      );
       if (Date.now() >= deadline) break;
       if (Date.now() >= nextProbe) continue;
     }

@@ -1,4 +1,11 @@
+import {
+  EGRESS_MODES,
+  egressModeSchema,
+  type EgressMode,
+} from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
+
+export { EGRESS_MODES, egressModeSchema, type EgressMode };
 
 /**
  * IPv4/IPv6 public-address classification shared with `@kilocode/app-shared`.
@@ -33,10 +40,6 @@ export const egressAllowlistSchema = z
   .array(egressDomainSchema)
   .max(100)
   .transform(domains => [...new Set(domains)].sort());
-
-export const egressModeSchema = z.enum(['unrestricted', 'allowlist']);
-
-export type EgressMode = z.infer<typeof egressModeSchema>;
 
 export const egressPolicySchema = z
   .object({

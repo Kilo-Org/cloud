@@ -252,5 +252,103 @@ describe('PrefetchedOrganizations prefetch bounds', () => {
     await prefetch;
 
     expect(attempts).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('cancels the in-flight organizations query at the deadline', async () => {
+    jest.useFakeTimers();
+    let querySignal: AbortSignal | undefined;
+    let aborted = false;
+    const queryOptions = jest.fn((_input?: unknown, _options?: unknown) => ({
+      queryKey: ['organizations'],
+      queryFn: ({ signal }: { signal: AbortSignal }) => {
+        querySignal = signal;
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => {
+            aborted = true;
+            reject(new Error('aborted'));
+          });
+        });
+      },
+    }));
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: { list: { queryOptions } },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(queryOptions).toHaveBeenCalledWith(undefined, { trpc: { abortOnUnmount: true } });
+    expect(querySignal).toBeDefined();
+    expect(querySignal?.aborted).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(ORGANIZATIONS_PREFETCH_TIMEOUT_MS);
+    const tree = await prefetch;
+
+    expect(aborted).toBe(true);
+    expect(querySignal?.aborted).toBe(true);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
+  });
+
+  it('leaves no request-scoped query gc timers after a successful prefetch', async () => {
+    jest.useFakeTimers();
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    const queryOptions = jest.fn(() => ({
+      queryKey: ['organizations'],
+      queryFn: () => Promise.resolve([{ id: 'org-1' }]),
+    }));
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: { list: { queryOptions } },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const tree = await PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+
+    expect(jest.getTimerCount()).toBe(0);
+    expect(hydratedQueryData(tree, ['organizations'])).toEqual([{ id: 'org-1' }]);
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+  });
+
+  it('ignores a query resolution that arrives after the deadline', async () => {
+    jest.useFakeTimers();
+    let resolveQuery!: (value: unknown) => void;
+    jest.mocked(createTRPCContext).mockResolvedValueOnce({
+      user: { id: 'user-1' },
+    } as Awaited<ReturnType<typeof createTRPCContext>>);
+    jest.mocked(createTRPCOptionsProxy).mockReturnValueOnce({
+      organizations: {
+        list: {
+          queryOptions: () => ({
+            queryKey: ['organizations'],
+            queryFn: () =>
+              new Promise(resolve => {
+                resolveQuery = resolve;
+              }),
+          }),
+        },
+      },
+    } as unknown as ReturnType<typeof createTRPCOptionsProxy>);
+
+    const prefetch = PrefetchedOrganizations({
+      children: React.createElement('span', null, 'app shell'),
+    });
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(ORGANIZATIONS_PREFETCH_TIMEOUT_MS);
+    const tree = await prefetch;
+
+    resolveQuery([{ id: 'late-org' }]);
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(hydratedQueryData(tree, ['organizations'])).toBeUndefined();
   });
 });

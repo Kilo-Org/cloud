@@ -1,9 +1,11 @@
 import { getWorkerDb } from '@kilocode/db/client';
+import { oauth_refresh_exchange_leases } from '@kilocode/db/schema';
 import { describe, expect, it, vi } from 'vitest';
 import {
   REFRESH_LEASE_SETTLE_MS,
   buildClaimRefreshLeaseQuery,
   claimRefreshLease,
+  liveRefreshLeaseExists,
   releaseRefreshLease,
   type RefreshLeaseScope,
 } from './oauth-refresh-lease.js';
@@ -50,6 +52,35 @@ describe('oauth-refresh-lease', () => {
       expect(query.params).toContain(attemptId);
       expect(query.params).toContain(credentialId);
       expect(query.params).toContain(expectedLeaseMs);
+    }
+  );
+
+  it.each<[string, RefreshLeaseScope, string]>([
+    [
+      'platform oauth credentials',
+      { kind: 'platform-oauth-credential', credentialId },
+      '"platform_oauth_credential_id"',
+    ],
+    [
+      'user github app tokens',
+      { kind: 'user-github-app-token', credentialId },
+      '"user_github_app_token_id"',
+    ],
+  ])(
+    'checks live leases with the strict inverse takeover predicate for %s',
+    (_label, scope, uniqueColumn) => {
+      const query = db
+        .select({ live: liveRefreshLeaseExists(scope) })
+        .from(oauth_refresh_exchange_leases)
+        .toSQL();
+
+      expect(query.sql).toContain('exists (');
+      expect(query.sql).toContain('from "oauth_refresh_exchange_leases"');
+      expect(query.sql).toContain(uniqueColumn);
+      expect(query.sql).toContain('"expires_at" > clock_timestamp()');
+      expect(query.sql).not.toContain('now()');
+      expect(query.sql).not.toContain('<= clock_timestamp()');
+      expect(query.params).toContain(credentialId);
     }
   );
 

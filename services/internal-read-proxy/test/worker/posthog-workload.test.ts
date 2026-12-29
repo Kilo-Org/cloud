@@ -1,4 +1,8 @@
-import { INTERNAL_READ_PROXY_PATHS as PATHS } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_PATHS as PATHS,
+  STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_SCOPE_WORKLOADS,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import {
   STS_BEARER,
@@ -11,7 +15,7 @@ import {
 
 const TOKEN_NAME = 'IRP_POSTHOG_READ_TOKEN';
 const UPSTREAM_TOKEN = ['phx', 'synthetic-only'].join('_');
-const POSTHOG_WORKLOADS = ['kwf-scanner', 'kwf-fixer-launcher'] as const;
+const POSTHOG_WORKLOADS = STS_SCOPE_WORKLOADS[STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope];
 const SECRETS = { [TOKEN_NAME]: UPSTREAM_TOKEN };
 
 const DEPENDENTS_UPSTREAM = [{ id: 7, key: 'child-flag', active: true, name: 'free text' }];

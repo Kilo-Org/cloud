@@ -56,9 +56,9 @@ type IntegrationDetailRegistryEntry = {
 const integrationDetailRegistry = {
   [PLATFORM.GITHUB]: {
     render: async props => {
-      const { GitHubIntegrationDetails } =
-        await import('@/components/integrations/GitHubIntegrationDetails');
       if (props.surface === 'app-shell') {
+        const { GitHubIntegrationDetails } =
+          await import('@/components/integrations/GitHubIntegrationDetails');
         return (
           <GitHubIntegrationDetails
             organizationId={props.organizationId}
@@ -69,8 +69,10 @@ const integrationDetailRegistry = {
           />
         );
       }
+      const { PrefetchedGitHubIntegrationDetails } =
+        await import('@/components/integrations/PrefetchedGitHubIntegrationDetails');
       return (
-        <GitHubIntegrationDetails
+        <PrefetchedGitHubIntegrationDetails
           organizationId={props.organizationId}
           success={props.search.success === 'installed'}
           userConnectionSuccess={props.search.success === 'user_connected'}
@@ -88,9 +90,9 @@ const integrationDetailRegistry = {
   },
   [PLATFORM.GITLAB]: {
     render: async props => {
-      const { GitLabIntegrationDetails } =
-        await import('@/components/integrations/GitLabIntegrationDetails');
       if (props.surface === 'app-shell') {
+        const { GitLabIntegrationDetails } =
+          await import('@/components/integrations/GitLabIntegrationDetails');
         return (
           <GitLabIntegrationDetails
             organizationId={props.organizationId}
@@ -104,8 +106,10 @@ const integrationDetailRegistry = {
           />
         );
       }
+      const { PrefetchedGitLabIntegrationDetails } =
+        await import('@/components/integrations/PrefetchedGitLabIntegrationDetails');
       return (
-        <GitLabIntegrationDetails
+        <PrefetchedGitLabIntegrationDetails
           organizationId={props.organizationId}
           success={props.search.success === 'connected'}
           error={props.search.error}

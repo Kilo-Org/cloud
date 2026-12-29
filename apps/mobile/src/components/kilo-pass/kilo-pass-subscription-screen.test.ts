@@ -69,7 +69,11 @@ vi.mock('@/components/empty-state', () => ({
 vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
-vi.mock('@/components/ui/icons', () => ({ Crown: 'Crown', Share2: 'Share2' }));
+vi.mock('@/components/ui/icons', () => ({
+  Crown: 'Crown',
+  Share2: 'Share2',
+  UserPlus: 'UserPlus',
+}));
 vi.mock('@/components/ui/kv-row', () => ({ KvRow: 'KvRow' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 // The row primitives notify a selection through the haptic bridge, which loads
@@ -484,7 +488,7 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.state.data = { subscription: stripeSubscription(), isEligibleForFirstMonthPromo: false };
     const renderer = await renderScreen();
     const row = nodesOfType(renderer, 'ConfigureRow');
-    expect(row).toHaveLength(1);
+    expect(row).toHaveLength(2);
     expect(row[0]?.props.icon).toBe('Share2');
     expect(row[0]?.props.title).toBe(i18n.t('kiloPass.shareReferral'));
     const onPress = row[0]?.props.onPress as (() => void) | undefined;
@@ -507,19 +511,35 @@ describe('KiloPassSubscriptionScreen', () => {
       isEligibleForFirstMonthPromo: false,
     };
     const renderer = await renderScreen();
-    expect(nodesOfType(renderer, 'ConfigureRow')).toHaveLength(1);
+    expect(nodesOfType(renderer, 'ConfigureRow')).toHaveLength(2);
+    renderer.unmount();
+  });
+
+  it('opens referral rewards from the Kilo Pass detail', async () => {
+    const renderer = await renderScreen();
+    const row = nodesOfType(renderer, 'ConfigureRow').find(
+      candidate => candidate.props.icon === 'UserPlus'
+    );
+    expect(row?.props.title).toBe(i18n.t('kiloPass.referrals.rowTitle'));
+    if (!row) {
+      throw new Error('Expected referral rewards row');
+    }
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(mockRouter.push).toHaveBeenCalledWith('/(app)/kilo-pass-referrals');
     renderer.unmount();
   });
 
   it('offers Share referral when the account has no pass', async () => {
     const renderer = await renderScreen();
     const row = nodesOfType(renderer, 'ConfigureRow');
-    expect(row).toHaveLength(1);
+    expect(row).toHaveLength(2);
     expect(row[0]?.props.title).toBe(i18n.t('kiloPass.shareReferral'));
     renderer.unmount();
   });
 
-  it('offers no Share referral row while loading or after an error', async () => {
+  it('offers no referral rows while loading or after an error', async () => {
     mocks.state.isPending = true;
     const loading = await renderScreen();
     expect(nodesOfType(loading, 'ConfigureRow')).toHaveLength(0);

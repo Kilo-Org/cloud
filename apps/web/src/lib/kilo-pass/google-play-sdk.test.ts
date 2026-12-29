@@ -41,6 +41,19 @@ function loadGooglePlaySdk(): typeof GooglePlaySdk {
   return jest.requireActual<typeof GooglePlaySdk>('./google-play-sdk');
 }
 
+describe('google-play-sdk dependencies', () => {
+  it('resolves the @googleapis/androidpublisher version pinned by the web package', () => {
+    const manifest = jest.requireActual<{ dependencies: Record<string, string> }>(
+      '../../../package.json'
+    );
+    const installed = jest.requireActual<{ version: string }>(
+      '@googleapis/androidpublisher/package.json'
+    );
+
+    expect(installed.version).toBe(manifest.dependencies['@googleapis/androidpublisher']);
+  });
+});
+
 describe('google-play-sdk', () => {
   beforeEach(() => {
     jest.resetModules();

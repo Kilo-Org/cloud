@@ -31,7 +31,7 @@ export function SessionResumeGate({ sessionId, anchorMessageId }: SessionResumeG
   const router = useRouter();
   const trpc = useTRPC();
   const sessionQuery = useQuery(
-    trpc.cliSessionsV2.get.queryOptions(
+    trpc.cliSessionsV2.getResumeTarget.queryOptions(
       { session_id: sessionId },
       {
         // Terminal denials and expired sign-ins are final for the lookup; only

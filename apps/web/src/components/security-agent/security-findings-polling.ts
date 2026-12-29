@@ -148,8 +148,16 @@ export function useScopedFindingStatusPolling(params: {
   enabled: boolean;
   queryOptions: FindingStatusQueryOptions | null;
   onInvalidate: (invalidation: FindingStatusInvalidation) => void;
+  keepPollingWhileEnabled?: boolean;
 }): void {
-  const { activeIds, findings, enabled, queryOptions, onInvalidate } = params;
+  const {
+    activeIds,
+    findings,
+    enabled,
+    queryOptions,
+    onInvalidate,
+    keepPollingWhileEnabled = false,
+  } = params;
   const activeIdKey = activeIds.join('\u0000');
   const stableActiveIds = useMemo(
     () => (activeIdKey ? activeIdKey.split('\u0000') : []),
@@ -296,12 +304,14 @@ export function useScopedFindingStatusPolling(params: {
     const dataIsFresh =
       query.data !== undefined &&
       !(stale !== null && query.data === stale.data && queryDataUpdatedAt === stale.updatedAt);
-    const pendingIds = dataIsFresh
-      ? stableActiveIds.filter(id => {
-          const snapshot = lastStatusesRef.current.get(id);
-          return !snapshot || isActiveFindingStatusSnapshot(snapshot);
-        })
-      : stableActiveIds;
+    const pendingIds = keepPollingWhileEnabled
+      ? stableActiveIds
+      : dataIsFresh
+        ? stableActiveIds.filter(id => {
+            const snapshot = lastStatusesRef.current.get(id);
+            return !snapshot || isActiveFindingStatusSnapshot(snapshot);
+          })
+        : stableActiveIds;
     if (pendingIds.length === 0) return;
 
     const delay = delayRef.current ?? FINDING_STATUS_POLL_INITIAL_MS;
@@ -317,6 +327,7 @@ export function useScopedFindingStatusPolling(params: {
     query.errorUpdatedAt,
     query.isError,
     query.isFetching,
+    keepPollingWhileEnabled,
     refetch,
     stableActiveIds,
   ]);

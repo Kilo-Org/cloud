@@ -1,16 +1,16 @@
 'use client';
 
 import { useEffect } from 'react';
-import { createWorktreeReviewPersistence } from '@/components/cloud-agent-next/worktree-review-persistence';
+import { sweepWorktreeReviewDraftsIfDue } from '@/components/cloud-agent-next/worktree-review-persistence';
 
 /**
- * Mounted by the authenticated app shell. Renders nothing; initializing the
- * persistence store sweeps expired worktree review drafts even when the user
- * does not open the cloud agent page.
+ * Mounted by the authenticated app shell. Renders nothing; when maintenance is
+ * due, initializing the shared persistence store sweeps expired worktree review
+ * drafts even when the user does not open the cloud agent page.
  */
 export function WorktreeReviewDraftPurge() {
   useEffect(() => {
-    createWorktreeReviewPersistence();
+    void sweepWorktreeReviewDraftsIfDue();
   }, []);
 
   return null;

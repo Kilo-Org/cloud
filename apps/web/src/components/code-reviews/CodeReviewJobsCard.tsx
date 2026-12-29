@@ -140,7 +140,7 @@ function selectInitialManualJobThinkingEffort(
   if (!configuredThinkingEffort) {
     return null;
   }
-  if (isLoadingModels) {
+  if (isLoadingModels || modelOptions.length === 0) {
     return configuredThinkingEffort;
   }
   return modelOptions
@@ -191,16 +191,17 @@ export function CodeReviewJobsCard({
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const router = useRouter();
+  const manualJobSupported = capabilities.manualReview;
   const { modelOptions, isLoadingModels, defaultModel } = useOrganizationModels(
     organizationId,
-    'shared_services'
+    'shared_services',
+    manualJobSupported && manualJobDialogOpen
   );
 
   const offset = (currentPage - 1) * PAGE_SIZE;
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
   const platformLabel = capabilities.label;
-  const manualJobSupported = capabilities.manualReview;
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
@@ -280,7 +281,7 @@ export function CodeReviewJobsCard({
     manualJobCouncilBelowMin;
 
   useEffect(() => {
-    if (isLoadingModels) return;
+    if (!manualJobDialogOpen || isLoadingModels || modelOptions.length === 0) return;
     if (
       manualJobThinkingEffort &&
       !modelOptions
@@ -289,7 +290,13 @@ export function CodeReviewJobsCard({
     ) {
       setManualJobThinkingEffort(null);
     }
-  }, [isLoadingModels, manualJobModelSlug, manualJobThinkingEffort, modelOptions]);
+  }, [
+    isLoadingModels,
+    manualJobDialogOpen,
+    manualJobModelSlug,
+    manualJobThinkingEffort,
+    modelOptions,
+  ]);
 
   useEffect(() => {
     if (!manualJobDialogOpen || modelOptions.length === 0 || manualJobModelAllowed) {
@@ -809,9 +816,15 @@ export function CodeReviewJobsCard({
                     platform
                   )
                 : null;
+              const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
+                platform: review.platform,
+                organizationId,
+              });
               const failureRecovery = actionRequiredReason
                 ? null
-                : getCodeReviewFailureRecovery(review.error_message, organizationId);
+                : (getCodeReviewFailureRecovery(review.error_message, organizationId) ??
+                  terminalReasonCopy?.recovery ??
+                  null);
               const repositoryUrl = toSafeHttpUrl(
                 getCodeReviewRepositoryUrl(platform, review.pr_url)
               );
@@ -913,11 +926,10 @@ export function CodeReviewJobsCard({
                           plainly and nothing is broken on our side. Cancelled
                           and interrupted rows get the same treatment. */}
                       {(() => {
-                        const reasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason);
-                        if (reasonCopy) {
+                        if (terminalReasonCopy) {
                           return (
                             <div className="text-muted-foreground mt-1 text-xs">
-                              {reasonCopy.label}: {reasonCopy.message}
+                              {terminalReasonCopy.label}: {terminalReasonCopy.message}
                             </div>
                           );
                         }
@@ -1041,7 +1053,14 @@ export function CodeReviewJobsCard({
 
                   {/* Streaming View (Expanded) */}
                   {isExpanded && canShowStream && (
-                    <CodeReviewStreamView reviewId={review.id} onComplete={handleStreamComplete} />
+                    <CodeReviewStreamView
+                      reviewId={review.id}
+                      reviewStatusHint={review.status}
+                      agentVersionHint={review.agent_version}
+                      organizationIdHint={review.owned_by_organization_id ?? undefined}
+                      isOrganizationReviewHint={Boolean(review.owned_by_organization_id)}
+                      onComplete={handleStreamComplete}
+                    />
                   )}
                 </div>
               );

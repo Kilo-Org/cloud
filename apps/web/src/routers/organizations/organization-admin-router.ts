@@ -1474,10 +1474,21 @@ export const organizationAdminRouter = createTRPCRouter({
     }),
 
   creditTransactions: adminProcedure
-    .input(OrganizationIdInputSchema)
-    .output(z.array(AdminCreditTransactionSchema))
+    .input(
+      OrganizationIdInputSchema.extend({
+        limit: z.number().int().min(1).max(100).optional(),
+      })
+    )
+    .output(
+      z.object({
+        transactions: z.array(AdminCreditTransactionSchema),
+        total_count: z.number().int().nonnegative(),
+      })
+    )
     .query(async ({ input }) => {
-      return getAdminCreditTransactionsForOrganization(input.organizationId);
+      return getAdminCreditTransactionsForOrganization(input.organizationId, {
+        limit: input.limit,
+      });
     }),
 
   nextCreditExpiration: adminProcedure

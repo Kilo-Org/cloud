@@ -141,7 +141,6 @@ describe('withWebAuthorityWriter', () => {
       VERCEL: undefined,
       VERCEL_ENV: 'development',
       VERCEL_TARGET_ENV: 'development',
-      UTS_WEB_AUTHORITY_HOLD: undefined,
     });
     jest.resetAllMocks();
   });
@@ -326,7 +325,6 @@ describe('enqueueUserAuthorities authority version lookup', () => {
       VERCEL: undefined,
       VERCEL_ENV: 'development',
       VERCEL_TARGET_ENV: 'development',
-      UTS_WEB_AUTHORITY_HOLD: undefined,
     });
   });
 
@@ -337,7 +335,11 @@ describe('enqueueUserAuthorities authority version lookup', () => {
   it('keeps one ordered upsert and resolves conflict values from an aggregate lookup', async () => {
     const { tx, execute } = capturingTx();
 
-    await enqueueUserAuthorities(tx, events);
+    await withWebAuthorityWriter(inner => enqueueUserAuthorities(inner, events), {
+      database: {
+        transaction: async (work: (tx: DrizzleTransaction) => Promise<unknown>) => work(tx),
+      } as unknown as typeof db,
+    });
 
     expect(execute).toHaveBeenCalledTimes(1);
     const query = sqlStrings(execute.mock.calls[0][0]).join('');
@@ -372,7 +374,6 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
       VERCEL: undefined,
       VERCEL_ENV: 'development',
       VERCEL_TARGET_ENV: 'development',
-      UTS_WEB_AUTHORITY_HOLD: undefined,
     });
   });
 
@@ -396,7 +397,11 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
     let completed = false;
     await expect(
       db.transaction(async tx => {
-        result = await work(tx);
+        result = await withWebAuthorityWriter(work, {
+          database: {
+            transaction: async (inner: (tx: DrizzleTransaction) => Promise<T>) => inner(tx),
+          } as unknown as typeof db,
+        });
         completed = true;
         throw rollback;
       })
@@ -600,13 +605,21 @@ describe('enqueueUserAuthorities against PostgreSQL', () => {
           deleted: false,
           hold_required: true,
         });
-        await enqueueUserAuthorities(tx, [
+        await withWebAuthorityWriter(
+          inner =>
+            enqueueUserAuthorities(inner, [
+              {
+                subject: heldSubject,
+                kind: 'unblock',
+                body: { actor: 'system:test', reason: 'access_unblock' },
+              },
+            ]),
           {
-            subject: heldSubject,
-            kind: 'unblock',
-            body: { actor: 'system:test', reason: 'access_unblock' },
-          },
-        ]);
+            database: {
+              transaction: async (work: (tx: DrizzleTransaction) => Promise<unknown>) => work(tx),
+            } as unknown as typeof db,
+          }
+        );
       })
     ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
   });

@@ -1,13 +1,10 @@
 /* eslint-disable max-lines -- factory function assembles all SDK callbacks; splitting would scatter related transport logic across files */
 import type { createTRPCClient } from '@trpc/client';
-import { z } from 'zod';
 import {
-  buildStreamTicketRequestBody,
-  CLOUD_AGENT_STREAM_TICKET_PATH,
   createBrowserLifecycleHooks,
   createSessionManager,
-  parseStreamTicketResponse,
-  readStreamTicketRefusalMessage,
+  fetchSessionWithNotFoundRetry,
+  requestCloudAgentStreamTicket,
 } from '@kilocode/cloud-agent-sdk';
 import { sessionSnapshotPageOutcomeFromMessagesPage } from '@kilocode/cloud-agent-sdk/snapshot-page';
 import type {
@@ -29,10 +26,11 @@ import { EXTENSION_UTS_SCOPES } from './uts-scopes';
 import { rememberToolImage } from './agent-tool-images';
 import { getCloudAgentWsUrl } from './cloud-agent-config';
 
-/** Flat 1s cadence — same budget as the session-detail route's spawned retry. */
-const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
-/** Match the mobile `SPAWNED_NOT_FOUND_MAX_ATTEMPTS` for NOT_FOUND retry parity. */
-const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
+export {
+  fetchSessionWithNotFoundRetry,
+  readFetchSessionErrorCode,
+} from '@kilocode/cloud-agent-sdk';
+
 /**
  * Initial and maximum delay for the snapshot history and liveness polling
  * loops. Delays double per attempt up to the cap so a long-running or idle
@@ -40,6 +38,14 @@ const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
  */
 const SNAPSHOT_RETRY_INITIAL_DELAY_MS = 1000;
 const SNAPSHOT_RETRY_MAX_DELAY_MS = 8000;
+/**
+ * Requested server-side wait on running-session history retries. The web
+ * router holds one request open until content or a watermark appears (bounded
+ * by its own maximum), replacing a chain of client sleep-and-query round trips.
+ */
+const SNAPSHOT_WAIT_FOR_CONTENT_MS = SNAPSHOT_RETRY_MAX_DELAY_MS;
+/** End-grace reads keep the original 1s window but wait on the server. */
+const SNAPSHOT_END_GRACE_WAIT_MS = SNAPSHOT_RETRY_INITIAL_DELAY_MS;
 /** Short freshness window for per-manager session and active-session caches. */
 const SESSION_METADATA_CACHE_TTL_MS = 5000;
 const SESSION_KIND_CACHE_TTL_MS = 5000;
@@ -125,75 +131,23 @@ function evictCacheEntries<Value>(
   }
 }
 
-const stringSchema = z.string();
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value instanceof Object;
-}
-
-function asString(value: unknown): string | undefined {
-  const result = stringSchema.safeParse(value);
-  return result.success ? result.data : undefined;
-}
-
 /**
- * Walk tRPC error shapes for a code string.
- * Extension-owned copy; mirrors `readFetchSessionErrorCode` from the mobile
- * session-manager so the extension has no dependency on mobile internals.
+ * Keep only the requested session's row. Newer servers narrow the roster
+ * server-side, while older deployments ignore `sessionId` and return the full
+ * roster; filtering here keeps both shapes correct.
  */
-export function readFetchSessionErrorCode(error: unknown): string | undefined {
-  if (!isObject(error)) {
-    return undefined;
-  }
-  const { data } = error;
-  if (isObject(data)) {
-    const code = asString(data['code']);
-    if (code !== undefined) {
-      return code;
-    }
-  }
-  const { shape } = error;
-  if (isObject(shape)) {
-    const shapeData = shape['data'];
-    if (isObject(shapeData)) {
-      const code = asString(shapeData['code']);
-      if (code !== undefined) {
-        return code;
-      }
-    }
-  }
-  return asString(error['code']);
+function filterActiveSessionsForSession(
+  result: ActiveSessionsResult,
+  sessionId: KiloSessionId
+): ActiveSessionsResult {
+  return {
+    ...result,
+    sessions: result.sessions.filter(session => session.id === sessionId),
+  };
 }
 
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
-
-export async function fetchSessionWithNotFoundRetry(
-  kiloSessionId: KiloSessionId,
-  options: {
-    query: (id: KiloSessionId) => Promise<SessionWithRuntimeState>;
-    sleep?: (ms: number) => Promise<void>;
-  }
-): Promise<SessionWithRuntimeState> {
-  const sleep = options.sleep ?? defaultFetchSessionSleep;
-  let attempt = 0;
-  for (;;) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- intentional sequential retry loop
-      return await options.query(kiloSessionId);
-    } catch (error) {
-      if (
-        readFetchSessionErrorCode(error) !== 'NOT_FOUND' ||
-        attempt >= SPAWNED_NOT_FOUND_MAX_ATTEMPTS
-      ) {
-        throw error;
-      }
-      attempt += 1;
-      // eslint-disable-next-line no-await-in-loop -- intentional sequential retry delay
-      await sleep(FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS);
-    }
-  }
-}
 
 async function defaultFetchSessionSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal === undefined) {
@@ -265,7 +219,7 @@ async function readActiveHistoryWithRetry(
     queryPage,
     signal,
   }: {
-    queryPage: () => Promise<SessionMessagesPageResult>;
+    queryPage: (waitForContentMs?: number) => Promise<SessionMessagesPageResult>;
     fetchActiveSessions: (forceRefresh: boolean) => Promise<ActiveSessionsLiveness>;
     isSessionWorking: (active: ActiveSessionsLiveness) => boolean;
     signal?: AbortSignal | undefined;
@@ -274,11 +228,9 @@ async function readActiveHistoryWithRetry(
   let result = initialResult;
   for (let attempt = 0; attempt < ACTIVE_HISTORY_MAX_RETRIES; attempt += 1) {
     signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- retry persistence after a backoff delay
-    await defaultFetchSessionSleep(snapshotRetryDelayMs(attempt), signal);
-    signal?.throwIfAborted();
+    const startedAt = Date.now();
     // eslint-disable-next-line no-await-in-loop -- retries must observe ordered history
-    result = await queryPage();
+    result = await queryPage(SNAPSHOT_WAIT_FOR_CONTENT_MS);
     signal?.throwIfAborted();
     if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       return result;
@@ -290,6 +242,19 @@ async function readActiveHistoryWithRetry(
       if (!isSessionWorking(current)) {
         return readPageInEndGraceWindow(result, queryPage, signal);
       }
+    }
+    /*
+     * A server that honored `waitForContentMs` already spent the backoff
+     * window waiting for content, so no extra client sleep is needed. Older
+     * servers ignore the field and answer immediately: sleep the remaining
+     * bounded backoff so those clients cannot spin tightly.
+     */
+    const fallbackDelayMs = snapshotRetryDelayMs(attempt);
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < fallbackDelayMs) {
+      // eslint-disable-next-line no-await-in-loop -- back off when the server did not wait
+      await defaultFetchSessionSleep(fallbackDelayMs - elapsedMs, signal);
+      signal?.throwIfAborted();
     }
   }
   return result;
@@ -303,20 +268,24 @@ async function readActiveHistoryWithRetry(
  */
 async function readPageInEndGraceWindow(
   initialResult: SessionMessagesPageResult,
-  queryPage: () => Promise<SessionMessagesPageResult>,
+  queryPage: (waitForContentMs?: number) => Promise<SessionMessagesPageResult>,
   signal?: AbortSignal
 ): Promise<SessionMessagesPageResult> {
   let result = initialResult;
   for (let grace = 0; grace < ACTIVE_HISTORY_END_GRACE_READS; grace += 1) {
     signal?.throwIfAborted();
+    const startedAt = Date.now();
     // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    await defaultFetchSessionSleep(SNAPSHOT_RETRY_INITIAL_DELAY_MS, signal);
-    signal?.throwIfAborted();
-    // eslint-disable-next-line no-await-in-loop -- bounded grace reads after turn end
-    result = await queryPage();
+    result = await queryPage(SNAPSHOT_END_GRACE_WAIT_MS);
     signal?.throwIfAborted();
     if (!isPageWithoutPersistedMessages(pageHistory(result)) || hasWatermarkEventId(result)) {
       break;
+    }
+    const elapsedMs = Date.now() - startedAt;
+    if (elapsedMs < SNAPSHOT_RETRY_INITIAL_DELAY_MS) {
+      // eslint-disable-next-line no-await-in-loop -- back off when the server did not wait
+      await defaultFetchSessionSleep(SNAPSHOT_RETRY_INITIAL_DELAY_MS - elapsedMs, signal);
+      signal?.throwIfAborted();
     }
   }
   return result;
@@ -432,10 +401,11 @@ async function fetchExtensionSessionSnapshotPage(
 ): Promise<SessionSnapshotPageOutcome | null> {
   const { signal } = options;
   signal?.throwIfAborted();
-  const queryPage = (): Promise<SessionMessagesPageResult> => {
+  const queryPage = (waitForContentMs?: number): Promise<SessionMessagesPageResult> => {
     const input = {
       session_id: kiloSessionId,
       ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+      ...(waitForContentMs === undefined ? {} : { waitForContentMs }),
     };
     return signal === undefined
       ? trpcClient.cliSessionsV2.getSessionMessagesPage.query(input)
@@ -589,7 +559,7 @@ class ExtensionSessionLookup {
     | (() => ExtensionActiveSessionsResult | null | undefined)
     | undefined;
   private originalDestroy: (() => void) | undefined;
-  private readonly activeSessionsCacheKey: string;
+  private readonly activeSessionsScopeKey: string;
 
   constructor({
     trpcClient,
@@ -603,7 +573,7 @@ class ExtensionSessionLookup {
     this.apiBaseUrl = apiBaseUrl;
     this.getToken = getToken;
     this.getCachedActiveSessions = getCachedActiveSessions;
-    this.activeSessionsCacheKey = organizationId ?? 'personal';
+    this.activeSessionsScopeKey = organizationId ?? 'personal';
   }
 
   clear(): void {
@@ -616,9 +586,14 @@ class ExtensionSessionLookup {
     this.knownCloudAgentSessionIds.clear();
   }
 
-  fetchActiveSessions(forceRefresh: boolean, signal?: AbortSignal): Promise<ActiveSessionsResult> {
+  fetchActiveSessions(
+    sessionId: KiloSessionId,
+    forceRefresh: boolean,
+    signal?: AbortSignal
+  ): Promise<ActiveSessionsResult> {
+    const cacheKey = `${this.activeSessionsScopeKey}:${sessionId}`;
     if (!forceRefresh) {
-      const cached = this.readActiveSessionsEntry();
+      const cached = this.readActiveSessionsEntry(cacheKey);
       if (cached !== undefined) {
         return Promise.resolve(cached);
       }
@@ -626,20 +601,19 @@ class ExtensionSessionLookup {
       if (external !== undefined && external !== null) {
         // Return the host snapshot at its original age; re-stamping it would
         // Extend freshness past the host's window and hide later invalidations.
-        return Promise.resolve(external);
+        return Promise.resolve(filterActiveSessionsForSession(external, sessionId));
       }
       if (signal === undefined) {
-        const inFlight = this.activeInFlight?.get(this.activeSessionsCacheKey);
+        const inFlight = this.activeInFlight?.get(cacheKey);
         if (inFlight !== undefined) {
           return inFlight.promise;
         }
       }
     }
-    const input = (
-      this.organizationId === null
-        ? { organizationId: null }
-        : { organizationId: this.organizationId }
-    ) as { organizationId: string | null };
+    const input = {
+      organizationId: this.organizationId,
+      sessionId,
+    };
     const query =
       signal === undefined
         ? this.trpcClient.activeSessions.list.query(input)
@@ -647,55 +621,69 @@ class ExtensionSessionLookup {
     const trackInFlight = !forceRefresh && signal === undefined;
     const { epoch } = this;
     const token = Symbol('active-sessions-request');
-    const request = this.trackActiveSessionsRequest(query, epoch, token);
+    const request = this.trackActiveSessionsRequest({
+      cacheKey,
+      epoch,
+      query,
+      sessionId,
+      token,
+    });
     if (trackInFlight) {
       (this.activeInFlight ??= new Map<string, InFlightRequest<ActiveSessionsResult>>()).set(
-        this.activeSessionsCacheKey,
+        cacheKey,
         { promise: request, token }
       );
     }
     return request;
   }
 
-  private readActiveSessionsEntry(): ActiveSessionsResult | undefined {
-    const entry = this.activeEntries?.get(this.activeSessionsCacheKey);
+  private readActiveSessionsEntry(cacheKey: string): ActiveSessionsResult | undefined {
+    const entry = this.activeEntries?.get(cacheKey);
     if (entry === undefined) {
       return undefined;
     }
     if (entry.expiresAt <= Date.now()) {
-      this.activeEntries?.delete(this.activeSessionsCacheKey);
+      this.activeEntries?.delete(cacheKey);
       return undefined;
     }
     return entry.value;
   }
 
-  private cacheActiveSessionsEntry(value: ActiveSessionsResult): void {
+  private cacheActiveSessionsEntry(cacheKey: string, value: ActiveSessionsResult): void {
     const now = Date.now();
     const entries = (this.activeEntries ??= new Map<string, CacheEntry<ActiveSessionsResult>>());
-    entries.delete(this.activeSessionsCacheKey);
+    entries.delete(cacheKey);
     if (entries.size >= ACTIVE_SESSIONS_CACHE_MAX_ENTRIES) {
       evictCacheEntries(entries, now, ACTIVE_SESSIONS_CACHE_MAX_ENTRIES);
     }
-    entries.set(this.activeSessionsCacheKey, {
+    entries.set(cacheKey, {
       expiresAt: now + ACTIVE_SESSIONS_CACHE_TTL_MS,
       value,
     });
   }
 
-  private async trackActiveSessionsRequest(
-    query: Promise<ActiveSessionsResult>,
-    epoch: number,
-    token: symbol
-  ): Promise<ActiveSessionsResult> {
+  private async trackActiveSessionsRequest({
+    cacheKey,
+    epoch,
+    query,
+    sessionId,
+    token,
+  }: {
+    cacheKey: string;
+    epoch: number;
+    query: Promise<ActiveSessionsResult>;
+    sessionId: KiloSessionId;
+    token: symbol;
+  }): Promise<ActiveSessionsResult> {
     try {
-      const result = await query;
+      const result = filterActiveSessionsForSession(await query, sessionId);
       if (epoch === this.epoch) {
-        this.cacheActiveSessionsEntry(result);
+        this.cacheActiveSessionsEntry(cacheKey, result);
       }
       return result;
     } finally {
-      if (this.activeInFlight?.get(this.activeSessionsCacheKey)?.token === token) {
-        this.activeInFlight.delete(this.activeSessionsCacheKey);
+      if (this.activeInFlight?.get(cacheKey)?.token === token) {
+        this.activeInFlight.delete(cacheKey);
       }
     }
   }
@@ -853,7 +841,7 @@ class ExtensionSessionLookup {
       }
       return resolved;
     }
-    const active = await this.fetchActiveSessions(false);
+    const active = await this.fetchActiveSessions(kiloSessionId, false);
     const activeSession = active.sessions.find(item => item.id === kiloSessionId);
     const resolved: ResolvedSession = activeSession
       ? {
@@ -1040,7 +1028,8 @@ class ExtensionSessionLookup {
   ): Promise<SessionSnapshotPageOutcome | null> {
     return fetchExtensionSessionSnapshotPage(this.trpcClient, kiloSessionId, {
       ...options,
-      fetchActiveSessions: this.fetchActiveSessions.bind(this),
+      fetchActiveSessions: (forceRefresh, signal) =>
+        this.fetchActiveSessions(kiloSessionId, forceRefresh, signal),
       isKnownCloudAgentSession: this.isKnownCloudAgentSession(kiloSessionId),
       organizationId: this.organizationId,
     });
@@ -1048,30 +1037,11 @@ class ExtensionSessionLookup {
 
   async getTicket(sessionId: CloudAgentSessionId): Promise<{ ticket: string; expiresAt: number }> {
     const token = await this.getToken(EXTENSION_UTS_SCOPES.cloudAgentRead);
-    const response = await fetch(`${this.apiBaseUrl}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-      body: JSON.stringify(
-        buildStreamTicketRequestBody(sessionId, this.organizationId ?? undefined)
-      ),
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token === undefined || token === '' ? {} : { Authorization: `Bearer ${token}` }),
-      },
-      method: 'POST',
+    return requestCloudAgentStreamTicket(sessionId, {
+      baseUrl: this.apiBaseUrl,
+      ...(this.organizationId === null ? {} : { organizationId: this.organizationId }),
+      token,
     });
-    if (!response.ok) {
-      throw new Error(
-        (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
-      );
-    }
-    const parsed = parseStreamTicketResponse(await response.json());
-    if (!parsed.ok) {
-      throw new Error(
-        parsed.reason === 'ticket'
-          ? 'Missing ticket in stream-ticket response'
-          : 'Missing expiresAt in stream-ticket response'
-      );
-    }
-    return { expiresAt: parsed.expiresAt, ticket: parsed.ticket };
   }
 
   async initiate(input: Parameters<SessionManagerConfig['initiate']>[0]): Promise<void> {
@@ -1148,7 +1118,7 @@ interface CreateExtensionAgentSessionManagerOptions {
  * prepare / initiate / fetchSession patterns into extension-owned code with:
  * - injected `trpcClient`, `organizationId`, `getToken`, and `apiBaseUrl`
  * - `createBrowserLifecycleHooks` for extension-side panel lifecycle
- * - extension-owned `readFetchSessionErrorCode` and NOT_FOUND retry
+ * - shared `readFetchSessionErrorCode` and NOT_FOUND retry from the SDK
  * - extension-owned page-adapter for paged snapshots
  */
 export function createExtensionAgentSessionManager({

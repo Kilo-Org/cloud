@@ -5,22 +5,28 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   userActionTarget: jest.fn(),
 }));
 jest.mock('archiver', () => {
-  const actual = jest.requireActual('archiver');
+  const actual = jest.requireActual('archiver') as {
+    ZipArchive: new (options?: { zlib?: { level?: number } }) => unknown;
+  };
   const hooks: {
     createArchive?: () => unknown;
     onArchive?: (archive: unknown) => void;
+    onCreate?: (options: unknown) => void;
   } = {};
-  const createArchive = (...args: unknown[]) => {
-    const archive = hooks.createArchive ? hooks.createArchive() : actual(...args);
-    hooks.onArchive?.(archive);
-    return archive;
-  };
-  return { __esModule: true, default: Object.assign(createArchive, { hooks }) };
+  class ZipArchive {
+    constructor(...args: ConstructorParameters<typeof actual.ZipArchive>) {
+      hooks.onCreate?.(args[0]);
+      const archive = hooks.createArchive ? hooks.createArchive() : new actual.ZipArchive(...args);
+      hooks.onArchive?.(archive);
+      return archive as unknown as ZipArchive;
+    }
+  }
+  return { __esModule: true, ZipArchive: Object.assign(ZipArchive, { hooks }) };
 });
 
 import { randomBytes } from 'node:crypto';
 import { Readable } from 'node:stream';
-import archiver from 'archiver';
+import { ZipArchive } from 'archiver';
 import { and } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { api_request_log_2, microdollar_usage } from '@kilocode/db/schema';
@@ -168,6 +174,31 @@ describe('formatExportPayload', () => {
 });
 
 describe('streamBatchedZipExport', () => {
+  it('constructs the zip archive with compression level 6', async () => {
+    const hooks = (ZipArchive as unknown as { hooks: { onCreate?: (options: unknown) => void } })
+      .hooks;
+    const receivedOptions: unknown[] = [];
+    hooks.onCreate = options => receivedOptions.push(options);
+
+    try {
+      const stream = streamBatchedZipExport<Row>({
+        startedAt: Date.now(),
+        maxDurationSeconds: 1800,
+        order: 'creation time',
+        firstBatch: [row('1')],
+        fetchBatch: async () => [],
+        remainingRows: async () => 0,
+        writeRows: async () => {},
+      });
+
+      await drain(stream);
+    } finally {
+      delete hooks.onCreate;
+    }
+
+    expect(receivedOptions).toEqual([{ zlib: { level: 6 } }]);
+  });
+
   it('overlaps the next batch fetch with writing the current batch', async () => {
     const events: string[] = [];
     let nextFetchStartedDuringWrite: boolean | undefined;
@@ -215,7 +246,7 @@ describe('streamBatchedZipExport', () => {
         this.push(null);
       },
     });
-    const hooks = (archiver as unknown as { hooks: { createArchive?: () => unknown } }).hooks;
+    const hooks = (ZipArchive as unknown as { hooks: { createArchive?: () => unknown } }).hooks;
     hooks.createArchive = () => archive;
 
     try {
@@ -286,7 +317,7 @@ describe('streamBatchedZipExport', () => {
     const entryProcessed = new Promise<void>(resolve => {
       entryProcessedNotify = resolve;
     });
-    const hooks = (archiver as unknown as { hooks: { onArchive?: (archive: unknown) => void } })
+    const hooks = (ZipArchive as unknown as { hooks: { onArchive?: (archive: unknown) => void } })
       .hooks;
     hooks.onArchive = archive => {
       (archive as { once: (event: string, listener: () => void) => unknown }).once(

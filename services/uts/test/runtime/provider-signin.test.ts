@@ -27,7 +27,7 @@ import {
   lazyImportRefusal,
   signInChoices,
 } from '../../src/signin/flows';
-import { signInHandoff } from '../../src/signin/handoff';
+import { CLI_ORG_INVALID_SSO_DESCRIPTION, signInHandoff } from '../../src/signin/handoff';
 import { requiresReauthentication } from '../../src/signin/reauthentication';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
@@ -228,6 +228,43 @@ it('takes the same browser account through target WorkOS before binding CLI orga
   expect(
     await handoff(request(denial.replace('denied.', 'verified.'), oldCookie), pending)
   ).toEqual(refused);
+});
+
+it('refuses invalid organization SSO with actionable non-identifying guidance', async () => {
+  const orgId = crypto.randomUUID();
+  const pending: PendingAuthorization = {
+    client: {
+      kind: 'first_party',
+      redirectKind: 'loopback',
+      clientClass: 'desktop',
+      clientId: 'kilo-cli',
+      name: 'Kilo CLI',
+    },
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    orgHint: orgId,
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+  };
+  const signIn = fakeSignIn({
+    cliOrgPreflight: async () => ({ kind: 'invalid_sso' as const }),
+  });
+  const handoff = signInHandoff(signIn.deps, null);
+  const cookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+  const result = await handoff(
+    new Request(new URL(`/authorize?client_id=kilo-cli&org=${orgId}&state=cli-state`, ISSUER), {
+      headers: { Cookie: cookie },
+    }),
+    pending
+  );
+  expect(result).toEqual({
+    status: 'refused',
+    error: 'server_error',
+    description: CLI_ORG_INVALID_SSO_DESCRIPTION,
+  });
+  expect(CLI_ORG_INVALID_SSO_DESCRIPTION).toBe(
+    'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain'
+  );
+  expect(CLI_ORG_INVALID_SSO_DESCRIPTION).not.toContain(orgId);
 });
 
 it('re-renders a CLI SSO confirmation whose activation hash predates the deploy', async () => {

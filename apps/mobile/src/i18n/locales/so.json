@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "enableNewModels": "Shid moodeellada cusub si caadi ah",
+    "enableNewModelsNote": "Xubnuhu waxay isticmaali karaan moodeellada cusub isla marka uu bixiye la oggolaaday bixiyo.",
+    "disableNewModelsNote": "Moodeellada cusub waxay ahaanayaan kuwa la damiyay ilaa maamule uu ka shido bogga Moodeellada. Moodeel kasta oo cusub waxaa lagu taxay diiwaanka hubinta.",
+    "newModelsAutoTierRefusal": "Beddel heer kasta oo Organization Auto ah oo loo isticmaalo jid ama dib-u-noqosho ka hor intaadan damin moodeellada cusub si caadi ah."
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

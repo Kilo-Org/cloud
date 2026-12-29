@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "enableNewModels": "Vula amamodeli amasha ngokuzenzakalela",
+    "enableNewModelsNote": "Amalungu angasebenzisa amamodeli amasha ngokushesha lapho umhlinzeki ovunyelwe ewatholakalisa khona.",
+    "disableNewModelsNote": "Amamodeli amasha ahlala ecishiwe aze umlawuli awavule kuthebhu yamaModeli. Imodeli ngayinye entsha ibhalwe kulogu yokuhlola.",
+    "newModelsAutoTierRefusal": "Shintsha noma yiluphi izinga le-Organization Auto elisetshenziswa njenge-routa noma i-fallback ngaphambi kokucisha amamodeli amasha ngokuzenzakalela."
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

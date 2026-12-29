@@ -6,7 +6,7 @@
     "dev": "next dev -p 3020",
     "build": "next build",
     "start": "next start",
-    "typecheck": "GOMEMLIMIT=2GiB tsgo --noEmit",
+    "typecheck": "tsrs --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
@@ -20,7 +20,7 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/react": "19.2.14",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:vitest5"
   }

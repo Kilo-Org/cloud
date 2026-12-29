@@ -1761,6 +1761,101 @@ it('migration 0629 adds a retry-safe concurrent partial index for briefing usage
   }
 });
 
+const CREDIT_EXPIRATION_ORDERING_INDEXES = [
+  {
+    name: 'IDX_kilocode_users_next_credit_expiration_at_id',
+    table: schema.kilocode_users,
+    tableName: 'kilocode_users',
+    existing: 'IDX_kilocode_users_next_credit_expiration_at',
+  },
+  {
+    name: 'IDX_organizations_next_credit_expiration_at_id',
+    table: schema.organizations,
+    tableName: 'organizations',
+    existing: 'IDX_organizations_next_credit_expiration_at',
+  },
+] as const;
+
+it('migration 0636 adds retry-safe concurrent composite partial indexes for credit expiration ordering', () => {
+  const migration = fs.readFileSync(
+    path.join(__dirname, 'migrations/0636_credit_expiration_ordering_indexes.sql'),
+    'utf8'
+  );
+  const statements = migration.split('--> statement-breakpoint').map(statement => statement.trim());
+  expect(statements).toEqual([
+    'COMMIT;',
+    'SET statement_timeout = 0;',
+    'SET lock_timeout = 0;',
+    ...CREDIT_EXPIRATION_ORDERING_INDEXES.flatMap(index => [
+      `DROP INDEX CONCURRENTLY IF EXISTS "${index.name}";`,
+      `CREATE INDEX CONCURRENTLY "${index.name}" ON "${index.tableName}" USING btree ("next_credit_expiration_at","id") WHERE "${index.tableName}"."next_credit_expiration_at" IS NOT NULL;`,
+    ]),
+    'RESET lock_timeout;',
+    'RESET statement_timeout;',
+    'BEGIN;',
+  ]);
+
+  const dialect = new PgDialect();
+  for (const definition of CREDIT_EXPIRATION_ORDERING_INDEXES) {
+    const tableConfig = getTableConfig(definition.table);
+    const index = tableConfig.indexes.find(candidate => candidate.config.name === definition.name);
+    expect(index).toBeDefined();
+    if (!index) throw new Error(`missing ${definition.name}`);
+    expect(index.config.concurrently).toBe(true);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => (column as { name?: unknown }).name)).toEqual([
+      'next_credit_expiration_at',
+      'id',
+    ]);
+    expect(index.config.where).toBeDefined();
+    expect(dialect.sqlToQuery(index.config.where as SQL).sql).toBe(
+      `"${definition.tableName}"."next_credit_expiration_at" IS NOT NULL`
+    );
+
+    const indexNames = new Set(tableConfig.indexes.map(candidate => candidate.config.name));
+    expect(indexNames.has(definition.existing)).toBe(true);
+  }
+
+  const journal = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/_journal.json'), 'utf8')
+  ) as { entries: { idx: number; when: number; tag: string }[] };
+  const entry = journal.entries.find(
+    candidate => candidate.tag === '0636_credit_expiration_ordering_indexes'
+  );
+  expect(entry).toBeDefined();
+  if (!entry) throw new Error('missing journal entry');
+  expect(entry.idx).toBe(636);
+  for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
+    expect(entry.when).toBeGreaterThan(earlier.when);
+  }
+
+  const previousSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0635_snapshot.json'), 'utf8')
+  ) as { id: string };
+  const currentSnapshot = JSON.parse(
+    fs.readFileSync(path.join(__dirname, 'migrations/meta/0636_snapshot.json'), 'utf8')
+  ) as {
+    prevId: string;
+    tables: Record<string, { indexes: Record<string, unknown> }>;
+  };
+  expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+  for (const definition of CREDIT_EXPIRATION_ORDERING_INDEXES) {
+    const tableIndexes = currentSnapshot.tables[`public.${definition.tableName}`]?.indexes;
+    expect(tableIndexes?.[definition.name]).toMatchObject({
+      isUnique: false,
+      concurrently: true,
+      where: `"${definition.tableName}"."next_credit_expiration_at" IS NOT NULL`,
+      columns: ['next_credit_expiration_at', 'id'].map(column => ({
+        expression: column,
+        isExpression: false,
+        asc: true,
+        nulls: 'last',
+      })),
+    });
+    expect(tableIndexes?.[definition.existing]).toBeDefined();
+  }
+});
+
 type CreditTransactionIndexDefinition = {
   columns: string[];
   unique: boolean;

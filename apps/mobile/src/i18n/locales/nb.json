@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "enableNewModels": "Slå på nye modeller som standard",
+    "enableNewModelsNote": "Medlemmer kan bruke nye modeller så snart en påslått leverandør tilbyr dem.",
+    "disableNewModelsNote": "Nye modeller forblir deaktivert til en administrator slår dem på i Modeller-fanen. Hver nye modell føres i revisjonsloggen.",
+    "newModelsAutoTierRefusal": "Erstatt alle Organisasjon Auto-nivåer som brukes som rute eller reserve, før du deaktiverer nye modeller som standard."
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

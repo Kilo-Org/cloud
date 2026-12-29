@@ -2166,6 +2166,41 @@ test('verify-main-ancestor.sh accepts main HEAD and main ancestors, and rejects 
     assert.notEqual(rejectBranchName.status, 0);
     assert.match(rejectBranchName.stderr, /40-character lowercase hex commit SHA/);
 
+    // 4b. ANCESTRY_ONLY=1 proves SOURCE_SHA against origin/main in the helper
+    // repo AND requires the candidate workspace HEAD to be exactly SOURCE_SHA.
+    runGit(cloneDir, ['checkout', '--detach', mainAncestorSha]);
+    const ancestryOnly = (sourceSha, workspaceDir = cloneDir) =>
+      spawnSync('bash', [verifyMainAncestorScript], {
+        env: {
+          ...gitEnv,
+          REPO_DIR: cloneDir,
+          SOURCE_SHA: sourceSha,
+          ANCESTRY_ONLY: '1',
+          ...(workspaceDir === null ? {} : { WORKSPACE_DIR: workspaceDir }),
+        },
+        encoding: 'utf8',
+      });
+    const okAncestryOnly = ancestryOnly(mainAncestorSha);
+    assert.equal(okAncestryOnly.status, 0, okAncestryOnly.stderr);
+    assert.equal(okAncestryOnly.stdout.trim(), mainAncestorSha);
+    // Candidate workspace checked out at a different commit than SOURCE_SHA fails.
+    const rejectWorkspaceMismatch = ancestryOnly(mainHeadSha, cloneDir);
+    assert.notEqual(rejectWorkspaceMismatch.status, 0);
+    assert.match(rejectWorkspaceMismatch.stderr, /does not match SOURCE_SHA/);
+    const rejectAncestryOnlyNoWorkspace = ancestryOnly(mainAncestorSha, null);
+    assert.notEqual(rejectAncestryOnlyNoWorkspace.status, 0);
+    assert.match(rejectAncestryOnlyNoWorkspace.stderr, /ANCESTRY_ONLY=1 requires WORKSPACE_DIR/);
+    runGit(cloneDir, ['checkout', '--detach', offMainSha]);
+    const rejectAncestryOnlyOffMain = ancestryOnly(offMainSha, cloneDir);
+    assert.notEqual(rejectAncestryOnlyOffMain.status, 0);
+    assert.match(
+      rejectAncestryOnlyOffMain.stderr,
+      /is not an ancestor of refs\/remotes\/origin\/main/
+    );
+    const rejectAncestryOnlyEmpty = ancestryOnly('', cloneDir);
+    assert.notEqual(rejectAncestryOnlyEmpty.status, 0);
+    assert.match(rejectAncestryOnlyEmpty.stderr, /ANCESTRY_ONLY=1 requires SOURCE_SHA/);
+
     // 5. Missing origin/main ref fails closed.
     runGit(cloneDir, ['update-ref', '-d', 'refs/remotes/origin/main']);
     const rejectNoOriginMain = check(mainHeadSha, mainHeadSha);

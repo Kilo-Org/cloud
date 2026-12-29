@@ -5456,7 +5456,11 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "enableNewModels": "Yangi modellarni sukut bo'yicha yoqish",
+    "enableNewModelsNote": "A'zolar yangi modellarni yoqilgan provayder ularni taqdim etishi bilanoq ishlatishi mumkin.",
+    "disableNewModelsNote": "Yangi modellar administrator ularni Modellar yorlig'ida yoqmaguncha o'chirilgan holda qoladi. Har bir yangi model audit jurnalida ko'rsatiladi.",
+    "newModelsAutoTierRefusal": "Yangi modellarni sukut bo'yicha o'chirishdan oldin marshrut yoki zaxira sifatida ishlatiladigan har qanday Tashkilot Auto darajasini almashtiring."
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

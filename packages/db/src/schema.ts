@@ -807,6 +807,10 @@ export const kilocode_users = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_kilocode_users_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     index('IDX_kilocode_users_blocked_at').on(table.blocked_at),
     index('IDX_kilocode_users_blocked_by_kilo_user_id').on(table.blocked_by_kilo_user_id),
     index('IDX_kilocode_users_blocked_reason')
@@ -864,6 +868,12 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_active_non_admin_email_domain_email')
+      .on(table.email_domain, table.google_user_email)
+      .concurrently()
+      .where(
+        sql`${table.blocked_at} IS NULL AND (${table.blocked_reason} IS NULL OR ${table.blocked_reason} = '') AND ${table.is_admin} = false`
+      ),
     index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
     index('IDX_kilocode_users_missing_normalized_email')
       .on(table.id)
@@ -4581,6 +4591,10 @@ export const organizations = pgTable(
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
       .concurrently(),
+    index('IDX_organizations_next_credit_expiration_at_id')
+      .on(table.next_credit_expiration_at, table.id)
+      .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
+      .concurrently(),
     uniqueIndex('UQ_organizations_live_sales_demo_per_owner')
       .on(table.created_by_kilo_user_id)
       .where(
@@ -5374,6 +5388,16 @@ export const organization_mcp_connect_events = pgTable(
       .concurrently(),
     index('IDX_org_mcp_connect_events_org_identity_decision_client_created')
       .on(table.organization_id, table.identity_key, table.decision, table.client, table.created_at)
+      .concurrently(),
+    index('IDX_org_mcp_connect_events_org_identity_dec_client_user_created')
+      .on(
+        table.organization_id,
+        table.identity_key,
+        table.decision,
+        table.client,
+        table.kilo_user_id,
+        table.created_at
+      )
       .concurrently(),
     check(
       'organization_mcp_connect_events_decision_check',

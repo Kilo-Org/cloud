@@ -157,7 +157,7 @@ vars:
       - github:repo
   KWF_BAKED_TOOLS:
     description: Use matching preinstalled pnpm and Bun versions on warm Linux CI runners ('on' enables; 'off' keeps vendor setup).
-    production: 'off'
+    production: 'on'
     targets:
       - github:repo
   KWF_CI_SEED_PUBLISH:

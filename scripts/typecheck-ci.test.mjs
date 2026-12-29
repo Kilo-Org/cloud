@@ -43,8 +43,18 @@ import {
   startPrivatePostgres,
   stopPrivatePostgres,
 } from './ci/private-postgres.mjs';
-import { CLOUD_AGENT_FULL_PARTS, planCloudAgentParts } from './ci/cloud-agent-plan.mjs';
-import { SPECIAL_SUITES, WEIGHTS, commandFor, isPackable } from './ci/pack-selected-tests.mjs';
+import {
+  CLOUD_AGENT_FULL_PARTS,
+  CLOUD_AGENT_FULL_ROWS,
+  planCloudAgentParts,
+} from './ci/cloud-agent-plan.mjs';
+import {
+  MAX_BINS,
+  SPECIAL_SUITES,
+  WEIGHTS,
+  commandFor,
+  isPackable,
+} from './ci/pack-selected-tests.mjs';
 import { installFiltersFor } from './ci/run-packed-tests.mjs';
 import { evaluateFilters, loadFilters, matchesFilterPattern } from './ci/match-path-filters.mjs';
 import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
@@ -1841,7 +1851,7 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   assert.equal(firewall.needs, 'changes');
   assert.match(
     firewall.if,
-    /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+    /\(github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'\) \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
   );
   assert.equal(
     firewall.with.source_sha,
@@ -2056,7 +2066,7 @@ test('kilo-app CI installs the closure the declaration action needs', () => {
 
 // Every job that produces the harness SDK runs only steps that read this
 // package or the root project, so all of them install the same closure. The
-// package has no workspace dependency; the root project supplies the `tsgo`
+// package has no workspace dependency; the root project supplies the `tsrs`
 // binary the action's key script runs, so it stays in the filter.
 const harnessProducerInstall =
   "pnpm install --frozen-lockfile --filter '@kilocode/harness-sdk...' --filter kilocode-monorepo";
@@ -2250,7 +2260,7 @@ test('the tRPC declarations action probes first only when a base is provided', (
 });
 
 // The CI action runs on multi-vCPU runners while local builds stay capped for
-// sandboxes: tsgo parallelism is a CI setting, declaration maps are unused by
+// sandboxes: tsrs parallelism is a CI setting, declaration maps are unused by
 // Rollup, both bundles build concurrently, and only the two entry declarations
 // remain in dist for cache and artifacts.
 test('the tRPC declarations action builds declarations in parallel and prunes dist/tsc', () => {
@@ -2261,9 +2271,8 @@ test('the tRPC declarations action builds declarations in parallel and prunes di
     )
   );
   const build = action.runs.steps.find(step => step.name === 'Build trpc types');
-  assert.equal(build.env.GOMEMLIMIT, 'off');
-  assert.ok(build.run.includes('tsgo -p tsconfig.build.json'), 'tsgo runs the build config');
-  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsgo to one checker');
+  assert.ok(build.run.includes('tsrs -p tsconfig.build.json'), 'tsrs runs the build config');
+  assert.doesNotMatch(build.run, /--checkers\b/, 'CI must not pin tsrs to one checker');
   assert.match(build.run, /rm -rf packages\/trpc\/dist\b/, 'dist is cleaned before the build');
   assert.match(build.run, /TRPC_ROLLUP_ENTRY=index\b/, 'index bundle is selected');
   assert.match(build.run, /TRPC_ROLLUP_ENTRY=mobile\b/, 'mobile bundle is selected');
@@ -2690,45 +2699,53 @@ test('the changes job installs the root project only for a dependency input', ()
   );
 });
 
-test('the extension changes job carries the dependency-input install gate', () => {
-  const steps = workflows['extension-ci.yml'].jobs.changes.steps;
+test('the extension changes job carries no unused dependency-input install', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const steps = changes.steps;
   const step = id => steps.find(candidate => candidate.id === id);
-
-  const filter = step('filter_resources');
-  const retry = step('filter_resources_retry');
-  const base = step('resources_base');
-  assert.ok(filter, 'extension-ci changes: the dependency-input filter is missing');
-  assert.ok(retry, 'extension-ci changes: the dependency-input filter retry is missing');
-  assert.ok(base, 'extension-ci changes: the detector-base dependency-input check is missing');
-
-  assert.deepEqual(
-    load(filter.with.filters).resources,
-    DEPENDENCY_INPUTS,
-    'extension-ci filters the shared dependency inputs'
-  );
-  assert.equal(filter['continue-on-error'], true);
-  assert.equal(retry.if, "steps.filter_resources.outcome == 'failure' && !inputs.force_full");
-  assert.equal(retry.with.filters, filter.with.filters);
-  assert.equal(retry['continue-on-error'], undefined);
-  assert.match(base.run, /module\.isDependencyInput/);
-
-  const install = steps.find(candidate => candidate.name === 'Install root dependencies');
+  for (const dead of [
+    'filter_resources',
+    'filter_resources_retry',
+    'resources_base',
+    'workspaces',
+  ]) {
+    assert.equal(
+      step(dead),
+      undefined,
+      `extension-ci changes: dead step ${dead} must stay removed`
+    );
+  }
   assert.equal(
-    install.run,
-    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
-  );
-  assert.ok(
-    steps.indexOf(install) > steps.indexOf(retry) && steps.indexOf(install) > steps.indexOf(base),
-    'the install reads answers both detections already wrote'
-  );
-  assert.ok(
-    steps.indexOf(install) < steps.indexOf(step('workspaces')),
-    'the detector that may need js-yaml runs after the install it can ask for'
+    steps.some(candidate => candidate.name === 'Install root dependencies'),
+    false,
+    'the extension changes job never installs root dependencies'
   );
   assert.equal(
-    workflows['extension-ci.yml'].jobs.changes.outputs.extension,
-    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || steps.workspaces.outputs.extension == 'true' }}",
-    'the gate leaves the job output that the three downstream jobs read'
+    steps.some(
+      candidate => isPnpmSetup(candidate) || candidate.uses?.startsWith('pnpm/action-setup@')
+    ),
+    false,
+    'the extension changes job needs no pnpm setup'
+  );
+  assert.equal(
+    steps.some(candidate => candidate.uses === './.github/actions/pnpm-store'),
+    false,
+    'the extension changes job mounts no pnpm store'
+  );
+  assert.equal(
+    changes.outputs.extension_files,
+    undefined,
+    'Chrome shards gate on extension_e2e alone, with no separate apps/extension-only merge gate'
+  );
+  assert.equal(
+    changes.outputs.extension,
+    "${{ inputs.force_full || steps.filter.outputs.extension == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the gate leaves the job output the three downstream jobs read and fails closed on an unresolved merge group base'
+  );
+  assert.equal(
+    changes.outputs.extension_e2e,
+    "${{ inputs.force_full || steps.filter.outputs.extension_e2e == 'true' || steps.cloud_agent_sdk_runtime.outputs.runtime == 'true' || (github.event_name == 'merge_group' && steps.base.outputs.base_sha == '') }}",
+    'the shard gate names only real bundle inputs and fails closed on an unresolved merge group base'
   );
 });
 
@@ -2935,54 +2952,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
 });
 
-const cloudAgentFullRows = [
-  'unit-1+unit-7',
-  'unit-2+unit-3+unit-8',
-  'unit-4+unit-6',
-  'unit-5',
-  'workers-1',
-  'workers-2+workers-44',
-  'workers-3',
-  'workers-4+workers-12',
-  'workers-5+workers-9',
-  'workers-6',
-  'workers-7+workers-36',
-  'workers-8',
-  'workers-10+workers-40',
-  'workers-11',
-  'workers-13',
-  'workers-14+workers-31',
-  'workers-15',
-  'workers-16+workers-43',
-  'workers-17',
-  'workers-18+workers-29',
-  'workers-19',
-  'workers-20',
-  'workers-21',
-  'workers-22+workers-34',
-  'workers-23+workers-24',
-  'workers-25',
-  'workers-26+workers-48',
-  'workers-27',
-  'workers-28+workers-46',
-  'workers-30',
-  'workers-32',
-  'workers-33+workers-38',
-  'workers-35',
-  'workers-37',
-  'workers-39',
-  'workers-41+workers-42',
-  'workers-45',
-  'workers-47',
-  'wrapper-process',
-  'wrapper-other-1+wrapper-other-3+wrapper-other-5',
-  'wrapper-other-2+wrapper-other-4',
-  'wrapper-other-6+wrapper-other-7+wrapper-other-8',
-  'other',
-  'other-pg-1',
-  'other-pg-2',
-  'other-pg-3',
-];
+const cloudAgentFullRows = [...CLOUD_AGENT_FULL_ROWS];
 const cloudAgentRepoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 function writeCloudAgentStub(bin, name) {
@@ -3588,7 +3558,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 46);
+  assert.equal(cloudAgentFullRows.length, 67);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -4066,6 +4036,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
       'apps/extension/**',
       '.github/actions/ci-tools/**',
       '.github/workflows/extension-ci.yml',
+      'scripts/affected-workspaces.mjs',
+      'scripts/ci/pnpm-seed-probe.mjs',
+      'scripts/ci/pnpm-seed-key.mjs',
+      'scripts/ci/publish-pnpm-seed.mjs',
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/package.json',
       'packages/cloud-agent-sdk/tsconfig.json',
@@ -4087,6 +4061,10 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   for (const path of [
     '.github/actions/ci-tools/action.yml',
     'apps/extension/src/shared/auth.ts',
+    'scripts/affected-workspaces.mjs',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/package.json',
     'packages/cloud-agent-sdk/tsconfig.json',
@@ -4126,7 +4104,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
   assert.equal(
     jobs['e2e-chrome-shard'].if,
     "needs.changes.outputs.extension_e2e == 'true'",
-    'the shards start only for their own inputs'
+    'the shards start only for the real Chrome bundle inputs on every event'
   );
   assert.equal(
     jobs.verify.if,
@@ -4142,6 +4120,52 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     jobs['e2e-chrome'].if,
     "${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && github.workflow_ref == 'Kilo-Org/cloud/.github/workflows/extension-ci.yml@refs/heads/main' && vars.CI_DEPLOY_GATE == 'enforce') }}"
   );
+});
+
+test('the extension verify filter covers the tRPC closure and ignores web UI edits', () => {
+  const changes = workflows['extension-ci.yml'].jobs.changes;
+  const filter = load(changes.steps.find(step => step.id === 'filter').with.filters);
+  const matches = (name, path) => filter[name].some(pattern => posix.matchesGlob(path, pattern));
+  for (const path of [
+    'apps/extension/src/shared/auth.ts',
+    'packages/trpc/src/index.ts',
+    'packages/cloud-agent-sdk/src/index.ts',
+    'packages/db/src/index.ts',
+    'packages/web-shared/src/index.ts',
+    'packages/uts-contracts/src/index.ts',
+    'apps/web/src/routers/user-router.ts',
+    'apps/web/src/lib/foo.ts',
+    'apps/web/src/types/admin.ts',
+    'apps/web/src/data/contributor-champion-kilo-team.json',
+    'apps/web/src/components/auth/GitHubLogo.tsx',
+    'apps/web/src/app/(app)/claw/components/billing/billing-types.ts',
+    'apps/web/src/app/(app)/claw/components/changelog-data.ts',
+    'apps/web/src/app/(app)/data-exports/data-export-contract.ts',
+    'apps/web/src/app/s/[sessionId]/shared-transcript.ts',
+    'services/cloud-agent-next/src/shared/slash-commands.ts',
+    'pnpm-lock.yaml',
+    '.github/actions/trpc-declarations/action.yml',
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'scripts/validate.mjs',
+    'scripts/ci/trpc-program-probe.mjs',
+    'scripts/ci/pnpm-seed-probe.mjs',
+    'scripts/ci/pnpm-seed-key.mjs',
+    'scripts/ci/publish-pnpm-seed.mjs',
+    '.github/workflows/extension-ci.yml',
+  ]) {
+    assert.equal(matches('extension', path), true, `extension closure input: ${path}`);
+  }
+  for (const path of [
+    'apps/web/src/components/chat/Composer.tsx',
+    'apps/web/src/hooks/use-foo.ts',
+    'apps/web/src/styles/theme.css',
+    'apps/web/src/app/(app)/chat/page.tsx',
+    'apps/web/src/scripts/other.ts',
+    'docs/note.md',
+  ]) {
+    assert.equal(matches('extension', path), false, `not an extension input: ${path}`);
+  }
 });
 
 test('the Chrome e2e shards fail closed when a merge group base is unresolved', () => {
@@ -4443,20 +4467,22 @@ test('the extension base step publishes the resolver base when the resolver succ
   assert.equal(readFileSync(output, 'utf8').trim(), `base_sha=${resolved}`);
 });
 
-test('only trufflehog disables the merge group resolver blob filter', () => {
+test('no workflow disables the merge group resolver blob filter', () => {
   const trufflehog = load(
     readFileSync(new URL('../.github/workflows/trufflehog.yml', import.meta.url), 'utf8')
   );
+  assert.deepEqual(Object.keys(trufflehog.on), ['pull_request', 'schedule']);
   const step = trufflehog.jobs.trufflehog.steps.find(
     candidate => candidate.name === 'Secret Scanning (commit range diff)'
   );
   assert.ok(step, 'trufflehog commit range step must exist');
-  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, '');
-  assert.match(step.run, /node scripts\/ci\/resolve-base-sha\.mjs/);
+  assert.equal(step.if, "github.event_name == 'pull_request'");
+  assert.equal(step.env.MERGE_GROUP_FETCH_FILTER, undefined);
   for (const [file, workflow] of Object.entries({
     'ci.yml': workflows['ci.yml'],
     'kilo-app-ci.yml': workflows['kilo-app-ci.yml'],
     'extension-ci.yml': workflows['extension-ci.yml'],
+    'trufflehog.yml': trufflehog,
   })) {
     const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job?.steps ?? []);
     for (const candidate of steps) {
@@ -6451,10 +6477,20 @@ const wiringInstall =
 test('the ci-wiring job installs its closure in one pass', () => {
   assert.equal(
     ciJobs['ci-wiring']['runs-on'],
-    "${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}",
-    'ci-wiring stays on the vendor runner until its memory use is measured'
+    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404') }}",
+    'ci-wiring runs on the 21 GiB warm pool with the medium Blacksmith fallback'
   );
   const steps = ciJobs['ci-wiring'].steps;
+  const warm = steps.find(step => step.name === 'Fast warm checkout');
+  assert.equal(warm?.if, "${{ startsWith(runner.name, 'kwf-spot-') }}");
+  const checkout = steps.find(step =>
+    String(step.uses ?? '').startsWith('useblacksmith/checkout@')
+  );
+  assert.equal(checkout?.if, "${{ !startsWith(runner.name, 'kwf-spot-') }}");
+  assert.ok(
+    steps.indexOf(warm) < steps.indexOf(checkout),
+    'the warm checkout precedes the Blacksmith fallback'
+  );
   const installs = steps.filter(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.deepEqual(
     installs.map(step => step.run),
@@ -6716,9 +6752,14 @@ test('main pushes reuse a verified merge-queue tree in kilo-app and extension CI
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_SHA, '${{ github.event.merge_group.base_sha }}');
   assert.equal(extensionBase.env.MERGE_GROUP_BASE_REF, '${{ github.event.merge_group.base_ref }}');
   assert.equal(
-    extensionChanges.steps.find(step => step.id === 'workspaces').env.BASE_SHA,
+    extensionChanges.steps.find(step => step.id === 'workspaces'),
+    undefined,
+    'the workspace-granular detector was removed from the extension changes job'
+  );
+  assert.equal(
+    extensionChanges.steps.find(step => step.id === 'cloud_agent_sdk_runtime').env.BASE_SHA,
     '${{ steps.base.outputs.base_sha }}',
-    'the extension workspace matrix reads the resolved base SHA on merge groups'
+    'the extension runtime probe reads the resolved base SHA on merge groups'
   );
 });
 
@@ -7538,84 +7579,50 @@ test('force_full skips every extension detection step and keeps false-case condi
   const detection = steps.filter(step => !isInfraStep(step));
   assert.deepEqual(
     detection.map(step => step.id ?? step.name),
-    [
-      'main_reuse',
-      'base',
-      'filter_resources',
-      'filter_resources_retry',
-      'resources_base',
-      'Install root dependencies',
-      'filter',
-      'cloud_agent_sdk_runtime',
-      'workspaces',
-    ],
+    ['main_reuse', 'base', 'filter', 'cloud_agent_sdk_runtime'],
     'every non-infrastructure step of the changes job is enumerated as detection'
   );
   const notReused = c => c.reused !== 'true';
   const original = {
     main_reuse: c => c.event === 'push',
     base: notReused,
-    filter_resources: notReused,
-    filter_resources_retry: c => c.outcome === 'failure',
-    resources_base: notReused,
-    'Install root dependencies': c =>
-      notReused(c) &&
-      (c.resources === 'true' || c.retryResources === 'true' || c.manifests === 'true'),
     filter: notReused,
     cloud_agent_sdk_runtime: c => notReused(c) && c.e2e !== 'true',
-    workspaces: notReused,
   };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const reused of ['true', 'false', '']) {
-      for (const outcome of ['failure', 'success']) {
-        for (const resources of ['true', 'false']) {
-          for (const manifests of ['true', 'false']) {
-            for (const e2e of ['true', 'false']) {
-              const combo = {
-                event,
-                reused,
-                outcome,
-                resources,
-                retryResources: resources,
-                manifests,
-                e2e,
-              };
-              const context = inputs => ({
-                ...(inputs ? { inputs } : {}),
-                github: {
-                  event_name: event,
-                  ref: 'refs/heads/main',
-                  repository: 'Kilo-Org/cloud',
-                },
-                steps: {
-                  main_reuse: { outputs: { reused } },
-                  filter_resources: { outcome, outputs: { resources } },
-                  filter_resources_retry: { outputs: { resources } },
-                  resources_base: { outputs: { manifests } },
-                  filter: { outputs: { extension_e2e: e2e } },
-                },
-              });
-              for (const step of detection) {
-                const key = step.id ?? step.name;
-                const label = `${key} on ${event} ${JSON.stringify({ reused, outcome, resources, manifests, e2e })}`;
-                assert.equal(
-                  evaluateStepCondition(step.if, context()),
-                  original[key](combo),
-                  `absent: ${label}`
-                );
-                assert.equal(
-                  evaluateStepCondition(step.if, context({ force_full: false })),
-                  original[key](combo),
-                  `false: ${label}`
-                );
-                assert.equal(
-                  evaluateStepCondition(step.if, context({ force_full: true })),
-                  false,
-                  `forced: ${label}`
-                );
-              }
-            }
-          }
+      for (const e2e of ['true', 'false']) {
+        const combo = { event, reused, e2e };
+        const context = inputs => ({
+          ...(inputs ? { inputs } : {}),
+          github: {
+            event_name: event,
+            ref: 'refs/heads/main',
+            repository: 'Kilo-Org/cloud',
+          },
+          steps: {
+            main_reuse: { outputs: { reused } },
+            filter: { outputs: { extension_e2e: e2e } },
+          },
+        });
+        for (const step of detection) {
+          const key = step.id ?? step.name;
+          const label = `${key} on ${event} ${JSON.stringify({ reused, e2e })}`;
+          assert.equal(
+            evaluateStepCondition(step.if, context()),
+            original[key](combo),
+            `absent: ${label}`
+          );
+          assert.equal(
+            evaluateStepCondition(step.if, context({ force_full: false })),
+            original[key](combo),
+            `false: ${label}`
+          );
+          assert.equal(
+            evaluateStepCondition(step.if, context({ force_full: true })),
+            false,
+            `forced: ${label}`
+          );
         }
       }
     }
@@ -7667,8 +7674,6 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
   // pinned to `@main`.
   const vendorOnly = {
     'browser-acl': 'check-browser-acl.sh runs Postgres with docker run (pgvector/pgvector:pg18)',
-    'ci-wiring':
-      'its suites exceeded the fast lane memory limit on the merge pool; to be moved after a memory measurement',
     'mobile-diagram-host':
       'Playwright Chromium system libraries can require apt through playwright install-deps, which needs sudo',
     'mobile-ssh-rust':
@@ -7678,10 +7683,6 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
     'vercel-firewall-rules':
       'reusable workflow pinned to @main so a PR branch cannot modify the OIDC-holding verifier',
   };
-  // A memory exception names a job whose own steps carry no vendor-capability
-  // signal: its suites do not fit the small own-pool lane. It stays strict:
-  // the job must be named here and its reason must name memory.
-  const memoryVendorOnly = new Set(['ci-wiring']);
   const plainVendor = [];
   for (const id of ciJobs.test.needs) {
     const job = ciJobs[id];
@@ -7714,8 +7715,8 @@ test('merge-gating jobs with no Docker, service or sudo need do not use a plain 
       `${id} uses a plain vendor runner; move it to an own pool or allow-list it with a reason`
     );
     assert.ok(
-      needsVendorCapability || (memoryVendorOnly.has(id) && /memory/.test(vendorOnly[id])),
-      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain, and it carries no memory exception`
+      needsVendorCapability,
+      `${id} is allow-listed as vendor-only but no step needs Docker, a service, sudo or a vendor-only toolchain`
     );
   }
   assert.deepEqual(
@@ -7769,9 +7770,8 @@ test('mobile-ssh-rust runs on the large runner and caches its cargo target tree'
   );
 });
 
-test('the typecheck script caps the native compiler threads per workspace', () => {
+test('the typecheck script caps the workspace concurrency', () => {
   const source = readFileSync(rootScript, 'utf8');
-  assert.match(source, /export GOMAXPROCS=2/, 'tsgo must not spawn a thread per host CPU');
   assert.match(
     source,
     /--workspace-concurrency=4/,
@@ -8980,10 +8980,10 @@ if (name === 'git') {
 } else {
   appendFileSync(process.env.COMMAND_LOG, name + ' ' + args.join(' ') + '\\n');
   if (name === 'pnpm' && args.includes('@kilocode/trpc')) process.exit(Number(process.env.BUILD_EXIT));
-  if (name === 'tsc' || name === 'tsgo') process.exit(Number(process.env.CHECK_EXIT));
+  if (name === 'tsc' || name === 'tsrs') process.exit(Number(process.env.CHECK_EXIT));
 }
 `;
-  for (const name of ['pnpm', 'tsgo', 'tsc', 'git']) {
+  for (const name of ['pnpm', 'tsrs', 'tsc', 'git']) {
     writeFileSync(join(bin, name), cli, { mode: 0o755 });
   }
   const log = join(dir, 'commands.log');
@@ -8991,7 +8991,7 @@ if (name === 'git') {
   // The suite asserts the script's default parallelism, so an inherited
   // override must not leak into the child process.
   const env = { ...process.env };
-  delete env.TSGO_CHECKERS;
+  delete env.TSRS_CHECKERS;
   const result = spawnSync(
     root ? 'bash' : 'sh',
     root
@@ -9025,13 +9025,13 @@ if (name === 'git') {
 test('standalone extension checks build tRPC before compiling', t => {
   const result = runTypecheck(t);
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsgo --noEmit']);
+  assert.deepEqual(result.commands, ['pnpm --filter @kilocode/trpc build', 'tsrs --noEmit']);
 });
 
 test('extension checks reuse tRPC built by the root script', t => {
   const result = runTypecheck(t, { built: '1' });
   assert.equal(result.status, 0);
-  assert.deepEqual(result.commands, ['tsgo --noEmit']);
+  assert.deepEqual(result.commands, ['tsrs --noEmit']);
 });
 
 test('a failed standalone tRPC build prevents extension compilation', t => {
@@ -9064,7 +9064,7 @@ test('a full run builds each prerequisite once and checks every workspace', t =>
   assert.equal(count('@kilocode/trpc'), 1);
   assert.equal(count('@kilocode/harness-sdk'), 1);
   assert.deepEqual(workspaceRuns(result), [fullWorkspaceTypecheck]);
-  assert.equal(result.commands.at(-1), 'tsgo --noEmit');
+  assert.equal(result.commands.at(-1), 'tsrs --noEmit');
 });
 
 test('a failed root tRPC build stops the typecheck', t => {
@@ -9350,8 +9350,8 @@ test('the web group checks its programs when the selection names them', t => {
   });
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands.sort(), [
-    'tsgo --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
-    'tsgo --noEmit -p dev/tsconfig.json',
+    'tsrs --noEmit --checkers 8 -p apps/web/tsconfig.json --incremental false',
+    'tsrs --noEmit -p dev/tsconfig.json',
   ]);
 });
 
@@ -9363,7 +9363,7 @@ test('the storybook group checks storybook in parallel when the selection names 
   });
   assert.equal(result.status, 0);
   assert.deepEqual(result.commands, [
-    'tsgo --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
+    'tsrs --noEmit --checkers 8 -p apps/storybook/tsconfig.json --incremental false',
   ]);
 });
 
@@ -9597,7 +9597,7 @@ test('cloud-agent-next keeps a standalone typecheck that covers its wrapper', ()
   assert.ok(service && wrapper);
   assert.equal(wrapper.dir, posix.join(service.dir, 'wrapper'));
   const combined = Object.entries(service.manifest.scripts)
-    .filter(([, script]) => /\btsgo\b|\btsc\b/.test(script))
+    .filter(([, script]) => /\btsrs\b|\btsc\b/.test(script))
     .filter(([, script]) => typecheckedWorkspaces(service.dir, script).includes(wrapper.dir))
     .map(([name]) => name);
   assert.notEqual(combined.length, 0, 'a script typechecks the service and its wrapper');
@@ -9901,10 +9901,17 @@ test('cache restore and save slots cover exactly the supported bin width', () =>
       'fork PRs cannot save pass markers'
     );
   const outputs = ciJobs['workspace-tests'].outputs;
-  assert.deepEqual(
-    Object.keys(outputs).sort(),
-    Array.from({ length: 18 }, (_, i) => `bin_${String(i + 1).padStart(2, '0')}`).sort()
-  );
+  const expectedBins = Array.from(
+    { length: MAX_BINS },
+    (_, i) => `bin_${String(i + 1).padStart(2, '0')}`
+  ).sort();
+  assert.deepEqual(Object.keys(outputs).sort(), expectedBins);
+  for (const bin of expectedBins)
+    assert.equal(
+      outputs[bin],
+      `\${{ steps.packed_run.outputs.${bin} }}`,
+      `workspace-tests declares the ${bin} receipt`
+    );
 });
 
 test('selected workspace skips and missing bin receipts fail the required check', () => {

@@ -17,6 +17,8 @@ import {
   writeRuntimeLocalPublicationState,
 } from './runtime-local-bundle.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
+import { publishRuntimeHandoffSet } from './runtime-handoff.js';
+import { assertRuntimeSourceCandidate } from './resolve-runtime-source-sha.mjs';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
 import {
   FRESH_ALLOCATION_VERSION,
@@ -325,7 +327,10 @@ function argValue(argv: string[], name: string): string | undefined {
   return value;
 }
 
-export async function main(argv = process.argv.slice(2)): Promise<void> {
+export async function main(
+  argv = process.argv.slice(2),
+  packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+): Promise<void> {
   const out = argValue(argv, '--out');
   const bucket = argValue(argv, '--bucket');
   const local = argv.includes('--local');
@@ -333,14 +338,19 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const stateRootArg = argValue(argv, '--state-root');
   const bundleOut = argValue(argv, '--bundle');
   const sandboxRevision = argValue(argv, '--sandbox-revision');
+  const runtimeSourceSha = process.env.RUNTIME_SOURCE_SHA
+    ? z
+        .string()
+        .regex(/^[a-f0-9]{40}$/)
+        .parse(process.env.RUNTIME_SOURCE_SHA)
+    : undefined;
   if (sourceSha) {
     z.string()
       .regex(/^[a-f0-9]{40}$/)
       .parse(sourceSha);
-    verifyRuntimeSourceCheckout(
-      sourceSha,
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-    );
+    verifyRuntimeSourceCheckout(sourceSha, packageRoot);
+    if (runtimeSourceSha && runtimeSourceSha !== sourceSha)
+      assertRuntimeSourceCandidate({ repo: packageRoot, sourceSha, runtimeSourceSha });
     if (!bucket) throw new Error('CI handoffs require a retained remote bucket');
   }
   if (Number(out !== undefined) + Number(bucket !== undefined) + Number(local) !== 1)
@@ -354,7 +364,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     throw new Error('--bundle requires an explicit --sandbox-revision');
   if (sandboxRevision !== undefined) parseRuntimeLocalBundleSandboxRevision(sandboxRevision);
   if (bundleOut !== undefined) await assertRuntimeLocalBundleOutputAvailable(bundleOut);
-  const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const stateRoot = path.resolve(stateRootArg ?? defaultRuntimeStateRoot(packageRoot));
   const build = spawnSync('bun', ['run', 'build:wrapper'], { cwd: packageRoot, stdio: 'inherit' });
   if (build.status !== 0) throw new Error('Wrapper build failed');
@@ -473,19 +482,19 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         throw new Error('Runtime base account differs from the publication account');
       const { ensureRuntimeBase, withRuntimeRegistry } = await import('./runtime-base.js');
       const { verifyRuntimeCompatibility } = await import('./runtime-compatibility.js');
-      const { publishRuntimeHandoff } = await import('./runtime-handoff.js');
       await withRuntimeRegistry(packageRoot, async () => {
         const base = await ensureRuntimeBase(store, packageRoot, accountId);
         for (const release of releases)
           await verifyRuntimeCompatibility(base, release, packageRoot);
-        const handoff = await publishRuntimeHandoff({
+        const handoffs = await publishRuntimeHandoffSet({
           store,
           sourceSha,
+          runtimeSourceSha,
           base,
           descriptor: packaged.descriptor,
           ...(kilo2 ? { kilo2Descriptor: kilo2.descriptor } : {}),
         });
-        console.log(JSON.stringify({ published, handoff }));
+        console.log(JSON.stringify({ published, ...handoffs }));
       });
     } else console.log(JSON.stringify(bundle ? { published, bundle } : published));
   } finally {

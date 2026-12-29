@@ -5840,7 +5840,11 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "enableNewModels": "Galluogi modelau newydd yn ddiofyn",
+    "enableNewModelsNote": "Gall aelodau ddefnyddio modelau newydd cyn gynted ag y bydd darparwr a ganiateir yn eu cynnig.",
+    "disableNewModelsNote": "Bydd modelau newydd yn aros wedi'u hanalluogi nes bydd gweinyddwr yn eu galluogi ar y tab Modelau. Mae pob model newydd wedi'i restru yn y log archwilio.",
+    "newModelsAutoTierRefusal": "Amnewidiwch unrhyw haen Auto Sefydliad sy'n cael ei defnyddio fel llwybr neu wrth gefn cyn analluogi modelau newydd yn ddiofyn."
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

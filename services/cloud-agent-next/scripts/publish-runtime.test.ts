@@ -1,8 +1,9 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fixtureRuntime } from '../test/runtime-installer/fixtures.js';
 import {
   localDirectoryArtifactStore,
@@ -116,6 +117,53 @@ describe('runtime packaging and publication', () => {
       await fs.rm(directory, { recursive: true, force: true });
     }
   });
+});
+
+it('rejects a mismatched RUNTIME_SOURCE_SHA before publishing', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-publish-mismatch-'));
+  try {
+    const git = (...args: string[]) => {
+      const result = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
+      if (result.status !== 0) throw new Error('git failed: ' + result.stderr);
+      return result.stdout.trim();
+    };
+    git('init', '-q');
+    const runtimeFile = path.join(root, 'services/cloud-agent-next/wrapper/src/probe.ts');
+    await fs.mkdir(path.dirname(runtimeFile), { recursive: true });
+    await fs.writeFile(runtimeFile, 'export const value = 1;\n');
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'runtime v1'
+    );
+    const olderRuntime = git('rev-parse', 'HEAD');
+    await fs.writeFile(runtimeFile, 'export const value = 2;\n');
+    git('add', '-A');
+    git(
+      '-c',
+      'user.name=Runtime Test',
+      '-c',
+      'user.email=runtime@example.invalid',
+      'commit',
+      '-q',
+      '-m',
+      'runtime v2'
+    );
+    const source = git('rev-parse', 'HEAD');
+    vi.stubEnv('RUNTIME_SOURCE_SHA', olderRuntime);
+    await expect(main(['--source-sha', source, '--bucket', 'runtime-test'], root)).rejects.toThrow(
+      'Runtime inputs differ'
+    );
+  } finally {
+    vi.unstubAllEnvs();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 it('reads byte-counted PAX records after non-ASCII metadata', () => {

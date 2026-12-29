@@ -1647,6 +1647,20 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanılan əsas budaqlar",
+      "hint": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiqdir və böyük-kiçik hərfə həssasdır.",
+      "fieldLabel": "Budaq adı",
+      "placeholder": "budaq-adı",
+      "listLabel": "Atlanılan budaqlar",
+      "add": "Əlavə et",
+      "remove": "{{branch}} budağını sil",
+      "emptyTitle": "Atlanılan budaq yoxdur",
+      "invalid": "Boşluq və idarəetmə simvolları olmadan 1-255 simvolluq budaq adı istifadə et.",
+      "limit": "Bütün repozitoriyalar üzrə ən çox {{max}} budağı atlaya bilərsən.",
+      "count_one": "{{displayCount}} budaq",
+      "count_other": "{{displayCount}} budaq"
     }
   },
   "securityAgent": {

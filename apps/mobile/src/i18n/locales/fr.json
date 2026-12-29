@@ -1055,6 +1055,21 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "excludedBranches": {
+      "title": "Branches de base ignorées",
+      "hint": "Code Reviewer n'examinera pas automatiquement les PR provenant de ces branches dans aucun dépôt. Les noms sont exacts et sensibles à la casse.",
+      "fieldLabel": "Nom de la branche",
+      "placeholder": "nom-branche",
+      "listLabel": "Branches ignorées",
+      "add": "Ajouter",
+      "remove": "Supprimer {{branch}}",
+      "emptyTitle": "Aucune branche ignorée",
+      "invalid": "Utilisez un nom de branche de 1 à 255 caractères, sans espaces ni caractères de contrôle.",
+      "limit": "Vous pouvez ignorer jusqu'à {{max}} branches dans tous les dépôts.",
+      "count_one": "{{displayCount}} branche ignorée",
+      "count_many": "{{displayCount}} branches ignorées",
+      "count_other": "{{displayCount}} branches ignorées"
     }
   },
   "securityAgent": {

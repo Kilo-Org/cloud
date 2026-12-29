@@ -1737,6 +1737,23 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "excludedBranches": {
+      "title": "Brainsí bonn scipeáilte",
+      "hint": "Ní dhéanfaidh an tAthbhreithneoir cóid athbhreithniú uathoibríoch ar iarratais tarraingthe ó na brainsí seo in aon stór. Tá na hainmneacha cruinn agus cás-íogair.",
+      "fieldLabel": "Ainm an bhrainse",
+      "placeholder": "ainm-an-bhrainse",
+      "listLabel": "Brainsí scipeáilte",
+      "add": "Cuir",
+      "remove": "Bain {{branch}}",
+      "emptyTitle": "Níl aon bhrainse scipeáilte",
+      "invalid": "Úsáid ainm brainse de 1-255 carachtar gan aon spás bán ná carachtair rialaithe.",
+      "limit": "Is féidir leat suas le {{max}} brainsí a scipeáil ar fud gach stóir.",
+      "count_one": "{{displayCount}} brainse",
+      "count_two": "{{displayCount}} bhrainse",
+      "count_few": "{{displayCount}} bhrainse",
+      "count_many": "{{displayCount}} mbrainse",
+      "count_other": "{{displayCount}} brainsí"
     }
   },
   "securityAgent": {

@@ -1081,6 +1081,19 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "excludedBranches": {
+      "title": "跳过的基分支",
+      "hint": "Code Reviewer 不会自动审查任何仓库中来自这些分支的 PR。名称必须完全匹配且区分大小写。",
+      "fieldLabel": "分支名称",
+      "placeholder": "分支名称",
+      "listLabel": "跳过的分支",
+      "add": "添加",
+      "remove": "移除 {{branch}}",
+      "emptyTitle": "没有跳过的分支",
+      "invalid": "请使用 1-255 个字符的分支名称，不得包含空白字符或控制字符。",
+      "limit": "你最多可以跳过所有仓库中的 {{max}} 个分支。",
+      "count_other": "{{displayCount}} 个分支"
     }
   },
   "securityAgent": {

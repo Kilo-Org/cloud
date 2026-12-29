@@ -1647,6 +1647,20 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "excludedBranches": {
+      "title": "O'tkazib yuborilgan asosiy tarmoqlar",
+      "hint": "Kod tekshiruvchisi har qanday repozitoriyada ushbu tarmoqlardan kelgan PRlarni avtomatik ravishda ko'rib chiqmaydi. Nomlar aniq va katta-kichik harflarga sezgir.",
+      "fieldLabel": "Tarmoq nomi",
+      "placeholder": "tarmoq-nomi",
+      "listLabel": "O'tkazib yuborilgan tarmoqlar",
+      "add": "Qo'shish",
+      "remove": "{{branch}} tarmog'ini olib tashlash",
+      "emptyTitle": "O'tkazib yuborilgan tarmoqlar yo'q",
+      "invalid": "Bo'shliq yoki boshqaruv belgilarisiz 1-255 ta belgidan iborat tarmoq nomidan foydalaning.",
+      "limit": "Barcha repozitoriyalarda jami {{max}} ta tarmoqni o'tkazib yuborish mumkin.",
+      "count_one": "{{displayCount}} ta tarmoq",
+      "count_other": "{{displayCount}} ta tarmoq"
     }
   },
   "securityAgent": {

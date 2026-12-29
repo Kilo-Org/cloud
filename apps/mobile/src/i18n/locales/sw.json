@@ -1647,6 +1647,20 @@
       "title": "Tatua nyuzi za ukaguzi zilizorekebishwa",
       "githubSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Hii inajumuisha ukaguzi wa mkono unaochapisha kwenye ombi la kuvuta. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi.",
       "gitlabSubtitle": "Wakati ukaguzi wa baadaye unathibitisha kuwa tatizo la awali la Kilo limerekebishwa, tatua uzi huo wa ukaguzi. Ukaguzi wa kiotomatiki pekee hutatua nyuzi; ukaguzi wa mkono huacha nyuzi wazi. Nyuzi zenye majibu, nyuzi kutoka kwa waandishi wengine, na matatizo yasiyo na ushahidi wa uhakika hubaki wazi."
+    },
+    "excludedBranches": {
+      "title": "Matawi ya msingi yaliyorukwa",
+      "hint": "Mkaguzi wa msimbo hatakagua kiotomatiki PR kutoka kwenye matawi haya katika hazina yoyote. Majina ni halisi na yanazingatia herufi kubwa na ndogo.",
+      "fieldLabel": "Jina la tawi",
+      "placeholder": "jina-la-tawi",
+      "listLabel": "Matawi yaliyorukwa",
+      "add": "Ongeza",
+      "remove": "Ondoa {{branch}}",
+      "emptyTitle": "Hakuna matawi yaliyorukwa",
+      "invalid": "Tumia jina la tawi lenye vibambo 1-255 bila nafasi au vibambo vya kudhibiti.",
+      "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
+      "count_one": "tawi {{displayCount}}",
+      "count_other": "matawi {{displayCount}}"
     }
   },
   "securityAgent": {

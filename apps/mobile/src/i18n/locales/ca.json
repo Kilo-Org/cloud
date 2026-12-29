@@ -1677,6 +1677,21 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "excludedBranches": {
+      "title": "Branques base omeses",
+      "hint": "El Revisor de codi no revisarà automàticament les PR d'aquestes branques a cap repositori. Els noms han de coincidir exactament i distingeixen majúscules i minúscules.",
+      "fieldLabel": "Nom de la branca",
+      "placeholder": "nom-de-la-branca",
+      "listLabel": "Branques omeses",
+      "add": "Afegeix",
+      "remove": "Elimina {{branch}}",
+      "emptyTitle": "No hi ha branques omeses",
+      "invalid": "Utilitza un nom de branca d'1 a 255 caràcters sense espais ni caràcters de control.",
+      "limit": "Pots ometre fins a {{max}} branques en tots els repositoris.",
+      "count_one": "{{displayCount}} branca",
+      "count_many": "{{displayCount}} branques",
+      "count_other": "{{displayCount}} branques"
     }
   },
   "securityAgent": {

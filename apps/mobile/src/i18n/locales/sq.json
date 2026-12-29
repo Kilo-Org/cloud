@@ -1647,6 +1647,20 @@
       "title": "Zgjidh fijet e shqyrtimit të rregulluara",
       "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
       "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
+    },
+    "excludedBranches": {
+      "title": "Degët bazë të anashkaluara",
+      "hint": "Shqyrtuesi i kodit nuk do t'i shqyrtojë automatikisht kërkesat për bashkim nga këto degë në asnjë depo. Emrat janë të saktë dhe të ndjeshëm ndaj madhësisë së shkronjave.",
+      "fieldLabel": "Emri i degës",
+      "placeholder": "emri-i-degës",
+      "listLabel": "Degët e anashkaluara",
+      "add": "Shto",
+      "remove": "Hiq {{branch}}",
+      "emptyTitle": "Asnjë degë e anashkaluar",
+      "invalid": "Përdor një emër dege prej 1-255 karakteresh, pa hapësira ose karaktere kontrolli.",
+      "limit": "Mund të anashkalosh deri në {{max}} degë në të gjitha depot.",
+      "count_one": "{{displayCount}} degë",
+      "count_other": "{{displayCount}} degë"
     }
   },
   "securityAgent": {

@@ -1647,6 +1647,20 @@
       "title": "Rezoud fil revizyon ki korije yo",
       "githubSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Sa gen ladan yon revizyon manyèl ki pibliye nan PR la. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè.",
       "gitlabSubtitle": "Lè yon revizyon ki vin apre konfime yon konsta Kilo ki pi bonè fin korije, rezoud fil revizyon sa a. Se sèlman revizyon otomatik ki rezoud fil yo; yon revizyon manyèl kite yo ouvè. Fil ki gen repons, fil ki soti nan lòt otè, ak konsta ki pa gen prèv ki sèten rete ouvè."
+    },
+    "excludedBranches": {
+      "title": "Branch baz ki sote yo",
+      "hint": "Revizè kòd la p ap revize otomatikman demann pull ki soti nan branch sa yo nan nenpòt depo. Non yo egzak epi yo sansibl a kas.",
+      "fieldLabel": "Non branch la",
+      "placeholder": "non-branch",
+      "listLabel": "Branch ki sote yo",
+      "add": "Ajoute",
+      "remove": "Retire {{branch}}",
+      "emptyTitle": "Pa gen branch ki sote",
+      "invalid": "Sèvi ak yon non branch ki gen 1-255 karaktè san espas vid ni karaktè kontwòl.",
+      "limit": "Ou ka sote jiska {{max}} branch nan tout depo yo.",
+      "count_one": "{{displayCount}} ramo",
+      "count_other": "{{displayCount}} branch yo"
     }
   },
   "securityAgent": {

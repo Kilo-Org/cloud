@@ -1081,6 +1081,19 @@
       "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
       "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
       "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
+    },
+    "excludedBranches": {
+      "title": "Cabang dasar yang dilewati",
+      "hint": "Code Reviewer tidak akan otomatis meninjau pull request dari cabang ini di repositori mana pun. Nama harus sama persis dan peka huruf besar/kecil.",
+      "fieldLabel": "Nama cabang",
+      "placeholder": "nama-cabang",
+      "listLabel": "Cabang yang dilewati",
+      "add": "Tambah",
+      "remove": "Hapus {{branch}}",
+      "emptyTitle": "Tidak ada cabang yang dilewati",
+      "invalid": "Gunakan nama cabang sepanjang 1-255 karakter tanpa spasi atau karakter kontrol.",
+      "limit": "Kamu dapat melewati hingga {{max}} cabang di semua repositori.",
+      "count_other": "{{displayCount}} cabang"
     }
   },
   "securityAgent": {

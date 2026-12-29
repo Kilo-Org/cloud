@@ -1085,6 +1085,20 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "excludedBranches": {
+      "title": "Nhánh cơ sở bị bỏ qua",
+      "hint": "Người duyệt mã sẽ không tự động rà soát yêu cầu kéo từ các nhánh này trong bất kỳ kho lưu trữ nào. Tên phải chính xác và phân biệt chữ hoa chữ thường.",
+      "fieldLabel": "Tên nhánh",
+      "placeholder": "ten-nhanh",
+      "listLabel": "Nhánh bị bỏ qua",
+      "add": "Thêm",
+      "remove": "Xóa {{branch}}",
+      "emptyTitle": "Không có nhánh bị bỏ qua",
+      "invalid": "Dùng tên nhánh dài từ 1-255 ký tự, không có khoảng trắng hoặc ký tự điều khiển.",
+      "limit": "Bạn có thể bỏ qua tối đa {{max}} nhánh trên tất cả kho lưu trữ.",
+      "count_other": "{{displayCount}} nhánh",
+      "count_one": "{{displayCount}} nhánh"
     }
   },
   "securityAgent": {

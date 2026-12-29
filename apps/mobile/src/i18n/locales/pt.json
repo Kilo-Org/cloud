@@ -1707,6 +1707,22 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "excludedBranches": {
+      "title": "Ramos de base ignorados",
+      "hint": "O Revisor de código não revê automaticamente pull requests destes ramos em nenhum repositório. Os nomes são exatos e sensíveis a maiúsculas e minúsculas.",
+      "fieldLabel": "Nome do ramo",
+      "placeholder": "nome-do-ramo",
+      "listLabel": "Ramos ignorados",
+      "add": "Adicionar",
+      "remove": "Remover {{branch}}",
+      "emptyTitle": "Não há ramos ignorados",
+      "invalid": "Usa um nome de ramo com 1 a 255 caracteres, sem espaços nem caracteres de controlo.",
+      "limit": "Podes ignorar até {{max}} ramos em todos os repositórios.",
+      "count_one": "{{displayCount}} ramo",
+      "count_many": "{{displayCount}} ramos",
+      "count_other": "{{displayCount}} ramos",
+      "count_zero": "{{displayCount}} ramos"
     }
   },
   "securityAgent": {

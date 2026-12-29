@@ -1707,6 +1707,22 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "excludedBranches": {
+      "title": "Preskočene osnovne veje",
+      "hint": "Pregledovalec kode samodejno ne bo pregledoval PR-jev iz teh vej v nobenem skladišču. Imena se morajo natančno ujemati in razlikujejo med velikimi in malimi črkami.",
+      "fieldLabel": "Ime veje",
+      "placeholder": "ime-veje",
+      "listLabel": "Preskočene veje",
+      "add": "Dodaj",
+      "remove": "Odstrani {{branch}}",
+      "emptyTitle": "Ni preskočenih vej",
+      "invalid": "Uporabi ime veje z 1–255 znaki brez presledkov ali kontrolnih znakov.",
+      "limit": "V vseh skladiščih lahko preskočiš do {{max}} vej.",
+      "count_one": "{{displayCount}} veja",
+      "count_two": "{{displayCount}} veji",
+      "count_few": "{{displayCount}} veje",
+      "count_other": "{{displayCount}} vej"
     }
   },
   "securityAgent": {

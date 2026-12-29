@@ -1085,6 +1085,20 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "excludedBranches": {
+      "title": "Übersprungene Basis-Branches",
+      "hint": "Code Reviewer prüft in keinem Repository automatisch Pull Requests von diesen Branches. Die Namen sind exakt und unterscheiden Groß- und Kleinschreibung.",
+      "fieldLabel": "Branch-Name",
+      "placeholder": "Branch-Name",
+      "listLabel": "Übersprungene Branches",
+      "add": "Hinzufügen",
+      "remove": "{{branch}} entfernen",
+      "emptyTitle": "Keine übersprungenen Branches",
+      "invalid": "Verwende einen Branch-Namen mit 1-255 Zeichen ohne Leerzeichen oder Steuerzeichen.",
+      "limit": "Du kannst über alle Repositories hinweg bis zu {{max}} Branches überspringen.",
+      "count_one": "{{displayCount}} Branch",
+      "count_other": "{{displayCount}} Branches"
     }
   },
   "securityAgent": {

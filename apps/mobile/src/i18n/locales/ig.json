@@ -1622,6 +1622,19 @@
       "title": "Dozie eriri nyocha ndị e meziworo",
       "githubSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Nke a gụnyere nyocha aka nke na-ebipụta na PR. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe.",
       "gitlabSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Naanị nyocha akpaka na-edozi eriri; nyocha aka na-ahapụ ha mepere emepe. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe."
+    },
+    "excludedBranches": {
+      "title": "Alaka ntọala ndị e leghaara anya",
+      "hint": "Onye nyocha koodu agaghị enyocha arịrịọ PR sitere na alaka ndị a na-akpaghị aka n'ebe nchekwa ọ bụla. Aha ndị ahụ ga-adaba kpọmkwem, a na-elekwa mkpụrụedemede ukwu na nta anya.",
+      "fieldLabel": "Aha alaka",
+      "placeholder": "aha-alaka",
+      "listLabel": "Alaka ndị e leghaara anya",
+      "add": "Tinye",
+      "remove": "Wepụ {{branch}}",
+      "emptyTitle": "Enweghị alaka e leghaara anya",
+      "invalid": "Jiri aha alaka nke nwere mkpụrụedemede 1-255 na-enweghị oghere ma ọ bụ mkpụrụedemede njikwa.",
+      "limit": "Ị nwere ike ileghara alaka ruo {{max}} anya n'ebe nchekwa niile.",
+      "count_other": "{{displayCount}} alaka"
     }
   },
   "securityAgent": {

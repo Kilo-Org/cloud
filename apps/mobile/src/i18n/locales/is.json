@@ -1647,6 +1647,20 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "excludedBranches": {
+      "title": "Grunngreinar sem sleppt er",
+      "hint": "Kóðarýni yfirfer ekki sjálfkrafa pull-beiðnir frá þessum greinum í neinni geymslu. Nöfnin verða að vera nákvæm og greina háð stafstærð.",
+      "fieldLabel": "Heiti greinar",
+      "placeholder": "heiti-greinar",
+      "listLabel": "Greinar sem sleppt er",
+      "add": "Bæta við",
+      "remove": "Fjarlægja {{branch}}",
+      "emptyTitle": "Engar greinar eru sleppt",
+      "invalid": "Notaðu heiti greinar með 1-255 stöfum án bilstafa eða stýristafna.",
+      "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
+      "count_one": "{{displayCount}} grein",
+      "count_other": "{{displayCount}} greinar"
     }
   },
   "securityAgent": {

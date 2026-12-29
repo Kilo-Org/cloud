@@ -1621,6 +1621,19 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "excludedBranches": {
+      "title": "Cabang asas yang dilangkau",
+      "hint": "Penyemak kod tidak akan menyemak permintaan tarik daripada cabang ini secara automatik dalam mana-mana repositori. Nama adalah tepat dan peka huruf besar-kecil.",
+      "fieldLabel": "Nama cabang",
+      "placeholder": "nama-cabang",
+      "listLabel": "Cabang yang dilangkau",
+      "add": "Tambah",
+      "remove": "Buang {{branch}}",
+      "emptyTitle": "Tiada cabang dilangkau",
+      "invalid": "Gunakan nama cabang 1-255 aksara tanpa ruang kosong atau aksara kawalan.",
+      "limit": "Anda boleh melangkau sehingga {{max}} cabang dalam semua repositori.",
+      "count_other": "{{displayCount}} cabang"
     }
   },
   "securityAgent": {

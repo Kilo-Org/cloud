@@ -1647,6 +1647,20 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "excludedBranches": {
+      "title": "Dameewwan bu'uuraa darbaman",
+      "hint": "Sakattaan Koodii kuusaa koodii kamiyyuu keessatti PR dameewwan kana irraa dhufan ofumaan hin sakatta'u. Maqoonni sirrii ta'uu fi qubee guddaa fi xiqqaa adda baasuu qabu.",
+      "fieldLabel": "Maqaa damee",
+      "placeholder": "maqaa-damee",
+      "listLabel": "Dameewwan darbaman",
+      "add": "Dabali",
+      "remove": "{{branch}} haqi",
+      "emptyTitle": "Dameewwan darbaman hin jiran",
+      "invalid": "Maqaa damee qubee 1-255 qabu, iddoo duwwaa fi qubee to'annoo hin qabne fayyadami.",
+      "limit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{max}} darbuu dandeessa.",
+      "count_one": "{{displayCount}} damee",
+      "count_other": "{{displayCount}} dameewwan"
     }
   },
   "securityAgent": {

@@ -1089,6 +1089,21 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "excludedBranches": {
+      "title": "Ramas base omitidas",
+      "hint": "El Revisor de código no revisará automáticamente las solicitudes de extracción de estas ramas en ningún repositorio. Los nombres distinguen mayúsculas y minúsculas y deben coincidir exactamente.",
+      "fieldLabel": "Nombre de la rama",
+      "placeholder": "nombre-de-rama",
+      "listLabel": "Ramas omitidas",
+      "add": "Añadir",
+      "remove": "Quitar {{branch}}",
+      "emptyTitle": "No hay ramas omitidas",
+      "invalid": "Usa un nombre de rama de 1-255 caracteres sin espacios ni caracteres de control.",
+      "limit": "Puedes omitir hasta {{max}} ramas en todos los repositorios.",
+      "count_one": "{{displayCount}} rama",
+      "count_many": "{{displayCount}} ramas",
+      "count_other": "{{displayCount}} ramas"
     }
   },
   "securityAgent": {

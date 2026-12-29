@@ -5516,7 +5516,19 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "defaultModel": {
+      "title": "Modelo padrão da organização",
+      "currentDefault": "Padrão atual",
+      "globalDefault": "Modelo padrão global",
+      "searchPlaceholder": "Pesquisar modelos",
+      "reset": "Redefinir para o padrão global",
+      "loadError": "Não foi possível carregar o modelo padrão",
+      "emptyTitle": "Nenhum modelo permitido",
+      "emptyDescription": "Permita modelos para esta organização primeiro.",
+      "noMatchesTitle": "Nenhum modelo corresponde à sua pesquisa.",
+      "orgAutoNotice": "O Automático da organização é gerenciado nas próprias configurações e não pode ser alterado aqui."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

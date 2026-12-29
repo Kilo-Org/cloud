@@ -5704,7 +5704,19 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "defaultModel": {
+      "title": "النموذج الافتراضي للمؤسسة",
+      "currentDefault": "الافتراضي الحالي",
+      "globalDefault": "النموذج الافتراضي العالمي",
+      "searchPlaceholder": "البحث عن النماذج",
+      "reset": "إعادة التعيين إلى الافتراضي العالمي",
+      "loadError": "تعذّر تحميل النموذج الافتراضي",
+      "emptyTitle": "لا توجد نماذج مسموح بها",
+      "emptyDescription": "اسمح بالنماذج لهذه المؤسسة أولًا.",
+      "noMatchesTitle": "لا توجد نماذج تطابق بحثك.",
+      "orgAutoNotice": "تُدار ميزة Auto الخاصة بالمؤسسة من خلال إعداداتها الخاصة ولا يمكن تغييرها هنا."
+    }
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

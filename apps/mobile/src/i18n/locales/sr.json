@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Izaberite Najbolja tačnost po ceni, Najbolja tačnost ili Najjeftinije, ili nasledite način svakog člana.",
     "customRoutersTitle": "Prilagođeni ruteri",
     "customRoutersDescription": "Usmeravajte zahteve kroz grupu modela koju izaberete, uz status ulaza i napredak benčmarka.",
-    "openAutoRouting": "Otvori automatsko usmeravanje"
+    "openAutoRouting": "Otvori automatsko usmeravanje",
+    "defaultModel": {
+      "title": "Podrazumevani model organizacije",
+      "currentDefault": "Trenutni podrazumevani",
+      "globalDefault": "Globalni podrazumevani model",
+      "searchPlaceholder": "Pretraži modele",
+      "reset": "Vrati na globalni podrazumevani",
+      "loadError": "Podrazumevani model nije mogao da se učita",
+      "emptyTitle": "Nema dozvoljenih modela",
+      "emptyDescription": "Prvo dozvolite modele za ovu organizaciju.",
+      "noMatchesTitle": "Nijedan model ne odgovara ovoj pretrazi.",
+      "orgAutoNotice": "Automatsko usmeravanje organizacije upravlja se kroz sopstvena podešavanja i ne može se menjati ovde."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga podešavanja",

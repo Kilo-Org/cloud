@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "defaultModel": {
+      "title": "Organisationens standardmodell",
+      "currentDefault": "Nuvarande standard",
+      "globalDefault": "Global standardmodell",
+      "searchPlaceholder": "Sök modeller",
+      "reset": "Återställ till global standard",
+      "loadError": "Standardmodellen kunde inte läsas in",
+      "emptyTitle": "Inga tillåtna modeller",
+      "emptyDescription": "Tillåt modeller för den här organisationen först.",
+      "noMatchesTitle": "Inga modeller matchar den här sökningen.",
+      "orgAutoNotice": "Organisationens Auto hanteras via sina egna inställningar och kan inte ändras här."
+    }
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

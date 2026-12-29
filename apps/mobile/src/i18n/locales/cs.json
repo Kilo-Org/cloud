@@ -5516,7 +5516,19 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "defaultModel": {
+      "title": "Výchozí model organizace",
+      "currentDefault": "Aktuální výchozí",
+      "globalDefault": "Globální výchozí model",
+      "searchPlaceholder": "Hledat modely",
+      "reset": "Obnovit globální výchozí",
+      "loadError": "Výchozí model se nepodařilo načíst",
+      "emptyTitle": "Žádné povolené modely",
+      "emptyDescription": "Nejprve povolte modely pro tuto organizaci.",
+      "noMatchesTitle": "Hledání neodpovídají žádné modely.",
+      "orgAutoNotice": "Organizační Auto se spravuje prostřednictvím vlastního nastavení a zde ho nelze změnit."
+    }
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

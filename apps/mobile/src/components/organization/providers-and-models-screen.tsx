@@ -1,17 +1,21 @@
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
 import { AutoRoutingHandoffSection } from '@/components/organization/auto-routing-handoff-section';
+import { DefaultModelSheet } from '@/components/organization/default-model-sheet';
 import { ModelAccessForm } from '@/components/organization/model-access-form';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
+import { SettingsValueRow } from '@/components/organization/settings-form-sections';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { RowGroup } from '@/components/ui/row-group';
 import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { SEGMENTED_FRAME_HEIGHT_CLASS } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
+import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
+import { SCREEN_GUTTER_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
@@ -67,6 +71,7 @@ function ModelAccessSkeleton() {
 export function OrganizationProvidersAndModelsScreen() {
   const { t } = useTranslation();
   const { organizationId, role, org, isResolving } = useOrgBoundary();
+  const sideInsetStyle = useSideInsetStyle();
   const enterprise = org?.plan === 'enterprise';
   const membership = useOrgWithMembers(organizationId);
   const models = useOrgAvailableModels(organizationId, enterprise);
@@ -79,6 +84,7 @@ export function OrganizationProvidersAndModelsScreen() {
     () => Object.fromEntries((providerNameRows.data ?? []).map(row => [row.slug, row.displayName])),
     [providerNameRows.data]
   );
+  const [defaultModelOpen, setDefaultModelOpen] = useState(false);
   // The catalog query has no cached data when it fails, so TanStack Query flips
   // it back to pending while its retry runs. Remember the failure for this
   // organization so the form keeps the retry notice and its loading state up.
@@ -172,13 +178,48 @@ export function OrganizationProvidersAndModelsScreen() {
   // do not need: the organization's own models and both saved lists come from
   // the membership and available-models payloads. When it fails, the form still
   // opens on what the phone already has and offers a retry for the rest.
+  const canEdit = canManageOrganization(role);
+  const currentDefaultModel = membership.data.settings.default_model ?? null;
+  const allModels = [...(catalog.data ?? []), ...models.data.data];
+  const defaultModelLabel =
+    currentDefaultModel === null
+      ? t('organizationModelAccess.defaultModel.globalDefault')
+      : modelLabelFromCatalogue(allModels, currentDefaultModel);
   return (
     <View className="flex-1 bg-background">
       <ScreenHeader title={t(titleKey)} />
+      <View style={sideInsetStyle}>
+        <View className={cn(SCREEN_GUTTER_CLASS, 'pt-3')}>
+          <RowGroup>
+            <SettingsValueRow
+              label={t('organizationModelAccess.defaultModel.title')}
+              value={defaultModelLabel}
+              onPress={
+                canEdit
+                  ? () => {
+                      setDefaultModelOpen(true);
+                    }
+                  : undefined
+              }
+            />
+          </RowGroup>
+        </View>
+      </View>
+      <DefaultModelSheet
+        visible={defaultModelOpen}
+        organizationId={organizationId}
+        currentDefaultModel={currentDefaultModel}
+        options={models.data.data}
+        canEdit={canEdit}
+        canManageBilling={isMoneyRole(role)}
+        onClose={() => {
+          setDefaultModelOpen(false);
+        }}
+      />
       <ModelAccessForm
         key={organizationId}
         organizationId={organizationId}
-        canEdit={canManageOrganization(role)}
+        canEdit={canEdit}
         canManageBilling={isMoneyRole(role)}
         models={models.data.data}
         catalog={catalog.data ?? []}

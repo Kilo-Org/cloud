@@ -5244,7 +5244,19 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "defaultModel": {
+      "title": "Model bawaan organisasi",
+      "currentDefault": "Bawaan saat ini",
+      "globalDefault": "Model bawaan global",
+      "searchPlaceholder": "Cari model",
+      "reset": "Atur ulang ke bawaan global",
+      "loadError": "Model bawaan tidak dapat dimuat",
+      "emptyTitle": "Tidak ada model yang diizinkan",
+      "emptyDescription": "Izinkan model untuk organisasi ini terlebih dahulu.",
+      "noMatchesTitle": "Tidak ada model yang cocok dengan pencarian Anda.",
+      "orgAutoNotice": "Auto organisasi dikelola melalui pengaturannya sendiri dan tidak dapat diubah di sini."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

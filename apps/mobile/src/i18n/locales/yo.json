@@ -5248,7 +5248,19 @@
     "autoRoutingModeDescription": "Yan Dára jùlọ ní ìtẹ́lọ́rùn fún dọ́là kan, Ìtẹ́lọ́rùn tó dára jùlọ, tàbí Tó kéré jùlọ ní owó, tàbí jogún ipò ọmọ ẹgbẹ́ kọ̀ọ̀kan.",
     "customRoutersTitle": "Àwọn olùtọ́sọ́nà aṣa",
     "customRoutersDescription": "Tọ́ àwọn ìbéèrè kọjá àkójọ àwọn àwòṣe tí o yan, pẹ̀lú ipò ìwọlé àti ìtẹ̀síwájú benchmark.",
-    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe"
+    "openAutoRouting": "Ṣí ìtọ́sọ́nà aládàáṣe",
+    "defaultModel": {
+      "title": "Àwòṣe àṣẹ̀dá àjọ",
+      "currentDefault": "Àdánidá tí ó wà báyìí",
+      "globalDefault": "Àwòṣe àṣẹ̀dá àgbáyé",
+      "searchPlaceholder": "Wá àwọn àwòṣe",
+      "reset": "Tún padà sí àdánidá àgbáyé",
+      "loadError": "Àwòṣe àdánidá kò lè gbé wọlé",
+      "emptyTitle": "Kò sí àwọn àwòṣe tí a gbà láàyè",
+      "emptyDescription": "Fàyè gba àwọn àwòṣe fún àjọ yìí ní àkọ́kọ́.",
+      "noMatchesTitle": "Kò sí àwòṣe tó bá ìwádìí rẹ mu.",
+      "orgAutoNotice": "Aládàáṣe àjọ ni a ń ṣàkóso nípasẹ̀ àwọn ètò rẹ̀ tirẹ̀, a kò sì lè yí i padà níbí."
+    }
   },
   "settingsSearch": {
     "placeholder": "Ṣàwárí àwọn ààyò",

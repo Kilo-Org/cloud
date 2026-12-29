@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "defaultModel": {
+      "title": "Organisatsiooni vaikemudel",
+      "currentDefault": "Praegune vaike",
+      "globalDefault": "Globaalne vaikemudel",
+      "searchPlaceholder": "Otsi mudeleid",
+      "reset": "Lähtesta globaalsele vaikeväärtusele",
+      "loadError": "Vaikemudelit ei õnnestunud laadida",
+      "emptyTitle": "Lubatud mudeleid pole",
+      "emptyDescription": "Luba esmalt sellele organisatsioonile mudelid.",
+      "noMatchesTitle": "Ükski mudel ei vasta sinu otsingule.",
+      "orgAutoNotice": "Organisatsiooni Auto haldamine käib selle enda sätete kaudu ja seda ei saa siin muuta."
+    }
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

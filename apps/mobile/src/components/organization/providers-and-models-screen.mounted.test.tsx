@@ -25,6 +25,7 @@ const h = vi.hoisted(() => ({
         model_allow_list: ['anthropic/claude'],
         model_deny_list: [],
         disable_new_models: false,
+        default_model: 'anthropic/claude',
       },
     } as unknown,
     isError: false,
@@ -58,6 +59,7 @@ const h = vi.hoisted(() => ({
     isFetching: false,
   },
   isMoneyRole: true,
+  canManage: true,
 }));
 
 vi.mock('react-i18next', () => ({
@@ -65,7 +67,9 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@kilocode/app-shared/organizations', () => ({ canManageOrganization: () => true }));
+vi.mock('@kilocode/app-shared/organizations', () => ({
+  canManageOrganization: () => h.canManage,
+}));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/organization/model-access-form', () => ({
   ModelAccessForm: 'ModelAccessForm',
@@ -73,8 +77,17 @@ vi.mock('@/components/organization/model-access-form', () => ({
 vi.mock('@/components/organization/auto-routing-handoff-section', () => ({
   AutoRoutingHandoffSection: 'AutoRoutingHandoffSection',
 }));
+vi.mock('@/components/organization/default-model-sheet', () => ({
+  DefaultModelSheet: 'DefaultModelSheet',
+}));
 vi.mock('@/components/organization/organization-boundary', () => ({
   OrganizationBoundary: 'OrganizationBoundary',
+}));
+vi.mock('@/components/organization/settings-form-sections', () => ({
+  SettingsValueRow: 'SettingsValueRow',
+}));
+vi.mock('@/lib/auto-model-name', () => ({
+  modelLabelFromCatalogue: (_models: unknown, id: string) => id,
 }));
 vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
@@ -126,12 +139,14 @@ beforeEach(() => {
   h.boundary.org = { plan: 'enterprise' };
   h.boundary.isResolving = false;
   h.isMoneyRole = true;
+  h.canManage = true;
   h.membership.data = {
     settings: {
       provider_allow_list: ['anthropic'],
       model_allow_list: ['anthropic/claude'],
       model_deny_list: [],
       disable_new_models: false,
+      default_model: 'anthropic/claude',
     },
   };
   h.membership.isError = false;
@@ -246,5 +261,34 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
       'organization.settingsOnWeb.providersAndModels'
     );
     expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
+  });
+
+  it('shows the enterprise default model row and opens the sheet', () => {
+    const root = mount();
+    const row = root.findByType('SettingsValueRow' as never);
+    expect(row.props.label).toBe('organizationModelAccess.defaultModel.title');
+    expect(row.props.value).toBe('anthropic/claude');
+    expect(root.findByType('DefaultModelSheet' as never).props.visible).toBe(false);
+
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(root.findByType('DefaultModelSheet' as never).props.visible).toBe(true);
+  });
+
+  it('does not render the default model row for non-enterprise organizations', () => {
+    h.boundary.org = { plan: 'teams' };
+    const root = mount();
+
+    expect(root.findAllByType('SettingsValueRow' as never)).toHaveLength(0);
+    expect(root.findAllByType('DefaultModelSheet' as never)).toHaveLength(0);
+  });
+
+  it('keeps the default model row read-only without organization manage permission', () => {
+    h.canManage = false;
+    const root = mount();
+    const row = root.findByType('SettingsValueRow' as never);
+    expect(row.props.onPress).toBeUndefined();
+    expect(root.findByType('DefaultModelSheet' as never).props.canEdit).toBe(false);
   });
 });

@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Tria Millor precisió per dòlar, Millor precisió o El més barat, o hereta el mode de cada membre.",
     "customRoutersTitle": "Encaminadors personalitzats",
     "customRoutersDescription": "Encamina les sol·licituds a través d'un conjunt de models que triïs, amb l'estat de l'entrada i el progrés del benchmark.",
-    "openAutoRouting": "Obre l'encaminament automàtic"
+    "openAutoRouting": "Obre l'encaminament automàtic",
+    "defaultModel": {
+      "title": "Model predeterminat de l'organització",
+      "currentDefault": "Predeterminat actual",
+      "globalDefault": "Model predeterminat global",
+      "searchPlaceholder": "Cerca models",
+      "reset": "Restableix al predeterminat global",
+      "loadError": "No s'ha pogut carregar el model predeterminat",
+      "emptyTitle": "Cap model permès",
+      "emptyDescription": "Permet primer models per a aquesta organització.",
+      "noMatchesTitle": "Cap model coincideix amb aquesta cerca.",
+      "orgAutoNotice": "L'Auto de l'organització es gestiona mitjançant la seva pròpia configuració i no es pot canviar aquí."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca a les preferències",

@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Elige Mejor precisión por dólar, Mejor precisión o Más económico, o hereda el modo de cada miembro.",
     "customRoutersTitle": "Enrutadores personalizados",
     "customRoutersDescription": "Enruta solicitudes a través de un grupo de modelos que elijas, con el estado de las entradas y el progreso de los benchmarks.",
-    "openAutoRouting": "Abrir enrutamiento automático"
+    "openAutoRouting": "Abrir enrutamiento automático",
+    "defaultModel": {
+      "title": "Modelo predeterminado de la organización",
+      "currentDefault": "Predeterminado actual",
+      "globalDefault": "Modelo predeterminado global",
+      "searchPlaceholder": "Buscar modelos",
+      "reset": "Restablecer al predeterminado global",
+      "loadError": "No se pudo cargar el modelo predeterminado",
+      "emptyTitle": "No hay modelos permitidos",
+      "emptyDescription": "Primero permite modelos para esta organización.",
+      "noMatchesTitle": "Ningún modelo coincide con tu búsqueda.",
+      "orgAutoNotice": "Auto de la organización se gestiona a través de su propia configuración y no se puede cambiar aquí."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

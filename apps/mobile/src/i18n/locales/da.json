@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "defaultModel": {
+      "title": "Organisationens standardmodel",
+      "currentDefault": "Nuværende standard",
+      "globalDefault": "Global standardmodel",
+      "searchPlaceholder": "Søg efter modeller",
+      "reset": "Nulstil til global standard",
+      "loadError": "Standardmodellen kunne ikke indlæses",
+      "emptyTitle": "Ingen tilladte modeller",
+      "emptyDescription": "Tillad modeller for denne organisation først.",
+      "noMatchesTitle": "Ingen modeller matcher denne søgning.",
+      "orgAutoNotice": "Organisation Auto administreres via sine egne indstillinger og kan ikke ændres her."
+    }
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

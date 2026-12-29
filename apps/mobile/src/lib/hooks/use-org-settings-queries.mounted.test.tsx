@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the settings hooks' toast copy and audit-log refresh suite shares one harness. */
 // The organization settings mutations' refusal copy. A raw server sentence
 // never reaches a toast: a known rejection becomes its localized explanation,
 // everything else the generic line.
@@ -17,6 +18,7 @@ import type * as InfiniteRetentionModule from '@/lib/query/infinite-retention';
 import { act, type ReactTestRenderer } from '@/test/renderer';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
 import {
+  useSaveOrgDefaultModel,
   useSaveOrgGatewaySettings,
   useSaveOrgGuardrails,
   useSaveOrgModelAccess,
@@ -44,6 +46,7 @@ type MutationOptions = ReactQuery.MutationOptions<unknown, Error, unknown>;
 const rpc = vi.hoisted(() => ({
   guardrailsUpdate: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateAllowLists: vi.fn<(input: unknown) => Promise<unknown>>(),
+  updateDefaultModel: vi.fn<(input: unknown) => Promise<unknown>>(),
   updateGatewaySettings: vi.fn<(input: unknown) => Promise<unknown>>(),
 }));
 
@@ -65,6 +68,12 @@ vi.mock('@/lib/trpc', () => ({
           mutationOptions: (options: MutationOptions) => ({
             ...options,
             mutationFn: rpc.updateAllowLists,
+          }),
+        },
+        updateDefaultModel: {
+          mutationOptions: (options: MutationOptions) => ({
+            ...options,
+            mutationFn: rpc.updateDefaultModel,
           }),
         },
         updateGatewaySettings: {
@@ -263,6 +272,58 @@ describe('organization settings saves refresh the audit log', () => {
       'organizations.auditLogs.list',
       'org-1',
     ]);
+    unmount();
+  });
+
+  it('default model save reconciles the audit log page one', async () => {
+    rpc.updateDefaultModel.mockResolvedValue({ settings: {} });
+    const { queryClient, unmount } = await pressSave(() => useSaveOrgDefaultModel('org-1', true), {
+      organizationId: 'org-1',
+      default_model: 'anthropic/claude',
+    });
+
+    expect(rpc.updateDefaultModel).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        default_model: 'anthropic/claude',
+      },
+      expect.anything()
+    );
+    expect(reconcileFirstPageMock).toHaveBeenCalledExactlyOnceWith(queryClient, [
+      'organizations.auditLogs.list',
+      'org-1',
+    ]);
+    unmount();
+  });
+
+  it('default model reset sends null and invalidates the organization queries', async () => {
+    rpc.updateDefaultModel.mockResolvedValue({ settings: {} });
+    reconcileFirstPageMock.mockClear();
+    const queryClient = createTestQueryClient();
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+    const { renderer, unmount } = await renderWithProviders(
+      createElement<ProbeProps<{ organizationId: string; default_model: string | null }>>(Probe, {
+        useMutation: () => useSaveOrgDefaultModel('org-1', true),
+        input: { organizationId: 'org-1', default_model: null },
+      }),
+      { queryClient }
+    );
+    await pressFire(renderer);
+    await waitFor(() => reconcileFirstPageMock.mock.calls.length > 0);
+
+    expect(rpc.updateDefaultModel).toHaveBeenCalledWith(
+      {
+        organizationId: 'org-1',
+        default_model: null,
+      },
+      expect.anything()
+    );
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'withMembers']],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: [['organizations', 'list']],
+    });
     unmount();
   });
 

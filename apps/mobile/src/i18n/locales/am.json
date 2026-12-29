@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "defaultModel": {
+      "title": "የድርጅት ነባሪ ሞዴል",
+      "currentDefault": "የአሁኑ ነባሪ",
+      "globalDefault": "ዓለም አቀፍ ነባሪ ሞዴል",
+      "searchPlaceholder": "ሞዴሎችን ይፈልጉ",
+      "reset": "ወደ ዓለም አቀፍ ነባሪ ዳግም አስቀምጥ",
+      "loadError": "ነባሪ ሞዴል መጫን አልተቻለም",
+      "emptyTitle": "የተፈቀዱ ሞዴሎች የሉም",
+      "emptyDescription": "መጀመሪያ ለዚህ ድርጅት ሞዴሎችን ፍቀዱ።",
+      "noMatchesTitle": "ከፍለጋዎ ጋር የሚዛመዱ ሞዴሎች የሉም።",
+      "orgAutoNotice": "የድርጅት ራስ-ሰር በራሱ ቅንብሮች ይተዳደራል እና እዚህ ሊቀየር አይችልም።"
+    }
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

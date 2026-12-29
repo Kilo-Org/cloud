@@ -5704,7 +5704,19 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "defaultModel": {
+      "title": "Model diofyn y sefydliad",
+      "currentDefault": "Diofyn cyfredol",
+      "globalDefault": "Model diofyn byd-eang",
+      "searchPlaceholder": "Chwilio modelau",
+      "reset": "Ailosod i'r diofyn byd-eang",
+      "loadError": "Methu llwytho'r model diofyn",
+      "emptyTitle": "Dim modelau a ganiateir",
+      "emptyDescription": "Caniatáu modelau ar gyfer y sefydliad hwn yn gyntaf.",
+      "noMatchesTitle": "Does dim modelau'n cyfateb i'ch chwiliad.",
+      "orgAutoNotice": "Mae Auto'r sefydliad yn cael ei reoli drwy ei osodiadau ei hun ac ni ellir ei newid yma."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

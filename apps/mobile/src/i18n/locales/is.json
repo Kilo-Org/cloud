@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "defaultModel": {
+      "title": "Sjálfgefið líkan samtakanna",
+      "currentDefault": "Núverandi sjálfgefið",
+      "globalDefault": "Alheims sjálfgefið líkan",
+      "searchPlaceholder": "Leita að líkönum",
+      "reset": "Endurstilla á alheims sjálfgefið",
+      "loadError": "Ekki tókst að hlaða sjálfgefnu líkani",
+      "emptyTitle": "Engin leyfð líkön",
+      "emptyDescription": "Leyfðu fyrst líkön fyrir þessi samtök.",
+      "noMatchesTitle": "Engin líkön passa við leitina þína.",
+      "orgAutoNotice": "Sjálfvirkni samtakanna er stýrt í eigin stillingum og er ekki hægt að breyta henni hér."
+    }
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

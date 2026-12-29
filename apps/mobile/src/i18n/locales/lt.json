@@ -5516,7 +5516,19 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "defaultModel": {
+      "title": "Organizacijos numatytasis modelis",
+      "currentDefault": "Dabartinis numatytasis",
+      "globalDefault": "Pasaulinis numatytasis modelis",
+      "searchPlaceholder": "Ieškoti modelių",
+      "reset": "Atkurti į pasaulinį numatytąjį",
+      "loadError": "Nepavyko įkelti numatytojo modelio",
+      "emptyTitle": "Nėra leidžiamų modelių",
+      "emptyDescription": "Pirmiausia leiskite modelius šiai organizacijai.",
+      "noMatchesTitle": "Nė vienas modelis neatitinka šios paieškos.",
+      "orgAutoNotice": "Organizacijos „Auto“ valdomas atskiruose nustatymuose ir čia jo pakeisti negalima."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

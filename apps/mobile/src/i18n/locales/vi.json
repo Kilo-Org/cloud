@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "defaultModel": {
+      "title": "Mô hình mặc định của tổ chức",
+      "currentDefault": "Mặc định hiện tại",
+      "globalDefault": "Mô hình mặc định toàn cầu",
+      "searchPlaceholder": "Tìm kiếm mô hình",
+      "reset": "Đặt lại về mặc định toàn cầu",
+      "loadError": "Không thể tải mô hình mặc định",
+      "emptyTitle": "Không có mô hình nào được phép",
+      "emptyDescription": "Hãy cho phép mô hình cho tổ chức này trước.",
+      "noMatchesTitle": "Không có mô hình nào khớp với tìm kiếm này.",
+      "orgAutoNotice": "Tự động của tổ chức được quản lý qua cài đặt riêng của nó và không thể thay đổi tại đây."
+    }
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

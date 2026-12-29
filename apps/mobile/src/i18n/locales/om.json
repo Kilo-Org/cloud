@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "defaultModel": {
+      "title": "Moodela durtii dhaabbataa",
+      "currentDefault": "Durtii ammaa",
+      "globalDefault": "Moodela durtii addunyaa",
+      "searchPlaceholder": "Moodeloota barbaadi",
+      "reset": "Gara durtii addunyaa deebisi",
+      "loadError": "Moodelaan durtii fe'uu hin dandeenye",
+      "emptyTitle": "Moodeloonni hayyamaman hin jiru",
+      "emptyDescription": "Dhaabbata kanaaf dura moodeloota hayyami.",
+      "noMatchesTitle": "Moodelaan barbaacha kee hin walsimu.",
+      "orgAutoNotice": "Ofumaan dhaabbataa qindaa'ina isaa mataa isaatiin bulfama, asitti jijjiiruu hin dandeenye."
+    }
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

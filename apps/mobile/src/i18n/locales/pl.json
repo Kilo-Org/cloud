@@ -5516,7 +5516,19 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "defaultModel": {
+      "title": "Domyślny model organizacji",
+      "currentDefault": "Bieżący domyślny",
+      "globalDefault": "Globalny model domyślny",
+      "searchPlaceholder": "Wyszukaj modele",
+      "reset": "Przywróć domyślny globalny",
+      "loadError": "Nie udało się załadować modelu domyślnego",
+      "emptyTitle": "Brak dozwolonych modeli",
+      "emptyDescription": "Najpierw zezwól na modele dla tej organizacji.",
+      "noMatchesTitle": "Żadne modele nie pasują do twojego wyszukiwania.",
+      "orgAutoNotice": "Auto organizacji jest zarządzane przez własne ustawienia i nie można go tutaj zmienić."
+    }
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

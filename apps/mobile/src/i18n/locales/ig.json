@@ -5246,7 +5246,19 @@
     "autoRoutingModeDescription": "Họrọ Nkenke kachasị mma kwa dollar, Nkenke kachasị mma, ma ọ bụ Kachasị ọnụ ala, ma ọ bụ keta ụdị onye otu ọ bụla.",
     "customRoutersTitle": "Rọta ahaziri ahazi",
     "customRoutersDescription": "Na-ebuga arịrịọ n'ofe otu ihe nlere ị họọrọ, yana ọnọdụ ntinye na ọganihu benchmark.",
-    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka"
+    "openAutoRouting": "Mepee Ntụgharị ụzọ akpaaka",
+    "defaultModel": {
+      "title": "Ihe nlere ndabere nke nzukọ",
+      "currentDefault": "Ndabere dị ugbu a",
+      "globalDefault": "Ihe nlere ndabere nke ụwa niile",
+      "searchPlaceholder": "Chọọ ihe nlere",
+      "reset": "Dozigharịa na ndabere nke ụwa niile",
+      "loadError": "Enweghị ike ibudata ihe nlere ndabere",
+      "emptyTitle": "Ọnweghị ihe nlere akwadoro",
+      "emptyDescription": "Buru ụzọ kwe ka ihe nlere maka nzukọ a.",
+      "noMatchesTitle": "Ọnweghị ihe nlere dabara na nchọta gị.",
+      "orgAutoNotice": "A na-achịkwa Akpaaka nke nzukọ site na ntọala ya nke aka ya ma a pụghị ịgbanwe ya ebe a."
+    }
   },
   "settingsSearch": {
     "placeholder": "Chọọ Mmasị",

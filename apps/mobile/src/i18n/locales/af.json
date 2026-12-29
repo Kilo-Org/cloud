@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "defaultModel": {
+      "title": "Organisasie-verstekmodel",
+      "currentDefault": "Huidige verstek",
+      "globalDefault": "Globale verstekmodel",
+      "searchPlaceholder": "Soek modelle",
+      "reset": "Stel terug na globale verstek",
+      "loadError": "Verstekmodel kon nie laai nie",
+      "emptyTitle": "Geen toegelate modelle nie",
+      "emptyDescription": "Laat eers modelle vir hierdie organisasie toe.",
+      "noMatchesTitle": "Geen modelle pas by hierdie soektog nie.",
+      "orgAutoNotice": "Organisasie-Auto word deur sy eie instellings bestuur en kan nie hier verander word nie."
+    }
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

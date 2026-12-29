@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Scegli Precisione migliore per costo, Precisione migliore o Più economico, oppure eredita la modalità di ogni membro.",
     "customRoutersTitle": "Router personalizzati",
     "customRoutersDescription": "Instrada le richieste tra un pool di modelli che scegli tu, con lo stato di ogni voce e l'avanzamento del benchmark.",
-    "openAutoRouting": "Apri Instradamento automatico"
+    "openAutoRouting": "Apri Instradamento automatico",
+    "defaultModel": {
+      "title": "Modello predefinito dell'organizzazione",
+      "currentDefault": "Predefinito attuale",
+      "globalDefault": "Modello predefinito globale",
+      "searchPlaceholder": "Cerca modelli",
+      "reset": "Ripristina il predefinito globale",
+      "loadError": "Impossibile caricare il modello predefinito",
+      "emptyTitle": "Nessun modello consentito",
+      "emptyDescription": "Consenti prima i modelli per questa organizzazione.",
+      "noMatchesTitle": "Nessun modello corrisponde a questa ricerca.",
+      "orgAutoNotice": "L'opzione Auto dell'organizzazione viene gestita tramite le proprie impostazioni e non può essere modificata qui."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cerca nelle preferenze",

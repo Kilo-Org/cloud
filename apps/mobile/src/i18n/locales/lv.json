@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "defaultModel": {
+      "title": "Organizācijas noklusējuma modelis",
+      "currentDefault": "Pašreizējais noklusējums",
+      "globalDefault": "Globālais noklusējuma modelis",
+      "searchPlaceholder": "Meklēt modeļus",
+      "reset": "Atiestatīt uz globālo noklusējumu",
+      "loadError": "Neizdevās ielādēt noklusējuma modeli",
+      "emptyTitle": "Nav atļautu modeļu",
+      "emptyDescription": "Vispirms atļaujiet modeļus šai organizācijai.",
+      "noMatchesTitle": "Neviens modelis neatbilst šim meklējumam.",
+      "orgAutoNotice": "Organizācijas automātiskā maršrutēšana tiek pārvaldīta atsevišķos iestatījumos, un to nevar mainīt šeit."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

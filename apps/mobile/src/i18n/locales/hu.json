@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "defaultModel": {
+      "title": "A szervezet alapértelmezett modellje",
+      "currentDefault": "Jelenlegi alapértelmezett",
+      "globalDefault": "Globális alapértelmezett modell",
+      "searchPlaceholder": "Modellek keresése",
+      "reset": "Visszaállítás a globális alapértelmezettre",
+      "loadError": "Az alapértelmezett modellt nem sikerült betölteni",
+      "emptyTitle": "Nincsenek engedélyezett modellek",
+      "emptyDescription": "Először engedélyezzen modelleket ehhez a szervezethez.",
+      "noMatchesTitle": "Nincs a keresésnek megfelelő modell.",
+      "orgAutoNotice": "A szervezeti Auto a saját beállításaiban kezelhető, és itt nem módosítható."
+    }
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

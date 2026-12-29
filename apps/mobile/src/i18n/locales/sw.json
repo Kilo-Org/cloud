@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "defaultModel": {
+      "title": "Modeli chaguo-msingi ya shirika",
+      "currentDefault": "Chaguo-msingi la sasa",
+      "globalDefault": "Modeli chaguo-msingi ya dunia nzima",
+      "searchPlaceholder": "Tafuta modeli",
+      "reset": "Rejesha kwenye chaguo-msingi la dunia nzima",
+      "loadError": "Modeli ya chaguo-msingi haikuweza kupakiwa",
+      "emptyTitle": "Hakuna modeli zinazoruhusiwa",
+      "emptyDescription": "Ruhusu modeli kwa shirika hili kwanza.",
+      "noMatchesTitle": "Hakuna modeli zinazolingana na utafutaji huu.",
+      "orgAutoNotice": "Auto ya shirika inasimamiwa kupitia mipangilio yake yenyewe na haiwezi kubadilishwa hapa."
+    }
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

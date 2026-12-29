@@ -1,5 +1,6 @@
 const USAGE_SCOPE_FIXTURE = /dev\/usage-scope-fixture\/([^/?#]+)/;
 const ORG_AUTO_ROUTING_FIXTURE = /dev\/org-auto-routing-fixture\/([^/?#]+)/;
+const ORG_DEFAULT_MODEL_FIXTURE = /dev\/org-default-model-fixture\/([^/?#]+)/;
 const BYOK_CATALOG_MODE_FIXTURE = /(?:^|\/)dev\/byok-catalog-mode-fixture\/([^/?#]+)\/?$/;
 const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
   /(?:^|\/)dev\/byok-kilo-credits-fallback-fixture\/([^/?#]+)\/?$/;
@@ -19,6 +20,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const orgAutoRoute = ORG_AUTO_ROUTING_FIXTURE.exec(path);
   if (orgAutoRoute) {
     return `/(auth)/org-auto-routing-fixture?state=${orgAutoRoute[1]}`;
+  }
+  const orgDefaultModel = ORG_DEFAULT_MODEL_FIXTURE.exec(path);
+  if (orgDefaultModel) {
+    return `/(auth)/org-default-model-fixture?state=${orgDefaultModel[1]}`;
   }
   const byokCatalogMode = BYOK_CATALOG_MODE_FIXTURE.exec(path);
   if (byokCatalogMode) {

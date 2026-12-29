@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "defaultModel": {
+      "title": "Zadani model organizacije",
+      "currentDefault": "Trenutačno zadano",
+      "globalDefault": "Globalni zadani model",
+      "searchPlaceholder": "Pretraži modele",
+      "reset": "Vrati na globalno zadano",
+      "loadError": "Nije moguće učitati zadani model",
+      "emptyTitle": "Nema dopuštenih modela",
+      "emptyDescription": "Najprije dopustite modele za ovu organizaciju.",
+      "noMatchesTitle": "Nijedan model ne odgovara ovom pretraživanju.",
+      "orgAutoNotice": "Organizacijski automatski odabir upravlja se putem vlastitih postavki i ovdje ga nije moguće promijeniti."
+    }
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

@@ -5241,7 +5241,19 @@
     "autoRoutingModeDescription": "選擇「每美元最佳準確度」、「最佳準確度」或「最便宜」，或沿用各成員的模式。",
     "customRoutersTitle": "自訂路由器",
     "customRoutersDescription": "將請求路由至您選擇的模型池，並顯示項目狀態與基準測試進度。",
-    "openAutoRouting": "開啟自動路由"
+    "openAutoRouting": "開啟自動路由",
+    "defaultModel": {
+      "title": "組織預設模型",
+      "currentDefault": "目前預設",
+      "globalDefault": "全域預設模型",
+      "searchPlaceholder": "搜尋模型",
+      "reset": "重設為全域預設",
+      "loadError": "無法載入預設模型",
+      "emptyTitle": "沒有允許的模型",
+      "emptyDescription": "請先允許此組織使用模型。",
+      "noMatchesTitle": "沒有符合此搜尋的模型。",
+      "orgAutoNotice": "組織自動模式透過其專屬設定管理，無法在此變更。"
+    }
   },
   "settingsSearch": {
     "placeholder": "搜尋偏好設定",

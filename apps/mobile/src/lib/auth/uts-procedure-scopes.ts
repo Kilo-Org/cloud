@@ -350,6 +350,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.modes.delete': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.modes.update': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateAllowLists': KILO_API_UTS_SCOPES.organizationsWrite,
+  'organizations.settings.updateDefaultModel': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateGatewaySettings': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.settings.updateMinimumBalanceAlert': KILO_API_UTS_SCOPES.organizationsWrite,
   'organizations.update': KILO_API_UTS_SCOPES.organizationsWrite,

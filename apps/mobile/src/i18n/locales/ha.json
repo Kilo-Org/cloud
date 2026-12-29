@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "defaultModel": {
+      "title": "Samfurin tsoho na ƙungiya",
+      "currentDefault": "Tsoho na yanzu",
+      "globalDefault": "Samfurin tsoho na duniya",
+      "searchPlaceholder": "Nemo samfura",
+      "reset": "Sake saita zuwa tsoho na duniya",
+      "loadError": "Ba a iya loda samfurin tsoho ba",
+      "emptyTitle": "Babu samfuran da aka ba izini",
+      "emptyDescription": "Ka ba da izini ga samfura don wannan ƙungiya da farko.",
+      "noMatchesTitle": "Babu samfuran da suka dace da bincikenka.",
+      "orgAutoNotice": "Ana sarrafa Atomatik na ƙungiya ta saitunanta na kansa kuma ba za a iya canza shi a nan ba."
+    }
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

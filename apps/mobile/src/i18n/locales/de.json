@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "defaultModel": {
+      "title": "Standardmodell der Organisation",
+      "currentDefault": "Aktueller Standard",
+      "globalDefault": "Globales Standardmodell",
+      "searchPlaceholder": "Modelle suchen",
+      "reset": "Auf globalen Standard zurücksetzen",
+      "loadError": "Standardmodell konnte nicht geladen werden",
+      "emptyTitle": "Keine zugelassenen Modelle",
+      "emptyDescription": "Erlaube zuerst Modelle für diese Organisation.",
+      "noMatchesTitle": "Keine Modelle entsprechen dieser Suche.",
+      "orgAutoNotice": "Organisations-Auto wird über eigene Einstellungen verwaltet und kann hier nicht geändert werden."
+    }
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

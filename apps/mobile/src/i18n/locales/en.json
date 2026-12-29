@@ -5341,6 +5341,18 @@
     "inferenceRegion": "Inference region",
     "inferenceRegionDescription": "Pins requests routed through the Vercel AI Gateway to this region. Requests for a model that is not available in the region fail with an error.",
     "disableOpenrouterNote": "Disabling OpenRouter also blocks BYOK keys that route requests through it.",
+    "defaultModel": {
+      "title": "Organization default model",
+      "currentDefault": "Current default",
+      "globalDefault": "Global default model",
+      "searchPlaceholder": "Search models",
+      "reset": "Reset to global default",
+      "loadError": "Default model couldn't load",
+      "emptyTitle": "No allowed models",
+      "emptyDescription": "Allow models for this organization first.",
+      "noMatchesTitle": "No models match your search.",
+      "orgAutoNotice": "Organization Auto is managed through its own settings and can't be changed here."
+    },
     "region": {
       "global": "Global",
       "us": "United States",

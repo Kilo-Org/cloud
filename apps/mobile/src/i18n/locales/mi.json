@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Kōwhiria te Tika Pai mō ia Tāra, te Tika Pai, te Utu Iti Rawa rānei, ka whakamahi rānei i te aratau a ia mema.",
     "customRoutersTitle": "Ngā arataki ritenga",
     "customRoutersDescription": "Aratakina ngā tono puta noa i tētahi kohinga tauira e kōwhiria ana e koe, me te tūnga o te urunga me te ahunga whakamua o te inenga tohu.",
-    "openAutoRouting": "Whakatuwhera i te Arataki aunoa"
+    "openAutoRouting": "Whakatuwhera i te Arataki aunoa",
+    "defaultModel": {
+      "title": "Tauira taunoa a te whakahaere",
+      "currentDefault": "Taunoa o nāianei",
+      "globalDefault": "Tauira taunoa o te ao whānui",
+      "searchPlaceholder": "Rapua ngā tauira",
+      "reset": "Whakahokia ki te taunoa o te ao whānui",
+      "loadError": "Kāore i taea te uta te tauira taunoa",
+      "emptyTitle": "Kāore he tauira kua whakaaetia",
+      "emptyDescription": "Whakaaetia ngā tauira mō tēnei whakahaere i te tuatahi.",
+      "noMatchesTitle": "Kāore he tauira e hāngai ana ki tō rapunga.",
+      "orgAutoNotice": "Ka whakahaerehia a Arataki aunoa o te whakahaere mā āna ake tautuhinga, ā, kāore e taea te huri i konei."
+    }
   },
   "settingsSearch": {
     "placeholder": "Rapua ngā manakohanga",

@@ -5610,7 +5610,19 @@
     "autoRoutingModeDescription": "Roghnaigh An cruinneas is fearr in aghaidh an dollar, An cruinneas is fearr, nó Is saoire, nó glac le mód gach comhalta mar oidhreacht.",
     "customRoutersTitle": "Ródóirí saincheaptha",
     "customRoutersDescription": "Ródáil iarratais ar fud comhthiomsaithe samhlacha a roghnaíonn tú, le stádas iontrála agus dul chun cinn tagarmharcála.",
-    "openAutoRouting": "Oscail Ródú uathoibríoch"
+    "openAutoRouting": "Oscail Ródú uathoibríoch",
+    "defaultModel": {
+      "title": "Samhail réamhshocraithe na heagraíochta",
+      "currentDefault": "An réamhshocrú reatha",
+      "globalDefault": "Samhail réamhshocraithe dhomhanda",
+      "searchPlaceholder": "Cuardaigh samhlacha",
+      "reset": "Athshocraigh go dtí an réamhshocrú domhanda",
+      "loadError": "Níorbh fhéidir an tsamhail réamhshocraithe a lódáil",
+      "emptyTitle": "Níl aon samhail cheadaithe",
+      "emptyDescription": "Ceadaigh samhlacha don eagraíocht seo ar dtús.",
+      "noMatchesTitle": "Níl aon samhail ag teacht le do chuardach.",
+      "orgAutoNotice": "Déantar Uathoibríoch na heagraíochta a bhainistiú trína chuid socruithe féin agus ní féidir é a athrú anseo."
+    }
   },
   "settingsSearch": {
     "placeholder": "Cuardach roghanna",

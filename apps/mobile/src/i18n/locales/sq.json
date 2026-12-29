@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "defaultModel": {
+      "title": "Modeli i parazgjedhur i organizatës",
+      "currentDefault": "Parazgjedhurja aktuale",
+      "globalDefault": "Modeli botëror i parazgjedhur",
+      "searchPlaceholder": "Kërko modele",
+      "reset": "Rivendos te parazgjedhurja globale",
+      "loadError": "Modeli i parazgjedhur nuk u ngarkua dot",
+      "emptyTitle": "Nuk ka modele të lejuara",
+      "emptyDescription": "Së pari lejoni modele për këtë organizatë.",
+      "noMatchesTitle": "Nuk ka modele që përputhen me kërkimin tuaj.",
+      "orgAutoNotice": "Automatiku i organizatës menaxhohet përmes cilësimeve të veta dhe nuk mund të ndryshohet këtu."
+    }
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

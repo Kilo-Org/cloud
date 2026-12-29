@@ -5422,7 +5422,19 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "defaultModel": {
+      "title": "מודל ברירת המחדל של הארגון",
+      "currentDefault": "ברירת מחדל נוכחית",
+      "globalDefault": "מודל ברירת המחדל העולמי",
+      "searchPlaceholder": "חיפוש מודלים",
+      "reset": "איפוס לברירת מחדל הגלובלית",
+      "loadError": "לא ניתן היה לטעון את מודל ברירת המחדל",
+      "emptyTitle": "אין מודלים מורשים",
+      "emptyDescription": "יש לאפשר מודלים עבור הארגון הזה קודם.",
+      "noMatchesTitle": "אין מודלים שמתאימים לחיפוש שלך.",
+      "orgAutoNotice": "המצב Auto של הארגון מנוהל דרך ההגדרות שלו ולא ניתן לשינוי כאן."
+    }
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

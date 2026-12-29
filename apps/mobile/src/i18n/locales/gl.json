@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "defaultModel": {
+      "title": "Modelo predeterminado da organización",
+      "currentDefault": "Predeterminado actual",
+      "globalDefault": "Modelo predeterminado global",
+      "searchPlaceholder": "Buscar modelos",
+      "reset": "Restablecer ao predeterminado global",
+      "loadError": "Non se puido cargar o modelo predeterminado",
+      "emptyTitle": "Non hai modelos permitidos",
+      "emptyDescription": "Permite primeiro modelos para esta organización.",
+      "noMatchesTitle": "Ningún modelo coincide coa túa busca.",
+      "orgAutoNotice": "A opción Auto da organización xestiónase a través dos seus propios axustes e non se pode cambiar aquí."
+    }
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

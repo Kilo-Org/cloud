@@ -146,6 +146,36 @@ export function useSaveOrgModelAccess(organizationId: string | null, canManageBi
   );
 }
 
+/**
+ * Pins an allow-listed model as the organization's default, or resets to the
+ * global default with `null`.
+ */
+export function useSaveOrgDefaultModel(organizationId: string | null, canManageBilling = false) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.settings.updateDefaultModel.mutationOptions({
+      networkMode: 'always',
+      onSuccess: async () => {
+        if (organizationId != null) {
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: trpc.organizations.list.queryKey(),
+            }),
+            reconcileFirstPage(queryClient, orgAuditLogQueryKey(organizationId)),
+          ]);
+        }
+      },
+      onError: error => {
+        toast.error(organizationErrorMessage(error, canManageBilling, 'absent'));
+      },
+    })
+  );
+}
+
 export function useSaveOrgGatewaySettings(organizationId: string | null, canManageBilling = false) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();

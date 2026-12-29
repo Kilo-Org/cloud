@@ -5516,7 +5516,19 @@
     "autoRoutingModeDescription": "Izberite med možnostmi Najboljša natančnost na dolar, Najboljša natančnost in Najcenejše ali podedujte način posameznega člana.",
     "customRoutersTitle": "Usmerjevalniki po meri",
     "customRoutersDescription": "Usmerjajte zahteve prek nabora modelov, ki ga izberete, s statusom vnosa in napredkom primerjalnega testiranja.",
-    "openAutoRouting": "Odpri samodejno usmerjanje"
+    "openAutoRouting": "Odpri samodejno usmerjanje",
+    "defaultModel": {
+      "title": "Privzeti model organizacije",
+      "currentDefault": "Trenutna privzeta vrednost",
+      "globalDefault": "Globalni privzeti model",
+      "searchPlaceholder": "Iskanje modelov",
+      "reset": "Ponastavi na globalno privzeto vrednost",
+      "loadError": "Privzetega modela ni bilo mogoče naložiti",
+      "emptyTitle": "Ni dovoljenih modelov",
+      "emptyDescription": "Najprej dovolite modele za to organizacijo.",
+      "noMatchesTitle": "Noben model ne ustreza vašemu iskanju.",
+      "orgAutoNotice": "Samodejno usmerjanje organizacije se upravlja prek lastnih nastavitev in ga tukaj ni mogoče spremeniti."
+    }
   },
   "settingsSearch": {
     "placeholder": "Iskanje nastavitev",

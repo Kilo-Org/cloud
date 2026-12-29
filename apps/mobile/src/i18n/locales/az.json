@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Dollar başına ən yaxşı dəqiqlik, Ən yaxşı dəqiqlik və ya Ən ucuz variantını seçin və ya hər bir üzvün rejimini miras alın.",
     "customRoutersTitle": "Fərdi marşrutlaşdırıcılar",
     "customRoutersDescription": "Giriş statusu və benchmark irəliləyişi ilə birlikdə sorğuları seçdiyiniz model hovuzu üzrə yönləndirin.",
-    "openAutoRouting": "Avtomatik yönləndirməni aç"
+    "openAutoRouting": "Avtomatik yönləndirməni aç",
+    "defaultModel": {
+      "title": "Təşkilatın standart modeli",
+      "currentDefault": "Cari standart",
+      "globalDefault": "Qlobal standart model",
+      "searchPlaceholder": "Modelləri axtar",
+      "reset": "Qlobal standarta sıfırla",
+      "loadError": "Standart model yüklənmədi",
+      "emptyTitle": "İcazə verilən model yoxdur",
+      "emptyDescription": "Əvvəlcə bu təşkilat üçün modellərə icazə verin.",
+      "noMatchesTitle": "Bu axtarışa uyğun model yoxdur.",
+      "orgAutoNotice": "Təşkilat Avtomatik rejimi öz ayarları ilə idarə edilir və burada dəyişdirilə bilməz."
+    }
   },
   "settingsSearch": {
     "placeholder": "Seçim axtarışı",

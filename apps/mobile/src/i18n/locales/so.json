@@ -5328,7 +5328,19 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "defaultModel": {
+      "title": "Moodelka caadiga ah ee ururka",
+      "currentDefault": "Caadiga ah ee hadda",
+      "globalDefault": "Moodelka caadiga ah ee caalamiga ah",
+      "searchPlaceholder": "Raadi moodeellada",
+      "reset": "Ku celi caadiga caalamiga ah",
+      "loadError": "Moodeelka caadiga ah lama soo dejisan karin",
+      "emptyTitle": "Ma jiraan moodeello la oggolaaday",
+      "emptyDescription": "Marka hore u oggolow moodeello ururkan.",
+      "noMatchesTitle": "Ma jiraan moodeello u dhigma raadintaada.",
+      "orgAutoNotice": "Otomaatigga ururka waxaa lagu maamulaa dejintiisa gaarka ah, lamana beddeli karo halkan."
+    }
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

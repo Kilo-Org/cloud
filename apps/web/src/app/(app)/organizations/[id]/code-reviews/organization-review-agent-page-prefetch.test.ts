@@ -62,6 +62,8 @@ type MockQueryOptions = {
 };
 type OrganizationInput = { organizationId: string };
 type ReviewConfigInput = { organizationId: string; platform: 'github' | 'gitlab' | 'bitbucket' };
+type PrefetchQueryOptions = { trpc?: { abortOnUnmount?: boolean } };
+const prefetchOptions = { trpc: { abortOnUnmount: true } };
 
 const mockCreateTRPCContext =
   jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
@@ -80,22 +82,30 @@ const reviewConfigKey = (input: ReviewConfigInput) =>
 let bitbucketReadinessData: BitbucketReadiness = bitbucketConnectedReady;
 let reviewConfigDataForPlatform: unknown = reviewConfigData;
 
-const mockGetGitHubStatusOptions = jest.fn((input: OrganizationInput): MockQueryOptions => ({
-  queryKey: githubKey(input),
-  queryFn: () => Promise.resolve(githubStatusData),
-}));
-const mockGetGitLabStatusOptions = jest.fn((input: OrganizationInput): MockQueryOptions => ({
-  queryKey: gitlabKey(input),
-  queryFn: () => Promise.resolve(gitlabStatusData),
-}));
-const mockGetBitbucketReadinessOptions = jest.fn((input: OrganizationInput): MockQueryOptions => ({
-  queryKey: bitbucketKey(input),
-  queryFn: () => Promise.resolve(bitbucketReadinessData),
-}));
-const mockGetReviewConfigOptions = jest.fn((input: ReviewConfigInput): MockQueryOptions => ({
-  queryKey: reviewConfigKey(input),
-  queryFn: () => Promise.resolve(reviewConfigDataForPlatform),
-}));
+const mockGetGitHubStatusOptions = jest.fn(
+  (input: OrganizationInput, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: githubKey(input),
+    queryFn: () => Promise.resolve(githubStatusData),
+  })
+);
+const mockGetGitLabStatusOptions = jest.fn(
+  (input: OrganizationInput, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: gitlabKey(input),
+    queryFn: () => Promise.resolve(gitlabStatusData),
+  })
+);
+const mockGetBitbucketReadinessOptions = jest.fn(
+  (input: OrganizationInput, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: bitbucketKey(input),
+    queryFn: () => Promise.resolve(bitbucketReadinessData),
+  })
+);
+const mockGetReviewConfigOptions = jest.fn(
+  (input: ReviewConfigInput, _options?: PrefetchQueryOptions): MockQueryOptions => ({
+    queryKey: reviewConfigKey(input),
+    queryFn: () => Promise.resolve(reviewConfigDataForPlatform),
+  })
+);
 const mockListGitHubRepositoriesOptions = jest.fn(() => {
   throw new Error('repository prefetch should not run');
 });
@@ -261,10 +271,17 @@ describe('Organization review agent page prefetch', () => {
     expect(mockListGitHubRepositoriesOptions).not.toHaveBeenCalled();
     expect(mockListGitLabRepositoriesOptions).not.toHaveBeenCalled();
     expect(mockCouncilEntitlementOptions).not.toHaveBeenCalled();
-    expect(mockGetReviewConfigOptions).toHaveBeenCalledWith({
-      organizationId: ORG_ID,
-      platform: 'github',
-    });
+    const scopedInput = { organizationId: ORG_ID };
+    expect(mockGetGitHubStatusOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+    expect(mockGetGitLabStatusOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+    expect(mockGetBitbucketReadinessOptions).toHaveBeenCalledWith(scopedInput, prefetchOptions);
+    expect(mockGetReviewConfigOptions).toHaveBeenCalledWith(
+      {
+        organizationId: ORG_ID,
+        platform: 'github',
+      },
+      prefetchOptions
+    );
 
     expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toEqual(
       githubStatusData
@@ -302,10 +319,13 @@ describe('Organization review agent page prefetch', () => {
       const { content } = await renderPage({ platform });
 
       expect(mockGetReviewConfigOptions).toHaveBeenCalledTimes(1);
-      expect(mockGetReviewConfigOptions).toHaveBeenCalledWith({
-        organizationId: ORG_ID,
-        platform,
-      });
+      expect(mockGetReviewConfigOptions).toHaveBeenCalledWith(
+        {
+          organizationId: ORG_ID,
+          platform,
+        },
+        prefetchOptions
+      );
       expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toEqual(
         readiness
       );
@@ -474,6 +494,68 @@ describe('Organization review agent page prefetch', () => {
       hydratedQueryData(content, reviewConfigKey({ organizationId: ORG_ID, platform: 'github' }))
     ).toEqual(reviewConfigData);
     expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+  });
+
+  it('reports a genuine query failure even when a sibling query times out', async () => {
+    jest.useFakeTimers();
+    try {
+      const queryError = new Error('GitHub status failed');
+      mockGetGitHubStatusOptions.mockReturnValueOnce({
+        queryKey: githubKey({ organizationId: ORG_ID }),
+        queryFn: () => Promise.reject(queryError),
+      });
+      mockGetBitbucketReadinessOptions.mockReturnValueOnce({
+        queryKey: bitbucketKey({ organizationId: ORG_ID }),
+        queryFn: ({ signal }) =>
+          new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('aborted')));
+          }),
+      });
+      const pageElement = await loadPageElement({});
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(queryError);
+      expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(hydratedQueryData(content, bitbucketKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('reports a late context failure after the timeout', async () => {
+    jest.useFakeTimers();
+    try {
+      let rejectContext: (reason: unknown) => void = () => {};
+      mockCreateTRPCContext.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectContext = reject;
+          })
+      );
+      const pageElement = await loadPageElement({});
+      const contentPromise = resolveContent(pageElement);
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(1500);
+      const content = await contentPromise;
+      const lateError = new Error('late context failure');
+      rejectContext(lateError);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(mockCreateTRPCOptionsProxy).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledTimes(1);
+      expect(mockCaptureException).toHaveBeenCalledWith(lateError);
+      expect(hydratedQueryData(content, githubKey({ organizationId: ORG_ID }))).toBeUndefined();
+      expect(findClientProps(content)).toMatchObject({ organizationId: ORG_ID });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('skips prefetch when the timeout elapses before the context resolves', async () => {

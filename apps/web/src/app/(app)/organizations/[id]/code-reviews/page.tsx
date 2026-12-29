@@ -69,6 +69,7 @@ async function ReviewAgentPageContent({
   });
   await runBoundedServerPrefetch({
     queryClient,
+    reportErrorsAfterTimeout: true,
     prefetch: async ({ isTimedOut, deadlineAt }) => {
       // getServerComponentAuth is request-cached, so this reuses the identity
       // already resolved by the layout instead of authenticating again.
@@ -78,21 +79,32 @@ async function ReviewAgentPageContent({
       if (isTimedOut() || Date.now() >= deadlineAt) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const scopedInput = { organizationId };
+      const queryOptions = { trpc: { abortOnUnmount: true } };
       const results = await Promise.allSettled([
-        queryClient.query(trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput)),
-        queryClient.query(trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(scopedInput)),
         queryClient.query(
-          trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(scopedInput)
+          trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(scopedInput, queryOptions)
         ),
         queryClient.query(
-          trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
-            organizationId,
-            platform: initialPlatform,
-          })
+          trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(scopedInput, queryOptions)
+        ),
+        queryClient.query(
+          trpc.organizations.reviewAgent.getBitbucketReadiness.queryOptions(
+            scopedInput,
+            queryOptions
+          )
+        ),
+        queryClient.query(
+          trpc.organizations.reviewAgent.getReviewConfig.queryOptions(
+            {
+              organizationId,
+              platform: initialPlatform,
+            },
+            queryOptions
+          )
         ),
       ]);
       for (const result of results) {
-        if (result.status === 'rejected' && !isTimedOut()) {
+        if (result.status === 'rejected') {
           reportServerPrefetchError(result.reason);
         }
       }

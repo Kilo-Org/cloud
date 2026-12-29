@@ -67,6 +67,33 @@ describe('POST /api/internal/uts/sso/domains', () => {
     });
   });
 
+  it('skips stored domains that normalize but fail the wire schema, warning without leaking the value', async () => {
+    mockDbRows([
+      { domain: 'Zebra.Example' },
+      { domain: 'example.c0m' },
+      { domain: 'acme.example' },
+    ]);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const response = await POST(
+        new Request('https://example.test/api/internal/uts/sso/domains', { method: 'POST' })
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body = UtsSsoDomainsResponseSchema.parse(await response.json());
+      expect(body).toEqual({
+        outcome: 'ok',
+        domains: ['acme.example', 'zebra.example'],
+      });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts.sso_domains.unmatchable_stored_domain' })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('fails closed with 503 retry if any stored domain row is invalid', async () => {
     mockDbRows([{ domain: 'acme.example' }, { domain: 'invalid domain with spaces' }]);
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);

@@ -622,13 +622,27 @@ app.post('/connect-ticket', async c => {
 
 app.get('/connect', async c => {
   if (c.req.header('Upgrade') !== 'websocket') {
-    logger.debug('connect: expected websocket upgrade');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 426,
+        reason: 'expected_websocket_upgrade',
+      })
+    );
     return c.json({ error: 'Expected WebSocket upgrade' }, 426);
   }
 
   const query = connectTicketQuerySchema.safeParse({ ticket: c.req.query('ticket') });
   if (!query.success) {
-    logger.debug('connect: missing ticket');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 401,
+        reason: 'missing_ticket',
+      })
+    );
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -652,13 +666,27 @@ app.get('/connect', async c => {
     });
   }
   if (consumed.kind === 'invalid') {
-    logger.debug('connect: ticket consume failed');
+    console.info(
+      JSON.stringify({
+        event: 'connect_refused',
+        route: '/connect',
+        status: 401,
+        reason: 'invalid_ticket',
+      })
+    );
     return c.json({ error: 'Unauthorized' }, 401);
   }
   const { userId, deviceSessionId, mintedAt, utsSession } = consumed;
   if (utsSession !== undefined) {
     if (utsSession.sub !== userId || utsSession.expiresAt * 1000 <= Date.now()) {
-      logger.debug('connect: UTS session metadata rejected');
+      console.info(
+        JSON.stringify({
+          event: 'connect_refused',
+          route: '/connect',
+          status: 401,
+          reason: 'invalid_uts_session',
+        })
+      );
       return c.json({ error: 'Unauthorized' }, 401);
     }
     const ctx = requestContext(c);
@@ -673,7 +701,14 @@ app.get('/connect', async c => {
       'held-only'
     );
     if (revocation === 'revoked') {
-      logger.debug('connect: UTS session revoked');
+      console.info(
+        JSON.stringify({
+          event: 'connect_refused',
+          route: '/connect',
+          status: 401,
+          reason: 'uts_session_revoked',
+        })
+      );
       return c.json({ error: 'Unauthorized' }, 401);
     }
   }

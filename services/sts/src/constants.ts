@@ -120,6 +120,13 @@ export const PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 /** A failed audit append refuses the read; the caller retries after this many seconds. */
 export const AUDIT_RETRY_AFTER_SECONDS = 30;
 
+/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
+export const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
+
+/** Upper bound on an upstream `Retry-After` hint, in seconds and milliseconds. */
+export const RETRY_AFTER_CAP_SECONDS = 3_600;
+export const RETRY_AFTER_CAP_MS = RETRY_AFTER_CAP_SECONDS * 1_000;
+
 /**
  * Bound on one DenialDO.record RPC, including minting its capability token. A stalled object
  * must not hold the background waitUntil hop open or silence later denial reporting.

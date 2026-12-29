@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Pasirinkite „Geriausias tikslumas už dolerį“, „Geriausias tikslumas“ arba „Pigiausias“, arba paveldėkite kiekvieno nario režimą.",
     "customRoutersTitle": "Pasirinktiniai maršrutizatoriai",
     "customRoutersDescription": "Nukreipkite užklausas per jūsų pasirinktą modelių telkinį, matydami įrašų būseną ir našumo testų eigą.",
-    "openAutoRouting": "Atidaryti automatinį maršrutizavimą"
+    "openAutoRouting": "Atidaryti automatinį maršrutizavimą",
+    "providersFiltersEmpty": "Nė vienas teikėjas neatitinka šių filtrų.",
+    "providerFilters": "Filtrai",
+    "providerFiltersCount": "Filtrai ({{activeCount}})",
+    "providerFiltersTitle": "Teikėjų filtrai",
+    "providerEnabledOnly": "Tik įjungti",
+    "providerNoTraining": "Mokymo politika",
+    "providerZdr": "Užklausų saugojimas",
+    "providerPolicyReported": "Pranešta",
+    "providerPolicyNotGuaranteed": "Negarantuota",
+    "providerHeadquarters": "Teikėjo vieta",
+    "providerHeadquartersEmpty": "Nepranešta jokių teikėjų vietų."
   },
   "settingsSearch": {
     "placeholder": "Nuostatų paieška",

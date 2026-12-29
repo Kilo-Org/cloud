@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Qulqullina dollarii tokkoof caalaa, Qulqullina caalaa, yookaan Kan caalaa rakatu filadhu, yookaan haala miseensa hunda dhaali.",
     "customRoutersTitle": "Kallattiiwwan addaa",
     "customRoutersDescription": "Gaaffiiwwan moodeloota filatte tuuta keessa kallatti, haala seensaa fi adeemsa benchmark waliin.",
-    "openAutoRouting": "Kallattii ofumaa bani"
+    "openAutoRouting": "Kallattii ofumaa bani",
+    "providersFiltersEmpty": "Dhiyeessitoonni filtaroota kanaan wal hin simne.",
+    "providerFilters": "Filtaroota",
+    "providerFiltersCount": "Filtaroota ({{activeCount}})",
+    "providerFiltersTitle": "Filtaroota dhiyeessaa",
+    "providerEnabledOnly": "Kan hayyamaman qofa",
+    "providerNoTraining": "Imaammata leenjii",
+    "providerZdr": "Kuusaa gaaffii",
+    "providerPolicyReported": "Gabaafame",
+    "providerPolicyNotGuaranteed": "Hin mirkanaa'e",
+    "providerHeadquarters": "Bakka dhiyeessaa",
+    "providerHeadquartersEmpty": "Bakkoonni dhiyeessitootaa hin gabaafamne."
   },
   "settingsSearch": {
     "placeholder": "Barbaacha filannoowwanii",

@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Kies Beste nauwkeurigheid per dollar, Beste nauwkeurigheid of Goedkoopste, of neem de modus van elk lid over.",
     "customRoutersTitle": "Aangepaste routers",
     "customRoutersDescription": "Routeer verzoeken over een pool van modellen die je kiest, met de status van vermeldingen en de voortgang van benchmarks.",
-    "openAutoRouting": "Automatische routering openen"
+    "openAutoRouting": "Automatische routering openen",
+    "providersFiltersEmpty": "Geen aanbieders komen overeen met deze filters.",
+    "providerFilters": "Filters",
+    "providerFiltersCount": "Filters ({{activeCount}})",
+    "providerFiltersTitle": "Aanbiederfilters",
+    "providerEnabledOnly": "Alleen ingeschakeld",
+    "providerNoTraining": "Trainingsbeleid",
+    "providerZdr": "Promptbewaring",
+    "providerPolicyReported": "Gerapporteerd",
+    "providerPolicyNotGuaranteed": "Niet gegarandeerd",
+    "providerHeadquarters": "Locatie van aanbieder",
+    "providerHeadquartersEmpty": "Geen aanbiederlocaties gerapporteerd."
   },
   "settingsSearch": {
     "placeholder": "Voorkeuren zoeken",

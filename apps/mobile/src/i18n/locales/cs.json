@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Zvolte Nejlepší přesnost za cenu, Nejvyšší přesnost nebo Nejlevnější, anebo převezměte režim každého člena.",
     "customRoutersTitle": "Vlastní směrovače",
     "customRoutersDescription": "Směrujte požadavky přes fond modelů, který si zvolíte, se stavem jednotlivých položek a průběhem benchmarků.",
-    "openAutoRouting": "Otevřít automatické směrování"
+    "openAutoRouting": "Otevřít automatické směrování",
+    "providersFiltersEmpty": "Těmto filtrům neodpovídají žádní poskytovatelé.",
+    "providerFilters": "Filtry",
+    "providerFiltersCount": "Filtry ({{activeCount}})",
+    "providerFiltersTitle": "Filtry poskytovatelů",
+    "providerEnabledOnly": "Jen povolené",
+    "providerNoTraining": "Zásady trénování",
+    "providerZdr": "Uchovávání promptů",
+    "providerPolicyReported": "Nahlášeno",
+    "providerPolicyNotGuaranteed": "Není zaručeno",
+    "providerHeadquarters": "Sídlo poskytovatele",
+    "providerHeadquartersEmpty": "Sídla poskytovatelů nebyla nahlášena."
   },
   "settingsSearch": {
     "placeholder": "Hledat předvolby",

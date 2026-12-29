@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Chọn Độ chính xác tốt nhất trên mỗi đô la, Độ chính xác tốt nhất hoặc Rẻ nhất, hoặc kế thừa chế độ của từng thành viên.",
     "customRoutersTitle": "Bộ định tuyến tùy chỉnh",
     "customRoutersDescription": "Định tuyến yêu cầu qua một nhóm mô hình bạn chọn, kèm trạng thái từng mục và tiến độ benchmark.",
-    "openAutoRouting": "Mở Định tuyến tự động"
+    "openAutoRouting": "Mở Định tuyến tự động",
+    "providersFiltersEmpty": "Không có nhà cung cấp nào khớp với các bộ lọc này.",
+    "providerFilters": "Bộ lọc",
+    "providerFiltersCount": "Bộ lọc ({{activeCount}})",
+    "providerFiltersTitle": "Bộ lọc nhà cung cấp",
+    "providerEnabledOnly": "Chỉ bật",
+    "providerNoTraining": "Chính sách huấn luyện",
+    "providerZdr": "Lưu trữ prompt",
+    "providerPolicyReported": "Được báo cáo",
+    "providerPolicyNotGuaranteed": "Không được bảo đảm",
+    "providerHeadquarters": "Vị trí nhà cung cấp",
+    "providerHeadquartersEmpty": "Không có vị trí nhà cung cấp nào được báo cáo."
   },
   "settingsSearch": {
     "placeholder": "Tìm tùy chọn",

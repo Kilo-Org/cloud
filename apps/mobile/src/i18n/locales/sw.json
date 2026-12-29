@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Chagua Usahihi bora kwa dola, Usahihi bora, au Nafuu zaidi, au urithi hali ya kila mwanachama.",
     "customRoutersTitle": "Vipanga njia maalum",
     "customRoutersDescription": "Elekeza maombi kwenye kundi la modeli unazochagua, pamoja na hali ya kuingia na maendeleo ya kipimo.",
-    "openAutoRouting": "Fungua Uelekezaji otomatiki"
+    "openAutoRouting": "Fungua Uelekezaji otomatiki",
+    "providersFiltersEmpty": "Hakuna watoa huduma wanaolingana na vichujio hivi.",
+    "providerFilters": "Vichujio",
+    "providerFiltersCount": "Vichujio ({{activeCount}})",
+    "providerFiltersTitle": "Vichujio vya watoa huduma",
+    "providerEnabledOnly": "Zilizowashwa pekee",
+    "providerNoTraining": "Sera ya mafunzo",
+    "providerZdr": "Uhifadhi wa vichocheo",
+    "providerPolicyReported": "Imeripotiwa",
+    "providerPolicyNotGuaranteed": "Haijahakikishwa",
+    "providerHeadquarters": "Eneo la mtoa huduma",
+    "providerHeadquartersEmpty": "Hakuna maeneo ya watoa huduma yaliyoripotiwa."
   },
   "settingsSearch": {
     "placeholder": "Utafutaji wa mapendeleo",

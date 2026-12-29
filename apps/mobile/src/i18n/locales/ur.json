@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "فی ڈالر بہترین درستگی، بہترین درستگی، یا سب سے سستا منتخب کریں، یا ہر رکن کا موڈ وراثت میں لیں۔",
     "customRoutersTitle": "حسب ضرورت روٹرز",
     "customRoutersDescription": "آپ کے منتخب کردہ ماڈلز کے پول میں درخواستیں روٹ کریں، انٹری اسٹیٹس اور بینچ مارک کی پیش رفت کے ساتھ۔",
-    "openAutoRouting": "خودکار روٹنگ کھولیں"
+    "openAutoRouting": "خودکار روٹنگ کھولیں",
+    "providersFiltersEmpty": "ان فلٹرز سے کوئی پرووائیڈر مطابقت نہیں رکھتا۔",
+    "providerFilters": "فلٹرز",
+    "providerFiltersCount": "فلٹرز ({{activeCount}})",
+    "providerFiltersTitle": "پرووائیڈر فلٹرز",
+    "providerEnabledOnly": "صرف فعال",
+    "providerNoTraining": "ٹریننگ پالیسی",
+    "providerZdr": "پرامپٹ برقراری",
+    "providerPolicyReported": "رپورٹ شدہ",
+    "providerPolicyNotGuaranteed": "ضمانت شدہ نہیں",
+    "providerHeadquarters": "پرووائیڈر کا مقام",
+    "providerHeadquartersEmpty": "کسی پرووائیڈر کا مقام رپورٹ نہیں کیا گیا۔"
   },
   "settingsSearch": {
     "placeholder": "ترجیحات کی تلاش",

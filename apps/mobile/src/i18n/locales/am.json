@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "በዶላር ምርጥ ትክክለኛነትን፣ ምርጥ ትክክለኛነትን ወይም በጣም ርካሽን ይምረጡ፣ ወይም የእያንዳንዱን አባል ሁነታ ይውረሱ።",
     "customRoutersTitle": "ብጁ ራውተሮች",
     "customRoutersDescription": "ጥያቄዎችን በመረጡት የሞዴሎች ስብስብ ላይ ያዘዋውሩ፣ ከመግቢያ ሁኔታ እና ከቤንችማርክ ሂደት ጋር።",
-    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት"
+    "openAutoRouting": "ራስ-ሰር ማዘዋወርን ክፈት",
+    "providersFiltersEmpty": "ከእነዚህ ማጣሪያዎች ጋር የሚዛመዱ አቅራቢዎች የሉም።",
+    "providerFilters": "ማጣሪያዎች",
+    "providerFiltersCount": "ማጣሪያዎች ({{activeCount}})",
+    "providerFiltersTitle": "የአቅራቢ ማጣሪያዎች",
+    "providerEnabledOnly": "የነቁ ብቻ",
+    "providerNoTraining": "የሥልጠና ፖሊሲ",
+    "providerZdr": "የፕሮምፕት ማቆየት",
+    "providerPolicyReported": "ተዘግቧል",
+    "providerPolicyNotGuaranteed": "ዋስትና የለውም",
+    "providerHeadquarters": "የአቅራቢ ቦታ",
+    "providerHeadquartersEmpty": "የአቅራቢ ቦታዎች አልተዘገቡም።"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",

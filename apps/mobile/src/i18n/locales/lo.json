@@ -5258,7 +5258,18 @@
     "autoRoutingModeDescription": "ເລືອກ ຄວາມຖືກຕ້ອງດີທີ່ສຸດຕໍ່ໂດລາ, ຄວາມຖືກຕ້ອງດີທີ່ສຸດ ຫຼື ຖືກທີ່ສຸດ, ຫຼື ສືບທອດໂໝດຂອງສະມາຊິກແຕ່ລະຄົນ.",
     "customRoutersTitle": "ເຣົາເຕີແບບກຳນົດເອງ",
     "customRoutersDescription": "ກຳນົດເສັ້ນທາງຄຳຮ້ອງຂໍຜ່ານກຸ່ມຕົວແບບທີ່ທ່ານເລືອກ, ພ້ອມສະຖານະການເຂົ້າ ແລະ ຄວາມຄືບໜ້າການວັດແທກມາດຕະຖານ.",
-    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ"
+    "openAutoRouting": "ເປີດການກຳນົດເສັ້ນທາງອັດຕະໂນມັດ",
+    "providersFiltersEmpty": "ບໍ່ມີຜູ້ໃຫ້ບໍລິການທີ່ກົງກັບຕົວກອງເຫຼົ່ານີ້.",
+    "providerFilters": "ຕົວກອງ",
+    "providerFiltersCount": "ຕົວກອງ ({{activeCount}})",
+    "providerFiltersTitle": "ຕົວກອງຜູ້ໃຫ້ບໍລິການ",
+    "providerEnabledOnly": "ສະເພາະທີ່ເປີດໃຊ້ງານ",
+    "providerNoTraining": "ນະໂຍບາຍການຝຶກອົບຮົມ",
+    "providerZdr": "ການເກັບຮັກສາ prompt",
+    "providerPolicyReported": "ລາຍງານແລ້ວ",
+    "providerPolicyNotGuaranteed": "ບໍ່ຮັບປະກັນ",
+    "providerHeadquarters": "ທີ່ຕັ້ງຜູ້ໃຫ້ບໍລິການ",
+    "providerHeadquartersEmpty": "ບໍ່ມີການລາຍງານທີ່ຕັ້ງຜູ້ໃຫ້ບໍລິການ."
   },
   "settingsSearch": {
     "placeholder": "ຄົ້ນຫາການຕັ້ງຄ່າສ່ວນຕົວ",

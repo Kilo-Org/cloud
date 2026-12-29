@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Vyberte Najlepšia presnosť za dolár, Najlepšia presnosť alebo Najlacnejšie, prípadne zdediť režim každého člena.",
     "customRoutersTitle": "Vlastné smerovače",
     "customRoutersDescription": "Smerujte požiadavky naprieč súborom modelov, ktorý si vyberiete, so stavom položiek a priebehom benchmarku.",
-    "openAutoRouting": "Otvoriť Automatické smerovanie"
+    "openAutoRouting": "Otvoriť Automatické smerovanie",
+    "providersFiltersEmpty": "Týmto filtrom nezodpovedajú žiadni poskytovatelia.",
+    "providerFilters": "Filtre",
+    "providerFiltersCount": "Filtre ({{activeCount}})",
+    "providerFiltersTitle": "Filtre poskytovateľov",
+    "providerEnabledOnly": "Iba povolené",
+    "providerNoTraining": "Zásady trénovania",
+    "providerZdr": "Uchovávanie promptov",
+    "providerPolicyReported": "Nahlásené",
+    "providerPolicyNotGuaranteed": "Negarantované",
+    "providerHeadquarters": "Sídlo poskytovateľa",
+    "providerHeadquartersEmpty": "Neboli nahlásené žiadne sídla poskytovateľov."
   },
   "settingsSearch": {
     "placeholder": "Hľadať predvoľby",

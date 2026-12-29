@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers both lists, their filter controls and keyboard frame. */
 import { createElement, Fragment } from 'react';
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +7,11 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { i18n } from '@/i18n';
 import { TAB_SCREEN_TRAILING_GAP } from '@/components/tab-screen';
 import { type ModelRow, modelRowNote } from '@/lib/organization/model-access';
+import {
+  type ModelProviderDetails,
+  NO_PROVIDER_FILTERS,
+  type ProviderFiltersState,
+} from '@/lib/organization/provider-filters';
 
 import { ModelAllowList, ProviderAllowList } from './model-access-lists';
 
@@ -93,6 +99,9 @@ vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
 // The no-match state nests a surface so it can drop the reserve the screen's
 // surface carries; the host string keeps that prop readable in the tree.
 vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'StateSurface' }));
+vi.mock('@/components/organization/provider-filter-sheet', () => ({
+  ProviderFilterSheet: 'ProviderFilterSheet',
+}));
 
 const DRAFT = { providerAllowList: [], modelAllowList: [] };
 
@@ -101,9 +110,13 @@ const LIST_PROPS = { draft: DRAFT, onChange, disabled: false };
 
 let renderer: ReactTestRenderer | undefined = undefined;
 
-async function mount(providers: readonly string[], names: Readonly<Record<string, string>> = {}) {
+async function mount(
+  providers: readonly string[],
+  names: Readonly<Record<string, string>> = {},
+  extra: Record<string, unknown> = {}
+) {
   const view = await renderWithProviders(
-    createElement(ProviderAllowList, { ...LIST_PROPS, providers, names })
+    createElement(ProviderAllowList, { ...LIST_PROPS, providers, names, ...extra })
   );
   renderer = view.renderer;
   return view.renderer.root;
@@ -190,6 +203,13 @@ function rows(root: ReactTestRenderer['root']) {
       title: node.props.title as unknown,
       subtitle: node.props.subtitle as unknown,
     }));
+}
+
+function setFilters(root: ReactTestRenderer['root'], filters: ProviderFiltersState) {
+  const sheet = root.findByType('ProviderFilterSheet' as never);
+  act(() => {
+    (sheet.props.onFiltersChange as (next: ProviderFiltersState) => void)(filters);
+  });
 }
 
 beforeEach(() => {
@@ -296,6 +316,154 @@ describe('ProviderAllowList rows', () => {
     typeQuery(root, 'router');
 
     expect(rows(root)).toEqual([{ title: 'Aggregator', subtitle: undefined }]);
+  });
+});
+
+const PROVIDER_DETAILS: ModelProviderDetails = {
+  providers: [
+    {
+      slug: 'alpha',
+      displayName: 'Alpha',
+      headquarters: 'US',
+      byokOnly: false,
+      noTraining: true,
+      zdr: true,
+      safetyRetention: false,
+      models: [
+        {
+          modelId: 'alpha/one',
+          variantId: 'alpha/one',
+          modelName: 'alpha/one',
+          description: '',
+          author: 'fixture',
+          inputModalities: ['text'],
+          outputModalities: ['text'],
+          promptPrice: '0',
+          completionPrice: '0',
+          noTraining: true,
+          zdr: true,
+          safetyRetention: false,
+          openRouterRequired: false,
+          inferenceRegions: [],
+        },
+      ],
+    },
+    {
+      slug: 'beta',
+      displayName: 'Beta',
+      headquarters: 'DE',
+      byokOnly: false,
+      noTraining: false,
+      zdr: false,
+      safetyRetention: false,
+      models: [
+        {
+          modelId: 'beta/one',
+          variantId: 'beta/one',
+          modelName: 'beta/one',
+          description: '',
+          author: 'fixture',
+          inputModalities: ['text'],
+          outputModalities: ['text'],
+          promptPrice: '0',
+          completionPrice: '0',
+          noTraining: false,
+          zdr: false,
+          safetyRetention: false,
+          openRouterRequired: false,
+          inferenceRegions: [],
+        },
+      ],
+    },
+  ],
+};
+
+describe('ProviderAllowList filters', () => {
+  it('matches providers with unknown policy data only on the all filters', async () => {
+    const root = await mount(['alpha'], { alpha: 'Alpha' });
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, noTraining: 'yes' });
+
+    expect(rows(root)).toEqual([]);
+    expect(emptyLabel(root)).toBe('No providers match these filters.');
+    // The controls stay visible so the person can clear the filter.
+    expect(root.findAll(node => Object.is(node.type, 'SearchField'))).toHaveLength(1);
+    expect(root.findByType('FilterChip' as never).props.label).toBe(
+      i18n.t('organizationModelAccess.providerFiltersCount', { activeCount: 1 })
+    );
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, zdr: 'no' });
+    expect(rows(root)).toEqual([]);
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, headquarters: ['US'] });
+    expect(rows(root)).toEqual([]);
+  });
+
+  it('filters enabled-only from the draft while provider details are loading', async () => {
+    const root = await mount(
+      ['alpha', 'beta'],
+      { alpha: 'Alpha', beta: 'Beta' },
+      {
+        draft: { providerAllowList: ['alpha'], modelAllowList: ['alpha/one'] },
+        providerDetailsIsPending: true,
+      }
+    );
+
+    const sheetProps = root.findByType('ProviderFilterSheet' as never).props as {
+      state: { status: string };
+    };
+    expect(sheetProps.state.status).toBe('loading');
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, enabledOnly: true });
+
+    expect(rows(root)).toEqual([{ title: 'Alpha', subtitle: undefined }]);
+  });
+
+  it('filters by derived training, prompt-retention and headquarters policy', async () => {
+    const root = await mount(
+      ['alpha', 'beta'],
+      { alpha: 'Alpha', beta: 'Beta' },
+      {
+        draft: { providerAllowList: ['alpha', 'beta'], modelAllowList: ['alpha/one', 'beta/one'] },
+        providerDetails: PROVIDER_DETAILS,
+      }
+    );
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, noTraining: 'yes' });
+    expect(rows(root)).toEqual([{ title: 'Alpha', subtitle: undefined }]);
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, zdr: 'no' });
+    expect(rows(root)).toEqual([{ title: 'Beta', subtitle: undefined }]);
+
+    setFilters(root, { ...NO_PROVIDER_FILTERS, headquarters: ['DE'] });
+    expect(rows(root)).toEqual([{ title: 'Beta', subtitle: undefined }]);
+  });
+
+  it('offers an inline clear action once a filter is active', async () => {
+    const root = await mount(
+      ['alpha'],
+      { alpha: 'Alpha' },
+      {
+        initialFilters: { ...NO_PROVIDER_FILTERS, enabledOnly: true },
+      }
+    );
+
+    const clear = root
+      .findAllByType('Button' as never)
+      .find(button =>
+        button
+          .findAllByType('Text' as never)
+          .some(text => text.props.children === i18n.t('common.clearFilters'))
+      );
+    assert.isDefined(clear);
+
+    act(() => {
+      (clear.props.onPress as () => void)();
+    });
+
+    expect(root.findByType('FilterChip' as never).props.label).toBe(
+      i18n.t('organizationModelAccess.providerFilters')
+    );
   });
 });
 

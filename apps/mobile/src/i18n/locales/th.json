@@ -5255,7 +5255,18 @@
     "autoRoutingModeDescription": "เลือกความแม่นยำสูงสุดต่อค่าใช้จ่าย, ความแม่นยำสูงสุด หรือประหยัดที่สุด หรือสืบทอดโหมดของสมาชิกแต่ละราย",
     "customRoutersTitle": "เราเตอร์กำหนดเอง",
     "customRoutersDescription": "กำหนดเส้นทางคำขอผ่านกลุ่มโมเดลที่คุณเลือก พร้อมสถานะรายการและความคืบหน้าของการทดสอบประสิทธิภาพ",
-    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ"
+    "openAutoRouting": "เปิดการกำหนดเส้นทางอัตโนมัติ",
+    "providersFiltersEmpty": "ไม่มีผู้ให้บริการที่ตรงกับตัวกรองเหล่านี้",
+    "providerFilters": "ตัวกรอง",
+    "providerFiltersCount": "ตัวกรอง ({{activeCount}})",
+    "providerFiltersTitle": "ตัวกรองผู้ให้บริการ",
+    "providerEnabledOnly": "เฉพาะที่เปิดใช้งาน",
+    "providerNoTraining": "นโยบายการฝึกโมเดล",
+    "providerZdr": "การเก็บรักษาพรอมต์",
+    "providerPolicyReported": "รายงานแล้ว",
+    "providerPolicyNotGuaranteed": "ไม่รับประกัน",
+    "providerHeadquarters": "ที่ตั้งผู้ให้บริการ",
+    "providerHeadquartersEmpty": "ไม่มีรายงานที่ตั้งผู้ให้บริการ"
   },
   "settingsSearch": {
     "placeholder": "ค้นหาการตั้งค่า",

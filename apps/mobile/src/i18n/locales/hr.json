@@ -5437,7 +5437,18 @@
     "autoRoutingModeDescription": "Odaberite Najbolju točnost po dolaru, Najbolju točnost ili Najjeftinije, ili naslijedite način svakog člana.",
     "customRoutersTitle": "Prilagođeni usmjerivači",
     "customRoutersDescription": "Usmjerite zahtjeve kroz skup modela koji odaberete, uz status unosa i napredak benchmarka.",
-    "openAutoRouting": "Otvori automatsko usmjeravanje"
+    "openAutoRouting": "Otvori automatsko usmjeravanje",
+    "providersFiltersEmpty": "Nijedan pružatelj ne odgovara ovim filtrima.",
+    "providerFilters": "Filtri",
+    "providerFiltersCount": "Filtri ({{activeCount}})",
+    "providerFiltersTitle": "Filtri pružatelja",
+    "providerEnabledOnly": "Samo uključeni",
+    "providerNoTraining": "Politika obuke",
+    "providerZdr": "Zadržavanje upita",
+    "providerPolicyReported": "Navedeno",
+    "providerPolicyNotGuaranteed": "Nije zajamčeno",
+    "providerHeadquarters": "Lokacija pružatelja",
+    "providerHeadquartersEmpty": "Nije navedena nijedna lokacija pružatelja."
   },
   "settingsSearch": {
     "placeholder": "Pretraga postavki",

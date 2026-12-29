@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Доллар тутамд хамгийн сайн нарийвчлал, Хамгийн сайн нарийвчлал эсвэл Хамгийн хямдыг сонгох, эсвэл гишүүн бүрийн горимыг өвлөх.",
     "customRoutersTitle": "Захиалгат чиглүүлэлтүүд",
     "customRoutersDescription": "Таны сонгосон загварын сангаас хүсэлтүүдийг чиглүүлж, оруулгын төлөв болон жишиг үнэлгээний явцыг харуулна.",
-    "openAutoRouting": "Автомат чиглүүлэлтийг нээх"
+    "openAutoRouting": "Автомат чиглүүлэлтийг нээх",
+    "providersFiltersEmpty": "Эдгээр шүүлтүүрт тохирох нийлүүлэгч байхгүй.",
+    "providerFilters": "Шүүлтүүр",
+    "providerFiltersCount": "Шүүлтүүр ({{activeCount}})",
+    "providerFiltersTitle": "Нийлүүлэгчийн шүүлтүүр",
+    "providerEnabledOnly": "Зөвхөн идэвхтэй",
+    "providerNoTraining": "Сургалтын бодлого",
+    "providerZdr": "Промпт хадгалалт",
+    "providerPolicyReported": "Мэдээлсэн",
+    "providerPolicyNotGuaranteed": "Баталгаажаагүй",
+    "providerHeadquarters": "Нийлүүлэгчийн байршил",
+    "providerHeadquartersEmpty": "Нийлүүлэгчийн байршлын мэдээлэл байхгүй."
   },
   "settingsSearch": {
     "placeholder": "Тохиргоо хайх",

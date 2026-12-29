@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Zgjidhni Saktësia më e mirë për dollar, Saktësia më e mirë ose Më e lira, ose trashëgoni mënyrën e secilit anëtar.",
     "customRoutersTitle": "Rrugëzues të personalizuar",
     "customRoutersDescription": "Rrugëzoni kërkesat nëpër një grup modelesh që zgjidhni, me statusin e hyrjes dhe progresin e benchmark-ut.",
-    "openAutoRouting": "Hap Rrugëzimin automatik"
+    "openAutoRouting": "Hap Rrugëzimin automatik",
+    "providersFiltersEmpty": "Nuk ka ofrues që përputhen me këta filtra.",
+    "providerFilters": "Filtrat",
+    "providerFiltersCount": "Filtrat ({{activeCount}})",
+    "providerFiltersTitle": "Filtrat e ofruesve",
+    "providerEnabledOnly": "Vetëm të aktivizuar",
+    "providerNoTraining": "Politika e trajnimit",
+    "providerZdr": "Ruajtja e kërkesave",
+    "providerPolicyReported": "E raportuar",
+    "providerPolicyNotGuaranteed": "Nuk garantohet",
+    "providerHeadquarters": "Vendndodhja e ofruesit",
+    "providerHeadquartersEmpty": "Nuk raportohen vendndodhje të ofruesve."
   },
   "settingsSearch": {
     "placeholder": "Kërkim preferencash",

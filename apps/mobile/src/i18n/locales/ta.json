@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "டாலருக்கு சிறந்த துல்லியம், சிறந்த துல்லியம் அல்லது மிகக் குறைந்த விலை என்பதைத் தேர்வு செய்யவும், அல்லது ஒவ்வொரு உறுப்பினரின் முறையையும் பெறவும்.",
     "customRoutersTitle": "தனிப்பயன் வழிமாற்றிகள்",
     "customRoutersDescription": "நுழைவு நிலை மற்றும் பெஞ்ச்மார்க் முன்னேற்றத்துடன் கூடிய, நீங்கள் தேர்ந்தெடுக்கும் மாடல்களின் தொகுப்பு முழுவதும் கோரிக்கைகளை வழிமாற்றவும்.",
-    "openAutoRouting": "தானியங்கு வழிமாற்றத்தைத் திற"
+    "openAutoRouting": "தானியங்கு வழிமாற்றத்தைத் திற",
+    "providersFiltersEmpty": "இந்த வடிகட்டிகளுக்கு எந்த வழங்குநரும் பொருந்தவில்லை.",
+    "providerFilters": "வடிகட்டிகள்",
+    "providerFiltersCount": "வடிகட்டிகள் ({{activeCount}})",
+    "providerFiltersTitle": "வழங்குநர் வடிகட்டிகள்",
+    "providerEnabledOnly": "இயக்கப்பட்டவை மட்டும்",
+    "providerNoTraining": "பயிற்சிக் கொள்கை",
+    "providerZdr": "ப்ராம்ப்ட் தக்கவைப்பு",
+    "providerPolicyReported": "தெரிவிக்கப்பட்டது",
+    "providerPolicyNotGuaranteed": "உத்தரவாதம் இல்லை",
+    "providerHeadquarters": "வழங்குநர் அமைவிடம்",
+    "providerHeadquartersEmpty": "எந்த வழங்குநர் அமைவிடங்களும் தெரிவிக்கப்படவில்லை."
   },
   "settingsSearch": {
     "placeholder": "விருப்பத்தேர்வுத் தேடல்",

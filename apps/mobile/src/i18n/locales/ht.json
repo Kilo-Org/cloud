@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Chwazi Pi bon presizyon pou chak dola, Pi bon presizyon, oswa Pi bon mache, oswa eritye mòd chak manm.",
     "customRoutersTitle": "Woutè pèsonalize",
     "customRoutersDescription": "Dirije demann yo atravè yon gwoup modèl ou chwazi, ak estati antre ak pwogrè benchmark.",
-    "openAutoRouting": "Louvri woutaj otomatik"
+    "openAutoRouting": "Louvri woutaj otomatik",
+    "providersFiltersEmpty": "Pa gen founisè ki koresponn ak filtè sa yo.",
+    "providerFilters": "Filtè",
+    "providerFiltersCount": "Filtè ({{activeCount}})",
+    "providerFiltersTitle": "Filtè founisè yo",
+    "providerEnabledOnly": "Aktive sèlman",
+    "providerNoTraining": "Politik antreman",
+    "providerZdr": "Konsèvasyon prompt yo",
+    "providerPolicyReported": "Rapòte",
+    "providerPolicyNotGuaranteed": "Pa garanti",
+    "providerHeadquarters": "Kote founisè a",
+    "providerHeadquartersEmpty": "Pa gen okenn kote founisè ki rapòte."
   },
   "settingsSearch": {
     "placeholder": "Non preferans lan",

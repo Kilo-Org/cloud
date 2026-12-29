@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Kies Beste akkuraatheid per dollar, Beste akkuraatheid of Goedkoopste, of erf elke lid se modus.",
     "customRoutersTitle": "Pasgemaakte roeters",
     "customRoutersDescription": "Roeteer versoeke oor 'n poel modelle wat jy kies, met inskrywingsstatus en maatstafvordering.",
-    "openAutoRouting": "Maak Outomatiese roetering oop"
+    "openAutoRouting": "Maak Outomatiese roetering oop",
+    "providersFiltersEmpty": "Geen verskaffers pas by hierdie filters nie.",
+    "providerFilters": "Filters",
+    "providerFiltersCount": "Filters ({{activeCount}})",
+    "providerFiltersTitle": "Verskafferfilters",
+    "providerEnabledOnly": "Slegs geaktiveerdes",
+    "providerNoTraining": "Opleidingsbeleid",
+    "providerZdr": "Promptbehoud",
+    "providerPolicyReported": "Gerrapporteer",
+    "providerPolicyNotGuaranteed": "Nie gewaarborg nie",
+    "providerHeadquarters": "Verskafferligging",
+    "providerHeadquartersEmpty": "Geen verskafferliggings is gerapporteer nie."
   },
   "settingsSearch": {
     "placeholder": "Soek voorkeure",

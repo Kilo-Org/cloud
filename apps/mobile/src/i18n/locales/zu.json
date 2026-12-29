@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Khetha Ukunemba okuhle kakhulu ngokwedola, Ukunemba okuhle kakhulu, noma Okushibhile kakhulu, noma uthole imodi yelungu ngalinye njengefa.",
     "customRoutersTitle": "Amaroutha angokwezifiso",
     "customRoutersDescription": "Dlulisa izicelo kuqoqo lamamodeli owakhethayo, nesimo sokungena nenqubekela phambili ye-benchmark.",
-    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo"
+    "openAutoRouting": "Vula ukuhlela okuzenzakalelayo",
+    "providersFiltersEmpty": "Abekho abahlinzeki abahambisana nalezi zihlungi.",
+    "providerFilters": "Izihlungi",
+    "providerFiltersCount": "Izihlungi ({{activeCount}})",
+    "providerFiltersTitle": "Izihlungi zabahlinzeki",
+    "providerEnabledOnly": "Okwavunyelwe kuphela",
+    "providerNoTraining": "Inqubomgomo yokuqeqesha",
+    "providerZdr": "Ukugcinwa kwemiyalo",
+    "providerPolicyReported": "Kubikiwe",
+    "providerPolicyNotGuaranteed": "Akuqinisekisiwe",
+    "providerHeadquarters": "Indawo yomhlinzeki",
+    "providerHeadquartersEmpty": "Azikho izindawo zabahlinzeki ezibikiwe."
   },
   "settingsSearch": {
     "placeholder": "Sesha okuncamelayo",

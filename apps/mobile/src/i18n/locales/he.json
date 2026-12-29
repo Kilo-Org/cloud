@@ -5437,7 +5437,18 @@
     "autoRoutingModeDescription": "בחר את הדיוק הטוב ביותר לכל דולר, הדיוק הטוב ביותר או הזול ביותר, או ירש את המצב של כל חבר.",
     "customRoutersTitle": "נתבים מותאמים אישית",
     "customRoutersDescription": "נתב בקשות דרך מאגר מודלים שבחרת, עם סטטוס כניסה והתקדמות בנצ'מרק.",
-    "openAutoRouting": "פתח ניתוב אוטומטי"
+    "openAutoRouting": "פתח ניתוב אוטומטי",
+    "providersFiltersEmpty": "אין ספקים שמתאימים למסננים האלה.",
+    "providerFilters": "מסננים",
+    "providerFiltersCount": "מסננים ({{activeCount}})",
+    "providerFiltersTitle": "מסנני ספקים",
+    "providerEnabledOnly": "רק מופעלים",
+    "providerNoTraining": "מדיניות אימון",
+    "providerZdr": "שמירת פרומפטים",
+    "providerPolicyReported": "דווח",
+    "providerPolicyNotGuaranteed": "לא מובטח",
+    "providerHeadquarters": "מיקום הספק",
+    "providerHeadquartersEmpty": "לא דווחו מיקומי ספקים."
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",

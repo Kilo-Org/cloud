@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Виберіть «Найкраща точність за долар», «Найкраща точність» або «Найдешевше» чи успадкуйте режим кожного учасника.",
     "customRoutersTitle": "Користувацькі маршрутизатори",
     "customRoutersDescription": "Маршрутизуйте запити через пул моделей, який ви вибрали, зі статусом запису та прогресом бенчмарків.",
-    "openAutoRouting": "Відкрити автоматичну маршрутизацію"
+    "openAutoRouting": "Відкрити автоматичну маршрутизацію",
+    "providersFiltersEmpty": "Жоден провайдер не відповідає цим фільтрам.",
+    "providerFilters": "Фільтри",
+    "providerFiltersCount": "Фільтри ({{activeCount}})",
+    "providerFiltersTitle": "Фільтри провайдерів",
+    "providerEnabledOnly": "Лише ввімкнені",
+    "providerNoTraining": "Політика навчання",
+    "providerZdr": "Зберігання запитів",
+    "providerPolicyReported": "Заявлено",
+    "providerPolicyNotGuaranteed": "Не гарантується",
+    "providerHeadquarters": "Розташування провайдера",
+    "providerHeadquartersEmpty": "Розташування провайдерів не повідомлено."
   },
   "settingsSearch": {
     "placeholder": "Пошук налаштувань",

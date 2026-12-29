@@ -5255,7 +5255,18 @@
     "autoRoutingModeDescription": "Pilih Ketepatan terbaik bagi setiap dolar, Ketepatan terbaik atau Paling murah, atau warisi mod setiap ahli.",
     "customRoutersTitle": "Penghala tersuai",
     "customRoutersDescription": "Halakan permintaan merentas kumpulan model pilihan anda, dengan status entri dan kemajuan penanda aras.",
-    "openAutoRouting": "Buka penghalaan automatik"
+    "openAutoRouting": "Buka penghalaan automatik",
+    "providersFiltersEmpty": "Tiada pembekal sepadan dengan penapis ini.",
+    "providerFilters": "Penapis",
+    "providerFiltersCount": "Penapis ({{activeCount}})",
+    "providerFiltersTitle": "Penapis pembekal",
+    "providerEnabledOnly": "Dihidupkan sahaja",
+    "providerNoTraining": "Dasar latihan",
+    "providerZdr": "Pengekalan gesaan",
+    "providerPolicyReported": "Dilaporkan",
+    "providerPolicyNotGuaranteed": "Tidak dijamin",
+    "providerHeadquarters": "Lokasi pembekal",
+    "providerHeadquartersEmpty": "Tiada lokasi pembekal dilaporkan."
   },
   "settingsSearch": {
     "placeholder": "Cari keutamaan",

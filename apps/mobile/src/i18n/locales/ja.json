@@ -5254,7 +5254,18 @@
     "autoRoutingModeDescription": "「コストあたりの最高精度」「最高精度」「最安」から選択するか、各メンバーのモードを継承します。",
     "customRoutersTitle": "カスタムルーター",
     "customRoutersDescription": "選択したモデルのプール全体にリクエストをルーティングし、エントリーのステータスとベンチマークの進捗を表示します。",
-    "openAutoRouting": "自動ルーティングを開く"
+    "openAutoRouting": "自動ルーティングを開く",
+    "providersFiltersEmpty": "これらのフィルターに一致するプロバイダーはありません。",
+    "providerFilters": "フィルター",
+    "providerFiltersCount": "フィルター（{{activeCount}}）",
+    "providerFiltersTitle": "プロバイダーフィルター",
+    "providerEnabledOnly": "有効のみ",
+    "providerNoTraining": "トレーニングポリシー",
+    "providerZdr": "プロンプト保持",
+    "providerPolicyReported": "報告あり",
+    "providerPolicyNotGuaranteed": "保証なし",
+    "providerHeadquarters": "プロバイダーの所在地",
+    "providerHeadquartersEmpty": "報告されたプロバイダーの所在地はありません。"
   },
   "settingsSearch": {
     "placeholder": "設定を検索",

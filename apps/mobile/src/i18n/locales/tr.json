@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Dolar başına en iyi doğruluk, En iyi doğruluk veya En ucuz seçeneğini belirleyin ya da her üyenin modunu devralın.",
     "customRoutersTitle": "Özel yönlendiriciler",
     "customRoutersDescription": "Seçtiğiniz model havuzu genelinde istekleri yönlendirin; giriş durumu ve kıyaslama ilerlemesi ile birlikte.",
-    "openAutoRouting": "Otomatik yönlendirmeyi aç"
+    "openAutoRouting": "Otomatik yönlendirmeyi aç",
+    "providersFiltersEmpty": "Bu filtrelerle eşleşen sağlayıcı yok.",
+    "providerFilters": "Filtreler",
+    "providerFiltersCount": "Filtreler ({{activeCount}})",
+    "providerFiltersTitle": "Sağlayıcı filtreleri",
+    "providerEnabledOnly": "Yalnızca etkinleştirilenler",
+    "providerNoTraining": "Eğitim politikası",
+    "providerZdr": "İstem saklama",
+    "providerPolicyReported": "Bildirildi",
+    "providerPolicyNotGuaranteed": "Garanti edilmedi",
+    "providerHeadquarters": "Sağlayıcı konumu",
+    "providerHeadquartersEmpty": "Bildirilen sağlayıcı konumu yok."
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",

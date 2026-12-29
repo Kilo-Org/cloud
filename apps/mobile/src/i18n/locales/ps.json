@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "د هر ډالر لپاره غوره دقت، غوره دقت، یا تر ټولو ارزانه وټاکئ، یا د هر غړي حالت په میراث واخلئ.",
     "customRoutersTitle": "ځانګړي روټرونه",
     "customRoutersDescription": "غوښتنې د هغو ماډلونو په یوه ټولګه کې چې تاسو ټاکئ لارښوونه کړئ، د ننوتلو حالت او د بنچمارک پرمختګ سره.",
-    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ"
+    "openAutoRouting": "اتوماتیک لارښوونه پرانیزئ",
+    "providersFiltersEmpty": "هیڅ عرضه کوونکی دې فلټرونو سره سمون نه لري.",
+    "providerFilters": "فلټرونه",
+    "providerFiltersCount": "فلټرونه ({{activeCount}})",
+    "providerFiltersTitle": "د عرضه کوونکو فلټرونه",
+    "providerEnabledOnly": "یوازې فعال",
+    "providerNoTraining": "د روزنې پالیسي",
+    "providerZdr": "د پرامپټ ساتنه",
+    "providerPolicyReported": "راپور شوی",
+    "providerPolicyNotGuaranteed": "تضمین شوی نه دی",
+    "providerHeadquarters": "د عرضه کوونکي موقعیت",
+    "providerHeadquartersEmpty": "د عرضه کوونکو هیڅ موقعیت راپور شوی نه دی."
   },
   "settingsSearch": {
     "placeholder": "د غوره توبونو لټون",

@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "ಪ್ರತಿ ಡಾಲರ್‌ಗೆ ಅತ್ಯುತ್ತಮ ನಿಖರತೆ, ಅತ್ಯುತ್ತಮ ನಿಖರತೆ ಅಥವಾ ಅತ್ಯಂತ ಅಗ್ಗದದನ್ನು ಆಯ್ಕೆಮಾಡಿ ಅಥವಾ ಪ್ರತಿ ಸದಸ್ಯರ ಮೋಡ್‌ನ್ನು ಆನುವಂಶಿಕವಾಗಿ ಪಡೆಯಿರಿ.",
     "customRoutersTitle": "ಕಸ್ಟಮ್ ರೌಟರ್‌ಗಳು",
     "customRoutersDescription": "ನೀವು ಆಯ್ಕೆಮಾಡುವ ಮಾದರಿಗಳ ಪೂಲ್‌ನಾದ್ಯಂತ ವಿನಂತಿಗಳನ್ನು ಮಾರ್ಗನಿರ್ದೇಶಿಸಿ, ಎಂಟ್ರಿ ಸ್ಥಿತಿ ಮತ್ತು ಬೆಂಚ್‌ಮಾರ್ಕ್ ಪ್ರಗತಿಯೊಂದಿಗೆ.",
-    "openAutoRouting": "ಸ್ವಯಂ ಮಾರ್ಗನಿರ್ದೇಶನ ತೆರೆಯಿರಿ"
+    "openAutoRouting": "ಸ್ವಯಂ ಮಾರ್ಗನಿರ್ದೇಶನ ತೆರೆಯಿರಿ",
+    "providersFiltersEmpty": "ಈ ಫಿಲ್ಟರ್‌ಗಳಿಗೆ ಯಾವುದೇ ಪೂರೈಕೆದಾರರು ಹೊಂದಿಕೆಯಾಗುವುದಿಲ್ಲ.",
+    "providerFilters": "ಫಿಲ್ಟರ್‌ಗಳು",
+    "providerFiltersCount": "ಫಿಲ್ಟರ್‌ಗಳು ({{activeCount}})",
+    "providerFiltersTitle": "ಪೂರೈಕೆದಾರರ ಫಿಲ್ಟರ್‌ಗಳು",
+    "providerEnabledOnly": "ಸಕ್ರಿಯವಾದವು ಮಾತ್ರ",
+    "providerNoTraining": "ತರಬೇತಿ ನೀತಿ",
+    "providerZdr": "ಪ್ರಾಂಪ್ಟ್ ಧಾರಣೆ",
+    "providerPolicyReported": "ವರದಿಯಾಗಿದೆ",
+    "providerPolicyNotGuaranteed": "ಖಾತರಿಯಿಲ್ಲ",
+    "providerHeadquarters": "ಪೂರೈಕೆದಾರರ ಸ್ಥಳ",
+    "providerHeadquartersEmpty": "ಯಾವುದೇ ಪೂರೈಕೆದಾರರ ಸ್ಥಳಗಳು ವರದಿಯಾಗಿಲ್ಲ."
   },
   "settingsSearch": {
     "placeholder": "ಆದ್ಯತೆಗಳನ್ನು ಹುಡುಕಿ",

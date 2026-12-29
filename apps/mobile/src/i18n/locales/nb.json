@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Velg Beste nøyaktighet per dollar, Beste nøyaktighet eller Billigst, eller arv hvert medlems modus.",
     "customRoutersTitle": "Egendefinerte rutere",
     "customRoutersDescription": "Rut forespørsler på tvers av en pool med modeller du velger, med status for oppføringer og fremdrift for benchmark.",
-    "openAutoRouting": "Åpne Automatisk ruting"
+    "openAutoRouting": "Åpne Automatisk ruting",
+    "providersFiltersEmpty": "Ingen leverandører samsvarer med disse filtrene.",
+    "providerFilters": "Filtre",
+    "providerFiltersCount": "Filtre ({{activeCount}})",
+    "providerFiltersTitle": "Leverandørfiltre",
+    "providerEnabledOnly": "Kun aktiverte",
+    "providerNoTraining": "Treningspolicy",
+    "providerZdr": "Oppbevaring av ledetekster",
+    "providerPolicyReported": "Rapportert",
+    "providerPolicyNotGuaranteed": "Ikke garantert",
+    "providerHeadquarters": "Leverandørens beliggenhet",
+    "providerHeadquartersEmpty": "Ingen leverandørlokasjoner er rapportert."
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",

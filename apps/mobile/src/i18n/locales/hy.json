@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Ընտրեք «Լավագույն ճշգրտություն մեկ դոլարի համար», «Լավագույն ճշգրտություն» կամ «Ամենաէժան», կամ ժառանգեք յուրաքանչյուր անդամի ռեժիմը։",
     "customRoutersTitle": "Հատուկ երթուղիչներ",
     "customRoutersDescription": "Ուղղորդեք հարցումները ձեր ընտրած մոդելների խմբի միջով՝ մուտքի կարգավիճակով և չափանիշների առաջընթացով։",
-    "openAutoRouting": "Բացել ավտոմատ երթուղավորումը"
+    "openAutoRouting": "Բացել ավտոմատ երթուղավորումը",
+    "providersFiltersEmpty": "Ոչ մի մատակարար չի համապատասխանում այս զտիչներին։",
+    "providerFilters": "Զտիչներ",
+    "providerFiltersCount": "Զտիչներ ({{activeCount}})",
+    "providerFiltersTitle": "Մատակարարների զտիչներ",
+    "providerEnabledOnly": "Միայն միացվածները",
+    "providerNoTraining": "Ուսուցման քաղաքականություն",
+    "providerZdr": "Հուշումների պահպանում",
+    "providerPolicyReported": "Հաղորդված",
+    "providerPolicyNotGuaranteed": "Երաշխավորված չէ",
+    "providerHeadquarters": "Մատակարարի գտնվելու վայրը",
+    "providerHeadquartersEmpty": "Մատակարարների գտնվելու վայրերի մասին տեղեկություն չի հաղորդվել։"
   },
   "settingsSearch": {
     "placeholder": "Նախապատվությունների որոնում",

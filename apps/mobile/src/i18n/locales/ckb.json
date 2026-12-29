@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "باشترین وردی بۆ هەر دۆلارێک، باشترین وردی، یان هەرزانیترین هەڵبژێرە، یان شێوازی هەر ئەندامێک بەمێرە.",
     "customRoutersTitle": "ڕاوتەرە تایبەتەکان",
     "customRoutersDescription": "داواکارییەکان بەسەر کۆمەڵێک مۆدێل کە هەڵدەبژێریت ئاڕاستە بکە، لەگەڵ دۆخی چوونەژوورەوە و پێشکەوتنی پێوەر.",
-    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار"
+    "openAutoRouting": "کردنەوەی ئاڕاستەکردنی خۆکار",
+    "providersFiltersEmpty": "هیچ دابینکەرێک لەگەڵ ئەم فلتەرانە ناگونجێت.",
+    "providerFilters": "فلتەرەکان",
+    "providerFiltersCount": "فلتەرەکان ({{activeCount}})",
+    "providerFiltersTitle": "فلتەرەکانی دابینکەر",
+    "providerEnabledOnly": "تەنها چالاککراوەکان",
+    "providerNoTraining": "سیاسەتی ڕاهێنان",
+    "providerZdr": "هێشتنەوەی پرۆمپت",
+    "providerPolicyReported": "ڕاپۆرتکراو",
+    "providerPolicyNotGuaranteed": "مسۆگەر نییە",
+    "providerHeadquarters": "شوێنی دابینکەر",
+    "providerHeadquartersEmpty": "هیچ شوێنی دابینکەر ڕاپۆرت نەکراوە."
   },
   "settingsSearch": {
     "placeholder": "گەڕان بەدوای ڕێکخستنەکاندا",

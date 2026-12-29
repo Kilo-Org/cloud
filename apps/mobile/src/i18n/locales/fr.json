@@ -5437,7 +5437,18 @@
     "autoRoutingModeDescription": "Choisissez Meilleure précision par dollar, Meilleure précision ou Le moins cher, ou héritez du mode de chaque membre.",
     "customRoutersTitle": "Routeurs personnalisés",
     "customRoutersDescription": "Acheminez les requêtes sur un ensemble de modèles que vous choisissez, avec l'état des entrées et la progression des benchmarks.",
-    "openAutoRouting": "Ouvrir le routage automatique"
+    "openAutoRouting": "Ouvrir le routage automatique",
+    "providersFiltersEmpty": "Aucun fournisseur ne correspond à ces filtres.",
+    "providerFilters": "Filtres",
+    "providerFiltersCount": "Filtres ({{activeCount}})",
+    "providerFiltersTitle": "Filtres des fournisseurs",
+    "providerEnabledOnly": "Activés uniquement",
+    "providerNoTraining": "Politique d'entraînement",
+    "providerZdr": "Conservation des invites",
+    "providerPolicyReported": "Déclarée",
+    "providerPolicyNotGuaranteed": "Non garantie",
+    "providerHeadquarters": "Emplacement du fournisseur",
+    "providerHeadquartersEmpty": "Aucun emplacement de fournisseur déclaré."
   },
   "settingsSearch": {
     "placeholder": "Rechercher une préférence",

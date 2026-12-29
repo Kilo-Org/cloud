@@ -5627,7 +5627,18 @@
     "autoRoutingModeDescription": "Agħżel L-aħjar preċiżjoni għal kull dollaru, L-aħjar preċiżjoni, jew L-irħas, jew iret il-modalità ta' kull membru.",
     "customRoutersTitle": "Routers personalizzati",
     "customRoutersDescription": "Idderieġi t-talbiet fost grupp ta' mudelli li tagħżel, b'status tad-dħul u progress tal-benchmark.",
-    "openAutoRouting": "Iftaħ l-Instradament awtomatiku"
+    "openAutoRouting": "Iftaħ l-Instradament awtomatiku",
+    "providersFiltersEmpty": "Ebda fornitur ma jaqbel ma' dawn il-filtri.",
+    "providerFilters": "Filtri",
+    "providerFiltersCount": "Filtri ({{activeCount}})",
+    "providerFiltersTitle": "Filtri tal-fornituri",
+    "providerEnabledOnly": "Attivi biss",
+    "providerNoTraining": "Politika tat-taħriġ",
+    "providerZdr": "Żamma tal-prompt",
+    "providerPolicyReported": "Rappurtata",
+    "providerPolicyNotGuaranteed": "Mhux garantita",
+    "providerHeadquarters": "Lokazzjoni tal-fornitur",
+    "providerHeadquartersEmpty": "Ebda lokazzjoni tal-fornitur ma ġiet irrappurtata."
   },
   "settingsSearch": {
     "placeholder": "Tfittxija tal-preferenzi",

@@ -15,6 +15,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import {
+  useModelProviderDetails,
   useOrgAvailableModels,
   useOrgGatewaySettings,
   useOrgModelCatalog,
@@ -73,6 +74,7 @@ export function OrganizationProvidersAndModelsScreen() {
   const catalog = useOrgModelCatalog(enterprise);
   const gateway = useOrgGatewaySettings(organizationId, enterprise);
   const providerNameRows = useProviderDisplayNames(enterprise);
+  const providerDetails = useModelProviderDetails(enterprise);
   // The Providers tab titles each row with the gateway's display name, so the
   // rows look their name up by the slug they store.
   const providerNames = useMemo(
@@ -152,6 +154,7 @@ export function OrganizationProvidersAndModelsScreen() {
     void catalog.refetch();
     void gateway.refetch();
     void providerNameRows.refetch();
+    void providerDetails.refetch();
   };
 
   if (models.isError && models.data == null) {
@@ -193,6 +196,11 @@ export function OrganizationProvidersAndModelsScreen() {
         modelDenyList={membership.data.settings.model_deny_list}
         disableNewModels={membership.data.settings.disable_new_models}
         providerNames={providerNames}
+        providerDetails={providerDetails.data}
+        providerDetailsIsPending={providerDetails.isPending}
+        providerDetailsIsError={providerDetails.isError}
+        providerDetailsIsFetching={providerDetails.isFetching}
+        onRetryProviderDetails={() => void providerDetails.refetch()}
         gateway={gateway.data}
         gatewayIsError={gateway.isError}
         gatewayIsFetching={gateway.isFetching}

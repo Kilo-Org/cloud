@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "सर्वोत्तम अचूकता प्रति डॉलर, सर्वोत्तम अचूकता किंवा सर्वात स्वस्त निवडा, किंवा प्रत्येक सदस्याचा मोड इनहेरिट करा.",
     "customRoutersTitle": "सानुकूल राउटर",
     "customRoutersDescription": "तुम्ही निवडलेल्या मॉडेलच्या पूलमध्ये विनंत्या राउट करा, एंट्री स्थिती आणि बेंचमार्क प्रगतीसह.",
-    "openAutoRouting": "ऑटो राउटिंग उघडा"
+    "openAutoRouting": "ऑटो राउटिंग उघडा",
+    "providersFiltersEmpty": "या फिल्टरशी कोणताही प्रदाता जुळत नाही.",
+    "providerFilters": "फिल्टर",
+    "providerFiltersCount": "फिल्टर ({{activeCount}})",
+    "providerFiltersTitle": "प्रदाता फिल्टर",
+    "providerEnabledOnly": "केवळ चालू",
+    "providerNoTraining": "प्रशिक्षण धोरण",
+    "providerZdr": "प्रॉम्प्ट धारण",
+    "providerPolicyReported": "नोंदवलेले",
+    "providerPolicyNotGuaranteed": "हमी दिलेली नाही",
+    "providerHeadquarters": "प्रदात्याचे स्थान",
+    "providerHeadquartersEmpty": "कोणतेही प्रदाता स्थान नोंदवलेले नाही."
   },
   "settingsSearch": {
     "placeholder": "प्राधान्यांचा शोध",

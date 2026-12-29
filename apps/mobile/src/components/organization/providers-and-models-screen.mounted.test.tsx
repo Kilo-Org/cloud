@@ -12,6 +12,7 @@ import { OrganizationProvidersAndModelsScreen } from './providers-and-models-scr
 
 const h = vi.hoisted(() => ({
   refetch: () => Promise.resolve(),
+  providerDetailsRefetch: vi.fn(() => Promise.resolve()),
   boundary: {
     organizationId: 'org-1' as string | null,
     role: 'owner',
@@ -57,6 +58,12 @@ const h = vi.hoisted(() => ({
     isError: false,
     isFetching: false,
   },
+  providerDetails: {
+    data: undefined as unknown,
+    isPending: false,
+    isError: false,
+    isFetching: false,
+  },
   isMoneyRole: true,
 }));
 
@@ -92,6 +99,10 @@ vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
   useOrgAvailableModels: () => ({ ...h.models, refetch: h.refetch }),
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
+  useModelProviderDetails: () => ({
+    ...h.providerDetails,
+    refetch: h.providerDetailsRefetch,
+  }),
   useProviderDisplayNames: () => ({ ...h.providerNames, refetch: h.refetch }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -147,6 +158,11 @@ beforeEach(() => {
   h.providerNames.isPending = false;
   h.providerNames.isError = false;
   h.providerNames.isFetching = false;
+  h.providerDetails.data = undefined;
+  h.providerDetails.isPending = false;
+  h.providerDetails.isError = false;
+  h.providerDetails.isFetching = false;
+  h.providerDetailsRefetch.mockClear();
   setCatalog({});
 });
 
@@ -206,6 +222,27 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
     expect(root.findAllByType('ModelAccessForm' as never)).toHaveLength(0);
     expect(root.findAllByType('Skeleton' as never).length).toBeGreaterThan(0);
   });
+
+  it('renders the form while provider details are pending', () => {
+    h.providerDetails.isPending = true;
+    const root = mount();
+
+    const form = root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toBeUndefined();
+    expect(form.props.providerDetailsIsPending).toBe(true);
+  });
+
+  it('includes provider details in the screen retry', () => {
+    h.models.data = undefined;
+    h.models.isError = true;
+    const root = mount();
+
+    const error = root.findByType('QueryError' as never);
+    act(() => {
+      (error.props.onRetry as () => void)();
+    });
+    expect(h.providerDetailsRefetch).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('OrganizationProvidersAndModelsScreen plan parity', () => {
@@ -246,5 +283,17 @@ describe('OrganizationProvidersAndModelsScreen plan parity', () => {
       'organization.settingsOnWeb.providersAndModels'
     );
     expect(root.findByType('ModelAccessForm' as never)).toBeDefined();
+  });
+
+  it('passes the provider details query state to the form', () => {
+    h.providerDetails.data = { providers: [] };
+    h.providerDetails.isFetching = true;
+    const root = mount();
+
+    const form = root.findByType('ModelAccessForm' as never);
+    expect(form.props.providerDetails).toEqual({ providers: [] });
+    expect(form.props.providerDetailsIsPending).toBe(false);
+    expect(form.props.providerDetailsIsError).toBe(false);
+    expect(form.props.providerDetailsIsFetching).toBe(true);
   });
 });

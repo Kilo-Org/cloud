@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Wybierz opcję Najlepsza dokładność na dolara, Najlepsza dokładność lub Najtaniej, albo dziedzicz tryb każdego członka.",
     "customRoutersTitle": "Niestandardowe routery",
     "customRoutersDescription": "Kieruj żądania przez wybraną pulę modeli, ze statusem wpisów i postępem benchmarku.",
-    "openAutoRouting": "Otwórz automatyczne kierowanie"
+    "openAutoRouting": "Otwórz automatyczne kierowanie",
+    "providersFiltersEmpty": "Żaden dostawca nie pasuje do tych filtrów.",
+    "providerFilters": "Filtry",
+    "providerFiltersCount": "Filtry ({{activeCount}})",
+    "providerFiltersTitle": "Filtry dostawców",
+    "providerEnabledOnly": "Tylko włączeni",
+    "providerNoTraining": "Polityka trenowania",
+    "providerZdr": "Przechowywanie promptów",
+    "providerPolicyReported": "Zgłoszono",
+    "providerPolicyNotGuaranteed": "Brak gwarancji",
+    "providerHeadquarters": "Lokalizacja dostawcy",
+    "providerHeadquartersEmpty": "Nie zgłoszono żadnych lokalizacji dostawców."
   },
   "settingsSearch": {
     "placeholder": "Szukaj w preferencjach",

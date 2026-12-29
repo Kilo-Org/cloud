@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "ඩොලරයකට හොඳම නිරවද්‍යතාව, හොඳම නිරවද්‍යතාව, හෝ අඩුම මිල තෝරන්න, නැතහොත් එක් එක් සාමාජිකයාගේ මාදිලිය උරුම කරගන්න.",
     "customRoutersTitle": "අභිරුචි රවුටර",
     "customRoutersDescription": "ඔබ තෝරන ආකෘති සමූහයක් හරහා ඉල්ලීම් මාර්ගගත කරන්න, පිවිසුම් තත්ත්වය සහ බෙන්ච්මාර්ක් ප්‍රගතිය සමඟ.",
-    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න"
+    "openAutoRouting": "ස්වයංක්‍රීය මාර්ගගත කිරීම විවෘත කරන්න",
+    "providersFiltersEmpty": "මෙම පෙරහන්වලට ගැළපෙන සපයන්නන් නැත.",
+    "providerFilters": "පෙරහන්",
+    "providerFiltersCount": "පෙරහන් ({{activeCount}})",
+    "providerFiltersTitle": "සපයන්නන් පෙරහන්",
+    "providerEnabledOnly": "සක්‍රීය පමණි",
+    "providerNoTraining": "පුහුණු කිරීමේ ප්‍රතිපත්තිය",
+    "providerZdr": "ප්‍රොම්ප්ට් රඳවා තබා ගැනීම",
+    "providerPolicyReported": "වාර්තා කර ඇත",
+    "providerPolicyNotGuaranteed": "සහතික කර නැත",
+    "providerHeadquarters": "සපයන්නාගේ ස්ථානය",
+    "providerHeadquartersEmpty": "සපයන්නන්ගේ ස්ථාන වාර්තා කර නැත."
   },
   "settingsSearch": {
     "placeholder": "මනාප සොයන්න",

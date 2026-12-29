@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "ഡോളറിന് ഏറ്റവും മികച്ച കൃത്യത, ഏറ്റവും മികച്ച കൃത്യത, അല്ലെങ്കിൽ ഏറ്റവും വിലക്കുറവുള്ളത് എന്നിവയിൽ ഒന്ന് തിരഞ്ഞെടുക്കുക, അല്ലെങ്കിൽ ഓരോ അംഗത്തിന്റെയും മോഡ് അനുവർത്തിക്കുക.",
     "customRoutersTitle": "കസ്റ്റം റൂട്ടറുകൾ",
     "customRoutersDescription": "നിങ്ങൾ തിരഞ്ഞെടുക്കുന്ന മോഡലുകളുടെ ഒരു പൂളിലൂടെ അഭ്യർത്ഥനകൾ റൂട്ട് ചെയ്യുക, എൻട്രി നിലയും ബെഞ്ച്മാർക്ക് പുരോഗതിയും സഹിതം.",
-    "openAutoRouting": "ഓട്ടോ റൂട്ടിംഗ് തുറക്കുക"
+    "openAutoRouting": "ഓട്ടോ റൂട്ടിംഗ് തുറക്കുക",
+    "providersFiltersEmpty": "ഈ ഫിൽട്ടറുകളുമായി പൊരുത്തപ്പെടുന്ന പ്രൊവൈഡർമാരില്ല.",
+    "providerFilters": "ഫിൽട്ടറുകൾ",
+    "providerFiltersCount": "ഫിൽട്ടറുകൾ ({{activeCount}})",
+    "providerFiltersTitle": "പ്രൊവൈഡർ ഫിൽട്ടറുകൾ",
+    "providerEnabledOnly": "ഓണാക്കിയവ മാത്രം",
+    "providerNoTraining": "പരിശീലന നയം",
+    "providerZdr": "പ്രോംപ്റ്റ് സൂക്ഷിക്കൽ",
+    "providerPolicyReported": "റിപ്പോർട്ട് ചെയ്തത്",
+    "providerPolicyNotGuaranteed": "ഉറപ്പുനൽകിയിട്ടില്ല",
+    "providerHeadquarters": "പ്രൊവൈഡർ സ്ഥാനം",
+    "providerHeadquartersEmpty": "പ്രൊവൈഡർ സ്ഥാനങ്ങളൊന്നും റിപ്പോർട്ട് ചെയ്തിട്ടില്ല."
   },
   "settingsSearch": {
     "placeholder": "മുൻഗണനകൾ തിരയൽ",

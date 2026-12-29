@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Vali parim täpsus dollari kohta, parim täpsus või soodsaim, või päranda iga liikme režiim.",
     "customRoutersTitle": "Kohandatud marsruutijad",
     "customRoutersDescription": "Suuna päringud sinu valitud mudelite kogumile, koos kirje oleku ja võrdlustesti edenemisega.",
-    "openAutoRouting": "Ava automaatne marsruutimine"
+    "openAutoRouting": "Ava automaatne marsruutimine",
+    "providersFiltersEmpty": "Nendele filtritele ei vasta ükski teenusepakkuja.",
+    "providerFilters": "Filtrid",
+    "providerFiltersCount": "Filtrid ({{activeCount}})",
+    "providerFiltersTitle": "Teenusepakkuja filtrid",
+    "providerEnabledOnly": "Ainult lubatud",
+    "providerNoTraining": "Treeningpoliitika",
+    "providerZdr": "Päringute säilitamine",
+    "providerPolicyReported": "Teatatud",
+    "providerPolicyNotGuaranteed": "Pole tagatud",
+    "providerHeadquarters": "Teenusepakkuja asukoht",
+    "providerHeadquartersEmpty": "Teenusepakkujate asukohti pole teatatud."
   },
   "settingsSearch": {
     "placeholder": "Eelistuste otsing",

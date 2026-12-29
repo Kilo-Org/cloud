@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Escolha Melhor precisão por dólar, Melhor precisão ou Mais econômico, ou herde o modo de cada membro.",
     "customRoutersTitle": "Roteadores personalizados",
     "customRoutersDescription": "Encaminhe solicitações por um conjunto de modelos que você escolhe, com status de entrada e progresso do benchmark.",
-    "openAutoRouting": "Abrir roteamento automático"
+    "openAutoRouting": "Abrir roteamento automático",
+    "providersFiltersEmpty": "Nenhum provedor corresponde a estes filtros.",
+    "providerFilters": "Filtros",
+    "providerFiltersCount": "Filtros ({{activeCount}})",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerEnabledOnly": "Somente ativados",
+    "providerNoTraining": "Política de treinamento",
+    "providerZdr": "Retenção de prompts",
+    "providerPolicyReported": "Informado",
+    "providerPolicyNotGuaranteed": "Não garantido",
+    "providerHeadquarters": "Localização do provedor",
+    "providerHeadquartersEmpty": "Nenhuma localização de provedor informada."
   },
   "settingsSearch": {
     "placeholder": "Pesquisar preferências",

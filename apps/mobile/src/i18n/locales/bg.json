@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Изберете Най-добра точност за долар, Най-добра точност или Най-евтино, или наследете режима на всеки член.",
     "customRoutersTitle": "Персонализирани маршрутизатори",
     "customRoutersDescription": "Пренасочвайте заявки през избран от вас набор от модели, със статус на записите и напредък по бенчмарка.",
-    "openAutoRouting": "Отворете автоматичното маршрутизиране"
+    "openAutoRouting": "Отворете автоматичното маршрутизиране",
+    "providersFiltersEmpty": "Няма доставчици, отговарящи на тези филтри.",
+    "providerFilters": "Филтри",
+    "providerFiltersCount": "Филтри ({{activeCount}})",
+    "providerFiltersTitle": "Филтри за доставчици",
+    "providerEnabledOnly": "Само включените",
+    "providerNoTraining": "Политика за обучение",
+    "providerZdr": "Съхранение на подсказки",
+    "providerPolicyReported": "Докладвано",
+    "providerPolicyNotGuaranteed": "Не е гарантирано",
+    "providerHeadquarters": "Местоположение на доставчика",
+    "providerHeadquartersEmpty": "Няма докладвани местоположения на доставчици."
   },
   "settingsSearch": {
     "placeholder": "Търсене в предпочитанията",

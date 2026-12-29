@@ -5254,7 +5254,18 @@
     "autoRoutingModeDescription": "ជ្រើសរើសរវាង ភាពត្រឹមត្រូវល្អបំផុតក្នុងមួយដុល្លារ ភាពត្រឹមត្រូវល្អបំផុត ឬតម្លៃថោកបំផុត ឬបន្តរបៀបរបស់សមាជិកម្នាក់ៗ។",
     "customRoutersTitle": "រ៉ោតទ័រផ្ទាល់ខ្លួន",
     "customRoutersDescription": "បញ្ជូនសំណើតាមរយៈក្រុមម៉ូដែលដែលអ្នកជ្រើសរើស ជាមួយស្ថានភាពធាតុ និងវឌ្ឍនភាពបេនឆ៍ម៉ាក។",
-    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ"
+    "openAutoRouting": "បើកការបង្វែរស្វ័យប្រវត្តិ",
+    "providersFiltersEmpty": "គ្មានអ្នកផ្តល់សេវាត្រូវនឹងតម្រងទាំងនេះទេ។",
+    "providerFilters": "តម្រង",
+    "providerFiltersCount": "តម្រង ({{activeCount}})",
+    "providerFiltersTitle": "តម្រងអ្នកផ្តល់សេវា",
+    "providerEnabledOnly": "បានបើកតែប៉ុណ្ណោះ",
+    "providerNoTraining": "គោលនយោបាយបណ្តុះបណ្តាល",
+    "providerZdr": "ការរក្សាទុកប្រូម៉ីត",
+    "providerPolicyReported": "បានរាយការណ៍",
+    "providerPolicyNotGuaranteed": "មិនធានា",
+    "providerHeadquarters": "ទីតាំងអ្នកផ្តល់សេវា",
+    "providerHeadquartersEmpty": "គ្មានទីតាំងអ្នកផ្តល់សេវាត្រូវបានរាយការណ៍ទេ។"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",

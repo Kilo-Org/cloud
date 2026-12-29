@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Изберете Најдобра точност по долар, Најдобра точност или Најевтино, или наследете го режимот на секој член.",
     "customRoutersTitle": "Прилагодени рутери",
     "customRoutersDescription": "Насочувајте барања низ група модели што ја избирате, со статус на ставките и напредок на бенчмаркот.",
-    "openAutoRouting": "Отвори автоматско насочување"
+    "openAutoRouting": "Отвори автоматско насочување",
+    "providersFiltersEmpty": "Нема добавувачи што одговараат на овие филтри.",
+    "providerFilters": "Филтри",
+    "providerFiltersCount": "Филтри ({{activeCount}})",
+    "providerFiltersTitle": "Филтри за добавувачи",
+    "providerEnabledOnly": "Само вклучени",
+    "providerNoTraining": "Политика за обука",
+    "providerZdr": "Задржување на промптови",
+    "providerPolicyReported": "Пријавено",
+    "providerPolicyNotGuaranteed": "Не е загарантирано",
+    "providerHeadquarters": "Локација на добавувачот",
+    "providerHeadquartersEmpty": "Нема пријавени локации на добавувачи."
   },
   "settingsSearch": {
     "placeholder": "Пребарување поставки",

@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Vælg Bedste nøjagtighed pr. dollar, Bedste nøjagtighed eller Billigste, eller nedarv hvert medlems tilstand.",
     "customRoutersTitle": "Brugerdefinerede routere",
     "customRoutersDescription": "Diriger anmodninger på tværs af en pulje af modeller, du vælger, med status for indgange og benchmark-fremskridt.",
-    "openAutoRouting": "Åbn Auto-routing"
+    "openAutoRouting": "Åbn Auto-routing",
+    "providersFiltersEmpty": "Ingen udbydere matcher disse filtre.",
+    "providerFilters": "Filtre",
+    "providerFiltersCount": "Filtre ({{activeCount}})",
+    "providerFiltersTitle": "Udbyderfiltre",
+    "providerEnabledOnly": "Kun aktiverede",
+    "providerNoTraining": "Træningspolitik",
+    "providerZdr": "Opbevaring af prompts",
+    "providerPolicyReported": "Rapporteret",
+    "providerPolicyNotGuaranteed": "Ikke garanteret",
+    "providerHeadquarters": "Udbyderplacering",
+    "providerHeadquartersEmpty": "Ingen udbyderplaceringer rapporteret."
   },
   "settingsSearch": {
     "placeholder": "Søg efter indstillinger",

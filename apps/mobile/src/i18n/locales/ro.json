@@ -5437,7 +5437,18 @@
     "autoRoutingModeDescription": "Alegeți Cea mai bună precizie pe dolar, Cea mai bună precizie sau Cea mai ieftină, ori moșteniți modul fiecărui membru.",
     "customRoutersTitle": "Rutere personalizate",
     "customRoutersDescription": "Direcționați cererile printr-un grup de modele pe care le alegeți, cu starea intrării și progresul benchmark-ului.",
-    "openAutoRouting": "Deschide rutarea automată"
+    "openAutoRouting": "Deschide rutarea automată",
+    "providersFiltersEmpty": "Niciun furnizor nu corespunde acestor filtre.",
+    "providerFilters": "Filtre",
+    "providerFiltersCount": "Filtre ({{activeCount}})",
+    "providerFiltersTitle": "Filtrele furnizorilor",
+    "providerEnabledOnly": "Doar activate",
+    "providerNoTraining": "Politica de antrenare",
+    "providerZdr": "Retenția prompturilor",
+    "providerPolicyReported": "Raportat",
+    "providerPolicyNotGuaranteed": "Negarantat",
+    "providerHeadquarters": "Locația furnizorului",
+    "providerHeadquartersEmpty": "Nu au fost raportate locații ale furnizorilor."
   },
   "settingsSearch": {
     "placeholder": "Căutare preferințe",

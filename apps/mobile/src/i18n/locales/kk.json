@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "«Бір долларға ең жақсы дәлдік», «Ең жақсы дәлдік» немесе «Ең арзан» режимін таңдаңыз, не болмаса әр мүшенің режимін мұралаңыз.",
     "customRoutersTitle": "Жеке бағыттауыштар",
     "customRoutersDescription": "Сұрауларды өзіңіз таңдаған модельдер пулы арқылы бағыттаңыз; жазба мәртебесі мен бенчмарк барысы көрсетіледі.",
-    "openAutoRouting": "Автоматты бағыттауды ашу"
+    "openAutoRouting": "Автоматты бағыттауды ашу",
+    "providersFiltersEmpty": "Бұл сүзгілерге сәйкес провайдерлер жоқ.",
+    "providerFilters": "Сүзгілер",
+    "providerFiltersCount": "Сүзгілер ({{activeCount}})",
+    "providerFiltersTitle": "Провайдер сүзгілері",
+    "providerEnabledOnly": "Тек қосулылар",
+    "providerNoTraining": "Оқыту саясаты",
+    "providerZdr": "Промпт сақталуы",
+    "providerPolicyReported": "Мәлімделген",
+    "providerPolicyNotGuaranteed": "Кепілдендірілмеген",
+    "providerHeadquarters": "Провайдердің орналасқан жері",
+    "providerHeadquartersEmpty": "Провайдерлердің орналасқан жері туралы мәлімет берілмеген."
   },
   "settingsSearch": {
     "placeholder": "Параметрлерді іздеу",

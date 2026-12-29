@@ -5722,7 +5722,18 @@
     "autoRoutingModeDescription": "اختر Best accuracy per dollar أو Best accuracy أو Cheapest، أو ورّث وضع كل عضو.",
     "customRoutersTitle": "الموجّهات المخصصة",
     "customRoutersDescription": "وجّه الطلبات عبر مجموعة من النماذج تختارها، مع حالة الإدخال وتقدّم القياس المرجعي.",
-    "openAutoRouting": "فتح التوجيه التلقائي"
+    "openAutoRouting": "فتح التوجيه التلقائي",
+    "providersFiltersEmpty": "لا يوجد مزوّدون يطابقون عوامل التصفية هذه.",
+    "providerFilters": "عوامل التصفية",
+    "providerFiltersCount": "عوامل التصفية ({{activeCount}})",
+    "providerFiltersTitle": "عوامل تصفية المزوّدين",
+    "providerEnabledOnly": "المفعّلون فقط",
+    "providerNoTraining": "سياسة التدريب",
+    "providerZdr": "الاحتفاظ بالمطالبات",
+    "providerPolicyReported": "مُبلَّغ عنه",
+    "providerPolicyNotGuaranteed": "غير مضمون",
+    "providerHeadquarters": "موقع المزوّد",
+    "providerHeadquartersEmpty": "لا توجد مواقع مزوّدين مُبلَّغ عنها."
   },
   "settingsSearch": {
     "placeholder": "البحث في الإعدادات",

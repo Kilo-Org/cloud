@@ -97,6 +97,19 @@ export function useProviderDisplayNames(enabled: boolean) {
   );
 }
 
+/**
+ * The gateway catalog snapshot with each provider's data-policy and location
+ * facts, used by the organization Providers tab filters. An absent snapshot
+ * resolves to no providers rather than failing, so callers treat an omitted
+ * provider as unknown policy data.
+ */
+export function useModelProviderDetails(enabled: boolean) {
+  const trpc = useTRPC();
+  return useQuery(
+    trpc.models.byProvider.queryOptions(undefined, { enabled, ...SETTLE_WHILE_OFFLINE })
+  );
+}
+
 /** The gateway's own two settings; `available` says whether the organization may change them. */
 export function useOrgGatewaySettings(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();

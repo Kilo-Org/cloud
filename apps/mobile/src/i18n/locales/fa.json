@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "بهترین دقت به ازای هر دلار، بهترین دقت یا ارزان‌ترین را انتخاب کنید، یا حالت هر عضو را به ارث ببرید.",
     "customRoutersTitle": "مسیریاب‌های سفارشی",
     "customRoutersDescription": "درخواست‌ها را در میان مجموعه‌ای از مدل‌های انتخابی شما مسیریابی کنید، همراه با وضعیت ورودی و پیشرفت بنچمارک.",
-    "openAutoRouting": "باز کردن مسیریابی خودکار"
+    "openAutoRouting": "باز کردن مسیریابی خودکار",
+    "providersFiltersEmpty": "هیچ ارائه‌دهنده‌ای با این فیلترها مطابقت ندارد.",
+    "providerFilters": "فیلترها",
+    "providerFiltersCount": "فیلترها ({{activeCount}})",
+    "providerFiltersTitle": "فیلترهای ارائه‌دهنده",
+    "providerEnabledOnly": "فقط فعال‌ها",
+    "providerNoTraining": "سیاست آموزش",
+    "providerZdr": "نگهداری پرامپت",
+    "providerPolicyReported": "گزارش‌شده",
+    "providerPolicyNotGuaranteed": "تضمین‌نشده",
+    "providerHeadquarters": "موقعیت ارائه‌دهنده",
+    "providerHeadquartersEmpty": "هیچ موقعیت ارائه‌دهنده‌ای گزارش نشده است."
   },
   "settingsSearch": {
     "placeholder": "جست‌وجوی تنظیمات دلخواه",

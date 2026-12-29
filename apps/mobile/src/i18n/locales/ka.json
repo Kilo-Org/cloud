@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "აირჩიეთ საუკეთესო სიზუსტე ფასზე, საუკეთესო სიზუსტე ან ყველაზე იაფი, ან მემკვიდრეობით მიიღეთ თითოეული წევრის რეჟიმი.",
     "customRoutersTitle": "მორგებული მარშრუტიზატორები",
     "customRoutersDescription": "მარშრუტიზაცია გაატარეთ თქვენს მიერ არჩეულ მოდელთა პულზე, ჩანაწერის სტატუსით და ბენჩმარკის პროგრესით.",
-    "openAutoRouting": "ავტომატური მარშრუტიზაციის გახსნა"
+    "openAutoRouting": "ავტომატური მარშრუტიზაციის გახსნა",
+    "providersFiltersEmpty": "ამ ფილტრებს არცერთი პროვაიდერი არ ემთხვევა.",
+    "providerFilters": "ფილტრები",
+    "providerFiltersCount": "ფილტრები ({{activeCount}})",
+    "providerFiltersTitle": "პროვაიდერების ფილტრები",
+    "providerEnabledOnly": "მხოლოდ ჩართული",
+    "providerNoTraining": "ტრენინგის პოლიტიკა",
+    "providerZdr": "პრომპტის შენახვა",
+    "providerPolicyReported": "მოხსენებული",
+    "providerPolicyNotGuaranteed": "გარანტირებული არ არის",
+    "providerHeadquarters": "პროვაიდერის მდებარეობა",
+    "providerHeadquartersEmpty": "პროვაიდერის მდებარეობები არ არის მოხსენებული."
   },
   "settingsSearch": {
     "placeholder": "პარამეტრების ძებნა",

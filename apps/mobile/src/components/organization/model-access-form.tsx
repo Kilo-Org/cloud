@@ -40,6 +40,7 @@ import {
   providerDataNotice,
   rebaseForm,
 } from '@/lib/organization/model-access-form-state';
+import { type ModelProviderDetails } from '@/lib/organization/provider-filters';
 import { orgModelAccessFormDraftKey } from '@/lib/persist/drafts';
 import { useFormDraft } from '@/lib/persist/use-form-draft';
 
@@ -74,6 +75,11 @@ export function ModelAccessForm({
   modelDenyList,
   disableNewModels,
   providerNames,
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = () => undefined,
   gateway,
   gatewayIsError,
   gatewayIsFetching,
@@ -103,6 +109,12 @@ export function ModelAccessForm({
   modelDenyList: readonly string[] | undefined;
   disableNewModels?: boolean;
   providerNames: Readonly<Record<string, string>>;
+  /** The gateway snapshot with provider policy and location facts, once it arrives. */
+  providerDetails?: ModelProviderDetails;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
   gateway: OrgGatewaySettings | undefined;
   gatewayIsError: boolean;
   gatewayIsFetching: boolean;
@@ -499,6 +511,11 @@ export function ModelAccessForm({
             draft={draft}
             onChange={onDraftChange}
             disabled={!canEdit || saving || providerRowsIncomplete}
+            providerDetails={providerDetails}
+            providerDetailsIsPending={providerDetailsIsPending}
+            providerDetailsIsError={providerDetailsIsError}
+            providerDetailsIsFetching={providerDetailsIsFetching}
+            onRetryProviderDetails={onRetryProviderDetails}
           />
         </View>
       ) : null}

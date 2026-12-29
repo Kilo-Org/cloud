@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "ਪ੍ਰਤੀ ਡਾਲਰ ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਸਭ ਤੋਂ ਵਧੀਆ ਸ਼ੁੱਧਤਾ, ਜਾਂ ਸਭ ਤੋਂ ਸਸਤਾ ਚੁਣੋ, ਜਾਂ ਹਰ ਮੈਂਬਰ ਦਾ ਮੋਡ ਅਪਣਾਓ।",
     "customRoutersTitle": "ਕਸਟਮ ਰਾਊਟਰ",
     "customRoutersDescription": "ਤੁਹਾਡੇ ਚੁਣੇ ਮਾਡਲਾਂ ਦੇ ਪੂਲ ਵਿੱਚ ਬੇਨਤੀਆਂ ਰੂਟ ਕਰੋ, ਜਿਸ ਵਿੱਚ ਐਂਟਰੀ ਸਥਿਤੀ ਅਤੇ ਬੈਂਚਮਾਰਕ ਪ੍ਰਗਤੀ ਸ਼ਾਮਲ ਹੈ।",
-    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ"
+    "openAutoRouting": "ਆਟੋ ਰੂਟਿੰਗ ਖੋਲ੍ਹੋ",
+    "providersFiltersEmpty": "ਕੋਈ ਪ੍ਰਦਾਤਾ ਇਨ੍ਹਾਂ ਫਿਲਟਰਾਂ ਨਾਲ ਮੇਲ ਨਹੀਂ ਖਾਂਦਾ।",
+    "providerFilters": "ਫਿਲਟਰ",
+    "providerFiltersCount": "ਫਿਲਟਰ ({{activeCount}})",
+    "providerFiltersTitle": "ਪ੍ਰਦਾਤਾ ਫਿਲਟਰ",
+    "providerEnabledOnly": "ਸਿਰਫ਼ ਚਾਲੂ",
+    "providerNoTraining": "ਟ੍ਰੇਨਿੰਗ ਨੀਤੀ",
+    "providerZdr": "ਪ੍ਰੋਂਪਟ ਰਿਟੈਂਸ਼ਨ",
+    "providerPolicyReported": "ਰਿਪੋਰਟ ਕੀਤਾ",
+    "providerPolicyNotGuaranteed": "ਗਾਰੰਟੀ ਨਹੀਂ",
+    "providerHeadquarters": "ਪ੍ਰਦਾਤਾ ਸਥਾਨ",
+    "providerHeadquartersEmpty": "ਕੋਈ ਪ੍ਰਦਾਤਾ ਸਥਾਨ ਰਿਪੋਰਟ ਨਹੀਂ ਕੀਤਾ ਗਿਆ।"
   },
   "settingsSearch": {
     "placeholder": "ਤਰਜੀਹਾਂ ਦੀ ਖੋਜ",

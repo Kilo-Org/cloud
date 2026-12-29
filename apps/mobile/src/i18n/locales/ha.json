@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Zaɓi Mafi kyawun daidaito kowane dala, Mafi kyawun daidaito, ko Mafi arha, ko kuma karɓi yanayin kowane memba.",
     "customRoutersTitle": "Masu tura na musamman",
     "customRoutersDescription": "Tura buƙatu a cikin tarin samfuran da ka zaɓa, tare da matsayin shigarwa da ci gaban ma'auni.",
-    "openAutoRouting": "Buɗe Tura ta atomatik"
+    "openAutoRouting": "Buɗe Tura ta atomatik",
+    "providersFiltersEmpty": "Babu masu bayarwa da suka dace da waɗannan matattara.",
+    "providerFilters": "Matattara",
+    "providerFiltersCount": "Matattara ({{activeCount}})",
+    "providerFiltersTitle": "Matattara na masu bayarwa",
+    "providerEnabledOnly": "A kunne kawai",
+    "providerNoTraining": "Manufar horarwa",
+    "providerZdr": "Riƙe umarni",
+    "providerPolicyReported": "An ruwaito",
+    "providerPolicyNotGuaranteed": "Ba a ba da tabbaci ba",
+    "providerHeadquarters": "Wurin mai bayarwa",
+    "providerHeadquartersEmpty": "Ba a ruwaito wuraren masu bayarwa ba."
   },
   "settingsSearch": {
     "placeholder": "Nemo zaɓuɓɓuka",

@@ -466,6 +466,7 @@ const DEV_ROUTES: readonly (readonly [RegExp, string, 'self'?])[] = [
   [/^dev\/byok-catalog-mode-fixture\//, '(auth)/byok-catalog-mode-fixture'],
   [/^dev\/new-session-eligibility-fixture\//, '(auth)/new-session-eligibility-fixture'],
   [/^dev\/login-methods-fixture\//, '(auth)/login-methods-fixture'],
+  [/^dev\/org-provider-filters-fixture\//, '(auth)/org-provider-filters-fixture'],
 ];
 
 export function linkSegments(link: string): string[] {

@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Safidio ny Fahitsiana tsara indrindra isaky ny dolara, Fahitsiana tsara indrindra, na Mora indrindra, na mandova ny fomba an'ny mpikambana tsirairay.",
     "customRoutersTitle": "Lalana namboarina",
     "customRoutersDescription": "Ampandehano ny fangatahana amin'ny vondron'ny modely nofidinao, miaraka amin'ny satahidin'ny fidirana sy ny fandrosoan'ny benchmark.",
-    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy"
+    "openAutoRouting": "Sokafy ny fandefasana mandeha ho azy",
+    "providersFiltersEmpty": "Tsy misy mpamatsy mifanaraka amin'ireo sivana ireo.",
+    "providerFilters": "Sivana",
+    "providerFiltersCount": "Sivana ({{activeCount}})",
+    "providerFiltersTitle": "Sivana ho an'ny mpamatsy",
+    "providerEnabledOnly": "Voavela fotsiny",
+    "providerNoTraining": "Politikan'ny fanofanana",
+    "providerZdr": "Fitehirizana ny fanontaniana",
+    "providerPolicyReported": "Notaterina",
+    "providerPolicyNotGuaranteed": "Tsy voaantoka",
+    "providerHeadquarters": "Toeran'ny mpamatsy",
+    "providerHeadquartersEmpty": "Tsy misy toeran'ny mpamatsy notaterina."
   },
   "settingsSearch": {
     "placeholder": "Karohy ny safidy",

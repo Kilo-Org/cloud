@@ -5532,7 +5532,18 @@
     "autoRoutingModeDescription": "Выберыце «Найлепшая дакладнасць за долар», «Найлепшая дакладнасць» або «Найтаннейшы» ці пераймайце рэжым кожнага ўдзельніка.",
     "customRoutersTitle": "Уласныя маршрутызатары",
     "customRoutersDescription": "Накіроўвайце запыты праз пул абраных вамі мадэляў са статусам запісаў і прагрэсам бенчмаркаў.",
-    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю"
+    "openAutoRouting": "Адкрыць аўтаматычную маршрутызацыю",
+    "providersFiltersEmpty": "Няма пастаўшчыкоў, якія адпавядаюць гэтым фільтрам.",
+    "providerFilters": "Фільтры",
+    "providerFiltersCount": "Фільтры ({{activeCount}})",
+    "providerFiltersTitle": "Фільтры пастаўшчыкоў",
+    "providerEnabledOnly": "Толькі ўключаныя",
+    "providerNoTraining": "Палітыка навучання",
+    "providerZdr": "Захоўванне запытаў",
+    "providerPolicyReported": "Паведамляецца",
+    "providerPolicyNotGuaranteed": "Не гарантуецца",
+    "providerHeadquarters": "Месцазнаходжанне пастаўшчыка",
+    "providerHeadquartersEmpty": "Месцазнаходжанні пастаўшчыкоў не паведамлены."
   },
   "settingsSearch": {
     "placeholder": "Пошук налад",

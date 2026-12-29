@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Επιλέξτε Καλύτερη ακρίβεια ανά δολάριο, Καλύτερη ακρίβεια ή Φθηνότερο, ή κληρονομήστε τη λειτουργία κάθε μέλους.",
     "customRoutersTitle": "Προσαρμοσμένοι δρομολογητές",
     "customRoutersDescription": "Δρομολογήστε αιτήματα σε ένα σύνολο μοντέλων που επιλέγετε, με κατάσταση καταχώρισης και πρόοδο συγκριτικής αξιολόγησης.",
-    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης"
+    "openAutoRouting": "Άνοιγμα Αυτόματης δρομολόγησης",
+    "providersFiltersEmpty": "Κανένας πάροχος δεν ταιριάζει με αυτά τα φίλτρα.",
+    "providerFilters": "Φίλτρα",
+    "providerFiltersCount": "Φίλτρα ({{activeCount}})",
+    "providerFiltersTitle": "Φίλτρα παρόχων",
+    "providerEnabledOnly": "Μόνο ενεργοποιημένοι",
+    "providerNoTraining": "Πολιτική εκπαίδευσης",
+    "providerZdr": "Διατήρηση προτροπών",
+    "providerPolicyReported": "Δηλωμένη",
+    "providerPolicyNotGuaranteed": "Δεν είναι εγγυημένη",
+    "providerHeadquarters": "Τοποθεσία παρόχου",
+    "providerHeadquartersEmpty": "Δεν αναφέρθηκαν τοποθεσίες παρόχων."
   },
   "settingsSearch": {
     "placeholder": "Αναζήτηση προτιμήσεων",

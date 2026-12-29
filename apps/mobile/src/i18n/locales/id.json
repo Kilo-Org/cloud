@@ -5257,7 +5257,18 @@
     "autoRoutingModeDescription": "Pilih Akurasi terbaik per dolar, Akurasi terbaik, atau Termurah, atau warisi mode setiap anggota.",
     "customRoutersTitle": "Perute kustom",
     "customRoutersDescription": "Rutekan permintaan melalui kumpulan model yang Anda pilih, dengan status entri dan kemajuan benchmark.",
-    "openAutoRouting": "Buka Perutean otomatis"
+    "openAutoRouting": "Buka Perutean otomatis",
+    "providersFiltersEmpty": "Tidak ada penyedia yang cocok dengan filter ini.",
+    "providerFilters": "Filter",
+    "providerFiltersCount": "Filter ({{activeCount}})",
+    "providerFiltersTitle": "Filter penyedia",
+    "providerEnabledOnly": "Hanya yang aktif",
+    "providerNoTraining": "Kebijakan pelatihan",
+    "providerZdr": "Retensi prompt",
+    "providerPolicyReported": "Dilaporkan",
+    "providerPolicyNotGuaranteed": "Tidak dijamin",
+    "providerHeadquarters": "Lokasi penyedia",
+    "providerHeadquartersEmpty": "Tidak ada lokasi penyedia yang dilaporkan."
   },
   "settingsSearch": {
     "placeholder": "Cari preferensi",

@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Veldu Besta nákvæmni á dollar, Besta nákvæmni eða Ódýrasta, eða erfa ham hvers meðlims.",
     "customRoutersTitle": "Sérsniðnir beinar",
     "customRoutersDescription": "Beindu beiðnum yfir safn líkana sem þú velur, með stöðu atriða og framvindu viðmiðunarprófana.",
-    "openAutoRouting": "Opna sjálfvirka leiðslu"
+    "openAutoRouting": "Opna sjálfvirka leiðslu",
+    "providersFiltersEmpty": "Engir veitendur passa við þessar síur.",
+    "providerFilters": "Síur",
+    "providerFiltersCount": "Síur ({{activeCount}})",
+    "providerFiltersTitle": "Síur veitenda",
+    "providerEnabledOnly": "Aðeins virkir",
+    "providerNoTraining": "Þjálfunarstefna",
+    "providerZdr": "Varðveisla beiðna",
+    "providerPolicyReported": "Tilkynnt",
+    "providerPolicyNotGuaranteed": "Ekki tryggt",
+    "providerHeadquarters": "Staðsetning veitanda",
+    "providerHeadquartersEmpty": "Engar staðsetningar veitenda tilkynntar."
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",

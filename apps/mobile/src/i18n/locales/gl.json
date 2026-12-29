@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "providersFiltersEmpty": "Ningún provedor coincide con estes filtros.",
+    "providerFilters": "Filtros",
+    "providerFiltersCount": "Filtros ({{activeCount}})",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerEnabledOnly": "Só activados",
+    "providerNoTraining": "Política de adestramento",
+    "providerZdr": "Retención de indicacións",
+    "providerPolicyReported": "Informado",
+    "providerPolicyNotGuaranteed": "Non garantido",
+    "providerHeadquarters": "Localización do provedor",
+    "providerHeadquartersEmpty": "Non hai localizacións de provedores informadas."
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",

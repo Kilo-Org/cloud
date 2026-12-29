@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Válassza a Legjobb pontosság dolláronként, a Legjobb pontosság vagy a Legolcsóbb lehetőséget, illetve örökölje az egyes tagok módját.",
     "customRoutersTitle": "Egyéni útválasztók",
     "customRoutersDescription": "Irányítsa a kéréseket az Ön által választott modellek készletén keresztül, belépési állapottal és benchmark-előrehaladással.",
-    "openAutoRouting": "Automatikus útvonalválasztás megnyitása"
+    "openAutoRouting": "Automatikus útvonalválasztás megnyitása",
+    "providersFiltersEmpty": "Nincs ezeknek a szűrőknek megfelelő szolgáltató.",
+    "providerFilters": "Szűrők",
+    "providerFiltersCount": "Szűrők ({{activeCount}})",
+    "providerFiltersTitle": "Szolgáltatói szűrők",
+    "providerEnabledOnly": "Csak engedélyezettek",
+    "providerNoTraining": "Képzési szabályzat",
+    "providerZdr": "Promptmegőrzés",
+    "providerPolicyReported": "Jelentett",
+    "providerPolicyNotGuaranteed": "Nem garantált",
+    "providerHeadquarters": "Szolgáltató helye",
+    "providerHeadquartersEmpty": "Nincs bejelentett szolgáltatóhelyszín."
   },
   "settingsSearch": {
     "placeholder": "Beállítások keresése",

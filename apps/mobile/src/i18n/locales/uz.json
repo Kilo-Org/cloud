@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Har bir dollar uchun eng yuqori aniqlik, Eng yuqori aniqlik yoki Eng arzonni tanlang yoki har bir a'zoning rejimini meros qilib oling.",
     "customRoutersTitle": "Maxsus yo'naltiruvchilar",
     "customRoutersDescription": "Siz tanlagan modellar to'plami bo'ylab so'rovlarni yo'naltiring, kirish holati va benchmark jarayoni bilan.",
-    "openAutoRouting": "Avtomatik yo'naltirishni ochish"
+    "openAutoRouting": "Avtomatik yo'naltirishni ochish",
+    "providersFiltersEmpty": "Bu filtrlarga mos provayder topilmadi.",
+    "providerFilters": "Filtrlar",
+    "providerFiltersCount": "Filtrlar ({{activeCount}})",
+    "providerFiltersTitle": "Provayder filtrlari",
+    "providerEnabledOnly": "Faqat yoqilganlar",
+    "providerNoTraining": "O'qitish siyosati",
+    "providerZdr": "Prompt saqlanishi",
+    "providerPolicyReported": "Xabar qilingan",
+    "providerPolicyNotGuaranteed": "Kafolatlanmagan",
+    "providerHeadquarters": "Provayder joylashuvi",
+    "providerHeadquartersEmpty": "Hech qanday provayder joylashuvi xabar qilinmagan."
   },
   "settingsSearch": {
     "placeholder": "Sozlamalarni qidirish",

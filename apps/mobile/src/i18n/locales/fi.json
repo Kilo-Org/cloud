@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Valitse Paras tarkkuus euroa kohden, Paras tarkkuus tai Halvin, tai peri jokaisen jäsenen tila.",
     "customRoutersTitle": "Mukautetut reitittimet",
     "customRoutersDescription": "Reititä pyynnöt valitsemaasi mallijoukkoon, ja näet merkintöjen tilan ja benchmarkin edistymisen.",
-    "openAutoRouting": "Avaa automaattinen reititys"
+    "openAutoRouting": "Avaa automaattinen reititys",
+    "providersFiltersEmpty": "Yksikään palveluntarjoaja ei vastaa näitä suodattimia.",
+    "providerFilters": "Suodattimet",
+    "providerFiltersCount": "Suodattimet ({{activeCount}})",
+    "providerFiltersTitle": "Palveluntarjoajien suodattimet",
+    "providerEnabledOnly": "Vain käytössä olevat",
+    "providerNoTraining": "Koulutuskäytäntö",
+    "providerZdr": "Kehotteiden säilytys",
+    "providerPolicyReported": "Ilmoitettu",
+    "providerPolicyNotGuaranteed": "Ei taattu",
+    "providerHeadquarters": "Palveluntarjoajan sijainti",
+    "providerHeadquartersEmpty": "Palveluntarjoajien sijainteja ei ole ilmoitettu."
   },
   "settingsSearch": {
     "placeholder": "Hae asetuksia",

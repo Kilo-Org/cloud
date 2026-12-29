@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Dooro Saxnaanta ugu wanaagsan dollarka, Saxnaanta ugu wanaagsan, ama Ugu jaban, ama qaado habka xubin kasta.",
     "customRoutersTitle": "Jiheeyayaal gaar ah",
     "customRoutersDescription": "U jihee codsiyada koox moodeello ah oo aad dooratay, oo leh xaaladda gelitaanka iyo horumarka benchmark-ga.",
-    "openAutoRouting": "Fur jiheynta otomaatigga ah"
+    "openAutoRouting": "Fur jiheynta otomaatigga ah",
+    "providersFiltersEmpty": "Ma jiraan bixiyeyaal u dhigma shaandhooyinkan.",
+    "providerFilters": "Shaandhooyin",
+    "providerFiltersCount": "Shaandhooyin ({{activeCount}})",
+    "providerFiltersTitle": "Shaandhooyinka bixiyeyaasha",
+    "providerEnabledOnly": "Kaliya kuwa shidan",
+    "providerNoTraining": "Siyaasadda tababarka",
+    "providerZdr": "Haynta codsiyada",
+    "providerPolicyReported": "La soo sheegay",
+    "providerPolicyNotGuaranteed": "Lama dammaanad qaadin",
+    "providerHeadquarters": "Goobta bixiyaha",
+    "providerHeadquartersEmpty": "Ma jiraan goobo bixiyeyaasha oo la soo sheegay."
   },
   "settingsSearch": {
     "placeholder": "Raadinta dookhyada",

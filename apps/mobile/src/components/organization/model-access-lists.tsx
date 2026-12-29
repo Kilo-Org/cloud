@@ -1,3 +1,5 @@
+/* eslint-disable max-lines -- one list component owns both rows tables and the provider filter sheet wiring. */
+import { normalizeInferenceProviderId } from '@kilocode/app-shared/organizations/model-access-providers';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { type ReactNode, useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,6 +7,10 @@ import { View, type ViewStyle } from 'react-native';
 
 import { EmptyState } from '@/components/empty-state';
 import { StateSurface } from '@/components/centered-state-surface';
+import {
+  ProviderFilterSheet,
+  type ProviderFilterSheetDataState,
+} from '@/components/organization/provider-filter-sheet';
 import { Button } from '@/components/ui/button';
 import { FilterChip } from '@/components/ui/filter-chip';
 import { SearchX } from '@/components/ui/icons';
@@ -14,6 +20,7 @@ import { SearchField } from '@/components/ui/search-field';
 import { Text } from '@/components/ui/text';
 import { TAB_SCREEN_TRAILING_GAP, useTabScreenFrame } from '@/components/tab-screen';
 import {
+  canonicalProviders,
   matchesPreparedSearch,
   type ModelAccessDraft,
   type ModelRow,
@@ -25,6 +32,17 @@ import {
   toggleModel,
   toggleProvider,
 } from '@/lib/organization/model-access';
+import {
+  activeProviderFilterCount,
+  hasActiveProviderFilters,
+  headquartersOptions,
+  matchesProviderFilters,
+  type ModelProviderDetails,
+  NO_PROVIDER_FILTERS,
+  providerFilterRow,
+  type ProviderFiltersState,
+  providerPolicySummaries,
+} from '@/lib/organization/provider-filters';
 
 const listStyle = { flex: 1 } satisfies ViewStyle;
 
@@ -107,39 +125,96 @@ export function ProviderAllowList({
   draft,
   onChange,
   disabled,
+  providerDetails,
+  providerDetailsIsPending = false,
+  providerDetailsIsError = false,
+  providerDetailsIsFetching = false,
+  onRetryProviderDetails = () => undefined,
+  initialFilters,
 }: Readonly<{
   providers: readonly string[];
   names: Readonly<Record<string, string>>;
   draft: ModelAccessDraft;
   onChange: (next: ModelAccessDraft) => void;
   disabled: boolean;
+  /** The gateway snapshot; omitted or missing providers have unknown policy data. */
+  providerDetails?: ModelProviderDetails;
+  providerDetailsIsPending?: boolean;
+  providerDetailsIsError?: boolean;
+  providerDetailsIsFetching?: boolean;
+  onRetryProviderDetails?: () => void;
+  /** Seeds the filter state for the design-gate fixture without changing production defaults. */
+  initialFilters?: ProviderFiltersState;
 }>) {
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<ProviderFiltersState>(
+    () => initialFilters ?? NO_PROVIDER_FILTERS
+  );
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const { frameStyle, measureFrame } = useTabScreenFrame();
+  const enabledSlugs = useMemo(
+    () => new Set(canonicalProviders(draft.providerAllowList)),
+    [draft.providerAllowList]
+  );
+  const summaries = useMemo(
+    () => providerPolicySummaries(providerDetails, draft.modelAllowList),
+    [draft.modelAllowList, providerDetails]
+  );
+  const providerHeadquartersOptions = useMemo(
+    () => headquartersOptions(providerDetails),
+    [providerDetails]
+  );
   // A row is searchable by its slug and by the name it shows, so a query typed
   // from either answer finds it.
   const searchableProviders = useMemo(
     () =>
-      providers.map(provider => ({
-        provider,
-        fields: prepareSearchFields([provider, names[provider]]),
-      })),
-    [names, providers]
+      providers.map(provider => {
+        const answer = names[provider];
+        const name = answer === undefined || answer.trim() === '' ? undefined : answer;
+        const slug = normalizeInferenceProviderId(provider);
+        return {
+          provider,
+          fields: prepareSearchFields([provider, name]),
+          row: providerFilterRow({
+            enabled: enabledSlugs.has(slug),
+            summary: summaries.get(slug),
+          }),
+        };
+      }),
+    [enabledSlugs, names, providers, summaries]
   );
   const searchQuery = useMemo(() => prepareSearchQuery(search), [search]);
   const shown = useMemo(
     () =>
       searchableProviders
-        .filter(row => matchesPreparedSearch(row.fields, searchQuery))
+        .filter(
+          row =>
+            matchesPreparedSearch(row.fields, searchQuery) &&
+            matchesProviderFilters(row.row, filters)
+        )
         .map(row => row.provider),
-    [searchQuery, searchableProviders]
+    [filters, searchQuery, searchableProviders]
   );
+  const activeFilterCount = activeProviderFilterCount(filters);
+  const filtersActive = hasActiveProviderFilters(filters);
   // With no row at all there is nothing to search and nothing to act on in
-  // bulk, so the intro line and the empty state are the whole tab. A query
-  // typed over a non-empty list keeps the controls, so its no-match state can
-  // still be undone.
-  const showControls = providers.length > 0 || search.trim() !== '';
+  // bulk, so the intro line and the empty state are the whole tab. A query or
+  // active filter keeps the controls, so its no-match state can still be undone.
+  const showControls = providers.length > 0 || search.trim() !== '' || filtersActive;
+  const filterSheetState: ProviderFilterSheetDataState = (() => {
+    if (providerDetails === undefined && providerDetailsIsPending) {
+      return { status: 'loading' };
+    }
+    if (providerDetails === undefined && providerDetailsIsError) {
+      return {
+        status: 'error',
+        isFetching: providerDetailsIsFetching,
+        onRetry: onRetryProviderDetails,
+      };
+    }
+    return { status: 'ready', headquartersOptions: providerHeadquartersOptions };
+  })();
 
   const renderItem = useCallback(
     ({ item, index }: ListRenderItemInfo<string>) => {
@@ -165,61 +240,101 @@ export function ProviderAllowList({
     [draft, disabled, names, onChange, shown.length]
   );
 
-  // Two causes leave the list empty: a query filtered every provider out, or
-  // the catalog names no provider at all.
-  const emptyLabel = search.trim()
-    ? t('organizationModelAccess.providersEmpty')
-    : t('organizationModelAccess.providersNone');
+  // Three causes leave the list empty: a query filtered every provider out, a
+  // filter left none shown, or the catalog names no provider at all.
+  let emptyLabel = t('organizationModelAccess.providersNone');
+  if (search.trim() !== '') {
+    emptyLabel = t('organizationModelAccess.providersEmpty');
+  } else if (filtersActive) {
+    emptyLabel = t('organizationModelAccess.providersFiltersEmpty');
+  }
+  const filterLabel =
+    activeFilterCount > 0
+      ? t('organizationModelAccess.providerFiltersCount', { activeCount: activeFilterCount })
+      : t('organizationModelAccess.providerFilters');
 
   return (
-    // The frame reserves the tab-bar band, or the IME band while the keyboard
-    // is up, so a filtered result's empty state stays above the keyboard. The
-    // IME band replaces the tab-bar band rather than stacking on it.
-    <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
-      <FlashList
-        data={shown}
-        keyExtractor={provider => provider}
-        renderItem={renderItem}
-        style={listStyle}
-        contentContainerClassName="px-4"
-        contentContainerStyle={listContentStyle}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={
-          <ListHeader
-            description={t('organizationModelAccess.providersDescription')}
-            searchPlaceholder={t('profile.providerKeys.searchProviders')}
-            search={search}
-            onSearchChange={setSearch}
-            showControls={showControls}
-            bulk={
-              <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, true));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.allowAllShown')}</Text>
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={disabled || shown.length === 0}
-                  onPress={() => {
-                    onChange(setProvidersAllowed(draft, shown, false));
-                  }}
-                >
-                  <Text>{t('organizationModelAccess.denyAllShown')}</Text>
-                </Button>
-              </>
-            }
-          />
-        }
-        ListEmptyComponent={<NoMatch label={emptyLabel} />}
+    <>
+      {/* The frame reserves the tab-bar band, or the IME band while the keyboard
+          is up, so a filtered result's empty state stays above the keyboard. The
+          IME band replaces the tab-bar band rather than stacking on it. */}
+      <View className="flex-1" style={frameStyle} onLayout={measureFrame}>
+        <FlashList
+          data={shown}
+          keyExtractor={provider => provider}
+          renderItem={renderItem}
+          style={listStyle}
+          contentContainerClassName="px-4"
+          contentContainerStyle={listContentStyle}
+          keyboardShouldPersistTaps="handled"
+          ListHeaderComponent={
+            <ListHeader
+              description={t('organizationModelAccess.providersDescription')}
+              searchPlaceholder={t('profile.providerKeys.searchProviders')}
+              search={search}
+              onSearchChange={setSearch}
+              showControls={showControls}
+              filter={
+                <>
+                  <FilterChip
+                    label={filterLabel}
+                    selected={activeFilterCount > 0}
+                    onPress={() => {
+                      setFilterSheetOpen(true);
+                    }}
+                  />
+                  {filtersActive ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onPress={() => {
+                        setFilters(NO_PROVIDER_FILTERS);
+                      }}
+                    >
+                      <Text>{t('common.clearFilters')}</Text>
+                    </Button>
+                  ) : null}
+                </>
+              }
+              bulk={
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, true));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.allowAllShown')}</Text>
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={disabled || shown.length === 0}
+                    onPress={() => {
+                      onChange(setProvidersAllowed(draft, shown, false));
+                    }}
+                  >
+                    <Text>{t('organizationModelAccess.denyAllShown')}</Text>
+                  </Button>
+                </>
+              }
+            />
+          }
+          ListEmptyComponent={<NoMatch label={emptyLabel} />}
+        />
+      </View>
+      <ProviderFilterSheet
+        visible={filterSheetOpen}
+        onClose={() => {
+          setFilterSheetOpen(false);
+        }}
+        filters={filters}
+        onFiltersChange={setFilters}
+        state={filterSheetState}
       />
-    </View>
+    </>
   );
 }
 

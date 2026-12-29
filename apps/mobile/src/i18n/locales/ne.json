@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "प्रति डलर उत्कृष्ट शुद्धता, उत्कृष्ट शुद्धता, वा सबैभन्दा सस्तो छनोट गर्नुहोस्, वा प्रत्येक सदस्यको मोड इनहेरिट गर्नुहोस्।",
     "customRoutersTitle": "कस्टम राउटरहरू",
     "customRoutersDescription": "तपाईंले छनोट गरेका मोडेलहरूको पूलभरि अनुरोधहरू रुट गर्नुहोस्, प्रविष्टि स्थिति र बेन्चमार्क प्रगतिसहित।",
-    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्"
+    "openAutoRouting": "स्वचालित रुटिङ खोल्नुहोस्",
+    "providersFiltersEmpty": "यी फिल्टरहरूसँग कुनै प्रदायक मेल खाँदैन।",
+    "providerFilters": "फिल्टरहरू",
+    "providerFiltersCount": "फिल्टरहरू ({{activeCount}})",
+    "providerFiltersTitle": "प्रदायक फिल्टरहरू",
+    "providerEnabledOnly": "सक्षम मात्र",
+    "providerNoTraining": "प्रशिक्षण नीति",
+    "providerZdr": "प्रम्प्ट अवधारण",
+    "providerPolicyReported": "रिपोर्ट गरिएको",
+    "providerPolicyNotGuaranteed": "ग्यारेन्टी गरिएको छैन",
+    "providerHeadquarters": "प्रदायक स्थान",
+    "providerHeadquartersEmpty": "कुनै प्रदायक स्थान रिपोर्ट गरिएको छैन।"
   },
   "settingsSearch": {
     "placeholder": "रुचिहरूको खोजी",

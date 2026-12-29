@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['happy', 'filtered', 'sheet-happy', 'sheet-loading', 'sheet-error', 'empty'])(
+    'routes the organization provider filters fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/org-provider-filters-fixture/${state}`)).toBe(
+        `/(auth)/org-provider-filters-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

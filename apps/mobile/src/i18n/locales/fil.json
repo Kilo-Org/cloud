@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Piliin ang pinakamahusay na katumpakan bawat dolyar, pinakamahusay na katumpakan, o pinakamura, o manahin ang mode ng bawat miyembro.",
     "customRoutersTitle": "Mga custom na router",
     "customRoutersDescription": "I-route ang mga request sa isang pool ng mga modelong pipiliin mo, kasama ang status ng entry at progreso ng benchmark.",
-    "openAutoRouting": "Buksan ang Awtomatikong pag-route"
+    "openAutoRouting": "Buksan ang Awtomatikong pag-route",
+    "providersFiltersEmpty": "Walang provider na tumutugma sa mga filter na ito.",
+    "providerFilters": "Mga filter",
+    "providerFiltersCount": "Mga filter ({{activeCount}})",
+    "providerFiltersTitle": "Mga filter ng provider",
+    "providerEnabledOnly": "Naka-enable lang",
+    "providerNoTraining": "Patakaran sa pagsasanay",
+    "providerZdr": "Pagpapanatili ng prompt",
+    "providerPolicyReported": "Naiulat",
+    "providerPolicyNotGuaranteed": "Hindi ginagarantiyahan",
+    "providerHeadquarters": "Lokasyon ng provider",
+    "providerHeadquartersEmpty": "Walang naiulat na lokasyon ng provider."
   },
   "settingsSearch": {
     "placeholder": "Maghanap sa mga kagustuhan",

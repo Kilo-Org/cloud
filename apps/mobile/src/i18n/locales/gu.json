@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "શ્રેષ્ઠ ચોકસાઈ પ્રતિ ડોલર, શ્રેષ્ઠ ચોકસાઈ અથવા સૌથી સસ્તું પસંદ કરો, અથવા દરેક સભ્યનો મોડ વારસામાં લો.",
     "customRoutersTitle": "કસ્ટમ રાઉટર્સ",
     "customRoutersDescription": "તમે પસંદ કરો તે મોડેલોના પૂલમાં વિનંતીઓ રૂટ કરો, એન્ટ્રી સ્ટેટસ અને બેન્ચમાર્ક પ્રગતિ સાથે.",
-    "openAutoRouting": "ઓટો રૂટિંગ ખોલો"
+    "openAutoRouting": "ઓટો રૂટિંગ ખોલો",
+    "providersFiltersEmpty": "આ ફિલ્ટર્સ સાથે કોઈ પ્રદાતા મેળ ખાતા નથી.",
+    "providerFilters": "ફિલ્ટર્સ",
+    "providerFiltersCount": "ફિલ્ટર્સ ({{activeCount}})",
+    "providerFiltersTitle": "પ્રદાતા ફિલ્ટર્સ",
+    "providerEnabledOnly": "ફક્ત સક્રિય",
+    "providerNoTraining": "તાલીમ નીતિ",
+    "providerZdr": "પ્રોમ્પ્ટ જાળવણી",
+    "providerPolicyReported": "રિપોર્ટ કરેલ",
+    "providerPolicyNotGuaranteed": "બાંયધરી નથી",
+    "providerHeadquarters": "પ્રદાતાનું સ્થાન",
+    "providerHeadquartersEmpty": "કોઈ પ્રદાતા સ્થાનની જાણ કરવામાં આવી નથી."
   },
   "settingsSearch": {
     "placeholder": "પસંદગીઓ શોધો",

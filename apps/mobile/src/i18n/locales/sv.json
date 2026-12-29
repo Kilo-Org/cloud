@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Välj Bästa noggrannhet per dollar, Bästa noggrannhet eller Billigast, eller ärv varje medlems läge.",
     "customRoutersTitle": "Anpassade routrar",
     "customRoutersDescription": "Dirigera begäranden över en pool med modeller som du väljer, med status för poster och benchmark-framsteg.",
-    "openAutoRouting": "Öppna Autorouting"
+    "openAutoRouting": "Öppna Autorouting",
+    "providersFiltersEmpty": "Inga leverantörer matchar de här filtren.",
+    "providerFilters": "Filter",
+    "providerFiltersCount": "Filter ({{activeCount}})",
+    "providerFiltersTitle": "Leverantörsfilter",
+    "providerEnabledOnly": "Endast aktiverade",
+    "providerNoTraining": "Träningspolicy",
+    "providerZdr": "Bevarande av promptar",
+    "providerPolicyReported": "Rapporterad",
+    "providerPolicyNotGuaranteed": "Inte garanterad",
+    "providerHeadquarters": "Leverantörens plats",
+    "providerHeadquartersEmpty": "Inga leverantörsplatser rapporterade."
   },
   "settingsSearch": {
     "placeholder": "Sök inställningar",

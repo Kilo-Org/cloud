@@ -5437,7 +5437,18 @@
     "autoRoutingModeDescription": "Izvēlieties Labākā precizitāte par dolāru, Labākā precizitāte vai Lētākais, vai pārmantojiet katra dalībnieka režīmu.",
     "customRoutersTitle": "Pielāgotie maršrutētāji",
     "customRoutersDescription": "Maršrutējiet pieprasījumus pa jūsu izvēlētu modeļu kopu, redzot ieraksta statusu un etalonēšanas progresu.",
-    "openAutoRouting": "Atvērt automātisko maršrutēšanu"
+    "openAutoRouting": "Atvērt automātisko maršrutēšanu",
+    "providersFiltersEmpty": "Neviens nodrošinātājs neatbilst šiem filtriem.",
+    "providerFilters": "Filtri",
+    "providerFiltersCount": "Filtri ({{activeCount}})",
+    "providerFiltersTitle": "Nodrošinātāju filtri",
+    "providerEnabledOnly": "Tikai ieslēgtie",
+    "providerNoTraining": "Apmācības politika",
+    "providerZdr": "Uzvedņu saglabāšana",
+    "providerPolicyReported": "Norādīts",
+    "providerPolicyNotGuaranteed": "Nav garantēts",
+    "providerHeadquarters": "Nodrošinātāja atrašanās vieta",
+    "providerHeadquartersEmpty": "Nav norādīta neviena nodrošinātāja atrašanās vieta."
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",

@@ -5343,7 +5343,18 @@
     "autoRoutingModeDescription": "प्रति डॉलर सर्वश्रेष्ठ सटीकता, सर्वश्रेष्ठ सटीकता, या सबसे सस्ता चुनें, या प्रत्येक सदस्य का मोड इनहेरिट करें।",
     "customRoutersTitle": "कस्टम राउटर",
     "customRoutersDescription": "आपके चुने गए मॉडलों के पूल में अनुरोध रूट करें, जिसमें एंट्री स्थिति और बेंचमार्क प्रगति शामिल है।",
-    "openAutoRouting": "ऑटो रूटिंग खोलें"
+    "openAutoRouting": "ऑटो रूटिंग खोलें",
+    "providersFiltersEmpty": "इन फ़िल्टर से कोई प्रदाता मेल नहीं खाता।",
+    "providerFilters": "फ़िल्टर",
+    "providerFiltersCount": "फ़िल्टर ({{activeCount}})",
+    "providerFiltersTitle": "प्रदाता फ़िल्टर",
+    "providerEnabledOnly": "केवल चालू",
+    "providerNoTraining": "प्रशिक्षण नीति",
+    "providerZdr": "प्रॉम्प्ट प्रतिधारण",
+    "providerPolicyReported": "रिपोर्ट किया गया",
+    "providerPolicyNotGuaranteed": "गारंटी नहीं",
+    "providerHeadquarters": "प्रदाता स्थान",
+    "providerHeadquartersEmpty": "कोई प्रदाता स्थान रिपोर्ट नहीं किया गया।"
   },
   "settingsSearch": {
     "placeholder": "सेटिंग्स में खोजें",

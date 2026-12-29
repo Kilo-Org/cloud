@@ -5342,7 +5342,18 @@
     "autoRoutingModeDescription": "Wähle Beste Genauigkeit pro Dollar, Beste Genauigkeit oder Günstigste, oder übernimm den Modus jedes Mitglieds.",
     "customRoutersTitle": "Benutzerdefinierte Router",
     "customRoutersDescription": "Leite Anfragen über einen Pool selbst gewählter Modelle weiter, mit Eintragsstatus und Benchmark-Fortschritt.",
-    "openAutoRouting": "Auto-Routing öffnen"
+    "openAutoRouting": "Auto-Routing öffnen",
+    "providersFiltersEmpty": "Keine Anbieter entsprechen diesen Filtern.",
+    "providerFilters": "Filter",
+    "providerFiltersCount": "Filter ({{activeCount}})",
+    "providerFiltersTitle": "Anbieterfilter",
+    "providerEnabledOnly": "Nur aktivierte",
+    "providerNoTraining": "Trainingsrichtlinie",
+    "providerZdr": "Prompt-Speicherung",
+    "providerPolicyReported": "Gemeldet",
+    "providerPolicyNotGuaranteed": "Nicht garantiert",
+    "providerHeadquarters": "Anbieterstandort",
+    "providerHeadquartersEmpty": "Keine Anbieterstandorte gemeldet."
   },
   "settingsSearch": {
     "placeholder": "Einstellungen suchen",

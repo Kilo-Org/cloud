@@ -5722,7 +5722,18 @@
     "autoRoutingModeDescription": "Dewiswch Y cywirdeb gorau fesul doler, Y cywirdeb gorau, neu Y rhataf, neu etifeddwch fodd pob aelod.",
     "customRoutersTitle": "Llwywyr personol",
     "customRoutersDescription": "Llwybrwch geisiadau ar draws cronfa o fodelau rydych yn eu dewis, gyda statws y cofnod a chynnydd meincnod.",
-    "openAutoRouting": "Agor Llwybro awtomatig"
+    "openAutoRouting": "Agor Llwybro awtomatig",
+    "providersFiltersEmpty": "Does dim darparwyr yn cyfateb i'r hidlyddion hyn.",
+    "providerFilters": "Hidlyddion",
+    "providerFiltersCount": "Hidlyddion ({{activeCount}})",
+    "providerFiltersTitle": "Hidlyddion darparwyr",
+    "providerEnabledOnly": "Wedi'u galluogi yn unig",
+    "providerNoTraining": "Polisi hyfforddi",
+    "providerZdr": "Cadw anogiadau",
+    "providerPolicyReported": "Wedi'i adrodd",
+    "providerPolicyNotGuaranteed": "Heb ei warantu",
+    "providerHeadquarters": "Lleoliad y darparwr",
+    "providerHeadquartersEmpty": "Nid oes lleoliadau darparwyr wedi'u hadrodd."
   },
   "settingsSearch": {
     "placeholder": "Chwilio am ddewisiadau",

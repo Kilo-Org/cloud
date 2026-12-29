@@ -100,7 +100,9 @@ export const wiringSuiteSeconds = {
   'scripts/check-worker-routing.test.mjs': 2,
   'scripts/deploy-bundle.test.mjs': 12,
   'scripts/deploy-prebuilt-worker.test.mjs': 1,
-  'scripts/deployment-workflows.test.mjs': 30,
+  // The suite drives 133 tests through a worker pool that saturates a runner;
+  // the serial sum is minutes, so it occupies its own shard.
+  'scripts/deployment-workflows.test.mjs': 360,
   'scripts/axiom-deploy-annotations.test.mjs': 1,
   'scripts/sync-eas-secrets.test.mjs': 1,
   'scripts/preserve-kiloclaw-image.test.mjs': 1,
@@ -151,8 +153,12 @@ export const wiringSuiteSeconds = {
 };
 
 export const wiringSuiteParts = {
+  'scripts/ci/selected-obligations.test.mjs': {
+    parts: 8,
+    defaultSeconds: 0.5,
+  },
   'scripts/ci/execution-record.test.mjs': {
-    parts: 4,
+    parts: 12,
     testSeconds: {
       'wrapper exits when the child fills stderr and both pipes are unread, including rerun': 12,
       'wrapper exits with child status when the record write stalls on an unread pipe (exit 0)': 12,
@@ -207,7 +213,7 @@ export const wiringExtras = [
   },
 ];
 
-export const WIRING_SHARD_COUNT = 4;
+export const WIRING_SHARD_COUNT = 8;
 
 export const wiringShardCommand = 'node scripts/ci-wiring-suites.mjs --shard "$SHARD"';
 
@@ -225,8 +231,8 @@ const readSuite = file => readFileSync(resolve(repoRoot, file), 'utf8');
 
 const DEFAULT_TEST_SECONDS = 0.1;
 
-const groupSeconds = (names, testSeconds) =>
-  names.reduce((sum, name) => sum + (testSeconds[name] ?? DEFAULT_TEST_SECONDS), 0);
+const groupSeconds = (names, testSeconds, defaultSeconds) =>
+  names.reduce((sum, name) => sum + (testSeconds[name] ?? defaultSeconds), 0);
 
 export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
   const items = [];
@@ -243,7 +249,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
     const parts = entry.parts ?? 1;
     if (parts > 1) {
       const testSeconds = entry.testSeconds ?? {};
-      const groups = testNameGroups(readSuite(entry.file), parts, testSeconds);
+      const defaultSeconds = entry.defaultSeconds ?? DEFAULT_TEST_SECONDS;
+      const groups = testNameGroups(readSuite(entry.file), parts, testSeconds, defaultSeconds);
       for (let part = 0; part < parts; part++) {
         push({
           kind: 'suite-part',
@@ -252,7 +259,8 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
           part,
           parts,
           testSeconds,
-          seconds: groupSeconds(groups[part], testSeconds),
+          defaultSeconds,
+          seconds: groupSeconds(groups[part], testSeconds, defaultSeconds),
         });
       }
     } else {
@@ -267,7 +275,7 @@ export function wiringItems(entries = suiteEntries, extras = wiringExtras) {
 // seconds to the leg. The number is explicit because the runner's own default
 // follows the CPU count of the host. A part or an extra command holds a process
 // slot for all of its seconds.
-export const SUITE_CONCURRENCY = 3;
+export const SUITE_CONCURRENCY = 6;
 
 const loadOf = item => (item.kind === 'suite' ? item.seconds / SUITE_CONCURRENCY : item.seconds);
 
@@ -307,12 +315,17 @@ export function topLevelTestNames(source) {
 // Longest first into the least-loaded part, using the entry's measured
 // per-test seconds for the heavy tests and a small default for the rest;
 // names keep source order inside each part.
-export function testNameGroups(source, parts, testSeconds = {}) {
+export function testNameGroups(
+  source,
+  parts,
+  testSeconds = {},
+  defaultSeconds = DEFAULT_TEST_SECONDS
+) {
   const names = topLevelTestNames(source);
   const groups = Array.from({ length: parts }, () => []);
   const loads = Array.from({ length: parts }, () => 0);
   const ordered = names
-    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? DEFAULT_TEST_SECONDS }))
+    .map((name, index) => ({ name, index, seconds: testSeconds[name] ?? defaultSeconds }))
     .sort((a, b) => b.seconds - a.seconds || a.index - b.index);
   for (const entry of ordered) {
     let target = 0;
@@ -336,9 +349,9 @@ export function exactNamePattern(names) {
 // The complement must be a skip pattern: the runner also matches a name
 // pattern against the root test, so a negative lookahead matches the root and
 // selects the whole file.
-export function partFlags(source, parts, testSeconds = {}) {
+export function partFlags(source, parts, testSeconds = {}, defaultSeconds = DEFAULT_TEST_SECONDS) {
   if (parts < 2) throw new Error(`a split suite needs at least 2 parts, not ${parts}`);
-  const groups = testNameGroups(source, parts, testSeconds);
+  const groups = testNameGroups(source, parts, testSeconds, defaultSeconds);
   const exact = groups.slice(0, -1);
   for (const group of groups) {
     if (group.length === 0) {
@@ -368,7 +381,12 @@ export function shardInvocations(items) {
     if (item.kind === 'command') {
       invocations.push({ command: item.command, args: [], options: { shell: true } });
     } else {
-      const flag = partFlags(readSuite(item.file), item.parts, item.testSeconds)[item.part];
+      const flag = partFlags(
+        readSuite(item.file),
+        item.parts,
+        item.testSeconds,
+        item.defaultSeconds
+      )[item.part];
       invocations.push({
         command: process.execPath,
         args: ['--test', flag, item.file],
@@ -379,10 +397,10 @@ export function shardInvocations(items) {
   return invocations;
 }
 
-// Two processes at most: the whole-suite invocation already runs its files
-// concurrently across the runner's cores, and the second slot overlaps a
-// suite part (largely wall-clock waits) or an extra command with it.
-export const MAX_CONCURRENT_INVOCATIONS = 2;
+// Four processes at most: the whole-suite invocation already runs its files
+// concurrently across the runner's cores, and the other slots overlap suite
+// parts (largely wall-clock waits) or extra commands with it.
+export const MAX_CONCURRENT_INVOCATIONS = 4;
 
 const run = (command, args, options) =>
   new Promise((done, fail) => {

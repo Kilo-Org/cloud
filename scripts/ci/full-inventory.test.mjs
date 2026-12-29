@@ -141,7 +141,16 @@ test('full inventory covers every family with the real base preserved', () => {
   assert.ok(inventory.families.workspaces.includes('cloudflare-sts#mint'));
   assert.ok(inventory.families.workspaces.includes('cloudflare-uts#repo-script'));
   assert.ok(inventory.families.dedicated.includes('webhook-execution-callbacks'));
-  for (const leg of ['ci-wiring (1/4)', 'ci-wiring (2/4)', 'ci-wiring (3/4)', 'ci-wiring (4/4)']) {
+  for (const leg of [
+    'ci-wiring (1/8)',
+    'ci-wiring (2/8)',
+    'ci-wiring (3/8)',
+    'ci-wiring (4/8)',
+    'ci-wiring (5/8)',
+    'ci-wiring (6/8)',
+    'ci-wiring (7/8)',
+    'ci-wiring (8/8)',
+  ]) {
     assert.ok(inventory.families.dedicated.includes(leg), leg);
   }
   assert.ok(!inventory.families.dedicated.includes('ci-wiring'));
@@ -288,9 +297,9 @@ test('the ci-wiring rule names the matrix legs and the step that runs the suites
 test('validator requires every ci-wiring leg', () => {
   const inventory = fullInventory({ workspaceRows: fakeRows });
   inventory.families.dedicated = inventory.families.dedicated.filter(
-    check => check !== 'ci-wiring (4/4)'
+    check => check !== 'ci-wiring (8/8)'
   );
-  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (4/4)'));
+  assert.ok(missingObligations(inventory).includes('dedicated:ci-wiring (8/8)'));
 });
 
 test('validator requires the mobile ssh rust integration check', () => {
@@ -401,8 +410,8 @@ test('workflow coverage rejects a special suite split the inventory does not kno
 
 test('workflow coverage rejects a removed wiring shard', () => {
   const inputs = workflowInputs();
-  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '4/4');
-  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('4/4')));
+  inputs.wiringShards = inputs.wiringShards.filter(shard => shard !== '8/8');
+  assert.ok(workflowCoverageProblems(inputs).some(problem => problem.includes('8/8')));
 });
 
 test('workflow coverage rejects a removed workspace exclude', () => {

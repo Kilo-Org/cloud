@@ -1552,19 +1552,33 @@ describe('projectSentrySpans redaction memoization', () => {
       ['Author', 'ization', ': Bea', 'rer abc', '/def'].join(''),
       ['{"tok', 'en":"abc', '/def"}'].join(''),
       ['pass', 'word=/super', '/value'].join(''),
+      ['pass', 'word=/apps/super', '/value'].join(''),
+      ['{"tok', 'en":"abc/apps/def"}'].join(''),
+      ['Author', 'ization', ': Bea', 'rer /packages/abc'].join(''),
     ]) {
       const output = normalize(input);
       expect(output).not.toContain('/def');
       expect(output).not.toContain('/value');
+      expect(output).not.toContain('/packages/abc');
+      expect(output).not.toContain('super');
     }
   });
 
   it('preserves per-segment email normalization for ordinary repository paths', () => {
-    expect(
-      normalizeRepositoryFile('apps/example/src/user@example.test/route.ts', redactSensitive, {
-        maxChars: 256,
-      })
-    ).toBe('apps/example/src/[email]/route.ts');
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    expect(normalize('apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('apps/example/src/user@example.test/route.ts:12')).toBe(
+      'apps/example/src/[email]/route.ts:12'
+    );
+    expect(normalize('file:///apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('https://example.com/apps/user@example.test/route.ts')).toBe(
+      'apps/[email]/route.ts'
+    );
   });
 
   it('strips query strings and fragments from span file paths', () => {

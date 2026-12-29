@@ -1,3 +1,5 @@
+import { redactCredentials } from '../upstream';
+
 const REPO_PATH_PREFIXES = ['apps/', 'services/', 'packages/'] as const;
 
 export const OVERSIZED_STRING_PLACEHOLDER = '[truncated]';
@@ -16,10 +18,10 @@ export function normalizeRepositoryFile(
     return OVERSIZED_STRING_PLACEHOLDER;
   }
   let path = raw.trim().replaceAll('\\', '/');
-  // URL userinfo and DSNs can contain '/', '?', or '#'; scrub the whole string before any
-  // prefix, delimiter, or path-segment processing breaks the URL or credential boundaries.
-  const redactedWhole = path.includes('://');
-  if (redactedWhole) path = redact(path);
+  // Credential syntax that can span path separators (URL userinfo, DSNs, delimited key/value
+  // forms) must be scrubbed before scheme, repository-prefix, or segment handling splits it.
+  // Use credential-only redaction here so the email matcher cannot scan across path separators.
+  if (path.includes('://') || /[=:'"\s]/.test(path)) path = redactCredentials(path);
   path = path.replace(/^file:\/\/\/?/i, '').replace(/^webpack:\/\/\/?/i, '');
   if (options.stripQueryAndHash) {
     const query = path.indexOf('?');
@@ -36,18 +38,10 @@ export function normalizeRepositoryFile(
     }
   }
   if (path.startsWith('./')) path = path.slice(2);
-  let redacted = path;
-  if (!redactedWhole) {
-    if (/[=:'"\s]/.test(path)) {
-      // Multi-segment credential syntax (key=value, quoted JSON, headers) must be redacted whole.
-      redacted = redact(path);
-    } else {
-      redacted = path
-        .split('/')
-        .map(segment => (segment.length === 0 ? segment : redact(segment)))
-        .join('/');
-    }
-  }
+  const redacted = path
+    .split('/')
+    .map(segment => (segment.length === 0 ? segment : redact(segment)))
+    .join('/');
   const safe = truncate(redacted, options.maxChars);
   return safe.length === 0 ? undefined : safe;
 }

@@ -1529,7 +1529,7 @@ test('scheduled entry skips explicit holds; manual entry skips only no-new-admit
             '-c',
             `
         sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' "$BASE";fi; }
         node(){
           if [[ "$1" == -e ]]; then echo false;return;fi
@@ -1751,7 +1751,7 @@ function withReleaseReplay(replay) {
       const selector = gate.jobs.check.steps.find(step => step.id === 'changes');
       const result = run(
         `sleep(){ :; }
-        git(){ case "$1" in hash-object) echo empty;;diff) return 1;;esac;return 0; }
+        git(){ case "$1" in hash-object) echo empty;; diff) [[ " $* " == *" .github "* ]] && return 0; return 1;; esac; return 0; }
         gh(){ if [[ "$2" = */statuses* ]];then echo success;else printf '1\\t%s\\n' '${other}';fi; }
         node(){ if [[ "$1" == -e ]];then echo true;else command node "$@";fi; }
         ${selector.run}`,
@@ -6651,6 +6651,140 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('scheduled enforce tick caps a newer pipeline-changing candidate at HEAD', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-pipeline-cap-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'head\n');
+    git('add', '.');
+    git('commit', '-qm', 'head');
+    const head = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, '.github/workflows'), { recursive: true });
+    writeFileSync(
+      join(directory, '.github/workflows/deploy-workers.yml'),
+      'name: Deploy Workers\n'
+    );
+    writeFileSync(join(directory, 'apps/web/file'), 'pipeline\n');
+    git('add', '.');
+    git('commit', '-qm', 'pipeline');
+    const pipeline = git('rev-parse', 'HEAD');
+    git('checkout', '-q', '--detach', head);
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$PIPELINE_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          PIPELINE_SHA: pipeline,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [
+        `scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`,
+        `scripts/ci/deploy-candidate.mjs --entry require --sha ${head} --baseline ${base}`,
+      ],
+      'enforce caps the pipeline candidate by requiring HEAD instead of deploying the newer pipeline revision'
+    );
+    assert.equal(outputs.target_sha, head);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${head}`);
+    assert.match(
+      result.stdout,
+      new RegExp(
+        `::notice::Candidate ${pipeline} changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it\\.`
+      )
+    );
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

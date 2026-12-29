@@ -145,11 +145,39 @@ jobs:
             exit 0
           }
 
+          deploy_pipeline_paths=(
+            .github
+            services/github-egress/deploy/aws
+            scripts
+            services/cloud-agent-next/scripts
+            services/cloud-agent-next/src/shared
+            services/cloud-agent-next/src/sandbox-control
+            services/cloud-agent-next/src/kilo/utils.ts
+            services/cloud-agent-next/package.json
+            pnpm-lock.yaml
+            pnpm-workspace.yaml
+            patches
+          )
+
+          # A queued scheduled tick executes this frozen workflow revision at
+          # HEAD. A newer candidate that changes deploy pipeline files must be
+          # left to a newer tick rather than deployed with the older pipeline.
+          pipeline_skew_cap() {
+            local candidate="$1" head_sha
+            head_sha=$(git rev-parse HEAD)
+            [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ] &&
+              ! git diff --no-renames --quiet HEAD "$candidate" -- "${deploy_pipeline_paths[@]}"
+          }
+
           run_deploy_gate() {
-            local answer status attempt reason
+            local command=latest answer status attempt reason
+            if [[ ${1:-} == require ]]; then
+              command=require
+              shift
+            fi
             for attempt in 1 2 3; do
               status=0
-              answer=$(node scripts/ci/deploy-candidate.mjs --entry latest "$@") || status=$?
+              answer=$(node scripts/ci/deploy-candidate.mjs --entry "$command" "$@") || status=$?
               if [[ "$status" != 2 || "$attempt" == 3 ]]; then break; fi
               sleep 1
             done
@@ -174,24 +202,7 @@ jobs:
             if ! target_sha=$(find_latest_successful_main_push ci.yml "$candidate_ref"); then
               exit 1
             fi
-            # A queued tick executes this frozen workflow revision at HEAD. If
-            # the newer candidate changes deploy pipeline files, deploying it
-            # from the older revision would be wrong: cap this tick at HEAD so
-            # a newer tick (with the new pipeline) deploys the candidate.
-            if [ -n "$target_sha" ] && [ "${GITHUB_EVENT_NAME:-}" = schedule ] &&
-              [ "$target_sha" != "$(git rev-parse HEAD)" ] &&
-              ! git diff --no-renames --quiet HEAD "$target_sha" -- \
-                .github \
-                services/github-egress/deploy/aws \
-                scripts \
-                services/cloud-agent-next/scripts \
-                services/cloud-agent-next/src/shared \
-                services/cloud-agent-next/src/sandbox-control \
-                services/cloud-agent-next/src/kilo/utils.ts \
-                services/cloud-agent-next/package.json \
-                pnpm-lock.yaml \
-                pnpm-workspace.yaml \
-                patches; then
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ] && pipeline_skew_cap "$target_sha"; then
               echo "::notice::Candidate $target_sha changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it."
               if ! target_sha=$(find_latest_successful_main_push ci.yml HEAD); then
                 exit 1
@@ -241,6 +252,10 @@ jobs:
               exit 1
             fi
             run_deploy_gate "${args[@]}"
+            if [ "${GITHUB_EVENT_NAME:-}" = schedule ] && pipeline_skew_cap "$target_sha"; then
+              echo "::notice::Candidate $target_sha changes deploy pipeline files beyond this workflow revision; capping this tick at HEAD so a newer tick deploys it."
+              run_deploy_gate require --sha "$(git rev-parse HEAD)" "${args[@]}"
+            fi
             echo "target_sha=$target_sha" >> "$GITHUB_OUTPUT"
           fi
 

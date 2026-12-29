@@ -118,23 +118,48 @@ function serializeStep(step: StepResult<ToolSet>, stepNumberOffset: number): Bot
   };
 }
 
-const SUMMARY_CLAUSE_PATTERN =
-  /^(?:(?:give|provide|show)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?)?(?:summary|recap|tl;?dr)\b|^(?:summari[sz]e|recap)\b|^(?:explain|describe|review|analy[sz]e)\s+(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b|^(?:what(?:'s| is| was)\s+(?:the\s+)?(?:summary|recap|tl;?dr)|what\s+happened\b|what(?:'s| is)\s+going\s+on\b)/;
+const CONVERSATION_REFERENCE_PATTERN =
+  /\b(?:this|the)\s+(?:(?:whole|entire|full|current|above|following|existing|recent)\s+)?(?:thread|conversation|discussion|comments?|messages?|chat)\b/;
+
+const SUMMARY_MODIFIER_SOURCE =
+  'short|brief|quick|concise|detailed|long|high[- ]level|full|complete|simple|easy|nice|small';
+
+const SUMMARY_NOUN_SOURCE =
+  'summary|recap|overview|list|description|explanation|answer|response|tldr';
+
+const SUMMARY_CLAUSE_PATTERN = new RegExp(
+  '^(?:' +
+    `(?:give|provide|show|write|create|make|generate|draft|produce|send|post|prepare|do|add|update)\\b(?:\\s+(?:me|us))?\\s+(?:(?:a|an|the)\\s+)?(?:(?:${SUMMARY_MODIFIER_SOURCE})\\s+)?(?:${SUMMARY_NOUN_SOURCE})\\b` +
+    `|(?:(?:a|an|the)\\s+)?(?:(?:${SUMMARY_MODIFIER_SOURCE})\\s+)?(?:summary|recap|overview|tldr)\\b` +
+    '|(?:summari[sz]e|recap)\\b' +
+    '|(?:explain|describe|review|analy[sz]e)\\s+(?:this|the)\\s+(?:(?:whole|entire|full|current|above|following|existing|recent)\\s+)?(?:thread|conversation|discussion|comments?|messages?|chat)\\b' +
+    "|(?:what(?:'s| is| was)\\s+(?:the\\s+)?(?:summary|recap|overview|tldr)|what\\s+happened\\b|what(?:'s| is)\\s+going\\s+on\\b)" +
+    '|(?:make|keep)\\s+(?:it|this|that)\\s+(?:brief|short|concise|detailed|simple|quick)\\b' +
+    ')'
+);
 
 const CODE_VERB_PATTERN =
-  /^(?:fix|implement|add|update|change|modify|refactor|create|make|write|edit|patch|remove|delete|rename|move|replace|rewrite|introduce|build|generate|convert|migrate|upgrade|improve|optimi[sz]e|correct|repair|resolve|address|complete|finish|apply|configure|adjust|revert|merge|rebase|scaffold|bump|pin|extract|split|enable|disable|document|open)\b/;
+  /^(?:fix|implement|add|update|change|modify|refactor|create|make|write|edit|patch|remove|delete|rename|move|replace|rewrite|introduce|build|generate|convert|migrate|upgrade|improve|optimi[sz]e|correct|repair|resolve|address|complete|finish|apply|configure|adjust|revert|merge|rebase|scaffold|bump|pin|extract|split|enable|disable|document|open|handle|ensure|allow|support|validate|clean|simplify|switch|hide|use|log|return|expose|prevent|avoid)\b/;
 
 const ASK_VERB_PATTERN =
-  /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
+  /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|run|execute|list|show\s+me|show|take\s+a\s+look(?:\s+(?:at|into|over))?|have\s+a\s+look(?:\s+(?:at|into|over))?|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
 
-const READ_ONLY_CODE_PATTERN =
-  /^(?:review|audit|analy[sz]e|investigate|inspect|examine|debug|diagnose|trace|evaluate|assess|explain|understand|explore|check|test|read|describe|look\s+(?:into|at|over)|find\s+out|go\s+through|walk\s+through|read\s+through)\b/;
+const READ_ONLY_CODE_PATTERN = ASK_VERB_PATTERN;
 
 const QUESTION_OR_GREETING_PATTERN =
   /^(?:what|how|why|who|whom|whose|when|where|which|is|are|was|were|do|does|did|can|could|should|would|will|may|might|have|has|had|hi|hello|hey|thanks|thank\s+you|ok|okay|sure|great|nice|awesome|sounds\s+good|looks\s+good|got\s+it|no\s+problem)\b/;
 
-const NEGATED_CLAUSE_PATTERN =
-  /\b(?:do\s+not|don['’]?t|cannot|can['’]?t|never|no|avoid|skip|not|cancel|stop|refuse|disallow|prevent)\b/;
+const LEADING_NEGATION_PATTERN =
+  /^(?:do\s+not|don['’]?t|cannot|can['’]?t|never|not|no|refuse\s+to|decline\s+to)(?![-_\w])/;
+
+const NO_CHANGE_PATTERN =
+  /\b(?:change\s+(?:nothing|zero)|(?:make|do|apply|perform|propose)\s+(?:no|zero)\s+(?:changes?|edits?|modifications?)|(?:no|zero)\s+(?:code\s+)?changes?\b|no\s+edits?\b)/;
+
+const REPOSITORY_EXCLUSION_PATTERN =
+  /(?<![-_\w])(?:without|not|never|ignore|ignoring|except|excluding|exclude|excluded|instead\s+of|rather\s+than|do\s+not|don['’]?t|cannot|can['’]?t|disallow)(?![-_\w])|\bno(?=\s+[-a-z0-9_.]+\/[-a-z0-9_.]+)/;
+
+const SENTENCE_BOUNDARY_PATTERN = /[,;:!?\n]+|\.(?=\s|$)/;
+const REPOSITORY_CLAUSE_BOUNDARY_PATTERN = /[;:!?\n]+|\.(?=\s|$)/;
 
 const EXPLICIT_CODE_MODE_PATTERN = /\b(?:code|coding)[- ](?:mode|session|agent|task|run)\b/;
 
@@ -151,9 +176,10 @@ function stripTriggerDecorations(text: string): string {
   result = result.replace(/`[^`\n]*`/g, ' ');
   result = result.replace(/"[^"\n]*"/g, ' ');
   result = result.replace(/(?<![A-Za-z0-9])'[^'\n]*'(?![A-Za-z0-9])/g, ' ');
+  result = result.replace(/\btl[;\s]*dr\b/gi, 'tldr');
   result = result.replace(/^(?:\s*(?:<@[A-Z0-9]+(?:[^>]*)>|@[A-Za-z0-9_.-]+))+/i, ' ');
   result = result.replace(/^(?:\s*(?:hey|hi|hello)\b[\s,:!-]*)/i, ' ');
-  result = result.replace(/^(?:kilo\s*bot|kilocode|kilo)\b[\s,:!-]*/i, ' ');
+  result = result.replace(/^\s*(?:kilo\s*bot|kilocode|kilo)\b[\s,:!-]*/i, ' ');
   result = result.replace(/^(?:\s*(?:<@[A-Z0-9]+(?:[^>]*)>|@[A-Za-z0-9_.-]+))+/i, ' ');
   result = result.replace(/[ \t]+/g, ' ').trim();
   return result;
@@ -161,24 +187,48 @@ function stripTriggerDecorations(text: string): string {
 
 function normalizeTriggerClause(rawClause: string): string {
   let clause = rawClause.trim().toLowerCase();
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 5; pass++) {
     const next = clause
       .replace(/^[^a-z0-9]+/, '')
       .replace(
         /^(?:but|however|instead|still|also|now|just|then|quickly|simply|kindly|please|pls|plz)\b[\s,:-]*/,
         ''
       )
-      .replace(/^(?:can|could|would|will)\s+you(?:\s+please)?\b[\s,:-]*/, '')
-      .replace(
-        /^(?:go\s+ahead\s+and|help\s+me(?:\s+to)?|i\s+(?:want|need|would\s+like|'d\s+like)\s+you\s+to)\b[\s,:-]*/,
-        ''
-      )
+      .replace(/^(?:can|could|would|will)\s+(?:you|we)(?:\s+please)?\b[\s,:-]*/, '')
+      .replace(/^(?:let['’]?s|we\s+(?:should|need\s+to|must|have\s+to|can|will))\b[\s,:-]*/, '')
+      .replace(/^(?:go\s+ahead\s+and|help\s+me(?:\s+to)?)\b[\s,:-]*/, '')
+      .replace(/^(?:i\s+(?:want|need|would\s+like)|i['’]d\s+like)(?:\s+you)?\s+to\b[\s,:-]*/, '')
+      .replace(/^i\s+(?:will|should|must|have\s+to)\b[\s,:-]*/, '')
       .replace(/^[^a-z0-9]+/, '')
       .trim();
     if (next === clause) break;
     clause = next;
   }
   return clause.replace(/\bwithout\b.*$/, '').trim();
+}
+
+function splitTriggerSentences(text: string): string[] {
+  return text.split(SENTENCE_BOUNDARY_PATTERN);
+}
+
+function normalizeTaskText(task: string): string {
+  const withoutConjunction = task.replace(/^(?:and|then)\b[\s,:-]*/i, '').trim();
+  return normalizeTriggerClause(withoutConjunction);
+}
+
+function matchesCodeVerb(task: string): boolean {
+  const normalized = task
+    .replace(/^(?:(?:quickly|briefly|simply|just|also|first|then|please)\b[\s,:-]*)+/i, '')
+    .trim();
+  if (CODE_VERB_PATTERN.test(normalized)) return true;
+  const firstWord = normalized.match(/^([a-z]+)(?:\s|$)/)?.[1];
+  if (!firstWord || firstWord.length <= 4 || !firstWord.endsWith('ing')) return false;
+  const stem = firstWord.slice(0, -3);
+  const candidates = [stem, `${stem}e`];
+  if (stem.length > 2 && stem.at(-1) === stem.at(-2)) {
+    candidates.push(stem.slice(0, -1));
+  }
+  return candidates.some(candidate => CODE_VERB_PATTERN.test(candidate));
 }
 
 function isSummaryClause(clause: string): boolean {
@@ -191,12 +241,14 @@ type TriggerIntent = {
 };
 
 function evaluateTriggerClause(clause: string, intent: TriggerIntent): void {
-  if (!clause || NEGATED_CLAUSE_PATTERN.test(clause)) return;
+  if (!clause) return;
+  if (LEADING_NEGATION_PATTERN.test(clause) || NO_CHANGE_PATTERN.test(clause)) return;
   if (isSummaryClause(clause)) return;
+  if (QUESTION_OR_GREETING_PATTERN.test(clause)) return;
 
   if (EXPLICIT_CODE_MODE_PATTERN.test(clause)) {
     const requestsCodeMode =
-      /^(?:spawn|start|launch|open|begin|run|use|create|switch|do|work|execute)\b/.test(clause) &&
+      /^(?:spawn|start|launch|open|begin|run|use|create|switch|work|execute)\b/.test(clause) &&
       /\b(?:cloud[\s-]agent|session|agent|mode|run|task)\b/.test(clause);
     if (requestsCodeMode) {
       intent.allowCode = true;
@@ -216,30 +268,22 @@ function evaluateTriggerClause(clause: string, intent: TriggerIntent): void {
       return;
     }
     const remainder = clause.slice(sessionRequest[0].length).trim();
-    if (/^(?:to|for)\s+/.test(remainder)) {
-      const task = remainder.replace(/^(?:to|for)\s+/, '').trim();
-      if (isSummaryClause(task)) return;
-      if (CODE_VERB_PATTERN.test(task) && !/^update\s+me\b/.test(task)) {
-        intent.allowCode = true;
-        intent.allowAsk = true;
-        return;
-      }
+    const task = normalizeTaskText(remainder.replace(/^(?:to|for)\s+/i, ''));
+    if (task && isSummaryClause(task)) return;
+    if (
+      /^(?:to|for)\s+/i.test(remainder) &&
+      matchesCodeVerb(task) &&
+      !/^update\s+me\b/.test(task)
+    ) {
+      intent.allowCode = true;
+      intent.allowAsk = true;
+      return;
     }
-    if (/\b(?:summar(?:y|i[sz]e)|recap|tl;?dr)\b/.test(remainder)) return;
     intent.allowAsk = true;
     return;
   }
 
-  if (QUESTION_OR_GREETING_PATTERN.test(clause)) return;
-
   if (CODE_VERB_PATTERN.test(clause)) {
-    if (
-      /^(?:write|create|make|generate|give|provide|add|update|draft|produce)\s+(?:me\s+)?(?:a\s+|an\s+|the\s+)?(?:summary|recap|overview|list|description|explanation|answer|response|tl;?dr)\b/.test(
-        clause
-      )
-    ) {
-      return;
-    }
     if (/^update\s+me\b/.test(clause)) return;
     if (
       /^(?:open)\s+(?!.*\b(?:pr|pull\s+request|mr|merge\s+request|issue|branch|file)\b).*/.test(
@@ -256,17 +300,13 @@ function evaluateTriggerClause(clause: string, intent: TriggerIntent): void {
   if (ASK_VERB_PATTERN.test(clause)) {
     const referencesConversation =
       /^(?:review|analy[sz]e|audit|explain|describe|check|read|test)\b/.test(clause);
-    if (
-      referencesConversation &&
-      /\b(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b/.test(clause)
-    ) {
+    if (referencesConversation && CONVERSATION_REFERENCE_PATTERN.test(clause)) {
       return;
     }
-    if (/^run\b/.test(clause) && !/\b(?:tests?|checks?|lint|suite)\b/.test(clause)) return;
-    if (
-      READ_ONLY_CODE_PATTERN.test(clause) &&
-      /\b(?:this|the)\s+(?:thread|conversation|discussion|comments?|messages?|chat)\b/.test(clause)
-    ) {
+    if (/^(?:run|execute)\b/.test(clause) && !/\b(?:tests?|checks?|lint|suite)\b/.test(clause)) {
+      return;
+    }
+    if (READ_ONLY_CODE_PATTERN.test(clause) && CONVERSATION_REFERENCE_PATTERN.test(clause)) {
       return;
     }
     intent.allowAsk = true;
@@ -278,14 +318,17 @@ function evaluateTriggerIntent(triggerText: string): TriggerIntent {
   const intent: TriggerIntent = { allowCode: false, allowAsk: false };
   if (!normalized) return intent;
 
-  const primaryClauses = normalized.split(/[,;.!?:\n]+/);
-  for (const primaryClause of primaryClauses) {
-    const clause = normalizeTriggerClause(primaryClause);
-    if (!clause) continue;
-    if (NEGATED_CLAUSE_PATTERN.test(clause)) continue;
-    // A summary request owns its whole sentence: trailing qualifiers such as
-    // "and make it brief" or "and add more detail" describe the summary, not
-    // a separate request to start a session.
+  const clauses = splitTriggerSentences(normalized)
+    .map(clause => normalizeTriggerClause(clause))
+    .filter(Boolean);
+  if (clauses.length === 0) return intent;
+  // A summary request owns the whole message: trailing qualifiers such as
+  // "make it brief" or "add more detail" describe the summary, not a separate
+  // request to start a session, even when they follow punctuation.
+  if (isSummaryClause(clauses[0] ?? '')) return intent;
+
+  for (const clause of clauses) {
+    if (LEADING_NEGATION_PATTERN.test(clause) || NO_CHANGE_PATTERN.test(clause)) continue;
     if (isSummaryClause(clause)) continue;
     const subclauses = clause.split(/\b(?:and|then)\b/);
     for (const subclause of subclauses) {
@@ -298,15 +341,23 @@ function evaluateTriggerIntent(triggerText: string): TriggerIntent {
 function isSummaryTriggerMessage(triggerText: string): boolean {
   const normalized = stripTriggerDecorations(triggerText).toLowerCase();
   if (!normalized) return true;
-  const firstClause = normalizeTriggerClause(normalized.split(/[,;.!?:\n]+/)[0] ?? '');
+  const firstClause = normalizeTriggerClause(splitTriggerSentences(normalized)[0] ?? '');
   return isSummaryClause(firstClause);
 }
 
-function isQuestionTriggerMessage(triggerText: string): boolean {
-  if (/\?/.test(triggerText)) return true;
+function isNegatedTriggerMessage(triggerText: string): boolean {
   const normalized = stripTriggerDecorations(triggerText).toLowerCase();
+  const firstClause = normalizeTriggerClause(splitTriggerSentences(normalized)[0] ?? '');
+  if (!firstClause) return false;
+  return LEADING_NEGATION_PATTERN.test(firstClause) || NO_CHANGE_PATTERN.test(firstClause);
+}
+
+function isQuestionTriggerMessage(triggerText: string): boolean {
+  const normalized = stripTriggerDecorations(triggerText).toLowerCase();
+  if (!normalized) return false;
+  if (/\?/.test(normalized)) return true;
   return /^(?:what|how|why|who|whom|whose|when|where|which|is|are|was|were|do|does|did|can|could|should|would|will|may|might|have|has|had)\b/.test(
-    normalized
+    normalizeTriggerClause(normalized)
   );
 }
 
@@ -322,30 +373,22 @@ function classifyTriggerRepositoryText(triggerText: string): {
   const normalized = stripTriggerDecorations(triggerText).toLowerCase();
   const included: string[] = [];
   const excluded: string[] = [];
-  for (const primaryClause of normalized.split(/[,;.!?:\n]+/)) {
-    for (const andClause of primaryClause.split(/\b(?:and|then)\b/)) {
-      const [main = '', ...withoutParts] = andClause.split(/\bwithout\b/);
-      const trimmedMain = main.trim();
-      if (trimmedMain) {
-        const negation = NEGATED_CLAUSE_PATTERN.exec(trimmedMain);
-        if (!negation) {
-          included.push(trimmedMain);
-        } else if (negation.index === 0) {
-          excluded.push(trimmedMain);
-        } else {
-          const beforeNegation = trimmedMain
-            .slice(0, negation.index)
-            .replace(/\b(?:but|and|or)\s*$/, '')
-            .trim();
-          if (beforeNegation) included.push(beforeNegation);
-          excluded.push(trimmedMain.slice(negation.index));
-        }
-      }
-      for (const withoutPart of withoutParts) {
-        const trimmed = withoutPart.trim();
-        if (trimmed) excluded.push(trimmed);
-      }
+  for (const clause of normalized.split(REPOSITORY_CLAUSE_BOUNDARY_PATTERN)) {
+    const trimmed = clause.trim();
+    if (!trimmed) continue;
+    const exclusion = REPOSITORY_EXCLUSION_PATTERN.exec(trimmed);
+    if (!exclusion) {
+      included.push(trimmed);
+      continue;
     }
+    if (exclusion.index > 0) {
+      const beforeExclusion = trimmed
+        .slice(0, exclusion.index)
+        .replace(/(?:[\s,]+\b(?:but|and|or|also|then)\b)?[\s,]*$/, '')
+        .trim();
+      if (beforeExclusion) included.push(beforeExclusion);
+    }
+    excluded.push(trimmed.slice(exclusion.index).trim());
   }
   return { includedText: included.join('\n'), excludedText: excluded.join('\n') };
 }
@@ -367,6 +410,7 @@ function authorizeBotCloudAgentSpawn(params: {
   const intent = evaluateTriggerIntent(triggerText);
   if (
     params.hasAttachments &&
+    !isNegatedTriggerMessage(triggerText) &&
     !isSummaryTriggerMessage(triggerText) &&
     isQuestionTriggerMessage(triggerText)
   ) {
@@ -379,6 +423,10 @@ function authorizeBotCloudAgentSpawn(params: {
     }
   } else if (!intent.allowAsk) {
     return 'The triggering message does not request a Cloud Agent session, so I did not start one.';
+  }
+
+  if (params.githubRepo && params.gitlabProject) {
+    return 'A Cloud Agent session can only target one repository at a time, so I did not start one.';
   }
 
   if (params.chatPlatform !== 'github') {

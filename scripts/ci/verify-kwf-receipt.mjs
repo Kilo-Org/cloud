@@ -51,6 +51,7 @@ const SENSITIVE_PATH_TOKENS = new Set([
   'sso',
   'oauth',
   'oauth2',
+  'auth2',
   'oidc',
   'session',
   'sessions',
@@ -66,6 +67,7 @@ const SENSITIVE_PATH_TOKENS = new Set([
   'workos',
   'scim',
   'passkey',
+  'passkeys',
   'webauthn',
   'login',
   'authenticated',
@@ -93,7 +95,15 @@ const SENSITIVE_PATH_TOKENS = new Set([
   'drizzle',
   'topup',
 ]);
-const SENSITIVE_PATH_PHRASES = new Set(['kilo-pass', 'top-up', 'step-up', 'sign-in', 'uts-bff']);
+const SENSITIVE_PATH_PHRASES = new Set([
+  'kilo-pass',
+  'top-up',
+  'step-up',
+  'sign-in',
+  'uts-bff',
+  'work-os',
+  'web-authn',
+]);
 
 function pathTokens(file) {
   return file

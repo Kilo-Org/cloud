@@ -1601,6 +1601,28 @@
       "tokenPlaceholder": "Workspace access token",
       "tokenRefused": "Bitbucket did not accept this workspace token. Check that it has the scopes above, then try again."
     },
+    "bitbucketOAuth": {
+      "title": "Bitbucket connection",
+      "attentionTitle": "Bitbucket access needs attention",
+      "attentionOverviewDescription": "This Bitbucket connection needs attention before repositories are available.",
+      "reconnectDescription": "The Bitbucket OAuth connection cannot use its current credential. Disconnect Bitbucket from Kilo, then connect it again with OAuth.",
+      "readOnlyTitle": "Read-only organization integration",
+      "readOnlyWorkspaceSelection": "You can view the Bitbucket connection. An organization owner or billing manager must choose a workspace before repository access is available.",
+      "readOnlyReconnect": "You can view the Bitbucket connection. An organization owner or billing manager must disconnect Bitbucket and connect it again with OAuth.",
+      "waitingOtherUserTitle": "Workspace selection is waiting on another user",
+      "waitingOtherUserDescription": "Only the user who connected Bitbucket can choose the workspace. Ask them to select it before repository access is available.",
+      "noWorkspacesTitle": "No Bitbucket workspaces available",
+      "noWorkspacesDescription": "Disconnect Bitbucket, then connect OAuth again with an account that can access the workspace.",
+      "chooseWorkspaceTitle": "Choose workspace",
+      "chooseWorkspaceDescription": "Select the Bitbucket workspace this Kilo organization should use.",
+      "workspaceGroupLabel": "Bitbucket workspace",
+      "selectWorkspace": "Select workspace",
+      "selectFailed": "Could not select the Bitbucket workspace. Try again.",
+      "manageConnection": "Manage connection",
+      "disconnectTitle": "Disconnect Bitbucket?",
+      "disconnectMessage": "Kilo will stop reviewing Bitbucket pull requests for this organization. You can connect again at any time.",
+      "disconnectFailed": "Could not disconnect Bitbucket. Try again."
+    },
     "scopeList": {
       "personalStillAvailable": "Personal repositories are still available below.",
       "viewOnly": "View only"

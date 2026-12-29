@@ -1665,6 +1665,28 @@
       "limit": "Բոլոր պահոցներում կարող ես բաց թողնել մինչև {{max}} ճյուղ։",
       "count_one": "{{displayCount}} ճյուղ",
       "count_other": "{{displayCount}} ճյուղ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-ի կապ",
+      "attentionTitle": "Bitbucket-ի հասանելիությունը ուշադրության կարիք ունի",
+      "attentionOverviewDescription": "Պահոցները հասանելի դարձնելուց առաջ Bitbucket-ի այս կապը ուշադրության կարիք ունի։",
+      "reconnectDescription": "Bitbucket OAuth կապը չի կարող օգտագործել իր ընթացիկ հավատարմագրերը։ Անջատիր Bitbucket-ը Kilo-ից, ապա նորից միացրու այն OAuth-ով։",
+      "readOnlyTitle": "Կազմակերպության միայն ընթերցման ինտեգրում",
+      "readOnlyWorkspaceSelection": "Դու կարող ես դիտել Bitbucket-ի կապը։ Պահոցների հասանելիությունից առաջ կազմակերպության սեփականատերը կամ վճարումների մենեջերը պետք է ընտրի աշխատանքային տարածք։",
+      "readOnlyReconnect": "Դու կարող ես դիտել Bitbucket-ի կապը։ Կազմակերպության սեփականատերը կամ վճարումների մենեջերը պետք է անջատի Bitbucket-ը և նորից միացնի այն OAuth-ով։",
+      "waitingOtherUserTitle": "Աշխատանքային տարածքի ընտրությունը սպասում է մեկ այլ օգտատիրոջ",
+      "waitingOtherUserDescription": "Միայն այն օգտատերը, ով միացրել է Bitbucket-ը, կարող է ընտրել աշխատանքային տարածքը։ Պահոցների հասանելիությունը ստանալուց առաջ խնդրիր նրան ընտրել այն։",
+      "noWorkspacesTitle": "Bitbucket-ի աշխատանքային տարածքներ հասանելի չեն",
+      "noWorkspacesDescription": "Անջատիր Bitbucket-ը, ապա նորից միացրու OAuth-ը աշխատանքային տարածքին հասանելիություն ունեցող հաշվի միջոցով։",
+      "chooseWorkspaceTitle": "Ընտրիր աշխատանքային տարածք",
+      "chooseWorkspaceDescription": "Ընտրիր Bitbucket-ի աշխատանքային տարածքը, որը պետք է օգտագործի Kilo-ի այս կազմակերպությունը։",
+      "workspaceGroupLabel": "Bitbucket-ի աշխատանքային տարածք",
+      "selectWorkspace": "Ընտրել աշխատանքային տարածք",
+      "selectFailed": "Չհաջողվեց ընտրել Bitbucket-ի աշխատանքային տարածքը։ Կրկին փորձիր։",
+      "manageConnection": "Կառավարել կապը",
+      "disconnectTitle": "Անջատե՞լ Bitbucket-ը։",
+      "disconnectMessage": "Kilo-ն կդադարի ստուգել Bitbucket-ի PR-ները այս կազմակերպության համար։ Կարող ես նորից միանալ ցանկացած պահի։",
+      "disconnectFailed": "Չհաջողվեց անջատել Bitbucket-ը։ Կրկին փորձիր։"
     }
   },
   "securityAgent": {

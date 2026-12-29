@@ -1665,6 +1665,28 @@
       "limit": "Unaweza kuruka hadi {{max}} matawi katika hazina zote.",
       "count_one": "tawi {{displayCount}}",
       "count_other": "matawi {{displayCount}}"
+    },
+    "bitbucketOAuth": {
+      "title": "Muunganisho wa Bitbucket",
+      "attentionTitle": "Ufikiaji wa Bitbucket unahitaji uangalizi",
+      "attentionOverviewDescription": "Muunganisho huu wa Bitbucket unahitaji uangalizi kabla ya hazina kupatikana.",
+      "reconnectDescription": "Muunganisho wa Bitbucket OAuth hauwezi kutumia kitambulisho chake cha sasa. Tenganisha Bitbucket na Kilo, kisha iunganishe tena kwa OAuth.",
+      "readOnlyTitle": "Muunganisho wa shirika wa kusoma tu",
+      "readOnlyWorkspaceSelection": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima achague nafasi ya kazi kabla ya ufikiaji wa hazina kupatikana.",
+      "readOnlyReconnect": "Unaweza kuona muunganisho wa Bitbucket. Mmiliki wa shirika au msimamizi wa malipo lazima atenganishe Bitbucket na kuiunganisha tena kwa OAuth.",
+      "waitingOtherUserTitle": "Uchaguzi wa nafasi ya kazi unasubiri mtumiaji mwingine",
+      "waitingOtherUserDescription": "Ni mtumiaji pekee aliyeunganisha Bitbucket anayeweza kuchagua nafasi ya kazi. Mwombe aichague kabla ya ufikiaji wa hazina kupatikana.",
+      "noWorkspacesTitle": "Hakuna nafasi za kazi za Bitbucket zinazopatikana",
+      "noWorkspacesDescription": "Tenganisha Bitbucket, kisha unganisha tena OAuth kwa akaunti inayoweza kufikia nafasi ya kazi.",
+      "chooseWorkspaceTitle": "Chagua nafasi ya kazi",
+      "chooseWorkspaceDescription": "Chagua nafasi ya kazi ya Bitbucket ambayo shirika hili la Kilo linapaswa kutumia.",
+      "workspaceGroupLabel": "Nafasi ya kazi ya Bitbucket",
+      "selectWorkspace": "Chagua nafasi ya kazi",
+      "selectFailed": "Imeshindikana kuchagua nafasi ya kazi ya Bitbucket. Jaribu tena.",
+      "manageConnection": "Simamia muunganisho",
+      "disconnectTitle": "Tenganisha Bitbucket?",
+      "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
+      "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
     }
   },
   "securityAgent": {

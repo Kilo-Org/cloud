@@ -1636,6 +1636,28 @@
       "invalid": "ប្រើឈ្មោះសាខាពី 1-255 តួអក្សរ ដោយគ្មានចន្លោះទទេ ឬតួអក្សរគ្រប់គ្រង។",
       "limit": "អ្នកអាចរំលងបានរហូតដល់ {{max}} សាខា នៅគ្រប់ឃ្លាំងកូដទាំងអស់។",
       "count_other": "{{displayCount}} សាខា"
+    },
+    "bitbucketOAuth": {
+      "title": "ការតភ្ជាប់ Bitbucket",
+      "attentionTitle": "សិទ្ធិចូលប្រើ Bitbucket ត្រូវការការយកចិត្តទុកដាក់",
+      "attentionOverviewDescription": "ការតភ្ជាប់ Bitbucket នេះត្រូវការការយកចិត្តទុកដាក់ មុនពេលឃ្លាំងកូដអាចប្រើបាន។",
+      "reconnectDescription": "ការតភ្ជាប់ Bitbucket OAuth មិនអាចប្រើព័ត៌មានសម្ងាត់បច្ចុប្បន្នរបស់វាបានទេ។ សូមផ្តាច់ Bitbucket ចេញពី Kilo រួចភ្ជាប់វាឡើងវិញដោយ OAuth។",
+      "readOnlyTitle": "ការរួមបញ្ចូលអង្គការបែបតែអានប៉ុណ្ណោះ",
+      "readOnlyWorkspaceSelection": "អ្នកអាចមើលការតភ្ជាប់ Bitbucket បាន។ ម្ចាស់អង្គការ ឬអ្នកគ្រប់គ្រងវិក្កយបត្រ ត្រូវជ្រើសរើសកន្លែងធ្វើការ មុនពេលសិទ្ធិចូលប្រើឃ្លាំងកូដអាចប្រើបាន។",
+      "readOnlyReconnect": "អ្នកអាចមើលការតភ្ជាប់ Bitbucket បាន។ ម្ចាស់អង្គការ ឬអ្នកគ្រប់គ្រងវិក្កយបត្រ ត្រូវផ្តាច់ Bitbucket ហើយភ្ជាប់វាឡើងវិញដោយ OAuth។",
+      "waitingOtherUserTitle": "ការជ្រើសរើសកន្លែងធ្វើការកំពុងរង់ចាំអ្នកប្រើប្រាស់ផ្សេង",
+      "waitingOtherUserDescription": "មានតែអ្នកប្រើប្រាស់ដែលបានភ្ជាប់ Bitbucket ប៉ុណ្ណោះដែលអាចជ្រើសរើសកន្លែងធ្វើការបាន។ សូមសុំឱ្យពួកគេជ្រើសរើសវា មុនពេលសិទ្ធិចូលប្រើឃ្លាំងកូដអាចប្រើបាន។",
+      "noWorkspacesTitle": "គ្មានកន្លែងធ្វើការ Bitbucket ដែលអាចប្រើបានទេ",
+      "noWorkspacesDescription": "សូមផ្តាច់ Bitbucket រួចភ្ជាប់ OAuth ឡើងវិញជាមួយគណនីដែលអាចចូលប្រើកន្លែងធ្វើការបាន។",
+      "chooseWorkspaceTitle": "ជ្រើសរើសកន្លែងធ្វើការ",
+      "chooseWorkspaceDescription": "ជ្រើសរើសកន្លែងធ្វើការ Bitbucket ដែលអង្គការ Kilo នេះគួរប្រើ។",
+      "workspaceGroupLabel": "កន្លែងធ្វើការ Bitbucket",
+      "selectWorkspace": "ជ្រើសរើសកន្លែងធ្វើការ",
+      "selectFailed": "មិនអាចជ្រើសរើសកន្លែងធ្វើការ Bitbucket បានទេ។ សូមព្យាយាមម្តងទៀត។",
+      "manageConnection": "គ្រប់គ្រងការតភ្ជាប់",
+      "disconnectTitle": "ផ្តាច់ Bitbucket?",
+      "disconnectMessage": "Kilo នឹងឈប់ត្រួតពិនិត្យសំណើទាញយក Bitbucket សម្រាប់អង្គការនេះ។ អ្នកអាចភ្ជាប់ឡើងវិញបានគ្រប់ពេល។",
+      "disconnectFailed": "មិនអាចផ្តាច់ Bitbucket បានទេ។ សូមព្យាយាមម្តងទៀត។"
     }
   },
   "securityAgent": {

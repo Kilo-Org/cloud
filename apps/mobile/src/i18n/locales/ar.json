@@ -1123,6 +1123,28 @@
       "count_few": "{{displayCount}} فروع",
       "count_many": "{{displayCount}} فرعًا",
       "count_other": "{{displayCount}} فرع"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "وصول Bitbucket يحتاج إلى انتباه",
+      "attentionOverviewDescription": "يحتاج اتصال Bitbucket هذا إلى انتباه قبل توفر المستودعات.",
+      "reconnectDescription": "لا يمكن لاتصال Bitbucket عبر OAuth استخدام بيانات الاعتماد الحالية. اقطع اتصال Bitbucket من Kilo، ثم أعد ربطه باستخدام OAuth.",
+      "readOnlyTitle": "تكامل المؤسسة للقراءة فقط",
+      "readOnlyWorkspaceSelection": "يمكنك عرض اتصال Bitbucket. يجب على مالك المؤسسة أو مدير الفوترة اختيار مساحة عمل قبل توفر الوصول إلى المستودعات.",
+      "readOnlyReconnect": "يمكنك عرض اتصال Bitbucket. يجب على مالك المؤسسة أو مدير الفوترة قطع اتصال Bitbucket وإعادة ربطه باستخدام OAuth.",
+      "waitingOtherUserTitle": "اختيار مساحة العمل بانتظار مستخدم آخر",
+      "waitingOtherUserDescription": "يمكن فقط للمستخدم الذي ربط Bitbucket اختيار مساحة العمل. اطلب منه تحديدها قبل توفر الوصول إلى المستودعات.",
+      "noWorkspacesTitle": "لا تتوفر مساحات عمل Bitbucket",
+      "noWorkspacesDescription": "اقطع اتصال Bitbucket، ثم أعد الاتصال عبر OAuth بحساب يمكنه الوصول إلى مساحة العمل.",
+      "chooseWorkspaceTitle": "اختر مساحة عمل",
+      "chooseWorkspaceDescription": "حدد مساحة عمل Bitbucket التي ينبغي أن تستخدمها مؤسسة Kilo هذه.",
+      "workspaceGroupLabel": "مساحة عمل Bitbucket",
+      "selectWorkspace": "حدد مساحة عمل",
+      "selectFailed": "تعذر تحديد مساحة عمل Bitbucket. حاول مرة أخرى.",
+      "manageConnection": "إدارة الاتصال",
+      "disconnectTitle": "قطع اتصال Bitbucket؟",
+      "disconnectMessage": "سيتوقف Kilo عن مراجعة طلبات السحب في Bitbucket لهذه المؤسسة. يمكنك إعادة الاتصال في أي وقت.",
+      "disconnectFailed": "تعذر قطع اتصال Bitbucket. حاول مرة أخرى."
     }
   },
   "securityAgent": {

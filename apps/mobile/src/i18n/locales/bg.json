@@ -1665,6 +1665,28 @@
       "limit": "Можеш да пропуснеш до {{max}} клона общо за всички хранилища.",
       "count_one": "{{displayCount}} клон",
       "count_other": "{{displayCount}} клона"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket връзка",
+      "attentionTitle": "Достъпът до Bitbucket изисква внимание",
+      "attentionOverviewDescription": "Тази Bitbucket връзка изисква внимание, преди хранилищата да станат налични.",
+      "reconnectDescription": "Bitbucket OAuth връзката не може да използва текущите си идентификационни данни. Прекъсни връзката на Bitbucket с Kilo, след което я свържи отново чрез OAuth.",
+      "readOnlyTitle": "Интеграция на организацията само за четене",
+      "readOnlyWorkspaceSelection": "Можеш да преглеждаш Bitbucket връзката. Собственик на организацията или мениджър на фактурирането трябва да избере работно пространство, преди достъпът до хранилищата да стане наличен.",
+      "readOnlyReconnect": "Можеш да преглеждаш Bitbucket връзката. Собственик на организацията или мениджър на фактурирането трябва да прекъсне връзката на Bitbucket и да я свърже отново чрез OAuth.",
+      "waitingOtherUserTitle": "Изборът на работно пространство чака друг потребител",
+      "waitingOtherUserDescription": "Само потребителят, който е свързал Bitbucket, може да избере работното пространство. Помоли го да го избере, преди достъпът до хранилищата да стане наличен.",
+      "noWorkspacesTitle": "Няма налични работни пространства в Bitbucket",
+      "noWorkspacesDescription": "Прекъсни връзката на Bitbucket, след което свържи OAuth отново с акаунт, който има достъп до работното пространство.",
+      "chooseWorkspaceTitle": "Избери работно пространство",
+      "chooseWorkspaceDescription": "Избери работното пространство на Bitbucket, което тази Kilo организация трябва да използва.",
+      "workspaceGroupLabel": "Работно пространство в Bitbucket",
+      "selectWorkspace": "Избери работно пространство",
+      "selectFailed": "Не успяхме да изберем работното пространство в Bitbucket. Опитай отново.",
+      "manageConnection": "Управлявай връзката",
+      "disconnectTitle": "Да се прекъсне ли връзката на Bitbucket?",
+      "disconnectMessage": "Kilo ще спре да преглежда pull заявки в Bitbucket за тази организация. Можеш да се свържеш отново по всяко време.",
+      "disconnectFailed": "Не успяхме да прекъснем връзката на Bitbucket. Опитай отново."
     }
   },
   "securityAgent": {

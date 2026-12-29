@@ -1665,6 +1665,28 @@
       "limit": "Μπορείς να παραλείψεις έως {{max}} κλάδους σε όλα τα αποθετήρια.",
       "count_one": "{{displayCount}} κλάδος",
       "count_other": "{{displayCount}} κλάδοι"
+    },
+    "bitbucketOAuth": {
+      "title": "Σύνδεση Bitbucket",
+      "attentionTitle": "Η πρόσβαση στο Bitbucket χρειάζεται προσοχή",
+      "attentionOverviewDescription": "Αυτή η σύνδεση Bitbucket χρειάζεται προσοχή πριν είναι διαθέσιμα τα αποθετήρια.",
+      "reconnectDescription": "Η σύνδεση OAuth του Bitbucket δεν μπορεί να χρησιμοποιήσει το τρέχον διαπιστευτήριό της. Αποσύνδεσε το Bitbucket από το Kilo και, στη συνέχεια, σύνδεσέ το ξανά με OAuth.",
+      "readOnlyTitle": "Ενσωμάτωση οργανισμού μόνο για ανάγνωση",
+      "readOnlyWorkspaceSelection": "Μπορείς να δεις τη σύνδεση Bitbucket. Ένας κάτοχος οργανισμού ή διαχειριστής χρέωσης πρέπει να επιλέξει χώρο εργασίας πριν είναι διαθέσιμη η πρόσβαση στα αποθετήρια.",
+      "readOnlyReconnect": "Μπορείς να δεις τη σύνδεση Bitbucket. Ένας κάτοχος οργανισμού ή διαχειριστής χρέωσης πρέπει να αποσυνδέσει το Bitbucket και να το συνδέσει ξανά με OAuth.",
+      "waitingOtherUserTitle": "Η επιλογή χώρου εργασίας αναμένει άλλον χρήστη",
+      "waitingOtherUserDescription": "Μόνο ο χρήστης που συνέδεσε το Bitbucket μπορεί να επιλέξει τον χώρο εργασίας. Ζήτησέ του να τον επιλέξει πριν είναι διαθέσιμη η πρόσβαση στα αποθετήρια.",
+      "noWorkspacesTitle": "Δεν υπάρχουν διαθέσιμοι χώροι εργασίας Bitbucket",
+      "noWorkspacesDescription": "Αποσύνδεσε το Bitbucket και μετά συνδέσου ξανά με OAuth χρησιμοποιώντας λογαριασμό που έχει πρόσβαση στον χώρο εργασίας.",
+      "chooseWorkspaceTitle": "Επιλογή χώρου εργασίας",
+      "chooseWorkspaceDescription": "Επίλεξε τον χώρο εργασίας Bitbucket που πρέπει να χρησιμοποιεί αυτός ο οργανισμός Kilo.",
+      "workspaceGroupLabel": "Χώρος εργασίας Bitbucket",
+      "selectWorkspace": "Επίλεξε χώρο εργασίας",
+      "selectFailed": "Δεν ήταν δυνατή η επιλογή του χώρου εργασίας Bitbucket. Δοκίμασε ξανά.",
+      "manageConnection": "Διαχείριση σύνδεσης",
+      "disconnectTitle": "Αποσύνδεση Bitbucket;",
+      "disconnectMessage": "Το Kilo θα σταματήσει να ελέγχει PR του Bitbucket για αυτόν τον οργανισμό. Μπορείς να συνδεθείς ξανά οποιαδήποτε στιγμή.",
+      "disconnectFailed": "Δεν ήταν δυνατή η αποσύνδεση του Bitbucket. Δοκίμασε ξανά."
     }
   },
   "securityAgent": {

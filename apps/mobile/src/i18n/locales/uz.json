@@ -1665,6 +1665,28 @@
       "limit": "Barcha repozitoriyalarda jami {{max}} ta tarmoqni o'tkazib yuborish mumkin.",
       "count_one": "{{displayCount}} ta tarmoq",
       "count_other": "{{displayCount}} ta tarmoq"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket ulanishi",
+      "attentionTitle": "Bitbucket kirish huquqi e'tibor talab qiladi",
+      "attentionOverviewDescription": "Bu Bitbucket ulanishi repozitoriyalar mavjud bo‘lishidan oldin e'tibor talab qiladi.",
+      "reconnectDescription": "Bitbucket OAuth ulanishi joriy kirish ma'lumotlaridan foydalana olmaydi. Bitbucketni Kilodan uzib, so‘ng OAuth orqali qayta ulang.",
+      "readOnlyTitle": "Faqat o‘qish uchun tashkilot integratsiyasi",
+      "readOnlyWorkspaceSelection": "Siz Bitbucket ulanishini ko‘rishingiz mumkin. Repozitoriyalarga kirish huquqi mavjud bo‘lishidan oldin tashkilot egasi yoki hisob-kitob menejeri ish maydonini tanlashi kerak.",
+      "readOnlyReconnect": "Siz Bitbucket ulanishini ko‘rishingiz mumkin. Tashkilot egasi yoki hisob-kitob menejeri Bitbucketni uzib, uni OAuth orqali qayta ulashi kerak.",
+      "waitingOtherUserTitle": "Ish maydonini tanlash boshqa foydalanuvchini kutmoqda",
+      "waitingOtherUserDescription": "Ish maydonini faqat Bitbucketni ulagan foydalanuvchi tanlay oladi. Repozitoriyalarga kirish huquqi paydo bo‘lishidan oldin undan uni tanlashni so‘rang.",
+      "noWorkspacesTitle": "Mavjud Bitbucket ish maydonlari yo‘q",
+      "noWorkspacesDescription": "Bitbucketni uzib, so‘ng ish maydoniga kira oladigan hisob bilan OAuth orqali qayta ulang.",
+      "chooseWorkspaceTitle": "Ish maydonini tanlang",
+      "chooseWorkspaceDescription": "Ushbu Kilo tashkiloti foydalanishi kerak bo‘lgan Bitbucket ish maydonini tanlang.",
+      "workspaceGroupLabel": "Bitbucket ish maydoni",
+      "selectWorkspace": "Ish maydonini tanlash",
+      "selectFailed": "Bitbucket ish maydonini tanlab bo‘lmadi. Qayta urinib ko‘ring.",
+      "manageConnection": "Ulanishni boshqarish",
+      "disconnectTitle": "Bitbucket uzilsinmi?",
+      "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
+      "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
     }
   },
   "securityAgent": {

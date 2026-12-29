@@ -1665,6 +1665,28 @@
       "limit": "می‌توانید در همهٔ مخزن‌ها حداکثر {{max}} شاخه را رد کنید.",
       "count_one": "{{displayCount}} شاخه",
       "count_other": "{{displayCount}} شاخه"
+    },
+    "bitbucketOAuth": {
+      "title": "اتصال Bitbucket",
+      "attentionTitle": "دسترسی Bitbucket نیاز به بررسی دارد",
+      "attentionOverviewDescription": "این اتصال Bitbucket پیش از در دسترس قرار گرفتن مخزن‌ها نیاز به بررسی دارد.",
+      "reconnectDescription": "اتصال OAuth Bitbucket نمی‌تواند از اعتبارنامهٔ فعلی خود استفاده کند. Bitbucket را از Kilo قطع کنید، سپس دوباره آن را با OAuth متصل کنید.",
+      "readOnlyTitle": "یکپارچه‌سازی سازمانی فقط‌خواندنی",
+      "readOnlyWorkspaceSelection": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، یک فضای کاری انتخاب کند.",
+      "readOnlyReconnect": "شما می‌توانید اتصال Bitbucket را مشاهده کنید. مالک سازمان یا مدیر صورتحساب باید Bitbucket را قطع کند و دوباره آن را با OAuth متصل کند.",
+      "waitingOtherUserTitle": "انتخاب فضای کاری در انتظار کاربر دیگری است",
+      "waitingOtherUserDescription": "فقط کاربری که Bitbucket را متصل کرده است می‌تواند فضای کاری را انتخاب کند. از او بخواهید پیش از در دسترس قرار گرفتن دسترسی به مخزن‌ها، آن را انتخاب کند.",
+      "noWorkspacesTitle": "هیچ فضای کاری Bitbucket در دسترس نیست",
+      "noWorkspacesDescription": "Bitbucket را قطع کنید، سپس دوباره OAuth را با حسابی که به فضای کاری دسترسی دارد متصل کنید.",
+      "chooseWorkspaceTitle": "انتخاب فضای کاری",
+      "chooseWorkspaceDescription": "فضای کاری Bitbucket را انتخاب کنید که این سازمان Kilo باید از آن استفاده کند.",
+      "workspaceGroupLabel": "فضای کاری Bitbucket",
+      "selectWorkspace": "انتخاب فضای کاری",
+      "selectFailed": "انتخاب فضای کاری Bitbucket ممکن نشد. دوباره تلاش کنید.",
+      "manageConnection": "مدیریت اتصال",
+      "disconnectTitle": "اتصال Bitbucket قطع شود؟",
+      "disconnectMessage": "Kilo دیگر درخواست‌های ادغام Bitbucket را برای این سازمان بررسی نخواهد کرد. می‌توانید هر زمان دوباره متصل شوید.",
+      "disconnectFailed": "قطع اتصال Bitbucket ممکن نشد. دوباره تلاش کنید."
     }
   },
   "securityAgent": {

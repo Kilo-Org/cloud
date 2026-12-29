@@ -1665,6 +1665,28 @@
       "limit": "Waxaad boodi kartaa ilaa {{max}} laamo dhammaan kaydadka.",
       "count_one": "{{displayCount}} laan",
       "count_other": "{{displayCount}} laamo"
+    },
+    "bitbucketOAuth": {
+      "title": "Xiriirka Bitbucket",
+      "attentionTitle": "Gelitaanka Bitbucket wuxuu u baahan yahay fiiro",
+      "attentionOverviewDescription": "Xiriirkan Bitbucket wuxuu u baahan yahay fiiro ka hor inta aan kaydadka la heli karin.",
+      "reconnectDescription": "Xiriirka Bitbucket OAuth ma isticmaali karo aqoonsiga hadda. Ka gooy xiriirka Bitbucket ee Kilo, kadibna mar kale ku xiro OAuth.",
+      "readOnlyTitle": "Isku-daridda ururka ee akhris-kaliya ah",
+      "readOnlyWorkspaceSelection": "Waad arki kartaa xiriirka Bitbucket. Milkiilaha ururka ama maareeyaha biilasha waa inuu doorto goob shaqo ka hor inta aan gelitaanka kaydadka la heli karin.",
+      "readOnlyReconnect": "Waad arki kartaa xiriirka Bitbucket. Milkiilaha ururka ama maareeyaha biilasha waa inuu ka gooyo Bitbucket oo mar kale ku xiro OAuth.",
+      "waitingOtherUserTitle": "Doorashada goobta shaqada waxay sugaysaa isticmaale kale",
+      "waitingOtherUserDescription": "Kaliya isticmaalaha ku xirtay Bitbucket ayaa dooran kara goobta shaqada. Weydii qofkaas inuu dooro ka hor inta aan gelitaanka kaydadka la heli karin.",
+      "noWorkspacesTitle": "Ma jiraan goobo shaqo oo Bitbucket la heli karo",
+      "noWorkspacesDescription": "Ka gooy Bitbucket, kadibna mar kale ku xiro OAuth akoon geli kara goobta shaqada.",
+      "chooseWorkspaceTitle": "Dooro goob shaqo",
+      "chooseWorkspaceDescription": "Dooro goobta shaqada Bitbucket ee ururkan Kilo ay tahay inuu isticmaalo.",
+      "workspaceGroupLabel": "Goobta shaqada Bitbucket",
+      "selectWorkspace": "Dooro goob shaqo",
+      "selectFailed": "Lama dooran karin goobta shaqada Bitbucket. Mar kale isku day.",
+      "manageConnection": "Maamul xiriirka",
+      "disconnectTitle": "Ma ka gooyaa Bitbucket?",
+      "disconnectMessage": "Kilo waxay joojin doontaa dib-u-eegista codsiyada pull ee Bitbucket ee ururkan. Waad mar kale ku xiriiri kartaa wakhti kasta.",
+      "disconnectFailed": "Lama ka gooyn karin Bitbucket. Mar kale isku day."
     }
   },
   "securityAgent": {

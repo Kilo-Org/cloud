@@ -1639,6 +1639,28 @@
       "invalid": "ໃຊ້ຊື່ສາຂາທີ່ມີ 1-255 ຕົວອັກສອນ ໂດຍບໍ່ມີຊ່ອງຫວ່າງ ຫຼື ຕົວອັກສອນຄວບຄຸມ.",
       "limit": "ເຈົ້າສາມາດຂ້າມໄດ້ສູງສຸດ {{max}} ສາຂາໃນທຸກຄັງໂຄ້ດ.",
       "count_other": "{{displayCount}} ສາຂາ"
+    },
+    "bitbucketOAuth": {
+      "title": "ການເຊື່ອມຕໍ່ Bitbucket",
+      "attentionTitle": "ການເຂົ້າເຖິງ Bitbucket ຕ້ອງການການເອົາໃຈໃສ່",
+      "attentionOverviewDescription": "ການເຊື່ອມຕໍ່ Bitbucket ນີ້ຕ້ອງການການເອົາໃຈໃສ່ ກ່ອນທີ່ຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "reconnectDescription": "ການເຊື່ອມຕໍ່ Bitbucket OAuth ບໍ່ສາມາດນຳໃຊ້ຂໍ້ມູນຢືນຢັນປັດຈຸບັນໄດ້. ຕັດການເຊື່ອມຕໍ່ Bitbucket ອອກຈາກ Kilo, ແລ້ວເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "readOnlyTitle": "ການເຊື່ອມໂຍງອົງກອນແບບອ່ານໄດ້ຢ່າງດຽວ",
+      "readOnlyWorkspaceSelection": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງເລືອກພື້ນທີ່ເຮັດວຽກ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "readOnlyReconnect": "ເຈົ້າສາມາດເບິ່ງການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ເຈົ້າຂອງອົງກອນ ຫຼື ຜູ້ຈັດການການຮຽກເກັບເງິນຕ້ອງຕັດການເຊື່ອມຕໍ່ Bitbucket ແລະ ເຊື່ອມຕໍ່ອີກຄັ້ງດ້ວຍ OAuth.",
+      "waitingOtherUserTitle": "ການເລືອກພື້ນທີ່ເຮັດວຽກກຳລັງລໍຖ້າຜູ້ໃຊ້ອື່ນ",
+      "waitingOtherUserDescription": "ມີພຽງຜູ້ໃຊ້ທີ່ເຊື່ອມຕໍ່ Bitbucket ເທົ່ານັ້ນທີ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກໄດ້. ຂໍໃຫ້ເຂົາເລືອກມັນ ກ່ອນທີ່ສິດເຂົ້າເຖິງຄັງໂຄ້ດຈະໃຊ້ໄດ້.",
+      "noWorkspacesTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ໃຊ້ໄດ້",
+      "noWorkspacesDescription": "ຕັດການເຊື່ອມຕໍ່ Bitbucket, ແລ້ວເຊື່ອມຕໍ່ OAuth ອີກຄັ້ງດ້ວຍບັນຊີທີ່ສາມາດເຂົ້າເຖິງພື້ນທີ່ເຮັດວຽກໄດ້.",
+      "chooseWorkspaceTitle": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "chooseWorkspaceDescription": "ເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ທີ່ອົງກອນ Kilo ນີ້ຄວນໃຊ້.",
+      "workspaceGroupLabel": "ພື້ນທີ່ເຮັດວຽກ Bitbucket",
+      "selectWorkspace": "ເລືອກພື້ນທີ່ເຮັດວຽກ",
+      "selectFailed": "ບໍ່ສາມາດເລືອກພື້ນທີ່ເຮັດວຽກ Bitbucket ໄດ້. ລອງອີກຄັ້ງ.",
+      "manageConnection": "ຈັດການການເຊື່ອມຕໍ່",
+      "disconnectTitle": "ຕັດການເຊື່ອມຕໍ່ Bitbucket ບໍ?",
+      "disconnectMessage": "Kilo ຈະຢຸດກວດທານ PR ຂອງ Bitbucket ສຳລັບອົງກອນນີ້. ເຈົ້າສາມາດເຊື່ອມຕໍ່ອີກຄັ້ງໄດ້ທຸກເວລາ.",
+      "disconnectFailed": "ບໍ່ສາມາດຕັດການເຊື່ອມຕໍ່ Bitbucket ໄດ້. ລອງອີກຄັ້ງ."
     }
   },
   "securityAgent": {

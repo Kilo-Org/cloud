@@ -1665,6 +1665,28 @@
       "limit": "Можеш да прескокнеш до {{max}} гранки во сите складишта.",
       "count_one": "{{displayCount}} гранка",
       "count_other": "{{displayCount}} гранки"
+    },
+    "bitbucketOAuth": {
+      "title": "Врска со Bitbucket",
+      "attentionTitle": "Пристапот до Bitbucket бара внимание",
+      "attentionOverviewDescription": "Оваа врска со Bitbucket бара внимание пред да бидат достапни складиштата.",
+      "reconnectDescription": "Врската со Bitbucket OAuth не може да ги користи тековните акредитиви. Исклучи го Bitbucket од Kilo, па поврзи го повторно со OAuth.",
+      "readOnlyTitle": "Интеграција на организацијата само за читање",
+      "readOnlyWorkspaceSelection": "Можеш да ја видиш врската со Bitbucket. Сопственик на организацијата или менаџер за наплата мора да избере работен простор пред да биде достапен пристапот до складиштата.",
+      "readOnlyReconnect": "Можеш да ја видиш врската со Bitbucket. Сопственик на организацијата или менаџер за наплата мора да го исклучи Bitbucket и повторно да го поврзе со OAuth.",
+      "waitingOtherUserTitle": "Изборот на работен простор чека друг корисник",
+      "waitingOtherUserDescription": "Само корисникот што го поврзал Bitbucket може да го избере работниот простор. Побарај од него да го избере пред да биде достапен пристапот до складиштата.",
+      "noWorkspacesTitle": "Нема достапни работни простори на Bitbucket",
+      "noWorkspacesDescription": "Исклучи го Bitbucket, па поврзи го повторно OAuth со сметка што може да пристапи до работниот простор.",
+      "chooseWorkspaceTitle": "Избери работен простор",
+      "chooseWorkspaceDescription": "Избери го работниот простор на Bitbucket што треба да го користи оваа организација на Kilo.",
+      "workspaceGroupLabel": "Работен простор на Bitbucket",
+      "selectWorkspace": "Избери работен простор",
+      "selectFailed": "Не успеа изборот на работниот простор на Bitbucket. Обиди се повторно.",
+      "manageConnection": "Управувај со врската",
+      "disconnectTitle": "Да го исклучиш Bitbucket?",
+      "disconnectMessage": "Kilo ќе престане да ги прегледува барањата за спојување на Bitbucket за оваа организација. Можеш да се поврзеш повторно во секое време.",
+      "disconnectFailed": "Не успеа исклучувањето на Bitbucket. Обиди се повторно."
     }
   },
   "securityAgent": {

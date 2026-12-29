@@ -1665,6 +1665,28 @@
       "limit": "Azonao atao ny manilika sampana hatramin'ny {{max}} ao amin'ny tahirin-kaody rehetra.",
       "count_one": "{{displayCount}} sampana",
       "count_other": "{{displayCount}} sampana"
+    },
+    "bitbucketOAuth": {
+      "title": "Fifandraisana Bitbucket",
+      "attentionTitle": "Mila fiheverana ny alalana hidirana amin'ny Bitbucket",
+      "attentionOverviewDescription": "Mila fiheverana ity fifandraisana Bitbucket ity alohan'ny ahazoana ny tahirin-kaody.",
+      "reconnectDescription": "Tsy afaka mampiasa ny fitaovam-pidirana ankehitriny ny fifandraisana OAuth amin'ny Bitbucket. Tsy ampifandraisina amin'ny Kilo ny Bitbucket, dia ampifandraisina indray amin'ny OAuth.",
+      "readOnlyTitle": "Fampidirana fikambanana vakiana ihany",
+      "readOnlyWorkspaceSelection": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy mifidy sehatra fiasana alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "readOnlyReconnect": "Afaka mijery ny fifandraisana Bitbucket ianao. Ny tompon'ny fikambanana na mpitantana faktiora no tsy maintsy manapaka ny fifandraisana Bitbucket ary mampifandray indray amin'ny OAuth.",
+      "waitingOtherUserTitle": "Miandry mpampiasa hafa ny fifidianana sehatra fiasana",
+      "waitingOtherUserDescription": "Ny mpampiasa nampifandray an'i Bitbucket ihany no afaka mifidy ny sehatra fiasana. Angataho izy hifidy azy alohan'ny ahazoana ny alalana hidirana amin'ny tahirin-kaody.",
+      "noWorkspacesTitle": "Tsy misy sehatra fiasana Bitbucket azo",
+      "noWorkspacesDescription": "Tsy ampifandraisina ny Bitbucket, dia ampifandraisina indray amin'ny OAuth miaraka amin'ny kaonty afaka miditra amin'ny sehatra fiasana.",
+      "chooseWorkspaceTitle": "Fidio ny sehatra fiasana",
+      "chooseWorkspaceDescription": "Fidio ny sehatra fiasana Bitbucket tokony hampiasain'ity fikambanana Kilo ity.",
+      "workspaceGroupLabel": "Sehatra fiasana Bitbucket",
+      "selectWorkspace": "Fidio ny sehatra fiasana",
+      "selectFailed": "Tsy afaka nifidy ny sehatra fiasana Bitbucket. Andramo indray.",
+      "manageConnection": "Tantano ny fifandraisana",
+      "disconnectTitle": "Hampifandraisina ve i Bitbucket?",
+      "disconnectMessage": "Hijanona tsy hamarina PR Bitbucket ho an'ity fikambanana ity ny Kilo. Afaka mampifandray indray ianao amin'ny fotoana rehetra.",
+      "disconnectFailed": "Tsy afaka nanapaka ny fifandraisana Bitbucket. Andramo indray."
     }
   },
   "securityAgent": {

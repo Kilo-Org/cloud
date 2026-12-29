@@ -1113,6 +1113,28 @@
       "count_few": "{{displayCount}} ветки",
       "count_many": "{{displayCount}} веток",
       "count_other": "{{displayCount}} ветки"
+    },
+    "bitbucketOAuth": {
+      "title": "Подключение Bitbucket",
+      "attentionTitle": "Доступ к Bitbucket требует внимания",
+      "attentionOverviewDescription": "Это подключение Bitbucket требует внимания, прежде чем репозитории станут доступны.",
+      "reconnectDescription": "Подключение Bitbucket OAuth не может использовать текущие учетные данные. Отключите Bitbucket от Kilo, затем подключите его снова через OAuth.",
+      "readOnlyTitle": "Интеграция организации только для чтения",
+      "readOnlyWorkspaceSelection": "Вы можете просматривать подключение Bitbucket. Владелец организации или ответственный за оплату должен выбрать рабочее пространство, прежде чем появится доступ к репозиториям.",
+      "readOnlyReconnect": "Вы можете просматривать подключение Bitbucket. Владелец организации или ответственный за оплату должен отключить Bitbucket и подключить его снова через OAuth.",
+      "waitingOtherUserTitle": "Выбор рабочего пространства ожидает другого пользователя",
+      "waitingOtherUserDescription": "Выбрать рабочее пространство может только пользователь, подключивший Bitbucket. Попросите его выбрать рабочее пространство, прежде чем появится доступ к репозиториям.",
+      "noWorkspacesTitle": "Нет доступных рабочих пространств Bitbucket",
+      "noWorkspacesDescription": "Отключите Bitbucket, затем подключите OAuth снова с учетной записью, имеющей доступ к рабочему пространству.",
+      "chooseWorkspaceTitle": "Выберите рабочее пространство",
+      "chooseWorkspaceDescription": "Выберите рабочее пространство Bitbucket, которое должна использовать эта организация Kilo.",
+      "workspaceGroupLabel": "Рабочее пространство Bitbucket",
+      "selectWorkspace": "Выбрать рабочее пространство",
+      "selectFailed": "Не удалось выбрать рабочее пространство Bitbucket. Попробуйте снова.",
+      "manageConnection": "Управление подключением",
+      "disconnectTitle": "Отключить Bitbucket?",
+      "disconnectMessage": "Kilo перестанет проверять PR Bitbucket для этой организации. Вы можете подключить его снова в любое время.",
+      "disconnectFailed": "Не удалось отключить Bitbucket. Попробуйте снова."
     }
   },
   "securityAgent": {

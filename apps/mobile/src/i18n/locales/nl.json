@@ -1103,6 +1103,28 @@
       "limit": "Je kunt maximaal {{max}} vertakkingen overslaan in alle repositories.",
       "count_one": "{{displayCount}} vertakking",
       "count_other": "{{displayCount}} vertakkingen"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang heeft aandacht nodig",
+      "attentionOverviewDescription": "Deze Bitbucket-verbinding heeft aandacht nodig voordat repositories beschikbaar zijn.",
+      "reconnectDescription": "De Bitbucket OAuth-verbinding kan de huidige referentie niet gebruiken. Ontkoppel Bitbucket van Kilo en koppel het opnieuw met OAuth.",
+      "readOnlyTitle": "Alleen-lezen-integratie voor de organisatie",
+      "readOnlyWorkspaceSelection": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet een werkruimte kiezen voordat toegang tot repositories beschikbaar is.",
+      "readOnlyReconnect": "Je kunt de Bitbucket-verbinding bekijken. Een organisatie-eigenaar of factuurbeheerder moet Bitbucket ontkoppelen en het opnieuw met OAuth koppelen.",
+      "waitingOtherUserTitle": "Werkruimtekeuze wacht op een andere gebruiker",
+      "waitingOtherUserDescription": "Alleen de gebruiker die Bitbucket heeft gekoppeld, kan de werkruimte kiezen. Vraag die gebruiker om de werkruimte te selecteren voordat toegang tot repositories beschikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimten beschikbaar",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth opnieuw met een account dat toegang heeft tot de werkruimte.",
+      "chooseWorkspaceTitle": "Werkruimte kiezen",
+      "chooseWorkspaceDescription": "Selecteer de Bitbucket-werkruimte die deze Kilo-organisatie moet gebruiken.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Werkruimte selecteren",
+      "selectFailed": "De Bitbucket-werkruimte kon niet worden geselecteerd. Probeer het opnieuw.",
+      "manageConnection": "Verbinding beheren",
+      "disconnectTitle": "Bitbucket ontkoppelen?",
+      "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
+      "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
     }
   },
   "securityAgent": {

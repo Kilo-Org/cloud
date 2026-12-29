@@ -1074,6 +1074,28 @@
       "count_one": "{{displayCount}} ramo",
       "count_many": "{{displayCount}} rami",
       "count_other": "{{displayCount}} rami"
+    },
+    "bitbucketOAuth": {
+      "title": "Connessione Bitbucket",
+      "attentionTitle": "L'accesso a Bitbucket richiede attenzione",
+      "attentionOverviewDescription": "Questa connessione Bitbucket richiede attenzione prima che i repository siano disponibili.",
+      "reconnectDescription": "La connessione OAuth di Bitbucket non può usare le credenziali attuali. Disconnetti Bitbucket da Kilo, poi riconnettilo con OAuth.",
+      "readOnlyTitle": "Integrazione dell'organizzazione in sola lettura",
+      "readOnlyWorkspaceSelection": "Puoi visualizzare la connessione Bitbucket. Un proprietario dell'organizzazione o un responsabile della fatturazione deve scegliere un'area di lavoro prima che l'accesso ai repository sia disponibile.",
+      "readOnlyReconnect": "Puoi visualizzare la connessione Bitbucket. Un proprietario dell'organizzazione o un responsabile della fatturazione deve disconnettere Bitbucket e riconnetterlo con OAuth.",
+      "waitingOtherUserTitle": "La selezione dell'area di lavoro è in attesa di un altro utente",
+      "waitingOtherUserDescription": "Solo l'utente che ha connesso Bitbucket può scegliere l'area di lavoro. Chiedigli di selezionarla prima che l'accesso ai repository sia disponibile.",
+      "noWorkspacesTitle": "Nessuna area di lavoro Bitbucket disponibile",
+      "noWorkspacesDescription": "Disconnetti Bitbucket, poi riconnetti OAuth con un account che può accedere all'area di lavoro.",
+      "chooseWorkspaceTitle": "Scegli l'area di lavoro",
+      "chooseWorkspaceDescription": "Seleziona l'area di lavoro Bitbucket che questa organizzazione Kilo dovrebbe usare.",
+      "workspaceGroupLabel": "Area di lavoro Bitbucket",
+      "selectWorkspace": "Seleziona area di lavoro",
+      "selectFailed": "Impossibile selezionare l'area di lavoro Bitbucket. Riprova.",
+      "manageConnection": "Gestisci connessione",
+      "disconnectTitle": "Disconnettere Bitbucket?",
+      "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
+      "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
     }
   },
   "securityAgent": {

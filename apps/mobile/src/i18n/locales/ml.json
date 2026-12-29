@@ -1665,6 +1665,28 @@
       "limit": "എല്ലാ റിപ്പോസിറ്ററികളിലുമായി {{max}} വരെ ബ്രാഞ്ചുകൾ ഒഴിവാക്കാം.",
       "count_one": "{{displayCount}} ബ്രാഞ്ച്",
       "count_other": "{{displayCount}} ബ്രാഞ്ചുകൾ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket കണക്ഷൻ",
+      "attentionTitle": "Bitbucket ആക്സസിന് ശ്രദ്ധ ആവശ്യമാണ്",
+      "attentionOverviewDescription": "റിപ്പോസിറ്ററികൾ ലഭ്യമാകുന്നതിന് മുമ്പ് ഈ Bitbucket കണക്ഷന് ശ്രദ്ധ ആവശ്യമാണ്.",
+      "reconnectDescription": "Bitbucket OAuth കണക്ഷന് അതിന്റെ നിലവിലെ ക്രെഡൻഷ്യൽ ഉപയോഗിക്കാൻ കഴിയില്ല. Kilo-യിൽ നിന്ന് Bitbucket വിച്ഛേദിച്ച ശേഷം OAuth ഉപയോഗിച്ച് വീണ്ടും കണക്ട് ചെയ്യുക.",
+      "readOnlyTitle": "വായനയ്ക്ക് മാത്രമുള്ള ഓർഗനൈസേഷൻ ഇന്റഗ്രേഷൻ",
+      "readOnlyWorkspaceSelection": "നിങ്ങൾക്ക് Bitbucket കണക്ഷൻ കാണാൻ കഴിയും. റിപ്പോസിറ്ററി ആക്സസ് ലഭ്യമാകുന്നതിന് മുമ്പ് ഒരു ഓർഗനൈസേഷൻ ഉടമയോ ബില്ലിംഗ് മാനേജറോ ഒരു വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കണം.",
+      "readOnlyReconnect": "നിങ്ങൾക്ക് Bitbucket കണക്ഷൻ കാണാൻ കഴിയും. ഒരു ഓർഗനൈസേഷൻ ഉടമയോ ബില്ലിംഗ് മാനേജറോ Bitbucket വിച്ഛേദിച്ച് OAuth ഉപയോഗിച്ച് വീണ്ടും കണക്ട് ചെയ്യണം.",
+      "waitingOtherUserTitle": "വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കൽ മറ്റൊരു ഉപയോക്താവിനായി കാത്തിരിക്കുന്നു",
+      "waitingOtherUserDescription": "Bitbucket കണക്ട് ചെയ്ത ഉപയോക്താവിന് മാത്രമേ വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കാൻ കഴിയൂ. റിപ്പോസിറ്ററി ആക്സസ് ലഭ്യമാകുന്നതിന് മുമ്പ് അവരോട് അത് തിരഞ്ഞെടുക്കാൻ ആവശ്യപ്പെടുക.",
+      "noWorkspacesTitle": "Bitbucket വർക്ക്സ്പെയ്സുകൾ ലഭ്യമല്ല",
+      "noWorkspacesDescription": "Bitbucket വിച്ഛേദിച്ച ശേഷം വർക്ക്സ്പെയ്സ് ആക്സസ് ചെയ്യാൻ കഴിയുന്ന ഒരു അക്കൗണ്ട് ഉപയോഗിച്ച് OAuth വീണ്ടും കണക്ട് ചെയ്യുക.",
+      "chooseWorkspaceTitle": "വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കുക",
+      "chooseWorkspaceDescription": "ഈ Kilo ഓർഗനൈസേഷൻ ഉപയോഗിക്കേണ്ട Bitbucket വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കുക.",
+      "workspaceGroupLabel": "Bitbucket വർക്ക്സ്പെയ്സ്",
+      "selectWorkspace": "വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കുക",
+      "selectFailed": "Bitbucket വർക്ക്സ്പെയ്സ് തിരഞ്ഞെടുക്കാൻ കഴിഞ്ഞില്ല. വീണ്ടും ശ്രമിക്കുക.",
+      "manageConnection": "കണക്ഷൻ നിയന്ത്രിക്കുക",
+      "disconnectTitle": "Bitbucket വിച്ഛേദിക്കണോ?",
+      "disconnectMessage": "ഈ ഓർഗനൈസേഷനുവേണ്ടി Bitbucket പുൾ റിക്വസ്റ്റുകൾ അവലോകനം ചെയ്യുന്നത് Kilo നിർത്തും. നിങ്ങൾക്ക് എപ്പോൾ വേണമെങ്കിലും വീണ്ടും കണക്ട് ചെയ്യാം.",
+      "disconnectFailed": "Bitbucket വിച്ഛേദിക്കാൻ കഴിഞ്ഞില്ല. വീണ്ടും ശ്രമിക്കുക."
     }
   },
   "securityAgent": {

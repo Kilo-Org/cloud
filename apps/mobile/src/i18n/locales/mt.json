@@ -1758,6 +1758,28 @@
       "count_few": "{{displayCount}} fergħat",
       "count_many": "{{displayCount}} fergħat",
       "count_other": "{{displayCount}} fergħat"
+    },
+    "bitbucketOAuth": {
+      "title": "Konnessjoni ma' Bitbucket",
+      "attentionTitle": "L-aċċess għal Bitbucket jeħtieġ attenzjoni",
+      "attentionOverviewDescription": "Din il-konnessjoni ma' Bitbucket jeħtieġha attenzjoni qabel ma jkunu disponibbli r-repożitorji.",
+      "reconnectDescription": "Il-konnessjoni OAuth ta' Bitbucket ma tistax tuża l-kredenzjali attwali tagħha. Skonnettja Bitbucket minn Kilo, imbagħad erġa' qabbadha b'OAuth.",
+      "readOnlyTitle": "Integrazzjoni tal-organizzazzjoni b'mod ta' qari biss",
+      "readOnlyWorkspaceSelection": "Tista' tara l-konnessjoni ma' Bitbucket. Sid tal-organizzazzjoni jew maniġer tal-ħlasijiet irid jagħżel spazju tax-xogħol qabel ma jkun disponibbli l-aċċess għar-repożitorji.",
+      "readOnlyReconnect": "Tista' tara l-konnessjoni ma' Bitbucket. Sid tal-organizzazzjoni jew maniġer tal-ħlasijiet irid jiskonnettja Bitbucket u jerġa' jqabbadha b'OAuth.",
+      "waitingOtherUserTitle": "L-għażla tal-ispazju tax-xogħol qed tistenna utent ieħor",
+      "waitingOtherUserDescription": "L-utent li qabbad Bitbucket biss jista' jagħżel l-ispazju tax-xogħol. Itolbu jagħżlu qabel ma jkun disponibbli l-aċċess għar-repożitorji.",
+      "noWorkspacesTitle": "M'hemm l-ebda spazju tax-xogħol ta' Bitbucket disponibbli",
+      "noWorkspacesDescription": "Skonnettja Bitbucket, imbagħad erġa' qabbad OAuth b'kont li jista' jaċċessa l-ispazju tax-xogħol.",
+      "chooseWorkspaceTitle": "Agħżel spazju tax-xogħol",
+      "chooseWorkspaceDescription": "Agħżel l-ispazju tax-xogħol ta' Bitbucket li din l-organizzazzjoni ta' Kilo għandha tuża.",
+      "workspaceGroupLabel": "Spazju tax-xogħol ta' Bitbucket",
+      "selectWorkspace": "Agħżel spazju tax-xogħol",
+      "selectFailed": "Ma ntgħażilx l-ispazju tax-xogħol ta' Bitbucket. Erġa' pprova.",
+      "manageConnection": "Immaniġġja l-konnessjoni",
+      "disconnectTitle": "Tiskonnettja Bitbucket?",
+      "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
+      "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
     }
   },
   "securityAgent": {

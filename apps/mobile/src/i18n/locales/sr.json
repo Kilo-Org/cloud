@@ -1696,6 +1696,28 @@
       "count_one": "{{displayCount}} grana",
       "count_few": "{{displayCount}} grane",
       "count_other": "{{displayCount}} grana"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket veza",
+      "attentionTitle": "Bitbucket pristup zahteva pažnju",
+      "attentionOverviewDescription": "Ova Bitbucket veza zahteva pažnju pre nego što repozitorijumi budu dostupni.",
+      "reconnectDescription": "Bitbucket OAuth veza ne može da koristi trenutni kredencijal. Isključi Bitbucket iz Kilo-a, pa ga ponovo poveži putem OAuth-a.",
+      "readOnlyTitle": "Integracija organizacije samo za čitanje",
+      "readOnlyWorkspaceSelection": "Možeš da vidiš Bitbucket vezu. Vlasnik organizacije ili menadžer za naplatu mora da izabere radni prostor pre nego što pristup repozitorijumima bude dostupan.",
+      "readOnlyReconnect": "Možeš da vidiš Bitbucket vezu. Vlasnik organizacije ili menadžer za naplatu mora da isključi Bitbucket i ponovo ga poveže putem OAuth-a.",
+      "waitingOtherUserTitle": "Izbor radnog prostora čeka drugog korisnika",
+      "waitingOtherUserDescription": "Samo korisnik koji je povezao Bitbucket može da izabere radni prostor. Zamoli ga da ga izabere pre nego što pristup repozitorijumima bude dostupan.",
+      "noWorkspacesTitle": "Nema dostupnih Bitbucket radnih prostora",
+      "noWorkspacesDescription": "Isključi Bitbucket, pa ponovo poveži OAuth sa nalogom koji može da pristupi radnom prostoru.",
+      "chooseWorkspaceTitle": "Izaberi radni prostor",
+      "chooseWorkspaceDescription": "Izaberi Bitbucket radni prostor koji ova Kilo organizacija treba da koristi.",
+      "workspaceGroupLabel": "Bitbucket radni prostor",
+      "selectWorkspace": "Izaberi radni prostor",
+      "selectFailed": "Nije moguće izabrati Bitbucket radni prostor. Pokušaj ponovo.",
+      "manageConnection": "Upravljaj vezom",
+      "disconnectTitle": "Isključiti Bitbucket?",
+      "disconnectMessage": "Kilo će prestati da pregleda Bitbucket pull zahteve za ovu organizaciju. Možeš ponovo da povežeš u bilo kom trenutku.",
+      "disconnectFailed": "Nije moguće isključiti Bitbucket. Pokušaj ponovo."
     }
   },
   "securityAgent": {

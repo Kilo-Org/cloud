@@ -1665,6 +1665,28 @@
       "limit": "Du kan udelade op til {{max}} grene på tværs af alle kodelagre.",
       "count_one": "{{displayCount}} gren",
       "count_other": "{{displayCount}} grene"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-forbindelse",
+      "attentionTitle": "Bitbucket-adgang kræver opmærksomhed",
+      "attentionOverviewDescription": "Denne Bitbucket-forbindelse kræver opmærksomhed, før kodelagre er tilgængelige.",
+      "reconnectDescription": "Bitbucket OAuth-forbindelsen kan ikke bruge sin nuværende legitimationsoplysning. Afbryd Bitbucket fra Kilo, og forbind det derefter igen med OAuth.",
+      "readOnlyTitle": "Skrivebeskyttet organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal vælge et arbejdsområde, før adgang til kodelagre er tilgængelig.",
+      "readOnlyReconnect": "Du kan se Bitbucket-forbindelsen. En organisationsejer eller faktureringschef skal afbryde Bitbucket og forbinde det igen med OAuth.",
+      "waitingOtherUserTitle": "Valg af arbejdsområde venter på en anden bruger",
+      "waitingOtherUserDescription": "Kun brugeren, der oprettede Bitbucket-forbindelsen, kan vælge arbejdsområdet. Bed vedkommende om at vælge det, før adgang til kodelagre er tilgængelig.",
+      "noWorkspacesTitle": "Ingen Bitbucket-arbejdsområder tilgængelige",
+      "noWorkspacesDescription": "Afbryd Bitbucket, og forbind OAuth igen med en konto, der har adgang til arbejdsområdet.",
+      "chooseWorkspaceTitle": "Vælg arbejdsområde",
+      "chooseWorkspaceDescription": "Vælg det Bitbucket-arbejdsområde, som denne Kilo-organisation skal bruge.",
+      "workspaceGroupLabel": "Bitbucket-arbejdsområde",
+      "selectWorkspace": "Vælg arbejdsområde",
+      "selectFailed": "Kunne ikke vælge Bitbucket-arbejdsområdet. Prøv igen.",
+      "manageConnection": "Administrér forbindelse",
+      "disconnectTitle": "Vil du afbryde Bitbucket?",
+      "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
+      "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
     }
   },
   "securityAgent": {

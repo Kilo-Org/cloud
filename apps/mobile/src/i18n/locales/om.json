@@ -1665,6 +1665,28 @@
       "limit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{max}} darbuu dandeessa.",
       "count_one": "{{displayCount}} damee",
       "count_other": "{{displayCount}} dameewwan"
+    },
+    "bitbucketOAuth": {
+      "title": "Walqunnamtii Bitbucket",
+      "attentionTitle": "Hayyamni Bitbucket xiyyeeffannaa barbaada",
+      "attentionOverviewDescription": "Walqunnamtiin Bitbucket kun kuusaawwan koodii argamuu dura xiyyeeffannaa barbaada.",
+      "reconnectDescription": "Walqunnamtiin OAuth Bitbucket ragaa amma qabu fayyadamuu hin danda'u. Bitbucket Kilo irraa walqunnamtii citu, achiis OAuth waliin irra deebi'ii walqunnamsiisi.",
+      "readOnlyTitle": "Walqunnamtii dhaabbataa dubbisuu qofa",
+      "readOnlyWorkspaceSelection": "Walqunnamtii Bitbucket ilaaluu dandeessa. Abbaan dhaabbataa ykn bulchaan kaffaltii hayyamni kuusaa koodii argamuu dura iddoo hojii filachuu qaba.",
+      "readOnlyReconnect": "Walqunnamtii Bitbucket ilaaluu dandeessa. Abbaan dhaabbataa ykn bulchaan kaffaltii Bitbucket walqunnamtii cituu fi OAuth waliin irra deebi'ii walqunnamsiisuu qaba.",
+      "waitingOtherUserTitle": "Filannoon iddoo hojii fayyadamaa biraa eegaa jira",
+      "waitingOtherUserDescription": "Fayyadamaan Bitbucket walqunnamsiise qofa iddoo hojii filachuu danda'a. Hayyamni kuusaa koodii argamuu dura fayyadamaa sana iddoo hojii filachuu gaafadhu.",
+      "noWorkspacesTitle": "Iddoowwan hojii Bitbucket hin argaman",
+      "noWorkspacesDescription": "Bitbucket walqunnamtii citu, achiis herrega iddoo hojii sana bira ga'uu danda'u waliin OAuth irra deebi'ii walqunnamsiisi.",
+      "chooseWorkspaceTitle": "Iddoo hojii filadhu",
+      "chooseWorkspaceDescription": "Iddoo hojii Bitbucket dhaabbanni Kilo kun fayyadamuu qabu filadhu.",
+      "workspaceGroupLabel": "Iddoo hojii Bitbucket",
+      "selectWorkspace": "Iddoo hojii filadhu",
+      "selectFailed": "Iddoo hojii Bitbucket filachuun hin danda'amne. Irra deebi'ii yaali.",
+      "manageConnection": "Walqunnamtii bulchi",
+      "disconnectTitle": "Bitbucket walqunnamtii cituu?",
+      "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
+      "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
     }
   },
   "securityAgent": {

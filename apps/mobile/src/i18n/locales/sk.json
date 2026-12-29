@@ -1727,6 +1727,28 @@
       "count_few": "{{displayCount}} vetvy",
       "count_many": "{{displayCount}} vetiev",
       "count_other": "{{displayCount}} vetvy"
+    },
+    "bitbucketOAuth": {
+      "title": "Pripojenie Bitbucket",
+      "attentionTitle": "Prístup k Bitbucketu vyžaduje pozornosť",
+      "attentionOverviewDescription": "Toto pripojenie Bitbucketu vyžaduje pozornosť predtým, ako budú repozitáre dostupné.",
+      "reconnectDescription": "Pripojenie Bitbucket cez OAuth nemôže použiť svoj aktuálny prihlasovací údaj. Odpojte Bitbucket od Kilo a potom ho znova pripojte cez OAuth.",
+      "readOnlyTitle": "Integrácia organizácie iba na čítanie",
+      "readOnlyWorkspaceSelection": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí vybrať pracovný priestor, aby bol prístup k repozitárom dostupný.",
+      "readOnlyReconnect": "Môžete zobraziť pripojenie Bitbucket. Vlastník organizácie alebo správca fakturácie musí odpojiť Bitbucket a znova ho pripojiť cez OAuth.",
+      "waitingOtherUserTitle": "Výber pracovného priestoru čaká na iného používateľa",
+      "waitingOtherUserDescription": "Pracovný priestor môže vybrať iba používateľ, ktorý pripojil Bitbucket. Požiadajte ho, aby ho vybral predtým, ako bude prístup k repozitárom dostupný.",
+      "noWorkspacesTitle": "Nie sú dostupné žiadne pracovné priestory Bitbucket",
+      "noWorkspacesDescription": "Odpojte Bitbucket a potom znova pripojte OAuth s účtom, ktorý má prístup k pracovnému priestoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovný priestor",
+      "chooseWorkspaceDescription": "Vyberte pracovný priestor Bitbucket, ktorý má táto organizácia Kilo používať.",
+      "workspaceGroupLabel": "Pracovný priestor Bitbucket",
+      "selectWorkspace": "Vybrať pracovný priestor",
+      "selectFailed": "Nepodarilo sa vybrať pracovný priestor Bitbucket. Skúste to znova.",
+      "manageConnection": "Spravovať pripojenie",
+      "disconnectTitle": "Odpojiť Bitbucket?",
+      "disconnectMessage": "Kilo prestane kontrolovať PR v Bitbuckete pre túto organizáciu. Môžete ho znova pripojiť kedykoľvek.",
+      "disconnectFailed": "Nepodarilo sa odpojiť Bitbucket. Skúste to znova."
     }
   },
   "securityAgent": {

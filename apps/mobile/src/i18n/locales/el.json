@@ -370,7 +370,9 @@
       "linkAnother": "Σύνδεση άλλου παρόχου",
       "linkAnotherSubtitle": "Ανοίγει τη σελίδα συνδεδεμένων λογαριασμών στο kilo.ai",
       "emptyTitle": "Δεν υπάρχουν μέθοδοι σύνδεσης",
-      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού."
+      "emptyDescription": "Σύνδεσε έναν πάροχο για να συνδέεσαι μέσω αυτού.",
+      "manageConnectedApps": "Διαχείριση συνδεδεμένων εφαρμογών",
+      "manageConnectedAppsSubtitle": "Έλεγχος εφαρμογών τρίτων που είναι συνδεδεμένες με τον λογαριασμό σου"
     },
     "providerKeys": {
       "title": "Κλειδιά παρόχων",
@@ -463,7 +465,11 @@
         "disableConfirm": "Χρήση IDs μοντέλων παρόχου",
         "enabled": "Το κλειδί εξυπηρετεί πλέον IDs μοντέλων καταλόγου Kilo",
         "disabled": "Το κλειδί εξυπηρετεί πλέον IDs μοντέλων παρόχου"
-      }
+      },
+      "priority": "Προτεραιότητα {{position}}",
+      "moveUp": "Μετακίνηση {{provider}} προς τα πάνω",
+      "moveDown": "Μετακίνηση {{provider}} προς τα κάτω",
+      "reordered": "{{provider}} μετακινήθηκε στην προτεραιότητα {{position}} από {{total}}."
     },
     "dataExport": {
       "title": "Τα δεδομένα σου",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Όταν ένας μεταγενέστερος έλεγχος επιβεβαιώσει ότι ένα προηγούμενο εύρημα του Kilo έχει διορθωθεί, επίλυσε αυτό το νήμα ελέγχου. Αυτό περιλαμβάνει έναν χειροκίνητο έλεγχο που δημοσιεύει στο pull request. Τα νήματα με απαντήσεις, τα νήματα από άλλους συντάκτες και τα ευρήματα χωρίς βέβαιες αποδείξεις παραμένουν ανοιχτά.",
       "gitlabSubtitle": "Όταν ένας μεταγενέστερος έλεγχος επιβεβαιώσει ότι ένα προηγούμενο εύρημα του Kilo έχει διορθωθεί, επίλυσε αυτό το νήμα ελέγχου. Μόνο οι αυτόματοι έλεγχοι επιλύουν νήματα· ένας χειροκίνητος έλεγχος τα αφήνει ανοιχτά. Τα νήματα με απαντήσεις, τα νήματα από άλλους συντάκτες και τα ευρήματα χωρίς βέβαιες αποδείξεις παραμένουν ανοιχτά."
     },
+    "excludedBranches": {
+      "title": "Παραλειπόμενοι κλάδοι βάσης",
+      "hint": "Ο Ελεγκτής κώδικα δεν θα ελέγχει αυτόματα PR από αυτούς τους κλάδους σε κανένα αποθετήριο. Τα ονόματα πρέπει να ταιριάζουν ακριβώς και γίνεται διάκριση μεταξύ πεζών και κεφαλαίων.",
+      "fieldLabel": "Όνομα κλάδου",
+      "placeholder": "όνομα-κλάδου",
+      "listLabel": "Παραλειπόμενοι κλάδοι",
+      "add": "Προσθήκη",
+      "remove": "Αφαίρεση {{branch}}",
+      "emptyTitle": "Δεν υπάρχουν παραλειπόμενοι κλάδοι",
+      "invalid": "Χρησιμοποίησε ένα όνομα κλάδου 1-255 χαρακτήρων χωρίς διαστήματα ή χαρακτήρες ελέγχου.",
+      "limit": "Μπορείς να παραλείψεις έως {{max}} κλάδους σε όλα τα αποθετήρια.",
+      "count_one": "{{displayCount}} κλάδος",
+      "count_other": "{{displayCount}} κλάδοι"
+    },
     "bitbucketOAuth": {
       "title": "Σύνδεση Bitbucket",
       "attentionTitle": "Η πρόσβαση στο Bitbucket χρειάζεται προσοχή",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Χειροκίνητες παρακάμψεις",
       "openSettingsToReview": "Άνοιξε τις Ρυθμίσεις για έλεγχο",
       "profileSelection": "Επιλογή προφίλ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Διαθέσιμα δωρεάν μοντέλα",
+      "eligibilityLimitedDescription": "Το υπόλοιπό σου είναι {{balance}}. Ο Cloud Agent χρειάζεται τουλάχιστον {{minimum}} για να χρησιμοποιεί όλα τα μοντέλα· τα δωρεάν μοντέλα και τα μοντέλα BYOK παραμένουν διαθέσιμα.",
+      "limitedAccessModelBlocked": "Το επιλεγμένο μοντέλο απαιτεί πιστώσεις. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK για να ξεκινήσεις.",
+      "limitedAccessPinnedModelBlocked": "Αυτός ο πράκτορας χρησιμοποιεί μοντέλο επί πληρωμή. Επίλεξε ένα δωρεάν μοντέλο ή μοντέλο BYOK ή άλλον πράκτορα για να ξεκινήσεις."
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ενημερώθηκε {{displayCount}} αρχείο.",
       "updatedFileCount": "Ενημερώθηκαν {{displayCount}} αρχεία.",
-      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία."
+      "updatedFileCount_other": "Ενημερώθηκαν {{displayCount}} αρχεία.",
+      "subtask": "Υποεργασία",
+      "subtaskPrompt": "Προτροπή: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Εργαλείο {{label}}, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Επικεφαλίδα",
         "question": "Ερώτηση",
         "options": "Επιλογές"
-      }
+      },
+      "fileDiagnostics": "Διαγνωστικά αρχείου",
+      "diagnosticError": "Σφάλμα"
     },
     "messageErrorBoundary": {
       "failedToRender": "Δεν ήταν δυνατή η εμφάνιση του περιεχομένου."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Κορυφαία έργα",
     "topUsers": "Κορυφαίοι χρήστες",
-    "unattributed": "Χωρίς απόδοση"
+    "unattributed": "Χωρίς απόδοση",
+    "activeUsers": "Ενεργοί χρήστες",
+    "activeBots": "Ενεργά μποτ",
+    "activeBotsCount_one": "+ {{displayCount}} μποτ",
+    "activeBotsCount_other": "+ {{displayCount}} μποτ"
   },
   "integrations": {
     "title": "Ενσωματώσεις",

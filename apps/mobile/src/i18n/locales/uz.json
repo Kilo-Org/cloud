@@ -370,7 +370,9 @@
       "linkAnother": "Boshqa provayderni bog'lash",
       "linkAnotherSubtitle": "kilo.ai saytidagi bog'langan hisoblar sahifasini ochadi",
       "emptyTitle": "Kirish usullari yo'q",
-      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang."
+      "emptyDescription": "Provayder orqali kirish uchun uni bog'lang.",
+      "manageConnectedApps": "Bog'langan ilovalarni boshqarish",
+      "manageConnectedAppsSubtitle": "Hisobingizga bog'langan uchinchi tomon ilovalarini ko'rib chiqing"
     },
     "providerKeys": {
       "title": "Provayder kalitlari",
@@ -463,7 +465,11 @@
         "disableConfirm": "Provayder model IDlaridan foydalanish",
         "enabled": "Kalit endi Kilo katalog model IDlariga xizmat qiladi",
         "disabled": "Kalit endi provayder model IDlariga xizmat qiladi"
-      }
+      },
+      "priority": "Ustuvorlik {{position}}",
+      "moveUp": "{{provider}}ni yuqoriga ko‘chirish",
+      "moveDown": "{{provider}}ni pastga ko‘chirish",
+      "reordered": "{{provider}} {{total}} ta ustuvorlik ichida {{position}}-o‘ringa ko‘chirildi."
     },
     "dataExport": {
       "title": "Ma'lumotlaringiz",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
     },
+    "excludedBranches": {
+      "title": "O'tkazib yuborilgan asosiy tarmoqlar",
+      "hint": "Kod tekshiruvchisi har qanday repozitoriyada ushbu tarmoqlardan kelgan PRlarni avtomatik ravishda ko'rib chiqmaydi. Nomlar aniq va katta-kichik harflarga sezgir.",
+      "fieldLabel": "Tarmoq nomi",
+      "placeholder": "tarmoq-nomi",
+      "listLabel": "O'tkazib yuborilgan tarmoqlar",
+      "add": "Qo'shish",
+      "remove": "{{branch}} tarmog'ini olib tashlash",
+      "emptyTitle": "O'tkazib yuborilgan tarmoqlar yo'q",
+      "invalid": "Bo'shliq yoki boshqaruv belgilarisiz 1-255 ta belgidan iborat tarmoq nomidan foydalaning.",
+      "limit": "Barcha repozitoriyalarda jami {{max}} ta tarmoqni o'tkazib yuborish mumkin.",
+      "count_one": "{{displayCount}} ta tarmoq",
+      "count_other": "{{displayCount}} ta tarmoq"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket ulanishi",
       "attentionTitle": "Bitbucket kirish huquqi e'tibor talab qiladi",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Qo'lda bekor qilish",
       "openSettingsToReview": "Ko‘rib chiqish uchun Sozlamalarni oching",
       "profileSelection": "Profil tanlash",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Bepul modellar mavjud",
+      "eligibilityLimitedDescription": "Balansingiz {{balance}}. Barcha modellardan foydalanish uchun Cloud Agent kamida {{minimum}} talab qiladi; bepul va o'z kalitingiz bilan ishlatiladigan modellar mavjud bo'lib qoladi.",
+      "limitedAccessModelBlocked": "Tanlangan modelga kreditlar kerak. Boshlash uchun bepul yoki BYOK modelini tanlang.",
+      "limitedAccessPinnedModelBlocked": "Bu agent pullik modeldan foydalanadi. Boshlash uchun bepul yoki BYOK modelini yoxud boshqa agentni tanlang."
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ta fayl yangilandi.",
       "updatedFileCount": "{{displayCount}} ta fayl yangilandi.",
-      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi."
+      "updatedFileCount_other": "{{displayCount}} ta fayl yangilandi.",
+      "subtask": "Kichik vazifa",
+      "subtaskPrompt": "So'rov: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} vositasi, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Sarlavha",
         "question": "Savol",
         "options": "Variantlar"
-      }
+      },
+      "fileDiagnostics": "Fayl diagnostikasi",
+      "diagnosticError": "Xato"
     },
     "messageErrorBoundary": {
       "failedToRender": "Mazmunni ko'rsatib bo'lmadi."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Yetakchi loyihalar",
     "topUsers": "Yetakchi foydalanuvchilar",
-    "unattributed": "Tayinlanmagan"
+    "unattributed": "Tayinlanmagan",
+    "activeUsers": "Faol foydalanuvchilar",
+    "activeBots": "Faol botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ta bot",
+    "activeBotsCount_other": "+ {{displayCount}} ta bot"
   },
   "integrations": {
     "title": "Integratsiyalar",

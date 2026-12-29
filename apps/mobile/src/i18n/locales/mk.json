@@ -370,7 +370,9 @@
       "linkAnother": "Поврзи друг провајдер",
       "linkAnotherSubtitle": "Ја отвора страницата за поврзани сметки на kilo.ai",
       "emptyTitle": "Нема начини на најава",
-      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него."
+      "emptyDescription": "Поврзи провајдер за да се најавуваш преку него.",
+      "manageConnectedApps": "Управувај со поврзани апликации",
+      "manageConnectedAppsSubtitle": "Прегледај апликации од трети страни поврзани со твојата сметка"
     },
     "providerKeys": {
       "title": "Клучеви на провајдери",
@@ -463,7 +465,11 @@
         "disableConfirm": "Користи ID на модели од провајдерот",
         "enabled": "Клучот сега опслужува ID на модели од Kilo каталогот",
         "disabled": "Клучот сега опслужува ID на модели од провајдерот"
-      }
+      },
+      "priority": "Приоритет {{position}}",
+      "moveUp": "Премести го {{provider}} нагоре",
+      "moveDown": "Премести го {{provider}} надолу",
+      "reordered": "{{provider}} е преместен на приоритет {{position}} од {{total}}."
     },
     "dataExport": {
       "title": "Твоите податоци",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Кога подоцнежен преглед потврди дека претходен наод на Kilo е поправен, реши ја таа нишка за преглед. Ова вклучува рачен преглед што објавува на PR. Нишките со одговори, нишките од други автори и наодите без сигурни докази остануваат отворени.",
       "gitlabSubtitle": "Кога подоцнежен преглед потврди дека претходен наод на Kilo е поправен, реши ја таа нишка за преглед. Само автоматските прегледи решаваат нишки; рачниот преглед ги остава отворени. Нишките со одговори, нишките од други автори и наодите без сигурни докази остануваат отворени."
     },
+    "excludedBranches": {
+      "title": "Прескокнати основни гранки",
+      "hint": "Прегледувачот на код нема автоматски да прегледува PR од овие гранки во кое било складиште. Имињата се точни и разликуваат големи и мали букви.",
+      "fieldLabel": "Име на гранка",
+      "placeholder": "име-на-гранка",
+      "listLabel": "Прескокнати гранки",
+      "add": "Додај",
+      "remove": "Отстрани {{branch}}",
+      "emptyTitle": "Нема прескокнати гранки",
+      "invalid": "Користи име на гранка од 1-255 знаци без празни места или контролни знаци.",
+      "limit": "Можеш да прескокнеш до {{max}} гранки во сите складишта.",
+      "count_one": "{{displayCount}} гранка",
+      "count_other": "{{displayCount}} гранки"
+    },
     "bitbucketOAuth": {
       "title": "Врска со Bitbucket",
       "attentionTitle": "Пристапот до Bitbucket бара внимание",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Рачно отфрлања",
       "openSettingsToReview": "Отворете Поставки за прегледување",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Достапни бесплатни модели",
+      "eligibilityLimitedDescription": "Твоето салдо е {{balance}}. На Cloud Agent му е потребно минимум {{minimum}} за да ги користи сите модели; бесплатните модели и моделите со сопствен клуч остануваат достапни.",
+      "limitedAccessModelBlocked": "Избраниот модел бара кредити. Избери бесплатен или BYOK модел за да започнеш.",
+      "limitedAccessPinnedModelBlocked": "Овој агент користи платен модел. Избери бесплатен или BYOK модел или друг агент за да започнеш."
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Ажурирана е {{displayCount}} датотека.",
       "updatedFileCount": "Ажурирани се {{displayCount}} датотеки.",
-      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки."
+      "updatedFileCount_other": "Ажурирани се {{displayCount}} датотеки.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Упатство: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Алатка {{label}}, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Наслов",
         "question": "Прашање",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Дијагностика на датотеката",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успеа прикажувањето на содржината."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Најкористени проекти",
     "topUsers": "Најкористени корисници",
-    "unattributed": "Недоделено"
+    "unattributed": "Недоделено",
+    "activeUsers": "Активни корисници",
+    "activeBots": "Активни ботови",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботови"
   },
   "integrations": {
     "title": "Интеграции",

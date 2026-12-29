@@ -1,4 +1,61 @@
 /**
+ * Resolves `preset` references on dynamic grants in place, copying the preset's fields for the
+ * grant kind in declaration order. Fails closed on invalid references and on entries that also
+ * set a preset-owned field, so a preset remains the only source of its grant fields.
+ */
+export function resolveGrantPresets(document, presets, file) {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return;
+  const dynamic = Reflect.get(document, 'dynamic');
+  if (!Array.isArray(dynamic)) return;
+  for (const entry of dynamic) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    if (!Object.hasOwn(entry, 'preset')) continue;
+    const presetName = Reflect.get(entry, 'preset');
+    if (typeof presetName !== 'string' || presetName.length === 0) {
+      throw new Error(`${file}: preset must be a non-empty string`);
+    }
+    const grant = Reflect.get(entry, 'grant');
+    if (typeof grant !== 'string' || grant.length === 0) {
+      throw new Error(`${file}: preset ${presetName} requires a grant kind`);
+    }
+    if (typeof presets !== 'object' || presets === null || !Object.hasOwn(presets, presetName)) {
+      throw new Error(`${file}: unknown grant preset ${presetName}`);
+    }
+    const presetGrants = presets[presetName];
+    if (
+      typeof presetGrants !== 'object' ||
+      presetGrants === null ||
+      !Object.hasOwn(presetGrants, grant)
+    ) {
+      throw new Error(`${file}: grant preset ${presetName} does not define ${grant}`);
+    }
+    const fields = presetGrants[grant];
+    if (typeof fields !== 'object' || fields === null || Array.isArray(fields)) {
+      throw new Error(`${file}: grant preset ${presetName} does not define ${grant}`);
+    }
+    for (const key of Object.keys(fields)) {
+      if (key === 'grant' || key === 'preset') continue;
+      if (Object.hasOwn(entry, key)) {
+        throw new Error(`${file}: preset ${presetName} cannot be combined with ${key}`);
+      }
+    }
+    const rebuilt = {};
+    for (const key of Object.keys(entry)) {
+      if (key === 'preset') {
+        for (const field of Object.keys(fields)) {
+          if (field === 'grant' || field === 'preset') continue;
+          rebuilt[field] = structuredClone(fields[field]);
+        }
+      } else {
+        rebuilt[key] = entry[key];
+      }
+    }
+    for (const key of Object.keys(entry)) delete entry[key];
+    Object.assign(entry, rebuilt);
+  }
+}
+
+/**
  * Expands the canonical per-script deploy map into the explicit grant maps the schema and compiled
  * output use. Every script must declare its tag and non-empty permissionGroups; mixing the map with
  * the legacy parallel maps or scriptTagsFrom is refused. A script with a zone-scoped permission

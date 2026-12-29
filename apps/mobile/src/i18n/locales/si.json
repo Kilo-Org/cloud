@@ -370,7 +370,9 @@
       "linkAnother": "වෙනත් සපයන්නෙකු සම්බන්ධ කරන්න",
       "linkAnotherSubtitle": "kilo.ai හි සම්බන්ධිත ගිණුම් පිටුව විවෘත කරයි",
       "emptyTitle": "පුරනය වීමේ ක්‍රම නැත",
-      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න."
+      "emptyDescription": "සපයන්නෙකු සමඟ පුරනය වීමට එය සම්බන්ධ කරන්න.",
+      "manageConnectedApps": "සම්බන්ධිත යෙදුම් කළමනාකරණය කරන්න",
+      "manageConnectedAppsSubtitle": "ඔබේ ගිණුමට සම්බන්ධ තෙවන පාර්ශව යෙදුම් සමාලෝචනය කරන්න"
     },
     "providerKeys": {
       "title": "සපයන්නාගේ යතුරු",
@@ -463,7 +465,11 @@
         "disableConfirm": "සපයන්නාගේ මොඩල් ID භාවිත කරන්න",
         "enabled": "යතුර දැන් Kilo කැටලොග් මොඩල් ID සඳහා සේවා සපයයි",
         "disabled": "යතුර දැන් සපයන්නාගේ මොඩල් ID සඳහා සේවා සපයයි"
-      }
+      },
+      "priority": "ප්‍රමුඛතාව {{position}}",
+      "moveUp": "{{provider}} ඉහළට ගෙනයන්න",
+      "moveDown": "{{provider}} පහළට ගෙනයන්න",
+      "reordered": "{{provider}} {{total}} න් {{position}} වන ප්‍රමුඛතාවට ගෙන ගියා."
     },
     "dataExport": {
       "title": "ඔබේ දත්ත",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "පසුව කරන සමාලෝචනයක් මඟින් කලින් Kilo සොයාගැනීමක් නිවැරදි කර ඇති බව තහවුරු කළ විට, එම සමාලෝචන ත්‍රෙඩය විසඳන්න. මෙයට PR වෙත පළ කරන අතින් කරන සමාලෝචනයක් ද ඇතුළත් වේ. පිළිතුරු ඇති ත්‍රෙඩ්, වෙනත් කතුවරුන්ගේ ත්‍රෙඩ්, සහ නිශ්චිත සාක්ෂි නොමැති සොයාගැනීම් විවෘතව පවතී.",
       "gitlabSubtitle": "පසුව කරන සමාලෝචනයක් මඟින් කලින් Kilo සොයාගැනීමක් නිවැරදි කර ඇති බව තහවුරු කළ විට, එම සමාලෝචන ත්‍රෙඩය විසඳන්න. ත්‍රෙඩ් විසඳන්නේ ස්වයංක්‍රීය සමාලෝචන පමණි; අතින් කරන සමාලෝචනයක් ඒවා විවෘතව තබයි. පිළිතුරු ඇති ත්‍රෙඩ්, වෙනත් කතුවරුන්ගේ ත්‍රෙඩ්, සහ නිශ්චිත සාක්ෂි නොමැති සොයාගැනීම් විවෘතව පවතී."
     },
+    "excludedBranches": {
+      "title": "මඟ හැරූ මූලික ශාඛා",
+      "hint": "කේත සමාලෝචකයා කිසිදු ගබඩාවක මෙම ශාඛාවලින් එන PR ස්වයංක්‍රීයව සමාලෝචනය නොකරයි. නම් නිවැරදිවම ගැලපිය යුතු අතර අකුරුවල කුඩා හෝ විශාල තත්ත්වය වැදගත් වේ.",
+      "fieldLabel": "ශාඛාවේ නම",
+      "placeholder": "ශාඛා-නම",
+      "listLabel": "මඟ හැරූ ශාඛා",
+      "add": "එක් කරන්න",
+      "remove": "{{branch}} ඉවත් කරන්න",
+      "emptyTitle": "මඟ හැරූ ශාඛා නැත",
+      "invalid": "හිස්තැන් හෝ පාලන අක්ෂර නොමැති අක්ෂර 1-255 කින් යුත් ශාඛා නමක් භාවිත කරන්න.",
+      "limit": "ඔබට සියලු ගබඩා හරහා ශාඛා {{max}} දක්වා මඟ හැරිය හැක.",
+      "count_one": "{{displayCount}} ශාඛාව",
+      "count_other": "{{displayCount}} ශාඛා"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket සම්බන්ධතාවය",
       "attentionTitle": "Bitbucket ප්‍රවේශයට අවධානය අවශ්‍යයි",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "අතින් අභිබවා යයි",
       "openSettingsToReview": "සමාලෝචනය කිරීමට සැකසීම් විවෘත කරන්න",
       "profileSelection": "පැතිකඩ තේරීම",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "නොමිලේ මාදිලි ලබා ගත හැක",
+      "eligibilityLimitedDescription": "ඔබේ ශේෂය {{balance}} යි. සියලුම මාදිලි භාවිත කිරීමට Cloud Agent සඳහා අවම වශයෙන් {{minimum}} අවශ්‍යයි; නොමිලේ සහ ඔබේම යතුර ගෙන එන (BYOK) මාදිලි තවදුරටත් ලබා ගත හැක.",
+      "limitedAccessModelBlocked": "තෝරාගත් මාදිලියට ක්‍රෙඩිට් අවශ්‍යයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් තෝරන්න.",
+      "limitedAccessPinnedModelBlocked": "මෙම ඒජන්තය ගෙවන මාදිලියක් භාවිත කරයි. ආරම්භ කිරීමට නොමිලේ හෝ BYOK මාදිලියක් හෝ වෙනත් ඒජන්තයක් තෝරන්න."
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "ගොනු {{displayCount}} ක් යාවත්කාලීන කර ඇත.",
       "updatedFileCount": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
-      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත."
+      "updatedFileCount_other": "ගොනු {{displayCount}}ක් යාවත්කාලීන කර ඇත.",
+      "subtask": "උප කාර්යය",
+      "subtaskPrompt": "ප්‍රොම්ප්ට්: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} මෙවලම, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "ශීර්ෂය",
         "question": "ප්‍රශ්නය",
         "options": "විකල්ප"
-      }
+      },
+      "fileDiagnostics": "ගොනු රෝග විනිශ්චය",
+      "diagnosticError": "දෝෂය"
     },
     "messageErrorBoundary": {
       "failedToRender": "අන්තර්ගතය පෙන්විය නොහැකි විය."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "ප්‍රමුඛ ව්‍යාපෘති",
     "topUsers": "ප්‍රමුඛ පරිශීලකයින්",
-    "unattributed": "ආරෝපණය නොකළ"
+    "unattributed": "ආරෝපණය නොකළ",
+    "activeUsers": "ක්‍රියාකාරී පරිශීලකයින්",
+    "activeBots": "ක්‍රියාකාරී බොට්ස්",
+    "activeBotsCount_one": "+ {{displayCount}} බොට්",
+    "activeBotsCount_other": "+ {{displayCount}} බොට්ස්"
   },
   "integrations": {
     "title": "ඒකාබද්ධ කිරීම්",

@@ -370,7 +370,9 @@
       "linkAnother": "ሌላ አቅራቢ ያገናኙ",
       "linkAnotherSubtitle": "በkilo.ai ላይ የተገናኙ መለያዎች ገጽን ይከፍታል",
       "emptyTitle": "ምንም የመግቢያ ዘዴ የለም",
-      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።"
+      "emptyDescription": "በአቅራቢ ለመግባት መጀመሪያ ያገናኙት።",
+      "manageConnectedApps": "የተገናኙ መተግበሪያዎችን ያስተዳድሩ",
+      "manageConnectedAppsSubtitle": "ከመለያዎ ጋር የተገናኙ የሶስተኛ ወገን መተግበሪያዎችን ይመልከቱ"
     },
     "providerKeys": {
       "title": "የአቅራቢ ቁልፎች",
@@ -463,7 +465,11 @@
         "disableConfirm": "የአቅራቢ ሞዴል መለያዎችን ይጠቀሙ",
         "enabled": "ቁልፉ አሁን የKilo ካታሎግ ሞዴል መለያዎችን ያቀርባል",
         "disabled": "ቁልፉ አሁን የአቅራቢ ሞዴል መለያዎችን ያቀርባል"
-      }
+      },
+      "priority": "ቅድሚያ {{position}}",
+      "moveUp": "{{provider}}ን ወደ ላይ ያንቀሳቅሱ",
+      "moveDown": "{{provider}}ን ወደ ታች ያንቀሳቅሱ",
+      "reordered": "{{provider}} በ{{total}} ውስጥ ወደ ቅድሚያ {{position}} ተንቀሳቅሷል።"
     },
     "dataExport": {
       "title": "የእርስዎ ውሂብ",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "አንድ በኋላ የቀረበ ግምገማ ቀደም ሲል የKilo ግኝት እንደተስተካከለ ሲያረጋግጥ፣ ያንን የግምገማ ክር ይፍቱ። ይህ ወደ pull request የሚያትመውን በእጅ የሚደረግ ግምገማም ያካትታል። መልስ ያላቸው ክሮች፣ ከሌሎች ደራሲያን የመጡ ክሮች እና እርግጠኛ ማስረጃ የሌላቸው ግኝቶች ክፍት ሆነው ይቀራሉ።",
       "gitlabSubtitle": "አንድ በኋላ የቀረበ ግምገማ ቀደም ሲል የKilo ግኝት እንደተስተካከለ ሲያረጋግጥ፣ ያንን የግምገማ ክር ይፍቱ። የሚፈቱት ራስ-ሰር ግምገማዎች ብቻ ናቸው፤ በእጅ የሚደረግ ግምገማ ግን ክፍት ሆነው ይተዋል። መልስ ያላቸው ክሮች፣ ከሌሎች ደራሲያን የመጡ ክሮች እና እርግጠኛ ማስረጃ የሌላቸው ግኝቶች ክፍት ሆነው ይቀራሉ።"
     },
+    "excludedBranches": {
+      "title": "የተዘለሉ የመሠረት ቅርንጫፎች",
+      "hint": "የኮድ ገምጋሚው ከእነዚህ ቅርንጫፎች የመጡ የPR ዎችን በማንኛውም ማከማቻ ውስጥ በራስ-ሰር አይገመግምም። ስሞቹ ትክክለኛ ናቸው እና ለአቢይና ጥቃቅን ፊደሎች ስሜታዊ ናቸው።",
+      "fieldLabel": "የቅርንጫፍ ስም",
+      "placeholder": "የቅርንጫፍ-ስም",
+      "listLabel": "የተዘለሉ ቅርንጫፎች",
+      "add": "አክል",
+      "remove": "{{branch}}ን አስወግድ",
+      "emptyTitle": "የተዘለሉ ቅርንጫፎች የሉም",
+      "invalid": "1-255 ቁምፊዎች ያለው፣ ባዶ ቦታ ወይም የቁጥጥር ቁምፊዎች የሌለው የቅርንጫፍ ስም ይጠቀሙ።",
+      "limit": "በሁሉም ማከማቻዎች ውስጥ እስከ {{max}} ቅርንጫፎችን መዝለል ይችላሉ።",
+      "count_one": "{{displayCount}} ቅርንጫፍ",
+      "count_other": "{{displayCount}} ቅርንጫፎች"
+    },
     "bitbucketOAuth": {
       "title": "የBitbucket ግንኙነት",
       "attentionTitle": "የBitbucket መዳረሻ ትኩረት ይፈልጋል",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "በእጅ መሻር",
       "openSettingsToReview": "ለመገምገም ቅንብሮችን ይክፈቱ",
       "profileSelection": "የመገለጫ ምርጫ",
-      "profileLayerAccessibility": "{{label}}፦ {{detail}}"
+      "profileLayerAccessibility": "{{label}}፦ {{detail}}",
+      "eligibilityLimitedTitle": "ነጻ ሞዴሎች ይገኛሉ",
+      "eligibilityLimitedDescription": "የእርስዎ ቀሪ ሂሳብ {{balance}} ነው። Cloud Agent ሁሉንም ሞዴሎች ለመጠቀም ቢያንስ {{minimum}} ያስፈልገዋል፤ ነጻ እና BYOK ሞዴሎች አሁንም ይገኛሉ።",
+      "limitedAccessModelBlocked": "የተመረጠው ሞዴል ክሬዲት ይፈልጋል። ለመጀመር ነጻ ወይም BYOK ሞዴል ይምረጡ።",
+      "limitedAccessPinnedModelBlocked": "ይህ ኤጀንት ክፍያ የሚጠይቅ ሞዴል ይጠቀማል። ለመጀመር ነጻ ወይም BYOK ሞዴል ወይም ሌላ ኤጀንት ይምረጡ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} ፋይል ተዘምኗል።",
       "updatedFileCount": "{{displayCount}} ፋይሎች ተዘምነዋል።",
-      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።"
+      "updatedFileCount_other": "{{displayCount}} ፋይሎች ተዘምነዋል።",
+      "subtask": "ንዑስ ተግባር",
+      "subtaskPrompt": "ጥያቄ፦ {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} መሳሪያ፣ {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "አርዕስት",
         "question": "ጥያቄ",
         "options": "አማራጮች"
-      }
+      },
+      "fileDiagnostics": "የፋይል ምርመራ",
+      "diagnosticError": "ስህተት"
     },
     "messageErrorBoundary": {
       "failedToRender": "ይዘቱን ማሳየት አልተሳካም።"
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "ዋና ፕሮጀክቶች",
     "topUsers": "ዋና ተጠቃሚዎች",
-    "unattributed": "ያልተመደበ"
+    "unattributed": "ያልተመደበ",
+    "activeUsers": "ንቁ ተጠቃሚዎች",
+    "activeBots": "ንቁ ቦቶች",
+    "activeBotsCount_one": "+ {{displayCount}} ቦት",
+    "activeBotsCount_other": "+ {{displayCount}} ቦቶች"
   },
   "integrations": {
     "title": "ውህደቶች",

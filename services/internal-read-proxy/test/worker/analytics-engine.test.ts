@@ -12,6 +12,7 @@ import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:
 import { describe, expect, it, vi } from 'vitest';
 import { CF_ACCOUNT_ID, readConfig, type Env } from '../../src/env';
 import { BoundedUtf8Writer } from '../../src/analytics-engine/query';
+import { derivedColumns, guardAeSql, type Token } from '../../src/analytics-engine/sql-guard';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { queryAuditEvents } from './audit-events';
@@ -1121,5 +1122,76 @@ describe('Analytics Engine data plane', () => {
       expect(res.status, sql).toBe(400);
       expect(fetchImpl, sql).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('Analytics Engine SQL guard alias analysis', () => {
+  const word = (text: string): Token => ({ kind: 'word', text });
+  const symbol = (text: string): Token => ({ kind: 'punctuation', text });
+
+  it('tracks sensitive taint through repeated and nested AS aliases', () => {
+    const chained = guardAeSql('SELECT password AS a1 AS a2 AS a3 FROM o11y_api_metrics');
+    expect(chained?.kind).toBe('select');
+    expect(chained?.sensitiveNames).toEqual(new Set(['a1', 'a2', 'a3']));
+
+    const nested = guardAeSql(
+      'SELECT (((password AS a1) AS a2) AS a3) AS a4 FROM o11y_api_metrics'
+    );
+    expect(nested?.kind).toBe('select');
+    expect(nested?.sensitiveNames).toEqual(new Set(['a1', 'a2', 'a3', 'a4']));
+  });
+
+  it('preserves taint across multi-element tuples containing aliases', () => {
+    const sensitive = guardAeSql(
+      'SELECT (blob1 AS a1, password AS a2) AS a3 FROM o11y_api_metrics'
+    );
+    expect(sensitive?.kind).toBe('select');
+    expect(sensitive?.sensitiveNames).toEqual(new Set(['a2', 'a3']));
+
+    const clean = guardAeSql('SELECT (blob1 AS a1, blob2 AS a2) AS a3 FROM o11y_api_metrics');
+    expect(clean?.kind).toBe('select');
+    expect(clean?.sensitiveNames).toEqual(new Set());
+  });
+
+  it('preserves unnamed, chained AS, and table-alias handling', () => {
+    expect(guardAeSql('SELECT password AS 1 FROM o11y_api_metrics')).toBeNull();
+    expect(guardAeSql('SELECT blob1 AS 1 FROM o11y_api_metrics')?.kind).toBe('select');
+
+    const asAlias = guardAeSql('SELECT password AS AS x FROM o11y_api_metrics');
+    expect(asAlias?.kind).toBe('select');
+    expect(asAlias?.sensitiveNames).toEqual(new Set(['AS', 'x']));
+
+    const tableAlias = guardAeSql('SELECT blob1 FROM o11y_api_metrics AS password');
+    expect(tableAlias?.kind).toBe('select');
+    expect(tableAlias?.sensitiveNames).toEqual(new Set());
+
+    const implicit = guardAeSql('SELECT password secret FROM o11y_api_metrics');
+    expect(implicit?.kind).toBe('select');
+    expect(implicit?.sensitiveNames).toEqual(new Set(['secret']));
+  });
+
+  it('keeps derived alias token work linear across repeated AS clauses', () => {
+    const count = 1_000;
+    const tokens: Token[] = [word('SELECT'), word('password')];
+    for (let i = 0; i < count; i += 1) tokens.push(word('AS'), word(`a${i}`));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length * 2);
+  });
+
+  it('keeps derived alias token work linear across deeply nested parenthesized AS clauses', () => {
+    const count = 500;
+    const tokens: Token[] = [word('SELECT')];
+    for (let i = 0; i < count; i += 1) tokens.push(symbol('('));
+    tokens.push(word('password'), word('AS'), word('a0'));
+    for (let i = 1; i < count; i += 1) {
+      tokens.push(symbol(')'), word('AS'), word(`a${i}`));
+    }
+    tokens.push(symbol(')'));
+    const columns = derivedColumns(tokens);
+    const expressionTokens = columns.reduce((total, column) => total + column.expression.length, 0);
+    expect(columns.some(column => column.names.includes(`a${count - 1}`))).toBe(true);
+    expect(expressionTokens).toBeLessThanOrEqual(tokens.length);
   });
 });

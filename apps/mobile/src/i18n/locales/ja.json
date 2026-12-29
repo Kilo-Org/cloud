@@ -369,7 +369,9 @@
       "linkAnother": "別のプロバイダーを連携",
       "linkAnotherSubtitle": "kilo.aiの連携済みアカウントページを開きます",
       "emptyTitle": "サインイン方法がありません",
-      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。"
+      "emptyDescription": "プロバイダーを連携すると、そのプロバイダーでサインインできます。",
+      "manageConnectedApps": "連携済みのアプリを管理",
+      "manageConnectedAppsSubtitle": "アカウントに連携されたサードパーティアプリを確認"
     },
     "providerKeys": {
       "title": "プロバイダーキー",
@@ -462,7 +464,11 @@
         "disableConfirm": "プロバイダーのモデルIDを使用",
         "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
         "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
-      }
+      },
+      "priority": "優先度 {{position}}",
+      "moveUp": "{{provider}} を上に移動",
+      "moveDown": "{{provider}} を下に移動",
+      "reordered": "{{provider}} を {{total}} 件中 {{position}} の優先度に移動しました。"
     },
     "dataExport": {
       "title": "あなたのデータ",
@@ -1079,6 +1085,19 @@
       "title": "修正済みのレビュースレッドを解決",
       "githubSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。これには、プルリクエストに公開される手動レビューも含まれます。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。",
       "gitlabSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。スレッドを解決するのは自動レビューのみで、手動レビューでは未解決のままになります。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。"
+    },
+    "excludedBranches": {
+      "title": "スキップするベースブランチ",
+      "hint": "コードレビューアーは、どのリポジトリでも、これらのブランチからのプルリクエストを自動的にレビューしません。名前は完全一致で、大文字と小文字を区別します。",
+      "fieldLabel": "ブランチ名",
+      "placeholder": "ブランチ名",
+      "listLabel": "スキップするブランチ",
+      "add": "追加",
+      "remove": "{{branch}}を削除",
+      "emptyTitle": "スキップするブランチはありません",
+      "invalid": "ブランチ名は1〜255文字で、空白文字や制御文字を含まない名前にしてください。",
+      "limit": "すべてのリポジトリで最大{{max}}件のブランチをスキップできます。",
+      "count_other": "{{displayCount}}件のブランチ"
     },
     "bitbucketOAuth": {
       "title": "Bitbucket接続",
@@ -1844,7 +1863,11 @@
       "manualOverrides": "手動オーバーライド",
       "openSettingsToReview": "設定を開いて確認してください",
       "profileSelection": "プロフィールの選択",
-      "profileLayerAccessibility": "{{label}}：{{detail}}"
+      "profileLayerAccessibility": "{{label}}：{{detail}}",
+      "eligibilityLimitedTitle": "無料モデルが利用可能",
+      "eligibilityLimitedDescription": "残高は{{balance}}です。Cloud Agentで全モデルを利用するには最低{{minimum}}が必要です。無料モデルとBYOKモデルは引き続き利用できます。",
+      "limitedAccessModelBlocked": "選択したモデルにはクレジットが必要です。開始するには、無料モデルまたはBYOKモデルを選択してください。",
+      "limitedAccessPinnedModelBlocked": "このエージェントは有料モデルを使用しています。開始するには、無料モデルもしくはBYOKモデル、または別のエージェントを選択してください。"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",
@@ -1931,7 +1954,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}}件のファイルを更新しました。",
-      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。"
+      "updatedFileCount_other": "{{displayCount}}件のファイルを更新しました。",
+      "subtask": "サブタスク",
+      "subtaskPrompt": "プロンプト: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}}、ツール、{{status}}",
@@ -2075,7 +2100,9 @@
         "header": "見出し",
         "question": "質問",
         "options": "選択肢"
-      }
+      },
+      "fileDiagnostics": "ファイル診断",
+      "diagnosticError": "エラー"
     },
     "messageErrorBoundary": {
       "failedToRender": "コンテンツを表示できませんでした。"
@@ -5001,7 +5028,10 @@
     },
     "topProjects": "上位のプロジェクト",
     "topUsers": "上位のユーザー",
-    "unattributed": "未帰属"
+    "unattributed": "未帰属",
+    "activeUsers": "アクティブユーザー",
+    "activeBots": "アクティブボット",
+    "activeBotsCount_other": "+ {{displayCount}}ボット"
   },
   "integrations": {
     "title": "連携",

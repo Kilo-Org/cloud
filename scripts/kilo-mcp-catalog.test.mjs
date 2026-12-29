@@ -1709,7 +1709,7 @@ test('the first green unrelated push repairs a held catalog once, including a ne
             if (( $(wc -l < "$file") <= FAILURES )); then echo 'partial page'; return 1; fi
           fi
           case "$2" in
-            */workflows/kilo-mcp-catalog.yml/runs*per_page=30) echo "$RUNS";;
+            */workflows/kilo-mcp-catalog.yml/runs*per_page=30) jq '.workflow_runs |= .[:30]' <<< "$RUNS";;
             */runs/*/jobs*filter=all*)
               local id=\${2#*/runs/}
               jq -c --argjson id "\${id%%/*}" --arg option "\${3:-}" '.[$id] |
@@ -1758,6 +1758,14 @@ test('the first green unrelated push repairs a held catalog once, including a ne
     assert.equal(check(before, []), 'needs_upsert=true');
     assert.equal(check(locked, [], { mode: 'shadow' }), 'needs_upsert=false');
     assert.equal(check(locked, [[base, 'success']], { currentRun: false }), 'needs_upsert=false');
+    // A longer admission wait cannot authorize a writer whose run aged out of the receipt window.
+    for (const position of [31, 140, 300]) {
+      const newer = Array.from({ length: position - 1 }, () => [y]);
+      const history = [...newer, [z]];
+      for (const step of [before, locked]) {
+        assert.equal(check(step, history, { currentRun: position - 1 }), 'needs_upsert=false');
+      }
+    }
     assert.equal(check(locked, [[z, 'skipped', 'success']]), 'needs_upsert=false');
     assert.equal(check(before, [], { failures: 2 }), 'needs_upsert=true');
     for (const kind of ['runs', 'jobs']) {

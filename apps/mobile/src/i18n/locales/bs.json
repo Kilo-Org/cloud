@@ -371,7 +371,9 @@
       "linkAnother": "Poveži drugog pružaoca",
       "linkAnotherSubtitle": "Otvara stranicu povezanih naloga na kilo.ai",
       "emptyTitle": "Nema načina prijave",
-      "emptyDescription": "Poveži pružaoca da bi ga koristio za prijavu."
+      "emptyDescription": "Poveži pružaoca da bi ga koristio za prijavu.",
+      "manageConnectedApps": "Upravljaj povezanim aplikacijama",
+      "manageConnectedAppsSubtitle": "Pregledaj aplikacije trećih strana povezane s tvojim nalogom"
     },
     "providerKeys": {
       "title": "Ključevi pružalaca",
@@ -464,7 +466,11 @@
         "disableConfirm": "Koristi ID-ove modela provajdera",
         "enabled": "Ključ sada servira ID-ove modela iz Kilo kataloga",
         "disabled": "Ključ sada servira ID-ove modela provajdera"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Pomjeri {{provider}} gore",
+      "moveDown": "Pomjeri {{provider}} dolje",
+      "reordered": "{{provider}} je pomjeren na prioritet {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -1676,6 +1682,21 @@
       "githubSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. To uključuje ručni pregled koji se objavljuje na PR. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni.",
       "gitlabSubtitle": "Kada kasniji pregled potvrdi da je raniji Kilo nalaz ispravljen, riješi tu nit pregleda. Samo automatski pregledi rješavaju niti; ručni pregled ih ostavlja otvorenim. Niti s odgovorima, niti drugih autora i nalazi bez sigurnih dokaza ostaju otvoreni."
     },
+    "excludedBranches": {
+      "title": "Preskočene osnovne grane",
+      "hint": "Code Reviewer neće automatski pregledati pull requestove s ovih grana ni u jednom repozitoriju. Nazivi su tačni i razlikuju velika i mala slova.",
+      "fieldLabel": "Naziv grane",
+      "placeholder": "naziv-grane",
+      "listLabel": "Preskočene grane",
+      "add": "Dodaj",
+      "remove": "Ukloni {{branch}}",
+      "emptyTitle": "Nema preskočenih grana",
+      "invalid": "Koristi naziv grane od 1 do 255 znakova bez razmaka ili kontrolnih znakova.",
+      "limit": "Možeš preskočiti do {{max}} grana u svim repozitorijima.",
+      "count_one": "{{displayCount}} grana",
+      "count_few": "{{displayCount}} grane",
+      "count_other": "{{displayCount}} grana"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket veza",
       "attentionTitle": "Bitbucket pristup zahtijeva pažnju",
@@ -2477,7 +2498,11 @@
       "manualOverrides": "Ručno nadjačavanje",
       "openSettingsToReview": "Otvorite Postavke za pregled",
       "profileSelection": "Izbor profila",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Besplatni modeli dostupni",
+      "eligibilityLimitedDescription": "Tvoj saldo je {{balance}}. Cloud Agent zahtijeva minimalno {{minimum}} za korištenje svih modela; besplatni modeli i modeli s vlastitim ključem ostaju dostupni.",
+      "limitedAccessModelBlocked": "Odabrani model zahtijeva kredite. Odaberi besplatan model ili BYOK model za početak.",
+      "limitedAccessPinnedModelBlocked": "Ovaj agent koristi plaćeni model. Odaberi besplatan model ili BYOK model ili drugog agenta za početak."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",
@@ -2566,7 +2591,9 @@
       "updatedFileCount_one": "Ažurirana je {{displayCount}} datoteka.",
       "updatedFileCount": "Ažurirano je {{displayCount}} datoteka.",
       "updatedFileCount_other": "Ažurirano je {{displayCount}} datoteka.",
-      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke."
+      "updatedFileCount_few": "Ažurirane su {{displayCount}} datoteke.",
+      "subtask": "Podzadatak",
+      "subtaskPrompt": "Upit: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2716,7 +2743,9 @@
         "header": "Naslov",
         "question": "Pitanje",
         "options": "Opcije"
-      }
+      },
+      "fileDiagnostics": "Dijagnostika datoteke",
+      "diagnosticError": "Greška"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nije moguće prikazati sadržaj."
@@ -5182,7 +5211,12 @@
     },
     "topProjects": "Najčešći projekti",
     "topUsers": "Najčešći korisnici",
-    "unattributed": "Nedodijeljeno"
+    "unattributed": "Nedodijeljeno",
+    "activeUsers": "Aktivni korisnici",
+    "activeBots": "Aktivni botovi",
+    "activeBotsCount_one": "+ {{displayCount}} dodatni bot",
+    "activeBotsCount_few": "+ {{displayCount}} bota",
+    "activeBotsCount_other": "+ {{displayCount}} botova"
   },
   "integrations": {
     "title": "Integracije",

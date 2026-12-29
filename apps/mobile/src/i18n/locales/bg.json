@@ -370,7 +370,9 @@
       "linkAnother": "Свържи друг доставчик",
       "linkAnotherSubtitle": "Отваря страницата със свързаните акаунти в kilo.ai",
       "emptyTitle": "Няма методи за вход",
-      "emptyDescription": "Свържи доставчик, за да влизаш чрез него."
+      "emptyDescription": "Свържи доставчик, за да влизаш чрез него.",
+      "manageConnectedApps": "Управлявай свързаните приложения",
+      "manageConnectedAppsSubtitle": "Прегледай приложенията на трети страни, свързани с акаунта ти"
     },
     "providerKeys": {
       "title": "Ключове на доставчици",
@@ -463,7 +465,11 @@
         "disableConfirm": "Използвай ID на модели на доставчика",
         "enabled": "Ключът вече обслужва ID на модели от каталога на Kilo",
         "disabled": "Ключът вече обслужва ID на модели на доставчика"
-      }
+      },
+      "priority": "Приоритет {{position}}",
+      "moveUp": "Премести {{provider}} нагоре",
+      "moveDown": "Премести {{provider}} надолу",
+      "reordered": "{{provider}} е преместен на приоритет {{position}} от {{total}}."
     },
     "dataExport": {
       "title": "Твоите данни",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Когато по-късен преглед потвърди, че по-ранна констатация на Kilo е коригирана, разреши тази нишка от прегледа. Това включва ръчен преглед, който публикува в PR. Нишки с отговори, нишки от други автори и констатации без сигурни доказателства остават отворени.",
       "gitlabSubtitle": "Когато по-късен преглед потвърди, че по-ранна констатация на Kilo е коригирана, разреши тази нишка от прегледа. Само автоматичните прегледи разрешават нишки; ръчният преглед ги оставя отворени. Нишки с отговори, нишки от други автори и констатации без сигурни доказателства остават отворени."
     },
+    "excludedBranches": {
+      "title": "Пропуснати базови клонове",
+      "hint": "Прегледът на код няма автоматично да преглежда заявки за сливане от тези клонове в което и да е хранилище. Имената трябва да съвпадат точно и са чувствителни към главни и малки букви.",
+      "fieldLabel": "Име на клон",
+      "placeholder": "име-на-клон",
+      "listLabel": "Пропуснати клонове",
+      "add": "Добави",
+      "remove": "Премахни {{branch}}",
+      "emptyTitle": "Няма пропуснати клонове",
+      "invalid": "Използвай име на клон от 1-255 знака без интервали или контролни знаци.",
+      "limit": "Можеш да пропуснеш до {{max}} клона общо за всички хранилища.",
+      "count_one": "{{displayCount}} клон",
+      "count_other": "{{displayCount}} клона"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket връзка",
       "attentionTitle": "Достъпът до Bitbucket изисква внимание",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Ръчни замени",
       "openSettingsToReview": "Отворете Настройки за преглед",
       "profileSelection": "Избор на профил",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Налични са безплатни модели",
+      "eligibilityLimitedDescription": "Балансът ти е {{balance}}. За да използваш всички модели, Cloud Agent изисква минимум {{minimum}}; безплатните модели и моделите с твой ключ (BYOK) остават налични.",
+      "limitedAccessModelBlocked": "Избраният модел изисква кредити. Избери безплатен модел или модел с твой ключ (BYOK), за да започнеш.",
+      "limitedAccessPinnedModelBlocked": "Този агент използва платен модел. Избери безплатен модел, модел с твой ключ (BYOK) или друг агент, за да започнеш."
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Актуализиран е {{displayCount}} файл.",
       "updatedFileCount": "{{displayCount}} файла са актуализирани.",
-      "updatedFileCount_other": "{{displayCount}} файла са актуализирани."
+      "updatedFileCount_other": "{{displayCount}} файла са актуализирани.",
+      "subtask": "Подзадача",
+      "subtaskPrompt": "Подкана: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Инструмент {{label}}, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Заглавие",
         "question": "Въпрос",
         "options": "Опции"
-      }
+      },
+      "fileDiagnostics": "Диагностика на файла",
+      "diagnosticError": "Грешка"
     },
     "messageErrorBoundary": {
       "failedToRender": "Не успяхме да покажем съдържанието."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Най-използвани проекти",
     "topUsers": "Най-активни потребители",
-    "unattributed": "Невъзложени"
+    "unattributed": "Невъзложени",
+    "activeUsers": "Активни потребители",
+    "activeBots": "Активни ботове",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} ботове"
   },
   "integrations": {
     "title": "Интеграции",

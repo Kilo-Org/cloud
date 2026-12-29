@@ -369,7 +369,9 @@
       "linkAnother": "다른 제공업체 연결",
       "linkAnotherSubtitle": "kilo.ai의 연결된 계정 페이지를 엽니다",
       "emptyTitle": "로그인 방법 없음",
-      "emptyDescription": "제공업체를 연결하면 해당 계정으로 로그인할 수 있습니다."
+      "emptyDescription": "제공업체를 연결하면 해당 계정으로 로그인할 수 있습니다.",
+      "manageConnectedApps": "연결된 앱 관리",
+      "manageConnectedAppsSubtitle": "계정에 연결된 서드파티 앱 검토"
     },
     "providerKeys": {
       "title": "제공업체 키",
@@ -462,7 +464,11 @@
         "disableConfirm": "제공자 모델 ID 사용",
         "enabled": "키가 이제 Kilo 카탈로그 모델 ID를 제공합니다",
         "disabled": "키가 이제 제공자 모델 ID를 제공합니다"
-      }
+      },
+      "priority": "우선순위 {{position}}",
+      "moveUp": "{{provider}} 위로 이동",
+      "moveDown": "{{provider}} 아래로 이동",
+      "reordered": "{{provider}}의 우선순위가 {{total}}개 중 {{position}}번째로 이동되었습니다."
     },
     "dataExport": {
       "title": "내 데이터",
@@ -1079,6 +1085,19 @@
       "title": "수정된 리뷰 스레드 해결",
       "githubSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 여기에는 PR에 게시되는 수동 리뷰도 포함됩니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다.",
       "gitlabSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 자동 리뷰만 스레드를 해결하며, 수동 리뷰는 스레드를 열린 상태로 둡니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다."
+    },
+    "excludedBranches": {
+      "title": "제외된 베이스 브랜치",
+      "hint": "Code Reviewer는 어떤 저장소에서도 이 브랜치에서 시작되는 PR을 자동으로 리뷰하지 않습니다. 이름은 정확히 일치해야 하며 대소문자를 구분합니다.",
+      "fieldLabel": "브랜치 이름",
+      "placeholder": "브랜치-이름",
+      "listLabel": "제외된 브랜치",
+      "add": "추가",
+      "remove": "{{branch}} 제거",
+      "emptyTitle": "제외된 브랜치 없음",
+      "invalid": "공백이나 제어 문자가 없는 1-255자 브랜치 이름을 사용하세요.",
+      "limit": "모든 저장소에서 최대 {{max}}개 브랜치를 제외할 수 있습니다.",
+      "count_other": "{{displayCount}}개 브랜치"
     },
     "bitbucketOAuth": {
       "title": "Bitbucket 연결",
@@ -1844,7 +1863,11 @@
       "manualOverrides": "수동 재정의",
       "openSettingsToReview": "설정을 열어 검토하세요.",
       "profileSelection": "프로필 선택",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "무료 모델 사용 가능",
+      "eligibilityLimitedDescription": "현재 잔액은 {{balance}}입니다. Cloud Agent에서 모든 모델을 사용하려면 최소 {{minimum}}이 필요합니다. 무료 및 BYOK 모델은 계속 사용할 수 있습니다.",
+      "limitedAccessModelBlocked": "선택한 모델은 크레딧이 필요합니다. 시작하려면 무료 또는 BYOK 모델을 선택하세요.",
+      "limitedAccessPinnedModelBlocked": "이 에이전트는 유료 모델을 사용합니다. 시작하려면 무료 또는 BYOK 모델이나 다른 에이전트를 선택하세요."
     },
     "environment": {
       "loadingEnvironments": "환경 불러오는 중",
@@ -1931,7 +1954,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "파일 {{displayCount}}개를 업데이트했습니다.",
-      "updatedFileCount_other": "파일 {{displayCount}}개를 업데이트했습니다."
+      "updatedFileCount_other": "파일 {{displayCount}}개를 업데이트했습니다.",
+      "subtask": "하위 작업",
+      "subtaskPrompt": "프롬프트: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} 도구, {{status}}",
@@ -2075,7 +2100,9 @@
         "header": "머리글",
         "question": "질문",
         "options": "선택지"
-      }
+      },
+      "fileDiagnostics": "파일 진단",
+      "diagnosticError": "오류"
     },
     "messageErrorBoundary": {
       "failedToRender": "내용을 표시하지 못했습니다."
@@ -4999,7 +5026,10 @@
     },
     "topProjects": "상위 프로젝트",
     "topUsers": "상위 사용자",
-    "unattributed": "귀속되지 않음"
+    "unattributed": "귀속되지 않음",
+    "activeUsers": "활성 사용자",
+    "activeBots": "활성 봇",
+    "activeBotsCount_other": "+ {{displayCount}}개 봇"
   },
   "integrations": {
     "title": "연동",

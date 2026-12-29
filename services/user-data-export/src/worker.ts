@@ -157,6 +157,7 @@ export async function handleGenerationFailure(input: {
       phase: input.phase,
       source: input.source,
       terminal: true,
+      failureCode: input.error.failureCode,
       ...safeError(input.error),
     });
     return 'failed';

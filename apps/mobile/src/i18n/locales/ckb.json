@@ -370,7 +370,9 @@
       "linkAnother": "بەستنەوەی دابینکەرێکی تر",
       "linkAnotherSubtitle": "پەڕەی هەژمارە بەستراوەکان لە kilo.ai دەکاتەوە",
       "emptyTitle": "هیچ ڕێگایەکی چوونەژوورەوە نییە",
-      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە."
+      "emptyDescription": "دابینکەرێک ببەستەوە بۆ ئەوەی پێی بچیتە ژوورەوە.",
+      "manageConnectedApps": "بەڕێوەبردنی ئەپە بەستراوەکان",
+      "manageConnectedAppsSubtitle": "پێداچوونەوە بە ئەپەکانی لایەنی سێیەم کە بە هەژمارەکەت بەستراوەن"
     },
     "providerKeys": {
       "title": "کلیلەکانی دابینکەر",
@@ -463,7 +465,11 @@
         "disableConfirm": "ناسنامەکانی مۆدێلی دابینکەر بەکاربهێنە",
         "enabled": "کلیلەکە ئێستا خزمەتی ناسنامەکانی مۆدێلی کەتەلۆگی Kilo دەکات",
         "disabled": "کلیلەکە ئێستا خزمەتی ناسنامەکانی مۆدێلی دابینکەر دەکات"
-      }
+      },
+      "priority": "پێشینە {{position}}",
+      "moveUp": "{{provider}} بجووڵێنە بۆ سەرەوە",
+      "moveDown": "{{provider}} بجووڵێنە بۆ خوارەوە",
+      "reordered": "{{provider}} گوازرایەوە بۆ پێشینەی {{position}} لە {{total}}."
     },
     "dataExport": {
       "title": "داتاکانت",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "کاتێک پێداچوونەوەیەکی دواتر پشتڕاستی دەکاتەوە کە دۆزینەوەیەکی پێشووی Kilo چاککراوە، ئەو زنجیرەی پێداچوونەوە چارەسەر بکە. ئەمە پێداچوونەوەیەکی دەستی دەگرێتەوە کە بۆ PR بڵاو دەکرێتەوە. زنجیرەکانی وەڵامیان لێیە، زنجیرەکانی نووسەرانی دیکە، و دۆزینەوەکانی بێ بەڵگەی دڵنیا کراوە دەمێننەوە.",
       "gitlabSubtitle": "کاتێک پێداچوونەوەیەکی دواتر پشتڕاستی دەکاتەوە کە دۆزینەوەیەکی پێشووی Kilo چاککراوە، ئەو زنجیرەی پێداچوونەوە چارەسەر بکە. تەنها پێداچوونەوەی خۆکارانە زنجیرەکان چارەسەر دەکەن؛ پێداچوونەوەی دەستی ئەوان کراوە بەجێ دەهێڵێت. زنجیرەکانی وەڵامیان لێیە، زنجیرەکانی نووسەرانی دیکە، و دۆزینەوەکانی بێ بەڵگەی دڵنیا کراوە دەمێننەوە."
     },
+    "excludedBranches": {
+      "title": "لقە بنەڕەتییە دەپەڕێندراوەکان",
+      "hint": "پشکنەری کۆد خۆکارانە پێداچوونەوە بە داواکارییەکانی یەکخستن لەم لقانەوە لە هیچ کۆگایەکدا ناکات. ناوەکان وردن و بە پیتی گەورە و بچووکەوە هەستیارن.",
+      "fieldLabel": "ناوی لق",
+      "placeholder": "ناوی-لق",
+      "listLabel": "لقە دەپەڕێندراوەکان",
+      "add": "زیاد بکە",
+      "remove": "لابردنی {{branch}}",
+      "emptyTitle": "هیچ لقێکی دەپەڕێندراو نییە",
+      "invalid": "ناوی لقێک بەکاربێنە کە درێژییەکەی لە 1-255 پیت بێت و هیچ بۆشایی یان پیتێکی کۆنترۆڵی تێدا نەبێت.",
+      "limit": "دەتوانیت تا {{max}} لق لە هەموو کۆگاکاندا بپەڕێنیتەوە.",
+      "count_one": "{{displayCount}} لق",
+      "count_other": "{{displayCount}} لق"
+    },
     "bitbucketOAuth": {
       "title": "پەیوەندی Bitbucket",
       "attentionTitle": "دەستگەیشتن بە Bitbucket پێویستی بە سەرنجە",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "سەرپێچیکردنی دەستی",
       "openSettingsToReview": "ڕێکخستنەکان بکەرەوە بۆ پێداچوونەوە",
       "profileSelection": "هەڵبژاردنی پڕۆفایلی",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "مۆدێلە خۆڕاییەکان بەردەستن",
+      "eligibilityLimitedDescription": "باڵانسی تۆ {{balance}} یە. Cloud Agent بۆ بەکارهێنانی هەموو مۆدێلەکان پێویستی بە لانیکەم {{minimum}} هەیە؛ مۆدێلە خۆڕاییەکان و BYOK بەردەست دەمێننەوە.",
+      "limitedAccessModelBlocked": "مۆدێلی هەڵبژێردراو پێویستی بە کرێدیت هەیە. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK هەڵبژێرە.",
+      "limitedAccessPinnedModelBlocked": "ئەم ئەجێنتە مۆدێلێکی بەپارە بەکاردەهێنێت. بۆ دەستپێکردن مۆدێلێکی خۆڕایی یان BYOK یان ئەجێنتێکی تر هەڵبژێرە."
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} پەڕگە نوێ کرایەوە.",
       "updatedFileCount": "{{displayCount}} پەڕگە نوێکرانەوە.",
-      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە."
+      "updatedFileCount_other": "{{displayCount}} پەڕگە نوێکرانەوە.",
+      "subtask": "ئەرکی لاوەکی",
+      "subtaskPrompt": "پرۆمپت: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ئامرازی {{label}}، {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "سەرنووس",
         "question": "پرسیار",
         "options": "بژاردەکان"
-      }
+      },
+      "fileDiagnostics": "پشکنینەکانی فایل",
+      "diagnosticError": "هەڵە"
     },
     "messageErrorBoundary": {
       "failedToRender": "نەتوانرا ناوەڕۆکەکە نیشان بدرێت."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "پڕۆژە سەرەکییەکان",
     "topUsers": "بەکارهێنەرە سەرەکییەکان",
-    "unattributed": "دیاری نەکراو"
+    "unattributed": "دیاری نەکراو",
+    "activeUsers": "بەکارهێنەرانی چالاک",
+    "activeBots": "بۆتەکانی چالاک",
+    "activeBotsCount_one": "+ {{displayCount}} بۆت",
+    "activeBotsCount_other": "+ {{displayCount}} بۆت"
   },
   "integrations": {
     "title": "یەکخستنەکان",

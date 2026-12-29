@@ -586,6 +586,20 @@ export const credit_transactions = pgTable(
       .on(table.credit_category, table.created_at.desc().nullsFirst())
       .where(sql`${table.is_free} = true`)
       .concurrently(),
+    index('IDX_credit_transactions_org_created_id_desc')
+      .on(table.organization_id, table.created_at.desc().nullsFirst(), table.id.desc().nullsFirst())
+      .where(sql`${table.organization_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_credit_transactions_user_paid_positive_summary')
+      .on(table.kilo_user_id, table.id, table.amount_microdollars, table.stripe_payment_id)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    index('IDX_credit_transactions_user_personal_created_id')
+      .on(table.kilo_user_id, table.created_at, table.id)
+      .where(sql`${table.organization_id} IS NULL`)
+      .concurrently(),
   ]
 );
 
@@ -1739,6 +1753,13 @@ export const stripe_early_fraud_warning_cases = pgTable(
       table.status,
       table.created_at
     ),
+    index('IDX_stripe_early_fraud_warning_cases_warning_created_order')
+      .on(
+        table.warning_created_at.desc().nullsLast(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_early_fraud_warning_cases_owner_classification_check',
       table.owner_classification,
@@ -1895,6 +1916,15 @@ export const stripe_dispute_cases = pgTable(
       table.evidence_due_by,
       table.stripe_created_at
     ),
+    index('IDX_stripe_dispute_cases_status_due_order')
+      .on(
+        table.status,
+        table.evidence_due_by,
+        table.stripe_created_at.desc().nullsFirst(),
+        table.created_at.desc().nullsFirst(),
+        table.id.desc().nullsFirst()
+      )
+      .concurrently(),
     enumCheck(
       'stripe_dispute_cases_owner_classification_check',
       table.owner_classification,
@@ -2170,6 +2200,10 @@ export const impact_advocate_registration_attempts = pgTable(
     unique('UQ_impact_advocate_registration_attempts_dedupe_key').on(table.dedupe_key),
     index('IDX_impact_advocate_registration_attempts_participant_id').on(table.participant_id),
     index('IDX_impact_advocate_registration_attempts_delivery_state').on(table.delivery_state),
+    index('IDX_impact_advocate_registration_attempts_claim_created_id')
+      .on(table.created_at, table.id)
+      .where(sql`${table.delivery_state} IN ('queued', 'sending', 'failed')`)
+      .concurrently(),
     enumCheck(
       'impact_advocate_registration_attempts_program_key_check',
       table.program_key,
@@ -4319,6 +4353,9 @@ export const stytch_fingerprints = pgTable(
     index('idx_visitor_fingerprint').on(table.visitor_fingerprint),
     index('idx_browser_fingerprint').on(table.browser_fingerprint).concurrently(),
     index('idx_network_fingerprint').on(table.network_fingerprint).concurrently(),
+    index('idx_stytch_fingerprints_visitor_fingerprint_kilo_user_id')
+      .on(table.visitor_fingerprint, table.kilo_user_id)
+      .concurrently(),
   ]
 );
 
@@ -4516,6 +4553,10 @@ export const organizations = pgTable(
     index('IDX_organizations_live_enterprise_id')
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
+      .concurrently(),
+    index('IDX_organizations_live_created_by_kilo_user_id')
+      .on(table.created_by_kilo_user_id)
+      .where(sql`${table.deleted_at} IS NULL`)
       .concurrently(),
   ]
 );
@@ -10245,6 +10286,10 @@ export const claude_billing_connections = pgTable(
     index('IDX_claude_billing_connections_org_kilo_user')
       .on(table.organization_id, table.kilo_user_id)
       .concurrently(),
+    index('IDX_claude_billing_connections_created_by_removed')
+      .on(table.created_by)
+      .where(sql`${table.status} = 'removed'`)
+      .concurrently(),
     enumCheck(
       'claude_billing_connections_status_check',
       table.status,
@@ -15037,6 +15082,12 @@ export const external_side_effect_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Due claims drain pending rows oldest-first without scanning terminal or
+    // in-flight rows or sorting the pending backlog.
+    index('IDX_external_side_effect_outbox_pending_claim')
+      .on(table.operation, table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
   ]
 );
 

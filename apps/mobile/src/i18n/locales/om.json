@@ -370,7 +370,9 @@
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",
-      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi."
+      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi.",
+      "manageConnectedApps": "Appilikeeshinoota walqabatan bulchi",
+      "manageConnectedAppsSubtitle": "Appilikeeshinoota qaama sadaffaa herrega kee waliin walqabatan sakatta'i"
     },
     "providerKeys": {
       "title": "Furtuuwwan dhiyeessaa",
@@ -463,7 +465,11 @@
         "disableConfirm": "ID moodeela dhiyeessaa fayyadami",
         "enabled": "Fureen amma ID moodeela kataaloogii Kilo tajaajila",
         "disabled": "Fureen amma ID moodeela dhiyeessaa tajaajila"
-      }
+      },
+      "priority": "Dursa {{position}}",
+      "moveUp": "{{provider}} ol sochoosi",
+      "moveDown": "{{provider}} gadi sochoosi",
+      "reordered": "{{provider}} dursa {{position}} keessaa {{total}}tti sochoofameera."
     },
     "dataExport": {
       "title": "Daataa kee",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
     },
+    "excludedBranches": {
+      "title": "Dameewwan bu'uuraa darbaman",
+      "hint": "Sakattaan Koodii kuusaa koodii kamiyyuu keessatti PR dameewwan kana irraa dhufan ofumaan hin sakatta'u. Maqoonni sirrii ta'uu fi qubee guddaa fi xiqqaa adda baasuu qabu.",
+      "fieldLabel": "Maqaa damee",
+      "placeholder": "maqaa-damee",
+      "listLabel": "Dameewwan darbaman",
+      "add": "Dabali",
+      "remove": "{{branch}} haqi",
+      "emptyTitle": "Dameewwan darbaman hin jiran",
+      "invalid": "Maqaa damee qubee 1-255 qabu, iddoo duwwaa fi qubee to'annoo hin qabne fayyadami.",
+      "limit": "Kuusaawwan koodii hunda keessatti dameewwan hanga {{max}} darbuu dandeessa.",
+      "count_one": "{{displayCount}} damee",
+      "count_other": "{{displayCount}} dameewwan"
+    },
     "bitbucketOAuth": {
       "title": "Walqunnamtii Bitbucket",
       "attentionTitle": "Hayyamni Bitbucket xiyyeeffannaa barbaada",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Harkaan irra darbuu",
       "openSettingsToReview": "Irra deebi'uuf Sajoo banaa",
       "profileSelection": "Filannoo piroofaayilii",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Moodelawwan bilisaa argamu",
+      "eligibilityLimitedDescription": "Baalansii keessan {{balance}} dha. Moodelawwan hunda fayyadamuuf Cloud Agent yoo xiqqaate {{minimum}} barbaachisa; moodelawwan bilisaa fi BYOK argamuu itti fufu.",
+      "limitedAccessModelBlocked": "Moodelli filatame kiriiditii barbaachisa. Jalqabuuf moodela bilisaa yookaan BYOK filadhu.",
+      "limitedAccessPinnedModelBlocked": "Ageentii kun moodela kaffaltii qabu fayyadama. Jalqabuuf moodela bilisaa yookaan BYOK yookaan ageentii biraa filadhu."
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Faayiliin {{displayCount}} haaromfameera.",
       "updatedFileCount": "Faayiloonni {{displayCount}} haaromfamaniiru.",
-      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru."
+      "updatedFileCount_other": "Faayiloonni {{displayCount}} haaromfamaniiru.",
+      "subtask": "Hojii xiqqaa",
+      "subtaskPrompt": "Gaaffii: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Meeshaa {{label}}, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Mataduree",
         "question": "Gaaffii",
         "options": "Filannoo"
-      }
+      },
+      "fileDiagnostics": "Qorannoo faayilii",
+      "diagnosticError": "Dogoggora"
     },
     "messageErrorBoundary": {
       "failedToRender": "Qabiyyee agarsiisuu hin danda'amne."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Pirojektoota olaanoo",
     "topUsers": "Fayyadamtoota olaanoo",
-    "unattributed": "Kan hin ramadamne"
+    "unattributed": "Kan hin ramadamne",
+    "activeUsers": "Fayyadamtoota hojiirra jiran",
+    "activeBots": "Bootoota hojiirra jiran",
+    "activeBotsCount_one": "+ {{displayCount}} bootii",
+    "activeBotsCount_other": "+ {{displayCount}} bootoota"
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

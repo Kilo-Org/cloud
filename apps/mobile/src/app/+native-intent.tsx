@@ -112,6 +112,12 @@ export function redirectSystemPath({
     const loginFixture = loginFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (loginFixture) return loginFixture;
+    // Dev-only Sign-in methods states (`dev/login-methods-fixture/<state>`).
+    const loginMethodsFixture =
+      /(?:^|\/)dev\/login-methods-fixture\/(happy|empty)\/?(?:[?#].*)?$/.exec(path);
+    if (loginMethodsFixture) {
+      return `/(auth)/login-methods-fixture?state=${loginMethodsFixture[1]}`;
+    }
     // Dev-only installed GitHub App management row
     // (`kiloapp:///dev/integrations-github-manage-fixture`).
     const githubManageFixture = /(?:^|\/)dev\/integrations-github-manage-fixture\/?(\?.*)?$/.exec(
@@ -394,6 +400,13 @@ export function redirectSystemPath({
     if (codeReviewerAutoResolveFixture) {
       return `/(auth)/code-reviewer-auto-resolve-fixture?state=${codeReviewerAutoResolveFixture[1]}`;
     }
+    // Dev-only Code Reviewer excluded base branches states
+    // (`kiloapp:///dev/code-reviewer-excluded-branches-fixture/<state>`).
+    const codeReviewerExcludedBranchesFixture =
+      /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (codeReviewerExcludedBranchesFixture) {
+      return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranchesFixture[1]}`;
+    }
     // Dev-only BYOK catalog mode states
     // (`kiloapp:///dev/byok-catalog-mode-fixture/<state>`).
     const byokCatalogModeFixture =
@@ -408,6 +421,24 @@ export function redirectSystemPath({
     const bitbucketOAuthFixture = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/.exec(path);
     if (bitbucketOAuthFixture) {
       return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuthFixture[1]}`;
+    }
+    // Dev-only BYOK priority states
+    // (`kiloapp:///dev/byok-priority-fixture/<state>`).
+    const byokPriorityFixture =
+      /(?:^|\/)dev\/byok-priority-fixture\/(personal|org-read-only|org-billing-manager|single)\/?$/.exec(
+        path
+      );
+    if (byokPriorityFixture) {
+      return `/(auth)/byok-priority-fixture?state=${byokPriorityFixture[1]}`;
+    }
+    // Dev-only new-session eligibility states
+    // (`kiloapp:///dev/new-session-eligibility-fixture/<state>`).
+    const newSessionEligibilityFixture =
+      /(?:^|\/)dev\/new-session-eligibility-fixture\/(limited|limited-free|eligible|remote)\/?$/.exec(
+        path
+      );
+    if (newSessionEligibilityFixture) {
+      return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,

@@ -6,6 +6,8 @@ const BYOK_KILO_CREDITS_FALLBACK_FIXTURE =
 const CODE_REVIEWER_AUTO_RESOLVE_FIXTURE =
   /(?:^|\/)dev\/code-reviewer-auto-resolve-fixture\/([^/?#]+)\/?$/;
 const BITBUCKET_OAUTH_FIXTURE = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/;
+const CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE =
+  /(?:^|\/)dev\/code-reviewer-excluded-branches-fixture\/([^/?#]+)\/?$/;
 
 /**
  * The development-only design-gate fixture routes that map a link state onto
@@ -36,6 +38,10 @@ export function designGateFixtureRoute(path: string): string | null {
   const bitbucketOAuth = BITBUCKET_OAUTH_FIXTURE.exec(path);
   if (bitbucketOAuth) {
     return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuth[1]}`;
+  }
+  const codeReviewerExcludedBranches = CODE_REVIEWER_EXCLUDED_BRANCHES_FIXTURE.exec(path);
+  if (codeReviewerExcludedBranches) {
+    return `/(auth)/code-reviewer-excluded-branches-fixture?state=${codeReviewerExcludedBranches[1]}`;
   }
   return null;
 }

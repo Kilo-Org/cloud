@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",
@@ -465,7 +467,11 @@
         "disableConfirm": "Naudoti teikėjo modelių ID",
         "enabled": "Raktas dabar naudoja Kilo katalogo modelių ID",
         "disabled": "Raktas dabar naudoja teikėjo modelių ID"
-      }
+      },
+      "priority": "Prioritetas {{position}}",
+      "moveUp": "Perkelti {{provider}} aukštyn",
+      "moveDown": "Perkelti {{provider}} žemyn",
+      "reordered": "{{provider}} perkeltas į prioritetą {{position}} iš {{total}}."
     },
     "dataExport": {
       "title": "Jūsų duomenys",
@@ -1706,6 +1712,22 @@
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
     },
+    "excludedBranches": {
+      "title": "Praleistos bazinės šakos",
+      "hint": "Kodo peržiūrėtojas automatiškai neperžiūrės PR iš šių šakų jokioje saugykloje. Pavadinimai tikslūs ir skiriasi didžiosios bei mažosios raidės.",
+      "fieldLabel": "Šakos pavadinimas",
+      "placeholder": "šakos-pavadinimas",
+      "listLabel": "Praleistos šakos",
+      "add": "Pridėti",
+      "remove": "Pašalinti {{branch}}",
+      "emptyTitle": "Nėra praleistų šakų",
+      "invalid": "Naudok šakos pavadinimą iš 1–255 simbolių be tarpų ar valdymo simbolių.",
+      "limit": "Gali praleisti iki {{max}} šakų visose saugyklose.",
+      "count_one": "{{displayCount}} šaka",
+      "count_few": "{{displayCount}} šakos",
+      "count_many": "{{displayCount}} šakų",
+      "count_other": "{{displayCount}} šakų"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket ryšys",
       "attentionTitle": "Bitbucket prieigai reikia dėmesio",
@@ -2526,7 +2548,11 @@
       "manualOverrides": "Rankiniai nepaisymai",
       "openSettingsToReview": "Norėdami peržiūrėti, atidarykite nustatymus",
       "profileSelection": "Profilio pasirinkimas",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Prieinami nemokami modeliai",
+      "eligibilityLimitedDescription": "Jūsų balansas yra {{balance}}. „Cloud Agent“ reikia bent {{minimum}}, kad būtų galima naudoti visus modelius; nemokami ir BYOK modeliai lieka prieinami.",
+      "limitedAccessModelBlocked": "Pasirinktam modeliui reikia kreditų. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį.",
+      "limitedAccessPinnedModelBlocked": "Šis agentas naudoja mokamą modelį. Norėdami pradėti, pasirinkite nemokamą arba BYOK modelį ar kitą agentą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",
@@ -2616,7 +2642,9 @@
       "updatedFileCount": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_other": "Atnaujinta {{displayCount}} failų",
       "updatedFileCount_few": "Atnaujinti {{displayCount}} failai",
-      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo"
+      "updatedFileCount_many": "Atnaujinta {{displayCount}} failo",
+      "subtask": "Subužduotis",
+      "subtaskPrompt": "Užklausa: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Įrankis „{{label}}“, {{status}}",
@@ -2769,7 +2797,9 @@
         "header": "Antraštė",
         "question": "Klausimas",
         "options": "Parinktys"
-      }
+      },
+      "fileDiagnostics": "Failo diagnostika",
+      "diagnosticError": "Klaida"
     },
     "messageErrorBoundary": {
       "failedToRender": "Nepavyko parodyti turinio"
@@ -5276,7 +5306,13 @@
     },
     "topProjects": "Populiariausi projektai",
     "topUsers": "Aktyviausi naudotojai",
-    "unattributed": "Nepriskirta"
+    "unattributed": "Nepriskirta",
+    "activeUsers": "Aktyvūs vartotojai",
+    "activeBots": "Aktyvūs botai",
+    "activeBotsCount_one": "+ {{displayCount}} botas",
+    "activeBotsCount_few": "+ {{displayCount}} botai",
+    "activeBotsCount_many": "+ {{displayCount}} botų",
+    "activeBotsCount_other": "+ {{displayCount}} botų"
   },
   "integrations": {
     "title": "Integracijos",

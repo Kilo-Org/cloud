@@ -33,7 +33,10 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
   INTERNAL_READ_PROXY_SECRET_NAMES,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
 } from '@kilocode/sts-contracts';
 import {
   RETIRED_GATEWAY_CI_BOT_WORKLOADS,
@@ -52,7 +55,13 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
 import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import { PolicySchema, PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import {
+  EnvironmentGrantsInputSchema,
+  PolicyInputSchema,
+  PolicySchema,
+  PolicySnapshotSchema,
+  bundleFolder,
+} from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
@@ -1222,6 +1231,24 @@ function expectThrow(sources: Record<string, string>, fragment: string): void {
 }
 
 describe('policy schema', () => {
+  it('derives every STS policy secret field from the shared constants', () => {
+    expect(Object.keys(PolicyInputSchema.shape).sort()).toEqual(
+      [
+        'workload',
+        'environments',
+        'identity',
+        'sharedFolder',
+        'scopes',
+        'dynamic',
+        'environmentGrants',
+        ...STS_POLICY_SECRET_FIELDS,
+      ].sort()
+    );
+    expect(Object.keys(EnvironmentGrantsInputSchema.shape).sort()).toEqual(
+      ['scopes', 'dynamic', ...STS_POLICY_ENV_GRANT_SECRET_FIELDS].sort()
+    );
+  });
+
   it('rejects an unknown field at any level', () => {
     expectThrow({ 'app-one.yaml': `${valid}owner: someone\n` }, 'does not match the policy schema');
     expectThrow(
@@ -2990,17 +3017,25 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('MCP catalog token mint grants of the shipped policies', () => {
+  const allowlist = STS_SCOPE_WORKLOADS[STS_WEB_MCP_CATALOG_TOKEN_MINT.scope];
+
   it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
     expect(
       policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .filter(policy => policy.scopes.includes(STS_WEB_MCP_CATALOG_TOKEN_MINT.scope))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(
-      environment === 'production'
-        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
-        : []
+    ).toEqual(environment === 'production' ? [...allowlist].sort() : []);
+  });
+
+  it('refuses the catalog token scope for a workload outside the shared allowlist', () => {
+    expect(() =>
+      loadPolicies({
+        'app-one.yaml': withGrants(`scopes: ['${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope}']\n`),
+      })
+    ).toThrow(
+      `scope ${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope} may only be granted to workloads ${allowlist.join(', ')}`
     );
   });
 });

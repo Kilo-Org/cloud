@@ -370,7 +370,9 @@
       "linkAnother": "Басқа провайдерді байланыстыру",
       "linkAnotherSubtitle": "kilo.ai сайтындағы байланыстырылған тіркелгілер бетін ашады",
       "emptyTitle": "Кіру тәсілдері жоқ",
-      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз."
+      "emptyDescription": "Кіру үшін провайдерді байланыстырыңыз.",
+      "manageConnectedApps": "Байланыстырылған қолданбаларды басқару",
+      "manageConnectedAppsSubtitle": "Тіркелгіңізге байланыстырылған үшінші тарап қолданбаларын тексеріңіз"
     },
     "providerKeys": {
       "title": "Провайдер кілттері",
@@ -463,7 +465,11 @@
         "disableConfirm": "Провайдер модель ID-лерін пайдалану",
         "enabled": "Кілт енді Kilo каталогының модель ID-леріне қызмет көрсетеді",
         "disabled": "Кілт енді провайдер модель ID-леріне қызмет көрсетеді"
-      }
+      },
+      "priority": "Басымдық {{position}}",
+      "moveUp": "{{provider}} жоғары жылжыту",
+      "moveDown": "{{provider}} төмен жылжыту",
+      "reordered": "{{provider}} {{total}} ішінде {{position}} басымдыққа жылжытылды."
     },
     "dataExport": {
       "title": "Деректеріңіз",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Кейінгі тексеру Kilo бұрын анықтаған мәселенің түзетілгенін растаса, сол тексеру ағынын шешіңіз. Бұған PR-ге жарияланатын қолмен тексеру де кіреді. Жауаптары бар ағындар, басқа авторлардың ағындары және нақты дәлелсіз мәселелер ашық күйінде қалады.",
       "gitlabSubtitle": "Кейінгі тексеру Kilo бұрын анықтаған мәселенің түзетілгенін растаса, сол тексеру ағынын шешіңіз. Ағындарды тек автоматты тексерулер шешеді; қолмен тексеру оларды ашық қалдырады. Жауаптары бар ағындар, басқа авторлардың ағындары және нақты дәлелсіз мәселелер ашық күйінде қалады."
     },
+    "excludedBranches": {
+      "title": "Өткізіп жіберілген негізгі тармақтар",
+      "hint": "Код тексеруші кез келген репозиторийде осы тармақтардан келетін PR сұрауларын автоматты түрде тексермейді. Атаулар дәл және регистрге сезімтал.",
+      "fieldLabel": "Тармақ атауы",
+      "placeholder": "тармақ-атауы",
+      "listLabel": "Өткізіп жіберілген тармақтар",
+      "add": "Қосу",
+      "remove": "{{branch}} тармағын жою",
+      "emptyTitle": "Өткізіп жіберілген тармақтар жоқ",
+      "invalid": "1-255 таңбадан тұратын, бос орынсыз және басқару таңбаларынсыз тармақ атауын пайдаланыңыз.",
+      "limit": "Барлық репозиторийлер бойынша {{max}} тармаққа дейін өткізіп жіберуге болады.",
+      "count_one": "{{displayCount}} тармақ",
+      "count_other": "{{displayCount}} тармақ"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket қосылымы",
       "attentionTitle": "Bitbucket кіру рұқсаты назар аударуды қажет етеді",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Қолмен қайта анықтау",
       "openSettingsToReview": "Қарап шығу үшін Параметрлерді ашыңыз",
       "profileSelection": "Профиль таңдау",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Тегін модельдер қолжетімді",
+      "eligibilityLimitedDescription": "Сіздің балансыңыз — {{balance}}. Барлық модельдерді пайдалану үшін Cloud Agent-ке кемінде {{minimum}} қажет; тегін және өз кілтіңізді пайдаланатын модельдер қолжетімді болып қалады.",
+      "limitedAccessModelBlocked": "Таңдалған модельге кредит қажет. Бастау үшін тегін немесе BYOK моделін таңдаңыз.",
+      "limitedAccessPinnedModelBlocked": "Бұл агент ақылы модельді пайдаланады. Бастау үшін тегін немесе BYOK моделін не басқа агентті таңдаңыз."
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} файл жаңартылды.",
       "updatedFileCount": "{{displayCount}} файл жаңартылды.",
-      "updatedFileCount_other": "{{displayCount}} файл жаңартылды."
+      "updatedFileCount_other": "{{displayCount}} файл жаңартылды.",
+      "subtask": "Ішкі тапсырма",
+      "subtaskPrompt": "Сұрау: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} құралы, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Тақырып",
         "question": "Сұрақ",
         "options": "Нұсқалар"
-      }
+      },
+      "fileDiagnostics": "Файл диагностикасы",
+      "diagnosticError": "Қате"
     },
     "messageErrorBoundary": {
       "failedToRender": "Мазмұнды көрсету мүмкін болмады."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Жиі қолданылатын жобалар",
     "topUsers": "Жиі қолданылатын пайдаланушылар",
-    "unattributed": "Тағайындалмаған"
+    "unattributed": "Тағайындалмаған",
+    "activeUsers": "Белсенді пайдаланушылар",
+    "activeBots": "Белсенді боттар",
+    "activeBotsCount_one": "+ {{displayCount}} бот",
+    "activeBotsCount_other": "+ {{displayCount}} бот"
   },
   "integrations": {
     "title": "Интеграциялар",

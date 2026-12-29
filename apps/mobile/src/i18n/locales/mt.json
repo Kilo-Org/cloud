@@ -373,7 +373,9 @@
       "linkAnother": "Qabbad fornitur ieħor",
       "linkAnotherSubtitle": "Tiftaħ il-paġna tal-kontijiet imqabbdin fuq kilo.ai",
       "emptyTitle": "L-ebda metodu ta' dħul",
-      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu."
+      "emptyDescription": "Qabbad fornitur biex tidħol permezz tiegħu.",
+      "manageConnectedApps": "Immaniġġja applikazzjonijiet imqabbdin",
+      "manageConnectedAppsSubtitle": "Irrevedi applikazzjonijiet ta' partijiet terzi mqabbdin mal-kont tiegħek"
     },
     "providerKeys": {
       "title": "Ċwievet tal-fornitur",
@@ -466,7 +468,11 @@
         "disableConfirm": "Uża l-IDs tal-mudelli tal-fornitur",
         "enabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-katalgu ta' Kilo",
         "disabled": "Il-kċavetta issa sservi IDs tal-mudelli tal-fornitur"
-      }
+      },
+      "priority": "Prijorità {{position}}",
+      "moveUp": "Mexxi {{provider}} 'l fuq",
+      "moveDown": "Mexxi {{provider}} 'l isfel",
+      "reordered": "{{provider}} tressaq għall-prijorità {{position}} minn {{total}}."
     },
     "dataExport": {
       "title": "Id-data tiegħek",
@@ -1736,6 +1742,23 @@
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
     },
+    "excludedBranches": {
+      "title": "Fergħat bażi li nqabżu",
+      "hint": "Ir-Reviżur tal-kodiċi mhux se jirrevedi awtomatikament talbiet pull minn dawn il-fergħat f'ebda repożitorju. L-ismijiet iridu jkunu eżatti u huma sensittivi għall-karattri kbar u żgħar.",
+      "fieldLabel": "Isem il-fergħa",
+      "placeholder": "isem-il-fergħa",
+      "listLabel": "Fergħat li nqabżu",
+      "add": "Żid",
+      "remove": "Neħħi {{branch}}",
+      "emptyTitle": "M'hemm l-ebda fergħat li nqabżu",
+      "invalid": "Uża isem ta' fergħa ta' 1-255 karattru mingħajr spazji jew karattri ta' kontroll.",
+      "limit": "Tista' taqbeż sa {{max}} fergħat fir-repożitorji kollha.",
+      "count_one": "{{displayCount}} fergħa",
+      "count_two": "{{displayCount}} fergħat",
+      "count_few": "{{displayCount}} fergħat",
+      "count_many": "{{displayCount}} fergħat",
+      "count_other": "{{displayCount}} fergħat"
+    },
     "bitbucketOAuth": {
       "title": "Konnessjoni ma' Bitbucket",
       "attentionTitle": "L-aċċess għal Bitbucket jeħtieġ attenzjoni",
@@ -2575,7 +2598,11 @@
       "manualOverrides": "Manwal overrides",
       "openSettingsToReview": "Iftaħ Settings biex tirrevedi",
       "profileSelection": "Għażla tal-profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Mudelli b'xejn disponibbli",
+      "eligibilityLimitedDescription": "Il-bilanċ tiegħek huwa {{balance}}. Cloud Agent jeħtieġ minimu ta' {{minimum}} biex juża l-mudelli kollha; il-mudelli b'xejn u l-mudelli BYOK jibqgħu disponibbli.",
+      "limitedAccessModelBlocked": "Il-mudell magħżul jeħtieġ krediti. Agħżel mudell b'xejn jew BYOK biex tibda.",
+      "limitedAccessPinnedModelBlocked": "Dan l-aġent juża mudell imħallas. Agħżel mudell b'xejn jew BYOK jew aġent ieħor biex tibda."
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",
@@ -2666,7 +2693,9 @@
       "updatedFileCount_other": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_two": "Ġew aġġornati {{displayCount}} fajls.",
       "updatedFileCount_few": "Ġew aġġornati {{displayCount}} fajls.",
-      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl."
+      "updatedFileCount_many": "Ġie aġġornat {{displayCount}}-il fajl.",
+      "subtask": "Subkompitu",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Għodda {{label}}, {{status}}",
@@ -2822,7 +2851,9 @@
         "header": "Titolu",
         "question": "Mistoqsija",
         "options": "Għażliet"
-      }
+      },
+      "fileDiagnostics": "Dijanjostika tal-fajl",
+      "diagnosticError": "Żball"
     },
     "messageErrorBoundary": {
       "failedToRender": "Ma setax jintwera l-kontenut."
@@ -5370,7 +5401,14 @@
     },
     "topProjects": "Il-proġetti l-aktar użati",
     "topUsers": "L-utenti l-aktar attivi",
-    "unattributed": "Mhux attribwit"
+    "unattributed": "Mhux attribwit",
+    "activeUsers": "Utenti attivi",
+    "activeBots": "Botijiet attivi",
+    "activeBotsCount_one": "+ {{displayCount}} bot wieħed",
+    "activeBotsCount_two": "+ {{displayCount}} botijiet",
+    "activeBotsCount_few": "+ {{displayCount}} botijiet",
+    "activeBotsCount_many": "+ {{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrazzjonijiet",

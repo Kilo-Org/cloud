@@ -374,7 +374,9 @@
       "linkAnother": "Cysylltu darparwr arall",
       "linkAnotherSubtitle": "Yn agor y dudalen cyfrifon cysylltiedig ar kilo.ai",
       "emptyTitle": "Dim dulliau mewngofnodi",
-      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef."
+      "emptyDescription": "Cysylltwch ddarparwr i fewngofnodi ag ef.",
+      "manageConnectedApps": "Rheoli apiau cysylltiedig",
+      "manageConnectedAppsSubtitle": "Adolygu apiau trydydd parti sydd wedi'u cysylltu â'ch cyfrif"
     },
     "providerKeys": {
       "title": "Allweddi darparwr",
@@ -467,7 +469,11 @@
         "disableConfirm": "Defnyddio IDau modelau darparwr",
         "enabled": "Mae'r allwedd bellach yn gweini IDau modelau catalog Kilo",
         "disabled": "Mae'r allwedd bellach yn gweini IDau modelau darparwr"
-      }
+      },
+      "priority": "Blaenoriaeth {{position}}",
+      "moveUp": "Symud {{provider}} i fyny",
+      "moveDown": "Symud {{provider}} i lawr",
+      "reordered": "Symudwyd {{provider}} i flaenoriaeth {{position}} o {{total}}."
     },
     "dataExport": {
       "title": "Eich data",
@@ -1766,6 +1772,24 @@
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
     },
+    "excludedBranches": {
+      "title": "Canghennau sylfaen wedi'u hepgor",
+      "hint": "Ni fydd yr Adolygydd cod yn adolygu ceisiadau tynnu o'r canghennau hyn yn awtomatig mewn unrhyw ystorfa. Mae'r enwau'n union ac yn sensitif i achos.",
+      "fieldLabel": "Enw cangen",
+      "placeholder": "enw-cangen",
+      "listLabel": "Canghennau wedi'u hepgor",
+      "add": "Ychwanegu",
+      "remove": "Tynnu {{branch}}",
+      "emptyTitle": "Dim canghennau wedi'u hepgor",
+      "invalid": "Defnyddiwch enw cangen o 1-255 nod heb unrhyw fylchau na nodau rheoli.",
+      "limit": "Gallwch hepgor hyd at {{max}} o ganghennau ar draws pob ystorfa.",
+      "count_zero": "{{displayCount}} o ganghennau",
+      "count_one": "{{displayCount}} cangen",
+      "count_two": "{{displayCount}} o ganghennau",
+      "count_few": "{{displayCount}} o ganghennau",
+      "count_many": "{{displayCount}} o ganghennau",
+      "count_other": "{{displayCount}} o ganghennau"
+    },
     "bitbucketOAuth": {
       "title": "Cysylltiad Bitbucket",
       "attentionTitle": "Mae angen sylw ar fynediad Bitbucket",
@@ -2624,7 +2648,11 @@
       "manualOverrides": "Diystyru â llaw",
       "openSettingsToReview": "Agor Gosodiadau i'w hadolygu",
       "profileSelection": "Dewis proffil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelau am ddim ar gael",
+      "eligibilityLimitedDescription": "Eich balans yw {{balance}}. Mae angen o leiaf {{minimum}} ar Cloud Agent i ddefnyddio'r holl fodelau; bydd modelau am ddim a modelau dod â'ch allwedd eich hun yn parhau ar gael.",
+      "limitedAccessModelBlocked": "Mae angen credydau ar y model a ddewiswyd. Dewiswch fodel am ddim neu fodel BYOK i ddechrau.",
+      "limitedAccessPinnedModelBlocked": "Mae'r asiant hwn yn defnyddio model taledig. Dewiswch fodel am ddim neu fodel BYOK neu asiant arall i ddechrau."
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",
@@ -2716,7 +2744,9 @@
       "updatedFileCount_zero": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_two": "Diweddarwyd {{displayCount}} ffeil.",
       "updatedFileCount_few": "Diweddarwyd {{displayCount}} ffeil.",
-      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil."
+      "updatedFileCount_many": "Diweddarwyd {{displayCount}} ffeil.",
+      "subtask": "Is-dasg",
+      "subtaskPrompt": "Anogiad: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Offeryn {{label}}, {{status}}",
@@ -2875,7 +2905,9 @@
         "header": "Pennawd",
         "question": "Cwestiwn",
         "options": "Opsiynau"
-      }
+      },
+      "fileDiagnostics": "Diagnosteg ffeil",
+      "diagnosticError": "Gwall"
     },
     "messageErrorBoundary": {
       "failedToRender": "Methu dangos y cynnwys."
@@ -5464,7 +5496,15 @@
     },
     "topProjects": "Prif brosiectau",
     "topUsers": "Prif ddefnyddwyr",
-    "unattributed": "Heb ei briodoli"
+    "unattributed": "Heb ei briodoli",
+    "activeUsers": "Defnyddwyr gweithgar",
+    "activeBots": "Botiau gweithgar",
+    "activeBotsCount_zero": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_one": "+ {{displayCount}} bot gweithgar",
+    "activeBotsCount_two": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_few": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_many": "+ {{displayCount}} botiau gweithgar",
+    "activeBotsCount_other": "+ {{displayCount}} botiau gweithgar"
   },
   "integrations": {
     "title": "Integreiddiadau",

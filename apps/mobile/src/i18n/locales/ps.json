@@ -370,7 +370,9 @@
       "linkAnother": "بل چمتو کوونکی ونښلوئ",
       "linkAnotherSubtitle": "په kilo.ai کې د نښلول شویو حسابونو پاڼه پرانیزي",
       "emptyTitle": "د ننوتلو هېڅ لاره نشته",
-      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ."
+      "emptyDescription": "یو چمتو کوونکی ونښلوئ ترڅو پرې ننوځئ.",
+      "manageConnectedApps": "نښلول شوي اپلیکیشنونه اداره کړئ",
+      "manageConnectedAppsSubtitle": "ستاسو له حسابه سره نښلول شوي د دریمې خوا اپلیکیشنونه بیاکتنه کړئ"
     },
     "providerKeys": {
       "title": "د چمتو کوونکي کیلي",
@@ -463,7 +465,11 @@
         "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
         "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
         "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
-      }
+      },
+      "priority": "لومړیتوب {{position}}",
+      "moveUp": "{{provider}} پورته کړئ",
+      "moveDown": "{{provider}} ښکته کړئ",
+      "reordered": "{{provider}} د {{total}} له جملې څخه {{position}} لومړیتوب ته ولېږدول شو."
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "کله چې یوه وروستنۍ بیاکتنه تایید کړي چې د Kilo یوه پخوانۍ موندنه سمه شوې، هغه د بیاکتنې تار حل کړئ. دا هغه لاسي بیاکتنه هم شامله کوي چې PR ته خپرېږي. هغه تارونه چې ځوابونه لري، د نورو لیکوالانو تارونه، او هغه موندنې چې ډاډمن شواهد نه لري، خلاصې پاتې کېږي.",
       "gitlabSubtitle": "کله چې یوه وروستنۍ بیاکتنه تایید کړي چې د Kilo یوه پخوانۍ موندنه سمه شوې، هغه د بیاکتنې تار حل کړئ. یوازې اتوماتیکې بیاکتنې تارونه حل کوي؛ لاسي بیاکتنه هغه خلاص پریږدي. هغه تارونه چې ځوابونه لري، د نورو لیکوالانو تارونه، او هغه موندنې چې ډاډمن شواهد نه لري، خلاصې پاتې کېږي."
     },
+    "excludedBranches": {
+      "title": "پریښودل شوې بنسټیزې څانګې",
+      "hint": "د کوډ بیاکتونکی به په هېڅ زېرمتون کې له دې څانګو څخه د PR اتوماتیکه بیاکتنه ونه کړي. نومونه دقیق دي او د لویو او کوچنیو تورو توپیر مهم دی.",
+      "fieldLabel": "د څانګې نوم",
+      "placeholder": "څانګه-نوم",
+      "listLabel": "پریښودل شوې څانګې",
+      "add": "اضافه کړئ",
+      "remove": "{{branch}} لرې کړئ",
+      "emptyTitle": "هېڅ پریښودل شوې څانګې نشته",
+      "invalid": "د 1-255 تورو د څانګې نوم وکاروئ، پرته له تشې یا کنټرول حروفو.",
+      "limit": "تاسو کولی شئ په ټولو زېرمتونونو کې تر {{max}} پورې څانګې پریږدئ.",
+      "count_one": "{{displayCount}} څانګه",
+      "count_other": "{{displayCount}} څانګې"
+    },
     "bitbucketOAuth": {
       "title": "د Bitbucket اتصال",
       "attentionTitle": "Bitbucket ته لاسرسي پاملرنې ته اړتیا لري",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "لاسي اوورډونه",
       "openSettingsToReview": "د بیاکتنې لپاره تنظیمات خلاص کړئ",
       "profileSelection": "د پروفایل انتخاب",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "وړیا ماډلونه شتون لري",
+      "eligibilityLimitedDescription": "ستاسو بیلانس {{balance}} دی. Cloud Agent د ټولو ماډلونو کارولو لپاره لږ تر لږه {{minimum}} غواړي؛ وړیا او BYOK ماډلونه لاهم شتون لري.",
+      "limitedAccessModelBlocked": "ټاکل شوی ماډل کریډیټ غواړي. د پیل لپاره وړیا یا BYOK ماډل وټاکئ.",
+      "limitedAccessPinnedModelBlocked": "دا ایجنټ یو تادیه شوی ماډل کاروي. د پیل لپاره وړیا یا BYOK ماډل یا بل ایجنټ وټاکئ."
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} فایل تازه شو.",
       "updatedFileCount": "{{displayCount}} فایلونه تازه شول.",
-      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول."
+      "updatedFileCount_other": "{{displayCount}} فایلونه تازه شول.",
+      "subtask": "فرعي دنده",
+      "subtaskPrompt": "پرامپټ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} وسیله، {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "سرلیک",
         "question": "پوښتنه",
         "options": "اختیارونه"
-      }
+      },
+      "fileDiagnostics": "د فایل تشخیص",
+      "diagnosticError": "تېروتنه"
     },
     "messageErrorBoundary": {
       "failedToRender": "منځپانګه ونه ښودل شوه."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "مخکښ پروژې",
     "topUsers": "مخکښ کاروونکي",
-    "unattributed": "نه منسوب شوی"
+    "unattributed": "نه منسوب شوی",
+    "activeUsers": "فعال کاروونکي",
+    "activeBots": "فعال بوټان",
+    "activeBotsCount_one": "+ {{displayCount}} بوټ",
+    "activeBotsCount_other": "+ {{displayCount}} بوټان"
   },
   "integrations": {
     "title": "ادغامونه",

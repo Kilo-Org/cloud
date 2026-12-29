@@ -753,12 +753,11 @@ async function handleRequestWithTrace(
       if (!workloadBodyRead.ok) {
         return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
       }
-      const workloadRouteRequest = route.parse(workloadBodyRead.value);
-      if (workloadRouteRequest === null) {
-        return invalidRequest(
-          route.describeInvalidBody?.(workloadBodyRead.value) ?? route.invalidBodyMessage
-        );
+      const workloadRouteParsed = route.parse(workloadBodyRead.value);
+      if (!workloadRouteParsed.ok) {
+        return invalidRequest(workloadRouteParsed.invalidBodyMessage);
       }
+      const workloadRouteRequest = workloadRouteParsed.request;
       const workloadAuth = await verifyQueryWorkloadToken(
         request,
         { scope: workloadRoute.scope, workloads: workloadRoute.workloads },
@@ -925,7 +924,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               workloadLedger.releaseWorkloadLease(
@@ -935,6 +935,7 @@ async function handleRequestWithTrace(
                   service: workloadService,
                   notAfterMs: workloadAuth.expiresAtMs,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...workloadClock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, workloadLedger, 'releaseWorkloadLease')
               )
@@ -963,12 +964,11 @@ async function handleRequestWithTrace(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    const routeRequest = route.parse(bodyRead.value);
-    if (routeRequest === null) {
-      return invalidRequest(
-        route.describeInvalidBody?.(bodyRead.value) ?? route.invalidBodyMessage
-      );
+    const routeParsed = route.parse(bodyRead.value);
+    if (!routeParsed.ok) {
+      return invalidRequest(routeParsed.invalidBodyMessage);
     }
+    const routeRequest = routeParsed.request;
 
     const tokenHash = await sha256Hex(rawToken);
     let ledger = tokenLedgerStub(env, config, service);
@@ -1084,7 +1084,8 @@ async function handleRequestWithTrace(
             throw new Error('audit_record_refused');
           }
         },
-        releaseLease: async outcomeEvent => {
+        waitUntil,
+        releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
               ledger.releaseConcurrencyLease(
@@ -1095,6 +1096,7 @@ async function handleRequestWithTrace(
                   tokenId: authToken.tokenId,
                   permissionGeneration: authToken.permissionGeneration,
                   ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
+                  ...(options?.retainLease === true ? { retainLease: true } : {}),
                 },
                 await ledgerAuth(env, ledger, 'releaseConcurrencyLease')
               )

@@ -369,7 +369,9 @@
       "linkAnother": "Pautkan pembekal lain",
       "linkAnotherSubtitle": "Membuka halaman akaun yang disambungkan di kilo.ai",
       "emptyTitle": "Tiada kaedah log masuk",
-      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya."
+      "emptyDescription": "Pautkan pembekal untuk log masuk dengannya.",
+      "manageConnectedApps": "Urus apl yang disambungkan",
+      "manageConnectedAppsSubtitle": "Semak apl pihak ketiga yang disambungkan ke akaun anda"
     },
     "providerKeys": {
       "title": "Kunci pembekal",
@@ -462,7 +464,11 @@
         "disableConfirm": "Gunakan ID model pembekal",
         "enabled": "Kunci kini menyediakan ID model katalog Kilo",
         "disabled": "Kunci kini menyediakan ID model pembekal"
-      }
+      },
+      "priority": "Keutamaan {{position}}",
+      "moveUp": "Alih {{provider}} ke atas",
+      "moveDown": "Alih {{provider}} ke bawah",
+      "reordered": "{{provider}} dialihkan ke keutamaan {{position}} daripada {{total}}."
     },
     "dataExport": {
       "title": "Data anda",
@@ -1620,6 +1626,19 @@
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
     },
+    "excludedBranches": {
+      "title": "Cabang asas yang dilangkau",
+      "hint": "Penyemak kod tidak akan menyemak permintaan tarik daripada cabang ini secara automatik dalam mana-mana repositori. Nama adalah tepat dan peka huruf besar-kecil.",
+      "fieldLabel": "Nama cabang",
+      "placeholder": "nama-cabang",
+      "listLabel": "Cabang yang dilangkau",
+      "add": "Tambah",
+      "remove": "Buang {{branch}}",
+      "emptyTitle": "Tiada cabang dilangkau",
+      "invalid": "Gunakan nama cabang 1-255 aksara tanpa ruang kosong atau aksara kawalan.",
+      "limit": "Anda boleh melangkau sehingga {{max}} cabang dalam semua repositori.",
+      "count_other": "{{displayCount}} cabang"
+    },
     "bitbucketOAuth": {
       "title": "Sambungan Bitbucket",
       "attentionTitle": "Akses Bitbucket memerlukan perhatian",
@@ -2384,7 +2403,11 @@
       "manualOverrides": "Penggantian manual",
       "openSettingsToReview": "Buka Tetapan untuk menyemak",
       "profileSelection": "Pemilihan profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Model percuma tersedia",
+      "eligibilityLimitedDescription": "Baki anda ialah {{balance}}. Cloud Agent memerlukan minimum {{minimum}} untuk menggunakan semua model; model percuma dan BYOK kekal tersedia.",
+      "limitedAccessModelBlocked": "Model yang dipilih memerlukan kredit. Pilih model percuma atau BYOK untuk bermula.",
+      "limitedAccessPinnedModelBlocked": "Ejen ini menggunakan model berbayar. Pilih model percuma atau BYOK atau ejen lain untuk bermula."
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",
@@ -2471,7 +2494,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "{{displayCount}} fail telah dikemas kini.",
-      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini."
+      "updatedFileCount_other": "{{displayCount}} fail telah dikemas kini.",
+      "subtask": "Subtugas",
+      "subtaskPrompt": "Gesaan: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Alat {{label}}, {{status}}",
@@ -2615,7 +2640,9 @@
         "header": "Pengepala",
         "question": "Soalan",
         "options": "Pilihan"
-      }
+      },
+      "fileDiagnostics": "Diagnostik fail",
+      "diagnosticError": "Ralat"
     },
     "messageErrorBoundary": {
       "failedToRender": "Gagal memaparkan kandungan."
@@ -5002,7 +5029,10 @@
     },
     "topProjects": "Projek teratas",
     "topUsers": "Pengguna teratas",
-    "unattributed": "Tidak dikaitkan"
+    "unattributed": "Tidak dikaitkan",
+    "activeUsers": "Pengguna aktif",
+    "activeBots": "Bot aktif",
+    "activeBotsCount_other": "+ {{displayCount}} bot"
   },
   "integrations": {
     "title": "Integrasi",

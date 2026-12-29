@@ -370,7 +370,9 @@
       "linkAnother": "Tilknyt en anden udbyder",
       "linkAnotherSubtitle": "Åbner siden med tilknyttede konti på kilo.ai",
       "emptyTitle": "Ingen loginmetoder",
-      "emptyDescription": "Tilknyt en udbyder for at logge ind med den."
+      "emptyDescription": "Tilknyt en udbyder for at logge ind med den.",
+      "manageConnectedApps": "Administrer tilknyttede apps",
+      "manageConnectedAppsSubtitle": "Gennemgå tredjepartsapps, der er tilknyttet din konto"
     },
     "providerKeys": {
       "title": "Udbydernøgler",
@@ -463,7 +465,11 @@
         "disableConfirm": "Brug udbyderens model-ID'er",
         "enabled": "Nøglen betjener nu Kilo-katalogets model-ID'er",
         "disabled": "Nøglen betjener nu udbyderens model-ID'er"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flyt {{provider}} op",
+      "moveDown": "Flyt {{provider}} ned",
+      "reordered": "{{provider}} flyttet til prioritet {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Dine data",
@@ -1646,6 +1652,20 @@
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
     },
+    "excludedBranches": {
+      "title": "Udeladte basisgrene",
+      "hint": "Kodegennemgangen gennemgår ikke automatisk pull requests fra disse grene i nogen kodelagre. Navne er præcise og versalfølsomme.",
+      "fieldLabel": "Grennavn",
+      "placeholder": "grennavn",
+      "listLabel": "Udeladte grene",
+      "add": "Tilføj",
+      "remove": "Fjern {{branch}}",
+      "emptyTitle": "Ingen udeladte grene",
+      "invalid": "Brug et grennavn på 1-255 tegn uden mellemrum eller kontroltegn.",
+      "limit": "Du kan udelade op til {{max}} grene på tværs af alle kodelagre.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grene"
+    },
     "bitbucketOAuth": {
       "title": "Bitbucket-forbindelse",
       "attentionTitle": "Bitbucket-adgang kræver opmærksomhed",
@@ -2428,7 +2448,11 @@
       "manualOverrides": "Manuelle tilsidesættelser",
       "openSettingsToReview": "Åbn Indstillinger for at gennemgå",
       "profileSelection": "Valg af profil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratis modeller tilgængelige",
+      "eligibilityLimitedDescription": "Din saldo er {{balance}}. Cloud Agent kræver mindst {{minimum}} for at bruge alle modeller; gratis og BYOK-modeller er fortsat tilgængelige.",
+      "limitedAccessModelBlocked": "Den valgte model kræver kreditter. Vælg en gratis eller BYOK-model for at starte.",
+      "limitedAccessPinnedModelBlocked": "Denne agent bruger en betalt model. Vælg en gratis eller BYOK-model eller en anden agent for at starte."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",
@@ -2516,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil er opdateret.",
       "updatedFileCount": "{{displayCount}} filer er opdateret.",
-      "updatedFileCount_other": "{{displayCount}} filer er opdateret."
+      "updatedFileCount_other": "{{displayCount}} filer er opdateret.",
+      "subtask": "Underopgave",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Værktøj: {{label}}, {{status}}",
@@ -2663,7 +2689,9 @@
         "header": "Overskrift",
         "question": "Spørgsmål",
         "options": "Valgmuligheder"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fejl"
     },
     "messageErrorBoundary": {
       "failedToRender": "Kunne ikke vise indholdet."
@@ -5088,7 +5116,11 @@
     },
     "topProjects": "Mest brugte projekter",
     "topUsers": "Mest brugte brugere",
-    "unattributed": "Ikke tildelt"
+    "unattributed": "Ikke tildelt",
+    "activeUsers": "Aktive brugere",
+    "activeBots": "Aktive bots",
+    "activeBotsCount_one": "+ {{displayCount}} aktiv bot",
+    "activeBotsCount_other": "+ {{displayCount}} aktive bots"
   },
   "integrations": {
     "title": "Integrationer",

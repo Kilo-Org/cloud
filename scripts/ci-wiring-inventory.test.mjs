@@ -60,6 +60,7 @@ const EXPECTED_SUITES = [
   'scripts/ci/full-verdict.test.mjs',
   'scripts/ci/deploy-batch.test.mjs',
   'scripts/ci/deploy-candidate.test.mjs',
+  'scripts/ci/deploy-reader-probe.test.mjs',
   'scripts/pnpm-store-node-cache.test.mjs',
   'scripts/ci/check-cache-key.test.mjs',
   'scripts/ci/pack-selected-tests.test.mjs',

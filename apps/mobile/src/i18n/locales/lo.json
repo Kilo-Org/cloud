@@ -369,7 +369,9 @@
       "linkAnother": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການອື່ນ",
       "linkAnotherSubtitle": "ເປີດໜ້າບັນຊີທີ່ເຊື່ອມຕໍ່ຢູ່ kilo.ai",
       "emptyTitle": "ບໍ່ມີວິທີເຂົ້າສູ່ລະບົບ",
-      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ."
+      "emptyDescription": "ເຊື່ອມໂຍງຜູ້ໃຫ້ບໍລິການ ເພື່ອໃຊ້ເຂົ້າສູ່ລະບົບ.",
+      "manageConnectedApps": "ຈັດການແອັບທີ່ເຊື່ອມໂຍງ",
+      "manageConnectedAppsSubtitle": "ກວດສອບແອັບຂອງບຸກຄົນທີສາມທີ່ເຊື່ອມໂຍງກັບບັນຊີຂອງທ່ານ"
     },
     "providerKeys": {
       "title": "ຄີຂອງຜູ້ໃຫ້ບໍລິການ",
@@ -462,7 +464,11 @@
         "disableConfirm": "ໃຊ້ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ",
         "enabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວແຄຕາລັອກຂອງ Kilo",
         "disabled": "ກະແຈນີ້ດຽວນີ້ໃຫ້ບໍລິການ ID ໂມເດວຂອງຜູ້ໃຫ້ບໍລິການ"
-      }
+      },
+      "priority": "ລຳດັບຄວາມສຳຄັນ {{position}}",
+      "moveUp": "ຍ້າຍ {{provider}} ຂຶ້ນ",
+      "moveDown": "ຍ້າຍ {{provider}} ລົງ",
+      "reordered": "{{provider}} ຖືກຍ້າຍໄປຢູ່ລຳດັບຄວາມສຳຄັນ {{position}} ຈາກທັງໝົດ {{total}}."
     },
     "dataExport": {
       "title": "ຂໍ້ມູນຂອງທ່ານ",
@@ -1621,6 +1627,19 @@
       "githubSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສິ່ງນີ້ລວມເຖິງການກວດສອບດ້ວຍມືທີ່ເຜີຍແຜ່ໃສ່ PR. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່.",
       "gitlabSubtitle": "ເມື່ອການກວດສອບພາຍຫຼັງຢືນຢັນວ່າບັນຫາທີ່ Kilo ພົບກ່ອນໜ້ານີ້ໄດ້ຮັບການແກ້ໄຂແລ້ວ ໃຫ້ປິດຫົວຂໍ້ການກວດສອບນັ້ນ. ສະເພາະການກວດສອບອັດຕະໂນມັດເທົ່ານັ້ນທີ່ຈະປິດຫົວຂໍ້; ການກວດສອບດ້ວຍມືຈະປ່ອຍໃຫ້ເປີດຢູ່. ຫົວຂໍ້ທີ່ມີການຕອບກັບ, ຫົວຂໍ້ຈາກຜູ້ຂຽນອື່ນ, ແລະ ບັນຫາທີ່ບໍ່ມີຫຼັກຖານທີ່ແນ່ນອນ ຈະຍັງເປີດຢູ່."
     },
+    "excludedBranches": {
+      "title": "ສາຂາພື້ນຖານທີ່ຂ້າມໄວ້",
+      "hint": "ຜູ້ກວດສອບໂຄ້ດຈະບໍ່ກວດທານຄຳຂໍດຶງຈາກສາຂາເຫຼົ່ານີ້ໃນຄັງໂຄ້ດໃດໆໂດຍອັດຕະໂນມັດ. ຊື່ຕ້ອງກົງກັນຢ່າງແທ້ຈິງ ແລະ ຂຶ້ນກັບຕົວພິມນ້ອຍ-ໃຫຍ່.",
+      "fieldLabel": "ຊື່ສາຂາ",
+      "placeholder": "ຊື່ສາຂາ",
+      "listLabel": "ສາຂາທີ່ຂ້າມໄວ້",
+      "add": "ເພີ່ມ",
+      "remove": "ລຶບ {{branch}}",
+      "emptyTitle": "ບໍ່ມີສາຂາທີ່ຂ້າມໄວ້",
+      "invalid": "ໃຊ້ຊື່ສາຂາທີ່ມີ 1-255 ຕົວອັກສອນ ໂດຍບໍ່ມີຊ່ອງຫວ່າງ ຫຼື ຕົວອັກສອນຄວບຄຸມ.",
+      "limit": "ເຈົ້າສາມາດຂ້າມໄດ້ສູງສຸດ {{max}} ສາຂາໃນທຸກຄັງໂຄ້ດ.",
+      "count_other": "{{displayCount}} ສາຂາ"
+    },
     "bitbucketOAuth": {
       "title": "ການເຊື່ອມຕໍ່ Bitbucket",
       "attentionTitle": "ການເຂົ້າເຖິງ Bitbucket ຕ້ອງການການເອົາໃຈໃສ່",
@@ -2387,7 +2406,11 @@
       "manualOverrides": "ການລົບລ້າງດ້ວຍມື",
       "openSettingsToReview": "ເປີດການຕັ້ງຄ່າເພື່ອກວດສອບ",
       "profileSelection": "ການເລືອກໂປຣໄຟລ໌",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "ມີໂມເດວຟຣີໃຫ້ໃຊ້",
+      "eligibilityLimitedDescription": "ຍອດເງິນຂອງທ່ານແມ່ນ {{balance}}. Cloud Agent ຕ້ອງການຢ່າງໜ້ອຍ {{minimum}} ເພື່ອໃຊ້ໂມເດວທັງໝົດ; ໂມເດວຟຣີ ແລະ ໂມເດວ BYOK ຍັງໃຊ້ໄດ້ຢູ່.",
+      "limitedAccessModelBlocked": "ໂມເດວທີ່ເລືອກຕ້ອງໃຊ້ເຄຣດິດ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ເພື່ອເລີ່ມຕົ້ນ.",
+      "limitedAccessPinnedModelBlocked": "ຕົວແທນນີ້ໃຊ້ໂມເດວແບບເສຍເງິນ. ເລືອກໂມເດວຟຣີ ຫຼື BYOK ຫຼືຕົວແທນອື່ນເພື່ອເລີ່ມຕົ້ນ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",
@@ -2475,7 +2498,9 @@
     "partRenderer": {
       "updatedFileCount": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
       "updatedFileCount_other": "ອັບເດດແລ້ວ {{displayCount}} ໄຟລ໌.",
-      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌."
+      "updatedFileCount_one": "ອັບເດດໄຟລ໌ແລ້ວ {{displayCount}} ໄຟລ໌.",
+      "subtask": "ໜ້າວຽກຍ່ອຍ",
+      "subtaskPrompt": "ຄຳສັ່ງ: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "ເຄື່ອງມື {{label}}, {{status}}",
@@ -2619,7 +2644,9 @@
         "header": "ຫົວຂໍ້",
         "question": "ຄຳຖາມ",
         "options": "ຕົວເລືອກ"
-      }
+      },
+      "fileDiagnostics": "ການວິນິໄສໄຟລ໌",
+      "diagnosticError": "ຂໍ້ຜິດພາດ"
     },
     "messageErrorBoundary": {
       "failedToRender": "ບໍ່ສາມາດສະແດງເນື້ອໃນໄດ້."
@@ -5005,7 +5032,10 @@
     },
     "topProjects": "ໂປຣເຈັກທີ່ໃຊ້ຫຼາຍສຸດ",
     "topUsers": "ຜູ້ໃຊ້ທີ່ນຳໃຊ້ຫຼາຍສຸດ",
-    "unattributed": "ບໍ່ໄດ້ລະບຸ"
+    "unattributed": "ບໍ່ໄດ້ລະບຸ",
+    "activeUsers": "ຜູ້ໃຊ້ທີ່ເຄື່ອນໄຫວ",
+    "activeBots": "ບອດທີ່ເຄື່ອນໄຫວ",
+    "activeBotsCount_other": "+ {{displayCount}} ບອດ"
   },
   "integrations": {
     "title": "ການເຊື່ອມໂຍງ",

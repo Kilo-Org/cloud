@@ -1,4 +1,4 @@
-import { eq, desc, and, isNull, gt, exists, inArray, notExists, or } from 'drizzle-orm';
+import { eq, desc, and, isNull, exists, inArray, notExists, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, readDb, sql } from './drizzle';
 import type { Organization } from '@kilocode/db/schema';
@@ -96,9 +96,9 @@ export async function summarizeUserPayments(kiloUserId: string, fromDb: typeof d
       .where(
         and(
           eq(credit_transactions.kilo_user_id, kiloUserId),
-          eq(credit_transactions.is_free, false),
+          sql`${credit_transactions.is_free} = false`,
           isNull(credit_transactions.organization_id),
-          gt(credit_transactions.amount_microdollars, 0),
+          sql`${credit_transactions.amount_microdollars} > 0`,
           notExists(
             fromDb
               .select({ id: kilo_pass_issuance_items.id })

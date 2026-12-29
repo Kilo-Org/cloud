@@ -291,6 +291,7 @@ jobs:
             # path filter matches a changed-file list, never another filter.
             extension_e2e:
               - 'apps/extension/**'
+              - '.github/actions/ci-tools/**'
               - '.github/workflows/extension-ci.yml'
               - 'packages/app-shared/**'
               - 'packages/cloud-agent-sdk/package.json'

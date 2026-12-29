@@ -78,8 +78,9 @@
     "packages/**",
     ".github/workflows/ci.yml"
   ],
-  "harness_sdk": ["packages/harness-sdk/**"],
+  "harness_sdk": [".github/actions/ci-tools/**", "packages/harness-sdk/**"],
   "ai_gateway_secure_proxy": [
+    ".github/actions/ci-tools/**",
     "apps/ai-gateway-secure-proxy/**",
     "packages/ai-gateway-secure-proxy-contracts/**",
     "packages/app-shared/**",
@@ -90,6 +91,7 @@
     "pnpm-lock.yaml"
   ],
   "mobile_diagram_host": [
+    ".github/actions/ci-tools/**",
     "apps/mobile/src/components/agents/markdown-mermaid*",
     "apps/mobile/assets/vendor/mermaid-*",
     "apps/web/tests/mobile-mermaid-host/**",
@@ -142,6 +144,7 @@
     "scripts/ci/match-path-filters.mjs"
   ],
   "sts_db_lease": [
+    ".github/actions/ci-tools/**",
     "services/sts/**",
     "packages/sts-contracts/**",
     "scripts/prod-operator/**",
@@ -268,6 +271,7 @@
     "scripts/ci/cloud-agent-plan.mjs"
   ],
   "test_scripts_db": [
+    ".github/actions/ci-tools/**",
     "services/session-ingest/**",
     "services/container-usage-meter/**",
     "packages/db/**",

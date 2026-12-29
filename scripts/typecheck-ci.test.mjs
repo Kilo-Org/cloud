@@ -380,6 +380,12 @@ test('warm CI tools select only the exact offline binary and fall back to the or
   ]) {
     for (const [scenario, overrides] of [
       ['match', {}],
+      ['repeat', {}],
+      ['matching link', {}],
+      ['stale link', {}],
+      ['regular file', {}],
+      ['directory collision', {}],
+      ['redirected bin', {}],
       ['wrong version', {}],
       ['missing', {}],
       ['disabled', { ENABLED: 'off' }],
@@ -423,10 +429,38 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         );
         if (tool === 'pnpm') symlinkSync(executable, join(dir, 'pnpx.mjs'));
       }
-      const run = select.run.replaceAll('/home/runner', root);
-      const result = spawnSync('bash', ['-c', run], { cwd: root, env, encoding: 'utf8' });
+      const bin = join(root, tool === 'pnpm' ? 'setup-pnpm/node_modules/.bin' : '.bun/bin');
+      const entry = join(bin, tool);
+      const alias = join(bin, tool === 'pnpm' ? 'pnx' : 'bunx');
+      const stale = join(root, 'stale');
       const label = `${tool} ${scenario}`;
-      assert.equal(result.status, 0, label + result.stderr);
+      const run = select.run.replaceAll('/home/runner', root);
+      const setup = () => {
+        const result = spawnSync('bash', ['-c', run], { cwd: root, env, encoding: 'utf8' });
+        assert.equal(result.status, 0, label + result.stderr);
+      };
+      if (scenario === 'repeat') {
+        setup();
+        for (const file of [env.GITHUB_OUTPUT, env.GITHUB_PATH, env.GITHUB_ENV]) {
+          rmSync(file, { force: true });
+        }
+      } else if (scenario === 'redirected bin') {
+        mkdirSync(dirname(bin), { recursive: true });
+        symlinkSync(root, bin);
+      } else if (
+        ['matching link', 'stale link', 'regular file', 'directory collision'].includes(scenario)
+      ) {
+        mkdirSync(bin, { recursive: true });
+        if (scenario === 'matching link') symlinkSync(executable, entry);
+        if (scenario === 'stale link') {
+          writeFileSync(stale, 'original');
+          symlinkSync(stale, entry);
+        }
+        if (scenario === 'regular file') writeFileSync(entry, 'vendor wrapper');
+        if (scenario === 'directory collision') mkdirSync(alias);
+      }
+      const originalLink = scenario === 'matching link' ? lstatSync(entry).ino : undefined;
+      setup();
       const source = readFileSync(env.GITHUB_OUTPUT, 'utf8').trim().split('=')[1];
       const selected = installers.filter(step =>
         evaluateStepCondition(step.if, {
@@ -434,13 +468,12 @@ test('warm CI tools select only the exact offline binary and fall back to the or
           steps: { select: { outputs: { source } } },
         })
       );
-      if (scenario === 'match') {
+      if (['match', 'repeat', 'matching link', 'stale link', 'regular file'].includes(scenario)) {
         assert.deepEqual(selected, [], label);
-        const bin = readFileSync(env.GITHUB_PATH, 'utf8').trim();
-        assert.equal(
-          bin,
-          join(root, tool === 'pnpm' ? 'setup-pnpm/node_modules/.bin' : '.bun/bin')
-        );
+        assert.equal(readFileSync(env.GITHUB_PATH, 'utf8').trim(), bin, label);
+        assert.equal(readlinkSync(entry), executable, label);
+        if (scenario === 'matching link') assert.equal(lstatSync(entry).ino, originalLink, label);
+        if (scenario === 'stale link') assert.equal(readFileSync(stale, 'utf8'), 'original', label);
         if (tool === 'pnpm')
           assert.equal(readFileSync(env.GITHUB_ENV, 'utf8'), `PNPM_HOME=${bin}\n`);
         assert.equal(
@@ -455,6 +488,10 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         );
         assert.equal(existsSync(env.GITHUB_PATH), false, label);
         assert.equal(existsSync(env.GITHUB_ENV), false, label);
+        if (scenario === 'directory collision') assert.equal(existsSync(entry), false, label);
+        if (scenario === 'redirected bin') {
+          assert.equal(existsSync(join(root, tool === 'pnpm' ? 'pn' : 'bunx')), false, label);
+        }
       }
     }
   }
@@ -4005,6 +4042,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     filter.extension_e2e,
     [
       'apps/extension/**',
+      '.github/actions/ci-tools/**',
       '.github/workflows/extension-ci.yml',
       'packages/app-shared/**',
       'packages/cloud-agent-sdk/package.json',
@@ -4025,6 +4063,7 @@ test('the Chrome e2e shards start only for the inputs their bundle reads', () =>
     'the shard filter names the trees and install inputs the bundle build reads'
   );
   for (const path of [
+    '.github/actions/ci-tools/action.yml',
     'apps/extension/src/shared/auth.ts',
     'packages/app-shared/src/model-variants.ts',
     'packages/cloud-agent-sdk/package.json',

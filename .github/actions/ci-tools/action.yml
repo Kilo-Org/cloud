@@ -33,6 +33,22 @@ runs:
           binary=$PNPM_ROOT/$pin/bin/pnpm.mjs
           bin=$HOME/setup-pnpm/node_modules/.bin
         fi
+        install_links() (
+          local name target
+          [[ $(realpath -m "$bin") == "$bin" ]] || return 1
+          mkdir -p "$bin" && cd -P "$bin" && [[ "$PWD" == "$bin" ]] || return 1
+          for name; do
+            [[ ! -e "$name" || -L "$name" || -f "$name" ]] || return 1
+          done
+          for name; do
+            case "$name" in
+              pnpx|pnx) target=$PNPM_ROOT/$pin/bin/pnpx.mjs ;;
+              *) target=$binary ;;
+            esac
+            if [[ -L "$name" && $(readlink "$name") == "$target" ]]; then continue; fi
+            ln -sfT "$target" "$name" || return 1
+          done
+        )
         source=vendor
         baked=unchecked
         if [[ "$ENABLED" == on && "$HOME" == /home/runner && "${RUNNER_ENVIRONMENT:-}" == self-hosted &&
@@ -42,13 +58,11 @@ runs:
           baked=$(cd / && COREPACK_ENABLE_NETWORK=0 pnpm_config_offline=true "$binary" --version 2>/dev/null) || baked=unavailable
           if [[ "$baked" == "$pin" ]]; then
             if [[ "$tool" == bun ]]; then
-              if mkdir -p "$bin" && ln -sT "$binary" "$bin/bun" && ln -sT "$bin/bun" "$bin/bunx"; then
+              if install_links bun bunx; then
                 echo '/home/runner/.bun/bin' >> "$GITHUB_PATH"
                 source=baked
               fi
-            elif [[ -x "$PNPM_ROOT/$pin/bin/pnpx.mjs" ]] && mkdir -p "$bin" &&
-                 ln -sT "$binary" "$bin/pnpm" && ln -sT "$binary" "$bin/pn" &&
-                 ln -sT "$PNPM_ROOT/$pin/bin/pnpx.mjs" "$bin/pnpx" && ln -sT "$bin/pnpx" "$bin/pnx"; then
+            elif [[ -x "$PNPM_ROOT/$pin/bin/pnpx.mjs" ]] && install_links pnpm pn pnpx pnx; then
               echo 'PNPM_HOME=/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_ENV"
               echo '/home/runner/setup-pnpm/node_modules/.bin' >> "$GITHUB_PATH"
               source=baked

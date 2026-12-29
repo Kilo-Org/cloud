@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: Create resources or apply existing D1 settings
+        description: Create resources or apply D1 and Queue settings
         required: true
         default: create
         type: choice

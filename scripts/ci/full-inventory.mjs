@@ -11,6 +11,9 @@ import {
   packCloudAgentParts,
 } from './cloud-agent-plan.mjs';
 import { FULL_WEB_SHARDS, evaluateFilters, loadFilters } from './match-path-filters.mjs';
+import { SPECIAL_SUITES } from './pack-selected-tests.mjs';
+
+export { SPECIAL_SUITES };
 
 export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 
@@ -149,45 +152,6 @@ export function duplicateOwnershipProblems(inventory) {
     ? [`extension unit tests have more than one execution owner: ${[...owners].sort().join(', ')}`]
     : [];
 }
-
-export const SPECIAL_SUITES = {
-  'cloudflare-sts': [
-    'mint',
-    'rest-1',
-    'rest-2',
-    'rest-3',
-    'rest-4',
-    'rest-5',
-    'rest-6',
-    'rest-7',
-    'rest-8',
-    'rest-9',
-    'rest-10',
-    'rest-11',
-    'rest-12',
-    'node-1',
-    'node-2',
-  ],
-  'cloudflare-uts': [
-    'shard-1',
-    'shard-2',
-    'shard-3',
-    'shard-4',
-    'shard-5',
-    'shard-6',
-    'shard-7',
-    'shard-8',
-    'shard-9',
-    'shard-10',
-    'shard-11',
-    'shard-12',
-    'repo-script',
-  ],
-  'auto-routing-benchmark': ['vitest-1', 'vitest-2', 'vitest-3', 'vitest-4', 'deploy', 'python'],
-  'kilo-chat': ['shard-1', 'shard-2', 'shard-3'],
-  'kilo-extension': ['shard-1', 'shard-2'],
-  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
-};
 
 export const WORKSPACE_EXCLUDES = [
   'services/cloud-agent-next',

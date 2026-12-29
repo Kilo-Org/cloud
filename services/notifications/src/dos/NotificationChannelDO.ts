@@ -56,6 +56,7 @@ import {
 } from '../lib/dispatch-error';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { readNotificationsSecret } from '../secrets';
+import { sanitizeTraceContext, type TraceContext } from '../trace';
 
 // `pending` means badge mutation happened before an Expo attempt and must not
 // repeat. `accepted` means Expo accepted at least one push and only post-send
@@ -133,7 +134,9 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
     userId: string;
     organizationId: string | null;
     approvalChanged?: boolean;
+    traceContext?: TraceContext;
   }): Promise<void> {
+    const traceContext = sanitizeTraceContext(params.traceContext);
     const { userId, organizationId, approvalChanged } = params;
     // A thrown error leaves this Durable Object as an exported exception record:
     // only the fixed label crosses, never a database message with its params.
@@ -141,7 +144,7 @@ export class NotificationChannelSqlDO extends DurableObject<Env> {
       refreshGlanceableSnapshot(
         { userId, organizationId },
         this.ctx.storage,
-        glanceableDeliveryDeps(this.env, this.ctx),
+        glanceableDeliveryDeps(this.env, this.ctx, { traceContext }),
         Date.now,
         { approvalChanged }
       )

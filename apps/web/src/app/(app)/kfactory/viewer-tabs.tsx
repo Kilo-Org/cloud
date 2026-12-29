@@ -69,6 +69,11 @@ export function ViewerTabs({
           Execution
         </TabsTrigger>
       </TabsList>
+      {pending ? (
+        <p role="status" className="type-label mt-3 text-muted-foreground">
+          Loading view…
+        </p>
+      ) : null}
       <TabsContent
         key={active}
         value={active}

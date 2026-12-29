@@ -2,7 +2,7 @@ import { ChevronRight, FileText, Folder, History } from 'lucide-react';
 import type { KFactoryDocumentSummary } from '@/lib/kfactory/documents';
 import type { KFactoryViewerDocumentSelection } from './viewer-data';
 import { documentHref, folderHref, type KFactoryViewerQuery } from './viewer-query';
-import { CodeText, InertPre, Notice, ViewerLink } from './viewer-ui';
+import { CodeText, InertPre, Notice, ViewerLink, ViewerTimestamp } from './viewer-ui';
 
 function FilePath({
   path,
@@ -61,9 +61,7 @@ function FilePreview({
               <span className="text-foreground">v{revision.revision.version}</span>
               <span>{revision.revision.mediaType}</span>
               <span>{revision.revision.role}</span>
-              <time dateTime={revision.revision.createdAt}>
-                {revision.revision.createdAt.slice(0, 10)}
-              </time>
+              <ViewerTimestamp value={revision.revision.createdAt} />
             </>
           )}
           <details className="group ml-auto basis-auto open:basis-full">
@@ -87,7 +85,7 @@ function FilePreview({
                   {entry.id === document.currentRevision.id && 'Current'}
                   {revision.kind !== 'stale' && entry.id === revision.revision.id && ' Selected'}
                   <span className="break-all">{entry.createdBy}</span>
-                  <time dateTime={entry.createdAt}>{entry.createdAt.slice(0, 10)}</time>
+                  <ViewerTimestamp value={entry.createdAt} />
                 </li>
               ))}
             </ul>
@@ -202,12 +200,7 @@ export function FileBrowser({
                 <span className="text-xs text-muted-foreground">
                   v{document.currentRevision.version}
                 </span>
-                <time
-                  dateTime={document.updatedAt}
-                  className="shrink-0 text-xs text-muted-foreground"
-                >
-                  {document.updatedAt.slice(0, 10)}
-                </time>
+                <ViewerTimestamp value={document.updatedAt} className="shrink-0" />
               </a>
             </li>
           ))}

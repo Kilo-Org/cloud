@@ -761,15 +761,15 @@ describe('loadKFactoryViewer', () => {
     });
   });
 
-  it('returns the generic unavailable data state when a store read fails', async () => {
+  it('returns the generic error data state when a store read fails', async () => {
     runtimeMock.listKFactoryTaskTreeForOwner.mockRejectedValue(
       new Error('private connection string leaked here')
     );
 
     const result = await loadKFactoryViewer(ownerId, parseKFactoryViewerQuery({}));
 
-    expect(result).toEqual({ status: 'unavailable' });
-    expect(console.warn).toHaveBeenCalledWith('KFactory viewer data unavailable');
+    expect(result).toEqual({ status: 'error' });
+    expect(console.warn).toHaveBeenCalledWith('KFactory viewer data error', 'Error');
     expect(JSON.stringify(result)).not.toContain('private connection string');
   });
 });

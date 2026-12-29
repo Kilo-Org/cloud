@@ -79,7 +79,7 @@ export async function recordBrowserCase(
 async function openSection(page: Page, name: string) {
   const summary = page
     .locator('summary')
-    .filter({ hasText: new RegExp(`^${name}$`) })
+    .filter({ hasText: new RegExp(`^${name}`) })
     .first();
   const details = summary.locator('xpath=ancestor::details[1]');
   await expect(details).toBeVisible();

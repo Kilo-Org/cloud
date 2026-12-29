@@ -37,7 +37,9 @@
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:debug": "playwright test --debug",
     "promo": "pnpm -s script src/scripts/encrypt-promo-codes.ts",
-    "kfactory:m0-local": "tsx src/scripts/kfactory-m0-local.ts"
+    "kfactory:m0-local": "tsx src/scripts/kfactory-m0-local.ts",
+    "kfactory:viewer-e2e": "playwright test --config=playwright.kfactory-viewer.config.ts",
+    "kfactory:m0-smoke-local": "playwright test --config=playwright.kfactory-m0-smoke-local.config.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.15",

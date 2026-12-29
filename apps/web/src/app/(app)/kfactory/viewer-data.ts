@@ -160,6 +160,7 @@ export type KFactoryActivity = {
 
 export type KFactoryViewerData =
   | { status: 'unavailable' }
+  | { status: 'error' }
   | {
       status: 'ready';
       configurations: KFactoryConfigurationSummary[];
@@ -589,8 +590,11 @@ export async function loadKFactoryViewer(
       configuration,
       task,
     };
-  } catch {
-    console.warn('KFactory viewer data unavailable');
-    return { status: 'unavailable' };
+  } catch (error) {
+    console.warn(
+      'KFactory viewer data error',
+      error instanceof Error ? error.name : 'UnknownError'
+    );
+    return { status: 'error' };
   }
 }

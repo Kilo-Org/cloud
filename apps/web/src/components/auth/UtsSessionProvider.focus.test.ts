@@ -25,10 +25,12 @@ import {
   QueryClientProvider,
   environmentManager,
   focusManager,
+  useQuery,
 } from '@tanstack/react-query';
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
+import { sidebarAccessQueryKey } from '@/lib/sidebar-access-queries';
 import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
@@ -265,6 +267,67 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => userProbe().text === 'person@example.com', 'the viewer answer');
     expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
+  });
+
+  test('session resolution refetches an active sidebar access check cancelled while seeded', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const sessionRead = Promise.withResolvers<Response>();
+    answerInOrder(() => sessionRead.promise);
+    readViewer = () => viewerAnswer('person@example.com');
+    const pendingAccess = new Map<
+      number,
+      ReturnType<typeof Promise.withResolvers<{ enabled: boolean; email: string }>>
+    >();
+    let accessReads = 0;
+    function SidebarAccessProbe() {
+      const access = useQuery({
+        queryKey: sidebarAccessQueryKey('kfactory', {
+          id: 'u1',
+          google_user_email: 'person@example.com',
+        }),
+        queryFn: ({ signal }) => {
+          accessReads += 1;
+          const read = Promise.withResolvers<{ enabled: boolean; email: string }>();
+          pendingAccess.set(accessReads, read);
+          signal.addEventListener('abort', () => read.reject(new Error('aborted')), { once: true });
+          return read.promise;
+        },
+      });
+      return createElement(
+        'p',
+        {
+          'data-testid': 'sidebar-access',
+          'data-status': access.status,
+          'data-fetch': access.fetchStatus,
+        },
+        access.data?.enabled ? 'enabled' : 'hidden'
+      );
+    }
+    await render(createElement(SidebarAccessProbe), {
+      id: 'u1',
+      google_user_name: 'Person',
+      google_user_email: 'person@example.com',
+    });
+    await settle(() => accessReads === 1, 'the seeded sidebar access check');
+
+    await act(async () => {
+      sessionRead.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => accessReads === 2, 'the settled sidebar access refetch');
+    expect(
+      dom.container.querySelector('[data-testid="sidebar-access"]')?.getAttribute('data-status')
+    ).toBe('pending');
+    await act(async () => {
+      pendingAccess.get(2)?.resolve({ enabled: true, email: 'person@example.com' });
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(
+      () =>
+        dom?.container.querySelector('[data-testid="sidebar-access"]')?.textContent === 'enabled',
+      'the sidebar access answer'
+    );
   });
 
   test('retains the resolved viewer while a stale check and the next viewer read are in flight', async () => {

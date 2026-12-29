@@ -145,7 +145,14 @@ export function KFactoryViewer({
   return (
     <PageContainer fullBleed className="max-w-[1520px] gap-3 p-3 md:p-6">
       <SetPageTitle title="KFactory" />
-      {data.status === 'unavailable' ? (
+      {data.status === 'error' ? (
+        <div className="space-y-4">
+          <Notice tone="unavailable">
+            KFactory couldn't load this view. Refresh to try again.
+          </Notice>
+          {refresh}
+        </div>
+      ) : data.status === 'unavailable' ? (
         <div className="space-y-4">
           <Notice tone="unavailable">
             KFactory is temporarily unavailable. Try again in a moment.

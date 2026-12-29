@@ -16,6 +16,7 @@ import {
   SubSection,
   ViewerLink,
   ViewerSection,
+  ViewerTimestamp,
 } from './viewer-ui';
 import {
   clearConfigurationHref,
@@ -69,7 +70,7 @@ export function ConfigurationSection({
                 <CodeText>{item.currentRevisionId}</CodeText>
               </DataCell>
               <DataCell className="whitespace-nowrap">
-                <CodeText>{item.updatedAt}</CodeText>
+                <ViewerTimestamp value={item.updatedAt} />
               </DataCell>
               <DataCell>{pinnedTaskCount(item.id, tasks)}</DataCell>
               <DataCell>
@@ -106,10 +107,10 @@ export function ConfigurationSection({
               <CodeText>{configuration.configuration.currentRevisionId}</CodeText>
             </Field>
             <Field label="Created">
-              <CodeText>{configuration.configuration.createdAt}</CodeText>
+              <ViewerTimestamp value={configuration.configuration.createdAt} />
             </Field>
             <Field label="Updated">
-              <CodeText>{configuration.configuration.updatedAt}</CodeText>
+              <ViewerTimestamp value={configuration.configuration.updatedAt} />
             </Field>
             <Field label="Pinned by plans">
               {pinnedTaskCount(configuration.configuration.id, tasks)}
@@ -136,7 +137,7 @@ export function ConfigurationSection({
                       <CodeText>{entry.id}</CodeText>
                     </DataCell>
                     <DataCell className="whitespace-nowrap">
-                      <CodeText>{entry.createdAt}</CodeText>
+                      <ViewerTimestamp value={entry.createdAt} />
                     </DataCell>
                     <DataCell>
                       <div className="flex flex-wrap items-center gap-2">
@@ -186,7 +187,7 @@ export function ConfigurationSection({
                 </Field>
                 <Field label="Version">{configuration.revision.revision.version}</Field>
                 <Field label="Created">
-                  <CodeText>{configuration.revision.revision.createdAt}</CodeText>
+                  <ViewerTimestamp value={configuration.revision.revision.createdAt} />
                 </Field>
               </Fields>
               <div className="space-y-1">

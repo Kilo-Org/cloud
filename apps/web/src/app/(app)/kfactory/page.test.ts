@@ -789,6 +789,21 @@ describe('KFactoryPage', () => {
     expect(mockLoadKFactoryViewer).not.toHaveBeenCalled();
   });
 
+  it('shows a distinct retry state when the viewer data read fails', async () => {
+    mockLoadKFactoryViewer.mockResolvedValue({ status: 'error' });
+    const taskId = randomUUID();
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({ searchParams: searchParamsFromQuery({ task: taskId }) })
+    );
+
+    expect(html).toContain('KFactory couldn&#x27;t load this view. Refresh to try again.');
+    expect(html).not.toContain('KFactory is temporarily unavailable.');
+    expect(html).toContain(`href="/kfactory?task=${taskId}"`);
+    expect(html).toContain('Refresh');
+  });
+
   it('renders the read-only viewer with inert untrusted text and no leaked private fields', async () => {
     const { data, ids } = buildFullViewerData();
     mockLoadKFactoryViewer.mockResolvedValue(data);

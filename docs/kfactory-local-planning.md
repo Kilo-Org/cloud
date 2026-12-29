@@ -8,6 +8,9 @@ the workspace-scoped `/api/kfactory` HTTP API. The published instructions are th
 executes code, opens pull requests or delivers changes; the server enforces permissions and
 workflow rules, and the local agent follows the task's pinned configuration revision.
 
+To inspect the resulting plans in the read-only viewer, follow
+[Local viewer development](kfactory-operations.md#local-viewer-development).
+
 The API contracts are:
 
 - [kfactory-configurations-api.md](kfactory-configurations-api.md): configurations, immutable

@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { kfactoryViewerPrimaryBaseUrl } from './env';
 import { organizations, organization_memberships } from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
 import {
   apiCall,
   captureViewerScreenshot,
@@ -57,7 +58,7 @@ async function openSection(page: Page, name: string) {
   await expect(page.locator('header').first()).toContainText('KFactory');
   await page
     .locator('summary')
-    .filter({ hasText: new RegExp(`^${name}$`) })
+    .filter({ hasText: new RegExp(`^${name}`) })
     .click();
 }
 
@@ -172,6 +173,15 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
   await expect(page.locator('header').first()).toContainText('KFactory');
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-diagram.png'));
   await openSection(page, 'Task readiness and evidence');
+  const taskReadiness = page.locator('details').filter({
+    has: page.locator('summary', { hasText: 'Task readiness and evidence' }),
+  });
+  await expect(taskReadiness).toContainText(scenario.assertion.id);
+  await expect(taskReadiness).toContainText('launch-decision');
+  await expect(taskReadiness).toContainText('viewer-sim');
+  await expect(taskReadiness).toContainText('viewer-build-1');
+  await taskReadiness.getByText('launch-decision').first().scrollIntoViewIfNeeded();
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-task-readiness.png'));
   await expect(page.getByText('Waiting units')).toBeVisible();
   await expect(page.getByText(viewerText.featureDocV2)).toHaveCount(0);
   await openSection(page, 'Publications and consumer drift');
@@ -217,11 +227,29 @@ test('desktop viewer browses both task shapes, old versions, readiness and journ
 
   await openSection(page, 'Messages');
   const messagesRegion = page.getByRole('region', { name: 'Messages' });
-  await messagesRegion.getByRole('link', { name: 'Open questions' }).click();
+  await rowWithText(messagesRegion, scenario.reply.id)
+    .getByRole('link', { name: 'Inspect message' })
+    .click();
+  await expect(page.getByLabel('Message body')).toContainText(viewerText.replyBody);
+  await expect(
+    page.getByRole('link', { name: `Open parent message ${scenario.question.id}` })
+  ).toBeVisible();
+  await page.getByText('Reply to').scrollIntoViewIfNeeded();
+  await captureViewerScreenshot(page, join(screenshotDir, 'desktop-message-thread.png'));
+  await expect(
+    page.getByRole('link', { name: `Open related message ${scenario.question.id}` })
+  ).toBeVisible();
+  await page.getByRole('link', { name: `Open parent message ${scenario.question.id}` }).click();
+  await expect(page.getByLabel('Message body')).toContainText(viewerText.questionBody);
+
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}&tab=execution`);
+  await openSection(page, 'Messages');
+  const messagesRegionAfterThread = page.getByRole('region', { name: 'Messages' });
+  await messagesRegionAfterThread.getByRole('link', { name: 'Open questions' }).click();
   await expect(page).toHaveURL(/messagesView=open-questions/);
-  await expect(messagesRegion).toContainText(scenario.openQuestion.id);
-  await expect(messagesRegion).not.toContainText(scenario.question.id);
-  await rowWithText(messagesRegion, scenario.openQuestion.id)
+  await expect(messagesRegionAfterThread).toContainText(scenario.openQuestion.id);
+  await expect(messagesRegionAfterThread).not.toContainText(scenario.question.id);
+  await rowWithText(messagesRegionAfterThread, scenario.openQuestion.id)
     .getByRole('link', { name: 'Inspect message' })
     .click();
   await expect(page.getByLabel('Message body')).toContainText(viewerText.openQuestionBody);
@@ -450,6 +478,9 @@ test('allowed account shows the KFactory navigation entry and opens the viewer',
   await kfactorySidebarLink(page).click();
   await expect(page).toHaveURL(/\/kfactory$/);
   await expect(page.getByRole('heading', { name: 'Tasks', exact: true })).toBeVisible();
+  await expect(
+    page.getByText('No KFactory plans yet. Create a task through the KFactory API to get started.')
+  ).toBeVisible();
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-viewer-empty-state.png'));
   await context.close();
 });
@@ -483,6 +514,38 @@ test('second owner cannot read another owner data through direct links', async (
   expect(bodyText).not.toContain(scenario.featureTaskV1.id);
   expect(bodyText).not.toContain(scenario.featureDocumentV1.id);
   await captureViewerScreenshot(page, join(screenshotDir, 'desktop-second-owner-denied.png'));
+  await context.close();
+});
+
+test('viewer shows a pending status while the next view loads', async ({ browser }) => {
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(owner),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  await gotoHydratedAppPage(page, `/kfactory?task=${scenario.featureTaskV1.id}`);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  await page.route('**/kfactory?**', async route => {
+    const request = route.request();
+    if (request.headers()['rsc'] === '1' && request.url().includes('tab=execution')) {
+      await gate;
+    }
+    await route.continue();
+  });
+  await page.getByRole('tab', { name: 'Execution' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Loading view…' })).toBeVisible();
+  await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true');
+  release();
+  await expect(page.getByRole('tab', { name: 'Execution' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  );
+  await expect(page.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('status').filter({ hasText: 'Loading view…' })).toHaveCount(0);
   await context.close();
 });
 
@@ -634,7 +697,7 @@ test('organization member opens the organization viewer without seeing personal 
   // Organization routes stream inside the organization loading boundary, so the
   // generic not-found page is rendered even though the shell response is 200.
   await expect(page.locator('main')).toContainText('Page not found', { timeout: 30_000 });
-  const sidebar = page.locator('[data-sidebar="sidebar"]');
+  const sidebar = page.locator('[data-sidebar="sidebar"]:visible');
   await expect(sidebar).toBeVisible({ timeout: 30_000 });
   await expect(sidebar.getByRole('link', { name: 'Cloud Agent', exact: true })).toBeVisible({
     timeout: 30_000,
@@ -642,5 +705,100 @@ test('organization member opens the organization viewer without seeing personal 
   await expect(kfactorySidebarLink(page)).toHaveCount(0);
   await expect(page.locator('body')).not.toContainText('Organization viewer prompt.');
   expect(kfactoryRequests).toEqual([]);
+  await context.close();
+});
+
+test('organization teammate sees shared plans and loses access after membership removal', async ({
+  browser,
+  playwright,
+}) => {
+  const { db, close } = createViewerDb();
+  let orgOwner: ViewerOwner;
+  let teammate: ViewerOwner;
+  let organizationId: string;
+  try {
+    orgOwner = await createViewerOwner(db, 'teammate-owner', { isAdmin: false });
+    teammate = await createViewerOwner(db, 'teammate-member', { isAdmin: false });
+    organizationId = randomUUID();
+    await db.insert(organizations).values({
+      id: organizationId,
+      name: 'Playwright KFactory Teammate Organization',
+      created_by_kilo_user_id: orgOwner.id,
+    });
+    await db.insert(organization_memberships).values([
+      { organization_id: organizationId, kilo_user_id: orgOwner.id, role: 'member' },
+      { organization_id: organizationId, kilo_user_id: teammate.id, role: 'member' },
+    ]);
+  } finally {
+    await close();
+  }
+
+  const api = await newRequestContextFor(playwright.request, orgOwner);
+  const scopeHeaders = { 'X-KiloCode-OrganizationId': organizationId };
+  const configuration = await apiCall<{ id: string; currentRevisionId: string }>(
+    api,
+    'POST',
+    '/api/kfactory/configurations',
+    {},
+    scopeHeaders
+  );
+  const task = await apiCall<{ id: string }>(
+    api,
+    'POST',
+    '/api/kfactory/tasks',
+    {
+      configurationId: configuration.id,
+      configurationRevisionId: configuration.currentRevisionId,
+      prompt: 'Shared organization prompt.',
+      units: [{ id: 'A', description: 'Shared organization unit.' }],
+    },
+    scopeHeaders
+  );
+  await api.dispose();
+
+  const context = await browser.newContext({
+    baseURL: kfactoryViewerPrimaryBaseUrl(),
+    storageState: storageStateFor(teammate),
+    viewport: desktopViewport,
+  });
+  const page = await context.newPage();
+  const orgPath = `/organizations/${organizationId}/kfactory`;
+
+  await gotoHydratedAppPage(page, `${orgPath}?task=${task.id}`);
+  await expect(
+    page.getByRole('navigation', { name: 'Task explorer' }).getByTitle(task.id)
+  ).toBeVisible();
+  await expect(page.locator('body')).toContainText('Shared organization prompt.');
+  await expectKFactorySidebarItem(page, orgPath);
+
+  await gotoHydratedAppPage(page, '/kfactory');
+  await expect(
+    page.getByRole('navigation', { name: 'Task explorer' }).getByTitle(task.id)
+  ).toHaveCount(0);
+  await expect(page.locator('body')).not.toContainText('Shared organization prompt.');
+
+  const { db: dbWrite, close: closeWrite } = createViewerDb();
+  try {
+    await dbWrite
+      .delete(organization_memberships)
+      .where(
+        and(
+          eq(organization_memberships.organization_id, organizationId),
+          eq(organization_memberships.kilo_user_id, teammate.id)
+        )
+      );
+  } finally {
+    await closeWrite();
+  }
+
+  await gotoHydratedAppPage(page, `${orgPath}?task=${task.id}`);
+  await expect(page.locator('main')).toContainText('Page not found', { timeout: 30_000 });
+  await expect(page.locator('body')).not.toContainText('Shared organization prompt.');
+  const sidebar = page.locator('[data-sidebar="sidebar"]:visible');
+  await expect(sidebar.getByRole('link', { name: 'Cloud Agent', exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(kfactorySidebarLink(page)).toHaveCount(0);
+  await expectOrdinaryCloudPage(page, kfactoryViewerPrimaryBaseUrl());
   await context.close();
 });

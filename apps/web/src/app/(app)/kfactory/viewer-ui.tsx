@@ -112,6 +112,40 @@ export function CodeText({ children }: { children: ReactNode }) {
   return <code className="font-mono text-xs break-all text-foreground">{children}</code>;
 }
 
+const viewerTimestampFormatter = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+  timeZoneName: 'short',
+});
+
+function formatViewerTimestamp(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : viewerTimestampFormatter.format(date);
+}
+
+export function ViewerTimestamp({ value, className }: { value: string; className?: string }) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return (
+      <span className={cn('text-xs break-all text-muted-foreground', className)}>{value}</span>
+    );
+  }
+  return (
+    <time
+      dateTime={value}
+      title={value}
+      className={cn('whitespace-nowrap text-xs text-muted-foreground', className)}
+    >
+      {viewerTimestampFormatter.format(date)}
+    </time>
+  );
+}
+
 export function Fields({ children }: { children: ReactNode }) {
   return <dl className="grid gap-2">{children}</dl>;
 }

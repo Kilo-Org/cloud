@@ -234,6 +234,16 @@ writes, do not append journal entries and do not mutate idempotency or content s
 account permission flow above for grant and revocation; the viewer adds no alternative
 authorization path.
 
+The viewer leads with the reader journey without chat history: the work-unit list names the
+prerequisite each waiting unit depends on, unit and task readiness lead with the human waiting
+reason and link expected/current state and condition detail, assertion decisions show their
+simulated environment and build, message detail links the reply parent and other thread messages
+on the loaded page, activity disclosures show loaded counts and the active message filter, and
+timestamps use readable UTC values with the exact ISO value in the `time` attribute and title.
+View changes report an accessible loading status, a failed read shows a distinct retry state
+instead of the unavailable or empty state, and empty workspaces explain how plans appear through
+the API.
+
 ## Workspace-scoped API
 
 The KFactory API prefix is `/api/kfactory`. Every request rechecks the active unblocked account's
@@ -708,6 +718,50 @@ Run the complete local matrix, real local-agent scenarios and failure injection:
 ```bash
 pnpm --filter web kfactory:m0-local
 ```
+
+### Local viewer development
+
+The read-only viewer can be exercised locally without Production access using the same isolated
+PostgreSQL, local Blob substitute and synthetic identities:
+
+1. Prepare the local environment and loopback test database:
+   ```bash
+   pnpm dev:setup-env
+   pnpm test:db
+   ```
+   `pnpm test:db` starts the repository-managed PostgreSQL container, applies migrations and writes
+   the loopback `POSTGRES_URL` to `apps/web/.env.test.local`.
+2. Run the local viewer browser suites (Next dev on `localhost:3310`, fake UTS session setup, a
+   fake Blob server and per-test owners/plans seeded through the real `/api/kfactory` HTTP API):
+   ```bash
+   pnpm --filter web kfactory:viewer-e2e
+   KFACTORY_VIEWER_MODE=missing-stores pnpm --filter web kfactory:viewer-e2e
+   pnpm --filter web kfactory:m0-smoke-local
+   ```
+   The enabled suite covers desktop and mobile navigation, empty/loading states, reply and
+   decision trace, both sidebars, workspace switching, teammate visibility, membership loss,
+   foreign/ungranted denials, revoked sessions and zero viewer writes. `KFACTORY_VIEWER_MODE=missing-stores`
+   covers the unavailable state and hidden navigation. The local manifest suite exercises the
+   Personal, organization and ungranted checks. Screenshots default to
+   `apps/web/test-results/kfactory-viewer/screenshots`; set `KFACTORY_VIEWER_SCREENSHOT_DIR` to a
+   fresh directory to keep captures across runs. Install Chromium once with
+   `pnpm --filter web exec playwright install chromium`. Each run creates unique synthetic owners
+   and reseeds its plans; to reset a manual local run, drop/recreate the `factory` database in the
+   loopback PostgreSQL container (or remove the compose volume and rerun `pnpm test:db`).
+3. For interactive inspection with the full local app, API, isolated PostgreSQL, Blob substitute and
+   local agent setup, run the M0 runner and keep its environment:
+   ```bash
+   pnpm --filter web kfactory:m0-local --keep-environment
+   ```
+   The script prints the synthetic base URL and run tag. Synthetic identities are recorded in the
+   evidence directory's `local-evidence.json` as `kf-<tag>-a|b|c|d@example.com` and
+   `kf-<tag>-admin|superadmin@admin.example.com`; sign in through the local fake-login flow
+   (`GET /api/auth/csrf` for a CSRF token and cookie, then `POST /api/auth/callback/fake-login`
+   with `csrfToken`, `email`, `callbackUrl` and `json=true`), then open the printed base URL's
+   `/kfactory` route. Use `--skip-agents` or `KFACTORY_M0_AGENT_SCOPES=personal` for a shorter
+   seed; the kept run is synthetic and loopback-only. Stop and remove it with the runner's cleanup
+   records (containers and PostgreSQL volume named by the run tag) or run without
+   `--keep-environment`.
 
 By default the script exports `HEAD` into a disposable build directory and builds
 `kfactory-local:<sha>` with `apps/web/tests/kfactory-m0-smoke/local/Dockerfile`. Set

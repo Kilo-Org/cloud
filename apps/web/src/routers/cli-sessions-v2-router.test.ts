@@ -1166,6 +1166,108 @@ describe('cli-sessions-v2-router', () => {
         }
       });
 
+      it.each([
+        ['null', { sessionMetadata: null }],
+        ['omitted', {}],
+      ] as const)(
+        'keeps the initial session goal when a later wait poll has %s metadata',
+        async (_metadataKind, nextMetadata) => {
+          const goal = { text: 'Ship the bounded wait', status: 'paused' as const };
+          const initialReadStarted = Promise.withResolvers<void>();
+          fetchSessionMessagesPage
+            .mockImplementationOnce(async () => {
+              initialReadStarted.resolve();
+              return {
+                kiloSessionId: sessionId,
+                history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+                sessionMetadata: { 'kilo.goal': goal, 'kilo.secret': '/srv/private' },
+              };
+            })
+            .mockResolvedValueOnce({
+              kiloSessionId: sessionId,
+              history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+              ...nextMetadata,
+            });
+          const caller = await createCallerForUser(regularUser.id);
+          jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+          try {
+            const pending = caller.cliSessionsV2.getSessionMessagesPage({
+              session_id: sessionId,
+              limit: 50,
+              waitForContentMs: SESSION_MESSAGES_WAIT_POLL_MS,
+            });
+            await initialReadStarted.promise;
+            await new Promise(resolve => setImmediate(resolve));
+            await jest.advanceTimersByTimeAsync(SESSION_MESSAGES_WAIT_POLL_MS);
+            const result = await pending;
+            expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+            expect(result).toMatchObject({ sessionGoal: goal });
+            expect(result).not.toHaveProperty('sessionMetadata');
+          } finally {
+            jest.useRealTimers();
+          }
+        }
+      );
+
+      it('keeps the initial preparation attempts when a wait poll stream-state read fails open', async () => {
+        const cloudAgentSessionId = 'workspace_22222222-2222-4222-8222-222222222222';
+        const attempt = {
+          id: 'attempt-1',
+          triggerMessageId: 'msg-1',
+          status: 'completed' as const,
+          startedAt: 1000,
+          completedAt: 2000,
+          revision: 3,
+          steps: [],
+        };
+        await db
+          .update(cli_sessions_v2)
+          .set({ cloud_agent_session_id: cloudAgentSessionId })
+          .where(eq(cli_sessions_v2.session_id, sessionId));
+        mockGetSession.mockReset().mockResolvedValue({ latestEventId: null });
+        mockGetPreparationAttempts
+          .mockReset()
+          .mockResolvedValueOnce([attempt])
+          .mockRejectedValueOnce(new Error('preparation attempts unavailable'));
+        jest.mocked(createControlTokenForRequest).mockClear();
+
+        const initialReadStarted = Promise.withResolvers<void>();
+        fetchSessionMessagesPage
+          .mockImplementationOnce(async () => {
+            initialReadStarted.resolve();
+            return {
+              kiloSessionId: sessionId,
+              history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+            };
+          })
+          .mockResolvedValueOnce({
+            kiloSessionId: sessionId,
+            history: persistedHistory,
+          });
+        const caller = await createCallerForUser(regularUser.id);
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        try {
+          const pending = caller.cliSessionsV2.getSessionMessagesPage({
+            session_id: sessionId,
+            limit: 50,
+            waitForContentMs: 8000,
+          });
+          await initialReadStarted.promise;
+          await new Promise(resolve => setImmediate(resolve));
+          await jest.advanceTimersByTimeAsync(SESSION_MESSAGES_WAIT_POLL_MS);
+          const result = await pending;
+          expect(fetchSessionMessagesPage).toHaveBeenCalledTimes(2);
+          expect(result).toMatchObject({
+            history: persistedHistory,
+            preparationAttempts: [attempt],
+          });
+        } finally {
+          jest.useRealTimers();
+          mockGetSession.mockReset().mockRejectedValue(new Error('not mocked'));
+          mockGetPreparationAttempts.mockReset().mockResolvedValue([]);
+        }
+      });
+
       it('rejects a wait outside the shared maximum', async () => {
         const caller = await createCallerForUser(regularUser.id);
         await expect(

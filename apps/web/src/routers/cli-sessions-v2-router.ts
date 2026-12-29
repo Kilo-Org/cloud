@@ -80,6 +80,7 @@ import {
   fetchSessionMessagesPage,
   fetchSessionDiff,
   type FetchedSessionDiff,
+  type SessionMessagesPageResult,
   deleteSession as deleteSessionIngest,
   fetchSharedSession,
   shareSession as shareSessionIngest,
@@ -1110,6 +1111,26 @@ function isPageWithoutPersistedMessagesForWait(history: KiloSdkMessageHistory | 
   return 'messages' in history && Array.isArray(history.messages) && history.messages.length === 0;
 }
 
+function mergeWaitPageResult(
+  previous: SessionMessagesPageResult,
+  next: SessionMessagesPageResult | null
+): SessionMessagesPageResult | null {
+  if (next === null) return null;
+  if (next.sessionMetadata != null || previous.sessionMetadata == null) return next;
+  return { ...next, sessionMetadata: previous.sessionMetadata };
+}
+
+function mergeWaitStreamState(
+  previous: FirstPageStreamState,
+  next: FirstPageStreamState
+): FirstPageStreamState {
+  return {
+    watermarkEventId: next.watermarkEventId ?? previous.watermarkEventId,
+    preparationAttempts:
+      next.preparationAttempts.length > 0 ? next.preparationAttempts : previous.preparationAttempts,
+  };
+}
+
 function waitForPollDelay(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -1290,8 +1311,8 @@ export async function readCliSessionMessagesPageForSession(
       const [pageRead, nextStreamState] = await Promise.all([readWaitPage(), streamReadPromise]);
       throwIfCallerAborted(signal);
       if (pageRead.kind === 'error') break;
-      streamState = nextStreamState;
-      result = pageRead.result;
+      streamState = mergeWaitStreamState(streamState, nextStreamState);
+      result = mergeWaitPageResult(result, pageRead.result);
     }
   }
 

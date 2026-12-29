@@ -467,7 +467,8 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         }
       } else if (scenario === 'redirected bin') {
         mkdirSync(dirname(bin), { recursive: true });
-        symlinkSync(root, bin);
+        mkdirSync(join(root, 'outside'));
+        symlinkSync(join(root, 'outside'), bin);
       } else if (
         ['matching link', 'stale link', 'regular file', 'directory collision'].includes(scenario)
       ) {
@@ -511,7 +512,7 @@ test('warm CI tools select only the exact offline binary and fall back to the or
         assert.equal(existsSync(env.GITHUB_ENV), false, label);
         if (scenario === 'directory collision') assert.equal(existsSync(entry), false, label);
         if (scenario === 'redirected bin') {
-          assert.equal(existsSync(join(root, tool === 'pnpm' ? 'pn' : 'bunx')), false, label);
+          assert.deepEqual(readdirSync(join(root, 'outside')), [], label);
         }
       }
     }

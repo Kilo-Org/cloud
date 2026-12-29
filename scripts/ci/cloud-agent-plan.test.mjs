@@ -656,6 +656,9 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
     if (/^\$\{\{\s*steps\.pr_labels\.outputs\.labels\s*\}\}$/.test(expression)) {
       return JSON.stringify(labels);
     }
+    if (/^\$\{\{\s*vars\.CI_PACK_AGENT_LANES == 'on'\s*\}\}$/.test(expression)) {
+      return 'false';
+    }
     throw new Error(`unsupported planner env expression: ${expression}`);
   };
 
@@ -739,6 +742,7 @@ test('Cloud Agent planner step env and stdin select parts end to end', () => {
         'CLOUD_AGENT_TARGETED_PARTS',
         'CLOUD_AGENT_TARGETED_FILES',
         'CLOUD_AGENT_LABELS',
+        'CLOUD_AGENT_LANES',
         'AFFECTED',
       ]) {
         delete env[key];

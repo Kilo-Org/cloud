@@ -4795,7 +4795,12 @@
     "importConfigIncludeSection": "Inclou {{name}} a la importació",
     "importConfigOverwriteTitle": "Vols sobreescriure les definicions existents?",
     "importConfigOverwriteMessage": "Les definicions que ja hi ha en aquest perfil se substitueixen per les que selecciona la importació. La resta es manté tal com és.",
-    "importConfigApplied": "Configuració importada"
+    "importConfigApplied": "Configuració importada",
+    "skillSourceModeLabel": "Origen de les habilitats",
+    "skillSourceLabel": "Referència de skills.sh",
+    "skillSourceRequired": "Introduïu una referència de skills.sh",
+    "skillSourceInvalid": "Introduïu una referència de skills.sh com ara owner/repo@skill o https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Feu servir owner/repo@skill o una URL de skills.sh."
   },
   "credits": {
     "history": {

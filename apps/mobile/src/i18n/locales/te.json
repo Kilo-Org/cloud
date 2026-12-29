@@ -4712,7 +4712,12 @@
     "importConfigIncludeSection": "ఇంపోర్ట్‌లో {{name}} చేర్చండి",
     "importConfigOverwriteTitle": "ఉన్న నిర్వచనాలను ఓవర్‌రైట్ చేయాలా?",
     "importConfigOverwriteMessage": "ఈ ప్రొఫైల్‌లో ఇప్పటికే ఉన్న నిర్వచనాలు, ఇంపోర్ట్ ఎంచుకున్న వాటితో భర్తీ చేయబడతాయి. మిగతావన్నీ యథాతథంగా ఉంటాయి.",
-    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది"
+    "importConfigApplied": "కాన్ఫిగ్ ఇంపోర్ట్ చేయబడింది",
+    "skillSourceModeLabel": "నైపుణ్య మూలం",
+    "skillSourceLabel": "skills.sh రిఫరెన్స్",
+    "skillSourceRequired": "skills.sh రిఫరెన్స్‌ను నమోదు చేయండి",
+    "skillSourceInvalid": "ఉదాహరణకు owner/repo@skill లేదా https://skills.sh/owner/repo/skill వంటి skills.sh రిఫరెన్స్‌ను నమోదు చేయండి",
+    "skillSourceHint": "owner/repo@skill లేదా skills.sh URL‌ను ఉపయోగించండి."
   },
   "credits": {
     "history": {

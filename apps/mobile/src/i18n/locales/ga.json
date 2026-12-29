@@ -4965,7 +4965,12 @@
     "importConfigIncludeSection": "Áirigh {{name}} san iompórtáil",
     "importConfigOverwriteTitle": "An bhfuil fonn ort sainmhínithe atá ann cheana a fhorscríobh?",
     "importConfigOverwriteMessage": "Cuirtear na sainmhínithe a roghnaíonn an iompórtáil in ionad na gceann atá ar an bpróifíl seo cheana. Fanann gach rud eile mar atá.",
-    "importConfigApplied": "Iompórtáladh an chumraíocht"
+    "importConfigApplied": "Iompórtáladh an chumraíocht",
+    "skillSourceModeLabel": "Foinse scile",
+    "skillSourceLabel": "Tagairt skills.sh",
+    "skillSourceRequired": "Cuir isteach tagairt skills.sh",
+    "skillSourceInvalid": "Cuir isteach tagairt skills.sh ar nós owner/repo@skill nó https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Úsáid owner/repo@skill nó URL skills.sh."
   },
   "credits": {
     "history": {

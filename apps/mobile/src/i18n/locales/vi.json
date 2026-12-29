@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Bao gồm {{name}} khi nhập",
     "importConfigOverwriteTitle": "Ghi đè các định nghĩa hiện có?",
     "importConfigOverwriteMessage": "Các định nghĩa hiện có trên hồ sơ này sẽ được thay thế bằng những định nghĩa mà thao tác nhập chọn. Mọi thứ khác vẫn giữ nguyên.",
-    "importConfigApplied": "Đã nhập cấu hình"
+    "importConfigApplied": "Đã nhập cấu hình",
+    "skillSourceModeLabel": "Nguồn kỹ năng",
+    "skillSourceLabel": "Tham chiếu skills.sh",
+    "skillSourceRequired": "Nhập tham chiếu skills.sh",
+    "skillSourceInvalid": "Nhập tham chiếu skills.sh như owner/repo@skill hoặc https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Sử dụng owner/repo@skill hoặc URL skills.sh."
   },
   "credits": {
     "history": {

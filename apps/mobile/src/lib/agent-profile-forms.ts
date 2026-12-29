@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one pure module owns every profile form validation mirror, including skills.sh references */
 /**
  * Pure form helpers for the mobile profile manager.
  *
@@ -159,6 +160,169 @@ export function validateSkillInput(input: { name: string; content: string }): Sk
   }
   const { description } = parseSkillFrontmatter(input.content);
   return description === undefined ? { error: null } : { error: null, description };
+}
+
+/** Server bound: `skills-sh.ts`'s `MAX_SKILLS_SH_SOURCE_LENGTH`. */
+const MAX_SKILLS_SH_SOURCE_LENGTH = 500;
+const SKILLS_SH_HOSTS = new Set(['skills.sh', 'www.skills.sh']);
+const GITHUB_OWNER_PATTERN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$/;
+const GITHUB_REPO_PATTERN = /^[a-z0-9._-]{1,100}$/;
+
+type SkillsShSource = {
+  owner: string;
+  repo: string;
+  skill: string;
+  ownerRepo: string;
+  sourceUrl: string;
+};
+
+function buildSkillsShSource(
+  ownerInput: string,
+  repoInput: string,
+  skill: string
+): SkillsShSource | null {
+  const owner = ownerInput.toLowerCase();
+  const repo = repoInput.toLowerCase();
+  if (!GITHUB_OWNER_PATTERN.test(owner)) {
+    return null;
+  }
+  if (!GITHUB_REPO_PATTERN.test(repo)) {
+    return null;
+  }
+  if (repo === '.' || repo === '..' || repo.includes('..') || repo.startsWith('-')) {
+    return null;
+  }
+  if (
+    skill.length === 0 ||
+    skill.length > SKILL_NAME_MAX_LENGTH ||
+    !SKILL_NAME_PATTERN.test(skill)
+  ) {
+    return null;
+  }
+  return {
+    owner,
+    repo,
+    skill,
+    ownerRepo: `${owner}/${repo}`,
+    sourceUrl: `https://skills.sh/${owner}/${repo}/${skill}`,
+  };
+}
+
+function parseUrl(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+function parseSkillsShUrlSource(value: string): SkillsShSource | null {
+  const url = parseUrl(value);
+  if (url === null) {
+    return null;
+  }
+  if (url.protocol !== 'https:') {
+    return null;
+  }
+  if (!SKILLS_SH_HOSTS.has(url.hostname)) {
+    return null;
+  }
+  if (url.port !== '') {
+    return null;
+  }
+  if (url.username !== '' || url.password !== '') {
+    return null;
+  }
+  if (url.search !== '' || url.hash !== '') {
+    return null;
+  }
+  if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) {
+    return null;
+  }
+  const segments = url.pathname.split('/').filter(segment => segment.length > 0);
+  if (segments.length !== 3) {
+    return null;
+  }
+  const [owner, repo, skill] = segments;
+  if (owner === undefined || repo === undefined || skill === undefined) {
+    return null;
+  }
+  if (segments.some(segment => segment === '.' || segment === '..')) {
+    return null;
+  }
+  return buildSkillsShSource(owner, repo, skill);
+}
+
+/**
+ * Normalize a skills.sh reference supplied by a user. Mirrors
+ * `packages/cloud-agent-profile/src/skills-sh.ts`: accepts `owner/repo@skill`,
+ * `owner/repo/skill`, and canonical skills.sh URLs.
+ */
+export function parseSkillsShSource(input: string): SkillsShSource | null {
+  const value = input.trim();
+  if (value.length === 0 || value.length > MAX_SKILLS_SH_SOURCE_LENGTH) {
+    return null;
+  }
+  if (value.startsWith('-')) {
+    return null;
+  }
+  if (
+    value.includes('\\') ||
+    value.includes('?') ||
+    value.includes('#') ||
+    value.includes('%') ||
+    value.includes('..')
+  ) {
+    return null;
+  }
+  const lower = value.toLowerCase();
+  if (lower.startsWith('https://')) {
+    return parseSkillsShUrlSource(value);
+  }
+  if (lower.includes('://')) {
+    return null;
+  }
+  if (value.includes('@')) {
+    const parts = value.split('@');
+    if (parts.length !== 2) {
+      return null;
+    }
+    const [repository, skill] = parts;
+    if (repository === undefined || skill === undefined) {
+      return null;
+    }
+    const repositoryParts = repository.split('/');
+    if (repositoryParts.length !== 2) {
+      return null;
+    }
+    const [owner, repo] = repositoryParts;
+    if (owner === undefined || repo === undefined) {
+      return null;
+    }
+    return buildSkillsShSource(owner, repo, skill);
+  }
+  const segments = value.split('/');
+  if (segments.length !== 3) {
+    return null;
+  }
+  const [owner, repo, skill] = segments;
+  if (owner === undefined || repo === undefined || skill === undefined) {
+    return null;
+  }
+  return buildSkillsShSource(owner, repo, skill);
+}
+
+export type SkillsShSourceError = 'empty' | 'invalid';
+
+type SkillsShSourceValidation = { error: null; source: string } | { error: SkillsShSourceError };
+
+/** Trim and validate a skills.sh reference, mirroring the server's input schema. */
+export function validateSkillsShSource(input: string): SkillsShSourceValidation {
+  const source = input.trim();
+  if (source.length === 0) {
+    return { error: 'empty' };
+  }
+  return parseSkillsShSource(source) === null ? { error: 'invalid' } : { error: null, source };
 }
 
 /**

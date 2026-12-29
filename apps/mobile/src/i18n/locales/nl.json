@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} opnemen in de import",
     "importConfigOverwriteTitle": "Bestaande definities overschrijven?",
     "importConfigOverwriteMessage": "Definities die al op dit profiel staan, worden vervangen door de definities die de import selecteert. Al het overige blijft ongewijzigd.",
-    "importConfigApplied": "Config geïmporteerd"
+    "importConfigApplied": "Config geïmporteerd",
+    "skillSourceModeLabel": "Bron van vaardigheden",
+    "skillSourceLabel": "skills.sh-referentie",
+    "skillSourceRequired": "Voer een skills.sh-referentie in",
+    "skillSourceInvalid": "Voer een skills.sh-referentie in zoals owner/repo@skill of https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Gebruik owner/repo@skill of een skills.sh-URL."
   },
   "credits": {
     "history": {

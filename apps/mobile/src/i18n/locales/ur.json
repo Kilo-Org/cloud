@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "درآمد میں {{name}} شامل کریں",
     "importConfigOverwriteTitle": "موجودہ تعریفات کو اوور رائٹ کریں؟",
     "importConfigOverwriteMessage": "اس پروفائل پر پہلے سے موجود تعریفیں ان سے بدل دی جائیں گی جنہیں درآمد منتخب کرتا ہے۔ باقی سب کچھ ویسا ہی رہے گا۔",
-    "importConfigApplied": "Config درآمد ہو گئی"
+    "importConfigApplied": "Config درآمد ہو گئی",
+    "skillSourceModeLabel": "ہنر کا ذریعہ",
+    "skillSourceLabel": "skills.sh کا حوالہ",
+    "skillSourceRequired": "skills.sh کا حوالہ درج کریں",
+    "skillSourceInvalid": "ایسا skills.sh حوالہ درج کریں جیسے owner/repo@skill یا https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "owner/repo@skill یا skills.sh URL استعمال کریں۔"
   },
   "credits": {
     "history": {

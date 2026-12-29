@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Ku dar {{name}} soo dejinta",
     "importConfigOverwriteTitle": "Ma la beddelo qeexitaannada jira?",
     "importConfigOverwriteMessage": "Qeexitaannada hore ugu jira profile-kan waxaa lagu beddelaa kuwa ay soo xushayso soo-gelinta. Wax kasta oo kale sida uu yahay ayuu u sii ahaanayaa.",
-    "importConfigApplied": "Config la soo dejiyay"
+    "importConfigApplied": "Config la soo dejiyay",
+    "skillSourceModeLabel": "Isha xirfadaha",
+    "skillSourceLabel": "Tixraaca skills.sh",
+    "skillSourceRequired": "Geli tixraac skills.sh",
+    "skillSourceInvalid": "Geli tixraac skills.sh sida owner/repo@skill ama https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Isticmaal owner/repo@skill ama URL-ka skills.sh."
   },
   "credits": {
     "history": {

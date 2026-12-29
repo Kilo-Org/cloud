@@ -5050,7 +5050,12 @@
     "importConfigIncludeSection": "Cynnwys {{name}} yn y mewnforiad",
     "importConfigOverwriteTitle": "Trosysgrifo diffiniadau sy'n bodoli?",
     "importConfigOverwriteMessage": "Caiff y diffiniadau sydd eisoes ar y proffil hwn eu disodli gan y rhai y mae'r mewnforio yn eu dewis. Mae popeth arall yn aros fel y mae.",
-    "importConfigApplied": "Config wedi'i fewnforio"
+    "importConfigApplied": "Config wedi'i fewnforio",
+    "skillSourceModeLabel": "Ffynhonnell sgiliau",
+    "skillSourceLabel": "cyfeirnod skills.sh",
+    "skillSourceRequired": "Rhowch gyfeirnod skills.sh",
+    "skillSourceInvalid": "Rhowch gyfeirnod skills.sh fel owner/repo@skill neu https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Defnyddiwch owner/repo@skill neu URL skills.sh."
   },
   "credits": {
     "history": {

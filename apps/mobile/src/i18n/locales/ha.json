@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Haɗa {{name}} cikin shigo da shi",
     "importConfigOverwriteTitle": "A maye gurbin ma'anoni da ke akwai?",
     "importConfigOverwriteMessage": "Abubuwan da aka riga aka ajiye a wannan bayanin ana maye gurbinsu da waɗanda shigo da suka zaɓa. Duk sauran abubuwa suna nan yadda suke.",
-    "importConfigApplied": "An shigo da Config ɗin"
+    "importConfigApplied": "An shigo da Config ɗin",
+    "skillSourceModeLabel": "Tushen ƙwarewa",
+    "skillSourceLabel": "nunin skills.sh",
+    "skillSourceRequired": "Shigar da nunin skills.sh",
+    "skillSourceInvalid": "Shigar da nunin skills.sh kamar owner/repo@skill ko https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Yi amfani da owner/repo@skill ko URL na skills.sh."
   },
   "credits": {
     "history": {

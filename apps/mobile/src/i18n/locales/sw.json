@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Jumuisha {{name}} katika uingizaji",
     "importConfigOverwriteTitle": "Gharimua fasili zilizopo?",
     "importConfigOverwriteMessage": "Ufafanuzi ulio tayari kwenye wasifu huu unabadilishwa na ule ambao uingizaji unachagua. Kila kitu kingine kinabaki kama kilivyo.",
-    "importConfigApplied": "Config imeingizwa"
+    "importConfigApplied": "Config imeingizwa",
+    "skillSourceModeLabel": "Chanzo cha ujuzi",
+    "skillSourceLabel": "Marejeleo ya skills.sh",
+    "skillSourceRequired": "Ingiza marejeleo ya skills.sh",
+    "skillSourceInvalid": "Ingiza marejeleo ya skills.sh kama owner/repo@skill au https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Tumia owner/repo@skill au URL ya skills.sh."
   },
   "credits": {
     "history": {

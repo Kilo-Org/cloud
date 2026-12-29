@@ -4880,7 +4880,12 @@
     "importConfigIncludeSection": "Zahrnout {{name}} do importu",
     "importConfigOverwriteTitle": "Přepsat existující definice?",
     "importConfigOverwriteMessage": "Definice, které jsou již v tomto profilu, budou nahrazeny těmi, které import vybere. Vše ostatní zůstane beze změny.",
-    "importConfigApplied": "Konfigurace importována"
+    "importConfigApplied": "Konfigurace importována",
+    "skillSourceModeLabel": "Zdroj dovedností",
+    "skillSourceLabel": "Reference skills.sh",
+    "skillSourceRequired": "Zadejte referenci skills.sh",
+    "skillSourceInvalid": "Zadejte referenci skills.sh, například owner/repo@skill nebo https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Použijte owner/repo@skill nebo URL skills.sh."
   },
   "credits": {
     "history": {

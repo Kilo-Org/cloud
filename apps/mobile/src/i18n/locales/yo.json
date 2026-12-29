@@ -4638,7 +4638,12 @@
     "importConfigIncludeSection": "Fi {{name}} kún nínú ìgbàwọlé",
     "importConfigOverwriteTitle": "Ṣé kí a rọ́pò àwọn ìtumọ̀ tó wà tẹ́lẹ̀?",
     "importConfigOverwriteMessage": "Àwọn ìtumọ̀ tí ó ti wà lórí profáìlì yìí ni ìgbàlódé ti ń rọ́pò pẹ̀lú àwọn tí ìgbàlódé yàn. Ohun gbogbo mìíràn yóò wà bí ó ti rí.",
-    "importConfigApplied": "A ti gba Config wọlé"
+    "importConfigApplied": "A ti gba Config wọlé",
+    "skillSourceModeLabel": "Orisun ogbon",
+    "skillSourceLabel": "Itọkasi skills.sh",
+    "skillSourceRequired": "Tẹ itọkasi skills.sh sii",
+    "skillSourceInvalid": "Tẹ itọkasi skills.sh kan sii gẹgẹbi owner/repo@skill tabi https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Lo owner/repo@skill tabi URL skills.sh kan."
   },
   "credits": {
     "history": {

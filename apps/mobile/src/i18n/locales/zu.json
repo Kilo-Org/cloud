@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Faka {{name}} ekungenisweni",
     "importConfigOverwriteTitle": "Ungabhalisa phezu kwezincazelo ezikhona?",
     "importConfigOverwriteMessage": "Izincazelo ezivele zikule phrofayela zithathelwa indawo yilezo ezikhethwa ukungenisa. Konke okunye kuhlala njengoba kunjalo.",
-    "importConfigApplied": "Ikhonsifigi ingenisiwe"
+    "importConfigApplied": "Ikhonsifigi ingenisiwe",
+    "skillSourceModeLabel": "Umthombo wekhono",
+    "skillSourceLabel": "Inkomba ye-skills.sh",
+    "skillSourceRequired": "Faka inkomba ye-skills.sh",
+    "skillSourceInvalid": "Faka inkomba ye-skills.sh efana nokuthi owner/repo@skill noma https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Sebenzisa i-owner/repo@skill noma i-URL ye-skills.sh."
   },
   "credits": {
     "history": {

@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}}-ის იმპორტში ჩართვა",
     "importConfigOverwriteTitle": "გადავაწეროთ არსებული განსაზღვრებები?",
     "importConfigOverwriteMessage": "ამ პროფილზე უკვე არსებული განმარტებები ჩანაცვლდება იმ განმარტებებით, რომლებსაც იმპორტი აირჩევს. დანარჩენი ყველაფერი უცვლელად დარჩება.",
-    "importConfigApplied": "კონფიგი იმპორტირებულია"
+    "importConfigApplied": "კონფიგი იმპორტირებულია",
+    "skillSourceModeLabel": "უნარის წყარო",
+    "skillSourceLabel": "skills.sh-ის მითითება",
+    "skillSourceRequired": "შეიყვანეთ skills.sh-ის მითითება",
+    "skillSourceInvalid": "შეიყვანეთ skills.sh-ის მითითება, მაგალითად owner/repo@skill ან https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "გამოიყენეთ owner/repo@skill ან skills.sh-ის URL."
   },
   "credits": {
     "history": {

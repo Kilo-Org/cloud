@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} በማስገቢያው ውስጥ አካትት",
     "importConfigOverwriteTitle": "ያሉ ትርጓሜዎች ይተኩ?",
     "importConfigOverwriteMessage": "በዚህ መገለጫ ላይ አስቀድመው ያሉት ትርጓሜዎች በማስገባቱ በሚመረጡት ይተካሉ። ሌላው ሁሉ እንዳለ ይቀራል።",
-    "importConfigApplied": "Config ገብቷል"
+    "importConfigApplied": "Config ገብቷል",
+    "skillSourceModeLabel": "የችሎታ ምንጭ",
+    "skillSourceLabel": "የskills.sh ማጣቀሻ",
+    "skillSourceRequired": "የskills.sh ማጣቀሻ ያስገቡ",
+    "skillSourceInvalid": "እንደ owner/repo@skill ወይም https://skills.sh/owner/repo/skill ያለ የskills.sh ማጣቀሻ ያስገቡ",
+    "skillSourceHint": "owner/repo@skill ወይም የskills.sh URL ይጠቀሙ።"
   },
   "credits": {
     "history": {

@@ -29,6 +29,14 @@ import { resetFormDraftsForTests } from '@/lib/form-draft';
 /** The props a mocked Switch host element exposes, which the renderer keeps untyped. */
 type ToggleProps = { onValueChange: (value: boolean) => void };
 
+/** Switch the add sheet to its skills.sh reference mode. */
+function switchToSkillsSh(root: ReactTestInstance): void {
+  const control = findOne(root, 'SegmentedControl');
+  act(() => {
+    (control.props as { onChange: (next: string) => void }).onChange('skills-sh');
+  });
+}
+
 /** The rendered text node whose content is exactly `copy`. */
 function lineWith(root: ReactTestInstance, copy: string): ReactTestInstance {
   const node = findAll(root, 'Text').find(candidate => candidate.props.children === copy);
@@ -60,6 +68,7 @@ const h = vi.hoisted(() => ({
   },
   mutations: {
     createCustomSkill: { mutateAsync: vi.fn(), isPending: false },
+    createSkillsShSkill: { mutateAsync: vi.fn(), isPending: false },
     updateSkill: { mutateAsync: vi.fn(), isPending: false },
     deleteSkill: { mutateAsync: vi.fn(), isPending: false },
     setSkillEnabled: { mutate: vi.fn(), isPending: false },
@@ -123,6 +132,7 @@ vi.mock('@/components/empty-state', () => ({
 }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
+vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
@@ -429,6 +439,145 @@ describe('ProfileSkillsScreen', () => {
       rawMarkdown: 'Body',
     });
     await waitFor(() => findAll(renderer.root, 'SheetHeader').length === 0);
+
+    unmount();
+  });
+
+  it('happy: a valid skills.sh reference saves through createSkillsShSkill and closes the sheet', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+    h.mutations.createSkillsShSkill.mutateAsync.mockResolvedValue({ id: 'skill-2' });
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    switchToSkillsSh(renderer.root);
+    changeText(
+      renderer.root,
+      i18n.t('profiles.skillSourceLabel'),
+      '  anthropics/skills@frontend-design  '
+    );
+    pressSheetDone(renderer.root);
+
+    await waitFor(() => h.mutations.createSkillsShSkill.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.createSkillsShSkill.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      source: 'anthropics/skills@frontend-design',
+    });
+    expect(h.mutations.createCustomSkill.mutateAsync).not.toHaveBeenCalled();
+    await waitFor(() => findAll(renderer.root, 'SheetHeader').length === 0);
+
+    unmount();
+  });
+
+  it('non-retryable: a malformed skills.sh reference is refused and nothing persists', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    switchToSkillsSh(renderer.root);
+    changeText(renderer.root, i18n.t('profiles.skillSourceLabel'), 'not a reference');
+    pressSheetDone(renderer.root);
+
+    expect(h.mutations.createSkillsShSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, i18n.t('profiles.skillSourceLabel')).props.error).toBe(
+      i18n.t('profiles.skillSourceInvalid')
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('names the cap before calling createSkillsShSkill', async () => {
+    h.query.data = testSkills([testSkill()]);
+    h.query.isPending = false;
+
+    const { renderer, queryClient, unmount } = await mountScreen();
+    pressAddButton(renderer.root);
+    switchToSkillsSh(renderer.root);
+    changeText(
+      renderer.root,
+      i18n.t('profiles.skillSourceLabel'),
+      'anthropics/skills@frontend-design'
+    );
+    h.query.data = testSkills(
+      Array.from({ length: MAX_PROFILE_SKILLS }, (_, index) =>
+        testSkill({ id: `skill-${index}`, name: `skill-${index}` })
+      )
+    );
+    act(() => {
+      rerenderScreen(renderer, queryClient);
+    });
+    pressSheetDone(renderer.root);
+
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(
+        node =>
+          node.props.children === i18n.t('profiles.skillLimitReached', { max: MAX_PROFILE_SKILLS })
+      )
+    );
+    expect(h.mutations.createSkillsShSkill.mutateAsync).not.toHaveBeenCalled();
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('names the cap when the server refuses a skills.sh create the list did not predict', async () => {
+    h.query.data = testSkills([testSkill()]);
+    h.query.isPending = false;
+    h.mutations.createSkillsShSkill.mutateAsync.mockRejectedValue(
+      Object.assign(new Error(`Profiles are limited to ${MAX_PROFILE_SKILLS} skills`), {
+        data: { code: 'PRECONDITION_FAILED' },
+      })
+    );
+
+    const { renderer, unmount } = await mountScreen();
+    pressAddButton(renderer.root);
+    switchToSkillsSh(renderer.root);
+    changeText(
+      renderer.root,
+      i18n.t('profiles.skillSourceLabel'),
+      'anthropics/skills@frontend-design'
+    );
+    pressSheetDone(renderer.root);
+
+    await waitFor(() => h.mutations.createSkillsShSkill.mutateAsync.mock.calls.length > 0);
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(
+        node =>
+          node.props.children === i18n.t('profiles.skillLimitReached', { max: MAX_PROFILE_SKILLS })
+      )
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('shows a duplicate-name refusal inline and keeps the typed reference open', async () => {
+    h.query.data = testSkills();
+    h.query.isPending = false;
+    const duplicate = "A skill named 'frontend-design' already exists in this profile";
+    h.mutations.createSkillsShSkill.mutateAsync.mockRejectedValue(
+      Object.assign(new Error(duplicate), { data: { code: 'CONFLICT' } })
+    );
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    switchToSkillsSh(renderer.root);
+    changeText(
+      renderer.root,
+      i18n.t('profiles.skillSourceLabel'),
+      'anthropics/skills@frontend-design'
+    );
+    pressSheetDone(renderer.root);
+
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(node => node.props.children === duplicate)
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+    expect(findField(renderer.root, i18n.t('profiles.skillSourceLabel')).props.defaultValue).toBe(
+      'anthropics/skills@frontend-design'
+    );
 
     unmount();
   });

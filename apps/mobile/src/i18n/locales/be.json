@@ -4880,7 +4880,12 @@
     "importConfigIncludeSection": "Уключыць {{name}} у імпарт",
     "importConfigOverwriteTitle": "Перазапісаць існыя вызначэнні?",
     "importConfigOverwriteMessage": "Азначэнні, якія ўжо ёсць у гэтым профілі, будуць заменены тымі, што выбірае імпарт. Усё астатняе застанецца як ёсць.",
-    "importConfigApplied": "Config імпартаваны"
+    "importConfigApplied": "Config імпартаваны",
+    "skillSourceModeLabel": "Крыніца навыкаў",
+    "skillSourceLabel": "Спасылка на skills.sh",
+    "skillSourceRequired": "Увядзіце спасылку на skills.sh",
+    "skillSourceInvalid": "Увядзіце спасылку на skills.sh, напрыклад owner/repo@skill або https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Выкарыстайце owner/repo@skill або URL-адрас skills.sh."
   },
   "credits": {
     "history": {

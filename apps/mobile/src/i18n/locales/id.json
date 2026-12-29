@@ -4635,7 +4635,12 @@
     "importConfigIncludeSection": "Sertakan {{name}} dalam impor",
     "importConfigOverwriteTitle": "Timpa definisi yang ada?",
     "importConfigOverwriteMessage": "Definisi yang sudah ada di profil ini akan digantikan oleh definisi yang dipilih saat impor. Hal lainnya tetap seperti semula.",
-    "importConfigApplied": "Config diimpor"
+    "importConfigApplied": "Config diimpor",
+    "skillSourceModeLabel": "Sumber keterampilan",
+    "skillSourceLabel": "Referensi skills.sh",
+    "skillSourceRequired": "Masukkan referensi skills.sh",
+    "skillSourceInvalid": "Masukkan referensi skills.sh seperti owner/repo@skill atau https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Gunakan owner/repo@skill atau URL skills.sh."
   },
   "credits": {
     "history": {

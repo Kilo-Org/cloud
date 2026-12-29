@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} importga kiritilsin",
     "importConfigOverwriteTitle": "Mavjud ta'riflar almashtirilsinmi?",
     "importConfigOverwriteMessage": "Ushbu profilda mavjud ta'riflar import tanlagan ta'riflar bilan almashtiriladi. Qolgan hamma narsa o'zgarishsiz qoladi.",
-    "importConfigApplied": "Config import qilindi"
+    "importConfigApplied": "Config import qilindi",
+    "skillSourceModeLabel": "Ko'nikma manbasi",
+    "skillSourceLabel": "skills.sh havolasi",
+    "skillSourceRequired": "skills.sh havolasini kiriting",
+    "skillSourceInvalid": "owner/repo@skill yoki https://skills.sh/owner/repo/skill kabi skills.sh havolasini kiriting",
+    "skillSourceHint": "owner/repo@skill yoki skills.sh URL manzilidan foydalaning."
   },
   "credits": {
     "history": {

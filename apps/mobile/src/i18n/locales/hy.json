@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Ներառել {{name}}-ը ներմուծման մեջ",
     "importConfigOverwriteTitle": "Փոխարինե՞լ գոյություն ունեցող սահմանումները։",
     "importConfigOverwriteMessage": "Այս պրոֆիլում արդեն գոյություն ունեցող սահմանումները կփոխարինվեն ներմուծման ընթացքում ընտրվածներով։ Մնացած ամեն ինչ մնում է անփոփոխ։",
-    "importConfigApplied": "Կոնֆիգը ներմուծվեց"
+    "importConfigApplied": "Կոնֆիգը ներմուծվեց",
+    "skillSourceModeLabel": "Հմտությունների աղբյուր",
+    "skillSourceLabel": "skills.sh հղում",
+    "skillSourceRequired": "Մուտքագրեք skills.sh հղում",
+    "skillSourceInvalid": "Մուտքագրեք skills.sh հղում, օրինակ՝ owner/repo@skill կամ https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Օգտագործեք owner/repo@skill կամ skills.sh URL։"
   },
   "credits": {
     "history": {

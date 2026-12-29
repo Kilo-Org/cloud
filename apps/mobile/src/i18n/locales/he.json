@@ -4795,7 +4795,12 @@
     "importConfigIncludeSection": "כלילת {{name}} בייבוא",
     "importConfigOverwriteTitle": "להחליף הגדרות קיימות?",
     "importConfigOverwriteMessage": "ההגדרות שכבר קיימות בפרופיל זה יוחלפו באלו שהייבוא בוחר. כל השאר יישאר כפי שהוא.",
-    "importConfigApplied": "ההגדרות יובאו"
+    "importConfigApplied": "ההגדרות יובאו",
+    "skillSourceModeLabel": "מקור מיומנות",
+    "skillSourceLabel": "הפניה ל-skills.sh",
+    "skillSourceRequired": "הזן הפניה ל-skills.sh",
+    "skillSourceInvalid": "הזן הפניה ל-skills.sh כגון owner/repo@skill או https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "השתמש ב-owner/repo@skill או בכתובת URL של skills.sh."
   },
   "credits": {
     "history": {

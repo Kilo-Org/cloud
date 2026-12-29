@@ -4632,7 +4632,12 @@
     "importConfigIncludeSection": "インポートに{{name}}を含める",
     "importConfigOverwriteTitle": "既存の定義を上書きしますか？",
     "importConfigOverwriteMessage": "このプロファイルに既にある定義は、インポートで選択されたものに置き換えられます。それ以外はそのままです。",
-    "importConfigApplied": "Configをインポートしました"
+    "importConfigApplied": "Configをインポートしました",
+    "skillSourceModeLabel": "スキルの取得元",
+    "skillSourceLabel": "skills.sh の参照",
+    "skillSourceRequired": "skills.sh の参照を入力してください",
+    "skillSourceInvalid": "owner/repo@skill や https://skills.sh/owner/repo/skill のような skills.sh の参照を入力してください",
+    "skillSourceHint": "owner/repo@skill または skills.sh の URL を使用してください。"
   },
   "credits": {
     "history": {

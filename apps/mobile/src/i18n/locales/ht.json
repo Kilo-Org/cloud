@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Enkli {{name}} nan enpòtasyon an",
     "importConfigOverwriteTitle": "Ranplase definisyon ki egziste yo?",
     "importConfigOverwriteMessage": "Definisyon ki deja sou pwofil sa a ranplase pa sa yo ke enpòtasyon an chwazi yo. Tout rès la rete jan li ye.",
-    "importConfigApplied": "Config enpòte"
+    "importConfigApplied": "Config enpòte",
+    "skillSourceModeLabel": "Sous konpetans",
+    "skillSourceLabel": "Referans skills.sh",
+    "skillSourceRequired": "Antre yon referans skills.sh",
+    "skillSourceInvalid": "Antre yon referans skills.sh tankou owner/repo@skill oswa https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Sèvi ak owner/repo@skill oswa yon URL skills.sh."
   },
   "credits": {
     "history": {

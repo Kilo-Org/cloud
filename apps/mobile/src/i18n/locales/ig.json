@@ -4637,7 +4637,12 @@
     "importConfigIncludeSection": "Tinye {{name}} na mbubata",
     "importConfigOverwriteTitle": "Dochie nkọwa ndị dị adị?",
     "importConfigOverwriteMessage": "A na-eji ndị mbubata ahọpụtara dochie nkọwa ndị dịworị na profaịlụ a. Ihe ndị ọzọ niile na-anọgide ka ọ dị.",
-    "importConfigApplied": "Ebubere nhazi"
+    "importConfigApplied": "Ebubere nhazi",
+    "skillSourceModeLabel": "Isi mmalite nka",
+    "skillSourceLabel": "Ntụaka skills.sh",
+    "skillSourceRequired": "Tinye ntụaka skills.sh",
+    "skillSourceInvalid": "Tinye ntụaka skills.sh dịka owner/repo@skill ma ọ bụ https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Jiri owner/repo@skill ma ọ bụ URL skills.sh."
   },
   "credits": {
     "history": {

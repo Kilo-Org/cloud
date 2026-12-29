@@ -39,7 +39,7 @@ import { MAX_PROFILE_SKILLS } from '@/lib/agent-profile-forms';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { useSheetRowTapGuard } from '@/lib/hooks/use-sheet-row-tap-guard';
-import { readTrpcErrorField } from '@/lib/trpc-error';
+import { readTrpcErrorField, readTrpcServerMessage } from '@/lib/trpc-error';
 import { hasUsableMessage } from '@/lib/usable-error-message';
 
 /** Stable empty fallback so the derived list is not a new array each render. */
@@ -162,7 +162,7 @@ export function ProfileSkillsScreen({
     error: profileQuery.error,
     connectivity: committedConnectivity,
   });
-  const { createCustomSkill, updateSkill, deleteSkill, setSkillEnabled } =
+  const { createCustomSkill, createSkillsShSkill, updateSkill, deleteSkill, setSkillEnabled } =
     useAgentProfileMutations(organizationId);
   const permission = useOrganizationProfilePermission(organizationId);
   const canManage = permission === 'allowed';
@@ -215,14 +215,26 @@ export function ProfileSkillsScreen({
       return;
     }
     try {
-      await (target === null
-        ? createCustomSkill.mutateAsync({ profileId, ...submission })
-        : updateSkill.mutateAsync({
-            profileId,
-            skillId: target.id,
-            ...submission,
-            description: submission.description ?? null,
-          }));
+      if (submission.mode === 'skills-sh') {
+        await createSkillsShSkill.mutateAsync({ profileId, source: submission.source });
+      } else {
+        await (target === null
+          ? createCustomSkill.mutateAsync({
+              profileId,
+              name: submission.name,
+              rawMarkdown: submission.rawMarkdown,
+              ...(submission.description === undefined
+                ? {}
+                : { description: submission.description }),
+            })
+          : updateSkill.mutateAsync({
+              profileId,
+              skillId: target.id,
+              name: submission.name,
+              rawMarkdown: submission.rawMarkdown,
+              description: submission.description ?? null,
+            }));
+      }
     } catch (error) {
       if (!form.isCurrent(generation)) {
         return;
@@ -232,9 +244,18 @@ export function ProfileSkillsScreen({
       // skills.sh reference) keeps the generic message.
       const limited =
         target === null && readTrpcErrorField(error, 'code') === 'PRECONDITION_FAILED';
-      setSaveFailure(
-        limited ? skillLimitFailure() : { message: t('profiles.skillSaveFailed'), tone: 'error' }
-      );
+      if (limited) {
+        setSaveFailure(skillLimitFailure());
+        return;
+      }
+      const serverMessage =
+        target === null || submission.mode === 'skills-sh'
+          ? readTrpcServerMessage(error)
+          : undefined;
+      setSaveFailure({
+        message: serverMessage ?? t('profiles.skillSaveFailed'),
+        tone: 'error',
+      });
       return;
     }
     if (form.isCurrent(generation)) {
@@ -378,7 +399,9 @@ export function ProfileSkillsScreen({
         <SkillFormSheet
           draftScope={draftScope}
           skill={form.editing}
-          isSaving={createCustomSkill.isPending || updateSkill.isPending}
+          isSaving={
+            createCustomSkill.isPending || createSkillsShSkill.isPending || updateSkill.isPending
+          }
           saveFailure={saveFailure?.message ?? null}
           saveFailureTone={saveFailure?.tone}
           onClose={handleClose}

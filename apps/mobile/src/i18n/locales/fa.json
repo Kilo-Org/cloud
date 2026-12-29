@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} را در درون‌ریزی بگنجانید",
     "importConfigOverwriteTitle": "تعاریف موجود بازنویسی شود؟",
     "importConfigOverwriteMessage": "تعریف‌هایی که از قبل در این پروفایل وجود دارند با تعریف‌هایی که درون‌ریزی انتخاب می‌کند جایگزین می‌شوند. بقیهٔ موارد همان‌طور که هستند باقی می‌مانند.",
-    "importConfigApplied": "Config درون‌ریزی شد"
+    "importConfigApplied": "Config درون‌ریزی شد",
+    "skillSourceModeLabel": "منبع مهارت",
+    "skillSourceLabel": "مرجع skills.sh",
+    "skillSourceRequired": "یک مرجع skills.sh وارد کنید",
+    "skillSourceInvalid": "یک مرجع skills.sh مانند owner/repo@skill یا https://skills.sh/owner/repo/skill وارد کنید",
+    "skillSourceHint": "از owner/repo@skill یا URL skills.sh استفاده کنید."
   },
   "credits": {
     "history": {

@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} belefoglalása az importálásba",
     "importConfigOverwriteTitle": "Felülírod a meglévő definíciókat?",
     "importConfigOverwriteMessage": "A profilon már meglévő definíciókat felváltják azok, amelyeket az importálás kiválaszt. Minden más változatlan marad.",
-    "importConfigApplied": "Konfiguráció importálva"
+    "importConfigApplied": "Konfiguráció importálva",
+    "skillSourceModeLabel": "Készség forrása",
+    "skillSourceLabel": "skills.sh hivatkozás",
+    "skillSourceRequired": "Adjon meg egy skills.sh hivatkozást",
+    "skillSourceInvalid": "Adjon meg egy skills.sh hivatkozást, például owner/repo@skill vagy https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Használja az owner/repo@skill formátumot vagy egy skills.sh URL-t."
   },
   "credits": {
     "history": {

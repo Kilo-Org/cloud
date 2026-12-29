@@ -4632,7 +4632,12 @@
     "importConfigIncludeSection": "匯入時包含 {{name}}",
     "importConfigOverwriteTitle": "要覆寫現有定義嗎？",
     "importConfigOverwriteMessage": "此設定檔上已有的定義將由匯入所選的定義取代。其餘內容維持不變。",
-    "importConfigApplied": "設定已匯入"
+    "importConfigApplied": "設定已匯入",
+    "skillSourceModeLabel": "技能來源",
+    "skillSourceLabel": "skills.sh 參考",
+    "skillSourceRequired": "輸入 skills.sh 參考",
+    "skillSourceInvalid": "輸入 skills.sh 參考，例如 owner/repo@skill 或 https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "使用 owner/repo@skill 或 skills.sh URL。"
   },
   "credits": {
     "history": {

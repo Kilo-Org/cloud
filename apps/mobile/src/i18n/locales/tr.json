@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} bölümünü içe aktarmaya dahil et",
     "importConfigOverwriteTitle": "Mevcut tanımların üzerine yazılsın mı?",
     "importConfigOverwriteMessage": "Bu profilde zaten bulunan tanımlar, içe aktarmanın seçtiği tanımlarla değiştirilir. Diğer her şey olduğu gibi kalır.",
-    "importConfigApplied": "Config içe aktarıldı"
+    "importConfigApplied": "Config içe aktarıldı",
+    "skillSourceModeLabel": "Yetenek kaynağı",
+    "skillSourceLabel": "skills.sh referansı",
+    "skillSourceRequired": "Bir skills.sh referansı girin",
+    "skillSourceInvalid": "owner/repo@skill veya https://skills.sh/owner/repo/skill gibi bir skills.sh referansı girin",
+    "skillSourceHint": "owner/repo@skill veya bir skills.sh URL'si kullanın."
   },
   "credits": {
     "history": {

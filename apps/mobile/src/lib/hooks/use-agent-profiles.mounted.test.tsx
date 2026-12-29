@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => ({
     deleteVar: vi.fn(),
     setCommands: vi.fn(),
     createCustomSkill: vi.fn(),
+    createSkillsShSkill: vi.fn(),
     updateSkill: vi.fn(),
     deleteSkill: vi.fn(),
     setSkillEnabled: vi.fn(),
@@ -139,6 +140,7 @@ vi.mock('@/lib/trpc', () => {
       deleteVar: mutationProcedure('deleteVar', 'deleteVar'),
       setCommands: mutationProcedure('setCommands', 'setCommands'),
       createCustomSkill: mutationProcedure('createCustomSkill', 'createCustomSkill'),
+      createSkillsShSkill: mutationProcedure('createSkillsShSkill', 'createSkillsShSkill'),
       updateSkill: mutationProcedure('updateSkill', 'updateSkill'),
       deleteSkill: mutationProcedure('deleteSkill', 'deleteSkill'),
       setSkillEnabled: mutationProcedure('setSkillEnabled', 'setSkillEnabled'),
@@ -1124,6 +1126,37 @@ describe('useAgentProfileMutations', () => {
     expect(skills?.map(skill => [skill.id, skill.enabled])).toEqual([
       ['skill-1', true],
       ['skill-2', true],
+    ]);
+    unmount();
+  });
+
+  it('invalidates skills, summary, and lists for createSkillsShSkill', async () => {
+    const holder: { current: MutationsResult | null } = { current: null };
+    const { queryClient, unmount } = await renderWithProviders(
+      createElement(MutationsProbe, { holder, organizationId: 'org-1' })
+    );
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    await act(async () => {
+      await current(holder).createSkillsShSkill.mutateAsync({
+        profileId: 'profile-1',
+        source: 'anthropics/skills@frontend-design',
+      });
+    });
+
+    expect(mocks.mutations.createSkillsShSkill).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      source: 'anthropics/skills@frontend-design',
+      organizationId: 'org-1',
+    });
+    await waitFor(() => invalidateSpy.mock.calls.length === 5);
+    const keys = invalidateSpy.mock.calls.map(([arg]) => arg?.queryKey);
+    expect(keys).toEqual([
+      ['agentProfiles', 'skills', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'overview', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'get', { profileId: 'profile-1', organizationId: 'org-1' }],
+      ['agentProfiles', 'list', { organizationId: 'org-1' }],
+      ['agentProfiles', 'listCombined', { organizationId: 'org-1' }],
     ]);
     unmount();
   });

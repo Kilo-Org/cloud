@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "İdxala {{name}} daxil et",
     "importConfigOverwriteTitle": "Mövcud təyinatlar üzərinə yazılsın?",
     "importConfigOverwriteMessage": "Bu profildə artıq mövcud olan təyinatlar idxalın seçdiyi təyinatlar ilə əvəz olunur. Qalan hər şey olduğu kimi qalır.",
-    "importConfigApplied": "Config idxal edildi"
+    "importConfigApplied": "Config idxal edildi",
+    "skillSourceModeLabel": "Bacarıq mənbəyi",
+    "skillSourceLabel": "skills.sh istinadı",
+    "skillSourceRequired": "skills.sh istinadı daxil edin",
+    "skillSourceInvalid": "owner/repo@skill və ya https://skills.sh/owner/repo/skill kimi skills.sh istinadı daxil edin",
+    "skillSourceHint": "owner/repo@skill və ya skills.sh URL-i istifadə edin."
   },
   "credits": {
     "history": {

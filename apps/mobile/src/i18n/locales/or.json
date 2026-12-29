@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "ଆମଦାନୀରେ {{name}} ଅନ୍ତର୍ଭୁକ୍ତ କରନ୍ତୁ",
     "importConfigOverwriteTitle": "ବିଦ୍ୟମାନ ସଂଜ୍ଞା ଓଭରରାଇଟ କରିବେ?",
     "importConfigOverwriteMessage": "ଏହି ପ୍ରୋଫାଇଲରେ ପୂର୍ବରୁ ଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକୁ ଇମ୍ପୋର୍ଟ ମନୋନୀତ କରୁଥିବା ସଂଜ୍ଞାଗୁଡ଼ିକ ଦ୍ୱାରା ବଦଳାଯିବ। ଅନ୍ୟ ସବୁକିଛି ଯେମିତି ଅଛି ସେମିତି ରହିବ।",
-    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା"
+    "importConfigApplied": "Config ଆମଦାନୀ ହୋଇଗଲା",
+    "skillSourceModeLabel": "ଦକ୍ଷତା ଉତ୍ସ",
+    "skillSourceLabel": "skills.sh ସନ୍ଦର୍ଭ",
+    "skillSourceRequired": "ଏକ skills.sh ସନ୍ଦର୍ଭ ପ୍ରବେଶ କରନ୍ତୁ",
+    "skillSourceInvalid": "ଏକ skills.sh ସନ୍ଦର୍ଭ ପ୍ରବେଶ କରନ୍ତୁ ଯେପରିକି owner/repo@skill କିମ୍ବା https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "owner/repo@skill କିମ୍ବା ଏକ skills.sh URL ବ୍ୟବହାର କରନ୍ତୁ।"
   },
   "credits": {
     "history": {

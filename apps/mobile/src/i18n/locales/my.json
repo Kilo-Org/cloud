@@ -4637,7 +4637,12 @@
     "importConfigIncludeSection": "တင်သွင်းမှုတွင် {{name}} ကို ထည့်သွင်းရန်",
     "importConfigOverwriteTitle": "လက်ရှိ အဓိပ္ပာယ်ဖွင့်ဆိုချက်များကို ထပ်ရေးမည်လား။",
     "importConfigOverwriteMessage": "ဤပရိုဖိုင်တွင် ရှိပြီးသား အဓိပ္ပာယ်ဖွင့်ဆိုချက်များကို သွင်းယူမှုက ရွေးချယ်ထားသည့် အရာများဖြင့် အစားထိုးပါမည်။ အခြားအရာအားလုံး အတိုင်းသာ ကျန်ရှိပါမည်။",
-    "importConfigApplied": "Config တင်သွင်းပြီးပါပြီ"
+    "importConfigApplied": "Config တင်သွင်းပြီးပါပြီ",
+    "skillSourceModeLabel": "ကျွမ်းကျင်မှုရင်းမြစ်",
+    "skillSourceLabel": "skills.sh ရည်ညွှန်းချက်",
+    "skillSourceRequired": "skills.sh ရည်ညွှန်းချက်တစ်ခု ထည့်ပါ",
+    "skillSourceInvalid": "owner/repo@skill သို့မဟုတ် https://skills.sh/owner/repo/skill ကဲ့သို့သော skills.sh ရည်ညွှန်းချက်တစ်ခု ထည့်ပါ",
+    "skillSourceHint": "owner/repo@skill သို့မဟုတ် skills.sh URL ကို အသုံးပြုပါ။"
   },
   "credits": {
     "history": {

@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} په راوړلو کې شامل کړه",
     "importConfigOverwriteTitle": "موجود تعریفونه بېرته ولیکل شي؟",
     "importConfigOverwriteMessage": "دې پروفایل ته د لا دمخه شته تعریفونه هغه تعریفونو ته بدل شي چې واردات یې غوره کوي. نور هر څه هماغسې پاتې کېږي.",
-    "importConfigApplied": "ترتیبات راوړل شول"
+    "importConfigApplied": "ترتیبات راوړل شول",
+    "skillSourceModeLabel": "د مهارت سرچینه",
+    "skillSourceLabel": "د skills.sh حواله",
+    "skillSourceRequired": "د skills.sh حواله دننه کړئ",
+    "skillSourceInvalid": "د skills.sh حواله دننه کړئ لکه owner/repo@skill یا https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "owner/repo@skill یا د skills.sh URL وکاروئ."
   },
   "credits": {
     "history": {

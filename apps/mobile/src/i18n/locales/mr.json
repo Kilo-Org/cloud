@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "आयातीत {{name}} समाविष्ट करा",
     "importConfigOverwriteTitle": "विद्यमान व्याख्या ओव्हरराइट करायच्या?",
     "importConfigOverwriteMessage": "या प्रोफाइलवर आधीपासून असलेली व्याख्यान इम्पोर्टमध्ये निवडलेल्या व्याख्यांनी बदलली जातील. बाकी सर्व जसे आहे तसे राहील.",
-    "importConfigApplied": "Config आयात झाला"
+    "importConfigApplied": "Config आयात झाला",
+    "skillSourceModeLabel": "कौशल्य स्रोत",
+    "skillSourceLabel": "skills.sh संदर्भ",
+    "skillSourceRequired": "skills.sh संदर्भ प्रविष्ट करा",
+    "skillSourceInvalid": "owner/repo@skill किंवा https://skills.sh/owner/repo/skill सारखा skills.sh संदर्भ प्रविष्ट करा",
+    "skillSourceHint": "owner/repo@skill किंवा skills.sh URL वापरा."
   },
   "credits": {
     "history": {

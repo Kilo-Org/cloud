@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Përfshi {{name}} në importim",
     "importConfigOverwriteTitle": "Të mbishkruhen përkufizimet ekzistuese?",
     "importConfigOverwriteMessage": "Përkufizimet që ndodhen tashmë në këtë profil zëvendësohen nga ato që zgjedh importimi. Gjithçka tjetër mbetet ashtu si është.",
-    "importConfigApplied": "Konfigurimi u importua"
+    "importConfigApplied": "Konfigurimi u importua",
+    "skillSourceModeLabel": "Burimi i aftësive",
+    "skillSourceLabel": "referenca skills.sh",
+    "skillSourceRequired": "Futni një referencë skills.sh",
+    "skillSourceInvalid": "Futni një referencë skills.sh si owner/repo@skill ose https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Përdorni owner/repo@skill ose një URL skills.sh."
   },
   "credits": {
     "history": {

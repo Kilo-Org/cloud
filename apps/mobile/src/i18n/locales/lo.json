@@ -4636,7 +4636,12 @@
     "importConfigIncludeSection": "ລວມ {{name}} ໃນການນຳເຂົ້າ",
     "importConfigOverwriteTitle": "ຂຽນທັບນິຍາມທີ່ມີຢູ່ແລ້ວ?",
     "importConfigOverwriteMessage": "ຄຳນິຍາມທີ່ມີຢູ່ໃນໂປຣໄຟລ໌ນີ້ແລ້ວຈະຖືກແທນທີ່ດ້ວຍຄຳນິຍາມທີ່ການນຳເຂົ້າເລືອກ. ສ່ວນອື່ນໆຈະຄົງຢູ່ຄືເດີມ.",
-    "importConfigApplied": "ນຳເຂົ້າ config ແລ້ວ"
+    "importConfigApplied": "ນຳເຂົ້າ config ແລ້ວ",
+    "skillSourceModeLabel": "ແຫຼ່ງທັກສະ",
+    "skillSourceLabel": "ການອ້າງອີງ skills.sh",
+    "skillSourceRequired": "ປ້ອນການອ້າງອີງ skills.sh",
+    "skillSourceInvalid": "ປ້ອນການອ້າງອີງ skills.sh ເຊັ່ນ owner/repo@skill ຫຼື https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "ໃຊ້ owner/repo@skill ຫຼື URL ຂອງ skills.sh."
   },
   "credits": {
     "history": {

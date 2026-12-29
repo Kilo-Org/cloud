@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Sartu {{name}} inportazioan",
     "importConfigOverwriteTitle": "Gainidatzi lehendik dauden definizioak?",
     "importConfigOverwriteMessage": "Profil honetan dagoeneko dauden definizioak inportazioak hautatzen dituenekin ordezkatuko dira. Gainontzeko guztia bere horretan geratuko da.",
-    "importConfigApplied": "Configa inportatuta"
+    "importConfigApplied": "Configa inportatuta",
+    "skillSourceModeLabel": "Trebetasun-iturria",
+    "skillSourceLabel": "skills.sh erreferentzia",
+    "skillSourceRequired": "Sartu skills.sh erreferentzia bat",
+    "skillSourceInvalid": "Sartu skills.sh erreferentzia bat, adibidez owner/repo@skill edo https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Erabili owner/repo@skill edo skills.sh URL bat."
   },
   "credits": {
     "history": {

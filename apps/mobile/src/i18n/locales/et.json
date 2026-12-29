@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Kaasa {{name}} importi",
     "importConfigOverwriteTitle": "Kas kirjutada olemasolevad määratlused üle?",
     "importConfigOverwriteMessage": "Sellel profiilil juba olevad definitsioonid asendatakse nendega, mille import valib. Kõik muu jääb muutmata.",
-    "importConfigApplied": "Konfiguratsioon imporditud"
+    "importConfigApplied": "Konfiguratsioon imporditud",
+    "skillSourceModeLabel": "Oskuste allikas",
+    "skillSourceLabel": "skills.sh viide",
+    "skillSourceRequired": "Sisesta skills.sh viide",
+    "skillSourceInvalid": "Sisesta skills.sh viide, näiteks owner/repo@skill või https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Kasuta owner/repo@skill või skills.sh URL-i."
   },
   "credits": {
     "history": {

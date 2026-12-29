@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Whakaurua {{name}} ki te kawemai",
     "importConfigOverwriteTitle": "Me whakakapi i ngā whakamāramatanga tīariari?",
     "importConfigOverwriteMessage": "Ka whakakapia ngā whakamāramatanga kei tēnei kōtaha e ngā mea ka tīpakohia e te kawemai. Ka noho tonu ngā mea katoa atu.",
-    "importConfigApplied": "Kua kawemai te whirihoranga"
+    "importConfigApplied": "Kua kawemai te whirihoranga",
+    "skillSourceModeLabel": "Puna pūkenga",
+    "skillSourceLabel": "tohutoro skills.sh",
+    "skillSourceRequired": "Whakauruhia he tohutoro skills.sh",
+    "skillSourceInvalid": "Whakauruhia he tohutoro skills.sh pēnei i te owner/repo@skill, te https://skills.sh/owner/repo/skill rānei",
+    "skillSourceHint": "Whakamahia te owner/repo@skill, tētahi URL skills.sh rānei."
   },
   "credits": {
     "history": {

@@ -4880,7 +4880,12 @@
     "importConfigIncludeSection": "Incluir {{name}} na importação",
     "importConfigOverwriteTitle": "Sobrescrever definições existentes?",
     "importConfigOverwriteMessage": "As definições que já existem neste perfil serão substituídas pelas que a importação selecionar. Todo o resto permanece como está.",
-    "importConfigApplied": "Config importada"
+    "importConfigApplied": "Config importada",
+    "skillSourceLabel": "Referência do skills.sh",
+    "skillSourceModeLabel": "Origem da habilidade",
+    "skillSourceRequired": "Insira uma referência do skills.sh",
+    "skillSourceInvalid": "Insira uma referência do skills.sh, como owner/repo@skill ou https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Use owner/repo@skill ou uma URL do skills.sh."
   },
   "credits": {
     "history": {

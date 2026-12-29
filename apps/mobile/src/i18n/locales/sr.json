@@ -4795,7 +4795,12 @@
     "importConfigIncludeSection": "Uključi {{name}} u uvoz",
     "importConfigOverwriteTitle": "Zameniti postojeće definicije?",
     "importConfigOverwriteMessage": "Definicije koje već postoje na ovom profilu biće zamenjene onima koje uvoz izabere. Sve ostalo ostaje kako jeste.",
-    "importConfigApplied": "Konfiguracija uvezena"
+    "importConfigApplied": "Konfiguracija uvezena",
+    "skillSourceModeLabel": "Izvor veština",
+    "skillSourceLabel": "Referenca za skills.sh",
+    "skillSourceRequired": "Unesite referencu za skills.sh",
+    "skillSourceInvalid": "Unesite referencu za skills.sh kao što je owner/repo@skill ili https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Koristite owner/repo@skill ili skills.sh URL."
   },
   "credits": {
     "history": {

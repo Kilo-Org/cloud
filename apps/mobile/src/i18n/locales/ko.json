@@ -4630,7 +4630,12 @@
     "importConfigIncludeSection": "가져오기에 {{name}} 포함",
     "importConfigOverwriteTitle": "기존 정의를 덮어쓸까요?",
     "importConfigOverwriteMessage": "이 프로필에 이미 있는 정의는 가져오기에서 선택한 정의로 대체됩니다. 나머지는 그대로 유지됩니다.",
-    "importConfigApplied": "Config를 가져왔습니다"
+    "importConfigApplied": "Config를 가져왔습니다",
+    "skillSourceModeLabel": "스킬 소스",
+    "skillSourceLabel": "skills.sh 참조",
+    "skillSourceRequired": "skills.sh 참조를 입력하세요",
+    "skillSourceInvalid": "owner/repo@skill 또는 https://skills.sh/owner/repo/skill 같은 skills.sh 참조를 입력하세요",
+    "skillSourceHint": "owner/repo@skill 또는 skills.sh URL을 사용하세요."
   },
   "credits": {
     "history": {

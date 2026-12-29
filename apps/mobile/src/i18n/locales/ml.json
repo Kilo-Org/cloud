@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "ഇമ്പോർട്ടിൽ {{name}} ഉൾപ്പെടുത്തുക",
     "importConfigOverwriteTitle": "നിലവിലുള്ള നിർവചനങ്ങൾ മേൽക്കുമേൽ എഴുതണോ?",
     "importConfigOverwriteMessage": "ഈ പ്രൊഫൈലിൽ ഇതിനകം ഉള്ള നിർവചനങ്ങൾ, ഇറക്കുമതി തിരഞ്ഞെടുക്കുന്നവ ഉപയോഗിച്ച് മാറ്റിസ്ഥാപിക്കപ്പെടും. ബാക്കിയുള്ളതെല്ലാം അതേപടി നിലനിൽക്കും.",
-    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു"
+    "importConfigApplied": "Config ഇമ്പോർട്ട് ചെയ്തു",
+    "skillSourceModeLabel": "കഴിവ് ഉറവിടം",
+    "skillSourceLabel": "skills.sh റഫറൻസ്",
+    "skillSourceRequired": "ഒരു skills.sh റഫറൻസ് നൽകുക",
+    "skillSourceInvalid": "owner/repo@skill അല്ലെങ്കിൽ https://skills.sh/owner/repo/skill പോലുള്ള ഒരു skills.sh റഫറൻസ് നൽകുക",
+    "skillSourceHint": "owner/repo@skill അല്ലെങ്കിൽ ഒരു skills.sh URL ഉപയോഗിക്കുക."
   },
   "credits": {
     "history": {

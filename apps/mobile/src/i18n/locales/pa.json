@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "ਆਯਾਤ ਵਿੱਚ {{name}} ਸ਼ਾਮਲ ਕਰੋ",
     "importConfigOverwriteTitle": "ਮੌਜੂਦਾ ਪਰਿਭਾਸ਼ਾਵਾਂ ਓਵਰਰਾਈਟ ਕਰੀਏ?",
     "importConfigOverwriteMessage": "ਇਸ ਪ੍ਰੋਫਾਈਲ 'ਤੇ ਪਹਿਲਾਂ ਤੋਂ ਮੌਜੂਦ ਪਰਿਭਾਸ਼ਾਵਾਂ ਨੂੰ ਉਹਨਾਂ ਨਾਲ ਬਦਲ ਦਿੱਤਾ ਜਾਵੇਗਾ ਜੋ ਆਯਾਤ ਚੁਣਦਾ ਹੈ। ਬਾਕੀ ਸਭ ਕੁਝ ਜਿਵੇਂ ਹੈ ਤਿਵੇਂ ਹੀ ਰਹੇਗਾ।",
-    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ"
+    "importConfigApplied": "Config ਆਯਾਤ ਹੋਇਆ",
+    "skillSourceModeLabel": "ਹੁਨਰ ਸਰੋਤ",
+    "skillSourceLabel": "skills.sh ਹਵਾਲਾ",
+    "skillSourceRequired": "skills.sh ਹਵਾਲਾ ਦਰਜ ਕਰੋ",
+    "skillSourceInvalid": "skills.sh ਹਵਾਲਾ ਦਰਜ ਕਰੋ ਜਿਵੇਂ ਕਿ owner/repo@skill ਜਾਂ https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "owner/repo@skill ਜਾਂ skills.sh URL ਵਰਤੋ।"
   },
   "credits": {
     "history": {

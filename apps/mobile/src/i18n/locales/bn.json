@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "আমদানিতে {{name}} অন্তর্ভুক্ত করুন",
     "importConfigOverwriteTitle": "বিদ্যমান সংজ্ঞা ওভাররাইট করবেন?",
     "importConfigOverwriteMessage": "এই প্রোফাইলে ইতিমধ্যে থাকা সংজ্ঞাগুলো আমদানি যা নির্বাচন করে তা দিয়ে প্রতিস্থাপিত হবে। বাকি সবকিছু অপরিবর্তিত থাকবে।",
-    "importConfigApplied": "কনফিগ আমদানি হয়েছে"
+    "importConfigApplied": "কনফিগ আমদানি হয়েছে",
+    "skillSourceModeLabel": "দক্ষতার উৎস",
+    "skillSourceLabel": "skills.sh রেফারেন্স",
+    "skillSourceRequired": "একটি skills.sh রেফারেন্স লিখুন",
+    "skillSourceInvalid": "owner/repo@skill বা https://skills.sh/owner/repo/skill এর মতো একটি skills.sh রেফারেন্স লিখুন",
+    "skillSourceHint": "owner/repo@skill বা একটি skills.sh URL ব্যবহার করুন।"
   },
   "credits": {
     "history": {

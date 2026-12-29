@@ -7,7 +7,7 @@
  * copy key plus the row subtitle's copy key.
  */
 
-import { type SkillInputError } from '@/lib/agent-profile-forms';
+import { type SkillInputError, type SkillsShSourceError } from '@/lib/agent-profile-forms';
 
 /** The `profiles.*` copy key for each `validateSkillInput` error code. */
 const SKILL_ERROR_KEYS = {
@@ -23,6 +23,17 @@ const SKILL_ERROR_KEYS = {
  */
 export function skillErrorKey(error: SkillInputError): string {
   return SKILL_ERROR_KEYS[error];
+}
+
+/** The `profiles.*` copy key for each `validateSkillsShSource` error code. */
+const SKILLS_SH_ERROR_KEYS = {
+  empty: 'profiles.skillSourceRequired',
+  invalid: 'profiles.skillSourceInvalid',
+} satisfies Record<SkillsShSourceError, string>;
+
+/** The copy key the sheet shows while a skills.sh reference is refused. */
+export function skillsShErrorKey(error: SkillsShSourceError): string {
+  return SKILLS_SH_ERROR_KEYS[error];
 }
 
 /** The form field that owns each `validateSkillInput` error code. */

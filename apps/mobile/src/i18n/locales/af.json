@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Sluit {{name}} by die invoer in",
     "importConfigOverwriteTitle": "Oorskryf bestaande definisies?",
     "importConfigOverwriteMessage": "Definisies wat reeds op hierdie profiel is, word vervang deur dié wat die invoer kies. Alles anders bly soos dit is.",
-    "importConfigApplied": "Konfigurasie ingevoer"
+    "importConfigApplied": "Konfigurasie ingevoer",
+    "skillSourceModeLabel": "Vaardigheidsbron",
+    "skillSourceLabel": "skills.sh-verwysing",
+    "skillSourceRequired": "Voer 'n skills.sh-verwysing in",
+    "skillSourceInvalid": "Voer 'n skills.sh-verwysing in soos owner/repo@skill of https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Gebruik owner/repo@skill of 'n skills.sh-URL."
   },
   "credits": {
     "history": {

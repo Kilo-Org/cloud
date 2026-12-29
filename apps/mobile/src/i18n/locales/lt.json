@@ -4880,7 +4880,12 @@
     "importConfigIncludeSection": "Įtraukti {{name}} į importą",
     "importConfigOverwriteTitle": "Perrašyti esamus apibrėžimus?",
     "importConfigOverwriteMessage": "Šiame profilyje jau esančios apibrėžtys bus pakeistos tomis, kurias pasirenka importavimas. Visa kita lieka taip, kaip yra.",
-    "importConfigApplied": "Konfigūracija importuota"
+    "importConfigApplied": "Konfigūracija importuota",
+    "skillSourceModeLabel": "Įgūdžių šaltinis",
+    "skillSourceLabel": "skills.sh nuoroda",
+    "skillSourceRequired": "Įveskite skills.sh nuorodą",
+    "skillSourceInvalid": "Įveskite skills.sh nuorodą, pvz., owner/repo@skill arba https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Naudokite owner/repo@skill arba skills.sh URL."
   },
   "credits": {
     "history": {

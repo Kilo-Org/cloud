@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Sisällytä {{name}} tuontiin",
     "importConfigOverwriteTitle": "Korvataanko olemassa olevat määritelmät?",
     "importConfigOverwriteMessage": "Tällä profiililla jo olevat määritelmät korvataan niillä, jotka tuonti valitsee. Kaikki muu pysyy ennallaan.",
-    "importConfigApplied": "Config tuotu"
+    "importConfigApplied": "Config tuotu",
+    "skillSourceModeLabel": "Taitojen lähde",
+    "skillSourceLabel": "skills.sh-viite",
+    "skillSourceRequired": "Anna skills.sh-viite",
+    "skillSourceInvalid": "Anna skills.sh-viite, esimerkiksi owner/repo@skill tai https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Käytä muotoa owner/repo@skill tai skills.sh-URL-osoitetta."
   },
   "credits": {
     "history": {

@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "ಆಮದಿನಲ್ಲಿ {{name}} ಸೇರಿಸಿ",
     "importConfigOverwriteTitle": "ಇರುವ ವ್ಯಾಖ್ಯಾನಗಳನ್ನು ಬದಲಾಯಿಸುವುದೇ?",
     "importConfigOverwriteMessage": "ಈ ಪ್ರೊಫೈಲ್‌ನಲ್ಲಿರುವ ವ್ಯಾಖ್ಯಾನಗಳನ್ನು ಆಮದು ಆಯ್ಕೆಮಾಡುವ ವ್ಯಾಖ್ಯಾನಗಳಿಂದ ಬದಲಾಯಿಸಲಾಗುತ್ತದೆ. ಉಳಿದೆಲ್ಲವೂ ಹಾಗೆಯೇ ಇರುತ್ತದೆ.",
-    "importConfigApplied": "ಕಾನ್ಫಿಗ್ ಆಮದಾಗಿದೆ"
+    "importConfigApplied": "ಕಾನ್ಫಿಗ್ ಆಮದಾಗಿದೆ",
+    "skillSourceModeLabel": "ಕೌಶಲ್ಯ ಮೂಲ",
+    "skillSourceLabel": "skills.sh ಉಲ್ಲೇಖ",
+    "skillSourceRequired": "skills.sh ಉಲ್ಲೇಖವನ್ನು ನಮೂದಿಸಿ",
+    "skillSourceInvalid": "owner/repo@skill ಅಥವಾ https://skills.sh/owner/repo/skill ನಂತಹ skills.sh ಉಲ್ಲೇಖವನ್ನು ನಮೂದಿಸಿ",
+    "skillSourceHint": "owner/repo@skill ಅಥವಾ skills.sh URL ಬಳಸಿ."
   },
   "credits": {
     "history": {

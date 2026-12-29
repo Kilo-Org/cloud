@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "ආයාතයට {{name}} ඇතුළත් කරන්න",
     "importConfigOverwriteTitle": "දැනට ඇති නිර්වචන ප්‍රතිස්ථාපනය කරන්නද?",
     "importConfigOverwriteMessage": "මෙම පැතිකඩෙහි දැනටමත් ඇති නිර්වචන, ආයාත කිරීම මගින් තෝරාගන්නා නිර්වචන මගින් ප්‍රතිස්ථාපනය වේ. අනෙක් සියල්ල එලෙසම පවතී.",
-    "importConfigApplied": "Config ආයාත කරන ලදි"
+    "importConfigApplied": "Config ආයාත කරන ලදි",
+    "skillSourceModeLabel": "කුසලතා මූලාශ්‍රය",
+    "skillSourceLabel": "skills.sh යොමුව",
+    "skillSourceRequired": "skills.sh යොමුවක් ඇතුළත් කරන්න",
+    "skillSourceInvalid": "owner/repo@skill හෝ https://skills.sh/owner/repo/skill වැනි skills.sh යොමුවක් ඇතුළත් කරන්න",
+    "skillSourceHint": "owner/repo@skill හෝ skills.sh URL එකක් භාවිතා කරන්න."
   },
   "credits": {
     "history": {

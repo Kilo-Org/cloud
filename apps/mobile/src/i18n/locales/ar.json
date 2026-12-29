@@ -5050,7 +5050,12 @@
     "importConfigIncludeSection": "تضمين {{name}} في الاستيراد",
     "importConfigOverwriteTitle": "هل تريد استبدال التعريفات الموجودة؟",
     "importConfigOverwriteMessage": "يتم استبدال التعريفات الموجودة بالفعل على هذا الملف الشخصي بتلك التي يحددها الاستيراد. يبقى كل شيء آخر كما هو.",
-    "importConfigApplied": "تم استيراد الإعدادات"
+    "importConfigApplied": "تم استيراد الإعدادات",
+    "skillSourceModeLabel": "مصدر المهارة",
+    "skillSourceLabel": "مرجع skills.sh",
+    "skillSourceRequired": "أدخل مرجع skills.sh",
+    "skillSourceInvalid": "أدخل مرجع skills.sh مثل owner/repo@skill أو https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "استخدم owner/repo@skill أو عنوان URL لـ skills.sh."
   },
   "credits": {
     "history": {

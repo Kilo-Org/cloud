@@ -6,6 +6,7 @@ import {
   skillErrorKey,
   skillNameErrorShown,
   skillRowSubtitle,
+  skillsShErrorKey,
 } from '@/components/profiles/skill-markdown';
 import { validateSkillInput } from '@/lib/agent-profile-forms';
 
@@ -26,6 +27,13 @@ describe('skillErrorKey', () => {
     const result = validateSkillInput({ name: 'my-skill', content: '   ' });
     expect(result.error).toBe('no-content');
     expect(skillErrorKey(result.error as 'no-content')).toBe('profiles.skillContentRequired');
+  });
+});
+
+describe('skillsShErrorKey', () => {
+  it('maps each skills.sh validation code to its copy key', () => {
+    expect(skillsShErrorKey('empty')).toBe('profiles.skillSourceRequired');
+    expect(skillsShErrorKey('invalid')).toBe('profiles.skillSourceInvalid');
   });
 });
 

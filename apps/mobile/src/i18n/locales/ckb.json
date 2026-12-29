@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} لە هێنانەکەدا جێگیر بکە",
     "importConfigOverwriteTitle": "پێناسە هەبووەکان بسڕدرێنەوە؟",
     "importConfigOverwriteMessage": "ئەو پێناسانەی کە پێشتر لەم پرۆفایلەدا هەن، ئەوانەی هاوردەکردن هەڵیان دەبژێرێت جێگۆڕکیان دەبنەوە. هەموو شتێکی تر وەک خۆی دەمێنێتەوە.",
-    "importConfigApplied": "Config هێنرا"
+    "importConfigApplied": "Config هێنرا",
+    "skillSourceModeLabel": "سەرچاوەی کارامەیی",
+    "skillSourceLabel": "ئاماژەی skills.sh",
+    "skillSourceRequired": "ئاماژەیەکی skills.sh داخڵ بکە",
+    "skillSourceInvalid": "ئاماژەیەکی skills.sh داخڵ بکە، وەک owner/repo@skill یان https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "owner/repo@skill یان URLی skills.sh بەکاربهێنە."
   },
   "credits": {
     "history": {

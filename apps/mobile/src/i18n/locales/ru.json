@@ -4880,7 +4880,12 @@
     "importConfigIncludeSection": "Включить {{name}} в импорт",
     "importConfigOverwriteTitle": "Перезаписать существующие определения?",
     "importConfigOverwriteMessage": "Определения, уже имеющиеся в этом профиле, будут заменены теми, которые выбраны при импорте. Всё остальное останется без изменений.",
-    "importConfigApplied": "Конфигурация импортирована"
+    "importConfigApplied": "Конфигурация импортирована",
+    "skillSourceModeLabel": "Источник навыков",
+    "skillSourceLabel": "Ссылка skills.sh",
+    "skillSourceRequired": "Введите ссылку skills.sh",
+    "skillSourceInvalid": "Введите ссылку skills.sh, например owner/repo@skill или https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Используйте owner/repo@skill или URL skills.sh."
   },
   "credits": {
     "history": {

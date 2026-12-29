@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Isama ang {{name}} sa import",
     "importConfigOverwriteTitle": "Palitan ang mga umiiral na depinisyon?",
     "importConfigOverwriteMessage": "Ang mga definition na nasa profile na ito ay papalitan ng mga pinipili ng import. Mananatiling gaya ng dati ang lahat ng iba pa.",
-    "importConfigApplied": "Na-import ang config"
+    "importConfigApplied": "Na-import ang config",
+    "skillSourceModeLabel": "Pinagmulan ng kasanayan",
+    "skillSourceLabel": "Sanggunian sa skills.sh",
+    "skillSourceRequired": "Maglagay ng sanggunian sa skills.sh",
+    "skillSourceInvalid": "Maglagay ng sanggunian sa skills.sh tulad ng owner/repo@skill o https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Gumamit ng owner/repo@skill o URL ng skills.sh."
   },
   "credits": {
     "history": {

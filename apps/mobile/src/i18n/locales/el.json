@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Συμπερίληψη {{name}} στην εισαγωγή",
     "importConfigOverwriteTitle": "Αντικατάσταση υπαρχόντων ορισμών;",
     "importConfigOverwriteMessage": "Οι ορισμοί που υπάρχουν ήδη σε αυτό το προφίλ αντικαθίστανται από αυτούς που επιλέγει η εισαγωγή. Όλα τα υπόλοιπα παραμένουν ως έχουν.",
-    "importConfigApplied": "Η διαμόρφωση εισήχθη"
+    "importConfigApplied": "Η διαμόρφωση εισήχθη",
+    "skillSourceModeLabel": "Πηγή δεξιότητας",
+    "skillSourceLabel": "αναφορά skills.sh",
+    "skillSourceRequired": "Εισαγάγετε μια αναφορά skills.sh",
+    "skillSourceInvalid": "Εισαγάγετε μια αναφορά skills.sh όπως owner/repo@skill ή https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Χρησιμοποιήστε owner/repo@skill ή μια διεύθυνση URL του skills.sh."
   },
   "credits": {
     "history": {

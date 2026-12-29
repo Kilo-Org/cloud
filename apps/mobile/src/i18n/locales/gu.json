@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "આયાતમાં {{name}} સામેલ કરો",
     "importConfigOverwriteTitle": "હાલની વ્યાખ્યાઓ ઓવરરાઇટ કરવી?",
     "importConfigOverwriteMessage": "આ પ્રોફાઇલ પર પહેલેથી રહેલી વ્યાખ્યાઓને આયાતમાં પસંદ કરેલી વ્યાખ્યાઓ દ્વારા બદલવામાં આવશે. બાકીનું બધું જેમ છે તેમ રહેશે.",
-    "importConfigApplied": "Config આયાત થઈ"
+    "importConfigApplied": "Config આયાત થઈ",
+    "skillSourceModeLabel": "કૌશલ્ય સ્રોત",
+    "skillSourceLabel": "skills.sh સંદર્ભ",
+    "skillSourceRequired": "skills.sh સંદર્ભ દાખલ કરો",
+    "skillSourceInvalid": "owner/repo@skill અથવા https://skills.sh/owner/repo/skill જેવો skills.sh સંદર્ભ દાખલ કરો",
+    "skillSourceHint": "owner/repo@skill અથવા skills.sh URL નો ઉપયોગ કરો."
   },
   "credits": {
     "history": {

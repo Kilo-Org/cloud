@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "आयातमा {{name}} समावेश गर्नुहोस्",
     "importConfigOverwriteTitle": "अवस्थित परिभाषाहरू ओभरराइट गर्ने?",
     "importConfigOverwriteMessage": "यो प्रोफाइलमा पहिले नै रहेका परिभाषाहरू आयातले छान्ने परिभाषाहरूले प्रतिस्थापित गर्नेछ। बाँकी सबै जस्ताको तस्तै रहनेछ।",
-    "importConfigApplied": "Config आयात भयो"
+    "importConfigApplied": "Config आयात भयो",
+    "skillSourceModeLabel": "सीप स्रोत",
+    "skillSourceLabel": "skills.sh सन्दर्भ",
+    "skillSourceRequired": "skills.sh सन्दर्भ प्रविष्ट गर्नुहोस्",
+    "skillSourceInvalid": "owner/repo@skill वा https://skills.sh/owner/repo/skill जस्तै skills.sh सन्दर्भ प्रविष्ट गर्नुहोस्",
+    "skillSourceHint": "owner/repo@skill वा skills.sh URL प्रयोग गर्नुहोस्।"
   },
   "credits": {
     "history": {

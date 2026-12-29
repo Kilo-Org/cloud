@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Ampidiro ao amin'ny fanafarana ny {{name}}",
     "importConfigOverwriteTitle": "Hisolo ny famaritana efa misy?",
     "importConfigOverwriteMessage": "Nosoloin'ny safidina ao amin'ny fanafarana ny famaritana efa ao amin'ity mombamomba ity. Mijanona tsy miova ny zavatra hafa rehetra.",
-    "importConfigApplied": "Voadika ny config"
+    "importConfigApplied": "Voadika ny config",
+    "skillSourceModeLabel": "Loharanon'ny fahaiza-manao",
+    "skillSourceLabel": "Fanondroana skills.sh",
+    "skillSourceRequired": "Ampidiro fanondroana skills.sh",
+    "skillSourceInvalid": "Ampidiro fanondroana skills.sh toy ny owner/repo@skill na https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Ampiasao owner/repo@skill na URL skills.sh."
   },
   "credits": {
     "history": {

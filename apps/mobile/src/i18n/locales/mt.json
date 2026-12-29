@@ -4965,7 +4965,12 @@
     "importConfigIncludeSection": "Inkludi {{name}} fl-importazzjoni",
     "importConfigOverwriteTitle": "Tissostitwixxi d-definizzjonijiet eżistenti?",
     "importConfigOverwriteMessage": "Id-definizzjonijiet li diġà jinsabu fuq dan il-profil jiġu sostitwiti b'dawk li tagħżel l-importazzjoni. Kollox ieħor jibqa' kif inhu.",
-    "importConfigApplied": "Il-config ġie importat"
+    "importConfigApplied": "Il-config ġie importat",
+    "skillSourceModeLabel": "Sors tal-ħiliet",
+    "skillSourceLabel": "Referenza skills.sh",
+    "skillSourceRequired": "Daħħal referenza skills.sh",
+    "skillSourceInvalid": "Daħħal referenza skills.sh bħal owner/repo@skill jew https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Uża owner/repo@skill jew URL ta' skills.sh."
   },
   "credits": {
     "history": {

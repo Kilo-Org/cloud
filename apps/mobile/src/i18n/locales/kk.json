@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Импортқа {{name}} қосу",
     "importConfigOverwriteTitle": "Бар анықтамаларды қайта жазу керек пе?",
     "importConfigOverwriteMessage": "Бұл профильдегі анықтамалар импорт таңдаған анықтамалармен ауыстырылады. Қалғанының барлығы сол күйінде қалады.",
-    "importConfigApplied": "Конфигурация импортталды"
+    "importConfigApplied": "Конфигурация импортталды",
+    "skillSourceModeLabel": "Дағды көзі",
+    "skillSourceLabel": "skills.sh сілтемесі",
+    "skillSourceRequired": "skills.sh сілтемесін енгізіңіз",
+    "skillSourceInvalid": "owner/repo@skill немесе https://skills.sh/owner/repo/skill сияқты skills.sh сілтемесін енгізіңіз",
+    "skillSourceHint": "owner/repo@skill немесе skills.sh URL мекенжайын пайдаланыңыз."
   },
   "credits": {
     "history": {

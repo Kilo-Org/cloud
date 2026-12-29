@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}}-г импортод оруулах",
     "importConfigOverwriteTitle": "Одоо байгаа тодорхойлолтыг дарж бичих үү?",
     "importConfigOverwriteMessage": "Энэ профайл дээр аль хэдийн байгаа тодорхойлолтуудыг импортод сонгосон тодорхойлолтууд орлоно. Бусад бүхэн хэвээрээ үлдэнэ.",
-    "importConfigApplied": "Config импортлогдлоо"
+    "importConfigApplied": "Config импортлогдлоо",
+    "skillSourceModeLabel": "Ур чадварын эх сурвалж",
+    "skillSourceLabel": "skills.sh лавлагаа",
+    "skillSourceRequired": "skills.sh лавлагаа оруулна уу",
+    "skillSourceInvalid": "owner/repo@skill эсвэл https://skills.sh/owner/repo/skill гэх мэт skills.sh лавлагаа оруулна уу",
+    "skillSourceHint": "owner/repo@skill эсвэл skills.sh URL ашиглана уу."
   },
   "credits": {
     "history": {

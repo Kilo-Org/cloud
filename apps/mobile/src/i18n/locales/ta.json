@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "இறக்குமதியில் {{name}}-ஐச் சேர்",
     "importConfigOverwriteTitle": "இருக்கும் வரையறைகளை மேலெழுதவா?",
     "importConfigOverwriteMessage": "இந்தச் சுயவிவரத்தில் ஏற்கனவே உள்ள வரையறைகள், இறக்குமதி தேர்ந்தெடுக்கும் வரையறைகளால் மாற்றப்படும். மற்ற அனைத்தும் அப்படியே இருக்கும்.",
-    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது"
+    "importConfigApplied": "Config இறக்குமதி செய்யப்பட்டது",
+    "skillSourceModeLabel": "திறன் மூலம்",
+    "skillSourceLabel": "skills.sh குறிப்பு",
+    "skillSourceRequired": "skills.sh குறிப்பை உள்ளிடவும்",
+    "skillSourceInvalid": "owner/repo@skill அல்லது https://skills.sh/owner/repo/skill போன்ற skills.sh குறிப்பை உள்ளிடவும்",
+    "skillSourceHint": "owner/repo@skill அல்லது skills.sh URL ஐப் பயன்படுத்தவும்."
   },
   "credits": {
     "history": {

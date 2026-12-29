@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Ta med {{name}} i importen",
     "importConfigOverwriteTitle": "Skriv över befintliga definitioner?",
     "importConfigOverwriteMessage": "Definitioner som redan finns på den här profilen ersätts av dem som importen väljer. Allt annat förblir som det är.",
-    "importConfigApplied": "Konfig importerad"
+    "importConfigApplied": "Konfig importerad",
+    "skillSourceModeLabel": "Färdighetskälla",
+    "skillSourceLabel": "skills.sh-referens",
+    "skillSourceRequired": "Ange en skills.sh-referens",
+    "skillSourceInvalid": "Ange en skills.sh-referens som owner/repo@skill eller https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Använd owner/repo@skill eller en skills.sh-URL."
   },
   "credits": {
     "history": {

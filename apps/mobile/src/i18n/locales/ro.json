@@ -4795,7 +4795,12 @@
     "importConfigIncludeSection": "Include {{name}} în import",
     "importConfigOverwriteTitle": "Suprascrii definițiile existente?",
     "importConfigOverwriteMessage": "Definițiile existente deja pe acest profil sunt înlocuite cu cele selectate la import. Restul rămâne neschimbat.",
-    "importConfigApplied": "Configurație importată"
+    "importConfigApplied": "Configurație importată",
+    "skillSourceModeLabel": "Sursa de abilități",
+    "skillSourceLabel": "Referința skills.sh",
+    "skillSourceRequired": "Introduceți o referință skills.sh",
+    "skillSourceInvalid": "Introduceți o referință skills.sh, cum ar fi owner/repo@skill sau https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Folosiți owner/repo@skill sau un URL skills.sh."
   },
   "credits": {
     "history": {

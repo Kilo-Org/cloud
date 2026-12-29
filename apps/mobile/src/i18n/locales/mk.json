@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Вклучи {{name}} во увозот",
     "importConfigOverwriteTitle": "Да се пребришат постоечките дефиниции?",
     "importConfigOverwriteMessage": "Дефинициите што веќе постојат на овој профил се заменуваат со тие што ги избира увозот. Сè друго останува како што е.",
-    "importConfigApplied": "Конфигурацијата е увезена"
+    "importConfigApplied": "Конфигурацијата е увезена",
+    "skillSourceModeLabel": "Извор на вештина",
+    "skillSourceLabel": "Референца на skills.sh",
+    "skillSourceRequired": "Внесете референца на skills.sh",
+    "skillSourceInvalid": "Внесете референца на skills.sh, како што е owner/repo@skill или https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Користете owner/repo@skill или URL на skills.sh."
   },
   "credits": {
     "history": {

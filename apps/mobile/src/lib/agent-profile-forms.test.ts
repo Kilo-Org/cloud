@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one pure module suite covers every profile form validation mirror */
 import { describe, expect, it } from 'vitest';
 import {
   MAX_ENVIRONMENT_KEY_LENGTH as SHARED_MAX_ENVIRONMENT_KEY_LENGTH,
@@ -31,6 +32,7 @@ import {
   MAX_SETUP_COMMANDS,
   moveCommand,
   parseSkillFrontmatter,
+  parseSkillsShSource,
   PROFILE_DESCRIPTION_MAX_LENGTH,
   PROFILE_NAME_MAX_LENGTH,
   removeCommand,
@@ -40,6 +42,7 @@ import {
   validateProfileDescription,
   validateProfileName,
   validateSkillInput,
+  validateSkillsShSource,
   VARIABLE_KEY_MAX_LENGTH,
 } from '@/lib/agent-profile-forms';
 import {
@@ -229,6 +232,84 @@ describe('skillNameFromMarkdown', () => {
     expect(
       validateSkillInput({ name: name ?? '', content: skillMarkdown('Quality Review') })
     ).toMatchObject({ error: null });
+  });
+});
+
+describe('parseSkillsShSource', () => {
+  it('accepts owner/repo@skill, owner/repo/skill, and canonical URLs', () => {
+    expect(parseSkillsShSource('anthropics/skills@frontend-design')).toEqual({
+      owner: 'anthropics',
+      repo: 'skills',
+      skill: 'frontend-design',
+      ownerRepo: 'anthropics/skills',
+      sourceUrl: 'https://skills.sh/anthropics/skills/frontend-design',
+    });
+    expect(parseSkillsShSource('anthropics/skills/frontend-design')).toMatchObject({
+      ownerRepo: 'anthropics/skills',
+      skill: 'frontend-design',
+    });
+    expect(
+      parseSkillsShSource('https://skills.sh/anthropics/skills/frontend-design')
+    ).toMatchObject({
+      ownerRepo: 'anthropics/skills',
+      sourceUrl: 'https://skills.sh/anthropics/skills/frontend-design',
+    });
+    expect(
+      parseSkillsShSource('https://www.skills.sh/anthropics/skills/frontend-design')
+    ).toMatchObject({ sourceUrl: 'https://skills.sh/anthropics/skills/frontend-design' });
+  });
+
+  it('trims and lowercases owner and repo', () => {
+    expect(parseSkillsShSource('  Anthropics/Skills@frontend-design  ')).toMatchObject({
+      owner: 'anthropics',
+      repo: 'skills',
+      skill: 'frontend-design',
+    });
+  });
+
+  it.each([
+    ['', 'empty'],
+    ['   ', 'empty'],
+    [`anthropics/skills@${'a'.repeat(502)}`, 'over-long'],
+    ['-owner/repo@skill', 'leading dash'],
+    [String.raw`owner/repo@skill\x`, 'backslash'],
+    ['owner/repo@skill?x=1', 'query'],
+    ['owner/repo@skill#x', 'fragment'],
+    ['owner/repo@skill%20', 'encoded space'],
+    ['owner/../repo@skill', 'dot segment'],
+    ['https://skills.sh:8443/owner/repo/skill', 'port'],
+    [`https://user${String.fromCodePoint(64)}skills.sh/owner/repo/skill`, 'userinfo'],
+    ['http://skills.sh/owner/repo/skill', 'non-https'],
+    ['https://other.example/owner/repo/skill', 'other host'],
+    ['https://skills.sh/owner/repo/skill?x=1', 'url query'],
+    ['https://skills.sh/owner/repo/skill#x', 'url fragment'],
+    ['https://skills.sh/owner/repo', 'short url'],
+    ['https://skills.sh/owner/repo/skill/extra', 'long url'],
+    ['owner-/repo@skill', 'bad owner'],
+    ['owner/-repo@skill', 'leading-dash repo'],
+    ['owner/bad!repo@skill', 'bad repo'],
+    ['owner/repo@Frontend', 'bad skill case'],
+    ['owner/repo@-skill', 'bad skill start'],
+    [`owner/repo@${'a'.repeat(SKILL_NAME_MAX_LENGTH + 1)}`, 'long skill'],
+    ['owner/repo@skill@extra', 'two at signs'],
+    ['owner/repo/skill/extra', 'four segments'],
+  ])('rejects %j (%s)', input => {
+    expect(parseSkillsShSource(input)).toBeNull();
+  });
+});
+
+describe('validateSkillsShSource', () => {
+  it('reports empty and invalid references separately', () => {
+    expect(validateSkillsShSource('')).toEqual({ error: 'empty' });
+    expect(validateSkillsShSource('   ')).toEqual({ error: 'empty' });
+    expect(validateSkillsShSource('not a reference')).toEqual({ error: 'invalid' });
+  });
+
+  it('returns the trimmed source for a valid reference', () => {
+    expect(validateSkillsShSource('  anthropics/skills@frontend-design  ')).toEqual({
+      error: null,
+      source: 'anthropics/skills@frontend-design',
+    });
   });
 });
 

@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "Hafa {{name}} með í innflutningnum",
     "importConfigOverwriteTitle": "Skrifa yfir fyrirliggjandi skilgreiningar?",
     "importConfigOverwriteMessage": "Skilgreiningum sem þegar eru í þessu sniði er skipt út fyrir þær sem innflutningurinn velur. Allt annað helst óbreytt.",
-    "importConfigApplied": "Stillingar fluttar inn"
+    "importConfigApplied": "Stillingar fluttar inn",
+    "skillSourceModeLabel": "Heimild færni",
+    "skillSourceLabel": "skills.sh tilvísun",
+    "skillSourceRequired": "Sláðu inn skills.sh tilvísun",
+    "skillSourceInvalid": "Sláðu inn skills.sh tilvísun, t.d. owner/repo@skill eða https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Notaðu owner/repo@skill eða vefslóð skills.sh."
   },
   "credits": {
     "history": {

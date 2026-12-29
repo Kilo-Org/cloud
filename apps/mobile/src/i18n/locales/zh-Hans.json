@@ -4631,7 +4631,12 @@
     "importConfigIncludeSection": "在导入中包括 {{name}}",
     "importConfigOverwriteTitle": "覆盖现有定义？",
     "importConfigOverwriteMessage": "此配置文件中已有的定义将被导入所选的定​​义替换。其他内容保持不变。",
-    "importConfigApplied": "配置已导入"
+    "importConfigApplied": "配置已导入",
+    "skillSourceModeLabel": "技能来源",
+    "skillSourceLabel": "skills.sh 引用",
+    "skillSourceRequired": "请输入 skills.sh 引用",
+    "skillSourceInvalid": "请输入 skills.sh 引用，例如 owner/repo@skill 或 https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "使用 owner/repo@skill 或 skills.sh URL。"
   },
   "credits": {
     "history": {

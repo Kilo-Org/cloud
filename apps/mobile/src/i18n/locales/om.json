@@ -4710,7 +4710,12 @@
     "importConfigIncludeSection": "{{name}} alagaa keessatti dabalii",
     "importConfigOverwriteTitle": "Ibsa jiru jijjiiruu?",
     "importConfigOverwriteMessage": "Hiikkaaleen duraan profaayilii kana irra jiran kanneen importiin filatuun bakka bu'u. Wanti kaan hundi akkuma jirutti hafa.",
-    "importConfigApplied": "Qindaa'inni alagameera"
+    "importConfigApplied": "Qindaa'inni alagameera",
+    "skillSourceModeLabel": "Madda dandeettii",
+    "skillSourceLabel": "Wabii skills.sh",
+    "skillSourceRequired": "Wabii skills.sh galchi",
+    "skillSourceInvalid": "Wabii skills.sh akka owner/repo@skill ykn https://skills.sh/owner/repo/skill galchi",
+    "skillSourceHint": "owner/repo@skill ykn URL skills.sh fayyadami."
   },
   "credits": {
     "history": {

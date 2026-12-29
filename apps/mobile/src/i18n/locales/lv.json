@@ -4795,7 +4795,12 @@
     "importConfigIncludeSection": "Iekļaut {{name}} importā",
     "importConfigOverwriteTitle": "Pārrakstīt esošās definīcijas?",
     "importConfigOverwriteMessage": "Definīcijas, kas jau ir šajā profilā, tiks aizstātas ar tām, kuras atlasīs imports. Viss pārējais paliek nemainīgs.",
-    "importConfigApplied": "Konfigurācija importēta"
+    "importConfigApplied": "Konfigurācija importēta",
+    "skillSourceModeLabel": "Prasmju avots",
+    "skillSourceLabel": "skills.sh atsauce",
+    "skillSourceRequired": "Ievadiet skills.sh atsauci",
+    "skillSourceInvalid": "Ievadiet skills.sh atsauci, piemēram, owner/repo@skill vai https://skills.sh/owner/repo/skill",
+    "skillSourceHint": "Izmantojiet owner/repo@skill vai skills.sh URL."
   },
   "credits": {
     "history": {

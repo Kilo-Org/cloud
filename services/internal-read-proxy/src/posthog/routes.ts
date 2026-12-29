@@ -13,14 +13,14 @@ import {
 import type { z } from 'zod';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { utf8ByteLength } from '../upstream';
+import { createMemoizedRedactor, redactSensitive, utf8ByteLength } from '../upstream';
 import { connectPosthog, withPosthogSession } from './client';
 import {
   PosthogUpstreamDependentsSchema,
-  PosthogUpstreamFlagListSchema,
-  PosthogUpstreamFlagSchema,
   PosthogUpstreamFlagStatusSchema,
   PosthogUpstreamScheduledChangesSchema,
+  createPosthogUpstreamFlagListSchema,
+  createPosthogUpstreamFlagSchema,
   matchesProjectedFlagSearch,
 } from './project';
 
@@ -87,7 +87,7 @@ export function posthogRoutes(
               segments: ['feature_flags'],
               query: { limit, offset, active: body.active },
             },
-            PosthogUpstreamFlagListSchema,
+            createPosthogUpstreamFlagListSchema(createMemoizedRedactor(redactSensitive)),
             ({ count, results }, durationMs) => {
               const end = offset + results.length;
               return {
@@ -107,6 +107,10 @@ export function posthogRoutes(
         }
         const search = body.search;
         return withPosthogSession(env, deps, waitUntil, async session => {
+          // One bounded memo spans every scanned page in this session.
+          const flagListSchema = createPosthogUpstreamFlagListSchema(
+            createMemoizedRedactor(redactSensitive)
+          );
           const seen = new Set<number>();
           let count = 0;
           const windowEnd = offset + limit;
@@ -127,7 +131,7 @@ export function posthogRoutes(
                   active: body.active,
                 },
               },
-              PosthogUpstreamFlagListSchema
+              flagListSchema
             );
             if (!page.ok) return { error: page.error };
             pages += 1;
@@ -167,7 +171,7 @@ export function posthogRoutes(
           deps,
           waitUntil,
           { segments: ['feature_flags', String(flagId)] },
-          PosthogUpstreamFlagSchema,
+          createPosthogUpstreamFlagSchema(createMemoizedRedactor(redactSensitive)),
           (flag, durationMs) => ({ result: { status: 'ok', durationMs, flag } })
         )
       ),

@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Tsallake idan gudanarwar baya tana kan aiwatarwa",
       "skipIfRunningDescriptionWebhook": "Ana karɓar buƙatun kiran yanar gizo kuma ana tsallake su yayin da gudanarwa take kan aiwatarwa.",
-      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare."
+      "skipIfRunningDescriptionScheduled": "Ana tsallake gudanarwar da aka jadawalta har sai gudanarwar yanzu ta ƙare.",
+      "sandboxHelp": "Atomatik yana amfani da ma'ajiyar Cloud Agent ɗinka da saitunan asali na ƙungiyarka. Zaɓin sandbox na iya shafar cajin Compute.",
+      "sandboxLoading": "Ana loda zaɓuɓɓukan sandbox...",
+      "sandboxLoadFailed": "Ba a iya loda zaɓuɓɓukan sandbox ba. Sake gwadawa don canza sandbox, ko zaɓi Atomatik.",
+      "sandboxUnavailableSaved": "Ba a ƙara bayar da sandbox ɗin da aka adana ba. Ana kiyaye shi sai dai idan ka zaɓi wani sandbox ko Atomatik.",
+      "sandboxUnavailableSelected": "Sandbox ɗin da aka zaɓa ba ya samuwa. Zaɓi wani sandbox ko Atomatik.",
+      "sandboxRetry": "Sake gwada zaɓuɓɓukan sandbox",
+      "sandboxDedicatedLegacy": "Standard Na Musamman (na dā)",
+      "sandboxUnavailableSuffix": "(ba ya samuwa)"
     }
   },
   "sessionShare": {

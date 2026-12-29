@@ -5615,7 +5615,15 @@
       },
       "skipIfRunning": "Aqbeż jekk eżekuzzjoni preċedenti għadha għaddejja",
       "skipIfRunningDescriptionWebhook": "Talbiet tal-webhook jiġu kkonfermati u jinqabżu waqt li tkun għaddejja eżekuzzjoni.",
-      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali."
+      "skipIfRunningDescriptionScheduled": "Eżekuzzjonijiet skedati jinqabżu sakemm tintemm l-eżekuzzjoni attwali.",
+      "sandboxHelp": "Awtomatiku juża r-repożitorju tal-Cloud Agent tiegħek u l-valuri predefiniti tal-organizzazzjoni. L-għażla tas-sandbox tista' taffettwa l-ħlasijiet tal-Compute.",
+      "sandboxLoading": "Qed jitgħabbew l-għażliet tas-sandbox...",
+      "sandboxLoadFailed": "L-għażliet tas-sandbox ma setgħux jitgħabbew. Erġa' pprova biex tibdel is-sandbox, jew agħżel Awtomatiku.",
+      "sandboxUnavailableSaved": "Is-sandbox issalvat ma għadux offrut. Jinżamm sakemm ma tagħżilx sandbox ieħor jew Awtomatiku.",
+      "sandboxUnavailableSelected": "Is-sandbox magħżul mhux disponibbli. Agħżel sandbox ieħor jew Awtomatiku.",
+      "sandboxRetry": "Erġa' pprova l-għażliet tas-sandbox",
+      "sandboxDedicatedLegacy": "Standard Ddedikat (legacy)",
+      "sandboxUnavailableSuffix": "(mhux disponibbli)"
     }
   },
   "sessionShare": {

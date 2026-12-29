@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Ruka ikiwa utekelezaji wa awali bado unaendelea",
       "skipIfRunningDescriptionWebhook": "Maombi ya ndoano ya wavuti hupokelewa na kurukwa wakati utekelezaji unaendelea.",
-      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe."
+      "skipIfRunningDescriptionScheduled": "Utekelezaji ulioratibiwa hurukwa hadi utekelezaji wa sasa uishe.",
+      "sandboxHelp": "Kiotomatiki hutumia chaguo-msingi za hazina na shirika za Cloud Agent yako. Uteuzi wa sandbox unaweza kuathiri gharama za Compute.",
+      "sandboxLoading": "Inapakia chaguo za sandbox...",
+      "sandboxLoadFailed": "Chaguo za sandbox hazikuweza kupakiwa. Jaribu tena ili kubadilisha sandbox, au chagua Kiotomatiki.",
+      "sandboxUnavailableSaved": "Sandbox iliyohifadhiwa haitolewi tena. Inaendelea kuhifadhiwa isipokuwa uchague sandbox nyingine au Kiotomatiki.",
+      "sandboxUnavailableSelected": "Sandbox iliyochaguliwa haipatikani. Chagua sandbox nyingine au Kiotomatiki.",
+      "sandboxRetry": "Jaribu tena chaguo za sandbox",
+      "sandboxDedicatedLegacy": "Kiwango Maalum (cha zamani)",
+      "sandboxUnavailableSuffix": "(haipatikani)"
     }
   },
   "sessionShare": {

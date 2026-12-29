@@ -5615,7 +5615,15 @@
       },
       "skipIfRunning": "Scipeáil má tá rith roimhe seo fós ar siúl",
       "skipIfRunningDescriptionWebhook": "Admhaítear iarratais chrúca gréasáin agus scipeáiltear iad fad is atá rith ar siúl.",
-      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha."
+      "skipIfRunningDescriptionScheduled": "Scipeáiltear ritheanna sceidealaithe go dtí go gcríochnóidh an rith reatha.",
+      "sandboxHelp": "Úsáideann Uathoibríoch stór Cloud Agent agus réamhshocruithe d'eagraíochta. D'fhéadfadh roghnú bosca gainimh dul i bhfeidhm ar tháillí ríomhaireachta.",
+      "sandboxLoading": "Ag lódáil roghanna bosca gainimh...",
+      "sandboxLoadFailed": "Níorbh fhéidir roghanna bosca gainimh a lódáil. Bain triail eile as chun an bosca gainimh a athrú, nó roghnaigh Uathoibríoch.",
+      "sandboxUnavailableSaved": "Níl an bosca gainimh sábháilte á thairiscint a thuilleadh. Coinneofar é mura roghnaíonn tú bosca gainimh eile nó Uathoibríoch.",
+      "sandboxUnavailableSelected": "Níl an bosca gainimh roghnaithe ar fáil. Roghnaigh bosca gainimh eile nó Uathoibríoch.",
+      "sandboxRetry": "Bain triail eile as roghanna bosca gainimh",
+      "sandboxDedicatedLegacy": "Caighdeánach Tiomnaithe (oidhreachta)",
+      "sandboxUnavailableSuffix": "(níl ar fáil)"
     }
   },
   "sessionShare": {

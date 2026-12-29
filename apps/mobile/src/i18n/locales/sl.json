@@ -5519,7 +5519,15 @@
       },
       "skipIfRunning": "Preskoči, če prejšnje izvajanje še poteka",
       "skipIfRunningDescriptionWebhook": "Med potekom izvajanja se zahteve spletnega kavlja potrdijo in preskočijo.",
-      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano."
+      "skipIfRunningDescriptionScheduled": "Načrtovana izvajanja se preskočijo, dokler trenutno izvajanje ni končano.",
+      "sandboxHelp": "Samodejno uporabi privzete nastavitve repozitorija Cloud Agent in organizacije. Izbira peskovnika lahko vpliva na stroške računskih virov.",
+      "sandboxLoading": "Nalaganje možnosti peskovnika...",
+      "sandboxLoadFailed": "Možnosti peskovnika ni bilo mogoče naložiti. Za spremembo peskovnika poskusite znova ali izberite Samodejno.",
+      "sandboxUnavailableSaved": "Shranjeni peskovnik ni več na voljo. Ohranjen bo, razen če izberete drug peskovnik ali Samodejno.",
+      "sandboxUnavailableSelected": "Izbrani peskovnik ni na voljo. Izberite drug peskovnik ali Samodejno.",
+      "sandboxRetry": "Ponovno naloži možnosti peskovnika",
+      "sandboxDedicatedLegacy": "Namenski Standard (zastarelo)",
+      "sandboxUnavailableSuffix": "(ni na voljo)"
     }
   },
   "sessionShare": {

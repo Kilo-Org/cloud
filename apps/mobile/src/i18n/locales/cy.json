@@ -5711,7 +5711,15 @@
       },
       "skipIfRunning": "Hepgor os yw rhediad blaenorol yn dal i fynd rhagddo",
       "skipIfRunningDescriptionWebhook": "Caiff ceisiadau bachyn gwe eu cydnabod a'u hepgor tra bod rhediad yn mynd rhagddo.",
-      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen."
+      "skipIfRunningDescriptionScheduled": "Caiff rhediadau ar atodlen eu hepgor hyd nes bod y rhediad cyfredol wedi gorffen.",
+      "sandboxHelp": "Mae Awtomatig yn defnyddio eich ystorfa Cloud Agent a rhagosodiadau'r sefydliad. Gall dewis blwch tywod effeithio ar daliadau cyfrifiadura.",
+      "sandboxLoading": "Wrthi'n llwytho opsiynau blwch tywod...",
+      "sandboxLoadFailed": "Nid oedd modd llwytho opsiynau blwch tywod. Rhowch gynnig eto i newid y blwch tywod, neu dewiswch Awtomatig.",
+      "sandboxUnavailableSaved": "Nid yw'r blwch tywod a gadwyd yn cael ei gynnig mwyach. Cedwir ef oni bai eich bod yn dewis blwch tywod arall neu Awtomatig.",
+      "sandboxUnavailableSelected": "Nid yw'r blwch tywod a ddewiswyd ar gael. Dewiswch flwch tywod arall neu Awtomatig.",
+      "sandboxRetry": "Rhowch gynnig eto ar opsiynau blwch tywod",
+      "sandboxDedicatedLegacy": "Safonol Dynodedig (etifeddiaeth)",
+      "sandboxUnavailableSuffix": "(dim ar gael)"
     }
   },
   "sessionShare": {

@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Bỏ qua nếu lần chạy trước đó vẫn đang diễn ra",
       "skipIfRunningDescriptionWebhook": "Các yêu cầu webhook được xác nhận và bỏ qua trong khi một lần chạy đang diễn ra.",
-      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc."
+      "skipIfRunningDescriptionScheduled": "Các lần chạy theo lịch sẽ bị bỏ qua cho đến khi lần chạy hiện tại kết thúc.",
+      "sandboxHelp": "Tự động sử dụng kho lưu trữ Cloud Agent và giá trị mặc định của tổ chức. Việc chọn sandbox có thể ảnh hưởng đến phí Compute.",
+      "sandboxLoading": "Đang tải các tùy chọn sandbox...",
+      "sandboxLoadFailed": "Không thể tải các tùy chọn sandbox. Hãy thử lại để thay đổi sandbox hoặc chọn Tự động.",
+      "sandboxUnavailableSaved": "Sandbox đã lưu không còn được cung cấp. Sandbox này được giữ nguyên trừ khi bạn chọn sandbox khác hoặc Tự động.",
+      "sandboxUnavailableSelected": "Sandbox đã chọn không khả dụng. Hãy chọn sandbox khác hoặc Tự động.",
+      "sandboxRetry": "Thử lại các tùy chọn sandbox",
+      "sandboxDedicatedLegacy": "Tiêu chuẩn chuyên dụng (cũ)",
+      "sandboxUnavailableSuffix": "(không khả dụng)"
     }
   },
   "sessionShare": {

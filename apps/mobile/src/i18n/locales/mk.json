@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Прескокни ако претходното извршување е сè уште во тек",
       "skipIfRunningDescriptionWebhook": "Барањата на вебхук се потврдуваат и прескокнуваат додека извршувањето е во тек.",
-      "skipIfRunningDescriptionScheduled": "Закажаните извршувања се прескокнуваат додека не заврши тековното извршување."
+      "skipIfRunningDescriptionScheduled": "Закажаните извршувања се прескокнуваат додека не заврши тековното извршување.",
+      "sandboxHelp": "Автоматски ги користи стандардните поставки на репозиториумот на Cloud Agent и организацијата. Изборот на sandbox може да влијае врз трошоците за Compute.",
+      "sandboxLoading": "Се вчитуваат опциите за sandbox...",
+      "sandboxLoadFailed": "Опциите за sandbox не можеа да се вчитаат. Обидете се повторно за да го промените sandbox-от или изберете Автоматски.",
+      "sandboxUnavailableSaved": "Зачуваниот sandbox веќе не се нуди. Тој се задржува освен ако не изберете друг sandbox или Автоматски.",
+      "sandboxUnavailableSelected": "Избраниот sandbox не е достапен. Изберете друг sandbox или Автоматски.",
+      "sandboxRetry": "Обидете се повторно да ги вчитате опциите за sandbox",
+      "sandboxDedicatedLegacy": "Посветен стандард (наследен)",
+      "sandboxUnavailableSuffix": "(недостапен)"
     }
   },
   "sessionShare": {

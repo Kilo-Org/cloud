@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Laktawan kung may naunang pagtakbo pang isinasagawa",
       "skipIfRunningDescriptionWebhook": "Kinikilala at nilalaktawan ang mga kahilingan ng webhook habang isinasagawa ang isang pagtakbo.",
-      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo."
+      "skipIfRunningDescriptionScheduled": "Nilalaktawan ang mga naka-iskedyul na pagtakbo hanggang matapos ang kasalukuyang pagtakbo.",
+      "sandboxHelp": "Gumagamit ang Automatic ng mga default ng repository at organisasyon ng iyong Cloud Agent. Maaaring makaapekto ang pagpili ng sandbox sa mga singil sa Compute.",
+      "sandboxLoading": "Naglo-load ng mga opsyon sa sandbox...",
+      "sandboxLoadFailed": "Hindi ma-load ang mga opsyon sa sandbox. Subukan ulit para baguhin ang sandbox, o piliin ang Automatic.",
+      "sandboxUnavailableSaved": "Hindi na inaalok ang na-save na sandbox. Mananatili ito maliban kung pipili ka ng ibang sandbox o Automatic.",
+      "sandboxUnavailableSelected": "Hindi available ang napiling sandbox. Pumili ng ibang sandbox o Automatic.",
+      "sandboxRetry": "Subukan ulit ang mga opsyon sa sandbox",
+      "sandboxDedicatedLegacy": "Dedikadong Standard (legacy)",
+      "sandboxUnavailableSuffix": "(hindi available)"
     }
   },
   "sessionShare": {

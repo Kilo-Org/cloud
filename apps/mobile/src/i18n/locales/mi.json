@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Tīpoka mena kei te haere tonu tētahi rerenga o mua",
       "skipIfRunningDescriptionWebhook": "Ka whakaaetia, ka tīpokahia ngā tono hononga tukutuku i te wā e haere tonu ana tētahi rerenga.",
-      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei."
+      "skipIfRunningDescriptionScheduled": "Ka tīpokahia ngā rerenga kua hōtaka kia mutu rā anō te rerenga o nāianei.",
+      "sandboxHelp": "Ka whakamahia e Aunoa tō pātaka Cloud Agent me ngā taunoa o te whakahaere. Ka pāngia pea ngā utu tātaitanga e te kōwhiringa sandbox.",
+      "sandboxLoading": "E uta ana i ngā kōwhiringa sandbox...",
+      "sandboxLoadFailed": "Kāore i taea te uta i ngā kōwhiringa sandbox. Whakamātauria anō kia huri i te sandbox, kōwhiria rānei a Aunoa.",
+      "sandboxUnavailableSaved": "Kua kore e tukuna te sandbox kua tiakina. Ka pupuritia mena kāore koe e kōwhiri i tētahi atu sandbox, i a Aunoa rānei.",
+      "sandboxUnavailableSelected": "Kāore te sandbox kua kōwhiria i te wātea. Kōwhiria tētahi atu sandbox, a Aunoa rānei.",
+      "sandboxRetry": "Whakamātauria anō ngā kōwhiringa sandbox",
+      "sandboxDedicatedLegacy": "Paerewa Motuhake (tawhito)",
+      "sandboxUnavailableSuffix": "(kāore i te wātea)"
     }
   },
   "sessionShare": {

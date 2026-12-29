@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Sote si yon egzekisyon anvan an toujou ap fèt",
       "skipIfRunningDescriptionWebhook": "Yo konfime demann wèbhuk yo epi yo sote yo pandan yon egzekisyon ap fèt.",
-      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini."
+      "skipIfRunningDescriptionScheduled": "Egzekisyon pwograme yo sote jiskaske egzekisyon aktyèl la fini.",
+      "sandboxHelp": "Otomatik la sèvi ak depo Cloud Agent ou ak paramèt default òganizasyon ou. Chwa sandbox ka afekte frè Compute yo.",
+      "sandboxLoading": "Ap chaje opsyon sandbox yo...",
+      "sandboxLoadFailed": "Nou pa t kapab chaje opsyon sandbox yo. Eseye ankò pou chanje sandbox la, oswa chwazi Otomatik.",
+      "sandboxUnavailableSaved": "Sandbox ki sere a pa ofri ankò. Li kenbe sof si ou chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxUnavailableSelected": "Sandbox ou chwazi a pa disponib. Chwazi yon lòt sandbox oswa Otomatik.",
+      "sandboxRetry": "Eseye ankò opsyon sandbox yo",
+      "sandboxDedicatedLegacy": "Estanda dedye (ansyen)",
+      "sandboxUnavailableSuffix": "(pa disponib)"
     }
   },
   "sessionShare": {

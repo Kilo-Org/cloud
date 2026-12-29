@@ -5423,7 +5423,15 @@
       },
       "skipIfRunning": "דלג אם הרצה קודמת עדיין מתבצעת",
       "skipIfRunningDescriptionWebhook": "בקשות וובהוק מאושרות ומדולגות בזמן שהרצה מתבצעת.",
-      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת."
+      "skipIfRunningDescriptionScheduled": "הרצות מתוזמנות מדולגות עד שההרצה הנוכחית מסתיימת.",
+      "sandboxHelp": "האפשרות אוטומטי משתמשת בברירות המחדל של המאגר והארגון של Cloud Agent. בחירת ארגז חול עשויה להשפיע על חיובי המחשוב.",
+      "sandboxLoading": "טוען אפשרויות ארגז חול...",
+      "sandboxLoadFailed": "לא ניתן היה לטעון את אפשרויות ארגז החול. נסו שוב כדי לשנות את ארגז החול, או בחרו באוטומטי.",
+      "sandboxUnavailableSaved": "ארגז החול השמור אינו מוצע עוד. הוא נשמר אלא אם כן תבחרו בארגז חול אחר או באוטומטי.",
+      "sandboxUnavailableSelected": "ארגז החול שנבחר אינו זמין. בחרו בארגז חול אחר או באוטומטי.",
+      "sandboxRetry": "נסו שוב לטעון אפשרויות ארגז חול",
+      "sandboxDedicatedLegacy": "סטנדרטי ייעודי (מדור קודם)",
+      "sandboxUnavailableSuffix": "(לא זמין)"
     }
   },
   "sessionShare": {

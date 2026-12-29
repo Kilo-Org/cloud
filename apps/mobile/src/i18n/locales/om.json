@@ -5327,7 +5327,15 @@
       },
       "skipIfRunning": "Yoo hojii duraanii ammallee adeemsa irra jira ta'e darbi",
       "skipIfRunningDescriptionWebhook": "Gaaffiiwwan weebhuukii yeroo hojii adeemsa irra jiru fudhatamaniitii darbamu.",
-      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu."
+      "skipIfRunningDescriptionScheduled": "Hojiiwwan sagantaa hanga hojii ammaa xumuramuutti darbamu.",
+      "sandboxHelp": "Ofumaan kuusaa Cloud Agent kee fi dhaabbata kee dursee qindaa'an fayyadama. Filannoon saandiboksii kaffaltiiwwan Compute irratti dhiibbaa qabaachuu danda'a.",
+      "sandboxLoading": "Filannoo saandiboksii fe'aa jira...",
+      "sandboxLoadFailed": "Filannoon saandiboksii fe'amuu hin dandeenye. Saandiboksii jijjiiruuf irra deebi'ii yaali, yookaan Ofumaan filadhu.",
+      "sandboxUnavailableSaved": "Saandiboksiin kuufame ammaa hin dhiyaatu. Yoo saandiboksii biraa yookaan Ofumaan filachuu baatte, ni kuufama.",
+      "sandboxUnavailableSelected": "Saandiboksiin filatame hin argamu. Saandiboksii biraa yookaan Ofumaan filadhu.",
+      "sandboxRetry": "Filannoo saandiboksii irra deebi'ii yaali",
+      "sandboxDedicatedLegacy": "Istaandardii addaa (durii)",
+      "sandboxUnavailableSuffix": "(hin argamu)"
     }
   },
   "sessionShare": {

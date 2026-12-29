@@ -5519,7 +5519,15 @@
       },
       "skipIfRunning": "Preskočiť, ak predchádzajúce spustenie stále prebieha",
       "skipIfRunningDescriptionWebhook": "Požiadavky webhooku sa potvrdia a preskočia, kým prebieha spustenie.",
-      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí."
+      "skipIfRunningDescriptionScheduled": "Plánované spustenia sa preskakujú, kým sa aktuálne spustenie neskončí.",
+      "sandboxHelp": "Automatický režim používa predvolené hodnoty repozitára Cloud Agent a organizácie. Výber sandboxu môže ovplyvniť poplatky za Compute.",
+      "sandboxLoading": "Načítavajú sa možnosti sandboxu...",
+      "sandboxLoadFailed": "Možnosti sandboxu sa nepodarilo načítať. Skúste to znova, ak chcete zmeniť sandbox, alebo vyberte Automaticky.",
+      "sandboxUnavailableSaved": "Uložený sandbox sa už neponúka. Zachová sa, kým nevyberiete iný sandbox alebo Automaticky.",
+      "sandboxUnavailableSelected": "Vybraný sandbox nie je dostupný. Vyberte iný sandbox alebo Automaticky.",
+      "sandboxRetry": "Znovu načítať možnosti sandboxu",
+      "sandboxDedicatedLegacy": "Vyhradený štandard (staršia verzia)",
+      "sandboxUnavailableSuffix": "(nedostupný)"
     }
   },
   "sessionShare": {

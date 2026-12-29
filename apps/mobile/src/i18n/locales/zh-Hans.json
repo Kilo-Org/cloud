@@ -5237,7 +5237,15 @@
       },
       "skipIfRunning": "如果上一次运行仍在进行，则跳过",
       "skipIfRunningDescriptionWebhook": "运行进行期间，Webhook 请求会被确认并跳过。",
-      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。"
+      "skipIfRunningDescriptionScheduled": "在当前运行完成之前，计划运行会被跳过。",
+      "sandboxHelp": "自动模式会使用你的 Cloud Agent 仓库和组织默认设置。选择沙盒可能会影响计算资源费用。",
+      "sandboxLoading": "正在加载沙盒选项...",
+      "sandboxLoadFailed": "无法加载沙盒选项。请重试以更改沙盒，或选择自动模式。",
+      "sandboxUnavailableSaved": "已保存的沙盒不再提供。除非你选择其他沙盒或自动模式，否则会保留它。",
+      "sandboxUnavailableSelected": "所选沙盒不可用。请选择其他沙盒或自动模式。",
+      "sandboxRetry": "重试沙盒选项",
+      "sandboxDedicatedLegacy": "专用标准（旧版）",
+      "sandboxUnavailableSuffix": "（不可用）"
     }
   },
   "sessionShare": {

@@ -5423,7 +5423,15 @@
       },
       "skipIfRunning": "Omite dacă o rulare anterioară este încă în desfășurare",
       "skipIfRunningDescriptionWebhook": "Cererile webhook sunt confirmate și omise cât timp o rulare este în desfășurare.",
-      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie."
+      "skipIfRunningDescriptionScheduled": "Rulările programate sunt omise până când rularea curentă se încheie.",
+      "sandboxHelp": "Opțiunea Automat folosește valorile implicite ale depozitului și organizației Cloud Agent. Selectarea sandbox-ului poate afecta costurile Compute.",
+      "sandboxLoading": "Se încarcă opțiunile de sandbox...",
+      "sandboxLoadFailed": "Opțiunile de sandbox nu au putut fi încărcate. Reîncearcă pentru a schimba sandbox-ul sau alege Automat.",
+      "sandboxUnavailableSaved": "Sandbox-ul salvat nu mai este oferit. Este păstrat dacă nu alegi un alt sandbox sau Automat.",
+      "sandboxUnavailableSelected": "Sandbox-ul selectat nu este disponibil. Alege alt sandbox sau Automat.",
+      "sandboxRetry": "Reîncearcă opțiunile de sandbox",
+      "sandboxDedicatedLegacy": "Standard dedicat (legacy)",
+      "sandboxUnavailableSuffix": "(indisponibil)"
     }
   },
   "sessionShare": {

@@ -5241,7 +5241,15 @@
       },
       "skipIfRunning": "Lewati jika eksekusi sebelumnya masih berlangsung",
       "skipIfRunningDescriptionWebhook": "Permintaan webhook dikonfirmasi dan dilewati saat eksekusi sedang berlangsung.",
-      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai."
+      "skipIfRunningDescriptionScheduled": "Eksekusi terjadwal dilewati hingga eksekusi saat ini selesai.",
+      "sandboxHelp": "Otomatis menggunakan default repositori dan organisasi Cloud Agent Anda. Pemilihan sandbox dapat memengaruhi biaya compute.",
+      "sandboxLoading": "Memuat opsi sandbox...",
+      "sandboxLoadFailed": "Opsi sandbox tidak dapat dimuat. Coba lagi untuk mengubah sandbox, atau pilih Otomatis.",
+      "sandboxUnavailableSaved": "Sandbox yang disimpan tidak lagi ditawarkan. Sandbox ini dipertahankan kecuali Anda memilih sandbox lain atau Otomatis.",
+      "sandboxUnavailableSelected": "Sandbox yang dipilih tidak tersedia. Pilih sandbox lain atau Otomatis.",
+      "sandboxRetry": "Coba lagi opsi sandbox",
+      "sandboxDedicatedLegacy": "Dedicated Standard (lama)",
+      "sandboxUnavailableSuffix": "(tidak tersedia)"
     }
   },
   "sessionShare": {

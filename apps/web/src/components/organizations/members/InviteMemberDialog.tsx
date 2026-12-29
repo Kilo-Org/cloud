@@ -104,8 +104,8 @@ export function InviteMemberDialog({
 
   const currentUserRole = useUserOrganizationRole();
   const isKiloAdmin = useIsKiloAdmin();
-  const { data: seatUsage } = useOrganizationSeatUsage(organizationId);
-  const { data: organizationData } = useOrganizationWithMembers(organizationId);
+  const { data: seatUsage } = useOrganizationSeatUsage(organizationId, { enabled: open });
+  const { data: organizationData } = useOrganizationWithMembers(organizationId, { enabled: open });
 
   const availableRoles = useMemo(() => {
     return invitableOrganizationRoles(currentUserRole, { isKiloAdmin });

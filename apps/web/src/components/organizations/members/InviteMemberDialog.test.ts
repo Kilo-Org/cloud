@@ -16,17 +16,26 @@ const mutate = jest.fn();
 let inputChange: ((event: { target: { value: string } }) => void) | undefined;
 /** Seat usage the mocked hook reports; a test overrides it to fill the org. */
 let seatUsage = { usedSeats: 0, totalSeats: 1 };
+/** Options each mocked query hook received on its latest render. */
+let seatUsageOptions: { enabled?: boolean } | undefined;
+let organizationMembersOptions: { enabled?: boolean } | undefined;
 
 jest.mock('@/app/api/organizations/hooks', () => ({
   useInviteMember: () => ({ mutate, isPending: false }),
-  useOrganizationSeatUsage: () => ({ data: seatUsage }),
-  useOrganizationWithMembers: () => ({
-    data: {
-      plan: 'teams',
-      require_seats: true,
-      effectiveSsoPolicy: { required: true, source: 'self', domains: ['example.com'] },
-    },
-  }),
+  useOrganizationSeatUsage: (_organizationId: string, options?: { enabled?: boolean }) => {
+    seatUsageOptions = options;
+    return { data: seatUsage };
+  },
+  useOrganizationWithMembers: (_organizationId: string, options?: { enabled?: boolean }) => {
+    organizationMembersOptions = options;
+    return {
+      data: {
+        plan: 'teams',
+        require_seats: true,
+        effectiveSsoPolicy: { required: true, source: 'self', domains: ['example.com'] },
+      },
+    };
+  },
 }));
 jest.mock('@/components/organizations/OrganizationContext', () => ({
   useIsKiloAdmin: () => false,
@@ -84,9 +93,11 @@ describe('InviteMemberDialog with required SSO', () => {
     Object.assign(globalThis, previous);
     mutate.mockClear();
     inputChange = undefined;
+    seatUsageOptions = undefined;
+    organizationMembersOptions = undefined;
   });
 
-  function mountDialog() {
+  function mountDialog(open = true) {
     const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
     const globals = globalThis as typeof globalThis & Record<string, unknown>;
     const values = {
@@ -107,7 +118,7 @@ describe('InviteMemberDialog with required SSO', () => {
     act(() =>
       root?.render(
         createElement(InviteMemberDialog, {
-          open: true,
+          open,
           onOpenChange: jest.fn(),
           organizationId: 'org-1',
           onMemberInvited: jest.fn(),
@@ -117,8 +128,30 @@ describe('InviteMemberDialog with required SSO', () => {
     return container;
   }
 
+  test('disables both queries while closed and enables them when opened', () => {
+    const container = mountDialog(false);
+    expect(seatUsageOptions).toEqual({ enabled: false });
+    expect(organizationMembersOptions).toEqual({ enabled: false });
+
+    act(() =>
+      root?.render(
+        createElement(InviteMemberDialog, {
+          open: true,
+          onOpenChange: jest.fn(),
+          organizationId: 'org-1',
+          onMemberInvited: jest.fn(),
+        })
+      )
+    );
+    expect(seatUsageOptions).toEqual({ enabled: true });
+    expect(organizationMembersOptions).toEqual({ enabled: true });
+    expect(container.textContent).toContain('Invite Member');
+  });
+
   test('allows an owner to invite an SSO domain member', () => {
     const container = mountDialog();
+    expect(seatUsageOptions).toEqual({ enabled: true });
+    expect(organizationMembersOptions).toEqual({ enabled: true });
     act(() => inputChange?.({ target: { value: 'person@example.com' } }));
     const emailInput = container.querySelector('input');
     const inviteButton = Array.from(container.querySelectorAll('button')).find(button =>

@@ -303,9 +303,13 @@ async function fetchSessionTranscript(
       );
     }
     if (body.reason === 'aborted' || body.reason === 'timeout') {
+      const reason =
+        body.reason === 'timeout' || classifyFetchFailure(signal.reason) === 'timeout'
+          ? 'timeout'
+          : 'aborted';
       throw new SessionTranscriptFetchError(
-        body.reason === 'aborted' ? 'TRANSCRIPT_ABORTED' : 'TRANSCRIPT_TIMEOUT',
-        body.reason,
+        reason === 'timeout' ? 'TRANSCRIPT_TIMEOUT' : 'TRANSCRIPT_ABORTED',
+        reason,
         'session transcript request timed out',
         response.status
       );

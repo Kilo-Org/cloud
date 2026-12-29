@@ -2292,10 +2292,58 @@ describe('v2 session transcript export', () => {
     });
     const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
 
-    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toThrow(
-      'session transcript request timed out'
-    );
+    await expect(transcriptAdapter(env).readPage?.(readInput)).rejects.toMatchObject({
+      code: 'TRANSCRIPT_ABORTED',
+      reason: 'aborted',
+    });
     expect(timeout).toHaveBeenCalled();
+  });
+
+  it('classifies a transcript body timeout as TRANSCRIPT_TIMEOUT in logs and spans', async () => {
+    const controller = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+    const body = new ReadableStream<Uint8Array>({
+      pull(readController) {
+        controller.abort(new DOMException('timed out', 'TimeoutError'));
+        readController.enqueue(new TextEncoder().encode('CANARY_ABORTED_TRANSCRIPT_PII'));
+      },
+    });
+    const { env } = transcriptEnvironment(async () => new Response(body, { status: 200 }));
+    const warnings: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+    const spanAttributes = new Map<string, string>();
+    vi.spyOn(tracing, 'enterSpan').mockImplementation(((
+      name: string,
+      callback: (span: unknown) => unknown
+    ) =>
+      callback({
+        isTraced: true,
+        setAttribute: (key: string, value: unknown) => {
+          spanAttributes.set(`${name}:${key}`, String(value));
+        },
+      })) as unknown as typeof tracing.enterSpan);
+
+    const { result } = await streamAdapter(transcriptAdapter(env), (source, cause) => {
+      logExportEvent('warn', 'export_source_failed', {
+        exportId: 'export-transcript-body-timeout',
+        source,
+        ...safeError(cause),
+      });
+    });
+
+    expect(result.failedSources).toEqual(['cli_sessions_v2']);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({
+      event: 'export_source_failed',
+      errorCode: 'TRANSCRIPT_TIMEOUT',
+      reason: 'timeout',
+    });
+    expect(spanAttributes.get('export_source_page:errorCode')).toBe('TRANSCRIPT_TIMEOUT');
+    expect(spanAttributes.get('export_source_page:reason')).toBe('timeout');
+    expect([...warnings, ...spanAttributes.values()].join('\n')).not.toContain(
+      'CANARY_ABORTED_TRANSCRIPT_PII'
+    );
   });
 
   it('fails the cli_sessions_v2 source when the session-ingest binding is absent', async () => {

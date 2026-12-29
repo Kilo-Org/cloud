@@ -384,6 +384,7 @@ describe('replica database cleanup', () => {
 
 describe('generation failure handling', () => {
   it('marks terminal deadlines failed without releasing them for retry', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const markFailed = vi.fn();
     const releaseForRetry = vi.fn();
 
@@ -412,9 +413,18 @@ describe('generation failure handling', () => {
       redactedMessage: 'The export was too large to complete within the processing limit.',
     });
     expect(releaseForRetry).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledOnce();
+    expect(parsedLog(consoleError)).toMatchObject({
+      event: 'export_generation_failed',
+      terminal: true,
+      failureCode: 'export_deadline_exceeded',
+      errorName: 'TerminalExportError',
+    });
+    expect(parsedLog(consoleError)).not.toHaveProperty('message');
   });
 
   it('keeps transient failures on the retry path', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const markFailed = vi.fn();
     const releaseForRetry = vi.fn();
 
@@ -437,6 +447,13 @@ describe('generation failure handling', () => {
       2,
       'lease-token'
     );
+    expect(consoleError).toHaveBeenCalledOnce();
+    expect(parsedLog(consoleError)).toMatchObject({
+      event: 'export_generation_failed',
+      terminal: false,
+      errorName: 'Error',
+    });
+    expect(parsedLog(consoleError)).not.toHaveProperty('failureCode');
   });
 });
 

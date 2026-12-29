@@ -96,6 +96,18 @@ let mockMessageRenderCount = 0;
 let mockThreadMessageCounts: number[] = [];
 let mockThreadGroupCounts: number[] = [];
 let mockForceEmptyPresentation = false;
+let mockPresentationCache = new WeakMap<StoredMessage, CloudMessagePresentation>();
+const mockEmptyPresentation = { sources: [] } as unknown as CloudMessagePresentation;
+
+function mockGetPresentation(message: StoredMessage): CloudMessagePresentation {
+  if (mockForceEmptyPresentation) return mockEmptyPresentation;
+  let presentation = mockPresentationCache.get(message);
+  if (!presentation) {
+    presentation = { sources: [message] } as unknown as CloudMessagePresentation;
+    mockPresentationCache.set(message, presentation);
+  }
+  return presentation;
+}
 
 jest.mock('@/components/cloud-agent-next/assistant-ui/cloud-presentation-context', () => {
   const ReactModule = jest.requireActual('react') as typeof ReactNamespace;
@@ -131,10 +143,8 @@ jest.mock('@/components/cloud-agent-next/assistant-ui/CloudThread', () => {
           ReactModule.createElement(
             CloudMessagePresentationContext.Provider,
             {
-              key: `${message.info.id}-${index}`,
-              value: {
-                sources: mockForceEmptyPresentation ? [] : [message],
-              } as unknown as CloudMessagePresentation,
+              key: message.info.id ?? `missing-${index}`,
+              value: mockGetPresentation(message),
             },
             MessageComponent ? ReactModule.createElement(MessageComponent) : null
           )
@@ -206,6 +216,7 @@ describe('SessionTraceV2Messages', () => {
     mockThreadMessageCounts = [];
     mockThreadGroupCounts = [];
     mockForceEmptyPresentation = false;
+    mockPresentationCache = new WeakMap<StoredMessage, CloudMessagePresentation>();
     const [{ createRoot }, messagesModule] = await Promise.all([
       import('react-dom/client'),
       import('./SessionTraceV2Messages'),
@@ -516,5 +527,77 @@ describe('SessionTraceV2Messages', () => {
     );
     expect(parseFloat(topSpacer.style.height)).toBe(expectedLayout.topOffset);
     expect(parseFloat(bottomSpacer.style.height)).toBe(expectedLayout.bottomOffset);
+  });
+
+  it('keeps row padding stable and only removes it for the final transcript message', async () => {
+    const messages = makeMessages(1000);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const initialRows = Array.from(
+      dom.container.querySelectorAll('[data-testid="v2-trace-row"]')
+    ) as HTMLElement[];
+    expect(initialRows.length).toBeGreaterThan(0);
+    for (const row of initialRows) {
+      expect(row.className).toContain('pb-2');
+    }
+
+    const viewport = dom.container.querySelector(
+      '[data-testid="v2-trace-messages-viewport"]'
+    ) as HTMLElement;
+    await act(async () => {
+      viewport.scrollTop = messages.length * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    const finalRow = findRowByMessage(dom.container, 'message-999');
+    expect(finalRow.className).not.toContain('pb-2');
+    const otherRows = Array.from(
+      dom.container.querySelectorAll('[data-testid="v2-trace-row"]')
+    ).filter(row => row !== finalRow);
+    expect(otherRows.length).toBeGreaterThan(0);
+    for (const row of otherRows) {
+      expect(row.className).toContain('pb-2');
+    }
+  });
+
+  it('does not re-render retained rows when the scroll window shifts', async () => {
+    const messages = makeMessages(1000);
+
+    await act(async () => {
+      root.render(createElement(SessionTraceV2Messages, { messages, getModelLabel }));
+    });
+
+    const offsets = buildV1TraceRowOffsets(messages.length, () => undefined);
+    const initialLayout = computeV1TraceMessageWindowFromOffsets(
+      offsets,
+      0,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    const viewport = dom.container.querySelector(
+      '[data-testid="v2-trace-messages-viewport"]'
+    ) as HTMLElement;
+    mockMessageRenderCount = 0;
+
+    await act(async () => {
+      viewport.scrollTop = 2 * V1_TRACE_ROW_STRIDE;
+      viewport.dispatchEvent(new dom.window.Event('scroll'));
+    });
+
+    const nextLayout = computeV1TraceMessageWindowFromOffsets(
+      offsets,
+      viewport.scrollTop,
+      V1_TRACE_VIEWPORT_HEIGHT
+    );
+    const retained = Math.max(
+      0,
+      Math.min(initialLayout.end, nextLayout.end) - Math.max(initialLayout.start, nextLayout.start)
+    );
+    const newlyMounted = nextLayout.end - nextLayout.start - retained;
+    expect(retained).toBeGreaterThan(0);
+    expect(newlyMounted).toBeGreaterThan(0);
+    expect(mockMessageRenderCount).toBe(newlyMounted);
   });
 });

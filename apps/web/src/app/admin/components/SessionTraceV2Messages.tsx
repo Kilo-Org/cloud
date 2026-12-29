@@ -29,11 +29,13 @@ export type GetMessageModelLabel = (message: StoredMessage) => string | null;
 
 type RegisterRow = (key: string, node: HTMLDivElement | null) => void;
 type GetRowKey = (message: StoredMessage) => string | undefined;
+type GetIsLastMessage = (message: StoredMessage) => boolean;
 
 type V2TraceRowContextValue = {
   getModelLabel: GetMessageModelLabel;
   registerRow: RegisterRow;
   getRowKey: GetRowKey;
+  getIsLastMessage: GetIsLastMessage;
 };
 
 const V2TraceRowContext = createContext<V2TraceRowContextValue | null>(null);
@@ -58,8 +60,9 @@ function measureMountedRowHeight(node: HTMLDivElement): number | undefined {
 const V2TraceMessage = memo(function V2TraceMessage() {
   const presentation = useCloudMessagePresentation();
   const message = presentation.sources[0];
-  const { getModelLabel, registerRow, getRowKey } = useV2TraceRowContext();
+  const { getModelLabel, registerRow, getRowKey, getIsLastMessage } = useV2TraceRowContext();
   const rowKey = message ? getRowKey(message) : undefined;
+  const isLastMessage = message ? getIsLastMessage(message) : false;
   const setRowRef = useCallback(
     (node: HTMLDivElement | null) => {
       if (rowKey) registerRow(rowKey, node);
@@ -69,7 +72,11 @@ const V2TraceMessage = memo(function V2TraceMessage() {
   const model = message?.info?.role === 'user' ? getModelLabel(message) : null;
 
   return (
-    <div ref={setRowRef} data-testid="v2-trace-row" className="space-y-1 pb-2 last:pb-0">
+    <div
+      ref={setRowRef}
+      data-testid="v2-trace-row"
+      className={isLastMessage ? 'space-y-1' : 'space-y-1 pb-2'}
+    >
       <MessageErrorBoundary>
         {model && (
           <div className="text-muted-foreground flex items-center gap-2 px-3 text-xs">
@@ -239,19 +246,27 @@ export const SessionTraceV2Messages = memo(function SessionTraceV2Messages({
     [windowMessages]
   );
 
+  // Build keys for the whole transcript so the key map and the row context
+  // stay stable across scroll-window shifts and retained rows can bail out.
   const rowKeyByMessage = useMemo(() => {
     const map = new Map<StoredMessage, string>();
-    for (let offset = 0; offset < windowMessages.length; offset += 1) {
-      const message = windowMessages[offset];
+    for (let index = 0; index < messages.length; index += 1) {
+      const message = messages[index];
       if (!message) continue;
-      map.set(message, getMessageKey(message, start + offset));
+      map.set(message, getMessageKey(message, index));
     }
     return map;
-  }, [windowMessages, start]);
+  }, [messages]);
 
   const getRowKey = useCallback<GetRowKey>(
     message => rowKeyByMessage.get(message),
     [rowKeyByMessage]
+  );
+
+  const lastMessage = messages[messages.length - 1];
+  const getIsLastMessage = useCallback<GetIsLastMessage>(
+    message => message === lastMessage,
+    [lastMessage]
   );
 
   const rowContextValue = useMemo<V2TraceRowContextValue>(
@@ -259,8 +274,9 @@ export const SessionTraceV2Messages = memo(function SessionTraceV2Messages({
       getModelLabel,
       registerRow,
       getRowKey,
+      getIsLastMessage,
     }),
-    [getModelLabel, registerRow, getRowKey]
+    [getModelLabel, registerRow, getRowKey, getIsLastMessage]
   );
 
   const thread = useMemo(

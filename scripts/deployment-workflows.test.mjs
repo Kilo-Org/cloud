@@ -1007,6 +1007,120 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
   });
 });
 
+test('firewall verifier retries bounded setup once before requesting credentials', () => {
+  const { steps, permissions } = workflow('check-vercel-firewall-rules').jobs.verify;
+  assert.deepEqual(permissions, { contents: 'read', 'id-token': 'write' });
+  const checkout = steps.filter(step => step.uses?.includes('/checkout@'));
+  const setup = steps.filter(step => step.uses?.includes('/setup-node@'));
+  for (const step of checkout) {
+    assert.equal(step.uses, blacksmithCheckout);
+    assert.deepEqual(step.with, { ref: 'main', 'fetch-depth': 1, 'persist-credentials': false });
+    assert.equal(step.env.BLACKSMITH_VM_ID, '');
+  }
+  for (const pair of [checkout, setup]) {
+    assert.equal(pair.length, 2);
+    assert.equal(pair[0].uses, pair[1].uses);
+    assert.deepEqual(pair[0].with, pair[1].with);
+    for (const step of pair) assert.equal(step['timeout-minutes'], 1);
+  }
+  const manifest = steps.find(step => step.env?.SOURCE_SHA);
+  const exchange = steps.find(step => step.uses === './.github/actions/vercel-oidc-token');
+  const verify = steps.find(step => step.env?.MANIFEST_PATH);
+  const report = steps.find(step => step.name === 'Report failed verifier checkout');
+  const normal = [checkout[0], setup[0], manifest, exchange, verify];
+  for (const [failures, expected, shouldFail] of [
+    [[], normal, false],
+    [[checkout[0], setup[0]], [...checkout, ...setup, manifest, exchange, verify], false],
+    [checkout, [...checkout, report], true],
+    [setup, [checkout[0], ...setup], true],
+    [[manifest], normal.slice(0, 3), true],
+    [[exchange], normal.slice(0, 4), true],
+    [[verify], normal, true],
+  ]) {
+    const outcomes = {};
+    let failed = false;
+    const calls = [];
+    for (const step of steps) {
+      if (failed && !step.if?.includes('failure()')) continue;
+      if (step.if && !runInNewContext(step.if, { steps: outcomes, failure: () => failed }))
+        continue;
+      calls.push(step);
+      const failure = failures.includes(step);
+      if (step.id) outcomes[step.id] = { outcome: failure ? 'failure' : 'success' };
+      if (failure && !step['continue-on-error']) failed = true;
+    }
+    assert.deepEqual(calls, expected);
+    assert.equal(failed, shouldFail);
+  }
+  const result = spawnSync('bash', ['-e', '-c', report.run], { encoding: 'utf8' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /::error::.*trusted main firewall verifier after two attempts/);
+});
+
+test('firewall manifest fetch retries network errors but reads candidate data only once', () => {
+  const step = workflow('check-vercel-firewall-rules').jobs.verify.steps.find(
+    s => s.env?.SOURCE_SHA
+  );
+  assert.equal(step.env.SOURCE_SHA, '${{ inputs.source_sha }}');
+  assert.equal(step['timeout-minutes'], 1);
+  const sha = 'a'.repeat(40);
+  const dir = mkdtempSync(join(tmpdir(), 'firewall-fetch-'));
+  const fetch = `--kill-after=5s 20s git fetch --depth=1 origin ${sha}`;
+  const show = `show ${sha}:packages/web-shared/src/lib/vercel-firewall-rules.json`;
+  try {
+    for (const [mode, status, expected] of [
+      ['ok', 0, [fetch, show]],
+      ['timeout', 0, [fetch, fetch, show]],
+      ['unavailable', 1, [fetch, fetch]],
+      ['missing', 1, [fetch, show]],
+      ['invalid', 1, []],
+    ]) {
+      const result = spawnSync(
+        'bash',
+        [
+          '-eo',
+          'pipefail',
+          '-c',
+          `
+        timeout() {
+          echo "$*"
+          if [[ "$MODE" == timeout && "$attempt" == 1 ]]; then return 124; fi
+          [[ "$MODE" != unavailable ]]
+        }
+        git() {
+          echo "$*" >&3
+          [[ "$MODE" != missing ]] || return 1
+          echo '{"rules":[]}'
+        }
+        exec 3>&1
+        ${step.run}
+      `,
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            PATH: process.env.PATH,
+            SOURCE_SHA: mode === 'invalid' ? 'main' : sha,
+            MODE: mode,
+            RUNNER_TEMP: dir,
+          },
+        }
+      );
+      assert.equal(result.status, status, mode + result.stderr);
+      assert.deepEqual(result.stdout.trim().split('\n').filter(Boolean), expected, mode);
+      if (mode === 'unavailable') assert.match(result.stderr, /::error::.*after two attempts/);
+      if (!status)
+        assert.equal(
+          readFileSync(join(dir, 'vercel-firewall-rules.json'), 'utf8'),
+          '{"rules":[]}\n'
+        );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('change-detection gates keep blobs lazy with shallow CI checkouts', () => {
   // The deployment gates diff a candidate against a base the run does not own,
   // so they need every commit and keep the mirror off to stay within budget: a

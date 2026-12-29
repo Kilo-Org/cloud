@@ -14,6 +14,7 @@ const database = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
   grantRows: [] as Array<Record<string, unknown>>,
   forgeGrantSelects: 0,
+  tokenSelects: 0,
   updates: [] as Array<Record<string, unknown>>,
   updateConditions: [] as unknown[],
   grantUpdates: [] as Array<Record<string, unknown>>,
@@ -91,7 +92,11 @@ vi.mock('@kilocode/db/client', () => ({
             ) {
               return [];
             }
+            if (table === user_github_app_tokens) {
+              database.tokenSelects += 1;
+            }
             if (table === kilocode_users) {
+              if (database.accountBlocked) return [];
               const row: Record<string, unknown> = {
                 blockedReason: null,
                 deletionRequestedAt: null,
@@ -250,6 +255,7 @@ vi.mock('@kilocode/db/client', () => ({
 import {
   clearGitHubKmsDekCache,
   GITHUB_LEASE_COMMIT_WAIT_BUDGET_MS,
+  GitHubAppCredentialLifecycle,
 } from './github-app-credential-lifecycle.js';
 import {
   GitHubUserAuthorizationService,
@@ -399,6 +405,7 @@ function makeService(
 describe('GitHubUserAuthorizationService envelope selection', () => {
   beforeEach(() => {
     database.rows = [makeRow()];
+    database.tokenSelects = 0;
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -696,6 +703,153 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
       keyId: 'active',
     });
     expect(database.lockExecutions).toBe(1);
+  });
+
+  it('reloads the committed refreshed row and reuses its token without decrypting the access token', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.rows = [row];
+    database.updatedRow = refreshedRow;
+    database.tokenSelects = 0;
+    const decryptSpy = vi.spyOn(
+      GitHubAppCredentialLifecycle.prototype as unknown as {
+        decryptCredential: (authorization: unknown, kind: string) => Promise<string>;
+      },
+      'decryptCredential'
+    );
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toMatchObject({ selected: true, token: 'refreshed-access' });
+    // outer read + two locked refresh reads + pre-commit read + post-refresh reload.
+    expect(database.tokenSelects).toBe(5);
+    expect(decryptSpy.mock.calls.filter(([, kind]) => kind === 'access')).toHaveLength(0);
+    const repoProbe = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/repos/acme/repo')
+    );
+    expect(repoProbe).toBeDefined();
+    expect(new Headers(repoProbe?.[1]?.headers).get('authorization')).toBe(
+      ['Bearer', 'refreshed-access'].join(' ')
+    );
+  });
+
+  it('does not reuse a refreshed token when the reloaded row has a newer credential version', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    const newerRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'newer-access',
+        refresh: 'newer-refresh',
+      }),
+      credential_version: 3,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    // outer read, two locked refresh reads, pre-commit read, then a newer row on reload.
+    database.selectSequence = [row, row, row, row, newerRow];
+    database.updatedRow = refreshedRow;
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        })
+      )
+      .mockResolvedValueOnce(
+        Response.json({ full_name: 'acme/repo', permissions: { push: true } })
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toMatchObject({ selected: true, token: 'newer-access' });
+    const repoProbe = fetchMock.mock.calls.find(([url]) =>
+      String(url).endsWith('/repos/acme/repo')
+    );
+    expect(new Headers(repoProbe?.[1]?.headers).get('authorization')).toBe(
+      ['Bearer', 'newer-access'].join(' ')
+    );
+  });
+
+  it('does not return a refreshed token when the account becomes suspended during refresh', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.rows = [row];
+    database.updatedRow = refreshedRow;
+    const fetchMock = vi.fn().mockImplementationOnce(async () => {
+      database.accountBlocked = true;
+      // The outer query already recorded its availability condition; only this
+      // post-refresh check should see the newly suspended account.
+      database.accountConditions = [];
+      return Response.json({
+        access_token: 'refreshed-access',
+        expires_in: 3600,
+        refresh_token: 'refreshed-refresh',
+        refresh_token_expires_in: 7200,
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+
+    expect(result).toEqual({ selected: false, reason: 'no_user_authorization' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const names = database.accountConditions.flatMap(condition => conditionColumnNames(condition));
+    expect(names).toContain('blocked_at');
+    expect(names).toContain('blocked_reason');
   });
 
   it('classifies wrong-scope envelope material without exposing crypto details', async () => {
@@ -1572,6 +1726,7 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.rows = [makeRow()];
     database.grantRows = [];
     database.forgeGrantSelects = 0;
+    database.tokenSelects = 0;
     database.updates = [];
     database.updateConditions = [];
     database.updatedRow = undefined;
@@ -1620,6 +1775,50 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     // No OAuth refresh happened (the winner already did it) and nothing was revoked.
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
+  });
+
+  it('skips re-decrypting the refreshed access token when the reloaded row matches the committed generation', async () => {
+    const row = makeRow();
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    database.rows = [row];
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.updatedRow = refreshedRow;
+    const decryptSpy = vi.spyOn(
+      GitHubAppCredentialLifecycle.prototype as unknown as {
+        decryptCredential: (authorization: unknown, kind: string) => Promise<string>;
+      },
+      'decryptCredential'
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        })
+      )
+    );
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toMatchObject({
+      connected: true,
+      token: 'refreshed-access',
+      credentialVersion: 2,
+    });
+    // outer read + two locked refresh reads + pre-commit read + post-refresh reload.
+    expect(database.tokenSelects).toBe(5);
+    expect(decryptSpy.mock.calls.filter(([, kind]) => kind === 'access')).toHaveLength(0);
   });
 
   it('does not release a token to a suspended account (STS)', async () => {

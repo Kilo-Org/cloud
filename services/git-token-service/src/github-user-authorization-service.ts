@@ -329,6 +329,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       return { selected: false, reason: 'revoked' };
     }
 
+    let refreshedToken: string | undefined;
     try {
       if (
         authorization.credential_source === 'github_app' &&
@@ -356,10 +357,17 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
           this.invalidateCredentialCaches(authorization.id);
           return { selected: false, reason: 'no_user_authorization' };
         }
+        if (
+          typeof refreshResult === 'object' &&
+          reloaded.id === refreshResult.authorization.id &&
+          reloaded.credential_version === refreshResult.authorization.credential_version
+        ) {
+          refreshedToken = refreshResult.accessToken;
+        }
         authorization = reloaded;
       }
 
-      const token = await this.decryptCredential(authorization, 'access');
+      const token = refreshedToken ?? (await this.decryptCredential(authorization, 'access'));
       // Same base override the PR-review client honors (apps/web), so a dev
       // stub serving api.github.com is probed through the stub instead of
       // rejecting the stub token against real GitHub and revoking the row. An
@@ -826,16 +834,23 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (grantId === undefined && 'liveGrantId' in reloaded && reloaded.liveGrantId !== null) {
         return 'grant_not_bound';
       }
-      return this.toConnectedResult(reloaded);
+      const preDecryptedToken =
+        typeof refreshResult === 'object' &&
+        reloaded.id === refreshResult.authorization.id &&
+        reloaded.credential_version === refreshResult.authorization.credential_version
+          ? refreshResult.accessToken
+          : undefined;
+      return this.toConnectedResult(reloaded, preDecryptedToken);
     }
 
     return this.toConnectedResult(authorization);
   }
 
   private async toConnectedResult(
-    authorization: AuthorizationRow
+    authorization: AuthorizationRow,
+    preDecryptedToken?: string
   ): Promise<GitHubUserAccessTokenResult> {
-    const token = await this.decryptCredential(authorization, 'access');
+    const token = preDecryptedToken ?? (await this.decryptCredential(authorization, 'access'));
     return {
       connected: true,
       token,

@@ -37,7 +37,13 @@ import {
   mintTicket,
 } from './ticket';
 import { phase, requestMetrics } from '../metrics';
-import { parseTraceContext, sanitizeTraceRequest, traceLogFields } from '../trace';
+import {
+  parseTraceContext,
+  rpcTraceMetadata,
+  sanitizeTraceRequest,
+  traceLogFields,
+  type RpcTraceMetadata,
+} from '../trace';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
 type C = Context<{ Bindings: Env }>;
@@ -66,17 +72,21 @@ async function body(c: C, max: number): Promise<unknown> {
 async function authorizeSession(
   env: Env,
   auth: Principal,
-  sessionID: string
+  sessionID: string,
+  metadata: RpcTraceMetadata | undefined
 ): Promise<Response | undefined> {
   const allowed = await phase(
     env,
     'authorizeLive',
     'rpc',
     async () =>
-      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).authorizeLive({
-        principal: auth,
-        sessionID,
-      }),
+      await getSessionSyncDOStub(env, { tenant: auth.tenant, sessionID }).authorizeLive(
+        {
+          principal: auth,
+          sessionID,
+        },
+        metadata
+      ),
     auth.tenant.type
   );
   if (!allowed.ok) return failureResponse(allowed.error);
@@ -87,7 +97,12 @@ async function sessionAuth(c: C) {
   if (auth instanceof Response) return auth;
   const id = sessionIDSchema.safeParse(c.req.param('id'));
   if (!id.success) return error('invalid_request', 'Invalid session ID');
-  const denied = await authorizeSession(c.env, auth.principal, id.data);
+  const denied = await authorizeSession(
+    c.env,
+    auth.principal,
+    id.data,
+    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
+  );
   return denied ?? { ...auth, sessionID: id.data };
 }
 
@@ -127,7 +142,8 @@ live.get('/sessions/:id/live', async c => {
       authorizeSession(
         c.env,
         { userID: ticket.userID, tenant: ticket.tenant },
-        ticket.sessionID as string
+        ticket.sessionID as string,
+        rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
       ),
     ctx: honoExecutionCtx(c),
   });
@@ -157,10 +173,13 @@ live.post('/sessions/:id/commands', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command({
-    ticket,
-    command,
-  });
+  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).command(
+    {
+      ticket,
+      command,
+    },
+    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
+  );
 });
 
 live.get('/sessions/:id/commands/:commandID', async c => {
@@ -175,10 +194,13 @@ live.get('/sessions/:id/commands/:commandID', async c => {
     auth.sessionID,
     honoExecutionCtx(c)
   );
-  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus({
-    ticket,
-    commandID: commandID.data,
-  });
+  return getRelayStub(c.env, auth.principal.tenant, auth.sessionID).commandStatus(
+    {
+      ticket,
+      commandID: commandID.data,
+    },
+    rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
+  );
 });
 
 live.post('/presence/ticket', async c => {
@@ -291,10 +313,13 @@ live.post('/presence/instances/:instanceID/commands', async c => {
       'presenceCommand',
       'rpc',
       () =>
-        getPresenceStub(c.env, auth.principal.userID).command({
-          ticket,
-          command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
-        }),
+        getPresenceStub(c.env, auth.principal.userID).command(
+          {
+            ticket,
+            command: { ...parsed.data, channel: 'commands', instanceID: instanceID.data },
+          },
+          rpcTraceMetadata(parseTraceContext(c.req.raw.headers))
+        ),
       auth.principal.tenant.type
     );
   } catch (err) {
@@ -342,13 +367,17 @@ live.get('/sessions', async c => {
       return error('invalid_request', 'Invalid session cursor');
     }
   }
+  const metadata = rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
   const [listed, presence] = await Promise.allSettled([
-    getTenantStub(c.env, { type: 'user', id: auth.userID }).listCreatedSessions({
-      tenant: auth.tenant,
-      limit: limit.data,
-      before,
-    }),
-    getPresenceStub(c.env, auth.userID).list(auth.tenant),
+    getTenantStub(c.env, { type: 'user', id: auth.userID }).listCreatedSessions(
+      {
+        tenant: auth.tenant,
+        limit: limit.data,
+        before,
+      },
+      metadata
+    ),
+    getPresenceStub(c.env, auth.userID).list(auth.tenant, metadata),
   ]);
   if (listed.status === 'rejected') throw listed.reason;
   const result = listed.value;

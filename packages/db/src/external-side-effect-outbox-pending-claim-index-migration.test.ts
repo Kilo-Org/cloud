@@ -15,7 +15,7 @@ import {
   readSnapshot,
 } from './__tests__/migration-test-helpers';
 
-const MIGRATION_TAG = '0619_external_side_effect_outbox_pending_claim_index';
+const MIGRATION_TAG = '0620_external_side_effect_outbox_pending_claim_index';
 const PENDING_CLAIM_INDEX = 'IDX_external_side_effect_outbox_pending_claim';
 const PENDING_PREDICATE = `"external_side_effect_outbox"."status" = 'pending'`;
 
@@ -54,7 +54,7 @@ describe('external_side_effect_outbox pending claim index', () => {
     if (!entry) throw new Error('missing journal entry');
     const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
     if (!previous) throw new Error('missing previous journal entry');
-    expect(entry.idx).toBe(619);
+    expect(entry.idx).toBe(620);
     expect(entry.when).toBeGreaterThan(previous.when);
 
     const previousSnapshot = readSnapshot(previous.idx);

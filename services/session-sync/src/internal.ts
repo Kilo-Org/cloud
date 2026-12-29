@@ -36,6 +36,7 @@ import { getTenantStub } from './dos/SessionSyncTenantDO';
 import type { Env } from './env';
 import { liveOrganizationAccess } from './postgres';
 import { readRequestJson } from './request-body';
+import { parseTraceContext, rpcTraceMetadata } from './trace';
 
 export { liveOrganizationAccess };
 
@@ -136,6 +137,8 @@ export function createInternalRoutes(
     });
   };
 
+  const rpcMetadata = (c: C) => rpcTraceMetadata(parseTraceContext(c.req.raw.headers));
+
   const admit = async (c: C, route: InternalRouteContract): Promise<Response | null> =>
     internalReceiver.admitSts(c.req.raw, c.env, route, {
       waitUntil: promise => c.executionCtx.waitUntil(promise),
@@ -181,9 +184,12 @@ export function createInternalRoutes(
     if (refusal !== null) return refusal;
     const userID = userParam(c.req.param('userID'));
     if (!userID.ok) return refuse('user_erase', userID.error);
-    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).eraseUser({
-      userID: userID.value,
-    });
+    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).eraseUser(
+      {
+        userID: userID.value,
+      },
+      rpcMetadata(c)
+    );
     return result.ok ? c.json({ accepted: true }, 202) : refuse('user_erase', result.error);
   });
 
@@ -208,7 +214,10 @@ export function createInternalRoutes(
     const result = await getSessionSyncDOStub(c.env, {
       tenant: request.data.principal.tenant,
       sessionID: sessionID.value,
-    }).precreateHostedSession({ sessionID: sessionID.value, request: request.data });
+    }).precreateHostedSession(
+      { sessionID: sessionID.value, request: request.data },
+      rpcMetadata(c)
+    );
     return respond('precreate', result);
   });
 
@@ -236,7 +245,7 @@ export function createInternalRoutes(
     const result = await getSessionSyncDOStub(c.env, {
       tenant: request.data.principal.tenant,
       sessionID: sessionID.value,
-    }).advanceProducerLease({ sessionID: sessionID.value, request: request.data });
+    }).advanceProducerLease({ sessionID: sessionID.value, request: request.data }, rpcMetadata(c));
     return respond('advance_lease', result);
   });
 
@@ -261,7 +270,7 @@ export function createInternalRoutes(
     const result = await getSessionSyncDOStub(c.env, {
       tenant: request.data.principal.tenant,
       sessionID: sessionID.value,
-    }).updateHostedMetadata({ sessionID: sessionID.value, request: request.data });
+    }).updateHostedMetadata({ sessionID: sessionID.value, request: request.data }, rpcMetadata(c));
     return respond('metadata', result);
   });
 
@@ -291,7 +300,7 @@ export function createInternalRoutes(
     const result = await getSessionSyncDOStub(c.env, {
       tenant: request.data.principal.tenant,
       sessionID: sessionID.value,
-    }).deleteHostedSession({ sessionID: sessionID.value, request: request.data });
+    }).deleteHostedSession({ sessionID: sessionID.value, request: request.data }, rpcMetadata(c));
     if (journal && result.ok) {
       console.info(
         JSON.stringify({ event: 'session_sync_hosted_delete_authorized', route: 'delete' })
@@ -319,7 +328,10 @@ export function createInternalRoutes(
     const result = await getTenantStub(c.env, {
       type: 'user',
       id: userID.value,
-    }).getSessionSummaries({ tenant: request.data.tenant, sessionIds: request.data.sessionIds });
+    }).getSessionSummaries(
+      { tenant: request.data.tenant, sessionIds: request.data.sessionIds },
+      rpcMetadata(c)
+    );
     return respond('summaries', result);
   });
 
@@ -339,21 +351,24 @@ export function createInternalRoutes(
     const result = await getTenantStub(c.env, {
       type: 'user',
       id: userID.value,
-    }).listSessionSummaries({
-      tenant: request.data.tenant,
-      ...(request.data.activeOrRecentSince === undefined
-        ? {}
-        : { activeOrRecentSince: request.data.activeOrRecentSince }),
-      ...(request.data.search === undefined ? {} : { search: request.data.search }),
-      ...(request.data.createdOnPlatform === undefined
-        ? {}
-        : { createdOnPlatform: request.data.createdOnPlatform }),
-      ...(request.data.cloudAgentOnly === undefined
-        ? {}
-        : { cloudAgentOnly: request.data.cloudAgentOnly }),
-      ...(request.data.cursor === undefined ? {} : { cursor: request.data.cursor }),
-      ...(request.data.limit === undefined ? {} : { limit: request.data.limit }),
-    });
+    }).listSessionSummaries(
+      {
+        tenant: request.data.tenant,
+        ...(request.data.activeOrRecentSince === undefined
+          ? {}
+          : { activeOrRecentSince: request.data.activeOrRecentSince }),
+        ...(request.data.search === undefined ? {} : { search: request.data.search }),
+        ...(request.data.createdOnPlatform === undefined
+          ? {}
+          : { createdOnPlatform: request.data.createdOnPlatform }),
+        ...(request.data.cloudAgentOnly === undefined
+          ? {}
+          : { cloudAgentOnly: request.data.cloudAgentOnly }),
+        ...(request.data.cursor === undefined ? {} : { cursor: request.data.cursor }),
+        ...(request.data.limit === undefined ? {} : { limit: request.data.limit }),
+      },
+      rpcMetadata(c)
+    );
     return respond('list', result);
   });
 
@@ -368,12 +383,15 @@ export function createInternalRoutes(
     if (!request.success) {
       return refuse('lookup', { code: 'invalid_request', message: 'Invalid lookup body' });
     }
-    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).lookupSession({
-      ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
-      ...(request.data.cloudAgentSessionId === undefined
-        ? {}
-        : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
-    });
+    const result = await getTenantStub(c.env, { type: 'user', id: userID.value }).lookupSession(
+      {
+        ...(request.data.sessionID === undefined ? {} : { sessionID: request.data.sessionID }),
+        ...(request.data.cloudAgentSessionId === undefined
+          ? {}
+          : { cloudAgentSessionId: request.data.cloudAgentSessionId }),
+      },
+      rpcMetadata(c)
+    );
     if (!result.ok) return refuse('lookup', result.error);
     // The lookup can resolve a session from any tenant the user created. A confirmed missing
     // membership is reported as absent; an unavailable membership query is retryable, so a caller

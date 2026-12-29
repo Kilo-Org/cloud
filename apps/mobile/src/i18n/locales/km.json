@@ -369,7 +369,9 @@
       "linkAnother": "ភ្ជាប់អ្នកផ្តល់សេវាផ្សេងទៀត",
       "linkAnotherSubtitle": "បើកទំព័រគណនីដែលបានភ្ជាប់នៅលើ kilo.ai",
       "emptyTitle": "គ្មានវិធីចូលគណនីទេ",
-      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។"
+      "emptyDescription": "ភ្ជាប់អ្នកផ្តល់សេវា ដើម្បីចូលគណនីដោយប្រើវា។",
+      "manageConnectedApps": "គ្រប់គ្រងកម្មវិធីដែលបានភ្ជាប់",
+      "manageConnectedAppsSubtitle": "ពិនិត្យកម្មវិធីភាគីទីបីដែលបានភ្ជាប់ទៅគណនីរបស់អ្នក"
     },
     "providerKeys": {
       "title": "សោអ្នកផ្តល់សេវា",

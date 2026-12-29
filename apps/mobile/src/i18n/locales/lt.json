@@ -372,7 +372,9 @@
       "linkAnother": "Susieti kitą teikėją",
       "linkAnotherSubtitle": "Atidaro susietų paskyrų puslapį svetainėje kilo.ai",
       "emptyTitle": "Prisijungimo būdų nėra",
-      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį."
+      "emptyDescription": "Susiekite teikėją, kad galėtumėte prisijungti per jį.",
+      "manageConnectedApps": "Tvarkyti susietas programėles",
+      "manageConnectedAppsSubtitle": "Peržiūrėkite su paskyra susietas trečiųjų šalių programėles"
     },
     "providerKeys": {
       "title": "Teikėjų raktai",

@@ -370,7 +370,9 @@
       "linkAnother": "Seo veel üks teenusepakkuja",
       "linkAnotherSubtitle": "Avab kilo.ai-s ühendatud kontode lehe",
       "emptyTitle": "Sisselogimisviise pole",
-      "emptyDescription": "Seo teenusepakkuja, et sellega sisse logida."
+      "emptyDescription": "Seo teenusepakkuja, et sellega sisse logida.",
+      "manageConnectedApps": "Halda seotud rakendusi",
+      "manageConnectedAppsSubtitle": "Vaata üle sinu kontoga seotud kolmandate osapoolte rakendused"
     },
     "providerKeys": {
       "title": "Teenusepakkuja võtmed",

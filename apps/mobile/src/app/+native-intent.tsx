@@ -112,6 +112,12 @@ export function redirectSystemPath({
     const loginFixture = loginFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (loginFixture) return loginFixture;
+    // Dev-only Sign-in methods states (`dev/login-methods-fixture/<state>`).
+    const loginMethodsFixture =
+      /(?:^|\/)dev\/login-methods-fixture\/(happy|empty)\/?(?:[?#].*)?$/.exec(path);
+    if (loginMethodsFixture) {
+      return `/(auth)/login-methods-fixture?state=${loginMethodsFixture[1]}`;
+    }
     // Dev-only installed GitHub App management row
     // (`kiloapp:///dev/integrations-github-manage-fixture`).
     const githubManageFixture = /(?:^|\/)dev\/integrations-github-manage-fixture\/?(\?.*)?$/.exec(

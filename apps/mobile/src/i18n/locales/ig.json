@@ -369,7 +369,9 @@
       "linkAnother": "Jikọọ onye na-enye ọrụ ọzọ",
       "linkAnotherSubtitle": "Na-emepe ibe akaụntụ ejikọrọ na kilo.ai",
       "emptyTitle": "Enweghị ụzọ ịbanye",
-      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye."
+      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye.",
+      "manageConnectedApps": "Jikwaa ngwa ejikọrọ",
+      "manageConnectedAppsSubtitle": "Nyochaa ngwa ndị ọzọ ejikọrọ na akaụntụ gị"
     },
     "providerKeys": {
       "title": "Igodo ndị na-enye ọrụ",

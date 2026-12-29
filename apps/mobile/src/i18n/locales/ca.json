@@ -371,7 +371,9 @@
       "linkAnother": "Vincula un altre proveïdor",
       "linkAnotherSubtitle": "Obre la pàgina de comptes connectats a kilo.ai",
       "emptyTitle": "No hi ha mètodes d'inici de sessió",
-      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest."
+      "emptyDescription": "Vincula un proveïdor per iniciar la sessió amb aquest.",
+      "manageConnectedApps": "Gestiona les aplicacions connectades",
+      "manageConnectedAppsSubtitle": "Revisa les aplicacions de tercers connectades al teu compte"
     },
     "providerKeys": {
       "title": "Claus de proveïdor",

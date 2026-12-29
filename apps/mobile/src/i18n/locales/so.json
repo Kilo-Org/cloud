@@ -370,7 +370,9 @@
       "linkAnother": "Ku xir bixiye kale",
       "linkAnotherSubtitle": "Wuxuu furayaa bogga akoonnada ku xiran ee kilo.ai",
       "emptyTitle": "Ma jiraan habab soo gelid",
-      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho."
+      "emptyDescription": "Ku xir bixiye si aad ugu soo gasho.",
+      "manageConnectedApps": "Maamul barnaamijyada ku xiran",
+      "manageConnectedAppsSubtitle": "Dib u eeg barnaamijyada dhinac saddexaad ee akoonkaaga ku xiran"
     },
     "providerKeys": {
       "title": "Furayaasha bixiyaha",

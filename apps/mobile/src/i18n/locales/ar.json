@@ -374,7 +374,9 @@
       "linkAnother": "ربط مزوّد آخر",
       "linkAnotherSubtitle": "يفتح صفحة الحسابات المتصلة على kilo.ai",
       "emptyTitle": "لا توجد طرق لتسجيل الدخول",
-      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه."
+      "emptyDescription": "اربط مزوّدًا لتسجيل الدخول باستخدامه.",
+      "manageConnectedApps": "إدارة التطبيقات المرتبطة",
+      "manageConnectedAppsSubtitle": "راجع تطبيقات الطرف الثالث المرتبطة بحسابك"
     },
     "providerKeys": {
       "title": "مفاتيح المزوّدين",

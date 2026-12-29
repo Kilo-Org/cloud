@@ -371,7 +371,9 @@
       "linkAnother": "Associer un autre fournisseur",
       "linkAnotherSubtitle": "Ouvre la page des comptes connectés sur kilo.ai",
       "emptyTitle": "Aucune méthode de connexion",
-      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci."
+      "emptyDescription": "Associez un fournisseur pour vous connecter avec celui-ci.",
+      "manageConnectedApps": "Gérer les applications connectées",
+      "manageConnectedAppsSubtitle": "Consulter les applications tierces connectées à votre compte"
     },
     "providerKeys": {
       "title": "Clés de fournisseur",

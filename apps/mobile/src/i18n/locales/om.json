@@ -370,7 +370,9 @@
       "linkAnother": "Dhiyeessaa biraa walqabsiisi",
       "linkAnotherSubtitle": "Fuula herregoota walqabatanii kilo.ai irratti bana",
       "emptyTitle": "Malli seensaa hin jiru",
-      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi."
+      "emptyDescription": "Ittiin seenuuf dhiyeessaa walqabsiisi.",
+      "manageConnectedApps": "Appilikeeshinoota walqabatan bulchi",
+      "manageConnectedAppsSubtitle": "Appilikeeshinoota qaama sadaffaa herrega kee waliin walqabatan sakatta'i"
     },
     "providerKeys": {
       "title": "Furtuuwwan dhiyeessaa",

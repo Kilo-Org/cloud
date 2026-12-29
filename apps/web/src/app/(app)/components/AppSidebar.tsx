@@ -21,13 +21,35 @@ function isOrganizationSetupStep(pathname: string, step: string | null): boolean
   return new RegExp(`^/organizations/${UUID}/welcome$`).test(pathname) && step !== 'complete';
 }
 
-type AppSidebarProps = React.ComponentProps<typeof Sidebar> & { kfactoryAvailable?: boolean };
+type AppSidebarProps = React.ComponentProps<typeof Sidebar> & {
+  kfactoryAvailable?: boolean;
+  initialOrganizationId?: string | null;
+};
 
-export default function AppSidebar({ kfactoryAvailable = false, ...props }: AppSidebarProps) {
+function resolveOrganizationId(
+  urlOrganizationId: string | null | undefined,
+  pathname: string | null | undefined,
+  initialOrganizationId: string | null | undefined
+): string | null {
+  if (urlOrganizationId) return urlOrganizationId;
+  // During a notFound() boundary render usePathname() can report null or
+  // /_not-found instead of the requested organization path, so fall back to
+  // the organization ID resolved from the server's x-pathname header.
+  if (!pathname || pathname === '/_not-found') return initialOrganizationId ?? null;
+  return null;
+}
+
+export default function AppSidebar({
+  kfactoryAvailable = false,
+  initialOrganizationId = null,
+  ...props
+}: AppSidebarProps) {
   const trpc = useTRPC();
-  const currentOrgId = useUrlOrganizationId();
+  const urlOrganizationId = useUrlOrganizationId();
   const { data: user } = useUser();
-  const pathname = usePathname();
+  const rawPathname = usePathname();
+  const pathname = rawPathname ?? '';
+  const currentOrgId = resolveOrganizationId(urlOrganizationId, rawPathname, initialOrganizationId);
   const searchParams = useSearchParams();
   const setupStep = searchParams.get('step');
   const { open, setOpenMobile, setOpenTransient } = useSidebar();

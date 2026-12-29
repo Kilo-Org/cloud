@@ -11,7 +11,8 @@ const mockKFactoryQuery = jest.fn();
 let mockUser:
   | { id?: string; google_user_email?: string; personal_account_disabled?: boolean }
   | undefined = {};
-let mockPathname = '/profile';
+let mockPathname: string | null = '/profile';
+let mockUrlOrganizationId: string | null | undefined = undefined;
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -27,7 +28,7 @@ jest.mock('@/hooks/useUser', () => ({
   useUser: () => ({ data: mockUser }),
 }));
 jest.mock('@/hooks/useUrlOrganizationId', () => ({
-  useUrlOrganizationId: () => undefined,
+  useUrlOrganizationId: () => mockUrlOrganizationId,
 }));
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({ organizations: { list: { queryOptions: mockQueryOptions } } }),
@@ -66,17 +67,19 @@ jest.mock('./OrganizationAppSidebar', () => {
   return { __esModule: true, default: OrganizationAppSidebar };
 });
 
-async function renderSidebar(kfactoryAvailable?: boolean) {
+async function renderSidebar(kfactoryAvailable?: boolean, initialOrganizationId?: string | null) {
   const { default: AppSidebar } = await import('./AppSidebar');
-  return renderToStaticMarkup(
-    React.createElement(AppSidebar, kfactoryAvailable === undefined ? {} : { kfactoryAvailable })
-  );
+  const props: Record<string, unknown> = {};
+  if (kfactoryAvailable !== undefined) props.kfactoryAvailable = kfactoryAvailable;
+  if (initialOrganizationId !== undefined) props.initialOrganizationId = initialOrganizationId;
+  return renderToStaticMarkup(React.createElement(AppSidebar, props));
 }
 
 describe('AppSidebar /profile route', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockPathname = '/profile';
+    mockUrlOrganizationId = undefined;
     mockUser = { personal_account_disabled: true };
   });
 
@@ -217,5 +220,58 @@ describe('AppSidebar /profile route', () => {
       expect(html).toContain('personal-sidebar');
       expect(html).not.toContain('org-sidebar');
     });
+  });
+});
+
+describe('AppSidebar not-found organization fallback', () => {
+  const initialOrganizationId = '00000000-0000-4000-8000-000000000001';
+  const urlOrganizationId = '00000000-0000-4000-8000-000000000002';
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockUser = { personal_account_disabled: false };
+    mockUrlOrganizationId = undefined;
+    mockPathname = '/profile';
+    mockUseQuery.mockReturnValue({ data: [], isPending: false });
+  });
+
+  it('keeps the organization sidebar on /_not-found using initialOrganizationId', async () => {
+    mockPathname = '/_not-found';
+
+    const html = await renderSidebar(false, initialOrganizationId);
+
+    expect(html).toContain('org-sidebar');
+    expect(html).toContain(initialOrganizationId);
+    expect(html).not.toContain('personal-sidebar');
+  });
+
+  it('keeps the organization sidebar when usePathname returns null during a not-found render', async () => {
+    mockPathname = null;
+
+    const html = await renderSidebar(false, initialOrganizationId);
+
+    expect(html).toContain('org-sidebar');
+    expect(html).toContain(initialOrganizationId);
+    expect(html).not.toContain('personal-sidebar');
+  });
+
+  it('does not reuse initialOrganizationId on a real personal route', async () => {
+    mockPathname = '/profile';
+
+    const html = await renderSidebar(false, initialOrganizationId);
+
+    expect(html).toContain('personal-sidebar');
+    expect(html).not.toContain('org-sidebar');
+  });
+
+  it('prefers the URL organization id over initialOrganizationId', async () => {
+    mockPathname = `/organizations/${urlOrganizationId}/byok`;
+    mockUrlOrganizationId = urlOrganizationId;
+
+    const html = await renderSidebar(false, initialOrganizationId);
+
+    expect(html).toContain('org-sidebar');
+    expect(html).toContain(urlOrganizationId);
+    expect(html).not.toContain(initialOrganizationId);
   });
 });

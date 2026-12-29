@@ -33,7 +33,7 @@ import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
-const SESSION_PATH = '/api/auth/uts/session';
+const SESSION_PATH = '/api/auth/uts/session/viewer';
 
 function viewerAnswer(email = 'person@example.com'): Response {
   return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
@@ -49,6 +49,19 @@ function signedInAnswer(expires = '2026-12-27T00:00:00.000Z'): Response {
     }),
     { status: 200 }
   );
+}
+
+function signedInWithViewerAnswer(
+  email = 'person@example.com',
+  expires = '2026-12-27T00:00:00.000Z'
+): Response {
+  return Response.json({
+    status: 'signed_in',
+    family: 'uts',
+    expires,
+    isNewUser: false,
+    user: { id: 'u1', google_user_name: 'Person', google_user_email: email },
+  });
 }
 
 function unavailableAnswer(): Response {
@@ -238,6 +251,54 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().status === 'authenticated', 'the first session answer');
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
   }
+
+  test('a signed-in answer with a bundled user resolves both viewers in one request', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    requested = [];
+    const userRequests: string[] = [];
+    mockFetch = jest.spyOn(globalThis, 'fetch');
+    mockFetch.mockImplementation(async input => {
+      const url = String(input);
+      if (url === '/api/user') {
+        userRequests.push(url);
+        return viewerAnswer();
+      }
+      requested.push(url);
+      return signedInWithViewerAnswer();
+    });
+    await render(createElement(UserProbe));
+    await settle(() => probe().status === 'authenticated', 'the signed-in answer');
+    await settle(() => probe().text === 'person@example.com', 'the bundled viewer');
+    await settle(() => userProbe().text === 'person@example.com', 'the bare user');
+
+    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(userProbe()).toMatchObject({
+      state: 'user',
+      loading: 'false',
+      text: 'person@example.com',
+    });
+    expect(requested).toEqual([SESSION_PATH]);
+    expect(userRequests).toEqual([]);
+  });
+
+  test('a signed-in answer without a user falls back to the account request', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer);
+    readViewer = () => {
+      viewerReads += 1;
+      return viewerAnswer();
+    };
+    await render(createElement(UserProbe));
+    await settle(() => probe().status === 'authenticated', 'the signed-in answer');
+    await settle(() => probe().text === 'person@example.com', 'the viewer answer');
+    await settle(() => userProbe().text === 'person@example.com', 'the bare user');
+
+    expect(requested).toEqual([SESSION_PATH]);
+    expect(viewerReads).toBe(1);
+  });
 
   test('a seeded page stays visible until the signed-in viewer read answers', async () => {
     jest.useFakeTimers({ now: START });

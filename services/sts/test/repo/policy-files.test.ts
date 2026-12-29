@@ -220,6 +220,17 @@ describe('policy files', () => {
     expect(() => parsePolicySources(sources)).toThrow();
   });
 
+  it('rejects a transitive scriptTagsFrom chain when the owner and intermediate policies precede the leaf', () => {
+    const sources = {
+      'owner.yaml': `workload: owner\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTags:\n      bouncer: a\n`,
+      'middle.yaml': `workload: middle\ndynamic:\n  - grant: cloudflare-deploy\n    scriptTagsFrom: owner\n`,
+      'plan.yaml': derivedPlan('middle'),
+    };
+    expect(() => parsePolicySources(sources)).toThrow(
+      /scriptTagsFrom cannot chain through derived workload middle/
+    );
+  });
+
   it('keeps the identity digest of a policy that requires a protected ref', async () => {
     const sources = shippedPolicySources();
     const source = sources['ci-deploy-sts.yaml'];

@@ -28,7 +28,7 @@ describe('providerPrMergeTitles', () => {
     expect(providerPrMergeTitles(keyT, 'gitlab')).toEqual({
       action: 'prReview.merge.merge',
       title: 'prReview.merge.mergeTitle',
-      confirm: 'prReview.merge.confirmMerge',
+      confirm: 'prReview.merge.confirmMergeTitle',
     });
   });
 

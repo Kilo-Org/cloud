@@ -25,6 +25,7 @@ import {
 } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { stsCallerToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -284,6 +285,83 @@ describe('historical GDPR user-ID backfill', () => {
       expect(state.audits).toHaveLength(1);
     } finally {
       transactionSpy.mockRestore();
+    }
+  });
+
+  it('fails fast without per-user fallback when the HMAC secret cannot be read', async () => {
+    const read = jest.fn(async () => {
+      throw new Error('secret unavailable');
+    });
+    installServerSecretRead(read);
+    const transactionSpy = jest.spyOn(db, 'transaction');
+
+    try {
+      await expect(
+        enqueueHistoricalUserDeletions({
+          userIds: [user.id, admin.id],
+          adminUserId: admin.id,
+          execute: true,
+        })
+      ).rejects.toThrow('USER_DELETION_AUDIT_HMAC_KEY is not configured');
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(transactionSpy).not.toHaveBeenCalled();
+      expect(await queueState()).toEqual({ requests: [], steps: [], audits: [] });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
+  it('bounds fallback concurrency, reuses the HMAC key, and preserves input order after a batch failure', async () => {
+    const userIds = await Promise.all(
+      Array.from({ length: 8 }, async (_, index) => {
+        const created = await historicalUser(`oauth/Concurrent/${crypto.randomUUID()}-${index}`);
+        return created.id;
+      })
+    );
+    const read = jest.fn(async (_name: string, envValue: string) => envValue);
+    installServerSecretRead(read);
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      if (transactionCount === 1) throw new Error('batch transaction failed');
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+      try {
+        return await transaction(...args);
+      } finally {
+        inFlight--;
+      }
+    });
+
+    try {
+      const results = await enqueueHistoricalUserDeletions({
+        userIds,
+        adminUserId: admin.id,
+        execute: true,
+      });
+      expect(transactionCount).toBe(userIds.length + 1);
+      expect(maxInFlight).toBe(5);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(results).toEqual(
+        userIds.map(() => ({ status: 'enqueued', requestId: expect.any(String) }))
+      );
+      const state = await queueState();
+      expect(state.requests).toHaveLength(userIds.length);
+      expect(state.steps).toHaveLength(userIds.length * userIdSteps.length);
+      expect(state.audits).toHaveLength(userIds.length);
+      const requestsByUserId = new Map(
+        state.requests.map(request => [request.user_id, request.id])
+      );
+      expect(results.map(result => (result.status === 'enqueued' ? result.requestId : ''))).toEqual(
+        userIds.map(userId => requestsByUserId.get(userId))
+      );
+    } finally {
+      transactionSpy.mockRestore();
+      globalThis.__kilocodeServerSecretRead = undefined;
     }
   });
 

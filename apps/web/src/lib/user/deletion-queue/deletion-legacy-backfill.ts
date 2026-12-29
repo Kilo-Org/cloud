@@ -1,4 +1,5 @@
 import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import { kilocode_users, user_deletion_requests, user_deletion_steps } from '@kilocode/db/schema';
 import {
   UserDeletionAuditEventType,
@@ -80,10 +81,25 @@ export async function enqueueHistoricalUserDeletion(params: {
   adminUserId: string;
   execute?: boolean;
 }): Promise<BackfillResult> {
+  const hmacKey = await readDeletionHmacKey();
+  return enqueueHistoricalUserDeletionWithKey(params, hmacKey);
+}
+
+async function enqueueHistoricalUserDeletionWithKey(
+  params: {
+    userId: string;
+    adminUserId: string;
+    execute?: boolean;
+  },
+  hmacKey: Buffer
+): Promise<BackfillResult> {
   const syntheticEmail = createSoftDeletedEmail(params.userId);
   const email = normalizeDeletionEmail(syntheticEmail);
-  const targetEmailHmac = await hmacDeletionEmail(email);
-  const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(`${BACKFILL_CODE}:${params.userId}`)}`;
+  const targetEmailHmac = await hmacDeletionEmail(email, hmacKey);
+  const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(
+    `${BACKFILL_CODE}:${params.userId}`,
+    hmacKey
+  )}`;
 
   return db.transaction(async tx => {
     if (!(await isActiveDeletionAdmin(tx, params.adminUserId))) {
@@ -196,6 +212,7 @@ export async function enqueueHistoricalUserDeletion(params: {
 }
 
 const BACKFILL_INSERT_CHUNK_SIZE = 500;
+const HISTORICAL_FALLBACK_CONCURRENCY = 5;
 
 function backfillChunks<T>(items: readonly T[], size = BACKFILL_INSERT_CHUNK_SIZE): T[][] {
   const chunks: T[][] = [];
@@ -231,21 +248,23 @@ export async function enqueueHistoricalUserDeletions(params: {
 }): Promise<HistoricalEnqueueResult[]> {
   if (params.userIds.length === 0) return [];
 
-  try {
-    const hmacKey = await readDeletionHmacKey();
-    const items: PreviewItem[] = await Promise.all(
-      params.userIds.map(async userId => {
-        const syntheticEmail = createSoftDeletedEmail(userId);
-        const email = normalizeDeletionEmail(syntheticEmail);
-        const targetEmailHmac = await hmacDeletionEmail(email, hmacKey);
-        const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(
-          `${BACKFILL_CODE}:${userId}`,
-          hmacKey
-        )}`;
-        return { userId, syntheticEmail, targetEmailHmac, proofRef };
-      })
-    );
+  // Configuration and secret failures must fail fast rather than fan out into
+  // one HMAC lookup per user below.
+  const hmacKey = await readDeletionHmacKey();
+  const items: PreviewItem[] = await Promise.all(
+    params.userIds.map(async userId => {
+      const syntheticEmail = createSoftDeletedEmail(userId);
+      const email = normalizeDeletionEmail(syntheticEmail);
+      const targetEmailHmac = await hmacDeletionEmail(email, hmacKey);
+      const proofRef = `${BACKFILL_CODE}:${await hmacResourceRef(
+        `${BACKFILL_CODE}:${userId}`,
+        hmacKey
+      )}`;
+      return { userId, syntheticEmail, targetEmailHmac, proofRef };
+    })
+  );
 
+  try {
     return await db.transaction(async tx => {
       const results = new Array<HistoricalEnqueueResult>(items.length);
       if (!(await isActiveDeletionAdmin(tx, params.adminUserId))) {
@@ -493,18 +512,40 @@ export async function enqueueHistoricalUserDeletions(params: {
       return results;
     });
   } catch {
-    const results = new Array<HistoricalEnqueueResult>(params.userIds.length);
-    for (let index = 0; index < params.userIds.length; index++) {
-      try {
-        results[index] = await enqueueHistoricalUserDeletion({
-          userId: params.userIds[index],
-          adminUserId: params.adminUserId,
-          execute: params.execute,
-        });
-      } catch {
-        results[index] = { status: 'failed' };
+    // Case variants share an advisory lock, so keep them sequential in input
+    // order while distinct targets retry with bounded concurrency. Reuse the
+    // already loaded HMAC key to avoid a per-user secret read.
+    const groups = new Map<string, Array<{ index: number; userId: string }>>();
+    items.forEach((item, index) => {
+      const group = groups.get(item.targetEmailHmac);
+      if (group) {
+        group.push({ index, userId: item.userId });
+      } else {
+        groups.set(item.targetEmailHmac, [{ index, userId: item.userId }]);
       }
-    }
+    });
+    const results = new Array<HistoricalEnqueueResult>(items.length);
+    const limit = pLimit(HISTORICAL_FALLBACK_CONCURRENCY);
+    await Promise.all(
+      [...groups.values()].map(group =>
+        limit(async () => {
+          for (const { index, userId } of group) {
+            try {
+              results[index] = await enqueueHistoricalUserDeletionWithKey(
+                {
+                  userId,
+                  adminUserId: params.adminUserId,
+                  execute: params.execute,
+                },
+                hmacKey
+              );
+            } catch {
+              results[index] = { status: 'failed' };
+            }
+          }
+        })
+      )
+    );
     return results;
   }
 }

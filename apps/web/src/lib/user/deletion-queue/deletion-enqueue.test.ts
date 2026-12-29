@@ -22,6 +22,7 @@ import {
   enqueueUserDeletionTargets,
   scrubControlPlanePii,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -451,15 +452,21 @@ describe('enqueueUserDeletionTargets', () => {
     expect(emailRequest?.user_id).toBe(user.id);
   });
 
-  it('propagates a batch transaction failure without partial writes', async () => {
+  it('rolls back request, step, and audit writes when the batch transaction fails after writing', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const targets = Array.from({ length: 8 }, (_, index) => ({
       email: `batch-fail-${index}@example.com`,
     }));
+    const transaction = db.transaction.bind(db);
     let transactionCount = 0;
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async () => {
+    let completedResults = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async run => {
       transactionCount++;
-      throw new Error('enqueue failed');
+      return transaction(async tx => {
+        const results = await run(tx);
+        completedResults = Array.isArray(results) ? results.length : 0;
+        throw new Error('enqueue failed');
+      });
     });
 
     try {
@@ -470,7 +477,56 @@ describe('enqueueUserDeletionTargets', () => {
         })
       ).rejects.toThrow('enqueue failed');
       expect(transactionCount).toBe(1);
+      expect(completedResults).toBe(targets.length);
       expect(await db.select().from(user_deletion_requests)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_audit_events)).toHaveLength(0);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('retries once when an active-target unique conflict indicates a concurrent enqueue', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const email = 'retry-conflict@example.com';
+    const user = await insertTestUser({ google_user_email: email });
+    const targetEmailHmac = await hmacDeletionEmail(email);
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    let concurrentRequestId = '';
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async run => {
+      transactionCount++;
+      if (transactionCount === 1) {
+        const [concurrent] = await db
+          .insert(user_deletion_requests)
+          .values({
+            user_id: user.id,
+            target_email: email,
+            target_email_hmac: targetEmailHmac,
+            cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+          })
+          .returning({ id: user_deletion_requests.id });
+        if (!concurrent) throw new Error('expected concurrent request');
+        concurrentRequestId = concurrent.id;
+        throw Object.assign(new Error('duplicate key value violates unique constraint'), {
+          cause: { constraint: 'UQ_user_deletion_requests_active_email_hmac' },
+        });
+      }
+      return transaction(run);
+    });
+
+    try {
+      const results = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets: [{ email, trustedUserId: user.id }],
+      });
+      expect(transactionCount).toBe(2);
+      expect(results).toEqual([{ status: 'already_active', requestId: concurrentRequestId }]);
+      const requests = await db.select().from(user_deletion_requests);
+      expect(requests.map(request => request.id)).toEqual([concurrentRequestId]);
+      expect(requests[0]?.status).toBe(UserDeletionRequestStatus.Pending);
+      expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_audit_events)).toHaveLength(0);
     } finally {
       transactionSpy.mockRestore();
     }

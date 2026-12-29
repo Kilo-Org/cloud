@@ -1705,6 +1705,28 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "bitbucketOAuth": {
+      "title": "Ligação ao Bitbucket",
+      "attentionTitle": "O acesso ao Bitbucket precisa de atenção",
+      "attentionOverviewDescription": "Esta ligação ao Bitbucket precisa de atenção antes de os repositórios ficarem disponíveis.",
+      "reconnectDescription": "A ligação OAuth ao Bitbucket não pode usar a credencial atual. Desliga o Bitbucket do Kilo e volta a ligá-lo com OAuth.",
+      "readOnlyTitle": "Integração da organização apenas de leitura",
+      "readOnlyWorkspaceSelection": "Podes ver a ligação ao Bitbucket. O proprietário da organização ou o gestor de faturação tem de escolher um espaço de trabalho antes de o acesso aos repositórios ficar disponível.",
+      "readOnlyReconnect": "Podes ver a ligação ao Bitbucket. O proprietário da organização ou o gestor de faturação tem de desligar o Bitbucket e voltar a ligá-lo com OAuth.",
+      "waitingOtherUserTitle": "A seleção do espaço de trabalho está à espera de outro utilizador",
+      "waitingOtherUserDescription": "Só o utilizador que ligou o Bitbucket pode escolher o espaço de trabalho. Pede-lhe que o selecione antes de o acesso aos repositórios ficar disponível.",
+      "noWorkspacesTitle": "Não há espaços de trabalho do Bitbucket disponíveis",
+      "noWorkspacesDescription": "Desliga o Bitbucket e volta a ligar o OAuth com uma conta que possa aceder ao espaço de trabalho.",
+      "chooseWorkspaceTitle": "Escolher espaço de trabalho",
+      "chooseWorkspaceDescription": "Seleciona o espaço de trabalho do Bitbucket que esta organização do Kilo deve usar.",
+      "workspaceGroupLabel": "Espaço de trabalho do Bitbucket",
+      "selectWorkspace": "Selecionar espaço de trabalho",
+      "selectFailed": "Não foi possível selecionar o espaço de trabalho do Bitbucket. Tenta novamente.",
+      "manageConnection": "Gerir ligação",
+      "disconnectTitle": "Desligar o Bitbucket?",
+      "disconnectMessage": "O Kilo vai deixar de rever pedidos de fusão do Bitbucket para esta organização. Podes voltar a ligar a qualquer momento.",
+      "disconnectFailed": "Não foi possível desligar o Bitbucket. Tenta novamente."
     }
   },
   "securityAgent": {

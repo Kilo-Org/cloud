@@ -1705,6 +1705,28 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "bitbucketOAuth": {
+      "title": "Povezava z Bitbucketom",
+      "attentionTitle": "Dostop do Bitbucketa zahteva pozornost",
+      "attentionOverviewDescription": "Ta povezava z Bitbucketom zahteva pozornost, preden bodo skladišča na voljo.",
+      "reconnectDescription": "Povezava Bitbucket OAuth ne more uporabiti svoje trenutne poverilnice. Odklopi Bitbucket od Kilo, nato ga znova poveži z OAuth.",
+      "readOnlyTitle": "Integracija organizacije samo za branje",
+      "readOnlyWorkspaceSelection": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora izbrati delovni prostor, preden bo dostop do skladišč na voljo.",
+      "readOnlyReconnect": "Povezavo z Bitbucketom lahko ogledaš. Lastnik organizacije ali upravitelj obračuna mora odklopiti Bitbucket in ga znova povezati z OAuth.",
+      "waitingOtherUserTitle": "Izbiranje delovnega prostora čaka drugega uporabnika",
+      "waitingOtherUserDescription": "Delovni prostor lahko izbere samo uporabnik, ki je povezal Bitbucket. Prosi ga, naj ga izbere, preden bo dostop do skladišč na voljo.",
+      "noWorkspacesTitle": "Na voljo ni nobenega delovnega prostora Bitbucket",
+      "noWorkspacesDescription": "Odklopi Bitbucket, nato znova poveži OAuth z računom, ki ima dostop do delovnega prostora.",
+      "chooseWorkspaceTitle": "Izberi delovni prostor",
+      "chooseWorkspaceDescription": "Izberi delovni prostor Bitbucket, ki naj ga uporablja ta organizacija Kilo.",
+      "workspaceGroupLabel": "Delovni prostor Bitbucket",
+      "selectWorkspace": "Izberi delovni prostor",
+      "selectFailed": "Delovnega prostora Bitbucket ni bilo mogoče izbrati. Poskusi znova.",
+      "manageConnection": "Upravljaj povezavo",
+      "disconnectTitle": "Odklopim Bitbucket?",
+      "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
+      "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
     }
   },
   "securityAgent": {

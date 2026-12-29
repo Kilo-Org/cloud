@@ -1083,6 +1083,28 @@
       "title": "Düzeltilen inceleme dizilerini çöz",
       "githubSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Buna PR'a yayımlanan manuel incelemeler de dahildir. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır.",
       "gitlabSubtitle": "Sonraki bir inceleme, önceki bir Kilo bulgusunun düzeltildiğini doğruladığında o inceleme dizisini çöz. Dizileri yalnızca otomatik incelemeler çözer; manuel bir inceleme bunları açık bırakır. Yanıt içeren diziler, diğer yazarlardan gelen diziler ve kesin kanıtı olmayan bulgular açık kalır."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket bağlantısı",
+      "attentionTitle": "Bitbucket erişimi dikkat gerektiriyor",
+      "attentionOverviewDescription": "Depolar kullanılabilir hale gelmeden önce bu Bitbucket bağlantısına dikkat edilmesi gerekiyor.",
+      "reconnectDescription": "Bitbucket OAuth bağlantısı mevcut kimlik bilgisini kullanamıyor. Bitbucket bağlantısını Kilo'dan kes, ardından OAuth ile yeniden bağla.",
+      "readOnlyTitle": "Salt okunur kuruluş entegrasyonu",
+      "readOnlyWorkspaceSelection": "Bitbucket bağlantısını görüntüleyebilirsin. Depo erişimi kullanılabilir hale gelmeden önce bir kuruluş sahibi veya faturalandırma yöneticisi bir çalışma alanı seçmelidir.",
+      "readOnlyReconnect": "Bitbucket bağlantısını görüntüleyebilirsin. Bir kuruluş sahibi veya faturalandırma yöneticisi Bitbucket bağlantısını kesip OAuth ile yeniden bağlamalıdır.",
+      "waitingOtherUserTitle": "Çalışma alanı seçimi başka bir kullanıcıyı bekliyor",
+      "waitingOtherUserDescription": "Çalışma alanını yalnızca Bitbucket'ı bağlayan kullanıcı seçebilir. Depo erişimi kullanılabilir hale gelmeden önce ondan seçmesini iste.",
+      "noWorkspacesTitle": "Kullanılabilir Bitbucket çalışma alanı yok",
+      "noWorkspacesDescription": "Bitbucket bağlantısını kes, ardından çalışma alanına erişebilen bir hesapla OAuth ile yeniden bağlan.",
+      "chooseWorkspaceTitle": "Çalışma alanı seç",
+      "chooseWorkspaceDescription": "Bu Kilo kuruluşunun kullanması gereken Bitbucket çalışma alanını seç.",
+      "workspaceGroupLabel": "Bitbucket çalışma alanı",
+      "selectWorkspace": "Çalışma alanı seç",
+      "selectFailed": "Bitbucket çalışma alanı seçilemedi. Tekrar dene.",
+      "manageConnection": "Bağlantıyı yönet",
+      "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
+      "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
+      "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
     }
   },
   "securityAgent": {

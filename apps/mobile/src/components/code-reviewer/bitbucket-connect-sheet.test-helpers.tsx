@@ -59,7 +59,9 @@ const state = vi.hoisted(() => ({
     repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null as string | null },
   },
   status: {
-    data: undefined as { method: IntegrationMethod; integrationId: string | null } | undefined,
+    data: undefined as
+      | ({ method: IntegrationMethod; integrationId: string | null } & Record<string, unknown>)
+      | undefined,
     isPending: false,
     isError: false,
     error: undefined as unknown,
@@ -216,12 +218,25 @@ vi.mock('@/components/code-reviewer/bitbucket-connect-form', async () => {
   }
   return { BitbucketConnectForm };
 });
+vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    BitbucketOAuthManagement: (props: Record<string, unknown>) =>
+      h('BitbucketOAuthManagement', props),
+    isBitbucketOAuthAttentionStatus: (
+      status: { method?: string; status?: string } | undefined
+    ): boolean =>
+      status?.method === 'oauth' &&
+      (status.status === 'workspace_selection_required' || status.status === 'reconnect_required'),
+  };
+});
 
 export const BOUNDARY = 'OrganizationBoundary' as ElementType;
 export const BUTTON = 'Button' as ElementType;
 export const DIALOG = 'ConfirmDialog' as ElementType;
 export const FORM = 'BitbucketConnectForm' as ElementType;
 export const HEADER = 'SheetHeader' as ElementType;
+export const MANAGEMENT = 'BitbucketOAuthManagement' as ElementType;
 export const PERMISSION_DENIED = 'PermissionDenied' as ElementType;
 export const QUERY_ERROR = 'QueryError' as ElementType;
 export const SKELETON = 'Skeleton' as ElementType;

@@ -1645,6 +1645,28 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-anslutning",
+      "attentionTitle": "Bitbucket-åtkomsten behöver åtgärdas",
+      "attentionOverviewDescription": "Den här Bitbucket-anslutningen behöver åtgärdas innan kodarkiv blir tillgängliga.",
+      "reconnectDescription": "Bitbucket OAuth-anslutningen kan inte använda sin nuvarande inloggningsuppgift. Koppla bort Bitbucket från Kilo och anslut det sedan igen med OAuth.",
+      "readOnlyTitle": "Skrivskyddad organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste välja en arbetsyta innan åtkomst till kodarkiv blir tillgänglig.",
+      "readOnlyReconnect": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste koppla bort Bitbucket och ansluta det igen med OAuth.",
+      "waitingOtherUserTitle": "Val av arbetsyta väntar på en annan användare",
+      "waitingOtherUserDescription": "Endast användaren som anslöt Bitbucket kan välja arbetsytan. Be dem välja den innan åtkomst till kodarkiv blir tillgänglig.",
+      "noWorkspacesTitle": "Inga Bitbucket-arbetsytor tillgängliga",
+      "noWorkspacesDescription": "Koppla bort Bitbucket och anslut sedan OAuth igen med ett konto som har åtkomst till arbetsytan.",
+      "chooseWorkspaceTitle": "Välj arbetsyta",
+      "chooseWorkspaceDescription": "Välj den Bitbucket-arbetsyta som den här Kilo-organisationen ska använda.",
+      "workspaceGroupLabel": "Bitbucket-arbetsyta",
+      "selectWorkspace": "Välj arbetsyta",
+      "selectFailed": "Det gick inte att välja Bitbucket-arbetsytan. Försök igen.",
+      "manageConnection": "Hantera anslutning",
+      "disconnectTitle": "Koppla bort Bitbucket?",
+      "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
+      "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
     }
   },
   "securityAgent": {

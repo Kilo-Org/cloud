@@ -1645,6 +1645,28 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket bağlantısı",
+      "attentionTitle": "Bitbucket girişi diqqət tələb edir",
+      "attentionOverviewDescription": "Repozitoriyalar əlçatan olmazdan əvvəl bu Bitbucket bağlantısı diqqət tələb edir.",
+      "reconnectDescription": "Bitbucket OAuth bağlantısı cari etimadnaməsindən istifadə edə bilmir. Bitbucket-u Kilo-dan ayır, sonra OAuth ilə yenidən qoş.",
+      "readOnlyTitle": "Yalnız oxuma rejimli təşkilat inteqrasiyası",
+      "readOnlyWorkspaceSelection": "Siz Bitbucket bağlantısına baxa bilərsiniz. Repozitoriyalara giriş əlçatan olmazdan əvvəl təşkilat sahibi və ya ödəniş meneceri iş sahəsi seçməlidir.",
+      "readOnlyReconnect": "Siz Bitbucket bağlantısına baxa bilərsiniz. Təşkilat sahibi və ya ödəniş meneceri Bitbucket-u ayırıb OAuth ilə yenidən qoşmalıdır.",
+      "waitingOtherUserTitle": "İş sahəsinin seçimi başqa istifadəçini gözləyir",
+      "waitingOtherUserDescription": "İş sahəsini yalnız Bitbucket-u qoşan istifadəçi seçə bilər. Repozitoriyalara giriş əlçatan olmazdan əvvəl həmin istifadəçidən iş sahəsini seçməyi xahiş edin.",
+      "noWorkspacesTitle": "Əlçatan Bitbucket iş sahəsi yoxdur",
+      "noWorkspacesDescription": "Bitbucket-u ayırın, sonra iş sahəsinə girişi olan hesabla OAuth ilə yenidən qoşulun.",
+      "chooseWorkspaceTitle": "İş sahəsini seç",
+      "chooseWorkspaceDescription": "Bu Kilo təşkilatının istifadə etməli olduğu Bitbucket iş sahəsini seç.",
+      "workspaceGroupLabel": "Bitbucket iş sahəsi",
+      "selectWorkspace": "İş sahəsini seç",
+      "selectFailed": "Bitbucket iş sahəsini seçmək mümkün olmadı. Yenidən cəhd edin.",
+      "manageConnection": "Bağlantını idarə et",
+      "disconnectTitle": "Bitbucket ayırılsın?",
+      "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
+      "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
     }
   },
   "securityAgent": {

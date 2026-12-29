@@ -1645,6 +1645,28 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-verbinding",
+      "attentionTitle": "Bitbucket-toegang vereis aandag",
+      "attentionOverviewDescription": "Hierdie Bitbucket-verbinding vereis aandag voordat bewaarplekke beskikbaar is.",
+      "reconnectDescription": "Die Bitbucket OAuth-verbinding kan nie sy huidige geloofsbrief gebruik nie. Ontkoppel Bitbucket van Kilo en koppel dit dan weer met OAuth.",
+      "readOnlyTitle": "Lees-alleen-organisasie-integrasie",
+      "readOnlyWorkspaceSelection": "Jy kan die Bitbucket-verbinding sien. 'n Organisasie-eienaar of faktureringsbestuurder moet 'n werkruimte kies voordat bewaarplektoegang beskikbaar is.",
+      "readOnlyReconnect": "Jy kan die Bitbucket-verbinding sien. 'n Organisasie-eienaar of faktureringsbestuurder moet Bitbucket ontkoppel en dit weer met OAuth koppel.",
+      "waitingOtherUserTitle": "Werkruimtekeuse wag op 'n ander gebruiker",
+      "waitingOtherUserDescription": "Slegs die gebruiker wat Bitbucket gekoppel het, kan die werkruimte kies. Vra hulle om dit te kies voordat bewaarplektoegang beskikbaar is.",
+      "noWorkspacesTitle": "Geen Bitbucket-werkruimtes beskikbaar nie",
+      "noWorkspacesDescription": "Ontkoppel Bitbucket en koppel OAuth dan weer met 'n rekening wat toegang tot die werkruimte het.",
+      "chooseWorkspaceTitle": "Kies werkruimte",
+      "chooseWorkspaceDescription": "Kies die Bitbucket-werkruimte wat hierdie Kilo-organisasie moet gebruik.",
+      "workspaceGroupLabel": "Bitbucket-werkruimte",
+      "selectWorkspace": "Kies werkruimte",
+      "selectFailed": "Die Bitbucket-werkruimte kon nie gekies word nie. Probeer weer.",
+      "manageConnection": "Bestuur verbinding",
+      "disconnectTitle": "Bitbucket ontkoppel?",
+      "disconnectMessage": "Kilo sal ophou om Bitbucket-trekkingsversoeke vir hierdie organisasie te hersien. Jy kan enige tyd weer koppel.",
+      "disconnectFailed": "Bitbucket kon nie ontkoppel word nie. Probeer weer."
     }
   },
   "securityAgent": {

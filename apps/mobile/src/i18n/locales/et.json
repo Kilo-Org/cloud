@@ -1645,6 +1645,28 @@
       "title": "Lahenda parandatud ülevaatuse lõimed",
       "githubSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. See hõlmab ka käsitsi tehtud ülevaatust, mis avaldatakse PR-i juurde. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks.",
       "gitlabSubtitle": "Kui hilisem ülevaatus kinnitab, et varasem Kilo leid on parandatud, lahenda see ülevaatuse lõim. Lõimi lahendavad ainult automaatsed ülevaatused; käsitsi tehtud ülevaatus jätab need avatuks. Vastustega lõimed, teiste autorite lõimed ja leiud, mille kohta puuduvad kindlad tõendid, jäävad avatuks."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucketi ühendus",
+      "attentionTitle": "Bitbucketi juurdepääs vajab tähelepanu",
+      "attentionOverviewDescription": "See Bitbucketi ühendus vajab tähelepanu, enne kui hoidlad on saadaval.",
+      "reconnectDescription": "Bitbucketi OAuth-ühendus ei saa kasutada oma praeguseid identimisandmeid. Katkesta Bitbucketi ühendus Kiloga ja ühenda Bitbucket seejärel uuesti OAuthi kaudu.",
+      "readOnlyTitle": "Ainult lugemiseks mõeldud organisatsiooni integratsioon",
+      "readOnlyWorkspaceSelection": "Saad Bitbucketi ühendust vaadata. Organisatsiooni omanik või arvelduse haldaja peab valima tööruumi, enne kui juurdepääs hoidlatele on saadaval.",
+      "readOnlyReconnect": "Saad Bitbucketi ühendust vaadata. Organisatsiooni omanik või arvelduse haldaja peab Bitbucketi ühenduse katkestama ja Bitbucketi uuesti OAuthi kaudu ühendama.",
+      "waitingOtherUserTitle": "Tööruumi valimine ootab teist kasutajat",
+      "waitingOtherUserDescription": "Tööruumi saab valida ainult kasutaja, kes Bitbucketi ühendas. Palu tal see valida, enne kui juurdepääs hoidlatele on saadaval.",
+      "noWorkspacesTitle": "Bitbucketi tööruume pole saadaval",
+      "noWorkspacesDescription": "Katkesta Bitbucketi ühendus ja ühenda seejärel OAuthi kaudu uuesti kontoga, millel on tööruumile juurdepääs.",
+      "chooseWorkspaceTitle": "Vali tööruum",
+      "chooseWorkspaceDescription": "Vali Bitbucketi tööruum, mida see Kilo organisatsioon peaks kasutama.",
+      "workspaceGroupLabel": "Bitbucketi tööruum",
+      "selectWorkspace": "Vali tööruum",
+      "selectFailed": "Bitbucketi tööruumi ei õnnestunud valida. Proovi uuesti.",
+      "manageConnection": "Halda ühendust",
+      "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
+      "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
+      "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
     }
   },
   "securityAgent": {

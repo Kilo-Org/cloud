@@ -1083,6 +1083,28 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-Verbindung",
+      "attentionTitle": "Bitbucket-Zugriff erfordert Aufmerksamkeit",
+      "attentionOverviewDescription": "Diese Bitbucket-Verbindung erfordert Aufmerksamkeit, bevor Repositories verfügbar sind.",
+      "reconnectDescription": "Die Bitbucket-OAuth-Verbindung kann ihre aktuellen Zugangsdaten nicht verwenden. Trenne Bitbucket von Kilo und stelle die Verbindung dann erneut mit OAuth her.",
+      "readOnlyTitle": "Nur-Lese-Organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kannst die Bitbucket-Verbindung ansehen. Ein Inhaber der Organisation oder ein Abrechnungsmanager muss einen Workspace auswählen, bevor der Repository-Zugriff verfügbar ist.",
+      "readOnlyReconnect": "Du kannst die Bitbucket-Verbindung ansehen. Ein Inhaber der Organisation oder ein Abrechnungsmanager muss Bitbucket trennen und die Verbindung erneut mit OAuth herstellen.",
+      "waitingOtherUserTitle": "Workspace-Auswahl wartet auf einen anderen Benutzer",
+      "waitingOtherUserDescription": "Nur der Benutzer, der Bitbucket verbunden hat, kann den Workspace auswählen. Bitte diesen Benutzer, den Workspace auszuwählen, bevor der Repository-Zugriff verfügbar ist.",
+      "noWorkspacesTitle": "Keine Bitbucket-Workspaces verfügbar",
+      "noWorkspacesDescription": "Trenne Bitbucket und stelle die OAuth-Verbindung dann mit einem Konto erneut her, das auf den Workspace zugreifen kann.",
+      "chooseWorkspaceTitle": "Workspace auswählen",
+      "chooseWorkspaceDescription": "Wähle den Bitbucket-Workspace aus, den diese Kilo-Organisation verwenden soll.",
+      "workspaceGroupLabel": "Bitbucket-Workspace",
+      "selectWorkspace": "Workspace auswählen",
+      "selectFailed": "Der Bitbucket-Workspace konnte nicht ausgewählt werden. Versuche es erneut.",
+      "manageConnection": "Verbindung verwalten",
+      "disconnectTitle": "Bitbucket trennen?",
+      "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
+      "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
     }
   },
   "securityAgent": {

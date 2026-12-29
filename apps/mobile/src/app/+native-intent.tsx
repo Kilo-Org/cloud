@@ -403,6 +403,12 @@ export function redirectSystemPath({
     if (byokCatalogModeFixture) {
       return `/(auth)/byok-catalog-mode-fixture?state=${byokCatalogModeFixture[1]}`;
     }
+    // Dev-only Bitbucket OAuth workspace-selection and recovery states
+    // (`kiloapp:///dev/bitbucket-oauth-fixture/<state>`).
+    const bitbucketOAuthFixture = /(?:^|\/)dev\/bitbucket-oauth-fixture\/([^/?#]+)\/?$/.exec(path);
+    if (bitbucketOAuthFixture) {
+      return `/(auth)/bitbucket-oauth-fixture?state=${bitbucketOAuthFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

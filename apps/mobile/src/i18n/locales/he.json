@@ -1087,6 +1087,28 @@
       "title": "פתרון שרשורי סקירה שתוקנו",
       "githubSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. זה כולל סקירה ידנית שמפרסמת ל-PR. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים.",
       "gitlabSubtitle": "כאשר סקירה מאוחרת יותר מאשרת שממצא קודם של Kilo תוקן, סמן את שרשור הסקירה הזה כנפתר. רק סקירות אוטומטיות מסמנות שרשורים כנפתרים; סקירה ידנית משאירה אותם פתוחים. שרשורים עם תגובות, שרשורים של מחברים אחרים וממצאים ללא ראיה ודאית יישארו פתוחים."
+    },
+    "bitbucketOAuth": {
+      "title": "חיבור Bitbucket",
+      "attentionTitle": "הגישה ל-Bitbucket דורשת טיפול",
+      "attentionOverviewDescription": "חיבור Bitbucket זה דורש טיפול לפני שהמאגרים יהיו זמינים.",
+      "reconnectDescription": "חיבור ה-OAuth של Bitbucket לא יכול להשתמש בפרטי הזיהוי הנוכחיים שלו. נתק את Bitbucket מ-Kilo, ואז חבר אותו מחדש באמצעות OAuth.",
+      "readOnlyTitle": "אינטגרציה ארגונית לקריאה בלבד",
+      "readOnlyWorkspaceSelection": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לבחור סביבת עבודה לפני שהגישה למאגרים תהיה זמינה.",
+      "readOnlyReconnect": "אפשר להציג את חיבור Bitbucket. בעלים של הארגון או מנהל חיובים חייב לנתק את Bitbucket ולחבר אותו מחדש באמצעות OAuth.",
+      "waitingOtherUserTitle": "בחירת סביבת העבודה ממתינה למשתמש אחר",
+      "waitingOtherUserDescription": "רק המשתמש שחיבר את Bitbucket יכול לבחור את סביבת העבודה. בקש ממנו לבחור אותה לפני שהגישה למאגרים תהיה זמינה.",
+      "noWorkspacesTitle": "אין סביבות עבודה זמינות ב-Bitbucket",
+      "noWorkspacesDescription": "נתק את Bitbucket, ואז חבר מחדש את OAuth עם חשבון שיכול לגשת לסביבת העבודה.",
+      "chooseWorkspaceTitle": "בחירת סביבת עבודה",
+      "chooseWorkspaceDescription": "בחר את סביבת העבודה של Bitbucket שארגון Kilo זה צריך להשתמש בה.",
+      "workspaceGroupLabel": "סביבת עבודה של Bitbucket",
+      "selectWorkspace": "בחירת סביבת עבודה",
+      "selectFailed": "לא ניתן היה לבחור את סביבת העבודה של Bitbucket. נסה שוב.",
+      "manageConnection": "ניהול חיבור",
+      "disconnectTitle": "לנתק את Bitbucket?",
+      "disconnectMessage": "Kilo תפסיק לסקור בקשות משיכה של Bitbucket עבור הארגון הזה. אפשר להתחבר מחדש בכל עת.",
+      "disconnectFailed": "לא ניתן היה לנתק את Bitbucket. נסה שוב."
     }
   },
   "securityAgent": {

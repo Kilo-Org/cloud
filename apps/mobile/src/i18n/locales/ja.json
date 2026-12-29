@@ -1079,6 +1079,28 @@
       "title": "修正済みのレビュースレッドを解決",
       "githubSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。これには、プルリクエストに公開される手動レビューも含まれます。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。",
       "gitlabSubtitle": "後続のレビューで以前のKiloの指摘が修正済みであることが確認された場合、そのレビュースレッドを解決します。スレッドを解決するのは自動レビューのみで、手動レビューでは未解決のままになります。返信のあるスレッド、他の作成者によるスレッド、確たる証拠のない指摘は未解決のままになります。"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket接続",
+      "attentionTitle": "Bitbucketのアクセスに注意が必要です",
+      "attentionOverviewDescription": "リポジトリを利用できるようにする前に、このBitbucket接続の確認が必要です。",
+      "reconnectDescription": "BitbucketのOAuth接続は現在の認証情報を使用できません。KiloからBitbucketの接続を解除してから、OAuthで再接続してください。",
+      "readOnlyTitle": "読み取り専用の組織連携",
+      "readOnlyWorkspaceSelection": "Bitbucket接続を表示できます。リポジトリへのアクセスが利用可能になる前に、組織のオーナーまたは請求管理者がワークスペースを選択する必要があります。",
+      "readOnlyReconnect": "Bitbucket接続を表示できます。組織のオーナーまたは請求管理者がBitbucketの接続を解除し、OAuthで再度接続する必要があります。",
+      "waitingOtherUserTitle": "ワークスペースの選択が他のユーザーの対応待ちです",
+      "waitingOtherUserDescription": "Bitbucketを接続したユーザーのみがワークスペースを選択できます。リポジトリへのアクセスが利用可能になる前に、そのユーザーに選択を依頼してください。",
+      "noWorkspacesTitle": "利用可能なBitbucketワークスペースがありません",
+      "noWorkspacesDescription": "Bitbucketの接続を解除してから、ワークスペースにアクセスできるアカウントでOAuthで再接続してください。",
+      "chooseWorkspaceTitle": "ワークスペースを選択",
+      "chooseWorkspaceDescription": "このKilo組織で使用するBitbucketワークスペースを選択してください。",
+      "workspaceGroupLabel": "Bitbucketワークスペース",
+      "selectWorkspace": "ワークスペースを選択",
+      "selectFailed": "Bitbucketワークスペースを選択できませんでした。もう一度お試しください。",
+      "manageConnection": "接続を管理",
+      "disconnectTitle": "Bitbucketの接続を解除しますか？",
+      "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
+      "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
     }
   },
   "securityAgent": {

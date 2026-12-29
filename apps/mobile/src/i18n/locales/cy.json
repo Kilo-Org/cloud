@@ -1765,6 +1765,28 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "bitbucketOAuth": {
+      "title": "Cysylltiad Bitbucket",
+      "attentionTitle": "Mae angen sylw ar fynediad Bitbucket",
+      "attentionOverviewDescription": "Mae angen sylw ar y cysylltiad Bitbucket hwn cyn bod ystorfeydd ar gael.",
+      "reconnectDescription": "Ni all y cysylltiad OAuth Bitbucket ddefnyddio ei dystlythyr presennol. Datgysylltwch Bitbucket oddi wrth Kilo, yna cysylltwch ef eto gydag OAuth.",
+      "readOnlyTitle": "Integreiddiad sefydliad darllen yn unig",
+      "readOnlyWorkspaceSelection": "Gallwch weld y cysylltiad Bitbucket. Rhaid i berchennog sefydliad neu reolwr bilio ddewis gweithle cyn bod mynediad i ystorfeydd ar gael.",
+      "readOnlyReconnect": "Gallwch weld y cysylltiad Bitbucket. Rhaid i berchennog sefydliad neu reolwr bilio ddatgysylltu Bitbucket a'i gysylltu eto gydag OAuth.",
+      "waitingOtherUserTitle": "Mae dewis gweithle yn aros am ddefnyddiwr arall",
+      "waitingOtherUserDescription": "Dim ond y defnyddiwr a gysylltodd Bitbucket all ddewis y gweithle. Gofynnwch iddynt ei ddewis cyn bod mynediad i ystorfeydd ar gael.",
+      "noWorkspacesTitle": "Dim gweithleoedd Bitbucket ar gael",
+      "noWorkspacesDescription": "Datgysylltwch Bitbucket, yna cysylltwch OAuth eto gyda chyfrif all gael mynediad i'r gweithle.",
+      "chooseWorkspaceTitle": "Dewis gweithle",
+      "chooseWorkspaceDescription": "Dewiswch y gweithle Bitbucket y dylai'r sefydliad Kilo hwn ei ddefnyddio.",
+      "workspaceGroupLabel": "Gweithle Bitbucket",
+      "selectWorkspace": "Dewis gweithle",
+      "selectFailed": "Ni ellid dewis y gweithle Bitbucket. Rhowch gynnig arall.",
+      "manageConnection": "Rheoli cysylltiad",
+      "disconnectTitle": "Datgysylltu Bitbucket?",
+      "disconnectMessage": "Bydd Kilo yn stopio adolygu ceisiadau tynnu Bitbucket ar gyfer y sefydliad hwn. Gallwch gysylltu eto ar unrhyw adeg.",
+      "disconnectFailed": "Ni ellid datgysylltu Bitbucket. Rhowch gynnig arall."
     }
   },
   "securityAgent": {

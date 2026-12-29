@@ -1079,6 +1079,28 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket 连接",
+      "attentionTitle": "Bitbucket 访问权限需要处理",
+      "attentionOverviewDescription": "此 Bitbucket 连接需要先处理，之后才能使用仓库。",
+      "reconnectDescription": "Bitbucket OAuth 连接无法使用当前凭据。请先从 Kilo 断开 Bitbucket，然后再次通过 OAuth 连接。",
+      "readOnlyTitle": "只读组织集成",
+      "readOnlyWorkspaceSelection": "你可以查看 Bitbucket 连接。需要由组织所有者或账单管理员选择工作区，之后才能访问仓库。",
+      "readOnlyReconnect": "你可以查看 Bitbucket 连接。需要由组织所有者或账单管理员断开 Bitbucket，然后再次通过 OAuth 连接。",
+      "waitingOtherUserTitle": "工作区选择正在等待其他用户",
+      "waitingOtherUserDescription": "只有连接 Bitbucket 的用户才能选择工作区。请让该用户在选择后，方可访问仓库。",
+      "noWorkspacesTitle": "没有可用的 Bitbucket 工作区",
+      "noWorkspacesDescription": "请断开 Bitbucket，然后使用可访问该工作区的账户再次通过 OAuth 连接。",
+      "chooseWorkspaceTitle": "选择工作区",
+      "chooseWorkspaceDescription": "选择此 Kilo 组织应使用的 Bitbucket 工作区。",
+      "workspaceGroupLabel": "Bitbucket 工作区",
+      "selectWorkspace": "选择工作区",
+      "selectFailed": "无法选择 Bitbucket 工作区。请重试。",
+      "manageConnection": "管理连接",
+      "disconnectTitle": "断开 Bitbucket？",
+      "disconnectMessage": "Kilo 将停止为此组织审查 Bitbucket 拉取请求。你可以随时再次连接。",
+      "disconnectFailed": "无法断开 Bitbucket。请重试。"
     }
   },
   "securityAgent": {

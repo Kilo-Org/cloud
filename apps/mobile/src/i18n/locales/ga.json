@@ -1735,6 +1735,28 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "bitbucketOAuth": {
+      "title": "Nasc Bitbucket",
+      "attentionTitle": "Tá aird de dhíth ar rochtain Bitbucket",
+      "attentionOverviewDescription": "Tá aird de dhíth ar an nasc Bitbucket seo sula mbeidh stórtha ar fáil.",
+      "reconnectDescription": "Ní féidir leis an nasc Bitbucket OAuth a dhintiúr reatha a úsáid. Dícheangail Bitbucket ó Kilo, ansin ceangail arís é le OAuth.",
+      "readOnlyTitle": "Comhtháthú eagraíochta inléite amháin",
+      "readOnlyWorkspaceSelection": "Is féidir leat an nasc Bitbucket a fheiceáil. Caithfidh úinéir eagraíochta nó bainisteoir billeála spás oibre a roghnú sula mbeidh rochtain ar stórtha ar fáil.",
+      "readOnlyReconnect": "Is féidir leat an nasc Bitbucket a fheiceáil. Caithfidh úinéir eagraíochta nó bainisteoir billeála Bitbucket a dhícheangal agus é a cheangal arís le OAuth.",
+      "waitingOtherUserTitle": "Tá roghnú an spáis oibre ag fanacht le húsáideoir eile",
+      "waitingOtherUserDescription": "Ní féidir ach leis an úsáideoir a cheangail Bitbucket an spás oibre a roghnú. Iarr ar an úsáideoir sin é a roghnú sula mbeidh rochtain ar stórtha ar fáil.",
+      "noWorkspacesTitle": "Níl aon spásanna oibre Bitbucket ar fáil",
+      "noWorkspacesDescription": "Dícheangail Bitbucket, ansin ceangail OAuth arís le cuntas ar féidir leis rochtain a fháil ar an spás oibre.",
+      "chooseWorkspaceTitle": "Roghnaigh spás oibre",
+      "chooseWorkspaceDescription": "Roghnaigh an spás oibre Bitbucket ba cheart don eagraíocht Kilo seo a úsáid.",
+      "workspaceGroupLabel": "Spás oibre Bitbucket",
+      "selectWorkspace": "Roghnaigh spás oibre",
+      "selectFailed": "Níorbh fhéidir spás oibre Bitbucket a roghnú. Bain triail as arís.",
+      "manageConnection": "Bainistigh an nasc",
+      "disconnectTitle": "An ndícheanglófar Bitbucket?",
+      "disconnectMessage": "Stopfaidh Kilo athbhreithniú a dhéanamh ar PRanna Bitbucket don eagraíocht seo. Is féidir leat ceangal arís am ar bith.",
+      "disconnectFailed": "Níorbh fhéidir Bitbucket a dhícheangal. Bain triail as arís."
     }
   },
   "securityAgent": {

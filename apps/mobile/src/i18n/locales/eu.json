@@ -1645,6 +1645,28 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket konexioa",
+      "attentionTitle": "Bitbucket sarbideak arreta behar du",
+      "attentionOverviewDescription": "Bitbucket konexio honek arreta behar du biltegiak erabilgarri izan aurretik.",
+      "reconnectDescription": "Bitbucket OAuth konexioak ezin du uneko kredentziala erabili. Deskonektatu Bitbucket Kilotik, eta gero konektatu berriro OAuth bidez.",
+      "readOnlyTitle": "Erakundearen integrazioa irakurtzeko soilik",
+      "readOnlyWorkspaceSelection": "Bitbucket konexioa ikus dezakezu. Erakundearen jabeak edo fakturazio-kudeatzaileak lan-eremu bat aukeratu behar du biltegietarako sarbidea erabilgarri izan aurretik.",
+      "readOnlyReconnect": "Bitbucket konexioa ikus dezakezu. Erakundearen jabeak edo fakturazio-kudeatzaileak Bitbucket deskonektatu eta berriro konektatu behar du OAuth bidez.",
+      "waitingOtherUserTitle": "Lan-eremuaren hautaketa beste erabiltzaile baten zain dago",
+      "waitingOtherUserDescription": "Bitbucket konektatu zuen erabiltzaileak soilik aukeratu dezake lan-eremua. Eskatu hari hautatzeko, biltegietarako sarbidea erabilgarri izan aurretik.",
+      "noWorkspacesTitle": "Ez dago Bitbucket lan-eremurik erabilgarri",
+      "noWorkspacesDescription": "Deskonektatu Bitbucket, eta gero konektatu berriro OAuth lan-eremurako sarbidea duen kontu batekin.",
+      "chooseWorkspaceTitle": "Aukeratu lan-eremua",
+      "chooseWorkspaceDescription": "Hautatu Kilo erakunde honek erabili beharko lukeen Bitbucket lan-eremua.",
+      "workspaceGroupLabel": "Bitbucket lan-eremua",
+      "selectWorkspace": "Hautatu lan-eremua",
+      "selectFailed": "Ezin izan da Bitbucket lan-eremua hautatu. Saiatu berriro.",
+      "manageConnection": "Kudeatu konexioa",
+      "disconnectTitle": "Deskonektatu Bitbucket?",
+      "disconnectMessage": "Kilok erakunde honen Bitbucket pull requestak berrikusteari utziko dio. Edozein unetan konektatu dezakezu berriro.",
+      "disconnectFailed": "Ezin izan da Bitbucket deskonektatu. Saiatu berriro."
     }
   },
   "securityAgent": {

@@ -1675,6 +1675,28 @@
       "title": "Rezolvă firele de discuție ale revizuirilor remediate",
       "githubSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Aceasta include o revizuire manuală care publică pe pull request. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise.",
       "gitlabSubtitle": "Când o revizuire ulterioară confirmă că o constatare anterioară Kilo a fost remediată, rezolvă firul de discuție al revizuirii respective. Doar revizuirile automate rezolvă firele de discuție; o revizuire manuală le lasă deschise. Firele de discuție cu răspunsuri, firele de discuție ale altor autori și constatările fără dovezi certe rămân deschise."
+    },
+    "bitbucketOAuth": {
+      "title": "Conexiune Bitbucket",
+      "attentionTitle": "Accesul la Bitbucket necesită atenție",
+      "attentionOverviewDescription": "Această conexiune Bitbucket necesită atenție înainte ca depozitele să fie disponibile.",
+      "reconnectDescription": "Conexiunea OAuth Bitbucket nu poate folosi acreditările actuale. Deconectează Bitbucket de la Kilo, apoi conectează-l din nou cu OAuth.",
+      "readOnlyTitle": "Integrare de organizație doar pentru citire",
+      "readOnlyWorkspaceSelection": "Poți vedea conexiunea Bitbucket. Un proprietar al organizației sau un manager de facturare trebuie să aleagă un spațiu de lucru înainte ca accesul la depozite să fie disponibil.",
+      "readOnlyReconnect": "Poți vedea conexiunea Bitbucket. Un proprietar al organizației sau un manager de facturare trebuie să deconecteze Bitbucket și să îl reconecteze cu OAuth.",
+      "waitingOtherUserTitle": "Selecția spațiului de lucru așteaptă un alt utilizator",
+      "waitingOtherUserDescription": "Doar utilizatorul care a conectat Bitbucket poate alege spațiul de lucru. Cere-i să îl selecteze înainte ca accesul la depozite să fie disponibil.",
+      "noWorkspacesTitle": "Nu există spații de lucru Bitbucket disponibile",
+      "noWorkspacesDescription": "Deconectează Bitbucket, apoi conectează din nou OAuth cu un cont care poate accesa spațiul de lucru.",
+      "chooseWorkspaceTitle": "Alege spațiul de lucru",
+      "chooseWorkspaceDescription": "Selectează spațiul de lucru Bitbucket pe care această organizație Kilo ar trebui să îl folosească.",
+      "workspaceGroupLabel": "Spațiu de lucru Bitbucket",
+      "selectWorkspace": "Selectează spațiul de lucru",
+      "selectFailed": "Nu s-a putut selecta spațiul de lucru Bitbucket. Încearcă din nou.",
+      "manageConnection": "Gestionează conexiunea",
+      "disconnectTitle": "Deconectezi Bitbucket?",
+      "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
+      "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
     }
   },
   "securityAgent": {

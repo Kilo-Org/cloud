@@ -130,3 +130,50 @@ export function useRefreshBitbucketRepositories(scope: string) {
     onSuccess: () => refresh(),
   });
 }
+
+/**
+ * Chooses the Bitbucket workspace an OAuth authorization will use. Only the
+ * organization member who authorized the OAuth connection can select it, which
+ * the server enforces; the client names the chosen workspace's uuid and slug.
+ */
+export function useSelectBitbucketWorkspace(scope: string) {
+  const refresh = useBitbucketRefresh(scope);
+  const queryClient = useQueryClient();
+  return useMutation({
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    mutationFn: (vars: { workspaceUuid: string; workspaceSlug: string }) =>
+      trpcClient.organizations.bitbucket.selectWorkspace.mutate({
+        organizationId: scope,
+        workspaceUuid: vars.workspaceUuid,
+        workspaceSlug: vars.workspaceSlug,
+      }),
+    // A workspace selection writes an organization audit row, like the connect.
+    onSuccess: async () => {
+      await refresh();
+      if (!isPersonal(scope)) {
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(scope));
+      }
+    },
+  });
+}
+
+/** Disconnects the organization's Bitbucket OAuth connection. */
+export function useDisconnectBitbucket(scope: string) {
+  const refresh = useBitbucketRefresh(scope);
+  const queryClient = useQueryClient();
+  return useMutation({
+    // eslint-disable-next-line typescript-eslint/promise-function-async -- conflicting require-await rule
+    mutationFn: (vars: { integrationId: string }) =>
+      trpcClient.organizations.bitbucket.disconnect.mutate({
+        organizationId: scope,
+        integrationId: vars.integrationId,
+      }),
+    // A disconnect writes an organization audit row, like the connect.
+    onSuccess: async () => {
+      await refresh();
+      if (!isPersonal(scope)) {
+        await reconcileFirstPage(queryClient, orgAuditLogQueryKey(scope));
+      }
+    },
+  });
+}

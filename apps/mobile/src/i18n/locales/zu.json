@@ -1645,6 +1645,28 @@
       "title": "Xazulula imicu yokuhlola elungisiwe",
       "githubSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Lokhu kufaka ukuhlolwa okwenziwe ngesandla okushicilela ku-PR. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe.",
       "gitlabSubtitle": "Uma ukuhlolwa kwakamuva kuqinisekisa ukuthi okutholakele kwe-Kilo kwangaphambili sekulungisiwe, xazulula leyo micu yokuhlola. Ukuphela kokuhlolwa okuzenzakalelayo okuxazulula imicu; ukuhlolwa okwenziwe ngesandla kuzishiya zivuliwe. Imicu enezimpendulo, imicu evela kwabanye ababhali, kanye nokutholakele okungenabufakazi obuqinisekile kuhlala kuvuliwe."
+    },
+    "bitbucketOAuth": {
+      "title": "Uxhumano lwe-Bitbucket",
+      "attentionTitle": "Ukufinyelela ku-Bitbucket kudinga ukunakwa",
+      "attentionOverviewDescription": "Lolu xhumano lwe-Bitbucket ludinga ukunakwa ngaphambi kokuba izinqolobane zekhodi zitholakale.",
+      "reconnectDescription": "Uxhumano lwe-OAuth lwe-Bitbucket alukwazi ukusebenzisa imininingwane yalo yamanje yokuqinisekisa. Qhawula i-Bitbucket ku-Kilo, bese uyixhuma futhi nge-OAuth.",
+      "readOnlyTitle": "Ukuhlanganiswa kwenhlangano okufundwayo kuphela",
+      "readOnlyWorkspaceSelection": "Ungabuka uxhumano lwe-Bitbucket. Umnikazi wenhlangano noma umphathi wokukhokha kufanele akhethe indawo yokusebenza ngaphambi kokuba ukufinyelela ezinqolobaneni zekhodi kutholakale.",
+      "readOnlyReconnect": "Ungabuka uxhumano lwe-Bitbucket. Umnikazi wenhlangano noma umphathi wokukhokha kufanele aqhawule i-Bitbucket futhi ayixhume kabusha nge-OAuth.",
+      "waitingOtherUserTitle": "Ukukhethwa kwendawo yokusebenza kulindele omunye umsebenzisi",
+      "waitingOtherUserDescription": "Umsebenzisi oxhumile i-Bitbucket kuphela ongakhetha indawo yokusebenza. Mcele ukuthi ayikhethe ngaphambi kokuba ukufinyelela ezinqolobaneni zekhodi kutholakale.",
+      "noWorkspacesTitle": "Azikho izindawo zokusebenza ze-Bitbucket ezitholakalayo",
+      "noWorkspacesDescription": "Qhawula i-Bitbucket, bese uxhuma i-OAuth futhi nge-akhawunti ekwazi ukufinyelela endaweni yokusebenza.",
+      "chooseWorkspaceTitle": "Khetha indawo yokusebenza",
+      "chooseWorkspaceDescription": "Khetha indawo yokusebenza ye-Bitbucket okufanele isetshenziswe yile nhlangano ye-Kilo.",
+      "workspaceGroupLabel": "Indawo yokusebenza ye-Bitbucket",
+      "selectWorkspace": "Khetha indawo yokusebenza",
+      "selectFailed": "Akukwazekanga ukukhetha indawo yokusebenza ye-Bitbucket. Zama futhi.",
+      "manageConnection": "Phatha uxhumano",
+      "disconnectTitle": "Qhawula i-Bitbucket?",
+      "disconnectMessage": "I-Kilo izoyeka ukuhlola izicelo zokudonsa ze-Bitbucket zale nhlangano. Ungaxhuma futhi noma nini.",
+      "disconnectFailed": "Akukwazekanga ukuqhawula i-Bitbucket. Zama futhi."
     }
   },
   "securityAgent": {

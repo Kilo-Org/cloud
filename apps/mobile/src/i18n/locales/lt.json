@@ -1705,6 +1705,28 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket ryšys",
+      "attentionTitle": "Bitbucket prieigai reikia dėmesio",
+      "attentionOverviewDescription": "Šiam Bitbucket ryšiui reikia dėmesio, kad saugyklos taptų pasiekiamos.",
+      "reconnectDescription": "Bitbucket OAuth ryšys negali naudoti esamo kredencialo. Atjunk Bitbucket nuo Kilo, tada prijunk jį iš naujo per OAuth.",
+      "readOnlyTitle": "Tik skaitymo organizacijos integracija",
+      "readOnlyWorkspaceSelection": "Gali peržiūrėti Bitbucket ryšį. Organizacijos savininkas arba atsiskaitymų valdytojas turi pasirinkti darbo sritį, kad būtų galima pasiekti saugyklas.",
+      "readOnlyReconnect": "Gali peržiūrėti Bitbucket ryšį. Organizacijos savininkas arba atsiskaitymų valdytojas turi atjungti Bitbucket ir prijungti jį iš naujo per OAuth.",
+      "waitingOtherUserTitle": "Darbo srities pasirinkimas laukia kito naudotojo",
+      "waitingOtherUserDescription": "Tik naudotojas, prijungęs Bitbucket, gali pasirinkti darbo sritį. Paprašyk jo pasirinkti ją, kad būtų galima pasiekti saugyklas.",
+      "noWorkspacesTitle": "Nėra pasiekiamų Bitbucket darbo sričių",
+      "noWorkspacesDescription": "Atjunk Bitbucket, tada iš naujo prijunk OAuth su paskyra, kuri gali pasiekti darbo sritį.",
+      "chooseWorkspaceTitle": "Pasirink darbo sritį",
+      "chooseWorkspaceDescription": "Pasirink Bitbucket darbo sritį, kurią turi naudoti ši Kilo organizacija.",
+      "workspaceGroupLabel": "Bitbucket darbo sritis",
+      "selectWorkspace": "Pasirinkti darbo sritį",
+      "selectFailed": "Nepavyko pasirinkti Bitbucket darbo srities. Bandyk dar kartą.",
+      "manageConnection": "Tvarkyti ryšį",
+      "disconnectTitle": "Atjungti Bitbucket?",
+      "disconnectMessage": "Kilo nustos peržiūrėti šios organizacijos Bitbucket pull užklausas. Galėsi prisijungti iš naujo bet kada.",
+      "disconnectFailed": "Nepavyko atjungti Bitbucket. Bandyk dar kartą."
     }
   },
   "securityAgent": {

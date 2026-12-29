@@ -1645,6 +1645,28 @@
       "title": "Løs opp rettede gjennomgangstråder",
       "githubSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Dette inkluderer en manuell gjennomgang som publiseres til pull-forespørselen. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne.",
       "gitlabSubtitle": "Når en senere gjennomgang bekrefter at et tidligere Kilo-funn er rettet, løses den gjennomgangstråden opp. Bare automatiske gjennomganger løser opp tråder; en manuell gjennomgang lar dem stå åpne. Tråder med svar, tråder fra andre forfattere og funn uten sikre bevis forblir åpne."
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-tilkobling",
+      "attentionTitle": "Bitbucket-tilgangen trenger oppmerksomhet",
+      "attentionOverviewDescription": "Denne Bitbucket-tilkoblingen trenger oppmerksomhet før kodelagre er tilgjengelige.",
+      "reconnectDescription": "Bitbucket OAuth-tilkoblingen kan ikke bruke den gjeldende legitimasjonen. Koble Bitbucket fra Kilo, og koble den deretter til på nytt med OAuth.",
+      "readOnlyTitle": "Skrivebeskyttet organisasjonsintegrasjon",
+      "readOnlyWorkspaceSelection": "Du kan vise Bitbucket-tilkoblingen. En organisasjonseier eller faktureringsansvarlig må velge et arbeidsområde før tilgang til kodelagre er tilgjengelig.",
+      "readOnlyReconnect": "Du kan vise Bitbucket-tilkoblingen. En organisasjonseier eller faktureringsansvarlig må koble fra Bitbucket og koble den til på nytt med OAuth.",
+      "waitingOtherUserTitle": "Valg av arbeidsområde venter på en annen bruker",
+      "waitingOtherUserDescription": "Bare brukeren som koblet til Bitbucket, kan velge arbeidsområdet. Be dem velge det før tilgang til kodelagre er tilgjengelig.",
+      "noWorkspacesTitle": "Ingen Bitbucket-arbeidsområder tilgjengelige",
+      "noWorkspacesDescription": "Koble fra Bitbucket, og koble deretter til med OAuth på nytt med en konto som har tilgang til arbeidsområdet.",
+      "chooseWorkspaceTitle": "Velg arbeidsområde",
+      "chooseWorkspaceDescription": "Velg Bitbucket-arbeidsområdet som denne Kilo-organisasjonen skal bruke.",
+      "workspaceGroupLabel": "Bitbucket-arbeidsområde",
+      "selectWorkspace": "Velg arbeidsområde",
+      "selectFailed": "Kunne ikke velge Bitbucket-arbeidsområdet. Prøv igjen.",
+      "manageConnection": "Administrer tilkobling",
+      "disconnectTitle": "Koble fra Bitbucket?",
+      "disconnectMessage": "Kilo slutter å gjennomgå Bitbucket-pullforespørsler for denne organisasjonen. Du kan koble til igjen når som helst.",
+      "disconnectFailed": "Kunne ikke koble fra Bitbucket. Prøv igjen."
     }
   },
   "securityAgent": {

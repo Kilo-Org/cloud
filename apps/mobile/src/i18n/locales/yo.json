@@ -1621,6 +1621,28 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "bitbucketOAuth": {
+      "title": "Ìsopọ̀ Bitbucket",
+      "attentionTitle": "Àṣẹ ìwọlé Bitbucket nílò àfiyèsí",
+      "attentionOverviewDescription": "Ìsopọ̀ Bitbucket yìí nílò àfiyèsí kí àwọn ibi ìpamọ́ tó wà.",
+      "reconnectDescription": "Ìsopọ̀ OAuth Bitbucket kò lè lo ẹ̀rí ìwọlé tó wà lọ́wọ́ rẹ̀. Ya Bitbucket kúrò ní Kilo, lẹ́yìn náà tún un so pẹ̀lú OAuth.",
+      "readOnlyTitle": "Ìsopọ̀ ẹgbẹ́ kíkà nìkan",
+      "readOnlyWorkspaceSelection": "O lè wo ìsopọ̀ Bitbucket. Olùní ẹgbẹ́ tàbí olùṣàkóso ìsanwó gbọ́dọ̀ yan ààyè iṣẹ́ kí àṣẹ ìwọlé sí ibi ìpamọ́ tó wà.",
+      "readOnlyReconnect": "O lè wo ìsopọ̀ Bitbucket. Olùní ẹgbẹ́ tàbí olùṣàkóso ìsanwó gbọ́dọ̀ ya Bitbucket kúrò, lẹ́yìn náà tún un so pẹ̀lú OAuth.",
+      "waitingOtherUserTitle": "Ìyàn ààyè iṣẹ́ ń dúró fún olùmúlò mìíràn",
+      "waitingOtherUserDescription": "Olùmúlò tó so Bitbucket nìkan ló lè yan ààyè iṣẹ́. Bẹ̀ wọ́n láti yan ààyè iṣẹ́ náà kí àṣẹ ìwọlé sí ibi ìpamọ́ tó wà.",
+      "noWorkspacesTitle": "Kò sí ààyè iṣẹ́ Bitbucket kankan tó wà",
+      "noWorkspacesDescription": "Ya Bitbucket kúrò, lẹ́yìn náà tún so pẹ̀lú OAuth nípasẹ̀ àkọọ́lẹ̀ tó lè wọlé sí ààyè iṣẹ́.",
+      "chooseWorkspaceTitle": "Yan ààyè iṣẹ́",
+      "chooseWorkspaceDescription": "Yan ààyè iṣẹ́ Bitbucket tí ẹgbẹ́ Kilo yìí gbọ́dọ̀ lò.",
+      "workspaceGroupLabel": "Ààyè iṣẹ́ Bitbucket",
+      "selectWorkspace": "Yan ààyè iṣẹ́",
+      "selectFailed": "A kò lè yan ààyè iṣẹ́ Bitbucket. Tún gbìyànjú.",
+      "manageConnection": "Ṣàkóso ìsopọ̀",
+      "disconnectTitle": "Ṣé kí a ya Bitbucket kúrò?",
+      "disconnectMessage": "Kilo yóò dá àtúnyẹ̀wò àwọn PR Bitbucket dúró fún ẹgbẹ́ yìí. O lè tún un so nígbàkigbà.",
+      "disconnectFailed": "A kò lè ya Bitbucket kúrò. Tún gbìyànjú."
     }
   },
   "securityAgent": {

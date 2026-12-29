@@ -1083,6 +1083,28 @@
       "title": "Giải quyết các luồng rà soát đã được khắc phục",
       "githubSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Điều này bao gồm cả rà soát thủ công được đăng lên PR. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở.",
       "gitlabSubtitle": "Khi một lần rà soát sau xác nhận một phát hiện trước đó của Kilo đã được khắc phục, hãy giải quyết luồng rà soát đó. Chỉ rà soát tự động mới giải quyết luồng; rà soát thủ công sẽ để chúng mở. Các luồng có phản hồi, luồng của tác giả khác và các phát hiện không có bằng chứng chắc chắn sẽ vẫn mở."
+    },
+    "bitbucketOAuth": {
+      "title": "Kết nối Bitbucket",
+      "attentionTitle": "Quyền truy cập Bitbucket cần được xử lý",
+      "attentionOverviewDescription": "Kết nối Bitbucket này cần được xử lý trước khi kho lưu trữ có sẵn.",
+      "reconnectDescription": "Kết nối Bitbucket OAuth không thể dùng thông tin xác thực hiện tại. Ngắt kết nối Bitbucket khỏi Kilo, rồi kết nối lại bằng OAuth.",
+      "readOnlyTitle": "Tích hợp tổ chức chỉ đọc",
+      "readOnlyWorkspaceSelection": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "readOnlyReconnect": "Bạn có thể xem kết nối Bitbucket. Chủ sở hữu tổ chức hoặc người quản lý thanh toán phải ngắt kết nối Bitbucket và kết nối lại bằng OAuth.",
+      "waitingOtherUserTitle": "Việc chọn không gian làm việc đang chờ người dùng khác",
+      "waitingOtherUserDescription": "Chỉ người dùng đã kết nối Bitbucket mới có thể chọn không gian làm việc. Hãy yêu cầu họ chọn không gian làm việc trước khi quyền truy cập kho lưu trữ khả dụng.",
+      "noWorkspacesTitle": "Không có không gian làm việc Bitbucket nào khả dụng",
+      "noWorkspacesDescription": "Ngắt kết nối Bitbucket, rồi kết nối lại OAuth bằng tài khoản có thể truy cập không gian làm việc.",
+      "chooseWorkspaceTitle": "Chọn không gian làm việc",
+      "chooseWorkspaceDescription": "Chọn không gian làm việc Bitbucket mà tổ chức Kilo này sẽ sử dụng.",
+      "workspaceGroupLabel": "Không gian làm việc Bitbucket",
+      "selectWorkspace": "Chọn không gian làm việc",
+      "selectFailed": "Không thể chọn không gian làm việc Bitbucket. Hãy thử lại.",
+      "manageConnection": "Quản lý kết nối",
+      "disconnectTitle": "Ngắt kết nối Bitbucket?",
+      "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
+      "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
     }
   },
   "securityAgent": {

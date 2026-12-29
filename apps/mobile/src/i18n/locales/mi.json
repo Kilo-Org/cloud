@@ -1645,6 +1645,28 @@
       "title": "Whakaotia ngā whenu arotake kua whakatikahia",
       "githubSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Kei roto i tēnei he arotake ā-ringa ka whakaputa ki te PR. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika.",
       "gitlabSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Mā ngā arotake aunoa anake ngā whenu e whakaoti; ka waiho e te arotake ā-ringa kia tuwhera. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika."
+    },
+    "bitbucketOAuth": {
+      "title": "Hononga Bitbucket",
+      "attentionTitle": "Me aro ki te uru Bitbucket",
+      "attentionOverviewDescription": "Me aro ki tēnei hononga Bitbucket kia wātea ai ngā pūranga.",
+      "reconnectDescription": "Kāore e taea e te hononga OAuth Bitbucket te whakamahi i tana tohu whakamana o nāianei. Momotu a Bitbucket mai i Kilo, kātahi ka hono anō mā te OAuth.",
+      "readOnlyTitle": "Whakaurunga rōpū pānui anake",
+      "readOnlyWorkspaceSelection": "Ka taea e koe te tiro i te hononga Bitbucket. Me kōwhiri te rangatira rōpū, te kaiwhakahaere nama rānei i tētahi mokowāmahi kia wātea ai te uru ki ngā pūranga.",
+      "readOnlyReconnect": "Ka taea e koe te tiro i te hononga Bitbucket. Me momotu te rangatira rōpū, te kaiwhakahaere nama rānei i a Bitbucket, ā, ka hono anō mā te OAuth.",
+      "waitingOtherUserTitle": "Kei te tatari te kōwhiringa mokowāmahi ki tētahi atu kaiwhakamahi",
+      "waitingOtherUserDescription": "Ko te kaiwhakamahi nāna i hono a Bitbucket anake ka taea te kōwhiri i te mokowāmahi. Me tono ki a ia kia kōwhiria kia wātea ai te uru ki ngā pūranga.",
+      "noWorkspacesTitle": "Kāore he mokowāmahi Bitbucket e wātea ana",
+      "noWorkspacesDescription": "Momotu a Bitbucket, kātahi ka hono anō i te OAuth me tētahi pūkete ka taea te uru ki te mokowāmahi.",
+      "chooseWorkspaceTitle": "Kōwhiria te mokowāmahi",
+      "chooseWorkspaceDescription": "Kōwhiria te mokowāmahi Bitbucket hei whakamahi mā tēnei rōpū Kilo.",
+      "workspaceGroupLabel": "Mokowāmahi Bitbucket",
+      "selectWorkspace": "Kōwhiria te mokowāmahi",
+      "selectFailed": "Kāore i taea te kōwhiri i te mokowāmahi Bitbucket. Whakamātau anō.",
+      "manageConnection": "Whakahaeretia te hononga",
+      "disconnectTitle": "Momotu a Bitbucket?",
+      "disconnectMessage": "Ka whakamutu a Kilo i te arotake i ngā tono kume Bitbucket mō tēnei rōpū. Ka taea e koe te hono anō i ngā wā katoa.",
+      "disconnectFailed": "Kāore i taea te momotu i a Bitbucket. Whakamātau anō."
     }
   },
   "securityAgent": {

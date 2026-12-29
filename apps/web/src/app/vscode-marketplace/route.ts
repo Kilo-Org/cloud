@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { after, NextResponse, type NextRequest } from 'next/server';
-import PostHogClient from '@kilocode/web-shared/lib/posthog';
+import { capturePostHogBatch } from '@kilocode/web-shared/lib/posthog';
 
 const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
 const POSTHOG_COOKIE_PATTERN = /^ph_.*_posthog$/;
@@ -8,9 +8,9 @@ const POSTHOG_COOKIE_PATTERN = /^ph_.*_posthog$/;
 export const dynamic = 'force-dynamic';
 
 function getDistinctId(request: NextRequest): string {
-  try {
-    for (const cookie of request.cookies.getAll()) {
-      if (!POSTHOG_COOKIE_PATTERN.test(cookie.name)) continue;
+  for (const cookie of request.cookies.getAll()) {
+    if (!POSTHOG_COOKIE_PATTERN.test(cookie.name)) continue;
+    try {
       let value = cookie.value;
       try {
         value = decodeURIComponent(value);
@@ -21,9 +21,9 @@ function getDistinctId(request: NextRequest): string {
       if (typeof parsed.distinct_id === 'string' && parsed.distinct_id.length > 0) {
         return parsed.distinct_id;
       }
+    } catch {
+      // Skip a cookie that cannot be parsed and try the next one.
     }
-  } catch {
-    // Fall back to an anonymous id when the cookie cannot be parsed.
   }
   return randomUUID();
 }
@@ -33,13 +33,15 @@ export function GET(request: NextRequest): NextResponse {
   const response = NextResponse.redirect(REDIRECT_URL, 307);
 
   try {
-    after(() => {
+    after(async () => {
       try {
-        PostHogClient().capture({
-          distinctId,
-          event: 'vscode_marketplace_redirect',
-          properties: { source: 'vscode-marketplace-page' },
-        });
+        await capturePostHogBatch([
+          {
+            distinctId,
+            event: 'vscode_marketplace_redirect',
+            properties: { source: 'vscode-marketplace-page' },
+          },
+        ]);
       } catch {
         // Analytics must never affect the redirect.
       }

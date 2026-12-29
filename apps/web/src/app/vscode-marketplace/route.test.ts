@@ -6,8 +6,7 @@ import { NextRequest } from 'next/server';
 type AfterCallback = () => void | Promise<void>;
 
 const afterCallbacks: AfterCallback[] = [];
-const mockCapture = jest.fn();
-const mockPostHogClient = jest.fn(() => ({ capture: mockCapture }));
+const mockCapturePostHogBatch = jest.fn(async (..._args: unknown[]) => {});
 
 jest.mock('next/server', () => {
   const actual = jest.requireActual('next/server') as Record<string, unknown>;
@@ -21,7 +20,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
-  default: () => mockPostHogClient(),
+  capturePostHogBatch: (...args: unknown[]) => mockCapturePostHogBatch(...args),
 }));
 
 const REDIRECT_URL = 'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code';
@@ -41,9 +40,8 @@ async function flushAfterCallbacks(): Promise<void> {
 
 beforeEach(() => {
   afterCallbacks.length = 0;
-  mockCapture.mockReset();
-  mockPostHogClient.mockReset();
-  mockPostHogClient.mockReturnValue({ capture: mockCapture });
+  mockCapturePostHogBatch.mockReset();
+  mockCapturePostHogBatch.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -68,16 +66,18 @@ describe('GET /vscode-marketplace', () => {
 
     expect(response.status).toBe(307);
     expect(afterCallbacks).toHaveLength(1);
-    expect(mockCapture).not.toHaveBeenCalled();
+    expect(mockCapturePostHogBatch).not.toHaveBeenCalled();
 
     await flushAfterCallbacks();
 
-    expect(mockCapture).toHaveBeenCalledTimes(1);
-    expect(mockCapture).toHaveBeenCalledWith({
-      distinctId: expect.any(String),
-      event: 'vscode_marketplace_redirect',
-      properties: { source: 'vscode-marketplace-page' },
-    });
+    expect(mockCapturePostHogBatch).toHaveBeenCalledTimes(1);
+    expect(mockCapturePostHogBatch).toHaveBeenCalledWith([
+      {
+        distinctId: expect.any(String),
+        event: 'vscode_marketplace_redirect',
+        properties: { source: 'vscode-marketplace-page' },
+      },
+    ]);
   });
 
   it('uses the distinct id from a PostHog cookie when present', async () => {
@@ -90,12 +90,14 @@ describe('GET /vscode-marketplace', () => {
     await flushAfterCallbacks();
 
     expect(response.status).toBe(307);
-    expect(mockCapture).toHaveBeenCalledTimes(1);
-    expect(mockCapture.mock.calls[0]![0]).toMatchObject({
-      distinctId: 'visitor-from-cookie',
-      event: 'vscode_marketplace_redirect',
-      properties: { source: 'vscode-marketplace-page' },
-    });
+    expect(mockCapturePostHogBatch).toHaveBeenCalledTimes(1);
+    expect(mockCapturePostHogBatch.mock.calls[0]![0]).toMatchObject([
+      {
+        distinctId: 'visitor-from-cookie',
+        event: 'vscode_marketplace_redirect',
+        properties: { source: 'vscode-marketplace-page' },
+      },
+    ]);
   });
 
   it('falls back to a fresh UUID when the PostHog cookie is absent or invalid', async () => {
@@ -105,19 +107,30 @@ describe('GET /vscode-marketplace', () => {
     await GET(makeRequest('ph_phc_test_posthog=not-json'));
     await flushAfterCallbacks();
 
-    expect(mockCapture).toHaveBeenCalledTimes(2);
-    const first = mockCapture.mock.calls[0]![0] as { distinctId: string };
-    const second = mockCapture.mock.calls[1]![0] as { distinctId: string };
+    expect(mockCapturePostHogBatch).toHaveBeenCalledTimes(2);
+    const first = (mockCapturePostHogBatch.mock.calls[0]![0] as Array<{ distinctId: string }>)[0]!;
+    const second = (mockCapturePostHogBatch.mock.calls[1]![0] as Array<{ distinctId: string }>)[0]!;
     const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     expect(first.distinctId).toMatch(uuidPattern);
     expect(second.distinctId).toMatch(uuidPattern);
     expect(first.distinctId).not.toBe(second.distinctId);
   });
 
+  it('skips a malformed PostHog cookie and uses distinct id from a later cookie', async () => {
+    const { GET } = await import('./route');
+    const valid = encodeURIComponent(JSON.stringify({ distinct_id: 'later-visitor' }));
+
+    await GET(makeRequest(`ph_phc_bad_posthog=not-json; ph_phc_good_posthog=${valid}`));
+    await flushAfterCallbacks();
+
+    expect(mockCapturePostHogBatch).toHaveBeenCalledTimes(1);
+    expect(mockCapturePostHogBatch.mock.calls[0]![0]).toMatchObject([
+      { distinctId: 'later-visitor' },
+    ]);
+  });
+
   it('still returns the redirect when server analytics fails', async () => {
-    mockPostHogClient.mockImplementation(() => {
-      throw new Error('analytics unavailable');
-    });
+    mockCapturePostHogBatch.mockRejectedValue(new Error('analytics unavailable'));
     const { GET } = await import('./route');
 
     const response = await GET(makeRequest());
@@ -134,6 +147,7 @@ describe('GET /vscode-marketplace', () => {
     expect(source).not.toMatch(
       /\bimport\s+(?:type\s+)?(?:[\w*{}\s,$]+?\s+from\s+)?['"]posthog-js(?:\/[^'"]*)?['"]/
     );
+    expect(source).toMatch(/\bcapturePostHogBatch\b/);
     expect(source).not.toMatch(/['"]use client['"]/);
     expect(source).not.toMatch(/__KILO_EAGER_POSTHOG__/);
     expect(source).not.toMatch(/window\.location/);

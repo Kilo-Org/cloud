@@ -81,19 +81,20 @@ function makeFetch(commit, overrides = {}) {
   };
 }
 
-test('keeps a zero-repository-import trust boundary', () => {
-  const source = readFileSync(new URL('./verify-kwf-verified-pr.mjs', import.meta.url), 'utf8');
-  const specifiers = [
-    ...source.matchAll(/\bimport\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g),
-    ...source.matchAll(/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g),
-    ...source.matchAll(/\bexport\s+[^'"]*?\s+from\s+['"]([^'"]+)['"]/g),
-  ].map(match => match[1]);
-  assert.ok(specifiers.includes('./sensitive-paths.mjs'));
-  for (const specifier of specifiers) {
-    assert.ok(
-      specifier.startsWith('node:') || specifier === './sensitive-paths.mjs',
-      `unexpected import ${specifier}`
-    );
+test('keeps a zero-repository static-import trust boundary', () => {
+  for (const script of ['verify-kwf-receipt.mjs', 'verify-kwf-verified-pr.mjs']) {
+    const source = readFileSync(new URL(`./${script}`, import.meta.url), 'utf8');
+    const staticSpecifiers = [
+      ...source.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g),
+      ...source.matchAll(/(?:^|\n)\s*export\s+[^'"]*?\s+from\s+['"]([^'"]+)['"]/g),
+    ].map(match => match[1]);
+    for (const specifier of staticSpecifiers) {
+      assert.ok(
+        specifier.startsWith('node:') || specifier === './sensitive-paths.mjs',
+        `${script}: unexpected static import ${specifier}`
+      );
+    }
+    assert.match(source, /await import\(['"]\.\/match-path-filters\.mjs['"]\)/);
   }
   const leaf = readFileSync(new URL('./sensitive-paths.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(
@@ -202,6 +203,13 @@ test('fails closed on sensitive paths in PR files even with a valid signed trail
     ['apps/web/jest.config.ts'],
     ['packages/worker-utils/src/index.ts'],
     ['apps/web/src/components/safe.tsx', 'apps/web/src/lib/auth/index.ts'],
+    ['services/kilo-mcp/src/otp/totp.ts'],
+    ['apps/web/src/lib/user/deletion-queue/substack-totp.ts'],
+    ['apps/mobile/src/lib/byok/private-key.ts'],
+    ['services/kilo-chat/src/db/conversation-schema.ts'],
+    ['services/kilo-chat/src/db/membership-schema.ts'],
+    ['services/kilo-chat/src/db/sandbox-status-schema.ts'],
+    ['services/auto-routing-benchmark/src/db-schema.ts'],
   ];
   for (const [filename, previousFilename] of files) {
     const result = await verifyKwfVerifiedPr(baseEnv, {
@@ -215,6 +223,33 @@ test('fails closed on sensitive paths in PR files even with a valid signed trail
       }),
     });
     assert.deepEqual(result, { verified: false, scopes: [], reason: 'sensitive-path' }, filename);
+  }
+});
+
+test('fails closed on shared fail-closed filter paths', async () => {
+  const commit = makeCommit(`feat: change\n\n${trailer()}\n`);
+  const cases = [
+    ['packages/db/src/database-url.ts', 'sts_db_lease'],
+    ['packages/app-shared/src/remote-mcp-url.ts', 'test_scripts_db'],
+    ['services/cloud-agent-next/src/index.ts', 'cloud_agent_next'],
+    ['apps/web/src/scripts/cleanup-stale-membership-removals.ts', 'sts_db_lease'],
+    ['apps/mobile/src/app/force-update.tsx', 'test_scripts'],
+    ['config/ci-quarantine.json', 'wiring'],
+    ['.gitignore', 'wiring'],
+    ['.nvmrc', 'wiring'],
+    ['apps/mobile/eas.json', 'wiring'],
+    ['tools/oxlint/foo.ts', 'test_scripts'],
+    ['dev/foo.ts', 'test_scripts'],
+  ];
+  for (const [filename, filterName] of cases) {
+    const result = await verifyKwfVerifiedPr(baseEnv, {
+      fetchImpl: makeFetch(commit, { files: [{ filename }] }),
+    });
+    assert.deepEqual(
+      result,
+      { verified: false, scopes: [], reason: `filter-gated-path:${filterName}` },
+      filename
+    );
   }
 });
 
@@ -266,6 +301,7 @@ test('fails closed on compare API errors, malformed file entries, and the 300-fi
       files: [
         { filename: 'apps/web/src/components/foo.tsx' },
         { filename: 'apps/web/src/components/author.tsx' },
+        { filename: 'apps/web/src/lib/images-schema.ts' },
       ],
     }),
   });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { isSensitivePath } from './sensitive-paths.mjs';
+import { FAIL_CLOSED_FILTERS, isSensitivePath } from './sensitive-paths.mjs';
 
 const CANONICAL_REPO = 'Kilo-Org/cloud';
 const PUBLISHER_LOGIN = 'kilo-kwf-publisher[bot]';
@@ -215,19 +215,43 @@ export async function verifyKwfVerifiedPr(
   if (compare.files.length >= MAX_PR_FILES) {
     return { verified: false, scopes: [], reason: 'too-many-files' };
   }
+  const changedFiles = [];
   for (const entry of compare.files) {
     if (typeof entry?.filename !== 'string' || entry.filename.length === 0) {
       return { verified: false, scopes: [], reason: 'api-error' };
     }
-    const changedFiles = [entry.filename];
+    changedFiles.push(entry.filename);
     if (entry.previous_filename !== undefined && entry.previous_filename !== null) {
       if (typeof entry.previous_filename !== 'string' || entry.previous_filename.length === 0) {
         return { verified: false, scopes: [], reason: 'api-error' };
       }
       changedFiles.push(entry.previous_filename);
     }
-    if (changedFiles.some(isSensitivePath)) {
-      return { verified: false, scopes: [], reason: 'sensitive-path' };
+  }
+  // Check every changed file before loading match-path-filters (which pulls
+  // repository scripts); sensitive paths exit fail-closed first.
+  if (changedFiles.some(isSensitivePath)) {
+    return { verified: false, scopes: [], reason: 'sensitive-path' };
+  }
+
+  let loadFilters;
+  let matchesFilterPattern;
+  try {
+    ({ loadFilters, matchesFilterPattern } = await import('./match-path-filters.mjs'));
+  } catch {
+    return { verified: false, scopes: [], reason: 'api-error' };
+  }
+  const filters = loadFilters();
+  for (const filterName of FAIL_CLOSED_FILTERS) {
+    if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
+      return { verified: false, scopes: [], reason: 'missing-filter-definition' };
+    }
+  }
+  for (const file of changedFiles) {
+    for (const filterName of FAIL_CLOSED_FILTERS) {
+      if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
+        return { verified: false, scopes: [], reason: `filter-gated-path:${filterName}` };
+      }
     }
   }
 

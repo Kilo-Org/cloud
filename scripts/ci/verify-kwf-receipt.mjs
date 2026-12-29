@@ -2,8 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 
-import { loadFilters, matchesFilterPattern } from './match-path-filters.mjs';
-import { isSensitivePath } from './sensitive-paths.mjs';
+import { FAIL_CLOSED_FILTERS, isSensitivePath } from './sensitive-paths.mjs';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const TRAILER_RE = /^Kwf-Verified: v1 base=([0-9a-f]{40}) patch=([0-9a-f]{16}) scopes=(\S+)$/gm;
@@ -23,23 +22,6 @@ const MAX_PR_FILES = 300;
 const FILES_PER_PAGE = 100;
 
 const STATIC_SCOPES = ['package.json#format:check', 'package.json#typecheck', 'package.json#lint'];
-
-// Filters in ci-path-filters.json that gate dedicated non-workspace CI jobs.
-// Any changed path matching one fails closed to full PR CI.
-const FAIL_CLOSED_FILTERS = [
-  'wiring',
-  'mobile_ssh_rust',
-  'mobile_diagram_host',
-  'sts_db_lease',
-  'test_scripts',
-  'test_scripts_db',
-  'session_sync',
-  'auto_routing_postgres',
-  'harness_sdk',
-  'ai_gateway_secure_proxy',
-  'ai_gateway',
-  'cloud_agent_next',
-];
 
 // Self-contained workspaces whose full PR CI requirements are represented by
 // explicit scope IDs. Any affected workspace (including cross-workspace readers
@@ -220,7 +202,7 @@ export async function verifyKwfReceipt(
     fetchImpl = fetch,
     detectAffected = defaultDetectAffected,
     localPrBase = defaultLocalPrBase,
-    filtersLoader = loadFilters,
+    filtersLoader,
   } = {}
 ) {
   if (eventName !== 'pull_request') {
@@ -368,7 +350,22 @@ export async function verifyKwfReceipt(
     if (!filesResult.ok) return { reused: false, reason: filesResult.reason };
     const { changedFiles } = filesResult;
 
-    const filters = filtersLoader();
+    // Check every changed file before loading match-path-filters (which pulls
+    // repository scripts); sensitive paths exit fail-closed first.
+    for (const file of changedFiles) {
+      if (isSensitivePath(file)) {
+        return { reused: false, reason: 'sensitive-path' };
+      }
+    }
+
+    let loadFilters;
+    let matchesFilterPattern;
+    try {
+      ({ loadFilters, matchesFilterPattern } = await import('./match-path-filters.mjs'));
+    } catch {
+      return { reused: false, reason: 'api-error' };
+    }
+    const filters = filtersLoader ? filtersLoader() : loadFilters();
     for (const filterName of [...FAIL_CLOSED_FILTERS, ...WORKSPACE_FILTERS.map(([n]) => n)]) {
       if (!Array.isArray(filters?.[filterName]) || filters[filterName].length === 0) {
         return { reused: false, reason: 'missing-filter-definition' };
@@ -382,9 +379,6 @@ export async function verifyKwfReceipt(
         if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {
           return { reused: false, reason: `filter-gated-path:${filterName}` };
         }
-      }
-      if (isSensitivePath(file)) {
-        return { reused: false, reason: 'sensitive-path' };
       }
       for (const [filterName, workspaceDir] of WORKSPACE_FILTERS) {
         if (filters[filterName].some(pattern => matchesFilterPattern(file, pattern))) {

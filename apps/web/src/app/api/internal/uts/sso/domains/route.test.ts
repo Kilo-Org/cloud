@@ -1,4 +1,8 @@
-import { UTS_SSO_RESOLVE_SCOPE, UtsSsoDomainsResponseSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_SSO_MAX_CACHED_DOMAINS,
+  UTS_SSO_RESOLVE_SCOPE,
+  UtsSsoDomainsResponseSchema,
+} from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
@@ -37,7 +41,7 @@ describe('POST /api/internal/uts/sso/domains', () => {
     });
 
     const response = await POST(
-      new Request('http://localhost:3000/api/internal/uts/sso/domains', { method: 'POST' })
+      new Request('https://example.test/uts/sso/domains', { method: 'POST' })
     );
     expect(response.status).toBe(401);
     expect(mockVerify).toHaveBeenCalledWith(
@@ -56,7 +60,7 @@ describe('POST /api/internal/uts/sso/domains', () => {
     ]);
 
     const response = await POST(
-      new Request('http://localhost:3000/api/internal/uts/sso/domains', { method: 'POST' })
+      new Request('https://example.test/uts/sso/domains', { method: 'POST' })
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('cache-control')).toBe('no-store');
@@ -65,6 +69,57 @@ describe('POST /api/internal/uts/sso/domains', () => {
       outcome: 'ok',
       domains: ['acme.example', 'xn--bcher-kva.example', 'zebra.example'],
     });
+  });
+
+  it('returns 200 at the exact cache limit after deduplicating rows', async () => {
+    const domains = Array.from(
+      { length: UTS_SSO_MAX_CACHED_DOMAINS },
+      (_, index) => `domain-${index}.example`
+    );
+    mockDbRows([...domains.map(domain => ({ domain })), { domain: domains[0] }]);
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const response = await POST(
+        new Request('https://example.test/uts/sso/domains', { method: 'POST' })
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body = UtsSsoDomainsResponseSchema.parse(await response.json());
+      expect(body.outcome).toBe('ok');
+      expect(body.domains).toHaveLength(UTS_SSO_MAX_CACHED_DOMAINS);
+      expect(new Set(body.domains).size).toBe(UTS_SSO_MAX_CACHED_DOMAINS);
+      expect(body.domains).toEqual([...body.domains].sort());
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('fails closed with 503 retry when unique domains exceed the cache limit', async () => {
+    const domains = Array.from(
+      { length: UTS_SSO_MAX_CACHED_DOMAINS + 1 },
+      (_, index) => `domain-${index}.example`
+    );
+    mockDbRows(domains.map(domain => ({ domain })));
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const response = await POST(
+        new Request('https://example.test/uts/sso/domains', { method: 'POST' })
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({ outcome: 'retry' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(errorSpy.mock.calls[0][0] as string)).toEqual({
+        event: 'uts.sso_domains.limit_exceeded',
+        count: UTS_SSO_MAX_CACHED_DOMAINS + 1,
+        limit: UTS_SSO_MAX_CACHED_DOMAINS,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('skips stored domains that normalize but fail the wire schema, warning without leaking the value', async () => {
@@ -99,7 +154,7 @@ describe('POST /api/internal/uts/sso/domains', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const response = await POST(
-        new Request('http://localhost:3000/api/internal/uts/sso/domains', { method: 'POST' })
+        new Request('https://example.test/uts/sso/domains', { method: 'POST' })
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ outcome: 'retry' });
@@ -117,7 +172,7 @@ describe('POST /api/internal/uts/sso/domains', () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
       const response = await POST(
-        new Request('http://localhost:3000/api/internal/uts/sso/domains', { method: 'POST' })
+        new Request('https://example.test/uts/sso/domains', { method: 'POST' })
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toEqual({ outcome: 'retry' });

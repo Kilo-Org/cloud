@@ -43,6 +43,7 @@ import {
 import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
 import { parseOidcScopeClaim } from '../../src/oidc-exchange/scopes';
 import { paramsOf } from '../../src/oauth/params';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
@@ -2942,6 +2943,96 @@ describe('mintForTrustPolicies OIDC verification memoization', () => {
       status: 400,
       error: 'invalid_grant',
     });
+  });
+
+  it('logs a traced rejection of the service-account status check with bounded attribution', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const secretMessage = 'database password=super-secret-value';
+    let signs = 0;
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => {
+        throw new Error(secretMessage);
+      },
+      signInferenceToken: async () => {
+        signs += 1;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+    };
+    const context = parseTraceContext(new Headers({ traceparent }));
+    const result = await runWithTraceContext(context, () => auditedMint(audited, {}, overrides));
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(signs).toBe(0);
+    expect(audited.audits).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const raw = String(errors.mock.calls[0]?.[0]);
+    expect(JSON.parse(raw)).toEqual({
+      event: 'uts.oauth.failed',
+      endpoint: 'workload_service_account_status',
+      error: 'Error',
+      traceId,
+    });
+    expect(raw).not.toContain(secretMessage);
+    expect(raw).not.toContain('super-secret-value');
+    expect(raw).not.toContain(traceparent);
+    expect(raw).not.toContain('repo:acme/app:main');
+  });
+
+  it('logs a non-Error rejection of the service-account status check without leaking its value', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const secret = 'raw-secret-token-value';
+    let signs = 0;
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => {
+        throw secret;
+      },
+      signInferenceToken: async () => {
+        signs += 1;
+        return { status: 'signed', token: 'minted-jwt' };
+      },
+    };
+    const result = await auditedMint(audited, {}, overrides);
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(signs).toBe(0);
+    expect(audited.audits).toEqual([]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    const raw = String(errors.mock.calls[0]?.[0]);
+    expect(JSON.parse(raw)).toEqual({
+      event: 'uts.oauth.failed',
+      endpoint: 'workload_service_account_status',
+      error: 'unknown',
+    });
+    expect(raw).not.toContain(secret);
+  });
+
+  it('emits no error log when the service-account status check resolves unavailable', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const audited = auditedStore();
+    const overrides: Partial<Parameters<typeof mintForTrustPolicies>[0]> = {
+      isServiceAccountActive: async () => 'unavailable',
+    };
+    const result = await auditedMint(audited, {}, overrides);
+    expect(result).toMatchObject({
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    });
+    expect(audited.audits).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it.each([

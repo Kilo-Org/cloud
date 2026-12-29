@@ -32,6 +32,7 @@ export const WORKER_SECRET_POLICY_WORKLOADS = [
   'kiloclaw',
   'latency-ingest',
   'user-data-export',
+  'internal-read-proxy',
 ];
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -169,7 +170,12 @@ async function compilePolicies() {
     if (typeof document !== 'object' || document === null || Array.isArray(document)) {
       throw new Error(`${file} does not contain a policy document`);
     }
-    resolveCloudflareCatalogReferences(document, catalog);
+    try {
+      resolveCloudflareCatalogReferences(document, catalog);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
     documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);

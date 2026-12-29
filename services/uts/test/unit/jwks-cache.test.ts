@@ -316,6 +316,87 @@ describe('canonical isolate JWKS cache', () => {
     expect(calls).toHaveLength(5);
   });
 
+  it('emits only bounded fields on oidc_jwks_cache logs across tenant issuers', async () => {
+    clearOidcJwksCache();
+    const key = await signingKey('k1');
+    const tenantA = 'https://tenant-alpha.example/oidc/alpha';
+    const tenantB = 'https://tenant-beta.example/oidc/beta';
+    const tenantC = 'https://tenant-gamma.example/oidc/gamma';
+    const jwksA = 'https://tenant-alpha.example/jwks/alpha';
+    const jwksB = 'https://tenant-beta.example/jwks/beta';
+    const now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    const captured: Record<string, unknown>[] = [];
+    vi.spyOn(console, 'info').mockImplementation((...args: unknown[]) => {
+      const [line] = args;
+      if (typeof line !== 'string') return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        (parsed as Record<string, unknown>).event === 'oidc_jwks_cache'
+      ) {
+        captured.push(parsed as Record<string, unknown>);
+      }
+    });
+
+    const fetcher = (async (input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === `${tenantA}/.well-known/openid-configuration`) {
+        return Response.json({ issuer: tenantA, jwks_uri: jwksA });
+      }
+      if (url === jwksA) return jsonKeys([key.jwk]);
+      if (url === `${tenantB}/.well-known/openid-configuration`) {
+        return Response.json({ issuer: tenantB, jwks_uri: jwksB });
+      }
+      if (url === jwksB) return jsonKeys([key.jwk]);
+      if (url === `${tenantC}/.well-known/openid-configuration`) {
+        return new Response('down', { status: 503 });
+      }
+      throw new Error(`unexpected URL ${url}`);
+    }) as typeof fetch;
+
+    await fetchIssuerJwksWithStatus(tenantA, { fetcher, now: () => now });
+    await fetchIssuerJwksWithStatus(tenantB, { fetcher, now: () => now });
+    await fetchIssuerJwksWithStatus(tenantA, { fetcher, now: () => now });
+    await fetchIssuerJwksWithStatus(tenantB, { fetcher, now: () => now });
+    await expect(
+      fetchIssuerJwksWithStatus(tenantC, { fetcher, forceRefresh: true, now: () => now })
+    ).rejects.toThrow();
+    await expect(fetchIssuerJwksWithStatus(tenantC, { fetcher, now: () => now })).rejects.toThrow(
+      'cached failure'
+    );
+
+    expect(captured.map(entry => entry.outcome)).toEqual([
+      'miss',
+      'miss',
+      'hit',
+      'hit',
+      'force_refresh',
+      'negative_hit',
+    ]);
+    for (const entry of captured) {
+      expect(Object.keys(entry).sort()).toEqual(['event', 'outcome']);
+      expect(entry.event).toBe('oidc_jwks_cache');
+      expect(['hit', 'negative_hit', 'miss', 'force_refresh']).toContain(entry.outcome);
+    }
+
+    const serialized = JSON.stringify(captured);
+    for (const issuer of [tenantA, tenantB, tenantC]) {
+      const { host, hostname, pathname } = new URL(issuer);
+      expect(serialized).not.toContain(host);
+      expect(serialized).not.toContain(hostname);
+      expect(serialized).not.toContain(pathname);
+    }
+    expect(new Set(captured.map(entry => JSON.stringify(entry))).size).toBe(4);
+  });
+
   it('refetches OIDC discovery on a permitted forced refresh after issuer keys expire', async () => {
     const first = await signingKey('k1');
     const second = await signingKey('k2');

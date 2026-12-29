@@ -147,6 +147,37 @@ describe('GitLab webhook route', () => {
     });
   });
 
+  it('captures processed-marking failures with structured context while preserving the ok response', async () => {
+    const row = integration();
+    const updateError = new Error('database unavailable');
+    mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(row);
+    mockUpdateWebhookEvent.mockRejectedValueOnce(updateError);
+
+    const response = await POST(gitlabRequest(WEBHOOK_SECRET));
+
+    expect(response.status).toBe(202);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('Error updating webhook event:', updateError);
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(updateError, {
+      tags: { source: 'gitlab_webhook_event_update' },
+      extra: {
+        event_id: STORED_WEBHOOK_EVENT.id,
+        event_created_at: STORED_WEBHOOK_EVENT.createdAt,
+        event_type: 'Merge Request Hook',
+        event_action: 'open',
+        integration_id: row.id,
+      },
+    });
+    const captureOptions = mockCaptureException.mock.calls[0][1] as {
+      tags: Record<string, unknown>;
+      extra: Record<string, unknown>;
+    };
+    expect(captureOptions.tags).toEqual({ source: 'gitlab_webhook_event_update' });
+    expect(JSON.stringify(captureOptions)).not.toContain(WEBHOOK_SECRET);
+    expect(JSON.stringify(captureOptions)).not.toContain('Add widget endpoint');
+    expect(mockReleaseWebhookEvent).not.toHaveBeenCalled();
+  });
+
   it('refuses an oversized delivery without storing or handling it', async () => {
     mockFindGitLabIntegrationByWebhookToken.mockResolvedValue(integration());
 

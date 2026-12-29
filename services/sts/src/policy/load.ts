@@ -331,18 +331,24 @@ function bindingKeys(policy: Policy): string[] {
 export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
+    let document: unknown;
     try {
-      const document = parse(source) as unknown;
+      document = parse(source) as unknown;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown parse error';
+      throw new Error(`${file} is not valid YAML: ${detail}`);
+    }
+    try {
       resolveCloudflareCatalogReferences(document, {
         permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
         productionZones: CLOUDFLARE_PRODUCTION_ZONES,
         reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
       });
-      documents[file] = document;
     } catch (error) {
-      const detail = error instanceof Error ? error.message : 'unknown parse error';
-      throw new Error(`${file} is not valid YAML: ${detail}`);
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
     }
+    documents[file] = document;
   }
   resolveCloudflareDerivedScriptTags(documents);
   return documents;

@@ -1428,6 +1428,7 @@ describe('event-service WebSocket connection tickets', () => {
   it('distinguishes a legacy auth dependency failure from a rejected mint without changing the response', async () => {
     const token = await chatToken('user-ticket-auth-failure');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const allocate = vi.spyOn(ticketNamespace(), 'idFromName');
     selectAccountRows.mockRejectedValueOnce(new Error('private account query detail'));
     try {
@@ -1442,8 +1443,59 @@ describe('event-service WebSocket connection tickets', () => {
         expect.stringContaining('"outcome":"auth_failed","stage":"legacy_auth"')
       );
       expect(JSON.stringify(log.mock.calls)).not.toContain('private account query detail');
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'legacy_auth',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('private account query detail');
     } finally {
       allocate.mockRestore();
+      error.mockRestore();
+      log.mockRestore();
+    }
+  });
+
+  it('attributes an unexpected rate-limiter failure during minting without changing the 500 response', async () => {
+    const limiter = Object.getOwnPropertyDescriptor(env, 'TICKET_MINT_RATE_LIMITER');
+    Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', {
+      configurable: true,
+      enumerable: true,
+      value: {
+        limit: vi.fn(async () => {
+          throw new TypeError('private limiter detail');
+        }),
+      },
+    });
+    const token = await chatToken('user-ticket-rate-limiter-error');
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(res.status).toBe(500);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'do_mint',
+          errorClass: 'TypeError',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain('private limiter detail');
+    } finally {
+      if (limiter === undefined) Reflect.deleteProperty(env, 'TICKET_MINT_RATE_LIMITER');
+      else Object.defineProperty(env, 'TICKET_MINT_RATE_LIMITER', limiter);
+      error.mockRestore();
       log.mockRestore();
     }
   });
@@ -1590,6 +1642,7 @@ describe('event-service WebSocket connection tickets', () => {
     );
     const token = await chatToken('user-ticket-rejected-mint');
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let res: Response;
     try {
       res = await SELF.fetch('https://events.test/connect-ticket', {
@@ -1599,8 +1652,20 @@ describe('event-service WebSocket connection tickets', () => {
       expect(log).toHaveBeenCalledWith(
         expect.stringContaining('"outcome":"mint_rejected","stage":"do_mint"')
       );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'connect_ticket_error',
+          receiver: 'event-service',
+          stage: 'do_mint',
+          errorClass: 'Error',
+        })
+      );
+      expect(JSON.stringify(error.mock.calls)).not.toContain(
+        'Connection ticket storage is corrupt'
+      );
     } finally {
       get.mockRestore();
+      error.mockRestore();
       log.mockRestore();
     }
 

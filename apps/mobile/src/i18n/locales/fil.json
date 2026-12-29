@@ -451,6 +451,18 @@
         "loadFailed": "Hindi ma-load ang setting na ito.",
         "personalDescriptionEnabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magpapatuloy sa sariling mga provider ng Kilo at sisingilin sa iyong Kilo credits.",
         "personalDescriptionDisabled": "Ang mga request na hindi kayang ihatid ng iyong mga BYOK key, koneksyon sa ChatGPT, o link sa Claude (na-rate limit, naubusan ng quota, o nabigo) ay magbabigo na may error sa halip. Hindi kailanman gagamitin ang iyong Kilo credits para sa mga ito."
+      },
+      "catalogMode": {
+        "title": "Gamitin ang mga ID ng modelo sa katalogo ng Kilo",
+        "enableTitle": "Gamitin ang mga ID ng modelo sa katalogo ng Kilo para sa key ng {{provider}}?",
+        "enableMessage": "Maglilingkod ang key sa mga modelo sa katalogo ng Kilo tulad ng moonshotai/kimi-k2.6, at ang mga ID ng modelo na nagsisimula sa {{prefix}} ay hindi na gagana dito. Hindi na magagamit ang mga modelong walang ID sa katalogo sa pamamagitan ng key na ito.",
+        "enableConfirm": "Gamitin ang mga ID ng modelo sa katalogo",
+        "disableTitle": "Gamitin ang mga ID ng modelo ng provider para sa key ng {{provider}}?",
+        "disableMessage": "Titigil ang key sa paglilingkod sa mga modelo sa katalogo ng Kilo at sa halip ay maglilingkod sa mga ID ng modelo na nagsisimula sa {{prefix}}.",
+        "disableOrgMessage": "Titigil ang key sa paglilingkod sa mga modelo sa katalogo ng Kilo at sa halip ay maglilingkod sa mga ID ng modelo na nagsisimula sa {{prefix}}. Hindi na malalapat ang mga paghihigpit sa modelo at provider ng organisasyon sa mga kahilingan sa pamamagitan ng key na ito.",
+        "disableConfirm": "Gamitin ang mga ID ng modelo ng provider",
+        "enabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo sa katalogo ng Kilo",
+        "disabled": "Naglilingkod na ngayon ang key sa mga ID ng modelo ng provider"
       }
     },
     "dataExport": {

@@ -124,12 +124,37 @@ export type CallerDeniedReason = (typeof CALLER_DENIED_REASONS)[number];
 /** Non-retryable: the caller cannot get a bundle until its identity or policy changes. */
 export const BUNDLE_DENIED_REASONS = CALLER_DENIED_REASONS;
 
+/** HTTP status for a caller-denied reason: 401 when identity was rejected, 403 otherwise. */
+export function callerDeniedHttpStatus(reason: string): 401 | 403 {
+  return reason === 'identity_rejected' ? 401 : 403;
+}
+
 /** Retryable: the caller should retry after `retryAfterSeconds` and keep serving its last good copy. */
 export const BUNDLE_UNAVAILABLE_REASONS = [
   'manager_unreachable_no_copy',
   'audit_write_failed',
   'internal',
 ] as const;
+
+/** Canonical reasons a secret cannot be read from a bundle. */
+export const SECRET_UNAVAILABLE_REASONS = [
+  'missing',
+  'not_granted',
+  'denied',
+  'unavailable',
+] as const;
+export type SecretUnavailableReason = (typeof SECRET_UNAVAILABLE_REASONS)[number];
+
+export const SECRET_UNAVAILABLE_RETRYABLE: Readonly<Record<SecretUnavailableReason, boolean>> = {
+  missing: false,
+  not_granted: false,
+  denied: false,
+  unavailable: true,
+};
+
+export function isSecretUnavailableReason(value: unknown): value is SecretUnavailableReason {
+  return typeof value === 'string' && Object.hasOwn(SECRET_UNAVAILABLE_RETRYABLE, value);
+}
 
 const DeniedBundleSchema = z.strictObject({
   status: z.literal('denied'),
@@ -166,7 +191,7 @@ export function bundleResultHttpStatus(result: BundleResult): 200 | 304 | 401 | 
     case 'not_modified':
       return 304;
     case 'denied':
-      return result.reason === 'identity_rejected' ? 401 : 403;
+      return callerDeniedHttpStatus(result.reason);
     case 'unavailable':
       return 503;
   }

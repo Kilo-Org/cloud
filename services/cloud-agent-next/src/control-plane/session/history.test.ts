@@ -572,6 +572,31 @@ it('isolates parts across prefix-overlapping message ids', async () => {
   assertIndexedPlans(recorded, sqlite);
 });
 
+it('fills a preview cache tail across turn-boundary pages using remaining limits', async () => {
+  const { insertMessage, readPage } = await fixture();
+  for (let index = 1; index <= 60; index++) {
+    insertMessage({
+      id: `msg_${index}`,
+      created: index,
+      role: index === 1 || index === 51 ? 'user' : 'assistant',
+      mutationCursor: index,
+    });
+  }
+  const first = readPage({ limit: 50, toolDisplay: 'preview' });
+  expect(first.messages.map(item => item.info.id)).toEqual(
+    Array.from({ length: 10 }, (_, offset) => `msg_${51 + offset}`)
+  );
+  expect(first.nextCursor).not.toBeNull();
+  const older = readPage({
+    limit: 50 - first.messages.length,
+    cursor: first.nextCursor!,
+    toolDisplay: 'preview',
+  });
+  expect([...older.messages, ...first.messages].map(item => item.info.id)).toEqual(
+    Array.from({ length: 50 }, (_, offset) => `msg_${11 + offset}`)
+  );
+});
+
 it('fits a large completed tool preview from its JSON text size estimate', async () => {
   const { insertMessage, insertPart, readPage } = await fixture();
   insertMessage({ id: 'msg_tool', created: 1, mutationCursor: 1 });

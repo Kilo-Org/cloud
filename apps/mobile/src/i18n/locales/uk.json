@@ -5312,7 +5312,24 @@
     "activeBotsCount_one": "+ {{displayCount}} бот",
     "activeBotsCount_few": "+ {{displayCount}} боти",
     "activeBotsCount_many": "+ {{displayCount}} ботів",
-    "activeBotsCount_other": "+ {{displayCount}} бота"
+    "activeBotsCount_other": "+ {{displayCount}} бота",
+    "featureAdoption": {
+      "title": "Використання функцій",
+      "description": "Перегляньте, які функції організації налаштовано або вже використано.",
+      "featuresAdopted": "функцій використано",
+      "progressA11y": "{{percent}}% функцій використано",
+      "emptyTitle": "Даних про використання функцій ще немає",
+      "emptyDescription": "Деталі використання з’являться, коли організація налаштує або почне використовувати функцію Enterprise.",
+      "notEnabled": "Не ввімкнено",
+      "notUsed": "Не використовується",
+      "sourceControlTitle": "Контроль версій",
+      "sourceControlDescription": "Підключіть GitHub або GitLab, щоб додати репозиторії та робочі процеси розробки до Kilo.",
+      "codeReviewerDescription": "Запускайте перевірки з допомогою ШІ для pull request або merge request.",
+      "securityAgentDescription": "Відстежуйте репозиторії на предмет Security Findings і можливостей виправлення.",
+      "teamWorkflowTitle": "Робочий процес команди",
+      "teamWorkflowDescription": "Підключіть Slack, Discord або Linear, щоб додати Kilo до робочого процесу команди.",
+      "cloudAgentDescription": "Запустіть сеанс Cloud Agent для завдань розробки організації."
+    }
   },
   "integrations": {
     "title": "Інтеграції",

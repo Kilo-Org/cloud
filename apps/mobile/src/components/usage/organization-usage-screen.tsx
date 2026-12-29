@@ -6,6 +6,7 @@ import { View } from 'react-native';
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
 import { ScreenHeader } from '@/components/screen-header';
+import { FeatureAdoptionSection } from '@/components/usage/feature-adoption-section';
 import { UsageContent } from '@/components/usage/usage-content';
 import {
   UsageScopeIndicator,
@@ -154,6 +155,7 @@ export function OrganizationUsageScreen({
             );
           }}
         />
+        {org.plan === 'enterprise' && <FeatureAdoptionSection organizationId={organizationId} />}
       </DetailScreenScrollView>
     </View>
   );

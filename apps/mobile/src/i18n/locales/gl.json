@@ -5120,7 +5120,24 @@
     "activeUsers": "Usuarios activos",
     "activeBots": "Bots activos",
     "activeBotsCount_one": "+ {{displayCount}} bot activo",
-    "activeBotsCount_other": "+ {{displayCount}} bots activos"
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funcións",
+      "description": "Vexa que funcións da organización están configuradas ou se usaron.",
+      "featuresAdopted": "funcións adoptadas",
+      "progressA11y": "{{percent}}% das funcións adoptadas",
+      "emptyTitle": "Aínda non hai datos de adopción de funcións",
+      "emptyDescription": "Os detalles da adopción aparecen cando a organización configura ou usa unha función Enterprise.",
+      "notEnabled": "Non activada",
+      "notUsed": "Non usada",
+      "sourceControlTitle": "Control de código fonte",
+      "sourceControlDescription": "Conecta GitHub ou GitLab para incorporar repositorios e fluxos de traballo de desenvolvemento a Kilo.",
+      "codeReviewerDescription": "Executa revisións asistidas por IA nas solicitudes de extracción ou de fusión.",
+      "securityAgentDescription": "Supervisa os repositorios para detectar achados de seguridade e oportunidades de remediación.",
+      "teamWorkflowTitle": "Fluxo de traballo do equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord ou Linear para incorporar Kilo ao fluxo de traballo do teu equipo.",
+      "cloudAgentDescription": "Inicia unha sesión do Axente na nube para o traballo de desenvolvemento da organización."
+    }
   },
   "integrations": {
     "title": "Integracións",

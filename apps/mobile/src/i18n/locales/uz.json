@@ -5120,7 +5120,24 @@
     "activeUsers": "Faol foydalanuvchilar",
     "activeBots": "Faol botlar",
     "activeBotsCount_one": "+ {{displayCount}} ta bot",
-    "activeBotsCount_other": "+ {{displayCount}} ta bot"
+    "activeBotsCount_other": "+ {{displayCount}} ta bot",
+    "featureAdoption": {
+      "title": "Funksiyalarning qo'llanishi",
+      "description": "Tashkilot funksiyalaridan qaysilari sozlangan yoki foydalanilganini ko'ring.",
+      "featuresAdopted": "qo'llangan funksiyalar",
+      "progressA11y": "{{percent}}% funksiyalar qo'llangan",
+      "emptyTitle": "Hozircha funksiyalarning qo'llanishi bo'yicha ma'lumot yo'q",
+      "emptyDescription": "Tashkilot Enterprise funksiyasini sozlagan yoki ishlatganida qo'llanish tafsilotlari paydo bo'ladi.",
+      "notEnabled": "Yoqilmagan",
+      "notUsed": "Ishlatilmagan",
+      "sourceControlTitle": "Manba nazorati",
+      "sourceControlDescription": "Repozitoriylar va ishlab chiqish ish oqimlarini Kilo'ga olib kirish uchun GitHub yoki GitLab'ni ulang.",
+      "codeReviewerDescription": "Pull request yoki merge requestlarda AI yordamidagi ko'rib chiqishlarni ishga tushiring.",
+      "securityAgentDescription": "Repozitoriylarni Xavfsizlik topilmalari va bartaraf etish imkoniyatlari uchun kuzatib boring.",
+      "teamWorkflowTitle": "Jamoa ish oqimi",
+      "teamWorkflowDescription": "Kilo'ni jamoa ish oqimingizga olib kirish uchun Slack, Discord yoki Linear'ni ulang.",
+      "cloudAgentDescription": "Tashkilot ishlab chiqish ishlari uchun Cloud Agent sessiyasini boshlang."
+    }
   },
   "integrations": {
     "title": "Integratsiyalar",

@@ -16,7 +16,11 @@ function createCodeReviewDependencies(
     getIntegrationStatus?: () => 'available' | 'reconnect_required' | 'not_connected';
     instanceUrl?: string;
     credentialVersion?: number;
-    hasProjectCredentialCandidates?: () => Promise<boolean>;
+    hasProjectCredentialCandidates?: (
+      actor: unknown,
+      integrationId: string,
+      authorizedIntegration?: unknown
+    ) => Promise<boolean>;
     projectLookupTimeoutMs?: number;
     projectIdCache?: ReturnType<typeof createGitLabProjectIdCache>;
   } = {}
@@ -503,6 +507,133 @@ describe('resolveGitLabRuntimeToken GitLab project-ID caching', () => {
       reason: 'no_token',
     });
     expect(cache.size()).toBe(0);
+  });
+
+  it('forwards the canonical authorized integration snapshot with passthrough metadata to every code-review read step', async () => {
+    const fetchMock = vi.fn(async () => projectIdentityResponse(4242));
+    vi.stubGlobal('fetch', fetchMock);
+    const forgeGrant = { grant_id: 'grant-1' };
+    const hasCandidates = vi.fn(
+      async (_actor: unknown, _integrationId: string, _authorizedIntegration?: unknown) => true
+    );
+    const { dependencies } = createCodeReviewDependencies({
+      hasProjectCredentialCandidates: hasCandidates,
+    });
+    dependencies.lookupService.findAuthorizedGitLabIntegrations.mockResolvedValue({
+      success: true,
+      integrations: [
+        {
+          integrationId,
+          integrationType: 'oauth',
+          accountId: '42',
+          accountLogin: 'octocat',
+          metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: forgeGrant },
+        },
+      ],
+    });
+
+    await expect(
+      resolveGitLabRuntimeToken(
+        { userId: 'user-1', repositoryUrl, createdOnPlatform: 'code-review' },
+        dependencies
+      )
+    ).resolves.toMatchObject({ success: true });
+
+    const expected = {
+      integrationId,
+      integrationType: 'oauth',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: forgeGrant },
+    };
+    expect(hasCandidates).toHaveBeenCalledTimes(1);
+    expect(hasCandidates).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1' }),
+      integrationId,
+      expected
+    );
+    const candidateSnapshot = hasCandidates.mock.calls[0]?.[2] as Record<string, unknown>;
+    expect(Object.keys(candidateSnapshot).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+    expect(candidateSnapshot).not.toHaveProperty('instanceUrl');
+    expect(candidateSnapshot).not.toHaveProperty('projectPath');
+
+    const calls = dependencies.credentialResolver.getCredential.mock.calls as unknown as Array<
+      [
+        unknown,
+        { credential: string },
+        unknown,
+        { authorizedIntegration?: Record<string, unknown> },
+      ]
+    >;
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.[1].credential).toBe('integration');
+    expect(calls[0]?.[3].authorizedIntegration).toEqual(expected);
+    expect(calls[1]?.[1].credential).toBe('project-exact');
+    expect(calls[1]?.[3].authorizedIntegration).toEqual(expected);
+    expect(Object.keys(calls[0]?.[3].authorizedIntegration ?? {}).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+  });
+
+  it('forwards the canonical authorized integration snapshot on the non-code-review path without the lookup envelope', async () => {
+    const credentialResolver = {
+      getCredential: vi.fn().mockResolvedValue({
+        status: 'available',
+        token: 'encrypted-oauth-token',
+        instanceUrl,
+        glabIsOAuth2: true,
+        integrationId,
+        credentialId,
+        credentialVersion: 4,
+        source: { type: 'integration' },
+      }),
+    };
+    const lookupService = {
+      findGitLabIntegration: vi.fn().mockResolvedValue({
+        success: true,
+        integrationId,
+        integrationType: 'oauth',
+        accountId: '42',
+        accountLogin: 'octocat',
+        metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: { grant_id: 'grant-1' } },
+      }),
+      findAuthorizedGitLabIntegrations: vi.fn(),
+    };
+
+    await expect(
+      resolveGitLabRuntimeToken({ userId: 'user-1' }, { lookupService, credentialResolver })
+    ).resolves.toMatchObject({ success: true });
+
+    expect(lookupService.findGitLabIntegration).toHaveBeenCalledTimes(1);
+    expect(lookupService.findAuthorizedGitLabIntegrations).not.toHaveBeenCalled();
+    const options = credentialResolver.getCredential.mock.calls[0]?.[3] as {
+      authorizedIntegration?: Record<string, unknown>;
+    };
+    expect(options.authorizedIntegration).toEqual({
+      integrationId,
+      integrationType: 'oauth',
+      accountId: '42',
+      accountLogin: 'octocat',
+      metadata: { gitlab_instance_url: instanceUrl, uts_forge_grant: { grant_id: 'grant-1' } },
+    });
+    expect(Object.keys(options.authorizedIntegration ?? {}).sort()).toEqual([
+      'accountId',
+      'accountLogin',
+      'integrationId',
+      'integrationType',
+      'metadata',
+    ]);
+    expect(options.authorizedIntegration).not.toHaveProperty('success');
   });
 
   it('invalidates the default cache through the exported integration invalidator', async () => {

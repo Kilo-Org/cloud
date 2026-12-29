@@ -5120,7 +5120,24 @@
     "activeUsers": "സജീവ ഉപയോക്താക്കൾ",
     "activeBots": "സജീവ ബോട്ടുകൾ",
     "activeBotsCount_one": "+ {{displayCount}} ബോട്ട്",
-    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ"
+    "activeBotsCount_other": "+ {{displayCount}} ബോട്ടുകൾ",
+    "featureAdoption": {
+      "title": "ഫീച്ചർ സ്വീകരണം",
+      "description": "ഏതൊക്കെ ഓർഗനൈസേഷൻ ഫീച്ചറുകൾ കോൺഫിഗർ ചെയ്തിട്ടുണ്ട് അല്ലെങ്കിൽ ഉപയോഗിച്ചിട്ടുണ്ട് എന്ന് കാണുക.",
+      "featuresAdopted": "ഫീച്ചറുകൾ സ്വീകരിച്ചു",
+      "progressA11y": "ഫീച്ചറുകളിൽ {{percent}}% സ്വീകരിച്ചു",
+      "emptyTitle": "ഇതുവരെ ഫീച്ചർ സ്വീകരണ ഡാറ്റയില്ല",
+      "emptyDescription": "ഓർഗനൈസേഷൻ ഒരു എന്റർപ്രൈസ് ഫീച്ചർ കോൺഫിഗർ ചെയ്യുകയോ ഉപയോഗിക്കുകയോ ചെയ്താൽ സ്വീകരണ വിശദാംശങ്ങൾ ദൃശ്യമാകും.",
+      "notEnabled": "പ്രവർത്തനക്ഷമമാക്കിയിട്ടില്ല",
+      "notUsed": "ഉപയോഗിച്ചിട്ടില്ല",
+      "sourceControlTitle": "സോഴ്സ് കൺട്രോൾ",
+      "sourceControlDescription": "റിപ്പോസിറ്ററികളും ഡെവലപ്മെന്റ് വർക്ക്ഫ്ലോകളും Kilo-യിലേക്ക് കൊണ്ടുവരാൻ GitHub അല്ലെങ്കിൽ GitLab കണക്റ്റ് ചെയ്യുക.",
+      "codeReviewerDescription": "പുൾ അഭ്യർത്ഥനകളിലോ മെർജ് അഭ്യർത്ഥനകളിലോ AI സഹായത്തോടെയുള്ള അവലോകനങ്ങൾ നടത്തുക.",
+      "securityAgentDescription": "സെക്യൂരിറ്റി ഫൈൻഡിംഗുകൾക്കും പരിഹാര അവസരങ്ങൾക്കുമായി റിപ്പോസിറ്ററികൾ നിരീക്ഷിക്കുക.",
+      "teamWorkflowTitle": "ടീം വർക്ക്ഫ്ലോ",
+      "teamWorkflowDescription": "Kilo-യെ നിങ്ങളുടെ ടീം വർക്ക്ഫ്ലോയിലേക്ക് കൊണ്ടുവരാൻ Slack, Discord, അല്ലെങ്കിൽ Linear കണക്റ്റ് ചെയ്യുക.",
+      "cloudAgentDescription": "ഓർഗനൈസേഷൻ ഡെവലപ്മെന്റ് ജോലികൾക്കായി ഒരു Cloud Agent സെഷൻ ആരംഭിക്കുക."
+    }
   },
   "integrations": {
     "title": "ഇന്റഗ്രേഷനുകൾ",

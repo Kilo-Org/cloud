@@ -3,7 +3,13 @@ import type { CloudAgentEnvironmentSetupRun, User } from '@kilocode/db/schema';
 import type * as Profile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type * as DiffModule from './diff';
-import { setupRunListResponses, setupRunResponse, setupRunResponses } from './read';
+import {
+  setupRunCompactToken,
+  setupRunListCompactToken,
+  setupRunListResponses,
+  setupRunResponse,
+  setupRunResponses,
+} from './read';
 
 const mockLegacyMint = jest.fn();
 const mockCreateClient = jest.fn();
@@ -335,4 +341,40 @@ it('propagates errors from batched name reads', async () => {
   await expect(setupRunListResponses([runFixture()], owner)).rejects.toMatchObject({
     code: 'INTERNAL_SERVER_ERROR',
   });
+});
+
+it('combines run and environment identity, membership and values into one change token', () => {
+  const base = {
+    runId: 'run-1',
+    runToken: 'run-token',
+    draftEnvironmentId: 'draft-1',
+    draftEnvironmentToken: 'draft-token',
+    targetEnvironmentId: 'target-1',
+    targetEnvironmentToken: 'target-token',
+  } as const;
+  const token = setupRunCompactToken(base);
+
+  expect(token).not.toBe(base.runToken);
+  expect(setupRunCompactToken({ ...base, runToken: 'run-token-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, draftEnvironmentToken: 'draft-token-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentToken: 'target-token-2' })).not.toBe(
+    token
+  );
+  expect(setupRunCompactToken({ ...base, targetEnvironmentId: 'target-2' })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentId: null })).not.toBe(token);
+  expect(setupRunCompactToken({ ...base, targetEnvironmentToken: null })).not.toBe(token);
+});
+
+it('includes list order and membership in the compact list token', () => {
+  const runs = [
+    { id: 'run-1', token: 'token-1' },
+    { id: 'run-2', token: 'token-2' },
+  ];
+  const token = setupRunListCompactToken(runs);
+
+  expect(setupRunListCompactToken([runs[1], runs[0]])).not.toBe(token);
+  expect(setupRunListCompactToken([runs[0]])).not.toBe(token);
+  expect(setupRunListCompactToken([...runs, { id: 'run-3', token: 'token-3' }])).not.toBe(token);
+  expect(setupRunListCompactToken([{ ...runs[0], token: 'changed' }, runs[1]])).not.toBe(token);
+  expect(setupRunListCompactToken([])).toBe(setupRunListCompactToken([]));
 });

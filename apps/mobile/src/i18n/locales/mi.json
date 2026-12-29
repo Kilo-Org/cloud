@@ -5120,7 +5120,24 @@
     "activeUsers": "Ngā kaiwhakamahi hohe",
     "activeBots": "Ngā karetao hohe",
     "activeBotsCount_one": "+ {{displayCount}} karetao",
-    "activeBotsCount_other": "+ {{displayCount}} karetao"
+    "activeBotsCount_other": "+ {{displayCount}} karetao",
+    "featureAdoption": {
+      "title": "Whakaurunga āhuatanga",
+      "description": "Tirohia ngā āhuatanga o te whakahaere kua whirihoratia, kua whakamahia rānei.",
+      "featuresAdopted": "ngā āhuatanga kua whakaurua",
+      "progressA11y": "{{percent}}% o ngā āhuatanga kua whakaurua",
+      "emptyTitle": "Kāore anō he raraunga mō te whakaurunga āhuatanga",
+      "emptyDescription": "Ka puta ngā taipitopito whakaurunga ina whirihora, ina whakamahi rānei te whakahaere i tētahi āhuatanga Enterprise.",
+      "notEnabled": "Kāore i whakahohea",
+      "notUsed": "Kāore i whakamahia",
+      "sourceControlTitle": "Whakahaere waehere puna",
+      "sourceControlDescription": "Honoa a GitHub, a GitLab rānei kia mauria mai ai ngā pātaka me ngā rerenga mahi whanaketanga ki roto i a Kilo.",
+      "codeReviewerDescription": "Whakahaerehia ngā arotake āwhina AI i ngā tono kumea, i ngā tono hanumi rānei.",
+      "securityAgentDescription": "Aroturukitia ngā pātaka mō ngā Kitenga Haumarutanga me ngā whai wāhi whakatikatika.",
+      "teamWorkflowTitle": "Rerenga mahi rōpū",
+      "teamWorkflowDescription": "Honoa a Slack, Discord, Linear rānei kia mauria ai a Kilo ki tō rerenga mahi rōpū.",
+      "cloudAgentDescription": "Tīmatahia he wātū Cloud Agent mō ngā mahi whanaketanga a te whakahaere."
+    }
   },
   "integrations": {
     "title": "Ngā Tūhononga",

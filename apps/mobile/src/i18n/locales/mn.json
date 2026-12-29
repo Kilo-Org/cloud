@@ -5120,7 +5120,24 @@
     "activeUsers": "Идэвхтэй хэрэглэгчид",
     "activeBots": "Идэвхтэй ботууд",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} бот"
+    "activeBotsCount_other": "+ {{displayCount}} бот",
+    "featureAdoption": {
+      "title": "Боломжийн нэвтрүүлэлт",
+      "description": "Байгууллагын аль боломжууд тохируулагдсан эсвэл ашиглагдсаныг харах.",
+      "featuresAdopted": "нэвтрүүлсэн боломж",
+      "progressA11y": "Боломжийн {{percent}}% нь нэвтрүүлсэн",
+      "emptyTitle": "Боломжийн нэвтрүүлэлтийн мэдээлэл хараахан байхгүй",
+      "emptyDescription": "Байгууллага Enterprise боломж тохируулах эсвэл ашигласны дараа нэвтрүүлэлтийн дэлгэрэнгүй мэдээлэл харагдана.",
+      "notEnabled": "Идэвхжүүлээгүй",
+      "notUsed": "Ашиглаагүй",
+      "sourceControlTitle": "Эх кодын удирдлага",
+      "sourceControlDescription": "GitHub эсвэл GitLab-ыг холбож, репозиторууд болон хөгжүүлэлтийн ажлын урсгалыг Kilo-д оруулах.",
+      "codeReviewerDescription": "Pull request эсвэл merge request дээр AI туслалцаатай хяналт ажиллуулах.",
+      "securityAgentDescription": "Репозиторуудыг Аюулгүй байдлын илрүүлэлт болон засварын боломжуудын талаар хянах.",
+      "teamWorkflowTitle": "Багийн ажлын урсгал",
+      "teamWorkflowDescription": "Slack, Discord эсвэл Linear-ыг холбож, Kilo-г багийн ажлын урсгалд оруулах.",
+      "cloudAgentDescription": "Байгууллагын хөгжүүлэлтийн ажилд зориулж Cloud Agent сесс эхлүүлэх."
+    }
   },
   "integrations": {
     "title": "Интеграцууд",

@@ -5120,7 +5120,24 @@
     "activeUsers": "Ενεργοί χρήστες",
     "activeBots": "Ενεργά μποτ",
     "activeBotsCount_one": "+ {{displayCount}} μποτ",
-    "activeBotsCount_other": "+ {{displayCount}} μποτ"
+    "activeBotsCount_other": "+ {{displayCount}} μποτ",
+    "featureAdoption": {
+      "title": "Υιοθέτηση λειτουργιών",
+      "description": "Δείτε ποιες λειτουργίες του οργανισμού έχουν ρυθμιστεί ή έχουν χρησιμοποιηθεί.",
+      "featuresAdopted": "υιοθετημένες λειτουργίες",
+      "progressA11y": "{{percent}}% των λειτουργιών έχουν υιοθετηθεί",
+      "emptyTitle": "Δεν υπάρχουν ακόμη δεδομένα υιοθέτησης λειτουργιών",
+      "emptyDescription": "Οι λεπτομέρειες υιοθέτησης εμφανίζονται μόλις ο οργανισμός ρυθμίσει ή χρησιμοποιήσει μια λειτουργία Enterprise.",
+      "notEnabled": "Δεν έχει ενεργοποιηθεί",
+      "notUsed": "Δεν έχει χρησιμοποιηθεί",
+      "sourceControlTitle": "Έλεγχος πηγαίου κώδικα",
+      "sourceControlDescription": "Συνδέστε το GitHub ή το GitLab για να φέρετε αποθετήρια και ροές εργασίας ανάπτυξης στο Kilo.",
+      "codeReviewerDescription": "Εκτελέστε κριτικές με υποστήριξη AI σε αιτήματα έλξης ή αιτήματα συγχώνευσης.",
+      "securityAgentDescription": "Παρακολουθήστε αποθετήρια για ευρήματα ασφαλείας και ευκαιρίες αποκατάστασης.",
+      "teamWorkflowTitle": "Ροή εργασίας ομάδας",
+      "teamWorkflowDescription": "Συνδέστε το Slack, το Discord ή το Linear για να φέρετε το Kilo στη ροή εργασίας της ομάδας σας.",
+      "cloudAgentDescription": "Ξεκινήστε μια συνεδρία Cloud Agent για εργασίες ανάπτυξης του οργανισμού."
+    }
   },
   "integrations": {
     "title": "Ενσωματώσεις",

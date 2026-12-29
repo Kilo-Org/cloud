@@ -5120,7 +5120,24 @@
     "activeUsers": "Fayyadamtoota hojiirra jiran",
     "activeBots": "Bootoota hojiirra jiran",
     "activeBotsCount_one": "+ {{displayCount}} bootii",
-    "activeBotsCount_other": "+ {{displayCount}} bootoota"
+    "activeBotsCount_other": "+ {{displayCount}} bootoota",
+    "featureAdoption": {
+      "title": "Fudhatama amalootaa",
+      "description": "Amaloota dhaabbataa kam qindeeffame yookaan itti fayyadame ilaali.",
+      "featuresAdopted": "amaloota fudhataman",
+      "progressA11y": "{{percent}}% amalootaa fudhataman",
+      "emptyTitle": "Ragaan fudhatama amalootaa ammaaf hin jiru",
+      "emptyDescription": "Dhaabbatni amala Enterprise tokko qindeeffate yookaan itti fayyadame booda bal'inni fudhatamaa ni mul'ata.",
+      "notEnabled": "Hin dandeessifamne",
+      "notUsed": "Itti hin fayyadamne",
+      "sourceControlTitle": "To'annoo maddaa",
+      "sourceControlDescription": "Repositooriiwwan fi adeemsa hojii guddinaa Kilo keessatti fiduuf GitHub yookaan GitLab walitti hidhi.",
+      "codeReviewerDescription": "Gaaffii dhiyeessii yookaan gaaffii walitti makuu irratti gamaaggama AI gargaarame geggeessi.",
+      "securityAgentDescription": "Argoowwan nageenyaa fi carraa sirreeffamaa ilaaluuf repositooriiwwan hordofi.",
+      "teamWorkflowTitle": "Adeemsa hojii garee",
+      "teamWorkflowDescription": "Slack, Discord, yookaan Linear walitti hidhi, Kilo adeemsa hojii garee keessan keessatti fiduuf.",
+      "cloudAgentDescription": "Hojii guddinaa dhaabbataatiif seeshinii Cloud Agent jalqabi."
+    }
   },
   "integrations": {
     "title": "Walitti hidhamiinsota",

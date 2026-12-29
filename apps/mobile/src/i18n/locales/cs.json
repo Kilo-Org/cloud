@@ -5312,7 +5312,24 @@
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_few": "+ {{displayCount}} boti",
     "activeBotsCount_many": "+ {{displayCount}} bota",
-    "activeBotsCount_other": "+ {{displayCount}} botů"
+    "activeBotsCount_other": "+ {{displayCount}} botů",
+    "featureAdoption": {
+      "title": "Adopce funkcí",
+      "description": "Zobrazte, které funkce organizace jsou nakonfigurovány nebo byly použity.",
+      "featuresAdopted": "adoptované funkce",
+      "progressA11y": "{{percent}} % adoptovaných funkcí",
+      "emptyTitle": "Zatím žádná data o adopci funkcí",
+      "emptyDescription": "Podrobnosti o adopci se zobrazí, jakmile organizace nakonfiguruje nebo použije funkci Enterprise.",
+      "notEnabled": "Není povoleno",
+      "notUsed": "Nepoužito",
+      "sourceControlTitle": "Správa zdrojového kódu",
+      "sourceControlDescription": "Připojte GitHub nebo GitLab a přeneste repozitáře a vývojové pracovní postupy do Kilo.",
+      "codeReviewerDescription": "Spouštějte revize s podporou AI u pull requestů nebo merge requestů.",
+      "securityAgentDescription": "Monitorujte repozitáře na Security Findings a možnosti nápravy.",
+      "teamWorkflowTitle": "Týmový pracovní postup",
+      "teamWorkflowDescription": "Připojte Slack, Discord nebo Linear a přeneste Kilo do svého týmového pracovního postupu.",
+      "cloudAgentDescription": "Spusťte relaci Cloud Agent pro vývojovou práci organizace."
+    }
   },
   "integrations": {
     "title": "Integrace",

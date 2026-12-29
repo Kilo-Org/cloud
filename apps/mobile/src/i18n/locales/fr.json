@@ -5216,7 +5216,24 @@
     "activeBots": "Robots actifs",
     "activeBotsCount_one": "+ {{displayCount}} robot",
     "activeBotsCount_many": "+ {{displayCount}} robots",
-    "activeBotsCount_other": "+ {{displayCount}} robots"
+    "activeBotsCount_other": "+ {{displayCount}} robots",
+    "featureAdoption": {
+      "title": "Adoption des fonctionnalités",
+      "description": "Voyez quelles fonctionnalités de l'organisation sont configurées ou ont été utilisées.",
+      "featuresAdopted": "fonctionnalités adoptées",
+      "progressA11y": "{{percent}} % des fonctionnalités adoptées",
+      "emptyTitle": "Aucune donnée d'adoption des fonctionnalités pour l'instant",
+      "emptyDescription": "Les détails d'adoption apparaissent dès que l'organisation configure ou utilise une fonctionnalité Enterprise.",
+      "notEnabled": "Non activée",
+      "notUsed": "Non utilisée",
+      "sourceControlTitle": "Contrôle de code source",
+      "sourceControlDescription": "Connectez GitHub ou GitLab pour intégrer vos dépôts et workflows de développement dans Kilo.",
+      "codeReviewerDescription": "Exécutez des revues assistées par IA sur les pull requests ou merge requests.",
+      "securityAgentDescription": "Surveillez les dépôts pour détecter les constats de sécurité et les opportunités de remédiation.",
+      "teamWorkflowTitle": "Workflow d'équipe",
+      "teamWorkflowDescription": "Connectez Slack, Discord ou Linear pour intégrer Kilo dans le workflow de votre équipe.",
+      "cloudAgentDescription": "Démarrez une session Cloud Agent pour les travaux de développement de l'organisation."
+    }
   },
   "integrations": {
     "title": "Intégrations",

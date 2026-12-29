@@ -5120,7 +5120,24 @@
     "activeUsers": "Активни корисници",
     "activeBots": "Активни ботови",
     "activeBotsCount_one": "+ {{displayCount}} бот",
-    "activeBotsCount_other": "+ {{displayCount}} ботови"
+    "activeBotsCount_other": "+ {{displayCount}} ботови",
+    "featureAdoption": {
+      "title": "Усвојување на функции",
+      "description": "Видете кои функции на организацијата се конфигурирани или се користени.",
+      "featuresAdopted": "усвоени функции",
+      "progressA11y": "{{percent}}% од функциите се усвоени",
+      "emptyTitle": "Сè уште нема податоци за усвојување на функции",
+      "emptyDescription": "Деталите за усвојување се појавуваат откако организацијата ќе конфигурира или користи Enterprise функција.",
+      "notEnabled": "Не е овозможено",
+      "notUsed": "Не се користи",
+      "sourceControlTitle": "Контрола на изворниот код",
+      "sourceControlDescription": "Поврзете GitHub или GitLab за да внесете репозитории и развојни работни текови во Kilo.",
+      "codeReviewerDescription": "Извршувајте прегледи поддржани од вештачка интелигенција на барања за повлекување или барања за спојување.",
+      "securityAgentDescription": "Надгледувајте ги репозиториите за безбедносни наоди и можности за санирање.",
+      "teamWorkflowTitle": "Тимски работен тек",
+      "teamWorkflowDescription": "Поврзете Slack, Discord или Linear за да го внесете Kilo во работниот тек на вашиот тим.",
+      "cloudAgentDescription": "Започнете сесија на Cloud Agent за развојна работа на организацијата."
+    }
   },
   "integrations": {
     "title": "Интеграции",

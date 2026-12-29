@@ -5120,7 +5120,24 @@
     "activeUsers": "Aktiewe gebruikers",
     "activeBots": "Aktiewe botte",
     "activeBotsCount_one": "+ nog {{displayCount}} bot",
-    "activeBotsCount_other": "+ nog {{displayCount}} botte"
+    "activeBotsCount_other": "+ nog {{displayCount}} botte",
+    "featureAdoption": {
+      "title": "Funksie-adoptie",
+      "description": "Sien watter organisasiefunksies gekonfigureer is of gebruik is.",
+      "featuresAdopted": "funksies aangeneem",
+      "progressA11y": "{{percent}}% van funksies aangeneem",
+      "emptyTitle": "Nog geen funksie-adoptiedata nie",
+      "emptyDescription": "Adoptiebesonderhede verskyn sodra die organisasie 'n Enterprise-funksie konfigureer of gebruik.",
+      "notEnabled": "Nie geaktiveer nie",
+      "notUsed": "Nie gebruik nie",
+      "sourceControlTitle": "Bronbeheer",
+      "sourceControlDescription": "Koppel GitHub of GitLab om repositoriums en ontwikkelingswerksvloeie in Kilo te bring.",
+      "codeReviewerDescription": "Voer AI-ondersteunde hersienings uit op trekversoeke of saamsmeltversoeke.",
+      "securityAgentDescription": "Monitor repositoriums vir Sekuriteitsbevindings en herstelgeleenthede.",
+      "teamWorkflowTitle": "Spanwerkvloei",
+      "teamWorkflowDescription": "Koppel Slack, Discord of Linear om Kilo in jou spanwerkvloei te bring.",
+      "cloudAgentDescription": "Begin 'n Wolkagent-sessie vir organisasie-ontwikkelingswerk."
+    }
   },
   "integrations": {
     "title": "Integrasies",

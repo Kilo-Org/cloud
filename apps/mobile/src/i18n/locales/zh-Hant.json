@@ -5031,7 +5031,24 @@
     "unattributed": "未歸屬",
     "activeUsers": "活躍使用者",
     "activeBots": "活躍機器人",
-    "activeBotsCount_other": "+ {{displayCount}} 個機器人"
+    "activeBotsCount_other": "+ {{displayCount}} 個機器人",
+    "featureAdoption": {
+      "title": "功能採用",
+      "description": "查看哪些組織功能已設定或曾使用。",
+      "featuresAdopted": "已採用功能",
+      "progressA11y": "{{percent}}% 的功能已採用",
+      "emptyTitle": "尚無功能採用資料",
+      "emptyDescription": "組織設定或使用 Enterprise 功能後，就會顯示採用詳情。",
+      "notEnabled": "未啟用",
+      "notUsed": "未使用",
+      "sourceControlTitle": "原始碼控制",
+      "sourceControlDescription": "連結 GitHub 或 GitLab，將儲存庫與開發工作流程帶入 Kilo。",
+      "codeReviewerDescription": "對提取要求或合併要求執行 AI 輔助審查。",
+      "securityAgentDescription": "監控儲存庫以找出安全性發現項目與修復機會。",
+      "teamWorkflowTitle": "團隊工作流程",
+      "teamWorkflowDescription": "連結 Slack、Discord 或 Linear，將 Kilo 帶入你的團隊工作流程。",
+      "cloudAgentDescription": "為組織開發工作啟動 Cloud Agent 工作階段。"
+    }
   },
   "integrations": {
     "title": "整合",

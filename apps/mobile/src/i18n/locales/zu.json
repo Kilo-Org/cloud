@@ -5120,7 +5120,24 @@
     "activeUsers": "Abasebenzisi abakhuthele",
     "activeBots": "Amabhothi akhuthele",
     "activeBotsCount_one": "+ {{displayCount}} ibhothi",
-    "activeBotsCount_other": "+ {{displayCount}} amabhothi"
+    "activeBotsCount_other": "+ {{displayCount}} amabhothi",
+    "featureAdoption": {
+      "title": "Ukwamukelwa kwezici",
+      "description": "Bona ukuthi yiziphi izici zenhlangano ezilungiselelwe noma esezisetshenzisiwe.",
+      "featuresAdopted": "izici ezamukelwe",
+      "progressA11y": "{{percent}}% yezici ezamukelwe",
+      "emptyTitle": "Ayikho idatha yokwamukelwa kwezici okwamanje",
+      "emptyDescription": "Imininingwane yokwamukelwa ibonakala uma inhlangano ilungiselela noma isebenzisa isici se-Enterprise.",
+      "notEnabled": "Akukuvunyelwe",
+      "notUsed": "Akusetshenziswanga",
+      "sourceControlTitle": "Ukulawulwa komthombo",
+      "sourceControlDescription": "Xhuma i-GitHub noma i-GitLab ukuze ulethe izindawo zokugcina nemigudu yokusebenza yokuthuthukisa ku-Kilo.",
+      "codeReviewerDescription": "Sebenzisa ukubuyekezwa okusizwa yi-AI kuzicelo zokudonsa noma izicelo zokuhlanganisa.",
+      "securityAgentDescription": "Qapha izindawo zokugcina ukuze uthole izinto ezitholakele kwezokuphepha namathuba okulungisa.",
+      "teamWorkflowTitle": "Umjikelezo wokusebenza weqembu",
+      "teamWorkflowDescription": "Xhuma i-Slack, i-Discord, noma i-Linear ukuletha i-Kilo kumjikelezo wokusebenza weqembu lakho.",
+      "cloudAgentDescription": "Qala iseshini ye-Cloud Agent yomsebenzi wokuthuthukisa wenhlangano."
+    }
   },
   "integrations": {
     "title": "Ukuhlanganiswa",

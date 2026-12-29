@@ -457,6 +457,13 @@ export function redirectSystemPath({
     const designGateFixture = designGateFixtureRoute(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (designGateFixture) return designGateFixture;
+    // Dev-only Enterprise feature adoption states
+    // (`kiloapp:///dev/feature-adoption-fixture/<state>`).
+    const featureAdoptionFixture =
+      /(?:^|\/)dev\/feature-adoption-fixture\/(loading|empty|error|happy)\/?$/.exec(path);
+    if (featureAdoptionFixture) {
+      return `/(auth)/feature-adoption-fixture?state=${featureAdoptionFixture[1]}`;
+    }
     // Dev-only Session Changes review verification states
     // (`kiloapp:///dev/session-changes-review-fixture/<state>`).
     const sessionChangesReviewFixture =

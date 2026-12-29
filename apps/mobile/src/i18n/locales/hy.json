@@ -5120,7 +5120,24 @@
     "activeUsers": "Ակտիվ օգտվողներ",
     "activeBots": "Ակտիվ բոտեր",
     "activeBotsCount_one": "+ {{displayCount}} բոտ",
-    "activeBotsCount_other": "+ {{displayCount}} բոտ"
+    "activeBotsCount_other": "+ {{displayCount}} բոտ",
+    "featureAdoption": {
+      "title": "Գործառույթների որդեգրում",
+      "description": "Տեսեք, թե կազմակերպության որ գործառույթներն են կարգավորված կամ օգտագործվել։",
+      "featuresAdopted": "որդեգրված գործառույթներ",
+      "progressA11y": "Գործառույթների {{percent}}%-ը որդեգրված է",
+      "emptyTitle": "Գործառույթների որդեգրման տվյալներ դեռ չկան",
+      "emptyDescription": "Որդեգրման մանրամասները կհայտնվեն, երբ կազմակերպությունը կարգավորի կամ օգտագործի Enterprise գործառույթ։",
+      "notEnabled": "Միացված չէ",
+      "notUsed": "Չի օգտագործվել",
+      "sourceControlTitle": "Սկզբնաղբյուրի վերահսկում",
+      "sourceControlDescription": "Միացրեք GitHub-ը կամ GitLab-ը՝ պահոցներն ու մշակման աշխատանքային հոսքերը Kilo բերելու համար։",
+      "codeReviewerDescription": "Անցկացրեք AI-ի աջակցությամբ վերանայումներ pull request-ների կամ merge request-ների վրա։",
+      "securityAgentDescription": "Վերահսկեք պահոցները՝ Security Findings-ների և ուղղման հնարավորությունների համար։",
+      "teamWorkflowTitle": "Թիմային աշխատանքային հոսք",
+      "teamWorkflowDescription": "Միացրեք Slack-ը, Discord-ը կամ Linear-ը՝ Kilo-ն ձեր թիմի աշխատանքային հոսք բերելու համար։",
+      "cloudAgentDescription": "Սկսեք Cloud Agent սեսիա կազմակերպության մշակման աշխատանքների համար։"
+    }
   },
   "integrations": {
     "title": "Ինտեգրումներ",

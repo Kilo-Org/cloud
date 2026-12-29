@@ -5120,7 +5120,24 @@
     "activeUsers": "સક્રિય વપરાશકર્તાઓ",
     "activeBots": "સક્રિય બોટ્સ",
     "activeBotsCount_one": "+ {{displayCount}} બોટ",
-    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ"
+    "activeBotsCount_other": "+ {{displayCount}} બોટ્સ",
+    "featureAdoption": {
+      "title": "સુવિધા અપનાવણી",
+      "description": "કઈ સંસ્થા સુવિધાઓ ગોઠવેલી છે અથવા વપરાઈ છે તે જુઓ.",
+      "featuresAdopted": "અપનાવેલી સુવિધાઓ",
+      "progressA11y": "{{percent}}% સુવિધાઓ અપનાવી",
+      "emptyTitle": "હજી સુધી સુવિધા અપનાવણીનો કોઈ ડેટા નથી",
+      "emptyDescription": "સંસ્થા એક એન્ટરપ્રાઇઝ સુવિધા ગોઠવે અથવા વાપરે તે પછી અપનાવણીની વિગતો દેખાય છે.",
+      "notEnabled": "સક્ષમ નથી",
+      "notUsed": "વપરાયું નથી",
+      "sourceControlTitle": "સ્રોત નિયંત્રણ",
+      "sourceControlDescription": "રિપોઝિટરીઓ અને વિકાસ વર્કફ્લોને Kilo માં લાવવા GitHub અથવા GitLab કનેક્ટ કરો.",
+      "codeReviewerDescription": "પુલ રિક્વેસ્ટ અથવા મર્જ રિક્વેસ્ટ પર AI સહાયિત સમીક્ષાઓ ચલાવો.",
+      "securityAgentDescription": "સુરક્ષા શોધો અને સુધારણાની તકો માટે રિપોઝિટરીઓનું નિરીક્ષણ કરો.",
+      "teamWorkflowTitle": "ટીમ વર્કફ્લો",
+      "teamWorkflowDescription": "Kilo ને તમારી ટીમના વર્કફ્લોમાં લાવવા Slack, Discord, અથવા Linear કનેક્ટ કરો.",
+      "cloudAgentDescription": "સંસ્થાના વિકાસ કાર્ય માટે Cloud Agent સત્ર શરૂ કરો."
+    }
   },
   "integrations": {
     "title": "ઇન્ટિગ્રેશન્સ",

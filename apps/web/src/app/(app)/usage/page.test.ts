@@ -31,9 +31,18 @@ const DASHBOARD_DATA = {
   users: [],
 };
 
+const AUTH = { user: { id: 'user-1' } };
+
 const mockGetUserFromAuthOrRedirect =
   jest.fn<(loggedOutRedirectUrl?: string) => Promise<Record<string, unknown>>>();
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockGetServerComponentUserOrRedirect = jest.fn<
+  (loggedOutRedirectUrl?: string) => Promise<{
+    auth: Record<string, unknown>;
+    user: Record<string, unknown>;
+  }>
+>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: unknown }) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockGetDashboard = jest.fn(async (_input: unknown) => DASHBOARD_DATA);
 const mockGetTimeseries = jest.fn(async (_input: unknown) => TIMESERIES_DATA);
@@ -71,6 +80,9 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuthOrRedirect: mockGetUserFromAuthOrRedirect,
+}));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentUserOrRedirect: mockGetServerComponentUserOrRedirect,
 }));
 jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
   UsageAnalyticsDashboard: mockUsageAnalyticsDashboard,
@@ -140,6 +152,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   jest.useFakeTimers({ now: FIXED_NOW });
   mockGetUserFromAuthOrRedirect.mockResolvedValue({ id: 'user-1' });
+  mockGetServerComponentUserOrRedirect.mockResolvedValue({
+    auth: AUTH,
+    user: { id: 'user-1' },
+  });
   mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
   mockGetDashboard.mockResolvedValue(DASHBOARD_DATA);
   mockGetTimeseries.mockResolvedValue(TIMESERIES_DATA);
@@ -163,7 +179,11 @@ describe('UsagePage overview prefetch', () => {
     const page = await loadPageElement();
     const inputs = expectedInputs();
 
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
+    expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledWith();
+    expect(mockGetUserFromAuthOrRedirect).not.toHaveBeenCalled();
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH });
     expect(mockDashboardQueryOptions).toHaveBeenCalledWith(inputs.dashboard);
     expect(mockTimeseriesQueryOptions).toHaveBeenCalledWith(inputs.timeseries);
     expect(mockTableQueryOptions).toHaveBeenCalledWith(inputs.table);

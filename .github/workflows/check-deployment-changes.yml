@@ -166,6 +166,7 @@ jobs:
             local candidate="$1" head_sha
             head_sha=$(git rev-parse HEAD)
             [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ] &&
+              ! git merge-base --is-ancestor "$candidate" HEAD &&
               ! git diff --no-renames --quiet HEAD "$candidate" -- "${deploy_pipeline_paths[@]}"
           }
 

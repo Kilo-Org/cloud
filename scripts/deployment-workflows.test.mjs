@@ -6654,6 +6654,127 @@ test('queued scheduled tick resolves the current origin/main tip and skips alrea
   }
 });
 
+test('scheduled enforce tick keeps an older admitted ancestor when HEAD changes pipeline files', () => {
+  const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
+  const directory = mkdtempSync(join(tmpdir(), 'enforce-older-ancestor-'));
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+  };
+  const git = (...args) =>
+    execFileSync('git', args, { cwd: directory, encoding: 'utf8', env: gitEnv }).trim();
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/web'), { recursive: true });
+    writeFileSync(join(directory, 'apps/web/file'), 'base\n');
+    git('add', '.');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+
+    writeFileSync(join(directory, 'apps/web/file'), 'older\n');
+    git('add', '.');
+    git('commit', '-qm', 'older green app commit');
+    const older = git('rev-parse', 'HEAD');
+
+    mkdirSync(join(directory, 'scripts'), { recursive: true });
+    writeFileSync(join(directory, 'scripts/deploy-bundle.mjs'), 'export const pending = 1;\n');
+    git('add', '.');
+    git('commit', '-qm', 'pending head changing scripts');
+    const head = git('rev-parse', 'HEAD');
+
+    const outputPath = join(directory, 'output');
+    const summaryPath = join(directory, 'summary');
+    const callsPath = join(directory, 'calls');
+    writeFileSync(outputPath, '');
+    writeFileSync(summaryPath, '');
+    writeFileSync(callsPath, '');
+    const result = spawnSync(
+      'bash',
+      [
+        '-euo',
+        'pipefail',
+        '-c',
+        `
+        sleep(){ :; }
+        gh() {
+          if [[ "$2" == */deployments\\?environment=* ]]; then
+            printf '123\\t%s\\n' "$BASE_SHA"
+          elif [[ "$2" == */statuses* ]]; then
+            printf 'success\\n'
+          else
+            return 1
+          fi
+        }
+        node() {
+          if [[ "$1" == -e ]]; then command node "$@"; return; fi
+          printf '%s\\n' "$*" >> "$CALLS"
+          if [[ "$*" == *"--entry latest"* ]]; then
+            printf '%s\\n' "$OLDER_SHA"
+            return 0
+          fi
+          if [[ "$*" == *"--entry require --sha $HEAD_SHA"* ]]; then
+            printf '%s\\n' "$HEAD_SHA"
+            return 0
+          fi
+          return 99
+        }
+        ${script}`,
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...gitEnv,
+          ...deploymentContext,
+          GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+          GITHUB_REF: 'refs/heads/main',
+          GITHUB_WORKFLOW_REF: productionRef,
+          GITHUB_WORKFLOW_SHA: head,
+          GITHUB_SHA: head,
+          GITHUB_RUN_ID: '123456789012',
+          GITHUB_RUN_ATTEMPT: '2',
+          GITHUB_EVENT_NAME: 'schedule',
+          CI_DEPLOY_GATE: 'enforce',
+          DEPLOY_GATE_PATH: 'on',
+          WORKFLOW_FILE: 'deploy-production.yml',
+          GITHUB_OUTPUT: outputPath,
+          GITHUB_STEP_SUMMARY: summaryPath,
+          BASE_SHA: base,
+          HEAD_SHA: head,
+          OLDER_SHA: older,
+          CALLS: callsPath,
+          GH_TOKEN: 'fixture',
+          PATH: process.env.PATH,
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(outputPath, 'utf8')
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map(line => line.split('='))
+    );
+    assert.deepEqual(
+      readFileSync(callsPath, 'utf8').trim().split('\n'),
+      [`scripts/ci/deploy-candidate.mjs --entry latest --baseline ${base}`],
+      'an older admitted ancestor must not be capped at pending HEAD'
+    );
+    assert.equal(outputs.target_sha, older);
+    assert.equal(outputs.should_deploy, 'true');
+    assert.equal(outputs.admission, `v1:${head}:123456789012:2:${older}`);
+    assert.doesNotMatch(result.stdout, /capping this tick at HEAD/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('scheduled enforce tick caps a newer pipeline-changing candidate at HEAD', () => {
   const script = gate.jobs.check.steps.find(step => step.id === 'changes').run;
   const directory = mkdtempSync(join(tmpdir(), 'enforce-pipeline-cap-'));

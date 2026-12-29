@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   GITHUB_APP_JWT_BACKDATE_SECONDS,
   GITHUB_APP_JWT_LIFETIME_SECONDS,
@@ -19,6 +19,7 @@ import {
   stsGithubAppRelayInstallationByClientId,
   summarizeGithubAccessTokenReplyShape,
   validateGithubAccessTokenReply,
+  type GithubAppPermissionName,
 } from './github-app-token';
 
 describe('GitHub App token timing contracts', () => {
@@ -57,6 +58,14 @@ describe('Security Reviews GitHub App permission contract', () => {
 });
 
 describe('organization-only GitHub App permission classification', () => {
+  it('derives the permission name union from GITHUB_APP_PERMISSION_NAMES', () => {
+    expectTypeOf<GithubAppPermissionName>().toEqualTypeOf<
+      (typeof GITHUB_APP_PERMISSION_NAMES)[number]
+    >();
+    expectTypeOf(GITHUB_APP_ORGANIZATION_PERMISSION_NAMES).toExtend<
+      readonly GithubAppPermissionName[]
+    >();
+  });
   it('keeps organization-only permissions a strict subset of allowed permission names without metadata', () => {
     const all = new Set<string>(GITHUB_APP_PERMISSION_NAMES);
     for (const name of GITHUB_APP_ORGANIZATION_PERMISSION_NAMES) {

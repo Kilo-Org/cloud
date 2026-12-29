@@ -22,14 +22,9 @@ import {
   enqueueUserDeletionTargets,
   scrubControlPlanePii,
 } from '@/lib/user/deletion-queue/deletion-enqueue';
+import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { DeletionRefusalCode } from '@/lib/user/deletion-queue/deletion-intake';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-
-async function flushMicrotaskQueue(): Promise<void> {
-  for (let turn = 0; turn < 20; turn++) {
-    await Promise.resolve();
-  }
-}
 
 describe('enqueueUserDeletionTargets', () => {
   beforeEach(async () => {
@@ -383,7 +378,7 @@ describe('enqueueUserDeletionTargets', () => {
     expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
   });
 
-  it('deduplicates repeated targets, preserves result order, and skips duplicate transactions', async () => {
+  it('deduplicates repeated targets, preserves result order, and uses one transaction', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const first = await insertTestUser({ google_user_email: 'batch-one@example.com' });
     const second = await insertTestUser({ google_user_email: 'batch-two@example.com' });
@@ -407,7 +402,7 @@ describe('enqueueUserDeletionTargets', () => {
         ],
       });
 
-      expect(transactionCount).toBe(3);
+      expect(transactionCount).toBe(1);
       expect(results[0]).toEqual({ status: 'invalid', code: DeletionRefusalCode.MalformedEmail });
       expect(results[1]).toMatchObject({ status: 'enqueued' });
       const firstRequestId = results[1]?.status === 'enqueued' ? results[1].requestId : '';
@@ -457,166 +452,137 @@ describe('enqueueUserDeletionTargets', () => {
     expect(emailRequest?.user_id).toBe(user.id);
   });
 
-  it('stops scheduling remaining target groups after a group fails', async () => {
+  it('rolls back request, step, and audit writes when the batch transaction fails after writing', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const targets = Array.from({ length: 8 }, (_, index) => ({
       email: `batch-fail-${index}@example.com`,
     }));
-    let invocations = 0;
-    let markInFlightScheduled!: () => void;
-    const inFlightScheduled = new Promise<void>(resolve => {
-      markInFlightScheduled = resolve;
-    });
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async () => {
-      invocations++;
-      if (invocations === 1) {
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    let completedResults = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async run => {
+      transactionCount++;
+      return transaction(async tx => {
+        const results = await run(tx);
+        completedResults = Array.isArray(results) ? results.length : 0;
         throw new Error('enqueue failed');
-      }
-      if (invocations === 5) {
-        markInFlightScheduled();
-      }
-      await gate;
-      return {
-        result: { status: 'enqueued' as const, requestId: crypto.randomUUID() },
-        matchesCanonicalTarget: true as const,
-      };
+      });
     });
 
     try {
-      const pending = enqueueUserDeletionTargets({
-        actor: { kiloUserId: admin.id },
-        targets,
-      }).then(
-        results => ({ ok: true as const, results }),
-        error => ({ ok: false as const, error })
-      );
-      let settled = false;
-      void pending.then(() => {
-        settled = true;
-      });
-      await inFlightScheduled;
-      await flushMicrotaskQueue();
-      expect(settled).toBe(false);
-      release();
-      const outcome = await pending;
-      expect(settled).toBe(true);
-      expect(outcome.ok).toBe(false);
-      if (!outcome.ok) {
-        expect(outcome.error).toBeInstanceOf(Error);
-        expect((outcome.error as Error).message).toBe('enqueue failed');
-      }
-      expect(invocations).toBeLessThan(targets.length);
+      await expect(
+        enqueueUserDeletionTargets({
+          actor: { kiloUserId: admin.id },
+          targets,
+        })
+      ).rejects.toThrow('enqueue failed');
+      expect(transactionCount).toBe(1);
+      expect(completedResults).toBe(targets.length);
+      expect(await db.select().from(user_deletion_requests)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_audit_events)).toHaveLength(0);
     } finally {
-      release();
       transactionSpy.mockRestore();
     }
   });
 
-  it('serializes distinct email targets that share a normalized support reference in input order', async () => {
+  it('retries once when an active-target unique conflict indicates a concurrent enqueue', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    let invocations = 0;
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>(resolve => {
-      markFirstStarted = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>(resolve => {
-      releaseFirst = resolve;
-    });
-    const realTransaction = db.transaction.bind(db);
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
-      invocations++;
-      const invocation = invocations;
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        if (invocation === 1) {
-          markFirstStarted();
-          await firstGate;
-        }
-        return await realTransaction(run, config);
-      } finally {
-        inFlight--;
+    const email = 'retry-conflict@example.com';
+    const user = await insertTestUser({ google_user_email: email });
+    const targetEmailHmac = await hmacDeletionEmail(email);
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    let concurrentRequestId = '';
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async run => {
+      transactionCount++;
+      if (transactionCount === 1) {
+        const [concurrent] = await db
+          .insert(user_deletion_requests)
+          .values({
+            user_id: user.id,
+            target_email: email,
+            target_email_hmac: targetEmailHmac,
+            cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+          })
+          .returning({ id: user_deletion_requests.id });
+        if (!concurrent) throw new Error('expected concurrent request');
+        concurrentRequestId = concurrent.id;
+        throw Object.assign(new Error('duplicate key value violates unique constraint'), {
+          cause: { constraint: 'UQ_user_deletion_requests_active_email_hmac' },
+        });
       }
+      return transaction(run);
     });
 
     try {
-      const pending = enqueueUserDeletionTargets({
+      const results = await enqueueUserDeletionTargets({
+        actor: { kiloUserId: admin.id },
+        targets: [{ email, trustedUserId: user.id }],
+      });
+      expect(transactionCount).toBe(2);
+      expect(results).toEqual([{ status: 'already_active', requestId: concurrentRequestId }]);
+      const requests = await db.select().from(user_deletion_requests);
+      expect(requests.map(request => request.id)).toEqual([concurrentRequestId]);
+      expect(requests[0]?.status).toBe(UserDeletionRequestStatus.Pending);
+      expect(await db.select().from(user_deletion_steps)).toHaveLength(0);
+      expect(await db.select().from(user_deletion_audit_events)).toHaveLength(0);
+    } finally {
+      transactionSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates distinct email targets sharing a normalized ticket in input order within one transaction', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      return transaction(...args);
+    });
+
+    try {
+      const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: admin.id },
         targets: [
           { email: 'ticket-race-first@example.com', pylonTicket: '#iss-race' },
           { email: 'ticket-race-second@example.com', pylonTicket: 'iss-race' },
         ],
       });
-      await firstStarted;
-      await flushMicrotaskQueue();
-      expect(maxInFlight).toBe(1);
-      releaseFirst();
-      const results = await pending;
-      expect(invocations).toBe(2);
+      expect(transactionCount).toBe(1);
       expect(results[0]?.status).toBe('enqueued');
       if (results[0]?.status !== 'enqueued') return;
       expect(results[1]).toEqual({
         status: 'already_active',
         requestId: results[0].requestId,
       });
+      const requests = await db.select().from(user_deletion_requests);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.target_email).toBe('ticket-race-first@example.com');
+      expect(requests[0]?.pylon_ticket_ref).toBe('#iss-race');
     } finally {
-      releaseFirst();
       transactionSpy.mockRestore();
     }
   });
 
-  it('serializes a ticket-only target ahead of an email target sharing its normalized ticket', async () => {
+  it('deduplicates a ticket-only target ahead of an email target sharing its normalized ticket within one transaction', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    let invocations = 0;
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let markFirstStarted!: () => void;
-    const firstStarted = new Promise<void>(resolve => {
-      markFirstStarted = resolve;
-    });
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>(resolve => {
-      releaseFirst = resolve;
-    });
-    const realTransaction = db.transaction.bind(db);
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
-      invocations++;
-      const invocation = invocations;
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        if (invocation === 1) {
-          markFirstStarted();
-          await firstGate;
-        }
-        return await realTransaction(run, config);
-      } finally {
-        inFlight--;
-      }
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      return transaction(...args);
     });
 
     try {
-      const pending = enqueueUserDeletionTargets({
+      const results = await enqueueUserDeletionTargets({
         actor: { kiloUserId: admin.id },
         targets: [
           { pylonTicket: '#iss-ticket-race' },
           { email: 'ticket-race-email@example.com', pylonTicket: 'iss-ticket-race' },
         ],
       });
-      await firstStarted;
-      await flushMicrotaskQueue();
-      expect(maxInFlight).toBe(1);
-      releaseFirst();
-      const results = await pending;
-      expect(invocations).toBe(2);
-      expect(maxInFlight).toBe(1);
+      expect(transactionCount).toBe(1);
       expect(results[0]?.status).toBe('enqueued');
       if (results[0]?.status !== 'enqueued') return;
       expect(results[1]).toEqual({
@@ -630,41 +596,20 @@ describe('enqueueUserDeletionTargets', () => {
       expect(request?.target_email).toBeNull();
       expect(request?.pylon_ticket_ref).toBe('#iss-ticket-race');
     } finally {
-      releaseFirst();
       transactionSpy.mockRestore();
     }
   });
 
-  it('runs distinct target groups concurrently within the concurrency bound', async () => {
+  it('batches distinct targets into one transaction and preserves input order', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const targets = Array.from({ length: 8 }, (_, index) => ({
       email: `batch-concurrent-${index}@example.com`,
     }));
-    let inFlight = 0;
-    let maxInFlight = 0;
-    let invocations = 0;
-    let released = false;
-    const waiters: Array<() => void> = [];
-    const release = () => {
-      released = true;
-      for (const resolve of waiters.splice(0)) resolve();
-    };
-    const fallback = setTimeout(release, 100);
-    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async () => {
-      invocations++;
-      inFlight++;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      if (inFlight === 5) release();
-      if (!released) {
-        await new Promise<void>(resolve => {
-          waiters.push(resolve);
-        });
-      }
-      inFlight--;
-      return {
-        result: { status: 'enqueued' as const, requestId: crypto.randomUUID() },
-        matchesCanonicalTarget: true as const,
-      };
+    const transaction = db.transaction.bind(db);
+    let transactionCount = 0;
+    const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async (...args) => {
+      transactionCount++;
+      return transaction(...args);
     });
 
     try {
@@ -672,13 +617,18 @@ describe('enqueueUserDeletionTargets', () => {
         actor: { kiloUserId: admin.id },
         targets,
       });
-      expect(invocations).toBe(targets.length);
-      expect(maxInFlight).toBe(5);
+      expect(transactionCount).toBe(1);
       expect(results).toHaveLength(targets.length);
       expect(results.every(result => result.status === 'enqueued')).toBe(true);
+
+      const requests = await db.select().from(user_deletion_requests);
+      expect(requests).toHaveLength(targets.length);
+      const byId = new Map(requests.map(request => [request.id, request]));
+      const emails = results.map(result =>
+        result.status === 'enqueued' ? byId.get(result.requestId)?.target_email : null
+      );
+      expect(emails).toEqual(targets.map(target => target.email));
     } finally {
-      clearTimeout(fallback);
-      release();
       transactionSpy.mockRestore();
     }
   });

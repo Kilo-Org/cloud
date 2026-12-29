@@ -342,6 +342,7 @@ export function parsePolicySources(sources: Record<string, string>): Record<stri
       resolveCloudflareCatalogReferences(document, {
         permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
         productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
       });
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown policy error';

@@ -70,7 +70,9 @@ function message(id: string, parts: Part[]): StoredMessage {
 function countingPart<T extends Part>(part: T, onAccess: () => void): T {
   return new Proxy(part, {
     get(target, property, receiver) {
-      onAccess();
+      // `type` and `tool` are cheap discriminator probes used to detect in-place mutation
+      // into a todo source; deeper resolution must not touch unchanged parts.
+      if (property !== 'type' && property !== 'tool') onAccess();
       return Reflect.get(target, property, receiver);
     },
   });
@@ -410,15 +412,29 @@ describe('getCurrentTodos', () => {
     expect(prefixReads).toBe(0);
   });
 
-  it('detects a todo added before the cached source when the source invalidates', () => {
-    const earlier = message('m1', [textPart('t1')]);
+  it('detects a persisted part mutated in place into a todo source when the source invalidates', () => {
+    const prefixPart = toolPart(
+      'p1',
+      {
+        status: 'completed',
+        input: { todos: [pending] },
+        output: '',
+        title: 'read',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      'read'
+    );
+    const earlier = message('m1', [prefixPart]);
     const source = completedPart('p2', [done]);
     const later = message('m2', [source]);
     const messages = [earlier, later];
 
+    // Prime the prefix snapshot while it is a non-todowrite tool part.
+    expect(getCurrentTodos([earlier])).toBeNull();
     expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
 
-    earlier.parts[0] = completedPart('p1', [pending]);
+    prefixPart.tool = 'todowrite';
     expect(getCurrentTodos(messages)).toMatchObject({ sourcePartId: 'p2', shown: [done] });
 
     source.state = {

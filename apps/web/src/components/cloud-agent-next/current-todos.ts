@@ -77,14 +77,13 @@ type CachedMessage = {
   sourcePartSource?: PartSourceSnapshot;
   partSources?: (PartSourceSnapshot | undefined)[];
   partsRef: Part[] | undefined;
-  partsItems: Part[] | undefined;
+  partsItems: (Part | undefined)[] | undefined;
   processedFrom: number;
 };
 
 type CachedTranscript = {
   snapshots: (CachedMessage | undefined)[];
-  messagesItems: StoredMessage[];
-  messagesRef: readonly StoredMessage[];
+  anchor: StoredMessage;
   sourceIndex: number;
   continuationKey?: string;
 };
@@ -201,6 +200,10 @@ type PartResolution = {
   value: CurrentTodos | null;
   source?: PartSourceSnapshot;
 };
+
+function isTodoWritePart(part: Part | undefined): part is ToolPart {
+  return part !== undefined && part.type === 'tool' && part.tool === 'todowrite';
+}
 
 function resolvePartWithSource(
   part: Part | undefined,
@@ -331,7 +334,8 @@ function resolveMessage(
   const previousLength = previousItems?.length ?? 0;
 
   const reuseArrays = existing !== undefined && hint === existing;
-  const partsItems = reuseArrays && previousItems !== undefined ? previousItems : parts.slice();
+  const partsItems: (Part | undefined)[] =
+    reuseArrays && previousItems !== undefined ? previousItems : parts.slice();
   let partSources: (PartSourceSnapshot | undefined)[] | undefined =
     reuseArrays && previousSources !== undefined ? previousSources : undefined;
 
@@ -395,6 +399,9 @@ function resolveMessage(
       setPartSource(index, source);
       processedFrom = index;
 
+      // Walk the suffix from newest to oldest so newer sources win. This is a bounded
+      // identity/discriminator scan per delta; unchanged parts are not re-resolved and their
+      // todo payloads are never read.
       for (let suffixIndex = parts.length - 1; suffixIndex > index; suffixIndex--) {
         const suffixPart = parts[suffixIndex];
         const sameItem =
@@ -403,13 +410,9 @@ function resolveMessage(
           previousItems[suffixIndex] === suffixPart;
         const previousSource = previousSources?.[suffixIndex];
         if (sameItem && suffixIndex >= previousProcessedFrom) {
-          if (previousSource === undefined) continue;
-          if (
-            suffixPart &&
-            suffixPart.type === 'tool' &&
-            suffixPart.tool === 'todowrite' &&
-            matchesPartSource(suffixPart, previousSource)
-          ) {
+          if (previousSource === undefined) {
+            if (!isTodoWritePart(suffixPart)) continue;
+          } else if (isTodoWritePart(suffixPart) && matchesPartSource(suffixPart, previousSource)) {
             setPartSource(suffixIndex, previousSource);
             continue;
           }
@@ -448,14 +451,9 @@ function resolveMessage(
       const previousSource = previousSources?.[index];
       const skipMatch = index === sourceMismatchIndex && part === sourceMismatchPart;
       if (sameItem && index >= previousProcessedFrom) {
-        if (previousSource === undefined) continue;
-        if (
-          !skipMatch &&
-          part &&
-          part.type === 'tool' &&
-          part.tool === 'todowrite' &&
-          matchesPartSource(part, previousSource)
-        ) {
+        if (previousSource === undefined) {
+          if (!isTodoWritePart(part)) continue;
+        } else if (!skipMatch && isTodoWritePart(part) && matchesPartSource(part, previousSource)) {
           const resolved = resolvePartWithSource(part, now, previousSource);
           if (resolved.source) setPartSource(index, resolved.source);
           if (recordResolution(index, part, resolved)) {
@@ -483,6 +481,12 @@ function resolveMessage(
 
   partsItems.length = parts.length;
   if (partSources) partSources.length = parts.length;
+  if (processedFrom > 0) {
+    // Indices before the resolved source were not inspected this call; release retained
+    // part and snapshot references so replaced objects cannot stay pinned by the cache.
+    partsItems.fill(undefined, 0, processedFrom);
+    partSources?.fill(undefined, 0, processedFrom);
+  }
 
   snapshot.value = value;
   snapshot.sourcePartIndex = sourcePartIndex;
@@ -523,7 +527,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
   let hints: (CachedMessage | undefined)[] | undefined;
   let rebindFrom: StoredMessage | undefined;
   if (cachedState) {
-    const cachedAnchor = cachedState.messagesItems[0];
+    const cachedAnchor = cachedState.anchor;
     if (cachedAnchor === anchor) {
       state = cachedState;
     } else if (sameMessageIdentity(cachedAnchor, anchor)) {
@@ -635,9 +639,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
       }
     }
     if (snapshots.length !== messages.length) snapshots.length = messages.length;
-    state.messagesItems.length = messages.length;
-    state.messagesItems[0] = anchor;
-    state.messagesRef = messages;
+    state.anchor = anchor;
     state.sourceIndex = resultIndex;
     if (!state.continuationKey) {
       const continuationKey = transcriptContinuationKey(anchor);
@@ -651,8 +653,7 @@ export function getCurrentTodos(messages: readonly StoredMessage[]): CurrentTodo
     const continuationKey = cachedState?.continuationKey ?? transcriptContinuationKey(anchor);
     const nextState: CachedTranscript = {
       snapshots,
-      messagesItems: messages.slice(),
-      messagesRef: messages,
+      anchor,
       sourceIndex: resultIndex,
       continuationKey,
     };

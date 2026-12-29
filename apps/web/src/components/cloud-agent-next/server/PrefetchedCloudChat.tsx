@@ -30,6 +30,7 @@ import {
   fetchWebSessionSnapshotPage,
 } from '../session-page-adapter';
 import {
+  CACHED_MESSAGE_LIMIT,
   toCachedTranscriptPage,
   transcriptCacheKey,
   transcriptCacheScope,
@@ -147,7 +148,9 @@ async function readFirstPage(
         },
       },
       cloudAgentSessionId as CloudAgentSessionId,
-      organizationId ? { organizationId, signal } : { signal }
+      organizationId
+        ? { organizationId, limit: CACHED_MESSAGE_LIMIT, signal }
+        : { limit: CACHED_MESSAGE_LIMIT, signal }
     );
     if (signal.aborted || wirePage === null || wirePage.kind !== 'success') return null;
     // The adapter validated the wire shape; the transform can still reject a

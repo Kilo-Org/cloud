@@ -145,11 +145,44 @@ describe('chat server prefetch', () => {
       expect.anything(),
       expect.objectContaining({
         rootKiloSessionId: kiloSessionId,
-        input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 100 },
+        input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 50 },
       })
     );
     expect(mockReadCliMessagesPage).not.toHaveBeenCalled();
     expect(page?.messages).toHaveLength(1);
+  });
+
+  it('bounds the Cloud Agent read and seeded transcript to the cache tail', async () => {
+    const messages = Array.from({ length: 100 }, (_, index) => ({
+      info: {
+        id: `msg_${index}`,
+        sessionID: kiloSessionId,
+        role: 'user',
+        time: { created: index },
+        agent: 'code',
+        model: { providerID: 'kilo', modelID: 'kilo/fake' },
+      },
+      parts: [
+        {
+          id: `prt_${index}`,
+          sessionID: kiloSessionId,
+          messageID: `msg_${index}`,
+          type: 'text',
+          text: `message ${index}`,
+        },
+      ],
+    }));
+    mockReadPersonalPage.mockResolvedValue({ ...previewPage(), messages });
+
+    const page = await seededPage(null);
+    const messagesInPage = page?.messages as { info: { id: string } }[] | undefined;
+
+    expect(mockReadPersonalPage.mock.calls[0]?.[1]).toMatchObject({
+      input: { sessionId: cloudAgentSessionId, toolDisplay: 'preview', limit: 50 },
+    });
+    expect(messagesInPage).toHaveLength(50);
+    expect(messagesInPage?.[0]?.info.id).toBe('msg_50');
+    expect(messagesInPage?.at(-1)?.info.id).toBe('msg_99');
   });
 
   it('reuses the page-loaded session row without another session lookup', async () => {
@@ -215,7 +248,7 @@ describe('chat server prefetch', () => {
       {
         sessionId: cloudAgentSessionId,
         toolDisplay: 'preview',
-        limit: 100,
+        limit: 50,
         organizationId,
       },
       expect.anything()

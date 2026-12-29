@@ -80,6 +80,11 @@ import {
 import { useAndroidPendingPickerRecovery } from '@/lib/agent-attachments/use-android-pending-picker-recovery';
 import { hasVisibleComposerText } from '@/lib/composer-text';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import {
+  resolveNewSessionEligibility,
+  resolveNewSessionModelBlock,
+} from '@/lib/new-session-eligibility';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useCliAgents } from '@/lib/hooks/use-cli-agents';
 import { useCollapsedConnectCtas } from '@/lib/hooks/use-collapsed-connect-ctas-preference';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
@@ -356,6 +361,24 @@ export function NewSessionScreenBody() {
     isFetched: isFetchedModels,
     refetch: refetchModels,
   } = useAvailableModels(organizationId);
+  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const trpc = useTRPC();
+  const balanceOptions = trpc.user.getContextBalance.queryOptions({ organizationId });
+  if (balanceOptions.queryKey.length !== 2) {
+    throw new Error('getContextBalance query key must stay 2-element ([path, input])');
+  }
+  const balanceQuery = useQuery({
+    ...balanceOptions,
+    enabled: isCloudTarget,
+    ...SETTLE_WHILE_OFFLINE,
+  });
+  const eligibility = resolveNewSessionEligibility({
+    isRemoteTarget: !isCloudTarget,
+    isLoading: balanceQuery.isLoading,
+    isError: balanceQuery.isError,
+    balance: balanceQuery.data?.balance,
+  });
+  const hasLimitedAccess = eligibility.status === 'limited';
   const instanceCatalog = useInstanceModelCatalog(runOnInstance?.connectionId ?? null);
   const modelView = useMemo(
     () =>
@@ -371,6 +394,7 @@ export function NewSessionScreenBody() {
         gatewayModel: model,
         gatewayVariant: variant,
         remoteOverride,
+        limitedAccess: hasLimitedAccess,
       }),
     [
       runOnInstance,
@@ -382,6 +406,7 @@ export function NewSessionScreenBody() {
       model,
       variant,
       remoteOverride,
+      hasLimitedAccess,
     ]
   );
   const { saveModel } = useModelSelectionPreference(organizationId, { models });
@@ -391,7 +416,6 @@ export function NewSessionScreenBody() {
     saveRunOn,
   } = usePersistedRunOnDestination();
   const attachments = useAgentAttachmentUpload({ organizationId });
-  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
 
   const {
     profile,
@@ -471,8 +495,15 @@ export function NewSessionScreenBody() {
     pinned.model && !modelView.options.some(option => option.id === pinned.model)
       ? [...modelView.options, lockedModelOption(pinned)]
       : modelView.options;
+  const modelBlock = resolveNewSessionModelBlock({
+    eligibility,
+    isRemoteTarget: !isCloudTarget,
+    catalogLoaded: isFetchedModels && !isLoadingModels && !isModelsError,
+    displayModel,
+    catalog: models,
+    isPinnedAgentModel: Boolean(pinned.model),
+  });
 
-  const trpc = useTRPC();
   const {
     repositories,
     recents,
@@ -1253,7 +1284,8 @@ export function NewSessionScreenBody() {
   // A lapsed organization plan blocks Start exactly like a missing
   // precondition does: the explanation is already on screen, so the button
   // must not keep the primary fill over it.
-  const isStartDisabled = resolveStartDisabled() || planRefusal !== null || environmentBlocked;
+  const isStartDisabled =
+    resolveStartDisabled() || planRefusal !== null || environmentBlocked || modelBlock !== null;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
@@ -1341,6 +1373,15 @@ export function NewSessionScreenBody() {
       onPress: () => void refetchModels(),
       isBusy: isFetchingModels,
     };
+  } else if (modelBlock !== null) {
+    // Limited access already explains the balance in the notice above; the
+    // footer names the selection that still needs credits without repeating
+    // the Add credits action.
+    startBlockedReason = t(
+      modelBlock === 'pinned'
+        ? 'agentChat.newSession.limitedAccessPinnedModelBlocked'
+        : 'agentChat.newSession.limitedAccessModelBlocked'
+    );
   } else if (startBlockedReasonKey === 'refresh-repositories') {
     startBlockedReason = t('common.noRepositoriesFound');
     startBlockedAction = {
@@ -1583,6 +1624,17 @@ export function NewSessionScreenBody() {
         onRetryCloudCreate={handleStartSession}
         planRefusal={planRefusal}
         planRefusalAction={planRefusalAction}
+        eligibilityNotice={
+          eligibility.status === 'limited' && eligibility.balance !== null
+            ? {
+                balance: eligibility.balance,
+                minimumBalance: eligibility.minimumBalanceDollars,
+                onAddCredits: () => {
+                  router.push('/(app)/credits' as Href);
+                },
+              }
+            : null
+        }
         remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
         onRetryRemoteSpawn={handleStartSession}
       />

@@ -8,6 +8,7 @@ import {
   microdollar_usage_metadata,
 } from '@kilocode/db/schema';
 import { admitOperation, type LedgerDatabase } from '@kilocode/db/operation-ledger';
+import { workGrantRuntimeKeys } from '@kilocode/db/unattended-work-grants';
 import {
   publishWorkGrantRetirements,
   reconcileWorkGrants,
@@ -3781,7 +3782,7 @@ export async function disableBitbucketCodeReviewerForIntegration(input: {
           )
         )
         .returning({ id: agent_configs.id, state: agent_configs.runtime_state });
-      const retirements = config?.state?.uts_work_grants
+      const retirements = config?.state?.[workGrantRuntimeKeys.active]
         ? await reconcileWorkGrants(tx, config.id, 'review-installation:', [])
         : [];
       const cancelled = await cancelActiveCodeReviewsForIntegrationWithDatabase(

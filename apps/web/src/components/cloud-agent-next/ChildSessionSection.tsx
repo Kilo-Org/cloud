@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { atom, useAtomValue, type Atom } from 'jotai';
+import { atom, useAtomValue, useStore, type Atom } from 'jotai';
 import { ChevronRight, ChevronDown, Bot, CornerDownRight } from 'lucide-react';
 import { StatusSpinner } from '@/components/shared/StatusSpinner';
 import { Button } from '@/components/ui/button';
@@ -65,6 +65,17 @@ type ChildSessionSectionProps = {
   onOpenChildSession?: OpenChildSession;
 };
 
+function useSessionAtomValue<T>(
+  sourceAtom: Atom<(sessionId: string) => T>,
+  sessionId: KiloSessionId
+): T {
+  const sessionAtom = useMemo(
+    () => atom(get => get(sourceAtom)(sessionId)),
+    [sourceAtom, sessionId]
+  );
+  return useAtomValue(sessionAtom);
+}
+
 export function ChildSessionSection(props: ChildSessionSectionProps) {
   const manager = useOptionalManager();
   const childMessagesAtom = manager?.atoms.childMessages;
@@ -100,14 +111,24 @@ function LiveChildSessionSection({
   hydrateChildSession?: (sessionId: KiloSessionId) => Promise<void>;
   sessionId: KiloSessionId;
 }) {
-  const getChildMessages = useAtomValue(childMessagesAtom);
-  const getChildStatus = useAtomValue(childSessionStatusAtom ?? emptyChildSessionStatusAtom);
-  const getChildError = useAtomValue(childSessionErrorAtom ?? emptyChildSessionErrorAtom);
-  const getChildHydrationState = useAtomValue(
-    childSessionHydrationStateAtom ?? emptyChildSessionHydrationStateAtom
+  const store = useStore();
+  const getChildMessages = useMemo(
+    () => (targetSessionId: string) => store.get(childMessagesAtom)(targetSessionId),
+    [store, childMessagesAtom]
   );
-  const childMessages = useMemo(() => getChildMessages(sessionId), [getChildMessages, sessionId]);
-  const sessionStatus = getChildStatus(sessionId);
+  const childMessages = useSessionAtomValue(childMessagesAtom, sessionId);
+  const sessionStatus = useSessionAtomValue(
+    childSessionStatusAtom ?? emptyChildSessionStatusAtom,
+    sessionId
+  );
+  const childError = useSessionAtomValue(
+    childSessionErrorAtom ?? emptyChildSessionErrorAtom,
+    sessionId
+  );
+  const hydrationState = useSessionAtomValue(
+    childSessionHydrationStateAtom ?? emptyChildSessionHydrationStateAtom,
+    sessionId
+  );
   const taskToolPart = props.taskToolPart;
   useEffect(() => {
     if (sessionStatus || childMessages.length > 0 || !isBackgroundChildTask(taskToolPart)) return;
@@ -119,8 +140,8 @@ function LiveChildSessionSection({
       sessionId={sessionId}
       childMessages={childMessages}
       sessionStatus={sessionStatus}
-      childError={getChildError(sessionId)}
-      hydrationState={getChildHydrationState(sessionId)}
+      childError={childError}
+      hydrationState={hydrationState}
       getChildMessages={getChildMessages}
     />
   );

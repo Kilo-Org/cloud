@@ -1191,6 +1191,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // refuse the output unless `live` is true.
       tokenId?: string;
       permissionGeneration?: number;
+      // Keep the concurrency slot held (for example while transport teardown drains) while still
+      // recording the outcome atomically. A follow-up release with no outcome frees the slot.
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1201,7 +1204,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       // here would fail open and deliver output for a token revoked mid-query.
       return { outcomeRecorded: false, live: false };
     }
-    const { service, outcomeEvent, leaseId } = input;
+    const { service, outcomeEvent, leaseId, retainLease } = input;
     const kvKey = `inflight:${input.subject}`;
     const isLive = (): boolean | undefined => {
       if (input.tokenId === undefined || service === undefined) return undefined;
@@ -1218,14 +1221,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return row !== undefined;
     };
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
       const live = isLive();
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     let live: boolean | undefined;
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
         live = isLive();
@@ -1302,6 +1305,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
       outcomeEvent?: AuditEvent;
       notAfterMs?: number;
+      retainLease?: boolean;
       nowMs?: number;
     },
     auth?: string
@@ -1310,17 +1314,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
     if (authz.mode === 'refused' || authz.mode === 'unavailable') {
       return { outcomeRecorded: false, live: false };
     }
-    const { service, outcomeEvent, leaseId } = input;
+    const { service, outcomeEvent, leaseId, retainLease } = input;
     const kvKey = `workload-inflight:${input.workload}`;
     const now = input.nowMs ?? Date.now();
     const live = input.notAfterMs === undefined ? undefined : now < input.notAfterMs;
     if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
+      if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
       return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
     try {
       this.#transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
+        if (retainLease !== true) this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
       });

@@ -370,7 +370,9 @@
       "linkAnother": "Başqa provayder əlaqələndir",
       "linkAnotherSubtitle": "kilo.ai saytında qoşulmuş hesablar səhifəsini açır",
       "emptyTitle": "Giriş üsulu yoxdur",
-      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir."
+      "emptyDescription": "Provayderlə daxil olmaq üçün onu əlaqələndir.",
+      "manageConnectedApps": "Əlaqələndirilmiş tətbiqləri idarə et",
+      "manageConnectedAppsSubtitle": "Hesabına əlaqələndirilmiş üçüncü tərəf tətbiqlərini nəzərdən keçir"
     },
     "providerKeys": {
       "title": "Provayder açarları",
@@ -463,7 +465,11 @@
         "disableConfirm": "Provayder model ID-lərindən istifadə et",
         "enabled": "Açar indi Kilo kataloq model ID-lərinə xidmət edir",
         "disabled": "Açar indi provayder model ID-lərinə xidmət edir"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "{{provider}} yuxarı köçür",
+      "moveDown": "{{provider}} aşağı köçür",
+      "reordered": "{{provider}} {{total}} prioritet arasında {{position}} prioritetinə köçürüldü."
     },
     "dataExport": {
       "title": "Məlumatların",
@@ -1646,6 +1652,42 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "excludedBranches": {
+      "title": "Atlanılan əsas budaqlar",
+      "hint": "Kod yoxlayıcısı heç bir repozitoriyada bu budaqlardan gələn PR-ləri avtomatik yoxlamayacaq. Adlar dəqiqdir və böyük-kiçik hərfə həssasdır.",
+      "fieldLabel": "Budaq adı",
+      "placeholder": "budaq-adı",
+      "listLabel": "Atlanılan budaqlar",
+      "add": "Əlavə et",
+      "remove": "{{branch}} budağını sil",
+      "emptyTitle": "Atlanılan budaq yoxdur",
+      "invalid": "Boşluq və idarəetmə simvolları olmadan 1-255 simvolluq budaq adı istifadə et.",
+      "limit": "Bütün repozitoriyalar üzrə ən çox {{max}} budağı atlaya bilərsən.",
+      "count_one": "{{displayCount}} budaq",
+      "count_other": "{{displayCount}} budaq"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket bağlantısı",
+      "attentionTitle": "Bitbucket girişi diqqət tələb edir",
+      "attentionOverviewDescription": "Repozitoriyalar əlçatan olmazdan əvvəl bu Bitbucket bağlantısı diqqət tələb edir.",
+      "reconnectDescription": "Bitbucket OAuth bağlantısı cari etimadnaməsindən istifadə edə bilmir. Bitbucket-u Kilo-dan ayır, sonra OAuth ilə yenidən qoş.",
+      "readOnlyTitle": "Yalnız oxuma rejimli təşkilat inteqrasiyası",
+      "readOnlyWorkspaceSelection": "Siz Bitbucket bağlantısına baxa bilərsiniz. Repozitoriyalara giriş əlçatan olmazdan əvvəl təşkilat sahibi və ya ödəniş meneceri iş sahəsi seçməlidir.",
+      "readOnlyReconnect": "Siz Bitbucket bağlantısına baxa bilərsiniz. Təşkilat sahibi və ya ödəniş meneceri Bitbucket-u ayırıb OAuth ilə yenidən qoşmalıdır.",
+      "waitingOtherUserTitle": "İş sahəsinin seçimi başqa istifadəçini gözləyir",
+      "waitingOtherUserDescription": "İş sahəsini yalnız Bitbucket-u qoşan istifadəçi seçə bilər. Repozitoriyalara giriş əlçatan olmazdan əvvəl həmin istifadəçidən iş sahəsini seçməyi xahiş edin.",
+      "noWorkspacesTitle": "Əlçatan Bitbucket iş sahəsi yoxdur",
+      "noWorkspacesDescription": "Bitbucket-u ayırın, sonra iş sahəsinə girişi olan hesabla OAuth ilə yenidən qoşulun.",
+      "chooseWorkspaceTitle": "İş sahəsini seç",
+      "chooseWorkspaceDescription": "Bu Kilo təşkilatının istifadə etməli olduğu Bitbucket iş sahəsini seç.",
+      "workspaceGroupLabel": "Bitbucket iş sahəsi",
+      "selectWorkspace": "İş sahəsini seç",
+      "selectFailed": "Bitbucket iş sahəsini seçmək mümkün olmadı. Yenidən cəhd edin.",
+      "manageConnection": "Bağlantını idarə et",
+      "disconnectTitle": "Bitbucket ayırılsın?",
+      "disconnectMessage": "Kilo bu təşkilat üçün Bitbucket PR-lərini yoxlamağı dayandıracaq. İstənilən vaxt yenidən qoşa bilərsiniz.",
+      "disconnectFailed": "Bitbucket-u ayırmaq mümkün olmadı. Yenidən cəhd edin."
     }
   },
   "securityAgent": {
@@ -2407,7 +2449,11 @@
       "manualOverrides": "Əl ilə əvəzləmələr",
       "openSettingsToReview": "Nəzərdən keçirmək üçün Parametrləri açın",
       "profileSelection": "Profil seçimi",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Pulsuz modellər əlçatandır",
+      "eligibilityLimitedDescription": "Balansınız: {{balance}}. Bütün modellərdən istifadə etmək üçün Cloud Agent minimum {{minimum}} tələb edir; pulsuz və BYOK modelləri əlçatan qalır.",
+      "limitedAccessModelBlocked": "Seçilmiş model kredit tələb edir. Başlamaq üçün pulsuz və ya BYOK model seç.",
+      "limitedAccessPinnedModelBlocked": "Bu agent ödənişli modeldən istifadə edir. Başlamaq üçün pulsuz və ya BYOK model, yaxud başqa agent seç."
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",
@@ -2495,7 +2541,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fayl yeniləndi.",
       "updatedFileCount": "{{displayCount}} fayl yeniləndi.",
-      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi."
+      "updatedFileCount_other": "{{displayCount}} fayl yeniləndi.",
+      "subtask": "Alt tapşırıq",
+      "subtaskPrompt": "Sorğu: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} aləti, {{status}}",
@@ -2642,7 +2690,13 @@
         "header": "Başlıq",
         "question": "Sual",
         "options": "Seçimlər"
-      }
+      },
+      "fileDiagnostics": "Fayl diaqnostikası",
+      "diagnosticError": "Xəta",
+      "loadingFullOutput": "Önizləmə göstərilir. Tam çıxış yüklənir…",
+      "fullOutputUnavailable": "Tam çıxış artıq əlçatan deyil. Önizləmə göstərilir.",
+      "fullOutputTooLarge": "Tam çıxışı burada göstərmək üçün çox böyükdür. Önizləmə göstərilir.",
+      "fullOutputFailed": "Tam çıxışı yükləmək mümkün olmadı. Önizləmə göstərilir."
     },
     "messageErrorBoundary": {
       "failedToRender": "Məzmunu göstərmək mümkün olmadı."
@@ -5067,7 +5121,28 @@
     },
     "topProjects": "Əsas layihələr",
     "topUsers": "Əsas istifadəçilər",
-    "unattributed": "Təyin edilməyib"
+    "unattributed": "Təyin edilməyib",
+    "activeUsers": "Aktiv istifadəçilər",
+    "activeBots": "Aktiv botlar",
+    "activeBotsCount_one": "+ {{displayCount}} ədəd bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funksiya mənimsənilməsi",
+      "description": "Təşkilat funksiyalarından hansılarının konfiqurasiya edildiyini və ya istifadə olunduğunu görün.",
+      "featuresAdopted": "mənimsənilmiş funksiyalar",
+      "progressA11y": "Funksiyaların {{percent}}%-i mənimsənilib",
+      "emptyTitle": "Hələ funksiya mənimsənilməsi məlumatı yoxdur",
+      "emptyDescription": "Mənimsənilmə təfərrüatları təşkilat Enterprise funksiyasını konfiqurasiya etdikdə və ya istifadə etdikdə görünür.",
+      "notEnabled": "Aktiv deyil",
+      "notUsed": "İstifadə olunmayıb",
+      "sourceControlTitle": "Mənbə nəzarəti",
+      "sourceControlDescription": "Repozitoriyaları və inkişaf iş axınlarını Kilo-ya gətirmək üçün GitHub və ya GitLab-ı qoşun.",
+      "codeReviewerDescription": "Pull request və ya merge request-lər üzərində AI dəstəkli baxışlar aparın.",
+      "securityAgentDescription": "Repozitoriyaları Təhlükəsizlik tapıntıları və aradan qaldırma imkanları üçün izləyin.",
+      "teamWorkflowTitle": "Komanda iş axını",
+      "teamWorkflowDescription": "Kilo-nu komanda iş axınınıza gətirmək üçün Slack, Discord və ya Linear-ı qoşun.",
+      "cloudAgentDescription": "Təşkilatın inkişaf işləri üçün Cloud Agent sessiyasına başlayın."
+    }
   },
   "integrations": {
     "title": "İnteqrasiyalar",
@@ -5200,7 +5275,10 @@
         "authHeaderRequired": "Başlıq adını daxil edin.",
         "authSecretRequired": "Ortaq sirri daxil edin.",
         "authSecretTooShort": "Ən azı 16 simvol istifadə edin."
-      }
+      },
+      "skipIfRunning": "Əvvəlki icra hələ davam edirsə, atla",
+      "skipIfRunningDescriptionWebhook": "İcra davam edərkən vebhuk sorğuları təsdiqlənir və atlanır.",
+      "skipIfRunningDescriptionScheduled": "Cari icra bitənə qədər cədvəl üzrə icralar atlanır."
     }
   },
   "sessionShare": {

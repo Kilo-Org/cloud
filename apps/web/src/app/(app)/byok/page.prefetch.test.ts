@@ -45,36 +45,45 @@ const mockCreateTRPCContext =
   jest.fn<(opts?: Record<string, unknown>) => Promise<Record<string, unknown>>>();
 const mockCaptureException = jest.fn();
 const mockPersonalBYOKPageClient = jest.fn<() => React.ReactElement | null>(() => null);
+type TrpcQueryOptions = { trpc?: { abortOnUnmount?: boolean } };
+type MockQueryOptions = {
+  queryKey: unknown[];
+  queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
+};
+
 const mockByokListQueryOptions = jest.fn<
-  (_input: unknown) => {
-    queryKey: unknown[];
-    queryFn: (ctx: { signal: AbortSignal }) => Promise<unknown>;
-  }
+  (_input: unknown, options?: TrpcQueryOptions) => MockQueryOptions
 >(_input => ({
   queryKey: ['byok', 'list', {}],
   queryFn: () => Promise.resolve(LIST_DATA),
 }));
-const mockByokSupportedModelsQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['byok', 'supported-models'],
-  queryFn: () => Promise.resolve(SUPPORTED_MODELS_DATA),
-}));
-const mockByokCatalogModelsQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['byok', 'catalog-mode-supported-models'],
-  queryFn: () => Promise.resolve(CATALOG_MODELS_DATA),
-}));
-const mockByokPrivateProvidersEnabledQueryOptions = jest.fn((_input: unknown) => ({
-  queryKey: ['byok', 'private-providers-enabled', {}],
-  queryFn: () => Promise.resolve(PRIVATE_PROVIDERS_ENABLED_DATA),
-}));
-const mockByokFallbackQueryOptions = jest.fn((_input: unknown) => ({
+const mockByokSupportedModelsQueryOptions = jest.fn(
+  (_input: unknown, _options?: TrpcQueryOptions) => ({
+    queryKey: ['byok', 'supported-models'],
+    queryFn: () => Promise.resolve(SUPPORTED_MODELS_DATA),
+  })
+);
+const mockByokCatalogModelsQueryOptions = jest.fn(
+  (_input: unknown, _options?: TrpcQueryOptions) => ({
+    queryKey: ['byok', 'catalog-mode-supported-models'],
+    queryFn: () => Promise.resolve(CATALOG_MODELS_DATA),
+  })
+);
+const mockByokPrivateProvidersEnabledQueryOptions = jest.fn(
+  (_input: unknown, _options?: TrpcQueryOptions) => ({
+    queryKey: ['byok', 'private-providers-enabled', {}],
+    queryFn: () => Promise.resolve(PRIVATE_PROVIDERS_ENABLED_DATA),
+  })
+);
+const mockByokFallbackQueryOptions = jest.fn((_input: unknown, _options?: TrpcQueryOptions) => ({
   queryKey: ['byok', 'getKiloCreditsFallback', { organizationId: undefined }],
   queryFn: () => Promise.resolve(FALLBACK_DATA),
 }));
-const mockOpenAiStatusQueryOptions = jest.fn((_input: unknown) => ({
+const mockOpenAiStatusQueryOptions = jest.fn((_input: unknown, _options?: TrpcQueryOptions) => ({
   queryKey: ['openAiChatGpt', 'status', {}],
   queryFn: () => Promise.resolve(OPENAI_STATUS_DATA),
 }));
-const mockClaudeStatusQueryOptions = jest.fn((_input: unknown) => ({
+const mockClaudeStatusQueryOptions = jest.fn((_input: unknown, _options?: TrpcQueryOptions) => ({
   queryKey: ['claudeBilling', 'status', { organizationId: undefined }],
   queryFn: () => Promise.resolve(CLAUDE_STATUS_DATA),
 }));
@@ -316,14 +325,21 @@ describe('PersonalBYOKPage prefetch', () => {
     expect(mockGetServerComponentUserOrRedirect).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: AUTH_RESPONSE });
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
-    expect(mockByokListQueryOptions).toHaveBeenCalledWith({});
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    expect(mockByokListQueryOptions).toHaveBeenCalledWith({}, prefetchOptions);
     expect(mockByokListQueryOptions).toHaveBeenCalledTimes(1);
     expect(mockByokPrivateProvidersEnabledQueryOptions).not.toHaveBeenCalled();
-    expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({});
+    expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledWith({}, prefetchOptions);
     expect(mockOpenAiStatusQueryOptions).toHaveBeenCalledTimes(1);
-    expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
+    expect(mockClaudeStatusQueryOptions).toHaveBeenCalledWith(
+      { organizationId: undefined },
+      prefetchOptions
+    );
     expect(mockClaudeStatusQueryOptions).toHaveBeenCalledTimes(1);
-    expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith({ organizationId: undefined });
+    expect(mockByokFallbackQueryOptions).toHaveBeenCalledWith(
+      { organizationId: undefined },
+      prefetchOptions
+    );
     expect(mockByokFallbackQueryOptions).toHaveBeenCalledTimes(1);
     expect(hydratedQueryData(content, ['byok', 'list', {}])).toEqual(LIST_DATA);
     expect(mockByokSupportedModelsQueryOptions).not.toHaveBeenCalled();
@@ -433,20 +449,47 @@ describe('PersonalBYOKPage prefetch', () => {
     }
   });
 
+  it('forwards abortOnUnmount to all four prefetched queries', async () => {
+    await renderPageContent();
+
+    const prefetchOptions = { trpc: { abortOnUnmount: true } };
+    const calls = [
+      mockByokListQueryOptions,
+      mockOpenAiStatusQueryOptions,
+      mockClaudeStatusQueryOptions,
+      mockByokFallbackQueryOptions,
+    ];
+    expect(calls).toHaveLength(4);
+    for (const mock of calls) {
+      expect(mock).toHaveBeenCalledTimes(1);
+      expect(mock.mock.calls[0]?.[1]).toEqual(prefetchOptions);
+    }
+  });
+
   it('cancels in-flight prefetches at the deadline while keeping resolved queries', async () => {
     jest.useFakeTimers();
     try {
       let signalAborted = false;
-      mockByokListQueryOptions.mockImplementationOnce((_input: unknown) => ({
-        queryKey: ['byok', 'list', {}],
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          new Promise((_resolve, reject) => {
-            signal.addEventListener('abort', () => {
-              signalAborted = true;
-              reject(new Error('aborted'));
-            });
-          }),
-      }));
+      mockByokListQueryOptions.mockImplementationOnce(
+        (_input: unknown, options?: TrpcQueryOptions) => ({
+          queryKey: ['byok', 'list', {}],
+          queryFn: ({ signal }: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) => {
+              if (!options?.trpc?.abortOnUnmount) {
+                return;
+              }
+              if (signal.aborted) {
+                signalAborted = true;
+                reject(new Error('aborted'));
+                return;
+              }
+              signal.addEventListener('abort', () => {
+                signalAborted = true;
+                reject(new Error('aborted'));
+              });
+            }),
+        })
+      );
       const { contentPromise } = await startPageContent();
 
       await jest.advanceTimersByTimeAsync(0);

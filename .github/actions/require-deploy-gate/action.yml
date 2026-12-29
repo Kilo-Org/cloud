@@ -1,22 +1,43 @@
 name: 'Require deploy gate admission'
 description: >-
-  Fails unless the SHA is admitted by the deploy gate reader
-  (scripts/ci/deploy-candidate.mjs) when CI_DEPLOY_GATE is enforce or hold.
+  Selects a release, validates this attempt's admission, or requires an exact
+  commit. Only scheduled mobile entry can turn a hold into a successful skip.
   Callers skip this action in legacy modes. Trusted-checkout contract: the caller
   first checks out the calling workflow's own main revision (github.sha on
   refs/heads/main, fetch-depth 0) into .deploy-gate-trusted and invokes this action
   from that path (uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate), never
   from the candidate tree, so candidate code cannot alter its own admission
   check. This action verifies that checkout's HEAD equals github.sha before
-  running the reader from it, retries evidence errors only and removes the
+  deciding, retries reader errors only and removes the
   trusted checkout on exit. Each check needs its own fresh checkout.
   Callers must run on refs/heads/main of
-  Kilo-Org/cloud and grant at least contents: read and actions: read.
+  Kilo-Org/cloud. Only the full reader needs actions: read.
 outputs:
   admitted:
-    description: 'Only true when the scheduled entry admitted this commit'
+    description: 'True for successful selection or validation; false on scheduled mobile skip'
     value: ${{ steps.reader.outputs.admitted }}
+  source-sha:
+    description: 'Admitted source for explicit selection, issuance or validation'
+    value: ${{ steps.reader.outputs.source-sha }}
+  admission:
+    description: 'Attempt-bound release admission from an authorized entry job'
+    value: ${{ steps.reader.outputs.admission }}
 inputs:
+  select:
+    description: 'require an exact SHA, select latest or latest-identical, or validate an admission'
+    default: 'require'
+  paths:
+    description: 'Static newline-separated repository-relative roots for latest-identical only'
+    default: ''
+  issue-admission:
+    description: 'Issue an admission after exact require in an authorized entry job'
+    default: 'false'
+  admission:
+    description: 'Release admission from the selector, never a build output'
+    default: ''
+  bound-sha:
+    description: 'Independent SHA that must match the admitted source on validation'
+    default: ''
   scheduled-entry:
     description: 'Allow a scheduled mobile release to stop before checkout on an explicit hold'
     required: false
@@ -29,12 +50,15 @@ inputs:
     description: 'Exact CI_DEPLOY_GATE value from the calling workflow'
     required: true
   sha:
-    description: 'Full 40-hex commit SHA that must be admitted before a production mutation'
+    description: 'Full exact or admitted SHA; workflow SHA for latest and latest-identical'
     required: true
   baseline:
     description: 'Full 40-hex SHA of the currently deployed baseline; the candidate must not predate it'
     required: false
     default: ''
+  no-baseline:
+    description: 'Explicitly allow latest or latest-identical without a deployed baseline, including older revisions'
+    default: 'false'
 runs:
   using: 'composite'
   steps:
@@ -42,10 +66,16 @@ runs:
       id: reader
       shell: bash
       env:
+        SELECT: ${{ inputs.select }}
+        INPUT_PATHS: ${{ inputs.paths }}
+        ISSUE_ADMISSION: ${{ inputs.issue-admission }}
+        ADMISSION: ${{ inputs.admission }}
+        BOUND_SHA: ${{ inputs.bound-sha }}
         SCHEDULED_ENTRY: ${{ inputs.scheduled-entry }}
         CHECKOUT_PATH: ${{ inputs.checkout-path }}
         INPUT_SHA: ${{ inputs.sha }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        NO_BASELINE: ${{ inputs.no-baseline }}
         CI_DEPLOY_GATE: ${{ inputs.mode }}
         GITHUB_TOKEN: ${{ github.token }}
       run: |
@@ -86,7 +116,56 @@ runs:
           echo "::error::Trusted deploy gate checkout does not match the calling workflow revision" >&2
           exit 1
         fi
-        args=(require --sha "$INPUT_SHA")
+        refuse() {
+          echo "::error::$1" >&2
+          exit 1
+        }
+        validator="$GITHUB_ACTION_PATH/validate-release.sh"
+        case "$SELECT" in
+          require|latest|validate) [[ -z "$INPUT_PATHS" ]] || refuse 'Unexpected deploy gate paths' ;;
+          latest-identical) [[ -n "$INPUT_PATHS" ]] || refuse 'Missing deploy gate input roots' ;;
+          *) refuse 'Unknown deploy gate selection' ;;
+        esac
+        case "$SELECT" in
+          latest|latest-identical)
+            [[ ( "$NO_BASELINE" == true && -z "$INPUT_BASELINE" ) ||
+               ( "$NO_BASELINE" == false && "$INPUT_BASELINE" =~ ^[0-9a-f]{40}$ ) ]] ||
+              refuse 'Choose a full deployed baseline SHA or explicitly set no-baseline to true, not both'
+            ;;
+          *) [[ "$NO_BASELINE" == false ]] || refuse 'Only latest selections accept no-baseline' ;;
+        esac
+        if [[ "$SELECT" == validate || -n "$ADMISSION" ||
+              "${GITHUB_WORKFLOW_REF:-}" == Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main ]]; then
+          [[ "$ISSUE_ADMISSION" == false ]] || refuse 'Release validation cannot issue an admission'
+          case "$SELECT" in
+            require)
+              [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]] ||
+                refuse 'Production release admission cannot use scheduled-entry or baseline'
+              bash "$validator"
+              ;;
+            validate)
+              [[ "$SCHEDULED_ENTRY" == false && -z "$INPUT_BASELINE" ]] ||
+                refuse 'Release validation cannot use scheduled-entry or baseline'
+              bash "$validator" validate
+              printf 'source-sha=%s\nadmitted=true\n' "$INPUT_SHA" >> "$GITHUB_OUTPUT"
+              ;;
+            *) refuse 'Release validation cannot select a new source' ;;
+          esac
+          exit 0
+        fi
+        if [[ "$SELECT" == require ]]; then
+          [[ "$ISSUE_ADMISSION" == false || "$ISSUE_ADMISSION" == true ]] || refuse 'Invalid issue-admission'
+          args=(require --sha "$INPUT_SHA")
+        else
+          [[ "$INPUT_SHA" == "$GITHUB_SHA" && "$ISSUE_ADMISSION" == false ]] ||
+            refuse 'Latest selection requires the dispatch SHA and issues its own admission'
+          args=(latest)
+        fi
+        issuing=false
+        if [[ "$SELECT" != require || "$ISSUE_ADMISSION" == true ]]; then
+          [[ -z "$BOUND_SHA" ]] || refuse 'Entry cannot use a continuation binding'
+          issuing=true
+        fi
         if [ -n "$INPUT_BASELINE" ]; then
           args+=(--baseline "$INPUT_BASELINE")
         fi
@@ -100,13 +179,37 @@ runs:
         errors=0
         while :; do
           status=0
-          result=$("$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}") || status=$?
+          if [[ "$issuing" == true ]]; then
+            # A command substitution alone strips NULs and trailing newlines.
+            answer="$trusted_root/.git/deploy-gate-answer"
+            "$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}" > "$answer" || status=$?
+            result=$(<"$answer")
+          else
+            result=$("$node_bin" scripts/ci/deploy-candidate.mjs "${args[@]}") || status=$?
+          fi
           if [[ "$status" == 0 ]]; then
-            if [[ "$result" != "$INPUT_SHA" ]]; then
-              echo "::error::Deploy gate reader did not return the requested SHA" >&2
-              exit 1
+            if [[ "$SELECT" == require && "$result" != "$INPUT_SHA" ]]; then
+              refuse 'Deploy gate reader did not return the requested SHA'
             fi
-            if [[ "$SCHEDULED_ENTRY" == true ]]; then
+            if [[ "$issuing" == true ]]; then
+              if [[ ! "$result" =~ ^[0-9a-f]{40}$ ]] || ! printf '%s\n' "$result" | cmp -s - "$answer"; then
+                refuse 'Invalid deploy gate reader output'
+              fi
+              if [[ "$SELECT" == latest-identical ]]; then
+                "$node_bin" scripts/ci/deploy-identical-inputs.mjs "$result" "$INPUT_SHA" "$INPUT_PATHS"
+              fi
+              tuple=$(INPUT_SHA="$result" bash "$validator" issue)
+              {
+                echo "Dispatch: \`$GITHUB_SHA\`"
+                echo "Selected admitted main: \`$result\`"
+                if [[ "$SELECT" == latest-identical ]]; then
+                  echo 'The dispatch revision uses the same declared inputs as the admitted commit.'
+                elif [[ "$result" != "$GITHUB_SHA" ]]; then
+                  echo 'Only the selected revision is admitted. For other changes, wait for an admitted commit containing them and dispatch again.'
+                fi
+              } >> "$GITHUB_STEP_SUMMARY"
+              printf 'source-sha=%s\nadmission=%s\nadmitted=true\n' "$result" "$tuple" >> "$GITHUB_OUTPUT"
+            elif [[ "$SCHEDULED_ENTRY" == true ]]; then
               echo 'admitted=true' >> "$GITHUB_OUTPUT"
             fi
             exit 0

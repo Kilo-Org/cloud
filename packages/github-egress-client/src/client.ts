@@ -175,34 +175,6 @@ function discardBody(response: Response): void {
   }
 }
 
-/** Keeps the caller's abort linked to the body and releases that link when the body ends. */
-function bodyWithCallerAbort(
-  body: ReadableStream<Uint8Array>,
-  release: () => void
-): ReadableStream<Uint8Array> {
-  const reader = body.getReader();
-  return new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) {
-          release();
-          controller.close();
-        } else {
-          controller.enqueue(value);
-        }
-      } catch (error) {
-        release();
-        controller.error(error);
-      }
-    },
-    async cancel(reason) {
-      release();
-      await reader.cancel(reason);
-    },
-  });
-}
-
 /**
  * Returns a `fetch`-shaped function that sends each GitHub request to the egress. The GitHub
  * `Authorization` header and every other caller header pass through unchanged; the client sets
@@ -331,16 +303,14 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       timedOut = true;
       controller.abort();
     }, timeoutMs);
-    const onCallerAbort = () => controller.abort(callerSignal.reason);
-    const releaseCallerSignal = () => callerSignal.removeEventListener('abort', onCallerAbort);
-    if (callerSignal.aborted) onCallerAbort();
-    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    // `AbortSignal.any` links the caller's abort to the request and to reads of the returned body
+    // without adding cleanup listeners or wrapping the upstream body stream.
+    const signal = AbortSignal.any([callerSignal, controller.signal]);
 
     let response: Response;
     try {
-      response = await transport(rewritten, { redirect: 'manual', signal: controller.signal });
+      response = await transport(rewritten, { redirect: 'manual', signal });
     } catch (error) {
-      releaseCallerSignal();
       clearTimeout(timer);
       if (callerSignal.aborted) throw abortReason(callerSignal);
       throw deny(
@@ -365,7 +335,6 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
 
     const refusal = response.headers.get(GITHUB_EGRESS_REFUSAL_HEADER);
     if (refusal !== null) {
-      releaseCallerSignal();
       discardBody(response);
       throw deny(
         isGitHubEgressReason(refusal) ? refusal : 'egress_unavailable',
@@ -382,7 +351,6 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       echoedRequestId !== egressRequestId &&
       (response.status === 502 || response.status === 503 || response.status === 504)
     ) {
-      releaseCallerSignal();
       discardBody(response);
       throw deny(
         response.status === 504 ? 'egress_timeout' : 'egress_unavailable',
@@ -391,14 +359,6 @@ export function createGitHubEgressFetch(options: GitHubEgressClientOptions): Git
       );
     }
 
-    if (response.body === null) {
-      releaseCallerSignal();
-      return response;
-    }
-    return new Response(bodyWithCallerAbort(response.body, releaseCallerSignal), {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
+    return response;
   };
 }

@@ -56,6 +56,7 @@
     ".github/workflows/ci.yml"
   ],
   "cloud_agent_own": [
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     ".github/workflows/ci.yml",
     "scripts/ci/ci-path-filters.json",
@@ -77,8 +78,9 @@
     "packages/**",
     ".github/workflows/ci.yml"
   ],
-  "harness_sdk": ["packages/harness-sdk/**"],
+  "harness_sdk": [".github/actions/ci-tools/**", "packages/harness-sdk/**"],
   "ai_gateway_secure_proxy": [
+    ".github/actions/ci-tools/**",
     "apps/ai-gateway-secure-proxy/**",
     "packages/ai-gateway-secure-proxy-contracts/**",
     "packages/app-shared/**",
@@ -89,6 +91,7 @@
     "pnpm-lock.yaml"
   ],
   "mobile_diagram_host": [
+    ".github/actions/ci-tools/**",
     "apps/mobile/src/components/agents/markdown-mermaid*",
     "apps/mobile/assets/vendor/mermaid-*",
     "apps/web/tests/mobile-mermaid-host/**",
@@ -134,12 +137,14 @@
     ".github/workflows/ci.yml",
     ".github/workflows/uts-production-migrations.yml",
     ".github/actions/sts-db-lease/**",
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     "scripts/ci/check-uts-migrations-needed.mjs",
     "scripts/ci/ci-path-filters.json",
     "scripts/ci/match-path-filters.mjs"
   ],
   "sts_db_lease": [
+    ".github/actions/ci-tools/**",
     "services/sts/**",
     "packages/sts-contracts/**",
     "scripts/prod-operator/**",
@@ -164,6 +169,7 @@
     "packages/session-ingest-contracts/**",
     "packages/usage-contracts/**",
     "packages/worker-utils/**",
+    ".github/actions/ci-tools/**",
     ".github/actions/pnpm-store/**",
     ".github/workflows/ci.yml",
     ".nvmrc",
@@ -265,6 +271,7 @@
     "scripts/ci/cloud-agent-plan.mjs"
   ],
   "test_scripts_db": [
+    ".github/actions/ci-tools/**",
     "services/session-ingest/**",
     "services/container-usage-meter/**",
     "packages/db/**",

@@ -15,8 +15,10 @@ let mockRepoBindingsOptions: { organizationId?: string; enabled?: boolean } | un
 let mockRepoBindingsResult: QueryResult;
 let mockProfilesResult: QueryResult;
 let mockCombinedResult: QueryResult;
-let mockProfileResult: QueryResult;
+let mockVarsResults: Record<string, QueryResult>;
 let mockProfileIds: string[] = [];
+let mockVarsOptions: Array<{ organizationId?: string; enabled?: boolean }> = [];
+let mockFullProfileCalls = 0;
 let mockCapturedResult: ReturnType<
   typeof UseEnvironmentProfilesModule.useEnvironmentProfiles
 > | null = null;
@@ -32,9 +34,24 @@ jest.mock('@/hooks/useCloudAgentProfiles', () => ({
   useCombinedProfileMetadata: () => mockCombinedResult,
   useProfiles: () => mockProfilesResult,
   useCombinedProfiles: () => mockCombinedResult,
-  useProfile: (profileId: string) => {
+  useProfile: () => {
+    mockFullProfileCalls += 1;
+    return { data: undefined, isPending: false, isError: false, refetch: mockRefetch };
+  },
+  useProfileVars: (
+    profileId: string,
+    options: { organizationId?: string; enabled?: boolean } = {}
+  ) => {
     mockProfileIds.push(profileId);
-    return mockProfileResult;
+    mockVarsOptions.push(options);
+    return (
+      mockVarsResults[profileId] ?? {
+        data: undefined,
+        isPending: false,
+        isError: false,
+        refetch: mockRefetch,
+      }
+    );
   },
 }));
 
@@ -49,9 +66,11 @@ function renderHook(props: HookProps): {
   result: NonNullable<typeof mockCapturedResult>;
   repoBindingsOptions: { organizationId?: string; enabled?: boolean } | undefined;
   profileIds: string[];
+  varsOptions: Array<{ organizationId?: string; enabled?: boolean }>;
 } {
   mockRepoBindingsOptions = undefined;
   mockProfileIds = [];
+  mockVarsOptions = [];
   mockCapturedResult = null;
   function Probe() {
     mockCapturedResult = useEnvironmentProfiles(props);
@@ -62,6 +81,7 @@ function renderHook(props: HookProps): {
     result: mockCapturedResult!,
     repoBindingsOptions: mockRepoBindingsOptions,
     profileIds: mockProfileIds,
+    varsOptions: mockVarsOptions,
   };
 }
 
@@ -78,19 +98,40 @@ const profileSummary = {
   ownerType: 'organization',
 };
 
+const defaultSummary = {
+  id: 'profile-default',
+  name: 'Default',
+  isDefault: true,
+  ownerType: 'user',
+};
+
 beforeEach(() => {
-  mockProfilesResult = { data: [], isPending: false, isError: false, refetch: mockRefetch };
-  mockCombinedResult = {
-    data: { allProfiles: [profileSummary], effectiveDefaultId: 'profile-default' },
+  mockFullProfileCalls = 0;
+  mockProfilesResult = {
+    data: [defaultSummary],
     isPending: false,
     isError: false,
     refetch: mockRefetch,
   };
-  mockProfileResult = {
-    data: { id: 'profile-bound' },
+  mockCombinedResult = {
+    data: { allProfiles: [profileSummary, defaultSummary], effectiveDefaultId: 'profile-default' },
     isPending: false,
     isError: false,
     refetch: mockRefetch,
+  };
+  mockVarsResults = {
+    'profile-bound': {
+      data: [{ key: 'BASE_KEY', value: 'private-base' }],
+      isPending: false,
+      isError: false,
+      refetch: mockRefetch,
+    },
+    'profile-default': {
+      data: [{ key: 'TOP_KEY', value: 'private-top' }],
+      isPending: false,
+      isError: false,
+      refetch: mockRefetch,
+    },
   };
   mockRepoBindingsResult = {
     data: [cachedBinding],
@@ -195,5 +236,90 @@ describe('useEnvironmentProfiles repo bindings query', () => {
     });
 
     expect(result.isError).toBe(true);
+  });
+});
+
+describe('useEnvironmentProfiles layer vars queries', () => {
+  it('loads only vars for each layer and composes names and keys in base-to-top order', () => {
+    const { result, varsOptions, profileIds } = renderHook({
+      organizationId: 'org-1',
+      repository: { platform: 'github', fullName: 'Org/Repo' },
+    });
+
+    expect(mockFullProfileCalls).toBe(0);
+    expect(profileIds).toEqual(['profile-bound', 'profile-default']);
+    expect(varsOptions).toEqual([
+      { organizationId: 'org-1', enabled: true },
+      { organizationId: undefined, enabled: true },
+    ]);
+    expect(result.profiles).toEqual([
+      { id: 'profile-bound', name: 'Bound', vars: [{ key: 'BASE_KEY' }] },
+      { id: 'profile-default', name: 'Default', vars: [{ key: 'TOP_KEY' }] },
+    ]);
+    expect(JSON.stringify(result.profiles)).not.toContain('private');
+  });
+
+  it('includes enabled layer vars queries in loading, error, and retry aggregation', async () => {
+    const baseRefetch = jest.fn(mockRefetch);
+    const topRefetch = jest.fn(mockRefetch);
+    mockRepoBindingsResult = {
+      data: [cachedBinding],
+      isPending: false,
+      isError: false,
+      refetch: mockRefetch,
+    };
+    mockVarsResults['profile-bound'] = {
+      data: undefined,
+      isPending: true,
+      isError: false,
+      refetch: baseRefetch,
+    };
+    mockVarsResults['profile-default'] = {
+      data: undefined,
+      isPending: false,
+      isError: false,
+      refetch: topRefetch,
+    };
+
+    const { result } = renderHook({
+      organizationId: 'org-1',
+      repository: { platform: 'github', fullName: 'Org/Repo' },
+    });
+
+    expect(result.profiles).toEqual([]);
+    expect(result.isLoading).toBe(true);
+    expect(result.isError).toBe(false);
+    await result.retry();
+    expect(baseRefetch).toHaveBeenCalledTimes(1);
+    expect(topRefetch).toHaveBeenCalledTimes(1);
+
+    mockVarsResults['profile-default'] = {
+      data: undefined,
+      isPending: false,
+      isError: true,
+      refetch: topRefetch,
+    };
+    const failed = renderHook({
+      organizationId: 'org-1',
+      repository: { platform: 'github', fullName: 'Org/Repo' },
+    });
+    expect(failed.result.isError).toBe(true);
+  });
+
+  it('omits a layer until its metadata name and vars are both available', () => {
+    mockVarsResults['profile-bound'] = {
+      data: undefined,
+      isPending: false,
+      isError: false,
+      refetch: mockRefetch,
+    };
+    const { result } = renderHook({
+      organizationId: 'org-1',
+      repository: { platform: 'github', fullName: 'Org/Repo' },
+    });
+
+    expect(result.profiles).toEqual([
+      { id: 'profile-default', name: 'Default', vars: [{ key: 'TOP_KEY' }] },
+    ]);
   });
 });

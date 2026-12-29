@@ -36,6 +36,7 @@ import {
   type IngestQueueMessage,
 } from './ingest/queue-message';
 import { stripScopedUploadMutations } from './ingest/scoped-upload';
+import { parseQueueTraceContext, traceLogFields, type TraceContext } from './trace';
 
 export const QUEUE_RETRY_DELAY_SECONDS = 5 * 60;
 
@@ -61,7 +62,10 @@ async function processMessage(
   ctx: ExecutionContext
 ): Promise<void> {
   if (!isValidStagedIngestKey(msg.kiloUserId, msg.sessionId, msg.r2Key)) {
-    console.error('Refusing staged ingest queue message with mismatched R2 key identity');
+    console.error(
+      'Refusing staged ingest queue message with mismatched R2 key identity',
+      traceLogFields(parseQueueTraceContext(msg.trace_context))
+    );
     return;
   }
   const object = await env.SESSION_INGEST_R2.get(msg.r2Key);
@@ -246,8 +250,11 @@ async function ingestStagedSessionItems(
     mergedAttentionSignals,
     mergedClosedTurns
   );
-  const { parseError, complete } = await streamSessionItems(msg.r2Key, body, rawItem =>
-    chunker.stage(rawItem)
+  const { parseError, complete } = await streamSessionItems(
+    msg.r2Key,
+    body,
+    rawItem => chunker.stage(rawItem),
+    msg.trace_context
   );
 
   await chunker.retainOrganizationFence();
@@ -269,7 +276,8 @@ async function ingestStagedSessionItems(
 async function streamSessionItems(
   r2Key: string,
   body: ReadableStream<Uint8Array>,
-  onItem: (rawItem: Record<string, unknown>) => Promise<boolean>
+  onItem: (rawItem: Record<string, unknown>) => Promise<boolean>,
+  trace_context?: unknown
 ): Promise<{ parseError: Error | null; complete: boolean }> {
   const extractor = createItemExtractor(r2Key, { observeStructure: true });
   const { tokenizer, pending } = extractor;
@@ -309,6 +317,7 @@ async function streamSessionItems(
         console.warn('Failed to cancel queue consumer R2 stream', {
           r2Key,
           error: err instanceof Error ? err.message : String(err),
+          ...traceLogFields(parseQueueTraceContext(trace_context)),
         });
       });
     }
@@ -418,6 +427,7 @@ function createIngestChunker(
   mergedClosedTurns: Map<string, ClosedTurn>
 ) {
   const { r2Key, kiloUserId, sessionId, ingestVersion, ingestedAt } = msg;
+  const traceFields = traceLogFields(parseQueueTraceContext(msg.trace_context));
   const encoder = new TextEncoder();
   const chunk: SessionDataItem[] = [];
   const chunkItemIds = new Set<string>();
@@ -493,6 +503,7 @@ function createIngestChunker(
         r2Key,
         type: rawItem['type'],
         errors: parsed.error.issues.map(i => i.message),
+        ...traceFields,
       });
       return true;
     }
@@ -534,6 +545,7 @@ function createIngestChunker(
       console.warn('Skipping item without a bounded RPC projection', {
         r2Key,
         type: item.type,
+        ...traceFields,
       });
       return true;
     }
@@ -553,7 +565,11 @@ function createIngestChunker(
     // Never send it; the other items in the payload still ingest.
     if (itemRpcBytes + CHUNK_ARRAY_FRAMING_BYTES > INGEST_CHUNK_MAX_BYTES) {
       eligible = false;
-      console.warn('Skipping item larger than one ingest RPC', { r2Key, type: item.type });
+      console.warn('Skipping item larger than one ingest RPC', {
+        r2Key,
+        type: item.type,
+        ...traceFields,
+      });
       return true;
     }
     // Flush before adding, so a chunk never exceeds the byte budget: splitting is still
@@ -661,6 +677,8 @@ function scheduleAttentionSignalDispatch(
   ctx: ExecutionContext
 ): void {
   if (signals.length === 0) return;
+  const trace = parseQueueTraceContext(msg.trace_context);
+  const traceFields = traceLogFields(trace);
   const parentSessionId = mergedChanges.has('parentId')
     ? (mergedChanges.get('parentId') ?? null)
     : sessionRow.parent_session_id;
@@ -686,6 +704,7 @@ function scheduleAttentionSignalDispatch(
                 sessionId: msg.sessionId,
                 kiloUserId: msg.kiloUserId,
                 error: error instanceof Error ? error.message : String(error),
+                ...traceFields,
               }
             );
           }
@@ -715,13 +734,15 @@ function scheduleAttentionSignalDispatch(
           {
             markAgentNotificationDispatched: (notificationId: string) =>
               sessionDO.markAgentNotificationDispatched(notificationId),
-          }
+          },
+          trace
         );
       } catch (error) {
         console.error('Failed to dispatch remote session attention signals (non-fatal)', {
           sessionId: msg.sessionId,
           kiloUserId: msg.kiloUserId,
           error: error instanceof Error ? error.message : String(error),
+          ...traceFields,
         });
       }
     })()
@@ -737,6 +758,7 @@ async function markIneligibleAgentNotificationsDispatched(
     kiloUserId: msg.kiloUserId,
     sessionId: msg.sessionId,
   });
+  const traceFields = traceLogFields(parseQueueTraceContext(msg.trace_context));
   for (const signal of signals) {
     try {
       await sessionDO.markAgentNotificationDispatched(signal.notificationId);
@@ -746,6 +768,7 @@ async function markIneligibleAgentNotificationsDispatched(
         kiloUserId: msg.kiloUserId,
         notificationId: signal.notificationId,
         error: error instanceof Error ? error.message : String(error),
+        ...traceFields,
       });
     }
   }
@@ -759,7 +782,8 @@ async function dispatchRemoteSessionAttentionSignals(
   signals: AttentionSignal[],
   deps: {
     markAgentNotificationDispatched: (notificationId: string) => unknown;
-  }
+  },
+  trace?: TraceContext
 ): Promise<void> {
   const agentNotificationSignals = signals.filter(
     (s): s is Extract<AttentionSignal, { kind: 'agent_notification' }> =>
@@ -790,6 +814,7 @@ async function dispatchRemoteSessionAttentionSignals(
         signalId: signal.signalId,
         kind: signal.kind,
         error: error instanceof Error ? error.message : String(error),
+        ...traceLogFields(trace),
       });
     }
   }
@@ -808,6 +833,7 @@ async function dispatchRemoteSessionAttentionSignals(
       cliSessionId: sessionId,
       notificationId: signal.notificationId,
       outcome: result.dispatched ? 'dispatched' : (result.reason ?? 'failed'),
+      ...traceLogFields(trace),
     });
     try {
       await deps.markAgentNotificationDispatched(signal.notificationId);
@@ -820,6 +846,7 @@ async function dispatchRemoteSessionAttentionSignals(
         kiloUserId,
         notificationId: signal.notificationId,
         error: error instanceof Error ? error.message : String(error),
+        ...traceLogFields(trace),
       });
     }
   }
@@ -837,8 +864,16 @@ export async function queue(
       msg.ack();
       continue;
     }
+    const trace = parseQueueTraceContext(message.trace_context);
+    const traceFields = traceLogFields(trace);
     try {
       await processMessage(env, message, ctx);
+      console.log({
+        event: 'session_ingest_queue_processed',
+        r2Key: message.r2Key,
+        sessionId: message.sessionId,
+        ...traceFields,
+      });
       msg.ack();
     } catch (err) {
       if (err instanceof MalformedIngestPayloadError) {
@@ -846,6 +881,7 @@ export async function queue(
           r2Key: message.r2Key,
           sessionId: message.sessionId,
           error: err.message,
+          ...traceFields,
         });
         try {
           await deleteStagedObject(env, message, err.replayableDiffs);
@@ -854,6 +890,7 @@ export async function queue(
           console.error('Failed to clean up malformed staged ingest object, will retry', {
             r2Key: message.r2Key,
             error: error instanceof Error ? error.message : String(error),
+            ...traceFields,
           });
           msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
         }
@@ -870,6 +907,7 @@ export async function queue(
         sessionId: message.sessionId,
         attempts: msg.attempts,
         error: err instanceof Error ? err.message : String(err),
+        ...traceFields,
       });
       if (msg.attempts >= QUEUE_DELIVERY_ATTEMPTS) await abandonPendingDiffProof(env, message);
       msg.retry({ delaySeconds: QUEUE_RETRY_DELAY_SECONDS });
@@ -890,6 +928,7 @@ async function abandonPendingDiffProof(env: Env, msg: IngestQueueMessage): Promi
       console.error('Failed to settle an abandoned diff proof', {
         r2Key: msg.r2Key,
         error: error instanceof Error ? error.message : String(error),
+        ...traceLogFields(parseQueueTraceContext(msg.trace_context)),
       });
     });
 }

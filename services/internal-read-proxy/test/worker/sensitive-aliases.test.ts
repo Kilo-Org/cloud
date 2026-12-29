@@ -54,4 +54,23 @@ describe('sensitive aliases', () => {
     expect(sensitiveDerivedNames([column('c', long)])).toEqual(new Set(['c']));
     expect(isSensitiveOutputColumn(long, new Set(['b']))).toBe(true);
   });
+
+  it('treats a name with too many segments as sensitive', () => {
+    const segmented = `${'a_'.repeat(120)}a`;
+    expect(segmented.length).toBeLessThanOrEqual(256);
+    expect(sensitiveDerivedNames([column('c', segmented)])).toEqual(new Set(['c']));
+    expect(isSensitiveOutputColumn(segmented, new Set(['b']))).toBe(true);
+  });
+
+  it('keeps long count-prefixed names linear and matchable only from the start', () => {
+    const name = `dcountif_${'a_'.repeat(100)}a`;
+    expect(isSensitiveOutputColumn(name, new Set([name]))).toBe(true);
+    expect(isSensitiveOutputColumn(name, new Set(['c']))).toBe(false);
+  });
+
+  it('strips trailing digits without keeping empty runs', () => {
+    expect(isSensitiveOutputColumn('b1', new Set(['b']))).toBe(true);
+    expect(isSensitiveOutputColumn('123', new Set(['123']))).toBe(true);
+    expect(isSensitiveOutputColumn('123', new Set(['']))).toBe(false);
+  });
 });

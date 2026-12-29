@@ -370,7 +370,9 @@
       "linkAnother": "Másik szolgáltató összekapcsolása",
       "linkAnotherSubtitle": "Megnyitja az összekapcsolt fiókok oldalát a kilo.ai-on",
       "emptyTitle": "Nincsenek bejelentkezési módok",
-      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele."
+      "emptyDescription": "Kapcsolj össze egy szolgáltatót, hogy bejelentkezhess vele.",
+      "manageConnectedApps": "Összekapcsolt alkalmazások kezelése",
+      "manageConnectedAppsSubtitle": "A fiókodhoz kapcsolt harmadik féltől származó alkalmazások áttekintése"
     },
     "providerKeys": {
       "title": "Szolgáltatói kulcsok",
@@ -463,7 +465,11 @@
         "disableConfirm": "Szolgáltatói modellazonosítók használata",
         "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
         "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
-      }
+      },
+      "priority": "{{position}}. prioritás",
+      "moveUp": "{{provider}} mozgatása feljebb",
+      "moveDown": "{{provider}} mozgatása lejjebb",
+      "reordered": "{{provider}} mostantól a {{position}}. prioritás a {{total}} közül."
     },
     "dataExport": {
       "title": "Az adataid",
@@ -1646,6 +1652,42 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "excludedBranches": {
+      "title": "Kihagyott alapágak",
+      "hint": "A Kódellenőrző egyetlen kódtárban sem ellenőrzi automatikusan az ezekből az ágakból érkező pull requesteket. A nevek pontos egyezést igényelnek, és kis- és nagybetűérzékenyek.",
+      "fieldLabel": "Ág neve",
+      "placeholder": "ág-neve",
+      "listLabel": "Kihagyott ágak",
+      "add": "Hozzáadás",
+      "remove": "{{branch}} eltávolítása",
+      "emptyTitle": "Nincsenek kihagyott ágak",
+      "invalid": "Használj 1-255 karakteres ágnevet szóköz és vezérlőkarakter nélkül.",
+      "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
+      "count_one": "{{displayCount}} ág",
+      "count_other": "{{displayCount}} ág"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-kapcsolat",
+      "attentionTitle": "A Bitbucket-hozzáférés figyelmet igényel",
+      "attentionOverviewDescription": "Ez a Bitbucket-kapcsolat figyelmet igényel, mielőtt a kódtárak elérhetők lennének.",
+      "reconnectDescription": "A Bitbucket OAuth-kapcsolat nem tudja használni a jelenlegi hitelesítő adatát. Válaszd le a Bitbucketet a Kilo-ból, majd csatlakoztasd újra OAuth használatával.",
+      "readOnlyTitle": "Csak olvasható szervezeti integráció",
+      "readOnlyWorkspaceSelection": "Megtekintheted a Bitbucket-kapcsolatot. A kódtár-hozzáférés elérhetővé válása előtt egy szervezettulajdonosnak vagy számlázási kezelőnek munkaterületet kell választania.",
+      "readOnlyReconnect": "Megtekintheted a Bitbucket-kapcsolatot. Egy szervezettulajdonosnak vagy számlázási kezelőnek le kell választania a Bitbucketet, és újra csatlakoztatnia kell OAuth használatával.",
+      "waitingOtherUserTitle": "A munkaterület kiválasztása egy másik felhasználóra vár",
+      "waitingOtherUserDescription": "Csak az a felhasználó választhatja ki a munkaterületet, aki csatlakoztatta a Bitbucketet. Kérd meg, hogy válassza ki, mielőtt a kódtár-hozzáférés elérhetővé válik.",
+      "noWorkspacesTitle": "Nem érhetők el Bitbucket-munkaterületek",
+      "noWorkspacesDescription": "Válaszd le a Bitbucketet, majd csatlakoztasd újra OAuth használatával egy olyan fiókkal, amely hozzáfér a munkaterülethez.",
+      "chooseWorkspaceTitle": "Válassz munkaterületet",
+      "chooseWorkspaceDescription": "Válaszd ki azt a Bitbucket-munkaterületet, amelyet ennek a Kilo-szervezetnek használnia kell.",
+      "workspaceGroupLabel": "Bitbucket-munkaterület",
+      "selectWorkspace": "Munkaterület kiválasztása",
+      "selectFailed": "Nem sikerült kiválasztani a Bitbucket-munkaterületet. Próbáld újra.",
+      "manageConnection": "Kapcsolat kezelése",
+      "disconnectTitle": "Leválasztod a Bitbucketet?",
+      "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
+      "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     }
   },
   "securityAgent": {
@@ -2407,7 +2449,11 @@
       "manualOverrides": "Kézi felülírások",
       "openSettingsToReview": "Nyisd meg a Beállításokat az áttekintéshez",
       "profileSelection": "Profil kiválasztása",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ingyenes modellek érhetők el",
+      "eligibilityLimitedDescription": "Az egyenleged: {{balance}}. A Cloud Agentnek legalább {{minimum}} szükséges az összes modell használatához; az ingyenes és a saját kulcsos (BYOK) modellek továbbra is elérhetők.",
+      "limitedAccessModelBlocked": "A kiválasztott modell kreditet igényel. A kezdéshez válassz ingyenes vagy BYOK modellt.",
+      "limitedAccessPinnedModelBlocked": "Ez az ügynök fizetős modellt használ. A kezdéshez válassz ingyenes vagy BYOK modellt, vagy egy másik ügynököt."
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",
@@ -2495,7 +2541,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fájl frissült.",
       "updatedFileCount": "{{displayCount}} fájl frissítése megtörtént.",
-      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént."
+      "updatedFileCount_other": "{{displayCount}} fájl frissítése megtörtént.",
+      "subtask": "Részfeladat",
+      "subtaskPrompt": "Utasítás: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "{{label}} eszköz, {{status}}",
@@ -2642,7 +2690,13 @@
         "header": "Címsor",
         "question": "Kérdés",
         "options": "Lehetőségek"
-      }
+      },
+      "fileDiagnostics": "Fájldiagnosztika",
+      "diagnosticError": "Hiba",
+      "loadingFullOutput": "Előnézet látható. A teljes kimenet betöltése…",
+      "fullOutputUnavailable": "A teljes kimenet már nem érhető el. Előnézet látható.",
+      "fullOutputTooLarge": "A teljes kimenet túl nagy ahhoz, hogy itt megjelenjen. Előnézet látható.",
+      "fullOutputFailed": "Nem sikerült betölteni a teljes kimenetet. Előnézet látható."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nem sikerült megjeleníteni a tartalmat."
@@ -5067,7 +5121,28 @@
     },
     "topProjects": "Leggyakoribb projektek",
     "topUsers": "Leggyakoribb felhasználók",
-    "unattributed": "Nincs hozzárendelve"
+    "unattributed": "Nincs hozzárendelve",
+    "activeUsers": "Aktív felhasználók",
+    "activeBots": "Aktív botok",
+    "activeBotsCount_one": "+ {{displayCount}} db bot",
+    "activeBotsCount_other": "+ {{displayCount}} bot",
+    "featureAdoption": {
+      "title": "Funkciók bevezetése",
+      "description": "Nézd meg, mely szervezeti funkciók vannak konfigurálva, vagy melyeket használtak már.",
+      "featuresAdopted": "bevezetett funkció",
+      "progressA11y": "{{percent}}% funkció bevezetve",
+      "emptyTitle": "Még nincs adat a funkciók bevezetéséről",
+      "emptyDescription": "A bevezetési részletek akkor jelennek meg, ha a szervezet konfigurál vagy használ egy Enterprise-funkciót.",
+      "notEnabled": "Nincs engedélyezve",
+      "notUsed": "Nincs használatban",
+      "sourceControlTitle": "Verziókezelés",
+      "sourceControlDescription": "Kapcsold össze a GitHubot vagy a GitLabot, hogy a tárolókat és a fejlesztési munkafolyamatokat behozd a Kilo alkalmazásba.",
+      "codeReviewerDescription": "Futtass AI-támogatott átvizsgálásokat pull requesteken vagy merge requesteken.",
+      "securityAgentDescription": "Figyeld a tárolókat biztonsági találatok és javítási lehetőségek szempontjából.",
+      "teamWorkflowTitle": "Csapatmunkafolyamat",
+      "teamWorkflowDescription": "Kapcsold össze a Slacket, a Discordot vagy a Lineart, hogy a Kilo bekerüljön a csapatod munkafolyamatába.",
+      "cloudAgentDescription": "Indíts egy Cloud Agent-munkamenetet a szervezeti fejlesztési munkához."
+    }
   },
   "integrations": {
     "title": "Integrációk",
@@ -5200,7 +5275,10 @@
         "authHeaderRequired": "Adja meg a fejléc nevét.",
         "authSecretRequired": "Adja meg a megosztott titkot.",
         "authSecretTooShort": "Használjon legalább 16 karaktert."
-      }
+      },
+      "skipIfRunning": "Kihagyás, ha egy korábbi futtatás még folyamatban van",
+      "skipIfRunningDescriptionWebhook": "Amíg egy futtatás folyamatban van, a webhookkérések nyugtázásra és kihagyásra kerülnek.",
+      "skipIfRunningDescriptionScheduled": "Az ütemezett futtatások kimaradnak, amíg az aktuális futtatás be nem fejeződik."
     }
   },
   "sessionShare": {

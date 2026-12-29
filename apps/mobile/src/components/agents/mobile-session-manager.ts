@@ -588,6 +588,10 @@ export function createMobileAgentSessionManager({
     store,
     websocketBaseUrl: CLOUD_AGENT_WS_URL,
     websocketHeaders: { Origin: WEB_BASE_URL },
+    // Completed tool bodies arrive as bounded previews; expanded details read
+    // the complete stored call. Replay matches the preview history pages, so
+    // reconnects do not redownload tool bodies.
+    toolDisplay: 'preview',
     lifecycleHooks: createNativeUserWebConnectionLifecycleHooks(),
     userWebConnection,
     // Durable memory of retried delivery failures, so the DO's stored-event
@@ -751,13 +755,13 @@ export function createMobileAgentSessionManager({
       return outcome;
     },
     fetchCloudSnapshotPage: async (sessionId, options) => {
+      const input = { sessionId, ...options, toolDisplay: 'preview' as const };
       const page = organizationId
         ? await trpcClient.organizations.cloudAgentNext.getSessionMessagesPage.query({
-            sessionId,
-            ...options,
+            ...input,
             organizationId,
           })
-        : await trpcClient.cloudAgentNext.getSessionMessagesPage.query({ sessionId, ...options });
+        : await trpcClient.cloudAgentNext.getSessionMessagesPage.query(input);
       return page;
     },
     fetchCloudSession: async sessionId => {

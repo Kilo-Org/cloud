@@ -16,6 +16,10 @@ import {
 import { authenticationUnavailable, forbidden, notFound, unauthorized } from './errors.js';
 import type { V1Auth } from './auth.js';
 import type { CreateSandboxInput } from './workspaces.js';
+import {
+  traceHeaders,
+  type TraceContext,
+} from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 export type FactoryGrant = FactoryWorkflowBinding & { grantId: string };
 
@@ -27,7 +31,8 @@ export async function assertFactoryRequestLive(auth: V1Auth): Promise<void> {
 export async function verifyFactoryGrant(
   env: Env,
   input: { userId: string; orgId: string; grantId: string },
-  ctx?: HonoExecutionContext
+  ctx?: HonoExecutionContext,
+  traceContext?: TraceContext
 ): Promise<FactoryWorkflowBinding | null> {
   if (env.ENVIRONMENT !== 'development') return null;
   try {
@@ -44,7 +49,11 @@ export async function verifyFactoryGrant(
         method: 'POST',
         redirect: 'manual',
         signal,
-        headers: { authorization: `Bearer ${caller.token}`, 'content-type': 'application/json' },
+        headers: {
+          authorization: `Bearer ${caller.token}`,
+          'content-type': 'application/json',
+          ...traceHeaders(traceContext),
+        },
         body: JSON.stringify({ grant_id: input.grantId, user_id: input.userId, org: input.orgId }),
       }
     );

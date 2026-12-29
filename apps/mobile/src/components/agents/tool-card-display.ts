@@ -1,4 +1,5 @@
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { readToolDetailMarker } from '@kilocode/cloud-agent-sdk/tool-part-detail';
 
 import { i18n } from '@/i18n';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
@@ -9,6 +10,7 @@ import { toolInputFields } from './tool-input-fields';
 import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { countResultRows } from './tool-list-model';
 import { toolPartInput } from './tool-part-input';
+import { markerPatchFilePaths } from './tool-patch-marker-paths';
 import { listPatchFilePaths } from './tool-patch-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
@@ -20,6 +22,28 @@ import {
 } from './tool-display-rows';
 
 export type { ToolDisplay } from './tool-display-rows';
+
+/**
+ * True when a preview projection shortened the given input/output field.
+ * A bounded preview keeps a prefix of large strings, so counts derived from
+ * the preview output are lower bounds and patch input may lack its envelope.
+ */
+function isPreviewFieldOmitted(part: ToolPart, field: 'input' | 'output'): boolean {
+  const marker = readToolDetailMarker(part);
+  return (
+    marker?.omitted.some(
+      path =>
+        path === field ||
+        path.startsWith(`${field}.`) ||
+        (field === 'output' && (path === 'content' || path.startsWith('content.')))
+    ) ?? false
+  );
+}
+
+function formatBadgeCount(count: number, truncated: boolean): string {
+  const formatted = formatNumber(count, i18n.language);
+  return truncated ? `${formatted}+` : formatted;
+}
 
 /**
  * Pure row projection for a tool part. The strings and badge rules are copied
@@ -83,12 +107,13 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const pattern = fields.pattern ?? '';
       const output = includeBadge && status === 'completed' ? part.state.output : undefined;
       const matchCount = output ? countResultRows(output, 'glob') : undefined;
+      const truncated = matchCount !== undefined && isPreviewFieldOmitted(part, 'output');
       // i18n-dup-ok: 'agentChat.toolCard.filesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =
         matchCount !== undefined && matchCount > 0
           ? i18n.t('agentChat.toolCard.filesBadge', {
               count: matchCount,
-              displayCount: formatNumber(matchCount, i18n.language),
+              displayCount: formatBadgeCount(matchCount, truncated),
             })
           : undefined;
       return {
@@ -107,12 +132,13 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       }
       const output = includeBadge && status === 'completed' ? part.state.output : undefined;
       const matchCount = output ? countResultRows(output, 'grep') : undefined;
+      const truncated = matchCount !== undefined && isPreviewFieldOmitted(part, 'output');
       // i18n-dup-ok: 'agentChat.toolCard.matchesBadge_other' is this counted message's plural other category — the bare key carries that copy by i18next convention, and every catalog inflects the family by its own count rules.
       const badge =
         matchCount !== undefined && matchCount > 0
           ? i18n.t('agentChat.toolCard.matchesBadge', {
               count: matchCount,
-              displayCount: formatNumber(matchCount, i18n.language),
+              displayCount: formatBadgeCount(matchCount, truncated),
             })
           : undefined;
       return {
@@ -165,7 +191,10 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
     case 'patch':
     case 'apply_patch': {
       const patchText = fields.patchText ?? '';
-      const files = patchText ? listPatchFilePaths(patchText) : [];
+      // A preview keeps every patched path in the marker summary even when a
+      // large patchText is shortened before its closing envelope line.
+      const markerPaths = markerPatchFilePaths(part);
+      const files = markerPaths ?? (patchText ? listPatchFilePaths(patchText) : []);
       let subtitle = i18n.t(TOOL_LABEL_KEYS.patch);
       if (files.length === 1) {
         subtitle = getFilename(cloudAgentFileLabel(files[0] ?? ''));

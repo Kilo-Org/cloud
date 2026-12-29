@@ -226,6 +226,7 @@ function editedDraft(overrides: Partial<Record<string, unknown>> = {}): Record<s
     bodySchemaJson: '',
     autoCommit: false,
     condenseOnComplete: false,
+    skipIfRunning: false,
     active: true,
     authEnabled: false,
     authHeader: '',

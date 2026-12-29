@@ -1,9 +1,11 @@
 import {
+  GITHUB_API_VERSION,
   GITHUB_APP_JWT_BACKDATE_SECONDS as BACKDATE_SECONDS,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppPermissionMapSchema,
+  GithubInstallationReplySchema,
   STS_GITHUB_APP_RELAY,
   STS_GITHUB_APP_RELAY_INSTALLATIONS,
   extractUnverifiedGithubAccessToken,
@@ -12,6 +14,7 @@ import {
   validateGithubAccessTokenReply,
   type AccessTokenValidationDetail,
   type GithubAppPermissionLevel,
+  type GithubRelayedInstallationReply,
   type StsGithubAppRelayInstallationName,
 } from '@kilocode/sts-contracts';
 
@@ -29,7 +32,6 @@ function stsAccessTokensPath(name: StsGithubAppRelayInstallationName): string {
   return `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY_INSTALLATIONS[name].installationId}/access_tokens`;
 }
 
-const GITHUB_API_VERSION = '2022-11-28';
 const CLOCK_SKEW_SECONDS = 5;
 const MAX_AUTHORIZATION_LENGTH = 4096;
 const MAX_INSTALLATION_REPLY_BYTES = 32 * 1024;
@@ -324,28 +326,18 @@ async function readBoundedJson(
   }
 }
 
-type ValidatedInstallationReply = {
-  id: number;
-  app_slug: string;
-  account: { login: string };
-};
-
 function validateInstallationReply(
   value: unknown,
   expected: StsGithubAppRelayInstallationName
-): ValidatedInstallationReply | null {
+): GithubRelayedInstallationReply | null {
   const pinned = STS_GITHUB_APP_RELAY_INSTALLATIONS[expected];
-  if (typeof value !== 'object' || value === null) return null;
-  const id: unknown = Reflect.get(value, 'id');
-  const appSlug: unknown = Reflect.get(value, 'app_slug');
-  const account: unknown = Reflect.get(value, 'account');
+  const parsed = GithubInstallationReplySchema.safeParse(value);
+  if (!parsed.success) return null;
   if (
-    id !== pinned.installationId ||
-    Reflect.get(value, 'app_id') !== pinned.appId ||
-    appSlug !== pinned.appSlug ||
-    typeof account !== 'object' ||
-    account === null ||
-    Reflect.get(account, 'login') !== pinned.owner
+    parsed.data.id !== pinned.installationId ||
+    parsed.data.app_id !== pinned.appId ||
+    parsed.data.app_slug !== pinned.appSlug ||
+    parsed.data.account.login !== pinned.owner
   ) {
     return null;
   }

@@ -372,7 +372,9 @@
       "linkAnother": "Połącz innego dostawcę",
       "linkAnotherSubtitle": "Otwiera stronę połączonych kont w kilo.ai",
       "emptyTitle": "Brak metod logowania",
-      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą."
+      "emptyDescription": "Połącz dostawcę, aby logować się za jego pomocą.",
+      "manageConnectedApps": "Zarządzaj połączonymi aplikacjami",
+      "manageConnectedAppsSubtitle": "Przejrzyj aplikacje innych firm połączone z Twoim kontem"
     },
     "providerKeys": {
       "title": "Klucze dostawców",
@@ -465,7 +467,11 @@
         "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
         "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
         "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
-      }
+      },
+      "priority": "Priorytet {{position}}",
+      "moveUp": "Przenieś {{provider}} w górę",
+      "moveDown": "Przenieś {{provider}} w dół",
+      "reordered": "{{provider}} przeniesiono na priorytet {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Twoje dane",
@@ -1092,6 +1098,44 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "excludedBranches": {
+      "title": "Pominięte gałęzie bazowe",
+      "hint": "Recenzent kodu nie będzie automatycznie przeglądać żądań ściągnięcia z tych gałęzi w żadnym repozytorium. Nazwy muszą być dokładne i uwzględniać wielkość liter.",
+      "fieldLabel": "Nazwa gałęzi",
+      "placeholder": "nazwa-gałęzi",
+      "listLabel": "Pominięte gałęzie",
+      "add": "Dodaj",
+      "remove": "Usuń {{branch}}",
+      "emptyTitle": "Brak pominiętych gałęzi",
+      "invalid": "Użyj nazwy gałęzi o długości 1-255 znaków, bez białych znaków i znaków sterujących.",
+      "limit": "Możesz pominąć maksymalnie {{max}} gałęzi we wszystkich repozytoriach.",
+      "count_one": "{{displayCount}} gałąź",
+      "count_few": "{{displayCount}} gałęzie",
+      "count_many": "{{displayCount}} gałęzi",
+      "count_other": "{{displayCount}} gałęzi"
+    },
+    "bitbucketOAuth": {
+      "title": "Połączenie z Bitbucket",
+      "attentionTitle": "Dostęp do Bitbucket wymaga uwagi",
+      "attentionOverviewDescription": "To połączenie z Bitbucket wymaga uwagi, zanim repozytoria będą dostępne.",
+      "reconnectDescription": "Połączenie OAuth z Bitbucket nie może użyć bieżącego poświadczenia. Odłącz Bitbucket od Kilo, a następnie połącz go ponownie za pomocą OAuth.",
+      "readOnlyTitle": "Integracja organizacji tylko do odczytu",
+      "readOnlyWorkspaceSelection": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi wybrać obszar roboczy, zanim dostęp do repozytoriów będzie możliwy.",
+      "readOnlyReconnect": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi odłączyć Bitbucket i połączyć go ponownie za pomocą OAuth.",
+      "waitingOtherUserTitle": "Wybór obszaru roboczego czeka na innego użytkownika",
+      "waitingOtherUserDescription": "Tylko użytkownik, który połączył Bitbucket, może wybrać obszar roboczy. Poproś tę osobę o wybranie obszaru roboczego, zanim dostęp do repozytoriów będzie możliwy.",
+      "noWorkspacesTitle": "Brak dostępnych obszarów roboczych Bitbucket",
+      "noWorkspacesDescription": "Odłącz Bitbucket, a następnie ponownie połącz OAuth za pomocą konta, które ma dostęp do obszaru roboczego.",
+      "chooseWorkspaceTitle": "Wybierz obszar roboczy",
+      "chooseWorkspaceDescription": "Wybierz obszar roboczy Bitbucket, którego powinna używać ta organizacja Kilo.",
+      "workspaceGroupLabel": "Obszar roboczy Bitbucket",
+      "selectWorkspace": "Wybierz obszar roboczy",
+      "selectFailed": "Nie udało się wybrać obszaru roboczego Bitbucket. Spróbuj ponownie.",
+      "manageConnection": "Zarządzaj połączeniem",
+      "disconnectTitle": "Odłączyć Bitbucket?",
+      "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
+      "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
     }
   },
   "securityAgent": {
@@ -1891,7 +1935,11 @@
       "manualOverrides": "Ręczne nadpisania",
       "openSettingsToReview": "Otwórz Ustawienia, aby sprawdzić",
       "profileSelection": "Wybór profilu",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Dostępne darmowe modele",
+      "eligibilityLimitedDescription": "Twoje saldo wynosi {{balance}}. Cloud Agent wymaga co najmniej {{minimum}}, aby używać wszystkich modeli; modele darmowe i BYOK pozostają dostępne.",
+      "limitedAccessModelBlocked": "Wybrany model wymaga kredytów. Wybierz darmowy model lub model BYOK, aby rozpocząć.",
+      "limitedAccessPinnedModelBlocked": "Ten agent używa płatnego modelu. Wybierz darmowy model lub model BYOK albo innego agenta, aby rozpocząć."
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",
@@ -1981,7 +2029,9 @@
       "updatedFileCount": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_other": "Zaktualizowano {{displayCount}} pliku.",
       "updatedFileCount_few": "Zaktualizowano {{displayCount}} pliki.",
-      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików."
+      "updatedFileCount_many": "Zaktualizowano {{displayCount}} plików.",
+      "subtask": "Podzadanie",
+      "subtaskPrompt": "Polecenie: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Narzędzie {{label}}, {{status}}",
@@ -2134,7 +2184,13 @@
         "header": "Nagłówek",
         "question": "Pytanie",
         "options": "Opcje"
-      }
+      },
+      "fileDiagnostics": "Diagnostyka pliku",
+      "diagnosticError": "Błąd",
+      "loadingFullOutput": "Wyświetlany jest podgląd. Wczytywanie pełnego wyniku…",
+      "fullOutputUnavailable": "Pełny wynik nie jest już dostępny. Wyświetlany jest podgląd.",
+      "fullOutputTooLarge": "Pełny wynik jest zbyt duży, aby go tutaj wyświetlić. Wyświetlany jest podgląd.",
+      "fullOutputFailed": "Nie udało się wczytać pełnego wyniku. Wyświetlany jest podgląd."
     },
     "messageErrorBoundary": {
       "failedToRender": "Nie udało się wyświetlić treści."
@@ -5255,7 +5311,30 @@
     },
     "topProjects": "Najczęściej używane projekty",
     "topUsers": "Najaktywniejsi użytkownicy",
-    "unattributed": "Nieprzypisane"
+    "unattributed": "Nieprzypisane",
+    "activeUsers": "Aktywni użytkownicy",
+    "activeBots": "Aktywne boty",
+    "activeBotsCount_one": "+ {{displayCount}} aktywny bot",
+    "activeBotsCount_few": "+ {{displayCount}} boty",
+    "activeBotsCount_many": "+ {{displayCount}} botów",
+    "activeBotsCount_other": "+ {{displayCount}} bota",
+    "featureAdoption": {
+      "title": "Wdrażanie funkcji",
+      "description": "Zobacz, które funkcje organizacji są skonfigurowane lub zostały użyte.",
+      "featuresAdopted": "wdrożone funkcje",
+      "progressA11y": "{{percent}}% wdrożonych funkcji",
+      "emptyTitle": "Jeszcze brak danych o wdrażaniu funkcji",
+      "emptyDescription": "Szczegóły wdrażania pojawią się, gdy organizacja skonfiguruje lub zacznie używać funkcji Enterprise.",
+      "notEnabled": "Nie włączono",
+      "notUsed": "Nie użyto",
+      "sourceControlTitle": "Kontrola źródła",
+      "sourceControlDescription": "Połącz GitHub lub GitLab, aby przenieść repozytoria i przepływy pracy programistycznej do Kilo.",
+      "codeReviewerDescription": "Uruchamiaj przeglądy wspierane przez AI dla żądań pull lub żądań scalania.",
+      "securityAgentDescription": "Monitoruj repozytoria pod kątem ustaleń bezpieczeństwa i możliwości naprawy.",
+      "teamWorkflowTitle": "Przepływ pracy zespołu",
+      "teamWorkflowDescription": "Połącz Slack, Discord lub Linear, aby wprowadzić Kilo do przepływu pracy zespołu.",
+      "cloudAgentDescription": "Rozpocznij sesję Cloud Agent na potrzeby prac programistycznych organizacji."
+    }
   },
   "integrations": {
     "title": "Integracje",
@@ -5388,7 +5467,10 @@
         "authHeaderRequired": "Wprowadź nazwę nagłówka.",
         "authSecretRequired": "Wprowadź współdzielony sekret.",
         "authSecretTooShort": "Użyj co najmniej 16 znaków."
-      }
+      },
+      "skipIfRunning": "Pomiń, jeśli poprzednie uruchomienie jest wciąż w toku",
+      "skipIfRunningDescriptionWebhook": "Żądania webhooka są potwierdzane i pomijane, gdy uruchomienie jest w toku.",
+      "skipIfRunningDescriptionScheduled": "Uruchomienia według harmonogramu są pomijane do czasu zakończenia bieżącego uruchomienia."
     }
   },
   "sessionShare": {

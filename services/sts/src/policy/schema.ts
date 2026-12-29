@@ -9,12 +9,15 @@ import {
   DbOperatorStatementTimeoutMsSchema,
   GithubAppPermissionMapSchema,
   GithubRepositoryNameSchema,
+  STS_LOCAL_SCOPE_WORKLOADS,
   STS_RESERVED_SCOPES,
   STS_SCOPE_REGISTRY,
   STS_SCOPE_WORKLOADS,
   ScopeSchema,
   SecretNameSchema,
   STS_ENVIRONMENTS,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
   StsEnvironmentSchema,
   VERCEL_ISSUER_PREFIX,
   WorkloadNameSchema,
@@ -27,7 +30,13 @@ import {
   scopeAudience,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
-import { UTS_BOT_TOKEN_MINT_SCOPE, UTS_BOT_TOKEN_MINT_WORKLOADS } from '@kilocode/uts-contracts';
+import {
+  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
+  UTS_TOKEN_EXCHANGE_STS_SCOPE,
+  UTS_WORK_GRANT_REVOKE_SCOPE,
+  utsExchangeRules,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import compiledPolicies from './compiled.generated.json';
 import {
@@ -1410,66 +1419,66 @@ function mergeEnvironmentSecrets(
 }
 
 /** Grants for one STS environment. */
-const EnvironmentGrantsSchema = z
-  .strictObject({
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    /**
-     * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
-     * the deploy-token capacity check reads the base policy.
-     */
-    dynamic: z
-      .array(GithubAppTokenGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
-      .default([]),
-    aliases: z.record(SecretNameSchema, SecretNameSchema).optional(),
-  })
-  .transform(grants => ({
-    audiences: audiencesOf(grants.scopes),
-    scopes: grants.scopes,
-    secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
-    // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
-    // restriction of an already-granted base secret when checking for duplicates.
-    declaredSecrets: grants.secrets,
-    localOnlySecrets: grants.localOnlySecrets,
-    dynamic: grants.dynamic,
-    aliases: grants.aliases,
-  }));
+export const EnvironmentGrantsInputSchema = z.strictObject({
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  /**
+   * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
+   * the deploy-token capacity check reads the base policy.
+   */
+  dynamic: z
+    .array(GithubAppTokenGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY)
+    .default([]),
+  [STS_POLICY_ENV_GRANT_SECRET_FIELDS[2]]: z.record(SecretNameSchema, SecretNameSchema).optional(),
+});
 
-export const PolicySchema = z
-  .strictObject({
-    workload: WorkloadNameSchema,
-    environments: z.array(StsEnvironmentSchema).min(1).max(2),
-    identity: PolicyIdentitySchema,
-    secrets: z.array(SecretNameSchema).max(256).default([]),
-    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
-    sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
-    /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
-    scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
-    /**
-     * CI deploy, migration-lease, and GitHub App token grants it may request: up to
-     * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
-     * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
-     */
-    dynamic: z
-      .array(DynamicGrantSchema)
-      .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
-      .default([]),
-    environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
-  })
-  .transform(policy => ({
-    workload: policy.workload,
-    environments: policy.environments,
-    identity: policy.identity,
-    secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
-    localOnlySecrets: policy.localOnlySecrets,
-    audiences: audiencesOf(policy.scopes),
-    scopes: policy.scopes,
-    dynamic: policy.dynamic,
-    sharedFolder: policy.sharedFolder,
-    environmentGrants: policy.environmentGrants,
-  }));
+const EnvironmentGrantsSchema = EnvironmentGrantsInputSchema.transform(grants => ({
+  audiences: audiencesOf(grants.scopes),
+  scopes: grants.scopes,
+  secrets: unionSecrets(grants.secrets, grants.localOnlySecrets),
+  // Keep the explicit grants so effectivePolicy can tell an explicit repeat from a local-only
+  // restriction of an already-granted base secret when checking for duplicates.
+  declaredSecrets: grants.secrets,
+  localOnlySecrets: grants.localOnlySecrets,
+  dynamic: grants.dynamic,
+  aliases: grants.aliases,
+}));
+
+export const PolicyInputSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
+  identity: PolicyIdentitySchema,
+  [STS_POLICY_SECRET_FIELDS[0]]: z.array(SecretNameSchema).max(256).default([]),
+  [STS_POLICY_SECRET_FIELDS[1]]: z.array(SecretNameSchema).max(256).optional(),
+  sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
+  /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
+  scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
+  /**
+   * CI deploy, migration-lease, and GitHub App token grants it may request: up to
+   * `GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY` disjoint `github-app-token` entries plus at most
+   * one `cloudflare-deploy` and one `db-migration-lease`; empty requests none.
+   */
+  dynamic: z
+    .array(DynamicGrantSchema)
+    .max(GITHUB_APP_TOKEN_MAX_GRANTS_PER_POLICY + 2)
+    .default([]),
+  environmentGrants: z.partialRecord(StsEnvironmentSchema, EnvironmentGrantsSchema).default({}),
+});
+
+export const PolicySchema = PolicyInputSchema.transform(policy => ({
+  workload: policy.workload,
+  environments: policy.environments,
+  identity: policy.identity,
+  secrets: unionSecrets(policy.secrets, policy.localOnlySecrets),
+  localOnlySecrets: policy.localOnlySecrets,
+  audiences: audiencesOf(policy.scopes),
+  scopes: policy.scopes,
+  dynamic: policy.dynamic,
+  sharedFolder: policy.sharedFolder,
+  environmentGrants: policy.environmentGrants,
+}));
 
 export type Policy = z.infer<typeof PolicySchema> & { aliases?: SecretAliases };
 export type PolicyIdentity = z.infer<typeof PolicyIdentitySchema>;
@@ -2502,8 +2511,15 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(`scope ${scope} is not in STS_SCOPE_REGISTRY`);
     }
     if (Object.hasOwn(STS_SCOPE_WORKLOADS, scope)) {
-      const allowedWorkloads: readonly string[] =
+      const baseWorkloads: readonly string[] =
         STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+      const localWorkloads =
+        policy.environments.length === 1 &&
+        policy.environments[0] === 'development' &&
+        Object.hasOwn(STS_LOCAL_SCOPE_WORKLOADS, scope)
+          ? STS_LOCAL_SCOPE_WORKLOADS[scope as keyof typeof STS_LOCAL_SCOPE_WORKLOADS]
+          : [];
+      const allowedWorkloads = [...baseWorkloads, ...localWorkloads];
       if (!allowedWorkloads.includes(policy.workload)) {
         problems.push(
           `scope ${scope} may only be granted to workloads ${allowedWorkloads.join(', ')}`
@@ -2517,6 +2533,30 @@ function grantProblems(policy: Policy, registry: StsScopeRegistry): string[] {
       problems.push(
         `scope ${scope} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`
       );
+    }
+    if (scope === UTS_TOKEN_EXCHANGE_STS_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (!rules.some(rule => rule.environments.includes(environment))) {
+          problems.push(
+            `scope ${scope} requires a UTS exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
+    }
+    if (scope === UTS_WORK_GRANT_REVOKE_SCOPE) {
+      const rules = utsExchangeRules(policy.workload);
+      for (const environment of policy.environments) {
+        if (
+          !rules.some(
+            rule => rule.source !== 'access_token' && rule.environments.includes(environment)
+          )
+        ) {
+          problems.push(
+            `scope ${scope} requires a UTS work-grant exchange rule for workload ${policy.workload} in ${environment}`
+          );
+        }
+      }
     }
   }
   for (const audience of policy.audiences) {

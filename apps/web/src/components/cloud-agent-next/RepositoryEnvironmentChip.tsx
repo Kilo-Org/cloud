@@ -95,23 +95,21 @@ export function RepositoryEnvironmentChip({
             </button>
           </PopoverTrigger>
           <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-1" align="start">
-            {pickerOpen && (
-              <EnvironmentPickerContent
-                environments={environments}
-                repository={repository}
-                repositoryLabel={repositoryLabel}
-                selectedEnvironmentId={environment?.id}
-                canManage={canManage}
-                onChoose={candidateId => {
-                  onChooseEnvironment(candidateId);
-                  setPickerOpen(false);
-                }}
-                onEdit={() => {
-                  setPickerOpen(false);
-                  setDialogOpen(true);
-                }}
-              />
-            )}
+            <EnvironmentPickerContent
+              environments={environments}
+              repository={repository}
+              repositoryLabel={repositoryLabel}
+              selectedEnvironmentId={environment?.id}
+              canManage={canManage}
+              onChoose={candidateId => {
+                onChooseEnvironment(candidateId);
+                setPickerOpen(false);
+              }}
+              onEdit={() => {
+                setPickerOpen(false);
+                setDialogOpen(true);
+              }}
+            />
           </PopoverContent>
         </Popover>
       ) : (

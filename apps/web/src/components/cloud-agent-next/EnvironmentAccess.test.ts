@@ -20,6 +20,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   }),
 }));
 
+let mockPopoverKeepClosedContent = false;
 let mockCanManage = false;
 let mockCanManageEnabled: boolean | undefined;
 let mockEnvironment: EnvironmentResponse;
@@ -152,7 +153,9 @@ jest.mock('@/components/ui/popover', () => {
 
   const PopoverContent = ({ children }: { children?: ReactNode }) => {
     const context = react.useContext(PopoverContext);
-    return context.open ? react.createElement('div', null, children) : null;
+    return context.open || mockPopoverKeepClosedContent
+      ? react.createElement('div', null, children)
+      : null;
   };
 
   return { Popover, PopoverTrigger, PopoverContent };
@@ -666,6 +669,23 @@ test('environment mapping is deferred while closed and memoized on rerenders', (
   }
 });
 
+test('picker content stays mounted through the popover close animation', () => {
+  mockPopoverKeepClosedContent = true;
+  const mounted = mount(chipElement());
+  try {
+    const trigger = mounted.container.querySelector('[aria-label="Choose environment"]');
+    expect(trigger).not.toBeNull();
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+
+    click(trigger);
+    expect(mounted.container.textContent).toContain('Environments for Kilo-Org/kilocode');
+  } finally {
+    mounted.cleanup();
+  }
+});
+
 afterEach(() => {
+  mockPopoverKeepClosedContent = false;
   jest.clearAllMocks();
 });

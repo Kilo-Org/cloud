@@ -229,8 +229,9 @@ describe('local runtime bundles', () => {
 
     const special = await exportedBundle();
     const specialPath = path.join(special.bundleDir, 'objects', special.kilo.control.sha256);
-    await fs.rm(specialPath);
-    await fs.symlink('/dev/zero', specialPath);
+    const regularTarget = path.join(special.bundleDir, 'regular-control-copy');
+    await fs.rename(specialPath, regularTarget);
+    await fs.symlink(regularTarget, specialPath);
     const specialTarget = memoryStore();
     await expect(
       importRuntimeLocalBundle({ store: specialTarget.store, bundleDir: special.bundleDir })
@@ -489,5 +490,54 @@ describe('local runtime bundles', () => {
         ).toBe(artifact.sha256);
       }
     }
+  });
+
+  it('writes publication vars atomically and keeps prior files and metadata on failure', async () => {
+    const { manifest } = await exportedBundle();
+    const packageRoot = await tempDir('runtime-local-atomic-');
+    const stateRoot = defaultRuntimeStateRoot(packageRoot);
+    const oldVars = {
+      RUNTIME_STARTUP_MODE: 'downloaded' as const,
+      NATIVE_RUNTIME_IMAGE: 'runtime-free' as const,
+      RUNTIME_RELEASE_DESCRIPTOR: '5'.repeat(64),
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: '6'.repeat(64),
+    };
+    const newVars = {
+      RUNTIME_STARTUP_MODE: 'downloaded' as const,
+      NATIVE_RUNTIME_IMAGE: 'runtime-free' as const,
+      RUNTIME_RELEASE_DESCRIPTOR: '7'.repeat(64),
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: '8'.repeat(64),
+    };
+    await writeRuntimeLocalBundleState({
+      packageRoot,
+      stateRoot,
+      manifest,
+      vars: oldVars,
+    });
+    const defaultVarsPath = defaultRuntimeVarsPath(packageRoot);
+    await fs.rm(defaultVarsPath);
+    await fs.mkdir(defaultVarsPath);
+    await expect(
+      writeRuntimeLocalPublicationState({ packageRoot, stateRoot, vars: newVars })
+    ).rejects.toThrow();
+    expect(JSON.parse(await fs.readFile(runtimeStateRootVarsPath(stateRoot), 'utf8'))).toEqual(
+      oldVars
+    );
+    expect(JSON.parse(await fs.readFile(runtimeStateRootMetadataPath(stateRoot), 'utf8'))).toEqual(
+      manifest
+    );
+    expect((await fs.readdir(stateRoot)).filter(name => name.includes('.tmp-'))).toEqual([]);
+    expect(
+      (await fs.readdir(path.join(packageRoot, '.wrangler'))).filter(name => name.includes('.tmp-'))
+    ).toEqual([]);
+
+    await fs.rm(defaultVarsPath, { recursive: true, force: true });
+    await writeRuntimeLocalPublicationState({ packageRoot, stateRoot, vars: newVars });
+    expect(JSON.parse(await fs.readFile(runtimeStateRootVarsPath(stateRoot), 'utf8'))).toEqual(
+      newVars
+    );
+    expect(JSON.parse(await fs.readFile(defaultVarsPath, 'utf8'))).toEqual(newVars);
+    await expect(fs.access(runtimeStateRootMetadataPath(stateRoot))).rejects.toThrow();
+    expect((await fs.readdir(stateRoot)).filter(name => name.includes('.tmp-'))).toEqual([]);
   });
 });

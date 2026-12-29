@@ -21,6 +21,7 @@ import {
   writePersistedPortOffset,
   resolveSessionNextAuthUrl,
   resolveDeletionMockSessionEnv,
+  planTunnelRestart,
   services,
 } from './services';
 import { acquireProcessLock, withProcessLockAsync } from './process-lock';
@@ -440,6 +441,24 @@ export function runtimeLocalBundleEnv(value: string | undefined): {
   };
 }
 
+export function isRuntimeLocalBundleService(serviceName: string): boolean {
+  return serviceName === 'cloud-agent-next' || serviceName === 'cloud-agent-next-http';
+}
+
+function findCloudAgentReloadTarget(
+  sessionName: string,
+  selection: readonly string[]
+): string | undefined {
+  const candidates = [
+    planTunnelRestart(selection).reloadTarget,
+    'cloud-agent-next',
+    'cloud-agent-next-http',
+  ];
+  return candidates.find(
+    (name): name is string => name !== undefined && findServicePane(sessionName, name) !== undefined
+  );
+}
+
 async function cmdUp(args: string[], repoRoot: string): Promise<string | undefined> {
   const noAttach = args.includes('--no-attach');
   const reuseRunning = args.includes('--reuse-running');
@@ -620,7 +639,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
       const outcome = await restartServiceInTmux(
         sessionName,
         name,
-        name === 'cloud-agent-next' ? runtimeBundle.restartEnv : undefined,
+        isRuntimeLocalBundleService(name) ? runtimeBundle.restartEnv : undefined,
         serviceNames
       );
       if (outcome === 'gave-up') throw new Error(`${name} did not restart with refreshed secrets`);
@@ -657,11 +676,16 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
           'Public sandbox tunnel URLs were not captured. Check the cloud-agent-public-tunnels window.'
         );
       }
-      const cloudAgentPane = findServicePane(sessionName, 'cloud-agent-next');
-      if (cloudAgentPane) {
-        const outcome = await restartServiceInTmux(sessionName, 'cloud-agent-next');
+      const reloadTarget = findCloudAgentReloadTarget(sessionName, serviceNames);
+      if (reloadTarget) {
+        const outcome = await restartServiceInTmux(
+          sessionName,
+          reloadTarget,
+          runtimeBundle.restartEnv,
+          serviceNames
+        );
         if (outcome === 'gave-up') {
-          throw new Error('cloud-agent-next did not restart with public tunnel URLs');
+          throw new Error(`${reloadTarget} did not restart with public tunnel URLs`);
         }
       }
     }
@@ -1327,6 +1351,9 @@ async function cmdRestart(serviceName: string, repoRoot: string): Promise<void> 
     process.exit(1);
   }
 
+  const runtimeBundle = runtimeLocalBundleEnv(process.env.RUNTIME_LOCAL_BUNDLE);
+  setSessionEnvironment(sessionName, runtimeBundle.sessionEnv);
+
   let restartEnv: Record<string, string> | undefined;
   if (serviceName === 'mobile') {
     const host = process.env.MOBILE_DEV_HOST || detectLanIp();
@@ -1334,9 +1361,7 @@ async function cmdRestart(serviceName: string, repoRoot: string): Promise<void> 
     restartEnv = prepareMobileEnvironment(repoRoot, host).sessionEnv;
     setSessionEnvironment(sessionName, restartEnv);
     clearStaleMetroFileMaps(repoRoot);
-  } else if (serviceName === 'cloud-agent-next') {
-    const runtimeBundle = runtimeLocalBundleEnv(process.env.RUNTIME_LOCAL_BUNDLE);
-    setSessionEnvironment(sessionName, runtimeBundle.sessionEnv);
+  } else if (isRuntimeLocalBundleService(serviceName)) {
     restartEnv = runtimeBundle.restartEnv;
   }
 
@@ -1377,14 +1402,20 @@ async function cmdRestart(serviceName: string, repoRoot: string): Promise<void> 
     );
     return;
   }
-  if (!findServicePane(sessionName, 'cloud-agent-next')) return;
-  console.log('Reloading cloud-agent-next with the new tunnel URLs...');
-  const workerOutcome = await restartServiceInTmux(sessionName, 'cloud-agent-next');
+  const reloadTarget = findCloudAgentReloadTarget(sessionName, selection);
+  if (reloadTarget === undefined) return;
+  console.log(`Reloading ${reloadTarget} with the new tunnel URLs...`);
+  const workerOutcome = await restartServiceInTmux(
+    sessionName,
+    reloadTarget,
+    runtimeBundle.restartEnv,
+    selection
+  );
   if (workerOutcome === 'gave-up') {
-    console.warn('cloud-agent-next did not restart with the new tunnel URLs');
+    console.warn(`${reloadTarget} did not restart with the new tunnel URLs`);
     return;
   }
-  console.log('Reloaded cloud-agent-next');
+  console.log(`Reloaded ${reloadTarget}`);
 }
 
 function cmdCapture(serviceName: string, linesArg: string | undefined): void {

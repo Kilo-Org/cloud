@@ -546,6 +546,73 @@ export async function readRuntimeLocalStateVars(input: {
   );
 }
 
+type AtomicFileWrite = { filePath: string; contents: string };
+
+async function readExistingFile(filePath: string): Promise<Buffer | null> {
+  try {
+    return await fs.readFile(filePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function replaceFileContents(filePath: string, contents: string | Buffer): Promise<void> {
+  const directory = path.dirname(filePath);
+  await fs.mkdir(directory, { recursive: true });
+  const tempPath = path.join(directory, `.${path.basename(filePath)}.tmp-${randomUUID()}`);
+  try {
+    await fs.writeFile(tempPath, contents);
+    await fs.rename(tempPath, filePath);
+  } catch (error) {
+    await fs.rm(tempPath, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function writeFilesAtomically(writes: AtomicFileWrite[]): Promise<void> {
+  const staged: Array<{
+    write: AtomicFileWrite;
+    tempPath: string | undefined;
+    previous: Buffer | null;
+  }> = [];
+  try {
+    for (const write of writes) {
+      const directory = path.dirname(write.filePath);
+      await fs.mkdir(directory, { recursive: true });
+      const previous = await readExistingFile(write.filePath);
+      const tempPath = path.join(
+        directory,
+        `.${path.basename(write.filePath)}.tmp-${randomUUID()}`
+      );
+      staged.push({ write, tempPath, previous });
+      await fs.writeFile(tempPath, write.contents);
+    }
+    const committed: typeof staged = [];
+    try {
+      for (const item of staged) {
+        if (item.tempPath === undefined) continue;
+        await fs.rename(item.tempPath, item.write.filePath);
+        item.tempPath = undefined;
+        committed.push(item);
+      }
+    } catch (error) {
+      for (const item of committed.reverse()) {
+        if (item.previous === null)
+          await fs.rm(item.write.filePath, { force: true }).catch(() => undefined);
+        else await replaceFileContents(item.write.filePath, item.previous).catch(() => undefined);
+      }
+      throw error;
+    }
+  } finally {
+    await Promise.all(
+      staged
+        .filter((item): item is typeof item & { tempPath: string } => item.tempPath !== undefined)
+        .map(item => fs.rm(item.tempPath, { force: true }).catch(() => undefined))
+    );
+  }
+}
+
 export async function writeRuntimeLocalBundleState(input: {
   packageRoot: string;
   stateRoot: string;
@@ -553,17 +620,17 @@ export async function writeRuntimeLocalBundleState(input: {
   vars: RuntimeLocalBundleVars;
 }): Promise<void> {
   const stateRoot = path.resolve(input.stateRoot);
-  await fs.mkdir(stateRoot, { recursive: true });
   const varsText = JSON.stringify(input.vars);
-  await fs.writeFile(runtimeStateRootVarsPath(stateRoot), varsText);
-  await fs.writeFile(
-    runtimeStateRootMetadataPath(stateRoot),
-    `${JSON.stringify(input.manifest, null, 2)}\n`
-  );
-  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot))) {
-    await fs.mkdir(path.join(input.packageRoot, '.wrangler'), { recursive: true });
-    await fs.writeFile(defaultRuntimeVarsPath(input.packageRoot), varsText);
-  }
+  const writes: AtomicFileWrite[] = [
+    { filePath: runtimeStateRootVarsPath(stateRoot), contents: varsText },
+  ];
+  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot)))
+    writes.push({ filePath: defaultRuntimeVarsPath(input.packageRoot), contents: varsText });
+  writes.push({
+    filePath: runtimeStateRootMetadataPath(stateRoot),
+    contents: `${JSON.stringify(input.manifest, null, 2)}\n`,
+  });
+  await writeFilesAtomically(writes);
 }
 
 export async function writeRuntimeLocalPublicationState(input: {
@@ -573,12 +640,12 @@ export async function writeRuntimeLocalPublicationState(input: {
 }): Promise<void> {
   const stateRoot = path.resolve(input.stateRoot);
   const varsText = JSON.stringify(input.vars);
-  await fs.mkdir(stateRoot, { recursive: true });
-  await fs.writeFile(runtimeStateRootVarsPath(stateRoot), varsText);
-  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot))) {
-    await fs.mkdir(path.join(input.packageRoot, '.wrangler'), { recursive: true });
-    await fs.writeFile(defaultRuntimeVarsPath(input.packageRoot), varsText);
-  }
+  const writes: AtomicFileWrite[] = [
+    { filePath: runtimeStateRootVarsPath(stateRoot), contents: varsText },
+  ];
+  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot)))
+    writes.push({ filePath: defaultRuntimeVarsPath(input.packageRoot), contents: varsText });
+  await writeFilesAtomically(writes);
   await fs.rm(runtimeStateRootMetadataPath(stateRoot), { force: true });
 }
 

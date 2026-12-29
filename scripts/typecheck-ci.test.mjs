@@ -13,10 +13,12 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statfsSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
@@ -35,6 +37,7 @@ import {
   selectGroups,
 } from './affected-workspaces.mjs';
 import {
+  PRIVATE_POSTGRES_MAX_CONNECTIONS,
   archiveRedirectTarget,
   fetchArchiveBytes,
   startPrivatePostgres,
@@ -1674,6 +1677,11 @@ test('path-gated jobs run only when their changed inputs need them', () => {
   assert.match(
     firewall.if,
     /github\.event_name != 'merge_group' \|\| needs\.changes\.outputs\.vercel_firewall_rules == 'true'/
+  );
+  assert.equal(
+    firewall.with.source_sha,
+    '${{ github.sha }}',
+    'the verifier reads the manifest from the tree that would merge'
   );
   assert.equal(ciJobs.changes.outputs.browser_acl, '${{ steps.filters.outputs.browser_acl }}');
   assert.equal(
@@ -6002,6 +6010,108 @@ test(
   }
 );
 
+const shellQuote = value => `'${value.replaceAll("'", `'\\''`)}'`;
+
+test(
+  'startPrivatePostgres passes SCRAM, UTF8, and ICU locale flags to initdb and removes pwfile',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-initdb-'));
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const rootBase = join(parent, 'root');
+    const argvFile = join(parent, 'initdb-argv');
+    const pwfileContentFile = join(parent, 'initdb-pwfile-content');
+    const pwfileModeFile = join(parent, 'initdb-pwfile-mode');
+    const archive = fakePostgresArchive({
+      initdb: `#!/bin/sh
+set -eu
+printf '%s\\n' "$@" > ${shellQuote(argvFile)}
+pwfile=
+expect_pwfile=0
+for arg in "$@"; do
+  if [ "$expect_pwfile" = 1 ]; then
+    pwfile=$arg
+    expect_pwfile=0
+    continue
+  fi
+  if [ "$arg" = "--pwfile" ]; then
+    expect_pwfile=1
+  fi
+done
+[ -n "$pwfile" ]
+stat -c '%a' "$pwfile" > ${shellQuote(pwfileModeFile)}
+cat "$pwfile" > ${shellQuote(pwfileContentFile)}
+mkdir -m 700 "$2"
+: > "$2/postgresql.conf"
+`,
+      pgCtl: '#!/bin/sh\nexit 0\n',
+    });
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port: 0,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const argv = readFileSync(argvFile, 'utf8').split('\n').slice(0, -1);
+      const pwfilePath = join(session.dir, 'pwfile');
+      assert.deepEqual(argv, [
+        '-D',
+        join(session.dir, 'data'),
+        '-U',
+        'postgres',
+        '--pwfile',
+        pwfilePath,
+        '--auth-host=scram-sha-256',
+        '--auth-local=scram-sha-256',
+        '--encoding=UTF8',
+        '--locale=C.UTF-8',
+        '--locale-provider=icu',
+        '--icu-locale=en-US',
+      ]);
+      assert.equal(readFileSync(pwfileContentFile, 'utf8'), session.password);
+      assert.equal(readFileSync(pwfileModeFile, 'utf8').trim(), '600');
+      assert.equal(existsSync(pwfilePath), false, 'pwfile is removed before resolution');
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres rejects an occupied port before fetching the archive',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-busy-port-'));
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const rootBase = join(parent, 'root');
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ host: '127.0.0.1', port: 0, exclusive: true }, resolve);
+    });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const { port } = server.address();
+    let fetchCalls = 0;
+    await assert.rejects(
+      startPrivatePostgres({
+        port,
+        rootBase,
+        log: () => {},
+        fetchArchive: async () => {
+          fetchCalls += 1;
+          throw new Error('fetchArchive must not run when the port is occupied');
+        },
+      }),
+      new RegExp(`port ${port} is already in use`)
+    );
+    assert.equal(fetchCalls, 0);
+    assert.equal(existsSync(rootBase), false, 'rootBase is not created for an occupied port');
+  }
+);
+
 test(
   'startPrivatePostgres ignores non-native npm archive entries and pg-symlinks.json',
   platformTestOptions,
@@ -6046,6 +6156,96 @@ test(
     } finally {
       await session.stop();
     }
+  }
+);
+
+function freeLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen({ host: '127.0.0.1', port: 0 }, () => {
+      const { port } = server.address();
+      server.close(error => (error ? reject(error) : resolve(port)));
+    });
+  });
+}
+
+test(
+  'startPrivatePostgres appends the private server configuration',
+  platformTestOptions,
+  async t => {
+    const parent = mkdtempSync(join(tmpdir(), 'private-postgres-config-'));
+    const rootBase = join(parent, "root's dir");
+    t.after(() => rmSync(parent, { recursive: true, force: true }));
+    const port = await freeLoopbackPort();
+    const archive = stubPostgresArchive();
+    const expectedIntegrity = `sha512-${createHash('sha512').update(archive).digest('base64')}`;
+    const session = await startPrivatePostgres({
+      port,
+      rootBase,
+      log: () => {},
+      fetchArchive: async () => archive,
+      expectedIntegrity,
+    });
+    try {
+      const conf = readFileSync(join(session.dataDir, 'postgresql.conf'), 'utf8');
+      const socketDir = join(session.dir, 'socket');
+      const escapedSocketDir = socketDir.replaceAll("'", "''");
+      let compactShm;
+      try {
+        const stats = statfsSync('/dev/shm');
+        compactShm = Number(stats.bsize) * Number(stats.blocks) < 512 * 1024 * 1024;
+      } catch {
+        compactShm = true;
+      }
+      const expected = [
+        '# Kilo private CI postgres',
+        `listen_addresses = '127.0.0.1'`,
+        `port = ${port}`,
+        `max_connections = ${PRIVATE_POSTGRES_MAX_CONNECTIONS}`,
+        `unix_socket_directories = '${escapedSocketDir}'`,
+        `password_encryption = 'scram-sha-256'`,
+        ...(compactShm ? [`dynamic_shared_memory_type = 'mmap'`] : []),
+      ].join('\n');
+      assert.ok(
+        conf.includes(`\n${expected}\n`),
+        `postgresql.conf contains the private server configuration block:\n${conf}`
+      );
+      assert.notEqual(escapedSocketDir, socketDir, 'socket path contains a single quote');
+    } finally {
+      await session.stop();
+    }
+  }
+);
+
+test(
+  'startPrivatePostgres rejects an occupied loopback port before fetching or creating directories',
+  platformTestOptions,
+  async t => {
+    const server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen({ host: '127.0.0.1', port: 0 }, resolve);
+    });
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    const { port } = server.address();
+    const rootBase = join(tmpdir(), `private-postgres-occupied-${process.pid}-${Date.now()}`);
+    t.after(() => rmSync(rootBase, { recursive: true, force: true }));
+    let fetched = false;
+    await assert.rejects(
+      startPrivatePostgres({
+        port,
+        rootBase,
+        log: () => {},
+        fetchArchive: async () => {
+          fetched = true;
+          return Buffer.alloc(0);
+        },
+      }),
+      new RegExp(`private postgres: port ${port} is already in use`)
+    );
+    assert.equal(fetched, false, 'no archive is fetched when the port is occupied');
+    assert.equal(existsSync(rootBase), false, 'no directory is created when the port is occupied');
   }
 );
 

@@ -370,7 +370,9 @@
       "linkAnother": "Länka en annan leverantör",
       "linkAnotherSubtitle": "Öppnar sidan för anslutna konton på kilo.ai",
       "emptyTitle": "Inga inloggningsmetoder",
-      "emptyDescription": "Länka en leverantör för att logga in med den."
+      "emptyDescription": "Länka en leverantör för att logga in med den.",
+      "manageConnectedApps": "Hantera anslutna appar",
+      "manageConnectedAppsSubtitle": "Granska tredjepartsappar som är anslutna till ditt konto"
     },
     "providerKeys": {
       "title": "Leverantörsnycklar",
@@ -451,7 +453,23 @@
         "loadFailed": "Den här inställningen kunde inte läsas in.",
         "personalDescriptionEnabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) fortsätter via Kilos egna leverantörer och debiteras mot dina Kilo-krediter.",
         "personalDescriptionDisabled": "Begäranden som dina BYOK-nycklar, ChatGPT-anslutningen eller Claude-länken inte kan hantera (som har nått en hastighetsgräns, saknar kvot eller misslyckas) misslyckas i stället med ett fel. Dina Kilo-krediter används aldrig för dem."
-      }
+      },
+      "catalogMode": {
+        "title": "Använd Kilo-katalogens modell-ID:n",
+        "enableTitle": "Använd Kilo-katalogens modell-ID:n för nyckeln för {{provider}}?",
+        "enableMessage": "Nyckeln kommer att tillhandahålla Kilo-katalogmodeller som moonshotai/kimi-k2.6, och modell-ID:n som börjar med {{prefix}} slutar fungera med den. Modeller utan katalog-ID är inte längre tillgängliga via den här nyckeln.",
+        "enableConfirm": "Använd modell-ID:n från katalogen",
+        "disableTitle": "Använd leverantörens modell-ID:n för nyckeln för {{provider}}?",
+        "disableMessage": "Nyckeln slutar tillhandahålla Kilo-katalogmodeller och tillhandahåller i stället modell-ID:n som börjar med {{prefix}}.",
+        "disableOrgMessage": "Nyckeln slutar tillhandahålla Kilo-katalogmodeller och tillhandahåller i stället modell-ID:n som börjar med {{prefix}}. Organisationens modell- och leverantörsbegränsningar gäller inte längre för förfrågningar via den här nyckeln.",
+        "disableConfirm": "Använd leverantörens modell-ID:n",
+        "enabled": "Nyckeln tillhandahåller nu Kilo-katalogens modell-ID:n",
+        "disabled": "Nyckeln tillhandahåller nu leverantörens modell-ID:n"
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Flytta {{provider}} uppåt",
+      "moveDown": "Flytta {{provider}} nedåt",
+      "reordered": "{{provider}} har flyttats till prioritet {{position}} av {{total}}."
     },
     "dataExport": {
       "title": "Dina data",
@@ -1633,6 +1651,42 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "excludedBranches": {
+      "title": "Överhoppade basgrenar",
+      "hint": "Code Reviewer granskar inte automatiskt pull requests från dessa grenar i något kodarkiv. Namnen är exakta och skiftlägeskänsliga.",
+      "fieldLabel": "Grennamn",
+      "placeholder": "grennamn",
+      "listLabel": "Överhoppade grenar",
+      "add": "Lägg till",
+      "remove": "Ta bort {{branch}}",
+      "emptyTitle": "Inga överhoppade grenar",
+      "invalid": "Använd ett grennamn på 1–255 tecken utan blanksteg eller styrtecken.",
+      "limit": "Du kan hoppa över upp till {{max}} grenar totalt i alla kodarkiv.",
+      "count_one": "{{displayCount}} gren",
+      "count_other": "{{displayCount}} grenar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-anslutning",
+      "attentionTitle": "Bitbucket-åtkomsten behöver åtgärdas",
+      "attentionOverviewDescription": "Den här Bitbucket-anslutningen behöver åtgärdas innan kodarkiv blir tillgängliga.",
+      "reconnectDescription": "Bitbucket OAuth-anslutningen kan inte använda sin nuvarande inloggningsuppgift. Koppla bort Bitbucket från Kilo och anslut det sedan igen med OAuth.",
+      "readOnlyTitle": "Skrivskyddad organisationsintegration",
+      "readOnlyWorkspaceSelection": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste välja en arbetsyta innan åtkomst till kodarkiv blir tillgänglig.",
+      "readOnlyReconnect": "Du kan visa Bitbucket-anslutningen. En organisationsägare eller faktureringsansvarig måste koppla bort Bitbucket och ansluta det igen med OAuth.",
+      "waitingOtherUserTitle": "Val av arbetsyta väntar på en annan användare",
+      "waitingOtherUserDescription": "Endast användaren som anslöt Bitbucket kan välja arbetsytan. Be dem välja den innan åtkomst till kodarkiv blir tillgänglig.",
+      "noWorkspacesTitle": "Inga Bitbucket-arbetsytor tillgängliga",
+      "noWorkspacesDescription": "Koppla bort Bitbucket och anslut sedan OAuth igen med ett konto som har åtkomst till arbetsytan.",
+      "chooseWorkspaceTitle": "Välj arbetsyta",
+      "chooseWorkspaceDescription": "Välj den Bitbucket-arbetsyta som den här Kilo-organisationen ska använda.",
+      "workspaceGroupLabel": "Bitbucket-arbetsyta",
+      "selectWorkspace": "Välj arbetsyta",
+      "selectFailed": "Det gick inte att välja Bitbucket-arbetsytan. Försök igen.",
+      "manageConnection": "Hantera anslutning",
+      "disconnectTitle": "Koppla bort Bitbucket?",
+      "disconnectMessage": "Kilo kommer att sluta granska Bitbucket pull requests för den här organisationen. Du kan ansluta igen när som helst.",
+      "disconnectFailed": "Det gick inte att koppla bort Bitbucket. Försök igen."
     }
   },
   "securityAgent": {
@@ -2394,7 +2448,11 @@
       "manualOverrides": "Manuella åsidosättningar",
       "openSettingsToReview": "Öppna Inställningar för att granska",
       "profileSelection": "Profilval",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Gratismodeller tillgängliga",
+      "eligibilityLimitedDescription": "Ditt saldo är {{balance}}. Cloud Agent kräver minst {{minimum}} för att använda alla modeller; gratismodeller och BYOK-modeller finns fortfarande tillgängliga.",
+      "limitedAccessModelBlocked": "Den valda modellen kräver krediter. Välj en gratismodell eller BYOK-modell för att komma igång.",
+      "limitedAccessPinnedModelBlocked": "Den här agenten använder en betald modell. Välj en gratismodell, en BYOK-modell eller en annan agent för att komma igång."
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",
@@ -2482,7 +2540,9 @@
     "partRenderer": {
       "updatedFileCount_one": "{{displayCount}} fil har uppdaterats.",
       "updatedFileCount": "{{displayCount}} filer har uppdaterats.",
-      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats."
+      "updatedFileCount_other": "{{displayCount}} filer har uppdaterats.",
+      "subtask": "Deluppgift",
+      "subtaskPrompt": "Prompt: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Verktyget {{label}}, {{status}}",
@@ -2629,7 +2689,9 @@
         "header": "Rubrik",
         "question": "Fråga",
         "options": "Alternativ"
-      }
+      },
+      "fileDiagnostics": "Fildiagnostik",
+      "diagnosticError": "Fel"
     },
     "messageErrorBoundary": {
       "failedToRender": "Det gick inte att visa innehållet."
@@ -5054,7 +5116,11 @@
     },
     "topProjects": "Mest använda projekt",
     "topUsers": "Mest använda användare",
-    "unattributed": "Ej attribuerad"
+    "unattributed": "Ej attribuerad",
+    "activeUsers": "Aktiva användare",
+    "activeBots": "Aktiva botar",
+    "activeBotsCount_one": "+{{displayCount}} bot",
+    "activeBotsCount_other": "+ {{displayCount}} botar"
   },
   "integrations": {
     "title": "Integrationer",

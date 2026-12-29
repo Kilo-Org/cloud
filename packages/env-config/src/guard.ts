@@ -88,23 +88,32 @@ type ValuePattern = {
   regex: RegExp;
 };
 
-const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
+// Mirrors PROVIDER_TOKEN_PATTERN_SOURCES from @kilocode/app-shared/credential-keys
+// verbatim, because this package is installed and packed standalone without
+// packages/app-shared. Keep the sources in sync; guard.test.ts enforces parity.
+export const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
   { label: 'PEM private key', regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
-  { label: 'Stripe live/test secret key', regex: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/ },
-  { label: 'Stripe webhook secret', regex: /\bwhsec_[A-Za-z0-9]{16,}\b/ },
-  { label: 'GitHub token', regex: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/ },
-  { label: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/ },
-  { label: 'Slack token', regex: /\bxox(?:b|p|a|r|s)-[A-Za-z0-9-]{16,}\b/ },
+  { label: 'Stripe live/test secret key', regex: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/ },
+  { label: 'Stripe webhook secret', regex: /\bwhsec_[A-Za-z0-9+/=]{16,}/ },
+  { label: 'GitHub token', regex: /\bgh[pousr]_[A-Za-z0-9]{20,}/ },
+  { label: 'GitHub fine-grained PAT', regex: /\bgithub_pat_[A-Za-z0-9_]{20,}/ },
+  { label: 'Slack token', regex: /\bxox[a-z]-[A-Za-z0-9-]{10,}/ },
   { label: 'Slack app token', regex: /\bxapp-[0-9]+-[A-Za-z0-9-]{16,}\b/ },
-  { label: 'AWS access key id', regex: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
+  {
+    label: 'AWS access key id',
+    regex: /\b(?:AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|APKA|AROA)[A-Z0-9]{16}\b/,
+  },
   { label: 'SendGrid API key', regex: /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b/ },
   { label: 'Sentry auth token', regex: /\bsntrys_[A-Za-z0-9_=+/.-]{20,}\b/ },
+  { label: 'Sentry user token', regex: /\bsntryu_[A-Fa-f0-9]{64}\b/ },
   { label: 'Stytch secret', regex: /\bsecret-(?:live|test)-[A-Za-z0-9_-]{20,}\b/ },
-  { label: 'OpenAI / Anthropic API key', regex: /\bsk-(?:proj-|ant-)[A-Za-z0-9_-]{20,}\b/ },
-  {
-    label: 'JWT bearer token',
-    regex: /\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}\b/,
-  },
+  { label: 'OpenAI / Anthropic API key', regex: /\bsk-[A-Za-z0-9_-]{20,}/ },
+  { label: 'GitLab personal access token', regex: /\bglpat-[A-Za-z0-9_-]{20,}/ },
+  { label: 'Google OAuth token', regex: /\bya29\.[A-Za-z0-9_-]{20,}/ },
+  { label: 'Google API key', regex: /\bAIza[A-Za-z0-9_-]{30,}/ },
+  { label: 'Google authorization key', regex: /\bAQ\.[A-Za-z0-9_-]{20,}/ },
+  { label: 'npm access token', regex: /\bnpm_[A-Za-z0-9]{36}\b/ },
+  { label: 'JWT bearer token', regex: /\beyJ(?:[A-Za-z0-9_]|-(?!eyJ))+(?:\.[A-Za-z0-9_-]*){2,4}/ },
   {
     label: 'Slack incoming webhook URL',
     regex: /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/]{15,}/,
@@ -114,19 +123,19 @@ const SECRET_VALUE_PATTERNS: readonly ValuePattern[] = [
 const DB_URI_SCHEME_PREFIX =
   /\b(?:postgres|postgresql|mysql|redis|rediss|mongodb|mongodb\+srv|amqp|amqps):\/\//gi;
 
-const StsPolicySubsetSchema = z.object({
+// Mirrors STS_POLICY_SECRET_FIELDS and STS_POLICY_ENV_GRANT_SECRET_FIELDS from
+// @kilocode/sts-contracts verbatim, because this package is installed and packed standalone
+// without packages/sts-contracts. Keep the fields in sync; guard.test.ts enforces parity.
+export const StsEnvironmentGrantSubsetSchema = z.object({
   secrets: z.array(z.string()).optional(),
   localOnlySecrets: z.array(z.string()).optional(),
-  environmentGrants: z
-    .record(
-      z.string(),
-      z.object({
-        secrets: z.array(z.string()).optional(),
-        localOnlySecrets: z.array(z.string()).optional(),
-        aliases: z.record(z.string(), z.string()).optional(),
-      })
-    )
-    .optional(),
+  aliases: z.record(z.string(), z.string()).optional(),
+});
+
+export const StsPolicySubsetSchema = z.object({
+  secrets: z.array(z.string()).optional(),
+  localOnlySecrets: z.array(z.string()).optional(),
+  environmentGrants: z.record(z.string(), StsEnvironmentGrantSubsetSchema).optional(),
 });
 
 /**

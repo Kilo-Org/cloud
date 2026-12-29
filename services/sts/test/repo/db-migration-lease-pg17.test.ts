@@ -1644,7 +1644,7 @@ describe.skipIf(!PG17_SUPER_URL)(
           );
         });
       }
-    });
+    }, 120_000);
 
     function pg17Parts() {
       const u = new URL(PG17_SUPER_URL!);

@@ -95,6 +95,7 @@ export function UsageBreakdownList({
         placement="top"
         align="start"
         compact
+        compactTitleClassName="text-sm font-medium text-muted-foreground"
       />
     );
   } else {

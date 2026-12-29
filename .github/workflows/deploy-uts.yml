@@ -10,6 +10,11 @@ name: Deploy uts
 on:
   workflow_call:
     inputs:
+      admission:
+        description: 'Unmodified production selector admission for this release attempt'
+        type: string
+        required: false
+        default: ''
       target_environment:
         description: 'Worker environment to deploy to'
         required: false
@@ -147,7 +152,12 @@ jobs:
         shell: bash
         env:
           CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ inputs.admission }}
         run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
           case "$CI_DEPLOY_GATE" in
             ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
             enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
@@ -169,6 +179,8 @@ jobs:
         if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && inputs.pinned_version_id == '' }}
         uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
         with:
+          admission: ${{ inputs.admission }}
+          bound-sha: ${{ inputs.source_sha }}
           checkout-path: .deploy-gate-trusted
           mode: ${{ vars.CI_DEPLOY_GATE }}
           sha: ${{ inputs.source_sha || github.sha }}

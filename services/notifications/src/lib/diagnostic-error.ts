@@ -31,7 +31,9 @@ const DIAGNOSTIC_STAGES = [
   'session_ownership_lookup',
   'session_lookup',
   'organization_access_lookup',
+  'preference_lookup',
   'internal_dispatch_push',
+  'session_card_delivery',
 ] as const;
 export type DiagnosticStage = (typeof DIAGNOSTIC_STAGES)[number];
 

@@ -382,3 +382,126 @@ describe('GitHub App credential lifecycle', () => {
     );
   });
 });
+
+describe('GitHub OAuth refresh failure attribution', () => {
+  const clientId = 'synthetic-client-id';
+  const clientSecret = 'synthetic-client-secret';
+  const refreshToken = 'synthetic-refresh-token';
+
+  const refreshAndCaptureWarnings = async () => {
+    const warnings: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation((...args) => {
+      warnings.push(args.map(arg => String(arg)).join(' '));
+    });
+    try {
+      const result = await lifecycle().refresh(clientId, clientSecret, refreshToken);
+      return { result, warnings };
+    } finally {
+      warn.mockRestore();
+    }
+  };
+
+  const expectFailure = async (
+    response: Response | Error,
+    expectedReason: string,
+    expectedStatus: number | null
+  ) => {
+    if (response instanceof Error) fetchMock.mockRejectedValue(response);
+    else fetchMock.mockResolvedValue(response);
+    const { result, warnings } = await refreshAndCaptureWarnings();
+    expect(result).toEqual({ status: 'transient_failure' });
+    expect(warnings).toHaveLength(1);
+    const record = JSON.parse(warnings[0]!) as Record<string, unknown>;
+    expect(record).toEqual({
+      logTag: 'github_oauth_refresh_failed',
+      reason: expectedReason,
+      httpStatus: expectedStatus,
+    });
+    expect(warnings[0]).not.toContain(clientId);
+    expect(warnings[0]).not.toContain(clientSecret);
+    expect(warnings[0]).not.toContain(refreshToken);
+    expect(warnings[0]).not.toContain('raw provider detail');
+    return record;
+  };
+
+  it('logs network_error with null httpStatus and never logs credentials', async () => {
+    await expectFailure(new Error('raw provider detail'), 'network_error', null);
+  });
+
+  it('logs timeout for a TimeoutError', async () => {
+    const error = new Error('raw provider detail');
+    error.name = 'TimeoutError';
+    await expectFailure(error, 'timeout', null);
+  });
+
+  it('logs timeout for an AbortError', async () => {
+    const error = new Error('raw provider detail');
+    error.name = 'AbortError';
+    await expectFailure(error, 'timeout', null);
+  });
+
+  it('logs missing_body with the response status', async () => {
+    await expectFailure(new Response(null, { status: 502 }), 'missing_body', 502);
+  });
+
+  it('logs response_too_large when the body exceeds the bound', async () => {
+    await expectFailure(
+      new Response('x'.repeat(64 * 1024 + 1), { status: 200 }),
+      'response_too_large',
+      200
+    );
+  });
+
+  it('logs invalid_json for a syntax error', async () => {
+    await expectFailure(new Response('{not valid json', { status: 200 }), 'invalid_json', 200);
+  });
+
+  it('logs body_read_error when reading the body stream fails', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.error(new Error('raw provider detail'));
+      },
+    });
+    await expectFailure(new Response(stream, { status: 200 }), 'body_read_error', 200);
+  });
+
+  it('logs http_error with the non-2xx status', async () => {
+    await expectFailure(
+      Response.json({ error: 'server_error', detail: 'raw provider detail' }, { status: 500 }),
+      'http_error',
+      500
+    );
+  });
+
+  it('logs schema_mismatch for a 2xx payload missing the rotating-token contract', async () => {
+    await expectFailure(
+      Response.json(
+        { access_token: 'synthetic-access', expires_in: 3600, detail: 'raw provider detail' },
+        { status: 200 }
+      ),
+      'schema_mismatch',
+      200
+    );
+  });
+
+  it('does not log on a successful refresh', async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        access_token: 'synthetic-access',
+        expires_in: 3600,
+        refresh_token: 'synthetic-rotated-refresh',
+        refresh_token_expires_in: 7200,
+      })
+    );
+    const { result, warnings } = await refreshAndCaptureWarnings();
+    expect(result).toMatchObject({ status: 'available' });
+    expect(warnings).toEqual([]);
+  });
+
+  it('does not log on a terminal bad_refresh_token rejection', async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: 'bad_refresh_token' }, { status: 400 }));
+    const { result, warnings } = await refreshAndCaptureWarnings();
+    expect(result).toEqual({ status: 'terminal_rejection' });
+    expect(warnings).toEqual([]);
+  });
+});

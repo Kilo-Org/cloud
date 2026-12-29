@@ -369,7 +369,9 @@
       "linkAnother": "Jikọọ onye na-enye ọrụ ọzọ",
       "linkAnotherSubtitle": "Na-emepe ibe akaụntụ ejikọrọ na kilo.ai",
       "emptyTitle": "Enweghị ụzọ ịbanye",
-      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye."
+      "emptyDescription": "Jikọọ onye na-enye ọrụ ka i jiri ya banye.",
+      "manageConnectedApps": "Jikwaa ngwa ejikọrọ",
+      "manageConnectedAppsSubtitle": "Nyochaa ngwa ndị ọzọ ejikọrọ na akaụntụ gị"
     },
     "providerKeys": {
       "title": "Igodo ndị na-enye ọrụ",
@@ -450,7 +452,23 @@
         "loadFailed": "Enweghị ike ibudata ntọala a.",
         "personalDescriptionEnabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-aga n'ihu na ndị na-enye Kilo n'onwe ha, a na-ebo ha ụgwọ na ego ojiji Kilo gị.",
         "personalDescriptionDisabled": "Arịrịọ ndị igodo BYOK gị, njikọ ChatGPT ma ọ bụ njikọ Claude enweghị ike ijere ozi (nwere njedebe ọnụego, agwụla oke, ma ọ bụ na-ada) na-ada na njehie kama. A naghị eji ego ojiji Kilo gị eme ihe maka ha."
-      }
+      },
+      "catalogMode": {
+        "title": "Jiri ID model nke ndepụta Kilo",
+        "enableTitle": "Jiri ID model nke ndepụta Kilo maka igodo {{provider}}?",
+        "enableMessage": "Igodo a ga-ejere model ndepụta Kilo ozi dị ka moonshotai/kimi-k2.6, ma ID model ndị na-amalite na {{prefix}} agaghịzi arụ ọrụ na ya. Model ndị na-enweghị ID ndepụta agaghịzi adị site na igodo a.",
+        "enableConfirm": "Jiri ID model ndepụta",
+        "disableTitle": "Jiri ID model nke onye na-enye ya maka igodo {{provider}}?",
+        "disableMessage": "Igodo a ga-akwụsị ijere model ndepụta Kilo ozi ma jee ID model ndị na-amalite na {{prefix}} ozi kama.",
+        "disableOrgMessage": "Igodo a ga-akwụsị ijere model ndepụta Kilo ozi ma jee ID model ndị na-amalite na {{prefix}} ozi kama. Mgbochi model na onye na-enye nke òtù agaghịzi emetụta arịrịọ site na igodo a.",
+        "disableConfirm": "Jiri ID model nke onye na-enye ya",
+        "enabled": "Igodo a na-ejere ID model ndepụta Kilo ozi ugbu a",
+        "disabled": "Igodo a na-ejere ID model nke onye na-enye ya ozi ugbu a"
+      },
+      "priority": "Mkpa {{position}}",
+      "moveUp": "Kwaga {{provider}} elu",
+      "moveDown": "Kwaga {{provider}} ala",
+      "reordered": "{{provider}} kwagara na mkpa {{position}} n'ime {{total}}."
     },
     "dataExport": {
       "title": "Data gị",
@@ -1608,6 +1626,41 @@
       "title": "Dozie eriri nyocha ndị e meziworo",
       "githubSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Nke a gụnyere nyocha aka nke na-ebipụta na PR. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe.",
       "gitlabSubtitle": "Mgbe nyocha ọzọ mechara gosi na e meziri ihe achọpụtara Kilo gara aga, dozie eriri nyocha ahụ. Naanị nyocha akpaka na-edozi eriri; nyocha aka na-ahapụ ha mepere emepe. Eriri nwere nzaghachi, eriri sitere n'aka ndị odee ndị ọzọ, na ihe achọpụtara na-enweghị ihe akaebe doro anya na-anọgide mepere emepe."
+    },
+    "excludedBranches": {
+      "title": "Alaka ntọala ndị e leghaara anya",
+      "hint": "Onye nyocha koodu agaghị enyocha arịrịọ PR sitere na alaka ndị a na-akpaghị aka n'ebe nchekwa ọ bụla. Aha ndị ahụ ga-adaba kpọmkwem, a na-elekwa mkpụrụedemede ukwu na nta anya.",
+      "fieldLabel": "Aha alaka",
+      "placeholder": "aha-alaka",
+      "listLabel": "Alaka ndị e leghaara anya",
+      "add": "Tinye",
+      "remove": "Wepụ {{branch}}",
+      "emptyTitle": "Enweghị alaka e leghaara anya",
+      "invalid": "Jiri aha alaka nke nwere mkpụrụedemede 1-255 na-enweghị oghere ma ọ bụ mkpụrụedemede njikwa.",
+      "limit": "Ị nwere ike ileghara alaka ruo {{max}} anya n'ebe nchekwa niile.",
+      "count_other": "{{displayCount}} alaka"
+    },
+    "bitbucketOAuth": {
+      "title": "Njikọ Bitbucket",
+      "attentionTitle": "Ikike ịnweta Bitbucket chọrọ nlebara anya",
+      "attentionOverviewDescription": "Njikọ Bitbucket a chọrọ nlebara anya tupu ebe nchekwa adị.",
+      "reconnectDescription": "Njikọ Bitbucket OAuth enweghị ike iji nzere ya ugbu a. Wepụ njikọ Bitbucket na Kilo, wee jikọọ ya ọzọ site na OAuth.",
+      "readOnlyTitle": "Njikọta otu naanị ọgụgụ",
+      "readOnlyWorkspaceSelection": "Ị nwere ike ịlele njikọ Bitbucket. Onye nwe otu ma ọ bụ onye njikwa ụgwọ ga-ahọrọ oghere ọrụ tupu enwee ike ịnweta ebe nchekwa.",
+      "readOnlyReconnect": "Ị nwere ike ịlele njikọ Bitbucket. Onye nwe otu ma ọ bụ onye njikwa ụgwọ ga-ewepụ njikọ Bitbucket ma jikọọ ya ọzọ site na OAuth.",
+      "waitingOtherUserTitle": "Nhọrọ oghere ọrụ na-eche onye ọzọ",
+      "waitingOtherUserDescription": "Ọ bụ naanị onye jikọrọ Bitbucket nwere ike ịhọrọ oghere ọrụ. Gwa ya ka ọ họrọ ya tupu enwee ike ịnweta ebe nchekwa.",
+      "noWorkspacesTitle": "Enweghị oghere ọrụ Bitbucket dị",
+      "noWorkspacesDescription": "Wepụ njikọ Bitbucket, wee jikọọ OAuth ọzọ na akaụntụ nwere ike ịnweta oghere ọrụ ahụ.",
+      "chooseWorkspaceTitle": "Họrọ oghere ọrụ",
+      "chooseWorkspaceDescription": "Họrọ oghere ọrụ Bitbucket nke otu Kilo a kwesịrị iji.",
+      "workspaceGroupLabel": "Oghere ọrụ Bitbucket",
+      "selectWorkspace": "Họrọ oghere ọrụ",
+      "selectFailed": "Enweghị ike ịhọrọ oghere ọrụ Bitbucket. Nwaa ọzọ.",
+      "manageConnection": "Jikwaa njikọ",
+      "disconnectTitle": "Wepụ njikọ Bitbucket?",
+      "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
+      "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
     }
   },
   "securityAgent": {
@@ -2353,7 +2406,11 @@
       "manualOverrides": "Mgbanwe aka",
       "openSettingsToReview": "Mepee Ntọala ka ịlele",
       "profileSelection": "Nhọrọ profaịlụ",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Ihe nlereanya n'efu dị",
+      "eligibilityLimitedDescription": "Ego fọdụrụ gị bụ {{balance}}. Cloud Agent chọrọ opeaka mpe {{minimum}} iji ihe nlereanya niile; ihe nlereanya n'efu na nke ị na-eweta igodo gị ka ga-adị.",
+      "limitedAccessModelBlocked": "Ihe nlereanya ahọpụtara chọrọ ego ojiji. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK iji bido.",
+      "limitedAccessPinnedModelBlocked": "Agent a na-eji ihe nlereanya a na-akwụ ụgwọ. Họrọ ihe nlereanya n'efu ma ọ bụ BYOK ma ọ bụ agent ọzọ iji bido."
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",
@@ -2440,7 +2497,9 @@
     },
     "partRenderer": {
       "updatedFileCount": "Emelitere faịlụ {{displayCount}}.",
-      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}."
+      "updatedFileCount_other": "Emelitere faịlụ {{displayCount}}.",
+      "subtask": "Obere ọrụ",
+      "subtaskPrompt": "Ntụnye: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ngwá ọrụ {{label}}, {{status}}",
@@ -2584,7 +2643,9 @@
         "header": "Isi okwu",
         "question": "Ajụjụ",
         "options": "Nhọrọ"
-      }
+      },
+      "fileDiagnostics": "Nnyocha faịlụ",
+      "diagnosticError": "Njehie"
     },
     "messageErrorBoundary": {
       "failedToRender": "Enweghị ike igosi ọdịnaya ahụ."
@@ -4972,7 +5033,10 @@
     },
     "topProjects": "Ọrụ a kacha eji",
     "topUsers": "Ndị ọrụ a kacha eji",
-    "unattributed": "Ekenyeghị"
+    "unattributed": "Ekenyeghị",
+    "activeUsers": "Ndị ọrụ na-arụ ọrụ",
+    "activeBots": "Bọt ndị na-arụ ọrụ",
+    "activeBotsCount_other": "+ {{displayCount}} bọt"
   },
   "integrations": {
     "title": "Njikọ",

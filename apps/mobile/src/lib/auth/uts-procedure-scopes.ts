@@ -136,6 +136,8 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   // kilo-api:byok.write
   'byok.create': KILO_API_UTS_SCOPES.byokWrite,
   'byok.delete': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.reorder': KILO_API_UTS_SCOPES.byokWrite,
+  'byok.setCatalogMode': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setEnabled': KILO_API_UTS_SCOPES.byokWrite,
   'byok.setKiloCreditsFallback': KILO_API_UTS_SCOPES.byokWrite,
   'byok.testApiKey': KILO_API_UTS_SCOPES.byokWrite,
@@ -311,6 +313,7 @@ export const MOBILE_UTS_PROCEDURE_SCOPES = {
   'organizations.bitbucket.disconnect': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.refreshRepositories': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'organizations.bitbucket.replaceToken': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
+  'organizations.bitbucket.selectWorkspace': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   'slack.uninstallApp': KILO_API_UTS_SCOPES.organizationsIntegrationsWrite,
   // kilo-api:organizations.members.write
   'organizations.members.deleteInvite': KILO_API_UTS_SCOPES.organizationsMembersWrite,

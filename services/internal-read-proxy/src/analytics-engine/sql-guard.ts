@@ -23,7 +23,7 @@ export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
 }
 
-type Token =
+export type Token =
   | { kind: 'word' | 'identifier' | 'punctuation'; text: string }
   | { kind: 'literal'; numericText?: string; start?: number; end?: number };
 
@@ -115,22 +115,33 @@ function columnName(token: Token | undefined): string | undefined {
   return token?.kind === 'word' || token?.kind === 'identifier' ? token.text : undefined;
 }
 
-function expressionTokens(tokens: readonly Token[]): ExpressionToken[] {
-  return tokens.map(token => {
-    if (token.kind === 'literal') return { kind: 'other', text: '' };
-    return { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
-  });
-}
-
 /**
  * Every `expression AS name` at any depth, plus the implicit `expression name` form of a select
  * list. An alias that is not a plain name is `UNNAMED_COLUMN`. Table aliases are skipped.
  */
-function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
-  type Level = { clause: 'select' | 'from' | 'other'; itemStart: number };
+export function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
+  type Level = { clause: 'select' | 'from' | 'other'; itemStart: number; bufferStart: number };
   const columns: DerivedColumn[] = [];
   const levels: Level[] = [];
-  let level: Level = { clause: 'other', itemStart: 0 };
+  const buffer: ExpressionToken[] = [];
+  const converted: (ExpressionToken | undefined)[] = [];
+  const unnamedToken: ExpressionToken = { kind: 'name', text: UNNAMED_COLUMN };
+  let level: Level = { clause: 'other', itemStart: 0, bufferStart: 0 };
+  let skipIndex = -1;
+  const tokenExpression = (index: number): ExpressionToken => {
+    const cached = converted[index];
+    if (cached !== undefined) return cached;
+    const token = tokens[index];
+    const mapped: ExpressionToken =
+      token.kind === 'literal'
+        ? { kind: 'other', text: '' }
+        : { kind: token.kind === 'punctuation' ? 'other' : 'name', text: token.text };
+    converted[index] = mapped;
+    return mapped;
+  };
+  const appendToken = (index: number): void => {
+    if (index !== skipIndex) buffer.push(tokenExpression(index));
+  };
   const endItem = (end: number): void => {
     if (level.clause !== 'select' || end - level.itemStart < 2) return;
     const name = columnName(tokens[end - 1]);
@@ -138,42 +149,64 @@ function derivedColumns(tokens: readonly Token[]): DerivedColumn[] {
     if (name === undefined || (before !== undefined && before !== ')' && before !== ']')) return;
     columns.push({
       names: [name],
-      expression: expressionTokens(tokens.slice(level.itemStart, end - 1)),
+      expression: buffer.slice(level.bufferStart, buffer.length - 1),
     });
   };
   for (let i = 0; i < tokens.length; i += 1) {
     const word = keyword(tokens[i]);
     const symbol = punctuation(tokens[i]);
     if (symbol === '(' || symbol === '[') {
+      appendToken(i);
       levels.push(level);
-      level = { clause: 'other', itemStart: i + 1 };
+      level = { clause: 'other', itemStart: i + 1, bufferStart: buffer.length };
     } else if (symbol === ')' || symbol === ']') {
       endItem(i);
+      appendToken(i);
       level = levels.pop() ?? level;
     } else if (symbol === ',') {
       endItem(i);
+      appendToken(i);
       level.itemStart = i + 1;
+      level.bufferStart = buffer.length;
     } else if (word === 'AS') {
-      if (level.clause === 'from') continue;
+      if (level.clause === 'from') {
+        appendToken(i);
+        continue;
+      }
+      const alias = columnName(tokens[i + 1]);
       columns.push({
-        names: [columnName(tokens[i + 1]) ?? UNNAMED_COLUMN],
-        expression: expressionTokens(tokens.slice(level.itemStart, i)),
+        names: [alias ?? UNNAMED_COLUMN],
+        expression: buffer.slice(level.bufferStart, buffer.length),
       });
+      // Collapse the emitted expression to its alias so outer expressions stay linear and read
+      // the derived column instead of rescanning every inner token.
+      buffer.length = level.bufferStart;
+      buffer.push(alias === undefined ? unnamedToken : tokenExpression(i + 1));
+      level.itemStart = i + 1;
+      skipIndex = alias === undefined ? -1 : i + 1;
     } else if (word === 'SELECT') {
+      appendToken(i);
       level.clause = 'select';
       level.itemStart = i + 1;
+      level.bufferStart = buffer.length;
     } else if (word === 'FROM' || word === 'JOIN') {
       endItem(i);
+      appendToken(i);
       level.clause = 'from';
       level.itemStart = i + 1;
+      level.bufferStart = buffer.length;
     } else if (
       word === 'GROUP' ||
       word === 'ORDER' ||
       (word !== undefined && SINGLE_EXPRESSION_CLAUSE.test(word))
     ) {
       endItem(i);
+      appendToken(i);
       level.clause = 'other';
       level.itemStart = i + 1;
+      level.bufferStart = buffer.length;
+    } else {
+      appendToken(i);
     }
   }
   endItem(tokens.length);

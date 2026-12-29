@@ -219,4 +219,46 @@ describe('the web health probe', () => {
       expect(String(line[0])).not.toContain('web:uptime.read');
     }
   });
+
+  it.each([
+    ['a timeout', () => new DOMException('timeout sentinel detail', 'TimeoutError'), 'timeout'],
+    ['an abort', () => new DOMException('abort sentinel detail', 'AbortError'), 'timeout'],
+    [
+      'a non-Error Workers timeout',
+      () =>
+        Object.assign(Object.create(null), {
+          name: 'TimeoutError',
+          message: 'worker timeout sentinel detail',
+        }),
+      'timeout',
+    ],
+    ['a network rejection', () => new TypeError('network sentinel detail'), 'network_error'],
+    ['an unexpected failure', () => new Error('fetch sentinel detail'), 'fetch_error'],
+  ])('names %s by its fixed reason and never the error text', async (_case, failure, reason) => {
+    const fetchError = failure();
+    const fetch = vi.fn(async (url: URL) => {
+      if (url.pathname === '/api/up') throw fetchError;
+      return new Response(null, {
+        status: 200,
+        headers: { [WEB_HEALTH_OUTCOME_HEADER]: 'healthy' },
+      });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, env(CANONICAL_ORIGIN), lifetime())
+    ).rejects.toThrow('Web health probe: uptime');
+    expect(fetch).toHaveBeenCalledTimes(PROBES.length);
+    expect(logged(log)).toContainEqual({
+      event: 'web_health_probe',
+      probe: 'uptime',
+      outcome: 'probe_error',
+      stage: 'fetch',
+      reason,
+    });
+    for (const line of log.mock.calls) {
+      expect(String(line[0])).not.toContain(fetchError.message);
+    }
+  });
 });

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -182,13 +183,68 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
-async function readBundleFile(filePath: string, label: string): Promise<Uint8Array> {
+const RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES = 1024 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
+
+async function lstatBundleFile(filePath: string, label: string) {
   try {
-    return new Uint8Array(await fs.readFile(filePath));
+    return await fs.lstat(filePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT')
       throw new Error(`Runtime local bundle is missing ${label}`);
     throw error;
+  }
+}
+
+async function readBundleFile(
+  filePath: string,
+  label: string,
+  limits: { maxBytes: number; expectedBytes?: number }
+): Promise<Uint8Array> {
+  const stats = await lstatBundleFile(filePath, label);
+  if (!stats.isFile()) throw new Error(`Runtime local bundle ${label} is not a regular file`);
+  if (limits.expectedBytes !== undefined && stats.size !== limits.expectedBytes)
+    throw new Error(`Runtime local bundle ${label} has the wrong size`);
+  if (stats.size > limits.maxBytes)
+    throw new Error(
+      `Runtime local bundle ${label} exceeds the maximum size of ${limits.maxBytes} bytes`
+    );
+  const handle = await fs.open(filePath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  try {
+    const openedStats = await handle.stat();
+    if (!openedStats.isFile())
+      throw new Error(`Runtime local bundle ${label} is not a regular file`);
+    if (limits.expectedBytes !== undefined && openedStats.size !== limits.expectedBytes)
+      throw new Error(`Runtime local bundle ${label} has the wrong size`);
+    if (openedStats.size > limits.maxBytes)
+      throw new Error(
+        `Runtime local bundle ${label} exceeds the maximum size of ${limits.maxBytes} bytes`
+      );
+    const limit = limits.expectedBytes ?? limits.maxBytes;
+    const chunks: Buffer[] = [];
+    let total = 0;
+    while (true) {
+      const chunk = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limit + 1 - total));
+      if (chunk.length === 0)
+        throw new Error(
+          `Runtime local bundle ${label} exceeds the maximum size of ${limits.maxBytes} bytes`
+        );
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > limit)
+        throw new Error(
+          limits.expectedBytes === undefined
+            ? `Runtime local bundle ${label} exceeds the maximum size of ${limits.maxBytes} bytes`
+            : `Runtime local bundle ${label} has the wrong size`
+        );
+      chunks.push(Buffer.from(chunk.subarray(0, bytesRead)));
+    }
+    if (limits.expectedBytes !== undefined && total !== limits.expectedBytes)
+      throw new Error(`Runtime local bundle ${label} has the wrong size`);
+    return new Uint8Array(Buffer.concat(chunks, total));
+  } finally {
+    await handle.close();
   }
 }
 
@@ -348,7 +404,8 @@ export async function importRuntimeLocalBundle(input: {
   const bundleDir = path.resolve(input.bundleDir);
   const manifestBytes = await readBundleFile(
     path.join(bundleDir, 'manifest.json'),
-    'manifest.json'
+    'manifest.json',
+    { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
   );
   const manifest = parseRuntimeLocalBundleManifest(
     new TextDecoder().decode(manifestBytes),
@@ -360,7 +417,8 @@ export async function importRuntimeLocalBundle(input: {
   for (const release of manifest.releases) {
     const descriptorBytes = await readBundleFile(
       path.join(bundleDir, 'releases', `${release.descriptorSha256}.json`),
-      `release descriptor ${release.descriptorSha256}`
+      `release descriptor ${release.descriptorSha256}`,
+      { maxBytes: RUNTIME_LOCAL_BUNDLE_METADATA_MAX_BYTES }
     );
     const verified = verifyDescriptorBytes(release.descriptorSha256, descriptorBytes);
     const actualHarness = runtimeReleaseHarness(verified.descriptor);
@@ -372,12 +430,9 @@ export async function importRuntimeLocalBundle(input: {
     for (const artifact of verified.descriptor.artifacts) {
       const bytes = await readBundleFile(
         path.join(bundleDir, 'objects', artifact.sha256),
-        `artifact payload ${artifact.sha256}`
+        `artifact ${artifact.role} payload ${artifact.sha256}`,
+        { maxBytes: artifact.transferBytes, expectedBytes: artifact.transferBytes }
       );
-      if (bytes.byteLength !== artifact.transferBytes)
-        throw new Error(
-          `Runtime local bundle artifact ${artifact.role} payload ${artifact.sha256} has the wrong size`
-        );
       if (sha256(bytes) !== artifact.sha256)
         throw new Error(
           `Runtime local bundle artifact ${artifact.role} payload ${artifact.sha256} has the wrong digest`
@@ -454,9 +509,10 @@ export async function readRuntimeLocalStateVars(input: {
   stateRoot: string;
 }): Promise<RuntimeLocalBundleVars> {
   const stateRoot = path.resolve(input.stateRoot);
-  const candidates = [runtimeStateRootVarsPath(stateRoot)];
-  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot)))
-    candidates.push(defaultRuntimeVarsPath(input.packageRoot));
+  const candidates =
+    stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot))
+      ? [defaultRuntimeVarsPath(input.packageRoot), runtimeStateRootVarsPath(stateRoot)]
+      : [runtimeStateRootVarsPath(stateRoot)];
   for (const candidate of candidates) {
     let raw: unknown;
     try {
@@ -508,6 +564,22 @@ export async function writeRuntimeLocalBundleState(input: {
     await fs.mkdir(path.join(input.packageRoot, '.wrangler'), { recursive: true });
     await fs.writeFile(defaultRuntimeVarsPath(input.packageRoot), varsText);
   }
+}
+
+export async function writeRuntimeLocalPublicationState(input: {
+  packageRoot: string;
+  stateRoot: string;
+  vars: RuntimeLocalBundleVars;
+}): Promise<void> {
+  const stateRoot = path.resolve(input.stateRoot);
+  const varsText = JSON.stringify(input.vars);
+  await fs.mkdir(stateRoot, { recursive: true });
+  await fs.writeFile(runtimeStateRootVarsPath(stateRoot), varsText);
+  if (stateRoot === path.resolve(defaultRuntimeStateRoot(input.packageRoot))) {
+    await fs.mkdir(path.join(input.packageRoot, '.wrangler'), { recursive: true });
+    await fs.writeFile(defaultRuntimeVarsPath(input.packageRoot), varsText);
+  }
+  await fs.rm(runtimeStateRootMetadataPath(stateRoot), { force: true });
 }
 
 function argValue(argv: string[], name: string): string | undefined {

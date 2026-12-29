@@ -21,6 +21,7 @@ import {
   runtimeStateRootVarsPath,
   sandboxObservedCliVersion,
   writeRuntimeLocalBundleState,
+  writeRuntimeLocalPublicationState,
 } from './runtime-local-bundle.js';
 import { publishRuntimeRelease, sha256 } from './publish-runtime.js';
 
@@ -201,7 +202,7 @@ describe('local runtime bundles', () => {
         async mutate(bundle) {
           await fs.rm(path.join(bundle.bundleDir, 'objects', bundle.kilo.control.sha256));
         },
-        error: /missing artifact payload/,
+        error: /missing artifact .* payload/,
       },
     ];
     for (const testCase of cases) {
@@ -213,6 +214,37 @@ describe('local runtime bundles', () => {
       ).rejects.toThrow(testCase.error);
       expect(target.objects.size).toBe(0);
     }
+  });
+
+  it('rejects wrong-sized, non-regular, and oversized bundle entries before publishing', async () => {
+    const wrongSize = await exportedBundle();
+    const cliPath = path.join(wrongSize.bundleDir, 'objects', wrongSize.kilo.cli.sha256);
+    const original = await fs.readFile(cliPath);
+    await fs.writeFile(cliPath, Buffer.concat([original, Buffer.from([0])]));
+    const sizeTarget = memoryStore();
+    await expect(
+      importRuntimeLocalBundle({ store: sizeTarget.store, bundleDir: wrongSize.bundleDir })
+    ).rejects.toThrow(/has the wrong size/);
+    expect(sizeTarget.objects.size).toBe(0);
+
+    const special = await exportedBundle();
+    const specialPath = path.join(special.bundleDir, 'objects', special.kilo.control.sha256);
+    await fs.rm(specialPath);
+    await fs.symlink('/dev/zero', specialPath);
+    const specialTarget = memoryStore();
+    await expect(
+      importRuntimeLocalBundle({ store: specialTarget.store, bundleDir: special.bundleDir })
+    ).rejects.toThrow(/is not a regular file/);
+    expect(specialTarget.objects.size).toBe(0);
+
+    const oversized = await exportedBundle();
+    await fs.writeFile(
+      path.join(oversized.bundleDir, 'manifest.json'),
+      Buffer.alloc(1024 * 1024 + 1, ' ')
+    );
+    await expect(
+      importRuntimeLocalBundle({ store: memoryStore().store, bundleDir: oversized.bundleDir })
+    ).rejects.toThrow(/exceeds the maximum size/);
   });
 
   it('rejects unsupported lanes, formats, revisions, and existing outputs', async () => {
@@ -322,6 +354,66 @@ describe('local runtime bundles', () => {
     await expect(
       readRuntimeLocalStateVars({ packageRoot, stateRoot: defaultStateRoot })
     ).resolves.toEqual(imported.vars);
+
+    const staleVars = {
+      RUNTIME_STARTUP_MODE: 'downloaded' as const,
+      NATIVE_RUNTIME_IMAGE: 'runtime-free' as const,
+      RUNTIME_RELEASE_DESCRIPTOR: '1'.repeat(64),
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: '2'.repeat(64),
+    };
+    const publishedVars = {
+      RUNTIME_STARTUP_MODE: 'downloaded' as const,
+      NATIVE_RUNTIME_IMAGE: 'runtime-free' as const,
+      RUNTIME_RELEASE_DESCRIPTOR: '3'.repeat(64),
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: '4'.repeat(64),
+    };
+    await writeRuntimeLocalBundleState({
+      packageRoot,
+      stateRoot: defaultStateRoot,
+      manifest: imported.manifest,
+      vars: staleVars,
+    });
+    await fs.writeFile(defaultRuntimeVarsPath(packageRoot), JSON.stringify(publishedVars));
+    await expect(
+      readRuntimeLocalStateVars({ packageRoot, stateRoot: defaultStateRoot })
+    ).resolves.toEqual(publishedVars);
+
+    await writeRuntimeLocalBundleState({
+      packageRoot,
+      stateRoot: defaultStateRoot,
+      manifest: imported.manifest,
+      vars: staleVars,
+    });
+    await writeRuntimeLocalPublicationState({
+      packageRoot,
+      stateRoot: defaultStateRoot,
+      vars: publishedVars,
+    });
+    expect(JSON.parse(await fs.readFile(defaultRuntimeVarsPath(packageRoot), 'utf8'))).toEqual(
+      publishedVars
+    );
+    expect(
+      JSON.parse(await fs.readFile(runtimeStateRootVarsPath(defaultStateRoot), 'utf8'))
+    ).toEqual(publishedVars);
+    await expect(fs.access(runtimeStateRootMetadataPath(defaultStateRoot))).rejects.toThrow();
+
+    const customPackage = await tempDir('runtime-local-custom-');
+    const customRoot = path.join(await tempDir('runtime-local-custom-root-'), 'state');
+    await writeRuntimeLocalBundleState({
+      packageRoot: customPackage,
+      stateRoot: customRoot,
+      manifest: imported.manifest,
+      vars: staleVars,
+    });
+    await writeRuntimeLocalPublicationState({
+      packageRoot: customPackage,
+      stateRoot: customRoot,
+      vars: publishedVars,
+    });
+    expect(JSON.parse(await fs.readFile(runtimeStateRootVarsPath(customRoot), 'utf8'))).toEqual(
+      publishedVars
+    );
+    await expect(fs.access(runtimeStateRootMetadataPath(customRoot))).rejects.toThrow();
   });
 
   it('normalizes the expected observed kilo2 CLI version', () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,13 +16,16 @@ afterEach(async () => {
 async function launch(
   publicationStatus = 0,
   args = ['--env', 'dev'],
-  env: Record<string, string> = {}
+  env: Record<string, string> = {},
+  options: { cwd?: string; nodeScript?: string } = {}
 ) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'runtime-local-start-'));
   temporary.push(directory);
   for (const [name, script] of Object.entries({
     pnpm: `printf 'publish:%s\\n' "$*"; exit ${publicationStatus}`,
-    node: `case "$*" in *KILO2*) printf '${'b'.repeat(64)}' ;; *) printf '${'a'.repeat(64)}' ;; esac`,
+    node:
+      options.nodeScript ??
+      `case "$*" in *KILO2*) printf '${'b'.repeat(64)}' ;; *) printf '${'a'.repeat(64)}' ;; esac`,
     wrangler: 'printf "wrangler:%s\\n" "$@"',
   })) {
     await writeFile(path.join(directory, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
@@ -31,7 +34,7 @@ async function launch(
     '/bin/sh',
     [path.join(root, 'scripts/dev.sh'), ...args, '--config', 'custom.json'],
     {
-      cwd: root,
+      cwd: options.cwd ?? root,
       env: {
         ...process.env,
         RUNTIME_LOCAL_BUNDLE: '',
@@ -113,6 +116,39 @@ it('publishes to an explicit fresh state root when no bundle is requested', asyn
   expect(result.stdout).not.toContain('runtime-local-bundle.ts');
   expect(result.stdout).toContain('wrangler:--persist-to=/tmp/fresh-state\n');
   expect(result.stdout).not.toContain(`wrangler:${root}/.wrangler/state`);
+});
+
+it('resolves a relative persist path against the caller cwd and reads metacharacter paths safely', async () => {
+  const caller = await realpath(await mkdtemp(path.join(os.tmpdir(), "caller' dir-")));
+  temporary.push(caller);
+  const stateDir = path.join(caller, 'state root');
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(
+    path.join(stateDir, 'runtime-local-vars.json'),
+    JSON.stringify({
+      RUNTIME_STARTUP_MODE: 'downloaded',
+      NATIVE_RUNTIME_IMAGE: 'runtime-free',
+      RUNTIME_RELEASE_DESCRIPTOR: 'e'.repeat(64),
+      RUNTIME_RELEASE_DESCRIPTOR_KILO2: 'f'.repeat(64),
+    })
+  );
+  const result = await launch(
+    0,
+    ['--env', 'dev', '--persist-to', 'state root'],
+    {},
+    {
+      cwd: caller,
+      nodeScript: `exec "${process.execPath}" "$@"`,
+    }
+  );
+  expect(result.status).toBe(0);
+  expect(result.stderr).toBe('');
+  expect(result.stdout).toContain(
+    `publish:exec tsx ${root}/scripts/publish-runtime.ts --local --state-root ${stateDir}`
+  );
+  expect(result.stdout).toContain(`wrangler:--persist-to\nwrangler:${stateDir}\n`);
+  expect(result.stdout).toContain(`wrangler:RUNTIME_RELEASE_DESCRIPTOR:${'e'.repeat(64)}`);
+  expect(result.stdout).toContain(`wrangler:RUNTIME_RELEASE_DESCRIPTOR_KILO2:${'f'.repeat(64)}`);
 });
 
 it('rejects a persisted path without a value', async () => {

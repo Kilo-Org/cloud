@@ -12,10 +12,9 @@ import { localR2ArtifactStore, remoteArtifactStore } from './runtime-publish-sto
 import {
   assertRuntimeLocalBundleOutputAvailable,
   defaultRuntimeStateRoot,
-  defaultRuntimeVarsPath,
   exportRuntimeLocalBundle,
   parseRuntimeLocalBundleSandboxRevision,
-  runtimeStateRootVarsPath,
+  writeRuntimeLocalPublicationState,
 } from './runtime-local-bundle.js';
 import { verifyRuntimeSourceCheckout } from './runtime-source.js';
 import { PINNED_CLIS, downloadVerified } from './runtime-cli-artifact.js';
@@ -357,7 +356,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (bundleOut !== undefined) await assertRuntimeLocalBundleOutputAvailable(bundleOut);
   const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const stateRoot = path.resolve(stateRootArg ?? defaultRuntimeStateRoot(packageRoot));
-  const usesDefaultStateRoot = stateRoot === path.resolve(defaultRuntimeStateRoot(packageRoot));
   const build = spawnSync('bun', ['run', 'build:wrapper'], { cwd: packageRoot, stdio: 'inherit' });
   if (build.status !== 0) throw new Error('Wrapper build failed');
   const {
@@ -440,23 +438,19 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       kilo: await publishRuntimeRelease(store, packaged),
       ...(kilo2 ? { kilo2: await publishRuntimeRelease(store, kilo2) } : {}),
     };
-    if (local) {
-      const varsPath = usesDefaultStateRoot
-        ? defaultRuntimeVarsPath(packageRoot)
-        : runtimeStateRootVarsPath(stateRoot);
-      await fs.mkdir(path.dirname(varsPath), { recursive: true });
-      await fs.writeFile(
-        varsPath,
-        JSON.stringify({
+    if (local)
+      await writeRuntimeLocalPublicationState({
+        packageRoot,
+        stateRoot,
+        vars: {
           RUNTIME_STARTUP_MODE: 'downloaded',
           NATIVE_RUNTIME_IMAGE: 'runtime-free',
           RUNTIME_RELEASE_DESCRIPTOR: published.kilo.descriptor.sha256,
           ...(published.kilo2
             ? { RUNTIME_RELEASE_DESCRIPTOR_KILO2: published.kilo2.descriptor.sha256 }
             : {}),
-        })
-      );
-    }
+        },
+      });
     const bundle =
       bundleOut !== undefined && sandboxRevision !== undefined
         ? await exportRuntimeLocalBundle({

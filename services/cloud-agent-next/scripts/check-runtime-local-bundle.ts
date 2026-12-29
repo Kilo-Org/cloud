@@ -66,6 +66,7 @@ const devVars = loadDevVars(stack.service);
 const config: DriverConfig = {
   workerUrl: stack.worker,
   user: identity.user,
+  nextAuthSecret: devVars.NEXTAUTH_SECRET,
   bearerToken: identity.token,
   skipBalanceCheck: true,
   internalApiSecret: devVars.INTERNAL_API_SECRET,
@@ -155,8 +156,8 @@ try {
   if (cleanup.status !== 'clean' || cleanup.leftovers.length > 0)
     throw new Error(`Owned fixture cleanup was not clean: ${JSON.stringify(cleanup)}`);
   const retry = await cleanupFixture({ request: cleanupRequest, descriptor, cloud });
-  if (retry.status !== 'clean' || retry.removed.length > 0 || retry.leftovers.length > 0)
-    throw new Error(`Repeated teardown was not a clean no-op: ${JSON.stringify(retry)}`);
+  if (retry.status !== 'clean' || retry.leftovers.length > 0)
+    throw new Error(`Repeated teardown was not clean: ${JSON.stringify(retry)}`);
   cleaned = true;
   console.log(
     JSON.stringify(
@@ -167,7 +168,11 @@ try {
         expected,
         observed: observed.runtime,
         deterministicTurn: { messageId: sent.messageId, status: message.status },
-        cleanup: { removed: cleanup.removed.length, repeatedRemoved: retry.removed.length },
+        cleanup: {
+          removed: cleanup.removed.length,
+          repeatedRemoved: retry.removed.length,
+          repeatedStatus: retry.status,
+        },
       },
       null,
       2

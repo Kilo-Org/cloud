@@ -427,6 +427,19 @@ function removeStaleComposeProject(repoRoot: string, previousOffset: number | un
   }
 }
 
+export function runtimeLocalBundleEnv(value: string | undefined): {
+  selected: string | undefined;
+  sessionEnv: Record<string, string | undefined>;
+  restartEnv: Record<string, string>;
+} {
+  const selected = value === undefined || value === '' ? undefined : value;
+  return {
+    selected,
+    sessionEnv: { RUNTIME_LOCAL_BUNDLE: selected },
+    restartEnv: { RUNTIME_LOCAL_BUNDLE: selected ?? '' },
+  };
+}
+
 async function cmdUp(args: string[], repoRoot: string): Promise<string | undefined> {
   const noAttach = args.includes('--no-attach');
   const reuseRunning = args.includes('--reuse-running');
@@ -493,6 +506,7 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   }
 
   const sessionName = getSessionName();
+  const runtimeBundle = runtimeLocalBundleEnv(process.env.RUNTIME_LOCAL_BUNDLE);
   let sessionAlreadyRunning = sessionExists(sessionName);
   if (
     sessionAlreadyRunning &&
@@ -599,10 +613,16 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
   }
 
   if (sessionAlreadyRunning) {
+    setSessionEnvironment(sessionName, runtimeBundle.sessionEnv);
     for (const name of serviceNames) {
       const service = getService(name);
       if (service.type !== 'worker' || !findServicePane(sessionName, name)) continue;
-      const outcome = await restartServiceInTmux(sessionName, name, undefined, serviceNames);
+      const outcome = await restartServiceInTmux(
+        sessionName,
+        name,
+        name === 'cloud-agent-next' ? runtimeBundle.restartEnv : undefined,
+        serviceNames
+      );
       if (outcome === 'gave-up') throw new Error(`${name} did not restart with refreshed secrets`);
     }
     if (Object.keys(mobileEnv).length > 0) {
@@ -705,9 +725,10 @@ async function cmdUp(args: string[], repoRoot: string): Promise<string | undefin
     KILO_PORT_OFFSET: String(portOffset),
     PATH: sessionPath,
     WRANGLER_REGISTRY_PATH: wranglerRegistryPath,
+    RUNTIME_LOCAL_BUNDLE: runtimeBundle.selected ?? '',
   };
   if (serviceNames.includes('nextjs')) Object.assign(sessionEnv, localGitEnvelopeVars(true));
-  for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath', 'RUNTIME_LOCAL_BUNDLE']) {
+  for (const key of ['PNPM_HOME', 'COREPACK_HOME', 'npm_execpath']) {
     const value = process.env[key];
     if (value !== undefined && value !== '') {
       sessionEnv[key] = value;
@@ -1313,6 +1334,10 @@ async function cmdRestart(serviceName: string, repoRoot: string): Promise<void> 
     restartEnv = prepareMobileEnvironment(repoRoot, host).sessionEnv;
     setSessionEnvironment(sessionName, restartEnv);
     clearStaleMetroFileMaps(repoRoot);
+  } else if (serviceName === 'cloud-agent-next') {
+    const runtimeBundle = runtimeLocalBundleEnv(process.env.RUNTIME_LOCAL_BUNDLE);
+    setSessionEnvironment(sessionName, runtimeBundle.sessionEnv);
+    restartEnv = runtimeBundle.restartEnv;
   }
 
   const previousTunnels =

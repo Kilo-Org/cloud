@@ -427,6 +427,71 @@ describe('TriggerDO', () => {
       await expectExecutionUser(null);
     });
 
+    it('conditionally clears profile only when clearProfileId matches and explicit profileId wins', async () => {
+      const triggerId = 'conditional-clear-profile';
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testOrgNamespace}/${triggerId}`)
+      );
+      await stub.configure(testOrgNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'model-1',
+        promptTemplate: 'Process {{body}}',
+        profileId: 'profile-original',
+        activationMode: 'scheduled',
+        cronExpression: '* * * * *',
+      });
+
+      const expectProfile = async (expected: string | null) => {
+        expect((await stub.getConfig())?.profileId).toBe(expected);
+        expect((await stub.getConfigForResponse())?.profileId).toBe(expected);
+        await runInDurableObject(stub, async (_instance, state) => {
+          const row = drizzle(state.storage)
+            .select({ profileId: triggerConfig.profile_id })
+            .from(triggerConfig)
+            .get();
+          expect(row?.profileId).toBe(expected);
+        });
+      };
+
+      await expectProfile('profile-original');
+
+      await expect(stub.updateConfig({ promptTemplate: 'Omitted clear' })).resolves.toEqual({
+        success: true,
+      });
+      await expectProfile('profile-original');
+
+      await expect(
+        stub.updateConfig({
+          clearProfileId: 'profile-other',
+          promptTemplate: 'Mismatched clear',
+        })
+      ).resolves.toEqual({ success: true });
+      await expectProfile('profile-original');
+
+      await expect(
+        stub.updateConfig({
+          clearProfileId: 'profile-original',
+          profileId: 'profile-explicit',
+          promptTemplate: 'Explicit profile wins',
+        })
+      ).resolves.toEqual({ success: true });
+      await expectProfile('profile-explicit');
+
+      await expect(
+        stub.updateConfig({
+          clearProfileId: 'profile-explicit',
+          promptTemplate: 'Matched clear',
+        })
+      ).resolves.toEqual({ success: true });
+      await expectProfile(null);
+
+      await expect(stub.updateConfig({ promptTemplate: 'After clear' })).resolves.toEqual({
+        success: true,
+      });
+      await expectProfile(null);
+    });
+
     it('rejects personal, KiloClaw and unauthenticated creator configs without writes', async () => {
       const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('invalid-creator'));
       await runInDurableObject(stub, async instance => {

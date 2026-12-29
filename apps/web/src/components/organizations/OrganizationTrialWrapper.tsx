@@ -11,7 +11,6 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 import { OrganizationUpgradeProvider } from '@/contexts/OrganizationUpgradeContext';
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import { useEffectiveOrganizationRole } from './OrganizationContextWrapper';
-import { useOrganizationTrialStatusHydrated } from './organization-trial-status-hydration';
 import { PageContainer } from '@/components/layouts/PageContainer';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 
@@ -57,10 +56,7 @@ export function OrganizationTrialWrapper({
   const [showUpgradeDialog, setShowUpgradeDialog] = useState(false);
 
   const pathname = usePathname();
-  const trialStatusHydrated = useOrganizationTrialStatusHydrated();
-  const { data: trial, isError } = useOrganizationTrial(organizationId, {
-    enabled: trialStatusHydrated,
-  });
+  const { data: trial, isError } = useOrganizationTrial(organizationId);
   const { userRole: currentRole } = useEffectiveOrganizationRole(role);
 
   const trialStatus = isError ? undefined : trial?.status;

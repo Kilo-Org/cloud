@@ -798,6 +798,7 @@ export const kilocode_users = pgTable(
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_kilocode_users_signup_ip_created_at').on(table.signup_ip, table.created_at),
+    index('IDX_kilocode_users_created_at').on(table.created_at).concurrently(),
     index('IDX_kilocode_users_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)

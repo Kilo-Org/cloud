@@ -55,16 +55,21 @@ function mediaQueryList(
 let AuthMarketingAside: typeof AuthMarketingAsideComponent;
 let root: Root | undefined;
 let container!: HTMLElement;
+let window!: Window;
 let restore: (() => void) | undefined;
 let mediaListeners: Array<() => void>;
 let reducedMotionListeners: Array<() => void>;
+let idleCallbacks: Map<number, () => void>;
+let nextIdleHandle: number;
+let scheduledIdleCount: number;
+let cancelledIdleHandles: Array<number>;
 let desktopMatches: boolean;
 let reducedMotionMatches: boolean;
 let documentHidden: boolean;
 
 function installDom() {
   const {
-    window,
+    window: installedWindow,
     document,
     container: element,
     cleanup,
@@ -77,7 +82,19 @@ function installDom() {
     get: () => documentHidden,
   });
 
-  window.matchMedia = jest.fn((query: string) =>
+  installedWindow.requestIdleCallback = jest.fn((callback: IdleRequestCallback) => {
+    const handle = nextIdleHandle++;
+    scheduledIdleCount += 1;
+    idleCallbacks.set(handle, () => callback({ didTimeout: false, timeRemaining: () => 50 }));
+    return handle;
+  }) as unknown as typeof installedWindow.requestIdleCallback;
+
+  installedWindow.cancelIdleCallback = jest.fn((handle: number) => {
+    cancelledIdleHandles.push(handle);
+    idleCallbacks.delete(handle);
+  }) as unknown as typeof installedWindow.cancelIdleCallback;
+
+  installedWindow.matchMedia = jest.fn((query: string) =>
     mediaQueryList(
       query,
       () => {
@@ -98,8 +115,9 @@ function installDom() {
         }
       }
     )
-  ) as unknown as typeof window.matchMedia;
+  ) as unknown as typeof installedWindow.matchMedia;
 
+  window = installedWindow;
   container = element;
   restore = cleanup;
 }
@@ -107,6 +125,10 @@ function installDom() {
 beforeEach(() => {
   mediaListeners = [];
   reducedMotionListeners = [];
+  idleCallbacks = new Map();
+  nextIdleHandle = 1;
+  scheduledIdleCount = 0;
+  cancelledIdleHandles = [];
   desktopMatches = false;
   reducedMotionMatches = false;
   documentHidden = false;
@@ -134,6 +156,14 @@ function render() {
 
 function dithering() {
   return container.querySelector('[data-testid="dithering"]');
+}
+
+function flushIdle() {
+  const pending = [...idleCallbacks.values()];
+  idleCallbacks.clear();
+  act(() => {
+    pending.forEach(callback => callback());
+  });
 }
 
 function setViewport(isDesktop: boolean) {
@@ -168,19 +198,24 @@ describe('AuthMarketingAside', () => {
 
     expect(mockDynamicOptions).toEqual([{ ssr: false }]);
     expect(dithering()).toBeNull();
+    expect(scheduledIdleCount).toBe(0);
     const background = container.querySelector('aside > div[aria-hidden]');
     expect(background?.getAttribute('style')).toContain('#0a0a0a');
     expect(mediaListeners).toHaveLength(1);
     expect(reducedMotionListeners).toHaveLength(1);
   });
 
-  test('mounts and unmounts the shader as the desktop viewport changes and cleans up its listener', async () => {
+  test('defers mounting until idle on desktop, unmounts when narrow, and cleans up listeners', async () => {
     await loadComponent();
     render();
     expect(dithering()).toBeNull();
 
     setViewport(true);
-    expect(dithering()).not.toBeNull();
+    expect(scheduledIdleCount).toBe(1);
+    expect(dithering()).toBeNull();
+
+    flushIdle();
+    expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
 
     setViewport(false);
     expect(dithering()).toBeNull();
@@ -193,34 +228,109 @@ describe('AuthMarketingAside', () => {
     expect(reducedMotionListeners).toHaveLength(0);
   });
 
-  test('waits for visibility before mounting and pauses animation while the document is hidden', async () => {
+  test('does not schedule idle activation while the document is hidden and reschedules when visible', async () => {
     desktopMatches = true;
     documentHidden = true;
     await loadComponent();
     render();
 
+    expect(scheduledIdleCount).toBe(0);
     expect(dithering()).toBeNull();
 
     setDocumentHidden(false);
+    expect(scheduledIdleCount).toBe(1);
+    expect(dithering()).toBeNull();
+
+    flushIdle();
     expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
 
     setDocumentHidden(true);
-    expect(dithering()?.getAttribute('data-speed')).toBe('0');
-    expect(dithering()).not.toBeNull();
+    expect(dithering()).toBeNull();
+
+    setDocumentHidden(false);
+    expect(scheduledIdleCount).toBe(2);
+    expect(dithering()).toBeNull();
+
+    flushIdle();
+    expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
   });
 
-  test('pauses animation when reduced motion is preferred and updates when the preference changes', async () => {
+  test('does not schedule idle activation or mount when reduced motion is preferred', async () => {
     desktopMatches = true;
     reducedMotionMatches = true;
     await loadComponent();
     render();
 
-    expect(dithering()?.getAttribute('data-speed')).toBe('0');
+    expect(scheduledIdleCount).toBe(0);
+    expect(dithering()).toBeNull();
 
     setReducedMotion(false);
+    expect(scheduledIdleCount).toBe(1);
+    expect(dithering()).toBeNull();
+
+    flushIdle();
     expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
 
     setReducedMotion(true);
-    expect(dithering()?.getAttribute('data-speed')).toBe('0');
+    expect(dithering()).toBeNull();
+  });
+
+  test('cancels pending idle activation on unmount and when eligibility turns false', async () => {
+    desktopMatches = true;
+    await loadComponent();
+    render();
+
+    expect(scheduledIdleCount).toBe(1);
+    expect(idleCallbacks.size).toBe(1);
+    const [pendingCallback] = idleCallbacks.values();
+
+    await act(async () => {
+      root?.unmount();
+    });
+    root = undefined;
+    expect(idleCallbacks.size).toBe(0);
+    expect(cancelledIdleHandles).toHaveLength(1);
+
+    act(() => {
+      pendingCallback();
+    });
+    expect(dithering()).toBeNull();
+
+    root = createRoot(container);
+    render();
+    expect(scheduledIdleCount).toBe(2);
+    expect(idleCallbacks.size).toBe(1);
+
+    setDocumentHidden(true);
+    expect(idleCallbacks.size).toBe(0);
+    expect(cancelledIdleHandles).toHaveLength(2);
+    expect(dithering()).toBeNull();
+  });
+
+  test('falls back to a zero-delay timeout when requestIdleCallback is unavailable and cancels it when ineligible', async () => {
+    desktopMatches = true;
+    const originalRequestIdleCallback = window.requestIdleCallback;
+    window.requestIdleCallback = undefined as unknown as typeof window.requestIdleCallback;
+
+    try {
+      await loadComponent();
+      render();
+
+      expect(dithering()).toBeNull();
+
+      setViewport(false);
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(dithering()).toBeNull();
+
+      setViewport(true);
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(dithering()?.getAttribute('data-speed')).toBe('0.12');
+    } finally {
+      window.requestIdleCallback = originalRequestIdleCallback;
+    }
   });
 });

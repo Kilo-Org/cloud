@@ -50,6 +50,7 @@ import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
+import { errorName } from '../dos/common';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
 import { hasSecretReferenceSyntax } from '../infisical/reference';
@@ -760,7 +761,12 @@ export async function serveSecretCrud(
   let result: SecretCrudResult;
   try {
     result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud route failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+    });
     // An uncaught ledger Durable Object RPC failure is an availability error, never HTTP 500.
     // Keep flowing through the audit pass so dev attempts still leave their failure record.
     result = UNAVAILABLE;
@@ -768,14 +774,26 @@ export async function serveSecretCrud(
   let auditRefusal: void | { reason: 'not_configured' | 'not_staff' };
   try {
     auditRefusal = await auditServeOutcome(path, validated, staff, ledgerDeps, result, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud audit failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+      outcome: result.status,
+    });
     return UNAVAILABLE;
   }
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
   try {
     await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud denial audit failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+      refusalReason: auditRefusal.reason,
+    });
     return UNAVAILABLE;
   }
   return denied;

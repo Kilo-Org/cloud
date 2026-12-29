@@ -10,6 +10,9 @@ type SqliteD1Result = {
 };
 
 export function applyBenchmarkMigrations(sqlite: DatabaseSync) {
+  // These databases are throwaway test files: durability buys nothing, and
+  // with SQLite defaults every migration waits on a disk flush per test.
+  sqlite.exec('PRAGMA synchronous = OFF');
   const directory = new URL('../migrations/', import.meta.url);
   for (const name of readdirSync(directory)
     .filter(name => name.endsWith('.sql'))

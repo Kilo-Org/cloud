@@ -21,6 +21,27 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
     getServerComponentAuth(),
   ]);
   const organizationId = decodeURIComponent(id);
+  const isChatBranch = !sessionId || isNewSession(sessionId);
+  const speculativeUserId = auth.user?.id;
+
+  // Both lookups only need the resolved params and authenticated user, so start
+  // them alongside organization authorization and await them after it succeeds.
+  // Guard the rejects so an unused speculative failure cannot surface as an
+  // unhandled rejection; awaiting the original promise still propagates redirects.
+  const speculativeSessionScope =
+    isChatBranch && sessionId && speculativeUserId
+      ? redirectToSessionScope({
+          sessionId,
+          userId: speculativeUserId,
+          organizationId,
+          anchorMessageId: at ?? null,
+          resolvedAuth: auth,
+        })
+      : undefined;
+  speculativeSessionScope?.catch(() => {});
+  const speculativeKnownModels =
+    isChatBranch && speculativeUserId ? readKnownModels(speculativeUserId) : undefined;
+  speculativeKnownModels?.catch(() => {});
 
   const result = await getAuthorizedOrgContext(organizationId, undefined, {
     surface: 'server-component',
@@ -30,19 +51,20 @@ export default async function OrganizationCloudChatPage({ params, searchParams }
     return renderOrgAuthFailure({ organizationId, result });
   }
 
-  if (!sessionId || isNewSession(sessionId)) {
+  if (isChatBranch) {
     const [prefetchedSession, knownModels] = sessionId
       ? await Promise.all([
-          redirectToSessionScope({
-            sessionId,
-            userId: result.data.user.id,
-            organizationId,
-            anchorMessageId: at ?? null,
-            resolvedAuth: auth,
-          }),
-          readKnownModels(result.data.user.id),
+          speculativeSessionScope ??
+            redirectToSessionScope({
+              sessionId,
+              userId: result.data.user.id,
+              organizationId,
+              anchorMessageId: at ?? null,
+              resolvedAuth: auth,
+            }),
+          speculativeKnownModels ?? readKnownModels(result.data.user.id),
         ])
-      : [undefined, await readKnownModels(result.data.user.id)];
+      : [undefined, await (speculativeKnownModels ?? readKnownModels(result.data.user.id))];
     const page = (
       <CloudChatPageWrapperNext
         organizationId={organizationId}

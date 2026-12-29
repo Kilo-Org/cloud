@@ -418,7 +418,6 @@ describe('ProfilePage', () => {
     for (let i = 0; i < 100; i += 1) await Promise.resolve();
     expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
     expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
-    expect(mockGenerateApiToken).toHaveBeenCalled();
     expect(mockSummarizeUserPayments).toHaveBeenCalledWith(user.id);
     expect(mockGetOAuthDisplayNames).toHaveBeenCalledWith(user.id);
     expect(mockGetUserOrganizationsWithSeats).toHaveBeenCalledWith(user.id);
@@ -920,23 +919,20 @@ describe('ProfilePage', () => {
       }
       collectCards(page);
 
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
       expect(cards).toEqual([
         {
-          kiloToken: 'legacy-profile-token',
           ideName: 'VS Code',
           logoSrc: undefined,
           isProminent: !!source,
-          legacyApiKey: true,
           downloadActionVariant: 'secondary',
         },
       ]);
       expect(credentialCards).toEqual([
         {
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
         },
@@ -980,6 +976,7 @@ describe('ProfilePage', () => {
       expect(cards).toEqual([
         {
           canSignIn: true,
+          personalAccountDisabled: undefined,
           sandboxAccess: {
             personal: false,
             organizations: [{ id: 'org-1', name: 'Example organization' }],
@@ -987,9 +984,7 @@ describe('ProfilePage', () => {
           sessionRef: 'render-session-reference',
         },
       ]);
-      expect(mockGenerateApiToken).toHaveBeenCalledWith(user, undefined, {
-        expiresIn: 2_592_000,
-      });
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(legacyLinks).toEqual([]);
     } finally {
       environment.restore();
@@ -1134,6 +1129,7 @@ describe('ProfilePage', () => {
       {
         sessionRef: null,
         canSignIn: true,
+        personalAccountDisabled: false,
         sandboxAccess: {
           personal: false,
           organizations: [{ id: 'inherited-org', name: 'Inherited organization' }],

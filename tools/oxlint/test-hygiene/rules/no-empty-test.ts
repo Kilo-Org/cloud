@@ -3,7 +3,7 @@ import { defineRule } from '@oxlint/plugins';
 import type { ESTree } from '@oxlint/plugins';
 
 const TEST_CALLEES = new Set(['it', 'test']);
-const SKIPPED_MODIFIERS = new Set(['skip', 'todo']);
+const SKIPPED_MODIFIERS = new Set(['skip', 'todo', 'fixme']);
 
 function isActiveTestCall(callee: ESTree.Expression): boolean {
   if (callee.type === 'Identifier') return TEST_CALLEES.has(callee.name);

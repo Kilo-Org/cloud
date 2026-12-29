@@ -6466,7 +6466,23 @@ describe('kilo-auto/efficient classifier billing', () => {
       }
     );
 
-    it('reads the sticky model with the session and caller from the request', async () => {
+    it.each(['signed-in', 'anonymous'])(
+      'skips the sticky lookup for %s requests without a session',
+      async caller => {
+        const actualResolution = jest.requireActual<typeof AutoModelResolution>(
+          '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
+        );
+        mockedApplyResolvedAutoModel.mockImplementation(actualResolution.applyResolvedAutoModel);
+        if (caller === 'anonymous') setAnonymousAuth();
+
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+        expect(response.status).toBe(200);
+        expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
+      }
+    );
+
+    it('reads the sticky model with the task id from the request', async () => {
       const actualResolution = jest.requireActual<typeof AutoModelResolution>(
         '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution'
       );

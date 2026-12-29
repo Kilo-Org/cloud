@@ -1125,6 +1125,22 @@
       "disconnectTitle": "Ngắt kết nối Bitbucket?",
       "disconnectMessage": "Kilo sẽ ngừng rà soát PR Bitbucket cho tổ chức này. Bạn có thể kết nối lại bất cứ lúc nào.",
       "disconnectFailed": "Không thể ngắt kết nối Bitbucket. Hãy thử lại."
+    },
+    "compute": {
+      "description": "Chọn máy mà mỗi lượt rà soát mã sẽ chạy trên đó. Mặc định của Kilo sử dụng tài nguyên tính toán chuyên dụng cho rà soát.",
+      "kiloDefaultDescription": "Tài nguyên tính toán chuyên dụng cho rà soát",
+      "rowTitle": "Phân bổ",
+      "rowLabel": "Tài nguyên tính toán: {{value}}",
+      "emptyTitle": "Không có tùy chọn tính toán rà soát",
+      "emptyDescription": "Tổ chức này không có phân bổ tính toán nào có thể chạy rà soát mã.",
+      "savedUnavailable": "Phân bổ tính toán đã lưu không khả dụng. Hãy chọn mặc định của Kilo hoặc tùy chọn khác.",
+      "loadFailed": "Không thể tải các tùy chọn tài nguyên tính toán.",
+      "reason": {
+        "kiloHosted": "Kích cỡ container do Kilo lưu trữ không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC.",
+        "unsupportedProvider": "Nhà cung cấp tài nguyên tính toán này không khả dụng cho rà soát mã. Hãy chọn mặc định của Kilo hoặc phân bổ BYOC được hỗ trợ.",
+        "disabled": "Tính năng chọn tài nguyên tính toán chưa được bật cho tổ chức này.",
+        "notOffered": "Phân bổ tài nguyên tính toán này không còn được cung cấp."
+      }
     }
   },
   "securityAgent": {

@@ -1125,6 +1125,22 @@
       "disconnectTitle": "Bitbucket bağlantısı kesilsin mi?",
       "disconnectMessage": "Kilo bu kuruluş için Bitbucket çekme isteklerini incelemeyi durduracak. İstediğin zaman yeniden bağlanabilirsin.",
       "disconnectFailed": "Bitbucket bağlantısı kesilemedi. Tekrar dene."
+    },
+    "compute": {
+      "description": "Her kod incelemesinin çalıştığı makineyi seç. Kilo varsayılanı, özel inceleme işlem gücünü kullanır.",
+      "kiloDefaultDescription": "Özel inceleme işlem gücü",
+      "rowTitle": "Tahsis",
+      "rowLabel": "İşlem gücü: {{value}}",
+      "emptyTitle": "İnceleme için işlem seçeneği yok",
+      "emptyDescription": "Bu kuruluşta kod incelemelerini çalıştırabilecek bir işlem tahsisi yok.",
+      "savedUnavailable": "Kaydedilen işlem tahsisi kullanılamıyor. Kilo varsayılanını veya başka bir seçeneği seç.",
+      "loadFailed": "İşlem seçenekleri yüklenemedi.",
+      "reason": {
+        "kiloHosted": "Kilo tarafından barındırılan kapsayıcı boyutları kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya bir BYOC tahsisini seç.",
+        "unsupportedProvider": "Bu işlem sağlayıcısı kod incelemeleri için kullanılamıyor. Kilo varsayılanını veya desteklenen bir BYOC tahsisini seç.",
+        "disabled": "İşlem seçimi bu kuruluş için etkinleştirilmedi.",
+        "notOffered": "Bu işlem tahsisi artık sunulmuyor."
+      }
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,22 @@
       "disconnectTitle": "Atvienot Bitbucket?",
       "disconnectMessage": "Kilo pārtrauks pārskatīt šīs organizācijas Bitbucket pull pieprasījumus. Tu vari atkal izveidot savienojumu jebkurā laikā.",
       "disconnectFailed": "Neizdevās atvienot Bitbucket. Mēģini vēlreiz."
+    },
+    "compute": {
+      "description": "Izvēlies mašīnu, kurā tiek veikta katra koda pārskatīšana. Kilo noklusējums izmanto īpašo pārskatīšanas skaitļošanu.",
+      "kiloDefaultDescription": "Īpaša pārskatīšanas skaitļošana",
+      "rowTitle": "Piešķīrums",
+      "rowLabel": "Skaitļošana: {{value}}",
+      "emptyTitle": "Nav koda pārskatīšanas skaitļošanas iespēju",
+      "emptyDescription": "Šai organizācijai nav skaitļošanas piešķīruma, ar kuru var veikt koda pārskatīšanu.",
+      "savedUnavailable": "Saglabātais skaitļošanas piešķīrums nav pieejams. Izvēlies Kilo noklusējumu vai citu iespēju.",
+      "loadFailed": "Neizdevās ielādēt skaitļošanas opcijas.",
+      "reason": {
+        "kiloHosted": "Kilo mitinātie konteinera izmēri nav pieejami koda pārskatīšanai. Izvēlies Kilo noklusējumu vai BYOC piešķīrumu.",
+        "unsupportedProvider": "Šis skaitļošanas pakalpojumu sniedzējs nav pieejams koda pārskatīšanai. Izvēlies Kilo noklusējumu vai atbalstītu BYOC piešķīrumu.",
+        "disabled": "Šai organizācijai nav iespējota skaitļošanas atlase.",
+        "notOffered": "Šis skaitļošanas piešķīrums vairs netiek piedāvāts."
+      }
     }
   },
   "securityAgent": {

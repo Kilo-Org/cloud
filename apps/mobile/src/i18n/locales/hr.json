@@ -1718,6 +1718,22 @@
       "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
       "disconnectMessage": "Kilo će prestati pregledavati Bitbucket pull zahtjeve za ovu organizaciju. Možeš ga ponovno povezati u bilo kojem trenutku.",
       "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovno."
+    },
+    "compute": {
+      "description": "Odaberi stroj na kojem se izvršava svaki pregled koda. Kilo zadana opcija koristi namjenske računalne resurse za pregled.",
+      "kiloDefaultDescription": "Namjenski računalni resursi za pregled",
+      "rowTitle": "Alokacija",
+      "rowLabel": "Računalni resursi: {{value}}",
+      "emptyTitle": "Nema opcija za računalne resurse za pregled",
+      "emptyDescription": "Ova organizacija nema alokaciju računalnih resursa koja može pokretati preglede koda.",
+      "savedUnavailable": "Spremljena alokacija računalnih resursa nije dostupna. Odaberi zadanu Kilo opciju ili drugu opciju.",
+      "loadFailed": "Nije moguće učitati opcije računalnih resursa.",
+      "reason": {
+        "kiloHosted": "Veličine kontejnera koje hostira Kilo nisu dostupne za preglede koda. Odaberi Kilo zadanu opciju ili BYOC dodjelu.",
+        "unsupportedProvider": "Ovaj pružatelj računalnih resursa nije dostupan za preglede koda. Odaberi Kilo zadanu opciju ili podržanu BYOC dodjelu.",
+        "disabled": "Odabir računalnih resursa nije omogućen za ovu organizaciju.",
+        "notOffered": "Ova dodjela računalnih resursa više se ne nudi."
+      }
     }
   },
   "securityAgent": {

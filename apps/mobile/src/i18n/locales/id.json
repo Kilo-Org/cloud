@@ -1120,6 +1120,22 @@
       "disconnectTitle": "Putuskan Bitbucket?",
       "disconnectMessage": "Kilo akan berhenti meninjau pull request Bitbucket untuk organisasi ini. Anda dapat menghubungkan kembali kapan saja.",
       "disconnectFailed": "Tidak dapat memutuskan Bitbucket. Coba lagi."
+    },
+    "compute": {
+      "description": "Pilih mesin tempat setiap tinjauan kode dijalankan. Default Kilo menggunakan komputasi tinjauan khusus.",
+      "kiloDefaultDescription": "Komputasi tinjauan khusus",
+      "rowTitle": "Alokasi",
+      "rowLabel": "Komputasi: {{value}}",
+      "emptyTitle": "Tidak ada opsi komputasi tinjauan",
+      "emptyDescription": "Organisasi ini tidak memiliki alokasi komputasi yang dapat menjalankan tinjauan kode.",
+      "savedUnavailable": "Alokasi komputasi yang disimpan tidak tersedia. Pilih default Kilo atau opsi lain.",
+      "loadFailed": "Tidak dapat memuat opsi komputasi.",
+      "reason": {
+        "kiloHosted": "Ukuran kontainer yang dihosting Kilo tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC.",
+        "unsupportedProvider": "Penyedia komputasi ini tidak tersedia untuk tinjauan kode. Pilih Default Kilo atau alokasi BYOC yang didukung.",
+        "disabled": "Pemilihan komputasi tidak diaktifkan untuk organisasi ini.",
+        "notOffered": "Alokasi komputasi ini tidak lagi ditawarkan."
+      }
     }
   },
   "securityAgent": {

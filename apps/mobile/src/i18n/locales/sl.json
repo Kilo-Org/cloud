@@ -1749,6 +1749,22 @@
       "disconnectTitle": "Odklopim Bitbucket?",
       "disconnectMessage": "Kilo bo prenehal pregledovati pull zahtevke Bitbucketa za to organizacijo. Znova ga lahko povežeš kadar koli.",
       "disconnectFailed": "Bitbucketa ni bilo mogoče odklopiti. Poskusi znova."
+    },
+    "compute": {
+      "description": "Izberi stroj, na katerem se izvaja vsak pregled kode. Privzeta možnost Kilo uporablja namensko računsko zmogljivost za preglede.",
+      "kiloDefaultDescription": "Namenska računska zmogljivost za preglede",
+      "rowTitle": "Dodelitev",
+      "rowLabel": "Računska zmogljivost: {{value}}",
+      "emptyTitle": "Ni možnosti računalniških virov za preglede",
+      "emptyDescription": "Ta organizacija nima dodelitve računalniških virov, ki bi lahko izvajala preglede kode.",
+      "savedUnavailable": "Shranjena dodelitev računalniških virov ni na voljo. Izberi privzeto možnost Kilo ali drugo možnost.",
+      "loadFailed": "Možnosti računske zmogljivosti ni bilo mogoče naložiti.",
+      "reason": {
+        "kiloHosted": "Velikosti vsebnikov, gostovanih pri Kilu, za preglede kode niso na voljo. Izberi privzeto možnost Kilo ali dodelitev BYOC.",
+        "unsupportedProvider": "Ta ponudnik računske zmogljivosti ni na voljo za preglede kode. Izberi privzeto možnost Kilo ali podprto dodelitev BYOC.",
+        "disabled": "Izbira računske zmogljivosti za to organizacijo ni omogočena.",
+        "notOffered": "Ta dodelitev računske zmogljivosti ni več v ponudbi."
+      }
     }
   },
   "securityAgent": {

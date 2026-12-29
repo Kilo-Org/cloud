@@ -1718,6 +1718,22 @@
       "disconnectTitle": "Vols desconnectar Bitbucket?",
       "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
       "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
+    },
+    "compute": {
+      "description": "Tria la màquina en què s'executa cada revisió de codi. L'opció predeterminada de Kilo utilitza la computació dedicada a les revisions.",
+      "kiloDefaultDescription": "Computació dedicada a les revisions",
+      "rowTitle": "Assignació",
+      "rowLabel": "Computació: {{value}}",
+      "emptyTitle": "Sense opcions de còmput per a la revisió",
+      "emptyDescription": "Aquesta organització no té cap assignació de còmput que pugui executar revisions de codi.",
+      "savedUnavailable": "L'assignació de còmput desada no està disponible. Tria la predeterminada de Kilo o una altra opció.",
+      "loadFailed": "No s'han pogut carregar les opcions de computació.",
+      "reason": {
+        "kiloHosted": "Les mides de contenidor allotjats per Kilo no estan disponibles per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC.",
+        "unsupportedProvider": "Aquest proveïdor de computació no està disponible per a les revisions de codi. Tria l'opció predeterminada de Kilo o una assignació BYOC compatible.",
+        "disabled": "La selecció de computació no està habilitada per a aquesta organització.",
+        "notOffered": "Aquesta assignació de computació ja no s'ofereix."
+      }
     }
   },
   "securityAgent": {

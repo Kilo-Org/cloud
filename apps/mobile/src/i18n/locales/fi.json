@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
       "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
       "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
+    },
+    "compute": {
+      "description": "Valitse kone, jolla kukin koodikatselmointi suoritetaan. Kilon oletus käyttää koodikatselmointiin tarkoitettua laskentaympäristöä.",
+      "kiloDefaultDescription": "Koodikatselmointiin tarkoitettu laskentaympäristö",
+      "rowTitle": "Allokaatio",
+      "rowLabel": "Laskentaympäristö: {{value}}",
+      "emptyTitle": "Ei katselmoinnin laskentavaihtoehtoja",
+      "emptyDescription": "Tällä organisaatiolla ei ole laskenta-allokaatiota, joka voi suorittaa koodikatselmointeja.",
+      "savedUnavailable": "Tallennettu laskenta-allokaatio ei ole käytettävissä. Valitse Kilon oletusarvo tai toinen vaihtoehto.",
+      "loadFailed": "Laskentaympäristövaihtoehtoja ei voitu ladata.",
+      "reason": {
+        "kiloHosted": "Kilon ylläpitämiä konttikokoja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai BYOC-varaus.",
+        "unsupportedProvider": "Tämä laskentaympäristön tarjoaja ei ole saatavilla koodikatselmointeihin. Valitse Kilon oletus tai tuettu BYOC-varaus.",
+        "disabled": "Laskentaympäristön valinta ei ole käytössä tässä organisaatiossa.",
+        "notOffered": "Tätä laskentaympäristövarausta ei enää tarjota."
+      }
     }
   },
   "securityAgent": {

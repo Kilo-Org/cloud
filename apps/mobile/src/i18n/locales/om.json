@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Bitbucket walqunnamtii cituu?",
       "disconnectMessage": "Kilo dhaabbata kanaaf PR Bitbucket sakatta'uu dhaaba. Yeroo barbaadde irra deebi'ii walqunnamsiisuu dandeessa.",
       "disconnectFailed": "Walqunnamtii Bitbucket cituun hin danda'amne. Irra deebi'ii yaali."
+    },
+    "compute": {
+      "description": "Maashinii sakatta'aan koodii tokkoon tokkoon isaa irratti hojjetu filadhu. Durtiin Kilo kompiitara sakatta'aa addaa fayyadama.",
+      "kiloDefaultDescription": "Kompiitara sakatta'aa addaa",
+      "rowTitle": "Ramaddii",
+      "rowLabel": "Kompiitara: {{value}}",
+      "emptyTitle": "Filannoon kompiitaraa sakatta'aaf hin jiru",
+      "emptyDescription": "Dhaabbanni kun ramaddii kompiitaraa sakatta'a koodii raawwachuu danda'u hin qabu.",
+      "savedUnavailable": "Ramaddiin kompiitaraa kuufame hin argamu. Kilo kan durtii ykn filannoo biraa filadhu.",
+      "loadFailed": "Filannoowwan kompiitaraa fe'uun hin danda'amne.",
+      "reason": {
+        "kiloHosted": "Hangawwan konteeyinara Kilo keessatti keessummeeffaman sakatta'a koodiif hin argaman. Durtii Kilo ykn ramaddii BYOC filadhu.",
+        "unsupportedProvider": "Dhiyeessaan kompiitaraa kun sakatta'a koodiif hin argamu. Durtii Kilo ykn ramaddii BYOC deeggarame filadhu.",
+        "disabled": "Filannoon kompiitaraa dhaabbata kanaaf hin dandeessifamne.",
+        "notOffered": "Ramaddiin kompiitaraa kun amma booda hin dhiyaatu."
+      }
     }
   },
   "securityAgent": {

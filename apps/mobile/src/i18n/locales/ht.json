@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Dekonekte Bitbucket?",
       "disconnectMessage": "Kilo ap sispann revize demand pull Bitbucket pou òganizasyon sa a. Ou ka konekte ankò nenpòt lè.",
       "disconnectFailed": "Nou pa t ka dekonekte Bitbucket. Eseye ankò."
+    },
+    "compute": {
+      "description": "Chwazi machin chak revizyon kòd ap kouri sou li. Kilo default sèvi ak konputasyon revizyon dedye a.",
+      "kiloDefaultDescription": "Konputasyon dedye pou revizyon",
+      "rowTitle": "Alokasyon",
+      "rowLabel": "Konputasyon: {{value}}",
+      "emptyTitle": "Pa gen opsyon kalkil pou revizyon",
+      "emptyDescription": "Òganizasyon sa a pa gen okenn alokasyon kalkil ki ka fè revizyon kòd.",
+      "savedUnavailable": "Alokasyon kalkil ki anrejistre a pa disponib. Chwazi Kilo pa defo oswa yon lòt opsyon.",
+      "loadFailed": "Nou pa t ka chaje opsyon konputasyon yo.",
+      "reason": {
+        "kiloHosted": "Gwosè kontenè ki ebèje sou Kilo yo pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC.",
+        "unsupportedProvider": "Founisè konputasyon sa a pa disponib pou revizyon kòd. Chwazi Kilo default oswa yon alokasyon BYOC ki sipòte.",
+        "disabled": "Seleksyon konputasyon an pa aktive pou òganizasyon sa a.",
+        "notOffered": "Alokasyon konputasyon sa a pa ofri ankò."
+      }
     }
   },
   "securityAgent": {

@@ -1718,6 +1718,22 @@
       "disconnectTitle": "Deconectezi Bitbucket?",
       "disconnectMessage": "Kilo va înceta să revizuiască PR-urile Bitbucket pentru această organizație. Poți reconecta oricând.",
       "disconnectFailed": "Nu s-a putut deconecta Bitbucket. Încearcă din nou."
+    },
+    "compute": {
+      "description": "Alege mașina pe care rulează fiecare revizuire a codului. Kilo implicit folosește resursele de calcul dedicate revizuirii.",
+      "kiloDefaultDescription": "Resurse de calcul dedicate revizuirii",
+      "rowTitle": "Alocare",
+      "rowLabel": "Calcul: {{value}}",
+      "emptyTitle": "Nicio opțiune de calcul pentru revizuire",
+      "emptyDescription": "Această organizație nu are nicio alocare de calcul care să poată rula revizuiri de cod.",
+      "savedUnavailable": "Alocarea de calcul salvată nu este disponibilă. Alege valoarea implicită Kilo sau altă opțiune.",
+      "loadFailed": "Nu s-au putut încărca opțiunile de resurse de calcul.",
+      "reason": {
+        "kiloHosted": "Dimensiunile containerelor găzduite de Kilo nu sunt disponibile pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC.",
+        "unsupportedProvider": "Acest furnizor de resurse de calcul nu este disponibil pentru revizuirile de cod. Alege Kilo implicit sau o alocare BYOC suportată.",
+        "disabled": "Selectarea resurselor de calcul nu este activată pentru această organizație.",
+        "notOffered": "Această alocare de resurse de calcul nu mai este oferită."
+      }
     }
   },
   "securityAgent": {

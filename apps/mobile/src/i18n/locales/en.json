@@ -1577,6 +1577,22 @@
     "gitlab": {
       "notConnectedReadOnly": "{{platform}} isn't connected. Ask an organization owner, admin, or billing manager to connect it."
     },
+    "compute": {
+      "description": "Choose the machine each code review runs on. Kilo default uses the dedicated review compute.",
+      "kiloDefaultDescription": "Dedicated review compute",
+      "rowTitle": "Allocation",
+      "rowLabel": "Compute: {{value}}",
+      "emptyTitle": "No review compute options",
+      "emptyDescription": "This organization has no compute allocation that can run code reviews.",
+      "savedUnavailable": "The saved compute allocation is unavailable. Choose Kilo default or another option.",
+      "loadFailed": "Could not load compute options.",
+      "reason": {
+        "kiloHosted": "Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.",
+        "unsupportedProvider": "This compute provider is not available for code reviews. Choose Kilo default or a supported BYOC allocation.",
+        "disabled": "Compute selection is not enabled for this organization.",
+        "notOffered": "This compute allocation is no longer offered."
+      }
+    },
     "webhookSetup": "Webhook setup incomplete",
     "webhookSetupDescription": "Some repositories may not receive automatic reviews.",
     "autoReviews": "Automatic reviews",

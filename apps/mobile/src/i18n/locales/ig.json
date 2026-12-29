@@ -1661,6 +1661,22 @@
       "disconnectTitle": "Wepụ njikọ Bitbucket?",
       "disconnectMessage": "Kilo ga-akwụsị ịnyocha PR Bitbucket maka otu a. Ị nwere ike ijikọ ọzọ n'oge ọ bụla.",
       "disconnectFailed": "Enweghị ike ịwepụ njikọ Bitbucket. Nwaa ọzọ."
+    },
+    "compute": {
+      "description": "Họrọ igwe nke nyocha koodu ọ bụla na-agba na ya. Ihe ndabara nke Kilo na-eji kọmputa nyocha a raara nye.",
+      "kiloDefaultDescription": "Kọmputa nyocha a raara nye",
+      "rowTitle": "Oke",
+      "rowLabel": "Kọmputa: {{value}}",
+      "emptyTitle": "Enweghị nhọrọ kọmputa maka nyocha",
+      "emptyDescription": "Otu a enweghị oke kọmputa nke nwere ike ịme nyocha koodu.",
+      "savedUnavailable": "Oke kọmputa echekwara adịghị. Họrọ ndabere Kilo ma ọ bụ nhọrọ ọzọ.",
+      "loadFailed": "Enweghị ike ibudata nhọrọ kọmputa.",
+      "reason": {
+        "kiloHosted": "Nha akpa ndị Kilo na-akwado adịghị maka nyocha koodu. Họrọ ihe ndabara nke Kilo ma ọ bụ nhazi BYOC.",
+        "unsupportedProvider": "Onye na-enye kọmputa a adịghị maka nyocha koodu. Họrọ ihe ndabara nke Kilo ma ọ bụ nhazi BYOC a kwadoro.",
+        "disabled": "Nhọrọ kọmputa agbanyụghị maka otu a.",
+        "notOffered": "A naghịzi enye nhazi kọmputa a."
+      }
     }
   },
   "securityAgent": {

@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Tenganisha Bitbucket?",
       "disconnectMessage": "Kilo itaacha kukagua maombi ya kuvuta ya Bitbucket kwa shirika hili. Unaweza kuunganisha tena wakati wowote.",
       "disconnectFailed": "Imeshindikana kutenganisha Bitbucket. Jaribu tena."
+    },
+    "compute": {
+      "description": "Chagua mashine ambayo kila ukaguzi wa msimbo unaendeshwa nayo. Chaguo-msingi la Kilo hutumia kompyuta maalum ya ukaguzi.",
+      "kiloDefaultDescription": "Kompyuta maalum ya ukaguzi",
+      "rowTitle": "Ugawaji",
+      "rowLabel": "Kompyuta: {{value}}",
+      "emptyTitle": "Hakuna chaguo la ugawaji wa ukaguzi",
+      "emptyDescription": "Shirika hili halina ugawaji wa kompyuta unaoweza kuendesha ukaguzi wa msimbo.",
+      "savedUnavailable": "Ugawaji wa kompyuta uliohifadhiwa haupatikani. Chagua chaguo la msingi la Kilo au chaguo lingine.",
+      "loadFailed": "Imeshindikana kupakia chaguo za kompyuta.",
+      "reason": {
+        "kiloHosted": "Ukubwa wa kontena unaohifadhiwa na Kilo haupatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC.",
+        "unsupportedProvider": "Mtoa huduma huyu wa kompyuta hapatikani kwa ukaguzi wa msimbo. Chagua chaguo-msingi la Kilo au ugawaji wa BYOC unaotumika.",
+        "disabled": "Uteuzi wa kompyuta haujawashwa kwa shirika hili.",
+        "notOffered": "Ugawaji huu wa kompyuta hautolewi tena."
+      }
     }
   },
   "securityAgent": {

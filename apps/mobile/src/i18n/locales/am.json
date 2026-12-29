@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
       "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
       "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
+    },
+    "compute": {
+      "description": "እያንዳንዱ የኮድ ግምገማ የሚሠራበትን ማሽን ይምረጡ። የKilo ነባሪ የተወሰነውን የግምገማ ኮምፒውት ይጠቀማል።",
+      "kiloDefaultDescription": "የተወሰነ የግምገማ ኮምፒውት",
+      "rowTitle": "ምደባ",
+      "rowLabel": "ኮምፒውት: {{value}}",
+      "emptyTitle": "ምንም የግምገማ ኮምፒውቲንግ አማራጮች የሉም",
+      "emptyDescription": "ይህ ድርጅት የኮድ ግምገማዎችን ማስኬድ የሚችል የኮምፒውቲንግ ምደባ የለውም።",
+      "savedUnavailable": "የተቀመጠው የኮምፒውቲንግ ምደባ አይገኝም። የKilo ነባሪን ወይም ሌላ አማራጭ ይምረጡ።",
+      "loadFailed": "የኮምፒውት አማራጮችን መጫን አልተቻለም።",
+      "reason": {
+        "kiloHosted": "በKilo የሚስተናገዱ የኮንቴነር መጠኖች ለኮድ ግምገማዎች አይገኙም። የKilo ነባሪን ወይም የBYOC ምድብ ይምረጡ።",
+        "unsupportedProvider": "ይህ የኮምፒውት አቅራቢ ለኮድ ግምገማዎች አይገኝም። የKilo ነባሪን ወይም የሚደገፍ የBYOC ምድብ ይምረጡ።",
+        "disabled": "ለዚህ ድርጅት የኮምፒውት ምርጫ አልነቃም።",
+        "notOffered": "ይህ የኮምፒውት ምድብ ከእንግዲህ አይቀርብም።"
+      }
     }
   },
   "securityAgent": {

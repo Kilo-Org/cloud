@@ -1687,6 +1687,22 @@
       "disconnectTitle": "A cire haɗin Bitbucket?",
       "disconnectMessage": "Kilo zai daina bitar PR na Bitbucket ga wannan ƙungiya. Kana iya sake haɗawa a kowane lokaci.",
       "disconnectFailed": "An kasa cire haɗin Bitbucket. Sake gwadawa."
+    },
+    "compute": {
+      "description": "Zaɓi na'urar da kowane bitar lambar shirin ke gudana a kanta. Tsohon Kilo yana amfani da keɓaɓɓen sarrafawar bita.",
+      "kiloDefaultDescription": "Keɓaɓɓen sarrafawar bita",
+      "rowTitle": "Rarraba",
+      "rowLabel": "Sarrafawa: {{value}}",
+      "emptyTitle": "Babu zaɓuɓɓukan lissafin bita",
+      "emptyDescription": "Wannan ƙungiyar ba ta da rabon lissafi da zai iya gudanar da bitar lambar shiri.",
+      "savedUnavailable": "Rabon lissafin da aka ajiye ba ya samuwa. Zaɓi tsoho na Kilo ko wani zaɓi.",
+      "loadFailed": "An kasa loda zaɓuɓɓukan sarrafawa.",
+      "reason": {
+        "kiloHosted": "Girman kwantena da Kilo ke ɗauka ba su samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC.",
+        "unsupportedProvider": "Wannan mai bayar da sarrafawa ba ya samuwa don bitar lambar shirin. Zaɓi tsohon Kilo ko rabon BYOC da ake tallafawa.",
+        "disabled": "Ba a kunna zaɓin sarrafawa ba don wannan ƙungiyar.",
+        "notOffered": "Ba a ƙara ba da wannan rabon sarrafawa ba."
+      }
     }
   },
   "securityAgent": {

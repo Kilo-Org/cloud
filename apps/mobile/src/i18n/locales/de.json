@@ -1125,6 +1125,22 @@
       "disconnectTitle": "Bitbucket trennen?",
       "disconnectMessage": "Kilo wird keine Bitbucket-Pull-Requests mehr für diese Organisation prüfen. Du kannst die Verbindung jederzeit erneut herstellen.",
       "disconnectFailed": "Bitbucket konnte nicht getrennt werden. Versuche es erneut."
+    },
+    "compute": {
+      "description": "Wähle den Computer aus, auf dem jedes Code-Review ausgeführt wird. Die Kilo-Standardoption nutzt die dedizierte Compute für Reviews.",
+      "kiloDefaultDescription": "Dedizierte Compute für Reviews",
+      "rowTitle": "Zuweisung",
+      "rowLabel": "Compute: {{value}}",
+      "emptyTitle": "Keine Compute-Optionen für Reviews",
+      "emptyDescription": "Für diese Organisation gibt es keine Compute-Zuweisung, die Code-Reviews ausführen kann.",
+      "savedUnavailable": "Die gespeicherte Compute-Zuweisung ist nicht verfügbar. Wähle den Kilo-Standard oder eine andere Option.",
+      "loadFailed": "Compute-Optionen konnten nicht geladen werden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehostete Containergrößen sind für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine BYOC-Zuweisung.",
+        "unsupportedProvider": "Dieser Compute-Anbieter ist für Code-Reviews nicht verfügbar. Wähle Kilo-Standard oder eine unterstützte BYOC-Zuweisung.",
+        "disabled": "Die Compute-Auswahl ist für diese Organisation nicht aktiviert.",
+        "notOffered": "Diese Compute-Zuweisung wird nicht mehr angeboten."
+      }
     }
   },
   "securityAgent": {

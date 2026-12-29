@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Kas katkestada Bitbucketi ühendus?",
       "disconnectMessage": "Kilo lõpetab selle organisatsiooni Bitbucketi tõmbetaotluste ülevaatamise. Saad igal ajal uuesti ühendada.",
       "disconnectFailed": "Bitbucketi ühendust ei õnnestunud katkestada. Proovi uuesti."
+    },
+    "compute": {
+      "description": "Vali masin, millel iga koodi ülevaatus töötab. Kilo vaikevalik kasutab ülevaatuste jaoks mõeldud arvutusressurssi.",
+      "kiloDefaultDescription": "Ülevaatuste jaoks mõeldud arvutusressurss",
+      "rowTitle": "Arvutuseraldus",
+      "rowLabel": "Arvutusressurss: {{value}}",
+      "emptyTitle": "Ülevaatuse arvutusvalikud puuduvad",
+      "emptyDescription": "Sellel organisatsioonil pole koodiülevaatuste käivitamiseks arvutuseraldust.",
+      "savedUnavailable": "Salvestatud arvutuseraldus pole saadaval. Vali Kilo vaikevalik või mõni muu valik.",
+      "loadFailed": "Arvutusressursside valikuid ei õnnestunud laadida.",
+      "reason": {
+        "kiloHosted": "Kilol majutatud konteineri suurused pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või BYOC-i arvutusressurss.",
+        "unsupportedProvider": "See arvutusressurssi pakkuja pole koodi ülevaatuste jaoks saadaval. Vali Kilo vaikevalik või toetatud BYOC-i arvutusressurss.",
+        "disabled": "Arvutusressursside valik pole selle organisatsiooni jaoks lubatud.",
+        "notOffered": "Seda arvutusressurssi enam ei pakuta."
+      }
     }
   },
   "securityAgent": {

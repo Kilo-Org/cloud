@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Bitbucket uzilsinmi?",
       "disconnectMessage": "Kilo ushbu tashkilot uchun Bitbucket pull so‘rovlarini ko‘rib chiqishni to‘xtatadi. Istalgan vaqtda qayta ulashingiz mumkin.",
       "disconnectFailed": "Bitbucketni uzib bo‘lmadi. Qayta urinib ko‘ring."
+    },
+    "compute": {
+      "description": "Har bir kod ko‘rib chiqish bajariladigan mashinani tanlang. Kilo standarti ko‘rib chiqish uchun maxsus hisoblash resursidan foydalanadi.",
+      "kiloDefaultDescription": "Ko‘rib chiqish uchun maxsus hisoblash resursi",
+      "rowTitle": "Ajratma",
+      "rowLabel": "Hisoblash: {{value}}",
+      "emptyTitle": "Ko'rib chiqish uchun hisoblash variantlari yo'q",
+      "emptyDescription": "Bu tashkilotda kodni ko'rib chiqishni ishga tushira oladigan hisoblash resurslari ajratmasi yo'q.",
+      "savedUnavailable": "Saqlangan hisoblash resurslari ajratmasi mavjud emas. Kilo standartini yoki boshqa variantni tanlang.",
+      "loadFailed": "Hisoblash variantlarini yuklab bo‘lmadi.",
+      "reason": {
+        "kiloHosted": "Kilo tomonidan joylashtirilgan konteyner o‘lchamlari kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki BYOC ajratmasini tanlang.",
+        "unsupportedProvider": "Bu hisoblash provayderi kod ko‘rib chiqish uchun mavjud emas. Kilo standarti yoki qo‘llab-quvvatlanadigan BYOC ajratmasini tanlang.",
+        "disabled": "Bu tashkilot uchun hisoblash tanlash yoqilmagan.",
+        "notOffered": "Bu hisoblash resursi ajratmasi endi taklif etilmaydi."
+      }
     }
   },
   "securityAgent": {

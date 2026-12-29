@@ -1780,6 +1780,22 @@
       "disconnectTitle": "Tiskonnettja Bitbucket?",
       "disconnectMessage": "Kilo se jieqaf jirrevedi pull requests ta' Bitbucket għal din l-organizzazzjoni. Tista' terġa' tqabbad f'kull ħin.",
       "disconnectFailed": "Ma setgħetx tiġi skonnettjata Bitbucket. Erġa' pprova."
+    },
+    "compute": {
+      "description": "Agħżel il-magna li fuqha taħdem kull reviżjoni tal-kodiċi. Id-default ta' Kilo juża l-compute dedikat għar-reviżjoni.",
+      "kiloDefaultDescription": "Compute dedikat għar-reviżjoni",
+      "rowTitle": "Allokazzjoni",
+      "rowLabel": "Compute: {{value}}",
+      "emptyTitle": "M'hemm l-ebda għażliet ta' komputazzjoni għar-reviżjoni",
+      "emptyDescription": "Din l-organizzazzjoni m'għandha l-ebda allokazzjoni ta' komputazzjoni li tista' tmexxi reviżjonijiet tal-kodiċi.",
+      "savedUnavailable": "L-allokazzjoni ta' komputazzjoni maħżuna mhijiex disponibbli. Agħżel il-default ta' Kilo jew għażla oħra.",
+      "loadFailed": "Ma setgħux jitgħabbu l-għażliet tal-compute.",
+      "reason": {
+        "kiloHosted": "Id-daqsijiet tal-kontainers ospitati minn Kilo mhumiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC.",
+        "unsupportedProvider": "Dan il-fornitur tal-compute mhuwiex disponibbli għar-reviżjonijiet tal-kodiċi. Agħżel id-default ta' Kilo jew allokazzjoni BYOC appoġġjata.",
+        "disabled": "L-għażla tal-compute mhijiex attivata għal din l-organizzazzjoni.",
+        "notOffered": "Din l-allokazzjoni tal-compute m'għadhiex offruta."
+      }
     }
   },
   "securityAgent": {

@@ -1096,6 +1096,22 @@
       "disconnectTitle": "Disconnettere Bitbucket?",
       "disconnectMessage": "Kilo smetterà di esaminare le pull request di Bitbucket per questa organizzazione. Puoi riconnettere in qualsiasi momento.",
       "disconnectFailed": "Impossibile disconnettere Bitbucket. Riprova."
+    },
+    "compute": {
+      "description": "Scegli la macchina su cui viene eseguita ogni revisione del codice. L'opzione predefinita di Kilo usa le risorse di calcolo dedicate alle revisioni.",
+      "kiloDefaultDescription": "Risorse di calcolo dedicate alle revisioni",
+      "rowTitle": "Allocazione",
+      "rowLabel": "Calcolo: {{value}}",
+      "emptyTitle": "Nessuna opzione di calcolo per le revisioni",
+      "emptyDescription": "Questa organizzazione non ha alcuna allocazione di calcolo in grado di eseguire revisioni del codice.",
+      "savedUnavailable": "L'allocazione di calcolo salvata non è disponibile. Scegli l'opzione predefinita di Kilo o un'altra opzione.",
+      "loadFailed": "Impossibile caricare le opzioni di calcolo.",
+      "reason": {
+        "kiloHosted": "Le dimensioni dei container ospitati da Kilo non sono disponibili per le revisioni del codice. Scegli l'opzione predefinita di Kilo o un'allocazione BYOC.",
+        "unsupportedProvider": "Questo provider di calcolo non è disponibile per le revisioni del codice. Scegli l'opzione predefinita di Kilo o un'allocazione BYOC supportata.",
+        "disabled": "La selezione del calcolo non è abilitata per questa organizzazione.",
+        "notOffered": "Questa allocazione di calcolo non è più disponibile."
+      }
     }
   },
   "securityAgent": {

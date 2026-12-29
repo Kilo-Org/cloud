@@ -1687,6 +1687,22 @@
       "disconnectTitle": "Vil du afbryde Bitbucket?",
       "disconnectMessage": "Kilo stopper med at gennemgå Bitbucket-pull requests for denne organisation. Du kan oprette forbindelse igen når som helst.",
       "disconnectFailed": "Kunne ikke afbryde Bitbucket. Prøv igen."
+    },
+    "compute": {
+      "description": "Vælg den maskine, hver kodegennemgang kører på. Kilos standard bruger den dedikerede gennemgangscompute.",
+      "kiloDefaultDescription": "Dedikeret gennemgangscompute",
+      "rowTitle": "Tildeling",
+      "rowLabel": "Compute: {{value}}",
+      "emptyTitle": "Ingen muligheder for beregningskraft til gennemgang",
+      "emptyDescription": "Denne organisation har ingen tildeling af beregningskraft, der kan køre kodegennemgange.",
+      "savedUnavailable": "Den gemte tildeling af beregningskraft er ikke tilgængelig. Vælg Kilo-standard eller en anden mulighed.",
+      "loadFailed": "Kunne ikke indlæse compute-muligheder.",
+      "reason": {
+        "kiloHosted": "Kilo-hostede containerstørrelser er ikke tilgængelige til kodegennemgange. Vælg Kilos standard eller en BYOC-tildeling.",
+        "unsupportedProvider": "Denne compute-udbyder er ikke tilgængelig til kodegennemgange. Vælg Kilos standard eller en understøttet BYOC-tildeling.",
+        "disabled": "Compute-valg er ikke aktiveret for denne organisation.",
+        "notOffered": "Denne compute-tildeling tilbydes ikke længere."
+      }
     }
   },
   "securityAgent": {

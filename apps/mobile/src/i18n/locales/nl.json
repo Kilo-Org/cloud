@@ -1125,6 +1125,22 @@
       "disconnectTitle": "Bitbucket ontkoppelen?",
       "disconnectMessage": "Kilo stopt met het beoordelen van Bitbucket-pull requests voor deze organisatie. Je kunt op elk moment opnieuw koppelen.",
       "disconnectFailed": "Bitbucket kon niet worden ontkoppeld. Probeer het opnieuw."
+    },
+    "compute": {
+      "description": "Kies de machine waarop elke code review wordt uitgevoerd. Kilo-standaard gebruikt de toegewijde compute voor reviews.",
+      "kiloDefaultDescription": "Toegewijde compute voor reviews",
+      "rowTitle": "Toewijzing",
+      "rowLabel": "Compute: {{value}}",
+      "emptyTitle": "Geen compute-opties voor reviews",
+      "emptyDescription": "Deze organisatie heeft geen compute-toewijzing waarmee code reviews kunnen worden uitgevoerd.",
+      "savedUnavailable": "De opgeslagen compute-toewijzing is niet beschikbaar. Kies Kilo-standaard of een andere optie.",
+      "loadFailed": "Kan de compute-opties niet laden.",
+      "reason": {
+        "kiloHosted": "Kilo-gehoste containergroottes zijn niet beschikbaar voor code reviews. Kies Kilo-standaard of een BYOC-toewijzing.",
+        "unsupportedProvider": "Deze compute-provider is niet beschikbaar voor code reviews. Kies Kilo-standaard of een ondersteunde BYOC-toewijzing.",
+        "disabled": "Het kiezen van compute is niet ingeschakeld voor deze organisatie.",
+        "notOffered": "Deze compute-toewijzing wordt niet meer aangeboden."
+      }
     }
   },
   "securityAgent": {

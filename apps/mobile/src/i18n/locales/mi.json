@@ -1647,6 +1647,16 @@
       "title": "Whakaotia ngā whenu arotake kua whakatikahia",
       "githubSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Kei roto i tēnei he arotake ā-ringa ka whakaputa ki te PR. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika.",
       "gitlabSubtitle": "Ina whakaū ana tētahi arotake o muri ake kua whakatikahia tētahi kitenga a Kilo o mua, whakaotia tērā whenu arotake. Mā ngā arotake aunoa anake ngā whenu e whakaoti; ka waiho e te arotake ā-ringa kia tuwhera. Ka noho tuwhera tonu ngā whenu whai whakautu, ngā whenu nā ētahi atu kaituhi, me ngā kitenga kāore he taunakitanga mārika."
+    },
+    "guidelineSources": {
+      "title": "Ngā pūranga pūtake mō ngā aratohu kua whakaaetia",
+      "placeholder": "acme/aratohu-arotake",
+      "help": "Tukua ngā kawemai REVIEW.md extends mai i ēnei pūranga GitHub. Whakauruhia tētahi owner/repo ki ia rārangi. Me rite te kaute GitHub o ia pūtake ki te kaute GitHub o te pūranga e arotakehia ana, ā me whai uru te tāutanga taupānga GitHub ki a ia. Ka ārai te rārangi kau i ngā kawemai katoa.",
+      "tooMany": "Kua whakauruhia e koe {{entered}} pūranga. Tangohia ngā whakaurunga kia {{max}} te maha o ngā pūranga, iti iho rānei.",
+      "invalid": "\"{{repository}}\" ehara i te pūranga whaimana. Whakamahia te owner/repo, hei tauira acme/aratohu-arotake.",
+      "repositoryCount": "{{displayCount}} ngā pūranga",
+      "repositoryCount_one": "{{displayCount}} pūranga",
+      "repositoryCount_other": "{{displayCount}} ngā pūranga"
     }
   },
   "securityAgent": {

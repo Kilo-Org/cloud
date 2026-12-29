@@ -1677,6 +1677,17 @@
       "title": "Resol els fils de revisió corregits",
       "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
       "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
+    },
+    "guidelineSources": {
+      "title": "Repositoris d'origen de pautes permesos",
+      "placeholder": "acme/pautes-de-revisio",
+      "help": "Permet les importacions extends de REVIEW.md des d'aquests repositoris de GitHub. Escriu un owner/repo per línia. Cada font ha de pertànyer al mateix compte de GitHub que el repositori revisat, i la instal·lació de l'aplicació de GitHub ha de tenir-hi accés. Una llista buida bloqueja totes les importacions.",
+      "tooMany": "Has introduït {{entered}} repositoris. Suprimeix entrades fins que en quedin {{max}} o menys.",
+      "invalid": "\"{{repository}}\" no és un repositori vàlid. Utilitza owner/repo, per exemple acme/pautes-de-revisio.",
+      "repositoryCount": "{{displayCount}} repositoris",
+      "repositoryCount_one": "{{displayCount}} repositori",
+      "repositoryCount_many": "{{displayCount}} repositoris",
+      "repositoryCount_other": "{{displayCount}} repositoris"
     }
   },
   "securityAgent": {

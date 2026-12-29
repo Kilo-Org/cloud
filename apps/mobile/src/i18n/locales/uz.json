@@ -1647,6 +1647,16 @@
       "title": "Tuzatilgan ko'rib chiqish mavzularini hal qilish",
       "githubSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Bunga PRga natija joylashtiradigan qo'lda ko'rib chiqish ham kiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi.",
       "gitlabSubtitle": "Keyingi ko'rib chiqish avvalgi Kilo topilmasi tuzatilganini tasdiqlasa, o'sha ko'rib chiqish mavzusini hal qiling. Faqat avtomatik ko'rib chiqishlar mavzularni hal qiladi; qo'lda ko'rib chiqish ularni ochiq qoldiradi. Javob yozilgan mavzular, boshqa mualliflarning mavzulari va aniq dalilsiz topilmalar ochiq qoladi."
+    },
+    "guidelineSources": {
+      "title": "Ruxsat etilgan yo‘riqnoma manba repozitoriyalari",
+      "placeholder": "misol/tekshiruv-qoidalari",
+      "help": "REVIEW.md faylidagi extends importlarga ushbu GitHub repozitoriyalaridan ruxsat bering. Har bir qatorga bitta owner/repo kiriting. Har bir manba ko‘rib chiqilayotgan repozitoriy bilan bir xil GitHub hisobiga tegishli bo‘lishi kerak va GitHub ilovasining o‘rnatilishi unga kirish huquqiga ega bo‘lishi kerak. Bo‘sh ro‘yxat barcha importlarni bloklaydi.",
+      "tooMany": "Siz {{entered}} ta repozitoriy kiritdingiz. {{max}} ta yoki undan kam qolguncha yozuvlarni olib tashlang.",
+      "invalid": "\"{{repository}}\" yaroqli repozitoriy emas. owner/repo shaklidan foydalaning, masalan, misol/tekshiruv-qoidalari.",
+      "repositoryCount": "{{displayCount}} ta repozitoriy",
+      "repositoryCount_one": "{{displayCount}} ta repozitoriy",
+      "repositoryCount_other": "{{displayCount}} ta repozitoriy"
     }
   },
   "securityAgent": {

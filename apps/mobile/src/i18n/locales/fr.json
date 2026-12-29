@@ -1055,6 +1055,17 @@
       "title": "Résoudre les fils de discussion de revue corrigés",
       "githubSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Cela inclut une revue manuelle qui publie sur la PR. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts.",
       "gitlabSubtitle": "Lorsqu'une revue ultérieure confirme qu'un signalement antérieur de Kilo est corrigé, résolvez ce fil de discussion de revue. Seules les revues automatiques résolvent les fils de discussion ; une revue manuelle les laisse ouverts. Les fils de discussion avec des réponses, ceux d'autres auteurs et les signalements sans preuve certaine restent ouverts."
+    },
+    "guidelineSources": {
+      "title": "Dépôts sources de directives autorisés",
+      "placeholder": "acme/directives-de-revue",
+      "help": "Autorisez les imports extends de REVIEW.md depuis ces dépôts GitHub. Saisissez un owner/repo par ligne. Chaque source doit appartenir au même compte GitHub que le dépôt examiné, et l'installation de l'application GitHub doit y avoir accès. Une liste vide bloque tous les imports.",
+      "tooMany": "Vous avez saisi {{entered}} dépôts. Supprimez des entrées jusqu'à ce qu'il y en ait {{max}} ou moins.",
+      "invalid": "\"{{repository}}\" n'est pas un dépôt valide. Utilisez owner/repo, par exemple acme/directives-de-revue.",
+      "repositoryCount": "{{displayCount}} dépôts",
+      "repositoryCount_one": "{{displayCount}} dépôt",
+      "repositoryCount_many": "{{displayCount}} dépôts",
+      "repositoryCount_other": "{{displayCount}} dépôts"
     }
   },
   "securityAgent": {

@@ -1647,6 +1647,16 @@
       "title": "Warware zaren bita da aka gyara",
       "githubSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Wannan ya haɗa da bita na hannu da ke bugawa zuwa buƙatar ja. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe.",
       "gitlabSubtitle": "Lokacin da wani bita na baya ya tabbatar da an gyara wani abu da Kilo ya gano a baya, warware wannan zaren bita. Bita ta atomatik ne kawai ke warware zaren; bita na hannu yana barin su a buɗe. Zaren da ke da amsoshi, zaren daga wasu marubuta, da abubuwan da aka gano ba tare da tabbataccen shaida ba suna kasancewa a buɗe."
+    },
+    "guidelineSources": {
+      "title": "Ma'ajiyoyin tushen ƙa'idodin da aka yarda da su",
+      "placeholder": "misali/kaidodin-bita",
+      "help": "Ba da damar shigo da extends na REVIEW.md daga waɗannan ma'ajiyoyin GitHub. Shigar da owner/repo ɗaya a kowace layi. Kowane tushe dole ne ya kasance na asusun GitHub guda ɗaya da na ma'ajiyar da ake yi wa bita, kuma dole ne shigarwar manhajar GitHub ta sami damar shiga cikinsa. Jerin da babu komai a ciki yana hana duk shigo da su.",
+      "tooMany": "Ka shigar da ma'ajiyoyi {{entered}}. Cire abubuwan da ka shigar har sai sun kai {{max}} ko kaɗan.",
+      "invalid": "\"{{repository}}\" ba ma'ajiya mai inganci ba ce. Yi amfani da owner/repo, kamar misali/kaidodin-bita.",
+      "repositoryCount": "{{displayCount}} ma'ajiyoyi",
+      "repositoryCount_one": "{{displayCount}} ma'ajiya",
+      "repositoryCount_other": "{{displayCount}} ma'ajiyoyi"
     }
   },
   "securityAgent": {

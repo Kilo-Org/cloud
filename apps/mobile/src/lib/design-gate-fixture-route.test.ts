@@ -30,6 +30,15 @@ describe('designGateFixtureRoute', () => {
     }
   );
 
+  it.each(['empty', 'populated', 'invalid-entry', 'too-many', 'loading', 'error'])(
+    'routes the guideline sources fixture state %s',
+    state => {
+      expect(designGateFixtureRoute(`/dev/guideline-sources-fixture/${state}`)).toBe(
+        `/(auth)/guideline-sources-fixture?state=${state}`
+      );
+    }
+  );
+
   it('keeps the existing usage scope and Auto routing fixture routes', () => {
     expect(designGateFixtureRoute('/dev/usage-scope-fixture/org-admin')).toBe(
       '/(auth)/usage-scope-fixture?state=org-admin'

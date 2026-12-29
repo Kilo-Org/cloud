@@ -3,6 +3,7 @@ import {
   FileSliders,
   FolderGit2,
   Gauge,
+  Link2,
   type LucideIcon,
   MessageSquareText,
   ScrollText,
@@ -13,7 +14,11 @@ import {
 import { i18n } from '@/i18n';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { formatList, formatNumber } from '@/lib/format';
-import { type PLATFORM_CAPABILITIES, type ReviewConfigData } from '@/lib/code-reviewer-config';
+import {
+  type PLATFORM_CAPABILITIES,
+  type ReviewConfigData,
+  type ReviewerPlatform,
+} from '@/lib/code-reviewer-config';
 import { focusAreaLabel, GATE_LABEL_KEYS, STYLE_LABEL_KEYS } from '@/lib/code-reviewer-labels';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
 
@@ -40,6 +45,7 @@ type OverviewRow = {
 export function buildOverviewRows({
   data,
   capabilities,
+  platform,
   models,
   modelsLoading,
   onOpenModelPicker,
@@ -48,6 +54,7 @@ export function buildOverviewRows({
 }: {
   data: ReviewConfigData;
   capabilities: (typeof PLATFORM_CAPABILITIES)[keyof typeof PLATFORM_CAPABILITIES];
+  platform?: ReviewerPlatform;
   models: ModelOption[];
   modelsLoading: boolean;
   onOpenModelPicker: () => void;
@@ -94,6 +101,28 @@ export function buildOverviewRows({
         ? i18n.t('codeReviewer.overview.set')
         : i18n.t('codeReviewer.overview.notSet'),
     },
+    // Guideline source repositories are GitHub-only: REVIEW.md extends imports
+    // from same-account GitHub repositories, and GitLab/Bitbucket have no
+    // equivalent.
+    ...(platform === 'github'
+      ? [
+          {
+            field: 'guideline-sources',
+            icon: Link2,
+            title: i18n.t('codeReviewer.guidelineSources.title'),
+            subtitle:
+              data.reviewGuidelineSourceRepositories.length > 0
+                ? i18n.t('codeReviewer.guidelineSources.repositoryCount', {
+                    count: data.reviewGuidelineSourceRepositories.length,
+                    displayCount: formatNumber(
+                      data.reviewGuidelineSourceRepositories.length,
+                      i18n.language
+                    ),
+                  })
+                : i18n.t('codeReviewer.overview.notSet'),
+          },
+        ]
+      : []),
     {
       field: 'model',
       icon: FileSliders,

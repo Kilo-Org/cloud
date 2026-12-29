@@ -1647,6 +1647,16 @@
       "title": "Markera åtgärdade granskningstrådar som lösta",
       "githubSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Detta gäller även en manuell granskning som publiceras till pull requesten. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna.",
       "gitlabSubtitle": "När en senare granskning bekräftar att ett tidigare fynd från Kilo har åtgärdats markerar du granskningstråden som löst. Endast automatiska granskningar markerar trådar som lösta; en manuell granskning lämnar dem öppna. Trådar med svar, trådar från andra författare och fynd utan säker bevisning förblir öppna."
+    },
+    "guidelineSources": {
+      "title": "Tillåtna kodarkiv för riktlinjekällor",
+      "placeholder": "acme/granskningsriktlinjer",
+      "help": "Tillåt REVIEW.md extends-importer från dessa GitHub-kodarkiv. Ange ett owner/repo per rad. Varje källa måste tillhöra samma GitHub-konto som det granskade kodarkivet, och installationen av GitHub-appen måste ha åtkomst till det. En tom lista blockerar alla importer.",
+      "tooMany": "Du angav {{entered}} kodarkiv. Ta bort poster tills det är {{max}} eller färre.",
+      "invalid": "\"{{repository}}\" är inte ett giltigt kodarkiv. Använd owner/repo, till exempel acme/granskningsriktlinjer.",
+      "repositoryCount": "{{displayCount}} kodarkiv",
+      "repositoryCount_one": "{{displayCount}} kodarkiv",
+      "repositoryCount_other": "{{displayCount}} kodarkiv"
     }
   },
   "securityAgent": {

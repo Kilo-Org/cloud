@@ -1707,6 +1707,18 @@
       "title": "Resolver threads de revisão corrigidas",
       "githubSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Isto inclui uma revisão manual que publica no pull request. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas.",
       "gitlabSubtitle": "Quando uma revisão posterior confirma que uma ocorrência anterior do Kilo foi corrigida, resolve essa thread de revisão. Apenas as revisões automáticas resolvem threads; uma revisão manual deixa-as abertas. Threads com respostas, threads de outros autores e ocorrências sem evidência certa permanecem abertas."
+    },
+    "guidelineSources": {
+      "title": "Repositórios de origem das orientações permitidos",
+      "placeholder": "acme/orientações-de-revisão",
+      "help": "Permitir importações extends do REVIEW.md a partir destes repositórios do GitHub. Introduz um owner/repo por linha. Cada origem tem de pertencer à mesma conta do GitHub que a do repositório revisto, e a instalação da aplicação do GitHub tem de ter acesso a essa origem. Uma lista vazia bloqueia todas as importações.",
+      "tooMany": "Introduziste {{entered}} repositórios. Remove entradas até restarem {{max}} ou menos.",
+      "invalid": "\"{{repository}}\" não é um repositório válido. Utiliza owner/repo, por exemplo acme/orientações-de-revisão.",
+      "repositoryCount": "{{displayCount}} repositórios",
+      "repositoryCount_one": "{{displayCount}} repositório",
+      "repositoryCount_many": "{{displayCount}} repositórios",
+      "repositoryCount_other": "{{displayCount}} repositórios",
+      "repositoryCount_zero": "{{displayCount}} repositórios"
     }
   },
   "securityAgent": {

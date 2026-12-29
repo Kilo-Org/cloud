@@ -1707,6 +1707,18 @@
       "title": "Razreši odpravljene niti pregleda",
       "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
       "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
+    },
+    "guidelineSources": {
+      "title": "Dovoljena skladišča z viri smernic",
+      "placeholder": "acme/smernice-za-pregled",
+      "help": "Dovoli uvoze razširitev datoteke REVIEW.md iz teh skladišč GitHub. Vnesi eno obliko lastnik/skladišče na vrstico. Vsak vir mora pripadati istemu računu GitHub kot pregledano skladišče, namestitev aplikacije GitHub pa mora imeti dostop do njega. Prazen seznam blokira vse uvoze.",
+      "tooMany": "Vnesel si {{entered}} skladišč. Odstrani vnose, dokler jih ne ostane največ {{max}}.",
+      "invalid": "\"{{repository}}\" ni veljavno skladišče. Uporabi lastnik/skladišče, npr. acme/smernice-za-pregled.",
+      "repositoryCount": "{{displayCount}} skladišč",
+      "repositoryCount_one": "{{displayCount}} skladišče",
+      "repositoryCount_two": "{{displayCount}} skladišči",
+      "repositoryCount_few": "{{displayCount}} skladišča",
+      "repositoryCount_other": "{{displayCount}} skladišč"
     }
   },
   "securityAgent": {

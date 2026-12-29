@@ -1647,6 +1647,16 @@
       "title": "Lutasin ang mga naayos na thread ng pagsusuri",
       "githubSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Kasama rito ang manu-manong pagsusuri na inilalathala sa pull request. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya.",
       "gitlabSubtitle": "Kapag kinumpirma ng susunod na pagsusuri na naayos na ang naunang natukoy na isyu ng Kilo, lutasin ang thread ng pagsusuring iyon. Tanging awtomatikong pagsusuri ang naglulutas ng mga thread; hinahayaan ng manu-manong pagsusuri na manatiling bukas ang mga ito. Mananatiling bukas ang mga thread na may mga tugon, mga thread mula sa iba pang may-akda, at mga natukoy na isyu na walang tiyak na ebidensya."
+    },
+    "guidelineSources": {
+      "title": "Mga pinahihintulutang repository na pinagmumulan ng mga gabay",
+      "placeholder": "acme/mga-gabay-sa-pagsusuri",
+      "help": "Payagan ang mga import gamit ang extends ng REVIEW.md mula sa mga GitHub repository na ito. Maglagay ng isang owner/repo sa bawat linya. Dapat kabilang ang bawat pinagmumulan sa parehong GitHub account tulad ng repository na sinusuri, at dapat may access dito ang pag-install ng GitHub App. Hinaharang ng walang laman na listahan ang lahat ng import.",
+      "tooMany": "Naglagay ka ng {{entered}} na mga repository. Alisin ang mga entry hanggang sa {{max}} na lang o mas kaunti ang matira.",
+      "invalid": "\"{{repository}}\" ay hindi isang wastong repository. Gamitin ang owner/repo, halimbawa acme/mga-gabay-sa-pagsusuri.",
+      "repositoryCount": "{{displayCount}} na mga repository",
+      "repositoryCount_one": "{{displayCount}} na repository",
+      "repositoryCount_other": "{{displayCount}} na mga repository"
     }
   },
   "securityAgent": {

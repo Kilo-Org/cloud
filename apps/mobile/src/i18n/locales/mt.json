@@ -1737,6 +1737,19 @@
       "title": "Issolvi t-threads tar-reviżjoni li ġew irranġati",
       "githubSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Dan jinkludi reviżjoni manwali li tippubblika fuq il-pull request. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa.",
       "gitlabSubtitle": "Meta reviżjoni aktar tard tikkonferma li sejba preċedenti ta' Kilo ġiet irranġata, issolvi dak it-thread tar-reviżjoni. Huma biss reviżjonijiet awtomatiċi li jsolvu t-threads; reviżjoni manwali tħallihom miftuħa. Threads b'replajs, threads minn awturi oħra, u sejbiet mingħajr evidenza ċerta jibqgħu miftuħa."
+    },
+    "guidelineSources": {
+      "title": "Repożitorji permessi tas-sorsi tal-linji gwida",
+      "placeholder": "acme/linji-gwida-revizjoni",
+      "help": "Ippermetti l-importazzjonijiet permezz tal-extends f'REVIEW.md minn dawn ir-repożitorji ta' GitHub. Daħħal sid/repożitorju wieħed f'kull linja. Kull sors irid ikun tal-istess kont ta' GitHub bħar-repożitorju rivedut, u l-installazzjoni tal-app ta' GitHub trid ikollha aċċess għalih. Lista vojta timblokka l-importazzjonijiet kollha.",
+      "tooMany": "Daħħalt {{entered}} repożitorji. Neħħi entrati sakemm ikun hemm {{max}} jew inqas.",
+      "invalid": "\"{{repository}}\" mhuwiex repożitorju validu. Uża sid/repożitorju, eż. acme/linji-gwida-revizjoni.",
+      "repositoryCount": "{{displayCount}} repożitorji",
+      "repositoryCount_one": "{{displayCount}} repożitorju",
+      "repositoryCount_two": "{{displayCount}} repożitorji",
+      "repositoryCount_few": "{{displayCount}} repożitorji",
+      "repositoryCount_many": "{{displayCount}} repożitorji",
+      "repositoryCount_other": "{{displayCount}} repożitorji"
     }
   },
   "securityAgent": {

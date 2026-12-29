@@ -418,6 +418,14 @@ export function redirectSystemPath({
     if (newSessionEligibilityFixture) {
       return `/(auth)/new-session-eligibility-fixture?state=${newSessionEligibilityFixture[1]}`;
     }
+    // Dev-only REVIEW.md guideline source repositories states
+    // (`kiloapp:///dev/guideline-sources-fixture/<state>`).
+    const guidelineSourcesFixture = /(?:^|\/)dev\/guideline-sources-fixture\/([^/?#]+)\/?$/.exec(
+      path
+    );
+    if (guidelineSourcesFixture) {
+      return `/(auth)/guideline-sources-fixture?state=${guidelineSourcesFixture[1]}`;
+    }
     // Dev-only design-gate fixture states (`dev/usage-scope-fixture/<state>`,
     // `dev/org-auto-routing-fixture/<state>`,
     // `dev/byok-kilo-credits-fallback-fixture/<state>` and

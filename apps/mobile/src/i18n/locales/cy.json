@@ -1767,6 +1767,20 @@
       "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
       "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
       "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
+    },
+    "guidelineSources": {
+      "title": "Ystorfeydd ffynhonnell canllawiau a ganiateir",
+      "placeholder": "acme/canllawiau-adolygu",
+      "help": "Caniatewch fewnforion estyn REVIEW.md o'r ystorfeydd GitHub hyn. Rhowch un perchennog/ystorfa fesul llinell. Rhaid i bob ffynhonnell fod yn eiddo i'r un cyfrif GitHub â'r ystorfa a adolygir, a rhaid i osodiad yr ap GitHub gael mynediad iddi. Mae rhestr wag yn rhwystro pob mewnforiad.",
+      "tooMany": "Mae {{entered}} ystorfeydd wedi'u nodi gennych. Tynnwch gofnodion nes bod {{max}} neu lai yn unig.",
+      "invalid": "\"{{repository}}\" nid yw'n ystorfa ddilys. Defnyddiwch berchennog/ystorfa, er enghraifft acme/canllawiau-adolygu.",
+      "repositoryCount": "{{displayCount}} ystorfeydd",
+      "repositoryCount_zero": "{{displayCount}} ystorfeydd",
+      "repositoryCount_one": "{{displayCount}} ystorfa",
+      "repositoryCount_two": "{{displayCount}} ystorfeydd",
+      "repositoryCount_few": "{{displayCount}} ystorfeydd",
+      "repositoryCount_many": "{{displayCount}} ystorfeydd",
+      "repositoryCount_other": "{{displayCount}} ystorfeydd"
     }
   },
   "securityAgent": {

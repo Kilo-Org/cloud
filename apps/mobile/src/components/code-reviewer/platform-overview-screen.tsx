@@ -208,6 +208,7 @@ export function PlatformOverviewScreen({
       : buildOverviewRows({
           data,
           capabilities,
+          platform,
           models,
           modelsLoading,
           onOpenModelPicker: openReviewerModelPicker,

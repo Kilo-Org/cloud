@@ -1647,6 +1647,16 @@
       "title": "Resolver os fíos de revisión corrixidos",
       "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
       "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "guidelineSources": {
+      "title": "Repositorios permitidos como fonte de pautas",
+      "placeholder": "acme/pautas-de-revision",
+      "help": "Permitir que REVIEW.md importe mediante extends a partir destes repositorios de GitHub. Introduce un propietario/repositorio por liña. Cada fonte debe pertencer á mesma conta de GitHub que o repositorio revisado, e a instalación da aplicación de GitHub debe ter acceso a ela. Unha lista baleira bloquea todas as importacións.",
+      "tooMany": "Introduciches {{entered}} repositorios. Elimina entradas ata que haxa {{max}} ou menos.",
+      "invalid": "\"{{repository}}\" non é un repositorio válido. Usa propietario/repositorio, por exemplo acme/pautas-de-revision.",
+      "repositoryCount": "{{displayCount}} repositorios",
+      "repositoryCount_one": "{{displayCount}} repositorio",
+      "repositoryCount_other": "{{displayCount}} repositorios"
     }
   },
   "securityAgent": {

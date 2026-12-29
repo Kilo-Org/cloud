@@ -196,6 +196,7 @@ vi.mock('@/components/ui/icons', () => ({
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
   GitBranch: 'GitBranch',
+  Link2: 'Link2',
   GitMerge: 'GitMerge',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
@@ -293,6 +294,7 @@ function makeConfig(over: Record<string, unknown> = {}) {
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
     repositoryModelOverrides: [],
+    reviewGuidelineSourceRepositories: [],
     disableReviewMd: false,
     skipBotPullRequests: false,
     autoResolveFixedThreads: false,
@@ -1241,6 +1243,47 @@ describe('PlatformOverviewScreen auto-resolve fixed review threads preference', 
     expect(collectText(renderer.toJSON())).not.toContain(
       i18n.t('codeReviewer.autoResolveFixedThreads.gitlabSubtitle')
     );
+    renderer.unmount();
+  });
+});
+
+describe('PlatformOverviewScreen guideline source repositories entry', () => {
+  function guidelineRow() {
+    return configureRows.find(row => row.title === i18n.t('codeReviewer.guidelineSources.title'));
+  }
+
+  it('opens the GitHub guideline sources editor from the row', async () => {
+    config.data = makeConfig({
+      reviewGuidelineSourceRepositories: ['acme/review-guidelines'],
+    });
+
+    const renderer = await render('personal', 'github');
+    const row = guidelineRow();
+
+    expect(row).toBeDefined();
+    expect(row?.subtitle).toBe(
+      i18n.t('codeReviewer.guidelineSources.repositoryCount', {
+        count: 1,
+        displayCount: '1',
+      })
+    );
+
+    act(() => {
+      row?.onPress?.();
+    });
+
+    expect(routerPush).toHaveBeenCalledWith(
+      '/(app)/code-reviewer/personal/github/guideline-sources'
+    );
+    renderer.unmount();
+  });
+
+  it('omits the row on GitLab', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'gitlab');
+
+    expect(guidelineRow()).toBeUndefined();
     renderer.unmount();
   });
 });

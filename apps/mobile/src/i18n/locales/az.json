@@ -1647,6 +1647,16 @@
       "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
       "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
       "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
+    },
+    "guidelineSources": {
+      "title": "İcazə verilən təlimat mənbə repozitoriyaları",
+      "placeholder": "acme/yoxlama-qaydaları",
+      "help": "REVIEW.md extends idxallarının bu GitHub repozitoriyalarından idxalına icazə ver. Hər sətirə bir owner/repo daxil et. Hər mənbə yoxlanılan repozitoriya ilə eyni GitHub hesabına aid olmalıdır və GitHub tətbiqi quraşdırmasının ona giriş icazəsi olmalıdır. Boş siyahı bütün idxalları bloklayır.",
+      "tooMany": "{{entered}} repozitoriya daxil etdin. {{max}} və ya daha az qalana qədər sətirləri sil.",
+      "invalid": "\"{{repository}}\" etibarlı repozitoriya deyil. owner/repo formatından istifadə et, məsələn, acme/yoxlama-qaydaları.",
+      "repositoryCount": "{{displayCount}} repozitoriya",
+      "repositoryCount_one": "{{displayCount}} repozitoriya",
+      "repositoryCount_other": "{{displayCount}} repozitoriya"
     }
   },
   "securityAgent": {

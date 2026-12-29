@@ -1647,6 +1647,16 @@
       "title": "Los hersieningsdrade vir reggestelde bevindings op",
       "githubSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Dit sluit 'n handmatige hersiening in wat na die PR publiseer. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop.",
       "gitlabSubtitle": "Wanneer 'n latere hersiening bevestig dat 'n vroeëre Kilo-bevinding reggestel is, los die hersieningsdraad op. Slegs outomatiese hersienings los drade op; 'n handmatige hersiening laat hulle oop. Drade met antwoorde, drade van ander outeurs en bevindings sonder sekere bewyse bly oop."
+    },
+    "guidelineSources": {
+      "title": "Toegestane riglynbronbewaarplekke",
+      "placeholder": "acme/hersieningsriglyne",
+      "help": "Laat REVIEW.md se extends-invoere uit hierdie GitHub-bewaarplekke toe. Voer een owner/repo per reël in. Elke bron moet aan dieselfde GitHub-rekening behoort as die bewaarplek wat hersien word, en die installasie van die GitHub-app moet toegang daartoe hê. 'n Leë lys blokkeer alle invoere.",
+      "tooMany": "Jy het {{entered}} bewaarplekke ingevoer. Verwyder inskrywings totdat daar {{max}} of minder is.",
+      "invalid": "\"{{repository}}\" is nie 'n geldige bewaarplek nie. Gebruik owner/repo, byvoorbeeld acme/hersieningsriglyne.",
+      "repositoryCount": "{{displayCount}} bewaarplekke",
+      "repositoryCount_one": "{{displayCount}} bewaarplek",
+      "repositoryCount_other": "{{displayCount}} bewaarplekke"
     }
   },
   "securityAgent": {

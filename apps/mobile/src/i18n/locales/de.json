@@ -1085,6 +1085,16 @@
       "title": "Behobene Review-Threads auflösen",
       "githubSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Dies gilt auch für ein manuelles Review, das im Pull Request veröffentlicht wird. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen.",
       "gitlabSubtitle": "Wenn ein späteres Review bestätigt, dass ein früherer Kilo-Befund behoben wurde, wird dieser Review-Thread aufgelöst. Nur automatische Reviews lösen Threads auf; ein manuelles Review lässt sie offen. Threads mit Antworten, Threads von anderen Autoren und Befunde ohne eindeutige Belege bleiben offen."
+    },
+    "guidelineSources": {
+      "title": "Zulässige Repositories für Richtlinienquellen",
+      "placeholder": "acme/review-richtlinien",
+      "help": "Erlaube REVIEW.md extends-Importe aus diesen GitHub-Repositories. Gib ein owner/repo pro Zeile ein. Jede Quelle muss zum selben GitHub-Konto gehören wie das geprüfte Repository, und die Installation der GitHub-App muss Zugriff darauf haben. Eine leere Liste blockiert alle Importe.",
+      "tooMany": "Du hast {{entered}} Repositories eingegeben. Entferne Einträge, bis {{max}} oder weniger übrig sind.",
+      "invalid": "\"{{repository}}\" ist kein gültiges Repository. Verwende owner/repo, zum Beispiel acme/review-richtlinien.",
+      "repositoryCount": "{{displayCount}} Repositories",
+      "repositoryCount_one": "{{displayCount}} Repository",
+      "repositoryCount_other": "{{displayCount}} Repositories"
     }
   },
   "securityAgent": {

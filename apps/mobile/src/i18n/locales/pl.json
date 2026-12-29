@@ -1093,6 +1093,18 @@
       "title": "Rozwiązuj wątki recenzji dotyczące naprawionych problemów",
       "githubSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Obejmuje to ręczną recenzję publikowaną w żądaniu ściągnięcia. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte.",
       "gitlabSubtitle": "Gdy późniejsza recenzja potwierdzi, że wcześniejsze ustalenie Kilo zostało naprawione, rozwiąż ten wątek recenzji. Tylko automatyczne recenzje rozwiązują wątki; ręczna recenzja pozostawia je otwarte. Wątki z odpowiedziami, wątki innych autorów oraz ustalenia bez pewnych dowodów pozostają otwarte."
+    },
+    "guidelineSources": {
+      "title": "Dozwolone repozytoria źródłowe wytycznych",
+      "placeholder": "firma/wytyczne-przegladu",
+      "help": "Zezwalaj na importy extends z pliku REVIEW.md z tych repozytoriów GitHub. Wpisz jedno repozytorium na wiersz w formacie właściciel/repozytorium. Każde źródło musi należeć do tego samego konta GitHub co repozytorium poddawane przeglądowi, a instalacja aplikacji GitHub musi mieć do niego dostęp. Pusta lista blokuje wszystkie importy.",
+      "tooMany": "Liczba wprowadzonych repozytoriów wynosi {{entered}}. Usuń wpisy, aż pozostanie ich {{max}} lub mniej.",
+      "invalid": "\"{{repository}}\" nie jest prawidłowym repozytorium. Użyj formatu właściciel/repozytorium, na przykład firma/wytyczne-przegladu.",
+      "repositoryCount": "{{displayCount}} repozytorium",
+      "repositoryCount_one": "{{displayCount}} repozytorium",
+      "repositoryCount_few": "{{displayCount}} repozytoria",
+      "repositoryCount_many": "{{displayCount}} repozytoriów",
+      "repositoryCount_other": "{{displayCount}} repozytorium"
     }
   },
   "securityAgent": {

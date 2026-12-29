@@ -1081,6 +1081,15 @@
       "title": "수정된 리뷰 스레드 해결",
       "githubSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 여기에는 PR에 게시되는 수동 리뷰도 포함됩니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다.",
       "gitlabSubtitle": "이후 리뷰에서 이전 Kilo 발견 사항이 수정되었음이 확인되면 해당 리뷰 스레드를 해결합니다. 자동 리뷰만 스레드를 해결하며, 수동 리뷰는 스레드를 열린 상태로 둡니다. 답글이 있는 스레드, 다른 작성자의 스레드, 확실한 증거가 없는 발견 사항은 열린 상태로 유지됩니다."
+    },
+    "guidelineSources": {
+      "title": "허용된 지침 소스 저장소",
+      "placeholder": "예: acme/review-guidelines",
+      "help": "이 GitHub 저장소들에서 REVIEW.md extends 가져오기를 허용합니다. 한 줄에 하나씩 owner/repo 형식으로 입력하세요. 각 소스는 리뷰 대상 저장소와 같은 GitHub 계정에 속해야 하며, GitHub App 설치에 해당 소스에 대한 접근 권한이 있어야 합니다. 목록이 비어 있으면 모든 가져오기가 차단됩니다.",
+      "tooMany": "{{entered}}개의 저장소를 입력했습니다. {{max}}개 이하가 될 때까지 항목을 제거하세요.",
+      "invalid": "\"{{repository}}\"는 유효한 저장소가 아닙니다. 예를 들어 acme/review-guidelines와 같이 owner/repo 형식을 사용하세요.",
+      "repositoryCount": "{{displayCount}}개의 저장소",
+      "repositoryCount_other": "{{displayCount}}개의 저장소"
     }
   },
   "securityAgent": {

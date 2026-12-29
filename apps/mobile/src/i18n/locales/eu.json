@@ -1647,6 +1647,16 @@
       "title": "Ebatzi konpondutako berrikuspen-hariak",
       "githubSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Honek PRan argitaratzen duen eskuzko berrikuspena ere barne hartzen du. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute.",
       "gitlabSubtitle": "Beranduagoko berrikuspen batek Kilo-ren aurreko aurkikuntza bat konponduta dagoela baieztatzen duenean, ebatzi berrikuspen-hari hori. Berrikuspen automatikoek soilik ebazten dituzte hariak; eskuzko berrikuspen batek irekita uzten ditu. Erantzunak dituzten hariak, beste egile batzuen hariak eta ebidentzia ziurrik gabeko aurkikuntzak irekita jarraitzen dute."
+    },
+    "guidelineSources": {
+      "title": "Baimendutako jarraibide-iturri biltegiak",
+      "placeholder": "acme/berrikuspen-jarraibideak",
+      "help": "Baimendu REVIEW.md fitxategiaren hedapen-inportazioak GitHub biltegi hauetatik. Sartu owner/repo bat lerro bakoitzean. Iturri bakoitza berrikusitako biltegiaren GitHub kontu berekoa izan behar da, eta GitHub aplikazioaren instalazioak hari sarbidea izan behar du. Zerrenda hutsak inportazio guztiak blokeatzen ditu.",
+      "tooMany": "{{entered}} biltegi sartu dituzu. Kendu sarrerak {{max}} edo gutxiago izan arte.",
+      "invalid": "\"{{repository}}\" ez da biltegi baliozko bat. Erabili owner/repo, adibidez acme/berrikuspen-jarraibideak.",
+      "repositoryCount": "{{displayCount}} biltegi",
+      "repositoryCount_one": "{{displayCount}} biltegi",
+      "repositoryCount_other": "{{displayCount}} biltegi"
     }
   },
   "securityAgent": {

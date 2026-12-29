@@ -1707,6 +1707,18 @@
       "title": "Išspręsti ištaisytas peržiūros gijas",
       "githubSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Tai apima ir rankinę peržiūrą, kuri paskelbiama PR. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros.",
       "gitlabSubtitle": "Kai vėlesnė peržiūra patvirtina, kad ankstesnis Kilo radinys ištaisytas, išspręsk tą peržiūros giją. Gijas išsprendžia tik automatinės peržiūros; rankinė peržiūra jas palieka atviras. Gijos su atsakymais, kitų autorių gijos ir radiniai be patikimų įrodymų lieka atviros."
+    },
+    "guidelineSources": {
+      "title": "Leidžiamos gairių šaltinių saugyklos",
+      "placeholder": "acme/peržiūros-gairės",
+      "help": "Leisti REVIEW.md extends importus iš šių GitHub saugyklų. Įvesk po vieną savininkas/saugykla kiekvienoje eilutėje. Kiekvienas šaltinis turi priklausyti tai pačiai GitHub paskyrai kaip ir peržiūrima saugykla, o GitHub programėlės įdiegimas turi turėti prieigą prie jo. Tuščias sąrašas blokuoja visus importus.",
+      "tooMany": "Įvedei {{entered}} saugyklų. Pašalink įrašus, kol liks {{max}} ar mažiau.",
+      "invalid": "„{{repository}}“ nėra galiojanti saugykla. Naudok formatą savininkas/saugykla, pavyzdžiui, acme/peržiūros-gairės.",
+      "repositoryCount": "{{displayCount}} saugyklų",
+      "repositoryCount_one": "{{displayCount}} saugykla",
+      "repositoryCount_few": "{{displayCount}} saugyklos",
+      "repositoryCount_many": "{{displayCount}} saugyklos",
+      "repositoryCount_other": "{{displayCount}} saugyklų"
     }
   },
   "securityAgent": {

@@ -19,6 +19,7 @@ vi.mock('@/components/ui/icons', () => ({
   FileSliders: 'FileSliders',
   FolderGit2: 'FolderGit2',
   Gauge: 'Gauge',
+  Link2: 'Link2',
   MessageSquareText: 'MessageSquareText',
   ScrollText: 'ScrollText',
   ShieldCheck: 'ShieldCheck',
@@ -37,6 +38,7 @@ function makeConfig(over: Partial<ReviewConfigData> = {}): ReviewConfigData {
     gateThreshold: 'off',
     repositorySelectionMode: 'all',
     selectedRepositoryIds: [],
+    reviewGuidelineSourceRepositories: [],
     ...over,
   } satisfies Partial<ReviewConfigData>;
   return base as ReviewConfigData;
@@ -95,6 +97,50 @@ describe('buildOverviewRows model label', () => {
     expect(modelSubtitle(makeConfig({ modelSlug: 'deepseek/deepseek-v4.1-flash-1017' }), [])).toBe(
       'deepseek v4.1 flash 1017'
     );
+  });
+});
+
+describe('buildOverviewRows guideline source repositories row', () => {
+  function guidelineRow(config: ReviewConfigData, platform: 'github' | 'gitlab' | 'bitbucket') {
+    return buildOverviewRows({
+      data: config,
+      capabilities: PLATFORM_CAPABILITIES[platform],
+      platform,
+      models: [],
+      modelsLoading: false,
+      onOpenModelPicker: () => undefined,
+    }).find(candidate => candidate.field === 'guideline-sources');
+  }
+
+  it('offers the GitHub editor with a not-set subtitle when no repositories are stored', () => {
+    const row = guidelineRow(makeConfig(), 'github');
+
+    expect(row?.title).toBe('Allowed guideline source repositories');
+    expect(row?.subtitle).toBe('Not set');
+  });
+
+  it('shows the stored repository count for GitHub', () => {
+    const row = guidelineRow(
+      makeConfig({
+        reviewGuidelineSourceRepositories: ['acme/review-guidelines', 'acme/engineering'],
+      }),
+      'github'
+    );
+
+    expect(row?.subtitle).toBe('2 repositories');
+  });
+
+  it('uses the singular copy for one stored repository', () => {
+    const row = guidelineRow(
+      makeConfig({ reviewGuidelineSourceRepositories: ['acme/review-guidelines'] }),
+      'github'
+    );
+
+    expect(row?.subtitle).toBe('1 repository');
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)('omits the row for %s', platform => {
+    expect(guidelineRow(makeConfig(), platform)).toBeUndefined();
   });
 });
 

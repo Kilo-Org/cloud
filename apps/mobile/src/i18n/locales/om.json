@@ -1647,6 +1647,16 @@
       "title": "Firiwwan sakatta'aa sirreeffaman fuuruu",
       "githubSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Kunis sakatta'a harkaa kan PR irratti maxxanfamu dabalata. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu.",
       "gitlabSubtitle": "Yeroo sakatta'aan booda jiru argamni Kilo duraa sirreeffameera jedhee mirkaneessu, firiin sakatta'aa sanaa fuurama. Sakatta'awwan ofumaan raawwatan qofatu firiwwan fuuru; sakatta'aan harkaa isaan banaa dhiisa. Firiwwan deebii qaban, firiwwan barreessitoota biroo irraa dhufan, fi argamoota ragaa mirkaneeffame hin qabne banaa ta'anii hafu."
+    },
+    "guidelineSources": {
+      "title": "Kuusaawwan koodii madda qajeelfamootaa hayyamama",
+      "placeholder": "fkn. acme/qajeelfamoota-sakatta'aa",
+      "help": "Kuusaawwan koodii GitHub kanneen irraa REVIEW.md extend galchuu hayyami. Sarara tokko irratti owner/repo tokko galchi. Maddi hundinuu akkaawuntii GitHub kuusaa koodii sakatta'amaa jiru wajjin tokko irraa ta'uu qaba, fe'insi Aplikeeshinii GitHub immoo isaaf hayyama qabaachuu qaba. Tarree duwwaan galchuu hunda ni danqa.",
+      "tooMany": "Kuusaawwan koodii {{entered}} galchite. Hanga {{max}} ykn isa gadi ta'anitti galmeewwan baasi.",
+      "invalid": "\"{{repository}}\" kuusaa koodii sirrii miti. owner/repo fayyadami, fkn. acme/qajeelfamoota-sakatta'aa.",
+      "repositoryCount": "{{displayCount}} kuusaawwan koodii",
+      "repositoryCount_one": "{{displayCount}} kuusaa koodii",
+      "repositoryCount_other": "{{displayCount}} kuusaawwan koodii"
     }
   },
   "securityAgent": {

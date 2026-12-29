@@ -1089,6 +1089,17 @@
       "title": "Resolver hilos de revisión corregidos",
       "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
       "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
+    },
+    "guidelineSources": {
+      "title": "Repositorios permitidos como origen de directrices",
+      "placeholder": "acme/guias-de-revision",
+      "help": "Permite las importaciones «extends» de REVIEW.md desde estos repositorios de GitHub. Introduce un propietario/repositorio por línea. Cada origen debe pertenecer a la misma cuenta de GitHub que el repositorio revisado, y la instalación de la aplicación de GitHub debe tener acceso a él. Una lista vacía bloquea todas las importaciones.",
+      "tooMany": "Has introducido {{entered}} repositorios. Elimina entradas hasta que haya {{max}} o menos.",
+      "invalid": "\"{{repository}}\" no es un repositorio válido. Utiliza propietario/repositorio, por ejemplo acme/guias-de-revision.",
+      "repositoryCount": "{{displayCount}} repositorios",
+      "repositoryCount_one": "{{displayCount}} repositorio",
+      "repositoryCount_many": "{{displayCount}} repositorios",
+      "repositoryCount_other": "{{displayCount}} repositorios"
     }
   },
   "securityAgent": {

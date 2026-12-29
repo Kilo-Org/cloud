@@ -1737,6 +1737,19 @@
       "title": "Réitigh snáithí athbhreithnithe deisithe",
       "githubSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Cuimsíonn sé seo athbhreithniú láimhe a fhoilsítear chuig an PR. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte.",
       "gitlabSubtitle": "Nuair a dhearbhaíonn athbhreithniú níos déanaí go bhfuil toradh Kilo níos luaithe deisithe, réitigh an snáithe athbhreithnithe sin. Ní réitíonn ach athbhreithnithe uathoibríocha snáithí; fágann athbhreithniú láimhe oscailte iad. Fanann snáithí a bhfuil freagraí orthu, snáithí ó údair eile, agus torthaí gan fianaise chinnte oscailte."
+    },
+    "guidelineSources": {
+      "title": "Stórtha foinse treoirlínte ceadaithe",
+      "placeholder": "acme/treoirlínte-athbhreithnithe",
+      "help": "Ceadaigh iompórtáil extends REVIEW.md ó na stórtha GitHub seo. Iontráil úinéir/stór amháin in aghaidh na líne. Caithfidh gach foinse a bheith san áireamh sa chuntas GitHub céanna leis an stór atá á athbhreithniú, agus caithfidh rochtain a bheith ag suiteáil aip GitHub air. Blocálann liosta folamh gach iompórtáil.",
+      "tooMany": "Chuir tú {{entered}} stórtha isteach. Bain iontrálacha go dtí go mbeidh {{max}} nó níos lú ann.",
+      "invalid": "Ní stór bailí é \"{{repository}}\". Bain úsáid as úinéir/stór, m.sh. acme/treoirlínte-athbhreithnithe.",
+      "repositoryCount": "{{displayCount}} stórtha",
+      "repositoryCount_one": "{{displayCount}} stór",
+      "repositoryCount_two": "{{displayCount}} stórtha",
+      "repositoryCount_few": "{{displayCount}} stórtha",
+      "repositoryCount_many": "{{displayCount}} stórtha",
+      "repositoryCount_other": "{{displayCount}} stórtha"
     }
   },
   "securityAgent": {

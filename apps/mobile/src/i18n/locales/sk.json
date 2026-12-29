@@ -1707,6 +1707,18 @@
       "title": "Vyriešiť opravené vlákna kontroly",
       "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
       "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
+    },
+    "guidelineSources": {
+      "title": "Povolené zdrojové repozitáre pokynov",
+      "placeholder": "acme/pokyny-na-kontrolu",
+      "help": "Povoľte importy pomocou extends zo súboru REVIEW.md z týchto repozitárov na GitHub. Zadajte jeden vlastník/repozitár na riadok. Každý zdroj musí patriť do rovnakého účtu GitHubu ako kontrolovaný repozitár a inštalácia aplikácie GitHub musí mať k nemu prístup. Prázdny zoznam blokuje všetky importy.",
+      "tooMany": "Zadali ste {{entered}} repozitárov. Odstráňte položky, kým ich nebude {{max}} alebo menej.",
+      "invalid": "\"{{repository}}\" nie je platný repozitár. Použite formát vlastník/repozitár, napr. acme/pokyny-na-kontrolu.",
+      "repositoryCount": "{{displayCount}} repozitárov",
+      "repositoryCount_one": "{{displayCount}} repozitár",
+      "repositoryCount_few": "{{displayCount}} repozitáre",
+      "repositoryCount_many": "{{displayCount}} repozitárov",
+      "repositoryCount_other": "{{displayCount}} repozitárov"
     }
   },
   "securityAgent": {

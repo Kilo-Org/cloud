@@ -1647,6 +1647,16 @@
       "title": "Løs rettede gennemgangstråde",
       "githubSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Dette omfatter en manuel gennemgang, der offentliggøres på pull requesten. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne.",
       "gitlabSubtitle": "Når en senere gennemgang bekræfter, at et tidligere fund fra Kilo er rettet, løses den pågældende gennemgangstråd. Kun automatiske gennemgange løser tråde; en manuel gennemgang lader dem stå åbne. Tråde med svar, tråde fra andre forfattere og fund uden sikkert bevis forbliver åbne."
+    },
+    "guidelineSources": {
+      "title": "Tilladte kodelagre som kilder til retningslinjer",
+      "placeholder": "acme/gennemgangsretningslinjer",
+      "help": "Tillad REVIEW.md extends-imports fra disse GitHub-kodelagre. Indtast én owner/repo pr. linje. Hver kilde skal tilhøre den samme GitHub-konto som det gennemgåede kodelager, og installationen af GitHub-appen skal have adgang til den. En tom liste blokerer alle importer.",
+      "tooMany": "Du indtastede {{entered}} kodelagre. Fjern poster, indtil der er {{max}} eller færre.",
+      "invalid": "\"{{repository}}\" er ikke et gyldigt kodelager. Brug owner/repo, f.eks. acme/gennemgangsretningslinjer.",
+      "repositoryCount": "{{displayCount}} kodelagre",
+      "repositoryCount_one": "{{displayCount}} kodelager",
+      "repositoryCount_other": "{{displayCount}} kodelagre"
     }
   },
   "securityAgent": {

@@ -1623,6 +1623,15 @@
       "title": "Yí àwọn ẹ̀ka àtúnyẹ̀wò tí a ti ṣàtúnṣe yanjú",
       "githubSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Èyí ní àtúnyẹ̀wò afọwọ́ṣe tí ń gbé jáde sí PR. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí.",
       "gitlabSubtitle": "Nígbà tí àtúnyẹ̀wò tó tẹ̀lé bá jẹ́rìí pé a ti ṣàtúnṣe àbùkù Kilo kan tẹ́lẹ̀, yí ẹ̀ka àtúnyẹ̀wò yẹn yanjú. Àwọn àtúnyẹ̀wò aládàáṣiṣẹ́ nìkan ló máa ń yí àwọn ẹ̀ka yanjú; àtúnyẹ̀wò afọwọ́ṣe ń fi wọ́n sílẹ̀ ní ṣíṣí. Àwọn ẹ̀ka tí ó ní àwọn ìdáhùn, àwọn ẹ̀ka láti ọ̀dọ̀ àwọn olùkọ̀wé mìíràn, àti àwọn àbùkù láìsí ẹ̀rí tó dánilójú wà ní ṣíṣí."
+    },
+    "guidelineSources": {
+      "title": "Àwọn ibi ìpamọ́ tí a gbà láàyè fún orísun ìlànà",
+      "placeholder": "acme/awon-ilana-atunse",
+      "help": "Gba láàyè kí àwọn ìgbéwọlé extends ti REVIEW.md wá láti àwọn ibi ìpamọ́ GitHub wọ̀nyí. Fi olúwa/ibi-ìpamọ́ kan sínú ní ìlà kọ̀ọ̀kan. Orísun kọ̀ọ̀kan gbọ́dọ̀ jẹ́ ti àkọọlẹ̀ GitHub kan náà bí ti ibi ìpamọ́ tí a ṣàtúnyẹ̀wò, tí ohun èlò GitHub tí a fi sórí náà sì gbọ́dọ̀ ní àṣẹ ìwọlé sí i. Àkójọ tí ó ṣòfó dènà gbogbo àwọn ìgbéwọlé.",
+      "tooMany": "O ti fi àwọn ibi ìpamọ́ {{entered}} sínú. Yọ àwọn ibi ìpamọ́ kúrò títí yóò fi dín sí {{max}} tàbí díẹ̀ sí i nìkan.",
+      "invalid": "\"{{repository}}\" kì í ṣe ibi ìpamọ́ tí ó tọ́. Lo olúwa/ibi-ìpamọ́, gẹ́gẹ́ bí àpẹẹrẹ acme/awon-ilana-atunse.",
+      "repositoryCount": "Àwọn ibi ìpamọ́ {{displayCount}}",
+      "repositoryCount_other": "Àwọn ibi ìpamọ́ {{displayCount}}"
     }
   },
   "securityAgent": {

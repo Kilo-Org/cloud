@@ -1647,6 +1647,16 @@
       "title": "Leysa yfirferðarþræði vegna lagfærðra frávika",
       "githubSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Þetta á einnig við um handvirka yfirferð sem birtist í pull requestinu. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir.",
       "gitlabSubtitle": "Þegar síðari yfirferð staðfestir að fyrra frávik frá Kilo sé lagað er sá yfirferðarþráður leystur. Aðeins sjálfvirkar yfirferðir leysa þræði; handvirk yfirferð lætur þá vera opna. Þræðir með svörum, þræðir frá öðrum höfundum og frávik án vissra sönnunargagna haldast opnir."
+    },
+    "guidelineSources": {
+      "title": "Leyfðar geymslur fyrir leiðbeiningauppsprettur",
+      "placeholder": "fyrirtæki/rýni-leiðbeiningar",
+      "help": "Leyfðu innflutning með extends úr REVIEW.md frá þessum GitHub-geymslum. Sláðu inn einn eiganda/geymslu í hverja línu. Hver uppspretta verður að tilheyra sama GitHub-reikningi og geymslan sem er yfirfarin, og uppsetning GitHub-forritsins verður að hafa aðgang að henni. Tómur listi kemur í veg fyrir allan innflutning.",
+      "tooMany": "Þú slóst inn {{entered}} geymslur. Fjarlægðu færslur þar til {{max}} eða færri eru eftir.",
+      "invalid": "\"{{repository}}\" er ekki gild geymsla. Notaðu eiganda/geymslu, til dæmis fyrirtæki/rýni-leiðbeiningar.",
+      "repositoryCount": "{{displayCount}} geymslur",
+      "repositoryCount_one": "{{displayCount}} geymsla",
+      "repositoryCount_other": "{{displayCount}} geymslur"
     }
   },
   "securityAgent": {

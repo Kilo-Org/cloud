@@ -1621,6 +1621,15 @@
       "title": "Selesaikan thread semakan yang telah dibaiki",
       "githubSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Ini termasuk semakan manual yang diterbitkan ke PR. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka.",
       "gitlabSubtitle": "Apabila semakan kemudian mengesahkan penemuan Kilo terdahulu telah dibaiki, selesaikan thread semakan itu. Hanya semakan automatik yang menyelesaikan thread; semakan manual membiarkannya terbuka. Thread yang mempunyai balasan, thread daripada pengarang lain, dan penemuan tanpa bukti yang pasti akan kekal terbuka."
+    },
+    "guidelineSources": {
+      "title": "Repositori sumber garis panduan yang dibenarkan",
+      "placeholder": "acme/garis-panduan-semakan",
+      "help": "Benarkan import extends REVIEW.md daripada repositori GitHub ini. Masukkan satu owner/repo untuk setiap baris. Setiap sumber mesti berada dalam akaun GitHub yang sama seperti repositori yang disemak, dan pemasangan apl GitHub mesti mempunyai akses kepadanya. Senarai kosong akan menyekat semua import.",
+      "tooMany": "Anda memasukkan {{entered}} repositori. Alih keluar entri sehingga terdapat {{max}} atau kurang.",
+      "invalid": "\"{{repository}}\" bukan repositori yang sah. Gunakan owner/repo, contohnya acme/garis-panduan-semakan.",
+      "repositoryCount": "{{displayCount}} repositori",
+      "repositoryCount_other": "{{displayCount}} repositori"
     }
   },
   "securityAgent": {

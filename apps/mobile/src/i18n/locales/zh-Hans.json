@@ -1081,6 +1081,15 @@
       "title": "解决已修复的审查线程",
       "githubSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。这也包括发布到 PR 的手动审查。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。",
       "gitlabSubtitle": "当后续审查确认 Kilo 早先发现的问题已修复时，解决该审查线程。只有自动审查会解决线程；手动审查会让线程保持未解决。带有回复的线程、其他作者发起的线程以及缺乏确切证据的问题将保持未解决。"
+    },
+    "guidelineSources": {
+      "title": "允许的准则来源仓库",
+      "placeholder": "示例组织/审查准则",
+      "help": "允许从这些 GitHub 仓库中导入 REVIEW.md 的 extends 内容。每行输入一个所有者/仓库。每个来源必须与待审查仓库属于同一 GitHub 账户，并且该 GitHub 应用安装必须有权访问该来源。列表为空时将阻止所有导入。",
+      "tooMany": "你输入了 {{entered}} 个仓库。请删除条目，直至剩余 {{max}} 个或更少。",
+      "invalid": "\"{{repository}}\" 不是有效的仓库。请使用所有者/仓库格式，例如示例组织/审查准则。",
+      "repositoryCount": "{{displayCount}} 个仓库",
+      "repositoryCount_other": "{{displayCount}} 个仓库"
     }
   },
   "securityAgent": {

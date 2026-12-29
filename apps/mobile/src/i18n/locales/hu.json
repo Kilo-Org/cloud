@@ -1647,6 +1647,16 @@
       "title": "Javított ellenőrzési szálak feloldása",
       "githubSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Ez magában foglalja azt a manuális ellenőrzést is, amely közzétesz a pull requesten. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak.",
       "gitlabSubtitle": "Ha egy későbbi ellenőrzés megerősíti, hogy egy korábbi Kilo-találat javítva lett, oldd fel az adott ellenőrzési szálat. Csak az automatikus ellenőrzések oldanak fel szálakat; a manuális ellenőrzés nyitva hagyja őket. A válaszokat tartalmazó szálak, a más szerzőktől származó szálak és a biztos bizonyíték nélküli találatok nyitva maradnak."
+    },
+    "guidelineSources": {
+      "title": "Engedélyezett irányelvforrás-kódtárak",
+      "placeholder": "acme/ellenorzesi-iranyelvek",
+      "help": "Engedélyezd a REVIEW.md extends importjait ezekből a GitHub-kódtárakból. Adj meg soronként egy tulajdonos/kódtár értéket. Minden forrásnak ugyanahhoz a GitHub-fiókhoz kell tartoznia, mint az ellenőrzött kódtárnak, és a GitHub-alkalmazás telepítésének hozzáférnie kell hozzá. Az üres lista minden importálást letilt.",
+      "tooMany": "{{entered}} kódtárat adtál meg. Távolíts el bejegyzéseket, amíg {{max}} vagy kevesebb bejegyzés nem marad.",
+      "invalid": "\"{{repository}}\" nem érvényes kódtár. Használj tulajdonos/kódtár formátumot, például acme/ellenorzesi-iranyelvek.",
+      "repositoryCount": "{{displayCount}} kódtár",
+      "repositoryCount_one": "{{displayCount}} kódtár",
+      "repositoryCount_other": "{{displayCount}} kódtár"
     }
   },
   "securityAgent": {

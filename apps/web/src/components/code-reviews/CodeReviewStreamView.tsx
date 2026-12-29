@@ -28,6 +28,7 @@ import {
   isInFlightReviewStatus,
   isTerminalReviewStatus,
 } from '@kilocode/app-shared/code-review';
+import { resolveDefaultAttemptId } from '@/lib/code-reviews/review-stream-info';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
   createCodeReviewEventBuffer,
@@ -187,13 +188,7 @@ export function CodeReviewStreamView({
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
   const latestAttempt = orderedAttempts.at(-1);
-  const latestCompletedAttempt = [...orderedAttempts]
-    .reverse()
-    .find(attempt => attempt.status === 'completed');
-  const defaultAttemptId =
-    latestAttempt && isInFlightReviewStatus(latestAttempt.status)
-      ? latestAttempt.id
-      : (latestCompletedAttempt?.id ?? latestAttempt?.id);
+  const defaultAttemptId = resolveDefaultAttemptId(orderedAttempts);
   const queryAttemptId = searchParams.get('attemptId');
   const queryAttemptExists = orderedAttempts.some(attempt => attempt.id === queryAttemptId);
   const effectiveAttemptId = queryAttemptExists ? (queryAttemptId ?? undefined) : defaultAttemptId;

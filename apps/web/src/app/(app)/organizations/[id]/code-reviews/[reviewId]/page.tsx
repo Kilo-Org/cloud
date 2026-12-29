@@ -1,11 +1,15 @@
 import { dehydrate, HydrationBoundary } from '@tanstack/react-query';
 import { OrganizationByPageLayout } from '@/components/organizations/OrganizationByPageLayout';
+import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { createReviewDetailQueryClient } from '@/lib/code-reviews/prefetch-review-detail';
 import { CodeReviewDetailClient } from '@/app/(app)/code-reviews/[reviewId]/CodeReviewDetailClient';
 
 async function OrgCodeReviewDetailContent({ reviewId }: { reviewId: string }) {
   // Only prefetch after OrganizationByPageLayout authorizes the organization.
-  const queryClient = await createReviewDetailQueryClient(reviewId);
+  // getServerComponentAuth is request-cached, so this reuses the identity the
+  // layout already resolved instead of authenticating again.
+  const auth = await getServerComponentAuth();
+  const queryClient = await createReviewDetailQueryClient(reviewId, auth);
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
       <CodeReviewDetailClient reviewId={reviewId} />

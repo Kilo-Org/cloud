@@ -64,7 +64,7 @@ import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 import { codeReviewWorkerClient } from '@/lib/code-reviews/client/code-review-worker-client';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
-import type { CloudAgentCodeReview, CloudAgentCodeReviewAttempt } from '@kilocode/db/schema';
+import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
@@ -94,6 +94,11 @@ import {
   type CodeReviewRetryRefusalReason,
 } from '@/lib/code-reviews/retry-review';
 import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
+import {
+  buildReviewStreamInfo,
+  resolveDefaultAttemptId,
+  type ReviewStreamInfoPayload,
+} from '@/lib/code-reviews/review-stream-info';
 
 /**
  * Retryable copy for a code review list that did not settle inside the mobile
@@ -121,25 +126,6 @@ function sessionMessagesResult(
     nextCursor: page.nextCursor,
     ...(cursor === undefined ? {} : { incremental: page.incremental, fromIndex: page.fromIndex }),
   });
-}
-
-type ReviewStreamInfoPayload = {
-  cloudAgentSessionId: string | null;
-  organizationId: string | undefined;
-  status: string;
-  agentVersion: string;
-};
-
-function buildReviewStreamInfo(
-  review: CloudAgentCodeReview,
-  attempt: CloudAgentCodeReviewAttempt | null
-): ReviewStreamInfoPayload {
-  return {
-    cloudAgentSessionId: attempt ? (attempt.session_id ?? null) : review.session_id,
-    organizationId: review.owned_by_organization_id ?? undefined,
-    status: attempt?.status ?? review.status,
-    agentVersion: review.agent_version ?? 'v1',
-  };
 }
 
 function invalidateCodeReviewTranscriptCache(review: CloudAgentCodeReview): void {
@@ -554,6 +540,12 @@ export const codeReviewRouter = createTRPCRouter({
               cli_session_id: null,
               execution_id: null,
             }));
+        // Stream metadata is built from the unredacted rows so members without
+        // raw-id access still get a usable session id, while the visible review
+        // and attempt objects above stay redacted.
+        const defaultAttemptId = resolveDefaultAttemptId(attempts);
+        const defaultAttempt = attempts.find(attempt => attempt.id === defaultAttemptId) ?? null;
+        const streamInfo = buildReviewStreamInfo(review, defaultAttempt);
 
         return successResult({
           review: {
@@ -563,6 +555,7 @@ export const codeReviewRouter = createTRPCRouter({
             model: selectedModel ?? review.model,
           },
           attempts: visibleAttempts,
+          streamInfo,
           tokenUsage,
           sessionCostMusd: billingUsage?.totalCostMusd ?? null,
           containerCostMusd,

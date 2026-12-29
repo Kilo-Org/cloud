@@ -7,6 +7,12 @@ const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const REVIEW_ID = '00000000-0000-4000-8000-000000000002';
 const DETAIL_QUERY_KEY = ['codeReviews', 'get', { reviewId: REVIEW_ID }];
 const STREAM_QUERY_KEY = ['codeReviews', 'getReviewStreamInfo', { reviewId: REVIEW_ID }];
+const STREAM_INFO_PAYLOAD = {
+  cloudAgentSessionId: 'cloud-session',
+  organizationId: ORG_ID,
+  status: 'running',
+  agentVersion: 'v2',
+};
 const REVIEW_DETAIL_DATA = {
   success: true,
   review: {
@@ -16,20 +22,25 @@ const REVIEW_DETAIL_DATA = {
     rawIdsRedacted: true,
   },
   attempts: [],
+  streamInfo: STREAM_INFO_PAYLOAD,
   tokenUsage: { input: 0, output: 0, cached: 0 },
 };
 const STREAM_INFO_DATA = {
   success: true,
-  cloudAgentSessionId: 'cloud-session',
-  organizationId: ORG_ID,
-  status: 'running',
-  agentVersion: 'v2',
+  ...STREAM_INFO_PAYLOAD,
+};
+const RESOLVED_AUTH = {
+  user: { id: 'user-1' },
+  authFailedResponse: null,
 };
 
-const mockCreateTRPCContext = jest.fn<() => Promise<Record<string, unknown>>>();
+const mockCreateTRPCContext =
+  jest.fn<(opts?: { resolvedAuth?: typeof RESOLVED_AUTH }) => Promise<Record<string, unknown>>>();
+const mockGetServerComponentAuth = jest.fn<() => Promise<typeof RESOLVED_AUTH>>();
 const mockCaptureException = jest.fn();
 const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockCodeReviewDetailClient = jest.fn((_props: { reviewId: string }) => null);
+const mockStreamInfoQueryFn = jest.fn<() => Promise<unknown>>();
 type MockQueryOptions = {
   queryKey: readonly unknown[];
   queryFn: (context: { signal: AbortSignal }) => Promise<unknown>;
@@ -41,7 +52,7 @@ const mockGetQueryOptions = jest.fn((_input: { reviewId: string }): MockQueryOpt
 const mockGetStreamInfoQueryOptions = jest.fn(
   (_input: { reviewId: string; attemptId?: string }): MockQueryOptions => ({
     queryKey: STREAM_QUERY_KEY,
-    queryFn: () => Promise.resolve(STREAM_INFO_DATA),
+    queryFn: () => mockStreamInfoQueryFn(),
   })
 );
 const mockCreateTRPCOptionsProxy = jest.fn((_args: unknown) => ({
@@ -78,6 +89,9 @@ jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
 }));
 jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
   OrganizationByPageLayout: mockOrganizationByPageLayout,
+}));
+jest.mock('@/lib/auth/server-component-auth', () => ({
+  getServerComponentAuth: mockGetServerComponentAuth,
 }));
 jest.mock('@/app/(app)/code-reviews/[reviewId]/CodeReviewDetailClient', () => ({
   CodeReviewDetailClient: mockCodeReviewDetailClient,
@@ -119,7 +133,9 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
     jest.clearAllMocks();
     mockAuthorized = true;
     mockHeaders.mockResolvedValue(new Headers());
+    mockGetServerComponentAuth.mockResolvedValue(RESOLVED_AUTH);
     mockCreateTRPCContext.mockResolvedValue({ user: { id: 'user-1' } });
+    mockStreamInfoQueryFn.mockResolvedValue(STREAM_INFO_DATA);
   });
 
   it('prefetches review detail and stream metadata after organization authorization', async () => {
@@ -127,8 +143,10 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
 
     expect(mockOrganizationByPageLayout).toHaveBeenCalledTimes(1);
     expect(mockCreateTRPCContext).toHaveBeenCalledTimes(1);
+    expect(mockCreateTRPCContext).toHaveBeenCalledWith({ resolvedAuth: RESOLVED_AUTH });
     expect(mockGetQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(mockStreamInfoQueryFn).not.toHaveBeenCalled();
     expect(hydratedQueryData(content, DETAIL_QUERY_KEY)).toEqual(REVIEW_DETAIL_DATA);
     expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
     expect(
@@ -149,6 +167,7 @@ describe('OrgCodeReviewDetailPage prefetch', () => {
     const { content } = await renderPage();
 
     expect(mockGetStreamInfoQueryOptions).toHaveBeenCalledWith({ reviewId: REVIEW_ID });
+    expect(mockStreamInfoQueryFn).not.toHaveBeenCalled();
     expect(hydratedQueryData(content, STREAM_QUERY_KEY)).toEqual(STREAM_INFO_DATA);
     expect(hydratedQueryData(content, DETAIL_QUERY_KEY)).toMatchObject({
       review: { rawIdsRedacted: true, session_id: null },

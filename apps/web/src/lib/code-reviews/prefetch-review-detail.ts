@@ -3,9 +3,11 @@ import { headers } from 'next/headers';
 import { isCancelledError, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import { TRPCError } from '@trpc/server';
-import { isInFlightReviewStatus } from '@kilocode/app-shared/code-review';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { rootRouter } from '@/routers/root-router';
+import { resolveDefaultAttemptId } from './review-stream-info';
 
 /** A slow backend must not hold the page; the client loads what the server did not. */
 export const REVIEW_DETAIL_PREFETCH_TIMEOUT_MS = 1500;
@@ -20,22 +22,10 @@ function reportPrefetchError(error: unknown) {
   Sentry.captureException(error);
 }
 
-type PrefetchableAttempt = {
-  id: string;
-  status: string;
-};
-
-function resolveDefaultAttemptId(attempts: readonly PrefetchableAttempt[]): string | undefined {
-  const latestAttempt = attempts.at(-1);
-  if (!latestAttempt) return undefined;
-  if (isInFlightReviewStatus(latestAttempt.status)) return latestAttempt.id;
-  const latestCompletedAttempt = [...attempts]
-    .reverse()
-    .find(attempt => attempt.status === 'completed');
-  return latestCompletedAttempt?.id ?? latestAttempt.id;
-}
-
-export async function createReviewDetailQueryClient(reviewId: string): Promise<QueryClient> {
+export async function createReviewDetailQueryClient(
+  reviewId: string,
+  resolvedAuth: GetAuthResponse
+): Promise<QueryClient> {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // Client-side navigations (such as CodeReviewStreamView syncing `attemptId`)
   // trigger RSC requests that re-render the page. The mounted client already
@@ -47,7 +37,8 @@ export async function createReviewDetailQueryClient(reviewId: string): Promise<Q
   let timedOut = false;
   try {
     const prefetch = (async () => {
-      const ctx = await createTRPCContext();
+      // Reuse the auth already resolved for this request by the server layout.
+      const ctx = await createTRPCContext({ resolvedAuth });
       if (timedOut) return;
       const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const detailOptions = trpc.codeReviews.get.queryOptions({ reviewId });
@@ -60,17 +51,16 @@ export async function createReviewDetailQueryClient(reviewId: string): Promise<Q
       }
       if (timedOut) return;
 
-      const attemptId = resolveDefaultAttemptId(detail.attempts);
-      const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
-        reviewId,
-        ...(attemptId ? { attemptId } : {}),
-      });
-      const streamInfo = await queryClient.query(streamInfoOptions);
-      if (!streamInfo.success) {
-        // Non-admin organization members receive redacted detail rows, so the
-        // stream metadata must come from getReviewStreamInfo rather than the
-        // detail response. Evict a transient failure and let the client retry.
-        queryClient.removeQueries({ queryKey: streamInfoOptions.queryKey, exact: true });
+      if (detail.streamInfo) {
+        // The detail response already carries stream metadata for the default
+        // attempt, built from the unredacted rows on the server. Seed the
+        // stream query cache without issuing a second review lookup.
+        const attemptId = resolveDefaultAttemptId(detail.attempts);
+        const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
+          reviewId,
+          ...(attemptId ? { attemptId } : {}),
+        });
+        queryClient.setQueryData(streamInfoOptions.queryKey, successResult(detail.streamInfo));
       }
     })();
     // Once the race settles on timeout, a late rejection from this promise must

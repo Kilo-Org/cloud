@@ -10,7 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as schema from './schema';
 
-const MIGRATION_TAG = '0637_org_mcp_connect_events_user_aggregate_index';
+const MIGRATION_TAG = '0638_org_mcp_connect_events_user_aggregate_index';
 const INDEX_NAME = 'IDX_org_mcp_connect_events_org_identity_dec_client_user_created';
 const TABLE_NAME = 'organization_mcp_connect_events';
 
@@ -53,16 +53,16 @@ it('adds the covering connection-user index with a retry-safe concurrent migrati
   const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
   expect(entry).toBeDefined();
   if (!entry) throw new Error('missing journal entry');
-  expect(entry.idx).toBe(637);
+  expect(entry.idx).toBe(638);
   for (const earlier of journal.entries.slice(0, journal.entries.indexOf(entry))) {
     expect(entry.when).toBeGreaterThan(earlier.when);
   }
 
   const previousSnapshot = JSON.parse(
-    fs.readFileSync(path.join(migrationsDir, 'meta', '0636_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(migrationsDir, 'meta', '0637_snapshot.json'), 'utf8')
   ) as { id: string };
   const currentSnapshot = JSON.parse(
-    fs.readFileSync(path.join(migrationsDir, 'meta', '0637_snapshot.json'), 'utf8')
+    fs.readFileSync(path.join(migrationsDir, 'meta', '0638_snapshot.json'), 'utf8')
   ) as {
     id: string;
     prevId: string;

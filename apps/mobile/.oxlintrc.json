@@ -98,6 +98,11 @@
   },
   "ignorePatterns": ["dist/*", "node_modules/**"],
   "rules": {
+    "eslint/no-div-regex": "off",
+    "typescript/no-unsafe-enum-assignment": "off",
+    "unicorn/prefer-string-raw": "off",
+    "unicorn/prefer-string-replace-all": "off",
+    "unicorn/prefer-type-error": "off",
     "new-cap": [
       "error",
       {

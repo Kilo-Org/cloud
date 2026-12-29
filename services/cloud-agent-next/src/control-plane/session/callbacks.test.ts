@@ -8,6 +8,13 @@ import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { AssistantAnswer, TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import type { SessionMessage } from './messages.js';
 import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-payload.js';
+import { CALLBACK_PROVENANCE_QUEUE, type CallbackQueueMessage } from '../../callbacks/types.js';
+import {
+  signQueueMessage,
+  verifyQueueMessage,
+  type WorkerCapabilityEnv,
+} from '../../do-capability.js';
+import { storeMessageCallbackTrace } from './message-callback-trace.js';
 import {
   CALLBACK_ENQUEUE_RETRY_MS,
   CALLBACK_OUTBOX_CACHE_MAX_ENTRIES,
@@ -153,6 +160,69 @@ describe('control-plane callback recent activity', () => {
       expect(stored.size).toBe(0);
     }
   );
+
+  it('attaches the message trace carrier before signing the callback queue job', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = 'kilo=test';
+    const stored = new Map<string, unknown>();
+    const sent: CallbackQueueMessage[] = [];
+    const env = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as WorkerCapabilityEnv;
+    const storage = {
+      kv: {
+        get: <T>(key: string) => stored.get(key) as T | undefined,
+        put: (key: string, value: unknown) => stored.set(key, value),
+        delete: (key: string) => stored.delete(key),
+        list: () => stored,
+      } as DurableObjectStorage['kv'],
+    };
+    const callbacks = createMessageCallbacks({
+      storage,
+      getMetadata: () => metadata,
+      getCallbackQueue: () => ({
+        send: async message => {
+          sent.push(structuredClone(message));
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      signJob: job => signQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, job),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    const message = {
+      messageId: 'trace_user',
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+    storeMessageCallbackTrace(storage, message.messageId, {
+      traceparent,
+      tracestate,
+    });
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    await callbacks.repair();
+
+    expect(sent).toHaveLength(1);
+    const delivered = sent[0]!;
+    expect(delivered.trace_context).toEqual({ traceparent, tracestate });
+    const { provenance, ...signed } = delivered;
+    expect(verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance)).toBe('verified');
+    expect(
+      verifyQueueMessage(
+        env,
+        CALLBACK_PROVENANCE_QUEUE,
+        { ...signed, trace_context: { traceparent: `00-${'5'.repeat(32)}-${'5'.repeat(16)}-01` } },
+        provenance
+      )
+    ).toBe('refused');
+    const traceKey = `callback_message_trace:${message.messageId}`;
+    expect(stored.has(traceKey)).toBe(false);
+    expect(stored.size).toBe(0);
+  });
+
   it.each([
     { state: 'completed', finalText: '' },
     { state: 'completed', finalText: 'Complete answer' },

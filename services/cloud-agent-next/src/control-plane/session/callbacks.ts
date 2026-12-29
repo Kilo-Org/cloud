@@ -11,8 +11,18 @@ import {
   type CallbackJob,
   type CallbackQueueJob,
   type CallbackQueueMessage,
+  type CallbackQueueTraceContext,
   type CallbackTarget,
 } from '../../callbacks/types.js';
+import {
+  parseQueueTraceContext,
+  toQueueTraceCarrier,
+} from '../../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import {
+  clearMessageCallbackTrace,
+  parseCallbackTraceContext,
+  takeMessageCallbackTrace,
+} from './message-callback-trace.js';
 import { ChildQuestionSchema } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { renderRecentActivity } from '../../callbacks/recent-activity.js';
 import { logger } from '../../logger.js';
@@ -79,6 +89,8 @@ export type PendingCallbackJob = {
   job: CallbackQueueJob;
   attempts: number;
   dueAt: number;
+  /** Validated W3C trace carrier from the message that produced this job, when traced. */
+  traceContext?: CallbackQueueTraceContext;
 };
 
 /**
@@ -90,7 +102,7 @@ export type MessageCallbacksDependencies = {
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
   /** The provenance the queue consumer verifies; undefined while no key is deployed. */
-  signJob?: (job: CallbackQueueJob) => string | undefined;
+  signJob?: (job: CallbackQueueMessage) => string | undefined;
   getWebhookCallbackSenderAuth?: () => string | undefined;
   computeAccountLimitCodeEnabled?: () => boolean;
   getTurnAssistantAnswersForUserMessage: (
@@ -136,10 +148,12 @@ function parsePendingCallbackJob(value: unknown): PendingCallbackJob | undefined
   ) {
     return undefined;
   }
+  const traceContext = parseCallbackTraceContext(value.traceContext);
   return {
     job,
     attempts,
     dueAt,
+    ...(traceContext === undefined ? {} : { traceContext }),
   };
 }
 
@@ -421,7 +435,8 @@ export function createMessageCallbacks(
   function persistTerminalCallback(
     message: SessionMessage,
     metadata = getMetadata(),
-    facts?: ControlPlaneReportFacts
+    facts?: ControlPlaneReportFacts,
+    traceContext?: CallbackQueueTraceContext
   ): boolean {
     const target = metadata?.callback?.target;
     if (!target || callbackStatus(message) === undefined) return false;
@@ -461,6 +476,7 @@ export function createMessageCallbacks(
       job: structuredClone(fittedJob.job),
       attempts: 0,
       dueAt: Date.now(),
+      ...(traceContext === undefined ? {} : { traceContext }),
     };
     storage.kv.put<PendingCallbackJob>(key, pending);
     cachePut(key, pending);
@@ -488,7 +504,13 @@ export function createMessageCallbacks(
       facts !== undefined && newlyTerminalMessageIds.has(representative.messageId)
         ? facts
         : undefined;
-    return persistTerminalCallback(representative, metadata, representativeFacts);
+    const traceContext = takeMessageCallbackTrace(storage, representative.messageId);
+    for (const message of messages) {
+      if (message.messageId !== representative.messageId) {
+        clearMessageCallbackTrace(storage, message.messageId);
+      }
+    }
+    return persistTerminalCallback(representative, metadata, representativeFacts, traceContext);
   }
 
   function pendingEntries(): OutboxEntry[] {
@@ -571,8 +593,14 @@ export function createMessageCallbacks(
       }
 
       try {
-        const provenance = dependencies.signJob?.(parsed.job);
-        await queue.send(provenance === undefined ? parsed.job : { ...parsed.job, provenance });
+        const trace = parseQueueTraceContext(parsed.traceContext);
+        const carrier = toQueueTraceCarrier(trace);
+        const job: CallbackQueueMessage =
+          carrier.trace_context === undefined
+            ? parsed.job
+            : { ...parsed.job, trace_context: carrier.trace_context };
+        const provenance = dependencies.signJob?.(job);
+        await queue.send(provenance === undefined ? job : { ...job, provenance });
         storage.kv.delete(key);
         cacheDelete(key, generation);
       } catch {

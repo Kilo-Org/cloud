@@ -3,6 +3,7 @@ import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-age
 import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
+import { runWithTraceContext } from '../trace.js';
 import { sendSessionDO, type SessionSendEnv } from './session-send-rpc.js';
 
 const { logFields, info, warn } = vi.hoisted(() => ({
@@ -89,6 +90,19 @@ describe('scoped session send', () => {
       expect(info).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('forwards the ambient request trace context beside the intent', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const { send, stubs } = setup(async () => ({ type: 'ok' }));
+    await runWithTraceContext(
+      { traceparent, tracestate: 'kilo=test', traceId: '4'.repeat(32) },
+      () => send()
+    );
+    expect(stubs[0]?.send).toHaveBeenCalledWith(intent, {
+      traceparent,
+      tracestate: 'kilo=test',
+    });
+  });
 
   it.each([
     new Error('application failure'),

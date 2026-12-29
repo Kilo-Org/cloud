@@ -1,6 +1,7 @@
 import { cli_sessions_v2, organization_memberships } from '@kilocode/db/schema';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { logger } from '../logger.js';
+import { parseTraceContext, runWithTraceContext } from '../trace.js';
 import {
   cloudAgentWorktreeIdSchema,
   MAX_KILO_SDK_MESSAGE_HISTORY_PAGE_SIZE,
@@ -1854,17 +1855,19 @@ export class UserKiloFacade extends DurableObject<Env> implements KiloFacadeGlob
     const authToken = request.headers.get(KILO_FACADE_AUTH_TOKEN_HEADER) ?? undefined;
     const tenant = request.headers.get(KILO_FACADE_TENANT_HEADER);
 
-    return handleKiloFacadeRequest({
-      request,
-      env: this.env,
-      ctx: this.ctx,
-      userId,
-      ...(tenant === null
-        ? {}
-        : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
-      authToken,
-      deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
-    });
+    return runWithTraceContext(parseTraceContext(request.headers), () =>
+      handleKiloFacadeRequest({
+        request,
+        env: this.env,
+        ctx: this.ctx,
+        userId,
+        ...(tenant === null
+          ? {}
+          : { tenant: { organizationId: tenant === 'personal' ? null : tenant } }),
+        authToken,
+        deps: { globalEvents: this, reserveEventStream: () => this.reserveEventStream() },
+      })
+    );
   }
 
   /** Counts a stream that is not a subscriber against the same per-user limit. */

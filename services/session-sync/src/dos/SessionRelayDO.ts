@@ -36,6 +36,7 @@ import {
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
+import { tracedRpc, type RpcTraceMetadata } from '../trace';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -284,7 +285,14 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
   }
 
-  async command(input: { ticket: string; command: unknown }): Promise<Response> {
+  async command(
+    input: { ticket: string; command: unknown },
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Response> {
+    return tracedRpc('command', rpcMetadata, () => this.commandImpl(input));
+  }
+
+  private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
     const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
@@ -297,7 +305,14 @@ export class SessionRelayDO extends DurableObject<Env> {
     return Response.json(outcome.body);
   }
 
-  async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
+  async commandStatus(
+    input: { ticket: string; commandID: string },
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Response> {
+    return tracedRpc('commandStatus', rpcMetadata, () => this.commandStatusImpl(input));
+  }
+
+  private async commandStatusImpl(input: { ticket: string; commandID: string }): Promise<Response> {
     const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');

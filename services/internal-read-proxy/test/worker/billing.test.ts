@@ -32,10 +32,23 @@ import {
 } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import type { RouteExecutionOutput } from '../../src/routes';
+import type * as UpstreamModule from '../../src/upstream';
 import { fakeAuthDeps } from './fake-auth';
 import wrangler from '../../wrangler.jsonc?raw';
 
 const mockContractState = vi.hoisted(() => ({ maxBillingRows: 7 }));
+const redactionSpyState = vi.hoisted(() => ({ active: false, calls: 0 }));
+
+vi.mock('../../src/upstream', async () => {
+  const actual = await vi.importActual<typeof UpstreamModule>('../../src/upstream');
+  return {
+    ...actual,
+    redactSensitive(text: string) {
+      if (redactionSpyState.active) redactionSpyState.calls += 1;
+      return actual.redactSensitive(text);
+    },
+  };
+});
 
 vi.mock('@kilocode/sts-contracts', async () => {
   const actual = await vi.importActual<typeof StsContractsModule>('@kilocode/sts-contracts');
@@ -146,6 +159,17 @@ function makeEnv(secrets: Record<string, string>): Env {
       async mintTokens() {
         throw new Error('unexpected STS mint');
       },
+    },
+  };
+}
+
+function trackRedactionCalls(): { count: () => number; stop: () => void } {
+  redactionSpyState.calls = 0;
+  redactionSpyState.active = true;
+  return {
+    count: () => redactionSpyState.calls,
+    stop: () => {
+      redactionSpyState.active = false;
     },
   };
 }
@@ -615,6 +639,236 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
         usageQuantity: 720,
       },
     ]);
+  });
+
+  it('redacts AWS Cost Explorer fields once per unique value across repeated rows', async () => {
+    const groups = Array.from({ length: 12 }, (_, index) => ({
+      Keys: [index % 2 === 0 ? 'team-a@example.com' : '10.0.0.4', 'BoxUsage:c7g.2xlarge'],
+      Metrics: {
+        UnblendedCost: { Amount: String(index + 1), Unit: 'USD' },
+        UsageQuantity: { Amount: '1', Unit: 'Hrs' },
+      },
+    }));
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ResultsByTime: [
+              {
+                TimePeriod: { Start: '2031-01-01', End: '2031-01-02' },
+                Groups: groups,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const spy = trackRedactionCalls();
+    let result: Awaited<ReturnType<typeof callRoute>>;
+    try {
+      result = await callRoute(
+        PATHS.billingAwsCost,
+        {
+          startDate: '2031-01-01',
+          endDate: '2031-01-02',
+          groupBy: 'service_usage_type',
+        },
+        fetchMock,
+        {
+          IRP_AWS_COST_ACCESS_KEY_ID: ['SYNTHETIC', 'CE', 'ACCESS', 'KEY'].join('_'),
+          IRP_AWS_COST_SECRET_ACCESS_KEY: 'synthetic-aws-secret-access-key-0123456789',
+        }
+      );
+    } finally {
+      spy.stop();
+    }
+    expect(result.response.status).toBe(200);
+    expect(result.json.status).toBe('ok');
+    expect(result.json.rowCount).toBe(7);
+    expect(result.json.truncated).toBe(true);
+    expect(result.json.rows).toEqual(
+      groups
+        .map((_group, index) => ({
+          periodStart: '2031-01-01',
+          periodEnd: '2031-01-02',
+          service: index % 2 === 0 ? '[email]' : '[ip]',
+          dimension: 'BoxUsage:c7g.2xlarge',
+          unblendedCost: index + 1,
+          currency: 'USD',
+          usageQuantity: 1,
+        }))
+        .sort((left, right) => right.unblendedCost - left.unblendedCost)
+        .slice(0, 7)
+    );
+    expect(spy.count()).toBe(4);
+  });
+
+  it('redacts and aggregates Cloudflare billable rows once per unique value', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            errors: null,
+            result: Array.from({ length: 12 }, (_, index) => ({
+              ServiceName: index % 2 === 0 ? 'billing-ops@example.com' : '10.0.0.4',
+              ServiceFamilyName: 'Workers',
+              ConsumedQuantity: 10,
+              ConsumedUnit: 'Requests',
+              BilledCost: index + 1,
+              EffectiveCost: index + 1,
+              BillingCurrency: 'USD',
+            })),
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const spy = trackRedactionCalls();
+    let result: Awaited<ReturnType<typeof callRoute>>;
+    try {
+      result = await callRoute(
+        PATHS.billingCloudflareUsage,
+        { kind: 'billable', startDate: '2031-02-01', endDate: '2031-02-07' },
+        fetchMock,
+        { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+      );
+    } finally {
+      spy.stop();
+    }
+    expect(result.response.status).toBe(200);
+    expect(result.json.rowCount).toBe(2);
+    expect(result.json.rows).toEqual([
+      {
+        resource: '[ip]',
+        category: 'Workers',
+        unit: 'Requests',
+        quantity: 60,
+        billedCost: 42,
+        effectiveCost: 42,
+        currency: 'USD',
+      },
+      {
+        resource: '[email]',
+        category: 'Workers',
+        unit: 'Requests',
+        quantity: 60,
+        billedCost: 36,
+        effectiveCost: 36,
+        currency: 'USD',
+      },
+    ]);
+    expect(spy.count()).toBe(5);
+  });
+
+  it('redacts Cloudflare GraphQL fields once per unique value across repeated rows', async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              viewer: {
+                accounts: [
+                  {
+                    rows: Array.from({ length: 12 }, (_, index) => ({
+                      dimensions: {
+                        scriptName: index % 2 === 0 ? 'worker@example.com' : '10.0.0.4',
+                      },
+                      sum: { requests: 1 },
+                    })),
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+    );
+    const spy = trackRedactionCalls();
+    let result: Awaited<ReturnType<typeof callRoute>>;
+    try {
+      result = await callRoute(
+        PATHS.billingCloudflareUsage,
+        { kind: 'workers', startDate: '2031-02-08', endDate: '2031-02-09' },
+        fetchMock,
+        { IRP_CF_BILLING_READ_TOKEN: 'cf-synthetic-read-token' }
+      );
+    } finally {
+      spy.stop();
+    }
+    expect(result.response.status).toBe(200);
+    expect(result.json.status).toBe('ok');
+    expect(result.json.rowCount).toBe(7);
+    const rows = result.json.rows as Array<{ resource: string; category: string }>;
+    expect(rows.every(row => row.category === 'workers_invocations')).toBe(true);
+    expect(rows.map(row => row.resource)).toContain('[email]');
+    expect(rows.map(row => row.resource)).toContain('[ip]');
+    expect(spy.count()).toBe(2);
+  });
+
+  it('redacts field values once per unique value and aggregates repeated Vercel rows', async () => {
+    const jsonl = Array.from({ length: 12 }, (_, index) =>
+      JSON.stringify({
+        BilledCost: index + 1,
+        EffectiveCost: index + 1,
+        ListCost: (index + 1) * 2,
+        ConsumedQuantity: 10,
+        ConsumedUnit: 'GB-Hours',
+        PricingUnit: 'USD',
+        ServiceCategory: 'Compute',
+        ServiceName: 'Fluid Compute',
+        SkuId: 'fluid_gb_hr',
+        RegionId: 'iad1',
+        ChargeCategory: 'Usage',
+        Tags: { ProjectName: index % 2 === 0 ? 'ops@example.com' : '10.0.0.4' },
+      })
+    ).join('\n');
+    const fetchMock = vi.fn(async () => new Response(jsonl, { status: 200 }));
+    const spy = trackRedactionCalls();
+    let result: Awaited<ReturnType<typeof callRoute>>;
+    try {
+      result = await callRoute(
+        PATHS.billingVercelCharges,
+        { startDate: '2031-03-01', endDate: '2031-03-07' },
+        fetchMock,
+        { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' }
+      );
+    } finally {
+      spy.stop();
+    }
+    expect(result.response.status).toBe(200);
+    expect(result.json.status).toBe('ok');
+    expect(result.json.rowCount).toBe(2);
+    expect(result.json.rows).toEqual([
+      {
+        projectName: '[ip]',
+        serviceCategory: 'Compute',
+        serviceName: 'Fluid Compute',
+        skuId: 'fluid_gb_hr',
+        regionId: 'iad1',
+        chargeCategory: 'Usage',
+        consumedUnit: 'GB-Hours',
+        consumedQuantity: 60,
+        pricingUnit: 'USD',
+        billedCost: 42,
+        effectiveCost: 42,
+        listCost: 84,
+      },
+      {
+        projectName: '[email]',
+        serviceCategory: 'Compute',
+        serviceName: 'Fluid Compute',
+        skuId: 'fluid_gb_hr',
+        regionId: 'iad1',
+        chargeCategory: 'Usage',
+        consumedUnit: 'GB-Hours',
+        consumedQuantity: 60,
+        pricingUnit: 'USD',
+        billedCost: 36,
+        effectiveCost: 36,
+        listCost: 72,
+      },
+    ]);
+    expect(spy.count()).toBe(9);
   });
 
   it('queries Axiom ingest with server-owned APL using dedicated IRP_AXIOM_AUDIT_READ_TOKEN only', async () => {

@@ -4388,7 +4388,14 @@
       "idx": 626,
       "version": "7",
       "when": 1798479464954,
-      "tag": "0626_magic_link_tokens_email_purpose_expires_at_index",
+      "tag": "0626_credit_transactions_user_category_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 627,
+      "version": "7",
+      "when": 1798480464954,
+      "tag": "0627_magic_link_tokens_email_purpose_expires_at_index",
       "breakpoints": true
     }
   ]

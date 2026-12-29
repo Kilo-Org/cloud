@@ -16764,6 +16764,28 @@
           "concurrently": true,
           "method": "btree",
           "with": {}
+        },
+        "IDX_credit_transactions_user_category": {
+          "name": "IDX_credit_transactions_user_category",
+          "columns": [
+            {
+              "expression": "kilo_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "credit_category",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"credit_transactions\".\"credit_category\" IS NOT NULL",
+          "concurrently": true,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -29610,33 +29632,6 @@
           ],
           "isUnique": true,
           "where": "\"magic_link_tokens\".\"challenge_id\" IS NOT NULL",
-          "concurrently": true,
-          "method": "btree",
-          "with": {}
-        },
-        "idx_magic_link_tokens_email_purpose_expires_at": {
-          "name": "idx_magic_link_tokens_email_purpose_expires_at",
-          "columns": [
-            {
-              "expression": "email",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "purpose",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": true,
           "method": "btree",
           "with": {}

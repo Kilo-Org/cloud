@@ -1,3 +1,4 @@
+import { type Href } from 'expo-router';
 import {
   type CodingPlanBillingDateKind,
   type CodingPlanSubscriptionDisplayStatus,
@@ -5,13 +6,33 @@ import {
   getCodingPlanDisplayStatus as getSharedCodingPlanDisplayStatus,
   isCodingPlanTerminal,
 } from '@kilocode/app-shared/commerce';
+import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
+import { formatDate, formatNumber, formatPrefixedMoney } from '@/lib/format';
 import { parseTimestamp } from '@/lib/utils';
 
 /** One owned Coding Plan subscription as returned by `codingPlans.listSubscriptions`. */
 export type CodingPlanSubscription =
   inferRouterOutputs<MobileRouter>['codingPlans']['listSubscriptions'][number];
+
+/** One owned subscription as returned by `codingPlans.getSubscriptionDetail`. */
+export type CodingPlanDetail =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getSubscriptionDetail'];
+
+/** The provider-reported quota snapshot returned by `codingPlans.getUsage`. */
+export type CodingPlanUsage = inferRouterOutputs<MobileRouter>['codingPlans']['getUsage'];
+
+export type CodingPlanQuotaWindow = CodingPlanUsage['subscription']['windows'][number];
+
+/** One page of credit billing history returned by `codingPlans.getBillingHistory`. */
+export type CodingPlanBillingHistoryPage =
+  inferRouterOutputs<MobileRouter>['codingPlans']['getBillingHistory'];
+
+export type CodingPlanBillingHistoryEntry = Extract<
+  CodingPlanBillingHistoryPage['entries'][number],
+  { kind: 'credits' }
+>;
 
 export type CodingPlanDisplayStatus = CodingPlanSubscriptionDisplayStatus;
 
@@ -153,4 +174,151 @@ export function deriveCodingPlansListState({
   }
   const { live, ended } = partitionCodingPlanSubscriptions(data);
   return { kind: 'rows', live, ended, stale: isError };
+}
+
+export const LOW_QUOTA_REMAINING_PERCENT_THRESHOLD = 10;
+
+/** How much of a quota window has been used, clamped to the 0-100 bar. */
+export function getCodingPlanQuotaDepletion(remainingPercent: number): number {
+  return Math.min(100, Math.max(0, 100 - remainingPercent));
+}
+
+/** Whether a quota window is at or below the low-quota threshold. */
+export function isCodingPlanQuotaLow(remainingPercent: number): boolean {
+  return remainingPercent <= LOW_QUOTA_REMAINING_PERCENT_THRESHOLD;
+}
+
+export function formatCodingPlanRemainingPercent(remainingPercent: number, locale = 'en'): string {
+  return `${formatNumber(remainingPercent, locale, { maximumFractionDigits: 2 })}%`;
+}
+
+const QUOTA_PERIOD_LABEL_KEYS = {
+  hour: 'codingPlans.quotaPeriodHour',
+  day: 'codingPlans.quotaPeriodDay',
+  week: 'codingPlans.quotaPeriodWeek',
+  month: 'codingPlans.quotaPeriodMonth',
+} as const satisfies Record<CodingPlanQuotaWindow['period']['unit'], string>;
+
+export function codingPlanQuotaPeriodLabelKey(
+  period: CodingPlanQuotaWindow['period']
+): (typeof QUOTA_PERIOD_LABEL_KEYS)[CodingPlanQuotaWindow['period']['unit']] {
+  return QUOTA_PERIOD_LABEL_KEYS[period.unit];
+}
+
+export function formatCodingPlanQuotaReset(resetsAt: string, locale = 'en'): string {
+  return formatDate(parseTimestamp(resetsAt), locale, {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  });
+}
+
+/** A credit billing-history amount, converted from microdollars for display. */
+export function formatCodingPlanBillingAmount(amountMicrodollars: number, locale = 'en'): string {
+  return formatPrefixedMoney(Math.abs(fromMicrodollars(amountMicrodollars)), locale);
+}
+
+/** The detail screen's one content state: loading, error, or a settled subscription. */
+export type CodingPlanDetailState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'ready'; readonly subscription: CodingPlanDetail };
+
+export function deriveCodingPlanDetailState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanDetail | undefined;
+}>): CodingPlanDetailState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  return { kind: 'ready', subscription: data };
+}
+
+/** The quota card's one content state: loading, error, empty, or windows to render. */
+export type CodingPlanUsageState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error' }
+  | { readonly kind: 'empty' }
+  | { readonly kind: 'ready'; readonly usage: CodingPlanUsage };
+
+export function deriveCodingPlanUsageState({
+  isPending,
+  data,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  data: CodingPlanUsage | undefined;
+}>): CodingPlanUsageState {
+  if (isPending) {
+    return { kind: 'loading' };
+  }
+  if (data === undefined) {
+    return { kind: 'error' };
+  }
+  if (data.subscription.windows.length === 0) {
+    return { kind: 'empty' };
+  }
+  return { kind: 'ready', usage: data };
+}
+
+/** The billing history section's visible state, including the total loaded entries. */
+export type CodingPlanBillingHistoryState =
+  | { readonly kind: 'loading' }
+  | { readonly kind: 'error'; readonly stale: boolean }
+  | { readonly kind: 'empty'; readonly stale: boolean }
+  | {
+      readonly kind: 'rows';
+      readonly entries: readonly CodingPlanBillingHistoryEntry[];
+      readonly stale: boolean;
+    };
+
+export function deriveCodingPlanBillingHistoryState({
+  isPending,
+  isError,
+  entries,
+}: Readonly<{
+  isPending: boolean;
+  isError: boolean;
+  entries: readonly CodingPlanBillingHistoryEntry[];
+}>): CodingPlanBillingHistoryState {
+  if (isPending && entries.length === 0) {
+    return { kind: 'loading' };
+  }
+  const stale = isError;
+  if (entries.length === 0) {
+    return isError ? { kind: 'error', stale } : { kind: 'empty', stale };
+  }
+  return { kind: 'rows', entries, stale };
+}
+
+const SUBSCRIPTION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidCodingPlanSubscriptionId(value: string): boolean {
+  return SUBSCRIPTION_ID_PATTERN.test(value);
+}
+
+function isReadonlyStringArray(value: string | readonly string[]): value is readonly string[] {
+  return Array.isArray(value);
+}
+
+export function parseCodingPlanDetailSubscriptionId(params: {
+  readonly subscriptionId?: string | readonly string[];
+}): string | null {
+  const value = params.subscriptionId;
+  if (value === undefined || isReadonlyStringArray(value)) {
+    return null;
+  }
+  return isValidCodingPlanSubscriptionId(value) ? value : null;
+}
+
+export function codingPlanDetailHref(subscriptionId: string): Href {
+  return `/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=${encodeURIComponent(
+    subscriptionId
+  )}` as Href;
 }

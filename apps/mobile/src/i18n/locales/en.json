@@ -4833,7 +4833,26 @@
     "billingDateRenewsAt": "Renews on",
     "attentionPastDue": "Payment recovery required before {{date}}.",
     "attentionPendingCancellation": "Access remains active through {{date}}.",
-    "staleRefresh": "Couldn't refresh your Coding Plans."
+    "staleRefresh": "Couldn't refresh your Coding Plans.",
+    "detailTitle": "Coding plan details",
+    "priceLabel": "Price",
+    "quotaTitle": "Current quota",
+    "quotaDescription": "Provider-reported quota for this managed plan.",
+    "quotaUnavailable": "Current quota is temporarily unavailable.",
+    "quotaUnavailableCompact": "Current quota unavailable.",
+    "quotaEmpty": "No quota windows available.",
+    "quotaResetsAt": "Resets {{date}}",
+    "quotaPeriodHour": "{{value}}-hour window",
+    "quotaPeriodDay": "{{value}}-day window",
+    "quotaPeriodWeek": "{{value}}-week window",
+    "quotaPeriodMonth": "{{value}}-month window",
+    "apiKeyConfiguration": "API key setup",
+    "setupLabel": "Setup",
+    "providerPlanName": "{{provider}} Coding Plan",
+    "setupConfigured": "Configured in BYOK",
+    "setupNotConfigured": "No {{plan}}-managed BYOK key installed",
+    "routingLabel": "Routing",
+    "routingNotConfigured": "No managed routing configured"
   },
   "credits": {
     "history": {

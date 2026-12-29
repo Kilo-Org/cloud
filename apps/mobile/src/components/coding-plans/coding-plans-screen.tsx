@@ -1,8 +1,11 @@
+/* eslint-disable max-lines -- list rows own navigation, quota summaries, and stale-refresh handling together. */
 import { useQuery } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
+import { CodingPlanUsage } from '@/components/coding-plans/coding-plan-usage';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError, type QueryErrorVariant } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
@@ -18,9 +21,11 @@ import { RowSkeleton } from '@/components/ui/row-skeleton';
 import { Section } from '@/components/ui/section';
 import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import {
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
+  codingPlanDetailHref,
   type CodingPlanDisplayStatus,
   type CodingPlansListState,
   codingPlanStatusLabelKey,
@@ -55,15 +60,25 @@ const STATUS_BADGE_TEXT_CLASS = {
   canceled: 'text-muted-foreground',
 } satisfies Record<CodingPlanDisplayStatus, string>;
 
-function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubscription }>) {
+function CodingPlanRow({
+  subscription,
+  onPress,
+  renderUsage,
+}: Readonly<{
+  subscription: CodingPlanSubscription;
+  onPress?: () => void;
+  renderUsage?: (subscription: CodingPlanSubscription) => ReactNode;
+}>) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const status = getCodingPlanDisplayStatus(subscription);
   const billingDate = getCodingPlanBillingDate(subscription);
-  const amount = formatPrefixedUsd(subscription.costKiloCredits, locale, {
-    minimumFractionDigits: Number.isInteger(subscription.costKiloCredits) ? 0 : 2,
-    maximumFractionDigits: 2,
-  });
+  const amount = isolateLtrBidiText(
+    formatPrefixedUsd(subscription.costKiloCredits, locale, {
+      minimumFractionDigits: Number.isInteger(subscription.costKiloCredits) ? 0 : 2,
+      maximumFractionDigits: 2,
+    })
+  );
   const price =
     subscription.billingPeriodDays === 30
       ? t('codingPlans.priceMonthly', { amount })
@@ -77,7 +92,11 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
   const title = `${subscription.providerName} ${subscription.planName}`;
 
   return (
-    <RowFrame icon={Code}>
+    <RowFrame
+      icon={Code}
+      onPress={onPress}
+      trailing={onPress === undefined ? undefined : { kind: 'chevron' }}
+    >
       <View className="gap-1">
         <Text
           numberOfLines={2}
@@ -105,6 +124,11 @@ function CodingPlanRow({ subscription }: Readonly<{ subscription: CodingPlanSubs
             className="text-xs"
           />
         )}
+        {subscription.canQueryUsage
+          ? (renderUsage?.(subscription) ?? (
+              <CodingPlanUsage subscriptionId={subscription.id} variant="compact" />
+            ))
+          : null}
       </View>
     </RowFrame>
   );
@@ -118,6 +142,8 @@ type CodingPlansListViewProps = Readonly<{
   onRetry: () => void;
   refreshing: boolean;
   onRefresh: () => void;
+  onOpenSubscription?: (subscriptionId: string) => void;
+  renderUsage?: (subscription: CodingPlanSubscription) => ReactNode;
 }>;
 
 /**
@@ -136,6 +162,8 @@ export function CodingPlansListView({
   onRetry,
   refreshing,
   onRefresh,
+  onOpenSubscription,
+  renderUsage,
 }: CodingPlansListViewProps) {
   const { t } = useTranslation();
   const refreshControl = <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />;
@@ -227,7 +255,18 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionLive')}>
               <RowGroup leadingTile>
                 {state.live.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={
+                      onOpenSubscription
+                        ? () => {
+                            onOpenSubscription(subscription.id);
+                          }
+                        : undefined
+                    }
+                    renderUsage={renderUsage}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -236,7 +275,18 @@ export function CodingPlansListView({
             <Section label={t('codingPlans.sectionEnded')}>
               <RowGroup leadingTile>
                 {state.ended.map(subscription => (
-                  <CodingPlanRow key={subscription.id} subscription={subscription} />
+                  <CodingPlanRow
+                    key={subscription.id}
+                    subscription={subscription}
+                    onPress={
+                      onOpenSubscription
+                        ? () => {
+                            onOpenSubscription(subscription.id);
+                          }
+                        : undefined
+                    }
+                    renderUsage={renderUsage}
+                  />
                 ))}
               </RowGroup>
             </Section>
@@ -261,6 +311,7 @@ export function CodingPlansListView({
 /** The personal Coding Plans subscription list, read through `codingPlans.listSubscriptions`. */
 export function CodingPlansScreen() {
   const { t } = useTranslation();
+  const router = useRouter();
   const trpc = useTRPC();
   const query = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
   const committedConnectivity = useCommittedConnectivityStatus();
@@ -289,6 +340,9 @@ export function CodingPlansScreen() {
       }}
       refreshing={refreshing}
       onRefresh={onRefresh}
+      onOpenSubscription={subscriptionId => {
+        router.push(codingPlanDetailHref(subscriptionId));
+      }}
     />
   );
 }

@@ -19,6 +19,13 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/coding-plans/coding-plans-screen', () => ({
   CodingPlansListView: 'CodingPlansListView',
 }));
+vi.mock('@/components/coding-plans/coding-plan-usage', () => ({
+  CodingPlanUsageView: 'CodingPlanUsageView',
+}));
+vi.mock('@/components/coding-plans/coding-plan-detail-screen', () => ({
+  CodingPlanDetailScreen: 'CodingPlanDetailScreen',
+}));
+vi.mock('@/lib/trpc', () => ({ TRPCProvider: 'TRPCProvider' }));
 
 let mounted: ReactTestRenderer | undefined = undefined;
 

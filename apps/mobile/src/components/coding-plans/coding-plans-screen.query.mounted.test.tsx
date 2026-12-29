@@ -14,8 +14,10 @@ const state = vi.hoisted(() => ({
   connectivity: 'online' as 'online' | 'offline' | 'unknown',
   list: vi.fn<() => Promise<unknown>>(),
   foregroundRefresh: vi.fn(),
+  router: { push: vi.fn() },
 }));
 
+vi.mock('expo-router', () => ({ useRouter: () => state.router }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -45,8 +47,16 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: { children?: ReactNode; footer?: ReactNode; onPress?: () => void }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress },
+      props.children ?? null,
+      props.footer ?? null
+    ),
+}));
+vi.mock('@/components/coding-plans/coding-plan-usage', () => ({
+  CodingPlanUsage: 'CodingPlanUsage',
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -88,6 +98,7 @@ afterEach(() => {
   state.connectivity = 'online';
   state.list.mockReset();
   state.foregroundRefresh.mockReset();
+  state.router.push.mockReset();
 });
 
 describe('CodingPlansScreen mounted query wiring', () => {
@@ -126,6 +137,22 @@ describe('CodingPlansScreen mounted query wiring', () => {
     expect(rendered).toContain('MiniMax Token Plan Live');
     expect(rendered).toContain('MiniMax Token Plan Ended');
     expect(view.renderer.root.findAllByType('QueryError')).toHaveLength(0);
+  });
+
+  it('navigates to the flat sibling detail route when a row is pressed', async () => {
+    state.list.mockResolvedValueOnce([
+      subscription({ id: '00000000-0000-4000-8000-000000000001', planName: 'Token Plan Plus' }),
+    ]);
+    const view = await mountScreen();
+    await waitFor(() => view.renderer.root.findAllByType('RowFrame').length === 1);
+
+    const row = view.renderer.root.findByType('RowFrame');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(state.router.push).toHaveBeenCalledWith(
+      '/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=00000000-0000-4000-8000-000000000001'
+    );
   });
 
   it('omits the Ended plans section when only live subscriptions exist', async () => {

@@ -1,7 +1,9 @@
+/* eslint-disable max-lines -- list states, quota rows, and row navigation share one mounted harness. */
 import { createElement, type ReactNode } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type CodingPlansListState, deriveCodingPlansListState } from '@/lib/billing/coding-plans';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -9,6 +11,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 import { CodingPlansListView } from './coding-plans-screen';
 import { formatTimestamp, subscription, texts } from './coding-plans-screen.test-helpers';
 
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
@@ -38,8 +41,16 @@ vi.mock('@/components/ui/section', () => ({
     ),
 }));
 vi.mock('@/components/ui/row-frame', () => ({
-  RowFrame: (props: { children?: ReactNode; footer?: ReactNode }) =>
-    createElement('RowFrame', null, props.children ?? null, props.footer ?? null),
+  RowFrame: (props: { children?: ReactNode; footer?: ReactNode; onPress?: () => void }) =>
+    createElement(
+      'RowFrame',
+      { onPress: props.onPress },
+      props.children ?? null,
+      props.footer ?? null
+    ),
+}));
+vi.mock('@/components/coding-plans/coding-plan-usage', () => ({
+  CodingPlanUsage: 'CodingPlanUsage',
 }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
@@ -67,6 +78,7 @@ type ViewProps = {
   onRetry?: () => void;
   refreshing?: boolean;
   onRefresh?: () => void;
+  onOpenSubscription?: (subscriptionId: string) => void;
 };
 
 function renderView(props: ViewProps) {
@@ -81,6 +93,7 @@ function renderView(props: ViewProps) {
       onRetry,
       refreshing: props.refreshing ?? false,
       onRefresh,
+      onOpenSubscription: props.onOpenSubscription,
     })
   );
 }
@@ -165,6 +178,7 @@ describe('CodingPlansListView', () => {
       providerName: 'BytePlus',
       planName: 'Enterprise Coding Plan Pro',
       routeLabel: 'BytePlus via Kilo Gateway',
+      canQueryUsage: false,
       status: 'canceled',
       canceledAt: '2026-01-02T12:00:00.000Z',
       creditRenewalAt: '2026-03-20T12:00:00.000Z',
@@ -179,6 +193,7 @@ describe('CodingPlansListView', () => {
 
     const rendered = texts(renderer);
     expect(renderer.root.findAllByType('RowFrame')).toHaveLength(4);
+    expect(renderer.root.findAllByType('CodingPlanUsage')).toHaveLength(3);
     expect(renderer.root.findAllByType('Section').map(node => node.props.label)).toEqual([
       'Active plans',
       'Ended plans',
@@ -187,7 +202,9 @@ describe('CodingPlansListView', () => {
     expect(rendered).toContain('MiniMax Token Plan Max');
     expect(rendered).toContain('BytePlus Enterprise Coding Plan Lite');
     expect(rendered).toContain('BytePlus Enterprise Coding Plan Pro');
-    expect(rendered).toContain(i18n.t('codingPlans.priceMonthly', { amount: '$20' }));
+    expect(rendered).toContain(
+      i18n.t('codingPlans.priceMonthly', { amount: isolateLtrBidiText('$20') })
+    );
     expect(rendered).toContain(i18n.t('kiloPass.statusActive'));
     expect(rendered).toContain(i18n.t('organization.kiloPass.canceling'));
     expect(rendered).toContain(i18n.t('kiloPass.statusPastDue'));
@@ -239,6 +256,23 @@ describe('CodingPlansListView', () => {
     // The list is read-only: no purchase, checkout, or external billing path.
     expect(renderer.root.findAllByType('Button')).toHaveLength(0);
     expect(rendered.join(' ')).not.toMatch(/buy|purchase|checkout|manage on web|external/i);
+    unmount();
+  });
+
+  it('opens the detail route for a pressed subscription row', async () => {
+    const onOpenSubscription = vi.fn<(subscriptionId: string) => void>();
+    const state = deriveCodingPlansListState({
+      isPending: false,
+      isError: false,
+      data: [subscription({ id: 'sub-active' })],
+    });
+    const { renderer, unmount } = await renderView({ state, onOpenSubscription });
+
+    const row = renderer.root.findByType('RowFrame');
+    act(() => {
+      (row.props.onPress as () => void)();
+    });
+    expect(onOpenSubscription).toHaveBeenCalledWith('sub-active');
     unmount();
   });
 
@@ -303,12 +337,14 @@ describe('CodingPlansListView', () => {
 
     const rendered = texts(renderer);
     const joined = rendered.join(' ');
-    expect(rendered).toContain(i18n.t('codingPlans.priceForDays', { amount: '$20', days: 90 }));
-    expect(joined).toContain('$20 every 90 days');
-    expect(joined).not.toContain('$20 per month');
-    expect(rendered).toContain(i18n.t('codingPlans.priceMonthly', { amount: '$12.50' }));
-    expect(joined).toContain('$12.50 per month');
-    expect(joined).not.toContain('$12.5 per month');
+    const twenty = isolateLtrBidiText('$20');
+    const twelveFifty = isolateLtrBidiText('$12.50');
+    expect(rendered).toContain(i18n.t('codingPlans.priceForDays', { amount: twenty, days: 90 }));
+    expect(joined).toContain(`${twenty} every 90 days`);
+    expect(joined).not.toContain(`${twenty} per month`);
+    expect(rendered).toContain(i18n.t('codingPlans.priceMonthly', { amount: twelveFifty }));
+    expect(joined).toContain(`${twelveFifty} per month`);
+    expect(joined).not.toContain(`${isolateLtrBidiText('$12.5')} per month`);
     unmount();
   });
 });

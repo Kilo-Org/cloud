@@ -1,13 +1,30 @@
+/* eslint-disable max-lines -- list, quota, detail, and paging contracts share one fixture table. */
 import { describe, expect, it } from 'vitest';
+
+import { formatDate, formatPrefixedMoney } from '@/lib/format';
+import { parseTimestamp } from '@/lib/utils';
 
 import {
   codingPlanAttentionNoteKey,
   codingPlanBillingDateLabelKey,
+  codingPlanDetailHref,
+  codingPlanQuotaPeriodLabelKey,
   codingPlanStatusLabelKey,
   type CodingPlanSubscription,
+  deriveCodingPlanBillingHistoryState,
+  deriveCodingPlanDetailState,
   deriveCodingPlansListState,
+  deriveCodingPlanUsageState,
+  formatCodingPlanBillingAmount,
+  formatCodingPlanQuotaReset,
+  formatCodingPlanRemainingPercent,
   getCodingPlanBillingDate,
   getCodingPlanDisplayStatus,
+  getCodingPlanQuotaDepletion,
+  isCodingPlanQuotaLow,
+  isValidCodingPlanSubscriptionId,
+  LOW_QUOTA_REMAINING_PERCENT_THRESHOLD,
+  parseCodingPlanDetailSubscriptionId,
   partitionCodingPlanSubscriptions,
 } from './coding-plans';
 
@@ -325,5 +342,147 @@ describe('deriveCodingPlansListState', () => {
     );
     expect(codingPlanAttentionNoteKey('active')).toBeNull();
     expect(codingPlanAttentionNoteKey('canceled')).toBeNull();
+  });
+});
+
+describe('coding plan quota helpers', () => {
+  it('clamps the depletion bar to the 0-100 range', () => {
+    expect(getCodingPlanQuotaDepletion(100)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(35)).toBe(65);
+    expect(getCodingPlanQuotaDepletion(150)).toBe(0);
+    expect(getCodingPlanQuotaDepletion(-25)).toBe(100);
+  });
+
+  it('treats 10 percent remaining and below as low quota', () => {
+    expect(LOW_QUOTA_REMAINING_PERCENT_THRESHOLD).toBe(10);
+    expect(isCodingPlanQuotaLow(10)).toBe(true);
+    expect(isCodingPlanQuotaLow(0)).toBe(true);
+    expect(isCodingPlanQuotaLow(10.1)).toBe(false);
+    expect(isCodingPlanQuotaLow(50)).toBe(false);
+  });
+
+  it('formats remaining percentages and quota reset dates', () => {
+    expect(formatCodingPlanRemainingPercent(75, 'en')).toBe('75%');
+    expect(formatCodingPlanRemainingPercent(12.5, 'en')).toBe('12.5%');
+    const resetsAt = '2026-01-15T18:00:00.000Z';
+    expect(formatCodingPlanQuotaReset(resetsAt, 'en')).toBe(
+      formatDate(parseTimestamp(resetsAt), 'en', { dateStyle: 'medium', timeStyle: 'short' })
+    );
+  });
+
+  it('maps each quota period unit to its catalog key', () => {
+    expect(codingPlanQuotaPeriodLabelKey({ unit: 'hour', value: 5 })).toBe(
+      'codingPlans.quotaPeriodHour'
+    );
+    expect(codingPlanQuotaPeriodLabelKey({ unit: 'day', value: 1 })).toBe(
+      'codingPlans.quotaPeriodDay'
+    );
+    expect(codingPlanQuotaPeriodLabelKey({ unit: 'week', value: 1 })).toBe(
+      'codingPlans.quotaPeriodWeek'
+    );
+    expect(codingPlanQuotaPeriodLabelKey({ unit: 'month', value: 1 })).toBe(
+      'codingPlans.quotaPeriodMonth'
+    );
+  });
+
+  it('formats credit billing amounts from microdollars', () => {
+    expect(formatCodingPlanBillingAmount(1_500_000, 'en')).toBe(formatPrefixedMoney(1.5, 'en'));
+    expect(formatCodingPlanBillingAmount(-20_000_000, 'en')).toBe(formatPrefixedMoney(20, 'en'));
+  });
+});
+
+describe('coding plan detail and billing state', () => {
+  const usage = {
+    schemaVersion: 1 as const,
+    fetchedAt: '2026-01-15T12:00:00.000Z',
+    subscription: {
+      id: 'sub-active',
+      planId: 'minimax-token-plan-plus' as const,
+      planName: 'Token Plan Plus',
+      providerId: 'minimax' as const,
+      providerName: 'MiniMax',
+      windows: [
+        {
+          id: 'five_hour',
+          remainingPercent: 50,
+          resetsAt: '2026-01-15T18:00:00.000Z',
+          period: { unit: 'hour' as const, value: 5 },
+        },
+      ],
+    },
+  };
+
+  it('derives usage loading, error, empty, and ready states', () => {
+    expect(
+      deriveCodingPlanUsageState({ isPending: true, isError: false, data: undefined })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanUsageState({ isPending: false, isError: true, data: undefined })
+    ).toEqual({ kind: 'error' });
+    expect(
+      deriveCodingPlanUsageState({
+        isPending: false,
+        isError: false,
+        data: { ...usage, subscription: { ...usage.subscription, windows: [] } },
+      })
+    ).toEqual({ kind: 'empty' });
+    expect(deriveCodingPlanUsageState({ isPending: false, isError: false, data: usage })).toEqual({
+      kind: 'ready',
+      usage,
+    });
+  });
+
+  it('derives detail loading, error, and ready states', () => {
+    const active = subscription();
+    expect(
+      deriveCodingPlanDetailState({ isPending: true, isError: false, data: undefined })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanDetailState({ isPending: false, isError: true, data: undefined })
+    ).toEqual({ kind: 'error' });
+    expect(deriveCodingPlanDetailState({ isPending: false, isError: false, data: active })).toEqual(
+      {
+        kind: 'ready',
+        subscription: active,
+      }
+    );
+  });
+
+  it('derives billing history loading, error, empty, and rows states', () => {
+    const entry = {
+      kind: 'credits' as const,
+      id: 'tx-1',
+      date: '2026-01-15T12:00:00.000Z',
+      amountMicrodollars: 1_000_000,
+      description: 'Coding plan',
+    };
+    expect(
+      deriveCodingPlanBillingHistoryState({ isPending: true, isError: false, entries: [] })
+    ).toEqual({ kind: 'loading' });
+    expect(
+      deriveCodingPlanBillingHistoryState({ isPending: false, isError: true, entries: [] })
+    ).toEqual({ kind: 'error', stale: true });
+    expect(
+      deriveCodingPlanBillingHistoryState({ isPending: false, isError: false, entries: [] })
+    ).toEqual({ kind: 'empty', stale: false });
+    expect(
+      deriveCodingPlanBillingHistoryState({ isPending: false, isError: true, entries: [entry] })
+    ).toEqual({ kind: 'rows', entries: [entry], stale: true });
+  });
+
+  it('builds and parses the detail route subscription id', () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    expect(isValidCodingPlanSubscriptionId(id)).toBe(true);
+    expect(isValidCodingPlanSubscriptionId('not-a-uuid')).toBe(false);
+    expect(parseCodingPlanDetailSubscriptionId({ subscriptionId: id })).toBe(id);
+    expect(parseCodingPlanDetailSubscriptionId({ subscriptionId: 'bad' })).toBeNull();
+    expect(parseCodingPlanDetailSubscriptionId({})).toBeNull();
+    expect(parseCodingPlanDetailSubscriptionId({ subscriptionId: [id] })).toBeNull();
+    expect(codingPlanDetailHref(id)).toBe(
+      `/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=${id}`
+    );
+    expect(codingPlanDetailHref('id with spaces')).toBe(
+      '/(app)/(tabs)/(3_profile)/coding-plan-detail?subscriptionId=id%20with%20spaces'
+    );
   });
 });

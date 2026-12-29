@@ -340,12 +340,17 @@ tokens. It is stored only in `/ci/minting`, readable only by the `minting` ident
    needs (Account API Tokens Write; Workers Scripts Write, Workers Containers Write, Workers
    Routes Write on the deploy zones). Use the narrowest scope that still mints the CI grants.
 2. Write it to Infisical EU `/ci/minting/CLOUDFLARE_MINTING_TOKEN`.
-3. `DeployTokenDO` caches the value in memory for 4 minutes and evicts it on a 401/403. Wait 4
-   minutes; no Worker deploy is required.
+3. `DeployTokenDO` caches the value in memory for 4 minutes. Wait 4 minutes for it to expire; no
+   Worker deploy is required. A creation `401` is the credential-refused signal: it invalidates
+   the cached credential immediately (the next mint re-reads Infisical) and starts a credential
+   hold. A creation `403` can refuse only that request (for example, a permission group outside
+   the minting token's policy), so it neither invalidates the cached value nor starts a hold.
 4. Verify with one CI deploy job: the job receives a token and the mint succeeds
    (`ai.kilo.sts.deploy_token.minted` in `kilo-audit`). An
-   `ai.kilo.sts.deploy_token.mint_failed` with `outcome: 'refused'` and `httpStatus` 401 or 403
-   means Cloudflare still refuses the minting credential, so the old value is still cached.
+   `ai.kilo.sts.deploy_token.mint_failed` with `outcome: 'refused'` and `httpStatus` 401 means
+   Cloudflare refused the minting credential (which is invalidated and held, not still cached);
+   a `httpStatus` 403 may be specific to the requested permission group and does not by itself
+   prove a stale cached credential.
 5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
    confirm a second deploy still mints.
 

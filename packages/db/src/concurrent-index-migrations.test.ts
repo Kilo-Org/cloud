@@ -14,6 +14,7 @@
  *   2. `schema.ts` has zero pending diff against the latest generated snapshot.
  */
 import { describe, expect, it } from '@jest/globals';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -380,6 +381,34 @@ describe('concurrent index migrations', () => {
       'BEGIN;',
     ].join('\n--> statement-breakpoint\n');
     expect(findConcurrentMigrationViolations(mixedMigration)).toEqual([]);
+  });
+
+  it('builds normalizedEmailSql only from immutable built-ins with no bound parameters', () => {
+    const dialect = new PgDialect();
+    const expression = dialect.sqlToQuery(
+      schema.normalizedEmailSql(schema.magic_link_tokens.email)
+    );
+
+    expect(expression.params).toEqual([]);
+    for (const token of [
+      'lower(',
+      'btrim(',
+      'chr(9)',
+      'chr(10)',
+      'chr(11)',
+      'chr(12)',
+      'chr(13)',
+      'chr(32)',
+      "'googlemail.com'",
+      "'gmail.com'",
+      'strpos(',
+      'split_part(',
+      'regexp_replace(',
+      "'+'",
+    ]) {
+      expect(expression.sql).toContain(token);
+    }
+    expect(expression.sql).not.toMatch(/\$[0-9]+/);
   });
 
   it('has no pending schema diff against the latest migration snapshot', async () => {

@@ -1870,7 +1870,9 @@
       "stackCandidatesEmptyTitle": "No hay espacios de trabajo recientes",
       "stackCandidatesEmptyDescription": "Termina primero una sesión en la nube y luego apila una sesión nueva en su rama.",
       "stackCandidatesErrorTitle": "No se pudieron cargar los espacios de trabajo recientes",
-      "stackCandidatesErrorDescription": "Vuelve a cargar la lista para intentarlo de nuevo."
+      "stackCandidatesErrorDescription": "Vuelve a cargar la lista para intentarlo de nuevo.",
+      "stackRetryable": "No se pudo comprobar ese espacio de trabajo. Inténtalo de nuevo.",
+      "stackBaseNotPushed": "Sube {{branch}} primero; se subirá después del siguiente turno exitoso, o activa la confirmación automática."
     },
     "environment": {
       "loadingEnvironments": "Cargando entornos",

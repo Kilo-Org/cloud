@@ -1825,7 +1825,9 @@
       "stackCandidatesEmptyTitle": "Tidak ada ruang kerja terbaru",
       "stackCandidatesEmptyDescription": "Selesaikan sesi cloud terlebih dahulu, lalu tumpuk sesi baru di cabangnya.",
       "stackCandidatesErrorTitle": "Tidak dapat memuat ruang kerja terbaru",
-      "stackCandidatesErrorDescription": "Muat ulang daftar untuk mencoba lagi."
+      "stackCandidatesErrorDescription": "Muat ulang daftar untuk mencoba lagi.",
+      "stackRetryable": "Tidak dapat memeriksa ruang kerja tersebut. Coba lagi.",
+      "stackBaseNotPushed": "Dorong {{branch}} terlebih dahulu; cabang tersebut akan didorong setelah giliran berhasil berikutnya, atau aktifkan commit otomatis."
     },
     "environment": {
       "loadingEnvironments": "Memuat lingkungan",

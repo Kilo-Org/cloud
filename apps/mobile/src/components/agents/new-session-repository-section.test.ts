@@ -197,6 +197,30 @@ describe('NewSessionRepositorySection branch row', () => {
 
     expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
   });
+
+  it('reserves a locked branch row while the stacked preflight is unresolved', () => {
+    const renderer = mountSection({
+      value: '',
+      stackedWorkspaceLock: {
+        repositoryKey: 'github:owner/repo',
+        branch: null,
+        branchPlaceholder: i18n.t('agentChat.newSession.stackLoading'),
+      },
+    });
+
+    expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
+    expect(renderedText(renderer)).toContain(i18n.t('agentChat.newSession.stackLoading'));
+  });
+
+  it('renders the resolved stacked branch in the locked row', () => {
+    const renderer = mountSection({
+      value: '',
+      stackedWorkspaceLock: { repositoryKey: 'github:owner/repo', branch: 'feat/stack-base' },
+    });
+
+    expect(renderer.root.findAllByType('RepositoryBranchSelector' as never)).toHaveLength(0);
+    expect(renderedText(renderer)).toContain('feat/stack-base');
+  });
 });
 
 describe('NewSessionRepositorySection Bitbucket connect card', () => {

@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Walang kamakailang workspace",
       "stackCandidatesEmptyDescription": "Tapusin muna ang isang cloud session, pagkatapos ay i-stack ang bagong sesyon sa branch nito.",
       "stackCandidatesErrorTitle": "Hindi ma-load ang mga kamakailang workspace",
-      "stackCandidatesErrorDescription": "I-reload ang listahan para subukang muli."
+      "stackCandidatesErrorDescription": "I-reload ang listahan para subukang muli.",
+      "stackRetryable": "Hindi masuri ang workspace na iyon. Subukang muli.",
+      "stackBaseNotPushed": "I-push muna ang {{branch}}; ito ay ipu-push pagkatapos ng susunod na matagumpay na turn, o paganahin ang auto-commit."
     },
     "environment": {
       "loadingEnvironments": "Nilo-load ang mga kapaligiran",

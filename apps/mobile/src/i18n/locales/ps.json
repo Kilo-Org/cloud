@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "وروستي کاري ځایونه نشته",
       "stackCandidatesEmptyDescription": "لومړی یوه کلاوډ ناسته بشپړه کړئ، بیا نوې ناسته د هغې پر څانګه ډېره کړئ.",
       "stackCandidatesErrorTitle": "وروستي کاري ځایونه بار نه شول",
-      "stackCandidatesErrorDescription": "د بیا هڅه کولو لپاره لیست بیا بار کړئ."
+      "stackCandidatesErrorDescription": "د بیا هڅه کولو لپاره لیست بیا بار کړئ.",
+      "stackRetryable": "دا کاري ځای نه شو کتلای. بیا هڅه وکړئ.",
+      "stackBaseNotPushed": "لومړی {{branch}} پش کړئ؛ دا به له راتلونکي بریالي پړاو وروسته پش شي، یا اتوماتیک کمیټ فعال کړئ."
     },
     "environment": {
       "loadingEnvironments": "چاپېریالونه بارېږي",

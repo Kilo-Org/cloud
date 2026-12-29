@@ -2556,7 +2556,9 @@
       "stackCandidatesEmptyTitle": "L-ebda spazju tax-xogħol riċenti",
       "stackCandidatesEmptyDescription": "Lesti sessjoni cloud l-ewwel, imbagħad ibni sessjoni ġdida fuq il-fergħa tagħha.",
       "stackCandidatesErrorTitle": "Ma setgħux jitgħabbew l-ispazji tax-xogħol riċenti",
-      "stackCandidatesErrorDescription": "Erġa' għabbi l-lista biex terġa' tipprova."
+      "stackCandidatesErrorDescription": "Erġa' għabbi l-lista biex terġa' tipprova.",
+      "stackRetryable": "Ma setgħetx tiġi ċċekkjata dik il-workspace. Erġa' pprova.",
+      "stackBaseNotPushed": "Ibbotta {{branch}} l-ewwel; se tiġi mbuttata wara d-dawra li jmiss li tirnexxi, jew ippermetti r-reġistrazzjoni awtomatika."
     },
     "environment": {
       "loadingEnvironments": "Qed jitgħabbew l-ambjenti",

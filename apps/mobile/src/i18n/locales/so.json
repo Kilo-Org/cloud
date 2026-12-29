@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Goobo shaqo oo dhawaan la isticmaalay ma jiraan",
       "stackCandidatesEmptyDescription": "Marka hore dhamayso kalfadhi cloud ah, kadibna kalfadhi cusub ku dul dhis laantiisa.",
       "stackCandidatesErrorTitle": "Goobaha shaqada ee dhawaan la isticmaalay lama soo shubi karin",
-      "stackCandidatesErrorDescription": "Dib u soo shub liiska si aad mar kale isku daydo."
+      "stackCandidatesErrorDescription": "Dib u soo shub liiska si aad mar kale isku daydo.",
+      "stackRetryable": "Goobta shaqadaas lama hubin karin. Mar kale isku day.",
+      "stackBaseNotPushed": "Marka hore riix {{branch}}; waxaa la riixi doonaa ka dib marka wareegga xiga uu guulaysto, ama daa diiwaangelinta otomaatiga ah."
     },
     "environment": {
       "loadingEnvironments": "Deegaannada waa la soo rarayaa",

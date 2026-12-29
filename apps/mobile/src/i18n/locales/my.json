@@ -2368,7 +2368,9 @@
       "stackCandidatesEmptyTitle": "မကြာသေးမီက အလုပ်နေရာများ မရှိပါ",
       "stackCandidatesEmptyDescription": "ပထမဦးစွာ Cloud စက်ရှင်တစ်ခုကို အပြီးသတ်ပါ၊ ထို့နောက် ၎င်း၏ဘရန်ခ်ပေါ်တွင် စက်ရှင်အသစ်တစ်ခုကို ထပ်ဆင့်တည်ဆောက်ပါ။",
       "stackCandidatesErrorTitle": "မကြာသေးမီက အလုပ်နေရာများကို ဖွင့်၍မရပါ",
-      "stackCandidatesErrorDescription": "ထပ်ကြိုးစားရန် စာရင်းကို ပြန်တင်ပါ။"
+      "stackCandidatesErrorDescription": "ထပ်ကြိုးစားရန် စာရင်းကို ပြန်တင်ပါ။",
+      "stackRetryable": "ထို workspace ကို စစ်ဆေး၍မရပါ။ ထပ်ကြိုးစားပါ။",
+      "stackBaseNotPushed": "{{branch}} ကို ဦးစွာ ပို့ပါ။ နောက်ထပ် အောင်မြင်သော အလှည့်ပြီးနောက် ၎င်းကို ပို့ပေးပါမည်၊ သို့မဟုတ် အလိုအလျောက် မှတ်တမ်းတင်ခြင်းကို ဖွင့်ပါ။"
     },
     "environment": {
       "loadingEnvironments": "လုပ်ဆောင်မှုပတ်ဝန်းကျင်များကို ဖွင့်နေသည်",

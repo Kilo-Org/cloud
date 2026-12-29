@@ -2458,7 +2458,9 @@
       "stackCandidatesEmptyTitle": "No hi ha espais de treball recents",
       "stackCandidatesEmptyDescription": "Acaba primer una sessió al núvol i després apila una sessió nova sobre la seva branca.",
       "stackCandidatesErrorTitle": "No s'han pogut carregar els espais de treball recents",
-      "stackCandidatesErrorDescription": "Torna a carregar la llista per tornar-ho a provar."
+      "stackCandidatesErrorDescription": "Torna a carregar la llista per tornar-ho a provar.",
+      "stackRetryable": "No s'ha pogut comprovar aquest espai de treball. Torna-ho a provar.",
+      "stackBaseNotPushed": "Puja {{branch}} primer; es pujarà després del pròxim torn correcte, o activa la consignació automàtica."
     },
     "environment": {
       "loadingEnvironments": "S'estan carregant els entorns",

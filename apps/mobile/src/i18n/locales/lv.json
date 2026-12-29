@@ -2458,7 +2458,9 @@
       "stackCandidatesEmptyTitle": "Nav nesen izmantotu darbvietu",
       "stackCandidatesEmptyDescription": "Vispirms pabeidz mākoņa sesiju, pēc tam slāņo jaunu sesiju uz tās atzaras.",
       "stackCandidatesErrorTitle": "Neizdevās ielādēt nesen izmantotās darbvietas",
-      "stackCandidatesErrorDescription": "Pārlādē sarakstu, lai mēģinātu vēlreiz."
+      "stackCandidatesErrorDescription": "Pārlādē sarakstu, lai mēģinātu vēlreiz.",
+      "stackRetryable": "Neizdevās pārbaudīt šo darbvietu. Mēģini vēlreiz.",
+      "stackBaseNotPushed": "Vispirms nosūti {{branch}}; tas tiks nosūtīts pēc nākamā veiksmīgā gājiena, vai iespējo automātisko fiksēšanu."
     },
     "environment": {
       "loadingEnvironments": "Ielādē vides",

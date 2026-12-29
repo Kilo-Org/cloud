@@ -1893,7 +1893,9 @@
       "stackCandidatesEmptyTitle": "Нет недавних рабочих областей",
       "stackCandidatesEmptyDescription": "Сначала завершите облачный сеанс, затем наслоите новый сеанс на его ветку.",
       "stackCandidatesErrorTitle": "Не удалось загрузить недавние рабочие области",
-      "stackCandidatesErrorDescription": "Перезагрузите список, чтобы попробовать снова."
+      "stackCandidatesErrorDescription": "Перезагрузите список, чтобы попробовать снова.",
+      "stackRetryable": "Не удалось проверить эту рабочую область. Попробуйте снова.",
+      "stackBaseNotPushed": "Сначала отправьте {{branch}}; она будет отправлена после следующего успешного хода, или включите авто-коммит."
     },
     "environment": {
       "loadingEnvironments": "Загрузка окружений",

@@ -2370,7 +2370,9 @@
       "stackCandidatesEmptyTitle": "Kò sí ààyè iṣẹ́ tó ṣẹ̀ṣẹ̀ wà",
       "stackCandidatesEmptyDescription": "Kọ́kọ́ parí ìgbà iṣẹ́ cloud kan, lẹ́yìn náà kó ìgbà iṣẹ́ tuntun sórí ẹ̀ka rẹ̀.",
       "stackCandidatesErrorTitle": "A kò lè gbé àwọn ààyè iṣẹ́ tó ṣẹ̀ṣẹ̀ wà wọlé",
-      "stackCandidatesErrorDescription": "Tún àkójọ náà gbé wọlé láti gbìyànjú lẹ́ẹ̀kan sí i."
+      "stackCandidatesErrorDescription": "Tún àkójọ náà gbé wọlé láti gbìyànjú lẹ́ẹ̀kan sí i.",
+      "stackRetryable": "A kò lè yẹ̀wò ààyè iṣẹ́ yẹn. Gbìyànjú lẹ́ẹ̀kan sí i.",
+      "stackBaseNotPushed": "Tẹ̀ {{branch}} síwájú kí o tó tẹ̀síwájú; a ó tẹ̀ ẹ́ síwájú lẹ́yìn ìyí tó máa ṣàṣeyọrí tó ń bọ̀, tàbí kí o mú àkọsílẹ̀ aládàáṣe ṣiṣẹ́."
     },
     "environment": {
       "loadingEnvironments": "Ń gbé àwọn àyíká iṣẹ́ wọlé",

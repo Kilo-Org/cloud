@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "କୌଣସି ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ନାହିଁ",
       "stackCandidatesEmptyDescription": "ପ୍ରଥମେ ଏକ କ୍ଲାଉଡ୍ ସେସନ୍ ସମାପ୍ତ କରନ୍ତୁ, ତାପରେ ଏହାର ବ୍ରାଞ୍ଚ ଉପରେ ଏକ ନୂଆ ସେସନ୍ ଷ୍ଟାକ୍ କରନ୍ତୁ।",
       "stackCandidatesErrorTitle": "ସାମ୍ପ୍ରତିକ ୱାର୍କସ୍ପେସ୍ ଲୋଡ୍ ହୋଇପାରିଲା ନାହିଁ",
-      "stackCandidatesErrorDescription": "ପୁଣି ଚେଷ୍ଟା କରିବାକୁ ତାଲିକା ପୁନଃଲୋଡ୍ କରନ୍ତୁ।"
+      "stackCandidatesErrorDescription": "ପୁଣି ଚେଷ୍ଟା କରିବାକୁ ତାଲିକା ପୁନଃଲୋଡ୍ କରନ୍ତୁ।",
+      "stackRetryable": "ସେହି ୱାର୍କସ୍ପେସ୍ ଯାଞ୍ଚ କରାଯାଇପାରିଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
+      "stackBaseNotPushed": "ପ୍ରଥମେ {{branch}} ପୁସ୍ କରନ୍ତୁ; ଏହା ପରବର୍ତ୍ତୀ ସଫଳ ଟର୍ନ ପରେ ପୁସ୍ ହେବ, କିମ୍ବା ଅଟୋ-କମିଟ୍ ସକ୍ଷମ କରନ୍ତୁ।"
     },
     "environment": {
       "loadingEnvironments": "ପରିବେଶଗୁଡ଼ିକ ଲୋଡ୍ ହେଉଛି",

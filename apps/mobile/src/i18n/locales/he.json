@@ -1870,7 +1870,9 @@
       "stackCandidatesEmptyTitle": "אין סביבות עבודה אחרונות",
       "stackCandidatesEmptyDescription": "סיים קודם סשן בענן, ואז הערם סשן חדש על הענף שלו.",
       "stackCandidatesErrorTitle": "לא ניתן היה לטעון סביבות עבודה אחרונות",
-      "stackCandidatesErrorDescription": "טען מחדש את הרשימה כדי לנסות שוב."
+      "stackCandidatesErrorDescription": "טען מחדש את הרשימה כדי לנסות שוב.",
+      "stackRetryable": "לא ניתן היה לבדוק את סביבת העבודה הזו. נסה שוב.",
+      "stackBaseNotPushed": "דחוף את {{branch}} תחילה; הוא יידחף לאחר הסבב המוצלח הבא, או הפעל קומיט אוטומטי."
     },
     "environment": {
       "loadingEnvironments": "טעינת סביבות",

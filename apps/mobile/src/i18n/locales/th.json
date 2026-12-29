@@ -2365,7 +2365,9 @@
       "stackCandidatesEmptyTitle": "ไม่มีเวิร์กสเปซล่าสุด",
       "stackCandidatesEmptyDescription": "ทำเซสชันบนคลาวด์ให้เสร็จก่อน แล้วจึงซ้อนเซสชันใหม่บนสาขาของเซสชันนั้น",
       "stackCandidatesErrorTitle": "ไม่สามารถโหลดเวิร์กสเปซล่าสุดได้",
-      "stackCandidatesErrorDescription": "โหลดรายการใหม่เพื่อลองอีกครั้ง"
+      "stackCandidatesErrorDescription": "โหลดรายการใหม่เพื่อลองอีกครั้ง",
+      "stackRetryable": "ไม่สามารถตรวจสอบเวิร์กสเปซนั้นได้ ลองอีกครั้ง",
+      "stackBaseNotPushed": "กรุณาพุช {{branch}} ก่อน ระบบจะพุชให้หลังรอบที่สำเร็จถัดไป หรือเปิดใช้คอมมิตอัตโนมัติ"
     },
     "environment": {
       "loadingEnvironments": "กำลังโหลดสภาพแวดล้อม",

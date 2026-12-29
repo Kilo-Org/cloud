@@ -2507,7 +2507,9 @@
       "stackCandidatesEmptyTitle": "Sem espaços de trabalho recentes",
       "stackCandidatesEmptyDescription": "Conclua primeiro uma sessão na nuvem e, em seguida, empilhe uma nova sessão no respetivo ramo.",
       "stackCandidatesErrorTitle": "Não foi possível carregar os espaços de trabalho recentes",
-      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente."
+      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente.",
+      "stackRetryable": "Não foi possível verificar esse espaço de trabalho. Tente novamente.",
+      "stackBaseNotPushed": "Envie {{branch}} primeiro; será enviado após o próximo turno bem-sucedido, ou ative o commit automático."
     },
     "environment": {
       "loadingEnvironments": "A carregar ambientes",

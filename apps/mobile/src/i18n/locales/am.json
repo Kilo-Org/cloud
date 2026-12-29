@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "የቅርብ ጊዜ የሥራ ቦታዎች የሉም",
       "stackCandidatesEmptyDescription": "መጀመሪያ የCloud ክፍለ ጊዜ ያጠናቅቁ፣ ከዚያም በቅርንጫፉ ላይ አዲስ ክፍለ ጊዜ ያደራርቡ።",
       "stackCandidatesErrorTitle": "የቅርብ ጊዜ የሥራ ቦታዎችን መጫን አልተቻለም",
-      "stackCandidatesErrorDescription": "እንደገና ለመሞከር ዝርዝሩን ዳግም ይጫኑ።"
+      "stackCandidatesErrorDescription": "እንደገና ለመሞከር ዝርዝሩን ዳግም ይጫኑ።",
+      "stackRetryable": "ያንን የስራ ቦታ መመርመር አልተቻለም። እንደገና ይሞክሩ።",
+      "stackBaseNotPushed": "መጀመሪያ {{branch}}ን ይግፉ፤ ከሚቀጥለው ስኬታማ ዙር በኋላ ይግፋል፣ ወይም ራስ-ሰር መመዝገብን ያንቁ።"
     },
     "environment": {
       "loadingEnvironments": "የሥራ አካባቢዎችን በመጫን ላይ",

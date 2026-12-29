@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "ਕੋਈ ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਨਹੀਂ",
       "stackCandidatesEmptyDescription": "ਪਹਿਲਾਂ ਇੱਕ Cloud ਸੈਸ਼ਨ ਪੂਰਾ ਕਰੋ, ਫਿਰ ਉਸ ਦੀ ਬ੍ਰਾਂਚ 'ਤੇ ਨਵਾਂ ਸੈਸ਼ਨ ਸਟੈਕ ਕਰੋ।",
       "stackCandidatesErrorTitle": "ਹਾਲੀਆ ਵਰਕਸਪੇਸ ਲੋਡ ਨਹੀਂ ਕੀਤੇ ਜਾ ਸਕੇ",
-      "stackCandidatesErrorDescription": "ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਨ ਲਈ ਸੂਚੀ ਮੁੜ ਲੋਡ ਕਰੋ।"
+      "stackCandidatesErrorDescription": "ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰਨ ਲਈ ਸੂਚੀ ਮੁੜ ਲੋਡ ਕਰੋ।",
+      "stackRetryable": "ਉਹ ਵਰਕਸਪੇਸ ਜਾਂਚਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।",
+      "stackBaseNotPushed": "ਪਹਿਲਾਂ {{branch}} ਨੂੰ ਪੁਸ਼ ਕਰੋ; ਇਹ ਅਗਲੇ ਸਫਲ ਟਰਨ ਤੋਂ ਬਾਅਦ ਪੁਸ਼ ਕੀਤਾ ਜਾਵੇਗਾ, ਜਾਂ ਆਟੋ-ਕਮਿਟ ਚਾਲੂ ਕਰੋ।"
     },
     "environment": {
       "loadingEnvironments": "ਵਾਤਾਵਰਣ ਲੋਡ ਹੋ ਰਹੇ ਹਨ",

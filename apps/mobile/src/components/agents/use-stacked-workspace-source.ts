@@ -11,6 +11,25 @@ import { trpcClient } from '@/lib/trpc';
 const STACKED_WORKSPACE_SOURCE_STALE_TIME_MS = 15_000;
 const STACKED_WORKSPACE_CANDIDATES_STALE_TIME_MS = 60_000;
 const STACKED_WORKSPACE_CANDIDATE_LIMIT = 50;
+const STACKED_WORKSPACE_CANDIDATES_INPUT = {
+  limit: STACKED_WORKSPACE_CANDIDATE_LIMIT,
+  orderBy: 'updated_at',
+  includeChildren: false,
+  organizationId: null,
+} as const;
+// Uses the tRPC query-key shape with the `cliSessionsV2.list` path prefix so
+// session mutations reconcile these candidates alongside the history list
+// (see lib/agent-session-cache.ts).
+const STACKED_WORKSPACE_CANDIDATES_QUERY_KEY = [
+  ['cliSessionsV2', 'list'],
+  { input: STACKED_WORKSPACE_CANDIDATES_INPUT, type: 'query' },
+] as const;
+
+function selectStackedWorkspaceCandidates(
+  result: Awaited<ReturnType<typeof trpcClient.cliSessionsV2.list.query>>
+) {
+  return buildStackedWorkspaceCandidates(result.cliSessions);
+}
 
 /**
  * Preflight for one stacked-workspace target: resolves the parent workspace's
@@ -45,8 +64,10 @@ export function useStackedWorkspaceSource({
     source: query.data ?? null,
     isPending: query.isPending,
     isError: query.isError,
+    retryable: error !== null && classified.retryable,
     ipAllowListMessage: classified.ipAllowListMessage,
     refusalMessage: classified.refusalMessage,
+    refetch: query.refetch,
   };
 }
 
@@ -57,16 +78,9 @@ export function useStackedWorkspaceSource({
  */
 export function useRecentStackedWorkspaces({ enabled }: { enabled: boolean }) {
   const query = useQuery({
-    queryKey: ['stacked-workspace-candidates'] as const,
-    queryFn: async () => {
-      const result = await trpcClient.cliSessionsV2.list.query({
-        limit: STACKED_WORKSPACE_CANDIDATE_LIMIT,
-        orderBy: 'updated_at',
-        includeChildren: false,
-        organizationId: null,
-      });
-      return buildStackedWorkspaceCandidates(result.cliSessions);
-    },
+    queryKey: STACKED_WORKSPACE_CANDIDATES_QUERY_KEY,
+    queryFn: () => trpcClient.cliSessionsV2.list.query(STACKED_WORKSPACE_CANDIDATES_INPUT),
+    select: selectStackedWorkspaceCandidates,
     enabled,
     staleTime: STACKED_WORKSPACE_CANDIDATES_STALE_TIME_MS,
     retry: false,

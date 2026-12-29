@@ -2506,6 +2506,8 @@
       "stackUnavailable": "That workspace can no longer be stacked on. Pick another workspace or start without stacking.",
       "stackUnsupported": "That repository can't be stacked on from this app. Pick another workspace or start without stacking.",
       "stackUnavailableToStart": "Pick another workspace to stack on, or remove the stacked workspace.",
+      "stackRetryable": "Couldn't check that workspace. Try again.",
+      "stackBaseNotPushed": "Push {{branch}} first; it will be pushed after the next successful turn, or enable auto-commit.",
       "stackReadyNote": "New branches start from {{branch}}.",
       "stackPickerTitle": "Choose a workspace to stack on",
       "stackCandidatesEmptyTitle": "No recent workspaces",

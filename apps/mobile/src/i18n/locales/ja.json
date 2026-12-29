@@ -1825,7 +1825,9 @@
       "stackCandidatesEmptyTitle": "最近のワークスペースはありません",
       "stackCandidatesEmptyDescription": "先にクラウドセッションを完了してから、そのブランチに新しいセッションをスタックしてください。",
       "stackCandidatesErrorTitle": "最近のワークスペースを読み込めませんでした",
-      "stackCandidatesErrorDescription": "リストを再読み込みして、もう一度お試しください。"
+      "stackCandidatesErrorDescription": "リストを再読み込みして、もう一度お試しください。",
+      "stackRetryable": "そのワークスペースを確認できませんでした。もう一度お試しください。",
+      "stackBaseNotPushed": "先に {{branch}} をプッシュしてください。次のターンが成功するとプッシュされます。または自動コミットを有効にしてください。"
     },
     "environment": {
       "loadingEnvironments": "環境を読み込み中",

@@ -2365,7 +2365,9 @@
       "stackCandidatesEmptyTitle": "Tiada ruang kerja terkini",
       "stackCandidatesEmptyDescription": "Selesaikan sesi awan dahulu, kemudian tindan sesi baharu pada cawangannya.",
       "stackCandidatesErrorTitle": "Tidak dapat memuatkan ruang kerja terkini",
-      "stackCandidatesErrorDescription": "Muat semula senarai untuk mencuba lagi."
+      "stackCandidatesErrorDescription": "Muat semula senarai untuk mencuba lagi.",
+      "stackRetryable": "Tidak dapat menyemak ruang kerja itu. Cuba semula.",
+      "stackBaseNotPushed": "Push {{branch}} dahulu; ia akan di-push selepas giliran berjaya seterusnya, atau aktifkan auto-komit."
     },
     "environment": {
       "loadingEnvironments": "Memuatkan persekitaran",

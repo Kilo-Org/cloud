@@ -2605,7 +2605,9 @@
       "stackCandidatesEmptyTitle": "Dim gweithleoedd diweddar",
       "stackCandidatesEmptyDescription": "Gorffennwch sesiwn cwmwl yn gyntaf, yna pentyrrwch sesiwn newydd ar ei changen.",
       "stackCandidatesErrorTitle": "Methu llwytho gweithleoedd diweddar",
-      "stackCandidatesErrorDescription": "Ail-lwythwch y rhestr i geisio eto."
+      "stackCandidatesErrorDescription": "Ail-lwythwch y rhestr i geisio eto.",
+      "stackRetryable": "Methu gwirio'r gweithle hwnnw. Rhowch gynnig arall arni.",
+      "stackBaseNotPushed": "Gwthiwch {{branch}} yn gyntaf; fe gaiff ei wthio ar ôl y tro llwyddiannus nesaf, neu galluogwch gyflwyno awtomatig."
     },
     "environment": {
       "loadingEnvironments": "Wrthi'n llwytho amgylcheddau",

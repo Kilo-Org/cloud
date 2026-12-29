@@ -2507,7 +2507,9 @@
       "stackCandidatesEmptyTitle": "Няма нядаўніх працоўных прастор",
       "stackCandidatesEmptyDescription": "Спачатку завяршыце хмарны сеанс, затым наслаіце новы сеанс на яго галіну.",
       "stackCandidatesErrorTitle": "Не ўдалося загрузіць нядаўнія працоўныя прасторы",
-      "stackCandidatesErrorDescription": "Перазагрузіце спіс, каб паспрабаваць яшчэ раз."
+      "stackCandidatesErrorDescription": "Перазагрузіце спіс, каб паспрабаваць яшчэ раз.",
+      "stackRetryable": "Не ўдалося праверыць гэтую працоўную прастору. Паспрабуйце яшчэ раз.",
+      "stackBaseNotPushed": "Спачатку адпраўце {{branch}}; яна будзе адпраўлена пасля наступнага паспяховага ходу, або ўключыце аўтаматычнае стварэнне камітаў."
     },
     "environment": {
       "loadingEnvironments": "Загрузка асяроддзяў",

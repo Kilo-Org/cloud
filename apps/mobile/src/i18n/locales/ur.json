@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "کوئی حالیہ ورک اسپیس نہیں",
       "stackCandidatesEmptyDescription": "پہلے کلاؤڈ سیشن مکمل کریں، پھر اس کی برانچ پر نیا سیشن اسٹیک کریں۔",
       "stackCandidatesErrorTitle": "حالیہ ورک اسپیسز لوڈ نہیں ہو سکیں",
-      "stackCandidatesErrorDescription": "دوبارہ کوشش کرنے کے لیے فہرست دوبارہ لوڈ کریں۔"
+      "stackCandidatesErrorDescription": "دوبارہ کوشش کرنے کے لیے فہرست دوبارہ لوڈ کریں۔",
+      "stackRetryable": "اس ورک اسپیس کو چیک نہیں کیا جا سکا۔ دوبارہ کوشش کریں۔",
+      "stackBaseNotPushed": "پہلے {{branch}} پش کریں؛ اگلے کامیاب ٹرن کے بعد اسے پش کیا جائے گا، یا آٹو کمٹ فعال کریں۔"
     },
     "environment": {
       "loadingEnvironments": "ماحول لوڈ ہو رہے ہیں",

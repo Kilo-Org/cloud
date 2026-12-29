@@ -1847,7 +1847,9 @@
       "stackCandidatesEmptyTitle": "Không có không gian làm việc gần đây",
       "stackCandidatesEmptyDescription": "Hoàn thành một phiên đám mây trước, sau đó xếp chồng một phiên mới lên nhánh của phiên đó.",
       "stackCandidatesErrorTitle": "Không thể tải các không gian làm việc gần đây",
-      "stackCandidatesErrorDescription": "Tải lại danh sách để thử lại."
+      "stackCandidatesErrorDescription": "Tải lại danh sách để thử lại.",
+      "stackRetryable": "Không thể kiểm tra không gian làm việc đó. Hãy thử lại.",
+      "stackBaseNotPushed": "Hãy đẩy {{branch}} lên trước; nhánh này sẽ được đẩy lên sau lượt thành công tiếp theo, hoặc bật tự động ghi nhận."
     },
     "environment": {
       "loadingEnvironments": "Đang tải môi trường",

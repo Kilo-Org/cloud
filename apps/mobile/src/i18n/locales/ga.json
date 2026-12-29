@@ -2556,7 +2556,9 @@
       "stackCandidatesEmptyTitle": "Níl aon spás oibre le déanaí",
       "stackCandidatesEmptyDescription": "Críochnaigh seisiún scamall ar dtús, ansin stacáil seisiún nua ar a bhrainse.",
       "stackCandidatesErrorTitle": "Níorbh fhéidir spásanna oibre le déanaí a lódáil",
-      "stackCandidatesErrorDescription": "Athlódáil an liosta chun triail eile a bhaint as."
+      "stackCandidatesErrorDescription": "Athlódáil an liosta chun triail eile a bhaint as.",
+      "stackRetryable": "Níorbh fhéidir an spás oibre sin a sheiceáil. Bain triail as arís.",
+      "stackBaseNotPushed": "Sáigh {{branch}} ar dtús; déanfar é a shá tar éis an chéad bhabhta rathúil eile, nó cumasaigh uath-thaifeadadh."
     },
     "environment": {
       "loadingEnvironments": "Timpeallachtaí á lódáil",

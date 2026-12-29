@@ -12,7 +12,7 @@ import {
 import { ScreenHeader } from '@/components/screen-header';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 
-const STATES = ['loading', 'empty', 'happy', 'error'] as const;
+const STATES = ['loading', 'empty', 'happy', 'error', 'retryable', 'not-pushed'] as const;
 type FixtureState = (typeof STATES)[number];
 
 const WORKTREE_ONE = 'worktree_00000000-0000-4000-8000-000000000001';
@@ -60,17 +60,26 @@ function StackedWorkspaceFixture({ state }: Readonly<{ state?: string }>) {
   const { t } = useTranslation();
   const active = normalizeState(state);
   const target = active === 'empty' ? null : CANDIDATE;
+  let fixtureSource: StackedWorkspaceSource | null = null;
+  if (active === 'happy') {
+    fixtureSource = SOURCE;
+  } else if (active === 'not-pushed') {
+    fixtureSource = { ...SOURCE, basePushed: false };
+  }
   const preflight = resolveStackedWorkspacePreflight({
     target,
     parsedWorktreeId: target?.worktreeId ?? null,
-    source: active === 'happy' ? SOURCE : null,
+    source: fixtureSource,
     isLoading: active === 'loading',
-    isError: active === 'error',
+    isError: active === 'error' || active === 'retryable',
+    retryableError: active === 'retryable',
     ipAllowListMessage: active === 'error' ? IP_ALLOW_LIST_MESSAGE : null,
     refusalMessage: null,
     messages: {
       unavailable: t('agentChat.newSession.stackUnavailable'),
       unsupported: t('agentChat.newSession.stackUnsupported'),
+      retryable: t('agentChat.newSession.stackRetryable'),
+      baseNotPushed: branch => t('agentChat.newSession.stackBaseNotPushed', { branch }),
     },
   });
 
@@ -90,6 +99,7 @@ function StackedWorkspaceFixture({ state }: Readonly<{ state?: string }>) {
           preflight={preflight}
           onSelect={() => undefined}
           onRemove={() => undefined}
+          onRetryPreflight={() => undefined}
           initialOpen={active === 'empty'}
         />
       </ScrollView>

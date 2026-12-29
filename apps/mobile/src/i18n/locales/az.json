@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Son iş sahələri yoxdur",
       "stackCandidatesEmptyDescription": "Əvvəlcə bulud sessiyasını tamamla, sonra onun budağının üzərinə yeni sessiya qur.",
       "stackCandidatesErrorTitle": "Son iş sahələrini yükləmək mümkün olmadı",
-      "stackCandidatesErrorDescription": "Yenidən cəhd etmək üçün siyahını yenidən yüklə."
+      "stackCandidatesErrorDescription": "Yenidən cəhd etmək üçün siyahını yenidən yüklə.",
+      "stackRetryable": "Bu iş sahəsini yoxlamaq mümkün olmadı. Yenidən cəhd et.",
+      "stackBaseNotPushed": "Əvvəlcə {{branch}} budağını push et; növbəti uğurlu turdan sonra push ediləcək və ya avtomatik commit-i aktivləşdir."
     },
     "environment": {
       "loadingEnvironments": "Mühitlər yüklənir",

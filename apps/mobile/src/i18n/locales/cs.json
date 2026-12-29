@@ -2507,7 +2507,9 @@
       "stackCandidatesEmptyTitle": "Žádné nedávné pracovní prostory",
       "stackCandidatesEmptyDescription": "Nejprve dokončete relaci v cloudu a poté na její větev navažte novou relaci.",
       "stackCandidatesErrorTitle": "Nedávné pracovní prostory se nepodařilo načíst",
-      "stackCandidatesErrorDescription": "Načtěte seznam znovu a zkuste to znovu."
+      "stackCandidatesErrorDescription": "Načtěte seznam znovu a zkuste to znovu.",
+      "stackRetryable": "Tento pracovní prostor se nepodařilo zkontrolovat. Zkuste to znovu.",
+      "stackBaseNotPushed": "Nejprve proveďte push {{branch}}; push proběhne po dalším úspěšném kole, nebo zapněte automatický commit."
     },
     "environment": {
       "loadingEnvironments": "Načítání prostředí",

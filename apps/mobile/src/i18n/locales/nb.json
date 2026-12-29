@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Ingen nylige arbeidsområder",
       "stackCandidatesEmptyDescription": "Fullfør en skyøkt først, og stable deretter en ny økt på grenen dens.",
       "stackCandidatesErrorTitle": "Kunne ikke laste inn nylige arbeidsområder",
-      "stackCandidatesErrorDescription": "Last inn listen på nytt for å prøve igjen."
+      "stackCandidatesErrorDescription": "Last inn listen på nytt for å prøve igjen.",
+      "stackRetryable": "Kunne ikke kontrollere dette arbeidsområdet. Prøv igjen.",
+      "stackBaseNotPushed": "Push {{branch}} først; den blir pushet etter neste vellykkede runde, eller aktiver automatisk commit."
     },
     "environment": {
       "loadingEnvironments": "Laster inn miljøer",

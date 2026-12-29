@@ -2364,7 +2364,9 @@
       "stackCandidatesEmptyTitle": "គ្មានកន្លែងធ្វើការថ្មីៗទេ",
       "stackCandidatesEmptyDescription": "បញ្ចប់វគ្គ Cloud ជាមុនសិន រួចដាក់វគ្គថ្មីលើសាខារបស់វា។",
       "stackCandidatesErrorTitle": "មិនអាចផ្ទុកកន្លែងធ្វើការថ្មីៗបានទេ",
-      "stackCandidatesErrorDescription": "ផ្ទុកបញ្ជីឡើងវិញ ដើម្បីព្យាយាមម្តងទៀត។"
+      "stackCandidatesErrorDescription": "ផ្ទុកបញ្ជីឡើងវិញ ដើម្បីព្យាយាមម្តងទៀត។",
+      "stackRetryable": "មិនអាចពិនិត្យកន្លែងការងារនោះបានទេ។ សូមព្យាយាមម្តងទៀត។",
+      "stackBaseNotPushed": "សូមរុញ {{branch}} ជាមុនសិន។ វានឹងត្រូវបានរុញបន្ទាប់ពីវេនជោគជ័យបន្ទាប់ ឬបើកការកត់ត្រាដោយស្វ័យប្រវត្តិ។"
     },
     "environment": {
       "loadingEnvironments": "កំពុងផ្ទុកបរិស្ថានដំណើរការ",

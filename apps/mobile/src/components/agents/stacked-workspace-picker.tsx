@@ -36,6 +36,7 @@ type StackedWorkspacePickerProps = {
   preflight: StackedWorkspacePreflight;
   onSelect: (candidate: StackedWorkspaceCandidate) => void;
   onRemove: () => void;
+  onRetryPreflight?: () => void;
   disabled?: boolean;
   /** Opens the sheet on mount for the development fixture. */
   initialOpen?: boolean;
@@ -55,6 +56,7 @@ export function StackedWorkspacePicker({
   preflight,
   onSelect,
   onRemove,
+  onRetryPreflight = () => undefined,
   disabled = false,
   initialOpen = false,
 }: Readonly<StackedWorkspacePickerProps>) {
@@ -195,6 +197,11 @@ export function StackedWorkspacePicker({
       {status === 'error' || status === 'invalid' ? (
         <RefusalStatus
           message={message ?? t('agentChat.newSession.stackUnavailable')}
+          action={
+            preflight.retryable
+              ? { label: t('common.retry'), onPress: onRetryPreflight }
+              : undefined
+          }
           className="text-sm"
         />
       ) : null}

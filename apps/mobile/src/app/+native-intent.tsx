@@ -388,9 +388,11 @@ export function redirectSystemPath({
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
     // Dev-only stacked-workspace picker states
-    // (`kiloapp:///dev/stacked-workspace-fixture/<loading|empty|happy|error>`).
+    // (`kiloapp:///dev/stacked-workspace-fixture/<loading|empty|happy|error|retryable|not-pushed>`).
     const stackedWorkspaceFixture =
-      /(?:^|\/)dev\/stacked-workspace-fixture\/(loading|empty|happy|error)\/?$/.exec(path);
+      /(?:^|\/)dev\/stacked-workspace-fixture\/(loading|empty|happy|error|retryable|not-pushed)\/?$/.exec(
+        path
+      );
     if (stackedWorkspaceFixture) {
       return `/(auth)/stacked-workspace-fixture?state=${stackedWorkspaceFixture[1]}`;
     }

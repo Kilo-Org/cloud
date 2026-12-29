@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Tsy misy toeram-piasana vao haingana",
       "stackCandidatesEmptyDescription": "Vitao aloha ny fotoam-piasana ao amin'ny rahona, ary atambatra amin'ny sampanany ny fotoam-piasana vaovao.",
       "stackCandidatesErrorTitle": "Tsy voaray ny toeram-piasana vao haingana",
-      "stackCandidatesErrorDescription": "Avereno ny lisitra hanandramana indray."
+      "stackCandidatesErrorDescription": "Avereno ny lisitra hanandramana indray.",
+      "stackRetryable": "Tsy voamarina io toerana fiasana io. Andramo indray.",
+      "stackBaseNotPushed": "Atereho aloha ny {{branch}}; haterina izy io aorian'ny fihodinana mahomby manaraka, na avelao ny fandraketana mandeha ho azy."
     },
     "environment": {
       "loadingEnvironments": "Mampiditra ny tontolo fiasana",

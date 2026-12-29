@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Nuk ka hapësira pune të fundit",
       "stackCandidatesEmptyDescription": "Përfundo fillimisht një seancë cloud, më pas mbivendos një seancë të re në degën e saj.",
       "stackCandidatesErrorTitle": "Nuk u ngarkuan hapësirat e punës të fundit",
-      "stackCandidatesErrorDescription": "Ringarko listën për të provuar përsëri."
+      "stackCandidatesErrorDescription": "Ringarko listën për të provuar përsëri.",
+      "stackRetryable": "Nuk u kontrollua hapësira e punës. Provo përsëri.",
+      "stackBaseNotPushed": "Së pari bëj push për degën {{branch}}; ajo do të bëhet push pas raundit të ardhshëm të suksesshëm, ose aktivizo regjistrimin automatik."
     },
     "environment": {
       "loadingEnvironments": "Po ngarkohen mjediset",

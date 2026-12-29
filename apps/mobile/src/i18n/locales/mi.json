@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Kāore he wāhi mahi tata",
       "stackCandidatesEmptyDescription": "Whakaotia tuatahitia tētahi wātū kapua, kātahi ka whakatāpae i tētahi wātū hou ki tōna peka.",
       "stackCandidatesErrorTitle": "Kāore i taea te uta i ngā wāhi mahi tata",
-      "stackCandidatesErrorDescription": "Utaina anō te rārangi kia whakamātau anō."
+      "stackCandidatesErrorDescription": "Utaina anō te rārangi kia whakamātau anō.",
+      "stackRetryable": "Kāore i taea te tirotiro i tērā wāhi mahi. Whakamātau anō.",
+      "stackBaseNotPushed": "Pana {{branch}} i te tuatahi; ka panahia i muri i te huringa angitu e whai ake nei, whakahohetia rānei te whakapūmau aunoa."
     },
     "environment": {
       "loadingEnvironments": "Kei te uta i ngā taiao",

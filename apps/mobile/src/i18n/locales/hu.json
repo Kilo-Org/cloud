@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Nincsenek legutóbbi munkaterületek",
       "stackCandidatesEmptyDescription": "Először fejezz be egy felhőmunkamenetet, majd építs rá egy új munkamenetet az ágára.",
       "stackCandidatesErrorTitle": "Nem sikerült betölteni a legutóbbi munkaterületeket",
-      "stackCandidatesErrorDescription": "Töltsd újra a listát, és próbáld újra."
+      "stackCandidatesErrorDescription": "Töltsd újra a listát, és próbáld újra.",
+      "stackRetryable": "Nem sikerült ellenőrizni azt a munkaterületet. Próbáld újra.",
+      "stackBaseNotPushed": "Először toldd fel a(z) {{branch}} ágat; a következő sikeres kör után fel lesz tolva, vagy engedélyezd az automatikus véglegesítést."
     },
     "environment": {
       "loadingEnvironments": "Környezetek betöltése",

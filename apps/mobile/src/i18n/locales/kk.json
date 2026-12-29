@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Соңғы жұмыс кеңістіктері жоқ",
       "stackCandidatesEmptyDescription": "Алдымен бұлттық сессияны аяқтаңыз, содан кейін оның тармағына жаңа сессияны қабаттаңыз.",
       "stackCandidatesErrorTitle": "Соңғы жұмыс кеңістіктерін жүктеу мүмкін болмады",
-      "stackCandidatesErrorDescription": "Қайталап көру үшін тізімді қайта жүктеңіз."
+      "stackCandidatesErrorDescription": "Қайталап көру үшін тізімді қайта жүктеңіз.",
+      "stackRetryable": "Жұмыс кеңістігін тексеру мүмкін болмады. Қайталап көріңіз.",
+      "stackBaseNotPushed": "Алдымен {{branch}} тармағын итеріңіз; ол келесі сәтті айналымнан кейін итеріледі, немесе авто-коммитті қосыңыз."
     },
     "environment": {
       "loadingEnvironments": "Орталар жүктелуде",

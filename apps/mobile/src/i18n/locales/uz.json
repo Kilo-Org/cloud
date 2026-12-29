@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "So'nggi ish maydonlari yo'q",
       "stackCandidatesEmptyDescription": "Avval bulutli sessiyani tugating, so'ngra uning tarmog'i ustiga yangi sessiyani qo'shing.",
       "stackCandidatesErrorTitle": "So'nggi ish maydonlarini yuklab bo'lmadi",
-      "stackCandidatesErrorDescription": "Qayta urinish uchun ro'yxatni qayta yuklang."
+      "stackCandidatesErrorDescription": "Qayta urinish uchun ro'yxatni qayta yuklang.",
+      "stackRetryable": "Bu ish maydonini tekshirib bo'lmadi. Qayta urinib ko'ring.",
+      "stackBaseNotPushed": "Avval {{branch}} tarmog'ini push qiling. U keyingi muvaffaqiyatli navbatdan keyin push qilinadi. Yoki avtomatik kommitni yoqing."
     },
     "environment": {
       "loadingEnvironments": "Muhitlar yuklanmoqda",

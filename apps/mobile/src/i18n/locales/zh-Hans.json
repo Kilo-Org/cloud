@@ -1825,7 +1825,9 @@
       "stackCandidatesEmptyTitle": "没有最近的工作区",
       "stackCandidatesEmptyDescription": "请先完成一个云端会话，然后在其分支上堆叠新会话。",
       "stackCandidatesErrorTitle": "无法加载最近的工作区",
-      "stackCandidatesErrorDescription": "请重新加载列表以重试。"
+      "stackCandidatesErrorDescription": "请重新加载列表以重试。",
+      "stackRetryable": "无法检查该工作区。请重试。",
+      "stackBaseNotPushed": "请先推送 {{branch}}；下一次成功轮次后它将被推送，或启用自动提交。"
     },
     "environment": {
       "loadingEnvironments": "正在加载环境",

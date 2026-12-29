@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Pa gen espas travay resan",
       "stackCandidatesEmptyDescription": "Fini yon sesyon cloud anvan, epi anpile yon nouvo sesyon sou branch li.",
       "stackCandidatesErrorTitle": "Nou pa t ka chaje espas travay resan yo",
-      "stackCandidatesErrorDescription": "Rekaje lis la pou eseye ankò."
+      "stackCandidatesErrorDescription": "Rekaje lis la pou eseye ankò.",
+      "stackRetryable": "Nou pa t ka verifye espas travay sa a. Eseye ankò.",
+      "stackBaseNotPushed": "Pouse {{branch}} an premye; li pral pouse aprè pwochen tou ki reyisi a, oswa aktive konmit otomatik la."
     },
     "environment": {
       "loadingEnvironments": "Ap chaje anviwònman yo",

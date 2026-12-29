@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Geen onlangse werkruimtes nie",
       "stackCandidatesEmptyDescription": "Voltooi eers 'n wolksessie en stapel dan 'n nuwe sessie op sy tak.",
       "stackCandidatesErrorTitle": "Kon nie onlangse werkruimtes laai nie",
-      "stackCandidatesErrorDescription": "Laai die lys weer om weer te probeer."
+      "stackCandidatesErrorDescription": "Laai die lys weer om weer te probeer.",
+      "stackRetryable": "Kon nie daardie werkruimte nagaan nie. Probeer weer.",
+      "stackBaseNotPushed": "Stoot {{branch}} eers; dit sal ná die volgende suksesvolle beurt gestoot word, of aktiveer outomatiese vaslê."
     },
     "environment": {
       "loadingEnvironments": "Laai tans omgewings",

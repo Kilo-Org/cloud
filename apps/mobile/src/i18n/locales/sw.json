@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Hakuna nafasi za kazi za hivi karibuni",
       "stackCandidatesEmptyDescription": "Kamilisha kikao cha wingu kwanza, kisha rundika kikao kipya juu ya tawi lake.",
       "stackCandidatesErrorTitle": "Imeshindikana kupakia nafasi za kazi za hivi karibuni",
-      "stackCandidatesErrorDescription": "Pakia upya orodha ili ujaribu tena."
+      "stackCandidatesErrorDescription": "Pakia upya orodha ili ujaribu tena.",
+      "stackRetryable": "Imeshindikana kuangalia eneo la kazi hilo. Jaribu tena.",
+      "stackBaseNotPushed": "Sukuma {{branch}} kwanza; itasukumwa baada ya mzunguko unaofuata uliofanikiwa, au wezesha uhifadhi wa kiotomatiki."
     },
     "environment": {
       "loadingEnvironments": "Inapakia mazingira",

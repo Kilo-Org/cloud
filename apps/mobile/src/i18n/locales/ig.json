@@ -2368,7 +2368,9 @@
       "stackCandidatesEmptyTitle": "Enweghị ebe ọrụ na-adịbeghị anya",
       "stackCandidatesEmptyDescription": "Mechie nnọkọ igwe ojii mbụ, wee stek nnọkọ ọhụrụ n'alaka ya.",
       "stackCandidatesErrorTitle": "Enweghị ike ibudata ebe ọrụ na-adịbeghị anya",
-      "stackCandidatesErrorDescription": "Bugharia ndepụta ahụ iji nwaa ọzọ."
+      "stackCandidatesErrorDescription": "Bugharia ndepụta ahụ iji nwaa ọzọ.",
+      "stackRetryable": "Enweghị ike ịlele ebe ọrụ ahụ. Nwaa ọzọ.",
+      "stackBaseNotPushed": "Buga {{branch}} buru ụzọ; a ga-ebuga ya mgbe ntụgharị ọzọ gachara nke ọma, ma ọ bụ gbanwuo nchekwa akpaghị aka."
     },
     "environment": {
       "loadingEnvironments": "Na-ebuli ebe ọrụ",

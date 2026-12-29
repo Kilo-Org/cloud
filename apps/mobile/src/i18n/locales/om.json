@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Iddoo hojii dhihoo hin jiru",
       "stackCandidatesEmptyDescription": "Dura turtii cloud xumuri, sana booda damee ishee irratti turtii haaraa stack godhi.",
       "stackCandidatesErrorTitle": "Iddoo hojii dhihoo fe'uu hin danda'amne",
-      "stackCandidatesErrorDescription": "Deebi'ii yaaluuf tarreeffama irra deebi'ii fe'i."
+      "stackCandidatesErrorDescription": "Deebi'ii yaaluuf tarreeffama irra deebi'ii fe'i.",
+      "stackRetryable": "Iddoo hojii sana ilaaluu hin dandeenye. Deebi'ii yaali.",
+      "stackBaseNotPushed": "{{branch}} dura dhiibi; turtii itti aanu milkaa'e booda ni dhiibama, yookaan galmeessuu ofumaa dandeessisi."
     },
     "environment": {
       "loadingEnvironments": "Naannolee fe'aa jira",

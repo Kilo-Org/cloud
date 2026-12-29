@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "هیچ شوێنێکی کاری نوێ نییە",
       "stackCandidatesEmptyDescription": "سەرەتا سێشنێکی Cloud تەواو بکە، پاشان سێشنێکی نوێ لەسەر لقەکەی ستاک بکە.",
       "stackCandidatesErrorTitle": "نەتوانرا شوێنە کارییە نوێیەکان بار بکرێن",
-      "stackCandidatesErrorDescription": "لیستەکە دووبارە بار بکەرەوە بۆ ئەوەی دووبارە هەوڵ بدەیتەوە."
+      "stackCandidatesErrorDescription": "لیستەکە دووبارە بار بکەرەوە بۆ ئەوەی دووبارە هەوڵ بدەیتەوە.",
+      "stackRetryable": "نەتوانرا ئەو شوێنی کارە بپشکنرێت. دووبارە هەوڵ بدەرەوە.",
+      "stackBaseNotPushed": "سەرەتا {{branch}} پاڵ بنێرە؛ دوای خولی داهاتووی سەرکەوتوو پاڵ دەنێردرێت، یان کۆمیتکردنی خۆکار چالاک بکە."
     },
     "environment": {
       "loadingEnvironments": "بارکردنی ژینگەکان",

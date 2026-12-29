@@ -1847,7 +1847,9 @@
       "stackCandidatesEmptyTitle": "Keine zuletzt verwendeten Workspaces",
       "stackCandidatesEmptyDescription": "Schließe zuerst eine Cloud-Sitzung ab und setze dann eine neue Sitzung auf deren Branch auf.",
       "stackCandidatesErrorTitle": "Zuletzt verwendete Workspaces konnten nicht geladen werden",
-      "stackCandidatesErrorDescription": "Lade die Liste neu, um es erneut zu versuchen."
+      "stackCandidatesErrorDescription": "Lade die Liste neu, um es erneut zu versuchen.",
+      "stackRetryable": "Dieser Workspace konnte nicht geprüft werden. Versuche es erneut.",
+      "stackBaseNotPushed": "Pushe zuerst {{branch}}; er wird nach dem nächsten erfolgreichen Turn gepusht, oder aktiviere Auto-Commit."
     },
     "environment": {
       "loadingEnvironments": "Umgebungen werden geladen",

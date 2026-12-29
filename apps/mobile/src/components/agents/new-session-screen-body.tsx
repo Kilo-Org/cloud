@@ -588,11 +588,14 @@ export function NewSessionScreenBody() {
       !stackedSourceQuery.isError,
     isError:
       stackedWorkspaceEnabled && parsedStackedWorktreeId !== null && stackedSourceQuery.isError,
+    retryableError: stackedSourceQuery.retryable,
     ipAllowListMessage: stackedSourceQuery.ipAllowListMessage,
     refusalMessage: stackedSourceQuery.refusalMessage,
     messages: {
       unavailable: t('agentChat.newSession.stackUnavailable'),
       unsupported: t('agentChat.newSession.stackUnsupported'),
+      retryable: t('agentChat.newSession.stackRetryable'),
+      baseNotPushed: branch => t('agentChat.newSession.stackBaseNotPushed', { branch }),
     },
   });
   const effectiveSelectedRepository = activeStackedTarget
@@ -628,6 +631,10 @@ export function NewSessionScreenBody() {
           ? toRepositorySelectionKey(stackedPreflight.repository)
           : null,
         branch: stackedPreflight.status === 'ready' ? stackedPreflight.baseBranch : null,
+        branchPlaceholder:
+          stackedPreflight.status === 'loading'
+            ? t('agentChat.newSession.stackLoading')
+            : stackedPreflight.message,
       }
     : null;
   const stackedWorkspaceSection = stackedWorkspaceEnabled ? (
@@ -640,10 +647,17 @@ export function NewSessionScreenBody() {
       }}
       preflight={stackedPreflight}
       onSelect={candidate => {
+        const isSameTarget = stackedWorkspaceTarget?.worktreeId === candidate.worktreeId;
         setStackedWorkspaceTarget(candidate);
+        if (isSameTarget) {
+          void stackedSourceQuery.refetch();
+        }
       }}
       onRemove={() => {
         setStackedWorkspaceTarget(null);
+      }}
+      onRetryPreflight={() => {
+        void stackedSourceQuery.refetch();
       }}
       disabled={isCreating || isSubmitting}
     />
@@ -1724,7 +1738,7 @@ export function NewSessionScreenBody() {
         }}
         environments={sessionEnvironment.matches ?? []}
         selectedEnvironmentId={sessionEnvironment.environment?.id ?? null}
-        repositoryLabel={selectedRepository?.fullName ?? ''}
+        repositoryLabel={effectiveSelectedRepository?.fullName ?? ''}
         organizationId={organizationId}
         buildStatusFor={sessionEnvironment.buildStatusFor}
         buildStatusFailedFor={sessionEnvironment.buildStatusFailedFor}

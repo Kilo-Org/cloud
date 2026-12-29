@@ -3,9 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   buildStackedWorkspaceCandidates,
-  classifyStackedWorkspacePreflightError,
   parseStackedWorktreeId,
-  resolveStackedWorkspacePreflight,
   type StackedWorkspaceCandidate,
   stackedWorkspaceDisplayLabel,
   stackedWorkspaceRepositoryFromSource,
@@ -14,8 +12,6 @@ import {
 
 const WORKTREE_ONE: CloudAgentWorktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
 const WORKTREE_TWO: CloudAgentWorktreeId = 'worktree_00000000-0000-4000-8000-000000000002';
-
-const MESSAGES = { unavailable: 'Workspace unavailable', unsupported: 'Repository unsupported' };
 
 function source(overrides: Partial<StackedWorkspaceSource> = {}): StackedWorkspaceSource {
   return {
@@ -106,6 +102,28 @@ describe('buildStackedWorkspaceCandidates', () => {
       },
     ]);
   });
+
+  it('decodes percent-encoded branch names from the session rows', () => {
+    expect(
+      buildStackedWorkspaceCandidates([
+        {
+          cloud_agent_worktree_id: WORKTREE_TWO,
+          git_url: 'https://github.com/acme/kilo-mobile.git',
+          git_branch: 'fix/%E8%AB%8B%E6%B1%82%E6%9B%B8',
+          title: 'Encoded branch',
+          associatedPr: null,
+        },
+      ])
+    ).toEqual([
+      {
+        worktreeId: WORKTREE_TWO,
+        repository: 'acme/kilo-mobile',
+        branch: 'fix/請求書',
+        title: 'Encoded branch',
+        prNumber: null,
+      },
+    ]);
+  });
 });
 
 describe('stackedWorkspaceDisplayLabel', () => {
@@ -168,136 +186,5 @@ describe('stackedWorkspaceRepositoryFromSource', () => {
     expect(
       stackedWorkspaceRepositoryFromSource(source({ platform: 'bitbucket', providerInput: {} }))
     ).toBeNull();
-  });
-});
-
-describe('classifyStackedWorkspacePreflightError', () => {
-  it('keeps the GitHub IP allow-list sentence and user refusal messages', () => {
-    const ipError = Object.assign(new Error('Blocked by the IP allow list'), {
-      name: 'TRPCClientError',
-      data: { code: 'FORBIDDEN', upstreamCode: 'github_ip_allow_list' },
-    });
-    expect(classifyStackedWorkspacePreflightError(ipError)).toEqual({
-      ipAllowListMessage: 'Blocked by the IP allow list',
-      refusalMessage: 'Blocked by the IP allow list',
-    });
-
-    const refusal = Object.assign(new Error('Base branch is missing'), {
-      name: 'TRPCClientError',
-      data: { code: 'PRECONDITION_FAILED' },
-    });
-    expect(classifyStackedWorkspacePreflightError(refusal)).toEqual({
-      ipAllowListMessage: null,
-      refusalMessage: 'Base branch is missing',
-    });
-  });
-
-  it('drops server faults and non-tRPC errors', () => {
-    const serverFault = Object.assign(new Error('Internal failure'), {
-      name: 'TRPCClientError',
-      data: { code: 'INTERNAL_SERVER_ERROR' },
-    });
-    expect(classifyStackedWorkspacePreflightError(serverFault)).toEqual({
-      ipAllowListMessage: null,
-      refusalMessage: null,
-    });
-    expect(classifyStackedWorkspacePreflightError(new Error('offline'))).toEqual({
-      ipAllowListMessage: null,
-      refusalMessage: null,
-    });
-  });
-});
-
-describe('resolveStackedWorkspacePreflight', () => {
-  const base = {
-    parsedWorktreeId: WORKTREE_ONE,
-    source: source(),
-    isLoading: false,
-    isError: false,
-    ipAllowListMessage: null,
-    refusalMessage: null,
-    messages: MESSAGES,
-  };
-
-  it('is idle without a target and invalid for a malformed worktree id', () => {
-    expect(resolveStackedWorkspacePreflight({ ...base, target: null })).toEqual({
-      status: 'idle',
-      target: null,
-      repository: null,
-      baseBranch: null,
-      message: null,
-    });
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate(),
-        parsedWorktreeId: null,
-      })
-    ).toMatchObject({ status: 'invalid', message: MESSAGES.unavailable });
-  });
-
-  it('reports loading, refusals, and ready sources as distinct states', () => {
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate(),
-        source: null,
-        isLoading: true,
-      }).status
-    ).toBe('loading');
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate(),
-        source: null,
-        isError: true,
-        refusalMessage: 'That workspace has no session yet.',
-      })
-    ).toMatchObject({
-      status: 'error',
-      message: 'That workspace has no session yet.',
-      repository: null,
-    });
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate(),
-        source: null,
-        isError: true,
-        ipAllowListMessage: 'IP allow list refusal',
-        refusalMessage: 'Generic refusal',
-      })
-    ).toMatchObject({ status: 'error', message: 'IP allow list refusal' });
-    expect(resolveStackedWorkspacePreflight({ ...base, target: candidate() })).toEqual({
-      status: 'ready',
-      target: candidate(),
-      repository: {
-        platform: 'github',
-        fullName: 'acme/kilo-mobile',
-        isPrivate: false,
-      },
-      baseBranch: 'feat/stack-base',
-      message: null,
-    });
-  });
-
-  it('falls back to the candidate branch and marks unsupported sources unavailable', () => {
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate({ branch: 'feature/fallback' }),
-        source: source({ branch: '' }),
-      })
-    ).toMatchObject({ status: 'ready', baseBranch: 'feature/fallback' });
-    expect(
-      resolveStackedWorkspacePreflight({
-        ...base,
-        target: candidate(),
-        source: source({
-          platform: 'git',
-          providerInput: { publicRepoUrl: 'https://example.com/r.git' },
-        }),
-      })
-    ).toMatchObject({ status: 'error', message: MESSAGES.unsupported, repository: null });
   });
 });

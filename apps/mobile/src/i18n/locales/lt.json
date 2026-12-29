@@ -2507,7 +2507,9 @@
       "stackCandidatesEmptyTitle": "Naujausių darbo sričių nėra",
       "stackCandidatesEmptyDescription": "Pirmiausia užbaikite debesijos sesiją, tada sluoksniuokite naują sesiją ant jos šakos.",
       "stackCandidatesErrorTitle": "Nepavyko įkelti naujausių darbo sričių",
-      "stackCandidatesErrorDescription": "Įkelkite sąrašą iš naujo, kad bandytumėte dar kartą."
+      "stackCandidatesErrorDescription": "Įkelkite sąrašą iš naujo, kad bandytumėte dar kartą.",
+      "stackRetryable": "Nepavyko patikrinti tos darbo srities. Bandykite dar kartą.",
+      "stackBaseNotPushed": "Pirmiausia išsiųskite šaką {{branch}}; ji bus išsiųsta po kito sėkmingo veiksmo arba įjunkite automatinį įrašymą."
     },
     "environment": {
       "loadingEnvironments": "Įkeliamos aplinkos",

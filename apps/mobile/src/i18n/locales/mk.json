@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Нема неодамнешни работни простори",
       "stackCandidatesEmptyDescription": "Прво заврши облачна сесија, потоа наслои нова сесија на нејзината гранка.",
       "stackCandidatesErrorTitle": "Не успеа вчитувањето на неодамнешните работни простори",
-      "stackCandidatesErrorDescription": "Превчитај ја листата за да се обидеш повторно."
+      "stackCandidatesErrorDescription": "Превчитај ја листата за да се обидеш повторно.",
+      "stackRetryable": "Не успеа проверката на тој работен простор. Обиди се повторно.",
+      "stackBaseNotPushed": "Прво направи push на {{branch}}; таа ќе се испрати по следниот успешен круг или овозможи автоматско комитирање."
     },
     "environment": {
       "loadingEnvironments": "Се вчитуваат околините",

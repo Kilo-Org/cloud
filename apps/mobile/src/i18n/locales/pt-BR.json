@@ -1859,7 +1859,9 @@
       "stackCandidatesEmptyTitle": "Nenhum workspace recente",
       "stackCandidatesEmptyDescription": "Conclua primeiro uma sessão na nuvem e depois empilhe uma nova sessão no branch dela.",
       "stackCandidatesErrorTitle": "Não foi possível carregar os workspaces recentes",
-      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente."
+      "stackCandidatesErrorDescription": "Recarregue a lista para tentar novamente.",
+      "stackRetryable": "Não foi possível verificar esse workspace. Tente novamente.",
+      "stackBaseNotPushed": "Envie {{branch}} primeiro; será enviado após o próximo turno bem-sucedido, ou ative o auto-commit."
     },
     "environment": {
       "loadingEnvironments": "Carregando ambientes",

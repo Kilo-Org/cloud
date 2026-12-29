@@ -1939,7 +1939,9 @@
       "stackCandidatesEmptyTitle": "لا توجد مساحات عمل حديثة",
       "stackCandidatesEmptyDescription": "أكمل جلسة سحابية أولًا، ثم كدّس جلسة جديدة على فرعها.",
       "stackCandidatesErrorTitle": "تعذّر تحميل مساحات العمل الحديثة",
-      "stackCandidatesErrorDescription": "أعد تحميل القائمة للمحاولة مرة أخرى."
+      "stackCandidatesErrorDescription": "أعد تحميل القائمة للمحاولة مرة أخرى.",
+      "stackRetryable": "تعذّر التحقق من مساحة العمل هذه. حاول مرة أخرى.",
+      "stackBaseNotPushed": "ادفع {{branch}} أولًا؛ سيتم دفعه بعد الجولة التالية الناجحة، أو فعّل الإيداع التلقائي."
     },
     "environment": {
       "loadingEnvironments": "جارٍ تحميل البيئات",

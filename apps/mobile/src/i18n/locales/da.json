@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Ingen nylige arbejdsområder",
       "stackCandidatesEmptyDescription": "Afslut først en cloud-session, og stabl derefter en ny session oven på dens branch.",
       "stackCandidatesErrorTitle": "Kunne ikke indlæse nylige arbejdsområder",
-      "stackCandidatesErrorDescription": "Genindlæs listen for at prøve igen."
+      "stackCandidatesErrorDescription": "Genindlæs listen for at prøve igen.",
+      "stackRetryable": "Kunne ikke kontrollere dette arbejdsområde. Prøv igen.",
+      "stackBaseNotPushed": "Push {{branch}} først; den bliver pushet efter næste vellykkede tur, eller aktivér auto-commit."
     },
     "environment": {
       "loadingEnvironments": "Indlæser miljøer",

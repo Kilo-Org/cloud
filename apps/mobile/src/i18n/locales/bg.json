@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Няма скорошни работни пространства",
       "stackCandidatesEmptyDescription": "Първо завърши облачна сесия, после насложи нова сесия върху нейния клон.",
       "stackCandidatesErrorTitle": "Не успяхме да заредим скорошните работни пространства",
-      "stackCandidatesErrorDescription": "Презареди списъка, за да опиташ отново."
+      "stackCandidatesErrorDescription": "Презареди списъка, за да опиташ отново.",
+      "stackRetryable": "Не успяхме да проверим това работно пространство. Опитай отново.",
+      "stackBaseNotPushed": "Първо качи {{branch}}; той ще бъде качен след следващия успешен ход или включи автоматичното комитване."
     },
     "environment": {
       "loadingEnvironments": "Зареждане на средите",

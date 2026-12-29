@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Վերջին աշխատանքային տարածքներ չկան",
       "stackCandidatesEmptyDescription": "Նախ ավարտեք ամպային նստաշրջանը, ապա նոր նստաշրջանը շերտավորեք դրա ճյուղի վրա։",
       "stackCandidatesErrorTitle": "Չհաջողվեց բեռնել վերջին աշխատանքային տարածքները",
-      "stackCandidatesErrorDescription": "Կրկին փորձելու համար վերաբեռնեք ցանկը։"
+      "stackCandidatesErrorDescription": "Կրկին փորձելու համար վերաբեռնեք ցանկը։",
+      "stackRetryable": "Չհաջողվեց ստուգել այդ աշխատանքային տարածքը։ Կրկին փորձեք։",
+      "stackBaseNotPushed": "Նախ հրեք {{branch}} ճյուղը, այն կհրվի հաջորդ հաջող քայլից հետո, կամ միացրեք ավտոմատ ամրագրումը։"
     },
     "environment": {
       "loadingEnvironments": "Միջավայրերի բեռնում",

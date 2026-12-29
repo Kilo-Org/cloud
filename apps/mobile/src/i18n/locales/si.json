@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "මෑත වැඩබිම් නැත",
       "stackCandidatesEmptyDescription": "පළමුව Cloud සැසියක් අවසන් කරන්න, ඉන්පසු එහි ශාඛාව මත නව සැසියක් ස්ටැක් කරන්න.",
       "stackCandidatesErrorTitle": "මෑත වැඩබිම් පූරණය කළ නොහැකි විය",
-      "stackCandidatesErrorDescription": "නැවත උත්සාහ කිරීමට ලැයිස්තුව නැවත පූරණය කරන්න."
+      "stackCandidatesErrorDescription": "නැවත උත්සාහ කිරීමට ලැයිස්තුව නැවත පූරණය කරන්න.",
+      "stackRetryable": "එම වැඩබිම පරීක්ෂා කළ නොහැකි විය. නැවත උත්සාහ කරන්න.",
+      "stackBaseNotPushed": "පළමුව {{branch}} පුෂ් කරන්න; ඊළඟ සාර්ථක වාරයෙන් පසු එය පුෂ් කරනු ලැබේ, නැතහොත් ස්වයංක්‍රීය කමිට් සක්‍රීය කරන්න."
     },
     "environment": {
       "loadingEnvironments": "පරිසර පූරණය වෙමින්",

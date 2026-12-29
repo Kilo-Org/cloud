@@ -1893,7 +1893,9 @@
       "stackCandidatesEmptyTitle": "Немає нещодавніх робочих просторів",
       "stackCandidatesEmptyDescription": "Спочатку завершіть хмарний сеанс, а потім накладіть новий сеанс на його гілку.",
       "stackCandidatesErrorTitle": "Не вдалося завантажити нещодавні робочі простори",
-      "stackCandidatesErrorDescription": "Перезавантажте список, щоб спробувати ще раз."
+      "stackCandidatesErrorDescription": "Перезавантажте список, щоб спробувати ще раз.",
+      "stackRetryable": "Не вдалося перевірити цю робочу область. Спробуйте ще раз.",
+      "stackBaseNotPushed": "Спочатку надішліть {{branch}}; його буде надіслано після наступного успішного ходу, або ввімкніть автоматичне створення комітів."
     },
     "environment": {
       "loadingEnvironments": "Завантаження середовищ",

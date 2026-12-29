@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Azikho izindawo zokusebenza zakamuva",
       "stackCandidatesEmptyDescription": "Qala uqede iseshini yefu, bese uhlanganisa iseshini entsha egatsheni layo.",
       "stackCandidatesErrorTitle": "Asikwazanga ukulayisha izindawo zokusebenza zakamuva",
-      "stackCandidatesErrorDescription": "Layisha kabusha uhlu ukuze uzame futhi."
+      "stackCandidatesErrorDescription": "Layisha kabusha uhlu ukuze uzame futhi.",
+      "stackRetryable": "Asikwazanga ukuhlola leyo ndawo yokusebenza. Zama futhi.",
+      "stackBaseNotPushed": "Pusha {{branch}} kuqala; izopushwa ngemva komjikelezo olandelayo ophumelelayo, noma vumela ukuqopha okuzenzakalelayo."
     },
     "environment": {
       "loadingEnvironments": "Kulayishwa izindawo zokusebenza",

@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "हालैका कुनै वर्कस्पेस छैनन्",
       "stackCandidatesEmptyDescription": "पहिले क्लाउड सत्र सक्नुहोस्, त्यसपछि त्यसको ब्रान्चमा नयाँ सत्र स्ट्याक गर्नुहोस्।",
       "stackCandidatesErrorTitle": "हालैका वर्कस्पेसहरू लोड गर्न सकिएन",
-      "stackCandidatesErrorDescription": "फेरि प्रयास गर्न सूची पुनः लोड गर्नुहोस्।"
+      "stackCandidatesErrorDescription": "फेरि प्रयास गर्न सूची पुनः लोड गर्नुहोस्।",
+      "stackRetryable": "त्यो वर्कस्पेस जाँच्न सकिएन। फेरि प्रयास गर्नुहोस्।",
+      "stackBaseNotPushed": "पहिले {{branch}} पुश गर्नुहोस्; अर्को सफल पालिपछि यो पुश हुनेछ, वा अटो-कमिट सक्षम गर्नुहोस्।"
     },
     "environment": {
       "loadingEnvironments": "वातावरणहरू लोड हुँदैछन्",

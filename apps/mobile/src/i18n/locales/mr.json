@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "अलीकडील वर्कस्पेस नाहीत",
       "stackCandidatesEmptyDescription": "प्रथम क्लाऊड सत्र पूर्ण करा, नंतर त्याच्या ब्रांचवर नवीन सत्र स्टॅक करा.",
       "stackCandidatesErrorTitle": "अलीकडील वर्कस्पेस लोड करता आले नाहीत",
-      "stackCandidatesErrorDescription": "पुन्हा प्रयत्न करण्यासाठी यादी पुन्हा लोड करा."
+      "stackCandidatesErrorDescription": "पुन्हा प्रयत्न करण्यासाठी यादी पुन्हा लोड करा.",
+      "stackRetryable": "तो वर्कस्पेस तपासता आला नाही. पुन्हा प्रयत्न करा.",
+      "stackBaseNotPushed": "आधी {{branch}} पुश करा; पुढील यशस्वी टर्ननंतर ते पुश केले जाईल, किंवा ऑटो-कमिट सुरू करा."
     },
     "environment": {
       "loadingEnvironments": "कार्यपरिसर लोड होत आहेत",

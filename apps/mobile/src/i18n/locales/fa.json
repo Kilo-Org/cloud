@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "هیچ فضای کاری اخیری وجود ندارد",
       "stackCandidatesEmptyDescription": "ابتدا یک نشست ابری را تمام کنید، سپس نشست جدیدی را روی شاخه آن پشته‌سازی کنید.",
       "stackCandidatesErrorTitle": "بارگذاری فضاهای کاری اخیر ممکن نشد",
-      "stackCandidatesErrorDescription": "فهرست را دوباره بارگذاری کنید تا دوباره تلاش کنید."
+      "stackCandidatesErrorDescription": "فهرست را دوباره بارگذاری کنید تا دوباره تلاش کنید.",
+      "stackRetryable": "بررسی آن فضای کاری ممکن نشد. دوباره تلاش کنید.",
+      "stackBaseNotPushed": "ابتدا {{branch}} را پوش کنید؛ پس از نوبت موفق بعدی پوش خواهد شد، یا کامیت خودکار را فعال کنید."
     },
     "environment": {
       "loadingEnvironments": "در حال بارگذاری محیط‌ها",

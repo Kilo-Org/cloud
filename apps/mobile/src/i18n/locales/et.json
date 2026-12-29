@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Hiljutisi tööruume pole",
       "stackCandidatesEmptyDescription": "Lõpeta esmalt pilveseanss, seejärel ladusta selle harule uus seanss.",
       "stackCandidatesErrorTitle": "Hiljutiste tööruumide laadimine ebaõnnestus",
-      "stackCandidatesErrorDescription": "Laadi loend uuesti ja proovi veel kord."
+      "stackCandidatesErrorDescription": "Laadi loend uuesti ja proovi veel kord.",
+      "stackRetryable": "Seda tööruumi ei õnnestunud kontrollida. Proovi uuesti.",
+      "stackBaseNotPushed": "Lükka esmalt {{branch}}; see lükatakse pärast järgmist õnnestunud vooru või luba automaatne kinnitamine."
     },
     "environment": {
       "loadingEnvironments": "Keskkondade laadimine",

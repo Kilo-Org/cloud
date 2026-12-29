@@ -1893,7 +1893,9 @@
       "stackCandidatesEmptyTitle": "Brak ostatnio używanych obszarów roboczych",
       "stackCandidatesEmptyDescription": "Najpierw zakończ sesję w chmurze, a następnie oprzyj nową sesję na jej gałęzi.",
       "stackCandidatesErrorTitle": "Nie udało się wczytać ostatnio używanych obszarów roboczych",
-      "stackCandidatesErrorDescription": "Odśwież listę, aby spróbować ponownie."
+      "stackCandidatesErrorDescription": "Odśwież listę, aby spróbować ponownie.",
+      "stackRetryable": "Nie udało się sprawdzić tego obszaru roboczego. Spróbuj ponownie.",
+      "stackBaseNotPushed": "Najpierw wypchnij {{branch}}; zostanie wypchnięta po następnej udanej turze lub włącz automatyczne zatwierdzanie."
     },
     "environment": {
       "loadingEnvironments": "Wczytywanie środowisk",

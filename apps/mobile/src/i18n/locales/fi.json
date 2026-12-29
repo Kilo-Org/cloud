@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Ei viimeaikaisia työtiloja",
       "stackCandidatesEmptyDescription": "Viimeistele ensin pilvi-istunto ja pinoa sitten uusi istunto sen haaraan.",
       "stackCandidatesErrorTitle": "Viimeaikaisia työtiloja ei voitu ladata",
-      "stackCandidatesErrorDescription": "Lataa luettelo uudelleen ja yritä uudelleen."
+      "stackCandidatesErrorDescription": "Lataa luettelo uudelleen ja yritä uudelleen.",
+      "stackRetryable": "Työtilaa ei voitu tarkistaa. Yritä uudelleen.",
+      "stackBaseNotPushed": "Työnnä {{branch}} ensin; se työnnetään seuraavan onnistuneen kierroksen jälkeen tai ota automaattinen muutostallennus käyttöön."
     },
     "environment": {
       "loadingEnvironments": "Ladataan ympäristöjä",

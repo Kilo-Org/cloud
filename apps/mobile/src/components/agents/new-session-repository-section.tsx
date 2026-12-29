@@ -7,6 +7,7 @@ import { Text } from '@/components/ui/text';
 import { Card } from '@/components/ui/card';
 import { FormFieldLabel } from '@/components/ui/form-field-label';
 import { QueryError } from '@/components/query-error';
+import { LockedBranchField } from '@/components/agents/locked-branch-field';
 import { RepoSelector } from '@/components/agents/repo-selector';
 import { RepositoryBranchSelector } from '@/components/agents/repository-branch-selector';
 import { CollapsibleSection } from '@/components/security-agent/collapsible-section';
@@ -21,11 +22,8 @@ import {
   RepositoryUnavailableCard,
 } from '@/components/agents/repository-card-actions';
 import { connectCardOffer, PROVIDER_COPY } from '@/components/agents/repository-provider-copy';
-import { FIELD_TRIGGER_BODY_CLASS, FIELD_TRIGGER_FRAME_CLASS } from '@/lib/a11y/tap-target';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
-import { NESTED_SECTION_GAP_CLASS } from '@/lib/layout';
 import { findRepositoryBySelectionKey, parseRepositorySelectionKey } from '@/lib/repo-key';
-import { cn } from '@/lib/utils';
 import {
   type NewSessionRepository,
   type RepositoryGroup,
@@ -40,6 +38,8 @@ import {
 export type StackedWorkspaceLock = {
   repositoryKey: string | null;
   branch: string | null;
+  /** Muted copy that reserves the branch row while the preflight has no branch. */
+  branchPlaceholder?: string | null;
 };
 
 type NewSessionRepositorySectionProps = {
@@ -161,6 +161,7 @@ export function NewSessionRepositorySection({
   const stackedTargetActive = stackedWorkspaceLock !== null;
   const lockedRepositoryKey = stackedWorkspaceLock?.repositoryKey ?? null;
   const lockedBranch = stackedWorkspaceLock?.branch ?? null;
+  const lockedBranchPlaceholder = stackedWorkspaceLock?.branchPlaceholder ?? null;
   const repositoryValue = lockedRepositoryKey ?? (stackedTargetActive ? '' : value);
 
   // The picker reports `platform:fullName`; resolve it to the row so the branch
@@ -176,18 +177,9 @@ export function NewSessionRepositorySection({
   });
 
   let branchSection: ReactElement | null = null;
-  if (!isCloneEntry && stackedTargetActive && lockedBranch !== null) {
+  if (!isCloneEntry && stackedTargetActive) {
     branchSection = (
-      <View className={cn(NESTED_SECTION_GAP_CLASS, 'gap-2')}>
-        <FormFieldLabel label={t('common.branch')} />
-        <View className={FIELD_TRIGGER_FRAME_CLASS}>
-          <View className={FIELD_TRIGGER_BODY_CLASS}>
-            <Text className="min-w-0 flex-1 text-base text-foreground" numberOfLines={1}>
-              {lockedBranch}
-            </Text>
-          </View>
-        </View>
-      </View>
+      <LockedBranchField branch={lockedBranch} placeholder={lockedBranchPlaceholder} />
     );
   } else if (!isCloneEntry && !stackedTargetActive) {
     branchSection = (

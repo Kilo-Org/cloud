@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ಗಳಿಲ್ಲ",
       "stackCandidatesEmptyDescription": "ಮೊದಲು Cloud ಸೆಶನ್ ಪೂರ್ಣಗೊಳಿಸಿ, ನಂತರ ಅದರ ಬ್ರಾಂಚ್ ಮೇಲೆ ಹೊಸ ಸೆಶನ್ ಸ್ಟ್ಯಾಕ್ ಮಾಡಿ.",
       "stackCandidatesErrorTitle": "ಇತ್ತೀಚಿನ ವರ್ಕ್‌ಸ್ಪೇಸ್‌ಗಳನ್ನು ಲೋಡ್ ಮಾಡಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ",
-      "stackCandidatesErrorDescription": "ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಪಟ್ಟಿಯನ್ನು ಮರುಲೋಡ್ ಮಾಡಿ."
+      "stackCandidatesErrorDescription": "ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಲು ಪಟ್ಟಿಯನ್ನು ಮರುಲೋಡ್ ಮಾಡಿ.",
+      "stackRetryable": "ಆ ಕಾರ್ಯಸ್ಥಳವನ್ನು ಪರಿಶೀಲಿಸಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+      "stackBaseNotPushed": "ಮೊದಲು {{branch}} ಅನ್ನು ಪುಶ್ ಮಾಡಿ; ಮುಂದಿನ ಯಶಸ್ವಿ ಸುತ್ತಿನ ನಂತರ ಅದನ್ನು ಪುಶ್ ಮಾಡಲಾಗುತ್ತದೆ, ಅಥವಾ ಸ್ವಯಂ-ಕಮಿಟ್ ಸಕ್ರಿಯಗೊಳಿಸಿ."
     },
     "environment": {
       "loadingEnvironments": "ಪರಿಸರಗಳನ್ನು ಲೋಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ",

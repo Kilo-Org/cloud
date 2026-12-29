@@ -2458,7 +2458,9 @@
       "stackCandidatesEmptyTitle": "Niciun spațiu de lucru recent",
       "stackCandidatesEmptyDescription": "Finalizează mai întâi o sesiune cloud, apoi suprapune o sesiune nouă pe ramura sa.",
       "stackCandidatesErrorTitle": "Nu s-au putut încărca spațiile de lucru recente",
-      "stackCandidatesErrorDescription": "Reîncarcă lista pentru a încerca din nou."
+      "stackCandidatesErrorDescription": "Reîncarcă lista pentru a încerca din nou.",
+      "stackRetryable": "Nu s-a putut verifica acel spațiu de lucru. Încearcă din nou.",
+      "stackBaseNotPushed": "Fă push pe {{branch}} mai întâi; se va face push după următorul tur reușit sau activează auto-commitul."
     },
     "environment": {
       "loadingEnvironments": "Se încarcă mediile",

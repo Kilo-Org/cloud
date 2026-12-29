@@ -1825,7 +1825,9 @@
       "stackCandidatesEmptyTitle": "최근 워크스페이스 없음",
       "stackCandidatesEmptyDescription": "먼저 클라우드 세션을 완료한 다음, 해당 브랜치에 새 세션을 스택하세요.",
       "stackCandidatesErrorTitle": "최근 워크스페이스를 불러오지 못했습니다",
-      "stackCandidatesErrorDescription": "목록을 새로고침하여 다시 시도하세요."
+      "stackCandidatesErrorDescription": "목록을 새로고침하여 다시 시도하세요.",
+      "stackRetryable": "해당 작업 공간을 확인할 수 없습니다. 다시 시도하세요.",
+      "stackBaseNotPushed": "먼저 {{branch}}을 푸시하세요. 또는 자동 커밋을 활성화하면 다음 턴이 성공한 후 푸시됩니다."
     },
     "environment": {
       "loadingEnvironments": "환경 불러오는 중",

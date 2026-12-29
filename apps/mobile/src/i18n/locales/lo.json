@@ -2368,7 +2368,9 @@
       "stackCandidatesEmptyTitle": "ບໍ່ມີພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດ",
       "stackCandidatesEmptyDescription": "ສຳເລັດເຊດຊັນ Cloud ກ່ອນ ແລ້ວຊ້ອນເຊດຊັນໃໝ່ເທິງສາຂາຂອງມັນ.",
       "stackCandidatesErrorTitle": "ບໍ່ສາມາດໂຫຼດພື້ນທີ່ເຮັດວຽກຫຼ້າສຸດໄດ້",
-      "stackCandidatesErrorDescription": "ໂຫຼດລາຍການໃໝ່ເພື່ອລອງອີກຄັ້ງ."
+      "stackCandidatesErrorDescription": "ໂຫຼດລາຍການໃໝ່ເພື່ອລອງອີກຄັ້ງ.",
+      "stackRetryable": "ບໍ່ສາມາດກວດສອບເວີກສະເປດນັ້ນໄດ້. ລອງໃໝ່.",
+      "stackBaseNotPushed": "ດັນ {{branch}} ກ່ອນ; ມັນຈະຖືກດັນຫຼັງຈາກຮອບຖັດໄປສຳເລັດ, ຫຼືເປີດໃຊ້ການບັນທຶກອັດຕະໂນມັດ."
     },
     "environment": {
       "loadingEnvironments": "ກຳລັງໂຫຼດສະພາບແວດລ້ອມ",

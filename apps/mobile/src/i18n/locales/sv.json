@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Inga nyligen använda arbetsytor",
       "stackCandidatesEmptyDescription": "Slutför en molnsession först och stacka sedan en ny session på dess gren.",
       "stackCandidatesErrorTitle": "Det gick inte att läsa in nyligen använda arbetsytor",
-      "stackCandidatesErrorDescription": "Läs in listan på nytt för att försöka igen."
+      "stackCandidatesErrorDescription": "Läs in listan på nytt för att försöka igen.",
+      "stackRetryable": "Det gick inte att kontrollera den arbetsytan. Försök igen.",
+      "stackBaseNotPushed": "Pusha {{branch}} först; den pushas efter nästa lyckade tur, eller aktivera automatisk commit."
     },
     "environment": {
       "loadingEnvironments": "Läser in miljöer",

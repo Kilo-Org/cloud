@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Δεν υπάρχουν πρόσφατοι χώροι εργασίας",
       "stackCandidatesEmptyDescription": "Ολοκλήρωσε πρώτα μια συνεδρία cloud και μετά στοίβαξε μια νέα συνεδρία στον κλάδο της.",
       "stackCandidatesErrorTitle": "Δεν ήταν δυνατή η φόρτωση πρόσφατων χώρων εργασίας",
-      "stackCandidatesErrorDescription": "Φόρτωσε ξανά τη λίστα για να δοκιμάσεις ξανά."
+      "stackCandidatesErrorDescription": "Φόρτωσε ξανά τη λίστα για να δοκιμάσεις ξανά.",
+      "stackRetryable": "Δεν ήταν δυνατός ο έλεγχος αυτού του χώρου εργασίας. Δοκίμασε ξανά.",
+      "stackBaseNotPushed": "Κάνε push {{branch}} πρώτα· θα γίνει push μετά τον επόμενο επιτυχή γύρο ή ενεργοποίησε την αυτόματη καταχώριση."
     },
     "environment": {
       "loadingEnvironments": "Φόρτωση περιβαλλόντων",

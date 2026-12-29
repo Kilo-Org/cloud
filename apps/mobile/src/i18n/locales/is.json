@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Engin nýleg vinnusvæði",
       "stackCandidatesEmptyDescription": "Ljúktu fyrst skýjalotu og staflaðu síðan nýrri lotu ofan á grein hennar.",
       "stackCandidatesErrorTitle": "Ekki tókst að hlaða nýlegum vinnusvæðum",
-      "stackCandidatesErrorDescription": "Hladdu listanum aftur til að reyna aftur."
+      "stackCandidatesErrorDescription": "Hladdu listanum aftur til að reyna aftur.",
+      "stackRetryable": "Ekki tókst að athuga það vinnusvæði. Reyndu aftur.",
+      "stackBaseNotPushed": "Ýttu {{branch}} fyrst; henni verður ýtt eftir næstu vel heppnuðu umferð, eða virkjaðu sjálfvirka skráningu."
     },
     "environment": {
       "loadingEnvironments": "Hleður umhverfum",

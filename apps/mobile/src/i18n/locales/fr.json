@@ -1762,7 +1762,9 @@
       "stackCandidatesEmptyTitle": "Aucun espace de travail récent",
       "stackCandidatesEmptyDescription": "Terminez d'abord une session cloud, puis empilez une nouvelle session sur sa branche.",
       "stackCandidatesErrorTitle": "Impossible de charger les espaces de travail récents",
-      "stackCandidatesErrorDescription": "Rechargez la liste pour réessayer."
+      "stackCandidatesErrorDescription": "Rechargez la liste pour réessayer.",
+      "stackRetryable": "Impossible de vérifier cet espace de travail. Réessayez.",
+      "stackBaseNotPushed": "Poussez d'abord {{branch}} ; elle sera poussée après le prochain tour réussi, ou activez la validation automatique."
     },
     "environment": {
       "loadingEnvironments": "Chargement des environnements",

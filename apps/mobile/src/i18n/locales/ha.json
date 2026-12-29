@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Babu wuraren aiki na kwanan nan",
       "stackCandidatesEmptyDescription": "Kammala zaman girgije da farko, sannan haɗa sabon zama a kan reshensa.",
       "stackCandidatesErrorTitle": "An kasa loda wuraren aiki na kwanan nan",
-      "stackCandidatesErrorDescription": "Sake loda jerin don sake gwadawa."
+      "stackCandidatesErrorDescription": "Sake loda jerin don sake gwadawa.",
+      "stackRetryable": "An kasa duba wannan wurin aiki. Sake gwadawa.",
+      "stackBaseNotPushed": "Tura {{branch}} da farko; za a tura shi bayan zagaye na gaba da ya yi nasara, ko kuma kunna adanawa ta atomatik."
     },
     "environment": {
       "loadingEnvironments": "Ana loda muhallan aiki",

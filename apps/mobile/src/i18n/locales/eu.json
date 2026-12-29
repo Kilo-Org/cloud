@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Ez dago azken lan-eremurik",
       "stackCandidatesEmptyDescription": "Amaitu hodeiko saio bat lehenengo, gero gainjarri saio berri bat haren adarrean.",
       "stackCandidatesErrorTitle": "Ezin izan dira azken lan-eremuak kargatu",
-      "stackCandidatesErrorDescription": "Kargatu zerrenda berriro saiatzeko."
+      "stackCandidatesErrorDescription": "Kargatu zerrenda berriro saiatzeko.",
+      "stackRetryable": "Ezin izan da lan-espazio hori egiaztatu. Saiatu berriro.",
+      "stackBaseNotPushed": "Egin push {{branch}} lehenago; hurrengo txanda arrakastatsuaren ondoren egingo da push, edo gaitu commit automatikoa."
     },
     "environment": {
       "loadingEnvironments": "Inguruneak kargatzen",

@@ -2507,7 +2507,9 @@
       "stackCandidatesEmptyTitle": "Ni nedavnih delovnih prostorov",
       "stackCandidatesEmptyDescription": "Najprej dokončaj sejo v oblaku, nato pa poveži novo sejo z njeno vejo.",
       "stackCandidatesErrorTitle": "Nedavnih delovnih prostorov ni bilo mogoče naložiti",
-      "stackCandidatesErrorDescription": "Ponovno naloži seznam, da poskusiš znova."
+      "stackCandidatesErrorDescription": "Ponovno naloži seznam, da poskusiš znova.",
+      "stackRetryable": "Delovnega prostora ni bilo mogoče preveriti. Poskusi znova.",
+      "stackBaseNotPushed": "Najprej potisni {{branch}}; potisnjena bo po naslednjem uspešnem koraku, ali omogoči samodejno uveljavljanje."
     },
     "environment": {
       "loadingEnvironments": "Nalaganje okolij",

@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "Сүүлийн ажлын талбар байхгүй",
       "stackCandidatesEmptyDescription": "Эхлээд cloud сессийг дуусгаад, дараа нь түүний салбар дээр шинэ сессийг стеклэнэ үү.",
       "stackCandidatesErrorTitle": "Сүүлийн ажлын талбаруудыг ачаалж чадсангүй",
-      "stackCandidatesErrorDescription": "Дахин оролдохын тулд жагсаалтыг дахин ачаална уу."
+      "stackCandidatesErrorDescription": "Дахин оролдохын тулд жагсаалтыг дахин ачаална уу.",
+      "stackRetryable": "Тухайн ажлын талбарыг шалгаж чадсангүй. Дахин оролдоно уу.",
+      "stackBaseNotPushed": "{{branch}}-г эхлээд push хийнэ үү; дараагийн амжилттай ээлжийн дараа push хийгдэнэ, эсвэл автомат коммитыг идэвхжүүлнэ үү."
     },
     "environment": {
       "loadingEnvironments": "Орчнуудыг ачаалж байна",

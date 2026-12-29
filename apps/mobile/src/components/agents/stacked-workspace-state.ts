@@ -7,7 +7,13 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 
 import { type NewSessionRepository } from '@/components/agents/new-session-repository-state';
 import { type StoredSession } from '@/lib/hooks/use-agent-sessions';
-import { isTrpcClientError, readTrpcErrorField } from '@/lib/trpc-error';
+import { sessionBranchLabel } from '@/lib/session-branch-label';
+import {
+  isRetryableTrpcError,
+  isTrpcClientError,
+  readTrpcErrorField,
+  readTrpcServerMessage,
+} from '@/lib/trpc-error';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 export type StackedWorkspaceSource = RouterOutputs['cloudAgentNext']['getStackedWorkspaceSource'];
@@ -36,15 +42,11 @@ export type StackedWorkspacePreflight = {
   baseBranch: string | null;
   /** Inline refusal copy for an invalid, failed, or unsupported source. */
   message: string | null;
+  /** Whether asking the preflight again can plausibly succeed. */
+  retryable: boolean;
 };
 
 const GITHUB_IP_ALLOW_LIST_UPSTREAM_CODE = 'github_ip_allow_list';
-const USER_REFUSAL_CODES: ReadonlySet<string> = new Set([
-  'BAD_REQUEST',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'PRECONDITION_FAILED',
-]);
 
 /** Parse a worktree id from the recent-workspace or fixture input. */
 export function parseStackedWorktreeId(
@@ -72,7 +74,7 @@ export function buildStackedWorkspaceCandidates(
     if (worktreeId !== null && !seen.has(worktreeId)) {
       seen.add(worktreeId);
       const repository = row.git_url ? formatGitUrlProject(row.git_url) : '';
-      const branch = row.git_branch ?? '';
+      const branch = sessionBranchLabel(row.git_branch) ?? '';
       candidates.push({
         worktreeId,
         repository,
@@ -152,25 +154,27 @@ function stackedWorkspaceBaseBranch(
 type StackedWorkspacePreflightError = {
   ipAllowListMessage: string | null;
   refusalMessage: string | null;
+  retryable: boolean;
 };
 
 /**
  * Classify the preflight query's failure: an upstream GitHub IP allow-list
- * refusal and a user-actionable tRPC refusal each keep the server's sentence;
- * every other failure falls back to the caller's neutral copy.
+ * refusal and an authored tRPC refusal each keep the server's sentence; every
+ * other failure falls back to the caller's neutral copy and reports whether
+ * retrying can succeed.
  */
 export function classifyStackedWorkspacePreflightError(
   error: unknown
 ): StackedWorkspacePreflightError {
   if (!isTrpcClientError(error)) {
-    return { ipAllowListMessage: null, refusalMessage: null };
+    return { ipAllowListMessage: null, refusalMessage: null, retryable: true };
   }
-  const code = readTrpcErrorField(error, 'code');
   const upstreamCode = readTrpcErrorField(error, 'upstreamCode');
-  const message = readTrpcErrorField(error, 'message') ?? null;
+  const message = readTrpcServerMessage(error) ?? null;
   return {
     ipAllowListMessage: upstreamCode === GITHUB_IP_ALLOW_LIST_UPSTREAM_CODE ? message : null,
-    refusalMessage: code !== undefined && USER_REFUSAL_CODES.has(code) ? message : null,
+    refusalMessage: message,
+    retryable: isRetryableTrpcError(error),
   };
 }
 
@@ -185,13 +189,26 @@ export function resolveStackedWorkspacePreflight(input: {
   source: StackedWorkspaceSource | null;
   isLoading: boolean;
   isError: boolean;
+  retryableError: boolean;
   ipAllowListMessage: string | null;
   refusalMessage: string | null;
-  messages: { unavailable: string; unsupported: string };
+  messages: {
+    unavailable: string;
+    unsupported: string;
+    retryable: string;
+    baseNotPushed: (branch: string) => string;
+  };
 }): StackedWorkspacePreflight {
   const { target, parsedWorktreeId, source, isLoading, isError, messages } = input;
   if (target === null) {
-    return { status: 'idle', target: null, repository: null, baseBranch: null, message: null };
+    return {
+      status: 'idle',
+      target: null,
+      repository: null,
+      baseBranch: null,
+      message: null,
+      retryable: false,
+    };
   }
   if (parsedWorktreeId === null) {
     return {
@@ -200,19 +217,32 @@ export function resolveStackedWorkspacePreflight(input: {
       repository: null,
       baseBranch: null,
       message: messages.unavailable,
+      retryable: false,
     };
   }
   if (isError) {
+    const message =
+      input.ipAllowListMessage ??
+      input.refusalMessage ??
+      (input.retryableError ? messages.retryable : messages.unavailable);
     return {
       status: 'error',
       target,
       repository: null,
       baseBranch: null,
-      message: input.ipAllowListMessage ?? input.refusalMessage ?? messages.unavailable,
+      message,
+      retryable: input.retryableError,
     };
   }
   if (isLoading) {
-    return { status: 'loading', target, repository: null, baseBranch: null, message: null };
+    return {
+      status: 'loading',
+      target,
+      repository: null,
+      baseBranch: null,
+      message: null,
+      retryable: false,
+    };
   }
   if (source === null) {
     return {
@@ -221,6 +251,7 @@ export function resolveStackedWorkspacePreflight(input: {
       repository: null,
       baseBranch: null,
       message: messages.unavailable,
+      retryable: false,
     };
   }
   const repository = stackedWorkspaceRepositoryFromSource(source);
@@ -231,6 +262,7 @@ export function resolveStackedWorkspacePreflight(input: {
       repository: null,
       baseBranch: null,
       message: messages.unsupported,
+      retryable: false,
     };
   }
   const baseBranch = stackedWorkspaceBaseBranch(source, target.branch);
@@ -241,7 +273,18 @@ export function resolveStackedWorkspacePreflight(input: {
       repository: null,
       baseBranch: null,
       message: messages.unavailable,
+      retryable: false,
     };
   }
-  return { status: 'ready', target, repository, baseBranch, message: null };
+  if (!source.basePushed) {
+    return {
+      status: 'error',
+      target,
+      repository,
+      baseBranch: null,
+      message: messages.baseNotPushed(baseBranch),
+      retryable: false,
+    };
+  }
+  return { status: 'ready', target, repository, baseBranch, message: null, retryable: false };
 }

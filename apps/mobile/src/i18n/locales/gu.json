@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "તાજેતરનાં કોઈ વર્કસ્પેસો નથી",
       "stackCandidatesEmptyDescription": "પહેલાં ક્લાઉડ સત્ર પૂર્ણ કરો, પછી તેની બ્રાન્ચ પર નવું સત્ર સ્ટેક કરો.",
       "stackCandidatesErrorTitle": "તાજેતરનાં વર્કસ્પેસો લોડ કરી શકાયાં નહીં",
-      "stackCandidatesErrorDescription": "ફરી પ્રયાસ કરવા માટે યાદી ફરીથી લોડ કરો."
+      "stackCandidatesErrorDescription": "ફરી પ્રયાસ કરવા માટે યાદી ફરીથી લોડ કરો.",
+      "stackRetryable": "તે વર્કસ્પેસ ચકાસી શકાયું નહીં. ફરી પ્રયાસ કરો.",
+      "stackBaseNotPushed": "પહેલાં {{branch}} પુશ કરો; તે આગામી સફળ ટર્ન પછી પુશ થશે, અથવા ઑટો-કમિટ સક્ષમ કરો."
     },
     "environment": {
       "loadingEnvironments": "કાર્યપરિસરો લોડ થઈ રહ્યા છે",

@@ -1826,7 +1826,9 @@
       "stackCandidatesEmptyTitle": "沒有最近的工作區",
       "stackCandidatesEmptyDescription": "請先完成一個雲端工作階段，然後在其分支上堆疊新工作階段。",
       "stackCandidatesErrorTitle": "無法載入最近的工作區",
-      "stackCandidatesErrorDescription": "請重新載入清單再試一次。"
+      "stackCandidatesErrorDescription": "請重新載入清單再試一次。",
+      "stackRetryable": "無法檢查該工作區。請再試一次。",
+      "stackBaseNotPushed": "請先推送 {{branch}}；它會在下次成功回合後推送，或請啟用自動提交。"
     },
     "environment": {
       "loadingEnvironments": "正在載入環境",

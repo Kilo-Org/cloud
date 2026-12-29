@@ -2458,7 +2458,9 @@
       "stackCandidatesEmptyTitle": "Nema nedavnih radnih prostora",
       "stackCandidatesEmptyDescription": "Prvo završi sesiju u oblaku, zatim nadoveži novu sesiju na njenu granu.",
       "stackCandidatesErrorTitle": "Nije moguće učitati nedavne radne prostore",
-      "stackCandidatesErrorDescription": "Ponovo učitaj listu da pokušaš ponovo."
+      "stackCandidatesErrorDescription": "Ponovo učitaj listu da pokušaš ponovo.",
+      "stackRetryable": "Nije moguće provjeriti taj radni prostor. Pokušaj ponovo.",
+      "stackBaseNotPushed": "Prvo pošalji {{branch}}; bit će poslana nakon sljedećeg uspješnog koraka ili omogući automatsko potvrđivanje."
     },
     "environment": {
       "loadingEnvironments": "Učitavanje okruženja",

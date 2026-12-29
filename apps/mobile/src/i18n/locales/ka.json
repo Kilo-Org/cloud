@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "ბოლოს გამოყენებული სამუშაო სივრცეები არ არის",
       "stackCandidatesEmptyDescription": "ჯერ დაასრულეთ Cloud სესია, შემდეგ კი მის ტოტზე დააწყვეთ ახალი სესია.",
       "stackCandidatesErrorTitle": "ბოლოს გამოყენებული სამუშაო სივრცეების ჩატვირთვა ვერ მოხერხდა",
-      "stackCandidatesErrorDescription": "სცადოთ ხელახლა სიის განახლებით."
+      "stackCandidatesErrorDescription": "სცადოთ ხელახლა სიის განახლებით.",
+      "stackRetryable": "ამ სამუშაო სივრცის შემოწმება ვერ მოხერხდა. სცადეთ ხელახლა.",
+      "stackBaseNotPushed": "ჯერ {{branch}} გააგზავნეთ; ის გაიგზავნება შემდეგი წარმატებული ნაბიჯის შემდეგ, ან ჩართეთ ავტო-კომიტი."
     },
     "environment": {
       "loadingEnvironments": "გარემოები იტვირთება",

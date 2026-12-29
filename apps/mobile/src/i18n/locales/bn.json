@@ -2409,7 +2409,9 @@
       "stackCandidatesEmptyTitle": "সাম্প্রতিক কোনো ওয়ার্কস্পেস নেই",
       "stackCandidatesEmptyDescription": "প্রথমে একটি ক্লাউড সেশন শেষ করুন, তারপর তার ব্র্যাঞ্চে একটি নতুন সেশন স্ট্যাক করুন।",
       "stackCandidatesErrorTitle": "সাম্প্রতিক ওয়ার্কস্পেসগুলো লোড করা যায়নি",
-      "stackCandidatesErrorDescription": "আবার চেষ্টা করতে তালিকাটি পুনরায় লোড করুন।"
+      "stackCandidatesErrorDescription": "আবার চেষ্টা করতে তালিকাটি পুনরায় লোড করুন।",
+      "stackRetryable": "সেই ওয়ার্কস্পেসটি যাচাই করা যায়নি। আবার চেষ্টা করুন।",
+      "stackBaseNotPushed": "প্রথমে {{branch}} পুশ করুন; এটি পরবর্তী সফল টার্নের পরে পুশ হবে, অথবা অটো-কমিট সক্রিয় করুন।"
     },
     "environment": {
       "loadingEnvironments": "পরিবেশ লোড হচ্ছে",

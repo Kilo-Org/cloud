@@ -1847,7 +1847,9 @@
       "stackCandidatesEmptyTitle": "कोई हाल का वर्कस्पेस नहीं",
       "stackCandidatesEmptyDescription": "पहले एक क्लाउड सत्र पूरा करें, फिर उसकी ब्रांच पर नया सत्र स्टैक करें।",
       "stackCandidatesErrorTitle": "हाल के वर्कस्पेस लोड नहीं हो सके",
-      "stackCandidatesErrorDescription": "फिर से कोशिश करने के लिए सूची पुनः लोड करें।"
+      "stackCandidatesErrorDescription": "फिर से कोशिश करने के लिए सूची पुनः लोड करें।",
+      "stackRetryable": "उस वर्कस्पेस की जाँच नहीं हो सकी। फिर से कोशिश करें।",
+      "stackBaseNotPushed": "पहले {{branch}} पुश करें; अगले सफल टर्न के बाद इसे पुश किया जाएगा, या ऑटो-कमिट सक्षम करें।"
     },
     "environment": {
       "loadingEnvironments": "एनवायरनमेंट लोड हो रहे हैं",

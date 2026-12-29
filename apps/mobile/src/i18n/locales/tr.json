@@ -1847,7 +1847,9 @@
       "stackCandidatesEmptyTitle": "Son kullanılan çalışma alanı yok",
       "stackCandidatesEmptyDescription": "Önce bir bulut oturumunu bitir, sonra yeni bir oturumu dalına yığ.",
       "stackCandidatesErrorTitle": "Son kullanılan çalışma alanları yüklenemedi",
-      "stackCandidatesErrorDescription": "Tekrar denemek için listeyi yenile."
+      "stackCandidatesErrorDescription": "Tekrar denemek için listeyi yenile.",
+      "stackRetryable": "Bu çalışma alanı denetlenemedi. Tekrar dene.",
+      "stackBaseNotPushed": "Önce {{branch}} dalını gönder; sonraki başarılı turdan sonra gönderilir veya otomatik işlemeyi etkinleştir."
     },
     "environment": {
       "loadingEnvironments": "Ortamlar yükleniyor",

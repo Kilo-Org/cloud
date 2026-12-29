@@ -1836,7 +1836,9 @@
       "stackCandidatesEmptyTitle": "Nessun workspace recente",
       "stackCandidatesEmptyDescription": "Completa prima una sessione cloud, poi esegui lo stack di una nuova sessione sul relativo branch.",
       "stackCandidatesErrorTitle": "Impossibile caricare i workspace recenti",
-      "stackCandidatesErrorDescription": "Ricarica l'elenco per riprovare."
+      "stackCandidatesErrorDescription": "Ricarica l'elenco per riprovare.",
+      "stackRetryable": "Impossibile controllare quel workspace. Riprova.",
+      "stackBaseNotPushed": "Esegui prima il push di {{branch}}: verrà inviato dopo il prossimo turno riuscito, oppure abilita l'auto-commit."
     },
     "environment": {
       "loadingEnvironments": "Caricamento degli ambienti",

@@ -1847,7 +1847,9 @@
       "stackCandidatesEmptyTitle": "Geen recente werkruimten",
       "stackCandidatesEmptyDescription": "Voltooi eerst een cloudsessie en stapel daarna een nieuwe sessie op de branch ervan.",
       "stackCandidatesErrorTitle": "Recente werkruimten konden niet worden geladen",
-      "stackCandidatesErrorDescription": "Herlaad de lijst om het opnieuw te proberen."
+      "stackCandidatesErrorDescription": "Herlaad de lijst om het opnieuw te proberen.",
+      "stackRetryable": "Die werkruimte kon niet worden gecontroleerd. Probeer het opnieuw.",
+      "stackBaseNotPushed": "Push {{branch}} eerst; deze wordt gepusht na de volgende geslaagde beurt, of schakel auto-commit in."
     },
     "environment": {
       "loadingEnvironments": "Omgevingen laden",

@@ -1660,6 +1660,11 @@
         "majority": "Per majoria",
         "majorityDescription": "Bloqueja la fusió només si la majoria d'especialistes informen d'una incidència crítica."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resol els fils de revisió corregits",
+      "githubSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Això inclou una revisió manual que es publica a la PR. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts.",
+      "gitlabSubtitle": "Quan una revisió posterior confirma que una incidència anterior de Kilo s'ha corregit, resol aquell fil de revisió. Només les revisions automàtiques resolen els fils; una revisió manual els deixa oberts. Els fils amb respostes, els fils d'altres autors i les incidències sense proves concloents es mantenen oberts."
     }
   },
   "securityAgent": {

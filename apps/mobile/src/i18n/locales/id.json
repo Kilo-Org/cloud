@@ -1064,6 +1064,11 @@
         "majority": "Mayoritas",
         "majorityDescription": "Memblokir penggabungan hanya jika sebagian besar spesialis melaporkan masalah kritis."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Selesaikan utas tinjauan yang sudah diperbaiki",
+      "githubSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Ini mencakup tinjauan manual yang dipublikasikan ke pull request. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka.",
+      "gitlabSubtitle": "Saat tinjauan berikutnya mengonfirmasi bahwa temuan Kilo sebelumnya sudah diperbaiki, selesaikan utas tinjauan tersebut. Hanya tinjauan otomatis yang menyelesaikan utas; tinjauan manual membiarkannya tetap terbuka. Utas yang memiliki balasan, utas dari penulis lain, dan temuan tanpa bukti yang pasti akan tetap terbuka."
     }
   },
   "securityAgent": {

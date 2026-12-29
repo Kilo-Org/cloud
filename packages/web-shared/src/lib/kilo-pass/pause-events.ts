@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { kilo_pass_pause_events } from '@kilocode/db/schema';
 import type { DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -32,24 +32,18 @@ export async function openPauseEvent(
 ): Promise<void> {
   const { kiloPassSubscriptionId, pausedAt, resumesAt } = params;
 
-  const existing = await dbOrTx
-    .select({ id: kilo_pass_pause_events.id })
-    .from(kilo_pass_pause_events)
-    .where(openPauseEventWhere(kiloPassSubscriptionId))
-    .limit(1);
-
-  if (existing.length > 0) {
-    await dbOrTx
-      .update(kilo_pass_pause_events)
-      .set({ resumes_at: resumesAt })
-      .where(openPauseEventWhere(kiloPassSubscriptionId));
-  } else {
-    await dbOrTx.insert(kilo_pass_pause_events).values({
+  await dbOrTx
+    .insert(kilo_pass_pause_events)
+    .values({
       kilo_pass_subscription_id: kiloPassSubscriptionId,
       paused_at: pausedAt,
       resumes_at: resumesAt,
+    })
+    .onConflictDoUpdate({
+      target: kilo_pass_pause_events.kilo_pass_subscription_id,
+      targetWhere: isNull(kilo_pass_pause_events.resumed_at),
+      set: { resumes_at: resumesAt, updated_at: sql`now()` },
     });
-  }
 }
 
 /**

@@ -1630,6 +1630,11 @@
         "majority": "Əksəriyyət",
         "majorityDescription": "Birləşdirməni yalnız mütəxəssislərin əksəriyyəti kritik problem bildirdikdə bloklayır."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Düzəldilmiş yoxlama müzakirələrini həll et",
+      "githubSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Buraya PR-ə dərc edən əl ilə yoxlama da daxildir. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır.",
+      "gitlabSubtitle": "Sonrakı yoxlama əvvəlki Kilo tapıntısının düzəldildiyini təsdiqlədikdə, həmin yoxlama müzakirəsini həll et. Yalnız avtomatik yoxlamalar müzakirələri həll edir; əl ilə yoxlama onları açıq saxlayır. Cavabları olan müzakirələr, digər müəlliflərin müzakirələri və dəqiq sübutu olmayan tapıntılar açıq qalır."
     }
   },
   "securityAgent": {

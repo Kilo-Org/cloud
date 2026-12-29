@@ -1630,6 +1630,11 @@
         "majority": "Por maioría",
         "majorityDescription": "Bloquea a fusión só cando a maioría dos especialistas informa dun problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver os fíos de revisión corrixidos",
+      "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
+      "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
     }
   },
   "securityAgent": {

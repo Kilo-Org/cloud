@@ -1,4 +1,5 @@
 import {
+  DB_OPERATOR_LEASE_TARGETS,
   DbMigrationLeaseTargetSchema,
   MANAGER_AUTH_PATH,
   MANAGER_JWKS_PATH,
@@ -12,6 +13,7 @@ import {
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
   DbMigrationTargetConfigSchema,
+  resolveMigrationClientEndpoint,
   type DbMigrationTargetConfig,
 } from './db-migration-leases/postgres';
 import type { DbMigrationLeaseDO } from './dos/DbMigrationLeaseDO';
@@ -74,16 +76,62 @@ const GithubAppRelayUrlSchema = z.union([
   z.url({ protocol: /^https$/ }).transform(withoutTrailingSlash),
 ]);
 
-const DbMigrationTargetsMapSchema = z.partialRecord(
-  DbMigrationLeaseTargetSchema,
-  DbMigrationTargetConfigSchema
-);
+function sameMigrationTargetTransport(
+  left: DbMigrationTargetConfig,
+  right: DbMigrationTargetConfig
+): boolean {
+  if (left.mode !== right.mode) return false;
+  if (left.mode === 'hyperdrive') {
+    return right.mode === 'hyperdrive' && left.binding === right.binding;
+  }
+  return (
+    right.mode === 'direct' &&
+    left.host === right.host &&
+    left.port === right.port &&
+    left.database === right.database &&
+    left.user === right.user &&
+    left.passwordSecret === right.passwordSecret
+  );
+}
+
+const DbMigrationTargetsMapSchema = z
+  .partialRecord(DbMigrationLeaseTargetSchema, DbMigrationTargetConfigSchema)
+  .superRefine((targets, ctx) => {
+    const app = targets.app;
+    if (app === undefined) return;
+    const appEndpoint = resolveMigrationClientEndpoint(app);
+    for (const operator of DB_OPERATOR_LEASE_TARGETS) {
+      const target = targets[operator];
+      if (target === undefined) continue;
+      if (!sameMigrationTargetTransport(app, target)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [operator],
+          message: `${operator} must use the same database transport as app`,
+        });
+        continue;
+      }
+      const endpoint = resolveMigrationClientEndpoint(target);
+      if (
+        endpoint.host !== appEndpoint.host ||
+        endpoint.port !== appEndpoint.port ||
+        endpoint.database !== appEndpoint.database ||
+        endpoint.sslMode !== appEndpoint.sslMode
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [operator],
+          message: `${operator} must resolve to the same client endpoint as app`,
+        });
+      }
+    }
+  });
 
 /**
  * JSON map of configured DB migration lease targets (`{ "app": ..., "uts": ... }`), or empty when
  * no target is enabled in this environment yet.
  */
-const DbMigrationLeaseTargetsSchema = z
+export const DbMigrationLeaseTargetsSchema = z
   .string()
   .default('')
   .transform((value, ctx): Partial<Record<DbMigrationLeaseTarget, DbMigrationTargetConfig>> => {

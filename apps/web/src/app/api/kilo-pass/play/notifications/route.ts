@@ -7,6 +7,66 @@ import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token'
 import { processGooglePlayKiloPassNotification } from '@/lib/kilo-pass/google-play-notifications';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 
+const ROUTE = '/api/kilo-pass/play/notifications';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+type PlayRtdnAuthFailureReason =
+  | 'config_missing_audience'
+  | 'config_missing_service_account_email'
+  | 'email_unverified'
+  | 'email_mismatch'
+  | 'token_verification_failed';
+
+class PlayRtdnAuthError extends Error {
+  constructor(readonly reason: PlayRtdnAuthFailureReason) {
+    super(reason);
+    this.name = 'PlayRtdnAuthError';
+  }
+}
+
+function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+function rawErrorCode(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('code' in error && error.code !== undefined) return error.code;
+  const cause = 'cause' in error ? error.cause : undefined;
+  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
+  return undefined;
+}
+
+function sanitizedErrorCode(error: unknown): string | undefined {
+  const code = rawErrorCode(error);
+  if (code === undefined || code === null) return undefined;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
+}
+
+function logAuthFailure(error: unknown): void {
+  if (error instanceof PlayRtdnAuthError) {
+    console.warn(
+      JSON.stringify({
+        event: 'google_play_kilo_pass_notification.auth_failed',
+        route: ROUTE,
+        reason: error.reason,
+      })
+    );
+    return;
+  }
+  const errorCode = sanitizedErrorCode(error);
+  console.warn(
+    JSON.stringify({
+      event: 'google_play_kilo_pass_notification.auth_failed',
+      route: ROUTE,
+      reason: 'token_verification_failed',
+      errorName: sanitizedErrorName(error),
+      ...(errorCode !== undefined && { errorCode }),
+    })
+  );
+}
+
 const GooglePlayNotificationBodySchema = z.object({
   message: z.object({
     data: z.string().min(1),
@@ -25,19 +85,19 @@ function getOAuth2Client(): OAuth2Client {
 async function verifyGooglePlayRtdnToken(idToken: string): Promise<void> {
   const audience = getEnvVariable('GOOGLE_PLAY_RTDN_PUSH_AUDIENCE');
   if (!audience) {
-    throw new Error('GOOGLE_PLAY_RTDN_PUSH_AUDIENCE is not set');
+    throw new PlayRtdnAuthError('config_missing_audience');
   }
   const expectedEmail = getEnvVariable('GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL');
   if (!expectedEmail) {
-    throw new Error('GOOGLE_PLAY_RTDN_PUSH_SERVICE_ACCOUNT_EMAIL is not set');
+    throw new PlayRtdnAuthError('config_missing_service_account_email');
   }
   const ticket = await getOAuth2Client().verifyIdToken({ idToken, audience });
   const payload = ticket.getPayload();
   if (!payload?.email || payload.email_verified !== true) {
-    throw new Error('Play RTDN push token email is not verified');
+    throw new PlayRtdnAuthError('email_unverified');
   }
   if (payload.email !== expectedEmail) {
-    throw new Error('Play RTDN push token email does not match the configured service account');
+    throw new PlayRtdnAuthError('email_mismatch');
   }
 }
 
@@ -50,7 +110,8 @@ export async function POST(request: Request) {
 
     try {
       await verifyGooglePlayRtdnToken(bearerToken);
-    } catch {
+    } catch (error) {
+      logAuthFailure(error);
       return Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
 

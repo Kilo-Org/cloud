@@ -1630,6 +1630,11 @@
         "majority": "Shumicë",
         "majorityDescription": "Bllokon bashkimin vetëm kur shumica e ekspertëve raporton një problem kritik."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Zgjidh fijet e shqyrtimit të rregulluara",
+      "githubSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Kjo përfshin një shqyrtim manual që publikon në PR. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura.",
+      "gitlabSubtitle": "Kur një shqyrtim i mëvonshëm konfirmon se një gjetje e mëparshme e Kilo është rregulluar, zgjidh atë fije shqyrtimi. Vetëm shqyrtimet automatike zgjidhin fijet; një shqyrtim manual i lë ato të hapura. Fijet me përgjigje, fijet nga autorë të tjerë dhe gjetjet pa prova të sigurta mbeten të hapura."
     }
   },
   "securityAgent": {

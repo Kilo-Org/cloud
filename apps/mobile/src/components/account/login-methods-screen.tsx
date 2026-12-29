@@ -124,7 +124,7 @@ export function LoginMethodsView({
         showsVerticalScrollIndicator={false}
       >
         {body}
-        <RowGroup>
+        <RowGroup leadingTile>
           <ConfigureRow
             icon={Plus}
             title={t('profile.signInMethods.linkAnother')}

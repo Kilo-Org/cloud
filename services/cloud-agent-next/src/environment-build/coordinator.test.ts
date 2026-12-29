@@ -26,6 +26,7 @@ const REQUEST_ID_TWO = '00000000-0000-4000-8000-000000000006';
 const OTHER_BUILD_ID = '00000000-0000-4000-8000-000000000007';
 const ACTOR_USER_ID = 'owner@example.com';
 const NOW = 1_000;
+const RENEWAL_NOW = 65_000;
 
 const OWNER: EnvironmentScope['owner'] = { type: 'organization', id: OWNER_ID };
 const SCOPE: EnvironmentScope = {
@@ -151,6 +152,7 @@ type HarnessOptions = {
   now?: () => number;
   environment?: Partial<CoordinatorEnvironment>;
   provider?: Partial<CoordinatorDeps['provider']>;
+  boundProvider?: Partial<ReturnType<CoordinatorDeps['provider']['bind']>>;
   preparation?: Partial<CoordinatorDeps['preparation']>;
   runnerCredentialMatches?: CoordinatorDeps['runnerCredentialMatches'];
   runnerCredential?: CoordinatorDeps['runnerCredential'];
@@ -160,6 +162,10 @@ async function createHarness(options: HarnessOptions = {}) {
   const database = await createDatabase();
   const store = new BuildStore(database.db);
   const alarms: number[] = [];
+  const logs: Array<{
+    message: string;
+    fields: Parameters<CoordinatorDeps['log']>[1];
+  }> = [];
   let nextUuid = 8;
   const now = options.now ?? (() => NOW);
   const environment: CoordinatorEnvironment = {
@@ -174,9 +180,10 @@ async function createHarness(options: HarnessOptions = {}) {
     bind: () => ({
       admitBilling: async () => {},
       launch: async () => {},
-      capture: async () => ({ status: 'failed', reason: 'snapshot_failed' }),
-      stop: async () => 'terminal',
+      capture: async () => ({ status: 'failed' as const, reason: 'snapshot_failed' as const }),
+      stop: async () => 'terminal' as const,
       renewLease: async () => {},
+      ...options.boundProvider,
     }),
     runtimeReleaseId: async () => null,
     snapshotBase: async () => ({
@@ -213,10 +220,12 @@ async function createHarness(options: HarnessOptions = {}) {
     billingInput: () => ({}) as never,
     builderSandboxId: 'sbx-builder',
     unsupportedReason: () => null,
-    log: () => {},
+    log: (message, fields) => {
+      logs.push({ message, fields });
+    },
   };
   const coordinator = new EnvironmentBuildCoordinator(ENVIRONMENT_ID, deps);
-  return { ...database, store, coordinator, deps, alarms };
+  return { ...database, store, coordinator, deps, alarms, logs };
 }
 
 function seedBuild(
@@ -939,5 +948,185 @@ describe('admission transaction re-checks', () => {
         buildId: admittedBuildId,
       },
     });
+  });
+});
+
+describe('lease renewal failure reporting', () => {
+  it('reports a rejected lease renewal during runner events and continues the callback', async () => {
+    const providerError = new Error('synthetic provider response detail');
+    providerError.name = 'ProviderLeaseRejected';
+    let renewals = 0;
+    const harness = await createHarness({
+      now: () => RENEWAL_NOW,
+      boundProvider: {
+        renewLease: async () => {
+          renewals += 1;
+          throw providerError;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      launched_at: RENEWAL_NOW,
+      last_heartbeat_at: RENEWAL_NOW,
+    });
+
+    await expect(
+      harness.coordinator.runnerEvents(runnerAuth(), { sequence: 1, step: 'clone' })
+    ).resolves.toEqual({ action: 'continue' });
+    expect(renewals).toBe(1);
+    expect(harness.store.build(BUILD_ID)?.last_event_sequence).toBe(1);
+    const failures = harness.logs.filter(
+      entry => entry.message === 'Environment build lease renewal failed'
+    );
+    expect(failures).toEqual([
+      {
+        message: 'Environment build lease renewal failed',
+        fields: {
+          environmentId: ENVIRONMENT_ID,
+          buildId: BUILD_ID,
+          allocationId: ALLOCATION_ID,
+          phase: 'runner_events',
+          error: 'ProviderLeaseRejected',
+        },
+      },
+    ]);
+    expect(JSON.stringify(harness.logs)).not.toContain(providerError.message);
+  });
+
+  it('reports a non-Error lease renewal rejection during preparing alarm and keeps scheduling', async () => {
+    const rawRejection = 'synthetic raw provider rejection';
+    let renewals = 0;
+    const harness = await createHarness({
+      now: () => RENEWAL_NOW,
+      boundProvider: {
+        renewLease: async () => {
+          renewals += 1;
+          throw rawRejection;
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'preparing',
+      runtime_release: 'release-1',
+      launched_at: RENEWAL_NOW,
+      last_heartbeat_at: RENEWAL_NOW,
+    });
+
+    await harness.coordinator.alarm();
+    expect(renewals).toBe(1);
+    expect(harness.store.build(BUILD_ID)?.state).toBe('preparing');
+    expect(harness.alarms).toEqual([RENEWAL_NOW + 30_000]);
+    const failures = harness.logs.filter(
+      entry => entry.message === 'Environment build lease renewal failed'
+    );
+    expect(failures).toEqual([
+      {
+        message: 'Environment build lease renewal failed',
+        fields: {
+          environmentId: ENVIRONMENT_ID,
+          buildId: BUILD_ID,
+          allocationId: ALLOCATION_ID,
+          phase: 'preparing',
+          error: 'unknown',
+        },
+      },
+    ]);
+    expect(JSON.stringify(harness.logs)).not.toContain(rawRejection);
+  });
+
+  it('reports a rejected lease renewal during capture and still calls capture', async () => {
+    const providerError = new Error('synthetic raw capture provider failure');
+    providerError.name = 'ProviderLeaseRejected';
+    let renewals = 0;
+    let capturedId: string | null = null;
+    const harness = await createHarness({
+      now: () => RENEWAL_NOW,
+      boundProvider: {
+        renewLease: async () => {
+          renewals += 1;
+          throw providerError;
+        },
+        capture: async captureId => {
+          capturedId = captureId;
+          return { status: 'in_progress' };
+        },
+      },
+    });
+    seedBuild(harness.store, {
+      state: 'capturing',
+      runtime_release: 'release-1',
+      capture_id: 'capture-one',
+      launched_at: RENEWAL_NOW,
+      last_heartbeat_at: RENEWAL_NOW,
+    });
+
+    await harness.coordinator.alarm();
+    expect(renewals).toBe(1);
+    expect(capturedId).toBe('capture-one');
+    expect(harness.store.build(BUILD_ID)?.state).toBe('capturing');
+    expect(harness.alarms).toEqual([RENEWAL_NOW + 15_000]);
+    const failures = harness.logs.filter(
+      entry => entry.message === 'Environment build lease renewal failed'
+    );
+    expect(failures).toEqual([
+      {
+        message: 'Environment build lease renewal failed',
+        fields: {
+          environmentId: ENVIRONMENT_ID,
+          buildId: BUILD_ID,
+          allocationId: ALLOCATION_ID,
+          phase: 'capturing',
+          error: 'ProviderLeaseRejected',
+        },
+      },
+    ]);
+    expect(JSON.stringify(harness.logs)).not.toContain(providerError.message);
+  });
+
+  it('does not report failure records when renewals succeed in each phase', async () => {
+    for (const phase of ['runner_events', 'preparing', 'capturing'] as const) {
+      let renewals = 0;
+      let captures = 0;
+      const harness = await createHarness({
+        now: () => RENEWAL_NOW,
+        boundProvider: {
+          renewLease: async () => {
+            renewals += 1;
+          },
+          capture: async () => {
+            captures += 1;
+            return { status: 'in_progress' };
+          },
+        },
+      });
+      if (phase === 'runner_events') {
+        seedBuild(harness.store, {
+          launched_at: RENEWAL_NOW,
+          last_heartbeat_at: RENEWAL_NOW,
+        });
+        await harness.coordinator.runnerEvents(runnerAuth(), { sequence: 1, step: 'clone' });
+      } else if (phase === 'preparing') {
+        seedBuild(harness.store, {
+          runtime_release: 'release-1',
+          launched_at: RENEWAL_NOW,
+          last_heartbeat_at: RENEWAL_NOW,
+        });
+        await harness.coordinator.alarm();
+      } else {
+        seedBuild(harness.store, {
+          state: 'capturing',
+          runtime_release: 'release-1',
+          capture_id: 'capture-one',
+          launched_at: RENEWAL_NOW,
+          last_heartbeat_at: RENEWAL_NOW,
+        });
+        await harness.coordinator.alarm();
+      }
+      expect(renewals).toBe(1);
+      expect(captures).toBe(phase === 'capturing' ? 1 : 0);
+      expect(
+        harness.logs.some(entry => entry.message === 'Environment build lease renewal failed')
+      ).toBe(false);
+    }
   });
 });

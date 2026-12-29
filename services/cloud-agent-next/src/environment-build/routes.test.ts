@@ -1,7 +1,11 @@
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { Hono } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 import type { HonoContext } from '../hono-context.js';
-import { registerEnvironmentBuildRoutes } from './routes.js';
+import {
+  ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+  registerEnvironmentBuildRoutes,
+} from './routes.js';
 import { mintRunnerCredential } from './runner-credential.js';
 
 const secret = 'environment-build-route-test-secret';
@@ -14,15 +18,49 @@ const claims = {
 const url = `http://worker.test/environment-build/${claims.environmentId}/${claims.buildId}/events`;
 const headers = { authorization: `Bearer ${mintRunnerCredential(claims, secret)}` };
 
-function setup() {
+function setup(overrides: Record<string, unknown> = {}) {
   const runnerEvents = vi.fn().mockResolvedValue({ action: 'continue' });
   const app = new Hono<HonoContext>();
   registerEnvironmentBuildRoutes(app);
   const env = {
     NEXTAUTH_SECRET: secret,
     ENVIRONMENT_BUILD: { getByName: () => ({ runnerEvents }) },
+    ...overrides,
   };
-  return { runnerEvents, send: (init: RequestInit) => app.request(url, init, env) };
+  return { runnerEvents, app, send: (init: RequestInit) => app.request(url, init, env) };
+}
+
+async function captureLogs<T>(run: () => Promise<T>): Promise<{
+  result: T;
+  records: Record<string, unknown>[];
+}> {
+  const records: Record<string, unknown>[] = [];
+  const capture = (...args: unknown[]) => {
+    const first = args[0];
+    if (first && typeof first === 'object') {
+      records.push(first as Record<string, unknown>);
+      return;
+    }
+    if (typeof first !== 'string') return;
+    try {
+      const parsed = JSON.parse(first);
+      if (parsed && typeof parsed === 'object') records.push(parsed as Record<string, unknown>);
+    } catch {
+      // Ignore unrelated non-JSON console output.
+    }
+  };
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(capture);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(capture);
+  try {
+    return { result: await run(), records };
+  } finally {
+    logSpy.mockRestore();
+    errorSpy.mockRestore();
+  }
+}
+
+function secretFailures(records: Record<string, unknown>[]): Record<string, unknown>[] {
+  return records.filter(record => record.logTag === ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG);
 }
 
 describe('runner control bodies', () => {
@@ -59,5 +97,100 @@ describe('runner control bodies', () => {
       claims,
       expect.objectContaining({ sequence: 1, logs: ['ready'] })
     );
+  });
+});
+
+describe('runner auth signing-secret diagnostics', () => {
+  it('logs one structured error for a typed secret read failure', async () => {
+    const env = {
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new SecretUnavailableError('unavailable');
+        },
+      },
+    };
+    const { result, records } = await captureLogs(async () => {
+      const { send } = setup(env);
+      return send({ method: 'POST', headers, body: JSON.stringify({ sequence: 1, logs: [] }) });
+    });
+    expect(result.status).toBe(503);
+    expect(await result.json()).toEqual({ error: 'temporarily unavailable' });
+    expect(secretFailures(records)).toEqual([
+      expect.objectContaining({
+        logTag: ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+        stage: 'secret_read',
+        environmentId: claims.environmentId,
+        buildId: claims.buildId,
+        secretReason: 'unavailable',
+        retryable: true,
+        errorClass: 'SecretUnavailableError',
+      }),
+    ]);
+  });
+
+  it('logs an unclassified secret read failure without raw causes or credentials', async () => {
+    const rawError = 'secret-store-upstream-detail: synthetic failure';
+    const env = {
+      NEXTAUTH_SECRET: {
+        get: async () => {
+          throw new Error(rawError);
+        },
+      },
+    };
+    const { result, records } = await captureLogs(async () => {
+      const { send } = setup(env);
+      return send({ method: 'POST', headers, body: JSON.stringify({ sequence: 1, logs: [] }) });
+    });
+    expect(result.status).toBe(503);
+    expect(secretFailures(records)).toEqual([
+      expect.objectContaining({
+        logTag: ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+        stage: 'secret_read',
+        environmentId: claims.environmentId,
+        buildId: claims.buildId,
+        secretReason: 'unclassified',
+        retryable: false,
+        errorClass: 'Error',
+      }),
+    ]);
+    const serialized = JSON.stringify(records);
+    expect(serialized).not.toContain(rawError);
+    expect(serialized).not.toContain(secret);
+    expect(serialized).not.toContain(headers.authorization);
+  });
+
+  it('logs an empty signing secret distinctly without credentials', async () => {
+    const { result, records } = await captureLogs(async () => {
+      const { send } = setup({ NEXTAUTH_SECRET: '' });
+      return send({ method: 'POST', headers, body: JSON.stringify({ sequence: 1, logs: [] }) });
+    });
+    expect(result.status).toBe(503);
+    expect(secretFailures(records)).toEqual([
+      expect.objectContaining({
+        logTag: ENVIRONMENT_BUILD_SECRET_READ_FAILED_LOG_TAG,
+        stage: 'secret_read',
+        environmentId: claims.environmentId,
+        buildId: claims.buildId,
+        secretReason: 'empty',
+        retryable: false,
+        errorClass: 'EmptySecret',
+      }),
+    ]);
+    const serialized = JSON.stringify(records);
+    expect(serialized).not.toContain(headers.authorization);
+    expect(serialized).not.toContain(secret);
+  });
+
+  it('does not emit a failure log for successful authentication', async () => {
+    const { result, records } = await captureLogs(async () => {
+      const { send } = setup();
+      return send({
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ sequence: 1, logs: ['ready'] }),
+      });
+    });
+    expect(result.status).toBe(200);
+    expect(secretFailures(records)).toEqual([]);
   });
 });

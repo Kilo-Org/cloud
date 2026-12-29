@@ -1072,6 +1072,11 @@
         "majority": "Mayoría",
         "majorityDescription": "Bloquea la fusión solo si la mayoría de los especialistas informa de un problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver hilos de revisión corregidos",
+      "githubSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Esto incluye una revisión manual que se publica en el PR. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos.",
+      "gitlabSubtitle": "Cuando una revisión posterior confirma que un hallazgo anterior de Kilo se ha corregido, resuelve ese hilo de revisión. Solo las revisiones automáticas resuelven hilos; una revisión manual los deja abiertos. Los hilos con respuestas, los hilos de otros autores y los hallazgos sin pruebas concluyentes permanecen abiertos."
     }
   },
   "securityAgent": {

@@ -1750,6 +1750,11 @@
         "majority": "Mwyafrif",
         "majorityDescription": "Yn rhwystro'r cyfuno dim ond pan fydd y rhan fwyaf o'r arbenigwyr yn adrodd problem gritigol."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Datrys edefynnau adolygu sydd wedi'u trwsio",
+      "githubSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Mae hyn yn cynnwys adolygiad â llaw sy'n cyhoeddi i'r cais tynnu. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor.",
+      "gitlabSubtitle": "Pan fydd adolygiad diweddarach yn cadarnhau bod canfyddiad Kilo cynharach wedi'i drwsio, datryswch yr edefyn adolygu hwnnw. Dim ond adolygiadau awtomatig sy'n datrys edefynnau; mae adolygiad â llaw yn eu gadael ar agor. Bydd edefynnau gydag atebion, edefynnau gan awduron eraill, a chanfyddiadau heb dystiolaeth bendant yn aros ar agor."
     }
   },
   "securityAgent": {

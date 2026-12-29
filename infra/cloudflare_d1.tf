@@ -9,14 +9,12 @@ locals {
       id   = "92f2c88a-5ee6-4fd0-b118-75bd141b5cac"
     }
     pages_dev_auth = {
-      name                  = "pages-dev-auth"
-      id                    = "13db1af4-e01e-447d-ae51-cc37625d5f77"
-      read_replication_mode = "auto"
+      name = "pages-dev-auth"
+      id   = "13db1af4-e01e-447d-ae51-cc37625d5f77"
     }
     pages_dev_usage = {
-      name                  = "pages-dev-usage"
-      id                    = "8691d489-5105-49f4-bbec-63ecbca319e9"
-      read_replication_mode = "auto"
+      name = "pages-dev-usage"
+      id   = "8691d489-5105-49f4-bbec-63ecbca319e9"
     }
     factory = {
       name = "factory"
@@ -37,6 +35,18 @@ locals {
   }
 }
 
+variable "d1_replication" {
+  type     = map(string)
+  nullable = false
+  validation {
+    condition = (
+      toset(keys(var.d1_replication)) == toset(keys(local.d1_databases)) &&
+      alltrue([for mode in values(var.d1_replication) : contains(["disabled", "auto"], mode)])
+    )
+    error_message = "Set read replication to disabled or auto for exactly the databases in d1_databases."
+  }
+}
+
 import {
   for_each = local.d1_databases
   to       = cloudflare_d1_database.all[each.key]
@@ -49,10 +59,14 @@ resource "cloudflare_d1_database" "all" {
   name       = each.value.name
 
   read_replication = {
-    mode = lookup(each.value, "read_replication_mode", "disabled")
+    mode = var.d1_replication[each.key]
   }
 
   lifecycle {
     prevent_destroy = true
+    postcondition {
+      condition     = self.id == each.value.id
+      error_message = "D1 database ID does not match the declared inventory. Check the state binding."
+    }
   }
 }

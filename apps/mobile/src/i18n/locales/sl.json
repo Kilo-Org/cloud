@@ -1690,6 +1690,11 @@
         "majority": "Večina",
         "majorityDescription": "Blokira združitev le, ko večina strokovnjakov prijavi kritično težavo."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Razreši odpravljene niti pregleda",
+      "githubSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. To vključuje ročni pregled, ki objavi v PR. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte.",
+      "gitlabSubtitle": "Ko poznejši pregled potrdi, da je prejšnja ugotovitev Kilo odpravljena, razreši to nit pregleda. Samo samodejni pregledi razrešijo niti; ročni pregled jih pusti odprte. Niti z odgovori, niti tiste drugih avtorjev ter ugotovitve brez zanesljivih dokazov ostanejo odprte."
     }
   },
   "securityAgent": {

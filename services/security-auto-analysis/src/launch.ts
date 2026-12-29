@@ -39,7 +39,7 @@ import {
   transitionAnalysisStartLifecycle,
   type AnalysisStartLifecycleClaim,
 } from './analysis-start-lifecycle.js';
-import { logger } from './logger.js';
+import { errorChain, firstBoundedErrorCode, logger, sanitizedExceptionName } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
@@ -66,6 +66,33 @@ export class InsufficientCreditsError extends Error {
 
 function escapeUntrustedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+}
+
+function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
+  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
+  const response = entry.response;
+  if (response && typeof response === 'object') {
+    candidates.push((response as Record<string, unknown>).status);
+  }
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === 'number' &&
+      Number.isInteger(candidate) &&
+      candidate >= 400 &&
+      candidate <= 599
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function firstBoundedHttpStatus(chain: Array<Record<string, unknown>>): number | undefined {
+  for (const entry of chain) {
+    const status = httpStatusFromEntry(entry);
+    if (status !== undefined) return status;
+  }
+  return undefined;
 }
 
 export function buildAnalysisPrompt(finding: SecurityFindingRecord): string {
@@ -574,11 +601,39 @@ export async function startSecurityAnalysis(
 
     const message = error instanceof Error ? error.message : String(error);
     const proof = params.lifecycleClaim.claimToken;
-    const errorMessage = proof ? message.replaceAll(proof, '[redacted]') : message;
+    const redactProof = (value: string) => (proof ? value.replaceAll(proof, '[redacted]') : value);
+    const errorMessage = redactProof(message);
+    const chain = errorChain(error);
+    const errorCode = firstBoundedErrorCode(chain);
+    const responseStatus = firstBoundedHttpStatus(chain);
+    const owner = finding.owned_by_organization_id
+      ? {
+          owner_type: 'org' as const,
+          owner_id: redactProof(finding.owned_by_organization_id),
+        }
+      : finding.owned_by_user_id
+        ? {
+            owner_type: 'user' as const,
+            owner_id: redactProof(finding.owned_by_user_id),
+          }
+        : {};
+    const repoFullName = params.githubRepo ?? finding.repo_full_name;
+    const workerEnvironment = params.env.ENVIRONMENT;
     logger.error('startSecurityAnalysis failed', {
-      finding_id: params.findingId,
-      correlation_id: correlationId,
+      finding_id: redactProof(params.findingId),
+      correlation_id: redactProof(correlationId),
       error: errorMessage,
+      exception_name: redactProof(sanitizedExceptionName(error)),
+      ...(errorCode ? { error_code: redactProof(errorCode) } : {}),
+      ...(responseStatus !== undefined
+        ? {
+            response_status: responseStatus,
+            response_status_class: `${Math.floor(responseStatus / 100)}xx`,
+          }
+        : {}),
+      ...owner,
+      ...(repoFullName ? { repo_full_name: redactProof(repoFullName) } : {}),
+      ...(workerEnvironment ? { worker_environment: redactProof(workerEnvironment) } : {}),
     });
 
     return {

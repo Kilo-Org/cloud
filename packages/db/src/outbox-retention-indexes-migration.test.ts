@@ -106,22 +106,6 @@ function recordingPurgeDb(rowCounts: (number | null)[]) {
   };
 }
 
-/**
- * Deterministic model of one terminal purge: an ordered partial index scan
- * visits expired rows in timestamp order and stops at `limit`, while a heap
- * scan reads every retained terminal row and sorts them.
- */
-function purgeWork(
-  indexed: boolean,
-  retainedTerminalRows: number,
-  expiredTerminalRows: number,
-  limit: number
-): number {
-  const expired = Math.min(expiredTerminalRows, limit);
-  if (indexed) return expired;
-  return retainedTerminalRows + expired + Math.ceil((retainedTerminalRows + expired) * 2);
-}
-
 describe('outbox retention indexes', () => {
   it('declares both concurrent partial indexes on analytics_event_outbox', () => {
     const indexes = indexDefinitions(schema.analytics_event_outbox);
@@ -389,24 +373,5 @@ describe('outbox retention indexes', () => {
     expect(failed.sql).toMatch(/LIMIT \$\d+/);
     expect(failed.params).toContain(50);
     expect(failed.params).toContain(BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS);
-  });
-
-  it('bounds ordered partial index scan work for both purge paths', () => {
-    const analytics = indexDefinitions(schema.analytics_event_outbox);
-    const credit = indexDefinitions(schema.bouncer_credit_event_outbox);
-    const indexed =
-      analytics.get('IDX_analytics_event_outbox_delivered_purge')?.concurrently === true &&
-      analytics.get('IDX_analytics_event_outbox_failed_purge')?.concurrently === true &&
-      credit.get('IDX_bouncer_credit_event_outbox_delivered_purge')?.concurrently === true &&
-      credit.get('IDX_bouncer_credit_event_outbox_failed_purge')?.concurrently === true;
-    const retainedRows = 50_000;
-    const expiredRows = 100;
-    const limit = 100;
-
-    const indexedWork = purgeWork(indexed, retainedRows, expiredRows, limit);
-    const unindexedWork = purgeWork(false, retainedRows, expiredRows, limit);
-    expect(indexed).toBe(true);
-    expect(indexedWork).toBe(limit);
-    expect(indexedWork).toBeLessThan(unindexedWork / 100);
   });
 });

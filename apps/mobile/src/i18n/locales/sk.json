@@ -1690,6 +1690,11 @@
         "majority": "Väčšina",
         "majorityDescription": "Zablokuje zlúčenie len vtedy, keď väčšina špecialistov nahlási kritický problém."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Vyriešiť opravené vlákna kontroly",
+      "githubSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Zahŕňa to aj manuálnu kontrolu, ktorá zverejní výsledky v pull requeste. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené.",
+      "gitlabSubtitle": "Keď neskoršia kontrola potvrdí, že skorší nález Kilo bol opravený, vyriešte to vlákno kontroly. Vlákna vyriešia iba automatické kontroly; manuálna kontrola ich nechá otvorené. Vlákna s odpoveďami, vlákna od iných autorov a nálezy bez jednoznačných dôkazov zostanú otvorené."
     }
   },
   "securityAgent": {

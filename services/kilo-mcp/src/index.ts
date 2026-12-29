@@ -913,6 +913,42 @@ function lockedRefusal(retryAfterSeconds: number): JsonRpcFailure {
   );
 }
 
+const SEARCH_ALLOWANCE_EXHAUSTED_EVENT = 'kilo_mcp_search_allowance_exhausted';
+const SEARCH_ALLOWANCE_FAILED_EVENT = 'kilo_mcp_search_allowance_failed';
+
+type SearchAllowanceErrorClass =
+  | 'aborted'
+  | 'timeout'
+  | 'type_error'
+  | 'error'
+  | 'unknown'
+  | 'non_error';
+
+/**
+ * The class of a failed allowance binding. Only this closed vocabulary is
+ * logged; raw error messages and arbitrary error names are never emitted.
+ */
+function searchAllowanceErrorClass(error: unknown): SearchAllowanceErrorClass {
+  const name =
+    error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException)
+      ? error.name
+      : undefined;
+  switch (name) {
+    case 'AbortError':
+      return 'aborted';
+    case 'TimeoutError':
+      return 'timeout';
+    case 'TypeError':
+      return 'type_error';
+    case 'Error':
+      return 'error';
+    case undefined:
+      return 'non_error';
+    default:
+      return 'unknown';
+  }
+}
+
 /**
  * Whether one search request may run the semantic stage, which embeds the query
  * with Workers AI and queries Vectorize on every call. The request spends one
@@ -931,15 +967,19 @@ async function semanticStageAllowed(
     const { success } = await allowance.limit({ key: kiloUserId });
     if (!success) {
       console.warn(
-        '[kilo-mcp] search allowance spent for this account; answering without semantic search'
+        JSON.stringify({
+          event: SEARCH_ALLOWANCE_EXHAUSTED_EVENT,
+          reason: 'allowance_spent',
+        })
       );
     }
     return success;
   } catch (error) {
     console.warn(
-      `[kilo-mcp] search allowance check failed; answering without semantic search: ${
-        error instanceof Error ? error.message : String(error)
-      }`
+      JSON.stringify({
+        event: SEARCH_ALLOWANCE_FAILED_EVENT,
+        errorClass: searchAllowanceErrorClass(error),
+      })
     );
     return false;
   }
@@ -2556,6 +2596,7 @@ export const apiHandler = {
       const identity = await verifyKiloSessionToken({
         webBaseUrl: env.WEB_BASE_URL,
         token: props.kiloToken,
+        trace: extractTraceContext(undefined, request),
       });
       if (
         !identity?.cloudAgentAuthority ||
@@ -2624,6 +2665,7 @@ export async function resolveExternalToken(
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
+    trace: extractTraceContext(undefined, input.request),
   });
   if (!identity) return null;
 

@@ -188,7 +188,7 @@ export function ReviewAgentPageClient({
   };
 
   // Fetch GitHub App installation status
-  const { data: githubStatusData } = useQuery(
+  const { data: githubStatusData, isLoading: isLoadingGitHubStatus } = useQuery(
     trpc.organizations.reviewAgent.getGitHubStatus.queryOptions(
       {
         organizationId,
@@ -198,7 +198,7 @@ export function ReviewAgentPageClient({
   );
 
   // Fetch GitLab OAuth integration status
-  const { data: gitlabStatusData } = useQuery(
+  const { data: gitlabStatusData, isLoading: isLoadingGitLabStatus } = useQuery(
     trpc.organizations.reviewAgent.getGitLabStatus.queryOptions(
       {
         organizationId,
@@ -339,24 +339,26 @@ export function ReviewAgentPageClient({
         {/* GitHub Tab Content */}
         <TabsContent value="github" className="mt-6 space-y-6">
           {/* GitHub App Required Alert */}
-          {!isGitHubAppInstalled && !localCodeReviewDevelopmentEnabled && (
-            <Alert>
-              <Rocket className="h-4 w-4" />
-              <AlertTitle>GitHub App Required</AlertTitle>
-              <AlertDescription className="space-y-3">
-                <p>
-                  The Kilo GitHub App must be installed to use Code Reviewer. The app automatically
-                  manages workflows and triggers reviews on your pull requests.
-                </p>
-                <Link href={githubIntegrationPath}>
-                  <Button variant="default" size="sm">
-                    Install GitHub App
-                    <ExternalLink className="ml-2 h-3 w-3" />
-                  </Button>
-                </Link>
-              </AlertDescription>
-            </Alert>
-          )}
+          {!isGitHubAppInstalled &&
+            !isLoadingGitHubStatus &&
+            !localCodeReviewDevelopmentEnabled && (
+              <Alert>
+                <Rocket className="h-4 w-4" />
+                <AlertTitle>GitHub App Required</AlertTitle>
+                <AlertDescription className="space-y-3">
+                  <p>
+                    The Kilo GitHub App must be installed to use Code Reviewer. The app
+                    automatically manages workflows and triggers reviews on your pull requests.
+                  </p>
+                  <Link href={githubIntegrationPath}>
+                    <Button variant="default" size="sm">
+                      Install GitHub App
+                      <ExternalLink className="ml-2 h-3 w-3" />
+                    </Button>
+                  </Link>
+                </AlertDescription>
+              </Alert>
+            )}
 
           {selectedPlatform === 'github' && selectedActionRequired && (
             <CodeReviewActionRequiredAlert
@@ -376,7 +378,7 @@ export function ReviewAgentPageClient({
               <TabsTrigger
                 value="jobs"
                 className="flex items-center gap-2"
-                disabled={!canUseGitHubJobs}
+                disabled={!canUseGitHubJobs && !isLoadingGitHubStatus}
               >
                 <ListChecks className="h-4 w-4" />
                 Jobs
@@ -384,7 +386,7 @@ export function ReviewAgentPageClient({
               <TabsTrigger
                 value="memory"
                 className="flex items-center gap-2"
-                disabled={!isGitHubAppInstalled}
+                disabled={!isGitHubAppInstalled && !isLoadingGitHubStatus}
               >
                 <Brain className="h-4 w-4" />
                 Memory
@@ -454,7 +456,7 @@ export function ReviewAgentPageClient({
         {/* GitLab Tab Content */}
         <TabsContent value="gitlab" className="mt-6 space-y-6">
           {/* GitLab Connection Required Alert */}
-          {!isGitLabConnected && !localCodeReviewDevelopmentEnabled && (
+          {!isGitLabConnected && !isLoadingGitLabStatus && !localCodeReviewDevelopmentEnabled && (
             <Alert>
               <Rocket className="h-4 w-4" />
               <AlertTitle>GitLab Connection Required</AlertTitle>
@@ -495,7 +497,7 @@ export function ReviewAgentPageClient({
               <TabsTrigger
                 value="jobs"
                 className="flex items-center gap-2"
-                disabled={!canUseGitLabJobs}
+                disabled={!canUseGitLabJobs && !isLoadingGitLabStatus}
               >
                 <ListChecks className="h-4 w-4" />
                 Jobs

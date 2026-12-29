@@ -9,6 +9,7 @@ import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './
 const mockPush = jest.fn<(href: string) => void>();
 const mockQueryData: Record<string, unknown> = {};
 const mockQueryEnabled = new Map<string, boolean>();
+const mockQueryLoading = new Set<string>();
 
 type TestControls = {
   window: {
@@ -40,7 +41,7 @@ jest.mock('@tanstack/react-query', () => ({
     mockQueryEnabled.set(key, enabled);
     return {
       data: enabled ? mockQueryData[key] : undefined,
-      isLoading: false,
+      isLoading: enabled && mockQueryLoading.has(key),
       error: null,
     };
   },
@@ -252,6 +253,7 @@ describe('ReviewAgentPageClient URL tab state', () => {
     cleanup = undefined;
     mockPush.mockReset();
     mockQueryEnabled.clear();
+    mockQueryLoading.clear();
     for (const key of Object.keys(mockQueryData)) {
       delete mockQueryData[key];
     }
@@ -354,6 +356,19 @@ describe('ReviewAgentPageClient URL tab state', () => {
     expect(mockQueryEnabled.get('getGitHubStatus')).toBe(true);
     expect(mockQueryEnabled.get('getGitLabStatus')).toBe(false);
     expect(mockQueryEnabled.get('getBitbucketReadiness')).toBe(false);
+  });
+
+  it('does not treat pending platform status queries as disconnected', async () => {
+    mockQueryLoading.add('getGitHubStatus');
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+    expect(container.textContent?.includes('GitHub App Required')).toBe(false);
+    expect(tab('Jobs').hasAttribute('disabled')).toBe(false);
+    expect(tab('Memory').hasAttribute('disabled')).toBe(false);
+
+    mockQueryLoading.add('getGitLabStatus');
+    await selectTab('GitLab');
+    expect(container.textContent?.includes('GitLab Connection Required')).toBe(false);
+    expect(tab('Jobs').hasAttribute('disabled')).toBe(false);
   });
 
   it('enables the selected platform status query after popstate navigation', async () => {

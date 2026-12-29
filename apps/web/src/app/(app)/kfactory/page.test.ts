@@ -885,6 +885,104 @@ describe('KFactoryPage', () => {
     );
   });
 
+  it('renders ready units whose IDs match inherited Object properties', async () => {
+    const { data, ids } = buildFullViewerData();
+    if (data.status !== 'ready' || data.task.kind !== 'ready') {
+      throw new Error('Expected viewer fixture');
+    }
+    const prototypeUnits = ['constructor', 'hasOwnProperty'].map((id, position) => ({
+      id,
+      position: data.task.kind === 'ready' ? data.task.task.units.length + position + 1 : position,
+      milestoneId: null,
+      description: `Prototype unit ${id}`,
+      machineVersion: 1,
+      state: 'pending',
+      version: 1,
+      checklist: [],
+      conditions: [],
+    }));
+    const task = {
+      ...data.task.task,
+      units: [...data.task.task.units, ...prototypeUnits],
+      graph: {
+        ...data.task.task.graph,
+        prerequisites: {
+          ...data.task.task.graph.prerequisites,
+          constructor: [],
+          hasOwnProperty: [],
+        },
+        waiting: { ...data.task.task.graph.waiting },
+      },
+    };
+    mockLoadKFactoryViewer.mockResolvedValue({
+      ...data,
+      configuration: { kind: 'none' },
+      task: { ...data.task, task },
+    });
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          task: ids.task,
+          tab: 'execution',
+          unit: 'constructor',
+        }),
+      })
+    );
+
+    expect(html).toContain('Prototype unit constructor');
+    expect(html).toContain('Prototype unit hasOwnProperty');
+    expect(html).toContain('Waiting on a');
+    expect(html).not.toContain('Waiting on constructor');
+  });
+
+  it('links an off-page parent message from message detail', async () => {
+    const { data, ids } = buildFullViewerData();
+    if (
+      data.status !== 'ready' ||
+      data.task.kind !== 'ready' ||
+      data.task.activity?.message.kind !== 'ready'
+    ) {
+      throw new Error('Expected viewer fixture');
+    }
+    const parentMessageId = randomUUID();
+    mockLoadKFactoryViewer.mockResolvedValue({
+      ...data,
+      configuration: { kind: 'none' },
+      task: {
+        ...data.task,
+        activity: {
+          ...data.task.activity,
+          message: {
+            kind: 'ready',
+            message: {
+              ...data.task.activity.message.message,
+              replyToMessageId: parentMessageId,
+            },
+          },
+        },
+      },
+    });
+    const { default: KFactoryPage } = await import('./page');
+
+    const html = renderToStaticMarkup(
+      await KFactoryPage({
+        searchParams: searchParamsFromQuery({
+          task: ids.task,
+          tab: 'execution',
+          message: ids.message,
+        }),
+      })
+    );
+
+    expect(html).toContain(`aria-label="Open parent message ${parentMessageId}"`);
+    expect(html).toContain(
+      `href="/kfactory?task=${ids.task}&amp;message=${parentMessageId}&amp;tab=execution"`
+    );
+    expect(html).toContain('(not on this page)');
+  });
+
   it('uses the selected prompt revision snapshot for the task header', async () => {
     const { data, ids } = buildFullViewerData();
     if (data.status !== 'ready' || data.task.kind !== 'ready') {

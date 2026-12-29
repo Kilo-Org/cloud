@@ -729,8 +729,9 @@ PostgreSQL, local Blob substitute and synthetic identities:
    pnpm dev:setup-env
    pnpm test:db
    ```
-   `pnpm test:db` starts the repository-managed PostgreSQL container, applies migrations and writes
-   the loopback `POSTGRES_URL` to `apps/web/.env.test.local`.
+   `pnpm test:db` starts the repository-managed PostgreSQL container and applies Cloud migrations. A
+   primary checkout reads the committed loopback `POSTGRES_URL` from `apps/web/.env.test`; an offset
+   worktree also writes its port to `apps/web/.env.test.local`.
 2. Run the local viewer browser suites (Next dev on `localhost:3310`, fake UTS session setup, a
    fake Blob server and per-test owners/plans seeded through the real `/api/kfactory` HTTP API):
    ```bash
@@ -740,7 +741,7 @@ PostgreSQL, local Blob substitute and synthetic identities:
    ```
    The enabled suite covers desktop and mobile navigation, empty/loading states, reply and
    decision trace, both sidebars, workspace switching, teammate visibility, membership loss,
-   foreign/ungranted denials, revoked sessions and zero viewer writes. `KFACTORY_VIEWER_MODE=missing-stores`
+   foreign/ungranted denials, revoked permissions and zero viewer writes. `KFACTORY_VIEWER_MODE=missing-stores`
    covers the unavailable state and hidden navigation. The local manifest suite exercises the
    Personal, organization and ungranted checks. Screenshots default to
    `apps/web/test-results/kfactory-viewer/screenshots`; set `KFACTORY_VIEWER_SCREENSHOT_DIR` to a
@@ -753,15 +754,23 @@ PostgreSQL, local Blob substitute and synthetic identities:
    ```bash
    pnpm --filter web kfactory:m0-local --keep-environment
    ```
-   The script prints the synthetic base URL and run tag. Synthetic identities are recorded in the
-   evidence directory's `local-evidence.json` as `kf-<tag>-a|b|c|d@example.com` and
-   `kf-<tag>-admin|superadmin@admin.example.com`; sign in through the local fake-login flow
-   (`GET /api/auth/csrf` for a CSRF token and cookie, then `POST /api/auth/callback/fake-login`
-   with `csrfToken`, `email`, `callbackUrl` and `json=true`), then open the printed base URL's
-   `/kfactory` route. Use `--skip-agents` or `KFACTORY_M0_AGENT_SCOPES=personal` for a shorter
-   seed; the kept run is synthetic and loopback-only. Stop and remove it with the runner's cleanup
-   records (containers and PostgreSQL volume named by the run tag) or run without
-   `--keep-environment`.
+   The script prints the synthetic base URL and run tag and writes evidence to
+   `/tmp/kfactory-m0-evidence-<runTag>` by default (or the `--evidence-dir <dir>` path). Synthetic
+   identities are recorded in that directory's `local-evidence.json` as
+   `kf-<tag>-a|b|c|d@example.com` and `kf-<tag>-admin|superadmin@admin.example.com`; sign in through
+   the local fake-login flow (`GET /api/auth/csrf` for a CSRF token and cookie, then
+   `POST /api/auth/callback/fake-login` with `csrfToken`, `email`, `callbackUrl` and `json=true`),
+   then open the printed base URL's `/kfactory` route. Use `--skip-agents` or
+   `KFACTORY_M0_AGENT_SCOPES=personal` for a shorter seed; the kept run is synthetic and
+   loopback-only. A kept run records `cleanup: null` in `local-evidence.json` and leaves its
+   resources named by the run tag behind; remove them explicitly:
+   ```bash
+   docker rm -f kf-m0-<runTag>-web kf-m0-<runTag>-blob kf-m0-<runTag>-pg
+   docker volume rm kf-m0-<runTag>-pgdata
+   rm -rf /tmp/kfactory-m0-local-<runTag>
+   ```
+   The evidence directory is preserved for inspection; delete it separately when it is no longer
+   needed.
 
 By default the script exports `HEAD` into a disposable build directory and builds
 `kfactory-local:<sha>` with `apps/web/tests/kfactory-m0-smoke/local/Dockerfile`. Set

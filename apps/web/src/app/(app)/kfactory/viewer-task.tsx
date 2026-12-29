@@ -26,6 +26,7 @@ import type {
   KFactoryTaskGraph,
   KFactoryTaskMilestone,
   KFactoryTaskUnit,
+  KFactoryTaskWaitingReason,
 } from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
 import type {
@@ -99,6 +100,13 @@ function IdList({ ids, emptyLabel = 'none' }: { ids: readonly string[]; emptyLab
 
 function formatReasonCode(value: string): string {
   return value.replace(/_/g, ' ');
+}
+
+function graphWaitingReasons(
+  graph: KFactoryTaskGraph,
+  unitId: string
+): readonly KFactoryTaskWaitingReason[] {
+  return Object.hasOwn(graph.waiting, unitId) ? graph.waiting[unitId] : [];
 }
 
 function WaitingReasons({ reasons }: { reasons: readonly WaitingReason[] }) {
@@ -1090,10 +1098,16 @@ function MessageSelectionBlock({
                 <CodeText>{parentMessage.id}</CodeText>
               </span>
             ) : (
-              <>
-                <CodeText>{message.replyToMessageId}</CodeText>{' '}
-                <span className="text-muted-foreground">(not on this page)</span>
-              </>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <ViewerLink
+                  href={messageHref(query, message.replyToMessageId, basePath)}
+                  ariaLabel={`Open parent message ${message.replyToMessageId}`}
+                >
+                  Parent message
+                </ViewerLink>
+                <span className="text-xs text-muted-foreground">(not on this page)</span>
+                <CodeText>{message.replyToMessageId}</CodeText>
+              </span>
             )
           ) : (
             '—'
@@ -1561,7 +1575,7 @@ function UnitList({
   return (
     <ul aria-label="Work units" className="divide-y overflow-clip rounded-lg border">
       {units.map(unit => {
-        const waitingReasons = graph.waiting[unit.id] ?? [];
+        const waitingReasons = graphWaitingReasons(graph, unit.id);
         const waiting = waitingReasons.length > 0;
         const complete = unit.state === 'done';
         const Icon = complete
@@ -1650,6 +1664,7 @@ function Execution({
   const target = data.transitions?.units.find(
     entry => entry.target.kind === 'unit' && entry.target.unitId === selected?.id
   );
+  const selectedWaitingReasons = selected ? graphWaitingReasons(snapshot.graph, selected.id) : [];
   const href = (id: string) => {
     const milestone = units.some(unit => unit.id === id) ? query.milestone : undefined;
     return `${unitHref(query, id, milestone, basePath)}#unit-detail`;
@@ -1728,9 +1743,9 @@ function Execution({
             </a>
           </div>
           <UnitBlock unit={selected} />
-          {snapshot.graph.waiting[selected.id]?.length ? (
+          {selectedWaitingReasons.length ? (
             <div className="space-y-2">
-              {snapshot.graph.waiting[selected.id].map(reason => (
+              {selectedWaitingReasons.map(reason => (
                 <div
                   key={`${reason.workItemId}:${reason.expectedState}`}
                   className="rounded-md border border-status-warning-border bg-status-warning-surface px-3 py-2 text-sm text-status-warning"

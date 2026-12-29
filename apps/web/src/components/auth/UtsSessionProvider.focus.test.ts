@@ -269,17 +269,15 @@ describe('UtsSessionProvider revalidation', () => {
     expect(userProbe()).toMatchObject({ state: 'user', loading: 'false' });
   });
 
-  test('session resolution refetches an active sidebar access check cancelled while seeded', async () => {
+  test('session resolution preserves an active sidebar access check started while seeded', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     const sessionRead = Promise.withResolvers<Response>();
     answerInOrder(() => sessionRead.promise);
     readViewer = () => viewerAnswer('person@example.com');
-    const pendingAccess = new Map<
-      number,
-      ReturnType<typeof Promise.withResolvers<{ enabled: boolean; email: string }>>
-    >();
+    const pendingAccess = Promise.withResolvers<{ enabled: boolean; email: string }>();
     let accessReads = 0;
+    let aborts = 0;
     function SidebarAccessProbe() {
       const access = useQuery({
         queryKey: sidebarAccessQueryKey('kfactory', {
@@ -288,10 +286,15 @@ describe('UtsSessionProvider revalidation', () => {
         }),
         queryFn: ({ signal }) => {
           accessReads += 1;
-          const read = Promise.withResolvers<{ enabled: boolean; email: string }>();
-          pendingAccess.set(accessReads, read);
-          signal.addEventListener('abort', () => read.reject(new Error('aborted')), { once: true });
-          return read.promise;
+          signal.addEventListener(
+            'abort',
+            () => {
+              aborts += 1;
+              pendingAccess.reject(new Error('aborted'));
+            },
+            { once: true }
+          );
+          return pendingAccess.promise;
         },
       });
       return createElement(
@@ -315,14 +318,59 @@ describe('UtsSessionProvider revalidation', () => {
       sessionRead.resolve(signedInAnswer());
       await jest.advanceTimersByTimeAsync(25);
     });
-    await settle(() => accessReads === 2, 'the settled sidebar access refetch');
+    await settle(() => probe().status === 'authenticated', 'the settled session answer');
+    expect(accessReads).toBe(1);
+    expect(aborts).toBe(0);
     expect(
       dom.container.querySelector('[data-testid="sidebar-access"]')?.getAttribute('data-status')
     ).toBe('pending');
     await act(async () => {
-      pendingAccess.get(2)?.resolve({ enabled: true, email: 'person@example.com' });
+      pendingAccess.resolve({ enabled: true, email: 'person@example.com' });
       await jest.advanceTimersByTimeAsync(25);
     });
+    await settle(
+      () =>
+        dom?.container.querySelector('[data-testid="sidebar-access"]')?.textContent === 'enabled',
+      'the sidebar access answer'
+    );
+  });
+
+  test('session resolution refetches an active sidebar access check that is not in flight', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const sessionRead = Promise.withResolvers<Response>();
+    answerInOrder(() => sessionRead.promise);
+    readViewer = () => viewerAnswer('person@example.com');
+    let accessReads = 0;
+    function SidebarAccessProbe() {
+      const access = useQuery({
+        queryKey: sidebarAccessQueryKey('kfactory', {
+          id: 'u1',
+          google_user_email: 'person@example.com',
+        }),
+        queryFn: async () => {
+          accessReads += 1;
+          return { enabled: true, email: 'person@example.com' };
+        },
+      });
+      return createElement(
+        'p',
+        { 'data-testid': 'sidebar-access' },
+        access.data?.enabled ? 'enabled' : 'hidden'
+      );
+    }
+    await render(createElement(SidebarAccessProbe), {
+      id: 'u1',
+      google_user_name: 'Person',
+      google_user_email: 'person@example.com',
+    });
+    await settle(() => accessReads === 1, 'the seeded sidebar access check');
+
+    await act(async () => {
+      sessionRead.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => accessReads === 2, 'the settled sidebar access refetch');
     await settle(
       () =>
         dom?.container.querySelector('[data-testid="sidebar-access"]')?.textContent === 'enabled',

@@ -6,6 +6,7 @@ import type {
   SmokeEvidence,
   SmokeManifest,
   SmokeTaskManifest,
+  SmokeWaitingReasonManifest,
   SmokeWorkspaceManifest,
 } from '../../src/lib/kfactory/m0-smoke/types';
 import {
@@ -95,6 +96,12 @@ function rowWithText(root: Page | Locator, text: string): Locator {
 
 function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+function waitingReasonToken(waiting: SmokeWaitingReasonManifest): string {
+  if (waiting.conditionId) return waiting.conditionId;
+  if (waiting.reason) return waiting.reason.replace(/_/g, ' ');
+  return waiting.kind;
 }
 
 function escapeRegExp(value: string): string {
@@ -269,7 +276,7 @@ async function checkTaskContent(
       if (ready) await expect(unitRegion).toContainText(ready);
       const waiting = unitTransition.waitingReasons[0];
       if (waiting) {
-        const token = waiting.conditionId ?? waiting.reason ?? waiting.kind;
+        const token = waitingReasonToken(waiting);
         if (token) await expect(unitRegion).toContainText(token);
       }
     }
@@ -283,7 +290,7 @@ async function checkTaskContent(
     if (ready) await expect(page.locator('body')).toContainText(ready);
     const waiting = taskTransition.waitingReasons[0];
     if (waiting) {
-      const token = waiting.conditionId ?? waiting.reason ?? waiting.kind;
+      const token = waitingReasonToken(waiting);
       if (token) await expect(page.locator('body')).toContainText(token);
     }
   }

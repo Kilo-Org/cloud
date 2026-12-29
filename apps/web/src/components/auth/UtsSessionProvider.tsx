@@ -298,10 +298,9 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
-      // A signed-in session owns the sidebar access too: refetch active checks that were
-      // cancelled above so the seed-started request does not stay pending without a reply.
       invalidateSidebarAccessQueries(queryClient, {
         refetchType: viewerSession === null ? 'none' : 'active',
+        preserveActiveFetching: previous === null && viewerSession !== null,
       });
     }
   }, [viewerSession, queryClient, clearSignedInDevices]);

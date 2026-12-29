@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "सुधार की फिर से कोशिश कर सकते हैं",
       "nextViewDetails": "विवरण देखें",
       "runAnalysis": "विश्लेषण चलाएँ",
-      "viewPr": "PR देखें"
+      "viewPr": "PR देखें",
+      "fix": "ठीक करें",
+      "retryFix": "सुधार फिर से आज़माएँ"
     },
     "notifications": {
       "couldNotLoad": "सूचनाओं की सेटिंग्स लोड नहीं हो सकीं।",

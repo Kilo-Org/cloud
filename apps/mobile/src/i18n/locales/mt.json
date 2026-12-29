@@ -2067,7 +2067,9 @@
       "viewPr": "Ara l-PR",
       "analyze": "Analizza",
       "a11y": "Sejba ta' severità {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Sejba ta' severità {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Sejba ta' severità {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Issewwi",
+      "retryFix": "Erġa' pprova t-tiswija"
     },
     "setup": {
       "couldNotOpenGithub": "Ma setax jinfetaħ GitHub. Jekk jogħġbok erġa' pprova."

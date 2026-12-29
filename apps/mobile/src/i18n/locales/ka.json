@@ -1941,7 +1941,9 @@
       "viewPr": "PR-ის ნახვა",
       "analyze": "ანალიზი",
       "a11y": "მიგნება, სიმძიმე: {{severity}}. {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "მიგნება, სიმძიმე: {{severity}}. {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "მიგნება, სიმძიმე: {{severity}}. {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "შესწორება",
+      "retryFix": "შესწორების ხელახლა ცდა"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub-ის გახსნა ვერ მოხერხდა. სცადე ხელახლა."

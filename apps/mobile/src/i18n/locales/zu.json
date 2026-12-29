@@ -1941,7 +1941,9 @@
       "viewPr": "Buka i-PR",
       "analyze": "Hlaziya",
       "a11y": "Okutholakele, ubucayi {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Okutholakele, ubucayi {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Okutholakele, ubucayi {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Lungisa",
+      "retryFix": "Phinda ulungise"
     },
     "setup": {
       "couldNotOpenGithub": "Asikwazanga ukuvula i-GitHub. Sicela uzame futhi."

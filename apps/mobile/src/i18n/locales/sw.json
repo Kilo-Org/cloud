@@ -1941,7 +1941,9 @@
       "viewPr": "Tazama PR",
       "analyze": "Chambua",
       "a11y": "Tatizo lenye ukali wa {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Tatizo lenye ukali wa {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Tatizo lenye ukali wa {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Rekebisha",
+      "retryFix": "Jaribu kurekebisha tena"
     },
     "setup": {
       "couldNotOpenGithub": "Imeshindikana kufungua GitHub. Tafadhali jaribu tena."

@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "Düzeltme tekrar denenebilir",
       "nextViewDetails": "Ayrıntıları görüntüle",
       "runAnalysis": "Analizi çalıştır",
-      "viewPr": "PR'ı görüntüle"
+      "viewPr": "PR'ı görüntüle",
+      "fix": "Düzelt",
+      "retryFix": "Düzeltmeyi tekrar dene"
     },
     "notifications": {
       "couldNotLoad": "Bildirim ayarları yüklenemedi.",

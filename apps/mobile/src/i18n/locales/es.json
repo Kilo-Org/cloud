@@ -1385,7 +1385,9 @@
       "nextRetryRemediation": "Se puede reintentar la corrección",
       "nextViewDetails": "Ver detalles",
       "runAnalysis": "Ejecutar análisis",
-      "viewPr": "Ver PR"
+      "viewPr": "Ver PR",
+      "fix": "Corregir",
+      "retryFix": "Reintentar corrección"
     },
     "notifications": {
       "couldNotLoad": "No se pudieron cargar los ajustes de notificaciones.",

@@ -1351,7 +1351,9 @@
       "nextRetryRemediation": "Nouvelle tentative de correction possible",
       "nextViewDetails": "Voir les détails",
       "runAnalysis": "Lancer l'analyse",
-      "viewPr": "Voir la PR"
+      "viewPr": "Voir la PR",
+      "fix": "Corriger",
+      "retryFix": "Réessayer la correction"
     },
     "notifications": {
       "couldNotLoad": "Impossible de charger les paramètres de notification",

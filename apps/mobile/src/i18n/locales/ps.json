@@ -1941,7 +1941,9 @@
       "viewPr": "PR وګورئ",
       "analyze": "تحلیل کړئ",
       "a11y": "د {{severity}} شدت موندنه: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "د {{severity}} شدت موندنه: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "د {{severity}} شدت موندنه: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "سم کړئ",
+      "retryFix": "سمون بیا هڅه کړئ"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub پرانیستل نه شو. مهرباني وکړئ بیا هڅه وکړئ."

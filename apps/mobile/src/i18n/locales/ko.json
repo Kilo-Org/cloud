@@ -1352,7 +1352,9 @@
       "nextRetryRemediation": "수정 다시 시도 가능",
       "nextViewDetails": "세부 정보 보기",
       "runAnalysis": "분석 실행",
-      "viewPr": "PR 보기"
+      "viewPr": "PR 보기",
+      "fix": "수정",
+      "retryFix": "수정 다시 시도"
     },
     "notifications": {
       "couldNotLoad": "알림 설정을 불러올 수 없습니다.",

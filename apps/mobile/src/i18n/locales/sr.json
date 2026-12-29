@@ -1983,7 +1983,9 @@
       "viewPr": "Prikaži PR",
       "analyze": "Analiziraj",
       "a11y": "Nalaz: {{title}}. Ozbiljnost: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Nalaz: {{title}}. Ozbiljnost: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Nalaz: {{title}}. Ozbiljnost: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Ispravi",
+      "retryFix": "Pokušaj ponovo ispravku"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub se ne može otvoriti. Pokušaj ponovo."

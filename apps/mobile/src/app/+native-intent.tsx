@@ -137,6 +137,17 @@ export function redirectSystemPath({
     if (singleRouteFixture) {
       return singleRouteFixture;
     }
+    // Dev-only finding row quick-action states
+    // (`kiloapp:///dev/finding-row-fixture[?state=busy]`).
+    const findingRowFixture = /(?:^|\/)dev\/finding-row-fixture(?:\/([^/?#]+))?\/?(\?.*)?$/.exec(
+      path
+    );
+    if (findingRowFixture) {
+      const stateQuery = findingRowFixture[1] ? `state=${findingRowFixture[1]}` : '';
+      const extraQuery = findingRowFixture[2]?.replace(/^\?/, '') ?? '';
+      const query = [stateQuery, extraQuery].filter(Boolean).join('&');
+      return `/(auth)/finding-row-fixture${query ? `?${query}` : ''}`;
+    }
     const reviewEntryFixture = /(?:^|\/)dev\/pr-review-entry-fixture\/?(\?.*)?$/.exec(path);
     if (reviewEntryFixture) {
       return `/(app)/pr-review-entry-fixture${reviewEntryFixture[1] ?? ''}`;

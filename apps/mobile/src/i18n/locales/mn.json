@@ -1941,7 +1941,9 @@
       "viewPr": "PR үзэх",
       "analyze": "Шинжлэх",
       "a11y": "{{severity}} зэргийн асуудал: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} зэргийн асуудал: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} зэргийн асуудал: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Засах",
+      "retryFix": "Засварыг дахин оролдох"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub-ыг нээж чадсангүй. Дахин оролдоно уу."

@@ -1352,7 +1352,9 @@
       "nextRetryRemediation": "可重新嘗試修復",
       "nextViewDetails": "檢視詳細資料",
       "runAnalysis": "執行分析",
-      "viewPr": "檢視 PR"
+      "viewPr": "檢視 PR",
+      "fix": "修復",
+      "retryFix": "重試修復"
     },
     "notifications": {
       "couldNotLoad": "無法載入通知設定。",

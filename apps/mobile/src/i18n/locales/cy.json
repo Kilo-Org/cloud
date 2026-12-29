@@ -2109,7 +2109,9 @@
       "viewPr": "Gweld PR",
       "analyze": "Dadansoddi",
       "a11y": "Canfyddiad {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Canfyddiad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Canfyddiad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Cywiro",
+      "retryFix": "Ailroi cywiro"
     },
     "setup": {
       "couldNotOpenGithub": "Ni ellid agor GitHub. Ceisiwch eto."

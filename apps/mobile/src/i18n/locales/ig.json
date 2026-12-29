@@ -1906,7 +1906,9 @@
       "viewPr": "Lee PR",
       "analyze": "Nyochaa",
       "a11y": "Ihe achọpụtara nke ogo njọ ya bụ {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Ihe achọpụtara nke ogo njọ ya bụ {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Ihe achọpụtara nke ogo njọ ya bụ {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Dozie",
+      "retryFix": "Nwaa ndozi ọzọ"
     },
     "setup": {
       "couldNotOpenGithub": "Enweghị ike imeghe GitHub. Biko nwaa ọzọ."

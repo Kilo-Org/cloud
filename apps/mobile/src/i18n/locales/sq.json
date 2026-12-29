@@ -1941,7 +1941,9 @@
       "viewPr": "Shiko PR",
       "analyze": "Analizo",
       "a11y": "Gjetje {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Gjetje {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Gjetje {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Rregullo",
+      "retryFix": "Provo përsëri rregullimin"
     },
     "setup": {
       "couldNotOpenGithub": "Nuk u hap GitHub. Provo përsëri."

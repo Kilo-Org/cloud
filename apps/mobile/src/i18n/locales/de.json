@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "Erneuter Behebungsversuch möglich",
       "nextViewDetails": "Details ansehen",
       "runAnalysis": "Analyse ausführen",
-      "viewPr": "PR ansehen"
+      "viewPr": "PR ansehen",
+      "fix": "Beheben",
+      "retryFix": "Behebung wiederholen"
     },
     "notifications": {
       "couldNotLoad": "Die Benachrichtigungseinstellungen konnten nicht geladen werden.",

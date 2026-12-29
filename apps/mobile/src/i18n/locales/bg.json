@@ -1941,7 +1941,9 @@
       "viewPr": "Прегледай PR",
       "analyze": "Анализирай",
       "a11y": "Проблем със сериозност {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Проблем със сериозност {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Проблем със сериозност {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Отстрани",
+      "retryFix": "Повтори отстраняването"
     },
     "setup": {
       "couldNotOpenGithub": "Не може да се отвори GitHub. Моля, опитай отново."

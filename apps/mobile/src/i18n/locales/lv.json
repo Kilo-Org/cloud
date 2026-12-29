@@ -1983,7 +1983,9 @@
       "viewPr": "Skatīt PR",
       "analyze": "Analizēt",
       "a11y": "Konstatējums: {{title}}. Smaguma pakāpe: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Konstatējums: {{title}}. Smaguma pakāpe: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Konstatējums: {{title}}. Smaguma pakāpe: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Labot",
+      "retryFix": "Atkārtot labošanu"
     },
     "setup": {
       "couldNotOpenGithub": "Neizdevās atvērt GitHub. Lūdzu, mēģini vēlreiz."

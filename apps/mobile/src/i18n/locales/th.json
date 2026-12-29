@@ -1904,7 +1904,9 @@
       "viewPr": "ดู PR",
       "analyze": "วิเคราะห์",
       "a11y": "ข้อค้นพบระดับ{{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "ข้อค้นพบระดับ{{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "ข้อค้นพบระดับ{{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "แก้ไข",
+      "retryFix": "ลองแก้ไขอีกครั้ง"
     },
     "setup": {
       "couldNotOpenGithub": "ไม่สามารถเปิด GitHub ได้ กรุณาลองอีกครั้ง"

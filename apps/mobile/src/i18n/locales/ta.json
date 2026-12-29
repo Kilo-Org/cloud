@@ -1941,7 +1941,9 @@
       "viewPr": "PR-ஐப் பார்க்கவும்",
       "analyze": "பகுப்பாய்வு செய்யவும்",
       "a11y": "{{severity}} தீவிரத்தன்மையுள்ள சிக்கல்: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} தீவிரத்தன்மையுள்ள சிக்கல்: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} தீவிரத்தன்மையுள்ள சிக்கல்: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "சரிசெய்யவும்",
+      "retryFix": "சரிசெய்வதை மீண்டும் முயற்சிக்கவும்"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub-ஐத் திறக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்."

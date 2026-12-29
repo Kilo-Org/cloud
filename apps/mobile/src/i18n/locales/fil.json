@@ -1941,7 +1941,9 @@
       "viewPr": "Tingnan ang PR",
       "analyze": "Suriin",
       "a11y": "Natukoy na isyu, kalubhaan: {{severity}}. {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Natukoy na isyu, kalubhaan: {{severity}}. {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Natukoy na isyu, kalubhaan: {{severity}}. {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Ayusin",
+      "retryFix": "Subukang muli ang pag-aayos"
     },
     "setup": {
       "couldNotOpenGithub": "Hindi mabuksan ang GitHub. Pakisubukang muli."

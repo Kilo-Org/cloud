@@ -1941,7 +1941,9 @@
       "viewPr": "مشاهده PR",
       "analyze": "تحلیل",
       "a11y": "یافته با شدت {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "یافته با شدت {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "یافته با شدت {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "اصلاح",
+      "retryFix": "تلاش مجدد برای اصلاح"
     },
     "setup": {
       "couldNotOpenGithub": "باز کردن GitHub ممکن نشد. لطفاً دوباره تلاش کنید."

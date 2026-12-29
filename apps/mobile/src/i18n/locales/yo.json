@@ -1907,7 +1907,9 @@
       "viewPr": "Wo PR",
       "analyze": "Ṣe ìtúpalẹ̀",
       "a11y": "Àbùkù pẹ̀lú ewu {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Àbùkù pẹ̀lú ewu {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Àbùkù pẹ̀lú ewu {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Ṣàtúnṣe",
+      "retryFix": "Tún ṣàtúnṣe"
     },
     "setup": {
       "couldNotOpenGithub": "A kò lè ṣí GitHub. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i."

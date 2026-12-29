@@ -1,6 +1,5 @@
+/* eslint-disable max-lines -- the row keeps its flat layout, status geometry, and inline quick actions together so the whole row reads in one component. */
 import {
-  canStartSecurityAnalysis,
-  getOpenRemediationPrUrl,
   getSecurityAnalysisPresentation,
   getSecurityDeadlinePresentation,
   getSecurityFindingAnalysisState,
@@ -9,8 +8,15 @@ import {
   type SecuritySeverity,
 } from '@kilocode/app-shared/security-agent';
 import { useRouter } from 'expo-router';
-import { ExternalLink } from '@/components/ui/icons';
-import { Pressable, View } from 'react-native';
+import {
+  Brain,
+  ExternalLink,
+  GitPullRequest,
+  Loader2,
+  RefreshCw,
+  XCircle,
+} from '@/components/ui/icons';
+import { I18nManager, Pressable, type TextStyle, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
 import { FINDING_ICONS } from '@/components/security-agent/finding-tone';
@@ -43,6 +49,12 @@ import { cn, lookup } from '@/lib/utils';
  */
 const FINDING_ROW_CLASS = 'gap-1 px-4 py-3 border-b-[0.5px] border-hair-soft';
 
+// Server-authored titles keep their own reading direction (`direction="auto"`)
+// but still align to the interface's start edge, so an English title in an
+// Arabic screen sits with the rest of the row's copy instead of jumping to the
+// far side next to the disclosure chevron.
+const RTL_CONTENT_ALIGNMENT: TextStyle = { textAlign: 'right' };
+
 const SEVERITY_TEXT_CLASS = {
   critical: 'text-destructive',
   high: 'text-warn',
@@ -62,56 +74,67 @@ const NEXT_ACTION_LABEL_KEYS = {
 } satisfies Record<SecurityFindingNextAction['kind'], string>;
 
 // Clearest next action for this finding, from the shared precedence selector —
-// rendered here as a read-only summary label (the list row only navigates;
-// mutations live on the detail screen).
-function getNextActionLabel(finding: SecurityFinding): string | null {
-  const action = getSecurityFindingNextAction(finding);
+// rendered here as a read-only summary label when no inline action handles it.
+function getNextActionLabel(action: SecurityFindingNextAction | null): string | null {
   return action ? i18n.t(NEXT_ACTION_LABEL_KEYS[action.kind]) : null;
 }
 
 type FindingRowQuickActionProps = {
   finding: SecurityFinding;
-  prUrl: string | null;
-  isAnalyzable: boolean;
+  nextAction: SecurityFindingNextAction | null;
+  nextActionLabel: string | null;
   capacityState: SecurityAnalysisCapacityState;
-  nextAction: string | null;
   isStartingAnalysis: boolean;
   onStartAnalysis: (finding: SecurityFinding) => void;
+  isStartingRemediation: boolean;
+  isCancellingRemediation: boolean;
+  onStartRemediation?: (finding: SecurityFinding) => void;
+  onRetryRemediation?: (finding: SecurityFinding) => void;
+  onCancelRemediation?: (finding: SecurityFinding) => void;
 };
 
-// Extracted to avoid a nested ternary (prUrl / isAnalyzable / nextAction
-// fallback) while keeping FindingRow's render body flat. `isAnalyzable`
-// (eligibility) and `capacityState` are separate so the button's presence never
-// depends on capacity still loading — only its state does, avoiding a
-// button/text layout shift once capacity resolves.
+// Extracted to avoid a nested ternary (nextAction / nextActionLabel fallback)
+// while keeping FindingRow's render body flat. Analysis eligibility and
+// `capacityState` are separate so the button's presence never depends on
+// capacity still loading — only its state does, avoiding a button/text layout
+// shift once capacity resolves.
 //
-// Both actions are `outline`, not `secondary`: the row they sit on is itself
-// `bg-secondary`, so a secondary action painted the card's own fill and, with
-// the shadow invisible on the dark card, read as plain text instead of a
+// Every quick action is `outline`, not `secondary`: the row they sit on is
+// itself `bg-secondary`, so a secondary action painted the card's own fill and,
+// with the shadow invisible on the dark card, read as plain text instead of a
 // control. `outline` is the app's control-on-a-card surface — a `bg-card` chip
 // in light and the `dark:border-neutral-700` hairline in dark.
 function FindingRowQuickAction({
   finding,
-  prUrl,
-  isAnalyzable,
-  capacityState,
   nextAction,
+  nextActionLabel,
+  capacityState,
   isStartingAnalysis,
   onStartAnalysis,
+  isStartingRemediation,
+  isCancellingRemediation,
+  onStartRemediation,
+  onRetryRemediation,
+  onCancelRemediation,
 }: Readonly<FindingRowQuickActionProps>) {
   const colors = useThemeColors();
   const router = useRouter();
   const { t } = useTranslation();
   const analysisFailed = finding.analysis_status === 'failed';
+  const analysisBusy = isStartingAnalysis || capacityState === 'loading';
+  const analysisIconColor =
+    capacityState !== 'available' && !analysisBusy
+      ? colors.mutedForeground
+      : colors.primaryForeground;
 
-  if (prUrl) {
+  if (nextAction?.kind === 'view-pr') {
     return (
       <Button
         variant="outline"
         size="sm"
         className="mt-1 self-start px-3"
         onPress={() => {
-          openFindingLink(router, prUrl, t('common.pullRequest'));
+          openFindingLink(router, nextAction.prUrl, t('common.pullRequest'));
         }}
       >
         <ExternalLink size={13} color={colors.foreground} />
@@ -120,21 +143,96 @@ function FindingRowQuickAction({
     );
   }
 
-  if (isAnalyzable) {
+  if (nextAction?.kind === 'cancel-remediation') {
     return (
       <Button
         variant="outline"
         size="sm"
         className="mt-1 self-start px-3"
-        // Loading covers both the in-flight start and the capacity read, so the
-        // control never looks idle while the action cannot run yet.
-        loading={isStartingAnalysis || capacityState === 'loading'}
-        disabled={capacityState !== 'available'}
+        disabled={isCancellingRemediation}
+        accessibilityState={isCancellingRemediation ? { busy: true } : undefined}
+        onPress={() => {
+          onCancelRemediation?.(finding);
+        }}
+      >
+        {/* The spinner keeps the label beside it: a blank width-preserving
+            button reads as an empty control in a still frame and hides what is
+            actually in flight. */}
+        {isCancellingRemediation ? (
+          <SpinningIcon icon={Loader2} size={13} color={colors.foreground} />
+        ) : (
+          <XCircle size={13} color={colors.foreground} />
+        )}
+        <Text className="text-xs font-medium">{t('common.cancel')}</Text>
+      </Button>
+    );
+  }
+
+  if (nextAction?.kind === 'retry-remediation') {
+    return (
+      <Button
+        variant="outline"
+        size="sm"
+        className="mt-1 self-start px-3"
+        disabled={isStartingRemediation}
+        accessibilityState={isStartingRemediation ? { busy: true } : undefined}
+        onPress={() => {
+          onRetryRemediation?.(finding);
+        }}
+      >
+        {isStartingRemediation ? (
+          <SpinningIcon icon={Loader2} size={13} color={colors.foreground} />
+        ) : (
+          <RefreshCw size={13} color={colors.foreground} />
+        )}
+        <Text className="text-xs font-medium">{t('securityAgent.findingRow.retryFix')}</Text>
+      </Button>
+    );
+  }
+
+  if (nextAction?.kind === 'start-remediation') {
+    return (
+      <Button
+        variant="outline"
+        size="sm"
+        className="mt-1 self-start px-3"
+        disabled={isStartingRemediation}
+        accessibilityState={isStartingRemediation ? { busy: true } : undefined}
+        onPress={() => {
+          onStartRemediation?.(finding);
+        }}
+      >
+        {isStartingRemediation ? (
+          <SpinningIcon icon={Loader2} size={13} color={colors.foreground} />
+        ) : (
+          <GitPullRequest size={13} color={colors.foreground} />
+        )}
+        <Text className="text-xs font-medium">{t('securityAgent.findingRow.fix')}</Text>
+      </Button>
+    );
+  }
+
+  if (nextAction?.kind === 'retry-analysis' || nextAction?.kind === 'start-analysis') {
+    return (
+      <Button
+        variant="default"
+        size="sm"
+        className="mt-1 self-start px-3"
+        // The busy state covers both the in-flight start and the capacity read,
+        // so the control never looks idle while the action cannot run yet. The
+        // busy style keeps the primary fill instead of looking unavailable.
+        disabled={isStartingAnalysis || capacityState !== 'available'}
+        accessibilityState={analysisBusy ? { busy: true } : undefined}
         accessibilityHint={getAnalysisCapacityBlockedHint(capacityState)}
         onPress={() => {
           onStartAnalysis(finding);
         }}
       >
+        {analysisBusy ? (
+          <SpinningIcon icon={Loader2} size={13} color={analysisIconColor} />
+        ) : (
+          <Brain size={13} color={analysisIconColor} />
+        )}
         <Text className="text-xs font-medium">
           {analysisFailed
             ? t('securityAgent.analysis.retryAnalysis')
@@ -144,13 +242,13 @@ function FindingRowQuickAction({
     );
   }
 
-  if (!nextAction) {
+  if (!nextActionLabel) {
     return null;
   }
 
   return (
     <Text variant="muted" className="text-xs">
-      {nextAction}
+      {nextActionLabel}
     </Text>
   );
 }
@@ -165,6 +263,16 @@ type FindingRowProps = {
   isStartingAnalysis: boolean;
   /** Starts analysis for this finding; the list screen owns the mutation. */
   onStartAnalysis: (finding: SecurityFinding) => void;
+  /** Whether the list screen has an in-flight remediation start or retry for this finding. */
+  isStartingRemediation?: boolean;
+  /** Whether the list screen has an in-flight remediation cancel for this finding. */
+  isCancellingRemediation?: boolean;
+  /** Starts remediation for this finding; the list screen owns the mutation. */
+  onStartRemediation?: (finding: SecurityFinding) => void;
+  /** Retries remediation for this finding; the list screen owns the mutation. */
+  onRetryRemediation?: (finding: SecurityFinding) => void;
+  /** Confirms and cancels remediation for this finding; the list screen owns the mutation. */
+  onCancelRemediation?: (finding: SecurityFinding) => void;
   /** Last row of the list, which drops the hairline under it. */
   last?: boolean;
 };
@@ -176,6 +284,11 @@ export function FindingRow({
   capacityState,
   isStartingAnalysis,
   onStartAnalysis,
+  isStartingRemediation = false,
+  isCancellingRemediation = false,
+  onStartRemediation,
+  onRetryRemediation,
+  onCancelRemediation,
   last = false,
 }: Readonly<FindingRowProps>) {
   const pushOnce = useSinglePushRoute();
@@ -187,18 +300,21 @@ export function FindingRow({
   const analysisLabel = getSecurityAnalysisLabel(analysisState);
   const deadline = slaEnabled ? getSecurityDeadlinePresentation(finding) : null;
   const deadlineLabel = deadline ? getDeadlineCopy(deadline.state).label : '';
-  const nextAction = getNextActionLabel(finding);
+  const remediationAttemptId =
+    finding.remediationCapability.cancelAttemptId ?? finding.remediationSummary?.latestAttemptId;
+  const nextAction = getSecurityFindingNextAction(finding, {
+    canCancelRemediation: Boolean(remediationAttemptId && onCancelRemediation),
+    canRetryRemediation: Boolean(onRetryRemediation),
+    canStartRemediation: Boolean(onStartRemediation),
+    canStartAnalysis: Boolean(onStartAnalysis),
+  });
+  const nextActionLabel = getNextActionLabel(nextAction ?? getSecurityFindingNextAction(finding));
   const severityKey = lookup(SECURITY_SEVERITY_LABEL_KEYS, finding.severity);
   const severityLabel = severityKey ? t(severityKey) : finding.severity;
+  const contentAlignment = I18nManager.isRTL ? RTL_CONTENT_ALIGNMENT : undefined;
 
   const AnalysisIcon = FINDING_ICONS[analysis.icon];
   const DeadlineIcon = deadline ? FINDING_ICONS[deadline.icon] : null;
-
-  const prUrl = getOpenRemediationPrUrl(finding);
-  // Eligibility is independent of capacity — the button stays visible
-  // (disabled via capacityState) instead of swapping for the nextAction text
-  // once capacity resolves.
-  const isAnalyzable = canStartSecurityAnalysis(finding);
 
   const accessibilityLabel = deadline
     ? t('securityAgent.findingRow.a11yWithDeadline', {
@@ -232,7 +348,12 @@ export function FindingRow({
           <Eyebrow className={lookup(SEVERITY_TEXT_CLASS, finding.severity) ?? undefined}>
             {severityLabel}
           </Eyebrow>
-          <Text className="text-sm font-medium" numberOfLines={2} direction="auto">
+          <Text
+            className="text-sm font-medium"
+            numberOfLines={2}
+            direction="auto"
+            style={contentAlignment}
+          >
             {finding.title}
           </Text>
           <Text variant="caption" numberOfLines={1}>
@@ -272,12 +393,16 @@ export function FindingRow({
           Analyze would otherwise fall through to the row's own press. */}
       <FindingRowQuickAction
         finding={finding}
-        prUrl={prUrl}
-        isAnalyzable={isAnalyzable}
-        capacityState={capacityState}
         nextAction={nextAction}
+        nextActionLabel={nextActionLabel}
+        capacityState={capacityState}
         isStartingAnalysis={isStartingAnalysis}
         onStartAnalysis={onStartAnalysis}
+        isStartingRemediation={isStartingRemediation}
+        isCancellingRemediation={isCancellingRemediation}
+        onStartRemediation={onStartRemediation}
+        onRetryRemediation={onRetryRemediation}
+        onCancelRemediation={onCancelRemediation}
       />
     </View>
   );

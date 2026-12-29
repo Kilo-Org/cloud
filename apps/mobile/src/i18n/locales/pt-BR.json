@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "Nova tentativa de correção disponível",
       "nextViewDetails": "Ver detalhes",
       "runAnalysis": "Executar análise",
-      "viewPr": "Ver PR"
+      "viewPr": "Ver PR",
+      "fix": "Corrigir",
+      "retryFix": "Tentar corrigir novamente"
     },
     "notifications": {
       "couldNotLoad": "Não foi possível carregar as configurações de notificação.",

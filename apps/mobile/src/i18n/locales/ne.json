@@ -1941,7 +1941,9 @@
       "viewPr": "PR हेर्नुहोस्",
       "analyze": "विश्लेषण गर्नुहोस्",
       "a11y": "{{severity}} गम्भीरताको सुरक्षा समस्या: {{title}}। {{repo}}। {{analysis}}",
-      "a11yWithDeadline": "{{severity}} गम्भीरताको सुरक्षा समस्या: {{title}}। {{repo}}। {{analysis}}। {{deadline}}"
+      "a11yWithDeadline": "{{severity}} गम्भीरताको सुरक्षा समस्या: {{title}}। {{repo}}। {{analysis}}। {{deadline}}",
+      "fix": "समाधान गर्नुहोस्",
+      "retryFix": "समाधान फेरि प्रयास गर्नुहोस्"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub खोल्न सकिएन। फेरि प्रयास गर्नुहोस्।"

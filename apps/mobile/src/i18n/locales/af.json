@@ -1941,7 +1941,9 @@
       "viewPr": "Bekyk PR",
       "analyze": "Ontleed",
       "a11y": "Bevinding (ernsgraad: {{severity}}): {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Bevinding (ernsgraad: {{severity}}): {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Bevinding (ernsgraad: {{severity}}): {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Regstel",
+      "retryFix": "Probeer regstelling weer"
     },
     "setup": {
       "couldNotOpenGithub": "Kon GitHub nie oopmaak nie. Probeer asseblief weer."

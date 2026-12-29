@@ -2025,7 +2025,9 @@
       "viewPr": "Peržiūrėti PR",
       "analyze": "Analizuoti",
       "a11y": "Pavojingumas: {{severity}}. Radinys: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Pavojingumas: {{severity}}. Radinys: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Pavojingumas: {{severity}}. Radinys: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Ištaisyti",
+      "retryFix": "Kartoti taisymą"
     },
     "setup": {
       "couldNotOpenGithub": "Nepavyko atidaryti GitHub. Bandyk dar kartą."

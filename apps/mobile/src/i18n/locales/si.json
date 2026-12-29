@@ -1941,7 +1941,9 @@
       "viewPr": "PR බලන්න",
       "analyze": "විශ්ලේෂණය කරන්න",
       "a11y": "{{severity}} මට්ටමේ සොයාගැනීම: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} මට්ටමේ සොයාගැනීම: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} මට්ටමේ සොයාගැනීම: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "නිවැරදි කරන්න",
+      "retryFix": "නිවැරදි කිරීම නැවත උත්සාහ කරන්න"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub විවෘත කළ නොහැකි විය. කරුණාකර නැවත උත්සාහ කරන්න."

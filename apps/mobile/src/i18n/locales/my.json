@@ -1906,7 +1906,9 @@
       "viewPr": "PR ကြည့်ရန်",
       "analyze": "ခွဲခြမ်းစိတ်ဖြာရန်",
       "a11y": "{{severity}} အဆင့် တွေ့ရှိချက်: {{title}}။ {{repo}}။ {{analysis}}",
-      "a11yWithDeadline": "{{severity}} အဆင့် တွေ့ရှိချက်: {{title}}။ {{repo}}။ {{analysis}}။ {{deadline}}"
+      "a11yWithDeadline": "{{severity}} အဆင့် တွေ့ရှိချက်: {{title}}။ {{repo}}။ {{analysis}}။ {{deadline}}",
+      "fix": "ပြုပြင်ရန်",
+      "retryFix": "ပြုပြင်မှုကို ထပ်ကြိုးစားရန်"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub ကို မဖွင့်နိုင်ခဲ့ပါ။ ထပ်ကြိုးစားပါ။"

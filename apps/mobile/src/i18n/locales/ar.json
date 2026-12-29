@@ -1436,7 +1436,9 @@
       "nextRetryRemediation": "يمكن إعادة محاولة المعالجة",
       "nextViewDetails": "عرض التفاصيل",
       "runAnalysis": "إجراء التحليل",
-      "viewPr": "عرض PR"
+      "viewPr": "عرض PR",
+      "fix": "إصلاح",
+      "retryFix": "إعادة محاولة الإصلاح"
     },
     "notifications": {
       "couldNotLoad": "تعذّر تحميل إعدادات الإشعارات.",

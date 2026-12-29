@@ -2042,6 +2042,8 @@
       "nextViewDetails": "View details",
       "viewPr": "View PR",
       "analyze": "Analyze",
+      "fix": "Fix",
+      "retryFix": "Retry fix",
       "a11y": "{{severity}} finding: {{title}}. {{repo}}. {{analysis}}",
       "a11yWithDeadline": "{{severity}} finding: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
     },

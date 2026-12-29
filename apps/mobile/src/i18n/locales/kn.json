@@ -1941,7 +1941,9 @@
       "viewPr": "PR ನೋಡಿ",
       "analyze": "ವಿಶ್ಲೇಷಿಸಿ",
       "a11y": "{{severity}} ತೀವ್ರತೆಯ ಸಮಸ್ಯೆ: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} ತೀವ್ರತೆಯ ಸಮಸ್ಯೆ: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} ತೀವ್ರತೆಯ ಸಮಸ್ಯೆ: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "ಸರಿಪಡಿಸಿ",
+      "retryFix": "ಸರಿಪಡಿಸುವುದನ್ನು ಮರುಪ್ರಯತ್ನಿಸಿ"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub ತೆರೆಯಲು ಸಾಧ್ಯವಾಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."

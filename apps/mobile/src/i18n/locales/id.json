@@ -1352,7 +1352,9 @@
       "nextRetryRemediation": "Perbaikan dapat dicoba lagi",
       "nextViewDetails": "Lihat detail",
       "runAnalysis": "Jalankan analisis",
-      "viewPr": "Lihat PR"
+      "viewPr": "Lihat PR",
+      "fix": "Perbaiki",
+      "retryFix": "Ulangi perbaikan"
     },
     "notifications": {
       "couldNotLoad": "Tidak dapat memuat pengaturan notifikasi.",

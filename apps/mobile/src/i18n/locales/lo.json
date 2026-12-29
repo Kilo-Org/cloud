@@ -1906,7 +1906,9 @@
       "viewPr": "ເບິ່ງ PR",
       "analyze": "ວິເຄາະ",
       "a11y": "ບັນຫາລະດັບ {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "ບັນຫາລະດັບ {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "ບັນຫາລະດັບ {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "ແກ້ໄຂ",
+      "retryFix": "ລອງແກ້ໄຂອີກຄັ້ງ"
     },
     "setup": {
       "couldNotOpenGithub": "ບໍ່ສາມາດເປີດ GitHub. ກະລຸນາລອງໃໝ່."

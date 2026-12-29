@@ -1941,7 +1941,9 @@
       "viewPr": "PR ይመልከቱ",
       "analyze": "ይተንትኑ",
       "a11y": "የ{{severity}} ክብደት ግኝት፦ {{title}}። {{repo}}። {{analysis}}",
-      "a11yWithDeadline": "የ{{severity}} ክብደት ግኝት፦ {{title}}። {{repo}}። {{analysis}}። {{deadline}}"
+      "a11yWithDeadline": "የ{{severity}} ክብደት ግኝት፦ {{title}}። {{repo}}። {{analysis}}። {{deadline}}",
+      "fix": "አስተካክል",
+      "retryFix": "ጥገና እንደገና ሞክር"
     },
     "setup": {
       "couldNotOpenGithub": "GitHubን መክፈት አልተቻለም። እባክዎ እንደገና ይሞክሩ።"

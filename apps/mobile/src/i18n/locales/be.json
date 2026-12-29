@@ -2025,7 +2025,9 @@
       "viewPr": "Праглядзець PR",
       "analyze": "Прааналізаваць",
       "a11y": "Праблема: {{title}}. Узровень небяспекі: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Праблема: {{title}}. Узровень небяспекі: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Праблема: {{title}}. Узровень небяспекі: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Выправіць",
+      "retryFix": "Паўтарыць выпраўленне"
     },
     "setup": {
       "couldNotOpenGithub": "Не атрымалася адкрыць GitHub. Паспрабуйце яшчэ раз."

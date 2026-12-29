@@ -1941,7 +1941,9 @@
       "viewPr": "Gade PR",
       "analyze": "Analize",
       "a11y": "Konsta ki gen gravite {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Konsta ki gen gravite {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Konsta ki gen gravite {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Korije",
+      "retryFix": "Reeseye korije"
     },
     "setup": {
       "couldNotOpenGithub": "Nou pa t ka louvri GitHub. Tanpri eseye ankò."

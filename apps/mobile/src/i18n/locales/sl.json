@@ -2025,7 +2025,9 @@
       "viewPr": "Prikaži PR",
       "analyze": "Analiziraj",
       "a11y": "Resnost: {{severity}}. Ugotovitev: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Resnost: {{severity}}. Ugotovitev: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Resnost: {{severity}}. Ugotovitev: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Popravi",
+      "retryFix": "Poskusi popravek znova"
     },
     "setup": {
       "couldNotOpenGithub": "Platforme GitHub ni bilo mogoče odpreti. Poskusi znova."

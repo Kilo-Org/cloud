@@ -2025,7 +2025,9 @@
       "viewPr": "Zobrazit PR",
       "analyze": "Analyzovat",
       "a11y": "Nález: {{title}}. Závažnost: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Nález: {{title}}. Závažnost: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Nález: {{title}}. Závažnost: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Opravit",
+      "retryFix": "Opakovat opravu"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub se nepodařilo otevřít. Zkuste to znovu."

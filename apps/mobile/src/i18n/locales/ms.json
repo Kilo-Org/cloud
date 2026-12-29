@@ -1904,7 +1904,9 @@
       "viewPr": "Lihat PR",
       "analyze": "Jalankan analisis",
       "a11y": "Penemuan {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Penemuan {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Penemuan {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Baiki",
+      "retryFix": "Cuba semula pembaikan"
     },
     "setup": {
       "couldNotOpenGithub": "Tidak dapat membuka GitHub. Sila cuba lagi."

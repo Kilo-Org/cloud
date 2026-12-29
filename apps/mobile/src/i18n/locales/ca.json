@@ -1983,7 +1983,9 @@
       "viewPr": "Consulta la PR",
       "analyze": "Analitza",
       "a11y": "Incidència de gravetat {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Incidència de gravetat {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Incidència de gravetat {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Corregeix",
+      "retryFix": "Reintenta la correcció"
     },
     "setup": {
       "couldNotOpenGithub": "No s'ha pogut obrir GitHub. Torna-ho a provar."

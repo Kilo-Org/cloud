@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "Nieuwe herstelpoging mogelijk",
       "nextViewDetails": "Details bekijken",
       "runAnalysis": "Analyse uitvoeren",
-      "viewPr": "PR bekijken"
+      "viewPr": "PR bekijken",
+      "fix": "Oplossen",
+      "retryFix": "Opnieuw oplossen"
     },
     "notifications": {
       "couldNotLoad": "De meldingsinstellingen konden niet worden geladen.",

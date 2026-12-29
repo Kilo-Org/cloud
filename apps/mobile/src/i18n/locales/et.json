@@ -1941,7 +1941,9 @@
       "viewPr": "Vaata PR-i",
       "analyze": "Analüüsi",
       "a11y": "Leid: {{title}}. Raskusaste: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Leid: {{title}}. Raskusaste: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Leid: {{title}}. Raskusaste: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Paranda",
+      "retryFix": "Proovi parandamist uuesti"
     },
     "setup": {
       "couldNotOpenGithub": "GitHubi ei õnnestunud avada. Proovi uuesti."

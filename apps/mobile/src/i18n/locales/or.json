@@ -1941,7 +1941,9 @@
       "viewPr": "PR ଦେଖନ୍ତୁ",
       "analyze": "ବିଶ୍ଳେଷଣ କରନ୍ତୁ",
       "a11y": "{{severity}} ତୀବ୍ରତାର ଚିହ୍ନଟ ସମସ୍ୟା: {{title}}। {{repo}}। {{analysis}}",
-      "a11yWithDeadline": "{{severity}} ତୀବ୍ରତାର ଚିହ୍ନଟ ସମସ୍ୟା: {{title}}। {{repo}}। {{analysis}}। {{deadline}}"
+      "a11yWithDeadline": "{{severity}} ତୀବ୍ରତାର ଚିହ୍ନଟ ସମସ୍ୟା: {{title}}। {{repo}}। {{analysis}}। {{deadline}}",
+      "fix": "ସମାଧାନ କରନ୍ତୁ",
+      "retryFix": "ସମାଧାନ ପୁନଃ ଚେଷ୍ଟା କରନ୍ତୁ"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub ଖୋଲାଯାଇପାରିଲା ନାହିଁ। ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।"

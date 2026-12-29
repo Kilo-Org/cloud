@@ -1983,7 +1983,9 @@
       "viewPr": "Vezi PR-ul",
       "analyze": "Analizează",
       "a11y": "Constatare cu gravitate {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Constatare cu gravitate {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Constatare cu gravitate {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Remediază",
+      "retryFix": "Reîncearcă remedierea"
     },
     "setup": {
       "couldNotOpenGithub": "Nu s-a putut deschide GitHub. Încearcă din nou."

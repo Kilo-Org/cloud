@@ -1941,7 +1941,9 @@
       "viewPr": "Eeg PR",
       "analyze": "Falanqee",
       "a11y": "Natiijo leh halis {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Natiijo leh halis {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Natiijo leh halis {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Hagaaji",
+      "retryFix": "Dib u day hagaajinta"
     },
     "setup": {
       "couldNotOpenGithub": "Lama furi karin GitHub. Fadlan mar kale isku day."

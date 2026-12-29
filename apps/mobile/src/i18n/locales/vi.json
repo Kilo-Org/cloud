@@ -1368,7 +1368,9 @@
       "nextRetryRemediation": "Có thể thử khắc phục lại",
       "nextViewDetails": "Xem chi tiết",
       "runAnalysis": "Chạy phân tích",
-      "viewPr": "Xem PR"
+      "viewPr": "Xem PR",
+      "fix": "Sửa",
+      "retryFix": "Sửa lại"
     },
     "notifications": {
       "couldNotLoad": "Không thể tải cài đặt thông báo.",

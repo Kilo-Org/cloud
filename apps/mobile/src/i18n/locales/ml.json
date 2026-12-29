@@ -1941,7 +1941,9 @@
       "viewPr": "PR കാണുക",
       "analyze": "വിശകലനം ചെയ്യുക",
       "a11y": "{{severity}} ഗുരുതരത്വമുള്ള കണ്ടെത്തൽ: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} ഗുരുതരത്വമുള്ള കണ്ടെത്തൽ: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} ഗുരുതരത്വമുള്ള കണ്ടെത്തൽ: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "തിരുത്തുക",
+      "retryFix": "തിരുത്തൽ വീണ്ടും ശ്രമിക്കുക"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub തുറക്കാൻ കഴിഞ്ഞില്ല. വീണ്ടും ശ്രമിക്കുക."

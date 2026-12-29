@@ -1941,7 +1941,9 @@
       "viewPr": "PRను చూడండి",
       "analyze": "విశ్లేషించండి",
       "a11y": "{{severity}} తీవ్రత గల సమస్య: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} తీవ్రత గల సమస్య: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} తీవ్రత గల సమస్య: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "పరిష్కరించండి",
+      "retryFix": "పరిష్కారాన్ని మళ్లీ ప్రయత్నించండి"
     },
     "setup": {
       "couldNotOpenGithub": "GitHubను తెరవలేకపోయాము. దయచేసి మళ్లీ ప్రయత్నించండి."

@@ -1941,7 +1941,9 @@
       "viewPr": "PR-ə bax",
       "analyze": "Təhlil et",
       "a11y": "{{severity}} dərəcəli tapıntı: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} dərəcəli tapıntı: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} dərəcəli tapıntı: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Düzəlt",
+      "retryFix": "Düzəlişi təkrar et"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub-u açmaq mümkün olmadı. Yenidən cəhd et."

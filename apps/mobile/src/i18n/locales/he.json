@@ -1385,7 +1385,9 @@
       "nextRetryRemediation": "אפשר לנסות לתקן שוב",
       "nextViewDetails": "הצגת פרטים",
       "runAnalysis": "הרצת ניתוח",
-      "viewPr": "צפייה ב-PR"
+      "viewPr": "צפייה ב-PR",
+      "fix": "תיקון",
+      "retryFix": "הרצת התיקון מחדש"
     },
     "notifications": {
       "couldNotLoad": "לא ניתן לטעון את הגדרות ההתראות.",

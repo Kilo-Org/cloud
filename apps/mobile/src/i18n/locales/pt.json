@@ -2025,7 +2025,9 @@
       "viewPr": "Ver PR",
       "analyze": "Analisar",
       "a11y": "Ocorrência de gravidade {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Ocorrência de gravidade {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Ocorrência de gravidade {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Corrigir",
+      "retryFix": "Tentar corrigir novamente"
     },
     "setup": {
       "couldNotOpenGithub": "Não foi possível abrir o GitHub. Tenta novamente."

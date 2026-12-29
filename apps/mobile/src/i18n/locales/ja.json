@@ -1352,7 +1352,9 @@
       "nextRetryRemediation": "修復を再試行可能",
       "nextViewDetails": "詳細を表示",
       "runAnalysis": "分析を実行",
-      "viewPr": "PRを表示"
+      "viewPr": "PRを表示",
+      "fix": "修正",
+      "retryFix": "修正を再試行"
     },
     "notifications": {
       "couldNotLoad": "通知設定を読み込めませんでした。",

@@ -1941,7 +1941,9 @@
       "viewPr": "Դիտել PR-ը",
       "analyze": "Վերլուծել",
       "a11y": "Խնդրի վտանգավորությունը՝ {{severity}}։ {{title}}։ {{repo}}։ {{analysis}}",
-      "a11yWithDeadline": "Խնդրի վտանգավորությունը՝ {{severity}}։ {{title}}։ {{repo}}։ {{analysis}}։ {{deadline}}"
+      "a11yWithDeadline": "Խնդրի վտանգավորությունը՝ {{severity}}։ {{title}}։ {{repo}}։ {{analysis}}։ {{deadline}}",
+      "fix": "Ուղղել",
+      "retryFix": "Կրկնել ուղղումը"
     },
     "setup": {
       "couldNotOpenGithub": "Չհաջողվեց բացել GitHub-ը։ Կրկին փորձիր։"

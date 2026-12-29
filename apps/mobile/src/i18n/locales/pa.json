@@ -1941,7 +1941,9 @@
       "viewPr": "PR ਦੇਖੋ",
       "analyze": "ਵਿਸ਼ਲੇਸ਼ਣ ਕਰੋ",
       "a11y": "{{severity}} ਗੰਭੀਰਤਾ ਦੀ ਸਮੱਸਿਆ: {{title}}। {{repo}}। {{analysis}}",
-      "a11yWithDeadline": "{{severity}} ਗੰਭੀਰਤਾ ਦੀ ਸਮੱਸਿਆ: {{title}}। {{repo}}। {{analysis}}। {{deadline}}"
+      "a11yWithDeadline": "{{severity}} ਗੰਭੀਰਤਾ ਦੀ ਸਮੱਸਿਆ: {{title}}। {{repo}}। {{analysis}}। {{deadline}}",
+      "fix": "ਠੀਕ ਕਰੋ",
+      "retryFix": "ਠੀਕ ਕਰਨ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub ਖੋਲ੍ਹਿਆ ਨਹੀਂ ਜਾ ਸਕਿਆ। ਕਿਰਪਾ ਕਰਕੇ ਦੁਬਾਰਾ ਕੋਸ਼ਿਸ਼ ਕਰੋ।"

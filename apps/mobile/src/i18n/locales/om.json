@@ -1941,7 +1941,9 @@
       "viewPr": "PR ilaali",
       "analyze": "Xiinxali",
       "a11y": "Argama cimina {{severity}} qabu: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Argama cimina {{severity}} qabu: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Argama cimina {{severity}} qabu: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Sirreessi",
+      "retryFix": "Sirreessuu irra deebi'i"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub banuun hin danda'amne. Irra deebi'ii yaali."

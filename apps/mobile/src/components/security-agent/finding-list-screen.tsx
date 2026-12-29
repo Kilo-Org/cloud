@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the list screen owns its filter params, list body states, capacity notice, and row mutation wiring in one route surface. */
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
   hasActiveSecurityFindingFilters,
@@ -26,6 +27,7 @@ import {
   FindingRowSkeleton,
 } from '@/components/security-agent/finding-row-skeleton';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
+import { useConfirmDialog } from '@/components/ui/dialog';
 import { IconButton } from '@/components/ui/icon-button';
 import {
   useSecurityAgentConfig,
@@ -46,6 +48,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useSideInsetMarginStyle } from '@/lib/screen-insets';
 import { useFindingAnalysisStarts } from '@/components/security-agent/use-finding-analysis-starts';
 import { useFindingListCapacity } from '@/components/security-agent/use-finding-list-capacity';
+import { useFindingRemediationActions } from '@/components/security-agent/use-finding-remediation-actions';
 
 type FindingListScreenProps = {
   scope: string;
@@ -92,6 +95,7 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   const paddingBottom = useTabBarBottomPadding();
   const sideInsetMarginStyle = useSideInsetMarginStyle();
   const { t } = useTranslation();
+  const { confirm, dialog } = useConfirmDialog();
   // Filters live in this route's params: the sheet is pushed with them and
   // writes them back on apply, so the URL, the visible list and the sheet's
   // draft can never disagree.
@@ -103,6 +107,13 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
   const query = useMemo(() => toSecurityFindingQuery(filters), [filters]);
   const findings = useSecurityFindings(scope, query);
   const { pendingFindingIds, startFindingAnalysis } = useFindingAnalysisStarts(scope);
+  const {
+    pendingStartFindingIds,
+    pendingCancelFindingIds,
+    startFindingRemediation,
+    retryFindingRemediation,
+    cancelFindingRemediation,
+  } = useFindingRemediationActions(scope);
   const slaEnabled = config.data?.slaEnabled ?? true;
   const filtersActive = hasActiveSecurityFindingFilters(filters);
   // Memoized so a pull-to-refresh (`refreshing`) or a filter change does not
@@ -179,6 +190,20 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
             : 'common.couldNotLoadRepositories'
         )
       : undefined;
+  const handleCancelRemediation = useCallback(
+    (finding: SecurityFinding) => {
+      confirm({
+        title: t('securityAgent.remediation.cancelTitle'),
+        message: t('securityAgent.remediation.cancelMessage'),
+        confirmLabel: t('securityAgent.remediation.cancelRemediation'),
+        cancelLabel: t('common.keepRunning'),
+        onConfirm: () => {
+          cancelFindingRemediation(finding);
+        },
+      });
+    },
+    [cancelFindingRemediation, confirm, t]
+  );
   // Hoisted so the list keeps one renderer identity across unrelated screen
   // renders (refresh, filter sheet). FlashList's memoized ViewHolder compares
   // `renderItem` and `extraData` by identity before re-rendering a row.
@@ -191,14 +216,51 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
         capacityState={capacityState}
         isStartingAnalysis={pendingFindingIds.has(item.id)}
         onStartAnalysis={startFindingAnalysis}
+        isStartingRemediation={pendingStartFindingIds.has(item.id)}
+        isCancellingRemediation={pendingCancelFindingIds.has(item.id)}
+        onStartRemediation={startFindingRemediation}
+        onRetryRemediation={retryFindingRemediation}
+        onCancelRemediation={handleCancelRemediation}
         last={index === items.length - 1}
       />
     ),
-    [scope, slaEnabled, capacityState, items.length, pendingFindingIds, startFindingAnalysis]
+    [
+      scope,
+      slaEnabled,
+      capacityState,
+      items.length,
+      pendingFindingIds,
+      startFindingAnalysis,
+      pendingStartFindingIds,
+      pendingCancelFindingIds,
+      startFindingRemediation,
+      retryFindingRemediation,
+      handleCancelRemediation,
+    ]
   );
   const rowExtraData = useMemo(
-    () => ({ scope, slaEnabled, capacityState, pendingFindingIds }),
-    [scope, slaEnabled, capacityState, pendingFindingIds]
+    () => ({
+      scope,
+      slaEnabled,
+      capacityState,
+      pendingFindingIds,
+      pendingStartFindingIds,
+      pendingCancelFindingIds,
+      startFindingRemediation,
+      retryFindingRemediation,
+      handleCancelRemediation,
+    }),
+    [
+      scope,
+      slaEnabled,
+      capacityState,
+      pendingFindingIds,
+      pendingStartFindingIds,
+      pendingCancelFindingIds,
+      startFindingRemediation,
+      retryFindingRemediation,
+      handleCancelRemediation,
+    ]
   );
   const handleRefresh = () => {
     void (async () => {
@@ -349,6 +411,7 @@ export function FindingListScreen({ scope, routeParams }: Readonly<FindingListSc
           }
         />
       )}
+      {dialog}
     </View>
   );
 }

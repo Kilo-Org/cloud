@@ -1941,7 +1941,9 @@
       "viewPr": "Vis PR",
       "analyze": "Analyser",
       "a11y": "Funn med alvorlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Funn med alvorlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Funn med alvorlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Rett",
+      "retryFix": "Prøv å rette på nytt"
     },
     "setup": {
       "couldNotOpenGithub": "Kunne ikke åpne GitHub. Prøv igjen."

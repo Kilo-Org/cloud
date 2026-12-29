@@ -1941,7 +1941,9 @@
       "viewPr": "PR দেখুন",
       "analyze": "বিশ্লেষণ করুন",
       "a11y": "{{severity}} তীব্রতার ত্রুটি: {{title}}। {{repo}}। {{analysis}}",
-      "a11yWithDeadline": "{{severity}} তীব্রতার ত্রুটি: {{title}}। {{repo}}। {{analysis}}। {{deadline}}"
+      "a11yWithDeadline": "{{severity}} তীব্রতার ত্রুটি: {{title}}। {{repo}}। {{analysis}}। {{deadline}}",
+      "fix": "সমাধান করুন",
+      "retryFix": "সমাধান পুনরায় চেষ্টা করুন"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub খোলা যায়নি। আবার চেষ্টা করুন।"

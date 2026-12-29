@@ -1941,7 +1941,9 @@
       "viewPr": "PRni ko'rish",
       "analyze": "Tahlil qilish",
       "a11y": "Xavf darajasi {{severity}} bo'lgan muammo: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Xavf darajasi {{severity}} bo'lgan muammo: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Xavf darajasi {{severity}} bo'lgan muammo: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Tuzatish",
+      "retryFix": "Tuzatishni qayta urinish"
     },
     "setup": {
       "couldNotOpenGithub": "GitHubni ochib bo'lmadi. Iltimos, qayta urinib ko'ring."

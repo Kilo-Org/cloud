@@ -1941,7 +1941,9 @@
       "viewPr": "Visa PR",
       "analyze": "Analysera",
       "a11y": "Fynd med allvarlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Fynd med allvarlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Fynd med allvarlighetsgrad {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Åtgärda",
+      "retryFix": "Försök åtgärda igen"
     },
     "setup": {
       "couldNotOpenGithub": "Kunde inte öppna GitHub. Försök igen."

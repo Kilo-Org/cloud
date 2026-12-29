@@ -2067,7 +2067,9 @@
       "viewPr": "Féach ar an PR",
       "analyze": "Anailísigh",
       "a11y": "Toradh, déine {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Toradh, déine {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Toradh, déine {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Deisigh",
+      "retryFix": "Atriail an deisiú"
     },
     "setup": {
       "couldNotOpenGithub": "Níorbh fhéidir GitHub a oscailt. Bain triail as arís le do thoil."

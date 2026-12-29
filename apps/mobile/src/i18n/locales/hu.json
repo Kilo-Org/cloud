@@ -1941,7 +1941,9 @@
       "viewPr": "PR megtekintése",
       "analyze": "Elemzés",
       "a11y": "{{severity}} súlyosságú találat: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} súlyosságú találat: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} súlyosságú találat: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Javítás",
+      "retryFix": "Javítás újrapróbálása"
     },
     "setup": {
       "couldNotOpenGithub": "Nem sikerült megnyitni a GitHubot. Próbáld újra."

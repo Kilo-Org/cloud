@@ -25,7 +25,17 @@ type FindingFixture = {
   status?: string;
   analysis_status?: string | null;
   analysis?: { triage?: unknown } | null;
-  remediationSummary?: { status: string; prUrl: string | null } | null;
+  remediationSummary?: {
+    status?: string | null;
+    prUrl?: string | null;
+    latestAttemptId?: string | null;
+  } | null;
+  remediationCapability?: {
+    canStart?: boolean;
+    canRetry?: boolean;
+    canCancel?: boolean;
+    cancelAttemptId?: string | null;
+  } | null;
 };
 type FindingPage = {
   findings: FindingFixture[];
@@ -72,6 +82,13 @@ const analysisStart = vi.hoisted(() => ({
   isPending: false,
 }));
 const useStartSecurityAnalysis = vi.hoisted(() => vi.fn((_scope: string) => analysisStart));
+const remediationStart = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+const remediationRetry = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+const remediationCancel = vi.hoisted(() => ({ mutateAsync: vi.fn() }));
+const useStartSecurityRemediation = vi.hoisted(() => vi.fn((_scope: string) => remediationStart));
+const useRetrySecurityRemediation = vi.hoisted(() => vi.fn((_scope: string) => remediationRetry));
+const useCancelSecurityRemediation = vi.hoisted(() => vi.fn((_scope: string) => remediationCancel));
+const confirmDialog = vi.hoisted(() => ({ confirm: vi.fn() }));
 
 /** Records the `(scope, enabled, referenceUpdatedAt)` each mount hands the capacity read. */
 const useSecurityAnalysisCapacity = vi.hoisted(() =>
@@ -85,6 +102,22 @@ function trpcError(code: string): Error {
 
 function analyzableFinding(id: string): FindingFixture {
   return { id, status: 'open', analysis_status: null, remediationSummary: null };
+}
+
+function remediableFinding(id: string, overrides: Partial<FindingFixture> = {}): FindingFixture {
+  return {
+    id,
+    status: 'open',
+    analysis_status: 'completed',
+    remediationSummary: null,
+    remediationCapability: {
+      canStart: false,
+      canRetry: false,
+      canCancel: false,
+      cancelAttemptId: null,
+    },
+    ...overrides,
+  };
 }
 
 // The row the server keeps open after the analysis completed: the one shape
@@ -127,9 +160,15 @@ vi.mock('expo-router', () => ({
   useFocusEffect: vi.fn(),
   useLocalSearchParams: () => ({ scope: 'personal' }),
 }));
-vi.mock('react-i18next', () => ({
-  initReactI18next: { type: '3rdParty', init: () => undefined },
-  useTranslation: () => ({ t: (key: string) => key }),
+vi.mock('react-i18next', () => {
+  const t = (key: string) => key;
+  return {
+    initReactI18next: { type: '3rdParty', init: () => undefined },
+    useTranslation: () => ({ t }),
+  };
+});
+vi.mock('@/components/ui/dialog', () => ({
+  useConfirmDialog: () => ({ confirm: confirmDialog.confirm, dialog: 'ConfirmDialog' }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
 vi.mock('@/components/ui/icons', () => ({
@@ -169,6 +208,11 @@ vi.mock('@/lib/hooks/use-security-findings', () => ({
   },
   useSecurityFindingsFirstPageRefetch: () => findings.refetchFirstPage,
   useStartSecurityAnalysis: (scope: string) => useStartSecurityAnalysis(scope),
+}));
+vi.mock('@/lib/hooks/use-security-remediation', () => ({
+  useStartSecurityRemediation: (scope: string) => useStartSecurityRemediation(scope),
+  useRetrySecurityRemediation: (scope: string) => useRetrySecurityRemediation(scope),
+  useCancelSecurityRemediation: (scope: string) => useCancelSecurityRemediation(scope),
 }));
 vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => (connectivity.known ? 'online' : 'unknown'),
@@ -239,6 +283,13 @@ beforeEach(() => {
   capacity.refetch.mockReset();
   analysisStart.mutateAsync.mockReset();
   analysisStart.mutateAsync.mockResolvedValue(undefined);
+  remediationStart.mutateAsync.mockReset();
+  remediationStart.mutateAsync.mockResolvedValue(undefined);
+  remediationRetry.mutateAsync.mockReset();
+  remediationRetry.mutateAsync.mockResolvedValue(undefined);
+  remediationCancel.mutateAsync.mockReset();
+  remediationCancel.mutateAsync.mockResolvedValue(undefined);
+  confirmDialog.confirm.mockReset();
 });
 afterEach(() => {
   mounted?.unmount();
@@ -768,5 +819,184 @@ describe('FindingListScreen analysis starts', () => {
     const after = root.findByType(FlashList);
     expect(after.props.renderItem).toBe(renderItem);
     expect(after.props.extraData).toBe(extraData);
+  });
+});
+
+describe('FindingListScreen remediation actions', () => {
+  it('mounts remediation mutations once and isolates pending actions per finding', async () => {
+    const findingA = remediableFinding('a', {
+      remediationCapability: { canStart: true },
+    });
+    const findingB = remediableFinding('b', {
+      remediationCapability: { canRetry: true },
+    });
+    findings.data = { pages: [{ findings: [findingA, findingB] }] };
+    let resolveA: () => void = () => undefined;
+    let resolveB: () => void = () => undefined;
+    remediationStart.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveA = resolve;
+        })
+    );
+    remediationRetry.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveB = resolve;
+        })
+    );
+    const root = await mount();
+
+    expect(useStartSecurityRemediation).toHaveBeenCalledTimes(1);
+    expect(useStartSecurityRemediation).toHaveBeenCalledWith('personal');
+    expect(useRetrySecurityRemediation).toHaveBeenCalledTimes(1);
+    expect(useRetrySecurityRemediation).toHaveBeenCalledWith('personal');
+    expect(useCancelSecurityRemediation).toHaveBeenCalledTimes(1);
+    expect(useCancelSecurityRemediation).toHaveBeenCalledWith('personal');
+
+    const rowA = rowElement(root, 0);
+    const rowB = rowElement(root, 1);
+    expect(rowA.props.isStartingRemediation).toBe(false);
+    expect(rowB.props.isStartingRemediation).toBe(false);
+    expect(rowA.props.isCancellingRemediation).toBe(false);
+    expect(rowA.props.onStartRemediation).toBe(rowB.props.onStartRemediation);
+    const firstExtraData = root.findByType(FlashList).props.extraData;
+    const start = (row: ReactElement<Record<string, unknown>>, finding: FindingFixture) => {
+      (row.props.onStartRemediation as (finding: FindingFixture) => void)(finding);
+    };
+    const retry = (row: ReactElement<Record<string, unknown>>, finding: FindingFixture) => {
+      (row.props.onRetryRemediation as (finding: FindingFixture) => void)(finding);
+    };
+
+    act(() => {
+      start(rowA, findingA);
+    });
+    expect(remediationStart.mutateAsync).toHaveBeenCalledWith({ findingId: 'a' });
+    expect(rowElement(root, 0).props.isStartingRemediation).toBe(true);
+    expect(rowElement(root, 1).props.isStartingRemediation).toBe(false);
+    expect(root.findByType(FlashList).props.extraData).not.toBe(firstExtraData);
+
+    act(() => {
+      start(rowElement(root, 0), findingA);
+    });
+    expect(remediationStart.mutateAsync).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      retry(rowElement(root, 1), findingB);
+    });
+    expect(remediationRetry.mutateAsync).toHaveBeenCalledWith({ findingId: 'b' });
+    expect(remediationRetry.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(rowElement(root, 1).props.isStartingRemediation).toBe(true);
+    expect(rowElement(root, 0).props.isStartingRemediation).toBe(true);
+
+    await act(async () => {
+      resolveA();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 0).props.isStartingRemediation).toBe(false);
+    expect(rowElement(root, 1).props.isStartingRemediation).toBe(true);
+
+    await act(async () => {
+      resolveB();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 1).props.isStartingRemediation).toBe(false);
+  });
+
+  it('confirms before cancelling and falls back to the summary attempt id', async () => {
+    const finding = remediableFinding('a', {
+      remediationCapability: { canCancel: true, cancelAttemptId: null },
+      remediationSummary: { latestAttemptId: 'attempt-fallback' },
+    });
+    findings.data = { pages: [{ findings: [finding] }] };
+    let resolveCancel: () => void = () => undefined;
+    remediationCancel.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveCancel = resolve;
+        })
+    );
+    const root = await mount();
+    const row = rowElement(root, 0);
+
+    act(() => {
+      (row.props.onCancelRemediation as (finding: FindingFixture) => void)(finding);
+    });
+    expect(remediationCancel.mutateAsync).not.toHaveBeenCalled();
+    expect(confirmDialog.confirm).toHaveBeenCalledTimes(1);
+    const request = confirmDialog.confirm.mock.calls[0]?.[0] as {
+      title: string;
+      message: string;
+      confirmLabel: string;
+      cancelLabel: string;
+      onConfirm: () => void;
+    };
+    expect(request).toMatchObject({
+      title: 'securityAgent.remediation.cancelTitle',
+      message: 'securityAgent.remediation.cancelMessage',
+      confirmLabel: 'securityAgent.remediation.cancelRemediation',
+      cancelLabel: 'common.keepRunning',
+    });
+
+    act(() => {
+      request.onConfirm();
+    });
+    expect(remediationCancel.mutateAsync).toHaveBeenCalledWith({
+      attemptId: 'attempt-fallback',
+      findingId: 'a',
+    });
+    expect(rowElement(root, 0).props.isCancellingRemediation).toBe(true);
+
+    await act(async () => {
+      resolveCancel();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 0).props.isCancellingRemediation).toBe(false);
+  });
+
+  it('releases pending remediation states when actions reject', async () => {
+    const findingA = remediableFinding('a', {
+      remediationCapability: { canStart: true },
+    });
+    const findingB = remediableFinding('b', {
+      remediationCapability: { canRetry: true },
+    });
+    const findingC = remediableFinding('c', {
+      remediationCapability: { canCancel: true, cancelAttemptId: 'attempt-c' },
+    });
+    findings.data = { pages: [{ findings: [findingA, findingB, findingC] }] };
+    remediationStart.mutateAsync.mockRejectedValueOnce(new Error('failed'));
+    remediationRetry.mutateAsync.mockRejectedValueOnce(new Error('failed'));
+    remediationCancel.mutateAsync.mockRejectedValueOnce(new Error('failed'));
+    const root = await mount();
+
+    await act(async () => {
+      (rowElement(root, 0).props.onStartRemediation as (finding: FindingFixture) => void)(findingA);
+      (rowElement(root, 1).props.onRetryRemediation as (finding: FindingFixture) => void)(findingB);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rowElement(root, 0).props.isStartingRemediation).toBe(false);
+    expect(rowElement(root, 1).props.isStartingRemediation).toBe(false);
+
+    act(() => {
+      (rowElement(root, 2).props.onCancelRemediation as (finding: FindingFixture) => void)(
+        findingC
+      );
+    });
+    const request = confirmDialog.confirm.mock.calls[0]?.[0] as { onConfirm: () => void };
+    await act(async () => {
+      request.onConfirm();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(remediationCancel.mutateAsync).toHaveBeenCalledWith({
+      attemptId: 'attempt-c',
+      findingId: 'c',
+    });
+    expect(rowElement(root, 2).props.isCancellingRemediation).toBe(false);
   });
 });

@@ -1941,7 +1941,9 @@
       "viewPr": "PR ببینە",
       "analyze": "شیکاری بکە",
       "a11y": "دۆزینەوەی {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "دۆزینەوەی {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "دۆزینەوەی {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "چاککردن",
+      "retryFix": "دووبارە هەوڵدان بۆ چاککردن"
     },
     "setup": {
       "couldNotOpenGithub": "نەتوانرا GitHub بکرێتەوە. تکایە دووبارە هەوڵ بدە."

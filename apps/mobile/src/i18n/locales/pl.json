@@ -1402,7 +1402,9 @@
       "nextRetryRemediation": "Można ponowić naprawę",
       "nextViewDetails": "Wyświetl szczegóły",
       "runAnalysis": "Uruchom analizę",
-      "viewPr": "Wyświetl PR"
+      "viewPr": "Wyświetl PR",
+      "fix": "Napraw",
+      "retryFix": "Ponów naprawę"
     },
     "notifications": {
       "couldNotLoad": "Nie udało się wczytać ustawień powiadomień.",

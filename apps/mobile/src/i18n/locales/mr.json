@@ -1941,7 +1941,9 @@
       "viewPr": "PR पाहा",
       "analyze": "विश्लेषण करा",
       "a11y": "{{severity}} तीव्रतेचा निष्कर्ष: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "{{severity}} तीव्रतेचा निष्कर्ष: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "{{severity}} तीव्रतेचा निष्कर्ष: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "दुरुस्त करा",
+      "retryFix": "पुन्हा दुरुस्त करा"
     },
     "setup": {
       "couldNotOpenGithub": "GitHub उघडता आले नाही. कृपया पुन्हा प्रयत्न करा."

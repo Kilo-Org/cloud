@@ -1902,7 +1902,9 @@
       "viewPr": "មើល PR",
       "analyze": "វិភាគ",
       "a11y": "បញ្ហាដែលរកឃើញកម្រិត {{severity}}៖ {{title}}។ {{repo}}។ {{analysis}}",
-      "a11yWithDeadline": "បញ្ហាដែលរកឃើញកម្រិត {{severity}}៖ {{title}}។ {{repo}}។ {{analysis}}។ {{deadline}}"
+      "a11yWithDeadline": "បញ្ហាដែលរកឃើញកម្រិត {{severity}}៖ {{title}}។ {{repo}}។ {{analysis}}។ {{deadline}}",
+      "fix": "ជួសជុល",
+      "retryFix": "ព្យាយាមជួសជុលម្ដងទៀត"
     },
     "setup": {
       "couldNotOpenGithub": "មិនអាចបើក GitHub បានទេ។ សូមព្យាយាមម្តងទៀត។"

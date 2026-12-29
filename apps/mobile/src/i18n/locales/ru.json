@@ -1402,7 +1402,9 @@
       "nextRetryRemediation": "Можно повторить исправление",
       "nextViewDetails": "Посмотреть подробности",
       "runAnalysis": "Запустить анализ",
-      "viewPr": "Посмотреть PR"
+      "viewPr": "Посмотреть PR",
+      "fix": "Исправить",
+      "retryFix": "Повторить исправление"
     },
     "notifications": {
       "couldNotLoad": "Не удалось загрузить настройки уведомлений.",

@@ -1941,7 +1941,9 @@
       "viewPr": "Skoða PR",
       "analyze": "Greina",
       "a11y": "Frávik: {{title}}. Alvarleiki: {{severity}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Frávik: {{title}}. Alvarleiki: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Frávik: {{title}}. Alvarleiki: {{severity}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Laga",
+      "retryFix": "Reyna aftur að laga"
     },
     "setup": {
       "couldNotOpenGithub": "Ekki tókst að opna GitHub. Reyndu aftur."

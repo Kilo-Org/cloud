@@ -1941,7 +1941,9 @@
       "viewPr": "Jereo ny PR",
       "analyze": "Fakafakao",
       "a11y": "Olana hita, hamafy {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Olana hita, hamafy {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Olana hita, hamafy {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Amboary",
+      "retryFix": "Andramo indray ny fanamboarana"
     },
     "setup": {
       "couldNotOpenGithub": "Tsy nety nosokafana ny GitHub. Andramo indray azafady."

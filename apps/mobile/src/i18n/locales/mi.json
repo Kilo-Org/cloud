@@ -1941,7 +1941,9 @@
       "viewPr": "Tirohia te PR",
       "analyze": "Tātaritia",
       "a11y": "Kitenga taumata {{severity}}: {{title}}. {{repo}}. {{analysis}}",
-      "a11yWithDeadline": "Kitenga taumata {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}"
+      "a11yWithDeadline": "Kitenga taumata {{severity}}: {{title}}. {{repo}}. {{analysis}}. {{deadline}}",
+      "fix": "Whakatika",
+      "retryFix": "Whakamātau anō te whakatika"
     },
     "setup": {
       "couldNotOpenGithub": "Kāore i taea te whakatuwhera i GitHub. Whakamātau anō."

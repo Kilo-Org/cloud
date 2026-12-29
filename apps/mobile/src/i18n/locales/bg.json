@@ -1588,7 +1588,6 @@
       "findingsRaised": "Отчетени находки",
       "highImpactChanges": "Промени с голямо въздействие",
       "impactPoints": "Точки за въздействие",
-      "repositoryLine": "Прегледи: {{reviews}} · Находки: {{findings}}",
       "empty": "Все още няма прегледи с анализи",
       "emptyDescription": "Анализите записват завършените прегледи, докато са активирани за организацията.",
       "offTitle": "Анализите са изключени за {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Завършени прегледи, приключили в този период, докато анализите бяха активирани. Текущите и неуспешните прегледи никога не се броят.",
       "trackedReviewsUncounted": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
       "trackedReviewsUncounted_one": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
-      "trackedReviewsUncounted_other": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат."
+      "trackedReviewsUncounted_other": "Непреброени: {{displayCount}} от {{displayTotal}} приключили прегледи на организацията без записан резултат.",
+      "trackedPrs": "Проследени PR",
+      "trackedMrs": "Проследени MR",
+      "prAuthorLeaderboard": "Класация на авторите на PR",
+      "leaderboardDisclaimer": "Влиянието и констатациите са сигнали за преглед, генерирани от модела. Те не са индивидуална оценка за представянето.",
+      "limitedData": "Ограничени данни",
+      "limitedIdentity": "Ограничена идентификация",
+      "noContributors": "Няма анализи за сътрудници за този избор.",
+      "prsWithoutCriticalFindings": "PR без критични констатации",
+      "highImpactPrs": "PR с високо влияние",
+      "gitlabAttributionUnavailable": "Все още няма стабилно приписване на авторството на MR."
     },
     "council": {
       "title": "Преглед от съвет",

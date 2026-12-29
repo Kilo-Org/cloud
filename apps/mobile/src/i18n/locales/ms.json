@@ -1563,7 +1563,6 @@
       "findingsRaised": "Penemuan dilaporkan",
       "highImpactChanges": "Perubahan berimpak tinggi",
       "impactPoints": "Mata impak",
-      "repositoryLine": "Semakan: {{reviews}} · Penemuan: {{findings}}",
       "empty": "Belum ada semakan dengan analitik",
       "emptyDescription": "Analitik merekodkan semakan yang selesai selagi ciri ini didayakan untuk organisasi.",
       "offTitle": "Analitik dimatikan untuk {{platform}}",
@@ -1571,7 +1570,17 @@
       "couldNotLoad": "Tidak dapat memuatkan analitik",
       "trackedReviewsCaption": "Semakan yang selesai dalam tempoh ini semasa analitik dihidupkan. Semakan yang sedang berjalan dan yang gagal tidak pernah dikira.",
       "trackedReviewsUncounted": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan.",
-      "trackedReviewsUncounted_other": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan."
+      "trackedReviewsUncounted_other": "Tidak dikira: {{displayCount}} daripada {{displayTotal}} semakan yang selesai milik organisasi, hasilnya tidak direkodkan.",
+      "trackedPrs": "PR dipantau",
+      "trackedMrs": "MR dipantau",
+      "prAuthorLeaderboard": "Papan pendahulu pengarang PR",
+      "leaderboardDisclaimer": "Impak dan penemuan ialah isyarat semakan yang dijana oleh model. Ia bukan skor prestasi individu.",
+      "limitedData": "Data terhad",
+      "limitedIdentity": "Identiti terhad",
+      "noContributors": "Tiada analitik penyumbang untuk pilihan ini.",
+      "prsWithoutCriticalFindings": "PR tanpa penemuan kritikal",
+      "highImpactPrs": "PR berimpak tinggi",
+      "gitlabAttributionUnavailable": "Atribusi pengarang permintaan cantum yang stabil belum tersedia lagi."
     },
     "council": {
       "title": "Semakan panel",

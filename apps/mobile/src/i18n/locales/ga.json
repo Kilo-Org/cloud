@@ -1675,7 +1675,6 @@
       "findingsRaised": "Torthaí ardaithe",
       "highImpactChanges": "Athruithe ardtionchair",
       "impactPoints": "Pointí tionchair",
-      "repositoryLine": "Athbhreithnithe: {{reviews}} · Torthaí: {{findings}}",
       "empty": "Níl aon athbhreithniú le hanailísíocht fós",
       "emptyDescription": "Taifeadann an anailísíocht athbhreithnithe críochnaithe fad atá sí cumasaithe don eagraíocht.",
       "offTitle": "Tá an anailísíocht múchta do {{platform}}",
@@ -1687,7 +1686,17 @@
       "trackedReviewsUncounted_many": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
       "trackedReviewsUncounted_one": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
       "trackedReviewsUncounted_other": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
-      "trackedReviewsUncounted_two": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí."
+      "trackedReviewsUncounted_two": "Ní áirítear: {{displayCount}} de na {{displayTotal}} athbhreithniú críochnaithe atá ag an eagraíocht níor taifeadadh a dtorthaí.",
+      "trackedPrs": "PRanna rianta",
+      "trackedMrs": "MRanna rianta",
+      "prAuthorLeaderboard": "Clár ceannairí údar PR",
+      "leaderboardDisclaimer": "Is comharthaí athbhreithnithe a ghineann an tsamhail iad tionchar agus torthaí. Ní scór feidhmíochta aonair iad.",
+      "limitedData": "Sonraí teoranta",
+      "limitedIdentity": "Aitheantas teoranta",
+      "noContributors": "Níl aon anailísíocht ar rannchuiditheoirí don roghnú seo.",
+      "prsWithoutCriticalFindings": "PRanna gan torthaí criticiúla",
+      "highImpactPrs": "PRanna ardtionchair",
+      "gitlabAttributionUnavailable": "Níl sannadh cobhsaí údair ar iarratais chumaisc ar fáil fós."
     },
     "council": {
       "title": "Athbhreithniú comhairle",

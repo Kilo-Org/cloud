@@ -1564,7 +1564,6 @@
       "findingsRaised": "ບັນຫາທີ່ກວດພົບ",
       "highImpactChanges": "ການປ່ຽນແປງທີ່ມີຜົນກະທົບສູງ",
       "impactPoints": "ຄະແນນຜົນກະທົບ",
-      "repositoryLine": "ການກວດສອບ: {{reviews}} · ບັນຫາທີ່ກວດພົບ: {{findings}}",
       "empty": "ຍັງບໍ່ມີການກວດສອບທີ່ມີຂໍ້ມູນວິເຄາະ",
       "emptyDescription": "ການວິເຄາະບັນທຶກການກວດສອບທີ່ສຳເລັດ ໃນຂະນະທີ່ເປີດໃຊ້ສຳລັບອົງກອນ.",
       "offTitle": "ການວິເຄາະຖືກປິດສຳລັບ{{platform}}",
@@ -1572,7 +1571,17 @@
       "couldNotLoad": "ບໍ່ສາມາດໂຫຼດການວິເຄາະໄດ້",
       "trackedReviewsCaption": "ການກວດສອບທີ່ສຳເລັດ ທີ່ສິ້ນສຸດພາຍໃນໄລຍະເວລານີ້ ໃນຂະນະທີ່ເປີດໃຊ້ການວິເຄາະ. ການກວດສອບທີ່ກຳລັງດຳເນີນ ແລະ ທີ່ລົ້ມເຫຼວ ຈະບໍ່ຖືກນັບເລີຍ.",
       "trackedReviewsUncounted": "ບໍ່ໄດ້ນັບ: {{displayCount}} ຈາກ {{displayTotal}} ການກວດສອບທີ່ສິ້ນສຸດແລ້ວຂອງອົງກອນ ຜົນຂອງພວກມັນບໍ່ໄດ້ຖືກບັນທຶກ.",
-      "trackedReviewsUncounted_other": "ບໍ່ໄດ້ນັບ: {{displayCount}} ຈາກ {{displayTotal}} ການກວດສອບທີ່ສິ້ນສຸດແລ້ວຂອງອົງກອນ ຜົນຂອງພວກມັນບໍ່ໄດ້ຖືກບັນທຶກ."
+      "trackedReviewsUncounted_other": "ບໍ່ໄດ້ນັບ: {{displayCount}} ຈາກ {{displayTotal}} ການກວດສອບທີ່ສິ້ນສຸດແລ້ວຂອງອົງກອນ ຜົນຂອງພວກມັນບໍ່ໄດ້ຖືກບັນທຶກ.",
+      "trackedPrs": "PR ທີ່ຕິດຕາມ",
+      "trackedMrs": "MR ທີ່ຕິດຕາມ",
+      "prAuthorLeaderboard": "ຕາຕະລາງອັນດັບຜູ້ຂຽນ PR",
+      "leaderboardDisclaimer": "ຜົນກະທົບ ແລະ ຂໍ້ຄົ້ນພົບແມ່ນສັນຍານການກວດສອບທີ່ສ້າງໂດຍແບບຈຳລອງ. ພວກມັນບໍ່ແມ່ນຄະແນນການປະຕິບັດຂອງບຸກຄົນ.",
+      "limitedData": "ຂໍ້ມູນຈຳກັດ",
+      "limitedIdentity": "ຕົວຕົນທີ່ຈຳກັດ",
+      "noContributors": "ບໍ່ມີການວິເຄາະຜູ້ປະກອບສ່ວນສຳລັບການເລືອກນີ້.",
+      "prsWithoutCriticalFindings": "PR ທີ່ບໍ່ມີຂໍ້ຄົ້ນພົບລະດັບວິກິດ",
+      "highImpactPrs": "PR ທີ່ມີຜົນກະທົບສູງ",
+      "gitlabAttributionUnavailable": "ການລະບຸຜູ້ຂຽນຄຳຂໍລວມໂຄ້ດທີ່ໝັ້ນຄົງຍັງບໍ່ມີໃຫ້ໃຊ້ເທື່ອ."
     },
     "council": {
       "title": "ການກວດສອບໂດຍຄະນະ",

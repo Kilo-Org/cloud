@@ -1588,7 +1588,6 @@
       "findingsRaised": "Пријавени наоди",
       "highImpactChanges": "Промени со големо влијание",
       "impactPoints": "Поени за влијание",
-      "repositoryLine": "Прегледи: {{reviews}} · Наоди: {{findings}}",
       "empty": "Сè уште нема прегледи со аналитика",
       "emptyDescription": "Аналитиката ги бележи завршените прегледи додека е овозможена за организацијата.",
       "offTitle": "Аналитиката е исклучена за {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Завршени прегледи од овој период, со овозможена аналитика. Прегледите во тек и неуспешните никогаш не се бројат.",
       "trackedReviewsUncounted": "Не се бројат: {{displayCount}} од {{displayTotal}} завршени прегледи на организацијата, нивниот резултат не беше запишан.",
       "trackedReviewsUncounted_one": "Не се бројат: {{displayCount}} од {{displayTotal}} завршени прегледи на организацијата, нивниот резултат не беше запишан.",
-      "trackedReviewsUncounted_other": "Не се бројат: {{displayCount}} од {{displayTotal}} завршени прегледи на организацијата, нивниот резултат не беше запишан."
+      "trackedReviewsUncounted_other": "Не се бројат: {{displayCount}} од {{displayTotal}} завршени прегледи на организацијата, нивниот резултат не беше запишан.",
+      "trackedPrs": "Следени PR-ови",
+      "trackedMrs": "Следени MR-ови",
+      "prAuthorLeaderboard": "Ранг-листа на автори на PR",
+      "leaderboardDisclaimer": "Влијанието и наодите се сигнали од прегледот генерирани од моделот. Тие не се поединечна оценка за изведбата.",
+      "limitedData": "Ограничени податоци",
+      "limitedIdentity": "Ограничен идентитет",
+      "noContributors": "Нема аналитика за придонесувачи за овој избор.",
+      "prsWithoutCriticalFindings": "PR-ови без критични наоди",
+      "highImpactPrs": "PR-ови со високо влијание",
+      "gitlabAttributionUnavailable": "Стабилното припишување на авторот на барањето за спојување сè уште не е достапно."
     },
     "council": {
       "title": "Советен преглед",

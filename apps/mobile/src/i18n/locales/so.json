@@ -1588,7 +1588,6 @@
       "findingsRaised": "Natiijooyin la soo bandhigay",
       "highImpactChanges": "Isbeddello saameyn sare leh",
       "impactPoints": "Dhibcaha saameynta",
-      "repositoryLine": "Dib-u-eegisyo: {{reviews}} · Natiijooyin: {{findings}}",
       "empty": "Weli ma jiro dib-u-eegis leh tirakoob",
       "emptyDescription": "Tirakoobku wuxuu diiwaangeliyaa dib-u-eegisyo dhammaaday inta uu ururka u shidan yahay.",
       "offTitle": "Tirakoobku wuu dansan yahay {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Dib-u-eegisyo dhammaaday oo mudadaan ku dhammaystay iyadoo tirakoobku shidan yahay. Dib-u-eegisyaasha socda iyo kuwa guuldaraysan waligood lama tirin.",
       "trackedReviewsUncounted": "Lama tirin: {{displayCount}} ka mid ah {{displayTotal}} dib-u-eegis oo dhammaaday ee ay ururku helayo, natiijadeeda lama qin.",
       "trackedReviewsUncounted_one": "Lama tirin: {{displayCount}} ka mid ah {{displayTotal}} dib-u-eegis oo dhammaaday ee ay ururku helayo, natiijadeeda lama qin.",
-      "trackedReviewsUncounted_other": "Lama tirin: {{displayCount}} ka mid ah {{displayTotal}} dib-u-eegis oo dhammaaday ee ay ururku helayo, natiijadeeda lama qin."
+      "trackedReviewsUncounted_other": "Lama tirin: {{displayCount}} ka mid ah {{displayTotal}} dib-u-eegis oo dhammaaday ee ay ururku helayo, natiijadeeda lama qin.",
+      "trackedPrs": "PR-yada la raad raaco",
+      "trackedMrs": "MR-yada la raad raaco",
+      "prAuthorLeaderboard": "Liiska hormoodka qorayaasha PR-yada",
+      "leaderboardDisclaimer": "Saameynta iyo natiijooyinku waa calaamado dib-u-eegis oo uu moodelku soo saaray. Ma aha buundo waxqabad qof gaar ah.",
+      "limitedData": "Xog xaddidan",
+      "limitedIdentity": "Aqoonsi xaddidan",
+      "noContributors": "Ma jiraan tahlillo ka-qaybgalayaal oo xulashadan ah.",
+      "prsWithoutCriticalFindings": "PR-yada aan lahayn natiijooyin halis daran",
+      "highImpactPrs": "PR-yada saameynta sare leh",
+      "gitlabAttributionUnavailable": "U nisbaynta qoraaga codsiga isku-daridda ee xasilloon wali lama heli karo."
     },
     "council": {
       "title": "Dib-u-eegista golaha",

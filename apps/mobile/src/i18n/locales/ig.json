@@ -1564,7 +1564,6 @@
       "findingsRaised": "Ihe achọpụtara e welitere",
       "highImpactChanges": "Mgbanwe nwere mmetụta dị elu",
       "impactPoints": "Pọọnti mmetụta",
-      "repositoryLine": "Nyocha: {{reviews}} · Ihe achọpụtara: {{findings}}",
       "empty": "Enweghị nyocha nwere ọnụọgụgụ nyocha",
       "emptyDescription": "Ọnụọgụgụ nyocha na-edekọ nyocha ndị gụchara mgbe agbanyere ya maka nzukọ.",
       "offTitle": "Agbanyụrụ ọnụọgụgụ nyocha maka {{platform}}",
@@ -1572,7 +1571,17 @@
       "couldNotLoad": "Enweghị ike ibudata ọnụọgụgụ nyocha",
       "trackedReviewsCaption": "Nyocha ndị gụchara n'oge a mgbe agbanyere ọnụọgụgụ nyocha. Ọ dịghị mgbe a na-agụta nyocha ndị na-agba ma ọ bụ ndị dara.",
       "trackedReviewsUncounted": "Agụtaghị ọnụ: {{displayCount}} n’ime {{displayTotal}} nyocha ndị gụchara nke nzukọ, e jideghị mmasị ha.",
-      "trackedReviewsUncounted_other": "Agụtaghị ọnụ: {{displayCount}} n’ime {{displayTotal}} nyocha ndị gụchara nke nzukọ, e jideghị mmasị ha."
+      "trackedReviewsUncounted_other": "Agụtaghị ọnụ: {{displayCount}} n’ime {{displayTotal}} nyocha ndị gụchara nke nzukọ, e jideghị mmasị ha.",
+      "trackedPrs": "PR ndị a na-agbaso",
+      "trackedMrs": "MR ndị a na-agbaso",
+      "prAuthorLeaderboard": "Ndepụta ndị odee PR kacha",
+      "leaderboardDisclaimer": "Mmetụta na ihe achọpụtara bụ akara nyocha ụdị mepụtara. Ha abụghị akara arụmọrụ nke onye ọ bụla.",
+      "limitedData": "Data dị ntakịrị",
+      "limitedIdentity": "Njirimara dị ntakịrị",
+      "noContributors": "Enweghị nyocha ndị ntinye aka maka nhọrọ a.",
+      "prsWithoutCriticalFindings": "PR ndị na-enweghị ihe achọpụtara dị oké njọ",
+      "highImpactPrs": "PR ndị nwere mmetụta dị elu",
+      "gitlabAttributionUnavailable": "Enweghị ike ikenye odee arịrịọ njikọ n'ụzọ kwụsiri ike ugbu a."
     },
     "council": {
       "title": "Nyocha otu ndị nyocha",

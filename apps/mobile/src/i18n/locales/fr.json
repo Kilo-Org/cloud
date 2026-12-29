@@ -995,7 +995,6 @@
       "findingsRaised": "Signalements émis",
       "highImpactChanges": "Modifications à fort impact",
       "impactPoints": "Points d'impact",
-      "repositoryLine": "Revues : {{reviews}} · Signalements : {{findings}}",
       "empty": "Aucune revue avec statistiques pour l'instant",
       "emptyDescription": "Les statistiques enregistrent les revues terminées tant qu'elles sont activées pour l'organisation.",
       "offTitle": "Les statistiques sont désactivées pour {{platform}}",
@@ -1005,7 +1004,17 @@
       "trackedReviewsUncounted": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
       "trackedReviewsUncounted_many": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
       "trackedReviewsUncounted_one": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
-      "trackedReviewsUncounted_other": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé."
+      "trackedReviewsUncounted_other": "Non comptées : {{displayCount}} des {{displayTotal}} revues terminées de l’organisation sans résultat capturé.",
+      "trackedPrs": "PR suivies",
+      "trackedMrs": "MR suivies",
+      "prAuthorLeaderboard": "Classement des auteurs de PR",
+      "leaderboardDisclaimer": "L'impact et les signalements sont des signaux de revue générés par le modèle. Ils ne constituent pas un score de performance individuel.",
+      "limitedData": "Données limitées",
+      "limitedIdentity": "Identité limitée",
+      "noContributors": "Aucune analyse des contributeurs pour cette sélection.",
+      "prsWithoutCriticalFindings": "PR sans signalement critique",
+      "highImpactPrs": "PR à fort impact",
+      "gitlabAttributionUnavailable": "L'attribution stable de l'auteur des MR n'est pas encore disponible."
     },
     "council": {
       "title": "Revue en conseil",

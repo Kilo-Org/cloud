@@ -1029,7 +1029,6 @@
       "findingsRaised": "ממצאים שהועלו",
       "highImpactChanges": "שינויים בעלי השפעה גבוהה",
       "impactPoints": "נקודות השפעה",
-      "repositoryLine": "סקירות: {{reviews}} · ממצאים: {{findings}}",
       "empty": "עדיין אין סקירות עם נתוני אנליטיקה",
       "emptyDescription": "האנליטיקה מתעדת סקירות שהושלמו כל עוד היא מופעלת עבור הארגון.",
       "offTitle": "האנליטיקה כבויה עבור {{platform}}",
@@ -1039,7 +1038,17 @@
       "trackedReviewsUncounted": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
       "trackedReviewsUncounted_one": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
       "trackedReviewsUncounted_other": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
-      "trackedReviewsUncounted_two": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה."
+      "trackedReviewsUncounted_two": "לא נספרות: {{displayCount}} מתוך {{displayTotal}} הסקירות שהסתיימו בארגון שלהן התוצאה לא נשמרה.",
+      "trackedPrs": "PRs במעקב",
+      "trackedMrs": "MRs במעקב",
+      "prAuthorLeaderboard": "טבלת המובילים של מחברי PR",
+      "leaderboardDisclaimer": "השפעה וממצאים הם אותות סקירה שנוצרים על ידי מודל. הם אינם ציון ביצועים אישי.",
+      "limitedData": "נתונים מוגבלים",
+      "limitedIdentity": "זיהוי מוגבל",
+      "noContributors": "אין נתוני אנליטיקה של תורמים עבור הבחירה הזו.",
+      "prsWithoutCriticalFindings": "PRs ללא ממצאים קריטיים",
+      "highImpactPrs": "PRs בעלי השפעה גבוהה",
+      "gitlabAttributionUnavailable": "ייחוס יציב של מחבר בקשת המיזוג עדיין אינו זמין."
     },
     "council": {
       "title": "סקירת מועצה",

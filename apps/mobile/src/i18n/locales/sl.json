@@ -1646,7 +1646,6 @@
       "findingsRaised": "Prijavljene ugotovitve",
       "highImpactChanges": "Spremembe z velikim vplivom",
       "impactPoints": "Točke vpliva",
-      "repositoryLine": "Pregledi: {{reviews}} · Ugotovitve: {{findings}}",
       "empty": "Še ni pregledov z analitiko",
       "emptyDescription": "Analitika beleži dokončane preglede, dokler je omogočena za organizacijo.",
       "offTitle": "Analitika je za {{platform}} izklopljena",
@@ -1657,7 +1656,17 @@
       "trackedReviewsUncounted_few": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
       "trackedReviewsUncounted_one": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
       "trackedReviewsUncounted_other": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
-      "trackedReviewsUncounted_two": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet."
+      "trackedReviewsUncounted_two": "Ni preštetih: {{displayCount}} od {{displayTotal}} dokončanih pregledov organizacije, njihov rezultat ni bil zajet.",
+      "trackedPrs": "Spremljani PR-ji",
+      "trackedMrs": "Spremljani MR-ji",
+      "prAuthorLeaderboard": "Lestvica avtorjev PR-jev",
+      "leaderboardDisclaimer": "Vpliv in ugotovitve so signali pregleda, ki jih ustvari model. Niso ocena uspešnosti posameznika.",
+      "limitedData": "Omejeni podatki",
+      "limitedIdentity": "Omejena identiteta",
+      "noContributors": "Za to izbiro ni analitike sodelujočih.",
+      "prsWithoutCriticalFindings": "PR-ji brez kritičnih ugotovitev",
+      "highImpactPrs": "PR-ji z velikim vplivom",
+      "gitlabAttributionUnavailable": "Stabilen pripis avtorstva zahteve za združitev še ni na voljo."
     },
     "council": {
       "title": "Kolegijski pregled",

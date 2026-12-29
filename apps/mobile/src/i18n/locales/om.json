@@ -1588,7 +1588,6 @@
       "findingsRaised": "Argamoota ol kaafaman",
       "highImpactChanges": "Jijjiiramoota dhiibbaa ol'aanaa qaban",
       "impactPoints": "Qabxiiwwan dhiibbaa",
-      "repositoryLine": "Sakatta'a: {{reviews}} · Argamoota: {{findings}}",
       "empty": "Ammatti sakatta'a istaatiksii qabu hin jiru",
       "emptyDescription": "Istaatiksiin sakatta'awwan xumuraman yeroo dhaabbataaf banamu galmeessa.",
       "offTitle": "Istaatiksiin {{platform}} cufameera",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Sakatto'awwan xumuraman yeroo kana keessatti istaatiksii banan xumuraman. Sakatto'awwan itti fufaanii fi sakatto'awwan hanqatan hin lakkaa'amanII.,",
       "trackedReviewsUncounted": "Hin lakkaa’aman: {{displayCount}} / {{displayTotal}} dhaabbataan qabu xumuraman bu’aan qabamee hin boolu.",
       "trackedReviewsUncounted_one": "Hin lakkaa’aman: {{displayCount}} / {{displayTotal}} dhaabbataan qabu xumuraman bu’aan qabamee hin boolu.",
-      "trackedReviewsUncounted_other": "Hin lakkaa’aman: {{displayCount}} / {{displayTotal}} dhaabbataan qabu xumuraman bu’aan qabamee hin boolu."
+      "trackedReviewsUncounted_other": "Hin lakkaa’aman: {{displayCount}} / {{displayTotal}} dhaabbataan qabu xumuraman bu’aan qabamee hin boolu.",
+      "trackedPrs": "PR hordofaman",
+      "trackedMrs": "MR hordofaman",
+      "prAuthorLeaderboard": "Tarreeffama dursaa barreessitoota PR",
+      "leaderboardDisclaimer": "Dhiibbaan fi argamoonni mallattoolee sakatta'aa moodelaan uumaman. Isaan qabxii raawwii dhuunfaa miti.",
+      "limitedData": "Deetaa daangeffame",
+      "limitedIdentity": "Eenyummaa daangeffame",
+      "noContributors": "Filannoo kanaaf xiinxala gumaachitootaa hin jiru.",
+      "prsWithoutCriticalFindings": "PR argamoota baay'ee cimaa hin qabne",
+      "highImpactPrs": "PR dhiibbaa olaanaa qaban",
+      "gitlabAttributionUnavailable": "Barreessaa gaaffii walitti makuu kan mirkanaa'e ammaaf hin argamu."
     },
     "council": {
       "title": "Sakatta'a gumii",

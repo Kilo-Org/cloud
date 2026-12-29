@@ -1588,7 +1588,6 @@
       "findingsRaised": "Olana hita navoaka",
       "highImpactChanges": "Fiovana misy fiantraikany lehibe",
       "impactPoints": "Isa fiantraikany",
-      "repositoryLine": "Fandinihana: {{reviews}} · Olana hita: {{findings}}",
       "empty": "Tsy mbola misy fandinihana misy antontan'isa",
       "emptyDescription": "Mirakitra ny fandinihana vita ny antontan'isa rehefa velona ho an'ny fikambanana izy.",
       "offTitle": "Maty ny antontan'isa ho an'i {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Ny fandinihana vita nifarana tao anatin'io vanim-potoana io rehefa velona ny antontan'isa. Ny fandinihana mandeha sy ny fandinihana tsy nahomby dia tsy isaina mihitsy.",
       "trackedReviewsUncounted": "Tsy isaina: {{displayCount}} amin’ny {{displayTotal}} fandinihana vitan’ny fikambanana, no tsy voarakitra ny antontan’isany.",
       "trackedReviewsUncounted_one": "Tsy isaina: {{displayCount}} amin’ny {{displayTotal}} fandinihana vitan’ny fikambanana, no tsy voarakitra ny antontan’isany.",
-      "trackedReviewsUncounted_other": "Tsy isaina: {{displayCount}} amin’ny {{displayTotal}} fandinihana vitan’ny fikambanana, no tsy voarakitra ny antontan’isany."
+      "trackedReviewsUncounted_other": "Tsy isaina: {{displayCount}} amin’ny {{displayTotal}} fandinihana vitan’ny fikambanana, no tsy voarakitra ny antontan’isany.",
+      "trackedPrs": "PR arahina",
+      "trackedMrs": "MR arahina",
+      "prAuthorLeaderboard": "Tabilaon'ny laharana ho an'ny mpanoratra PR",
+      "leaderboardDisclaimer": "Ny fiantraikany sy ny olana hita dia famantarana fanamarinana noforonin'ny modely. Tsy naoty fahombiazan'ny olona iray izy ireny.",
+      "limitedData": "Angona voafetra",
+      "limitedIdentity": "Famantarana voafetra",
+      "noContributors": "Tsy misy antontan'isa momba ny mpandray anjara ho an'ity safidy ity.",
+      "prsWithoutCriticalFindings": "PR tsy misy olana tena mafy hita",
+      "highImpactPrs": "PR misy fiantraikany lehibe",
+      "gitlabAttributionUnavailable": "Tsy mbola misy ny fanondroana azo antoka ny mpanoratra ny fangatahana fampiraisana."
     },
     "council": {
       "title": "Fandinihan'ny filankevitra",

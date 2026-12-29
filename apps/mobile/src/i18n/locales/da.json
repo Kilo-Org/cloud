@@ -1588,7 +1588,6 @@
       "findingsRaised": "Rapporterede fund",
       "highImpactChanges": "Ændringer med stor effekt",
       "impactPoints": "Effektpoint",
-      "repositoryLine": "Gennemgange: {{reviews}} · Fund: {{findings}}",
       "empty": "Ingen gennemgange med analysedata endnu",
       "emptyDescription": "Analyse registrerer afsluttede gennemgange, mens funktionen er slået til for organisationen.",
       "offTitle": "Analyse er slået fra for {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Afsluttede gennemgange, der blev færdige i denne periode, mens analysen var slået til. Igangværende og mislykkede gennemgange tælles aldrig med.",
       "trackedReviewsUncounted": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
       "trackedReviewsUncounted_one": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
-      "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat."
+      "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} af organisationens {{displayTotal}} afsluttede gennemgange med uregistreret resultat.",
+      "trackedPrs": "Overvågede PR'er",
+      "trackedMrs": "Overvågede MR'er",
+      "prAuthorLeaderboard": "Rangliste over PR-forfattere",
+      "leaderboardDisclaimer": "Påvirkning og fund er modelgenererede gennemgangssignaler. De er ikke en individuel præstationsscore.",
+      "limitedData": "Begrænsede data",
+      "limitedIdentity": "Begrænset identitet",
+      "noContributors": "Ingen bidragsyderanalyser for dette valg.",
+      "prsWithoutCriticalFindings": "PR'er uden kritiske fund",
+      "highImpactPrs": "PR'er med høj påvirkning",
+      "gitlabAttributionUnavailable": "Stabil tilskrivning af MR-forfatter er ikke tilgængelig endnu."
     },
     "council": {
       "title": "Rådsgennemgang",

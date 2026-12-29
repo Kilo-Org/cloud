@@ -1646,7 +1646,6 @@
       "findingsRaised": "Выяўленыя праблемы",
       "highImpactChanges": "Змены з высокім уплывам",
       "impactPoints": "Балы ўплыву",
-      "repositoryLine": "Праверкі: {{reviews}} · Праблемы: {{findings}}",
       "empty": "Пакуль няма праверак з аналітыкай",
       "emptyDescription": "Аналітыка запісвае завершаныя праверкі, пакуль яна ўключана для арганізацыі.",
       "offTitle": "Аналітыка для {{platform}} выключана",
@@ -1657,7 +1656,17 @@
       "trackedReviewsUncounted_few": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
       "trackedReviewsUncounted_many": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
       "trackedReviewsUncounted_one": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
-      "trackedReviewsUncounted_other": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны."
+      "trackedReviewsUncounted_other": "Не ўлічана: {{displayCount}} з {{displayTotal}} завершаных праверак арганізацыі, вынік якіх не быў зафіксаваны.",
+      "trackedPrs": "Адсочваныя PR",
+      "trackedMrs": "Адсочваныя MR",
+      "prAuthorLeaderboard": "Табліца лідэраў аўтараў PR",
+      "leaderboardDisclaimer": "Уплыў і знойдзеныя праблемы — гэта сігналы праверкі, створаныя мадэллю. Яны не з'яўляюцца індывідуальнай ацэнкай прадукцыйнасці.",
+      "limitedData": "Абмежаваныя даныя",
+      "limitedIdentity": "Абмежаваная ідэнтыфікацыя",
+      "noContributors": "Няма аналітыкі ўдзельнікаў для гэтага выбару.",
+      "prsWithoutCriticalFindings": "PR без крытычных праблем",
+      "highImpactPrs": "PR з высокім уплывам",
+      "gitlabAttributionUnavailable": "Стабільнае вызначэнне аўтараў MR пакуль недаступнае."
     },
     "council": {
       "title": "Калегіяльная праверка",

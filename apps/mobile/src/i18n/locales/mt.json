@@ -1675,7 +1675,6 @@
       "findingsRaised": "Sejbiet imqajma",
       "highImpactChanges": "Bidliet b'impatt kbir",
       "impactPoints": "Punti ta' impatt",
-      "repositoryLine": "Reviżjonijiet: {{reviews}} · Sejbiet: {{findings}}",
       "empty": "Għad m'hemmx reviżjonijiet bi statistika",
       "emptyDescription": "L-istatistika tirrekordja reviżjonijiet kompluti sakemm tkun attiva għall-organizzazzjoni.",
       "offTitle": "L-istatistika hija mitfija għal {{platform}}",
@@ -1687,7 +1686,17 @@
       "trackedReviewsUncounted_many": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
       "trackedReviewsUncounted_one": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
       "trackedReviewsUncounted_other": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
-      "trackedReviewsUncounted_two": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat."
+      "trackedReviewsUncounted_two": "Ma jingħaddux: {{displayCount}} mill-{{displayTotal}} reviżjonijiet kompluti tal-organizzazzjoni, ir-riżultat tagħhom ma ġiex rekordjat.",
+      "trackedPrs": "PRs ittraċċati",
+      "trackedMrs": "MRs ittraċċati",
+      "prAuthorLeaderboard": "Klassifika tal-awturi tal-PR",
+      "leaderboardDisclaimer": "L-impatt u s-sejbiet huma sinjali ta' reviżjoni ġġenerati mill-mudell. Mhumiex punteġġ ta' prestazzjoni individwali.",
+      "limitedData": "Data limitata",
+      "limitedIdentity": "Identità limitata",
+      "noContributors": "M'hemm l-ebda analitika tal-kontributuri għal din l-għażla.",
+      "prsWithoutCriticalFindings": "PRs mingħajr sejbiet kritiċi",
+      "highImpactPrs": "PRs b'impatt għoli",
+      "gitlabAttributionUnavailable": "L-attribuzzjoni stabbli tal-awtur tal-merge request għadha mhix disponibbli."
     },
     "council": {
       "title": "Reviżjoni tal-kunsill",

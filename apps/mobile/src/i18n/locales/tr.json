@@ -1026,7 +1026,6 @@
       "findingsRaised": "Tespit edilen bulgular",
       "highImpactChanges": "Yüksek etkili değişiklikler",
       "impactPoints": "Etki puanı",
-      "repositoryLine": "İncelemeler: {{reviews}} · Bulgular: {{findings}}",
       "empty": "Henüz istatistiği olan inceleme yok",
       "emptyDescription": "İstatistikler, kuruluş için etkin olduğu sürece tamamlanan incelemeleri kaydeder.",
       "offTitle": "{{platform}} için istatistikler kapalı",
@@ -1035,7 +1034,17 @@
       "trackedReviewsCaption": "Bu dönemde istatistikler açıkken tamamlanan incelemeler. Devam eden ve başarısız olan incelemeler hiçbir zaman sayılmaz.",
       "trackedReviewsUncounted": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
       "trackedReviewsUncounted_one": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
-      "trackedReviewsUncounted_other": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi."
+      "trackedReviewsUncounted_other": "Sayılmadı: kuruluşun tamamlanan {{displayTotal}} incelemesinden {{displayCount}} tanesinin sonucu kaydedilmedi.",
+      "trackedPrs": "İzlenen PR'lar",
+      "trackedMrs": "İzlenen MR'lar",
+      "prAuthorLeaderboard": "PR yazarı sıralaması",
+      "leaderboardDisclaimer": "Etki ve bulgular model tarafından oluşturulan inceleme sinyalleridir. Bunlar bireysel bir performans puanı değildir.",
+      "limitedData": "Sınırlı veri",
+      "limitedIdentity": "Sınırlı kimlik",
+      "noContributors": "Bu seçim için katkıda bulunan analitiği yok.",
+      "prsWithoutCriticalFindings": "Kritik bulgusu olmayan PR'lar",
+      "highImpactPrs": "Yüksek etkili PR'lar",
+      "gitlabAttributionUnavailable": "Kararlı birleştirme isteği yazarı atfı henüz kullanılamıyor."
     },
     "council": {
       "title": "Konsey incelemesi",

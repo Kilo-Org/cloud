@@ -1588,7 +1588,6 @@
       "findingsRaised": "শনাক্ত সমস্যা",
       "highImpactChanges": "উচ্চ প্রভাবের পরিবর্তন",
       "impactPoints": "প্রভাব পয়েন্ট",
-      "repositoryLine": "রিভিউ: {{reviews}} · সমস্যা: {{findings}}",
       "empty": "অ্যানালিটিক্সসহ এখনও কোনো রিভিউ নেই",
       "emptyDescription": "প্রতিষ্ঠানের জন্য চালু থাকাকালীন অ্যানালিটিক্স সম্পন্ন রিভিউগুলো রেকর্ড করে।",
       "offTitle": "{{platform}} প্ল্যাটফর্মে অ্যানালিটিক্স বন্ধ আছে",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "অ্যানালিটিক্স চালু থাকা অবস্থায় এই সময়কালে সম্পন্ন হওয়া রিভিউগুলো। চলমান ও ব্যর্থ রিভিউ কখনোই গণনায় ধরা হয় না।",
       "trackedReviewsUncounted": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
       "trackedReviewsUncounted_one": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
-      "trackedReviewsUncounted_other": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।"
+      "trackedReviewsUncounted_other": "গণনায় ধরা হয়নি: প্রতিষ্ঠানের মোট {{displayTotal}}টি সম্পন্ন রিভিউয়ের মধ্যে {{displayCount}}টির ফলাফল সংগ্রহ করা হয়নি।",
+      "trackedPrs": "ট্র্যাক করা PR",
+      "trackedMrs": "ট্র্যাক করা MR",
+      "prAuthorLeaderboard": "PR লেখকের লিডারবোর্ড",
+      "leaderboardDisclaimer": "প্রভাব ও শনাক্তকরণগুলো মডেল-উৎপন্ন পর্যালোচনা সংকেত। এগুলো কোনো ব্যক্তিগত কর্মদক্ষতার স্কোর নয়।",
+      "limitedData": "সীমিত ডেটা",
+      "limitedIdentity": "সীমিত পরিচয়",
+      "noContributors": "এই নির্বাচনের জন্য কোনো অবদানকারীর অ্যানালিটিক্স নেই।",
+      "prsWithoutCriticalFindings": "সংকটজনক ত্রুটি নেই এমন PR",
+      "highImpactPrs": "উচ্চ-প্রভাবের PR",
+      "gitlabAttributionUnavailable": "মার্জ রিকোয়েস্টের লেখক নির্ধারণ এখনো স্থিতিশীলভাবে উপলব্ধ নয়।"
     },
     "council": {
       "title": "কাউন্সিল রিভিউ",

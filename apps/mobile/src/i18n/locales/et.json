@@ -1588,7 +1588,6 @@
       "findingsRaised": "Esitatud leiud",
       "highImpactChanges": "Suure mõjuga muudatused",
       "impactPoints": "Mõjupunktid",
-      "repositoryLine": "Ülevaatused: {{reviews}} · Leiud: {{findings}}",
       "empty": "Analüütikaga ülevaatusi veel pole",
       "emptyDescription": "Analüütika salvestab lõpetatud ülevaatused, kui see on organisatsioonis lubatud.",
       "offTitle": "Analüütika on platvormil {{platform}} välja lülitatud",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Lõpetatud ülevaatused, mis said selle perioodi jooksul valmis, kui analüütika oli sisse lülitatud. Käimasolevaid ja nurjunud ülevaatusi ei arvestata kunagi.",
       "trackedReviewsUncounted": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
       "trackedReviewsUncounted_one": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
-      "trackedReviewsUncounted_other": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud."
+      "trackedReviewsUncounted_other": "Arvestamata: {{displayCount}} organisatsiooni {{displayTotal}} lõpetatud ülevaatusest, mille tulemust ei salvestatud.",
+      "trackedPrs": "Jälgitud PR-id",
+      "trackedMrs": "Jälgitud MR-id",
+      "prAuthorLeaderboard": "PR-ide autorite edetabel",
+      "leaderboardDisclaimer": "Mõju ja leiud on mudeli genereeritud ülevaatussignaalid. Need ei ole üksikisiku tulemuslikkuse skoor.",
+      "limitedData": "Piiratud andmed",
+      "limitedIdentity": "Piiratud identiteet",
+      "noContributors": "Selle valiku kohta pole kaastööliste analüütikat.",
+      "prsWithoutCriticalFindings": "PR-id ilma kriitiliste leidudeta",
+      "highImpactPrs": "Suure mõjuga PR-id",
+      "gitlabAttributionUnavailable": "Stabiilne ühendamistaotluse autori omistamine pole veel saadaval."
     },
     "council": {
       "title": "Nõukogu ülevaatus",

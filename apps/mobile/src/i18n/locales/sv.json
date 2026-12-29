@@ -1588,7 +1588,6 @@
       "findingsRaised": "Rapporterade fynd",
       "highImpactChanges": "Ändringar med stor påverkan",
       "impactPoints": "Påverkanspoäng",
-      "repositoryLine": "Granskningar: {{reviews}} · Fynd: {{findings}}",
       "empty": "Inga granskningar med statistik än",
       "emptyDescription": "Statistiken registrerar slutförda granskningar så länge den är aktiverad för organisationen.",
       "offTitle": "Statistiken är avstängd för {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Slutförda granskningar som avslutades under den här perioden medan statistiken var aktiverad. Pågående och misslyckade granskningar räknas aldrig.",
       "trackedReviewsUncounted": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
       "trackedReviewsUncounted_one": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
-      "trackedReviewsUncounted_other": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat."
+      "trackedReviewsUncounted_other": "Räknas inte: {{displayCount}} av organisationens {{displayTotal}} avslutade granskningar utan registrerat resultat.",
+      "trackedPrs": "Spårade PR:er",
+      "trackedMrs": "Spårade MR:er",
+      "prAuthorLeaderboard": "Topplista för PR-författare",
+      "leaderboardDisclaimer": "Påverkan och fynd är modellgenererade granskningssignaler. De är inte ett individuellt prestationsmått.",
+      "limitedData": "Begränsad data",
+      "limitedIdentity": "Begränsad identitet",
+      "noContributors": "Ingen analys av bidragsgivare för det här urvalet.",
+      "prsWithoutCriticalFindings": "PR:er utan kritiska fynd",
+      "highImpactPrs": "PR:er med stor påverkan",
+      "gitlabAttributionUnavailable": "Stabil tillskrivning av författare till sammanslagningsförfrågningar är inte tillgänglig ännu."
     },
     "council": {
       "title": "Rådsgranskning",

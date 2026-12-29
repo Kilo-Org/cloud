@@ -1588,7 +1588,6 @@
       "findingsRaised": "የተነሱ ግኝቶች",
       "highImpactChanges": "ከፍተኛ ተጽዕኖ ያላቸው ለውጦች",
       "impactPoints": "የተጽዕኖ ነጥቦች",
-      "repositoryLine": "ግምገማዎች፦ {{reviews}} · ግኝቶች፦ {{findings}}",
       "empty": "እስካሁን ትንታኔ ያላቸው ግምገማዎች የሉም",
       "emptyDescription": "ትንታኔ ለድርጅቱ ነቅቶ እያለ የተጠናቀቁ ግምገማዎችን ይመዘግባል።",
       "offTitle": "ለ{{platform}} ትንታኔ ጠፍቷል",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "ትንታኔ ለድርጅቱ ነቅቶ እያለ በዚህ ጊዜ ውስጥ የተጠናቀቁ ግምገማዎች። እየተከናወኑ ያሉ እና ያልተሳኩ ግምገማዎች በጭራሽ አይቆጠሩም።",
       "trackedReviewsUncounted": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
       "trackedReviewsUncounted_one": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
-      "trackedReviewsUncounted_other": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።"
+      "trackedReviewsUncounted_other": "አልተቆጠሩም: ከድርጅቱ ያሉት {{displayTotal}} የተጠናቀቁ ግምገማዎች ውስጥ {{displayCount}} ውጤታቸው አልተመዘገበም።",
+      "trackedPrs": "የተከታተሉ PRs",
+      "trackedMrs": "የተከታተሉ MRs",
+      "prAuthorLeaderboard": "የPR ደራሲ ደረጃ ሰንጠረዥ",
+      "leaderboardDisclaimer": "ተጽዕኖ እና ግኝቶች በሞዴል የተፈጠሩ የግምገማ ምልክቶች ናቸው። እነሱ የግል አፈጻጸም ነጥብ አይደሉም።",
+      "limitedData": "የተወሰነ መረጃ",
+      "limitedIdentity": "የተወሰነ ማንነት",
+      "noContributors": "ለዚህ ምርጫ የአስተዋጽኦ ትንታኔ የለም።",
+      "prsWithoutCriticalFindings": "እጅግ ከባድ ግኝቶች የሌላቸው PRs",
+      "highImpactPrs": "ከፍተኛ ተጽዕኖ ያላቸው PRs",
+      "gitlabAttributionUnavailable": "የተረጋጋ የማዋሃጅ ጥያቄ ደራሲ ምስጠራ አሁንም አይገኝም።"
     },
     "council": {
       "title": "የጉባኤ ግምገማ",

@@ -1588,7 +1588,6 @@
       "findingsRaised": "Aniqlangan muammolar",
       "highImpactChanges": "Yuqori taʻsirli oʻzgarishlar",
       "impactPoints": "Taʻsir ballari",
-      "repositoryLine": "Koʻrib chiqishlar: {{reviews}} · Muammolar: {{findings}}",
       "empty": "Statistikasi bor koʻrib chiqishlar hozircha yoʻq",
       "emptyDescription": "Statistika tashkilot uchun yoqilgan boʻlsa, tugallangan koʻrib chiqishlarni qayd etadi.",
       "offTitle": "{{platform}} uchun statistika oʻchirilgan",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Bu davrda statistika yoqilgan holda tugallangan koʻrib chiqishlar. Jarayondagi va muvaffaqiyatsiz yakunlangan koʻrib chiqishlar hech qachon hisobga olinmaydi.",
       "trackedReviewsUncounted": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
       "trackedReviewsUncounted_one": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
-      "trackedReviewsUncounted_other": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan."
+      "trackedReviewsUncounted_other": "Hisobga olinmagan: {{displayCount}} / {{displayTotal}} tashkilotdagi tugallangan ko’rib chiqishning, ularning natijasi qayd etilmagan.",
+      "trackedPrs": "Kuzatilayotgan PRlar",
+      "trackedMrs": "Kuzatilayotgan MRlar",
+      "prAuthorLeaderboard": "PR mualliflari reytingi",
+      "leaderboardDisclaimer": "Ta'sir va aniqlangan muammolar model tomonidan yaratilgan ko'rib chiqish signallaridir. Ular shaxsiy samaradorlik bahosi emas.",
+      "limitedData": "Ma'lumotlar cheklangan",
+      "limitedIdentity": "Shaxsni aniqlash cheklangan",
+      "noContributors": "Bu tanlov uchun hissa qo'shuvchilar tahlili mavjud emas.",
+      "prsWithoutCriticalFindings": "O'ta jiddiy muammolarsiz PRlar",
+      "highImpactPrs": "Yuqori ta'sirli PRlar",
+      "gitlabAttributionUnavailable": "Birlashtirish so'rovi muallifini barqaror aniqlash hali mavjud emas."
     },
     "council": {
       "title": "Kengash koʻrib chiqishi",

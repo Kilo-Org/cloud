@@ -1026,7 +1026,6 @@
       "findingsRaised": "Gemelde bevindingen",
       "highImpactChanges": "Wijzigingen met grote impact",
       "impactPoints": "Impactpunten",
-      "repositoryLine": "Reviews: {{reviews}} · Bevindingen: {{findings}}",
       "empty": "Nog geen reviews met statistieken",
       "emptyDescription": "Statistieken leggen afgeronde reviews vast zolang ze voor de organisatie zijn ingeschakeld.",
       "offTitle": "Statistieken staan uit voor {{platform}}",
@@ -1035,7 +1034,17 @@
       "trackedReviewsCaption": "Reviews die in deze periode zijn afgerond terwijl statistieken waren ingeschakeld. Lopende en mislukte reviews worden nooit meegeteld.",
       "trackedReviewsUncounted": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
       "trackedReviewsUncounted_one": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
-      "trackedReviewsUncounted_other": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat."
+      "trackedReviewsUncounted_other": "Niet meegeteld: {{displayCount}} van de {{displayTotal}} afgeronde reviews van de organisatie, zonder vastgelegd resultaat.",
+      "trackedPrs": "Gevolgde PR's",
+      "trackedMrs": "Gevolgde MR's",
+      "prAuthorLeaderboard": "Ranglijst van PR-auteurs",
+      "leaderboardDisclaimer": "Impact en bevindingen zijn door het model gegenereerde reviewsignalen. Ze vormen geen individuele prestatiebeoordeling.",
+      "limitedData": "Beperkte gegevens",
+      "limitedIdentity": "Beperkte identiteit",
+      "noContributors": "Geen analyses van bijdragers voor deze selectie.",
+      "prsWithoutCriticalFindings": "PR's zonder kritieke bevindingen",
+      "highImpactPrs": "PR's met hoge impact",
+      "gitlabAttributionUnavailable": "Stabiele toewijzing van auteurs van merge requests is nog niet beschikbaar."
     },
     "council": {
       "title": "Panelbeoordeling",

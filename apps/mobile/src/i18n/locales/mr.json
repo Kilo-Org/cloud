@@ -1588,7 +1588,6 @@
       "findingsRaised": "नोंदवलेले निष्कर्ष",
       "highImpactChanges": "उच्च-प्रभाव बदल",
       "impactPoints": "प्रभाव गुण",
-      "repositoryLine": "पुनरावलोकने: {{reviews}} · निष्कर्ष: {{findings}}",
       "empty": "अद्याप अ‍ॅनालिटिक्ससह पुनरावलोकने नाहीत",
       "emptyDescription": "संस्थेसाठी अ‍ॅनालिटिक्स सुरू असताना ते पूर्ण झालेली पुनरावलोकने नोंदवते.",
       "offTitle": "{{platform}} साठी अ‍ॅनालिटिक्स बंद आहे",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "अ‍ॅनालिटिक्स सुरू असताना या कालावधीत पूर्ण झालेली पुनरावलोकने. चालू आणि अयशस्वी पुनरावलोकने कधीही गणली जात नाहीत.",
       "trackedReviewsUncounted": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
       "trackedReviewsUncounted_one": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
-      "trackedReviewsUncounted_other": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही."
+      "trackedReviewsUncounted_other": "गणली जात नाहीत: संस्थेकडील पूर्ण झालेल्या {{displayTotal}} पुनरावलोकनांपैकी {{displayCount}} पुनरावलोकनांचा निकाल कॅप्चर केला गेला नाही.",
+      "trackedPrs": "ट्रॅक केलेले PR",
+      "trackedMrs": "ट्रॅक केलेले MR",
+      "prAuthorLeaderboard": "PR लेखक लीडरबोर्ड",
+      "leaderboardDisclaimer": "प्रभाव आणि निष्कर्ष हे मॉडेलने तयार केलेले पुनरावलोकन संकेत आहेत. ते वैयक्तिक कामगिरीचा स्कोअर नाहीत.",
+      "limitedData": "मर्यादित डेटा",
+      "limitedIdentity": "मर्यादित ओळख",
+      "noContributors": "या निवडीसाठी कोणतेही योगदानकर्ता विश्लेषण नाही.",
+      "prsWithoutCriticalFindings": "गंभीर निष्कर्ष नसलेले PR",
+      "highImpactPrs": "उच्च-प्रभाव PR",
+      "gitlabAttributionUnavailable": "मर्ज रिक्वेस्टच्या लेखकाचे स्थिर श्रेय अद्याप उपलब्ध नाही."
     },
     "council": {
       "title": "पुनरावलोकन मंडळ",

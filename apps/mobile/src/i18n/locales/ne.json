@@ -1588,7 +1588,6 @@
       "findingsRaised": "रिपोर्ट गरिएका समस्या",
       "highImpactChanges": "उच्च प्रभावका परिवर्तन",
       "impactPoints": "प्रभाव अंक",
-      "repositoryLine": "समीक्षा: {{reviews}} · समस्या: {{findings}}",
       "empty": "अझै एनालिटिक्ससहितका समीक्षा छैनन्",
       "emptyDescription": "संस्थाका लागि एनालिटिक्स खुला हुँदा यसले पूरा भएका समीक्षा रेकर्ड गर्छ.",
       "offTitle": "{{platform}} का लागि एनालिटिक्स बन्द छ",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "यो अवधिमा एनालिटिक्स खुला रहेको बेला पूरा भएका समीक्षाहरू. चलिरहेका र असफल समीक्षाहरू कहिल्यै गणना गरिँदैनन्.",
       "trackedReviewsUncounted": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
       "trackedReviewsUncounted_one": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
-      "trackedReviewsUncounted_other": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन."
+      "trackedReviewsUncounted_other": "गणना गरिँदैन: संस्थासँग भएका पूरा भएका {{displayTotal}} समीक्षाहरूमध्ये {{displayCount}} समीक्षाको परिणाम क्याप्चर गरिएको थिएन.",
+      "trackedPrs": "ट्र्याक गरिएका PRहरू",
+      "trackedMrs": "ट्र्याक गरिएका MRहरू",
+      "prAuthorLeaderboard": "PR लेखक लिडरबोर्ड",
+      "leaderboardDisclaimer": "प्रभाव र निष्कर्षहरू मोडेलद्वारा उत्पन्न समीक्षा संकेतहरू हुन्। ती व्यक्तिगत प्रदर्शन स्कोर होइनन्।",
+      "limitedData": "सीमित डाटा",
+      "limitedIdentity": "सीमित पहिचान",
+      "noContributors": "यो छनोटका लागि कुनै योगदानकर्ता विश्लेषण छैन।",
+      "prsWithoutCriticalFindings": "अति गम्भीर समस्या नभएका PRहरू",
+      "highImpactPrs": "उच्च प्रभावका PRहरू",
+      "gitlabAttributionUnavailable": "स्थिर मर्ज अनुरोध लेखक श्रेय अझै उपलब्ध छैन।"
     },
     "council": {
       "title": "समीक्षक मण्डल",

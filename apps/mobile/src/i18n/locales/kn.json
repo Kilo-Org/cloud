@@ -1588,7 +1588,6 @@
       "findingsRaised": "ವರದಿಯಾದ ಸಮಸ್ಯೆಗಳು",
       "highImpactChanges": "ಹೆಚ್ಚಿನ ಪ್ರಭಾವದ ಬದಲಾವಣೆಗಳು",
       "impactPoints": "ಪ್ರಭಾವ ಅಂಕಗಳು",
-      "repositoryLine": "ಪರಿಶೀಲನೆಗಳು: {{reviews}} · ಸಮಸ್ಯೆಗಳು: {{findings}}",
       "empty": "ಇನ್ನೂ ಅನಾಲಿಟಿಕ್ಸ್‌ನೊಂದಿಗೆ ಪರಿಶೀಲನೆಗಳಿಲ್ಲ",
       "emptyDescription": "ಸಂಸ್ಥೆಗೆ ಅನಾಲಿಟಿಕ್ಸ್ ಸಕ್ರಿಯವಾಗಿರುವಾಗ ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳನ್ನು ಅದು ದಾಖಲಿಸುತ್ತದೆ.",
       "offTitle": "{{platform}} ಗೆ ಅನಾಲಿಟಿಕ್ಸ್ ಆಫ್ ಆಗಿದೆ",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "ಅನಾಲಿಟಿಕ್ಸ್ ಸಕ್ರಿಯವಾಗಿರುವಾಗ ಈ ಅವಧಿಯಲ್ಲಿ ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳು. ಚಾಲನೆಯಲ್ಲಿರುವ ಮತ್ತು ವಿಫಲವಾದ ಪರಿಶೀಲನೆಗಳನ್ನು ಎಂದಿಗೂ ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗುವುದಿಲ್ಲ.",
       "trackedReviewsUncounted": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
       "trackedReviewsUncounted_one": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
-      "trackedReviewsUncounted_other": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ."
+      "trackedReviewsUncounted_other": "ಲೆಕ್ಕಕ್ಕೆ ಸೇರಿಸಲಾಗಿಲ್ಲ: ಸಂಸ್ಥೆಯ {{displayTotal}} ಪೂರ್ಣಗೊಂಡ ಪರಿಶೀಲನೆಗಳ ಪೈಕಿ {{displayCount}} ಅವುಗಳ ಫಲಿತಾಂಶವನ್ನು ದಾಖಲಿಸಲಾಗಿಲ್ಲ.",
+      "trackedPrs": "ಟ್ರ್ಯಾಕ್ ಮಾಡಲಾದ PRಗಳು",
+      "trackedMrs": "ಟ್ರ್ಯಾಕ್ ಮಾಡಲಾದ MRಗಳು",
+      "prAuthorLeaderboard": "PR ಲೇಖಕರ ಲೀಡರ್‌ಬೋರ್ಡ್",
+      "leaderboardDisclaimer": "ಪರಿಣಾಮ ಮತ್ತು ಕಂಡುಬಂದ ಅಂಶಗಳು ಮಾದರಿಯಿಂದ ರಚಿಸಲಾದ ಪರಿಶೀಲನಾ ಸಂಕೇತಗಳು. ಅವು ವೈಯಕ್ತಿಕ ಕಾರ್ಯಕ್ಷಮತೆಯ ಅಂಕವಲ್ಲ.",
+      "limitedData": "ಸೀಮಿತ ಡೇಟಾ",
+      "limitedIdentity": "ಸೀಮಿತ ಗುರುತು",
+      "noContributors": "ಈ ಆಯ್ಕೆಗೆ ಯಾವುದೇ ಕೊಡುಗೆದಾರರ ವಿಶ್ಲೇಷಣೆ ಇಲ್ಲ.",
+      "prsWithoutCriticalFindings": "ಅತಿ ತೀವ್ರ ಸಮಸ್ಯೆಗಳಿಲ್ಲದ PRಗಳು",
+      "highImpactPrs": "ಹೆಚ್ಚಿನ ಪರಿಣಾಮದ PRಗಳು",
+      "gitlabAttributionUnavailable": "ಸ್ಥಿರವಾದ ವಿಲೀನ ವಿನಂತಿ ಲೇಖಕ ಗುರುತಿಸುವಿಕೆ ಇನ್ನೂ ಲಭ್ಯವಿಲ್ಲ."
     },
     "council": {
       "title": "ಪರಿಶೀಲನಾ ಮಂಡಳಿ",

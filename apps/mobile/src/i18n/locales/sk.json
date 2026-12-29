@@ -1646,7 +1646,6 @@
       "findingsRaised": "Nahlásené nálezy",
       "highImpactChanges": "Zmeny s veľkým vplyvom",
       "impactPoints": "Body vplyvu",
-      "repositoryLine": "Kontroly: {{reviews}} · Nálezy: {{findings}}",
       "empty": "Zatiaľ žiadne kontroly s analytikou",
       "emptyDescription": "Analytika zaznamenáva dokončené kontroly, kým je pre organizáciu zapnutá.",
       "offTitle": "Analytika je pre {{platform}} vypnutá",
@@ -1657,7 +1656,17 @@
       "trackedReviewsUncounted_few": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
       "trackedReviewsUncounted_many": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
       "trackedReviewsUncounted_one": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
-      "trackedReviewsUncounted_other": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený."
+      "trackedReviewsUncounted_other": "Nezapočítané: {{displayCount}} z {{displayTotal}} dokončených kontrol organizácie, ktorých výsledok nebol zachytený.",
+      "trackedPrs": "Sledované PR",
+      "trackedMrs": "Sledované MR",
+      "prAuthorLeaderboard": "Rebríček autorov PR",
+      "leaderboardDisclaimer": "Vplyv a nálezy sú signály kontroly generované modelom. Nie sú individuálnym skóre výkonu.",
+      "limitedData": "Obmedzené údaje",
+      "limitedIdentity": "Obmedzená identita",
+      "noContributors": "Pre tento výber nie sú k dispozícii žiadne analytické údaje o prispievateľoch.",
+      "prsWithoutCriticalFindings": "PR bez kritických nálezov",
+      "highImpactPrs": "PR s vysokým vplyvom",
+      "gitlabAttributionUnavailable": "Stabilné priradenie autora žiadosti o zlúčenie zatiaľ nie je dostupné."
     },
     "council": {
       "title": "Kontrola rady",

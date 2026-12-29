@@ -1023,7 +1023,6 @@
       "findingsRaised": "指摘された問題",
       "highImpactChanges": "影響の大きい変更",
       "impactPoints": "インパクトポイント",
-      "repositoryLine": "レビュー: {{reviews}} · 指摘: {{findings}}",
       "empty": "分析データのあるレビューはまだありません",
       "emptyDescription": "分析機能は、組織で有効になっている間に完了したレビューを記録します。",
       "offTitle": "{{platform}}の分析がオフになっています",
@@ -1031,7 +1030,17 @@
       "couldNotLoad": "分析を読み込めませんでした",
       "trackedReviewsCaption": "分析が有効な状態でこの期間内に完了したレビューです。実行中のレビューと失敗したレビューは決してカウントされません。",
       "trackedReviewsUncounted": "カウント対象外：この組織の終了済みレビュー {{displayTotal}} 件のうち {{displayCount}} 件は、結果が記録されていません。",
-      "trackedReviewsUncounted_other": "カウント対象外：この組織の終了済みレビュー {{displayTotal}} 件のうち {{displayCount}} 件は、結果が記録されていません。"
+      "trackedReviewsUncounted_other": "カウント対象外：この組織の終了済みレビュー {{displayTotal}} 件のうち {{displayCount}} 件は、結果が記録されていません。",
+      "trackedPrs": "追跡中のPR",
+      "trackedMrs": "追跡中のMR",
+      "prAuthorLeaderboard": "PR作成者ランキング",
+      "leaderboardDisclaimer": "インパクトと指摘はモデル生成のレビューシグナルです。個人のパフォーマンススコアではありません。",
+      "limitedData": "データが限定的",
+      "limitedIdentity": "識別情報が限定的",
+      "noContributors": "この選択範囲にはコントリビューターの分析データがありません。",
+      "prsWithoutCriticalFindings": "重大な指摘のないPR",
+      "highImpactPrs": "インパクトの高いPR",
+      "gitlabAttributionUnavailable": "マージリクエスト作成者の安定した帰属情報はまだ利用できません。"
     },
     "council": {
       "title": "合議レビュー",

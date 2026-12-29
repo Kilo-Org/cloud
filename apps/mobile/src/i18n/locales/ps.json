@@ -1588,7 +1588,6 @@
       "findingsRaised": "راپورته شوې موندنې",
       "highImpactChanges": "لوړ اغیز لرونکي بدلونونه",
       "impactPoints": "د اغیز ټکي",
-      "repositoryLine": "بیاکتنې: {{reviews}} · موندنې: {{findings}}",
       "empty": "تر اوسه د احصایو لرونکې بیاکتنې نشته",
       "emptyDescription": "احصایې بشپړې شوې بیاکتنې ثبتوي، تر هغې چې د سازمان لپاره فعالې وي.",
       "offTitle": "د {{platform}} احصایې غیرفعالې دي",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "بشپړې شوې بیاکتنې چې احصایې پرې فعالې وې او په دې موده کې پای ته ورسېدلې. جاري او ناکامې شوې بیاکتنې هېڅکله نه شمېرل کېږي.",
       "trackedReviewsUncounted": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
       "trackedReviewsUncounted_one": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
-      "trackedReviewsUncounted_other": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه."
+      "trackedReviewsUncounted_other": "نه شمېرل کېږي: {{displayCount}} له {{displayTotal}} بشپړو شوو بیاکتنو چې سازمان یې لري، د دوی پایله ثبت نشوه.",
+      "trackedPrs": "تعقیب شوې PRs",
+      "trackedMrs": "تعقیب شوې MRs",
+      "prAuthorLeaderboard": "د PR د لیکوالانو مخکښ لړلیست",
+      "leaderboardDisclaimer": "اغېز او موندنې د ماډل له خوا جوړ شوي د بیاکتنې سیګنالونه دي. دوی د یوه فرد د کارکردګۍ نمرې نه دي.",
+      "limitedData": "محدود معلومات",
+      "limitedIdentity": "محدود هویت",
+      "noContributors": "د دې ټاکنې لپاره د مرسته کوونکو تحلیل نشته.",
+      "prsWithoutCriticalFindings": "هغه PRs چې بحراني موندنې نه لري",
+      "highImpactPrs": "لوړ اغېز لرونکي PRs",
+      "gitlabAttributionUnavailable": "د یوځای کولو غوښتنې د لیکوال باثباته نسبت لا تر اوسه شتون نه لري."
     },
     "council": {
       "title": "د شورا بیاکتنه",

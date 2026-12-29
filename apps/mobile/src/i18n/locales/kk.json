@@ -1588,7 +1588,6 @@
       "findingsRaised": "Анықталған мәселелер",
       "highImpactChanges": "Жоғары әсерлі өзгерістер",
       "impactPoints": "Әсер ұпайы",
-      "repositoryLine": "Тексерулер: {{reviews}} · Мәселелер: {{findings}}",
       "empty": "Статистикасы бар тексерулер әзірге жоқ",
       "emptyDescription": "Статистика ұйым үшін қосылып тұрғанда аяқталған тексерулерді тіркейді.",
       "offTitle": "{{platform}} үшін статистика өшірулі",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Осы кезеңде статистика қосылып тұрғанда аяқталған тексерулер. Жүріп жатқан және сәтсіз аяқталған тексерулер ешқашан есепке кірмейді.",
       "trackedReviewsUncounted": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
       "trackedReviewsUncounted_one": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
-      "trackedReviewsUncounted_other": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ."
+      "trackedReviewsUncounted_other": "Есепке кірмейді: ұйымдағы аяқталған {{displayTotal}} тексерудің ішінен {{displayCount}} — нәтижесі тіркелген жоқ.",
+      "trackedPrs": "Бақыланатын PR-лар",
+      "trackedMrs": "Бақыланатын MR-лар",
+      "prAuthorLeaderboard": "PR авторларының көшбасшылар тақтасы",
+      "leaderboardDisclaimer": "Әсер мен анықталған мәселелер — модель жасаған тексеру сигналдары. Олар жеке өнімділік көрсеткіші емес.",
+      "limitedData": "Шектеулі деректер",
+      "limitedIdentity": "Шектеулі сәйкестік",
+      "noContributors": "Бұл таңдау үшін үлес қосушылар аналитикасы жоқ.",
+      "prsWithoutCriticalFindings": "Аса қауіпті мәселелері жоқ PR-лар",
+      "highImpactPrs": "Әсері жоғары PR-лар",
+      "gitlabAttributionUnavailable": "Merge request авторын тұрақты анықтау әлі қолжетімді емес."
     },
     "council": {
       "title": "Кеңес тексеруі",

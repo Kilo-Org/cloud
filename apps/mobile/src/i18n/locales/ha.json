@@ -1588,7 +1588,6 @@
       "findingsRaised": "Abubuwan da aka gano",
       "highImpactChanges": "Canje-canje masu babban tasiri",
       "impactPoints": "Makin tasiri",
-      "repositoryLine": "Bitoci: {{reviews}} · Abubuwan da aka gano: {{findings}}",
       "empty": "Babu bitoci masu nazari tukuna",
       "emptyDescription": "Nazari yana adana bitocin da aka kammala yayin da aka kunna shi ga ƙungiyar.",
       "offTitle": "An kashe nazari ga {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Bitocin da aka kammala waɗanda suka ƙare a cikin wannan lokacin, yayin da aka kunna nazari. Ba a taɓa ƙidaya bitocin da ke gudana ko waɗanda suka kasa ba.",
       "trackedReviewsUncounted": "Ba a ƙidaya ba: {{displayCount}} daga cikin {{displayTotal}} bitocin da aka kammala waɗanda ƙungiyar ke da su, ba a adana sakamakonsu ba.",
       "trackedReviewsUncounted_one": "Ba a ƙidaya ba: {{displayCount}} daga cikin {{displayTotal}} bitocin da aka kammala waɗanda ƙungiyar ke da su, ba a adana sakamakonsu ba.",
-      "trackedReviewsUncounted_other": "Ba a ƙidaya ba: {{displayCount}} daga cikin {{displayTotal}} bitocin da aka kammala waɗanda ƙungiyar ke da su, ba a adana sakamakonsu ba."
+      "trackedReviewsUncounted_other": "Ba a ƙidaya ba: {{displayCount}} daga cikin {{displayTotal}} bitocin da aka kammala waɗanda ƙungiyar ke da su, ba a adana sakamakonsu ba.",
+      "trackedPrs": "PRs da ake bin diddigin su",
+      "trackedMrs": "MRs da ake bin diddigin su",
+      "prAuthorLeaderboard": "Jerin matsayi na marubutan PR",
+      "leaderboardDisclaimer": "Tasiri da abubuwan da aka gano alamun bita ne da samfurin ya ƙirƙira. Ba su zama ma'aunin aikin mutum ɗaya ba.",
+      "limitedData": "Iyakantaccen bayanai",
+      "limitedIdentity": "Iyakantaccen ainihi",
+      "noContributors": "Babu nazari kan masu ba da gudummawa don wannan zaɓi.",
+      "prsWithoutCriticalFindings": "PRs marasa matsananciyar matsaloli",
+      "highImpactPrs": "PRs masu babban tasiri",
+      "gitlabAttributionUnavailable": "Har yanzu ba a samun tabbataccen danganta marubucin buƙatar haɗawa ba."
     },
     "council": {
       "title": "Bitar majalisa",

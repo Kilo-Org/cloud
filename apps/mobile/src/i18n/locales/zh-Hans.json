@@ -1023,7 +1023,6 @@
       "findingsRaised": "提出的问题",
       "highImpactChanges": "高影响变更",
       "impactPoints": "影响分",
-      "repositoryLine": "审查：{{reviews}} · 问题：{{findings}}",
       "empty": "还没有带分析数据的审查",
       "emptyDescription": "在组织启用分析期间，系统会记录已完成的审查。",
       "offTitle": "已关闭 {{platform}} 的分析",
@@ -1031,7 +1030,17 @@
       "couldNotLoad": "无法加载分析数据",
       "trackedReviewsCaption": "本时间段内启用分析后完成的审查。运行中和失败的审查永不计入。",
       "trackedReviewsUncounted": "未计入：组织已有 {{displayTotal}} 个已完成的审查，其中 {{displayCount}} 个未捕获结果。",
-      "trackedReviewsUncounted_other": "未计入：组织已有 {{displayTotal}} 个已完成的审查，其中 {{displayCount}} 个未捕获结果。"
+      "trackedReviewsUncounted_other": "未计入：组织已有 {{displayTotal}} 个已完成的审查，其中 {{displayCount}} 个未捕获结果。",
+      "trackedPrs": "已跟踪的 PR",
+      "trackedMrs": "已跟踪的 MR",
+      "prAuthorLeaderboard": "PR 作者排行榜",
+      "leaderboardDisclaimer": "影响和发现均为模型生成的审查信号，不代表个人绩效评分。",
+      "limitedData": "数据有限",
+      "limitedIdentity": "身份信息有限",
+      "noContributors": "此选择没有贡献者分析数据。",
+      "prsWithoutCriticalFindings": "无严重发现的 PR",
+      "highImpactPrs": "高影响 PR",
+      "gitlabAttributionUnavailable": "稳定的合并请求作者归属信息尚不可用。"
     },
     "council": {
       "title": "评审团审查",

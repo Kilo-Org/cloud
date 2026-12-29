@@ -1588,7 +1588,6 @@
       "findingsRaised": "Achados detectados",
       "highImpactChanges": "Cambios de alto impacto",
       "impactPoints": "Puntos de impacto",
-      "repositoryLine": "Revisións: {{reviews}} · Achados: {{findings}}",
       "empty": "Aínda non hai revisións con analítica",
       "emptyDescription": "A analítica rexistra as revisións completadas mentres estea activada para a organización.",
       "offTitle": "A analítica está desactivada para {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Revisións completadas que remataron neste período coa analítica activada. As revisións en execución e as falladas nunca se contan.",
       "trackedReviewsUncounted": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
       "trackedReviewsUncounted_one": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
-      "trackedReviewsUncounted_other": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado."
+      "trackedReviewsUncounted_other": "Sen contar: {{displayCount}} das {{displayTotal}} revisións rematadas da organización sen resultado gardado.",
+      "trackedPrs": "PRs rastrexados",
+      "trackedMrs": "MRs rastrexados",
+      "prAuthorLeaderboard": "Clasificación de autores de PRs",
+      "leaderboardDisclaimer": "O impacto e os achados son sinais de revisión xerados por un modelo. Non son unha puntuación de rendemento individual.",
+      "limitedData": "Datos limitados",
+      "limitedIdentity": "Identidade limitada",
+      "noContributors": "Non hai analíticas de colaboradores para esta selección.",
+      "prsWithoutCriticalFindings": "PRs sen achados críticos",
+      "highImpactPrs": "PRs de alto impacto",
+      "gitlabAttributionUnavailable": "A atribución estable dos autores de solicitudes de fusión aínda non está dispoñible."
     },
     "council": {
       "title": "Revisión en consello",

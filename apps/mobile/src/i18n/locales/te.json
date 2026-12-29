@@ -1588,7 +1588,6 @@
       "findingsRaised": "నివేదించిన సమస్యలు",
       "highImpactChanges": "అధిక ప్రభావ మార్పులు",
       "impactPoints": "ప్రభావ పాయింట్లు",
-      "repositoryLine": "సమీక్షలు: {{reviews}} · సమస్యలు: {{findings}}",
       "empty": "ఇంకా విశ్లేషణలతో సమీక్షలు లేవు",
       "emptyDescription": "సంస్థ కోసం ఇది ప్రారంభించబడి ఉన్నప్పుడు విశ్లేషణలు పూర్తయిన సమీక్షలను రికార్డ్ చేస్తాయి.",
       "offTitle": "{{platform}} విశ్లేషణలు ఆఫ్‌లో ఉన్నాయి",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "విశ్లేషణలు ఆన్‌లో ఉన్నప్పుడు ఈ వ్యవధిలో పూర్తయిన సమీక్షలు. కొనసాగుతున్న మరియు విఫలమైన సమీక్షలు ఎప్పుడూ లెక్కించబడవు.",
       "trackedReviewsUncounted": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షలకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
       "trackedReviewsUncounted_one": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
-      "trackedReviewsUncounted_other": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షలకు ఫలితం క్యాప్చర్ చేయబడలేదు."
+      "trackedReviewsUncounted_other": "లెక్కించబడలేదు: {{displayTotal}} పూర్తయిన సమీక్షలలో {{displayCount}} సమీక్షలకు ఫలితం క్యాప్చర్ చేయబడలేదు.",
+      "trackedPrs": "ట్రాక్ చేయబడిన PRలు",
+      "trackedMrs": "ట్రాక్ చేయబడిన MRలు",
+      "prAuthorLeaderboard": "PR రచయితల లీడర్‌బోర్డ్",
+      "leaderboardDisclaimer": "ప్రభావం మరియు కనుగొన్న సమస్యలు మోడల్ రూపొందించిన సమీక్ష సంకేతాలు. అవి వ్యక్తిగత పనితీరు స్కోరు కావు.",
+      "limitedData": "పరిమిత డేటా",
+      "limitedIdentity": "పరిమిత గుర్తింపు",
+      "noContributors": "ఈ ఎంపిక కోసం కంట్రిబ్యూటర్ విశ్లేషణలు లేవు.",
+      "prsWithoutCriticalFindings": "అత్యంత తీవ్రమైన సమస్యలు లేని PRలు",
+      "highImpactPrs": "అధిక ప్రభావం ఉన్న PRలు",
+      "gitlabAttributionUnavailable": "స్థిరమైన మెర్జ్ రిక్వెస్ట్ రచయితల కేటాయింపు ఇంకా అందుబాటులో లేదు."
     },
     "council": {
       "title": "మండలి సమీక్ష",

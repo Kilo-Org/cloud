@@ -1646,7 +1646,6 @@
       "findingsRaised": "Pateikti radiniai",
       "highImpactChanges": "Didelio poveikio pakeitimai",
       "impactPoints": "Poveikio taškai",
-      "repositoryLine": "Peržiūros: {{reviews}} · Radiniai: {{findings}}",
       "empty": "Dar nėra peržiūrų su analitika",
       "emptyDescription": "Analitika fiksuoja užbaigtas peržiūras, kol ji įjungta organizacijai.",
       "offTitle": "Analitika išjungta platformai {{platform}}",
@@ -1657,7 +1656,17 @@
       "trackedReviewsUncounted_few": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
       "trackedReviewsUncounted_many": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
       "trackedReviewsUncounted_one": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
-      "trackedReviewsUncounted_other": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas."
+      "trackedReviewsUncounted_other": "Neįskaičiuota: {{displayCount}} iš {{displayTotal}} organizacijos užbaigtų peržiūrų, kurių rezultatas nebuvo užfiksuotas.",
+      "trackedPrs": "Stebimi PR",
+      "trackedMrs": "Stebimi MR",
+      "prAuthorLeaderboard": "PR autorių reitingas",
+      "leaderboardDisclaimer": "Poveikis ir radiniai yra modelio sugeneruoti peržiūros signalai. Tai nėra individualus rezultatyvumo įvertinimas.",
+      "limitedData": "Riboti duomenys",
+      "limitedIdentity": "Ribota tapatybė",
+      "noContributors": "Šiam pasirinkimui nėra prisidėjėlių analitikos.",
+      "prsWithoutCriticalFindings": "PR be kritinių radinių",
+      "highImpactPrs": "Didelio poveikio PR",
+      "gitlabAttributionUnavailable": "Stabilus sujungimo užklausų autorių priskyrimas dar nepasiekiamas."
     },
     "council": {
       "title": "Tarybos peržiūra",

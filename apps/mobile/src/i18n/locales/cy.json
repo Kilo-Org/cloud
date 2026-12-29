@@ -1704,7 +1704,6 @@
       "findingsRaised": "Canfyddiadau a godwyd",
       "highImpactChanges": "Newidiadau effaith uchel",
       "impactPoints": "Pwyntiau effaith",
-      "repositoryLine": "Adolygiadau: {{reviews}} · Canfyddiadau: {{findings}}",
       "empty": "Dim adolygiadau â dadansoddeg eto",
       "emptyDescription": "Mae dadansoddeg yn cofnodi adolygiadau a gwblhawyd tra bo'r nodwedd wedi'i galluogi ar gyfer y sefydliad.",
       "offTitle": "Mae dadansoddeg wedi'i diffodd ar gyfer {{platform}}",
@@ -1717,7 +1716,17 @@
       "trackedReviewsUncounted_one": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
       "trackedReviewsUncounted_other": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
       "trackedReviewsUncounted_two": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
-      "trackedReviewsUncounted_zero": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad."
+      "trackedReviewsUncounted_zero": "Heb ei chyfrif: {{displayCount}} o’r {{displayTotal}} adolygiadau a gwblhawyd y sefydliad heb eu canlyniad.",
+      "trackedPrs": "PRau wedi'u holrhain",
+      "trackedMrs": "MRau wedi'u holrhain",
+      "prAuthorLeaderboard": "Tabl arweinwyr awduron PR",
+      "leaderboardDisclaimer": "Mae effaith a chanfyddiadau yn signalau adolygu a gynhyrchir gan fodel. Nid ydynt yn sgôr perfformiad unigol.",
+      "limitedData": "Data cyfyngedig",
+      "limitedIdentity": "Hunaniaeth gyfyngedig",
+      "noContributors": "Nid oes dadansoddeg cyfranwyr ar gyfer y dewis hwn.",
+      "prsWithoutCriticalFindings": "PRau heb ganfyddiadau critigol",
+      "highImpactPrs": "PRau ag effaith uchel",
+      "gitlabAttributionUnavailable": "Nid yw priodoli awdur cais uno sefydlog ar gael eto."
     },
     "council": {
       "title": "Adolygiad cyngor",

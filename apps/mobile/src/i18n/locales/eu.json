@@ -1588,7 +1588,6 @@
       "findingsRaised": "Sortutako aurkikuntzak",
       "highImpactChanges": "Eragin handiko aldaketak",
       "impactPoints": "Eragin-puntuak",
-      "repositoryLine": "Berrikuspenak: {{reviews}} · Aurkikuntzak: {{findings}}",
       "empty": "Oraindik ez dago analitikadun berrikuspenik",
       "emptyDescription": "Analitikak amaitutako berrikuspenak erregistratzen ditu erakundean gaituta dagoen bitartean.",
       "offTitle": "{{platform}} plataformarako analitika desgaituta dago",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Aldi honetan analitika gaituta amaitu diren berrikuspenak. Martxan dauden eta huts egin duten berrikuspenak inoiz ez dira zenbatzen.",
       "trackedReviewsUncounted": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
       "trackedReviewsUncounted_one": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
-      "trackedReviewsUncounted_other": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe."
+      "trackedReviewsUncounted_other": "Zenbatu gabe: {{displayCount}} / {{displayTotal}} berrikuspenetatik beren emaitza jaso gabe.",
+      "trackedPrs": "Jarraitutako PRak",
+      "trackedMrs": "Jarraitutako MRak",
+      "prAuthorLeaderboard": "PR egileen sailkapena",
+      "leaderboardDisclaimer": "Eragina eta aurkikuntzak modeloak sortutako berrikuspen-seinaleak dira. Ez dira banakako errendimendu-puntuazio bat.",
+      "limitedData": "Datu mugatuak",
+      "limitedIdentity": "Identitate mugatua",
+      "noContributors": "Ez dago laguntzaile-analitikarik hautapen honetarako.",
+      "prsWithoutCriticalFindings": "Aurkikuntza kritikorik gabeko PRak",
+      "highImpactPrs": "Eragin handiko PRak",
+      "gitlabAttributionUnavailable": "Bateratze-eskaeren egile-esleipen egonkorra ez dago oraindik erabilgarri."
     },
     "council": {
       "title": "Kontseilu-berrikuspena",

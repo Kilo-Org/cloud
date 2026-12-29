@@ -1588,7 +1588,6 @@
       "findingsRaised": "Mga naiulat na natuklasan",
       "highImpactChanges": "Mga pagbabagong may malaking epekto",
       "impactPoints": "Mga puntos ng epekto",
-      "repositoryLine": "Mga pagsusuri: {{reviews}} · Mga natuklasan: {{findings}}",
       "empty": "Wala pang pagsusuring may analitika",
       "emptyDescription": "Itinatala ng analitika ang mga natapos na pagsusuri habang pinagana ito para sa organisasyon.",
       "offTitle": "Naka-off ang analitika para sa {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Mga natapos na pagsusuri sa panahong ito habang naka-on ang analitika. Hindi kailanman binibilang ang mga pagsusuring tumatakbo o nabigo.",
       "trackedReviewsUncounted": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
       "trackedReviewsUncounted_one": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
-      "trackedReviewsUncounted_other": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta."
+      "trackedReviewsUncounted_other": "Hindi binibilang: {{displayCount}} sa {{displayTotal}} natapos na pagsusuri ng organisasyon na walang naitalang resulta.",
+      "trackedPrs": "Mga PR na sinusubaybayan",
+      "trackedMrs": "Mga MR na sinusubaybayan",
+      "prAuthorLeaderboard": "Leaderboard ng mga may-akda ng PR",
+      "leaderboardDisclaimer": "Ang epekto at mga natukoy na isyu ay mga hudyat ng pagsusuri na nabuo ng modelo. Hindi ito indibidwal na iskor ng pagganap.",
+      "limitedData": "Limitadong data",
+      "limitedIdentity": "Limitadong pagkakakilanlan",
+      "noContributors": "Walang analytics ng kontribyutor para sa pagpiling ito.",
+      "prsWithoutCriticalFindings": "Mga PR na walang kritikal na natukoy na isyu",
+      "highImpactPrs": "Mga PR na may mataas na epekto",
+      "gitlabAttributionUnavailable": "Hindi pa available ang matatag na attribution ng may-akda ng merge request."
     },
     "council": {
       "title": "Pagsusuri ng konseho",

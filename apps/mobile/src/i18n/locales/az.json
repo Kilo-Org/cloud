@@ -1588,7 +1588,6 @@
       "findingsRaised": "Aşkarlanan tapıntılar",
       "highImpactChanges": "Yüksək təsirli dəyişikliklər",
       "impactPoints": "Təsir xalları",
-      "repositoryLine": "Yoxlamalar: {{reviews}} · Tapıntılar: {{findings}}",
       "empty": "Analitikası olan yoxlama hələ yoxdur",
       "emptyDescription": "Analitika təşkilat üçün aktiv olduğu müddətdə tamamlanmış yoxlamaları qeydə alır.",
       "offTitle": "{{platform}} üçün analitika deaktivdir",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Bu dövrdə analitika aktiv olduğu halda tamamlanmış yoxlamalar. Davam edən və uğursuz yoxlamalar heç vaxt hesaba alınmır.",
       "trackedReviewsUncounted": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
       "trackedReviewsUncounted_one": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
-      "trackedReviewsUncounted_other": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb."
+      "trackedReviewsUncounted_other": "Hesaba alınmır: {{displayTotal}} tamamlanmış yoxlamadan {{displayCount}} yoxlamanın nəticəsi qeyd olunmayıb.",
+      "trackedPrs": "İzlənən PR-lər",
+      "trackedMrs": "İzlənən MR-lər",
+      "prAuthorLeaderboard": "PR müəllifləri reytinqi",
+      "leaderboardDisclaimer": "Təsir və tapıntılar model tərəfindən yaradılan yoxlama siqnallarıdır. Onlar fərdi performans balı deyil.",
+      "limitedData": "Məhdud məlumat",
+      "limitedIdentity": "Məhdud identifikasiya",
+      "noContributors": "Bu seçim üçün töhfəçi analitikası yoxdur.",
+      "prsWithoutCriticalFindings": "Kritik tapıntıları olmayan PR-lər",
+      "highImpactPrs": "Yüksək təsirli PR-lər",
+      "gitlabAttributionUnavailable": "Sabit merge request müəllifi təyini hələ mövcud deyil."
     },
     "council": {
       "title": "Şura yoxlaması",

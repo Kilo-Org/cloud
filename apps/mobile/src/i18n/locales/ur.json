@@ -1588,7 +1588,6 @@
       "findingsRaised": "سامنے آنے والے مسائل",
       "highImpactChanges": "زیادہ اثر ڈالنے والی تبدیلیاں",
       "impactPoints": "اثر کے پوائنٹس",
-      "repositoryLine": "جائزے: {{reviews}} · مسائل: {{findings}}",
       "empty": "ابھی اعداد و شمار والے جائزے نہیں",
       "emptyDescription": "اعداد و شمار مکمل ہو چکے جائزوں کو ریکارڈ کرتے ہیں جب تک یہ تنظیم کے لیے فعال ہوں۔",
       "offTitle": "{{platform}} کے لیے اعداد و شمار بند ہیں",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "وہ مکمل ہو چکے جائزے جو اس مدت میں ختم ہوئے، جب اعداد و شمار چالو تھے۔ چل رہے اور ناکام جائزے کبھی شمار نہیں ہوتے۔",
       "trackedReviewsUncounted": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
       "trackedReviewsUncounted_one": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
-      "trackedReviewsUncounted_other": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔"
+      "trackedReviewsUncounted_other": "شمار نہیں ہوتے: {{displayCount}} / {{displayTotal}} تنظیم کے مکمل ہو چکے جائزوں میں سے، ان کا نتیجہ محفوظ نہیں ہوا۔",
+      "trackedPrs": "ٹریک کیے گئے PRs",
+      "trackedMrs": "ٹریک کیے گئے MRs",
+      "prAuthorLeaderboard": "PR مصنفین کی لیڈر بورڈ",
+      "leaderboardDisclaimer": "اثر اور نتائج ماڈل سے تیار کردہ جائزے کے اشارے ہیں۔ یہ کسی فرد کی کارکردگی کا اسکور نہیں ہیں۔",
+      "limitedData": "محدود ڈیٹا",
+      "limitedIdentity": "محدود شناخت",
+      "noContributors": "اس انتخاب کے لیے تعاون کنندگان کا کوئی تجزیہ نہیں ہے۔",
+      "prsWithoutCriticalFindings": "انتہائی سنگین مسائل کے بغیر PRs",
+      "highImpactPrs": "زیادہ اثر والے PRs",
+      "gitlabAttributionUnavailable": "مرج ریکوئسٹ کے مصنف کی مستحکم انتساب ابھی دستیاب نہیں ہے۔"
     },
     "council": {
       "title": "جائزہ کمیٹی کا جائزہ",

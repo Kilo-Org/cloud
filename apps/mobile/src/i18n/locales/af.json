@@ -1588,7 +1588,6 @@
       "findingsRaised": "Bevindings geopper",
       "highImpactChanges": "Veranderinge met hoë impak",
       "impactPoints": "Impakpunte",
-      "repositoryLine": "Hersienings: {{reviews}} · Bevindings: {{findings}}",
       "empty": "Nog geen hersienings met ontleding nie",
       "emptyDescription": "Ontleding teken voltooide hersienings aan terwyl dit vir die organisasie geaktiveer is.",
       "offTitle": "Ontleding is af vir {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Voltooide hersienings wat in hierdie periode afgehandel is terwyl ontleding geaktiveer was. Lopende en mislukte hersienings word nooit getel nie.",
       "trackedReviewsUncounted": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
       "trackedReviewsUncounted_one": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
-      "trackedReviewsUncounted_other": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie."
+      "trackedReviewsUncounted_other": "Nie getel nie: {{displayCount}} van die {{displayTotal}} voltooide hersienings het geen vasgelê uitslag nie.",
+      "trackedPrs": "Gevolgde PR's",
+      "trackedMrs": "Gevolgde MR's",
+      "prAuthorLeaderboard": "Ranglys van PR-outeurs",
+      "leaderboardDisclaimer": "Impak en bevindings is modelgegenereerde hersieningseine. Dit is nie 'n individuele prestasietelling nie.",
+      "limitedData": "Beperkte data",
+      "limitedIdentity": "Beperkte identiteit",
+      "noContributors": "Geen bydraeranalises vir hierdie keuse nie.",
+      "prsWithoutCriticalFindings": "PR's sonder kritieke bevindings",
+      "highImpactPrs": "Hoë-impak PR's",
+      "gitlabAttributionUnavailable": "Stabiele outeurtoekenning vir samevoegingsversoeke is nog nie beskikbaar nie."
     },
     "council": {
       "title": "Raadhersiening",

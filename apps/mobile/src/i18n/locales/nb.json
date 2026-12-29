@@ -1588,7 +1588,6 @@
       "findingsRaised": "Registrerte funn",
       "highImpactChanges": "Endringer med stor påvirkning",
       "impactPoints": "Påvirkningspoeng",
-      "repositoryLine": "Gjennomganger: {{reviews}} · Funn: {{findings}}",
       "empty": "Ingen gjennomganger med statistikk ennå",
       "emptyDescription": "Statistikken registrerer fullførte gjennomganger så lenge den er aktivert for organisasjonen.",
       "offTitle": "Statistikken er slått av for {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Fullførte gjennomganger som ble avsluttet i denne perioden med statistikken slått på. Gjennomganger som pågår eller feiler, telles aldri med.",
       "trackedReviewsUncounted": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
       "trackedReviewsUncounted_one": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
-      "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat."
+      "trackedReviewsUncounted_other": "Ikke talt med: {{displayCount}} av de {{displayTotal}} fullførte gjennomgangene organisasjonen har, uten registrert resultat.",
+      "trackedPrs": "Sporede PR-er",
+      "trackedMrs": "Sporede MR-er",
+      "prAuthorLeaderboard": "Ledertavle for PR-forfattere",
+      "leaderboardDisclaimer": "Påvirkning og funn er modellgenererte signaler fra gjennomgangen. De er ikke en individuell ytelsesscore.",
+      "limitedData": "Begrensede data",
+      "limitedIdentity": "Begrenset identitet",
+      "noContributors": "Ingen bidragsyteranalyser for dette utvalget.",
+      "prsWithoutCriticalFindings": "PR-er uten kritiske funn",
+      "highImpactPrs": "PR-er med stor påvirkning",
+      "gitlabAttributionUnavailable": "Stabil tilskrivning av forfattere for fletteforespørsler er ikke tilgjengelig ennå."
     },
     "council": {
       "title": "Panelvurdering",

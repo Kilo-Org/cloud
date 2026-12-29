@@ -1032,7 +1032,6 @@
       "findingsRaised": "Выявленные уязвимости",
       "highImpactChanges": "Изменения с высоким влиянием",
       "impactPoints": "Баллы влияния",
-      "repositoryLine": "Проверки: {{reviews}} · Уязвимости: {{findings}}",
       "empty": "Пока нет проверок с аналитикой",
       "emptyDescription": "Аналитика записывает завершенные проверки, пока она включена для организации.",
       "offTitle": "Аналитика для {{platform}} отключена",
@@ -1043,7 +1042,17 @@
       "trackedReviewsUncounted_few": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
       "trackedReviewsUncounted_many": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
       "trackedReviewsUncounted_one": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
-      "trackedReviewsUncounted_other": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован."
+      "trackedReviewsUncounted_other": "Не учтено: {{displayCount}} из {{displayTotal}} завершенных проверок организации, их результат не был зафиксирован.",
+      "trackedPrs": "Отслеживаемые PR",
+      "trackedMrs": "Отслеживаемые MR",
+      "prAuthorLeaderboard": "Таблица лидеров авторов PR",
+      "leaderboardDisclaimer": "Влияние и замечания — это сгенерированные моделью сигналы проверки. Они не являются оценкой индивидуальной эффективности.",
+      "limitedData": "Ограниченные данные",
+      "limitedIdentity": "Ограниченная идентификация",
+      "noContributors": "Нет аналитики по участникам для выбранного набора.",
+      "prsWithoutCriticalFindings": "PR без критических замечаний",
+      "highImpactPrs": "PR с высоким влиянием",
+      "gitlabAttributionUnavailable": "Надежное определение авторства MR пока недоступно."
     },
     "council": {
       "title": "Коллегиальная проверка",

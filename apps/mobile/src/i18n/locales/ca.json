@@ -1617,7 +1617,6 @@
       "findingsRaised": "Troballes detectades",
       "highImpactChanges": "Canvis d'alt impacte",
       "impactPoints": "Punts d'impacte",
-      "repositoryLine": "Revisions: {{reviews}} · Troballes: {{findings}}",
       "empty": "Encara no hi ha revisions amb analítica",
       "emptyDescription": "L'analítica registra les revisions completades mentre està activada per a l'organització.",
       "offTitle": "L'analítica està desactivada per a {{platform}}",
@@ -1627,7 +1626,17 @@
       "trackedReviewsUncounted": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
       "trackedReviewsUncounted_many": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
       "trackedReviewsUncounted_one": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
-      "trackedReviewsUncounted_other": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat."
+      "trackedReviewsUncounted_other": "Sense comptar: {{displayCount}} de les {{displayTotal}} revisions finalitzades de l’organització sense el seu resultat registrat.",
+      "trackedPrs": "PR seguides",
+      "trackedMrs": "MR seguides",
+      "prAuthorLeaderboard": "Classificació d'autors de PR",
+      "leaderboardDisclaimer": "L'impacte i les incidències són senyals de revisió generats pel model. No són una puntuació de rendiment individual.",
+      "limitedData": "Dades limitades",
+      "limitedIdentity": "Identitat limitada",
+      "noContributors": "No hi ha analítiques de col·laboradors per a aquesta selecció.",
+      "prsWithoutCriticalFindings": "PR sense incidències crítiques",
+      "highImpactPrs": "PR d'alt impacte",
+      "gitlabAttributionUnavailable": "L'atribució estable de l'autor de la sol·licitud de fusió encara no està disponible."
     },
     "council": {
       "title": "Revisió en consell",

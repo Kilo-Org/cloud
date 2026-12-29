@@ -1023,7 +1023,6 @@
       "findingsRaised": "Temuan yang dilaporkan",
       "highImpactChanges": "Perubahan berdampak tinggi",
       "impactPoints": "Poin dampak",
-      "repositoryLine": "Tinjauan: {{reviews}} · Temuan: {{findings}}",
       "empty": "Belum ada tinjauan dengan analitik",
       "emptyDescription": "Analitik mencatat tinjauan yang selesai selama fitur ini aktif untuk organisasi.",
       "offTitle": "Analitik nonaktif untuk {{platform}}",
@@ -1031,7 +1030,17 @@
       "couldNotLoad": "Tidak dapat memuat analitik",
       "trackedReviewsCaption": "Tinjauan yang selesai selama periode ini dengan analitik aktif. Tinjauan yang sedang berjalan dan gagal tidak pernah dihitung.",
       "trackedReviewsUncounted": "Tidak dihitung: {{displayCount}} dari {{displayTotal}} tinjauan yang selesai milik organisasi, hasilnya tidak terekam.",
-      "trackedReviewsUncounted_other": "Tidak dihitung: {{displayCount}} dari {{displayTotal}} tinjauan yang selesai milik organisasi, hasilnya tidak terekam."
+      "trackedReviewsUncounted_other": "Tidak dihitung: {{displayCount}} dari {{displayTotal}} tinjauan yang selesai milik organisasi, hasilnya tidak terekam.",
+      "trackedPrs": "PR yang dilacak",
+      "trackedMrs": "MR yang dilacak",
+      "prAuthorLeaderboard": "Papan peringkat penulis PR",
+      "leaderboardDisclaimer": "Dampak dan temuan adalah sinyal tinjauan yang dihasilkan model. Ini bukan skor kinerja individu.",
+      "limitedData": "Data terbatas",
+      "limitedIdentity": "Identitas terbatas",
+      "noContributors": "Tidak ada analitik kontributor untuk pilihan ini.",
+      "prsWithoutCriticalFindings": "PR tanpa temuan kritis",
+      "highImpactPrs": "PR berdampak tinggi",
+      "gitlabAttributionUnavailable": "Atribusi penulis merge request yang stabil belum tersedia."
     },
     "council": {
       "title": "Tinjauan dewan",

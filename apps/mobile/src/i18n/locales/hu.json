@@ -1588,7 +1588,6 @@
       "findingsRaised": "Felvetett találatok",
       "highImpactChanges": "Nagy hatású változások",
       "impactPoints": "Hatáspontok",
-      "repositoryLine": "Kódellenőrzések: {{reviews}} · Találatok: {{findings}}",
       "empty": "Még nincs statisztikával rendelkező kódellenőrzés",
       "emptyDescription": "A statisztika a befejezett kódellenőrzéseket rögzíti, amíg be van kapcsolva a szervezetnél.",
       "offTitle": "A statisztika ki van kapcsolva a {{platform}} platformhoz",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Azok a befejezett kódellenőrzések, amelyek ebben az időszakban, bekapcsolt statisztika mellett fejeződtek be. A futó és sikertelen kódellenőrzések soha nem kerülnek beszámításra.",
       "trackedReviewsUncounted": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
       "trackedReviewsUncounted_one": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
-      "trackedReviewsUncounted_other": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül."
+      "trackedReviewsUncounted_other": "Nem számításba véve: a szervezet {{displayTotal}} befejezett kódellenőrzéséből {{displayCount}} rögzített eredmény nélkül.",
+      "trackedPrs": "Követett PR-ok",
+      "trackedMrs": "Követett MR-ek",
+      "prAuthorLeaderboard": "PR-szerzők ranglistája",
+      "leaderboardDisclaimer": "A hatás és a találatok modell által generált ellenőrzési jelzések. Nem egyéni teljesítménypontszámot jelentenek.",
+      "limitedData": "Korlátozott adatok",
+      "limitedIdentity": "Korlátozott identitás",
+      "noContributors": "Ehhez a kijelöléshez nincsenek közreműködői elemzések.",
+      "prsWithoutCriticalFindings": "Kritikus találat nélküli PR-ok",
+      "highImpactPrs": "Nagy hatású PR-ok",
+      "gitlabAttributionUnavailable": "Az egyesítési kérések szerzőjének stabil hozzárendelése még nem érhető el."
     },
     "council": {
       "title": "Tanácsellenőrzés",

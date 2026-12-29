@@ -24,10 +24,28 @@ type Dashboard = {
   repositories: {
     repository: string;
     trackedPrsOrMrs: number;
+    estimatedImpactPoints: number;
+    highImpactChanges: number;
     criticalFindings: number;
     warningFindings: number;
     suggestionFindings: number;
   }[];
+  contributors: {
+    capability: 'available' | 'stable_gitlab_author_attribution_unavailable';
+    rows: {
+      contributorKey: string;
+      displayName: string;
+      limitedIdentity: boolean;
+      limitedData: boolean;
+      trackedPrs: number;
+      estimatedImpactPoints: number;
+      highImpactPrs: number;
+      criticalFindings: number;
+      warningFindings: number;
+      suggestionFindings: number;
+      prsWithoutCriticalFindings: number;
+    }[];
+  };
   settings: { enabled: boolean };
   coverage: {
     enrolledCompletedReviews: number;
@@ -64,6 +82,7 @@ const dashboard: Dashboard = {
     estimatedImpactPoints: 120,
   },
   repositories: [],
+  contributors: { capability: 'available', rows: [] },
   settings: { enabled: true },
   coverage: {
     enrolledCompletedReviews: 13,
@@ -166,6 +185,14 @@ vi.mock('@/components/ui/segmented-control', () => ({
 
 vi.mock('@/components/ui/configure-row', () => ({
   ConfigureRow: (props: { title?: string }) => createElement('ConfigureRowMock', props),
+}));
+
+vi.mock('@/components/code-reviewer/analytics-tables', () => ({
+  AnalyticsTables: (props: {
+    platform?: string;
+    repositories?: unknown[];
+    contributors?: unknown;
+  }) => createElement('AnalyticsTablesMock', props),
 }));
 
 vi.mock('@/components/ui/text', () => ({
@@ -610,6 +637,51 @@ describe('CodeReviewerAnalytics header', () => {
     // The screen remembers the name the membership read delivered, which is
     // what titles the denial once that membership is lost.
     expect(rememberedNames.get(SCOPE)).toBe('Drain Labs');
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+});
+
+describe('CodeReviewerAnalytics tables', () => {
+  it('passes the platform, repositories, and contributors to the analytics tables', () => {
+    const repositories = [
+      {
+        repository: 'acme/payments-api',
+        trackedPrsOrMrs: 14,
+        estimatedImpactPoints: 86,
+        highImpactChanges: 4,
+        criticalFindings: 2,
+        warningFindings: 6,
+        suggestionFindings: 9,
+      },
+    ];
+    const contributors = {
+      capability: 'available' as const,
+      rows: [
+        {
+          contributorKey: 'author:acme:alice',
+          displayName: 'Alice Nguyen',
+          limitedIdentity: false,
+          limitedData: false,
+          trackedPrs: 8,
+          estimatedImpactPoints: 64,
+          highImpactPrs: 3,
+          criticalFindings: 1,
+          warningFindings: 4,
+          suggestionFindings: 5,
+          prsWithoutCriticalFindings: 7,
+        },
+      ],
+    };
+    queries.dashboard.data = { ...dashboard, repositories, contributors };
+    const renderer = mountScreen();
+
+    const tables = findByType(renderer.root, 'AnalyticsTablesMock')[0];
+    expect(tables?.props.platform).toBe('github');
+    expect(tables?.props.repositories).toEqual(repositories);
+    expect(tables?.props.contributors).toEqual(contributors);
 
     act(() => {
       renderer.unmount();

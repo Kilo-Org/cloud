@@ -1646,7 +1646,6 @@
       "findingsRaised": "Zjištěné nálezy",
       "highImpactChanges": "Změny s velkým dopadem",
       "impactPoints": "Body dopadu",
-      "repositoryLine": "Kontroly: {{reviews}} · Nálezy: {{findings}}",
       "empty": "Zatím žádné kontroly s analytikou",
       "emptyDescription": "Analytika zaznamenává dokončené kontroly, pokud je pro organizaci zapnutá.",
       "offTitle": "Analytika je pro {{platform}} vypnutá",
@@ -1657,7 +1656,17 @@
       "trackedReviewsUncounted_few": "Nezapočítáno: {{displayCount}} z {{displayTotal}} dokončených kontrol organizace, jejichž výsledek nebyl zachycen.",
       "trackedReviewsUncounted_many": "Nezapočítáno: {{displayCount}} z {{displayTotal}} dokončených kontrol organizace, jejichž výsledek nebyl zachycen.",
       "trackedReviewsUncounted_one": "Nezapočítáno: {{displayCount}} z {{displayTotal}} dokončených kontrol organizace, jejichž výsledek nebyl zachycen.",
-      "trackedReviewsUncounted_other": "Nezapočítáno: {{displayCount}} z {{displayTotal}} dokončených kontrol organizace, jejichž výsledek nebyl zachycen."
+      "trackedReviewsUncounted_other": "Nezapočítáno: {{displayCount}} z {{displayTotal}} dokončených kontrol organizace, jejichž výsledek nebyl zachycen.",
+      "trackedPrs": "Sledované PR",
+      "trackedMrs": "Sledované MR",
+      "prAuthorLeaderboard": "Žebříček autorů PR",
+      "leaderboardDisclaimer": "Dopad a nálezy jsou signály kontroly generované modelem. Nejde o individuální skóre výkonu.",
+      "limitedData": "Omezená data",
+      "limitedIdentity": "Omezená identita",
+      "noContributors": "Pro tento výběr nejsou k dispozici žádné analytické údaje o přispěvatelích.",
+      "prsWithoutCriticalFindings": "PR bez kritických nálezů",
+      "highImpactPrs": "PR s vysokým dopadem",
+      "gitlabAttributionUnavailable": "Stabilní přiřazení autora k merge requestu zatím není k dispozici."
     },
     "council": {
       "title": "Kontrola radou",

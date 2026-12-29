@@ -1023,7 +1023,6 @@
       "findingsRaised": "提出的問題",
       "highImpactChanges": "高影響變更",
       "impactPoints": "影響分數",
-      "repositoryLine": "審查：{{reviews}} · 問題：{{findings}}",
       "empty": "尚無含有分析資料的審查",
       "emptyDescription": "在組織啟用分析期間，系統會記錄已完成的審查。",
       "offTitle": "已關閉 {{platform}} 的分析",
@@ -1031,7 +1030,17 @@
       "couldNotLoad": "無法載入分析資料",
       "trackedReviewsCaption": "此期間內在啟用分析的狀態下完成的審查。執行中與失敗的審查一律不計入。",
       "trackedReviewsUncounted": "未計入：組織共有 {{displayTotal}} 筆已完成的審查，其中 {{displayCount}} 筆未擷取結果。",
-      "trackedReviewsUncounted_other": "未計入：組織共有 {{displayTotal}} 筆已完成的審查，其中 {{displayCount}} 筆未擷取結果。"
+      "trackedReviewsUncounted_other": "未計入：組織共有 {{displayTotal}} 筆已完成的審查，其中 {{displayCount}} 筆未擷取結果。",
+      "trackedPrs": "追蹤中的 PR",
+      "trackedMrs": "追蹤中的 MR",
+      "prAuthorLeaderboard": "PR 作者排行榜",
+      "leaderboardDisclaimer": "影響力與發現項目是模型產生的審查訊號。它們不是個人績效分數。",
+      "limitedData": "資料有限",
+      "limitedIdentity": "身分資訊有限",
+      "noContributors": "此選取範圍沒有貢獻者分析資料。",
+      "prsWithoutCriticalFindings": "沒有嚴重發現的 PR",
+      "highImpactPrs": "高影響力 PR",
+      "gitlabAttributionUnavailable": "目前尚未提供穩定的合併請求作者歸屬。"
     },
     "council": {
       "title": "審查小組審查",

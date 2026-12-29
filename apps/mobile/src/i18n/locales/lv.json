@@ -1617,7 +1617,6 @@
       "findingsRaised": "Iesniegtie konstatējumi",
       "highImpactChanges": "Lielas ietekmes izmaiņas",
       "impactPoints": "Ietekmes punkti",
-      "repositoryLine": "Pārskatīšanas: {{reviews}} · Konstatējumi: {{findings}}",
       "empty": "Vēl nav pārskatīšanu ar analītiku",
       "emptyDescription": "Analītika reģistrē pabeigtas pārskatīšanas, kamēr tā ir iespējota organizācijai.",
       "offTitle": "{{platform}} platformā analītika ir izslēgta",
@@ -1627,7 +1626,17 @@
       "trackedReviewsUncounted": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
       "trackedReviewsUncounted_one": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
       "trackedReviewsUncounted_other": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
-      "trackedReviewsUncounted_zero": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts."
+      "trackedReviewsUncounted_zero": "Netiek ieskaitītas: {{displayCount}} no {{displayTotal}} organizācijas pabeigtajām pārskatīšanām, kuru rezultāts netika reģistrēts.",
+      "trackedPrs": "Izsekotie PR",
+      "trackedMrs": "Izsekotie MR",
+      "prAuthorLeaderboard": "PR autoru līderu saraksts",
+      "leaderboardDisclaimer": "Ietekme un konstatējumi ir modeļa ģenerēti pārskatīšanas signāli. Tie nav individuāls snieguma vērtējums.",
+      "limitedData": "Ierobežoti dati",
+      "limitedIdentity": "Ierobežota identitāte",
+      "noContributors": "Šai atlasei nav līdzstrādnieku analītikas.",
+      "prsWithoutCriticalFindings": "PR bez kritiskiem konstatējumiem",
+      "highImpactPrs": "Augstas ietekmes PR",
+      "gitlabAttributionUnavailable": "Stabila MR autora attiecināšana vēl nav pieejama."
     },
     "council": {
       "title": "Padomes pārskatīšana",

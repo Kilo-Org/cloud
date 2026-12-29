@@ -1588,7 +1588,6 @@
       "findingsRaised": "Matatizo yaliyoibuliwa",
       "highImpactChanges": "Mabadiliko yenye athari kubwa",
       "impactPoints": "Alama za athari",
-      "repositoryLine": "Ukaguzi: {{reviews}} · Matatizo: {{findings}}",
       "empty": "Hakuna ukaguzi wenye takwimu bado",
       "emptyDescription": "Takwimu hurekodi ukaguzi uliokamilika wakati imewashwa kwa shirika.",
       "offTitle": "Takwimu zimezimwa kwa {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Ukaguzi uliokamilika ulioisha katika kipindi hiki wakati takwimu zilikuwa zimewashwa. Ukaguzi unaoendelea na ulioshindikana hauhesabiwi kamwe.",
       "trackedReviewsUncounted": "Hauhesabiwi: {{displayCount}} kati ya ukaguzi {{displayTotal}} uliokamilika wa shirika, matokeo yake hayakurekodiwa.",
       "trackedReviewsUncounted_one": "Hauhesabiwi: {{displayCount}} kati ya ukaguzi {{displayTotal}} uliokamilika wa shirika, matokeo yake hayakurekodiwa.",
-      "trackedReviewsUncounted_other": "Hauhesabiwi: {{displayCount}} kati ya ukaguzi {{displayTotal}} uliokamilika wa shirika, matokeo yake hayakurekodiwa."
+      "trackedReviewsUncounted_other": "Hauhesabiwi: {{displayCount}} kati ya ukaguzi {{displayTotal}} uliokamilika wa shirika, matokeo yake hayakurekodiwa.",
+      "trackedPrs": "PR zinazofuatiliwa",
+      "trackedMrs": "MR zinazofuatiliwa",
+      "prAuthorLeaderboard": "Ubao wa viongozi wa waandishi wa PR",
+      "leaderboardDisclaimer": "Athari na matokeo ni ishara za ukaguzi zinazotokana na modeli. Si alama ya utendaji ya mtu binafsi.",
+      "limitedData": "Data ndogo",
+      "limitedIdentity": "Utambulisho mdogo",
+      "noContributors": "Hakuna uchanganuzi wa wachangiaji kwa chaguo hili.",
+      "prsWithoutCriticalFindings": "PR zisizo na matatizo hatari sana",
+      "highImpactPrs": "PR zenye athari kubwa",
+      "gitlabAttributionUnavailable": "Utambulisho thabiti wa mwandishi wa ombi la kuunganisha bado haupatikani."
     },
     "council": {
       "title": "Ukaguzi wa baraza",

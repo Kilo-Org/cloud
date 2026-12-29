@@ -1588,7 +1588,6 @@
       "findingsRaised": "Gjetje të ngritura",
       "highImpactChanges": "Ndryshime me ndikim të lartë",
       "impactPoints": "Pikë ndikimi",
-      "repositoryLine": "Shqyrtime: {{reviews}} · Gjetje: {{findings}}",
       "empty": "Ende nuk ka shqyrtime me statistika",
       "emptyDescription": "Statistikat regjistrojnë shqyrtimet e përfunduara sa kohë që janë aktive për organizatën.",
       "offTitle": "Statistikat janë çaktivizuar për {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Shqyrtimet e përfunduara gjatë kësaj periudhe me statistikat aktive. Shqyrtimet në zhvillim dhe të dështuarat nuk numërohen kurrë.",
       "trackedReviewsUncounted": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
       "trackedReviewsUncounted_one": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
-      "trackedReviewsUncounted_other": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua."
+      "trackedReviewsUncounted_other": "Nuk numërohen: {{displayCount}} nga {{displayTotal}} shqyrtimet e përfunduara të organizatës, rezultati i tyre nuk u regjistrua.",
+      "trackedPrs": "PR-të e gjurmuara",
+      "trackedMrs": "MR-të e gjurmuara",
+      "prAuthorLeaderboard": "Tabela e renditjes së autorëve të PR-ve",
+      "leaderboardDisclaimer": "Ndikimi dhe gjetjet janë sinjale shqyrtimi të gjeneruara nga modeli. Ato nuk janë një rezultat individual i performancës.",
+      "limitedData": "Të dhëna të kufizuara",
+      "limitedIdentity": "Identitet i kufizuar",
+      "noContributors": "Nuk ka analitikë kontribuesish për këtë përzgjedhje.",
+      "prsWithoutCriticalFindings": "PR-të pa gjetje kritike",
+      "highImpactPrs": "PR-të me ndikim të lartë",
+      "gitlabAttributionUnavailable": "Atribuimi i qëndrueshëm i autorit të kërkesës për bashkim nuk është i disponueshëm ende."
     },
     "council": {
       "title": "Shqyrtimi nga këshilli",

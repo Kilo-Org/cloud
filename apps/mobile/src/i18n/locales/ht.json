@@ -1588,7 +1588,6 @@
       "findingsRaised": "Konsta ki detekte",
       "highImpactChanges": "Chanjman ki gen gwo enpak",
       "impactPoints": "Pwen enpak",
-      "repositoryLine": "Revizyon: {{reviews}} · Konsta: {{findings}}",
       "empty": "Poko gen revizyon ak estatistik",
       "emptyDescription": "Estatistik yo anrejistre revizyon ki fini pandan yo aktive pou òganizasyon an.",
       "offTitle": "Estatistik yo dezaktive pou {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Revizyon ki fini nan peryòd sa a pandan estatistik yo te aktive. Revizyon k ap kouri ak revizyon ki echwe pa janm konte.",
       "trackedReviewsUncounted": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
       "trackedReviewsUncounted_one": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
-      "trackedReviewsUncounted_other": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire."
+      "trackedReviewsUncounted_other": "Pa konte: {{displayCount}} sou {{displayTotal}} revizyon ki fini òganizasyon an genyen, rezilta yo pa te kaptire.",
+      "trackedPrs": "PR swiv yo",
+      "trackedMrs": "MR swiv yo",
+      "prAuthorLeaderboard": "Klasman otè PR yo",
+      "leaderboardDisclaimer": "Enpak ak konsta yo se siyal revizyon ki jenere pa modèl la. Yo pa yon nòt pèfòmans endividyèl.",
+      "limitedData": "Done limite",
+      "limitedIdentity": "Idantite limite",
+      "noContributors": "Pa gen analiz kontribitè pou seleksyon sa a.",
+      "prsWithoutCriticalFindings": "PR san konsta kritik",
+      "highImpactPrs": "PR ki gen gwo enpak",
+      "gitlabAttributionUnavailable": "Atribisyon otè MR ki estab poko disponib."
     },
     "council": {
       "title": "Revizyon konsèy",

@@ -1032,7 +1032,6 @@
       "findingsRaised": "Zgłoszone problemy",
       "highImpactChanges": "Zmiany o dużym wpływie",
       "impactPoints": "Punkty wpływu",
-      "repositoryLine": "Przeglądy: {{reviews}} · Problemy: {{findings}}",
       "empty": "Brak przeglądów z analityką",
       "emptyDescription": "Analityka rejestruje ukończone przeglądy, dopóki jest włączona dla organizacji.",
       "offTitle": "Analityka jest wyłączona dla {{platform}}",
@@ -1043,7 +1042,17 @@
       "trackedReviewsUncounted_few": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
       "trackedReviewsUncounted_many": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
       "trackedReviewsUncounted_one": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
-      "trackedReviewsUncounted_other": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany."
+      "trackedReviewsUncounted_other": "Nie zliczono: {{displayCount}} z {{displayTotal}} ukończonych przeglądów organizacji, których wynik nie został zapisany.",
+      "trackedPrs": "Śledzone PR-y",
+      "trackedMrs": "Śledzone MR-y",
+      "prAuthorLeaderboard": "Ranking autorów PR",
+      "leaderboardDisclaimer": "Wpływ i ustalenia są sygnałami przeglądu generowanymi przez model. Nie stanowią indywidualnej oceny wyników.",
+      "limitedData": "Ograniczone dane",
+      "limitedIdentity": "Ograniczona tożsamość",
+      "noContributors": "Brak analiz współtwórców dla tego wyboru.",
+      "prsWithoutCriticalFindings": "PR-y bez krytycznych ustaleń",
+      "highImpactPrs": "PR-y o dużym wpływie",
+      "gitlabAttributionUnavailable": "Stabilne przypisywanie autorów żądań scalania nie jest jeszcze dostępne."
     },
     "council": {
       "title": "Przegląd rady",

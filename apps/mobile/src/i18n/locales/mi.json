@@ -1588,7 +1588,6 @@
       "findingsRaised": "Ngā kitenga kua puta",
       "highImpactChanges": "Ngā huringa whai pānga nui",
       "impactPoints": "Ngā tohu pānga",
-      "repositoryLine": "Ngā arotake: {{reviews}} · Ngā kitenga: {{findings}}",
       "empty": "Kāore anō he arotake whai tātaritanga",
       "emptyDescription": "Ka tuhia e ngā tātaritanga ngā arotake kua oti i te wā e whakahohea ana mō te rōpū.",
       "offTitle": "Kua weto ngā tātaritanga mō {{platform}}",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Ngā arotake kua oti i roto i tēnei wā i te wā e whakahohea ana te tātaritanga. Kāore ngā arotake e haere ana, me ērā kua taka, e tatauhia rawa.",
       "trackedReviewsUncounted": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
       "trackedReviewsUncounted_one": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
-      "trackedReviewsUncounted_other": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia."
+      "trackedReviewsUncounted_other": "Kāore e tatauhia: {{displayCount}} o te {{displayTotal}} arotake kua oti o te rōpū, kāore te hua o ērā i hopukia.",
+      "trackedPrs": "Ngā PR e aroturukitia ana",
+      "trackedMrs": "Ngā MR e aroturukitia ana",
+      "prAuthorLeaderboard": "Te rārangi rangatira o ngā kaituhi PR",
+      "leaderboardDisclaimer": "Ko te pānga me ngā kitenga he tohu arotake i hangaia e te tauira. Ehara ēnei i te kaute mahi mō te tangata takitahi.",
+      "limitedData": "He raraunga whāiti",
+      "limitedIdentity": "He tuakiri whāiti",
+      "noContributors": "Kāore he tātaritanga kaiwhakauru mō tēnei kōwhiringa.",
+      "prsWithoutCriticalFindings": "Ngā PR kāore he kitenga tino kino",
+      "highImpactPrs": "Ngā PR whai pānga nui",
+      "gitlabAttributionUnavailable": "Kāore anō kia wātea te tautohu kaituhi mārū mō te tono whakakotahi."
     },
     "council": {
       "title": "Arotake kaunihera",

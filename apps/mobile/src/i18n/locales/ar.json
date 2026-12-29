@@ -1038,7 +1038,6 @@
       "findingsRaised": "النتائج المرصودة",
       "highImpactChanges": "تغييرات عالية التأثير",
       "impactPoints": "نقاط التأثير",
-      "repositoryLine": "المراجعات: {{reviews}} · النتائج: {{findings}}",
       "empty": "لا توجد مراجعات بتحليلات بعد",
       "emptyDescription": "تسجّل التحليلات المراجعات المكتملة ما دامت مفعّلة للمؤسسة.",
       "offTitle": "التحليلات متوقفة لمنصة {{platform}}",
@@ -1051,7 +1050,17 @@
       "trackedReviewsUncounted_one": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
       "trackedReviewsUncounted_other": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
       "trackedReviewsUncounted_two": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
-      "trackedReviewsUncounted_zero": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها."
+      "trackedReviewsUncounted_zero": "غير محتسبة: {{displayCount}} من أصل {{displayTotal}} من المراجعات المكتملة لدى المؤسسة لم تُحسب نتيجتها.",
+      "trackedPrs": "طلبات السحب المتتبعة",
+      "trackedMrs": "طلبات الدمج المتتبعة",
+      "prAuthorLeaderboard": "لوحة صدارة مؤلفي طلبات السحب",
+      "leaderboardDisclaimer": "التأثير والنتائج إشارات مراجعة مولّدة بواسطة النموذج. وهي ليست نتيجة أداء فردية.",
+      "limitedData": "بيانات محدودة",
+      "limitedIdentity": "هوية محدودة",
+      "noContributors": "لا توجد تحليلات للمساهمين لهذا التحديد.",
+      "prsWithoutCriticalFindings": "طلبات السحب الخالية من النتائج الحرجة",
+      "highImpactPrs": "طلبات السحب عالية التأثير",
+      "gitlabAttributionUnavailable": "إسناد مؤلف طلب الدمج المستقر غير متاح بعد."
     },
     "council": {
       "title": "مراجعة المجلس",

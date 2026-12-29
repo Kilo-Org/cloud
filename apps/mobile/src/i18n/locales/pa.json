@@ -1588,7 +1588,6 @@
       "findingsRaised": "ਰਿਪੋਰਟ ਕੀਤੇ ਨਤੀਜੇ",
       "highImpactChanges": "ਉੱਚ-ਪ੍ਰਭਾਵ ਵਾਲੀਆਂ ਤਬਦੀਲੀਆਂ",
       "impactPoints": "ਪ੍ਰਭਾਵ ਅੰਕ",
-      "repositoryLine": "ਸਮੀਖਿਆਵਾਂ: {{reviews}} · ਨਤੀਜੇ: {{findings}}",
       "empty": "ਹਾਲੇ ਐਨਾਲਿਟਿਕਸ ਵਾਲੀਆਂ ਸਮੀਖਿਆਵਾਂ ਨਹੀਂ",
       "emptyDescription": "ਸੰਸਥਾ ਲਈ ਐਨਾਲਿਟਿਕਸ ਚਾਲੂ ਹੋਣ ਵੇਲੇ ਇਹ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਦਰਜ ਕਰਦਾ ਹੈ।",
       "offTitle": "{{platform}} ਲਈ ਐਨਾਲਿਟਿਕਸ ਬੰਦ ਹੈ",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਜਿਹੜੀਆਂ ਇਸ ਸਮੇਂ ਦੌਰਾਨ, ਐਨਾਲਿਟਿਕਸ ਚਾਲੂ ਹੋਣ ਵੇਲੇ, ਮੁਕੰਮਲ ਹੋਈਆਂ। ਚੱਲ ਰਹੀਆਂ ਅਤੇ ਅਸਫਲ ਸਮੀਖਿਆਵਾਂ ਕਦੇ ਵੀ ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ।",
       "trackedReviewsUncounted": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
       "trackedReviewsUncounted_one": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
-      "trackedReviewsUncounted_other": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।"
+      "trackedReviewsUncounted_other": "ਗਿਣੀਆਂ ਨਹੀਂ ਜਾਂਦੀਆਂ: {{displayCount}} / {{displayTotal}} ਸੰਸਥਾ ਦੀਆਂ ਪੂਰੀਆਂ ਹੋਈਆਂ ਸਮੀਖਿਆਵਾਂ ਉਹਨਾਂ ਦਾ ਨਤੀਜਾ ਕੈਪਚਰ ਨਹੀਂ ਹੋਇਆ।",
+      "trackedPrs": "ਟਰੈਕ ਕੀਤੇ PRs",
+      "trackedMrs": "ਟਰੈਕ ਕੀਤੇ MRs",
+      "prAuthorLeaderboard": "PR ਲੇਖਕ ਲੀਡਰਬੋਰਡ",
+      "leaderboardDisclaimer": "ਪ੍ਰਭਾਵ ਅਤੇ ਨਤੀਜੇ ਮਾਡਲ ਵੱਲੋਂ ਤਿਆਰ ਕੀਤੇ ਸਮੀਖਿਆ ਸੰਕੇਤ ਹਨ। ਇਹ ਵਿਅਕਤੀਗਤ ਪ੍ਰਦਰਸ਼ਨ ਸਕੋਰ ਨਹੀਂ ਹਨ।",
+      "limitedData": "ਸੀਮਿਤ ਡਾਟਾ",
+      "limitedIdentity": "ਸੀਮਿਤ ਪਛਾਣ",
+      "noContributors": "ਇਸ ਚੋਣ ਲਈ ਕੋਈ ਯੋਗਦਾਨੀ ਵਿਸ਼ਲੇਸ਼ਣ ਨਹੀਂ।",
+      "prsWithoutCriticalFindings": "ਅਤਿ ਗੰਭੀਰ ਸਮੱਸਿਆਵਾਂ ਤੋਂ ਬਿਨਾਂ PRs",
+      "highImpactPrs": "ਉੱਚ ਪ੍ਰਭਾਵ ਵਾਲੇ PRs",
+      "gitlabAttributionUnavailable": "ਸਥਿਰ ਮਰਜ ਰਿਕੁਐਸਟ ਲੇਖਕ ਐਟ੍ਰਿਬਿਊਸ਼ਨ ਅਜੇ ਉਪਲਬਧ ਨਹੀਂ ਹੈ।"
     },
     "council": {
       "title": "ਕੌਂਸਲ ਸਮੀਖਿਆ",

@@ -1029,7 +1029,6 @@
       "findingsRaised": "Hallazgos detectados",
       "highImpactChanges": "Cambios de alto impacto",
       "impactPoints": "Puntos de impacto",
-      "repositoryLine": "Revisiones: {{reviews}} · Hallazgos: {{findings}}",
       "empty": "Aún no hay revisiones con analíticas",
       "emptyDescription": "Las analíticas registran las revisiones completadas mientras estén activadas para la organización.",
       "offTitle": "Las analíticas están desactivadas para {{platform}}",
@@ -1039,7 +1038,17 @@
       "trackedReviewsUncounted": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
       "trackedReviewsUncounted_many": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
       "trackedReviewsUncounted_one": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
-      "trackedReviewsUncounted_other": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado."
+      "trackedReviewsUncounted_other": "Sin contar: {{displayCount}} de las {{displayTotal}} revisiones finalizadas de la organización sin resultado capturado.",
+      "trackedPrs": "PR rastreados",
+      "trackedMrs": "MR rastreados",
+      "prAuthorLeaderboard": "Clasificación de autores de PR",
+      "leaderboardDisclaimer": "El impacto y los hallazgos son señales de revisión generadas por el modelo. No son una puntuación de rendimiento individual.",
+      "limitedData": "Datos limitados",
+      "limitedIdentity": "Identidad limitada",
+      "noContributors": "No hay analíticas de colaboradores para esta selección.",
+      "prsWithoutCriticalFindings": "PR sin hallazgos críticos",
+      "highImpactPrs": "PR de alto impacto",
+      "gitlabAttributionUnavailable": "La atribución estable del autor de la solicitud de fusión aún no está disponible."
     },
     "council": {
       "title": "Revisión por consejo",

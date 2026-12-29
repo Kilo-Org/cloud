@@ -8,6 +8,7 @@ import { View } from 'react-native';
 import { EmptyState } from '@/components/empty-state';
 import { InvalidRouteState } from '@/components/invalid-route-state';
 import { QueryError } from '@/components/query-error';
+import { AnalyticsTables } from '@/components/code-reviewer/analytics-tables';
 import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { ScopeAccessDeniedScreen } from '@/components/organization/scope-access-denied-screen';
 import {
@@ -16,9 +17,7 @@ import {
   PERIOD_OPTIONS,
   PLATFORM_OPTIONS,
 } from '@/components/code-reviewer/analytics-chrome';
-import { ConfigureRow } from '@/components/ui/configure-row';
 import { FileText, GitPullRequest, LineChart } from '@/components/ui/icons';
-import { RowGroup } from '@/components/ui/row-group';
 import { Section } from '@/components/ui/section';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Text } from '@/components/ui/text';
@@ -162,7 +161,7 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
   } else if (readState.body.status === 'loading' || dashboard.data === undefined) {
     body = <AnalyticsSkeleton />;
   } else {
-    const { summary, repositories, settings, coverage } = dashboard.data;
+    const { summary, repositories, settings, coverage, contributors } = dashboard.data;
     // Tracked counts only captured results, so the amount the reader's review
     // list shows but the dashboard does not count is every captured miss: the
     // capture is missing, its result failed validation, or it was omitted.
@@ -248,25 +247,11 @@ function AnalyticsScreen({ scope }: Readonly<{ scope: string }>) {
             description={t('codeReviewer.analytics.emptyDescription')}
           />
         ) : (
-          <Section label={t('common.repositories')}>
-            <RowGroup leadingTile>
-              {repositories.map(repository => (
-                <ConfigureRow
-                  key={repository.repository}
-                  icon={GitPullRequest}
-                  title={repository.repository}
-                  subtitle={t('codeReviewer.analytics.repositoryLine', {
-                    reviews: number(repository.trackedPrsOrMrs),
-                    findings: number(
-                      repository.criticalFindings +
-                        repository.warningFindings +
-                        repository.suggestionFindings
-                    ),
-                  })}
-                />
-              ))}
-            </RowGroup>
-          </Section>
+          <AnalyticsTables
+            platform={platform}
+            repositories={repositories}
+            contributors={contributors}
+          />
         )}
       </View>
     );

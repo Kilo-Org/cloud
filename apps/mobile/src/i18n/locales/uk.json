@@ -1032,7 +1032,6 @@
       "findingsRaised": "Виявлені проблеми",
       "highImpactChanges": "Зміни з високим впливом",
       "impactPoints": "Бали впливу",
-      "repositoryLine": "Перевірки: {{reviews}} · Проблеми: {{findings}}",
       "empty": "Ще немає перевірок з аналітикою",
       "emptyDescription": "Аналітика записує завершені перевірки, поки її ввімкнено для організації.",
       "offTitle": "Аналітику вимкнено для {{platform}}",
@@ -1043,7 +1042,17 @@
       "trackedReviewsUncounted_few": "Не враховано: {{displayCount}} із {{displayTotal}} завершених перевірок організації, результат яких не було зафіксовано.",
       "trackedReviewsUncounted_many": "Не враховано: {{displayCount}} із {{displayTotal}} завершених перевірок організації, результат яких не було зафіксовано.",
       "trackedReviewsUncounted_one": "Не враховано: {{displayCount}} із {{displayTotal}} завершених перевірок організації, результат яких не було зафіксовано.",
-      "trackedReviewsUncounted_other": "Не враховано: {{displayCount}} із {{displayTotal}} завершених перевірок організації, результат яких не було зафіксовано."
+      "trackedReviewsUncounted_other": "Не враховано: {{displayCount}} із {{displayTotal}} завершених перевірок організації, результат яких не було зафіксовано.",
+      "trackedPrs": "Відстежувані PR",
+      "trackedMrs": "Відстежувані MR",
+      "prAuthorLeaderboard": "Рейтинг авторів PR",
+      "leaderboardDisclaimer": "Вплив і зауваження є згенерованими моделлю сигналами перевірки. Вони не є оцінкою індивідуальної продуктивності.",
+      "limitedData": "Обмежені дані",
+      "limitedIdentity": "Обмежена ідентифікація",
+      "noContributors": "Немає аналітики учасників для цього вибору.",
+      "prsWithoutCriticalFindings": "PR без критичних зауважень",
+      "highImpactPrs": "PR із високим впливом",
+      "gitlabAttributionUnavailable": "Стабільне визначення авторства запиту на злиття ще недоступне."
     },
     "council": {
       "title": "Колегіальна перевірка",

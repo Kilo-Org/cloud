@@ -1588,7 +1588,6 @@
       "findingsRaised": "Okutholakele okuvezwe",
       "highImpactChanges": "Izinguquko ezinomthelela ophezulu",
       "impactPoints": "Amaphuzu omthelela",
-      "repositoryLine": "Ukuhlolwa: {{reviews}} · Okutholakele: {{findings}}",
       "empty": "Akukho kuhlolwa okunezibalo okwamanje",
       "emptyDescription": "Izibalo ziqopha ukuhlolwa okuqediwe ngenkathi zivuliwe enhlanganweni.",
       "offTitle": "Izibalo ze-{{platform}} zivaliwe",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "Ukuhlolwa okuqediwe ngesikhathi sesi sikhathi ngenkathi izibalo zivuliwe. Ukuhlolwa okuqhubekayo nokuwehlulekile akubalwa unaphakade.",
       "trackedReviewsUncounted": "{{displayCount}} kwe-{{displayTotal}} zokuhlolwa okuqediwe enhlanganweni azibaliwa: isiphumo sawo asiqophwanga.",
       "trackedReviewsUncounted_one": "{{displayCount}} kwe-{{displayTotal}} zokuhlolwa okuqediwe enhlanganweni azibaliwa: isiphumo sawo asiqophwanga.",
-      "trackedReviewsUncounted_other": "{{displayCount}} kwe-{{displayTotal}} zokuhlolwa okuqediwe enhlanganweni azibaliwa: isiphumo sawo asiqophwanga."
+      "trackedReviewsUncounted_other": "{{displayCount}} kwe-{{displayTotal}} zokuhlolwa okuqediwe enhlanganweni azibaliwa: isiphumo sawo asiqophwanga.",
+      "trackedPrs": "Ama-PR alandwayo",
+      "trackedMrs": "Ama-MR alandwayo",
+      "prAuthorLeaderboard": "Uhlu lwababhali be-PR abahamba phambili",
+      "leaderboardDisclaimer": "Umthelela nokutholakele kuyizimpawu zokuhlola ezikhiqizwe imodeli. Akusona iphuzu lokusebenza lomuntu ngamunye.",
+      "limitedData": "Idatha elinganiselwe",
+      "limitedIdentity": "Ubunikazi obulinganiselwe",
+      "noContributors": "Akukho kuhlaziya kwabahlanganyeli kulokhu kukhethwa.",
+      "prsWithoutCriticalFindings": "Ama-PR angenakho okutholakele okubucayi",
+      "highImpactPrs": "Ama-PR anomthelela ophezulu",
+      "gitlabAttributionUnavailable": "Ukwabiwa okuzinzile kombhali wesicelo sokuhlanganisa akukatholakali okwamanje."
     },
     "council": {
       "title": "Ukuhlola komkhandlu",

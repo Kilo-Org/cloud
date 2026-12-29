@@ -1588,7 +1588,6 @@
       "findingsRaised": "ଉଠାଯାଇଥିବା ସମସ୍ୟା",
       "highImpactChanges": "ଉଚ୍ଚ-ପ୍ରଭାବ ପରିବର୍ତ୍ତନ",
       "impactPoints": "ପ୍ରଭାବ ପଏଣ୍ଟ",
-      "repositoryLine": "ସମୀକ୍ଷା: {{reviews}} · ସମସ୍ୟା: {{findings}}",
       "empty": "ଏପର୍ଯ୍ୟନ୍ତ ଆନାଲିଟିକ୍ସ ସହିତ ସମୀକ୍ଷା ନାହିଁ",
       "emptyDescription": "ସଂଗଠନ ପାଇଁ ଆନାଲିଟିକ୍ସ ସକ୍ରିୟ ଥିବାବେଳେ ଏହା ସମ୍ପୂର୍ଣ୍ଣ ସମୀକ୍ଷାଗୁଡ଼ିକ ରେକର୍ଡ କରେ।",
       "offTitle": "{{platform}} ପାଇଁ ଆନାଲିଟିକ୍ସ ବନ୍ଦ ଅଛି",
@@ -1597,7 +1596,17 @@
       "trackedReviewsCaption": "ଆନାଲିଟିକ୍ସ ଅନ୍ ଥିବାବେଳେ ଏହି ଅବଧିରେ ସମାପ୍ତ ହୋଇଥିବା ସମ୍ପୂର୍ଣ୍ଣ ସମୀକ୍ଷାଗୁଡ଼ିକ। ଚାଲୁଥିବା ଏବଂ ବିଫଳ ହୋଇଥିବା ସମୀକ୍ଷାଗୁଡ଼ିକ କେବେଳେ ମଧ୍ୟ ଗଣାଯାଏ ନାହିଁ।",
       "trackedReviewsUncounted": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
       "trackedReviewsUncounted_one": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
-      "trackedReviewsUncounted_other": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।"
+      "trackedReviewsUncounted_other": "ଗଣା ଯାଇ ନାହିଁ: {{displayCount}} / {{displayTotal}} ସଂଗଠନ ପାଖରେ ଥିବା ସମାପ୍ତ ହୋଇଥିବା ସମୀକ୍ଷା ଫଳାଫଳ ନଥିଲା।",
+      "trackedPrs": "ଟ୍ରାକ୍ ହୋଇଥିବା PR",
+      "trackedMrs": "ଟ୍ରାକ୍ ହୋଇଥିବା MR",
+      "prAuthorLeaderboard": "PR ଲେଖକ ଲିଡରବୋର୍ଡ",
+      "leaderboardDisclaimer": "ପ୍ରଭାବ ଏବଂ ଚିହ୍ନଟଗୁଡ଼ିକ ମଡେଲ୍-ଦ୍ୱାରା ଉତ୍ପନ୍ନ ସମୀକ୍ଷା ସଙ୍କେତ। ସେଗୁଡ଼ିକ କୌଣସି ବ୍ୟକ୍ତିଗତ କାର୍ଯ୍ୟଦକ୍ଷତା ସ୍କୋର ନୁହେଁ।",
+      "limitedData": "ସୀମିତ ତଥ୍ୟ",
+      "limitedIdentity": "ସୀମିତ ପରିଚୟ",
+      "noContributors": "ଏହି ଚୟନ ପାଇଁ କୌଣସି ଯୋଗଦାନକାରୀ ଆନାଲିଟିକ୍ସ ନାହିଁ।",
+      "prsWithoutCriticalFindings": "ଗୁରୁତର ଚିହ୍ନଟ ନଥିବା PR",
+      "highImpactPrs": "ଉଚ୍ଚ-ପ୍ରଭାବ PR",
+      "gitlabAttributionUnavailable": "ସ୍ଥିର ମର୍ଜ୍ ଅନୁରୋଧ ଲେଖକ ଶ୍ରେୟ ଏପର୍ଯ୍ୟନ୍ତ ଉପଲବ୍ଧ ନାହିଁ।"
     },
     "council": {
       "title": "ସମୀକ୍ଷକ ମଣ୍ଡଳୀ",

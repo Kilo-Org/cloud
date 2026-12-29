@@ -1565,7 +1565,6 @@
       "findingsRaised": "Àwọn àbùkù tí a gbé kalẹ̀",
       "highImpactChanges": "Àwọn ìyípadà tó ní ipá ńlá",
       "impactPoints": "Àwọn kókó ipá",
-      "repositoryLine": "Àtúnyẹ̀wò: {{reviews}} · Àbùkù: {{findings}}",
       "empty": "Kò sí àtúnyẹ̀wò pẹ̀lú ìṣirò",
       "emptyDescription": "Ìṣirò ń gbasilẹ̀ àwọn àtúnyẹ̀wò tó parí nígbà tí ó bá ṣí fún àjọ.",
       "offTitle": "Ìṣirò ti pa fún {{platform}}",
@@ -1573,7 +1572,17 @@
       "couldNotLoad": "A kò lè gbé ìṣirò wọlé",
       "trackedReviewsCaption": "Àwọn àtúnyẹ̀wò tó parí ní àkókò yìí nígbà tí ìṣirò ti ṣí sílẹ̀. A kì í tọpinpin àwọn àtúnyẹ̀wò tí ó ń ṣiṣẹ́ lọ́wọ́ báyìí àti àwọn tí ó kùnà rárá.",
       "trackedReviewsUncounted": "Kì í ṣe tọpinpin: {{displayCount}} nínú {{displayTotal}} àtúnyẹ̀wò tó parí tí àjọ ní, àbájá wọn kò tíì gbasilẹ̀.",
-      "trackedReviewsUncounted_other": "Kì í ṣe tọpinpin: {{displayCount}} nínú {{displayTotal}} àtúnyẹ̀wò tó parí tí àjọ ní, àbájá wọn kò tíì gbasilẹ̀."
+      "trackedReviewsUncounted_other": "Kì í ṣe tọpinpin: {{displayCount}} nínú {{displayTotal}} àtúnyẹ̀wò tó parí tí àjọ ní, àbájá wọn kò tíì gbasilẹ̀.",
+      "trackedPrs": "Àwọn PR tí a ń tọ́pinpin",
+      "trackedMrs": "Àwọn MR tí a ń tọ́pinpin",
+      "prAuthorLeaderboard": "Tábìlì ipò àwọn olùkọ̀ PR",
+      "leaderboardDisclaimer": "Ìpá àti àwọn àbùkù tí a rí jẹ́ àmì àtúnyẹ̀wò tí a ṣe pẹ̀lú àwòṣe. Wọn kì í ṣe àkópọ̀ ipò iṣẹ́ ẹnikọ̀kan.",
+      "limitedData": "Dátà tó díẹ̀",
+      "limitedIdentity": "Ìdánimọ̀ tó díẹ̀",
+      "noContributors": "Kò sí ìtúpalẹ̀ àwọn olùkópa fún yíyàn yìí.",
+      "prsWithoutCriticalFindings": "Àwọn PR láìsí àwọn àbùkù tó le",
+      "highImpactPrs": "Àwọn PR tó ní ìpá gíga",
+      "gitlabAttributionUnavailable": "A kò tíì lè fi ẹni tó kọ ìbéèrè ìdarapọ̀ hàn lórí GitLab."
     },
     "council": {
       "title": "Àtúnyẹ̀wò ìgbìmọ̀",

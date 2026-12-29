@@ -998,7 +998,6 @@
       "findingsRaised": "Ocorrências levantadas",
       "highImpactChanges": "Mudanças de alto impacto",
       "impactPoints": "Pontos de impacto",
-      "repositoryLine": "Revisões: {{reviews}} · Ocorrências: {{findings}}",
       "empty": "Nenhuma revisão com estatísticas ainda",
       "emptyDescription": "As estatísticas registram revisões concluídas enquanto estão ativadas para a organização.",
       "offTitle": "As estatísticas estão desativadas para {{platform}}",
@@ -1009,7 +1008,17 @@
       "trackedReviewsUncounted_many": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
       "trackedReviewsUncounted_one": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
       "trackedReviewsUncounted_other": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
-      "trackedReviewsUncounted_zero": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado."
+      "trackedReviewsUncounted_zero": "Não contadas: {{displayCount}} das {{displayTotal}} revisões concluídas que a organização tem sem resultado capturado.",
+      "trackedPrs": "PRs acompanhados",
+      "trackedMrs": "MRs acompanhados",
+      "prAuthorLeaderboard": "Ranking de autores de PR",
+      "leaderboardDisclaimer": "Impacto e ocorrências são sinais de revisão gerados por modelo. Não são uma pontuação de desempenho individual.",
+      "limitedData": "Dados limitados",
+      "limitedIdentity": "Identidade limitada",
+      "noContributors": "Não há análises de contribuidores para esta seleção.",
+      "prsWithoutCriticalFindings": "PRs sem ocorrências críticas",
+      "highImpactPrs": "PRs de alto impacto",
+      "gitlabAttributionUnavailable": "A atribuição estável de autores de merge requests ainda não está disponível."
     },
     "council": {
       "title": "Revisão do conselho",

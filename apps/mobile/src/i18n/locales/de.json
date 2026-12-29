@@ -1026,7 +1026,6 @@
       "findingsRaised": "Gemeldete Befunde",
       "highImpactChanges": "Änderungen mit großer Auswirkung",
       "impactPoints": "Auswirkungspunkte",
-      "repositoryLine": "Reviews: {{reviews}} · Befunde: {{findings}}",
       "empty": "Noch keine Reviews mit Analysen",
       "emptyDescription": "Analysen erfassen abgeschlossene Reviews, solange sie für die Organisation aktiviert sind.",
       "offTitle": "Analysen sind für {{platform}} deaktiviert",
@@ -1035,7 +1034,17 @@
       "trackedReviewsCaption": "Reviews, die in diesem Zeitraum bei aktivierten Analysen abgeschlossen wurden. Laufende und fehlgeschlagene Reviews werden nie gezählt.",
       "trackedReviewsUncounted": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
       "trackedReviewsUncounted_one": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
-      "trackedReviewsUncounted_other": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis."
+      "trackedReviewsUncounted_other": "Nicht gezählt: {{displayCount}} von {{displayTotal}} abgeschlossenen Reviews der Organisation ohne erfasstes Ergebnis.",
+      "trackedPrs": "Verfolgte PRs",
+      "trackedMrs": "Verfolgte MRs",
+      "prAuthorLeaderboard": "Rangliste der PR-Autoren",
+      "leaderboardDisclaimer": "Wirkung und Befunde sind vom Modell generierte Review-Signale. Sie stellen keine individuelle Leistungsbewertung dar.",
+      "limitedData": "Begrenzte Daten",
+      "limitedIdentity": "Begrenzte Identität",
+      "noContributors": "Keine Mitwirkendenanalysen für diese Auswahl.",
+      "prsWithoutCriticalFindings": "PRs ohne kritische Befunde",
+      "highImpactPrs": "PRs mit hoher Wirkung",
+      "gitlabAttributionUnavailable": "Eine stabile Zuordnung der Merge-Request-Autoren ist noch nicht verfügbar."
     },
     "council": {
       "title": "Gremium-Review",

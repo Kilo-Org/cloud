@@ -290,6 +290,16 @@ describe('getToolDisplay mapping', () => {
     expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: '2 files' });
   });
 
+  it('does not count a moved file destination from the marker summary as a second file', () => {
+    const patchText =
+      '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial';
+    const part = makeToolPart('apply_patch', completed({ patchText }), {
+      ...previewMarker(['input.patchText']),
+      summary: { paths: ['src/a.ts', 'src/b.ts'] },
+    });
+    expect(getDisplay(part)).toEqual({ title: 'patch', subtitle: 'a.ts' });
+  });
+
   it('maps websearch, codesearch, and webfetch from query or url', () => {
     expect(getDisplay(makeToolPart('websearch', completed({ query: 'search terms' })))).toEqual({
       title: 'searching online',
@@ -515,6 +525,12 @@ describe('getToolDisplay badge rules', () => {
       previewMarker(['metadata.extra'])
     );
     expect(getDisplay(metadataOnly).badge).toBe('2 files');
+    const contentOmitted = makeToolPart(
+      'glob',
+      completed({ pattern: '**/*.ts' }, 'a.ts\nb.ts'),
+      previewMarker(['content.0.text'])
+    );
+    expect(getDisplay(contentOmitted).badge).toBe('2+ files');
   });
 
   it('marks a grep badge as a lower bound when preview input shortened the output', () => {
@@ -524,6 +540,12 @@ describe('getToolDisplay badge rules', () => {
       previewMarker(['output'])
     );
     expect(getDisplay(part).badge).toBe('2+ matches');
+    const contentOmitted = makeToolPart(
+      'grep',
+      completed({ pattern: 'x' }, 'a.ts:1\nb.ts:2'),
+      previewMarker(['content.0.text'])
+    );
+    expect(getDisplay(contentOmitted).badge).toBe('2+ matches');
   });
 
   it('omits the glob badge without completed output', () => {

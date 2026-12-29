@@ -31,7 +31,9 @@ function hasTruncatedCopyPayload(part: ToolPart): boolean {
         path === 'input' ||
         path.startsWith('input.') ||
         path === 'output' ||
-        path.startsWith('output.')
+        path.startsWith('output.') ||
+        path === 'content' ||
+        path.startsWith('content.')
     ) ?? false
   );
 }

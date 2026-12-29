@@ -328,6 +328,29 @@ describe('PatchToolCardBody — preview routing', () => {
     expect(errorInputs).toHaveLength(1);
   });
 
+  it('lists one row for a moved file named by marker summary paths', () => {
+    buildToolPatchModel.mockReturnValue(null);
+    const part = makePatchPart({
+      patchText: '*** Begin Patch\n*** Update File: src/a.ts\n*** Move to: src/b.ts\n@@\n+partial',
+    });
+    Object.defineProperty(part, 'cloudDetail', {
+      value: {
+        version: 1,
+        revision: 2,
+        omitted: ['input.patchText'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+        summary: { paths: ['src/a.ts', 'src/b.ts'] },
+      },
+      enumerable: true,
+    });
+    // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call
+    const root = PatchToolCardBody({ part }) as unknown as React.ReactElement;
+    const texts = findByType(root, 'Text').map(el => (el.props as { children?: unknown }).children);
+    expect(texts).toContain('src/a.ts');
+    expect(texts).not.toContain('src/b.ts');
+  });
+
   it('leaves the single error line to the generic body for garbage input (no duplication)', () => {
     buildToolPatchModel.mockReturnValue(null);
     // eslint-disable-next-line new-cap, react-compiler-runtime/react-compiler-runtime -- direct function call

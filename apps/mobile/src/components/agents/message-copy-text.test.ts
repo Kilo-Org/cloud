@@ -173,6 +173,19 @@ describe('collectCopyableText', () => {
     expect(collectCopyableText(message([metadataOnly]))).not.toContain(
       i18n.t('common.contentTruncated')
     );
+    const contentOmitted = {
+      ...base,
+      cloudDetail: {
+        version: 1,
+        revision: 2,
+        omitted: ['content.0.text'],
+        omittedCount: 1,
+        omittedBytes: 4096,
+      },
+    } as unknown as ToolPart;
+    expect(collectCopyableText(message([contentOmitted]))).toBe(
+      `bash\n{\n  "command": "ls -la"\n}\ntotal 0\n${i18n.t('common.contentTruncated')}`
+    );
   });
 
   it('skips a tool part with no input, output, or error', () => {

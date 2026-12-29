@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 
 import { Text } from '@/components/ui/text';
+import { markerPatchFilePaths } from '../tool-patch-marker-paths';
 import { buildToolPatchModel } from '../tool-patch-model';
 import { ToolPatchPreview } from '../tool-patch-preview';
 import { GenericToolCardBody } from './generic-tool-card';
@@ -36,7 +37,7 @@ const PATCH_FALLBACK_CHARACTER_CAP = 100_000;
 export function PatchToolCardBody({ part }: Readonly<{ part: ToolPart }>) {
   const diffModel = useMemo(() => buildToolPatchModel(part), [part]);
   const marker = useMemo(() => readToolDetailMarker(part), [part]);
-  const markerPaths = marker?.summary?.paths ?? [];
+  const markerPaths = markerPatchFilePaths(part) ?? [];
   const inputTruncated =
     marker?.omitted.some(path => path === 'input' || path.startsWith('input.')) ?? false;
 

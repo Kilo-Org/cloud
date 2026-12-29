@@ -10,6 +10,7 @@ import { toolInputFields } from './tool-input-fields';
 import { TOOL_LABEL_KEYS } from './tool-label-keys';
 import { countResultRows } from './tool-list-model';
 import { toolPartInput } from './tool-part-input';
+import { markerPatchFilePaths } from './tool-patch-marker-paths';
 import { listPatchFilePaths } from './tool-patch-model';
 import { suggestionToolMetadataSchema } from './suggestion-card-state';
 import {
@@ -29,7 +30,14 @@ export type { ToolDisplay } from './tool-display-rows';
  */
 function isPreviewFieldOmitted(part: ToolPart, field: 'input' | 'output'): boolean {
   const marker = readToolDetailMarker(part);
-  return marker?.omitted.some(path => path === field || path.startsWith(`${field}.`)) ?? false;
+  return (
+    marker?.omitted.some(
+      path =>
+        path === field ||
+        path.startsWith(`${field}.`) ||
+        (field === 'output' && (path === 'content' || path.startsWith('content.')))
+    ) ?? false
+  );
 }
 
 function formatBadgeCount(count: number, truncated: boolean): string {
@@ -185,7 +193,7 @@ export function getToolDisplay(part: ToolPart, options?: { includeBadge?: boolea
       const patchText = fields.patchText ?? '';
       // A preview keeps every patched path in the marker summary even when a
       // large patchText is shortened before its closing envelope line.
-      const markerPaths = readToolDetailMarker(part)?.summary?.paths;
+      const markerPaths = markerPatchFilePaths(part);
       const files = markerPaths ?? (patchText ? listPatchFilePaths(patchText) : []);
       let subtitle = i18n.t(TOOL_LABEL_KEYS.patch);
       if (files.length === 1) {

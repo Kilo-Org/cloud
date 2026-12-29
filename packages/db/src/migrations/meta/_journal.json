@@ -4362,6 +4362,13 @@
       "when": 1798475464954,
       "tag": "0622_stytch_fingerprints_visitor_user_index",
       "breakpoints": true
+    },
+    {
+      "idx": 623,
+      "version": "7",
+      "when": 1798476464954,
+      "tag": "0623_security_audit_log_created_id_indexes",
+      "breakpoints": true
     }
   ]
 }

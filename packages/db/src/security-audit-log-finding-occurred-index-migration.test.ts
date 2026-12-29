@@ -133,6 +133,8 @@ describe('security_audit_log finding occurred index', () => {
       INDEX_NAME,
       'IDX_security_audit_log_org_effective_at',
       'IDX_security_audit_log_user_effective_at',
+      'IDX_security_audit_log_org_created_id',
+      'IDX_security_audit_log_user_created_id',
     ]);
     expect(indexes.get('IDX_security_audit_log_org_effective_at')).toEqual({
       columns: [

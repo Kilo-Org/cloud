@@ -465,7 +465,11 @@
         "disableConfirm": "پرووائیڈر ماڈل IDs استعمال کریں",
         "enabled": "کلید اب Kilo کیٹلاگ ماڈل IDs پیش کرتی ہے",
         "disabled": "کلید اب پرووائیڈر ماڈل IDs پیش کرتی ہے"
-      }
+      },
+      "priority": "ترجیح {{position}}",
+      "moveUp": "{{provider}} کو اوپر لے جائیں",
+      "moveDown": "{{provider}} کو نیچے لے جائیں",
+      "reordered": "{{provider}} کو {{total}} میں سے ترجیح {{position}} پر منتقل کیا گیا۔"
     },
     "dataExport": {
       "title": "آپ کا ڈیٹا",
@@ -1661,6 +1665,28 @@
       "limit": "آپ تمام ریپوزٹریوں میں {{max}} تک برانچیں نظرانداز کر سکتے ہیں۔",
       "count_one": "{{displayCount}} برانچ",
       "count_other": "{{displayCount}} برانچیں"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket کنکشن",
+      "attentionTitle": "Bitbucket رسائی پر توجہ درکار ہے",
+      "attentionOverviewDescription": "ریپوزٹریوں کے دستیاب ہونے سے پہلے اس Bitbucket کنکشن پر توجہ درکار ہے۔",
+      "reconnectDescription": "Bitbucket OAuth کنکشن اپنی موجودہ اسناد استعمال نہیں کر سکتا۔ Kilo سے Bitbucket منقطع کریں، پھر اسے OAuth کے ذریعے دوبارہ جوڑیں۔",
+      "readOnlyTitle": "صرف پڑھنے کے قابل تنظیمی انٹیگریشن",
+      "readOnlyWorkspaceSelection": "آپ Bitbucket کنکشن دیکھ سکتے ہیں۔ ریپوزٹری تک رسائی دستیاب ہونے سے پہلے تنظیم کا مالک یا بلنگ مینیجر کو ورک اسپیس منتخب کرنا ہوگا۔",
+      "readOnlyReconnect": "آپ Bitbucket کنکشن دیکھ سکتے ہیں۔ تنظیم کے مالک یا بلنگ مینیجر کو Bitbucket منقطع کر کے اسے OAuth کے ذریعے دوبارہ جوڑنا ہوگا۔",
+      "waitingOtherUserTitle": "ورک اسپیس کا انتخاب کسی دوسرے صارف کا منتظر ہے",
+      "waitingOtherUserDescription": "صرف وہی صارف ورک اسپیس منتخب کر سکتا ہے جس نے Bitbucket جوڑا تھا۔ ریپوزٹری تک رسائی دستیاب ہونے سے پہلے ان سے اسے منتخب کرنے کو کہیں۔",
+      "noWorkspacesTitle": "کوئی Bitbucket ورک اسپیس دستیاب نہیں",
+      "noWorkspacesDescription": "Bitbucket منقطع کریں، پھر کسی ایسے اکاؤنٹ سے OAuth دوبارہ جوڑیں جو ورک اسپیس تک رسائی رکھتا ہو۔",
+      "chooseWorkspaceTitle": "ورک اسپیس منتخب کریں",
+      "chooseWorkspaceDescription": "وہ Bitbucket ورک اسپیس منتخب کریں جو اس Kilo تنظیم کو استعمال کرنا چاہیے۔",
+      "workspaceGroupLabel": "Bitbucket ورک اسپیس",
+      "selectWorkspace": "ورک اسپیس منتخب کریں",
+      "selectFailed": "Bitbucket ورک اسپیس منتخب نہیں ہو سکا۔ دوبارہ کوشش کریں۔",
+      "manageConnection": "کنکشن کا انتظام کریں",
+      "disconnectTitle": "Bitbucket منقطع کریں؟",
+      "disconnectMessage": "Kilo اس تنظیم کے لیے Bitbucket پل ریکویسٹ کا جائزہ لینا بند کر دے گا۔ آپ کسی بھی وقت دوبارہ جوڑ سکتے ہیں۔",
+      "disconnectFailed": "Bitbucket منقطع نہیں ہو سکا۔ دوبارہ کوشش کریں۔"
     }
   },
   "securityAgent": {

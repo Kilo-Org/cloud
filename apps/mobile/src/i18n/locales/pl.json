@@ -467,7 +467,11 @@
         "disableConfirm": "Użyj identyfikatorów modeli dostawcy",
         "enabled": "Klucz obsługuje teraz identyfikatory modeli z katalogu Kilo",
         "disabled": "Klucz obsługuje teraz identyfikatory modeli dostawcy"
-      }
+      },
+      "priority": "Priorytet {{position}}",
+      "moveUp": "Przenieś {{provider}} w górę",
+      "moveDown": "Przenieś {{provider}} w dół",
+      "reordered": "{{provider}} przeniesiono na priorytet {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Twoje dane",
@@ -1109,6 +1113,28 @@
       "count_few": "{{displayCount}} gałęzie",
       "count_many": "{{displayCount}} gałęzi",
       "count_other": "{{displayCount}} gałęzi"
+    },
+    "bitbucketOAuth": {
+      "title": "Połączenie z Bitbucket",
+      "attentionTitle": "Dostęp do Bitbucket wymaga uwagi",
+      "attentionOverviewDescription": "To połączenie z Bitbucket wymaga uwagi, zanim repozytoria będą dostępne.",
+      "reconnectDescription": "Połączenie OAuth z Bitbucket nie może użyć bieżącego poświadczenia. Odłącz Bitbucket od Kilo, a następnie połącz go ponownie za pomocą OAuth.",
+      "readOnlyTitle": "Integracja organizacji tylko do odczytu",
+      "readOnlyWorkspaceSelection": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi wybrać obszar roboczy, zanim dostęp do repozytoriów będzie możliwy.",
+      "readOnlyReconnect": "Możesz wyświetlić połączenie z Bitbucket. Właściciel organizacji lub osoba zarządzająca rozliczeniami musi odłączyć Bitbucket i połączyć go ponownie za pomocą OAuth.",
+      "waitingOtherUserTitle": "Wybór obszaru roboczego czeka na innego użytkownika",
+      "waitingOtherUserDescription": "Tylko użytkownik, który połączył Bitbucket, może wybrać obszar roboczy. Poproś tę osobę o wybranie obszaru roboczego, zanim dostęp do repozytoriów będzie możliwy.",
+      "noWorkspacesTitle": "Brak dostępnych obszarów roboczych Bitbucket",
+      "noWorkspacesDescription": "Odłącz Bitbucket, a następnie ponownie połącz OAuth za pomocą konta, które ma dostęp do obszaru roboczego.",
+      "chooseWorkspaceTitle": "Wybierz obszar roboczy",
+      "chooseWorkspaceDescription": "Wybierz obszar roboczy Bitbucket, którego powinna używać ta organizacja Kilo.",
+      "workspaceGroupLabel": "Obszar roboczy Bitbucket",
+      "selectWorkspace": "Wybierz obszar roboczy",
+      "selectFailed": "Nie udało się wybrać obszaru roboczego Bitbucket. Spróbuj ponownie.",
+      "manageConnection": "Zarządzaj połączeniem",
+      "disconnectTitle": "Odłączyć Bitbucket?",
+      "disconnectMessage": "Kilo przestanie przeglądać pull requesty w Bitbucket dla tej organizacji. Możesz połączyć ponownie w dowolnym momencie.",
+      "disconnectFailed": "Nie udało się odłączyć Bitbucket. Spróbuj ponownie."
     }
   },
   "securityAgent": {

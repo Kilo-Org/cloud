@@ -465,7 +465,11 @@
         "disableConfirm": "პროვაიდერის მოდელის ID-ების გამოყენება",
         "enabled": "გასაღები ახლა Kilo-ს კატალოგის მოდელის ID-ებს ემსახურება",
         "disabled": "გასაღები ახლა პროვაიდერის მოდელის ID-ებს ემსახურება"
-      }
+      },
+      "priority": "პრიორიტეტი {{position}}",
+      "moveUp": "{{provider}} ზემოთ გადაიტანეთ",
+      "moveDown": "{{provider}} ქვემოთ გადაიტანეთ",
+      "reordered": "{{provider}} გადატანილია პრიორიტეტზე {{position}} {{total}}-დან."
     },
     "dataExport": {
       "title": "თქვენი მონაცემები",
@@ -1661,6 +1665,28 @@
       "limit": "შეგიძლია გამოტოვო {{max}}-მდე ტოტი ყველა რეპოზიტორის მასშტაბით.",
       "count_one": "{{displayCount}} ტოტი",
       "count_other": "{{displayCount}} ტოტი"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-ის კავშირი",
+      "attentionTitle": "Bitbucket-ზე წვდომას ყურადღება სჭირდება",
+      "attentionOverviewDescription": "რეპოზიტორების ხელმისაწვდომობამდე ამ Bitbucket კავშირს ყურადღება სჭირდება.",
+      "reconnectDescription": "Bitbucket OAuth კავშირი ვერ იყენებს მიმდინარე სერტიფიკატს. გათიშეთ Bitbucket Kilo-დან, შემდეგ კვლავ დააკავშირეთ OAuth-ით.",
+      "readOnlyTitle": "ორგანიზაციის ინტეგრაცია მხოლოდ კითხვის რეჟიმში",
+      "readOnlyWorkspaceSelection": "შეგიძლიათ ნახოთ Bitbucket კავშირი. რეპოზიტორებზე წვდომის გახსნამდე ორგანიზაციის მფლობელმა ან ბილინგის მენეჯერმა უნდა აირჩიოს სამუშაო სივრცე.",
+      "readOnlyReconnect": "შეგიძლიათ ნახოთ Bitbucket კავშირი. ორგანიზაციის მფლობელმა ან ბილინგის მენეჯერმა უნდა გათიშოს Bitbucket და ხელახლა დააკავშიროს OAuth-ით.",
+      "waitingOtherUserTitle": "სამუშაო სივრცის არჩევა სხვა მომხმარებელს ელოდება",
+      "waitingOtherUserDescription": "მხოლოდ Bitbucket-ის დამაკავშირებელ მომხმარებელს შეუძლია სამუშაო სივრცის არჩევა. სთხოვეთ მას აირჩიოს ის რეპოზიტორებზე წვდომის გახსნამდე.",
+      "noWorkspacesTitle": "Bitbucket-ის სამუშაო სივრცეები არ არის ხელმისაწვდომი",
+      "noWorkspacesDescription": "გათიშეთ Bitbucket, შემდეგ ხელახლა დააკავშირეთ OAuth-ით ანგარიშით, რომელსაც ამ სამუშაო სივრცეზე წვდომა აქვს.",
+      "chooseWorkspaceTitle": "აირჩიეთ სამუშაო სივრცე",
+      "chooseWorkspaceDescription": "აირჩიეთ Bitbucket-ის სამუშაო სივრცე, რომელიც ამ Kilo ორგანიზაციამ უნდა გამოიყენოს.",
+      "workspaceGroupLabel": "Bitbucket-ის სამუშაო სივრცე",
+      "selectWorkspace": "სამუშაო სივრცის არჩევა",
+      "selectFailed": "Bitbucket-ის სამუშაო სივრცის არჩევა ვერ მოხერხდა. სცადეთ ხელახლა.",
+      "manageConnection": "კავშირის მართვა",
+      "disconnectTitle": "გათიშოთ Bitbucket?",
+      "disconnectMessage": "Kilo შეწყვეტს ამ ორგანიზაციის Bitbucket PR-ების შემოწმებას. კავშირი ნებისმიერ დროს შეგიძლიათ ხელახლა დააკავშიროთ.",
+      "disconnectFailed": "Bitbucket-ის გათიშვა ვერ მოხერხდა. სცადეთ ხელახლა."
     }
   },
   "securityAgent": {

@@ -600,6 +600,10 @@ export const credit_transactions = pgTable(
       .on(table.kilo_user_id, table.created_at, table.id)
       .where(sql`${table.organization_id} IS NULL`)
       .concurrently(),
+    index('IDX_credit_transactions_user_category')
+      .on(table.kilo_user_id, table.credit_category)
+      .where(sql`${table.credit_category} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -798,6 +802,7 @@ export const kilocode_users = pgTable(
       .where(sql`${table.anthropic_user_profile_id} IS NOT NULL`)
       .concurrently(),
     index('IDX_kilocode_users_signup_ip_created_at').on(table.signup_ip, table.created_at),
+    index('IDX_kilocode_users_created_at').on(table.created_at).concurrently(),
     index('IDX_kilocode_users_next_credit_expiration_at')
       .on(table.next_credit_expiration_at)
       .where(sql`${table.next_credit_expiration_at} IS NOT NULL`)
@@ -4554,6 +4559,10 @@ export const organizations = pgTable(
       .on(table.id)
       .where(sql`${table.plan} = 'enterprise' AND ${table.deleted_at} IS NULL`)
       .concurrently(),
+    index('IDX_organizations_live_created_by_kilo_user_id')
+      .on(table.created_by_kilo_user_id)
+      .where(sql`${table.deleted_at} IS NULL`)
+      .concurrently(),
   ]
 );
 
@@ -6373,6 +6382,10 @@ export const user_github_app_tokens = pgTable(
       table.github_user_id,
       table.github_app_type
     ),
+    index('IDX_user_github_app_tokens_signing_key_kms_key_arn')
+      .on(table.signing_key_kms_key_arn)
+      .where(sql`${table.signing_key_kms_key_arn} IS NOT NULL`)
+      .concurrently(),
     check(
       'user_github_app_tokens_app_type_check',
       sql`${table.github_app_type} IN ('standard', 'lite')`

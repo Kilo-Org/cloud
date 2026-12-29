@@ -466,7 +466,11 @@
         "disableConfirm": "Koristi ID-ove modela pružatelja",
         "enabled": "Ključ sada poslužuje Kilo ID-ove modela iz kataloga",
         "disabled": "Ključ sada poslužuje ID-ove modela pružatelja"
-      }
+      },
+      "priority": "Prioritet {{position}}",
+      "moveUp": "Pomakni {{provider}} gore",
+      "moveDown": "Pomakni {{provider}} dolje",
+      "reordered": "{{provider}} pomaknut je na prioritet {{position}} od {{total}}."
     },
     "dataExport": {
       "title": "Tvoji podaci",
@@ -1692,6 +1696,28 @@
       "count_one": "{{displayCount}} grana",
       "count_few": "{{displayCount}} grane",
       "count_other": "{{displayCount}} grana"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket veza",
+      "attentionTitle": "Bitbucket pristup zahtijeva pažnju",
+      "attentionOverviewDescription": "Ova Bitbucket veza zahtijeva pažnju prije nego što repozitoriji budu dostupni.",
+      "reconnectDescription": "Bitbucket OAuth veza ne može koristiti svoje trenutne vjerodajnice. Prekini vezu Bitbucketa s Kilom, a zatim ga ponovno poveži putem OAutha.",
+      "readOnlyTitle": "Integracija organizacije samo za čitanje",
+      "readOnlyWorkspaceSelection": "Možeš pregledati Bitbucket vezu. Vlasnik organizacije ili voditelj naplate mora odabrati radni prostor prije nego što pristup repozitorijima bude dostupan.",
+      "readOnlyReconnect": "Možeš pregledati Bitbucket vezu. Vlasnik organizacije ili voditelj naplate mora prekinuti vezu s Bitbucketom i ponovno ga povezati putem OAutha.",
+      "waitingOtherUserTitle": "Odabir radnog prostora čeka drugog korisnika",
+      "waitingOtherUserDescription": "Samo korisnik koji je povezao Bitbucket može odabrati radni prostor. Zamoli tu osobu da odabere radni prostor prije nego što pristup repozitorijima bude dostupan.",
+      "noWorkspacesTitle": "Nema dostupnih Bitbucket radnih prostora",
+      "noWorkspacesDescription": "Prekini vezu s Bitbucketom, a zatim ponovno poveži OAuth s računom koji može pristupiti radnom prostoru.",
+      "chooseWorkspaceTitle": "Odaberi radni prostor",
+      "chooseWorkspaceDescription": "Odaberi Bitbucket radni prostor koji ova Kilo organizacija treba koristiti.",
+      "workspaceGroupLabel": "Bitbucket radni prostor",
+      "selectWorkspace": "Odaberi radni prostor",
+      "selectFailed": "Nije moguće odabrati Bitbucket radni prostor. Pokušaj ponovno.",
+      "manageConnection": "Upravljaj vezom",
+      "disconnectTitle": "Prekinuti vezu s Bitbucketom?",
+      "disconnectMessage": "Kilo će prestati pregledavati Bitbucket pull zahtjeve za ovu organizaciju. Možeš ga ponovno povezati u bilo kojem trenutku.",
+      "disconnectFailed": "Nije moguće prekinuti vezu s Bitbucketom. Pokušaj ponovno."
     }
   },
   "securityAgent": {

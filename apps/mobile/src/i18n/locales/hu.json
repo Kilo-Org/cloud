@@ -465,7 +465,11 @@
         "disableConfirm": "Szolgáltatói modellazonosítók használata",
         "enabled": "A kulcs mostantól Kilo-katalógus modellazonosítókat szolgál ki",
         "disabled": "A kulcs mostantól szolgáltatói modellazonosítókat szolgál ki"
-      }
+      },
+      "priority": "{{position}}. prioritás",
+      "moveUp": "{{provider}} mozgatása feljebb",
+      "moveDown": "{{provider}} mozgatása lejjebb",
+      "reordered": "{{provider}} mostantól a {{position}}. prioritás a {{total}} közül."
     },
     "dataExport": {
       "title": "Az adataid",
@@ -1661,6 +1665,28 @@
       "limit": "Legfeljebb {{max}} ágat hagyhatsz ki az összes kódtárban.",
       "count_one": "{{displayCount}} ág",
       "count_other": "{{displayCount}} ág"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-kapcsolat",
+      "attentionTitle": "A Bitbucket-hozzáférés figyelmet igényel",
+      "attentionOverviewDescription": "Ez a Bitbucket-kapcsolat figyelmet igényel, mielőtt a kódtárak elérhetők lennének.",
+      "reconnectDescription": "A Bitbucket OAuth-kapcsolat nem tudja használni a jelenlegi hitelesítő adatát. Válaszd le a Bitbucketet a Kilo-ból, majd csatlakoztasd újra OAuth használatával.",
+      "readOnlyTitle": "Csak olvasható szervezeti integráció",
+      "readOnlyWorkspaceSelection": "Megtekintheted a Bitbucket-kapcsolatot. A kódtár-hozzáférés elérhetővé válása előtt egy szervezettulajdonosnak vagy számlázási kezelőnek munkaterületet kell választania.",
+      "readOnlyReconnect": "Megtekintheted a Bitbucket-kapcsolatot. Egy szervezettulajdonosnak vagy számlázási kezelőnek le kell választania a Bitbucketet, és újra csatlakoztatnia kell OAuth használatával.",
+      "waitingOtherUserTitle": "A munkaterület kiválasztása egy másik felhasználóra vár",
+      "waitingOtherUserDescription": "Csak az a felhasználó választhatja ki a munkaterületet, aki csatlakoztatta a Bitbucketet. Kérd meg, hogy válassza ki, mielőtt a kódtár-hozzáférés elérhetővé válik.",
+      "noWorkspacesTitle": "Nem érhetők el Bitbucket-munkaterületek",
+      "noWorkspacesDescription": "Válaszd le a Bitbucketet, majd csatlakoztasd újra OAuth használatával egy olyan fiókkal, amely hozzáfér a munkaterülethez.",
+      "chooseWorkspaceTitle": "Válassz munkaterületet",
+      "chooseWorkspaceDescription": "Válaszd ki azt a Bitbucket-munkaterületet, amelyet ennek a Kilo-szervezetnek használnia kell.",
+      "workspaceGroupLabel": "Bitbucket-munkaterület",
+      "selectWorkspace": "Munkaterület kiválasztása",
+      "selectFailed": "Nem sikerült kiválasztani a Bitbucket-munkaterületet. Próbáld újra.",
+      "manageConnection": "Kapcsolat kezelése",
+      "disconnectTitle": "Leválasztod a Bitbucketet?",
+      "disconnectMessage": "A Kilo ezután nem ellenőrzi a szervezet Bitbucket PR-jeit. Bármikor újra csatlakoztathatod.",
+      "disconnectFailed": "Nem sikerült leválasztani a Bitbucketet. Próbáld újra."
     }
   },
   "securityAgent": {

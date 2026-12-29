@@ -464,7 +464,11 @@
         "disableConfirm": "ใช้ ID โมเดลของผู้ให้บริการ",
         "enabled": "คีย์นี้ให้บริการ ID โมเดลในแคตตาล็อก Kilo แล้ว",
         "disabled": "คีย์นี้ให้บริการ ID โมเดลของผู้ให้บริการแล้ว"
-      }
+      },
+      "priority": "ลำดับความสำคัญ {{position}}",
+      "moveUp": "เลื่อน {{provider}} ขึ้น",
+      "moveDown": "เลื่อน {{provider}} ลง",
+      "reordered": "{{provider}} ถูกย้ายไปยังลำดับความสำคัญ {{position}} จาก {{total}}."
     },
     "dataExport": {
       "title": "ข้อมูลของคุณ",
@@ -1633,6 +1637,28 @@
       "invalid": "ใช้ชื่อสาขาความยาว 1-255 ตัวอักษร โดยไม่มีช่องว่างหรืออักขระควบคุม",
       "limit": "คุณสามารถข้ามได้สูงสุด {{max}} สาขาในทุกคลังโค้ด",
       "count_other": "{{displayCount}} สาขา"
+    },
+    "bitbucketOAuth": {
+      "title": "การเชื่อมต่อ Bitbucket",
+      "attentionTitle": "การเข้าถึง Bitbucket ต้องได้รับการดูแล",
+      "attentionOverviewDescription": "การเชื่อมต่อ Bitbucket นี้ต้องได้รับการดูแลก่อนที่จะใช้คลังโค้ดได้",
+      "reconnectDescription": "การเชื่อมต่อ Bitbucket OAuth ไม่สามารถใช้ข้อมูลรับรองปัจจุบันได้ ยกเลิกการเชื่อมต่อ Bitbucket จาก Kilo แล้วเชื่อมต่ออีกครั้งด้วย OAuth",
+      "readOnlyTitle": "การเชื่อมต่อองค์กรแบบอ่านอย่างเดียว",
+      "readOnlyWorkspaceSelection": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องเลือกพื้นที่ทำงานก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "readOnlyReconnect": "คุณสามารถดูการเชื่อมต่อ Bitbucket ได้ เจ้าขององค์กรหรือผู้จัดการการเรียกเก็บเงินต้องยกเลิกการเชื่อมต่อ Bitbucket และเชื่อมต่ออีกครั้งด้วย OAuth",
+      "waitingOtherUserTitle": "การเลือกพื้นที่ทำงานกำลังรอผู้ใช้อื่น",
+      "waitingOtherUserDescription": "เฉพาะผู้ใช้ที่เชื่อมต่อ Bitbucket เท่านั้นที่เลือกพื้นที่ทำงานได้ ขอให้ผู้ใช้รายนั้นเลือกก่อนที่จะใช้สิทธิ์เข้าถึงคลังโค้ดได้",
+      "noWorkspacesTitle": "ไม่มีพื้นที่ทำงาน Bitbucket ที่ใช้งานได้",
+      "noWorkspacesDescription": "ยกเลิกการเชื่อมต่อ Bitbucket แล้วเชื่อมต่อ OAuth อีกครั้งด้วยบัญชีที่เข้าถึงพื้นที่ทำงานได้",
+      "chooseWorkspaceTitle": "เลือกพื้นที่ทำงาน",
+      "chooseWorkspaceDescription": "เลือกพื้นที่ทำงาน Bitbucket ที่องค์กร Kilo นี้ควรใช้",
+      "workspaceGroupLabel": "พื้นที่ทำงาน Bitbucket",
+      "selectWorkspace": "เลือกพื้นที่ทำงาน",
+      "selectFailed": "ไม่สามารถเลือกพื้นที่ทำงาน Bitbucket ได้ ลองอีกครั้ง",
+      "manageConnection": "จัดการการเชื่อมต่อ",
+      "disconnectTitle": "ยกเลิกการเชื่อมต่อ Bitbucket หรือไม่?",
+      "disconnectMessage": "Kilo จะหยุดตรวจสอบ pull request ของ Bitbucket สำหรับองค์กรนี้ คุณสามารถเชื่อมต่ออีกครั้งได้ทุกเมื่อ",
+      "disconnectFailed": "ไม่สามารถยกเลิกการเชื่อมต่อ Bitbucket ได้ ลองอีกครั้ง"
     }
   },
   "securityAgent": {

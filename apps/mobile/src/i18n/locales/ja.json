@@ -464,7 +464,11 @@
         "disableConfirm": "プロバイダーのモデルIDを使用",
         "enabled": "キーはKiloカタログのモデルIDを提供するようになりました",
         "disabled": "キーはプロバイダーのモデルIDを提供するようになりました"
-      }
+      },
+      "priority": "優先度 {{position}}",
+      "moveUp": "{{provider}} を上に移動",
+      "moveDown": "{{provider}} を下に移動",
+      "reordered": "{{provider}} を {{total}} 件中 {{position}} の優先度に移動しました。"
     },
     "dataExport": {
       "title": "あなたのデータ",
@@ -1094,6 +1098,28 @@
       "invalid": "ブランチ名は1〜255文字で、空白文字や制御文字を含まない名前にしてください。",
       "limit": "すべてのリポジトリで最大{{max}}件のブランチをスキップできます。",
       "count_other": "{{displayCount}}件のブランチ"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket接続",
+      "attentionTitle": "Bitbucketのアクセスに注意が必要です",
+      "attentionOverviewDescription": "リポジトリを利用できるようにする前に、このBitbucket接続の確認が必要です。",
+      "reconnectDescription": "BitbucketのOAuth接続は現在の認証情報を使用できません。KiloからBitbucketの接続を解除してから、OAuthで再接続してください。",
+      "readOnlyTitle": "読み取り専用の組織連携",
+      "readOnlyWorkspaceSelection": "Bitbucket接続を表示できます。リポジトリへのアクセスが利用可能になる前に、組織のオーナーまたは請求管理者がワークスペースを選択する必要があります。",
+      "readOnlyReconnect": "Bitbucket接続を表示できます。組織のオーナーまたは請求管理者がBitbucketの接続を解除し、OAuthで再度接続する必要があります。",
+      "waitingOtherUserTitle": "ワークスペースの選択が他のユーザーの対応待ちです",
+      "waitingOtherUserDescription": "Bitbucketを接続したユーザーのみがワークスペースを選択できます。リポジトリへのアクセスが利用可能になる前に、そのユーザーに選択を依頼してください。",
+      "noWorkspacesTitle": "利用可能なBitbucketワークスペースがありません",
+      "noWorkspacesDescription": "Bitbucketの接続を解除してから、ワークスペースにアクセスできるアカウントでOAuthで再接続してください。",
+      "chooseWorkspaceTitle": "ワークスペースを選択",
+      "chooseWorkspaceDescription": "このKilo組織で使用するBitbucketワークスペースを選択してください。",
+      "workspaceGroupLabel": "Bitbucketワークスペース",
+      "selectWorkspace": "ワークスペースを選択",
+      "selectFailed": "Bitbucketワークスペースを選択できませんでした。もう一度お試しください。",
+      "manageConnection": "接続を管理",
+      "disconnectTitle": "Bitbucketの接続を解除しますか？",
+      "disconnectMessage": "Kiloはこの組織のBitbucketプルリクエストのレビューを停止します。いつでも再度接続できます。",
+      "disconnectFailed": "Bitbucketの接続を解除できませんでした。もう一度お試しください。"
     }
   },
   "securityAgent": {

@@ -465,7 +465,11 @@
         "disableConfirm": "Провайдерын загварын ID ашиглах",
         "enabled": "Түлхүүр одоо Kilo каталогийн загварын ID-уудыг ашигладаг",
         "disabled": "Түлхүүр одоо провайдерын загварын ID-уудыг ашигладаг"
-      }
+      },
+      "priority": "Эрэмбэ {{position}}",
+      "moveUp": "{{provider}}-г дээш зөөх",
+      "moveDown": "{{provider}}-г доош зөөх",
+      "reordered": "{{provider}} нь {{total}} нийтийн {{position}} дугаар эрэмбэд шилжлээ."
     },
     "dataExport": {
       "title": "Таны өгөгдөл",
@@ -1661,6 +1665,28 @@
       "limit": "Бүх репозиторид нийт хамгийн ихдээ {{max}} салбарыг алгасаж болно.",
       "count_one": "{{displayCount}} салбар",
       "count_other": "{{displayCount}} салбар"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket холболт",
+      "attentionTitle": "Bitbucket хандалтад анхаарал хэрэгтэй",
+      "attentionOverviewDescription": "Репозиториуд боломжтой болохоос өмнө энэ Bitbucket холболтод анхаарал хэрэгтэй.",
+      "reconnectDescription": "Bitbucket OAuth холболт одоогийн итгэмжлэлээ ашиглаж чадахгүй байна. Bitbucket-ыг Kilo-оос салгаад, OAuth-оор дахин холбоно уу.",
+      "readOnlyTitle": "Зөвхөн унших байгууллагын интеграц",
+      "readOnlyWorkspaceSelection": "Та Bitbucket холболтыг харж болно. Репозиторийн хандалт боломжтой болохоос өмнө байгууллагын эзэн эсвэл төлбөрийн менежер ажлын талбарыг сонгох ёстой.",
+      "readOnlyReconnect": "Та Bitbucket холболтыг харж болно. Байгууллагын эзэн эсвэл төлбөрийн менежер Bitbucket-ыг салгаад OAuth-оор дахин холбох ёстой.",
+      "waitingOtherUserTitle": "Ажлын талбарын сонголт өөр хэрэглэгчийг хүлээж байна",
+      "waitingOtherUserDescription": "Зөвхөн Bitbucket-ыг холбосон хэрэглэгч ажлын талбарыг сонгох боломжтой. Репозиторийн хандалт боломжтой болохоос өмнө түүнээс үүнийг сонгохыг хүснэ үү.",
+      "noWorkspacesTitle": "Боломжтой Bitbucket ажлын талбар байхгүй байна",
+      "noWorkspacesDescription": "Bitbucket-ыг салгаад, ажлын талбарт хандах боломжтой бүртгэлээр OAuth-оор дахин холбоно уу.",
+      "chooseWorkspaceTitle": "Ажлын талбар сонгох",
+      "chooseWorkspaceDescription": "Энэ Kilo байгууллагын ашиглах Bitbucket ажлын талбарыг сонгоно уу.",
+      "workspaceGroupLabel": "Bitbucket ажлын талбар",
+      "selectWorkspace": "Ажлын талбар сонгох",
+      "selectFailed": "Bitbucket ажлын талбарыг сонгож чадсангүй. Дахин оролдоно уу.",
+      "manageConnection": "Холболтыг удирдах",
+      "disconnectTitle": "Bitbucket-ыг салгах уу?",
+      "disconnectMessage": "Kilo энэ байгууллагын Bitbucket PR-уудыг шалгахаа болино. Та хэзээ ч дахин холбож болно.",
+      "disconnectFailed": "Bitbucket-ыг салгаж чадсангүй. Дахин оролдоно уу."
     }
   },
   "securityAgent": {

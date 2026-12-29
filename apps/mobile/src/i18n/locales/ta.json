@@ -465,7 +465,11 @@
         "disableConfirm": "வழங்குநர் மாதிரி IDகளைப் பயன்படுத்தவும்",
         "enabled": "விசை இப்போது Kilo பட்டியல் மாதிரி IDகளை வழங்குகிறது",
         "disabled": "விசை இப்போது வழங்குநர் மாதிரி IDகளை வழங்குகிறது"
-      }
+      },
+      "priority": "முன்னுரிமை {{position}}",
+      "moveUp": "{{provider}} ஐ மேலே நகர்த்தவும்",
+      "moveDown": "{{provider}} ஐ கீழே நகர்த்தவும்",
+      "reordered": "{{provider}} {{total}} இல் முன்னுரிமை {{position}} க்கு நகர்த்தப்பட்டது."
     },
     "dataExport": {
       "title": "உங்கள் தரவு",
@@ -1661,6 +1665,28 @@
       "limit": "எல்லாக் களஞ்சியங்களிலும் {{max}} கிளைகள் வரை தவிர்க்கலாம்.",
       "count_one": "{{displayCount}} கிளை",
       "count_other": "{{displayCount}} கிளைகள்"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket இணைப்பு",
+      "attentionTitle": "Bitbucket அணுகலுக்கு கவனம் தேவை",
+      "attentionOverviewDescription": "களஞ்சியங்கள் கிடைக்கும் முன் இந்த Bitbucket இணைப்புக்கு கவனம் தேவை.",
+      "reconnectDescription": "Bitbucket OAuth இணைப்பு அதன் தற்போதைய சான்றைப் பயன்படுத்த முடியாது. Kilo-விலிருந்து Bitbucket இணைப்பைத் துண்டித்து, பிறகு OAuth மூலம் மீண்டும் இணைக்கவும்.",
+      "readOnlyTitle": "படிக்க மட்டும் நிறுவன ஒருங்கிணைப்பு",
+      "readOnlyWorkspaceSelection": "நீங்கள் Bitbucket இணைப்பைப் பார்க்க முடியும். களஞ்சிய அணுகல் கிடைக்கும் முன் நிறுவன உரிமையாளர் அல்லது பில்லிங் மேலாளர் ஒரு பணியிடத்தைத் தேர்ந்தெடுக்க வேண்டும்.",
+      "readOnlyReconnect": "நீங்கள் Bitbucket இணைப்பைப் பார்க்க முடியும். நிறுவன உரிமையாளர் அல்லது பில்லிங் மேலாளர் Bitbucket இணைப்பைத் துண்டித்து, OAuth மூலம் மீண்டும் இணைக்க வேண்டும்.",
+      "waitingOtherUserTitle": "பணியிடத் தேர்வு மற்றொரு பயனருக்காகக் காத்திருக்கிறது",
+      "waitingOtherUserDescription": "Bitbucket-ஐ இணைத்த பயனர் மட்டுமே பணியிடத்தைத் தேர்ந்தெடுக்க முடியும். களஞ்சிய அணுகல் கிடைக்கும் முன் அதைத் தேர்ந்தெடுக்க அவரிடம் கேளுங்கள்.",
+      "noWorkspacesTitle": "Bitbucket பணியிடங்கள் எதுவும் கிடைக்கவில்லை",
+      "noWorkspacesDescription": "Bitbucket இணைப்பைத் துண்டித்து, பணியிடத்தை அணுகக்கூடிய கணக்குடன் OAuth-ஐ மீண்டும் இணைக்கவும்.",
+      "chooseWorkspaceTitle": "பணியிடத்தைத் தேர்ந்தெடுக்கவும்",
+      "chooseWorkspaceDescription": "இந்த Kilo நிறுவனம் பயன்படுத்த வேண்டிய Bitbucket பணியிடத்தைத் தேர்ந்தெடுக்கவும்.",
+      "workspaceGroupLabel": "Bitbucket பணியிடம்",
+      "selectWorkspace": "பணியிடத்தைத் தேர்ந்தெடுக்கவும்",
+      "selectFailed": "Bitbucket பணியிடத்தைத் தேர்ந்தெடுக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்.",
+      "manageConnection": "இணைப்பை நிர்வகிக்கவும்",
+      "disconnectTitle": "Bitbucket இணைப்பைத் துண்டிக்கவா?",
+      "disconnectMessage": "இந்த நிறுவனத்திற்கான Bitbucket PR-களை Kilo மதிப்பாய்வு செய்வதை நிறுத்தும். எப்போது வேண்டுமானாலும் மீண்டும் இணைக்கலாம்.",
+      "disconnectFailed": "Bitbucket இணைப்பைத் துண்டிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்."
     }
   },
   "securityAgent": {

@@ -467,7 +467,11 @@
         "disableConfirm": "Usar IDs de modelo do provedor",
         "enabled": "A chave agora atende IDs de modelo do catálogo Kilo",
         "disabled": "A chave agora atende IDs de modelo do provedor"
-      }
+      },
+      "priority": "Prioridade {{position}}",
+      "moveUp": "Mover {{provider}} para cima",
+      "moveDown": "Mover {{provider}} para baixo",
+      "reordered": "Prioridade de {{provider}} alterada para {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Seus dados",
@@ -1075,6 +1079,28 @@
       "count_many": "{{displayCount}} ramificações",
       "count_other": "{{displayCount}} ramificações",
       "count_zero": "{{displayCount}} ramificações"
+    },
+    "bitbucketOAuth": {
+      "title": "Conexão do Bitbucket",
+      "attentionTitle": "O acesso ao Bitbucket precisa de atenção",
+      "attentionOverviewDescription": "Esta conexão do Bitbucket precisa de atenção antes que os repositórios fiquem disponíveis.",
+      "reconnectDescription": "A conexão OAuth do Bitbucket não pode usar a credencial atual. Desconecte o Bitbucket do Kilo e conecte-o novamente com OAuth.",
+      "readOnlyTitle": "Integração somente leitura da organização",
+      "readOnlyWorkspaceSelection": "Você pode visualizar a conexão do Bitbucket. Um proprietário ou gerente de cobrança da organização precisa escolher um espaço de trabalho antes que o acesso ao repositório fique disponível.",
+      "readOnlyReconnect": "Você pode visualizar a conexão do Bitbucket. Um proprietário ou gerente de cobrança da organização precisa desconectar o Bitbucket e conectá-lo novamente com OAuth.",
+      "waitingOtherUserTitle": "A seleção do espaço de trabalho está aguardando outro usuário",
+      "waitingOtherUserDescription": "Somente o usuário que conectou o Bitbucket pode escolher o espaço de trabalho. Peça a ele que o selecione antes que o acesso ao repositório fique disponível.",
+      "noWorkspacesTitle": "Nenhum espaço de trabalho do Bitbucket disponível",
+      "noWorkspacesDescription": "Desconecte o Bitbucket e conecte-o novamente com OAuth usando uma conta que possa acessar o espaço de trabalho.",
+      "chooseWorkspaceTitle": "Escolher espaço de trabalho",
+      "chooseWorkspaceDescription": "Selecione o espaço de trabalho do Bitbucket que esta organização do Kilo deve usar.",
+      "workspaceGroupLabel": "Espaço de trabalho do Bitbucket",
+      "selectWorkspace": "Selecionar espaço de trabalho",
+      "selectFailed": "Não foi possível selecionar o espaço de trabalho do Bitbucket. Tente novamente.",
+      "manageConnection": "Gerenciar conexão",
+      "disconnectTitle": "Desconectar o Bitbucket?",
+      "disconnectMessage": "O Kilo deixará de revisar pull requests do Bitbucket para esta organização. Você pode conectar novamente a qualquer momento.",
+      "disconnectFailed": "Não foi possível desconectar o Bitbucket. Tente novamente."
     }
   },
   "securityAgent": {

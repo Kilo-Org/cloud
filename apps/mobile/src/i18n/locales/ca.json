@@ -466,7 +466,11 @@
         "disableConfirm": "Utilitza els IDs de model del proveïdor",
         "enabled": "La clau ara serveix IDs de model del catàleg de Kilo",
         "disabled": "La clau ara serveix IDs de model del proveïdor"
-      }
+      },
+      "priority": "Prioritat {{position}}",
+      "moveUp": "Mou {{provider}} amunt",
+      "moveDown": "Mou {{provider}} avall",
+      "reordered": "{{provider}} s'ha mogut a la prioritat {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Les teves dades",
@@ -1692,6 +1696,28 @@
       "count_one": "{{displayCount}} branca",
       "count_many": "{{displayCount}} branques",
       "count_other": "{{displayCount}} branques"
+    },
+    "bitbucketOAuth": {
+      "title": "Connexió de Bitbucket",
+      "attentionTitle": "L'accés a Bitbucket necessita atenció",
+      "attentionOverviewDescription": "Aquesta connexió de Bitbucket necessita atenció abans que els repositoris estiguin disponibles.",
+      "reconnectDescription": "La connexió OAuth de Bitbucket no pot utilitzar la credencial actual. Desconnecta Bitbucket de Kilo i torna'l a connectar amb OAuth.",
+      "readOnlyTitle": "Integració d'organització de només lectura",
+      "readOnlyWorkspaceSelection": "Pots veure la connexió de Bitbucket. Un propietari de l'organització o un gestor de facturació ha de triar un espai de treball abans que l'accés als repositoris estigui disponible.",
+      "readOnlyReconnect": "Pots veure la connexió de Bitbucket. Un propietari de l'organització o un gestor de facturació ha de desconnectar Bitbucket i tornar-lo a connectar amb OAuth.",
+      "waitingOtherUserTitle": "La selecció de l'espai de treball està pendent d'un altre usuari",
+      "waitingOtherUserDescription": "Només l'usuari que ha connectat Bitbucket pot triar l'espai de treball. Demana-li que el seleccioni abans que l'accés als repositoris estigui disponible.",
+      "noWorkspacesTitle": "No hi ha cap espai de treball de Bitbucket disponible",
+      "noWorkspacesDescription": "Desconnecta Bitbucket i torna'l a connectar amb OAuth amb un compte que pugui accedir a l'espai de treball.",
+      "chooseWorkspaceTitle": "Tria un espai de treball",
+      "chooseWorkspaceDescription": "Selecciona l'espai de treball de Bitbucket que ha d'utilitzar aquesta organització de Kilo.",
+      "workspaceGroupLabel": "Espai de treball de Bitbucket",
+      "selectWorkspace": "Selecciona un espai de treball",
+      "selectFailed": "No s'ha pogut seleccionar l'espai de treball de Bitbucket. Torna-ho a provar.",
+      "manageConnection": "Gestiona la connexió",
+      "disconnectTitle": "Vols desconnectar Bitbucket?",
+      "disconnectMessage": "Kilo deixarà de revisar les PR de Bitbucket per a aquesta organització. Pots tornar a connectar en qualsevol moment.",
+      "disconnectFailed": "No s'ha pogut desconnectar Bitbucket. Torna-ho a provar."
     }
   },
   "securityAgent": {

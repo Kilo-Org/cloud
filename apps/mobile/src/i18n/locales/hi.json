@@ -465,7 +465,11 @@
         "disableConfirm": "प्रदाता मॉडल ID का उपयोग करें",
         "enabled": "कुंजी अब Kilo कैटलॉग मॉडल ID उपलब्ध कराती है",
         "disabled": "कुंजी अब प्रदाता मॉडल ID उपलब्ध कराती है"
-      }
+      },
+      "priority": "प्राथमिकता {{position}}",
+      "moveUp": "{{provider}} को ऊपर ले जाएँ",
+      "moveDown": "{{provider}} को नीचे ले जाएँ",
+      "reordered": "{{provider}} को {{total}} में से प्राथमिकता {{position}} पर ले जाया गया।"
     },
     "dataExport": {
       "title": "आपका डेटा",
@@ -1099,6 +1103,28 @@
       "limit": "आप सभी रिपॉज़िटरी में अधिकतम {{max}} ब्रांचें छोड़ सकते हैं।",
       "count_one": "{{displayCount}} ब्रांच",
       "count_other": "{{displayCount}} ब्रांचें"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket कनेक्शन",
+      "attentionTitle": "Bitbucket पहुँच पर ध्यान देने की ज़रूरत है",
+      "attentionOverviewDescription": "रिपॉज़िटरी उपलब्ध होने से पहले इस Bitbucket कनेक्शन पर ध्यान देने की ज़रूरत है।",
+      "reconnectDescription": "Bitbucket OAuth कनेक्शन अपने मौजूदा क्रेडेंशियल का उपयोग नहीं कर सकता। Kilo से Bitbucket डिस्कनेक्ट करें, फिर इसे OAuth से दोबारा कनेक्ट करें।",
+      "readOnlyTitle": "केवल-पढ़ने वाला संगठन इंटीग्रेशन",
+      "readOnlyWorkspaceSelection": "आप Bitbucket कनेक्शन देख सकते हैं। रिपॉज़िटरी तक पहुँच उपलब्ध होने से पहले संगठन के मालिक या बिलिंग प्रबंधक को एक वर्कस्पेस चुनना होगा।",
+      "readOnlyReconnect": "आप Bitbucket कनेक्शन देख सकते हैं। संगठन के मालिक या बिलिंग प्रबंधक को Bitbucket डिस्कनेक्ट करके उसे OAuth से दोबारा कनेक्ट करना होगा।",
+      "waitingOtherUserTitle": "वर्कस्पेस का चयन किसी अन्य उपयोगकर्ता पर रुका है",
+      "waitingOtherUserDescription": "केवल वही उपयोगकर्ता वर्कस्पेस चुन सकता है जिसने Bitbucket कनेक्ट किया है। रिपॉज़िटरी तक पहुँच उपलब्ध होने से पहले उनसे इसे चुनने के लिए कहें।",
+      "noWorkspacesTitle": "कोई Bitbucket वर्कस्पेस उपलब्ध नहीं है",
+      "noWorkspacesDescription": "Bitbucket डिस्कनेक्ट करें, फिर ऐसे खाते से OAuth दोबारा कनेक्ट करें जिसके पास वर्कस्पेस तक पहुँच है।",
+      "chooseWorkspaceTitle": "वर्कस्पेस चुनें",
+      "chooseWorkspaceDescription": "वह Bitbucket वर्कस्पेस चुनें जिसका उपयोग इस Kilo संगठन को करना चाहिए।",
+      "workspaceGroupLabel": "Bitbucket वर्कस्पेस",
+      "selectWorkspace": "वर्कस्पेस चुनें",
+      "selectFailed": "Bitbucket वर्कस्पेस चुन नहीं सके। फिर से कोशिश करें।",
+      "manageConnection": "कनेक्शन प्रबंधित करें",
+      "disconnectTitle": "Bitbucket डिस्कनेक्ट करें?",
+      "disconnectMessage": "Kilo इस संगठन के लिए Bitbucket पुल रिक्वेस्ट की समीक्षा करना बंद कर देगा। आप किसी भी समय दोबारा कनेक्ट कर सकते हैं।",
+      "disconnectFailed": "Bitbucket डिस्कनेक्ट नहीं कर सके। फिर से कोशिश करें।"
     }
   },
   "securityAgent": {

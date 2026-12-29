@@ -467,7 +467,11 @@
         "disableConfirm": "Používat ID modelů poskytovatele",
         "enabled": "Klíč nyní poskytuje ID modelů z katalogu Kilo",
         "disabled": "Klíč nyní poskytuje ID modelů poskytovatele"
-      }
+      },
+      "priority": "Priorita {{position}}",
+      "moveUp": "Přesunout {{provider}} nahoru",
+      "moveDown": "Přesunout {{provider}} dolů",
+      "reordered": "{{provider}} přesunuto na prioritu {{position}} z {{total}}."
     },
     "dataExport": {
       "title": "Vaše data",
@@ -1723,6 +1727,28 @@
       "count_few": "{{displayCount}} větve",
       "count_many": "{{displayCount}} větví",
       "count_other": "{{displayCount}} větví"
+    },
+    "bitbucketOAuth": {
+      "title": "Připojení k Bitbucketu",
+      "attentionTitle": "Přístup k Bitbucketu vyžaduje pozornost",
+      "attentionOverviewDescription": "Toto připojení k Bitbucketu vyžaduje pozornost, než budou repozitáře dostupné.",
+      "reconnectDescription": "Připojení Bitbucketu přes OAuth nemůže použít aktuální přihlašovací údaje. Odpojte Bitbucket od Kilo a poté ho znovu připojte přes OAuth.",
+      "readOnlyTitle": "Integrace organizace jen pro čtení",
+      "readOnlyWorkspaceSelection": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí vybrat pracovní prostor, než bude přístup k repozitářům dostupný.",
+      "readOnlyReconnect": "Připojení k Bitbucketu můžete zobrazit. Vlastník organizace nebo správce fakturace musí odpojit Bitbucket a znovu ho připojit přes OAuth.",
+      "waitingOtherUserTitle": "Výběr pracovního prostoru čeká na jiného uživatele",
+      "waitingOtherUserDescription": "Pracovní prostor může vybrat jen uživatel, který připojil Bitbucket. Požádejte ho, aby ho vybral, než bude přístup k repozitářům dostupný.",
+      "noWorkspacesTitle": "Nejsou dostupné žádné pracovní prostory Bitbucketu",
+      "noWorkspacesDescription": "Odpojte Bitbucket a poté znovu připojte OAuth s účtem, který má přístup k pracovnímu prostoru.",
+      "chooseWorkspaceTitle": "Vyberte pracovní prostor",
+      "chooseWorkspaceDescription": "Vyberte pracovní prostor Bitbucketu, který má tato organizace Kilo používat.",
+      "workspaceGroupLabel": "Pracovní prostor Bitbucketu",
+      "selectWorkspace": "Vybrat pracovní prostor",
+      "selectFailed": "Pracovní prostor Bitbucketu se nepodařilo vybrat. Zkuste to znovu.",
+      "manageConnection": "Spravovat připojení",
+      "disconnectTitle": "Odpojit Bitbucket?",
+      "disconnectMessage": "Kilo přestane pro tuto organizaci kontrolovat pull requesty v Bitbucketu. Kdykoli se můžete znovu připojit.",
+      "disconnectFailed": "Bitbucket se nepodařilo odpojit. Zkuste to znovu."
     }
   },
   "securityAgent": {

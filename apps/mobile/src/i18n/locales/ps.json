@@ -465,7 +465,11 @@
         "disableConfirm": "د چمتو کوونکي ماډل IDونه وکاروئ",
         "enabled": "کیلي اوس د Kilo کټلاګ ماډل IDونه وړاندې کوي",
         "disabled": "کیلي اوس د چمتو کوونکي ماډل IDونه وړاندې کوي"
-      }
+      },
+      "priority": "لومړیتوب {{position}}",
+      "moveUp": "{{provider}} پورته کړئ",
+      "moveDown": "{{provider}} ښکته کړئ",
+      "reordered": "{{provider}} د {{total}} له جملې څخه {{position}} لومړیتوب ته ولېږدول شو."
     },
     "dataExport": {
       "title": "ستاسو معلومات",
@@ -1661,6 +1665,28 @@
       "limit": "تاسو کولی شئ په ټولو زېرمتونونو کې تر {{max}} پورې څانګې پریږدئ.",
       "count_one": "{{displayCount}} څانګه",
       "count_other": "{{displayCount}} څانګې"
+    },
+    "bitbucketOAuth": {
+      "title": "د Bitbucket اتصال",
+      "attentionTitle": "Bitbucket ته لاسرسي پاملرنې ته اړتیا لري",
+      "attentionOverviewDescription": "دا د Bitbucket اتصال پاملرنې ته اړتیا لري، تر څو زېرمتونونه شتون ولري.",
+      "reconnectDescription": "د Bitbucket OAuth اتصال خپله اوسنۍ اعتبارنامه نه شي کارولی. Bitbucket له Kilo څخه جلا کړئ، بیا یې د OAuth له لارې بیا ونښلوئ.",
+      "readOnlyTitle": "یوازې د لوستلو سازماني یوځای کول",
+      "readOnlyWorkspaceSelection": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید کاري چاپېریال غوره کړي، تر څو زېرمتونونو ته لاسرسی شتون ولري.",
+      "readOnlyReconnect": "تاسو کولی شئ د Bitbucket اتصال وګورئ. د سازمان مالک یا د بیلینګ مدیر باید Bitbucket جلا کړي او بیا یې د OAuth له لارې ونښلوي.",
+      "waitingOtherUserTitle": "د کاري چاپېریال غوراوی د بل کارن په تمه دی",
+      "waitingOtherUserDescription": "یوازې هغه کارن چې Bitbucket یې نښلی دی کولی شي کاري چاپېریال غوره کړي. له هغه څخه وغواړئ چې دا د زېرمتونونو له لاسرسي دمخه غوره کړي.",
+      "noWorkspacesTitle": "د Bitbucket هېڅ کاري چاپېریال شتون نه لري",
+      "noWorkspacesDescription": "Bitbucket جلا کړئ، بیا OAuth د هغه حساب سره بیا ونښلوئ چې کاري چاپېریال ته لاسرسی لري.",
+      "chooseWorkspaceTitle": "کاري چاپېریال غوره کړئ",
+      "chooseWorkspaceDescription": "هغه د Bitbucket کاري چاپېریال غوره کړئ چې دا Kilo سازمان باید یې وکاروي.",
+      "workspaceGroupLabel": "د Bitbucket کاري چاپېریال",
+      "selectWorkspace": "کاري چاپېریال غوره کړئ",
+      "selectFailed": "د Bitbucket کاري چاپېریال غوره نه شو. بیا هڅه وکړئ.",
+      "manageConnection": "اتصال مدیریت کړئ",
+      "disconnectTitle": "Bitbucket جلا کړئ؟",
+      "disconnectMessage": "Kilo به د دې سازمان لپاره د Bitbucket pull requestونو بیاکتنه ودروي. تاسو هر وخت بیا نښلولی شئ.",
+      "disconnectFailed": "Bitbucket جلا نه شو. بیا هڅه وکړئ."
     }
   },
   "securityAgent": {

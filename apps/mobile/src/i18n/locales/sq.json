@@ -465,7 +465,11 @@
         "disableConfirm": "Përdor ID-të e modeleve të ofruesit",
         "enabled": "Çelësi tani shërben ID-të e modeleve të katalogut Kilo",
         "disabled": "Çelësi tani shërben ID-të e modeleve të ofruesit"
-      }
+      },
+      "priority": "Prioriteti {{position}}",
+      "moveUp": "Zhvendos {{provider}} lart",
+      "moveDown": "Zhvendos {{provider}} poshtë",
+      "reordered": "{{provider}} u zhvendos në prioritetin {{position}} nga {{total}}."
     },
     "dataExport": {
       "title": "Të dhënat e tua",
@@ -1661,6 +1665,28 @@
       "limit": "Mund të anashkalosh deri në {{max}} degë në të gjitha depot.",
       "count_one": "{{displayCount}} degë",
       "count_other": "{{displayCount}} degë"
+    },
+    "bitbucketOAuth": {
+      "title": "Lidhja me Bitbucket",
+      "attentionTitle": "Qasja në Bitbucket kërkon vëmendje",
+      "attentionOverviewDescription": "Kjo lidhje me Bitbucket kërkon vëmendje përpara se depot të jenë të disponueshme.",
+      "reconnectDescription": "Lidhja OAuth me Bitbucket nuk mund të përdorë kredencialin aktual. Shkëput Bitbucket nga Kilo, pastaj lidhe përsëri me OAuth.",
+      "readOnlyTitle": "Integrim i organizatës vetëm-lexim",
+      "readOnlyWorkspaceSelection": "Mund ta shikosh lidhjen me Bitbucket. Një pronar i organizatës ose menaxher i faturimit duhet të zgjedhë një hapësirë pune përpara se qasja në depo të jetë e disponueshme.",
+      "readOnlyReconnect": "Mund ta shikosh lidhjen me Bitbucket. Një pronar i organizatës ose menaxher i faturimit duhet të shkëputë Bitbucket dhe ta lidhë përsëri me OAuth.",
+      "waitingOtherUserTitle": "Zgjedhja e hapësirës së punës po pret një përdorues tjetër",
+      "waitingOtherUserDescription": "Vetëm përdoruesi që lidhi Bitbucket mund të zgjedhë hapësirën e punës. Kërkoji ta zgjedhë atë përpara se qasja në depo të jetë e disponueshme.",
+      "noWorkspacesTitle": "Nuk ka hapësira pune Bitbucket të disponueshme",
+      "noWorkspacesDescription": "Shkëput Bitbucket, pastaj lidh përsëri OAuth me një llogari që mund të aksesojë hapësirën e punës.",
+      "chooseWorkspaceTitle": "Zgjidh hapësirën e punës",
+      "chooseWorkspaceDescription": "Zgjidh hapësirën e punës Bitbucket që kjo organizatë Kilo duhet të përdorë.",
+      "workspaceGroupLabel": "Hapësira e punës Bitbucket",
+      "selectWorkspace": "Zgjidh hapësirën e punës",
+      "selectFailed": "Nuk u zgjodh hapësira e punës Bitbucket. Provo përsëri.",
+      "manageConnection": "Menaxho lidhjen",
+      "disconnectTitle": "Të shkëputet Bitbucket?",
+      "disconnectMessage": "Kilo do të ndalojë shqyrtimin e kërkesave për tërheqje në Bitbucket për këtë organizatë. Mund të lidhesh përsëri në çdo kohë.",
+      "disconnectFailed": "Nuk u shkëput Bitbucket. Provo përsëri."
     }
   },
   "securityAgent": {

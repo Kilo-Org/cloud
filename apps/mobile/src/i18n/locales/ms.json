@@ -464,7 +464,11 @@
         "disableConfirm": "Gunakan ID model pembekal",
         "enabled": "Kunci kini menyediakan ID model katalog Kilo",
         "disabled": "Kunci kini menyediakan ID model pembekal"
-      }
+      },
+      "priority": "Keutamaan {{position}}",
+      "moveUp": "Alih {{provider}} ke atas",
+      "moveDown": "Alih {{provider}} ke bawah",
+      "reordered": "{{provider}} dialihkan ke keutamaan {{position}} daripada {{total}}."
     },
     "dataExport": {
       "title": "Data anda",
@@ -1634,6 +1638,28 @@
       "invalid": "Gunakan nama cabang 1-255 aksara tanpa ruang kosong atau aksara kawalan.",
       "limit": "Anda boleh melangkau sehingga {{max}} cabang dalam semua repositori.",
       "count_other": "{{displayCount}} cabang"
+    },
+    "bitbucketOAuth": {
+      "title": "Sambungan Bitbucket",
+      "attentionTitle": "Akses Bitbucket memerlukan perhatian",
+      "attentionOverviewDescription": "Sambungan Bitbucket ini memerlukan perhatian sebelum repositori tersedia.",
+      "reconnectDescription": "Sambungan OAuth Bitbucket tidak dapat menggunakan kredensial semasanya. Putuskan sambungan Bitbucket daripada Kilo, kemudian sambungkannya semula dengan OAuth.",
+      "readOnlyTitle": "Integrasi organisasi baca sahaja",
+      "readOnlyWorkspaceSelection": "Anda boleh melihat sambungan Bitbucket. Pemilik organisasi atau pengurus bil mesti memilih ruang kerja sebelum akses repositori tersedia.",
+      "readOnlyReconnect": "Anda boleh melihat sambungan Bitbucket. Pemilik organisasi atau pengurus bil mesti memutuskan sambungan Bitbucket dan menyambungkannya semula dengan OAuth.",
+      "waitingOtherUserTitle": "Pemilihan ruang kerja menunggu pengguna lain",
+      "waitingOtherUserDescription": "Hanya pengguna yang menyambungkan Bitbucket boleh memilih ruang kerja. Minta mereka memilihnya sebelum akses repositori tersedia.",
+      "noWorkspacesTitle": "Tiada ruang kerja Bitbucket tersedia",
+      "noWorkspacesDescription": "Putuskan sambungan Bitbucket, kemudian sambungkan OAuth semula dengan akaun yang boleh mengakses ruang kerja.",
+      "chooseWorkspaceTitle": "Pilih ruang kerja",
+      "chooseWorkspaceDescription": "Pilih ruang kerja Bitbucket yang patut digunakan oleh organisasi Kilo ini.",
+      "workspaceGroupLabel": "Ruang kerja Bitbucket",
+      "selectWorkspace": "Pilih ruang kerja",
+      "selectFailed": "Tidak dapat memilih ruang kerja Bitbucket. Cuba lagi.",
+      "manageConnection": "Urus sambungan",
+      "disconnectTitle": "Putuskan sambungan Bitbucket?",
+      "disconnectMessage": "Kilo akan berhenti menyemak PR Bitbucket untuk organisasi ini. Anda boleh menyambung semula pada bila-bila masa.",
+      "disconnectFailed": "Tidak dapat memutuskan sambungan Bitbucket. Cuba lagi."
     }
   },
   "securityAgent": {

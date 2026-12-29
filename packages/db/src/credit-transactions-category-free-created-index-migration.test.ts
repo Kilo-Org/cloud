@@ -171,6 +171,7 @@ describe('credit_transactions category free created partial index', () => {
       'IDX_credit_transactions_org_created_id_desc',
       'IDX_credit_transactions_user_paid_positive_summary',
       'IDX_credit_transactions_user_personal_created_id',
+      'IDX_credit_transactions_user_category',
     ]);
   });
 

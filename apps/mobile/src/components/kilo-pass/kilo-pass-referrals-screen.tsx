@@ -17,6 +17,7 @@ import { Section } from '@/components/ui/section';
 import { SectionHeaderSkeleton } from '@/components/ui/section-header-skeleton';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { modalSheetSurfaceClass } from '@/lib/form-sheet';
 import {
   formatKiloPassReferralDate,
@@ -168,7 +169,7 @@ function KiloPassReferralRewardRow({ reward }: Readonly<{ reward: KiloPassReferr
   return (
     <KvRow
       label={getKiloPassReferralRoleLabel(reward.role)}
-      value={formatKiloPassReferralUsd(reward.rewardAmountUsd)}
+      value={isolateLtrBidiText(formatKiloPassReferralUsd(reward.rewardAmountUsd))}
       valueFace="numeric"
       valueStatus={{ label: statusLabel, tone: status.tone }}
       caption={caption}
@@ -206,16 +207,19 @@ function KiloPassReferralsBody({ summary }: Readonly<{ summary: KiloPassReferral
               label={t('kiloPass.referrals.totalBonusValue')}
               value={formatKiloPassReferralUsd(totals.totalRewardAmountUsd)}
               valueFace="numeric"
+              valueDirection="ltr"
             />
             <KvRow
               label={t('kiloPass.referrals.pendingBonusValue')}
               value={formatKiloPassReferralUsd(totals.pendingRewardAmountUsd)}
               valueFace="numeric"
+              valueDirection="ltr"
             />
             <KvRow
               label={t('kiloPass.referrals.appliedBonusValue')}
               value={formatKiloPassReferralUsd(totals.appliedRewardAmountUsd)}
               valueFace="numeric"
+              valueDirection="ltr"
             />
             <KvRow
               label={t('kiloPass.referrals.referrerRewardsGranted')}

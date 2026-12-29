@@ -3,6 +3,7 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type KiloPassReferralRewardSummary } from '@/lib/kilo-pass/referrals';
 
 import KiloPassReferralsRoute from './kilo-pass-referrals';
@@ -200,7 +201,18 @@ describe('KiloPassReferralsRoute', () => {
     const rewardRow = rows.find(
       row => row.props.label === i18n.t('kiloPass.referrals.roleReferrer')
     );
-    expect(rewardRow?.props.value).toBe('$24.50');
+    expect(rewardRow?.props.value).toBe(isolateLtrBidiText('$24.50'));
+    const bonusLabels = [
+      i18n.t('kiloPass.referrals.totalBonusValue'),
+      i18n.t('kiloPass.referrals.pendingBonusValue'),
+      i18n.t('kiloPass.referrals.appliedBonusValue'),
+    ];
+    const bonusRows = rows.filter(row => {
+      const label: unknown = row.props.label;
+      return typeof label === 'string' && bonusLabels.includes(label);
+    });
+    expect(bonusRows).toHaveLength(bonusLabels.length);
+    expect(bonusRows.every(row => row.props.valueDirection === 'ltr')).toBe(true);
     expect(rewardRow?.props.valueStatus).toEqual({
       label: ` · ${i18n.t('kiloPass.referrals.statusApplied')}`,
       tone: 'good',

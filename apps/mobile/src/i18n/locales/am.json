@@ -465,7 +465,11 @@
         "disableConfirm": "የአቅራቢ ሞዴል መለያዎችን ይጠቀሙ",
         "enabled": "ቁልፉ አሁን የKilo ካታሎግ ሞዴል መለያዎችን ያቀርባል",
         "disabled": "ቁልፉ አሁን የአቅራቢ ሞዴል መለያዎችን ያቀርባል"
-      }
+      },
+      "priority": "ቅድሚያ {{position}}",
+      "moveUp": "{{provider}}ን ወደ ላይ ያንቀሳቅሱ",
+      "moveDown": "{{provider}}ን ወደ ታች ያንቀሳቅሱ",
+      "reordered": "{{provider}} በ{{total}} ውስጥ ወደ ቅድሚያ {{position}} ተንቀሳቅሷል።"
     },
     "dataExport": {
       "title": "የእርስዎ ውሂብ",
@@ -1661,6 +1665,28 @@
       "limit": "በሁሉም ማከማቻዎች ውስጥ እስከ {{max}} ቅርንጫፎችን መዝለል ይችላሉ።",
       "count_one": "{{displayCount}} ቅርንጫፍ",
       "count_other": "{{displayCount}} ቅርንጫፎች"
+    },
+    "bitbucketOAuth": {
+      "title": "የBitbucket ግንኙነት",
+      "attentionTitle": "የBitbucket መዳረሻ ትኩረት ይፈልጋል",
+      "attentionOverviewDescription": "ማከማቻዎች ከመገኘታቸው በፊት ይህ የBitbucket ግንኙነት ትኩረት ይፈልጋል።",
+      "reconnectDescription": "የBitbucket OAuth ግንኙነት የአሁኑን ምስክርነት መጠቀም አይችልም። Bitbucketን ከKilo ያለያዩ፣ ከዚያ በOAuth እንደገና ያገናኙት።",
+      "readOnlyTitle": "የንባብ ብቻ የድርጅት ውህደት",
+      "readOnlyWorkspaceSelection": "የBitbucket ግንኙነቱን ማየት ይችላሉ። የማከማቻ መዳረሻ ከመገኘቱ በፊት የድርጅት ባለቤት ወይም የክፍያ አስተዳዳሪ የሥራ ቦታ መምረጥ አለበት።",
+      "readOnlyReconnect": "የBitbucket ግንኙነቱን ማየት ይችላሉ። የድርጅት ባለቤት ወይም የክፍያ አስተዳዳሪ Bitbucketን ማለያየትና በOAuth እንደገና ማገናኘት አለበት።",
+      "waitingOtherUserTitle": "የሥራ ቦታ ምርጫ ሌላ ተጠቃሚን በመጠበቅ ላይ ነው",
+      "waitingOtherUserDescription": "Bitbucketን ያገናኘው ተጠቃሚ ብቻ ነው የሥራ ቦታውን መምረጥ የሚችለው። የማከማቻ መዳረሻ ከመገኘቱ በፊት እንዲመርጠው ይጠይቁት።",
+      "noWorkspacesTitle": "ምንም የBitbucket የሥራ ቦታዎች አይገኙም",
+      "noWorkspacesDescription": "Bitbucketን ያለያዩ፣ ከዚያ የሥራ ቦታውን ማግኘት የሚችል መለያ በመጠቀም OAuthን እንደገና ያገናኙ።",
+      "chooseWorkspaceTitle": "የሥራ ቦታ ይምረጡ",
+      "chooseWorkspaceDescription": "ይህ የKilo ድርጅት የሚጠቀምበትን የBitbucket የሥራ ቦታ ይምረጡ።",
+      "workspaceGroupLabel": "የBitbucket የሥራ ቦታ",
+      "selectWorkspace": "የሥራ ቦታ ይምረጡ",
+      "selectFailed": "የBitbucket የሥራ ቦታን መምረጥ አልተቻለም። እንደገና ይሞክሩ።",
+      "manageConnection": "ግንኙነትን ያስተዳድሩ",
+      "disconnectTitle": "Bitbucketን ማለያየት ይፈልጋሉ?",
+      "disconnectMessage": "Kilo ለዚህ ድርጅት የBitbucket PRዎችን መገምገም ያቆማል። በማንኛውም ጊዜ እንደገና ማገናኘት ይችላሉ።",
+      "disconnectFailed": "Bitbucketን ማለያየት አልተቻለም። እንደገና ይሞክሩ።"
     }
   },
   "securityAgent": {

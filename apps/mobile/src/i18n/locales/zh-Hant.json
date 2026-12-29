@@ -464,7 +464,11 @@
         "disableConfirm": "使用供應商模型 ID",
         "enabled": "金鑰現在提供 Kilo 目錄模型 ID",
         "disabled": "金鑰現在提供供應商模型 ID"
-      }
+      },
+      "priority": "優先順序 {{position}}",
+      "moveUp": "將 {{provider}} 上移",
+      "moveDown": "將 {{provider}} 下移",
+      "reordered": "{{provider}} 已移至第 {{position}} 個優先順序（共 {{total}} 個）。"
     },
     "dataExport": {
       "title": "你的資料",
@@ -1094,6 +1098,28 @@
       "invalid": "請使用 1-255 個字元的分支名稱，且不得包含空白或控制字元。",
       "limit": "您最多可跳過 {{max}} 個分支，涵蓋所有存放庫。",
       "count_other": "{{displayCount}} 個分支"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket 連線",
+      "attentionTitle": "Bitbucket 存取權限需要注意",
+      "attentionOverviewDescription": "此 Bitbucket 連線需要先處理，才能使用存放庫。",
+      "reconnectDescription": "Bitbucket OAuth 連線無法使用目前的憑證。請從 Kilo 中斷 Bitbucket 連線，然後再以 OAuth 重新連線。",
+      "readOnlyTitle": "唯讀組織整合",
+      "readOnlyWorkspaceSelection": "你可以檢視 Bitbucket 連線。組織擁有者或帳單管理員必須選擇工作區，才能使用存放庫。",
+      "readOnlyReconnect": "你可以檢視 Bitbucket 連線。組織擁有者或帳單管理員必須中斷 Bitbucket 連線，並再以 OAuth 重新連線。",
+      "waitingOtherUserTitle": "工作區選擇正等待其他使用者",
+      "waitingOtherUserDescription": "只有連結 Bitbucket 的使用者可以選擇工作區。請對方先選擇工作區，才能使用存放庫。",
+      "noWorkspacesTitle": "沒有可用的 Bitbucket 工作區",
+      "noWorkspacesDescription": "請中斷 Bitbucket 連線，然後使用可存取該工作區的帳戶重新以 OAuth 連線。",
+      "chooseWorkspaceTitle": "選擇工作區",
+      "chooseWorkspaceDescription": "選取此 Kilo 組織應使用的 Bitbucket 工作區。",
+      "workspaceGroupLabel": "Bitbucket 工作區",
+      "selectWorkspace": "選取工作區",
+      "selectFailed": "無法選取 Bitbucket 工作區。請再試一次。",
+      "manageConnection": "管理連線",
+      "disconnectTitle": "中斷 Bitbucket 連線？",
+      "disconnectMessage": "Kilo 將停止為此組織審查 Bitbucket 的 PR。你隨時可以重新連線。",
+      "disconnectFailed": "無法中斷 Bitbucket 連線。請再試一次。"
     }
   },
   "securityAgent": {

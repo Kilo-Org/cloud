@@ -465,7 +465,11 @@
         "disableConfirm": "Nota líkanaauðkenni þjónustuveitanda",
         "enabled": "Lykillinn þjónar nú auðkennum líkana úr skrá Kilo",
         "disabled": "Lykillinn þjónar nú líkanaauðkennum þjónustuveitanda"
-      }
+      },
+      "priority": "Forgangur {{position}}",
+      "moveUp": "Færa {{provider}} upp",
+      "moveDown": "Færa {{provider}} niður",
+      "reordered": "{{provider}} færðist í forgang {{position}} af {{total}}."
     },
     "dataExport": {
       "title": "Gögnin þín",
@@ -1661,6 +1665,28 @@
       "limit": "Þú getur sleppt allt að {{max}} greinum í öllum geymslum.",
       "count_one": "{{displayCount}} grein",
       "count_other": "{{displayCount}} greinar"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-tenging",
+      "attentionTitle": "Bitbucket-aðgangur þarf athygli",
+      "attentionOverviewDescription": "Þessi Bitbucket-tenging þarf athygli áður en geymslur verða tiltækar.",
+      "reconnectDescription": "OAuth-tengingin við Bitbucket getur ekki notað núverandi auðkenni. Aftengdu Bitbucket frá Kilo og tengdu það svo aftur með OAuth.",
+      "readOnlyTitle": "Samtenging samtaka með lesaðgangi",
+      "readOnlyWorkspaceSelection": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að velja vinnusvæði áður en aðgangur að geymslum verður tiltækur.",
+      "readOnlyReconnect": "Þú getur skoðað Bitbucket-tenginguna. Eigandi samtakanna eða reikningsstjóri verður að aftengja Bitbucket og tengja það aftur með OAuth.",
+      "waitingOtherUserTitle": "Val á vinnusvæði bíður eftir öðrum notanda",
+      "waitingOtherUserDescription": "Aðeins notandinn sem tengdi Bitbucket getur valið vinnusvæðið. Biddu hann um að velja það áður en aðgangur að geymslum verður tiltækur.",
+      "noWorkspacesTitle": "Engin Bitbucket-vinnusvæði tiltæk",
+      "noWorkspacesDescription": "Aftengdu Bitbucket og tengdu svo OAuth aftur með reikningi sem hefur aðgang að vinnusvæðinu.",
+      "chooseWorkspaceTitle": "Veldu vinnusvæði",
+      "chooseWorkspaceDescription": "Veldu Bitbucket-vinnusvæðið sem þessi Kilo-samtök eiga að nota.",
+      "workspaceGroupLabel": "Bitbucket-vinnusvæði",
+      "selectWorkspace": "Veldu vinnusvæði",
+      "selectFailed": "Ekki tókst að velja Bitbucket-vinnusvæðið. Reyndu aftur.",
+      "manageConnection": "Stjórna tengingu",
+      "disconnectTitle": "Aftengja Bitbucket?",
+      "disconnectMessage": "Kilo hættir að yfirfara Bitbucket-sameiningarbeiðnir fyrir þessi samtök. Þú getur tengt aftur hvenær sem er.",
+      "disconnectFailed": "Ekki tókst að aftengja Bitbucket. Reyndu aftur."
     }
   },
   "securityAgent": {

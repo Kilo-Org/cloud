@@ -465,7 +465,11 @@
         "disableConfirm": "Käytä tarjoajan mallitunnuksia",
         "enabled": "Avain tarjoaa nyt Kilo-katalogin mallitunnuksia",
         "disabled": "Avain tarjoaa nyt tarjoajan mallitunnuksia"
-      }
+      },
+      "priority": "Prioriteetti {{position}}",
+      "moveUp": "Siirrä {{provider}} ylöspäin",
+      "moveDown": "Siirrä {{provider}} alaspäin",
+      "reordered": "{{provider}} siirretty prioriteetille {{position}}/{{total}}."
     },
     "dataExport": {
       "title": "Tietosi",
@@ -1661,6 +1665,28 @@
       "limit": "Voit ohittaa enintään {{max}} haaraa kaikissa koodivarastoissa.",
       "count_one": "{{displayCount}} haara",
       "count_other": "{{displayCount}} haaraa"
+    },
+    "bitbucketOAuth": {
+      "title": "Bitbucket-yhteys",
+      "attentionTitle": "Bitbucket-käyttöoikeus vaatii huomiota",
+      "attentionOverviewDescription": "Tämä Bitbucket-yhteys vaatii huomiota, ennen kuin koodivarastot ovat saatavilla.",
+      "reconnectDescription": "Bitbucket OAuth -yhteys ei voi käyttää nykyistä tunnistettaan. Katkaise Bitbucket-yhteys Kilosta ja yhdistä se sitten uudelleen OAuthilla.",
+      "readOnlyTitle": "Vain luku -organisaatiointegraatio",
+      "readOnlyWorkspaceSelection": "Voit tarkastella Bitbucket-yhteyttä. Organisaation omistajan tai laskutuksen hallinnoijan on valittava työtila, ennen kuin koodivarastojen käyttöoikeus on saatavilla.",
+      "readOnlyReconnect": "Voit tarkastella Bitbucket-yhteyttä. Organisaation omistajan tai laskutuksen hallinnoijan on katkaistava Bitbucket-yhteys ja yhdistettävä se uudelleen OAuthilla.",
+      "waitingOtherUserTitle": "Työtilan valinta odottaa toista käyttäjää",
+      "waitingOtherUserDescription": "Vain Bitbucket-yhteyden luonut käyttäjä voi valita työtilan. Pyydä häntä valitsemaan se, ennen kuin koodivarastojen käyttöoikeus on saatavilla.",
+      "noWorkspacesTitle": "Bitbucket-työtiloja ei ole saatavilla",
+      "noWorkspacesDescription": "Katkaise Bitbucket-yhteys ja yhdistä OAuth sitten uudelleen tilillä, jolla on pääsy työtilaan.",
+      "chooseWorkspaceTitle": "Valitse työtila",
+      "chooseWorkspaceDescription": "Valitse Bitbucket-työtila, jota tämän Kilo-organisaation tulisi käyttää.",
+      "workspaceGroupLabel": "Bitbucket-työtila",
+      "selectWorkspace": "Valitse työtila",
+      "selectFailed": "Bitbucket-työtilaa ei voitu valita. Yritä uudelleen.",
+      "manageConnection": "Hallinnoi yhteyttä",
+      "disconnectTitle": "Katkaistaanko Bitbucket-yhteys?",
+      "disconnectMessage": "Kilo lopettaa Bitbucket-pull-pyyntöjen katselmoinnin tälle organisaatiolle. Voit yhdistää uudelleen milloin tahansa.",
+      "disconnectFailed": "Bitbucket-yhteyttä ei voitu katkaista. Yritä uudelleen."
     }
   },
   "securityAgent": {

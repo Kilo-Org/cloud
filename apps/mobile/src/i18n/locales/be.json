@@ -467,7 +467,11 @@
         "disableConfirm": "Выкарыстоўваць ідэнтыфікатары мадэляў пастаўшчыка",
         "enabled": "Ключ цяпер абслугоўвае ідэнтыфікатары мадэляў з каталога Kilo",
         "disabled": "Ключ цяпер абслугоўвае ідэнтыфікатары мадэляў пастаўшчыка"
-      }
+      },
+      "priority": "Прыярытэт {{position}}",
+      "moveUp": "Перамясціць {{provider}} вышэй",
+      "moveDown": "Перамясціць {{provider}} ніжэй",
+      "reordered": "{{provider}} перамешчаны на прыярытэт {{position}} з {{total}}."
     },
     "dataExport": {
       "title": "Вашы даныя",
@@ -1723,6 +1727,28 @@
       "count_few": "{{displayCount}} галіны",
       "count_many": "{{displayCount}} галін",
       "count_other": "{{displayCount}} галіны"
+    },
+    "bitbucketOAuth": {
+      "title": "Падключэнне Bitbucket",
+      "attentionTitle": "Доступ Bitbucket патрабуе ўвагі",
+      "attentionOverviewDescription": "Гэта падключэнне Bitbucket патрабуе ўвагі, перш чым рэпазіторыі стануць даступныя.",
+      "reconnectDescription": "Падключэнне Bitbucket OAuth не можа выкарыстоўваць бягучыя ўліковыя даныя. Адключыце Bitbucket ад Kilo, затым падключыце яго зноў праз OAuth.",
+      "readOnlyTitle": "Інтэграцыя арганізацыі ў рэжыме толькі чытання",
+      "readOnlyWorkspaceSelection": "Вы можаце праглядаць падключэнне Bitbucket. Уладальнік арганізацыі або менеджар па білінгу павінен выбраць працоўную прастору, перш чым доступ да рэпазіторыяў стане даступны.",
+      "readOnlyReconnect": "Вы можаце праглядаць падключэнне Bitbucket. Уладальнік арганізацыі або менеджар па білінгу павінен адключыць Bitbucket і падключыць яго зноў праз OAuth.",
+      "waitingOtherUserTitle": "Выбар працоўнай прасторы чакае іншага карыстальніка",
+      "waitingOtherUserDescription": "Толькі карыстальнік, які падключыў Bitbucket, можа выбраць працоўную прастору. Папрасіце гэтага карыстальніка выбраць яе, каб доступ да рэпазіторыяў стаў даступны.",
+      "noWorkspacesTitle": "Няма даступных працоўных прастор Bitbucket",
+      "noWorkspacesDescription": "Адключыце Bitbucket, затым зноў падключыце OAuth з уліковым запісам, які мае доступ да працоўнай прасторы.",
+      "chooseWorkspaceTitle": "Выберыце працоўную прастору",
+      "chooseWorkspaceDescription": "Выберыце працоўную прастору Bitbucket, якую павінна выкарыстоўваць гэта арганізацыя Kilo.",
+      "workspaceGroupLabel": "Працоўная прастора Bitbucket",
+      "selectWorkspace": "Выбраць працоўную прастору",
+      "selectFailed": "Не ўдалося выбраць працоўную прастору Bitbucket. Паспрабуйце яшчэ раз.",
+      "manageConnection": "Кіраваць падключэннем",
+      "disconnectTitle": "Адключыць Bitbucket?",
+      "disconnectMessage": "Kilo спыніць правяраць pull-запыты Bitbucket для гэтай арганізацыі. Вы можаце падключыцца зноў у любы час.",
+      "disconnectFailed": "Не ўдалося адключыць Bitbucket. Паспрабуйце яшчэ раз."
     }
   },
   "securityAgent": {
